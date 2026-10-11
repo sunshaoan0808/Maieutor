@@ -63,7 +63,7 @@ SHOWCASE_MARKER_KEY = "showcase_account_seeded_v1"
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Seed the local Mnemox showcase account.")
+    parser = argparse.ArgumentParser(description="Seed the local Maieutor showcase account.")
     parser.add_argument("--username", default="test", help="Showcase username.")
     parser.add_argument("--password", default="123456", help="Showcase password.")
     parser.add_argument("--email", default="test@example.com", help="Showcase email.")
@@ -176,7 +176,7 @@ async def _ensure_showcase_goal_depth(db: AsyncSession, user_id: int) -> dict[st
         goal = Goal(
             user_id=user_id,
             material_id=material.id if material else None,
-            title="面试演示：用 Mnemox 跑通学习闭环",
+            title="面试演示：用 启问 跑通学习闭环",
             description="展示 Agent cockpit、双层记忆、Coach nudge、笔记证据和番茄钟闭环。",
             target_level="能向面试官解释清楚产品和技术边界",
             deadline=today + timedelta(days=3),
@@ -240,7 +240,7 @@ async def _ensure_showcase_note(db: AsyncSession, user_id: int, material_id: int
             tags=json.dumps(["面试", "Agent", "Demo"], ensure_ascii=False),
             content=(
                 "## 30 秒讲法\n\n"
-                "Mnemox 的 Agent 不是单独聊天框，而是学习操作系统的中枢："
+                "启问 的 Agent 不是单独聊天框，而是学习操作系统的中枢："
                 "读取目标、任务、笔记、资料、错题、复习和番茄钟，再输出可解释、可确认的下一步行动。\n\n"
                 "## 演示顺序\n\n"
                 "1. 打开 Agent cockpit 看 Current Goal、Today Focus、Evidence。\n"

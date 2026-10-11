@@ -13,7 +13,7 @@ function readLocale(): Locale {
   } catch {
     // storage can be unavailable in restricted browser contexts
   }
-  // Mnemox stays Chinese by default. English is an explicit user choice.
+  // Maieutor stays Chinese by default. English is an explicit user choice.
   return 'zh-CN'
 }
 

@@ -52,12 +52,12 @@ describe('update display helpers', () => {
       current_version: '1.0.6',
       latest_version: '1.0.7',
       release_notes: 'Release metadata only',
-      release_page: 'https://github.com/wlohf/Mnemox/releases/tag/v1.0.7',
+      release_page: 'https://github.com/wlohf/Maieutor/releases/tag/v1.0.7',
       checked_at: '2026-06-06T00:00:00Z',
     }
 
     expect(hasDirectDownloadUrl(systemInfo)).toBe(false)
-    expect(getUpdateOpenUrl(systemInfo)).toBe('https://github.com/wlohf/Mnemox/releases/tag/v1.0.7')
+    expect(getUpdateOpenUrl(systemInfo)).toBe('https://github.com/wlohf/Maieutor/releases/tag/v1.0.7')
   })
 
   it('prefers direct installer URL when present', () => {
@@ -65,8 +65,8 @@ describe('update display helpers', () => {
       has_update: true,
       current_version: '1.0.6',
       latest_version: '1.0.7',
-      release_page: 'https://github.com/wlohf/Mnemox/releases/tag/v1.0.7',
-      download_url: 'https://github.com/wlohf/Mnemox/releases/download/v1.0.7/Mnemox-Setup-1.0.7.exe',
+      release_page: 'https://github.com/wlohf/Maieutor/releases/tag/v1.0.7',
+      download_url: 'https://github.com/wlohf/Maieutor/releases/download/v1.0.7/Maieutor-Setup-1.0.7.exe',
       checked_at: '2026-06-06T00:00:00Z',
     }
 

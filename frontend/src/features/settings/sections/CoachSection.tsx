@@ -100,7 +100,7 @@ export function CoachSection() {
               />
               <SwitchField
                 label="桌面通知"
-                description={desktop ? '应用在后台时也能收到提醒。' : '仅在 Mnemox 桌面版中可用。'}
+                description={desktop ? '应用在后台时也能收到提醒。' : '仅在启问桌面版中可用。'}
                 checked={p.desktop_notifications_enabled}
                 disabled={!desktop || !p.enabled}
                 onCheckedChange={v =>

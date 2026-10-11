@@ -1,8 +1,8 @@
 {
-  "name": "mnemox-desktop",
+  "name": "maieutor-desktop",
   "version": "1.3.0",
   "license": "AGPL-3.0-only",
-  "description": "Mnemox desktop shell",
+  "description": "Maieutor desktop application",
   "main": "src/main.js",
   "private": true,
   "scripts": {
@@ -19,7 +19,7 @@
   },
   "build": {
     "appId": "app.mnemox.desktop",
-    "productName": "Mnemox",
+    "productName": "Maieutor",
     "directories": {
       "output": "../release/desktop"
     },
@@ -32,7 +32,7 @@
       {
         "provider": "github",
         "owner": "wlohf",
-        "repo": "Mnemox"
+        "repo": "Maieutor"
       }
     ],
     "extraResources": [
@@ -64,7 +64,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Mnemox"
+      "shortcutName": "Maieutor"
     }
   }
 }

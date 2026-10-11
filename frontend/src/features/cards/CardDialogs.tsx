@@ -283,7 +283,7 @@ export function CsvDialog({
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = r.filename || 'mnemox_cards.csv'
+      a.download = r.filename || 'maieutor_cards.csv'
       a.click()
       URL.revokeObjectURL(url)
       toast.success(`已导出 ${r.count} 张卡`)

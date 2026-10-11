@@ -1,4 +1,4 @@
-"""Who is calling the MCP endpoint: an OAuth access token, a Mnemox session JWT, or the dev-only mode.
+"""Who is calling the MCP endpoint: an OAuth access token, a Maieutor session JWT, or the dev-only mode.
 
 OAuth tokens carry the scopes the user granted; the session JWT and the development mode keep full
 access for now and are to be retired once OAuth is verified with real clients.

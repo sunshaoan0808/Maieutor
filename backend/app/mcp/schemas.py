@@ -42,13 +42,13 @@ class MemoryCandidate(BaseModel):
     evidence: Annotated[str, StringConstraints(min_length=1, max_length=2000)] = Field(
         description=(
             "One contiguous passage (10-300 chars) copied verbatim from this chat that supports the memory. "
-            "goal/style/preference quotes must come from a USER message. Mnemox drops memories whose quote it cannot find."
+            "goal/style/preference quotes must come from a USER message. Maieutor drops memories whose quote it cannot find."
         )
     )
 
 
 class Checkpoint(BaseModel):
-    """What the user learned in this chat so far; Mnemox validates and stages it, then asks the user to confirm."""
+    """What the user learned in this chat so far; Maieutor validates and stages it, then asks the user to confirm."""
 
     model_config = ConfigDict(extra="forbid")
     summary: Annotated[str, StringConstraints(min_length=1, max_length=4000)] = Field(

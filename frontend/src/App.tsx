@@ -19,7 +19,7 @@ import { PomodoroTicker } from './components/PomodoroTicker'
 import { AuthGate } from './app/AuthGate'
 import { SettingsRedirect } from './app/SettingsRedirect'
 
-// Rebuilt screens (Mnemox UI kit)
+// Rebuilt screens (Maieutor UI kit)
 const TodayPage = lazy(() => import('./features/today/TodayPage').then(m => ({ default: m.TodayPage })))
 const LoginPage = lazy(() => import('./features/auth/LoginPage').then(m => ({ default: m.LoginPage })))
 const CoachPage = lazy(() => import('./features/coach/CoachPage').then(m => ({ default: m.CoachPage })))

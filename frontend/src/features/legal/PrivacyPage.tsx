@@ -22,7 +22,7 @@ export function PrivacyPage() {
   }, [])
   return (
     <main style={{ maxWidth: 780, margin: '0 auto', padding: '52px 24px', lineHeight: 1.8 }}>
-      <Link to="/login" style={{ display: 'inline-block', marginBottom: 28 }}>← 返回 Mnemox</Link>
+      <Link to="/login" style={{ display: 'inline-block', marginBottom: 28 }}>← 返回启问</Link>
       <Suspense fallback={<p>正在加载隐私说明…</p>}><Prose>{markdown}</Prose></Suspense>
     </main>
   )

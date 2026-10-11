@@ -49,7 +49,7 @@ export function OnboardingModal({
       title={(
         <Space>
           <RocketOutlined style={{ color: 'var(--brand-500)' }} />
-          <span>欢迎使用 Mnemox：先跑通一个学习闭环</span>
+          <span>欢迎使用启问：先跑通一个学习闭环</span>
         </Space>
       )}
     >

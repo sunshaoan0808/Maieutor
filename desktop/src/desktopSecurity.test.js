@@ -11,7 +11,7 @@ test('only the current local backend origin is trusted for desktop IPC', () => {
 })
 
 test('external links are restricted to HTTPS', () => {
-  assert.equal(isSafeExternalUrl('https://github.com/wlohf/Mnemox'), true)
+  assert.equal(isSafeExternalUrl('https://github.com/wlohf/Maieutor'), true)
   assert.equal(isSafeExternalUrl('http://example.com'), false)
   assert.equal(isSafeExternalUrl('file:///tmp/unsafe'), false)
 })

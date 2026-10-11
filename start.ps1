@@ -1,4 +1,4 @@
-# Mnemox 一键本地体验启动脚本
+# 启问 一键本地体验启动脚本
 # 如果 PowerShell 执行策略阻止运行，请直接双击 start.bat。
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Bat = Join-Path $Root 'start.bat'

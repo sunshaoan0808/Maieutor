@@ -18,17 +18,19 @@
 
 根目录的 [README](../README.md) 是项目总览，[PRODUCT.md](../PRODUCT.md) 是产品说明；Windows 本地启动请看 [启动指南](../启动指南.md)。
 
+> **更名说明（2026-10-11）**：项目现名为 **启问 · Maieutor**（原名 Mnemox）。早期文档中的 Mnemox 指同一项目；历史设计决策、文件路径和兼容标识不作追溯改写。
+
 ## 当前架构决策
 
 | 日期 | 文档 | 状态 |
 | --- | --- | --- |
-| 2026-09-29 | [ChatGPT MCP 学习桥接：需求与技术方案](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md) | **服务端已实现，待真机验证**：以 ChatGPT 普通聊天作为可选学习入口，复用 Mnemox Context / Memory / Learner State；外部聊天原生落到 ChatConversation / ChatMessage，采用“接触时补齐”（ChatGPT 只在 @Mnemox 的消息里调用，无法逐轮自动同步；每次 @ 时补齐之前的聊天）、宽容对齐与幂等去重；记忆来源二选一：默认由 Mnemox 内部配置的 AI 提炼（`internal`，有界、不设每日上限），可选由 ChatGPT 附带结构化 checkpoint（`mcp`，Mnemox 侧不调用模型）；M1 后端与自动化测试已完成，真实 ChatGPT 是否遵从 checkpoint 待验证；M2 OAuth 与用户隔离已完成（含确认页与“已连接应用”页面，2026-10-06 本地提交、未推送），临时 PoC 的 Web 入口已开启 OAuth，待真机连接测试 |
+| 2026-09-29 | [ChatGPT MCP 学习桥接：需求与技术方案](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md) | **服务端已实现，待真机验证**：以 ChatGPT 普通聊天作为可选学习入口，复用 启问 Context / Memory / Learner State；外部聊天原生落到 ChatConversation / ChatMessage，采用“接触时补齐”（ChatGPT 只在 @启问 的消息里调用，无法逐轮自动同步；每次 @ 时补齐之前的聊天）、宽容对齐与幂等去重；记忆来源二选一：默认由 启问 内部配置的 AI 提炼（`internal`，有界、不设每日上限），可选由 ChatGPT 附带结构化 checkpoint（`mcp`，启问 侧不调用模型）；M1 后端与自动化测试已完成，真实 ChatGPT 是否遵从 checkpoint 待验证；M2 OAuth 与用户隔离已完成（含确认页与“已连接应用”页面，2026-10-06 本地提交、未推送），临时 PoC 的 Web 入口已开启 OAuth，待真机连接测试 |
 | 2026-09-28 | [动态用户理解与连续辅导](superpowers/specs/2026-09-28-dynamic-user-understanding.md) | **已确认的后续产品方向，待实现**：AI 开放提出候选规律，依据独立证据、情境、反例和时间变化评估；Graphiti 承担连续记忆，Neo4j 支持补弱路径，SQL 保持规范来源；优先轻量统计，不预先堆叠模型 |
-| 2026-09-04 | [Mnemox V2 图架构演进、技术选型与作品集目标决策](superpowers/specs/2026-09-04-mnemox-v2-graph-evolution-and-portfolio-architecture.md) | 当前工程基础：保留 Stage 6 默认 Runtime 双 NO-GO，建设 Optional Neo4j 与 Graphiti Temporal/Episodic Slice；后续产品目标由 2026-09-28 决策扩展 |
-| 2026-09-04 | [Mnemox V2 图基础设施提前建设策略](superpowers/specs/2026-09-04-mnemox-v2-graph-foundation-strategy.md) | 当前有效的基础原则：SQL Canonical、GraphStore 解耦、Projection/Outbox/Shadow/Rebuild 提前准备；已被同日增量 ADR 扩展为“默认 Runtime 不变 + 可选图后端主动建设” |
-| 2026-09-04 | [Mnemox V2 Stage 6 最终 Go / No-Go](superpowers/specs/2026-09-04-mnemox-v2-stage6-final-go-no-go.md) | 历史评测结论仍有效：Neo4j / Graphiti 不作为默认产品 Runtime；该结论不再等于“停止实现”，后续按同日增量 ADR建设可选能力 |
-| 2026-09-03 | [Mnemox V2 Stage 6 Neo4j Shadow Hold](superpowers/specs/2026-09-03-mnemox-v2-stage6-neo4j-shadow-hold.md) | 已被 2026-09-04 最终 ADR 取代；保留作为中间 Hold 证据 |
-| 2026-09-02 | [Mnemox V2 Claim 中心知识图谱实施设计](superpowers/specs/2026-09-02-mnemox-v2-claim-centered-knowledge-graph-implementation.md) | Stage 0～6 工程/Spike 已执行；Stage 6 双 NO-GO，Stage 4/5 的真人与真实匿名质量验收继续单列后置 |
+| 2026-09-04 | [启问 V2 图架构演进、技术选型与作品集目标决策](superpowers/specs/2026-09-04-mnemox-v2-graph-evolution-and-portfolio-architecture.md) | 当前工程基础：保留 Stage 6 默认 Runtime 双 NO-GO，建设 Optional Neo4j 与 Graphiti Temporal/Episodic Slice；后续产品目标由 2026-09-28 决策扩展 |
+| 2026-09-04 | [启问 V2 图基础设施提前建设策略](superpowers/specs/2026-09-04-mnemox-v2-graph-foundation-strategy.md) | 当前有效的基础原则：SQL Canonical、GraphStore 解耦、Projection/Outbox/Shadow/Rebuild 提前准备；已被同日增量 ADR 扩展为“默认 Runtime 不变 + 可选图后端主动建设” |
+| 2026-09-04 | [启问 V2 Stage 6 最终 Go / No-Go](superpowers/specs/2026-09-04-mnemox-v2-stage6-final-go-no-go.md) | 历史评测结论仍有效：Neo4j / Graphiti 不作为默认产品 Runtime；该结论不再等于“停止实现”，后续按同日增量 ADR建设可选能力 |
+| 2026-09-03 | [启问 V2 Stage 6 Neo4j Shadow Hold](superpowers/specs/2026-09-03-mnemox-v2-stage6-neo4j-shadow-hold.md) | 已被 2026-09-04 最终 ADR 取代；保留作为中间 Hold 证据 |
+| 2026-09-02 | [启问 V2 Claim 中心知识图谱实施设计](superpowers/specs/2026-09-02-mnemox-v2-claim-centered-knowledge-graph-implementation.md) | Stage 0～6 工程/Spike 已执行；Stage 6 双 NO-GO，Stage 4/5 的真人与真实匿名质量验收继续单列后置 |
 | 2026-08-23 | [SQL 时态记忆生命周期决策](superpowers/specs/2026-08-23-temporal-memory-lifecycle-adr.md) | 当前有效：事实身份、当前事实唯一性、冲突审核、用户纠错、自动失效与派生清理；Graphiti 后续范围由 09-04、09-28 决策扩展 |
 | 2026-08-22 | [概念图谱与学习推荐决策](superpowers/specs/2026-08-22-concept-graph-learning-recommendations-adr.md) | 当前有效：SQL 概念审核、关系来源、人工治理、先修缺口与可解释学习推荐 |
 | 2026-08-22 | [检索生命周期与质量决策](superpowers/specs/2026-08-22-retrieval-lifecycle-quality-adr.md) | 当前有效：资料 SQL/Chroma 投影契约、更新/删除/重建、离线质量门禁与真实 Qdrant Local no-go |
@@ -60,19 +62,19 @@
 - [2026-09-28 动态理解首批证据基础](updates/2026/2026-09-28_behavior-evidence-foundation.md)
 - [2026-09-28 动态用户理解方向与实施计划](updates/2026/2026-09-28_dynamic-user-understanding-direction.md)
 - [2026-09-28 图 SDK 依赖与集成核验](updates/2026/2026-09-28_graph-sdk-dependencies.md)
-- [2026-09-04 Mnemox V2 图架构演进与 Stage 7 重新打开](updates/2026/2026-09-04_mnemox-v2-graph-evolution-plan.md)
-- [2026-09-04 Mnemox V2 Stage 6 最终收口与双 NO-GO](updates/2026/2026-09-04_mnemox-v2-stage6-final.md)
+- [2026-09-04 启问 V2 图架构演进与 Stage 7 重新打开](updates/2026/2026-09-04_mnemox-v2-graph-evolution-plan.md)
+- [2026-09-04 启问 V2 Stage 6 最终收口与双 NO-GO](updates/2026/2026-09-04_mnemox-v2-stage6-final.md)
 - [2026-09-03 文档来源唯一性治理](updates/2026/2026-09-03_documentation-source-of-truth.md)
-- [2026-09-03 Mnemox V2 Stage 6 Neo4j / Graphiti Shadow 第一纵向切片](updates/2026/2026-09-03_mnemox-v2-stage6-shadow.md)
-- [2026-09-03 Mnemox V2 Stage 5 Sparse Knowledge 第一纵向切片](updates/2026/2026-09-03_mnemox-v2-stage5-sparse.md)
-- [2026-09-03 Mnemox V2 Stage 4 Association V2 + SqlGraphStore 受控纵向切片](updates/2026/2026-09-03_mnemox-v2-stage4.md)
-- [2026-09-03 Mnemox V2 Stage 3 Entity Resolution 与 Knowledge Embedding](updates/2026/2026-09-03_mnemox-v2-stage3.md)
-- [2026-09-03 Mnemox V2 Stage 2 统一抽取、Grounding 与可恢复 Run](updates/2026/2026-09-03_mnemox-v2-stage2.md)
+- [2026-09-03 启问 V2 Stage 6 Neo4j / Graphiti Shadow 第一纵向切片](updates/2026/2026-09-03_mnemox-v2-stage6-shadow.md)
+- [2026-09-03 启问 V2 Stage 5 Sparse Knowledge 第一纵向切片](updates/2026/2026-09-03_mnemox-v2-stage5-sparse.md)
+- [2026-09-03 启问 V2 Stage 4 Association V2 + SqlGraphStore 受控纵向切片](updates/2026/2026-09-03_mnemox-v2-stage4.md)
+- [2026-09-03 启问 V2 Stage 3 Entity Resolution 与 Knowledge Embedding](updates/2026/2026-09-03_mnemox-v2-stage3.md)
+- [2026-09-03 启问 V2 Stage 2 统一抽取、Grounding 与可恢复 Run](updates/2026/2026-09-03_mnemox-v2-stage2.md)
 - [2026-09-02 历史诊断数据可回滚清理](updates/2026/2026-09-02_historical-diagnostic-cleanup.md)
 - [2026-09-02 检索长操作并发 Fencing](updates/2026/2026-09-02_retrieval-operation-fencing.md)
 - [2026-09-02 检索投影原子身份创建](updates/2026/2026-09-02_retrieval-projection-atomic-identity.md)
-- [2026-09-02 Mnemox V2 Stage 0 契约、评测与关闭开关](updates/2026/2026-09-02_mnemox-v2-stage0.md)
-- [2026-09-02 Mnemox V2 Stage 1 Canonical Claim Schema](updates/2026/2026-09-02_mnemox-v2-stage1.md)
+- [2026-09-02 启问 V2 Stage 0 契约、评测与关闭开关](updates/2026/2026-09-02_mnemox-v2-stage0.md)
+- [2026-09-02 Maieutor V2 Stage 1 Canonical Claim Schema](updates/2026/2026-09-02_mnemox-v2-stage1.md)
 - [2026-09-02 Pydantic 显式字段兼容边界](updates/2026/2026-09-02_pydantic-field-compat.md)
 - [2026-09-02 结构化安全诊断](updates/2026/2026-09-02_structured-safe-diagnostics.md)
 - [2026-09-02 服务事务所有权架构守卫](updates/2026/2026-09-02_transaction-ownership-guard.md)

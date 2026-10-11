@@ -178,7 +178,7 @@ describe('apiFetch error handling', () => {
 
     await expect(apiFetch('/api/fail')).rejects.toMatchObject({
       code: 'NETWORK_ERROR',
-      message: '后端服务不可用，请确认 Mnemox 后端已启动',
+      message: '后端服务不可用，请确认启问后端已启动',
     })
   })
 })

@@ -1,12 +1,12 @@
 import { useId } from 'react'
 
-interface MnemoxLogoProps {
+interface MaieutorLogoProps {
   size?: number
   showWordmark?: boolean
   className?: string
 }
 
-export function MnemoxLogo({ size = 40, showWordmark = false, className = '' }: MnemoxLogoProps) {
+export function MaieutorLogo({ size = 40, showWordmark = false, className = '' }: MaieutorLogoProps) {
   const clipId = `mnemox-${useId().replace(/:/g, '')}-clip`
 
   return (
@@ -16,7 +16,7 @@ export function MnemoxLogo({ size = 40, showWordmark = false, className = '' }: 
         height={size}
         viewBox="0 0 64 64"
         role="img"
-        aria-label="Mnemox"
+        aria-label="Maieutor"
         className="mnemox-logo-mark"
       >
         <defs>
@@ -55,7 +55,7 @@ export function MnemoxLogo({ size = 40, showWordmark = false, className = '' }: 
       </svg>
       {showWordmark && (
         <span className="mnemox-logo-wordmark">
-          <strong>Mnemox</strong>
+          <strong>Maieutor</strong>
           <small>AI Learning Coach</small>
         </span>
       )}

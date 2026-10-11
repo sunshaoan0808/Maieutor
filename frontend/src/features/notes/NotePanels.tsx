@@ -305,7 +305,7 @@ export function VaultDialog({ open, onOpenChange }: { open: boolean; onOpenChang
     }
     setRes(prev => (prev ? { ...prev, conflicted: Math.max(0, prev.conflicted - 1), conflicts: prev.conflicts.filter(c => c.note_id !== id) } : prev))
     await syncEngine.syncAll()
-    toast.success(strategy === 'keep_local' ? '已保留 Mnemox 里的内容' : '已采用 Vault 版本')
+    toast.success(strategy === 'keep_local' ? '已保留启问里的内容' : '已采用 Vault 版本')
   }
   return (
     <Dialog

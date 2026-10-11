@@ -1,4 +1,4 @@
-# Mnemox 后端
+# 启问 后端
 
 基于 FastAPI 的后端服务，提供学习管理、AI 对话、复习调度和学习画像等功能。
 
@@ -59,7 +59,7 @@ python evaluate_retrieval.py --backend all --include-qdrant --summary-only
 
 真实图集成测试必须指向可丢弃的 Neo4j 实例，因为测试会重建和删除合成用户的图数据。`tests/test_neo4j_shadow_integration.py`、`tests/test_neo4j_knowledge_path_integration.py`、`tests/test_graphiti_shadow_integration.py` 和 `tests/test_graphiti_temporal_integration.py` 的文件头列出了各自需要的显式测试环境变量。
 
-### Mnemox V2 Stage 0～3
+### Maieutor V2 Stage 0～3
 
 以下命令只运行现有 Association V1 的临时 SQLite 离线评测，不调用外部模型，也不启用 Claim 或 Association V2：
 

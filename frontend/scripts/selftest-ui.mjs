@@ -12,7 +12,7 @@ const today = '2026-06-02'
 const yesterday = '2026-06-01'
 
 const plans = {
-  [today]: '# 2026-06-02\n\n- [ ] 优化 Mnemox 右侧今日任务\n- [x] 番茄工作法做独立页面\n\n今晚复盘：把计划页改成文档工作台。',
+  [today]: '# 2026-06-02\n\n- [ ] 优化启问右侧今日任务\n- [x] 番茄工作法做独立页面\n\n今晚复盘：把计划页改成文档工作台。',
   [yesterday]: '# 2026-06-01\n\n- [ ] 复习错题\n- [ ] 梳理笔记结构',
 }
 
@@ -124,7 +124,7 @@ export async function mockRoutes(page) {
     if (pathname === '/api/learning/dashboard') {
       await route.fulfill(json({
         today_tasks: [
-          { title: '优化 Mnemox 右侧今日任务', status: 'in_progress', task_type: 'plan', priority: 'high' },
+          { title: '优化启问右侧今日任务', status: 'in_progress', task_type: 'plan', priority: 'high' },
         ],
         today_minutes: 90,
         week_minutes: 320,
@@ -330,7 +330,7 @@ async function run() {
 
     await page.goto(`${BASE_URL}/plans?date=${today}`, { waitUntil: 'networkidle' })
     await assertText(page.locator('.mnemox-doc-header'), today)
-    await assertText(page.locator('.mnemox-task-list'), '优化 Mnemox 右侧今日任务')
+    await assertText(page.locator('.mnemox-task-list'), '优化启问右侧今日任务')
     const generatedPlanResponse = page.waitForResponse(response => (
       new URL(response.url()).pathname === `/api/plans/generate/${today}`
       && response.request().method() === 'POST'
@@ -351,9 +351,9 @@ async function run() {
     results.push('notes-workbench-ok')
 
     await page.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' })
-    await page.locator('.mnemox-right-sidebar-content').filter({ hasText: '优化 Mnemox 右侧今日任务' }).waitFor()
+    await page.locator('.mnemox-right-sidebar-content').filter({ hasText: '优化启问右侧今日任务' }).waitFor()
     await assertText(page.locator('.mnemox-right-sidebar-content'), '今日任务')
-    await assertText(page.locator('.mnemox-right-sidebar-content'), '优化 Mnemox 右侧今日任务')
+    await assertText(page.locator('.mnemox-right-sidebar-content'), '优化启问右侧今日任务')
     await page.locator('button').filter({ hasText: '编辑' }).first().click()
     await page.waitForURL(`**/plans?date=${today}`)
     results.push('sidebar-task-link-ok')

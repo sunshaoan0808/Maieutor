@@ -224,7 +224,7 @@ class GraphitiShadowAdapter:
                 name=f"claim:{int(claim.id)}",
                 episode_body=str(claim.statement),
                 source_description=(
-                    f"Mnemox confirmed Claim from {str(source.source_type)}; "
+                    f"Maieutor confirmed Claim from {str(source.source_type)}; "
                     f"source_key={str(source.source_key)}"
                 ),
                 source=(getattr(self.episode_type, "text", None) if self.episode_type is not None else "text"),
@@ -242,7 +242,7 @@ class GraphitiShadowAdapter:
             await self.client.add_episode(
                 name=f"memory_declaration:{int(declaration.id)}",
                 episode_body=self._temporal_episode_body(declaration),
-                source_description="Mnemox reviewed temporal memory declaration",
+                source_description="Maieutor reviewed temporal memory declaration",
                 source=(getattr(self.episode_type, "text", None) if self.episode_type is not None else "text"),
                 group_id=group_id,
                 reference_time=reference_time,

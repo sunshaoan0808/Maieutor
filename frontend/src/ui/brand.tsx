@@ -1,7 +1,9 @@
 /**
- * Mnemox mark: two page arcs meeting at a spine — an open book that also
+ * Maieutor mark: two page arcs meeting at a spine — an open book that also
  * reads as an "M". Drawn on a 16-unit grid so it stays crisp at 14–28px.
  */
+import { useLocaleStore } from '../i18n'
+
 export function BrandMark({ size = 16, title }: { size?: number; title?: string }) {
   return (
     <svg
@@ -25,8 +27,16 @@ export function BrandMark({ size = 16, title }: { size?: number; title?: string 
   )
 }
 
-/** Mark set on an ink tile + wordmark, for the sidebar and login. */
-export function Wordmark({ compact, tile = 26 }: { compact?: boolean; tile?: number }) {
+/** Brand lockup: the name follows locale; login additionally shows the companion name. */
+export function Wordmark({
+  compact, tile = 26, variant = 'default',
+}: {
+  compact?: boolean
+  tile?: number
+  variant?: 'default' | 'lockup'
+}) {
+  const locale = useLocaleStore(st => st.locale)
+  const chinese = locale !== 'en-US'
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
       <span
@@ -45,15 +55,26 @@ export function Wordmark({ compact, tile = 26 }: { compact?: boolean; tile?: num
         <BrandMark size={Math.round(tile * 0.62)} />
       </span>
       {!compact && (
-        <span
-          style={{
-            fontSize: '0.9375rem',
-            fontWeight: 660,
-            letterSpacing: '-0.02em',
-            color: 'var(--mx-text)',
-          }}
-        >
-          Mnemox
+        <span style={{ display: 'inline-flex', flexDirection: 'column', minWidth: 0 }}>
+          <span
+            style={{
+              fontSize: '0.9375rem',
+              fontWeight: chinese ? 600 : 660,
+              letterSpacing: chinese ? '0.06em' : '-0.02em',
+              color: 'var(--mx-text)',
+            }}
+          >
+            {chinese ? '启问' : 'Maieutor'}
+          </span>
+          {variant === 'lockup' && (
+            <span style={{
+              fontSize: '0.6875rem',
+              letterSpacing: '0.12em',
+              color: 'var(--mx-text-3)',
+            }}>
+              {chinese ? 'Maieutor' : String.fromCodePoint(0x542f, 0x95ee)}
+            </span>
+          )}
         </span>
       )}
     </span>

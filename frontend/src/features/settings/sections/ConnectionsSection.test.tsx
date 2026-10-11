@@ -120,13 +120,13 @@ it('says so when nothing is connected yet', async () => {
 it('explains when the server has app connections switched off', async () => {
   api.listConnectedApps.mockRejectedValue(new ApiRequestError('Not Found', { status: 404 }))
   await render()
-  expect(host.textContent).toContain('这台 Mnemox 还没开启应用连接')
+  expect(host.textContent).toContain('这台启问还没开启应用连接')
   expect(host.textContent).not.toContain('连接一个新应用')
 })
 
 const memoryChoice = (source: 'internal' | 'mcp') => {
   const group = host.querySelector('[role="radiogroup"][aria-label="同步聊天的记忆来源"]')
-  const title = source === 'internal' ? '由 Mnemox 提炼' : '由 ChatGPT 提供'
+  const title = source === 'internal' ? '由启问提炼' : '由 ChatGPT 提供'
   return [...(group?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])]
     .find(el => el.textContent?.startsWith(title))
 }

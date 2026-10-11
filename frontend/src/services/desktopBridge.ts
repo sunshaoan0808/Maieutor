@@ -24,7 +24,7 @@ export interface CoachNotificationRoutePayload {
   route: string
 }
 
-export interface MnemoxDesktopBridge {
+export interface MaieutorDesktopBridge {
   checkForUpdates?: () => Promise<DesktopUpdateState>
   getUpdateState?: () => Promise<DesktopUpdateState>
   getUpdateSettings?: () => Promise<DesktopUpdateSettings>
@@ -46,10 +46,10 @@ export interface MnemoxDesktopBridge {
 
 declare global {
   interface Window {
-    mnemoxDesktop?: MnemoxDesktopBridge
+    mnemoxDesktop?: MaieutorDesktopBridge
   }
 }
 
-export function getDesktopBridge(): MnemoxDesktopBridge | null {
+export function getDesktopBridge(): MaieutorDesktopBridge | null {
   return window.mnemoxDesktop ?? null
 }

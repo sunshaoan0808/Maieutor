@@ -1,4 +1,4 @@
-"""External ChatGPT chats merged into native Mnemox chat rows by tolerant catch-up sync."""
+"""External ChatGPT chats merged into native Maieutor chat rows by tolerant catch-up sync."""
 from __future__ import annotations
 
 import hashlib
@@ -39,12 +39,12 @@ _DELETE_CHUNK = 500
 _MAX_ALIGN_CELLS = 100_000
 
 NOTHING_STORED = (
-    "Mnemox has no turns of this chat yet. If this chat already has complete user/assistant exchanges "
+    "Maieutor has no turns of this chat yet. If this chat already has complete user/assistant exchanges "
     "(not counting the message you are answering now), call sync_conversation once with all of them, "
     "oldest first, copied verbatim."
 )
 CATCH_UP = (
-    "Mnemox has this chat up to `anchor`. If the chat has complete exchanges after the anchor (not counting "
+    "Maieutor has this chat up to `anchor`. If the chat has complete exchanges after the anchor (not counting "
     "the message you are answering now), call sync_conversation with them, oldest first, copied verbatim, "
     "starting from the anchor exchange. If there are none, do nothing."
 )
@@ -55,11 +55,11 @@ SYNCED = (
 )
 UP_TO_DATE = "Everything you sent was already saved. Do not call sync_conversation again in this reply."
 UNVERIFIED = (
-    "Saved, but the turns you sent did not overlap what Mnemox already had (see `previous_anchor`), so exchanges "
+    "Saved, but the turns you sent did not overlap what Maieutor already had (see `previous_anchor`), so exchanges "
     "between them may be missing. If the chat has such exchanges, call sync_conversation once more with them "
     "plus the turns you just sent; otherwise do nothing more."
 )
-SESSION_DELETED = "The user deleted this chat in Mnemox. Do not sync it again."
+SESSION_DELETED = "The user deleted this chat in Maieutor. Do not sync it again."
 # Matches the native reflection gate (10 messages = 5 turns).
 CHECKPOINT_DUE_TURNS = 5
 CHECKPOINT_DUE = (
@@ -258,7 +258,7 @@ class _StoredTurn:
 async def _get_mapping_and_conversation(
     db: AsyncSession, *, user_id: int, external_session_id: str, title_seed: str,
 ) -> tuple[ExternalChatSession, ChatConversation] | None:
-    """None when the user deleted the Mnemox conversation for this chat."""
+    """None when the user deleted the Maieutor conversation for this chat."""
     await lock_user_mutation(db, user_id)
     mapping = await db.scalar(
         select(ExternalChatSession).where(

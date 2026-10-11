@@ -78,7 +78,7 @@ export function Sidebar({ current, onNavigate, onToggle, onOpenCommand }: {
       <div className={s.brandRow}>
         <div className={s.brand}>
           <span className={s.brandMark}><BrandMark /></span>
-          <span className={s.brandName}>Mnemox</span>
+          <span className={s.brandName}>Maieutor</span>
         </div>
         <IconButton label="收起侧栏" kbd={['⌘', '\\']} size="sm" onClick={onToggle} className={s.desktopOnly}>
           <PanelLeft />

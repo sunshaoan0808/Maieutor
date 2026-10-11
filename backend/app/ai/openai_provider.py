@@ -839,7 +839,7 @@ class OpenAIProvider(AIProvider):
         """Stream a response with web search.
 
         Try hosted Responses web search first, then fall back to local
-        search executed by Mnemox through either Responses function tools
+        search executed by Maieutor through either Responses function tools
         or Chat Completions function tools.
         """
         try:

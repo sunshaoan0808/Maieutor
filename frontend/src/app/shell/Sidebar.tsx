@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Command, LogOut, PanelLeft, RefreshCw, Rocket, Search, Settings, TriangleAlert } from 'lucide-react'
 import { IconButton, Kbd, Menu, ProgressRing, Tooltip, Wordmark } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
+import { tr } from '../../i18n'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { syncEngine } from '../../sync/SyncEngine'
@@ -102,7 +103,7 @@ export function Sidebar({ ready, inert }: { ready: boolean; inert?: boolean }) {
       }}
     >
       <div className={s.brandRow}>
-        <button type="button" className={s.brandLink} onClick={() => go('/today')} aria-label="Mnemox 首页">
+        <button type="button" className={s.brandLink} onClick={() => go('/today')} aria-label={tr('启问首页')}>
           <Wordmark compact={collapsed} />
         </button>
         <span className={`${s.brandToggle} ${s.desktopOnly}`}>

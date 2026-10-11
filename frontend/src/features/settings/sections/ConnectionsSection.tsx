@@ -108,7 +108,7 @@ function Connection({ app, options }: { app: ConnectedApp; options: number[] }) 
         onOpenChange={setConfirming}
         tone="danger"
         title={`断开 ${app.client.name}？`}
-        description="断开后，它立即无法再读取或同步你的 Mnemox。需要时可以在它那里重新连接。"
+        description="断开后，它立即无法再读取或同步你的启问。需要时可以在它那里重新连接。"
         confirmLabel="断开"
         onConfirm={disconnect}
       />
@@ -117,7 +117,7 @@ function Connection({ app, options }: { app: ConnectedApp; options: number[] }) 
 }
 
 const memorySourceLabel = (source: ExternalChatMemorySource) =>
-  source === 'internal' ? '由 Mnemox 提炼' : '由 ChatGPT 提供'
+  source === 'internal' ? '由启问提炼' : '由 ChatGPT 提供'
 
 /** Keep selection at the last confirmed server value, including while saving. */
 function MemorySourceSettings({ userId }: { userId: number }) {
@@ -175,14 +175,14 @@ function MemorySourceSettings({ userId }: { userId: number }) {
         options={[
           {
             value: 'internal',
-            title: '由 Mnemox 提炼',
-            description: '默认方式。Mnemox 使用你配置的 AI 提炼记忆，可能产生模型费用；未配置可用 AI 时按规则处理。',
+            title: '由启问提炼',
+            description: '默认方式。启问使用你配置的 AI 提炼记忆，可能产生模型费用；未配置可用 AI 时按规则处理。',
             disabled: save.isPending,
           },
           {
             value: 'mcp',
             title: '由 ChatGPT 提供',
-            description: 'ChatGPT 需通过 MCP 提交结构化学习摘要（checkpoint）。Mnemox 仅校验并保存待确认记忆，不调用自己的模型；未提交摘要时不会自动回退到内部提炼。',
+            description: 'ChatGPT 需通过 MCP 提交结构化学习摘要（checkpoint）。启问仅校验并保存待确认记忆，不调用自己的模型；未提交摘要时不会自动回退到内部提炼。',
             disabled: save.isPending,
           },
         ]}
@@ -219,7 +219,7 @@ export function ConnectionsSection() {
     if (grants.error instanceof ApiRequestError && grants.error.status === 404) {
       return (
         <Group>
-          <Notice tone="ink" title="这台 Mnemox 还没开启应用连接">
+          <Notice tone="ink" title="这台启问还没开启应用连接">
             需要在服务端开启 MCP，并配置对外访问地址（PUBLIC_BASE_URL），ChatGPT 才能连接。
           </Notice>
         </Group>
@@ -246,7 +246,7 @@ export function ConnectionsSection() {
           <Empty
             align="start"
             title="还没有连接任何应用"
-            body="在 ChatGPT 里连接 Mnemox 后，会出现在这里。你可以随时断开，或者调整多久不用就自动断开。"
+            body="在 ChatGPT 里连接启问后，会出现在这里。你可以随时断开，或者调整多久不用就自动断开。"
           />
         ) : (
           <Rows>

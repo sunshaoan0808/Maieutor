@@ -229,7 +229,7 @@ async def _upsert_today_demo_plan(db: AsyncSession, user_id: int, task_ids: list
     today = date.today().isoformat()
     content = f"""# {today} 学习计划
 
-> Demo 引导：今天不需要切换什么“模式”，直接按学习流程走，Mnemox 会在对话、计划和复盘中自然使用苏格拉底追问与费曼复述。
+> Demo 引导：今天不需要切换什么“模式”，直接按学习流程走，启问 会在对话、计划和复盘中自然使用苏格拉底追问与费曼复述。
 
 ## 今日最小闭环
 - [ ] 📚 阅读 Demo 资料：主动学习与记忆方法速览
@@ -377,7 +377,7 @@ async def seed_demo_workspace(
 每天学习结束后，不要只写“今天学了 X”。更有效的方式是：假设你要讲给一个完全没学过的人，用 3-5 句话复述。讲不顺的地方，就是明天的最小补缺口。
 
 ## 3. 苏格拉底式追问：让问题推动理解
-当你问 AI“这是什么”时，Mnemox 不应该只给结论，还应该适度追问：你目前怎么理解？这个概念和上一个概念有什么关系？如果换一个例子还成立吗？这些追问会帮助你暴露模糊点。
+当你问 AI“这是什么”时，启问 不应该只给结论，还应该适度追问：你目前怎么理解？这个概念和上一个概念有什么关系？如果换一个例子还成立吗？这些追问会帮助你暴露模糊点。
 
 ## 4. 间隔复习与主动回忆
 复习不是重读，而是先尝试回忆，再看答案校准。错题、Anki 卡片和复习任务都服务于同一个目标：在遗忘发生前，用最小成本把知识重新激活。
@@ -422,7 +422,7 @@ async def seed_demo_workspace(
     db.add(conversation)
     await db.flush()
     db.add_all([
-        ChatMessage(conversation_id=conversation.id, role="user", content="我刚开始用 Mnemox，应该怎么体验主动学习闭环？"),
+        ChatMessage(conversation_id=conversation.id, role="user", content="我刚开始用 启问，应该怎么体验主动学习闭环？"),
         ChatMessage(
             conversation_id=conversation.id,
             role="assistant",
@@ -543,14 +543,14 @@ async def seed_demo_workspace(
     created["anki_cards"] += 2
 
     memories = [
-        UserMemory(user_id=user_id, memory_key="demo_learning_goal", memory_value="正在体验 Mnemox 的主动学习闭环：资料、计划、番茄钟、复盘、复习。", category="goal", confidence=0.9, memory_type="semantic", last_seen_at=now),
+        UserMemory(user_id=user_id, memory_key="demo_learning_goal", memory_value="正在体验 启问 的主动学习闭环：资料、计划、番茄钟、复盘、复习。", category="goal", confidence=0.9, memory_type="semantic", last_seen_at=now),
         UserMemory(user_id=user_id, memory_key="demo_preferred_coaching", memory_value="希望苏格拉底式追问自然融入普通对话，而不是作为孤立模式切换。", category="style", confidence=0.95, memory_type="semantic", last_seen_at=now, is_locked=1),
         UserMemory(user_id=user_id, memory_key=_DEMO_MARKER_KEY, memory_value=now.isoformat(), category="system", confidence=1.0, status="ignored", memory_type="semantic", last_seen_at=now, is_locked=1),
     ]
     db.add_all(memories)
     created["memories"] += len(memories)
 
-    db.add(MotivationQuote(user_id=user_id, content="把讲不顺的地方留下来，它就是明天最好的学习入口。", author="Mnemox Demo", source_type="preset"))
+    db.add(MotivationQuote(user_id=user_id, content="把讲不顺的地方留下来，它就是明天最好的学习入口。", author="启问 Demo", source_type="preset"))
     created["quotes"] += 1
 
     events = [
@@ -586,7 +586,7 @@ async def seed_demo_workspace(
 async def get_version(_current_user: User = Depends(get_current_user)):
     """返回当前应用版本"""
     return VersionInfoOut(
-        app_name="Mnemox",
+        app_name="启问",
         current_version=settings.APP_VERSION,
         checked_at=_now_iso(),
     )
@@ -639,7 +639,7 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
     has_update = _is_newer(latest_version, settings.APP_VERSION)
     if has_update:
         await record_notification(
-            db, int(current_user.id), kind="app_update", title=f"Mnemox v{latest_version[:40]} 已发布",
+            db, int(current_user.id), kind="app_update", title=f"启问 v{latest_version[:40]} 已发布",
             body="可以在「设置 · 系统与更新」中查看更新说明并安装。", action_label="查看",
             dedupe_key=f"app_update:{latest_version[:60]}",
         )

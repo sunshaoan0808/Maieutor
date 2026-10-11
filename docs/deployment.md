@@ -1,6 +1,6 @@
 # 公网部署：Caddy + Docker Compose
 
-本文记录当前 Mnemox 的单机公网部署方式。它以 Caddy 统一处理 HTTPS，应用本身只加入 Caddy 已使用的 Docker `web` 网络；PostgreSQL、后端和持久化卷都不发布到公网。
+本文记录当前 启问 的单机公网部署方式。它以 Caddy 统一处理 HTTPS，应用本身只加入 Caddy 已使用的 Docker `web` 网络；PostgreSQL、后端和持久化卷都不发布到公网。
 
 ## 前提
 

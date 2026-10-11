@@ -53,7 +53,7 @@ export function OnboardingDialog() {
       onOpenChange={setOpen}
       width={44}
       title={<span className="mx-serif">先跑通一个学习闭环</span>}
-      description="Mnemox 不是一个聊天框。它把资料、计划、专注和复盘连起来，每条建议都能追溯到你自己的学习记录。"
+      description="启问不是一个聊天框。它把资料、计划、专注和复盘连起来，每条建议都能追溯到你自己的学习记录。"
     >
       <ol className={s.loop} role="list">
         {LOOP.map((step, i) => (

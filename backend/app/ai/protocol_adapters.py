@@ -113,7 +113,7 @@ class ResponsesAdapter(OpenAIProvider):
         return True
 
     def supports_structured_output(self) -> bool:
-        # Mnemox currently keeps strict schema extraction on Chat Completions.
+        # Maieutor currently keeps strict schema extraction on Chat Completions.
         # Responses structured output can be added independently later.
         return False
 

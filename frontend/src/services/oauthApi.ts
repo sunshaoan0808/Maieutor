@@ -64,7 +64,7 @@ export function leaveFor(target: string): void {
   window.location.assign(target)
 }
 
-/** Only leave Mnemox for an https address (http only for a local client), never e.g. javascript:. */
+/** Only leave Maieutor for an https address (http only for a local client), never e.g. javascript:. */
 export function safeRedirectTarget(value: string): string | null {
   try {
     const url = new URL(value)

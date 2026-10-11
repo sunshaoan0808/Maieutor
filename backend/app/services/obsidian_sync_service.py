@@ -73,7 +73,7 @@ def validate_vault_path(vault_path: str, *, local_request: bool = True) -> Path:
     elif settings.ENVIRONMENT.lower() in {"prod", "production"}:
         raise VaultPathError("生产环境需先配置 OBSIDIAN_VAULT_ROOT 才能使用 vault 同步")
     elif not local_request:
-        raise VaultPathError("未配置 OBSIDIAN_VAULT_ROOT 时，只能在运行 Mnemox 的这台电脑上同步 vault")
+        raise VaultPathError("未配置 OBSIDIAN_VAULT_ROOT 时，只能在运行 启问 的这台电脑上同步 vault")
 
     if not path.is_dir():
         raise VaultPathError("vault 路径不存在或不是目录")

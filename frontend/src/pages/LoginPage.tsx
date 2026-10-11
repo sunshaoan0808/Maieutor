@@ -5,7 +5,7 @@ import { UserOutlined, LockOutlined, MailOutlined, ThunderboltOutlined, ReadOutl
 import { useAuthStore } from '../stores/authStore'
 import { register } from '../services/authApi'
 import { clearSavedLogin, getSavedLogin, isDesktopAuthAvailable } from '../services/desktopAuth'
-import { MnemoxLogo } from '../components/MnemoxLogo'
+import { MaieutorLogo } from '../components/MaieutorLogo'
 
 export function LoginPage() {
   const navigate = useNavigate()
@@ -272,10 +272,10 @@ export function LoginPage() {
       }}>
         <div style={{ maxWidth: 480 }}>
           <div style={{ marginBottom: 32 }}>
-            <MnemoxLogo size={64} />
+            <MaieutorLogo size={64} />
           </div>
           <h1 style={{ fontSize: 48, fontWeight: 700, marginBottom: 16, fontFamily: 'Space Grotesk', letterSpacing: 0, background: 'linear-gradient(to right, #fff, var(--text-secondary))', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-            Mnemox
+            Maieutor
           </h1>
           <p style={{ fontSize: 18, color: 'var(--text-secondary)', marginBottom: 48, lineHeight: 1.6 }}>
             你的 AI 学习记忆教练。连接资料、计划、复盘与长期记忆。

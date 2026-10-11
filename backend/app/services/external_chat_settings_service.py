@@ -5,8 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.external_chat import ExternalChatSettings
 from app.utils.mutation_lock import lock_user_mutation
 
-# internal: Mnemox's own configured AI runs bounded memory extraction on synced chats (like native chat).
-# mcp: ChatGPT distils a checkpoint and Mnemox only validates and stages it, with no model calls.
+# internal: Maieutor's own configured AI runs bounded memory extraction on synced chats (like native chat).
+# mcp: ChatGPT distils a checkpoint and Maieutor only validates and stages it, with no model calls.
 MEMORY_SOURCES = ("internal", "mcp")
 DEFAULT_MEMORY_SOURCE = "internal"
 

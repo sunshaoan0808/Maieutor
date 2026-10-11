@@ -546,7 +546,7 @@ function SystemSettings() {
       )}
       <Divider style={{ margin: '12px 0' }} />
       <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
-        版本：Mnemox v{currentVersion} · 数据存储于本地
+        版本：启问 v{currentVersion} · 数据存储于本地
       </div>
       <Button type="primary" size="small" onClick={save}>保存设置</Button>
     </div>
@@ -635,7 +635,7 @@ function AgentSettings() {
   return (
     <div style={{ padding: '8px 0' }}>
       <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)', marginBottom: 10 }}>AI 学习教练提醒</div>
-      {row('页面内提醒', '仅在 Mnemox 打开时检查学习状态并显示建议',
+      {row('页面内提醒', '仅在启问打开时检查学习状态并显示建议',
         <Switch size="small" checked={interventionEnabled} onChange={setInterventionEnabled} />
       )}
       {interventionEnabled && row('检查间隔', '当前页面每隔多少分钟检查一次（默认30分钟）',
@@ -662,7 +662,7 @@ function AgentSettings() {
               onChange={(proactive_enabled) => updateCoachPref({ proactive_enabled })}
             />
           )}
-          {row('桌面主动通知', desktopCoachAvailable ? '开启后仍受免打扰与冷却限制' : '仅 Mnemox 桌面版可用',
+          {row('桌面主动通知', desktopCoachAvailable ? '开启后仍受免打扰与冷却限制' : '仅启问桌面版可用',
             <Switch
               size="small"
               disabled={!desktopCoachAvailable}

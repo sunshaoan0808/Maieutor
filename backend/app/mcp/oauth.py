@@ -1,6 +1,6 @@
 """OAuth wiring for the MCP endpoint: public URLs, discovery documents, the 401 challenge, mounting.
 
-OAuth is on when MCP is enabled and PUBLIC_BASE_URL names the origin clients reach Mnemox at.
+OAuth is on when MCP is enabled and PUBLIC_BASE_URL names the origin clients reach Maieutor at.
 """
 from dataclasses import dataclass
 from datetime import timedelta
@@ -66,7 +66,7 @@ def protected_resource_metadata(urls: OAuthUrls) -> dict:
         "authorization_servers": [urls.issuer],
         "scopes_supported": list(SUPPORTED_SCOPES),
         "bearer_methods_supported": ["header"],
-        "resource_name": "Mnemox",
+        "resource_name": "Maieutor (启问)",
     }
 
 

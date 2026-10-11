@@ -147,7 +147,7 @@ class AIProvider(ABC):
         return True
 
     def supports_tool_calling(self) -> bool:
-        """Whether Mnemox has a native tool-calling loop for this adapter."""
+        """Whether Maieutor has a native tool-calling loop for this adapter."""
         return False
 
     def supports_native_web_search(self) -> bool:

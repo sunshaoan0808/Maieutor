@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from '../../ui'
+import { tr } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import {
   evaluateCoach,
@@ -286,7 +287,7 @@ export function useUpdateCheck(authenticated: boolean) {
       // The server put the release in the bell; only the system notification the user granted still fires.
       refreshNotifications(qc)
       if (localStorage.getItem('sys_notif') !== 'false' && 'Notification' in window && Notification.permission === 'granted') {
-        const n = new Notification('Mnemox 发现新版本', { body: `v${result.latest_version} 已发布，可在系统设置中更新。` })
+        const n = new Notification(tr('启问发现新版本'), { body: `v${result.latest_version} 已发布，可在系统设置中更新。` })
         n.onclick = () => window.focus()
       }
     }

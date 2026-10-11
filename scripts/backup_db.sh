@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Daily Mnemox DB backup. Do not delete anything if the new dump fails.
+# Daily Maieutor DB backup. Do not delete anything if the new dump fails.
 # Usage: MNEMOX_BACKUP_DIR=/absolute/path MNEMOX_BACKUP_KEEP=14 ./scripts/backup_db.sh
 set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

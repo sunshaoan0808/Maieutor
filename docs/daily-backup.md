@@ -18,7 +18,7 @@ Do **not** place secrets in the units or commit them to Git.
 `/etc/systemd/system/mnemox-db-backup.service`:
 ```ini
 [Unit]
-Description=Mnemox daily PostgreSQL backup
+Description=Maieutor daily PostgreSQL backup
 Requires=docker.service
 After=docker.service
 [Service]
@@ -32,7 +32,7 @@ ExecStart=/usr/bin/bash /home/cloudcli/projects/mnemox/scripts/backup_db.sh
 `/etc/systemd/system/mnemox-db-backup.timer`:
 ```ini
 [Unit]
-Description=Run Mnemox database backups daily
+Description=Run Maieutor database backups daily
 [Timer]
 OnCalendar=*-*-* 03:00:00
 Persistent=true

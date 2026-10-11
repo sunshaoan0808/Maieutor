@@ -715,7 +715,7 @@ export function AISettingsDrawer({ open, onClose }: AISettingsDrawerProps) {
     setTestingSearch(true)
     try {
       const result = await testSearchSettings({
-        query: 'Mnemox AI search test',
+        query: 'Maieutor AI search test',
         tavily_api_key: searchEdit.tavily_api_key.trim() || undefined,
       })
       if (result.success) {

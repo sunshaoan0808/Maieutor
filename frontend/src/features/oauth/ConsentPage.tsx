@@ -10,7 +10,7 @@ import { lifetimeLabel, scopeText } from './oauthText'
 import s from './consent.module.css'
 
 /**
- * OAuth consent: an MCP client such as ChatGPT asks to connect to this Mnemox account.
+ * OAuth consent: an MCP client such as ChatGPT asks to connect to this Maieutor account.
  * Nothing is approved without an explicit click; the backend only shows the request to the
  * browser that opened the authorize URL.
  */
@@ -62,8 +62,8 @@ export function ConsentPage() {
     body = (
       <section className={s.state} aria-live="polite">
         <h1 className={s.title}>这个授权请求已经失效</h1>
-        <p className={s.lead}>回到 ChatGPT 重新连接 Mnemox。授权链接 10 分钟内有效，并且只能在发起它的浏览器里打开。</p>
-        <Link className={s.textLink} to="/today">回到 Mnemox</Link>
+        <p className={s.lead}>回到 ChatGPT 重新连接启问。授权链接 10 分钟内有效，并且只能在发起它的浏览器里打开。</p>
+        <Link className={s.textLink} to="/today">回到启问</Link>
       </section>
     )
   } else if (request.isPending) {
@@ -94,13 +94,13 @@ export function ConsentPage() {
       <>
         <header className={s.head}>
           <p className={s.kicker}>授权连接</p>
-          <h1 className={s.title} id="consent-title">{`${data.client.name} 想连接你的 Mnemox`}</h1>
+          <h1 className={s.title} id="consent-title">{`${data.client.name} 想连接你的启问`}</h1>
           <p className={s.sub}>{`来自 ${data.client.host ?? data.client.id}`}</p>
         </header>
 
         <div className={s.sheet}>
           <div className={s.block}>
-            <span className={s.label}>Mnemox 账号</span>
+            <span className={s.label}>启问账号</span>
             <div className={s.account}>
               <strong className={s.username}>{data.account.username}</strong>
               <Button size="sm" variant="ghost" onClick={() => logout()} disabled={deciding !== null}>

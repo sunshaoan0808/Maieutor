@@ -43,9 +43,9 @@ _EVIDENCE_SCAN_MESSAGES = 4000
 _MAX_REPORTED_DROPS = 10
 _KEY_RE = re.compile(r"[^a-z0-9]+")
 
-NOT_SYNCED = "Mnemox has no stored turns for this chat, so nothing was saved. Call sync_conversation with its turns first."
+NOT_SYNCED = "Maieutor has no stored turns for this chat, so nothing was saved. Call sync_conversation with its turns first."
 MEMORY_IS_INTERNAL = (
-    "The user lets Mnemox's own AI distil memory for synced chats, so this checkpoint was not used. "
+    "The user lets Maieutor's own AI distil memory for synced chats, so this checkpoint was not used. "
     "Do not send checkpoints."
 )
 NOTHING_USABLE = "The checkpoint had nothing usable, so nothing was saved. Do not retry it in this reply."
@@ -211,7 +211,7 @@ async def _verify_evidence(
 def _applied_message(staged: int, reviews: int, dropped: list[dict], ignored: int) -> str:
     parts = [
         "Saved. "
-        + (f"{staged} memory candidate(s) now wait for the user to confirm on Mnemox's Memory page. " if staged else "")
+        + (f"{staged} memory candidate(s) now wait for the user to confirm on Maieutor's Memory page. " if staged else "")
         + (f"{reviews} review item(s) were scheduled. " if reviews else "")
     ]
     if dropped:

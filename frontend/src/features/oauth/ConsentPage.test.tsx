@@ -75,11 +75,11 @@ it('shows who asks, for which account and what it may do, without approving anyt
   api.getConsentRequest.mockResolvedValue(REQUEST)
   await render()
   const text = host.textContent ?? ''
-  expect(text).toContain('ChatGPT 想连接你的 Mnemox')
+  expect(text).toContain('ChatGPT 想连接你的启问')
   expect(text).toContain('来自 chatgpt.com')
   expect(text).toContain('alice')
   expect(text).toContain('读取你的学习资料、笔记、记忆和学习状态')
-  expect(text).toContain('把聊天同步到 Mnemox')
+  expect(text).toContain('把聊天同步到启问')
   expect(text).toContain('允许后会回到 chatgpt.com')
   expect(option('30 天').getAttribute('aria-checked')).toBe('true')
   expect(api.getConsentRequest).toHaveBeenCalledWith('req-1')

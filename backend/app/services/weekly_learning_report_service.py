@@ -222,7 +222,7 @@ def _build_markdown(
     sources: list[dict[str, Any]],
 ) -> str:
     lines = [
-        f"# Mnemox 周度知识巩固 · {week_start}",
+        f"# 启问 周度知识巩固 · {week_start}",
         "",
         f"> 范围：{week_start} 至 {week_end}（{time_zone}，结束日期不含）",
         f"> 草案键：`{draft_key}`",
@@ -252,7 +252,7 @@ def _build_markdown(
         lines.append("- 本周暂未扫描到笔记、已完成复习或错题线索。")
     for source in sources:
         ownership = {
-            "mnemox": "Mnemox",
+            "mnemox": "Maieutor",
             "obsidian_read_only": "Obsidian 只读来源",
             "obsidian_conflict": "Obsidian 冲突来源（只读）",
         }.get(str(source.get("ownership")), "只读来源")
@@ -263,7 +263,7 @@ def _build_markdown(
         )
         if source.get("excerpt"):
             lines.append(f"  - 摘录：{_markdown_text(source['excerpt'], 180)}")
-    lines.extend(["", "---", "由 Mnemox 生成的可复制草案；原始来源未被修改。", ""])
+    lines.extend(["", "---", "由 启问 生成的可复制草案；原始来源未被修改。", ""])
     return "\n".join(lines)
 
 

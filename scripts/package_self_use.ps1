@@ -15,7 +15,7 @@ if (-not $OutputDir) {
 }
 
 $ReleaseRoot = New-Item -ItemType Directory -Force -Path $OutputDir
-$PackageName = "Mnemox-local-{0}" -f (Get-Date -Format "yyyyMMdd-HHmmss")
+$PackageName = "Maieutor-local-{0}" -f (Get-Date -Format "yyyyMMdd-HHmmss")
 $Staging = Join-Path $ReleaseRoot.FullName $PackageName
 $ZipPath = Join-Path $ReleaseRoot.FullName "$PackageName.zip"
 
@@ -84,7 +84,7 @@ $StartScript = @'
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 
-set "APP_NAME=Mnemox"
+set "APP_NAME=Maieutor"
 set "ROOT=%~dp0"
 set "BACKEND_DIR=%ROOT%backend"
 set "VENV_DIR=%ROOT%.venv"
@@ -95,7 +95,7 @@ set "URL=http://127.0.0.1:%PORT%"
 cd /d "%ROOT%"
 
 echo ====================================
-echo        Mnemox 本地软件版
+echo        启问 本地软件版
 echo ====================================
 echo.
 
@@ -140,7 +140,7 @@ if not exist "%BACKEND_DIR%\.env" (
 
 if not exist "%ROOT%data" mkdir "%ROOT%data" >nul 2>nul
 
-echo [4/4] 启动 Mnemox...
+echo [4/4] 启动 启问...
 call :kill_port %PORT%
 start "%APP_NAME%-Backend" cmd /k "cd /d ""%BACKEND_DIR%"" && call ""%VENV_DIR%\Scripts\activate.bat"" && python -m uvicorn app.main:app --host 127.0.0.1 --port %PORT%"
 
@@ -158,14 +158,14 @@ for /L %%i in (1,1,45) do (
 )
 
 if "%READY%"=="0" (
-    echo [WARN] 服务没有在 45 秒内通过健康检查，请查看 Mnemox-Backend 窗口。
+    echo [WARN] 服务没有在 45 秒内通过健康检查，请查看 启问-Backend 窗口。
 ) else (
     echo [OK] 已启动: %URL%
     start "" "%URL%"
 )
 
 echo.
-echo 关闭方式：运行 stop_mnemox.bat，或关闭 Mnemox-Backend 窗口。
+echo 关闭方式：运行 stop_mnemox.bat，或关闭 启问-Backend 窗口。
 echo.
 pause
 exit /b 0
@@ -207,7 +207,7 @@ $StopScript = @'
 setlocal EnableExtensions
 chcp 65001 >nul
 
-echo 正在停止 Mnemox...
+echo 正在停止 启问...
 for /f "tokens=5" %%p in ('netstat -ano ^| findstr ":8000 " ^| findstr "LISTENING"') do (
     echo 关闭 PID %%p ...
     taskkill /PID %%p /F >nul 2>nul
@@ -218,13 +218,13 @@ pause
 Write-Utf8NoBom -Path (Join-Path $Staging "stop_mnemox.bat") -Content $StopScript
 
 $Readme = @'
-# Mnemox 本地软件包
+# 启问 本地软件包
 
 双击 `start_mnemox.bat` 启动。首次运行会创建 `.venv` 并安装后端依赖，之后会直接打开 `http://127.0.0.1:8000`。
 
 数据默认保存在 `data/study.db`，配置保存在 `backend/.env`。需要 AI 功能时，可以在应用设置页里填写模型提供商和 API Key。
 
-关闭时运行 `stop_mnemox.bat`，或直接关闭 `Mnemox-Backend` 窗口。
+关闭时运行 `stop_mnemox.bat`，或直接关闭 `启问-Backend` 窗口。
 '@
 Write-Utf8NoBom -Path (Join-Path $Staging "README.md") -Content $Readme
 

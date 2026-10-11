@@ -546,7 +546,7 @@ class TokenTests(OAuthCase):
             lapsed = await self.refresh(http, tokens["refresh_token"])
             listed = (await http.get("/api/oauth/grants", headers=self.login(1))).json()["grants"]
         self.assertEqual(lapsed.json()["error"], "invalid_grant")
-        self.assertIn("link Mnemox again", lapsed.json()["error_description"])
+        self.assertIn("link Maieutor again", lapsed.json()["error_description"])
         self.assertEqual(listed, [])
 
     async def test_a_refresh_can_narrow_scopes_but_never_widen_them(self):

@@ -1,4 +1,4 @@
-"""Local Agent/Coach smoke test against a running Mnemox backend.
+"""Local Agent/Coach smoke test against a running Maieutor backend.
 
 Usage:
     python scripts/agent_coach_smoke.py
@@ -40,7 +40,7 @@ def _brief_summary(brief: dict[str, Any]) -> str:
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Local Agent/Coach smoke test against a running Mnemox backend.")
+    parser = argparse.ArgumentParser(description="Local Agent/Coach smoke test against a running Maieutor backend.")
     parser.add_argument("--eval-cases", action="store_true", help="Run expanded goal-memory HTTP smoke probes.")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="Backend base URL.")
     parser.add_argument("--username", default=DEFAULT_USERNAME, help="Smoke test username.")

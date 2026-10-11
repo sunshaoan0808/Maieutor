@@ -6,6 +6,7 @@ import { TooltipProvider } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import type { UserInfo } from '../../services/authApi'
 import { LoginPage } from './LoginPage'
+import { useLocaleStore } from '../../i18n'
 
 let root: Root
 let host: HTMLDivElement
@@ -40,6 +41,28 @@ async function landAfterLogin(entry: string | { pathname: string; search?: strin
   ))
   return host.textContent
 }
+
+it('shows the new Maieutor brand and learning slogan on login in both languages', async () => {
+  useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: false })
+  useLocaleStore.getState().setLocale('zh-CN')
+  try {
+    await act(async () => root.render(
+      <TooltipProvider>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes><Route path="/login" element={<LoginPage />} /></Routes>
+        </MemoryRouter>
+      </TooltipProvider>,
+    ))
+    expect(host.textContent).toContain('启问')
+    expect(host.textContent).toContain('不替你学')
+    expect(host.textContent).not.toContain('Mnemox')
+    await act(async () => useLocaleStore.getState().setLocale('en-US'))
+    expect(host.textContent).toContain('Maieutor')
+    expect(host.textContent).toContain('Learn how to learn')
+  } finally {
+    useLocaleStore.getState().setLocale('zh-CN')
+  }
+})
 
 it('returns to the page in ?next= after a full-page redirect to login', async () => {
   expect(await landAfterLogin(`/login?next=${encodeURIComponent('/oauth/consent?request=abc')}`)).toBe('consent page')

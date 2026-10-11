@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a Mnemox release candidate without publishing it.
+"""Validate a Maieutor release candidate without publishing it.
 
 The normal mode checks application-version consistency and is safe to run on
 every commit.  ``--release`` additionally verifies the public update manifest
@@ -85,7 +85,7 @@ def validate_release_metadata(version: str) -> dict[str, str]:
     manifest_path = ROOT / "release-manifest/latest.json"
     manifest = _read_json(manifest_path)
     expected_tag = f"v{version}"
-    installer_name = f"Mnemox-Setup-{version}.exe"
+    installer_name = f"Maieutor-Setup-{version}.exe"
     errors: list[str] = []
     if manifest.get("latest_version") != version:
         errors.append(f"latest_version={manifest.get('latest_version')!r}")
@@ -120,7 +120,7 @@ def _latest_yml_value(text: str, key: str) -> str:
 
 def validate_artifacts(version: str, directory: Path) -> dict[str, str | int]:
     artifact_dir = directory.resolve()
-    installer_name = f"Mnemox-Setup-{version}.exe"
+    installer_name = f"Maieutor-Setup-{version}.exe"
     installer = artifact_dir / installer_name
     blockmap = artifact_dir / f"{installer_name}.blockmap"
     latest_yml = artifact_dir / "latest.yml"

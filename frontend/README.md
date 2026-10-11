@@ -1,6 +1,6 @@
-# Mnemox Frontend
+# Maieutor Frontend
 
-Mnemox 前端是一个基于 React + TypeScript + Vite 的 AI 学习教练界面。它连接 FastAPI 后端，提供 AI 对话、资料管理、番茄钟、错题复习、目标计划、笔记、学习画像、EDA 报告、主动干预、Agent 建议和 Anki 风格记忆卡等功能。
+启问 前端是一个基于 React + TypeScript + Vite 的 AI 学习教练界面。它连接 FastAPI 后端，提供 AI 对话、资料管理、番茄钟、错题复习、目标计划、笔记、学习画像、EDA 报告、主动干预、Agent 建议和 Anki 风格记忆卡等功能。
 
 ## 技术栈
 
@@ -142,7 +142,7 @@ frontend/
 
 当前 UI 以 Ant Design 为基础，并通过全局 CSS、主题 token、布局组件和局部自定义样式增强视觉表现。
 
-外层目录 `../aether-ref` 是 Android Compose 项目 Aether 的参考代码，主要用于观察它的视觉风格、信息层级、动效节奏和组件细节；它不是 Mnemox 前端源码的一部分。后续如果继续模仿 Aether，建议先提炼设计原则，再映射到 Web 组件：
+外层目录 `../aether-ref` 是 Android Compose 项目 Aether 的参考代码，主要用于观察它的视觉风格、信息层级、动效节奏和组件细节；它不是 启问 前端源码的一部分。后续如果继续模仿 Aether，建议先提炼设计原则，再映射到 Web 组件：
 
 - 更清晰的主工作区与辅助侧栏层级
 - 更轻的边框和阴影，减少默认后台管理感

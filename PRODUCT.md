@@ -1,4 +1,4 @@
-# Product
+# 启问 · Maieutor | Product
 
 ## Register
 
@@ -6,11 +6,11 @@ product
 
 ## Users
 
-Mnemox is for learners and self-managers who move continuously between source materials, goals, notes, review, focused work, and reflection. They use the product while studying, planning the next session, recovering from stalled progress, or asking the Agent to make sense of scattered evidence.
+Maieutor is for learners and self-managers who move continuously between source materials, goals, notes, review, focused work, and reflection. They use the product while studying, planning the next session, recovering from stalled progress, or asking the Agent to make sense of scattered evidence.
 
 ## Product Purpose
 
-Mnemox helps the Agent organize the next learning step from traceable evidence instead of acting like a generic chat assistant. Success means the user can see the current goal, the evidence behind recommendations, what will be written only after confirmation, and which memories or preferences are shaping the Agent's behavior.
+Maieutor helps the Agent organize the next learning step from traceable evidence instead of acting like a generic chat assistant. Success means the user can see the current goal, the evidence behind recommendations, what will be written only after confirmation, and which memories or preferences are shaping the Agent's behavior.
 
 ## Brand Personality
 

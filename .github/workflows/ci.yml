@@ -205,7 +205,7 @@ jobs:
         run: |
           python -m pip install pip-audit
           # ChromaDB has no fixed release for these server-side findings yet.
-          # Mnemox uses PersistentClient only; see docs/security.md.
+          # Maieutor uses PersistentClient only; see docs/security.md.
           python -m pip_audit -r requirements.txt --strict \
             --ignore-vuln PYSEC-2026-311 \
             --ignore-vuln CVE-2026-45830 \
@@ -350,7 +350,7 @@ jobs:
       - name: Run browser acceptance
         shell: bash
         run: |
-          npm run dev -- --host 127.0.0.1 > "$RUNNER_TEMP/mnemox-vite.log" 2>&1 &
+          npm run dev -- --host 127.0.0.1 > "$RUNNER_TEMP/maieutor-vite.log" 2>&1 &
           vite_pid=$!
           cleanup() {
             kill "$vite_pid" 2>/dev/null || true
@@ -374,7 +374,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             frontend/output/playwright
-            ${{ runner.temp }}/mnemox-vite.log
+            ${{ runner.temp }}/maieutor-vite.log
 
   desktop-windows:
     name: Desktop / Windows / Node 20 smoke

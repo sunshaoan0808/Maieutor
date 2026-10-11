@@ -55,7 +55,7 @@ describe('theme-init.js', () => {
     expect(root.getAttribute('data-theme')).toBe('warm')
     expect(root.style.colorScheme).toBe('light')
     expect(root.lang).toBe('zh-CN')
-    expect(document.title).toBe('Mnemox · AI 学习教练')
+    expect(document.title).toBe('启问 · AI 学习教练')
   })
 
   it('applies the saved dark theme and English locale', () => {
@@ -69,7 +69,7 @@ describe('theme-init.js', () => {
     expect(root.getAttribute('data-theme')).toBe('dark')
     expect(root.style.colorScheme).toBe('dark')
     expect(root.lang).toBe('en-US')
-    expect(document.title).toBe('Mnemox · AI Learning Coach')
+    expect(document.title).toBe('Maieutor · AI Learning Coach')
   })
 
   it('follows the system preference only in system mode', () => {

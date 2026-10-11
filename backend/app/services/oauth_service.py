@@ -25,7 +25,7 @@ SCOPE_SYNC = "mnemox.sync"
 SUPPORTED_SCOPES = (SCOPE_READ, SCOPE_SYNC)
 SCOPE_DESCRIPTIONS = {
     SCOPE_READ: "读取你的学习资料、笔记、记忆和学习状态",
-    SCOPE_SYNC: "把 ChatGPT 聊天同步到 Mnemox，并按你的设置沉淀为待确认的学习记忆",
+    SCOPE_SYNC: "把 ChatGPT 聊天同步到 启问，并按你的设置沉淀为待确认的学习记忆",
 }
 LIFETIME_DAYS_OPTIONS = (7, 30, 90)
 DEFAULT_LIFETIME_DAYS = 30
@@ -100,7 +100,7 @@ def canonical_resource(value: str) -> str:
 
 
 def granted_scopes(requested: str | None) -> tuple[str, ...]:
-    """All supported scopes when none are named; names Mnemox does not know (offline_access, ...) are ignored."""
+    """All supported scopes when none are named; names Maieutor does not know (offline_access, ...) are ignored."""
     if requested is None or not requested.strip():
         return SUPPORTED_SCOPES
     names = set(requested.split())
@@ -145,7 +145,7 @@ async def check_authorization_request(
         raise reject("invalid_request", "PKCE with code_challenge_method=S256 is required")
     requested_resource = params.get("resource")
     if requested_resource is not None and canonical_resource(requested_resource) != canonical_resource(resource):
-        raise reject("invalid_target", "resource must be this Mnemox MCP server")
+        raise reject("invalid_target", "resource must be this Maieutor MCP server")
     scopes = granted_scopes(params.get("scope"))
     if not scopes:
         raise reject("invalid_scope", "None of the requested scopes is supported")
@@ -274,7 +274,7 @@ async def exchange_code(
     if resource is not None and canonical_resource(resource) != row.resource:
         raise OAuthError("invalid_target", "resource does not match the authorization request")
     if not await _active_user(db, row.user_id):
-        raise OAuthError("invalid_grant", "The Mnemox account is not active")
+        raise OAuthError("invalid_grant", "The Maieutor account is not active")
     claimed = await db.execute(
         update(OAuthAuthorization)
         .where(OAuthAuthorization.id == row.id, OAuthAuthorization.status == "approved")
@@ -315,7 +315,7 @@ async def refresh_tokens(
         raise OAuthError("invalid_grant", "Refresh token was already used; the connection was revoked")
     now = utc_now_db()
     if token.expires_at <= now:
-        raise OAuthError("invalid_grant", "The connection expired; link Mnemox again")
+        raise OAuthError("invalid_grant", "The connection expired; link Maieutor again")
     if resource is not None and canonical_resource(resource) != grant.resource:
         raise OAuthError("invalid_target", "resource does not match the connection")
     scopes = grant.scopes
@@ -325,7 +325,7 @@ async def refresh_tokens(
             raise OAuthError("invalid_scope", "A refresh cannot add scopes")
         scopes = " ".join(s for s in SUPPORTED_SCOPES if s in requested)
     if not await _active_user(db, grant.user_id):
-        raise OAuthError("invalid_grant", "The Mnemox account is not active")
+        raise OAuthError("invalid_grant", "The Maieutor account is not active")
     claimed = await db.execute(
         update(OAuthToken).where(OAuthToken.id == token.id, OAuthToken.used_at.is_(None))
         .values(used_at=now).execution_options(synchronize_session=False)

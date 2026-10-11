@@ -73,7 +73,7 @@ jobs:
         if: ${{ inputs.require_code_signature }}
         shell: pwsh
         run: |
-          $installer = Join-Path $PWD "release\desktop\Mnemox-Setup-$env:RELEASE_VERSION.exe"
+          $installer = Join-Path $PWD "release\desktop\Maieutor-Setup-$env:RELEASE_VERSION.exe"
           $signature = Get-AuthenticodeSignature $installer
           if ($signature.Status -ne "Valid") {
             throw "Installer signature is not valid: $($signature.Status) $($signature.StatusMessage)"
@@ -83,14 +83,14 @@ jobs:
       - name: Exercise silent NSIS installation layout
         shell: pwsh
         run: |
-          $installer = Join-Path $PWD "release\desktop\Mnemox-Setup-$env:RELEASE_VERSION.exe"
-          $installDir = Join-Path $env:RUNNER_TEMP "mnemox-install-smoke"
+          $installer = Join-Path $PWD "release\desktop\Maieutor-Setup-$env:RELEASE_VERSION.exe"
+          $installDir = Join-Path $env:RUNNER_TEMP "maieutor-install-smoke"
           $process = Start-Process -FilePath $installer -ArgumentList @("/S", "/D=$installDir") -Wait -PassThru
           if ($process.ExitCode -ne 0) {
             throw "Silent installer exited with $($process.ExitCode)"
           }
           $required = @(
-            (Join-Path $installDir "Mnemox.exe"),
+            (Join-Path $installDir "Maieutor.exe"),
             (Join-Path $installDir "resources\backend\mnemox-backend\mnemox-backend.exe"),
             (Join-Path $installDir "resources\frontend\dist\index.html")
           )
@@ -104,10 +104,10 @@ jobs:
       - name: Upload accepted installer assets
         uses: actions/upload-artifact@v4
         with:
-          name: mnemox-windows-${{ inputs.version }}
+          name: maieutor-windows-${{ inputs.version }}
           if-no-files-found: error
           retention-days: 14
           path: |
-            release/desktop/Mnemox-Setup-${{ inputs.version }}.exe
-            release/desktop/Mnemox-Setup-${{ inputs.version }}.exe.blockmap
+            release/desktop/Maieutor-Setup-${{ inputs.version }}.exe
+            release/desktop/Maieutor-Setup-${{ inputs.version }}.exe.blockmap
             release/desktop/latest.yml

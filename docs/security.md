@@ -1,6 +1,6 @@
 # 安全运行说明
 
-这份说明记录 Mnemox 当前上线边界与依赖例外，部署时应与
+这份说明记录 启问 当前上线边界与依赖例外，部署时应与
 [公网部署说明](deployment.md) 一起使用。
 
 ## 已启用的默认保护
@@ -26,7 +26,7 @@
 截至 2026-08-27，`pip-audit` 对当前最新 ChromaDB 仍报告
 `PYSEC-2026-311`、`CVE-2026-45830`、`CVE-2026-45831` 和
 `CVE-2026-45833`，没有可升级到的修复版本。它们影响 Chroma 的服务器/API
-攻击面；Mnemox 仅使用进程内的 `chromadb.PersistentClient`，不启动 Chroma
+攻击面；启问 仅使用进程内的 `chromadb.PersistentClient`，不启动 Chroma
 服务、不暴露 Chroma 端口，也不接收外部 Chroma API 请求。
 
 CI 会仅忽略这四个已记录的、当前不可修复的条目，其他 Python 依赖漏洞仍会

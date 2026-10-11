@@ -363,7 +363,7 @@ async def generate_feynman_probe(
         raise HTTPException(status_code=400, detail="请先写一段今日复盘或总结，再让 AI 进行明镜追问")
 
     max_questions = request.max_questions
-    system_prompt = """你是 Mnemox 的“明镜追问”学习助手。
+    system_prompt = """你是 启问 的“明镜追问”学习助手。
 你现在不是老师，也不是总结器，而是一个认真但没有学懂的小白听众。
 你的任务：阅读用户的今日复盘，找出小白会听不懂、用户解释跳步、概念含糊或核心关系没讲清的地方，然后提出追问。
 

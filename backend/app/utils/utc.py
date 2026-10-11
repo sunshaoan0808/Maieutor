@@ -1,6 +1,6 @@
 """Canonical UTC conversion helpers.
 
-Mnemox currently stores database timestamps as *naive UTC* for SQLite and
+Maieutor currently stores database timestamps as *naive UTC* for SQLite and
 PostgreSQL compatibility.  Naive inputs to this module are therefore always
 interpreted as UTC, never as the host machine's local time.  API/log
 boundaries should use RFC 3339 strings ending in ``Z``.

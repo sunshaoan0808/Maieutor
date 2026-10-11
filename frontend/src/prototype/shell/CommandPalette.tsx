@@ -94,7 +94,7 @@ export function CommandPalette({ open, onOpenChange, onToggleTheme, onNavigate }
           <div className={s.pFoot}>
             <span><ArrowUpDown size={12} />选择</span>
             <span><CornerDownLeft size={12} />打开</span>
-            <span style={{ marginLeft: 'auto' }}>Mnemox 命令面板</span>
+            <span style={{ marginLeft: 'auto' }}>启问命令面板</span>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

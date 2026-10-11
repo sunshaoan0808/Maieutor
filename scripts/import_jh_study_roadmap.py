@@ -1,4 +1,4 @@
-"""Idempotently install the user-approved JH-driven learning roadmap into Mnemox native models.
+"""Idempotently install the user-approved JH-driven learning roadmap into Maieutor native models.
 
 Run inside deployed backend container. Never manufactures mastery/evidence.
 """
@@ -28,12 +28,12 @@ PHASES = [
   ("多工具 Agent 与失败处理", "至少两个工具，处理工具超时、错误结果、重试及上下文更新。",5,"practice"),
   ("第一周验收：独立解释并重现", "无 AI 代写核心逻辑，演示多工具 Agent 并解释为何停止。",6,"summarize"),
  ]),
- ("P0-B｜LangGraph 与可靠 Agent", "掌握 StateGraph、条件路由、Checkpoint，和 Mnemox AgentKernel 作真实对照。", [
+ ("P0-B｜LangGraph 与可靠 Agent", "掌握 StateGraph、条件路由、Checkpoint，和 启问 AgentKernel 作真实对照。", [
   ("LangGraph State、Node、Edge", "构建最小状态图，理解与普通 LangChain 调用的差异。",7,"learn"),
   ("条件路由与 ToolNode", "按模型输出选择工具或终止；对照原生循环的执行轨迹。",8,"practice"),
   ("Checkpoint 与 Interrupt / Human-in-the-loop", "中断任务、等待用户确认、恢复；明确副作用工具的执行边界。",9,"practice"),
   ("Agent 幂等、重试、限时与故障恢复", "用真实故障演练，区分重试安全与重复副作用。",11,"practice"),
-  ("LangGraph vs Mnemox AgentKernel", "对照状态恢复、成本预算、SSE、Planner 回退；写出取舍理由。",13,"summarize"),
+  ("LangGraph vs 启问 AgentKernel", "对照状态恢复、成本预算、SSE、Planner 回退；写出取舍理由。",13,"summarize"),
  ]),
  ("P0-C｜RAG 检索与可复现评测", "从检索链路走向可解释的效果提升，而不是仅仅记指标公式。", [
   ("RAG 召回系统复盘", "Chunk、Embedding、BM25、Dense、Hybrid、RRF、Rerank、证据定位。",14,"review"),
@@ -134,7 +134,7 @@ async def main():
    daystr=(START+timedelta(days=day)).isoformat()
    found=await db.scalar(select(DailyPlan).where(DailyPlan.user_id==uid,DailyPlan.date==daystr))
    if found: continue
-   db.add(DailyPlan(user_id=uid,date=daystr,content=f"# AI Agent 学习路线 V1 · {daystr}\n\n**今天主题：{subject}**\n\n- [ ] {task}\n- [ ] 记录运行结果、真实错误及解决方式（不能只记录'看懂了'）\n- [ ] 不看笔记，用自己的话解释今天知识点，并给出一个反例\n\n## 费曼复盘\n今天最重要的概念是什么？为什么需要它？如果参数错误会发生什么？\n\n## 下一次复习\n根据实际练习、错题及 Mnemox 掌握度安排，不预设已学会。\n"))
+   db.add(DailyPlan(user_id=uid,date=daystr,content=f"# AI Agent 学习路线 V1 · {daystr}\n\n**今天主题：{subject}**\n\n- [ ] {task}\n- [ ] 记录运行结果、真实错误及解决方式（不能只记录'看懂了'）\n- [ ] 不看笔记，用自己的话解释今天知识点，并给出一个反例\n\n## 费曼复盘\n今天最重要的概念是什么？为什么需要它？如果参数错误会发生什么？\n\n## 下一次复习\n根据实际练习、错题及 启问 掌握度安排，不预设已学会。\n"))
    plans_created+=1
   await db.commit()
   print({"goal_id":goal.id,"new_phases":phases_created,"new_tasks":tasks_created,"concepts":len(names),"new_edges":edges_created,"new_daily_plans":plans_created,"p2_unscheduled":5,"user_id":uid})

@@ -386,7 +386,7 @@ async def lifespan(app: FastAPI):
 
 # 创建 FastAPI 应用
 app = FastAPI(
-    title="Mnemox API",
+    title="Maieutor API",
     description="AI 驱动的个性化学习教练 API",
     version=settings.APP_VERSION,
     lifespan=lifespan
@@ -447,7 +447,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 async def root():
     """根路径"""
     return {
-        "message": "Mnemox API",
+        "message": "Maieutor API",
         "version": settings.APP_VERSION,
         "docs": "/docs"
     }

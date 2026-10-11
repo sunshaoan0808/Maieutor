@@ -40,7 +40,7 @@ export function useNewVersionPrompt() {
         // Ask once per new build; dismissing it waits for the next deploy.
         if (!latest || latest === running || latest === offered) return
         offered = latest
-        toast.info('Mnemox 有新版本', {
+        toast.info('启问有新版本', {
           id: NEW_VERSION_TOAST,
           description: '刷新页面就能用上。如果正在编辑内容，先保存再刷新。',
           duration: 0,

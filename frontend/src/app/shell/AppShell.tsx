@@ -76,7 +76,7 @@ function Breadcrumbs({ title }: { title?: ReactNode }) {
   }
   return (
     <nav className={s.crumbs} aria-label="位置">
-      <strong>{title ?? entry?.label ?? 'Mnemox'}</strong>
+      <strong>{title ?? entry?.label ?? tr('启问')}</strong>
     </nav>
   )
 }

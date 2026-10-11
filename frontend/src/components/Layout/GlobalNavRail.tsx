@@ -16,7 +16,7 @@ import {
   RocketOutlined,
   SettingOutlined,
 } from '@ant-design/icons'
-import { MnemoxLogo } from '../MnemoxLogo'
+import { MaieutorLogo } from '../MaieutorLogo'
 
 const { Sider } = Layout
 
@@ -150,7 +150,7 @@ export function GlobalNavRail({
       }}
     >
       <div className="mnemox-global-nav-logo">
-        <MnemoxLogo size={40} />
+        <MaieutorLogo size={40} />
       </div>
 
       <div className="mnemox-global-nav-stack">

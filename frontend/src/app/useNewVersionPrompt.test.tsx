@@ -52,7 +52,7 @@ it('offers a refresh once per new build', async () => {
   await tick(31_000)
   expect(info).toHaveBeenCalledTimes(1)
   const [title, options] = info.mock.calls[0]
-  expect(title).toBe('Mnemox 有新版本')
+  expect(title).toBe('启问有新版本')
   expect(options).toMatchObject({ id: NEW_VERSION_TOAST, duration: 0 })
   options!.actions![0].onClick()
   expect(reload).toHaveBeenCalled()

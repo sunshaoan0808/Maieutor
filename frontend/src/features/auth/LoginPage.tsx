@@ -133,7 +133,7 @@ export function LoginPage() {
         }
         try {
           await login(username.trim(), password)
-          toast.success('注册成功，欢迎来到 Mnemox')
+          toast.success(tr('注册成功，欢迎来到启问'))
         } catch {
           toast.success('注册成功，请登录')
           setMode('login')
@@ -182,47 +182,55 @@ export function LoginPage() {
       </Button>
       <section className={s.folio} aria-hidden="true">
         <div className={s.folioBrand}>
-          <Wordmark tile={30} />
+          <Wordmark tile={30} variant="lockup" />
         </div>
         <div className={s.folioBody}>
-          <p className={s.folioKicker}>AI 学习教练</p>
+          <p className={s.folioKicker}>{tr('AI 学习教练')}</p>
           <h2 className={s.folioTitle}>
-            每一条建议，
-            <br />
-            都能追溯到<mark>你自己的学习记录</mark>。
+            {locale === 'zh-CN' ? <>不替你学，<br />教你<mark>会学</mark>。</> : <>Learn <mark>how to learn</mark>.</>}
           </h2>
           <p className={s.folioLead}>
-            Mnemox 把资料、计划、专注、复习与复盘连成一个闭环。它记得你在哪里卡住，也知道你什么时候学得最好。
+            {locale === 'zh-CN'
+              ? '启问把资料、计划、专注、复习与复盘连成一个闭环。它记得你在哪里卡住，每一条建议都能追溯到你自己的学习记录。'
+              : "Maieutor won't do the learning for you. It helps you get better at it: materials, planning, focus, review, and reflection in one loop, with every suggestion traced back to your own learning records."}
           </p>
           <ol className={s.principles}>
             <li className={s.principle}>
-              <span className={s.principleIdx}>一</span>
+              <span className={s.principleIdx}>{locale === 'zh-CN' ? '一' : '1'}</span>
               <span>
-                <span className={s.principleTitle}>先做最关键的一件事</span>
-                <span className={s.principleBody}>每天只给一个清楚的下一步，而不是一堆待办。</span>
+                <span className={s.principleTitle}>{tr('先做最关键的一件事')}</span>
+                <span className={s.principleBody}>{tr('每天只给一个清楚的下一步，而不是一堆待办。')}</span>
               </span>
             </li>
             <li className={s.principle}>
-              <span className={s.principleIdx}>二</span>
+              <span className={s.principleIdx}>{locale === 'zh-CN' ? '二' : '2'}</span>
               <span>
-                <span className={s.principleTitle}>证据写在建议旁边</span>
-                <span className={s.principleBody}>错题、笔记、复习记录，点开编号就能看到原文。</span>
+                <span className={s.principleTitle}>{tr('证据写在建议旁边')}</span>
+                <span className={s.principleBody}>{tr('错题、笔记、复习记录，点开编号就能看到原文。')}</span>
               </span>
             </li>
             <li className={s.principle}>
-              <span className={s.principleIdx}>三</span>
+              <span className={s.principleIdx}>{locale === 'zh-CN' ? '三' : '3'}</span>
               <span>
-                <span className={s.principleTitle}>你确认之前，什么都不写入</span>
-                <span className={s.principleBody}>教练只起草任务、笔记和记忆，由你决定是否保留。</span>
+                <span className={s.principleTitle}>{tr('你确认之前，什么都不写入')}</span>
+                <span className={s.principleBody}>{tr('教练只起草任务、笔记和记忆，由你决定是否保留。')}</span>
               </span>
             </li>
           </ol>
         </div>
-        <div className={s.folioFoot}>把学习资料、计划、复习与记忆连接起来。</div>
+        <div className={s.folioFoot}>
+          {locale === 'zh-CN'
+            ? '名字取自《论语》“不愤不启”与苏格拉底的“产婆术”：不直接给答案，用提问帮你自己想明白。'
+            : 'The name draws on Confucius and Socrates’ maieutics: no ready-made answers, only questions that help you think it through yourself.'}
+        </div>
       </section>
 
       <main className={s.panel}>
         <div className={s.card}>
+          <div className={s.mobileBrand}>
+            <Wordmark tile={26} />
+            <p>{tr('不替你学，教你会学')}</p>
+          </div>
           <h1 className={s.cardTitle}>{mode === 'login' ? '欢迎回来' : '开始一段学习'}</h1>
           <p className={s.cardLead}>{mode === 'login' ? '登录后继续你的学习闭环。' : '创建账号，数据只属于你。'}</p>
 
@@ -323,8 +331,8 @@ export function LoginPage() {
             )}
           </p>
           <p className={s.foot}>
-            <a href="/privacy">隐私说明</a>
-            {sourceCodeUrl && <> · <a href={sourceCodeUrl} target="_blank" rel="noopener noreferrer">源代码（AGPL-3.0）</a></>}
+            <a href="/privacy">{tr('隐私说明')}</a>
+            {sourceCodeUrl && <> · <a href={sourceCodeUrl} target="_blank" rel="noopener noreferrer">{tr('源代码（AGPL-3.0）')}</a></>}
           </p>
         </div>
       </main>

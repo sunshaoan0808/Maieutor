@@ -1,4 +1,4 @@
-# Mnemox 项目进度
+# 启问 项目进度
 
 > 状态：维护中
 >
@@ -12,7 +12,7 @@
 ## 2026-10-07：记忆学习修复、新版本刷新提示
 
 - **记忆学习一直失败**：账号首次加载时两个请求同时写入，把“学习进度检查点”和“核心画像”各写成了两份，之后读取检查点每次都报 `MultipleResultsFound`，记忆学习从未推进（受影响：用户 2 自注册起、`test` 账号）。已备份后清理正式库里的重复行；代码改为读取时取最新一份、写入时自动删掉多余的旧份，以后即使再出现也会自愈。`test` 账号清理后已正常推进。
-- **新版本刷新提示**：打开着的标签页会一直运行打开时的版本。现在页面每 5 分钟（以及回到页面时）不走缓存地检查一次服务器上的版本，发现更新就提示“Mnemox 有新版本 · 刷新”，同一个新版本只提示一次。提示框和其他弹窗都上移到悬浮球上方，不再挡住它。
+- **新版本刷新提示**：打开着的标签页会一直运行打开时的版本。现在页面每 5 分钟（以及回到页面时）不走缓存地检查一次服务器上的版本，发现更新就提示“启问 有新版本 · 刷新”，同一个新版本只提示一次。提示框和其他弹窗都上移到悬浮球上方，不再挡住它。
 - 已部署：后端 `fix-540cd45523f1`，前端 `fix-a01689328777`（提交 `540cd45`、`a016893`）；后端全量 `1079 passed`，前端 78 个文件 / 478 项通过。
 
 ## 2026-10-07：教练悬浮球
@@ -38,25 +38,25 @@
 
 此前知识底座验收摘要（历史记录）：
 
-正式发布候选验收准备 + Phase 2 受控纵向切片 + **Mnemox V2 Stage 7 工程收口完成**。Stage 6 的 Neo4j / Graphiti 默认 Runtime NO-GO 继续成立；Stage 7 在不改变 PostgreSQL / SQLite Canonical 的前提下完成 Optional Neo4j selector/readiness/fallback/rollout、Knowledge/Learning Path V1、Explainable Multi-hop Association V1 和 Graphiti Temporal/Episodic Slice。最终 Stage 0～7 Knowledge/Temporal 宽回归为 `149 passed, 1 warning`，真实 Neo4j/Graphiti 专项另有 `6 passed` 且显式真机运行，前端 `27 files / 93 tests`、production build 和 lint 全过；默认 Compose 不启动 Neo4j，`--profile graph` 才启用可选图服务。Graphiti 60/300 temporal declarations correctness 均 `1.0` 但显著慢于 SQL，继续 Experimental/default-off。后续按 2026-09-28 动态用户理解方向推进（见下方更新与路线图）；WebUI dogfooding 继续承担真实技术笔记的中文/双语产品人评。
+正式发布候选验收准备 + Phase 2 受控纵向切片 + **启问 V2 Stage 7 工程收口完成**。Stage 6 的 Neo4j / Graphiti 默认 Runtime NO-GO 继续成立；Stage 7 在不改变 PostgreSQL / SQLite Canonical 的前提下完成 Optional Neo4j selector/readiness/fallback/rollout、Knowledge/Learning Path V1、Explainable Multi-hop Association V1 和 Graphiti Temporal/Episodic Slice。最终 Stage 0～7 Knowledge/Temporal 宽回归为 `149 passed, 1 warning`，真实 Neo4j/Graphiti 专项另有 `6 passed` 且显式真机运行，前端 `27 files / 93 tests`、production build 和 lint 全过；默认 Compose 不启动 Neo4j，`--profile graph` 才启用可选图服务。Graphiti 60/300 temporal declarations correctness 均 `1.0` 但显著慢于 SQL，继续 Experimental/default-off。后续按 2026-09-28 动态用户理解方向推进（见下方更新与路线图）；WebUI dogfooding 继续承担真实技术笔记的中文/双语产品人评。
 
 ## 2026-10-04：ChatGPT MCP 的 OAuth 与用户隔离（M2，仅后端）
 
-此前的 MCP 桥与 M1 已在本地提交 `be5c008`（未推送）。M2 让每个 Mnemox 用户在 ChatGPT 里用自己的账号授权：Mnemox 后端同时充当授权服务器和资源服务器，配置 `PUBLIC_BASE_URL` 后开启。客户端只接受白名单内的 Client ID Metadata Document（默认只有 ChatGPT，以后可加 Claude、Gemini），不开放动态注册；授权走 PKCE S256，所有跳回都带 `iss`，令牌绑定本 MCP 地址，库里只存哈希。访问令牌 1 小时；刷新令牌每次使用都换新，旧的被重用就整条连接作废。连接不用即失效的时长由用户选 7、30 或 90 天。确认请求只能在发起它的浏览器里查看和同意，同一 ChatGPT 会话 id 在不同用户之间互不影响。scope 分为 `mnemox.read` 和 `mnemox.sync`，不够时工具返回 ChatGPT 能识别的重新授权提示。新增迁移 `20261004_37`、`/.well-known/oauth-*` 发现文档（`frontend/nginx.conf` 已加转发）、确认接口和“已连接应用”接口。
+此前的 MCP 桥与 M1 已在本地提交 `be5c008`（未推送）。M2 让每个 启问 用户在 ChatGPT 里用自己的账号授权：启问 后端同时充当授权服务器和资源服务器，配置 `PUBLIC_BASE_URL` 后开启。客户端只接受白名单内的 Client ID Metadata Document（默认只有 ChatGPT，以后可加 Claude、Gemini），不开放动态注册；授权走 PKCE S256，所有跳回都带 `iss`，令牌绑定本 MCP 地址，库里只存哈希。访问令牌 1 小时；刷新令牌每次使用都换新，旧的被重用就整条连接作废。连接不用即失效的时长由用户选 7、30 或 90 天。确认请求只能在发起它的浏览器里查看和同意，同一 ChatGPT 会话 id 在不同用户之间互不影响。scope 分为 `mnemox.read` 和 `mnemox.sync`，不够时工具返回 ChatGPT 能识别的重新授权提示。新增迁移 `20261004_37`、`/.well-known/oauth-*` 发现文档（`frontend/nginx.conf` 已加转发）、确认接口和“已连接应用”接口。
 
-按“开发阶段先简单”的决定，`/api/mcp` 仍接受 Mnemox 登录 JWT 和开发免登录模式，令牌端点也不校验 ChatGPT 的客户端签名（`private_key_jwt`），正式开放前要收紧。**确认页和“已连接应用”的前端还没做，所以真实 ChatGPT 暂时走不完连接**，要等前端阶段单独设计、确认后再做。验证：OAuth 专项 45 个测试（含用官方 MCP SDK 客户端走完发现→授权→调用→刷新的全流程）、后端全量回归 `1039 passed`、对 PoC 库副本的 19 项真实进程演练（取 chatgpt.com 上真实的客户端文档）、39 处安全检查的变异检查（38 处被测试发现，剩 1 处为双重保护的等价改动）；临时 PoC 已迁移到 37（OAuth 仍关闭）；未提交、未部署。详情见[规格书](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md) 11.1 和 [PoC 指南](evaluation/chatgpt-mcp-poc.md)。
+按“开发阶段先简单”的决定，`/api/mcp` 仍接受 启问 登录 JWT 和开发免登录模式，令牌端点也不校验 ChatGPT 的客户端签名（`private_key_jwt`），正式开放前要收紧。**确认页和“已连接应用”的前端还没做，所以真实 ChatGPT 暂时走不完连接**，要等前端阶段单独设计、确认后再做。验证：OAuth 专项 45 个测试（含用官方 MCP SDK 客户端走完发现→授权→调用→刷新的全流程）、后端全量回归 `1039 passed`、对 PoC 库副本的 19 项真实进程演练（取 chatgpt.com 上真实的客户端文档）、39 处安全检查的变异检查（38 处被测试发现，剩 1 处为双重保护的等价改动）；临时 PoC 已迁移到 37（OAuth 仍关闭）；未提交、未部署。详情见[规格书](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md) 11.1 和 [PoC 指南](evaluation/chatgpt-mcp-poc.md)。
 
 同日补上前端：独立的确认页 `/oauth/consent`（谁在申请、哪个账号、哪些权限、保持连接多久，允许或拒绝）和“设置 → 已连接应用”（列出连接、改时长、断开）。顺带修了一个旧问题：以前任何 401 都整页跳到 `/login`，丢掉原来的页面，现在登录后会回到原页面（`/login?next=`，只接受站内路径）。前端 68 个测试文件、364 个测试，以及类型检查、lint、构建全部通过；真实浏览器演练 17 项全过（登录后回到原请求、允许后带 `code` 和 `iss` 回到 ChatGPT、换令牌、调用工具、改时长、断开后令牌立即失效、换个浏览器打开同一链接只显示“已失效”、拒绝时返回 `access_denied`）。临时 PoC 的 Web 入口已开启 OAuth，等真机连接测试；2026-10-06 本地提交（未推送），未部署到正式环境。
 
 ## 2026-10-03：ChatGPT MCP 记忆来源与 checkpoint（M1，仅后端）
 
-同步来的聊天不再只是存原文：每个用户二选一决定谁来做二次记忆。默认 `internal`，由 Mnemox 里配置的 AI 提炼（每次同步后台至多 1 次抽取 + 至多 1 次反思，合并排队；没配置 AI 提供方时走规则兜底，不花钱；单次受限但没有每日上限）。可选 `mcp`：ChatGPT 在 `sync_conversation` 里附带结构化 `checkpoint`，Mnemox 侧 0 次模型调用、0 次向量计算；引用必须在已保存的聊天里逐字出现，否则丢弃并告诉模型原因；通过的内容只生成待确认记忆，误解变成一条待确认记忆加一个明天到期的复习项，**不自动生成错题**，同一份 checkpoint 重发是空操作。新增迁移 `20260930_36`（设置表、checkpoint 台账、`checkpointed_turns` 列）和 `GET/PUT /api/external-chat/settings`；工具仍是 3 个。顺带把误解记忆的键改为稳定的 sha256，已忽略的误解不再被重新排期（旧的 Python 哈希键不匹配，可能一次性多出重复项）。
+同步来的聊天不再只是存原文：每个用户二选一决定谁来做二次记忆。默认 `internal`，由 启问 里配置的 AI 提炼（每次同步后台至多 1 次抽取 + 至多 1 次反思，合并排队；没配置 AI 提供方时走规则兜底，不花钱；单次受限但没有每日上限）。可选 `mcp`：ChatGPT 在 `sync_conversation` 里附带结构化 `checkpoint`，启问 侧 0 次模型调用、0 次向量计算；引用必须在已保存的聊天里逐字出现，否则丢弃并告诉模型原因；通过的内容只生成待确认记忆，误解变成一条待确认记忆加一个明天到期的复习项，**不自动生成错题**，同一份 checkpoint 重发是空操作。新增迁移 `20260930_36`（设置表、checkpoint 台账、`checkpointed_turns` 列）和 `GET/PUT /api/external-chat/settings`；工具仍是 3 个。顺带把误解记忆的键改为稳定的 sha256，已忽略的误解不再被重新排期（旧的 Python 哈希键不匹配，可能一次性多出重复项）。
 
 边界：**未验证真实 ChatGPT 会不会按要求附带 checkpoint、引用是否逐字、长对话是否被截断、`anyOf [Checkpoint, null]` 参数能否正确填写**；`mcp` 来源下 ChatGPT 不带 checkpoint 就没有记忆产出且不回退。目前切换来源只能走接口或改库，没有网页开关，`chatgpt_checkpoint` 来源也还没有前端标签（均需另行设计确认）。验证：后端全量回归 `993 passed`（仅排除另一个会话正在修改的事务归属架构测试）、对 PoC 库副本的 26 项真实 HTTP 进程检查、临时 PoC 已迁移到 36；2026-10-04 本地提交 `be5c008`（未推送），未部署到正式环境。步骤见[真机实验二](evaluation/chatgpt-mcp-live-poc.md)，验收明细见[PoC 指南](evaluation/chatgpt-mcp-poc.md)，设计见[规格书](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md)第 9 节。
 
 ## 2026-10-02：ChatGPT MCP 聊天同步改为“接触时补齐”
 
-诊断：ChatGPT 只在 @Mnemox 的那条消息里调用 Mnemox，没有 @ 的追问一次请求都没有，所以“每轮自动 commit_turn”在普通聊天里无法成立。MCP 桥改为 3 个工具（`search_context`、`get_learning_state`、`sync_conversation`），每个工具的返回都带已保存轮数和锚点，一次 @ 即可补齐之前缺的聊天；合并对“从锚点起发”“只发新增”“整段历史”“文字轻微改写”都宽容，已保存文字不被覆盖；每次调用写一行不含聊天内容的审计日志。服务端与自动化测试已通过。**尚未在真实 ChatGPT 上验证“收尾 @ 一次”是否真的补齐，也未部署到正式环境**；该实验不通过时，改走官方数据导出导入或浏览器扩展（后者与规格书“不依赖浏览器脚本”的决定冲突，需另行确认）。操作与判定标准见[真机实验](evaluation/chatgpt-mcp-live-poc.md)，验证说明见[PoC 指南](evaluation/chatgpt-mcp-poc.md)，方案见[规格书](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md)。
+诊断：ChatGPT 只在 @启问 的那条消息里调用 启问，没有 @ 的追问一次请求都没有，所以“每轮自动 commit_turn”在普通聊天里无法成立。MCP 桥改为 3 个工具（`search_context`、`get_learning_state`、`sync_conversation`），每个工具的返回都带已保存轮数和锚点，一次 @ 即可补齐之前缺的聊天；合并对“从锚点起发”“只发新增”“整段历史”“文字轻微改写”都宽容，已保存文字不被覆盖；每次调用写一行不含聊天内容的审计日志。服务端与自动化测试已通过。**尚未在真实 ChatGPT 上验证“收尾 @ 一次”是否真的补齐，也未部署到正式环境**；该实验不通过时，改走官方数据导出导入或浏览器扩展（后者与规格书“不依赖浏览器脚本”的决定冲突，需另行确认）。操作与判定标准见[真机实验](evaluation/chatgpt-mcp-live-poc.md)，验证说明见[PoC 指南](evaluation/chatgpt-mcp-poc.md)，方案见[规格书](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md)。
 
 ## 2026-09-30：AI 初评与人工抽检
 
@@ -98,15 +98,15 @@ RAG 评测增加独立 AI 评审、逐字证据校验、实际输入上下文快
 
 ## 1. 当前阶段
 
-Mnemox 已具备基础学习工作台、AI 对话、FSRS 复习、Agent/Coach 原型，以及 Phase 1 的学习证据、用户概念状态、同事务 projection outbox、Vault 安全同步和 SQL 记忆声明。2026-08-22 合入的 [PR #8](https://github.com/wlohf/Mnemox/pull/8) 将资料、笔记、记忆、概念和学习者状态收敛到 `RetrievalRouter`；随后 [PR #9](https://github.com/wlohf/Mnemox/pull/9) 将资料投影生命周期、质量门禁及 Qdrant no-go 合入 `main@2a54349`。
+启问 已具备基础学习工作台、AI 对话、FSRS 复习、Agent/Coach 原型，以及 Phase 1 的学习证据、用户概念状态、同事务 projection outbox、Vault 安全同步和 SQL 记忆声明。2026-08-22 合入的 [PR #8](https://github.com/wlohf/启问/pull/8) 将资料、笔记、记忆、概念和学习者状态收敛到 `RetrievalRouter`；随后 [PR #9](https://github.com/wlohf/启问/pull/9) 将资料投影生命周期、质量门禁及 Qdrant no-go 合入 `main@2a54349`。
 
-随后 [PR #10](https://github.com/wlohf/Mnemox/pull/10) 完成概念图谱和学习推荐闭环：资料正文自动生成待审核概念、括号别名、先修关系与版本化来源；更新/删除同步清理旧图谱证据，人工可确认、改名、合并、拆分或删除。错题创建和复习自动回填概念与直接学习证据；学习建议按已确认先修、FSRS 到期、活跃目标、错误频率、遗忘风险与重复疲劳解释排序。
+随后 [PR #10](https://github.com/wlohf/启问/pull/10) 完成概念图谱和学习推荐闭环：资料正文自动生成待审核概念、括号别名、先修关系与版本化来源；更新/删除同步清理旧图谱证据，人工可确认、改名、合并、拆分或删除。错题创建和复习自动回填概念与直接学习证据；学习建议按已确认先修、FSRS 到期、活跃目标、错误频率、遗忘风险与重复疲劳解释排序。
 
 当前增量完成 SQL 时态记忆生命周期：稳定事实键和部分唯一索引保证每个用户、每个事实只有一条开放的已确认声明；跨来源冲突进入人工审核，确认前旧事实继续生效，确认后保留严格的替代时间边界。用户可填写纠错原因、设置有效期、拒绝不准确候选和追溯完整历史；到期或删除会同步退出聊天、Coach、Agent 和引用旧事实的派生画像。默认基础流程不强制依赖 Qdrant、Neo4j 或 Graphiti；现有可选图切片与后续动态理解范围分别见技术基线和最新决策。
 
 本轮 Coach 闭环新增独立行动尝试：建议被展示、采纳和开始后会取得一个只属于该建议的关联标识；番茄钟开始/完成/中断、复习完成和日计划草案确认会在同一事务中把真实领域事件回连到该标识。无法由系统直接观察的动作仍保留用户“确认完成/不继续”的明确回退。建议详情可回放触发信号、行动尝试和最小化后的事件时间线；策略统计与北极星指标区分真实领域行为和用户确认。计划草案仍必须由用户确认才会写入。
 
-2026-09-02 的 Mnemox V2 Stage 0 已固定 Claim 中心知识图谱的实施契约。两份脱敏合成语料提供 50 个带人工 Claim/Evidence 标注的 Unit 和 56 个跨来源联想问题；离线 runner 直接运行现有 Association V1。显式场景 Recall@5/MRR 为 `1.0`，隐式场景为 `0.0`，跨用户泄漏和删除残留为 `0`，两次结果摘要一致且外部模型调用为 `0`。九个 V2/Neo4j/Graphiti 开关全部默认关闭，抽取预算与长度/超时边界已记录。
+2026-09-02 的 启问 V2 Stage 0 已固定 Claim 中心知识图谱的实施契约。两份脱敏合成语料提供 50 个带人工 Claim/Evidence 标注的 Unit 和 56 个跨来源联想问题；离线 runner 直接运行现有 Association V1。显式场景 Recall@5/MRR 为 `1.0`，隐式场景为 `0.0`，跨用户泄漏和删除残留为 `0`，两次结果摘要一致且外部模型调用为 `0`。九个 V2/Neo4j/Graphiti 开关全部默认关闭，抽取预算与长度/超时边界已记录。
 
 同日按产品负责人明确授权完成 Stage 1：新增 `knowledge_sources`、`knowledge_source_revisions`、`knowledge_units`、`claims` 和 `claim_evidence` 五张规范 SQL 表及迁移 `20260902_19`。开启总开关时，Material、Note、Obsidian 导入/同步和受控 Agent/演示写入会在原事务登记稳定来源、不可变版本和可定位 Unit；重复内容不制造新版本，内容更新使旧版本和旧 Claim 失效，删除会先 tombstone 并清除正文/摘录。手工 Claim 只能绑定当前用户、当前来源版本及能在原文精确定位的 Evidence；没有 Evidence 的 Claim 不能确认为可见。Stage 1 不启动自动抽取、不写 Claim 关系、不改变 Association V1，也不安装或运行 Neo4j/Graphiti。二者已作为默认关闭、可重建的 Shadow 候选登记，实际关系能力要等 Stage 3～4 形成真实 Claim 图后再接入验证。
 
@@ -160,16 +160,16 @@ Mnemox 已具备基础学习工作台、AI 对话、FSRS 复习、Agent/Coach �
 | 概念图谱 | SQL 概念、别名、五类关系、来源摘录、审核和操作审计已接入；支持资料更新/删除清理、人工身份治理、错题回填、先修缺口和跨用户/环路拦截。 |
 | 学习推荐 | 强弱证据分别约束掌握与风险；状态保存答题/正确/提示计数，并结合 FSRS、目标、错误和已确认先修生成只读、逐项可解释的下一步建议。 |
 | 时态记忆 | 稳定事实键、当前事实部分唯一约束、历史重复回填、冲突审核、旧事实保留、确认替代、纠错原因、到期失效、全入口过滤、派生画像删除和跨用户隔离均已实现。 |
-| Mnemox V2 Stage 0～7 | ✅ **Stage 7 工程收口完成。** Stage 0～5 工程主链已收口；Stage 6 的 Neo4j/Graphiti 默认 Runtime NO-GO 证据保留；Stage 7 完成 Optional Neo4j Runtime、Knowledge/Learning Path V1、Explainable Multi-hop Association V1、Graphiti Temporal/Episodic Slice、默认/graph Compose 边界、真实 Neo4j/Graphiti integration 和 Architecture Story。最终宽回归 `149 passed, 1 warning`；真实 Neo4j Shadow/Knowledge Path `4 passed`，真实 Stage 6/7 Graphiti 各 `1 passed`；前端 `27 files / 93 tests` + build/lint 通过。Graphiti V1 不摄入 staged conflict/聊天原文，外部 LLM/embedding/reranker 调用为 0；60/300 temporal declarations correctness `1.0`，但 p95 `192.20/138.55ms` vs SQL `4.77/2.92ms`，故继续 Experimental/default-off。真实技术笔记的人评移交 WebUI dogfooding。 |
+| 启问 V2 Stage 0～7 | ✅ **Stage 7 工程收口完成。** Stage 0～5 工程主链已收口；Stage 6 的 Neo4j/Graphiti 默认 Runtime NO-GO 证据保留；Stage 7 完成 Optional Neo4j Runtime、Knowledge/Learning Path V1、Explainable Multi-hop Association V1、Graphiti Temporal/Episodic Slice、默认/graph Compose 边界、真实 Neo4j/Graphiti integration 和 Architecture Story。最终宽回归 `149 passed, 1 warning`；真实 Neo4j Shadow/Knowledge Path `4 passed`，真实 Stage 6/7 Graphiti 各 `1 passed`；前端 `27 files / 93 tests` + build/lint 通过。Graphiti V1 不摄入 staged conflict/聊天原文，外部 LLM/embedding/reranker 调用为 0；60/300 temporal declarations correctness `1.0`，但 p95 `192.20/138.55ms` vs SQL `4.77/2.92ms`，故继续 Experimental/default-off。真实技术笔记的人评移交 WebUI dogfooding。 |
 | 数据库 | SQLite lightweight migration 与 Alembic 唯一 head 为 `20260903_21`；全新一次性 PostgreSQL 16 通过 `alembic check` 和 10 项候选门禁，其中包含 extraction/projection worker 的真实 `SKIP LOCKED`。另已把旧迁移点的固定历史数据用 PostgreSQL 16 `pg_dump -Fc` 恢复到新库、升级至 head，并通过数据保留专项与 drift 检查。正式源库仍未升级。 |
 | 前端 | 资料侧栏展示检索投影、知识抽取和待审核 Claim/概念解析状态；概念解析抽屉支持关联、关联并新增别名、新建、忽略及转到概念合并页，已用真实 Chromium 检查桌面与 `390px` 窄屏；`/mastery`、`/memory` 与 `/agent` 保持既有能力。 |
 | 主动 AgentRuntime v0 | 服务端低频 worker 只扫描已明确 opt-in 且到期的用户；首个场景为复习积压，具备启动 catch-up、IANA 时区、跨午夜免打扰延后、单用户硬超时、完成/跳过/失败任务、有界重试，以及 PostgreSQL `SKIP LOCKED` 多实例防重复代码门禁。多步只读 Kernel 另具备预备任务、短租约/过期回收、受限上下文 checkpoint、下一步精确续跑、SSE 实时订阅/断线回放、取消、用户隔离、供应商真实 Token/配置单价参考成本对账、可重试的规则 Planner 降级和基于持久凭据的幂等行动确认；Coach 自学习新增默认关闭、永不改策略的 A/A 观察与 7 天成熟归因报告；知识巩固周报新增用户/自然周隔离、稳定来源版本和 copy-only Markdown 草案。续跑和写入均要求用户确认。 |
 | 本地回归 | 2026-09-03 后端 `549 passed, 15 skipped, 58 subtests passed`，Stage 0～3/迁移/事务关键组合专项 `64 passed`；全新 PostgreSQL 16 候选门禁 `10 passed`，历史 dump 恢复升级专项 `1 passed`，`alembic check` 无 drift。前端 `27 files / 93 tests passed`，build、lint 与桌面/窄屏 Chromium 检查通过；桌面端最近一次为 `22 passed`。Stage 3 记录式合成 Top-5 Recall `1.0`、跨用户和自动语义合并 `0`，但尚未完成真实 embedding provider 质量抽样。版本一致性 preflight 通过；远程候选 workflow 仍待执行。 |
-| 已通过 CI | PR #8、PR #9、PR #10 与 [PR #11](https://github.com/wlohf/Mnemox/pull/11) 均已通过 Backend、Frontend、PostgreSQL 16、多 worker、Chromium、Windows smoke 和 Repository integrity；新增时态记忆迁移已完成真实 PostgreSQL 16 验收。 |
+| 已通过 CI | PR #8、PR #9、PR #10 与 [PR #11](https://github.com/wlohf/启问/pull/11) 均已通过 Backend、Frontend、PostgreSQL 16、多 worker、Chromium、Windows smoke 和 Repository integrity；新增时态记忆迁移已完成真实 PostgreSQL 16 验收。 |
 
 ## 3. 已通过的远程验收
 
-PR #8 于 2026-08-22 07:32 UTC 合入 `main@5da524c`，对应 [GitHub Actions run 32559668354](https://github.com/wlohf/Mnemox/actions/runs/32559668354)。随后 PR #9 合入 `main@2a54349`，对应 [GitHub Actions run 32564219532](https://github.com/wlohf/Mnemox/actions/runs/32564219532)。SQL 时态记忆 [PR #11](https://github.com/wlohf/Mnemox/pull/11) 对新增 `20260823_12` 迁移再次执行并通过全部门禁，对应 [GitHub Actions run 32633212169](https://github.com/wlohf/Mnemox/actions/runs/32633212169)。每次远程验收中的六个任务均成功：
+PR #8 于 2026-08-22 07:32 UTC 合入 `main@5da524c`，对应 [GitHub Actions run 32559668354](https://github.com/wlohf/启问/actions/runs/32559668354)。随后 PR #9 合入 `main@2a54349`，对应 [GitHub Actions run 32564219532](https://github.com/wlohf/启问/actions/runs/32564219532)。SQL 时态记忆 [PR #11](https://github.com/wlohf/启问/pull/11) 对新增 `20260823_12` 迁移再次执行并通过全部门禁，对应 [GitHub Actions run 32633212169](https://github.com/wlohf/启问/actions/runs/32633212169)。每次远程验收中的六个任务均成功：
 
 1. Frontend / Node 20。
 2. Repository integrity。
@@ -215,8 +215,8 @@ python evaluate_retrieval.py --backend all --include-qdrant --summary-only
 - 2026-08-22 PR #9 完成 SQL 检索投影、更新/删除/重建生命周期、状态 UI、离线质量门禁与 Qdrant no-go。
 - 当前增量完成可审核 SQL 概念图谱、来源生命周期、身份治理、先修缺口、错题/FSRS 证据回填及解释型推荐；尚未单独创建新版 tag、安装包或 GitHub Release。
 - 2026-08-23 完成 SQL 时态记忆事实身份、部分唯一约束、冲突审核、确认替代、纠错原因、自动失效和派生画像清理；Graphiti 不进入运行时依赖。
-- 2026-09-03 完成 Mnemox V2 Stage 0～3：在 Claim 评测契约、规范 SQL、统一抽取和可恢复 run 之上，新增不自动语义合并的 Entity Resolution、ClaimConceptLink、知识专用 Chroma 投影、compact outbox 与人工审核；SQLite/PostgreSQL 门禁及本地历史 dump 恢复升级已通过。
-- 2026-09-04 完成 Mnemox V2 Stage 6：Neo4j / Graphiti 均完成真实 SDK/数据库 Shadow 门禁并得出“默认 Runtime NO-GO”；原因是当前净收益与运维成本门槛失败，而非正确性失败。同日新增图架构演进决策：为了真实 graph-native 产品能力、系统学习与工程作品集价值，Stage 7 重新打开为 Optional Neo4j Backend + Graphiti Temporal Slice，默认产品路径仍保持 SQL。
+- 2026-09-03 完成 启问 V2 Stage 0～3：在 Claim 评测契约、规范 SQL、统一抽取和可恢复 run 之上，新增不自动语义合并的 Entity Resolution、ClaimConceptLink、知识专用 Chroma 投影、compact outbox 与人工审核；SQLite/PostgreSQL 门禁及本地历史 dump 恢复升级已通过。
+- 2026-09-04 完成 启问 V2 Stage 6：Neo4j / Graphiti 均完成真实 SDK/数据库 Shadow 门禁并得出“默认 Runtime NO-GO”；原因是当前净收益与运维成本门槛失败，而非正确性失败。同日新增图架构演进决策：为了真实 graph-native 产品能力、系统学习与工程作品集价值，Stage 7 重新打开为 Optional Neo4j Backend + Graphiti Temporal Slice，默认产品路径仍保持 SQL。
 
 ## 6. 下一阶段执行顺序
 
@@ -224,6 +224,6 @@ python evaluate_retrieval.py --backend all --include-qdrant --summary-only
 2. **AgentRuntime 单场景验收**：验证 opt-in 的“复习积压 → Agent 面板建议 → 用户确认草案 → 行动/反馈 → 回放”链路，以及 Kernel SSE、租约过期回收、checkpoint 精确续跑、取消、失败重试和规则 Planner 降级；预算会在调用前硬停止，调用后会归一化供应商真实 usage 并按用户配置单价计算参考成本。下一步补真实密钥/账单抽样核对与原生/LangGraph 对照，不扩大到开放式自动执行或通用多 Agent。
 3. **生产升级与发布**：候选全部通过后，冻结写入、保留快照、显式升级正式源库，再创建新 tag、Release 和公开安装资产；全过程按[正式发布验收](release-acceptance.md)停止条件执行。
 4. **云端 WebUI dogfooding / 真实笔记人评**：Stage 7 工程收口已完成。下一步优先准备云端可测试入口，让用户直接导入自己的中文/英文技术笔记，观察 Claim、Concept/Relation、Association、Knowledge Path、Multi-hop explanation 与 Temporal Memory 的真实效果；真实人评结果与长期灰度数据单独记录，不回写成 Stage 7 合成工程结论。默认部署继续不强制 Neo4j/Graphiti。
-5. **Mnemox V2 Stage 4/5 真实质量验收**：继续并行补真实匿名中文/双语语料、真人牵强率和产品灰度。Graph backend 深化不能替代产品质量验收。
+5. **启问 V2 Stage 4/5 真实质量验收**：继续并行补真实匿名中文/双语语料、真人牵强率和产品灰度。Graph backend 深化不能替代产品质量验收。
 
 Stage 6 的“双 NO-GO”继续作为重要历史证据：它回答的是“是否应该默认切流”；Stage 7 的重新打开回答的是“是否值得把目标技术做成真实可选能力并承载 graph-native 场景”。两者不冲突。

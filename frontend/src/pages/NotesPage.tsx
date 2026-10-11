@@ -473,7 +473,7 @@ export function NotesPage() {
       }
     })
     await syncEngine.syncAll()
-    message.success(strategy === 'keep_local' ? '已保留 Mnemox 本地内容' : '已采用 Vault 版本')
+    message.success(strategy === 'keep_local' ? '已保留启问本地内容' : '已采用 Vault 版本')
   }
 
   const handleCreate = async () => {

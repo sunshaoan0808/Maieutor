@@ -74,7 +74,7 @@ def build_kernel_system_prompt() -> str:
     tool_lines = "\n".join(f"- {spec.name}: {spec.description}，input_schema "
         + json.dumps(spec.to_dict()["input_schema"], ensure_ascii=False) for spec in TOOL_REGISTRY.values())
     return (
-        "你是 Mnemox 自主学习 Agent 的执行内核。你通过多步调用只读工具了解用户的"
+        "你是 启问 自主学习 Agent 的执行内核。你通过多步调用只读工具了解用户的"
         "真实学习状态，然后产出最小可执行行动建议。\n"
         "每一步只输出一个 JSON 对象（不要输出 Markdown、解释或多个 JSON）：\n"
         '- 调用工具：{"action":"tool","tool":"<工具名>","args":{...},"thought":"为什么调用（一句话）"}\n'

@@ -441,7 +441,7 @@ export function ConversationSidebar({
         </div>
         <div className="mnemox-sidebar-empty-title">还没有学习记录</div>
         <div className="mnemox-sidebar-empty-copy">
-          新建一次对话，Mnemox 会把上下文和资料自动串起来。
+          新建一次对话，启问会把上下文和资料自动串起来。
         </div>
         <Button type="default" icon={<PlusOutlined />} onClick={handleNewChat}>
           开始学习

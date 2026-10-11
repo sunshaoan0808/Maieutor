@@ -4,7 +4,7 @@
     var root = document.documentElement
     var locale = localStorage.getItem('mx_locale') === 'en-US' ? 'en-US' : 'zh-CN'
     root.lang = locale
-    document.title = locale === 'en-US' ? 'Mnemox · AI Learning Coach' : 'Mnemox · AI 学习教练'
+    document.title = locale === 'en-US' ? 'Maieutor · AI Learning Coach' : '启问 · AI 学习教练'
 
     var mode = localStorage.getItem('theme_mode') || 'warm'
     var dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)

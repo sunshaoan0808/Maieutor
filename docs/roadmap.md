@@ -1,4 +1,4 @@
-# Mnemox 路线图
+# 启问 路线图
 
 > 状态：维护中
 >
@@ -13,12 +13,12 @@
 
 ## 0. 产品定位与原则
 
-**定位**：Mnemox 不教用户学习方法——它把经过验证的学习科学（间隔效应、检索练习、行为设计、元认知）变成用户的默认行为。产品要解决的是"知道却做不到"的知行差距，而不是提供更聪明的答案。
+**定位**：启问 不教用户学习方法——它把经过验证的学习科学（间隔效应、检索练习、行为设计、元认知）变成用户的默认行为。产品要解决的是"知道却做不到"的知行差距，而不是提供更聪明的答案。
 
 五条执行原则：
 
 1. **行为转化是北极星**：衡量一切功能的标准是四个行为指标（建议执行率、中断恢复时长、复习按时率、每周有效学习时段数），不是回答质量或功能数量。
-2. **连接成熟软件，不与其竞争**：编辑器归 Obsidian，复习界面可归 Anki；Mnemox 只做别人做不了的——概念图谱、行为数据、教练策略。
+2. **连接成熟软件，不与其竞争**：编辑器归 Obsidian，复习界面可归 Anki；启问 只做别人做不了的——概念图谱、行为数据、教练策略。
 3. **轮子优先但不盲目锁定**：调度用 FSRS、导入保留 LlamaIndex；Qdrant、Neo4j、Graphiti、LangGraph 先做有验收门槛的 Spike，未通过就保留现有基线，不为“完整感”引入不可运维依赖。
 4. **规范来源优先**：SQLite/PostgreSQL、原始文件和事件账本是事实来源；向量库、图数据库、记忆图和 Agent checkpoint 都必须可重建、可删除、可迁移。
 5. **降级纪律**：任何新层（图谱、记忆、联想、底座、Agent runtime）失败时不得破坏基础学习流程，延续现有 RAG 降级哲学。
@@ -76,7 +76,7 @@
 | Phase 0 | Beta 稳定化 + 仓库卫生 | 无（与"立即"并行） | 🔶 主体收口中（授权/注入/RAG 可见化主体、主线整合和远程旧分支清理已完成；Chromium 草案确认、PostgreSQL 16 与 Windows smoke 已通过 GitHub CI；真实 Windows Electron E2E 待补） |
 | Phase 1 | 四层学习智能底座：数据契约、事件投影、混合检索、概念图、时态记忆、学习者模型、Obsidian 与联想 | Phase 0 主体验收（数据边界允许并行收口） | 🔶 MVP 持续收口（统一检索、资料生命周期、SQL 概念审核/来源、可解释学习推荐、SQL 时态记忆与 Coach 教学行为闭环均已实现；PostgreSQL 备份、恢复和临时库升级已实演，正式源库升级与真实浏览器专项验收仍待发布窗口） |
 | Phase 2 | AgentRuntime 垂直切片：原生 Kernel/LangGraph 对比、后台调度、自学习、知识巩固 | Phase 1 收口 | 🔶 已正式进入受控纵向切片：原生 Kernel 具备持久任务、恢复/取消、SSE、预算/用量对账和确认式行动；opt-in 调度已补齐 catch-up、时区、免打扰、超时和多实例跳锁；自学习 v0 已新增默认关闭的确定性 A/A 观察；知识巩固已接本地自然周扫描、稳定来源版本和 copy-only Markdown 草案。框架/真实账单抽样、远程 PostgreSQL 验收、真人样本、四层来源扩展和写回协议仍未完成 |
-| Mnemox V2 | Claim 中心知识图谱：契约、SQL Claim、抽取、归一、Association V2、Sparse、Neo4j/Graphiti 条件 Shadow | Stage 0～3 已验收；Stage 4 进入受控实现 | 🔶 Stage 4 后端纵向切片已落地：ClaimRelation、GraphStore/SqlGraphStore、`/api/knowledge/associate`、feature flag 回滚、确定性 Feature Ranker 与离线 V1/V2 对照均已接入；合成集显式 Recall@5 保持 `1.0`、隐式从 `0.0` 提升到 `1.0`，隔离/删除残留/无证据展示/负例误关联均为 `0`。真实人工牵强率、真实语料与产品灰度尚未验收，因此不标记 Stage 4 完成，Association V1 仍保留主线回滚。 |
+| 启问 V2 | Claim 中心知识图谱：契约、SQL Claim、抽取、归一、Association V2、Sparse、Neo4j/Graphiti 条件 Shadow | Stage 0～3 已验收；Stage 4 进入受控实现 | 🔶 Stage 4 后端纵向切片已落地：ClaimRelation、GraphStore/SqlGraphStore、`/api/knowledge/associate`、feature flag 回滚、确定性 Feature Ranker 与离线 V1/V2 对照均已接入；合成集显式 Recall@5 保持 `1.0`、隐式从 `0.0` 提升到 `1.0`，隔离/删除残留/无证据展示/负例误关联均为 `0`。真实人工牵强率、真实语料与产品灰度尚未验收，因此不标记 Stage 4 完成，Association V1 仍保留主线回滚。 |
 | Phase 3 | 生态：MCP server、语音、AnkiConnect、一键 Demo | Phase 2 | 部分完成：MCP 同步/补齐、OAuth、用户隔离和网页入口已实现，短对话用户实测正常；其它生态能力分别验收 |
 
 ## 2. 立即（小胜利轨道）
@@ -100,7 +100,7 @@
 | 关键路径集成验证 | API 冒烟覆盖登录、上传、对话、计划、笔记、复习和 Agent 草案生成；Chromium 门禁已在 GitHub CI 覆盖番茄钟、计划、笔记、侧栏跳转及 Agent 草案取消无副作用/确认后执行；真实 Windows Electron E2E 仍需另行验收 |
 | 仓库卫生 | 已清理被基线替代的历史文档，完成 Phase 1 主线整合、旧分支归档和跨平台换行规则；发布清单仍需在下一版本发布窗口单独核对 |
 
-2026-08-13 和 2026-08-19 的主线整合分别收敛既有功能与 ContextStore、Coach、Vault、记忆声明增量。2026-08-22 PR #8 将 `RetrievalRouter` 资料主链合入 `main@5da524c`；[CI run 32559668354](https://github.com/wlohf/Mnemox/actions/runs/32559668354) 的 Backend、Frontend、PostgreSQL 16、Chromium、Windows smoke 和 Repository integrity 六项均已通过。这些合并不创建新版本 tag 或安装包；真实 Electron E2E 与正式生产升级仍单独验收。Phase 2 仍必须等待 Phase 1 数据、删除、重放和反馈边界收口。
+2026-08-13 和 2026-08-19 的主线整合分别收敛既有功能与 ContextStore、Coach、Vault、记忆声明增量。2026-08-22 PR #8 将 `RetrievalRouter` 资料主链合入 `main@5da524c`；[CI run 32559668354](https://github.com/wlohf/启问/actions/runs/32559668354) 的 Backend、Frontend、PostgreSQL 16、Chromium、Windows smoke 和 Repository integrity 六项均已通过。这些合并不创建新版本 tag 或安装包；真实 Electron E2E 与正式生产升级仍单独验收。Phase 2 仍必须等待 Phase 1 数据、删除、重放和反馈边界收口。
 
 ## 4. Phase 1：四层学习智能底座
 
@@ -142,13 +142,13 @@
 | 2 | AgentKernel 单一纵向闭环 | 多步只读工具调用、调试前端入口、租约过期回收、checkpoint 精确续跑、持久日志 SSE 和确认式行动草案已接入，任务在首个模型调用前持久化，写入只接受服务端凭据并重新验证用户/目标；模型调用次数与估算 Token 的单次/逐用户日上限会在下一次调用前硬停止，调用后归一化 OpenAI-compatible、Claude 和 Gemini usage，按用户配置单价计算参考成本，并把未取得 usage 的调用单独计数。Provider/模型/预算失败会显式生成规则简报，原任务继续保留失败状态与 checkpoint，降级行动仍走服务端确认凭据。同一用户运行通过 PostgreSQL 用户行锁串行化。继续补真实账单抽样核对；运行时选型未收口前不能替代旧 Planner |
 | 3 | 后台调度器 MVP | 在“复习积压”基础上已扩展认知主动性 V1：opt-in 用户低频扫描可解释学习推荐，只允许到期/高遗忘、前置缺口、重复错误和低置信度验证四类高价值候选，综合分低于 0.30 或仅 `continue_goal` 时不打扰；每轮最多一条，仍经 Coach 冷却、每日上限、免打扰与反馈抑制，并保留无概念复习项的积压兜底。非复习候选已接 `/mastery` 结构化练习，真实 `practice.*` + LearnerEvidence 会自动关闭匹配 CoachActionAttempt，且校验 task/concept 防串归因。持久计划、幂等运行键、catch-up、IANA 时区、本地日界线、跨午夜免打扰延后、单用户硬超时、有界指数退避和 `SKIP LOCKED` 多实例防重复保持不变；远程 PostgreSQL 16 双 worker 验收仍待候选环境 |
 | 4 | 干预效果自学习 v0 | 默认关闭的 feature flag 已接确定性用户级 A/A 分桶；实验元数据随不可变 Coach 生命周期事件保存，用户级报告按 7 天成熟窗统计接受、开始、完成、真实领域完成、放弃和拒绝，并报告未埋点覆盖。两组策略完全相同、决策就绪度固定为 false；只有积累真人覆盖、通过 A/A 完整性校验并新增独立决策后才允许 A/B，当前禁止 bandit 和自动调参 |
-| 5 | 知识巩固与周报 | 第一条只读切片已按 IANA 时区扫描本地自然周，聚合用户自有的笔记、已完成复习和错题线索；来源带内容版本指纹、稳定草案键、页面路由及 Mnemox/Obsidian 只读/冲突所有权，vault `missing` 来源不进入草案。Agent 页只展示有限摘录并复制 Markdown，不创建笔记、不隐式更新画像、不回写 Obsidian。下一步通过四层路由补资料、概念和时态记忆证据；只有另立写回协议、冲突与回滚验收后才讨论写回，夜间任务仍须可取消、可重试、可观测 |
+| 5 | 知识巩固与周报 | 第一条只读切片已按 IANA 时区扫描本地自然周，聚合用户自有的笔记、已完成复习和错题线索；来源带内容版本指纹、稳定草案键、页面路由及 启问/Obsidian 只读/冲突所有权，vault `missing` 来源不进入草案。Agent 页只展示有限摘录并复制 Markdown，不创建笔记、不隐式更新画像、不回写 Obsidian。下一步通过四层路由补资料、概念和时态记忆证据；只有另立写回协议、冲突与回滚验收后才讨论写回，夜间任务仍须可取消、可重试、可观测 |
 
 阶段验收：一次典型干预可完整回放"为何触发、依据什么、展示给谁、用户是否接受/执行、后续行为变化"；失败、取消、重试和降级也有状态记录。只有该证据和灰度指标齐全才算 Phase 2 完成。
 
-## 6. Mnemox V2：Claim 中心知识图谱
+## 6. 启问 V2：Claim 中心知识图谱
 
-目标与完整阶段门禁见 [Mnemox V2 Claim 中心知识图谱实施设计](superpowers/specs/2026-09-02-mnemox-v2-claim-centered-knowledge-graph-implementation.md)。本轨道继续以 SQLite/PostgreSQL 为规范来源，第一版关系查询固定为 `SqlGraphStore`；Chroma、Sparse、Neo4j 和 Graphiti 都只能是可重建投影或 Shadow 候选。
+目标与完整阶段门禁见 [启问 V2 Claim 中心知识图谱实施设计](superpowers/specs/2026-09-02-mnemox-v2-claim-centered-knowledge-graph-implementation.md)。本轨道继续以 SQLite/PostgreSQL 为规范来源，第一版关系查询固定为 `SqlGraphStore`；Chroma、Sparse、Neo4j 和 Graphiti 都只能是可重建投影或 Shadow 候选。
 
 ### 6.1 与当前 Phase 2 的执行窗口
 
@@ -207,8 +207,8 @@ venv/bin/python evaluate_entity_resolution.py --summary-only
 
 | 事项 | 说明 |
 | --- | --- |
-| MCP Server | 按 [ChatGPT MCP 学习桥接方案](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md) 推进：先验证普通聊天模式 PoC，再暴露学习上下文并实现原生 Conversation “接触时补齐”（ChatGPT 只在 @Mnemox 的消息里调用，无法逐轮自动同步；每次 @ 时补齐之前的聊天，建议收尾 @ 一次）、宽容对齐与幂等去重、记忆来源二选一（默认 `internal` 由站内 AI 提炼；可选 `mcp` 由 ChatGPT 附带结构化 checkpoint，Mnemox 侧零模型调用，不自动生成错题）。服务端与自动化测试已完成（含 M1 后端，已本地提交 `be5c008`），真机“收尾 @”与 checkpoint 遵从实验待做；收尾 @ 不通过则改评估官方数据导出导入或浏览器扩展（需另行确认）。M2 后端（OAuth 与用户隔离，客户端白名单默认只有 ChatGPT，连接时长由用户选）已完成；开发阶段仍接受登录 JWT，`private_key_jwt` 与只认 OAuth 留待正式开放前。确认页与“已连接应用”页面也已完成（M2 于 2026-10-06 本地提交，未推送），临时 PoC 的 Web 入口已开启 OAuth，待真机连接测试。后续阶段各自先出设计、经确认再做：前端记忆来源开关与来源标签、写入类意图工具、技能包装；正式环境需要稳定域名。图谱 Widget 后置 |
-| 浏览器扩展（后置） | 在 MCP 主链路稳定后再评估，用于补足网页端显式交互：一键将选中内容/回答保存为笔记、知识点或错题，手动同步当前会话，并提供跳转 Mnemox Web 的快捷入口。插件是交互增强层，不替代 MCP、Memory / Learner State 与服务端事实源；当前仅记录待办，不进入近期实施范围 |
+| MCP Server | 按 [ChatGPT MCP 学习桥接方案](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md) 推进：先验证普通聊天模式 PoC，再暴露学习上下文并实现原生 Conversation “接触时补齐”（ChatGPT 只在 @启问 的消息里调用，无法逐轮自动同步；每次 @ 时补齐之前的聊天，建议收尾 @ 一次）、宽容对齐与幂等去重、记忆来源二选一（默认 `internal` 由站内 AI 提炼；可选 `mcp` 由 ChatGPT 附带结构化 checkpoint，启问 侧零模型调用，不自动生成错题）。服务端与自动化测试已完成（含 M1 后端，已本地提交 `be5c008`），真机“收尾 @”与 checkpoint 遵从实验待做；收尾 @ 不通过则改评估官方数据导出导入或浏览器扩展（需另行确认）。M2 后端（OAuth 与用户隔离，客户端白名单默认只有 ChatGPT，连接时长由用户选）已完成；开发阶段仍接受登录 JWT，`private_key_jwt` 与只认 OAuth 留待正式开放前。确认页与“已连接应用”页面也已完成（M2 于 2026-10-06 本地提交，未推送），临时 PoC 的 Web 入口已开启 OAuth，待真机连接测试。后续阶段各自先出设计、经确认再做：前端记忆来源开关与来源标签、写入类意图工具、技能包装；正式环境需要稳定域名。图谱 Widget 后置 |
+| 浏览器扩展（后置） | 在 MCP 主链路稳定后再评估，用于补足网页端显式交互：一键将选中内容/回答保存为笔记、知识点或错题，手动同步当前会话，并提供跳转 启问 Web 的快捷入口。插件是交互增强层，不替代 MCP、Memory / Learner State 与服务端事实源；当前仅记录待办，不进入近期实施范围 |
 | 语音 | TTS 朗读激励与提醒 → 按住说话 STT → 全双工对话（依次评估） |
 | AnkiConnect | 评估用真 Anki 承载复习界面 |
 | 一键 Demo | 示例数据 + 快速体验（沿用需求基线 P2） |
@@ -220,12 +220,12 @@ venv/bin/python evaluate_entity_resolution.py --summary-only
 - 新增业务页面（除非能回答"降低了哪个行为的执行阻力"）。
 - 任何站点音视频下载功能（合规替代：本地音频导入 + B 站官方 iframe 嵌入）。
 - 多人共学（沿用需求基线 P2 前置条件：先完成权限、隐私与授权设计）。
-- 在 AgentRuntime Spike 未通过前，不锁定通用 agent 框架；`earendil-works/pi` 继续不引入，LangGraph 只作为受控候选，不得绕过 Mnemox 的权限、Coach 和草案确认。
+- 在 AgentRuntime Spike 未通过前，不锁定通用 agent 框架；`earendil-works/pi` 继续不引入，LangGraph 只作为受控候选，不得绕过 启问 的权限、Coach 和草案确认。
 - Microsoft GraphRAG 不纳入运行时或离线索引；LightRAG 只作评估与参考，不进入依赖树。
 - 不把 Cognee、Mem0、Graphiti、Qdrant 或 Neo4j 作为用户事实、掌握度或权限的唯一来源。
 - 在没有数据迁移、归因链路和回滚开关前，不引入 bandit 或其他在线策略学习。
 - 动态用户理解第一版不预置永久人格标签，不把独立情感模型、专门训练或复杂时序模型作为前置；候选特性可以开放发现，采用更复杂方法须有明确误差或成本收益证据。
-- Mnemox V2 Stage 4 的真实人工质量验收继续单列；Stage 6 已于 2026-09-04 双 NO-GO，因此不引入 Neo4j/Graphiti 默认运行时、产品切流或桌面服务，除非未来满足重评 ADR 的新证据触发条件。
+- 启问 V2 Stage 4 的真实人工质量验收继续单列；Stage 6 已于 2026-09-04 双 NO-GO，因此不引入 Neo4j/Graphiti 默认运行时、产品切流或桌面服务，除非未来满足重评 ADR 的新证据触发条件。
 
 ## 9. 维护约定
 

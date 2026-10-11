@@ -212,7 +212,7 @@ class SearchSettingsUpdate(BaseModel):
 
 
 class SearchTestRequest(BaseModel):
-    query: Optional[str] = "Mnemox connectivity test"
+    query: Optional[str] = "Maieutor connectivity test"
     tavily_api_key: Optional[str] = None
 
 
@@ -649,7 +649,7 @@ async def test_web_search_settings(
     normalized = normalize_search_settings(data)
     try:
         results = await search_web(
-            (body.query if body else None) or "Mnemox connectivity test",
+            (body.query if body else None) or "Maieutor connectivity test",
             limit=min(int(normalized["tavily_max_results"] or 5), 5),
             settings=SearchProviderSettings(**{key: value for key, value in normalized.items() if key in SearchProviderSettings.__dataclass_fields__}),
         )

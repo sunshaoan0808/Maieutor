@@ -88,7 +88,7 @@ export function SystemSection() {
     <>
       <Group title="版本">
         <Rows>
-          <Row label={`Mnemox v${version.data?.current_version ?? '…'}`} hint="管理当前应用版本与系统选项。">
+          <Row label={`启问 v${version.data?.current_version ?? '…'}`} hint="不替你学，教你会学。">
             <Button size="sm" icon={<RefreshCw />} loading={checking} onClick={() => void check()}>
               检查更新
             </Button>

@@ -147,6 +147,14 @@
 }
 
 /* ---------- Right: form ---------- */
+.mobileBrand {
+  display: none;
+}
+.mobileBrand p {
+  margin: 0.625rem 0 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+}
 .panel {
   display: flex;
   align-items: center;
@@ -251,6 +259,10 @@
   }
   .panel {
     align-items: flex-start;
-    padding-top: 12vh;
+    padding-top: 9vh;
+  }
+  .mobileBrand {
+    display: block;
+    margin-bottom: 2rem;
   }
 }

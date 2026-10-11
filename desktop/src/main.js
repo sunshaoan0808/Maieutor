@@ -24,8 +24,15 @@ const { createReminderManager } = require('./desktopReminder')
 const { isSafeExternalUrl, isTrustedRendererUrl } = require('./desktopSecurity')
 const { createTrayIcon } = require('./trayIcon')
 const { stableBackendPort } = require('./stableOrigin')
+const { existingLegacyProfileDir } = require('./legacyProfile')
 
-app.setName('Mnemox')
+app.setName('Maieutor')
+// Preserve existing users' profiles when the application display name changes.
+// The Windows appId and backend executable name remain stable for upgrades.
+const legacyUserDataDir = existingLegacyProfileDir(app.getPath('appData'))
+if (legacyUserDataDir) {
+  app.setPath('userData', legacyUserDataDir)
+}
 
 const singleInstanceLock = app.requestSingleInstanceLock()
 if (!singleInstanceLock) {
@@ -133,7 +140,7 @@ function createWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 680,
-    title: 'Mnemox',
+    title: 'Maieutor',
     backgroundColor: '#f7f7f2',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -169,7 +176,7 @@ function createWindow() {
 function assertTrustedIpcSender(event) {
   const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || ''
   if (!isTrustedRendererUrl(senderUrl, backendPort)) {
-    throw new Error('拒绝来自非 Mnemox 本地页面的桌面请求')
+    throw new Error('拒绝来自非启问本地页面的桌面请求')
   }
 }
 
@@ -199,9 +206,9 @@ function showMainWindow() {
 function createTray() {
   if (tray) return
   tray = new Tray(createTrayIcon(nativeImage))
-  tray.setToolTip('Mnemox')
+  tray.setToolTip('Maieutor')
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '打开 Mnemox', click: showMainWindow },
+    { label: '打开 Maieutor', click: showMainWindow },
     { type: 'separator' },
     {
       label: '退出',
@@ -376,8 +383,8 @@ if (singleInstanceLock) {
     } catch (error) {
       await dialog.showMessageBox({
         type: 'error',
-        title: 'Mnemox 启动失败',
-        message: 'Mnemox 启动失败',
+        title: '启问启动失败',
+        message: '启问启动失败',
         detail: String(error && error.stack ? error.stack : error),
       })
       app.quit()

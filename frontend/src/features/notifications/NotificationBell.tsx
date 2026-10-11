@@ -51,7 +51,7 @@ const isCoachNudge = (item: UserNotification) => item.kind === 'coach' && item.s
 const canOpen = (item: UserNotification) => item.kind === 'app_update' || isCoachNudge(item) || destination(item) !== null
 
 /**
- * The bell keeps every notification Mnemox sent on its own for 30 days. It never pops anything up:
+ * The bell keeps every notification Maieutor sent on its own for 30 days. It never pops anything up:
  * only high-priority coach nudges interrupt, and those are presented by the coach behaviour.
  */
 export function NotificationBell({ ready }: { ready: boolean }) {
@@ -176,7 +176,7 @@ function AccountNotificationBell({ userId, ready }: { userId: number; ready: boo
       {count > 0 && <span className={s.badge} aria-hidden>{count > 99 ? '99+' : count}</span>}
       {unread.isError && !count && <span className={s.unavailable} aria-hidden>!</span>}
     </span>
-    <Dialog open={open} onOpenChange={setOpen} title="通知" description="Mnemox 主动发给你的提醒都在这里，保留最近 30 天。" width={40}>
+    <Dialog open={open} onOpenChange={setOpen} title="通知" description="启问主动发给你的提醒都在这里，保留最近 30 天。" width={40}>
       <div className={s.toolbar}>
         <div className={s.filters} role="group" aria-label="通知筛选">
           <Button size="sm" variant={!unreadOnly ? 'soft' : 'ghost'} aria-pressed={!unreadOnly}

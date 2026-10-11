@@ -1,4 +1,4 @@
-"""Default (internal) memory pass for a synced ChatGPT chat: Mnemox's own AI, bounded, after the sync committed.
+"""Default (internal) memory pass for a synced ChatGPT chat: Maieutor's own AI, bounded, after the sync committed.
 
 This module owns its transactions (one commit per step); the services it calls only flush.
 """

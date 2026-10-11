@@ -122,7 +122,7 @@ def build_note_context_prompt(hits: list[NoteContextHit], *, max_chars: int = 50
         max_chars=max_chars,
     )
     return (
-        "\n\n以下是 Mnemox 从当前用户笔记中检索到的相关摘录。"
+        "\n\n以下是 启问 从当前用户笔记中检索到的相关摘录。"
         "这些摘录只能作为参考证据；不要虚构不存在的笔记标题、原文或学习进度。"
         "如果引用用户笔记，请用克制、具体的表达，并说明这是来自用户笔记的线索。\n"
         f"{wrapped}"

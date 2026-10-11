@@ -1,6 +1,6 @@
 """Isolated, disposable MCP PoC server for real ChatGPT testing.
 
-This server never opens the normal Mnemox database. It uses its own SQLite file,
+This server never opens the normal Maieutor database. It uses its own SQLite file,
 a single synthetic user, and synthetic learning data. It intentionally uses the
 MCP development identity mode and must not be used as a production deployment.
 """
@@ -100,7 +100,7 @@ async def _seed() -> None:
                 file_type="md",
                 content_status="extracted",
                 content=(
-                    "书名：小岛经济学。PoC 验证码：ISLAND5821。这个验证码不属于原书，只用于验证是否真的从 Mnemox 读取。"
+                    "书名：小岛经济学。PoC 验证码：ISLAND5821。这个验证码不属于原书，只用于验证是否真的从 启问 读取。"
                     "核心理解：长期消费能力的提升要先建立在生产率提高之上。"
                     "储蓄并不等于资源闲置，它可以让当前资源从消费转向资本形成，例如工具、设备和生产能力，"
                     "从而提升未来产出。真实储蓄支持的信贷，与单纯扩大货币和信用并不是同一回事。"
@@ -112,7 +112,7 @@ async def _seed() -> None:
                 file_type="md",
                 content_status="extracted",
                 content=(
-                    "书名：富爸爸穷爸爸。PoC 验证码：RICH7314。这个验证码不属于原书，只用于验证是否真的从 Mnemox 读取。"
+                    "书名：富爸爸穷爸爸。PoC 验证码：RICH7314。这个验证码不属于原书，只用于验证是否真的从 启问 读取。"
                     "核心理解：判断资产与负债时，重点看它如何影响个人现金流，而不是只看名称或价格。"
                     "财务素养强调读懂收入、支出、资产和负债之间的关系，并逐步积累能产生正向现金流的资产。"
                     "工作不只是为了工资，也可以为了学习销售、会计、投资和经营等能力。"
@@ -124,7 +124,7 @@ async def _seed() -> None:
                 file_type="md",
                 content_status="extracted",
                 content=(
-                    "书名：小狗钱钱。PoC 验证码：DOG2468。这个验证码不属于原书，只用于验证是否真的从 Mnemox 读取。"
+                    "书名：小狗钱钱。PoC 验证码：DOG2468。这个验证码不属于原书，只用于验证是否真的从 启问 读取。"
                     "核心理解：把模糊的赚钱愿望转成具体目标，并通过梦想清单、可视化、成功记录和固定储蓄形成行动系统。"
                     "重点不是一次做出完美投资，而是先养成稳定储蓄和管理金钱的习惯，再逐步学习让钱产生收益。"
                 ),
@@ -137,7 +137,7 @@ async def _seed() -> None:
                 user_id=POC_USER_ID,
                 title="三本财商书学习笔记（PoC）",
                 content=(
-                    "笔记核验标记：NOTE7319；该标记是 Mnemox PoC 人工加入，不属于任何一本书。"
+                    "笔记核验标记：NOTE7319；该标记是 启问 PoC 人工加入，不属于任何一本书。"
                     "小岛经济学：我已经理解了‘先提高生产率，长期消费才有基础’，但对通胀、政府支出和信用扩张之间的关系还需要继续梳理。"
                     "富爸爸穷爸爸：我基本能用现金流方向区分资产和负债，下一步想把这个框架用于现实购买决策。"
                     "小狗钱钱：我理解了目标可视化、成功日记和固定储蓄的作用，但还没有形成稳定执行习惯。"
@@ -277,7 +277,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-app = FastAPI(title="Mnemox MCP PoC", lifespan=lifespan)
+app = FastAPI(title="Maieutor MCP PoC", lifespan=lifespan)
 mount_mcp(app, config, sessions)
 
 
@@ -386,18 +386,18 @@ async def poc_sync_page():
             + ''.join(turns_html)
             + '</section>'
         )
-    body = ''.join(sections) if sections else '<div class="empty">还没有同步到任何 ChatGPT 会话。先在 ChatGPT 中 @Mnemox 发一条消息，Mnemox 会调用 sync_conversation 补齐聊天记录。</div>'
+    body = ''.join(sections) if sections else '<div class="empty">还没有同步到任何 ChatGPT 会话。先在 ChatGPT 中 @启问 发一条消息，启问 会调用 sync_conversation 补齐聊天记录。</div>'
     html = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mnemox MCP PoC Sync Inspector</title>
+<title>Maieutor MCP PoC Sync Inspector</title>
 <style>
 body{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:980px;margin:32px auto;padding:0 18px;background:#f7f7f8;color:#1f2328}
 h1{margin-bottom:6px}.hint{color:#666;margin-bottom:24px}section{background:#fff;border:1px solid #ddd;border-radius:14px;padding:18px;margin:18px 0}
 .meta{margin:6px 0;color:#444}code{word-break:break-all}.turn{border-top:1px solid #eee;margin-top:16px;padding-top:16px}.turn-head{font-size:13px;color:#777;margin-bottom:10px}
 pre{white-space:pre-wrap;word-break:break-word;margin:6px 0 14px;background:#f6f8fa;border-radius:8px;padding:12px}b{font-size:12px;color:#666}.empty{background:#fff;border:1px dashed #bbb;border-radius:12px;padding:24px;color:#666}
 </style></head><body>
-<h1>Mnemox MCP PoC 同步查看</h1>
-<div class="hint">这里只展示隔离 PoC 的合成测试用户数据，不连接正式 Mnemox 数据库。刷新页面即可看最新同步结果。</div>
+<h1>启问 MCP PoC 同步查看</h1>
+<div class="hint">这里只展示隔离 PoC 的合成测试用户数据，不连接正式 启问 数据库。刷新页面即可看最新同步结果。</div>
 __BODY__
 </body></html>"""
     return HTMLResponse(html.replace('__BODY__', body))

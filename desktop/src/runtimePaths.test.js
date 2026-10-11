@@ -10,7 +10,7 @@ const {
 } = require('./runtimePaths')
 
 test('packaged paths point to bundled backend and frontend resources', () => {
-  const resourcesPath = path.join('C:', 'Program Files', 'Mnemox', 'resources')
+  const resourcesPath = path.join('C:', 'Program Files', 'Maieutor', 'resources')
 
   assert.equal(
     getBackendExecutable({ isPackaged: true, resourcesPath, appPath: 'ignored' }),
@@ -23,7 +23,7 @@ test('packaged paths point to bundled backend and frontend resources', () => {
 })
 
 test('development paths point back to repository backend and frontend build', () => {
-  const appPath = path.join('E:', 'xyleisure', 'Mnemox', 'Mnemox', 'desktop')
+  const appPath = path.join('E:', 'xyleisure', 'Maieutor', 'Maieutor', 'desktop')
   const repoRoot = path.dirname(appPath)
 
   assert.equal(
@@ -37,7 +37,7 @@ test('development paths point back to repository backend and frontend build', ()
 })
 
 test('backend environment uses stable user data and localhost-only port', () => {
-  const resourcesPath = path.join('C:', 'Program Files', 'Mnemox', 'resources')
+  const resourcesPath = path.join('C:', 'Program Files', 'Maieutor', 'resources')
   const userData = path.join('C:', 'Users', 'me', 'AppData', 'Roaming', 'Mnemox')
   const env = buildBackendEnv({
     baseEnv: {},
@@ -61,7 +61,7 @@ test('backend environment uses stable user data and localhost-only port', () => 
   assert.equal(env.APP_VERSION, '1.3.0')
   assert.equal(
     env.APP_UPDATE_MANIFEST_URL,
-    'https://raw.githubusercontent.com/wlohf/Mnemox/main/release-manifest/latest.json',
+    'https://raw.githubusercontent.com/wlohf/Maieutor/main/release-manifest/latest.json',
   )
 })
 
