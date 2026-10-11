@@ -1,0 +1,44 @@
+import { expect, it } from 'vitest'
+import { ALL_NAV, PAGE_DESTINATIONS, findActiveEntry, findActiveTab } from './nav'
+
+it('shows six entries in the sidebar', () => {
+  expect(ALL_NAV.map(entry => entry.label)).toEqual(['今天', '教练对话', '复习', '资料', '计划', '洞察'])
+})
+
+it.each([
+  ['/review', '复习', '到期复习'],
+  ['/wrong-questions', '复习', '错题本'],
+  ['/anki', '复习', '记忆卡'],
+  ['/materials', '资料', '资料库'],
+  ['/materials/12', '资料', '资料库'],
+  ['/notes', '资料', '笔记'],
+  ['/plans', '计划', '学习计划'],
+  ['/goals', '计划', '目标'],
+  ['/pomodoro', '计划', '专注'],
+  ['/eda', '洞察', '学习报告'],
+  ['/profile', '洞察', '学习报告'],
+  ['/mastery', '洞察', '掌握度'],
+  ['/progress', '洞察', '掌握度'],
+  ['/graph', '洞察', '知识图谱'],
+  ['/memory', '洞察', '长期记忆'],
+])('keeps the old address %s working as %s › %s', (path, hub, tab) => {
+  const entry = findActiveEntry(path)
+  expect(entry?.label).toBe(hub)
+  expect(findActiveTab(path, entry)?.label).toBe(tab)
+})
+
+it.each([['/today', '今天'], ['/agent', '今天'], ['/', '教练对话'], ['/conversations/5', '教练对话']])(
+  'maps %s to %s without tabs', (path, label) => {
+    const entry = findActiveEntry(path)
+    expect(entry?.label).toBe(label)
+    expect(findActiveTab(path, entry)).toBeUndefined()
+  })
+
+it('keeps every page reachable from the command palette', () => {
+  const paths = PAGE_DESTINATIONS.map(d => d.path)
+  for (const path of ['/today', '/', '/review', '/wrong-questions', '/anki', '/materials', '/notes', '/plans', '/goals',
+    '/pomodoro', '/eda', '/mastery', '/graph', '/memory']) {
+    expect(paths).toContain(path)
+  }
+  expect(new Set(paths).size).toBe(paths.length)
+})

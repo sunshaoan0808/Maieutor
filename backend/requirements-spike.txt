@@ -1,0 +1,5 @@
+# Optional evaluation/spike dependencies only. These are not default runtime dependencies.
+qdrant-client>=1.13,<2
+
+# Neo4j and Graphiti SDKs are declared in requirements.txt. Installing them
+# does not enable GRAPH_BACKEND=neo4j or GRAPHITI_ENABLED.

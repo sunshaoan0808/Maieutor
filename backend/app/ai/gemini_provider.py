@@ -1,0 +1,135 @@
+"""Google Gemini 提供商实现。"""
+from typing import AsyncIterator, Dict, List, Optional
+
+from google import genai
+from google.genai import types
+
+from app.ai.base import AIProvider
+from app.ai.protocols import GEMINI_GENERATE_CONTENT
+from app.ai.request_params import request_parameters, request_with_parameter_retry, stream_with_parameter_retry
+
+
+class GeminiProvider(AIProvider):
+    """Google Gemini 提供商，基于新版 google-genai SDK。"""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-1.5-flash",
+        max_context_tokens: Optional[int] = None,
+        max_output_tokens: Optional[int] = None,
+        input_price_per_million: Optional[float] = None,
+        output_price_per_million: Optional[float] = None,
+        provider_name: Optional[str] = None,
+    ):
+        super().__init__(
+            api_key,
+            model,
+            max_context_tokens=max_context_tokens,
+            max_output_tokens=max_output_tokens,
+            input_price_per_million=input_price_per_million,
+            output_price_per_million=output_price_per_million,
+            provider_name=provider_name,
+        )
+        self.client = genai.Client(api_key=api_key)
+
+    def configure_extraction(self, max_output_tokens: int) -> None:
+        """Use one HTTP attempt for extraction-only non-streaming requests."""
+        super().configure_extraction(max_output_tokens)
+        try:
+            retry_options = types.HttpRetryOptions(attempts=1)
+            http_options = types.HttpOptions(retry_options=retry_options)
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise RuntimeError(
+                "Installed google-genai SDK does not support per-request retry control"
+            ) from exc
+        if (
+            getattr(http_options, "retry_options", None) is None
+            or getattr(http_options.retry_options, "attempts", None) != 1
+        ):
+            raise RuntimeError(
+                "Installed google-genai SDK does not support per-request retry control"
+            )
+        self._extraction_http_options = http_options
+
+    async def close_extraction(self) -> None:
+        """Close the async Gemini client used by this extraction run."""
+        await self.client.aio.aclose()
+
+    def _chat_config(self, system_prompt: str, temperature: float, params=None):
+        config_kwargs = {
+            "system_instruction": system_prompt,
+            **(params if params is not None else request_parameters(
+                GEMINI_GENERATE_CONTENT, self.model, temperature, self.max_output_tokens,
+            )),
+        }
+        if hasattr(self, "_extraction_http_options"):
+            config_kwargs["http_options"] = self._extraction_http_options
+        return types.GenerateContentConfig(**config_kwargs)
+
+    def _convert_messages(self, messages: List[Dict[str, str]]) -> str:
+        conversation = []
+        for msg in messages:
+            role = "User" if msg.get("role") == "user" else "Assistant"
+            conversation.append(f"{role}: {msg.get('content', '')}")
+        return "\n\n".join(conversation)
+
+    async def chat(
+        self,
+        messages: List[Dict[str, str]],
+        system_prompt: str = None,
+        temperature: float = 0.7,
+    ) -> str:
+        """同步对话。"""
+        self.clear_last_usage()
+        async def _send(params):
+            return await self.client.aio.models.generate_content(
+                model=self.model,
+                contents=self._convert_messages(messages),
+                config=self._chat_config(system_prompt, temperature, params),
+            )
+        response = await request_with_parameter_retry(
+            GEMINI_GENERATE_CONTENT, self.model, "https://generativelanguage.googleapis.com",
+            temperature, self.max_output_tokens, _send,
+        )
+        self.last_response_truncated = self._is_truncated(response)
+        usage = getattr(response, "usage_metadata", None)
+        self.record_last_usage(
+            input_tokens=getattr(usage, "prompt_token_count", 0),
+            output_tokens=getattr(usage, "candidates_token_count", 0),
+            total_tokens=getattr(usage, "total_token_count", 0),
+        )
+        return response.text or ""
+
+    @staticmethod
+    def _is_truncated(response) -> bool:
+        candidates = getattr(response, "candidates", None) or []
+        reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+        return bool(reason is not None and "MAX_TOKENS" in str(reason).upper())
+
+    async def chat_stream(
+        self,
+        messages: List[Dict[str, str]],
+        system_prompt: str = None,
+        temperature: float = 0.7,
+    ) -> AsyncIterator[str]:
+        """流式对话。"""
+        self.last_response_truncated = False
+
+        async def _chunks(params):
+            stream = await self.client.aio.models.generate_content_stream(
+                model=self.model,
+                contents=self._convert_messages(messages),
+                config=self._chat_config(system_prompt, temperature, params),
+            )
+            async for chunk in stream:
+                yield chunk
+
+        async for chunk in stream_with_parameter_retry(
+            GEMINI_GENERATE_CONTENT, self.model, "https://generativelanguage.googleapis.com",
+            temperature, self.max_output_tokens, _chunks,
+        ):
+            if self._is_truncated(chunk):
+                self.last_response_truncated = True
+            if chunk.text:
+                yield chunk.text

@@ -1,0 +1,465 @@
+/* ==========================================================================
+   进度引擎 — one figure per material, built from weighted signals. The total
+   and its weights sit together so the number never appears without its recipe;
+   each material then shows the breakdown that produced its figure.
+   ========================================================================== */
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  cursor: pointer;
+  user-select: none;
+}
+
+/* ---------------- Summary: total + weights ---------------- */
+.summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  margin-bottom: 2.5rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  box-shadow: var(--mx-shadow-sm);
+}
+.total {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    'label label'
+    'value bar'
+    'foot  foot';
+  align-items: center;
+  column-gap: 1.25rem;
+  row-gap: 0.375rem;
+  padding: 1.25rem 1.5rem;
+}
+.totalLabel {
+  grid-area: label;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+}
+.totalValue {
+  grid-area: value;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-display);
+  font-variant-numeric: tabular-nums;
+  font-weight: 640;
+  line-height: 1.1;
+}
+.totalValue small,
+.overallValue small {
+  margin-left: 0.125rem;
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-sans);
+  font-size: 0.5em;
+  font-weight: 560;
+}
+.totalBar {
+  grid-area: bar;
+}
+.totalFoot {
+  grid-area: foot;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+.weights {
+  padding: 1.25rem 1.5rem;
+  border-left: 1px solid var(--mx-hairline);
+}
+.weightsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: -0.25rem 0 0.5rem;
+}
+.weightsTitle {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+}
+.weightList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.375rem 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.weightList li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+}
+.weightList b {
+  color: var(--mx-text);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+/* Weight editor (popover) */
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  padding: 0.25rem;
+}
+.editorTitle {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-type-ui);
+  font-weight: 640;
+}
+.editorRow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.editorLabel {
+  display: flex;
+  justify-content: space-between;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+}
+.editorLabel b {
+  color: var(--mx-text);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.editorFoot {
+  margin: 0;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+.editorFoot[data-off='true'] {
+  color: var(--mx-warning);
+}
+.editorActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+/* ---------------- Material list ---------------- */
+.list {
+  min-width: 0;
+}
+.listHead {
+  display: flex;
+  align-items: baseline;
+  gap: 0.625rem;
+  margin-bottom: 0.75rem;
+}
+.listTitle {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-type-ui);
+  font-weight: 640;
+}
+.listMeta {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.card {
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  box-shadow: var(--mx-shadow-sm);
+}
+.cardHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 1.25rem;
+  padding: 1.125rem 1.25rem 0.25rem;
+}
+.cardTitleWrap {
+  min-width: 0;
+  flex: 1;
+}
+.cardTitle {
+  margin: 0;
+  overflow: hidden;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-title);
+  font-weight: 640;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  margin-top: 0.375rem;
+}
+.meta {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.overall {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.overallValue {
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-headline);
+  font-variant-numeric: tabular-nums;
+  font-weight: 640;
+  line-height: 1.15;
+}
+.overallLabel {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 2rem;
+  margin: 0;
+  padding: 0.875rem 1.25rem 1rem;
+  list-style: none;
+}
+.metric {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  row-gap: 0.3rem;
+}
+.metricLabel {
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+}
+.metricValue {
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.metricBar {
+  grid-column: 1 / -1;
+}
+
+/* AI-extracted structure: a disclosure, quiet until opened */
+.structure {
+  margin: 0 1.25rem 1rem;
+  border-radius: 8px;
+  background: var(--mx-sunken);
+}
+.structure summary {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  font-weight: 540;
+  cursor: pointer;
+  list-style: none;
+}
+.structure summary::-webkit-details-marker {
+  display: none;
+}
+.structure summary:hover {
+  color: var(--mx-text);
+}
+.structure summary svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  transform: rotate(-90deg);
+  transition: transform var(--mx-t-fast) var(--mx-ease);
+}
+.structure[open] summary svg {
+  transform: none;
+}
+.chapterList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.75rem 1.25rem;
+  margin: 0;
+  padding: 0.25rem 0.75rem 0.875rem 2rem;
+}
+.chapterList li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+.chapterList li::marker {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+.chapterTitle {
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  font-weight: 560;
+}
+.chapterMeta {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.chapterMeta b {
+  color: var(--mx-text);
+  font-weight: 600;
+}
+.more {
+  margin: 0;
+  padding: 0 0.75rem 0.75rem 2rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+/* Learning path + training pack */
+.plan {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 1.5rem;
+  margin: 0 1.25rem 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--mx-hairline);
+  animation: reveal var(--mx-t-slow) var(--mx-ease) both;
+}
+.planCol {
+  min-width: 0;
+}
+.planTitle {
+  margin: 0 0 0.5rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+}
+.path,
+.pack,
+.preview {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.path li,
+.pack li,
+.preview li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: 0.5rem 0;
+}
+.path li + li,
+.pack li + li,
+.preview li + li {
+  border-top: 1px solid var(--mx-hairline);
+}
+.pack li {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+}
+.pathHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.pathTitle,
+.previewTitle {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  font-weight: 540;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.muted {
+  margin: 0;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+}
+
+.cardFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 1rem 0.625rem 1.25rem;
+  border-top: 1px solid var(--mx-hairline);
+}
+.cardActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.preview {
+  max-height: 22rem;
+  overflow-y: auto;
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (max-width: 960px) {
+  .summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .weights {
+    border-top: 1px solid var(--mx-hairline);
+    border-left: 0;
+  }
+  .plan {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cardHead {
+    gap: 0.75rem;
+  }
+  .cardFoot {
+    padding-left: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan {
+    animation: none;
+  }
+  .structure summary svg {
+    transition: none;
+  }
+}

@@ -1,0 +1,99 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+/lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+dist/
+dist-ssr/
+*.local
+
+# IDEs
+.vscode/
+.idea/
+.agents/
+.claude/
+.codex/
+.trellis/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+/backups/
+
+# Logs
+logs/
+*.log
+
+# Data
+data/
+uploads/
+
+# Environment
+.env
+.env.local
+.env.*.local
+.ace-tool/
+.aionrs/
+.codegraph/
+.worktrees
+.worktrees/
+.safety/
+.pytest_cache/
+.playwright-cli/
+output/
+nul
+*.db-journal
+backend/venv/
+backend/.venv/
+# Secrets and runtime data
+runtime-backup-*/
+*.db-shm
+*.db-wal
+chromadb/
+rag_settings.json
+desktop-build/
+release/
+release/desktop/
+
+# Local/private development configs (never commit credentials)
+.GitHubBoard/
+.claude/settings.local.json
+.mcp.json
+oh-my-opencode.json
+tools/fast-search-mcp/

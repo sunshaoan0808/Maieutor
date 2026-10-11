@@ -1,0 +1,1138 @@
+"""AI 提供商设置路由"""
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from pydantic import BaseModel, field_validator
+from typing import Optional, List
+import re
+import json
+import httpx
+import math
+
+from app.database import get_db
+from app.models.ai_settings import AIProviderSetting
+from app.models.ai_routing import AIRoutingSetting
+from app.config import settings
+from app.auth import get_current_user
+from app.models.user import User
+from app.utils.ai_errors import format_ai_provider_error
+from app.utils.secret_crypto import encrypt_secret
+from app.utils.provider_credentials import user_provider_key
+from app.utils.outbound_url import validate_ai_provider_url
+from app.utils.outbound_transport import create_ai_http_client
+from app.models.search_settings import AISearchSettings
+from app.services.search_settings_service import (
+    get_or_create_search_settings,
+    normalize_search_settings,
+    search_settings_to_dict,
+    update_search_settings,
+)
+from app.services.web_search import SearchProviderSettings, search_web
+from app.ai.recommended_models import recommended_in_catalog
+from app.ai.protocols import (
+    CHAT_COMPLETIONS,
+    RESPONSES,
+    MESSAGES,
+    GEMINI_GENERATE_CONTENT,
+    normalize_api_protocol,
+)
+
+router = APIRouter()
+
+
+# ---- Pydantic schemas ----
+
+def _validated_price_per_million(value: Optional[float]) -> Optional[float]:
+    if value is None:
+        return None
+    price = float(value)
+    if not math.isfinite(price) or price < 0 or price > 1_000_000:
+        raise ValueError("Token 单价必须是 0 到 1000000 之间的有限数值")
+    return round(price, 6)
+
+class ProviderOut(BaseModel):
+    provider_name: str
+    display_name: str
+    api_protocol: str
+    api_key_masked: str
+    requires_key_confirmation: bool = False
+    base_url: str
+    model: str
+    available_models: List[str] = []
+    max_context_tokens: Optional[int] = None
+    max_output_tokens: Optional[int] = None
+    input_price_per_million: Optional[float] = None
+    output_price_per_million: Optional[float] = None
+    is_active: bool
+    enabled: bool
+
+
+class ProviderUpdate(BaseModel):
+    api_protocol: Optional[str] = None
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+    available_models: Optional[List[str]] = None
+    max_context_tokens: Optional[int] = None
+    max_output_tokens: Optional[int] = None
+    input_price_per_million: Optional[float] = None
+    output_price_per_million: Optional[float] = None
+    enabled: Optional[bool] = None
+
+    @field_validator("input_price_per_million", "output_price_per_million")
+    @classmethod
+    def validate_price_per_million(cls, value: Optional[float]) -> Optional[float]:
+        return _validated_price_per_million(value)
+
+
+class ProviderCreate(BaseModel):
+    display_name: str
+    provider_name: Optional[str] = None
+    api_protocol: Optional[str] = None
+    provider_type: Optional[str] = None  # legacy alias
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+    available_models: Optional[List[str]] = None
+    max_context_tokens: Optional[int] = None
+    max_output_tokens: Optional[int] = None
+    input_price_per_million: Optional[float] = None
+    output_price_per_million: Optional[float] = None
+    enabled: Optional[bool] = True
+
+    @field_validator("input_price_per_million", "output_price_per_million")
+    @classmethod
+    def validate_price_per_million(cls, value: Optional[float]) -> Optional[float]:
+        return _validated_price_per_million(value)
+
+
+class SetActiveRequest(BaseModel):
+    provider_name: str
+
+
+class TestResult(BaseModel):
+    success: bool
+    message: str
+    capability: Optional[str] = None
+    provider_name: Optional[str] = None
+    model: Optional[str] = None
+
+
+class ProviderConnectionRequest(BaseModel):
+    api_protocol: Optional[str] = None
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+
+
+class ProviderProbeRequest(BaseModel):
+    api_protocol: Optional[str] = None
+    provider_type: Optional[str] = None  # legacy alias
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+
+
+class RoutingOut(BaseModel):
+    scenario: str
+    label: str
+    provider_name: Optional[str] = None
+    model: Optional[str] = None
+
+
+class RoutingUpdate(BaseModel):
+    provider_name: Optional[str] = None
+    model: Optional[str] = None
+
+
+class ModelSearchRequest(BaseModel):
+    api_protocol: Optional[str] = None
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model_hint: Optional[str] = None
+
+
+class ModelSearchResult(BaseModel):
+    provider_name: str
+    models: List[str]
+    recommended_models: List[str] = []
+
+
+class SearchSettingsOut(BaseModel):
+    enabled: bool
+    coach_web_search_enabled: bool = True
+    default_mode: str
+    provider: str
+    tavily_api_key_masked: str = ""
+    tavily_search_depth: str
+    tavily_max_results: int
+    tavily_chunks_per_source: int
+    tavily_include_answer: bool
+    tavily_include_raw_content: bool
+    timeout_seconds: float
+    fallback_enabled: bool
+    updated_at: Optional[str] = None
+
+
+class SearchSettingsUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    coach_web_search_enabled: Optional[bool] = None
+    default_mode: Optional[str] = None
+    provider: Optional[str] = None
+    tavily_api_key: Optional[str] = None
+    tavily_search_depth: Optional[str] = None
+    tavily_max_results: Optional[int] = None
+    tavily_chunks_per_source: Optional[int] = None
+    tavily_include_answer: Optional[bool] = None
+    tavily_include_raw_content: Optional[bool] = None
+    timeout_seconds: Optional[float] = None
+    fallback_enabled: Optional[bool] = None
+
+    @field_validator("tavily_max_results")
+    @classmethod
+    def clamp_tavily_max_results(cls, value: Optional[int]) -> Optional[int]:
+        if value is None:
+            return value
+        return max(1, min(10, int(value)))
+
+    @field_validator("tavily_chunks_per_source")
+    @classmethod
+    def clamp_tavily_chunks(cls, value: Optional[int]) -> Optional[int]:
+        if value is None:
+            return value
+        return max(1, min(5, int(value)))
+
+    @field_validator("timeout_seconds")
+    @classmethod
+    def clamp_timeout(cls, value: Optional[float]) -> Optional[float]:
+        if value is None:
+            return value
+        return max(2.0, min(30.0, float(value)))
+
+
+class SearchTestRequest(BaseModel):
+    query: Optional[str] = "Mnemox connectivity test"
+    tavily_api_key: Optional[str] = None
+
+
+class SearchTestResult(BaseModel):
+    success: bool
+    message: str
+    provider: str
+    result_count: int = 0
+
+
+# ---- Helpers ----
+
+def mask_key(key: str) -> str:
+    """将 API key 脱敏显示"""
+    if not key:
+        return ""
+    if len(key) <= 8:
+        return "****"
+    return key[:3] + "****" + key[-4:]
+
+
+def _parse_available_models(raw: str | None, fallback_model: str = "") -> List[str]:
+    models: List[str] = []
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                models = [str(m).strip() for m in parsed if str(m).strip()]
+        except Exception:
+            models = []
+    if fallback_model and fallback_model not in models:
+        models.insert(0, fallback_model)
+    return list(dict.fromkeys(models))
+
+
+def _dump_available_models(models: List[str], fallback_model: str = "") -> str:
+    cleaned = [str(m).strip() for m in models if str(m).strip()]
+    if fallback_model and fallback_model not in cleaned:
+        cleaned.insert(0, fallback_model)
+    return json.dumps(list(dict.fromkeys(cleaned)), ensure_ascii=False)
+
+
+def _get_effective_values(row: AIProviderSetting) -> tuple[str, str, str]:
+    env_attrs = _ENV_MAP.get(row.provider_name, (None, None, None))
+    stored_key = user_provider_key(row)
+    # API keys are user-owned. Do not fall back to .env here; otherwise a key
+    # cleared in the UI can reappear as "configured" and still be used by tests.
+    model = row.model or ""
+    base_url = row.base_url or (getattr(settings, env_attrs[2], "") if env_attrs[2] else "")
+    return stored_key, base_url, model
+
+
+def _merge_available_models(
+    current_raw: str | None,
+    discovered: List[str],
+    fallback_model: str = "",
+) -> List[str]:
+    merged = _parse_available_models(current_raw, fallback_model)
+    for model in discovered:
+        model = str(model).strip()
+        if model and model not in merged:
+            merged.append(model)
+    return merged
+
+
+def _connection_value(
+    saved_value: str,
+    submitted_value: Optional[str],
+    *,
+    use_saved_for_blank: bool = True,
+) -> str:
+    if submitted_value is None:
+        return saved_value
+    submitted = submitted_value.strip()
+    if not use_saved_for_blank:
+        return submitted
+    return submitted or saved_value
+
+
+def _fallback_models_for_catalog_error(exc: Exception, model_hint: str) -> Optional[List[str]]:
+    """Return the configured model when a proxy lacks a model catalog endpoint."""
+    hint = (model_hint or "").strip()
+    if not hint:
+        return None
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status in (404, 405, 501):
+            return [hint]
+    return None
+
+
+def _normalize_provider_name(raw_name: str) -> str:
+    name = re.sub(r"[^a-zA-Z0-9_-]+", "-", raw_name.strip().lower())
+    name = re.sub(r"-+", "-", name).strip("-")
+    return name
+
+
+def _request_api_protocol(
+    api_protocol: Optional[str],
+    legacy_provider_type: Optional[str] = None,
+    *,
+    provider_name: str = "",
+    base_url: str = "",
+    model: str = "",
+) -> str:
+    return normalize_api_protocol(
+        api_protocol or legacy_provider_type,
+        provider_name=provider_name,
+        base_url=base_url,
+        model=model,
+    )
+
+
+def _probe_provider_name(api_protocol: str) -> str:
+    protocol = normalize_api_protocol(api_protocol)
+    return {
+        CHAT_COMPLETIONS: "chat-completions-probe",
+        RESPONSES: "responses-probe",
+        MESSAGES: "messages-probe",
+        GEMINI_GENERATE_CONTENT: "gemini-probe",
+    }[protocol]
+
+
+async def _unique_provider_name(db: AsyncSession, user_id: int, base_name: str) -> str:
+    name = (base_name or "custom")[:50]
+    if not name:
+        name = "custom"
+
+    result = await db.execute(
+        select(AIProviderSetting.provider_name).where(AIProviderSetting.user_id == user_id)
+    )
+    existing = {row[0] for row in result.all()}
+
+    if name not in existing:
+        return name
+
+    suffix = 2
+    while True:
+        candidate = f"{name[:46]}-{suffix}" if len(name) > 46 else f"{name}-{suffix}"
+        if candidate not in existing:
+            return candidate
+        suffix += 1
+
+
+def _to_out(row: AIProviderSetting) -> ProviderOut:
+    api_key, base_url, model = _get_effective_values(row)
+    available_models = _parse_available_models(row.available_models, model)
+    return ProviderOut(
+        provider_name=row.provider_name,
+        display_name=row.display_name,
+        api_protocol=normalize_api_protocol(
+            getattr(row, "api_protocol", None),
+            provider_name=row.provider_name,
+            base_url=base_url or "",
+            model=model or "",
+        ),
+        api_key_masked=mask_key(api_key or ""),
+        requires_key_confirmation=bool(row.api_key) and getattr(row, "credential_source", None) != "user",
+        base_url=base_url or "",
+        model=model or "",
+        available_models=available_models,
+        max_context_tokens=row.max_context_tokens,
+        max_output_tokens=row.max_output_tokens,
+        input_price_per_million=row.input_price_per_million,
+        output_price_per_million=row.output_price_per_million,
+        is_active=bool(row.is_active),
+        enabled=bool(row.enabled),
+    )
+
+
+def _search_settings_to_out(row: AISearchSettings | None) -> SearchSettingsOut:
+    data = search_settings_to_dict(row)
+    data.pop("tavily_api_key", None)
+    return SearchSettingsOut(**data)
+
+
+def _clamp_token_limit(value: Optional[int], *, low: int = 1, high: int = 1_000_000) -> Optional[int]:
+    if value is None:
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    if number <= 0:
+        return None
+    return max(low, min(high, number))
+
+
+async def _fetch_model_catalog(
+    api_protocol: str,
+    api_key: str,
+    base_url: str,
+    model_hint: str = "",
+) -> List[str]:
+    protocol = normalize_api_protocol(api_protocol)
+
+    timeout = httpx.Timeout(12.0, connect=5.0)
+    try:
+        async with create_ai_http_client(timeout=timeout) as client:
+            if protocol == MESSAGES:
+                root = (base_url or "https://api.anthropic.com").rstrip("/")
+                if root.endswith("/v1/messages"):
+                    root = root[: -len("/messages")]
+                url = f"{root}/v1/models" if not root.endswith("/v1") else f"{root}/models"
+                res = await client.get(
+                    url,
+                    headers={
+                        "x-api-key": api_key,
+                        "anthropic-version": "2023-06-01",
+                    },
+                )
+                res.raise_for_status()
+                data = res.json()
+                raw_items = data.get("data") or data.get("models") or []
+                models = [
+                    str(item.get("id") or item.get("name") or "").strip()
+                    for item in raw_items
+                    if isinstance(item, dict)
+                ]
+                return [m for m in models if m]
+
+            if protocol == GEMINI_GENERATE_CONTENT:
+                root = (base_url or "https://generativelanguage.googleapis.com/v1beta/models").rstrip("/")
+                url = root if root.endswith("/models") else f"{root}/models"
+                res = await client.get(url, params={"key": api_key})
+                res.raise_for_status()
+                data = res.json()
+                raw_items = data.get("models") or []
+                models = []
+                for item in raw_items:
+                    if not isinstance(item, dict):
+                        continue
+                    name = str(item.get("name") or "").strip()
+                    if name.startswith("models/"):
+                        name = name.split("/", 1)[1]
+                    supported = item.get("supportedGenerationMethods") or []
+                    if not supported or "generateContent" in supported:
+                        models.append(name)
+                return [m for m in models if m]
+
+            root = (base_url or "https://api.openai.com/v1").rstrip("/")
+            if root.endswith("/chat/completions"):
+                root = root[: -len("/chat/completions")]
+            elif root.endswith("/responses"):
+                root = root[: -len("/responses")]
+            url = root if root.endswith("/models") else f"{root}/models"
+            res = await client.get(url, headers={"Authorization": f"Bearer {api_key}"})
+            res.raise_for_status()
+            data = res.json()
+            raw_items = data.get("data") or data.get("models") or []
+            models = [
+                str(item.get("id") or item.get("name") or "").strip()
+                for item in raw_items
+                if isinstance(item, dict)
+            ]
+            if not models and model_hint:
+                models = [model_hint]
+            return [m for m in models if m]
+    except Exception as exc:
+        fallback = _fallback_models_for_catalog_error(exc, model_hint)
+        if fallback:
+            return fallback
+        raise
+
+
+# ---- Default seed data ----
+
+DEFAULT_PROVIDERS = [
+    {
+        "provider_name": "deepseek",
+        "display_name": "DeepSeek",
+        "api_protocol": CHAT_COMPLETIONS,
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "",
+    },
+    {
+        "provider_name": "openai",
+        "display_name": "ChatGPT / OpenAI",
+        "api_protocol": RESPONSES,
+        "base_url": "https://api.openai.com/v1",
+        "model": "",
+    },
+    {
+        "provider_name": "claude",
+        "display_name": "Claude",
+        "api_protocol": MESSAGES,
+        "base_url": "https://api.anthropic.com",
+        "model": "",
+    },
+    {
+        "provider_name": "gemini",
+        "display_name": "Gemini",
+        "api_protocol": GEMINI_GENERATE_CONTENT,
+        "base_url": "",
+        "model": "",
+    },
+    {
+        "provider_name": "qwen",
+        "display_name": "通义千问 (Qwen)",
+        "api_protocol": CHAT_COMPLETIONS,
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "",
+    },
+]
+
+ROUTING_SCENARIOS = {
+    "chat_main": "主对话",
+    "wrong_detect": "错题检测",
+    "memory_extract": "记忆提炼",
+    "reflection": "学习反思",
+    "material_analyze": "资料分析",
+    "output_evaluate": "输出评估",
+    "review": "复习评估",
+    "note_metadata": "笔记元信息",
+    "motivation": "今日激励",
+}
+
+# Map provider_name -> (env_key_attr, env_model_attr, env_base_url_attr)
+_ENV_MAP = {
+    "deepseek": ("DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "DEEPSEEK_BASE_URL"),
+    "openai": ("OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL"),
+    "claude": ("CLAUDE_API_KEY", "CLAUDE_MODEL", "CLAUDE_BASE_URL"),
+    "gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", None),
+    "qwen": ("QWEN_API_KEY", "QWEN_MODEL", "QWEN_BASE_URL"),
+}
+
+
+async def seed_user_providers(db: AsyncSession, user_id: int):
+    """Create empty user-owned settings; server credentials are never inherited."""
+    result = await db.execute(
+        select(AIProviderSetting).where(AIProviderSetting.user_id == user_id)
+    )
+    existing = {row.provider_name for row in result.scalars().all()}
+
+    for prov in DEFAULT_PROVIDERS:
+        if prov["provider_name"] in existing:
+            continue
+
+        model = prov["model"]
+        base_url = prov["base_url"]
+
+        # 如果 .env 中配置了 DEFAULT_AI_PROVIDER，标记为 active
+        is_active = (prov["provider_name"] == settings.DEFAULT_AI_PROVIDER)
+
+        row = AIProviderSetting(
+            user_id=user_id,
+            provider_name=prov["provider_name"],
+            display_name=prov["display_name"],
+            api_protocol=prov["api_protocol"],
+            api_key="",
+            credential_source="user",
+            base_url=base_url or prov["base_url"],
+            model=model,
+            available_models=_dump_available_models([], model),
+            is_active=is_active,
+            enabled=True,
+        )
+        db.add(row)
+
+    await db.commit()
+
+    # 确保场景路由配置存在（默认跟随当前激活提供商）
+    route_result = await db.execute(
+        select(AIRoutingSetting).where(AIRoutingSetting.user_id == user_id)
+    )
+    existing_routes = {r.scenario for r in route_result.scalars().all()}
+    for scenario in ROUTING_SCENARIOS.keys():
+        if scenario in existing_routes:
+            continue
+        db.add(AIRoutingSetting(user_id=user_id, scenario=scenario, provider_name=None))
+    await db.commit()
+    print(f"[OK] AI 提供商默认配置已就绪 (user_id={user_id})")
+
+
+# Keep backward-compatible name for startup seeding
+async def seed_default_providers(db: AsyncSession):
+    """Legacy startup seed - now a no-op since providers are seeded per-user."""
+    pass
+
+
+# ---- Endpoints ----
+
+@router.get("/", response_model=List[ProviderOut])
+async def list_providers(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """列出所有 AI 提供商（API key 脱敏）"""
+    result = await db.execute(
+        select(AIProviderSetting)
+        .where(AIProviderSetting.user_id == current_user.id)
+        .order_by(AIProviderSetting.id)
+    )
+    rows = result.scalars().all()
+    return [_to_out(r) for r in rows]
+
+
+@router.get("/search", response_model=SearchSettingsOut)
+async def get_web_search_settings(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    row = await get_or_create_search_settings(db, current_user.id)
+    return _search_settings_to_out(row)
+
+
+@router.put("/search", response_model=SearchSettingsOut)
+async def put_web_search_settings(
+    body: SearchSettingsUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    patch = body.model_dump(exclude_unset=True)
+    if "tavily_api_key" in patch and patch["tavily_api_key"] is None:
+        patch.pop("tavily_api_key")
+    row_data = await update_search_settings(db, current_user.id, patch)
+    await db.commit()
+    row_data.pop("tavily_api_key", None)
+    return SearchSettingsOut(**row_data)
+
+
+@router.post("/search/test", response_model=SearchTestResult)
+async def test_web_search_settings(
+    body: Optional[SearchTestRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    row = await get_or_create_search_settings(db, current_user.id)
+    data = search_settings_to_dict(row)
+    if body and body.tavily_api_key is not None:
+        data["tavily_api_key"] = body.tavily_api_key
+    data["enabled"] = True
+    data["provider"] = "tavily" if data.get("tavily_api_key") else "local_fallback"
+    normalized = normalize_search_settings(data)
+    try:
+        results = await search_web(
+            (body.query if body else None) or "Mnemox connectivity test",
+            limit=min(int(normalized["tavily_max_results"] or 5), 5),
+            settings=SearchProviderSettings(**{key: value for key, value in normalized.items() if key in SearchProviderSettings.__dataclass_fields__}),
+        )
+        provider = results[0].source_provider if results else normalized["provider"]
+        return SearchTestResult(
+            success=bool(results),
+            message=f"搜索连接成功，返回 {len(results)} 条结果。" if results else "搜索完成，但没有返回结果。",
+            provider=provider,
+            result_count=len(results),
+        )
+    except Exception as exc:
+        return SearchTestResult(
+            success=False,
+            message=f"搜索连接失败：{format_ai_provider_error(exc)}",
+            provider=normalized["provider"],
+            result_count=0,
+        )
+
+
+@router.post("/probe/models", response_model=ModelSearchResult)
+async def probe_provider_models(
+    body: ProviderProbeRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """在保存供应商前，用临时配置查询模型列表，不写入数据库。"""
+    del current_user
+    api_key = (body.api_key or "").strip()
+    if not api_key:
+        raise HTTPException(status_code=400, detail="请先填写 API Key")
+
+    api_protocol = _request_api_protocol(body.api_protocol, body.provider_type)
+    provider_name = _probe_provider_name(api_protocol)
+    model_hint = (body.model or "").strip()
+    try:
+        base_url = await validate_ai_provider_url(body.base_url)
+        models = await _fetch_model_catalog(api_protocol, api_key, base_url, model_hint)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"搜索模型失败：{format_ai_provider_error(exc)}")
+
+    cleaned = [str(model).strip() for model in models if str(model).strip()]
+    cleaned = list(dict.fromkeys(cleaned))
+    return ModelSearchResult(provider_name=provider_name, models=cleaned, recommended_models=recommended_in_catalog(cleaned))
+
+
+@router.post("/probe/test", response_model=TestResult)
+async def probe_provider_connection(
+    body: ProviderProbeRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """在保存供应商前测试模型连通性，不写入数据库。"""
+    del current_user
+    api_key = (body.api_key or "").strip()
+    model = (body.model or "").strip()
+    api_protocol = _request_api_protocol(body.api_protocol, body.provider_type)
+    provider_name = _probe_provider_name(api_protocol)
+
+    if not api_key:
+        return TestResult(
+            success=False,
+            message="请先填写 API Key",
+            capability="chat",
+            provider_name=provider_name,
+            model=model,
+        )
+    if not model:
+        return TestResult(
+            success=False,
+            message="请先在 AI 设置中选择模型（可搜索模型列表或手动输入）",
+            capability="chat",
+            provider_name=provider_name,
+            model=model,
+        )
+
+    try:
+        base_url = await validate_ai_provider_url(body.base_url)
+        from app.ai.factory import AIProviderFactory
+        provider = AIProviderFactory.create_provider_from_settings(
+            provider_name=provider_name,
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            api_protocol=api_protocol,
+        )
+        response = await provider.chat(
+            messages=[{"role": "user", "content": "Hi, reply with 'ok' only."}],
+            temperature=0.0,
+        )
+        if response:
+            return TestResult(
+                success=True,
+                message=f"Chat 连接成功！模型回复：{response[:100]}",
+                capability="chat",
+                provider_name=provider_name,
+                model=model,
+            )
+        return TestResult(
+            success=False,
+            message="Chat 模型返回空响应",
+            capability="chat",
+            provider_name=provider_name,
+            model=model,
+        )
+    except Exception as exc:
+        return TestResult(
+            success=False,
+            message=f"Chat 连接失败：{format_ai_provider_error(exc)}",
+            capability="chat",
+            provider_name=provider_name,
+            model=model,
+        )
+
+
+@router.post("/", response_model=ProviderOut)
+async def create_provider(
+    body: ProviderCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """创建自定义 AI 提供商（支持 OpenAI/Anthropic/Gemini）"""
+    display_name = body.display_name.strip()
+    if not display_name:
+        raise HTTPException(status_code=400, detail="display_name 不能为空")
+
+    api_protocol = _request_api_protocol(
+        body.api_protocol,
+        body.provider_type,
+        base_url=body.base_url or "",
+        model=body.model or "",
+    )
+
+    raw_name = (body.provider_name or display_name).strip()
+    base_name = _normalize_provider_name(raw_name)
+    provider_name = await _unique_provider_name(db, current_user.id, base_name)
+
+    base_url = await validate_ai_provider_url(body.base_url)
+    row = AIProviderSetting(
+        user_id=current_user.id,
+        provider_name=provider_name,
+        display_name=display_name,
+        api_protocol=api_protocol,
+        api_key=encrypt_secret(body.api_key) if body.api_key else "",
+        credential_source="user",
+        base_url=base_url,
+        model=body.model or "",
+        available_models=_dump_available_models(body.available_models or [], body.model or ""),
+        max_context_tokens=_clamp_token_limit(body.max_context_tokens),
+        max_output_tokens=_clamp_token_limit(body.max_output_tokens, high=32000),
+        input_price_per_million=body.input_price_per_million,
+        output_price_per_million=body.output_price_per_million,
+        is_active=False,
+        enabled=body.enabled if body.enabled is not None else True,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return _to_out(row)
+
+
+@router.put("/{provider_name}", response_model=ProviderOut)
+async def update_provider(
+    provider_name: str,
+    body: ProviderUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """更新提供商设置（部分更新，仅非 None 字段）"""
+    result = await db.execute(
+        select(AIProviderSetting).where(
+            AIProviderSetting.provider_name == provider_name,
+            AIProviderSetting.user_id == current_user.id,
+        )
+    )
+    row = result.scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"提供商 {provider_name} 不存在")
+
+    if body.api_protocol is not None:
+        row.api_protocol = _request_api_protocol(
+            body.api_protocol,
+            provider_name=row.provider_name,
+            base_url=body.base_url if body.base_url is not None else row.base_url,
+            model=body.model if body.model is not None else row.model,
+        )
+    if body.api_key is not None:
+        row.api_key = encrypt_secret(body.api_key) if body.api_key else ""
+        row.credential_source = "user"
+    if body.base_url is not None:
+        row.base_url = await validate_ai_provider_url(body.base_url)
+    if body.model is not None:
+        row.model = body.model
+        if row.available_models:
+            row.available_models = _dump_available_models(
+                _parse_available_models(row.available_models),
+                body.model,
+            )
+    if body.available_models is not None:
+        row.available_models = _dump_available_models(body.available_models, row.model or "")
+    if "max_context_tokens" in body.model_fields_set:
+        row.max_context_tokens = _clamp_token_limit(body.max_context_tokens)
+    if "max_output_tokens" in body.model_fields_set:
+        row.max_output_tokens = _clamp_token_limit(body.max_output_tokens, high=32000)
+    if "input_price_per_million" in body.model_fields_set:
+        row.input_price_per_million = body.input_price_per_million
+    if "output_price_per_million" in body.model_fields_set:
+        row.output_price_per_million = body.output_price_per_million
+    if body.enabled is not None:
+        row.enabled = body.enabled
+
+    await db.commit()
+    await db.refresh(row)
+    return _to_out(row)
+
+
+@router.post("/{provider_name}/models/search", response_model=ModelSearchResult)
+async def search_provider_models(
+    provider_name: str,
+    body: ModelSearchRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """使用当前或临时 API 配置查询供应商可用模型。"""
+    result = await db.execute(
+        select(AIProviderSetting).where(
+            AIProviderSetting.provider_name == provider_name,
+            AIProviderSetting.user_id == current_user.id,
+        )
+    )
+    row = result.scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"提供商 {provider_name} 不存在")
+
+    saved_key, saved_base_url, saved_model = _get_effective_values(row)
+    api_key = _connection_value(saved_key, body.api_key, use_saved_for_blank=False)
+    base_url = _connection_value(saved_base_url, body.base_url)
+    model_hint = _connection_value(saved_model, body.model_hint)
+    api_protocol = _request_api_protocol(
+        body.api_protocol,
+        provider_name=row.provider_name,
+        base_url=base_url,
+        model=model_hint,
+    ) if body.api_protocol is not None else normalize_api_protocol(
+        getattr(row, "api_protocol", None),
+        provider_name=row.provider_name,
+        base_url=base_url,
+        model=model_hint,
+    )
+
+    if not api_key:
+        raise HTTPException(status_code=400, detail="API Key 未配置，无法搜索模型")
+
+    try:
+        base_url = await validate_ai_provider_url(base_url)
+        discovered = await _fetch_model_catalog(api_protocol, api_key, base_url, model_hint)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"搜索模型失败：{format_ai_provider_error(e)}")
+
+    models = list(dict.fromkeys(str(item).strip() for item in discovered if str(item).strip()))
+    return ModelSearchResult(provider_name=row.provider_name, models=models, recommended_models=recommended_in_catalog(models))
+
+
+@router.delete("/{provider_name}")
+async def delete_provider(
+    provider_name: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """删除当前用户的 AI 提供商。"""
+    result = await db.execute(
+        select(AIProviderSetting).where(
+            AIProviderSetting.provider_name == provider_name,
+            AIProviderSetting.user_id == current_user.id,
+        )
+    )
+    row = result.scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"提供商 {provider_name} 不存在")
+
+    remaining_result = await db.execute(
+        select(AIProviderSetting)
+        .where(
+            AIProviderSetting.user_id == current_user.id,
+            AIProviderSetting.id != row.id,
+        )
+        .order_by(AIProviderSetting.id)
+    )
+    remaining = remaining_result.scalars().all()
+
+    if remaining and (row.is_active or not any(provider.is_active for provider in remaining)):
+        replacement = next((provider for provider in remaining if provider.enabled), remaining[0])
+        for provider in remaining:
+            provider.is_active = provider.id == replacement.id
+
+    routing_result = await db.execute(
+        select(AIRoutingSetting).where(
+            AIRoutingSetting.user_id == current_user.id,
+            AIRoutingSetting.provider_name == provider_name,
+        )
+    )
+    for routing in routing_result.scalars().all():
+        routing.provider_name = None
+
+    try:
+        # Persist route cleanup before deleting the referenced provider row. This
+        # avoids FK failures on databases that enforce referential integrity.
+        await db.flush()
+        await db.delete(row)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="删除失败：该供应商仍被其他配置引用")
+    return {"ok": True}
+
+
+@router.post("/active", response_model=ProviderOut)
+async def set_active_provider(
+    body: SetActiveRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """设置当前激活的提供商（单选）"""
+    # 验证目标存在
+    result = await db.execute(
+        select(AIProviderSetting).where(
+            AIProviderSetting.provider_name == body.provider_name,
+            AIProviderSetting.user_id == current_user.id,
+        )
+    )
+    target = result.scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail=f"提供商 {body.provider_name} 不存在")
+
+    # 取消所有 active（仅当前用户的）
+    all_result = await db.execute(
+        select(AIProviderSetting).where(AIProviderSetting.user_id == current_user.id)
+    )
+    for row in all_result.scalars().all():
+        row.is_active = (row.provider_name == body.provider_name)
+
+    await db.commit()
+    await db.refresh(target)
+    return _to_out(target)
+
+
+@router.post("/test/{provider_name}", response_model=TestResult)
+async def test_provider(
+    provider_name: str,
+    body: Optional[ProviderConnectionRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """测试提供商连通性"""
+    result = await db.execute(
+        select(AIProviderSetting).where(
+            AIProviderSetting.provider_name == provider_name,
+            AIProviderSetting.user_id == current_user.id,
+        )
+    )
+    row = result.scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"提供商 {provider_name} 不存在")
+
+    saved_key, saved_base_url, saved_model = _get_effective_values(row)
+    api_key = _connection_value(
+        saved_key,
+        body.api_key if body else None,
+        use_saved_for_blank=False,
+    )
+    base_url = _connection_value(saved_base_url, body.base_url if body else None)
+    model = _connection_value(saved_model, body.model if body else None)
+    api_protocol = _request_api_protocol(
+        body.api_protocol if body else None,
+        provider_name=row.provider_name,
+        base_url=base_url,
+        model=model,
+    ) if body and body.api_protocol is not None else normalize_api_protocol(
+        getattr(row, "api_protocol", None),
+        provider_name=row.provider_name,
+        base_url=base_url,
+        model=model,
+    )
+
+    if not api_key:
+        return TestResult(success=False, message="API Key 未配置", capability="chat", provider_name=row.provider_name, model=model)
+    if not (model or "").strip():
+        return TestResult(success=False, message="请先在 AI 设置中选择模型", capability="chat", provider_name=row.provider_name, model=model)
+
+    try:
+        base_url = await validate_ai_provider_url(base_url)
+        from app.ai.factory import AIProviderFactory
+        provider = AIProviderFactory.create_provider_from_settings(
+            provider_name=row.provider_name,
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            api_protocol=api_protocol,
+        )
+        response = await provider.chat(
+            messages=[{"role": "user", "content": "Hi, reply with 'ok' only."}],
+            temperature=0.0,
+        )
+        if response:
+            return TestResult(success=True, message=f"{api_protocol} 连接成功！模型回复：{response[:100]}", capability="chat", provider_name=row.provider_name, model=model)
+        return TestResult(success=False, message="Chat 模型返回空响应", capability="chat", provider_name=row.provider_name, model=model)
+    except Exception as e:
+        return TestResult(
+            success=False,
+            message=f"Chat 连接失败：{format_ai_provider_error(e)}",
+            capability="chat",
+            provider_name=row.provider_name,
+            model=model,
+        )
+
+
+@router.get("/routing", response_model=List[RoutingOut])
+async def list_routing(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """读取各场景 AI 路由（provider_name 为空表示跟随全局激活）。"""
+    result = await db.execute(
+        select(AIRoutingSetting)
+        .where(AIRoutingSetting.user_id == current_user.id)
+        .order_by(AIRoutingSetting.id)
+    )
+    rows = {r.scenario: r for r in result.scalars().all()}
+
+    out: List[RoutingOut] = []
+    for scenario, label in ROUTING_SCENARIOS.items():
+        row = rows.get(scenario)
+        out.append(
+            RoutingOut(
+                scenario=scenario,
+                label=label,
+                provider_name=(row.provider_name if row else None),
+                model=(row.model if row else None),
+            )
+        )
+    return out
+
+
+@router.put("/routing/{scenario}", response_model=RoutingOut)
+async def update_routing(
+    scenario: str,
+    body: RoutingUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """更新单个场景的 AI 路由。provider_name 为 null 表示跟随全局。"""
+    if scenario not in ROUTING_SCENARIOS:
+        raise HTTPException(status_code=404, detail="场景不存在")
+
+    provider_name = (body.provider_name or "").strip().lower() or None
+    model = (body.model or "").strip() or None
+    if provider_name is not None:
+        provider_result = await db.execute(
+            select(AIProviderSetting).where(
+                AIProviderSetting.provider_name == provider_name,
+                AIProviderSetting.user_id == current_user.id,
+            )
+        )
+        provider = provider_result.scalar_one_or_none()
+        if not provider:
+            raise HTTPException(status_code=404, detail="提供商不存在")
+
+    result = await db.execute(
+        select(AIRoutingSetting).where(
+            AIRoutingSetting.scenario == scenario,
+            AIRoutingSetting.user_id == current_user.id,
+        )
+    )
+    row = result.scalar_one_or_none()
+    if not row:
+        row = AIRoutingSetting(user_id=current_user.id, scenario=scenario, provider_name=provider_name, model=model)
+        db.add(row)
+    else:
+        row.provider_name = provider_name
+        row.model = model
+
+    await db.commit()
+    await db.refresh(row)
+    return RoutingOut(
+        scenario=row.scenario,
+        label=ROUTING_SCENARIOS.get(row.scenario, row.scenario),
+        provider_name=row.provider_name,
+        model=row.model,
+    )

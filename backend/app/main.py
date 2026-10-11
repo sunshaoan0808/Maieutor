@@ -1,0 +1,664 @@
+"""FastAPI 应用入口"""
+import logging
+from pathlib import Path
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from contextlib import asynccontextmanager
+
+logger = logging.getLogger(__name__)
+
+from app.config import settings
+from app.database import init_db, close_db, _is_sqlite
+from app.middleware.security import RateLimitMiddleware, RequestSizeLimitMiddleware, SecurityHeadersMiddleware
+from app.frontend_static import register_frontend_static
+from app.utils.error_safety import safe_exception_summary
+from app.utils.paths import get_project_root, get_uploads_dir, ensure_data_dirs
+
+# Interrupted material vectorization stays pending and is re-ingested at startup;
+# interrupted chat enrichment is best-effort and is dropped.
+BACKGROUND_DRAIN_TIMEOUT_SECONDS = 10.0
+
+
+def create_projection_outbox_worker(session_factory):
+    """Build the application-local consumer from environment-backed settings."""
+    from app.services.projection_outbox_worker import (
+        ProjectionOutboxWorker,
+        default_worker_id,
+    )
+
+    return ProjectionOutboxWorker(
+        session_factory,
+        worker_id=default_worker_id(settings.OUTBOX_WORKER_ID),
+        batch_size=settings.OUTBOX_WORKER_BATCH_SIZE,
+        max_attempts=settings.OUTBOX_WORKER_MAX_ATTEMPTS,
+        retry_policy_version=settings.OUTBOX_WORKER_RETRY_POLICY_VERSION,
+        poll_interval_seconds=settings.OUTBOX_WORKER_POLL_INTERVAL_SECONDS,
+        heartbeat_enabled=True,
+        heartbeat_interval_seconds=settings.OUTBOX_WORKER_HEARTBEAT_INTERVAL_SECONDS,
+        heartbeat_ttl_seconds=settings.OUTBOX_WORKER_HEARTBEAT_TTL_SECONDS,
+        alert_backlog_count_threshold=settings.OUTBOX_ALERT_BACKLOG_COUNT_THRESHOLD,
+        alert_backlog_age_seconds=settings.OUTBOX_ALERT_BACKLOG_AGE_SECONDS,
+        alert_terminal_failure_threshold=settings.OUTBOX_ALERT_TERMINAL_FAILURE_THRESHOLD,
+        alert_stale_processing_threshold=settings.OUTBOX_ALERT_STALE_PROCESSING_THRESHOLD,
+    )
+
+
+def _outbox_worker_allowed() -> bool:
+    """SQLite keeps request-time consumption as its single-consumer path."""
+    return bool(settings.OUTBOX_WORKER_ENABLED and not _is_sqlite())
+
+
+def _agent_runtime_worker_allowed() -> bool:
+    """The server scheduler is a PostgreSQL production capability.
+
+    Desktop/SQLite retains request-time Coach evaluation, avoiding a hidden
+    background writer in the local single-consumer mode.
+    """
+    return bool(settings.AGENT_RUNTIME_SCHEDULER_ENABLED and not _is_sqlite())
+
+
+def _knowledge_extraction_worker_allowed() -> bool:
+    """The V2 master switch owns both SQLite and PostgreSQL consumers."""
+    return bool(settings.KNOWLEDGE_V2_ENABLED)
+
+
+def create_knowledge_extraction_worker(session_factory):
+    from app.services.knowledge_extraction_worker import KnowledgeExtractionWorker
+
+    return KnowledgeExtractionWorker(
+        session_factory,
+        poll_interval_seconds=settings.KNOWLEDGE_EXTRACTION_WORKER_POLL_INTERVAL_SECONDS,
+        batch_size=settings.KNOWLEDGE_EXTRACTION_WORKER_BATCH_SIZE,
+        max_attempts=settings.KNOWLEDGE_EXTRACTION_MAX_ATTEMPTS,
+        lease_seconds=settings.KNOWLEDGE_EXTRACTION_LEASE_SECONDS,
+        retry_base_seconds=settings.KNOWLEDGE_EXTRACTION_RETRY_BASE_SECONDS,
+    )
+
+
+def _knowledge_projection_worker_allowed() -> bool:
+    """Run the projection worker when any rebuildable knowledge projection is enabled."""
+    sparse_enabled = (
+        str(settings.KNOWLEDGE_SPARSE_BACKEND or "reference").strip().casefold()
+        != "reference"
+    )
+    graph_enabled = bool(
+        str(settings.GRAPH_BACKEND or "sql").strip().casefold() == "neo4j"
+        or settings.NEO4J_GRAPH_SHADOW
+        or settings.NEO4J_GRAPH_ENABLED
+    )
+    return bool(
+        settings.KNOWLEDGE_V2_ENABLED
+        and (settings.KNOWLEDGE_EMBEDDING_ENABLED or sparse_enabled or graph_enabled)
+    )
+
+
+def create_knowledge_projection_worker(session_factory):
+    from app.services.knowledge_projection_worker import KnowledgeProjectionWorker
+
+    return KnowledgeProjectionWorker(
+        session_factory,
+        poll_interval_seconds=settings.KNOWLEDGE_PROJECTION_WORKER_POLL_INTERVAL_SECONDS,
+        batch_size=settings.KNOWLEDGE_PROJECTION_WORKER_BATCH_SIZE,
+        max_attempts=settings.KNOWLEDGE_PROJECTION_MAX_ATTEMPTS,
+        lease_seconds=settings.KNOWLEDGE_PROJECTION_LEASE_SECONDS,
+        retry_base_seconds=settings.KNOWLEDGE_PROJECTION_RETRY_BASE_SECONDS,
+    )
+
+
+def create_agent_job_recovery_worker(session_factory):
+    """Build the lease reaper used by both server and desktop runtimes."""
+    from app.services.agent_job_recovery_service import AgentJobRecoveryWorker
+
+    return AgentJobRecoveryWorker(
+        session_factory,
+        poll_interval_seconds=min(30.0, max(5.0, settings.AGENT_KERNEL_LEASE_SECONDS / 4)),
+    )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期管理"""
+    # 启动时初始化数据库
+    await init_db()
+    ensure_data_dirs()
+    logger.info("数据库初始化完成")
+
+    from app.database import async_session_maker
+
+    outbox_worker = None
+    agent_runtime_worker = None
+    agent_job_recovery_worker = None
+    knowledge_extraction_worker = None
+    knowledge_projection_worker = None
+    app.state.projection_outbox_worker = None
+    app.state.agent_runtime_worker = None
+    app.state.agent_job_recovery_worker = None
+    app.state.knowledge_extraction_worker = None
+    app.state.knowledge_projection_worker = None
+
+    # A process may have stopped between two durable Kernel steps. Reclaim
+    # only expired leases; a still-live owner keeps renewing its own lease.
+    try:
+        from app.services.agent_job_recovery_service import recover_expired_agent_kernel_jobs
+
+        async with async_session_maker() as session:
+            recovered = await recover_expired_agent_kernel_jobs(session)
+            if recovered:
+                await session.commit()
+                logger.warning("已回收 %d 个租约过期的 AgentKernel 任务", recovered)
+    except Exception as exc:
+        logger.warning("AgentKernel 过期任务回收失败（不影响启动）: %s", safe_exception_summary(exc))
+
+    # Decay stale episodic memories
+    try:
+        from app.services.memory_service import decay_episodic_memories
+        async with async_session_maker() as session:
+            decayed = await decay_episodic_memories(session)
+            if decayed > 0:
+                await session.commit()
+                logger.info("已衰减 %d 条过期 episodic 记忆", decayed)
+    except Exception as e:
+        logger.warning("记忆衰减失败: %s", safe_exception_summary(e))
+
+    # 初始化 RAG 服务
+    if settings.RAG_ENABLED:
+        try:
+            from app.ai.rag_service import get_rag_service
+            from app.models.material import Material
+            from app.models.retrieval import RetrievalProjection
+            from app.services.retrieval_projection_service import (
+                RetrievalProjectionService,
+                schedule_incompatible_vector_reset,
+            )
+            from sqlalchemy import select, func
+
+            rag = get_rag_service()
+            # A dimension mismatch seen by any request resets the shared
+            # collection once, serialized with ingests, and flags projections.
+            rag.set_incompatibility_handler(
+                lambda: schedule_incompatible_vector_reset(async_session_maker, rag)
+            )
+            await rag.initialize()
+
+            # Recover missing/stale manifests and interrupted deletes without
+            # making startup depend on embeddings or a healthy vector store.
+            status = await rag.get_status()
+            async with async_session_maker() as check_session:
+                material_count = int(
+                    await check_session.scalar(
+                        select(func.count()).select_from(Material).where(Material.content.is_not(None))
+                    )
+                    or 0
+                )
+                active_projection_count = int(
+                    await check_session.scalar(
+                        select(func.count()).select_from(RetrievalProjection).where(
+                            RetrievalProjection.source_type == "material",
+                            RetrievalProjection.status.in_(("ready", "degraded")),
+                        )
+                    )
+                    or 0
+                )
+                stale_projection_count = int(await check_session.scalar(
+                    select(func.count()).select_from(RetrievalProjection).join(Material,
+                        (Material.id == RetrievalProjection.source_id) & (Material.user_id == RetrievalProjection.user_id))
+                    .where(RetrievalProjection.source_type == "material",
+                           RetrievalProjection.content_hash.is_distinct_from(Material.content_hash))
+                ) or 0)
+                recovery_count = int(
+                    await check_session.scalar(
+                        select(func.count()).select_from(RetrievalProjection).where(
+                            RetrievalProjection.status.in_(("pending", "indexing", "failed", "deleting"))
+                        )
+                    )
+                    or 0
+                )
+            if (
+                (status.get("total_chunks", 0) == 0 and material_count > 0)
+                or active_projection_count < material_count
+                or recovery_count > 0
+                or stale_projection_count > 0
+            ):
+                import asyncio
+
+                async def _bg_index():
+                    try:
+                        async with async_session_maker() as session:
+                            service = RetrievalProjectionService(session, rag=rag)
+                            delete_result = await session.execute(
+                                select(RetrievalProjection).where(
+                                    RetrievalProjection.last_operation == "forget",
+                                    RetrievalProjection.status.in_(("failed", "deleting")),
+                                )
+                            )
+                            pending_deletes = [
+                                (int(row.user_id), int(row.source_id))
+                                for row in delete_result.scalars().all()
+                            ]
+                            for owner_id, source_id in pending_deletes:
+                                await service.forget(owner_id, source_id)
+
+                            total = material_count
+                            if total == 0:
+                                return
+                            logger.info("RAG 后台索引开始：发现 %d 份已有资料需要索引", total)
+                            result = await session.execute(
+                                select(Material).where(Material.content.is_not(None))
+                            )
+                            indexed = 0
+                            failed = 0
+                            for mat in result.scalars().all():
+                                try:
+                                    projection = await service.ingest(
+                                        mat,
+                                        user_id=getattr(mat, "user_id", None),
+                                        operation="rebuild",
+                                    )
+                                    if projection.get("status") == "ready":
+                                        indexed += 1
+                                    elif projection.get("status") == "failed":
+                                        failed += 1
+                                except Exception as item_error:
+                                    failed += 1
+                                    logger.warning(
+                                        "RAG 后台索引跳过资料 id=%s title=%r：%s",
+                                        mat.id,
+                                        mat.title,
+                                        safe_exception_summary(item_error),
+                                    )
+                            if failed:
+                                logger.warning("RAG 后台索引完成：成功 %d 份，失败 %d 份", indexed, failed)
+                            else:
+                                logger.info("RAG 后台索引完成：成功索引 %d 份资料", indexed)
+                    except Exception as e:
+                        logger.warning(
+                            "RAG 后台索引任务异常（不影响主流程）: %s",
+                            safe_exception_summary(e),
+                        )
+
+                asyncio.create_task(_bg_index())
+        except Exception as e:
+            logger.warning("RAG 服务初始化失败（不影响主流程）: %s", safe_exception_summary(e))
+
+    try:
+        # Start lifecycle workers only after startup maintenance and RAG
+        # initialization have completed. The surrounding finally still closes
+        # the DB if setup fails after this point.
+        agent_job_recovery_worker = create_agent_job_recovery_worker(async_session_maker)
+        app.state.agent_job_recovery_worker = agent_job_recovery_worker
+        agent_job_recovery_worker.start()
+        if _outbox_worker_allowed():
+            outbox_worker = create_projection_outbox_worker(async_session_maker)
+            app.state.projection_outbox_worker = outbox_worker
+            outbox_worker.start()
+            logger.info("projection outbox worker started worker_id=%s", outbox_worker.worker_id)
+        if _agent_runtime_worker_allowed():
+            from app.services.agent_runtime_worker import AgentRuntimeWorker
+
+            agent_runtime_worker = AgentRuntimeWorker(
+                async_session_maker,
+                poll_interval_seconds=settings.AGENT_RUNTIME_POLL_INTERVAL_SECONDS,
+                batch_size=settings.AGENT_RUNTIME_BATCH_SIZE,
+                user_interval_seconds=settings.AGENT_RUNTIME_USER_INTERVAL_SECONDS,
+                retry_interval_seconds=settings.AGENT_RUNTIME_RETRY_INTERVAL_SECONDS,
+                user_timeout_seconds=settings.AGENT_RUNTIME_USER_TIMEOUT_SECONDS,
+            )
+            app.state.agent_runtime_worker = agent_runtime_worker
+            agent_runtime_worker.start()
+            logger.info("agent runtime worker started")
+        if _knowledge_extraction_worker_allowed():
+            knowledge_extraction_worker = create_knowledge_extraction_worker(async_session_maker)
+            app.state.knowledge_extraction_worker = knowledge_extraction_worker
+            knowledge_extraction_worker.start()
+            logger.info("knowledge extraction worker started")
+        if _knowledge_projection_worker_allowed():
+            knowledge_projection_worker = create_knowledge_projection_worker(async_session_maker)
+            app.state.knowledge_projection_worker = knowledge_projection_worker
+            knowledge_projection_worker.start()
+            logger.info(
+                "knowledge projection worker started worker_id=%s",
+                knowledge_projection_worker.worker_id,
+            )
+        if settings.MCP_ENABLED:
+            from app.mcp.server import mcp_lifespan
+
+            async with mcp_lifespan(app, settings, async_session_maker):
+                yield
+        else:
+            yield
+    finally:
+        # Request-detached work (chat enrichment, material vectorization) uses
+        # the database; let it finish briefly before workers and the engine stop.
+        try:
+            from app.services.background_runner import drain_background_runners
+
+            await drain_background_runners(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS)
+        except Exception as exc:
+            logger.warning("后台任务收尾失败: %s", safe_exception_summary(exc))
+        if knowledge_projection_worker is not None:
+            try:
+                await knowledge_projection_worker.stop()
+                logger.info("knowledge projection worker stopped")
+            except Exception as exc:
+                logger.warning(
+                    "knowledge projection worker shutdown failed: %s",
+                    safe_exception_summary(exc),
+                )
+        if knowledge_extraction_worker is not None:
+            try:
+                await knowledge_extraction_worker.stop()
+                logger.info("knowledge extraction worker stopped")
+            except Exception as exc:
+                logger.warning("knowledge extraction worker shutdown failed: %s", safe_exception_summary(exc))
+        if agent_job_recovery_worker is not None:
+            try:
+                await agent_job_recovery_worker.stop()
+                logger.info("agent job recovery worker stopped")
+            except Exception as exc:
+                logger.warning("agent job recovery worker shutdown failed: %s", safe_exception_summary(exc))
+        if agent_runtime_worker is not None:
+            try:
+                await agent_runtime_worker.stop()
+                logger.info("agent runtime worker stopped")
+            except Exception as exc:
+                logger.warning("agent runtime worker shutdown failed: %s", safe_exception_summary(exc))
+        if outbox_worker is not None:
+            try:
+                await outbox_worker.stop()
+                logger.info("projection outbox worker stopped worker_id=%s", outbox_worker.worker_id)
+            except Exception as exc:
+                logger.warning("projection outbox worker shutdown failed: %s", safe_exception_summary(exc))
+        # Close the optional shared graph runtime before database shutdown. The
+        # module is safe to import without the Neo4j optional dependency because
+        # the driver is loaded lazily only when GRAPH_BACKEND=neo4j is selected.
+        try:
+            from app.services.graph_store.neo4j_store import close_shared_neo4j_executor
+
+            await close_shared_neo4j_executor()
+        except Exception as exc:
+            logger.warning("neo4j graph runtime shutdown failed: %s", safe_exception_summary(exc))
+        # 关闭时清理资源
+        await close_db()
+        logger.info("应用关闭，数据库连接已关闭")
+
+
+# 创建 FastAPI 应用
+app = FastAPI(
+    title="Mnemox API",
+    description="AI 驱动的个性化学习教练 API",
+    version=settings.APP_VERSION,
+    lifespan=lifespan
+)
+
+# 配置 CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.add_middleware(RateLimitMiddleware)
+app.add_middleware(RequestSizeLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+# Pydantic 422 验证错误 → 用户友好的中文提示
+_FIELD_LABELS = {
+    "username": "用户名",
+    "email": "邮箱",
+    "password": "密码",
+}
+
+
+from sqlalchemy.orm.exc import StaleDataError
+
+
+@app.exception_handler(StaleDataError)
+async def sync_conflict_exception_handler(request: Request, exc: StaleDataError):
+    return JSONResponse(status_code=409, content={"detail": {
+        "code": "SYNC_CONFLICT", "message": "资源已被其他设备修改，请重新同步",
+    }})
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    errors = []
+    for err in exc.errors():
+        loc = err.get("loc", [])
+        field = loc[-1] if loc else ""
+        label = _FIELD_LABELS.get(field, field)
+        msg = err.get("msg", "")
+        # Translate common Pydantic messages
+        if "missing" in msg.lower():
+            msg = "此字段为必填项"
+        elif "not a valid email" in msg.lower() or "email" in msg.lower():
+            msg = "请输入有效的邮箱地址"
+        elif "at least" in msg.lower():
+            msg = msg.replace("ensure this value has at least", "长度不能少于").replace("characters", "个字符")
+        errors.append(f"{label}：{msg}" if label else msg)
+    detail = "；".join(errors) if errors else "请求参数校验失败"
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
+@app.get("/")
+async def root():
+    """根路径"""
+    return {
+        "message": "Mnemox API",
+        "version": settings.APP_VERSION,
+        "docs": "/docs"
+    }
+
+
+@app.get("/health")
+async def health():
+    """Public liveness/essential worker status; no internal queue telemetry."""
+    checks = (
+        ("projection_outbox_worker", _outbox_worker_allowed()),
+        ("agent_runtime_worker", _agent_runtime_worker_allowed()),
+        ("knowledge_extraction_worker", _knowledge_extraction_worker_allowed()),
+        ("knowledge_projection_worker", _knowledge_projection_worker_allowed()),
+    )
+    healthy = True
+    for name, required in checks:
+        if not required:
+            continue
+        worker = getattr(app.state, name, None)
+        try:
+            running = bool(worker is not None and worker.snapshot().get("running"))
+        except Exception:
+            running = False
+        if not running:
+            healthy = False
+    return {"status": "ok" if healthy else "degraded"}
+
+
+# 引入路由
+from app.routers import materials, pomodoro, rag, plans, ai_settings, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
+
+from app.routers import sync as sync_router
+
+app.include_router(sync_router.router, prefix="/api/sync", tags=["离线同步"])
+app.include_router(auth.router, prefix="/api/auth", tags=["认证"])
+
+app.include_router(materials.router, prefix="/api/materials", tags=["资料管理"])
+app.include_router(pomodoro.router, prefix="/api/pomodoro", tags=["番茄钟"])
+app.include_router(rag.router, prefix="/api/rag", tags=["RAG 知识库"])
+app.include_router(plans.router, prefix="/api/plans", tags=["日历/计划"])
+app.include_router(ai_settings.router, prefix="/api/ai-settings", tags=["AI 设置"])
+app.include_router(chat.router, prefix="/api/chat", tags=["AI 对话"])
+app.include_router(conversations.router, prefix="/api/conversations", tags=["对话管理"])
+app.include_router(chat_projects.router, prefix="/api/chat-projects", tags=["对话项目"])
+app.include_router(wrong_questions.router, prefix="/api/wrong-questions", tags=["错题本/复习"])
+app.include_router(review.router, prefix="/api/review", tags=["复习计划"])
+app.include_router(goals.router, prefix="/api/goals", tags=["目标/任务"])
+app.include_router(study_sessions.router, prefix="/api/study-sessions", tags=["学习会话"])
+app.include_router(memory.router, prefix="/api/memory", tags=["AI记忆"])
+app.include_router(notes.router, prefix="/api/notes", tags=["笔记"])
+app.include_router(learning.router, prefix="/api/learning", tags=["学习驾驶舱"])
+app.include_router(images.router, prefix="/api/images", tags=["图片上传"])
+app.include_router(obsidian_import.router, prefix="/api/obsidian", tags=["Obsidian 导入"])
+app.include_router(motivation.router, prefix="/api/motivation", tags=["今日激励"])
+app.include_router(interventions.router, prefix="/api/interventions", tags=["主动干预"])
+app.include_router(agent.router, prefix="/api/agent", tags=["自主学习 Agent"])
+app.include_router(agent_memory.router, prefix="/api/agent/memory", tags=["Agent 记忆"])
+app.include_router(coach.router, prefix="/api/coach", tags=["自主 Coach"])
+app.include_router(profile.router, prefix="/api/profile", tags=["用户画像"])
+app.include_router(prompt_templates.router, prefix="/api/prompts", tags=["Prompt 模板"])
+app.include_router(analytics.router, prefix="/api/analytics", tags=["数据分析"])
+app.include_router(anki.router, prefix="/api/anki", tags=["Anki记忆卡"])
+app.include_router(system.router, prefix="/api/system", tags=["系统"])
+app.include_router(concepts.router, prefix="/api/concepts", tags=["概念图谱"])
+app.include_router(knowledge.router, prefix="/api/knowledge", tags=["Claim 抽取"])
+app.include_router(learner_model.router, prefix="/api/learner-model", tags=["学习者模型"])
+app.include_router(outbox_operations.router, prefix="/internal/outbox")
+from app.routers import understanding
+app.include_router(understanding.router, prefix="/api/understanding", tags=["阶段性理解"])
+from app.routers import external_chat
+app.include_router(external_chat.router, prefix="/api/external-chat", tags=["ChatGPT 同步"])
+from app.routers import notifications
+app.include_router(notifications.router, prefix="/api/notifications", tags=["通知"])
+
+
+ensure_data_dirs()
+
+
+def _normalise_material_upload_path(file_path: str, uploads_root: Path) -> Path | None:
+    """Return a stored material path relative to ``uploads_root`` when safe.
+
+    Material rows have historically stored an absolute path, a project-relative
+    ``data/uploads/...`` path, an ``uploads/...`` path, or just a filename.
+    Resolve each supported representation and accept it only if it stays under
+    the current uploads root.
+    """
+    try:
+        stored_path = Path(file_path)
+    except (TypeError, ValueError):
+        return None
+
+    if stored_path.is_absolute():
+        candidates = (stored_path,)
+    elif stored_path.parts[:2] == ("data", "uploads"):
+        candidates = (uploads_root.joinpath(*stored_path.parts[2:]),)
+    elif stored_path.parts[:1] == ("uploads",):
+        candidates = (uploads_root.joinpath(*stored_path.parts[1:]),)
+    else:
+        candidates = (
+            get_project_root() / stored_path,
+            uploads_root / stored_path,
+        )
+
+    for candidate in candidates:
+        try:
+            return candidate.resolve().relative_to(uploads_root)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return None
+
+
+async def _is_upload_owned_by_user(session, user_id: int, relative_path) -> bool:
+    """Return whether an upload path belongs to the requesting user.
+
+    User image directories are authoritative. Legacy ``images/{filename}``
+    files have no ownership metadata and therefore fail closed. Material files
+    are authorized only when their normalized stored path exactly matches the
+    requested path; filename suffix matching would permit collisions.
+    """
+    from sqlalchemy import select
+
+    from app.models.material import Material
+
+    parts = relative_path.parts
+    if parts and parts[0] == "images":
+        return len(parts) >= 3 and parts[1] == str(user_id)
+
+    if not parts:
+        return False
+
+    uploads_root = get_uploads_dir().resolve()
+    result = await session.execute(
+        select(Material.file_path).where(Material.user_id == user_id)
+    )
+    return any(
+        _normalise_material_upload_path(file_path, uploads_root) == relative_path
+        for file_path in result.scalars()
+        if file_path
+    )
+
+
+@app.get("/api/uploads/{file_path:path}")
+async def get_uploaded_file(file_path: str, request: Request):
+    """Serve uploaded files only to their owner (authenticated + ownership bound)."""
+    from urllib.parse import unquote
+
+    from fastapi import HTTPException, status
+
+    from app.auth import get_user_from_token
+    from app.database import async_session_maker
+
+    auth_header = request.headers.get("Authorization", "")
+    token = auth_header.split(" ", 1)[1].strip() if auth_header.lower().startswith("bearer ") else ""
+    if not token:
+        token = request.cookies.get(settings.AUTH_COOKIE_NAME, "")
+
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="未提供访问令牌",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    uploads_root = get_uploads_dir().resolve()
+    target = (uploads_root / unquote(file_path)).resolve()
+    try:
+        relative = target.relative_to(uploads_root)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    async with async_session_maker() as session:
+        user = await get_user_from_token(token, session)
+        owned = await _is_upload_owned_by_user(session, int(user.id), relative)
+
+    if not owned:
+        # 与不存在同样返回 404，避免泄露他人文件是否存在
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    return FileResponse(target, headers={"Cache-Control": "private, no-store"})
+
+
+def _resolve_frontend_dist_dir():
+    configured = (settings.FRONTEND_DIST_DIR or "").strip()
+    if configured:
+        configured_path = Path(configured)
+        if configured_path.is_absolute():
+            return configured_path.resolve()
+        return (get_project_root() / configured_path).resolve()
+    return (get_project_root() / "frontend" / "dist").resolve()
+
+
+if settings.MCP_ENABLED:
+    from app.database import async_session_maker
+    from app.mcp.oauth import mount_oauth
+    from app.mcp.server import mount_mcp
+
+    mount_oauth(app, settings)
+    mount_mcp(app, settings, async_session_maker)
+
+if settings.SERVE_FRONTEND:
+    register_frontend_static(app, _resolve_frontend_dist_dir())
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(
+        "app.main:app",
+        host=settings.HOST,
+        port=settings.PORT,
+        reload=settings.DEBUG
+    )

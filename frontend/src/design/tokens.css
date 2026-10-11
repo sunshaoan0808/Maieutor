@@ -1,0 +1,195 @@
+/*
+ * Mnemox design tokens — 墨与纸 · 书卷 (Ink & Paper, scholarly)
+ *
+ * Hue anchor: ink indigo (h≈258). Neutrals carry a faint ink tint so paper,
+ * text and action read as one material. Three meaningful colour roles only:
+ *   ink       → action, selection, the coach's voice
+ *   evidence  → anything traceable to a source (highlighter amber)
+ *   mastery   → a five-step green scale for learning state
+ * Semantic success / warning / danger are reserved for real feedback.
+ *
+ * Tokens live on :root so Radix portals inherit them. Global typography and
+ * element defaults live in base.css; individual components own their styles.
+ */
+
+:root {
+  /* ---------- Surfaces: desk → paper → sheet on top ---------- */
+  --mx-canvas: oklch(0.977 0.004 262);
+  --mx-sunken: oklch(0.956 0.006 262);
+  --mx-surface: oklch(0.995 0.0015 262);
+  --mx-raised: oklch(1 0 0);
+  --mx-hover: oklch(0.235 0.022 264 / 0.05);
+  --mx-press: oklch(0.235 0.022 264 / 0.09);
+  --mx-selected: oklch(0.235 0.022 264 / 0.065);
+  --mx-scrim: oklch(0.21 0.02 264 / 0.34);
+
+  /* ---------- Lines ---------- */
+  --mx-border: oklch(0.905 0.008 262);
+  --mx-border-strong: oklch(0.845 0.011 262);
+  --mx-hairline: oklch(0.235 0.022 264 / 0.07);
+
+  /* ---------- Text (all AA on canvas/surface except text-4) ---------- */
+  --mx-text: oklch(0.235 0.022 264);
+  --mx-text-2: oklch(0.405 0.02 264);
+  --mx-text-3: oklch(0.5 0.016 264);
+  --mx-text-4: oklch(0.66 0.012 264); /* disabled + decorative only */
+
+  /* ---------- Ink: action, selection, coach ---------- */
+  --mx-ink: oklch(0.43 0.105 258);
+  --mx-ink-hover: oklch(0.39 0.1 258);
+  --mx-ink-press: oklch(0.35 0.095 258);
+  --mx-ink-soft: oklch(0.953 0.019 258);
+  --mx-ink-line: oklch(0.865 0.045 258);
+  --mx-ink-text: oklch(0.43 0.105 258);
+  --mx-on-ink: oklch(0.99 0.004 258);
+
+  /* ---------- Evidence: highlighter amber ---------- */
+  --mx-evidence: oklch(0.525 0.115 62);
+  --mx-evidence-soft: oklch(0.967 0.033 84);
+  --mx-evidence-line: oklch(0.865 0.085 80);
+  --mx-evidence-mark: oklch(0.885 0.15 92 / 0.55);
+
+  /* ---------- Mastery (0 = not started, 1 → 5 = shaky → solid) ---------- */
+  --mx-m1: oklch(0.94 0.012 170);
+  --mx-m2: oklch(0.88 0.04 168);
+  --mx-m3: oklch(0.79 0.07 166);
+  --mx-m4: oklch(0.66 0.09 164);
+  --mx-m5: oklch(0.52 0.09 164);
+
+  /* ---------- Semantic feedback ---------- */
+  --mx-success: oklch(0.5 0.095 160);
+  --mx-success-soft: oklch(0.957 0.026 160);
+  --mx-warning: oklch(0.56 0.14 55);
+  --mx-warning-soft: oklch(0.965 0.032 70);
+  --mx-danger: oklch(0.525 0.175 27);
+  --mx-danger-soft: oklch(0.962 0.022 27);
+
+  /* ---------- Elevation: light relies on hairlines, shadows whisper ---------- */
+  --mx-shadow-xs: 0 1px 1px oklch(0.235 0.022 264 / 0.04);
+  --mx-shadow-sm: 0 1px 2px oklch(0.235 0.022 264 / 0.05), 0 1px 1px oklch(0.235 0.022 264 / 0.03);
+  --mx-shadow-md: 0 1px 2px oklch(0.235 0.022 264 / 0.04), 0 8px 20px -6px oklch(0.235 0.022 264 / 0.1);
+  --mx-shadow-lg: 0 2px 4px oklch(0.235 0.022 264 / 0.04), 0 18px 44px -14px oklch(0.235 0.022 264 / 0.22);
+  --mx-shadow-xl: 0 2px 6px oklch(0.235 0.022 264 / 0.05), 0 32px 72px -20px oklch(0.235 0.022 264 / 0.32);
+  --mx-focus-color: oklch(0.52 0.13 258 / 0.7);
+
+  /* ---------- Type ---------- */
+  --mx-font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', 'Segoe UI', system-ui,
+    sans-serif;
+  --mx-font-serif: 'Noto Serif SC Variable', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'STSong',
+    'SimSun', Georgia, serif;
+  --mx-font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+
+  /* Role scale (rem, 16px root). Product UI: tight 1.125–1.2 steps. */
+  --mx-type-caption: 0.75rem; /* 12 — meta, timestamps */
+  --mx-type-meta: 0.8125rem; /* 13 — secondary UI, nav */
+  --mx-type-ui: 0.875rem; /* 14 — controls, list rows */
+  --mx-type-body: 0.9375rem; /* 15 — descriptions, chat */
+  --mx-type-read: 1rem; /* 16 — long-form reading */
+  --mx-type-title: 1.125rem; /* 18 — section / dialog titles */
+  --mx-type-headline: 1.375rem; /* 22 — the one headline on a surface */
+  --mx-type-page: 1.75rem; /* 28 — page titles (serif) */
+  --mx-type-display: 2.125rem; /* 34 — rare display moments (serif) */
+
+  --mx-leading-tight: 1.28;
+  --mx-leading-ui: 1.5;
+  --mx-leading-read: 1.78; /* CJK prose wants air */
+
+  /* ---------- Space (4pt) ---------- */
+  --mx-space-1: 0.25rem;
+  --mx-space-2: 0.5rem;
+  --mx-space-3: 0.75rem;
+  --mx-space-4: 1rem;
+  --mx-space-5: 1.25rem;
+  --mx-space-6: 1.5rem;
+  --mx-space-8: 2rem;
+  --mx-space-10: 2.5rem;
+  --mx-space-12: 3rem;
+  --mx-space-16: 4rem;
+
+  /* ---------- Shape: radius by role, not one radius everywhere ---------- */
+  --mx-r-xs: 4px; /* chips, marks */
+  --mx-r-control: 7px; /* buttons, inputs */
+  --mx-r-card: 12px; /* sheets on the desk */
+  --mx-r-dialog: 16px; /* dialogs, palettes */
+  --mx-r-full: 999px;
+
+  /* ---------- Motion: exponential ease-outs, no bounce ---------- */
+  --mx-ease: cubic-bezier(0.22, 1, 0.36, 1); /* quint out */
+  --mx-ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --mx-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --mx-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --mx-t-instant: 90ms;
+  --mx-t-fast: 140ms;
+  --mx-t-base: 200ms;
+  --mx-t-slow: 320ms;
+  --mx-t-reveal: 480ms;
+
+  /* ---------- Layers ---------- */
+  --mx-z-sticky: 10;
+  --mx-z-dock: 20;
+  --mx-z-drawer: 40;
+  --mx-z-overlay: 60;
+  --mx-z-modal: 61;
+  /* Popovers, menus and selects are portaled and may open from inside a dialog. */
+  --mx-z-dropdown: 65;
+  --mx-z-toast: 70;
+  --mx-z-tooltip: 80;
+
+  color-scheme: light;
+}
+
+:root[data-mx-theme='dark'] {
+  --mx-canvas: oklch(0.185 0.012 264);
+  --mx-sunken: oklch(0.16 0.011 264);
+  --mx-surface: oklch(0.215 0.013 264);
+  --mx-raised: oklch(0.245 0.014 264);
+  --mx-hover: oklch(0.935 0.008 264 / 0.055);
+  --mx-press: oklch(0.935 0.008 264 / 0.095);
+  --mx-selected: oklch(0.935 0.008 264 / 0.075);
+  --mx-scrim: oklch(0.08 0.01 264 / 0.62);
+
+  --mx-border: oklch(0.3 0.014 264);
+  --mx-border-strong: oklch(0.37 0.016 264);
+  --mx-hairline: oklch(0.935 0.008 264 / 0.07);
+
+  --mx-text: oklch(0.935 0.008 264);
+  --mx-text-2: oklch(0.79 0.012 264);
+  --mx-text-3: oklch(0.68 0.013 264);
+  --mx-text-4: oklch(0.52 0.012 264);
+
+  --mx-ink: oklch(0.76 0.09 258);
+  --mx-ink-hover: oklch(0.8 0.085 258);
+  --mx-ink-press: oklch(0.72 0.095 258);
+  --mx-ink-soft: oklch(0.76 0.09 258 / 0.13);
+  --mx-ink-line: oklch(0.76 0.09 258 / 0.34);
+  --mx-ink-text: oklch(0.8 0.085 258);
+  --mx-on-ink: oklch(0.205 0.04 258);
+
+  --mx-evidence: oklch(0.815 0.115 80);
+  --mx-evidence-soft: oklch(0.815 0.115 80 / 0.12);
+  --mx-evidence-line: oklch(0.815 0.115 80 / 0.34);
+  --mx-evidence-mark: oklch(0.815 0.115 80 / 0.26);
+
+  --mx-m1: oklch(0.27 0.012 170);
+  --mx-m2: oklch(0.34 0.04 166);
+  --mx-m3: oklch(0.46 0.07 164);
+  --mx-m4: oklch(0.6 0.09 162);
+  --mx-m5: oklch(0.74 0.1 162);
+
+  --mx-success: oklch(0.76 0.1 162);
+  --mx-success-soft: oklch(0.76 0.1 162 / 0.13);
+  --mx-warning: oklch(0.78 0.12 62);
+  --mx-warning-soft: oklch(0.78 0.12 62 / 0.13);
+  --mx-danger: oklch(0.72 0.14 25);
+  --mx-danger-soft: oklch(0.72 0.14 25 / 0.13);
+
+  --mx-shadow-xs: none;
+  --mx-shadow-sm: 0 0 0 1px oklch(1 0 0 / 0.025);
+  --mx-shadow-md: 0 0 0 1px oklch(1 0 0 / 0.035), 0 10px 28px -10px oklch(0 0 0 / 0.55);
+  --mx-shadow-lg: 0 0 0 1px oklch(1 0 0 / 0.045), 0 22px 52px -16px oklch(0 0 0 / 0.7);
+  --mx-shadow-xl: 0 0 0 1px oklch(1 0 0 / 0.06), 0 36px 80px -20px oklch(0 0 0 / 0.78);
+  --mx-focus-color: oklch(0.8 0.09 258 / 0.75);
+
+  color-scheme: dark;
+}

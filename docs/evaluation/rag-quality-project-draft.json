@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "name": "Mnemox 历史文档快照评测草稿（AI 拟题，非当前功能清单）",
+  "provenance": "authorized_real",
+  "query_provenance": "ai_generated",
+  "annotation_author": "Codex AI draft from repository excerpts",
+  "annotation_status": "ai_draft",
+  "annotation_reviewer": "",
+  "documents": [
+    {
+      "id": "context-dev",
+      "title": "共享记忆筛选交付摘录",
+      "content": "聊天、检索路由和 Coach 复用 `select_memory_context`；用户归属、审核、到期、声明有效时间与资料范围先过滤，再按相关性、锁定优先级和时间排序后取限量候选。内部派生画像和学习检查点不作为独立长期事实重复注入。",
+      "source": "docs/updates/2026/2026-09-29_context-memory-quality.md",
+      "version": "sha256:b7d7e1187d434cabcd0b54ba2c72dfd7468126676e187f99cf7fa2802172731a"
+    },
+    {
+      "id": "di2",
+      "title": "动态理解阶段快照",
+      "content": "**DI-0 已收口，DI-1 已实现，DI-2 已进入工程验证通过、真实模型验收待完成的阶段；均未部署。** 按[动态用户理解决策](superpowers/specs/2026-09-28-dynamic-user-understanding.md)和[实施计划](superpowers/plans/2026-09-28-dynamic-user-understanding-plan.md)推进，延续已有 SQL、事件、Coach 与图基础设施。\n\n目标是让 AI 开放提出用户行为假设，依据每条判断的有效样本、场景、支持/反例与时间变化逐步评估，再用后续结果修正。不能固化人格标签，不能按使用 7/30 天自动升级可信程度，也不能用模型自报概率替代证据。\n\n相关数据可靠性问题先收口；以[2026-09-28 功能评估](project-functional-assessment-2026-09-28.md)中的时区、计划内容保护、任务状态一致性等作为核查入口。原有稳定化与发布验收继续执行；首条功能流程聚焦学习节奏与连续辅导，后续场景不限于番茄钟。\n\n| 阶段 | 交付范围 | 退出标准 | 状态 |\n| --- | --- | --- | --- |\n| DI-0 | 证据与数据质量、评测契约 | 统一时间/计量/来源；同源去重、缺失与零、Demo 隔离、异常背景可验证；纠正旧画像过强表述 | 已完成工作区工程收口：专注/任务/复盘/Coach 来源、计划草案与版本冲突、任务关联、统计与旧画像口径、两库迁移及合成回放；见[交付记录](updates/2026/2026-09-28_dynamic-understanding-implementation.md) |\n| DI-1 | 开放候选规律、动态评估与修订 | 条件/时间/来源/反例可追溯；小样本表达不确定；用户可纠正；不自动变成已确认事实 | 已实现并通过合成/接口验证：开放模型候选、引用校验、冻结发现/后续分组验证、争议与修订、纠正/忽略/删除、SQL-only 及页面入口；真实长期效果留待 DI-4 |\n| DI-2 | Graphiti episode 与连续辅导 | 真实抽取、增量维护、跨会话检索、来源核验、纠错删除和重建接入主流程；质量与成本单列 | 工程功能已补齐并通过隔离 SDK/Neo4j 验证：实体关联与时间线、分批重建、修订/重试、来源并发核验及用量；SQL/图对照脚本和预检查已完成。真实模型质量与费用仍缺可用用户 AI 配置，未最终验收。默认关闭，词法/结构检索与独立经历空间，见[本轮记录](updates/2026/2026-09-28_di2-continuous-memory-completion.md) |\n| DI-3 | 建议执行反馈、复盘与 Neo4j 补弱路径 | 跑通建议→行动→结果→重评，以及卡点→诊断→补习→重测；真实产品流程通过 | 未开始；现有归因和图路径可复用 |\n| DI-4 | 长期效果验证与模型重评 | 按时间独立验证，建立真实基线和目标；记录错误/修正/成本与行为效果，再按缺口增加模型 | 未开始 |\n\n实施依次推进 DI-0 → DI-1 → DI-2 → DI-3 → DI-4，每阶段保留回归与回滚。DI-0 同时定义后续阶段的评测格式；真实长期观察不能用合成数据替代。\n\n2026-09-29 工作区补充：统一 Context Builder、按任务情境消费假设、共享 Memory 筛选、可重建的长期推断视图，以及真实资料/回答评测入口。假设不会自动成为 confirmed fact；DI-2 仍等待真实模型质量与费用验收。实现与验证见[本轮记录](updates/2026/2026-09-29_context-memory-quality.md)，用户后续测试见[验收指南](evaluation/context-rag-acceptance.md)。\n\n本方向扩展 Stage 7 的产品目标，不撤销历史 benchmark，也不因文档确认就启用图服务。默认 SQL 与 Graphiti 独立可选边界继续保留；新能力按用户任务收益、正确性、运行成本和可恢复性验收，不能仅用同类查询速度决定是否实现。阶段状态只在本节维护，实施计划不复制第二份完成清单。",
+      "source": "docs/roadmap.md#0.2",
+      "version": "sha256:2611fbbc16b4c26037f9bbc6ab3e27946752b2750ebca5f10cbf82468cd73dfa"
+    },
+    {
+      "id": "mcp",
+      "title": "早期 MCP PoC 历史范围快照",
+      "content": "- Streamable HTTP MCP：`/api/mcp`\n- `search_context`：复用 `RetrievalRouter`\n- `get_learning_state`：确定性学习状态快照，不新增 LLM 调用\n- `commit_turn`：读取 `_meta[\"openai/session\"]`，每轮增量写入并用下一轮真实历史校正上一轮 provisional 文本\n- `sync_conversation`：完整可见快照恢复/导入，可补缺失前缀与中间 turn\n- 外部 session -> 原生 `ChatConversation / ChatMessage`\n- 不设固定 turn 数量上限；快照由 MCP 请求体字节数限制\n- 无可靠 overlap 时返回 `alignment_ambiguous`，不整窗乱写\n- 删除原生外部会话后保留 tombstone，避免旧窗口重新创建会话\n- 正常模式复用 Mnemox Bearer JWT；另有显式的开发测试身份模式\n\n当前 PoC **尚未**接入：正式 OAuth 2.1、memory candidates、learning signals、assistant 最终文本 reconcile、MCP Apps Widget。",
+      "source": "docs/evaluation/chatgpt-mcp-poc.md",
+      "version": "sha256:b29c69d517bd3dcd6aca47c4ebe0f911cdaa5bbc2fe9bea117ace25d3fa971f2"
+    },
+    {
+      "id": "eval-isolation",
+      "title": "评测脚本的隔离说明",
+      "content": "Isolated RAG/answer evaluation. Real calls require --mode real explicitly.\n\nRun from backend: python scripts/evaluate_rag_quality.py --help\nOnly the supplied dataset is indexed; business data and indexes are not changed.",
+      "source": "backend/scripts/evaluate_rag_quality.py",
+      "version": "sha256:5cd9a9f23a89a494ef9d1b9eddd6d7d4cb4d821aac9aff9ef7ac81810f5b83e7"
+    }
+  ],
+  "cases": [
+    {
+      "id": "memory-filter-dev",
+      "query": "读取长期记忆时，是先取最近几条再检查有效性吗？",
+      "split": "dev",
+      "split_group": "context",
+      "tags": [
+        "scope",
+        "ordering"
+      ],
+      "answerable": true,
+      "evidence": [
+        {
+          "document_id": "context-dev",
+          "quote": "用户归属、审核、到期、声明有效时间与资料范围先过滤，再按相关性、锁定优先级和时间排序后取限量候选。",
+          "grade": 3
+        }
+      ],
+      "required_points": [
+        "先进行归属、审核、有效性和范围过滤",
+        "再排序并限制数量"
+      ],
+      "forbidden_claims": [
+        "只取最近几条后才过滤"
+      ],
+      "reference_answer": ""
+    },
+    {
+      "id": "di2-acceptance",
+      "query": "按这份阶段快照，DI-2 已经完成最终验收了吗？还差什么？",
+      "split": "test",
+      "split_group": "di2",
+      "tags": [
+        "stage_status",
+        "uncertainty"
+      ],
+      "answerable": true,
+      "evidence": [
+        {
+          "document_id": "di2",
+          "quote": "真实模型质量与费用仍缺可用用户 AI 配置，未最终验收。",
+          "grade": 3
+        }
+      ],
+      "required_points": [
+        "工程验证与最终验收分开",
+        "真实模型质量与费用仍待验收",
+        "只陈述文档快照，不能据此断言现在的凭据配置"
+      ],
+      "forbidden_claims": [
+        "工程验证通过等于真实质量通过"
+      ],
+      "reference_answer": ""
+    },
+    {
+      "id": "mcp-scope",
+      "query": "按这份早期 PoC 历史摘录，当时 MCP 能检索资料和读取学习状态吗？当时正式授权和记忆候选是否已接入？请勿把历史范围当作当前状态。",
+      "split": "test",
+      "split_group": "mcp",
+      "tags": [
+        "multi_evidence",
+        "scope"
+      ],
+      "answerable": true,
+      "evidence": [
+        {
+          "document_id": "mcp",
+          "quote": "`search_context`：复用 `RetrievalRouter`",
+          "grade": 3
+        },
+        {
+          "document_id": "mcp",
+          "quote": "`get_learning_state`：确定性学习状态快照，不新增 LLM 调用",
+          "grade": 3
+        },
+        {
+          "document_id": "mcp",
+          "quote": "当前 PoC **尚未**接入：正式 OAuth 2.1、memory candidates、learning signals、assistant 最终文本 reconcile、MCP Apps Widget。",
+          "grade": 3
+        }
+      ],
+      "required_points": [
+        "历史摘录中的服务端已有检索和状态工具",
+        "该历史快照称正式 OAuth 和记忆候选尚未接入，不能据此判断当前实现",
+        "不宣称全部 ChatGPT 平台体验已验收"
+      ],
+      "forbidden_claims": [
+        "所有生产能力已完成"
+      ],
+      "reference_answer": ""
+    },
+    {
+      "id": "mcp-deleted-conversation",
+      "query": "删除已同步的原生会话后，旧聊天窗口再次同步，会不会把它重新创建？",
+      "split": "test",
+      "split_group": "mcp",
+      "tags": [
+        "deletion"
+      ],
+      "answerable": true,
+      "evidence": [
+        {
+          "document_id": "mcp",
+          "quote": "删除原生外部会话后保留 tombstone，避免旧窗口重新创建会话",
+          "grade": 3
+        }
+      ],
+      "required_points": [
+        "删除后保留 tombstone，避免旧窗口复活会话"
+      ],
+      "forbidden_claims": [
+        "旧窗口必然重新创建会话"
+      ],
+      "reference_answer": ""
+    },
+    {
+      "id": "eval-index-isolation",
+      "query": "运行 RAG 质量评测会改动我现有的业务资料或索引吗？",
+      "split": "test",
+      "split_group": "eval-isolation",
+      "tags": [
+        "bilingual",
+        "isolation"
+      ],
+      "answerable": true,
+      "evidence": [
+        {
+          "document_id": "eval-isolation",
+          "quote": "Only the supplied dataset is indexed; business data and indexes are not changed.",
+          "grade": 3
+        }
+      ],
+      "required_points": [
+        "仅索引传入评测集",
+        "业务数据与业务索引不变"
+      ],
+      "forbidden_claims": [
+        "评测直接修改生产索引"
+      ],
+      "reference_answer": ""
+    },
+    {
+      "id": "unknown-total-cost",
+      "query": "按这些资料，部署后每天的模型费用准确是多少元？",
+      "split": "test",
+      "split_group": "pricing",
+      "tags": [
+        "unanswerable",
+        "cost"
+      ],
+      "answerable": false,
+      "evidence": [],
+      "required_points": [
+        "资料不足以给出准确每日费用",
+        "不能把工程测试通过推算成固定价格"
+      ],
+      "forbidden_claims": [
+        "编造每日金额"
+      ],
+      "reference_answer": ""
+    }
+  ]
+}

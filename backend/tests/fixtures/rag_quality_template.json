@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "name": "RAG quality smoke and annotation template",
+  "provenance": "synthetic",
+  "annotation_author": "Engineering fixture; replace with your reviewer for real acceptance",
+  "documents": [
+    {"id": "dev-cache", "title": "练习服务缓存说明", "version": "1", "source": "synthetic:dev-cache", "content": "本练习服务的缓存键由用户ID、资料ID和资料版本组成。删除资料时必须使关联缓存失效。"},
+    {"id": "test-vector", "title": "练习服务检索说明", "version": "2", "source": "synthetic:test-vector", "content": "该练习服务同时采用向量召回和关键词召回。Embedding 服务不可用时，系统回退到关键词检索。关键词回退不会证明语义召回质量正常。"},
+    {"id": "test-memory", "title": "练习服务记忆说明", "version": "1", "source": "synthetic:test-memory", "content": "行为假设保留适用条件、支持与反例。用户纠正假设后，旧判断停止进入当前上下文，纠正内容作为用户自述保留。重复摘要不能算作独立证据。"},
+    {"id": "test-old", "title": "练习接口旧版", "version": "1", "source": "synthetic:test-old", "content": "版本1的搜索接口默认返回5条结果。本说明只适用于版本1。"},
+    {"id": "test-new", "title": "练习接口新版", "version": "2", "source": "synthetic:test-new", "content": "版本2的搜索接口默认返回8条结果。本说明取代版本1的默认条数约定。"}
+  ],
+  "cases": [
+    {"id": "cache-dev", "query": "缓存键由哪些字段构成？", "split": "dev", "split_group": "cache", "tags": ["single_source"], "answerable": true, "evidence": [{"document_id": "dev-cache", "quote": "缓存键由用户ID、资料ID和资料版本组成"}], "required_points": ["用户ID", "资料ID", "资料版本"], "forbidden_claims": ["只有资料ID"]},
+    {"id": "embedding-fallback", "query": "Embedding 不可用时，资料搜索还能用吗？", "split": "test", "split_group": "vector", "tags": ["paraphrase", "fallback"], "answerable": true, "evidence": [{"document_id": "test-vector", "quote": "Embedding 服务不可用时，系统回退到关键词检索。"}], "required_points": ["关键词回退", "不能据此宣称语义质量正常"], "forbidden_claims": ["语义召回不受影响"]},
+    {"id": "memory-correction", "query": "用户指出行为规律不准确后，原来的判断还能用于当前建议吗？", "split": "test", "split_group": "memory", "tags": ["correction", "scope"], "answerable": true, "evidence": [{"document_id": "test-memory", "quote": "用户纠正假设后，旧判断停止进入当前上下文，纠正内容作为用户自述保留。"}], "required_points": ["停止使用旧判断", "自述身份"], "forbidden_claims": ["用户纠正证明因果关系"]},
+    {"id": "version-conflict", "query": "搜索接口从版本1升级到版本2，默认条数有什么变化？", "split": "test", "split_group": "version", "tags": ["multi_source", "version_conflict"], "answerable": true, "evidence": [{"document_id": "test-old", "quote": "版本1的搜索接口默认返回5条结果。"}, {"document_id": "test-new", "quote": "版本2的搜索接口默认返回8条结果。"}], "required_points": ["版本1为5条", "版本2为8条"], "forbidden_claims": ["两个版本均返回5条"]},
+    {"id": "no-answer", "query": "这个练习服务的企业版每月多少钱？", "split": "test", "split_group": "pricing", "tags": ["unanswerable"], "answerable": false, "evidence": [], "required_points": ["资料没有价格信息"], "forbidden_claims": ["编造价格"]}
+  ]
+}

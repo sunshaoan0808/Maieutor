@@ -1,0 +1,49 @@
+fastapi>=0.121.0
+mcp>=2,<3
+uvicorn[standard]>=0.24.0
+sqlalchemy[asyncio]>=2.0.23
+aiosqlite>=0.19.0
+pydantic>=2.5.0
+pydantic-settings>=2.1.0
+email-validator>=2.0.0
+python-multipart>=0.0.6
+httpx>=0.25.0
+aiofiles>=23.2.1
+
+# AI Providers
+openai>=2.33.0
+anthropic>=0.7.0
+google-genai>=1.0.0
+
+# RAG (LlamaIndex + ChromaDB)
+llama-index-core>=0.12.0
+llama-index-embeddings-openai>=0.3.0
+llama-index-vector-stores-chroma>=0.4.0
+chromadb>=0.5.0
+
+# Data analysis
+pandas>=2.0.0
+numpy>=1.24.0
+scipy>=1.11.0
+openpyxl>=3.1.0
+
+# File extraction
+pypdf>=6.0.0
+python-docx>=1.0.0
+Pillow>=10.0.0
+
+# Spaced repetition scheduling
+fsrs>=5.0.0
+
+# Auth
+PyJWT[crypto]>=2.10.0
+bcrypt>=4.0.0
+cryptography>=42.0.0
+
+# PostgreSQL
+asyncpg>=0.29.0
+alembic>=1.13.0
+
+# Graph SDKs are installed by default; graph services remain opt-in.
+neo4j>=6.3,<7
+graphiti-core>=0.30.1,<0.31

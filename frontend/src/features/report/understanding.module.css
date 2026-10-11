@@ -1,0 +1,27 @@
+.section {
+  margin: 1.5rem 0;
+  padding: 1.25rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  display: grid;
+  gap: 1rem;
+  scroll-margin-top: 1rem;
+  overflow-wrap: anywhere;
+}
+.heading, .actions, .preferences, .search { display: flex; align-items: center; gap: 0.625rem; flex-wrap: wrap; }
+.heading { justify-content: space-between; }
+.heading h2 { font-family: var(--mx-font-serif); font-size: var(--mx-type-title); }
+.heading h3, .observation h3 { font-size: var(--mx-type-body); }
+.heading p, .meta { color: var(--mx-text-3); font-size: var(--mx-type-meta); }
+.preferences { gap: 1rem; }
+.preferences label { display: inline-flex; align-items: center; gap: 0.5rem; font-size: var(--mx-type-meta); }
+.list { display: grid; gap: 1rem; margin: 0; padding: 0; list-style: none; }
+.list > li { display: grid; gap: 0.625rem; min-width: 0; font-size: var(--mx-type-meta); line-height: 1.7; }
+.list > li + li { padding-top: 1rem; border-top: 1px solid var(--mx-border); }
+.actions > button { max-width: 100%; height: auto; min-height: 1.875rem; white-space: normal; text-align: left; }
+.search > :first-child { flex: 1; min-width: min(16rem, 100%); }
+.detail { padding: 1rem; border: 1px solid var(--mx-border); border-radius: var(--mx-r-card); background: var(--mx-sunken); display: grid; gap: 0.875rem; }
+.recall { display: grid; gap: 0.75rem; }
+.jobs summary { cursor: pointer; padding: 0.5rem 0; color: var(--mx-text-2); font-size: var(--mx-type-meta); }
+.jobs > .actions { margin: 0.75rem 0; }

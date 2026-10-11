@@ -1,0 +1,98 @@
+import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { CardsPage } from './CardsPage'
+import { TooltipProvider } from '../../ui'
+import { db, openStudyDatabase, closeStudyDatabase } from '../../db/studyDb'
+import { syncEngine } from '../../sync/SyncEngine'
+import { createLocalAnkiCard } from '../../services/offlineAnki'
+import { localStudyCard, offlineSessionQueue } from './cardModel'
+
+let host: HTMLDivElement
+let root: Root
+let client: QueryClient
+const user = { id: 12345, created_at: '2026-09-29T00:00:00Z' }
+async function settle() { await act(async () => { await new Promise(r => setTimeout(r, 30)) }) }
+async function render() {
+  act(() => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider><CardsPage /></TooltipProvider></MemoryRouter></QueryClientProvider>))
+  await settle()
+}
+async function click(text: string) {
+  const button = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === text)
+  expect(button, text).toBeTruthy()
+  await act(async () => button!.click())
+  await settle()
+}
+function fill(id: string, value: string) {
+  const element = document.getElementById(id) as HTMLTextAreaElement
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(element, value)
+    element.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+beforeEach(async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  await openStudyDatabase(user)
+  vi.spyOn(syncEngine, 'syncAll').mockResolvedValue()
+  const offline = { status: 'offline' as const, online: false, failedCount: 0, conflictCount: 0 }
+  vi.spyOn(syncEngine, 'getSnapshot').mockReturnValue(offline)
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+})
+afterEach(async () => {
+  act(() => root.unmount()); host.remove(); client.clear()
+  closeStudyDatabase()
+  for (const name of await Dexie.getDatabaseNames()) await Dexie.delete(name)
+  vi.restoreAllMocks(); vi.unstubAllGlobals()
+})
+it('creates and reviews offline through the routed page, then excludes the pending review after reopening', async () => {
+  await render()
+  expect(host.textContent).toContain('离线模式')
+  await click('写一张卡')
+  fill('card-front', '离线问题')
+  fill('card-back', '离线答案')
+  await click('保存')
+  expect(await db.ankiCards.count()).toBe(1)
+  expect(host.textContent).toContain('离线问题')
+  await click('开始复习')
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' })))
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '3' }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }))
+  })
+  await settle()
+  expect(host.textContent).toContain('这一轮做完了')
+  expect((await db.opQueue.toArray()).map(o => o.opType)).toEqual(['create', 'review'])
+  const review = (await db.opQueue.toArray()).find(o => o.opType === 'review')!
+  expect(JSON.parse(review.payload).quality).toBe(4)
+  await click('回到卡组')
+  expect(host.textContent).toContain('1 张卡的复习结果等待确认')
+  expect([...host.querySelectorAll('button')].some(b => b.textContent === '开始复习')).toBe(false)
+  act(() => root.unmount())
+  closeStudyDatabase(); await openStudyDatabase(user)
+  root = createRoot(host); await render()
+  expect(host.textContent).toContain('离线问题')
+  expect(host.textContent).toContain('1 张卡的复习结果等待确认')
+  expect((await db.opQueue.toArray()).find(o => o.opType === 'review')!.operationId).toBe(review.operationId)
+})
+it('excludes cards with unsynced edits, failures or conflicts and keeps local IDs distinct', async () => {
+  const first = await createLocalAnkiCard({ front: '甲', back: '答' })
+  const second = await createLocalAnkiCard({ front: '乙', back: '答' })
+  const available = [first, second].map(c => localStudyCard(c, new Set()))
+  expect(offlineSessionQueue(available)).toHaveLength(2)
+  expect(offlineSessionQueue(available.map(c => ({ ...c, syncStatus: 'pending_update' })))).toEqual([])
+  expect(offlineSessionQueue(available.map(c => ({ ...c, syncStatus: 'conflicted' })))).toEqual([])
+  await render()
+  expect(host.textContent).toContain('甲')
+  act(() => root.unmount())
+  closeStudyDatabase(); await openStudyDatabase({ ...user, id: 12346 })
+  root = createRoot(host); await render()
+  expect(host.textContent).not.toContain('甲')
+  expect(host.textContent).toContain('还没有记忆卡')
+})

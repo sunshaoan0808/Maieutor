@@ -1,0 +1,228 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '../../ui'
+import { useShell } from '../../app/shell/shellStore'
+import { setApiSessionUser } from '../../services/sessionScope'
+import type { UserNotification } from '../../services/notificationApi'
+import { CoachOrb, orbBox, snapPosition } from './CoachOrb'
+import { useCompanion } from './companionStore'
+
+const coach = vi.hoisted(() => ({
+  startCoachNudgeAction: vi.fn(), recordCoachNudgeFeedback: vi.fn(), markCoachNudgeShown: vi.fn(),
+}))
+const notes = vi.hoisted(() => ({ getNotificationUnreadCount: vi.fn(), listNotifications: vi.fn() }))
+const auth = vi.hoisted(() => ({ user: { id: 7, created_at: '2026-01-01 08:00:00' } as { id: number; created_at: string } | null }))
+vi.mock('../../services/coachApi', () => coach)
+vi.mock('../../services/notificationApi', () => notes)
+vi.mock('../../stores/authStore', () => ({ useAuthStore: (sel: (st: typeof auth) => unknown) => sel(auth) }))
+vi.mock('./QuickChat', () => ({
+  QuickChat: ({ onClose }: { onClose: () => void }) => {
+    const context = useCompanion(st => st.context)
+    return <section role="dialog" aria-label="和教练聊天">{context}<button type="button" onClick={onClose}>收起聊天</button></section>
+  },
+}))
+
+const VP = { w: 1440, h: 900 }
+let root: Root
+let host: HTMLDivElement
+let client: QueryClient
+let feed: UserNotification[]
+
+const coachItem = (patch: Partial<UserNotification> = {}): UserNotification => ({
+  id: 1, kind: 'coach', priority: 'high', title: '该复习「极限」了', body: '已经三天没碰。', route: '/review',
+  action_label: '开始复习', source_type: 'coach_nudge', source_id: 'cn_feed', created_at: new Date().toISOString(), read: false, ...patch,
+})
+function Where() {
+  const location = useLocation()
+  return <output data-location>{location.pathname}{location.search}</output>
+}
+const settle = () => act(async () => { await new Promise(r => setTimeout(r, 0)) })
+async function render(path = '/today') {
+  await act(async () => root.render(
+    <QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><TooltipProvider>
+      <CoachOrb ready /><Where />
+    </TooltipProvider></MemoryRouter></QueryClientProvider>,
+  ))
+  await settle(); await settle()
+}
+const orb = () => host.querySelector<HTMLButtonElement>('button[aria-expanded]')
+const location = () => host.querySelector('[data-location]')?.textContent
+function button(text: string) {
+  const found = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === text)
+  expect(found, text).toBeDefined()
+  return found!
+}
+const click = async (el: HTMLElement) => { await act(async () => el.click()); await settle() }
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  Object.assign(window, { innerWidth: VP.w, innerHeight: VP.h })
+  localStorage.clear()
+  auth.user = { id: 7, created_at: '2026-01-01 08:00:00' }
+  setApiSessionUser(7)
+  useShell.setState({ immersive: false })
+  useCompanion.setState({ enabled: true, open: false, speech: null, queue: [], context: null, userId: null, said: [], position: { side: 'right', y: 1 } })
+  feed = []
+  notes.getNotificationUnreadCount.mockImplementation(async () => feed.filter(n => !n.read).length)
+  notes.listNotifications.mockImplementation(async () => ({ items: feed, has_more: false, unread_count: feed.length }))
+  Object.values(coach).forEach(fn => fn.mockReset())
+  coach.recordCoachNudgeFeedback.mockResolvedValue({ ok: true })
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount()); host.remove(); client.clear(); setApiSessionUser(null); vi.restoreAllMocks()
+})
+
+it('places the orb on its side and snaps a dropped orb to the nearer edge', () => {
+  expect(orbBox({ side: 'right', y: 1 }, VP)).toMatchObject({ left: 1440 - 56 - 20, top: 900 - 56 - 20, size: 56 })
+  expect(orbBox({ side: 'left', y: 0 }, VP)).toMatchObject({ left: 20, top: 20 })
+  expect(snapPosition(300, 450, VP)).toEqual({ side: 'left', y: (450 - 20) / (824 - 20) })
+  expect(snapPosition(1000, 5000, VP)).toEqual({ side: 'right', y: 1 })
+  expect(orbBox({ side: 'right', y: 1 }, { w: 390, h: 844 })).toMatchObject({ size: 48, narrow: true })
+})
+
+it('shows a cute orb with two eyes and opens the quick chat on click', async () => {
+  await render()
+  expect(orb()?.getAttribute('aria-label')).toBe('和教练聊天')
+  expect(orb()?.querySelectorAll('i')).toHaveLength(4) // two eyes, two cheeks
+  await click(orb()!)
+  expect(host.querySelector('[role="dialog"][aria-label="和教练聊天"]')).not.toBeNull()
+  await click(button('收起聊天'))
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+})
+
+it.each([['/', '教练对话页'], ['/conversations/3', '对话详情']])('stays out of the way on %s (%s)', async path => {
+  await render(path)
+  expect(orb()).toBeNull()
+})
+
+it('hides in immersive mode and when switched off', async () => {
+  useShell.setState({ immersive: true })
+  await render()
+  expect(orb()).toBeNull()
+  await act(async () => { useShell.setState({ immersive: false }); useCompanion.getState().setEnabled(false) })
+  expect(orb()).toBeNull()
+  expect(localStorage.getItem('mx_orb_enabled')).toBe('false')
+})
+
+it('wears a dot while the bell has unread notifications', async () => {
+  feed = [coachItem({ priority: 'normal' })]
+  await render()
+  expect(orb()?.getAttribute('aria-label')).toBe('和教练聊天（1 条未读通知）')
+})
+
+it('says an important server-created coach nudge once, and only that kind', async () => {
+  feed = [coachItem({ id: 2, priority: 'normal', source_id: 'cn_quiet', title: '普通建议' }), coachItem()]
+  await render()
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('该复习「极限」了')
+  expect(coach.markCoachNudgeShown).toHaveBeenCalledWith('cn_feed')
+  expect(JSON.parse(localStorage.getItem('mx_orb_said:7')!)).toEqual(['cn_feed'])
+
+  await click(host.querySelector<HTMLButtonElement>('[role="status"] button[aria-label="收起"]')!)
+  await act(async () => { await client.invalidateQueries({ queryKey: ['notifications'] }) })
+  await settle()
+  expect(host.querySelector('[role="status"]')).toBeNull() // never repeated
+  expect(coach.markCoachNudgeShown).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a new account’s first week quiet even for important nudges', async () => {
+  auth.user = { id: 7, created_at: new Date(Date.now() - 2 * 86_400_000).toISOString() }
+  feed = [coachItem()]
+  await render()
+  expect(host.querySelector('[role="status"]')).toBeNull()
+})
+
+it('queues back-to-back important nudges instead of overwriting the current bubble', async () => {
+  await render()
+  await act(async () => {
+    useCompanion.getState().say({ nudgeId: 'cn_a', title: '第一条', body: '', route: null, actionLabel: null })
+    useCompanion.getState().say({ nudgeId: 'cn_b', title: '第二条', body: '', route: null, actionLabel: null })
+  })
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('第一条')
+  expect(useCompanion.getState().queue.map(item => item.nudgeId)).toEqual(['cn_b'])
+  await click(host.querySelector<HTMLButtonElement>('[role="status"] button[aria-label="收起"]')!)
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('第二条')
+  expect(useCompanion.getState().queue).toEqual([])
+  expect(useCompanion.getState().said.slice(0, 2)).toEqual(['cn_b', 'cn_a'])
+})
+
+it('holds queued nudges while quick chat is open and resumes them when chat closes', async () => {
+  await render()
+  await act(async () => {
+    useCompanion.getState().say({ nudgeId: 'cn_chat_a', title: '当前提醒', body: '', route: null, actionLabel: null })
+    useCompanion.getState().say({ nudgeId: 'cn_chat_b', title: '排队提醒', body: '', route: null, actionLabel: null })
+  })
+  await click(button('问问教练'))
+  expect(host.querySelector('[role="dialog"]')?.textContent).toContain('当前提醒')
+  expect(host.querySelector('[role="status"]')).toBeNull()
+  await click(button('收起聊天'))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('排队提醒')
+})
+
+it('keeps a speech bubble inside a narrow viewport', async () => {
+  Object.assign(window, { innerWidth: 390, innerHeight: 844 })
+  await render()
+  await act(async () => useCompanion.getState().say({ nudgeId: 'cn_mobile', title: '手机提醒', body: '不会跑出屏幕', route: null, actionLabel: null }))
+  const bubble = host.querySelector<HTMLElement>('[role="status"]')!
+  expect(bubble.style.left).toBe('16px')
+  expect(bubble.style.right).toBe('16px')
+  expect(bubble.style.width).toBe('auto')
+})
+
+it('syncs orb position when another tab moves it', async () => {
+  await render()
+  await act(async () => window.dispatchEvent(new StorageEvent('storage', {
+    key: 'mx_orb_position', newValue: JSON.stringify({ side: 'left', y: 0.25 }),
+  })))
+  expect(useCompanion.getState().position).toEqual({ side: 'left', y: 0.25 })
+  expect(orb()!.style.left).toBe('20px')
+})
+
+it('starts the suggested action from the bubble, carrying the attempt into the page', async () => {
+  coach.startCoachNudgeAction.mockResolvedValue({ nudge: { id: 'cn_1', route: '/review' }, attempt: { id: 'att_9' } })
+  await render()
+  await act(async () => { useCompanion.getState().say({ nudgeId: 'cn_1', title: '先复习三张卡', body: '', route: '/review', actionLabel: '开始复习' }) })
+  expect(orb()?.dataset.state).toBe('speaking')
+  await click(button('开始复习'))
+  expect(coach.startCoachNudgeAction).toHaveBeenCalledWith('cn_1')
+  expect(location()).toBe('/review?coach_attempt=att_9&coach_nudge=cn_1')
+  expect(useCompanion.getState().speech).toBeNull()
+})
+
+it('records 稍后 / 太打扰 as feedback on the nudge', async () => {
+  await render()
+  await act(async () => { useCompanion.getState().say({ nudgeId: 'cn_2', title: 'A', body: '', route: null, actionLabel: null }) })
+  await click(button('太打扰'))
+  expect(coach.recordCoachNudgeFeedback).toHaveBeenCalledWith('cn_2', { outcome: 'too_disruptive' })
+  await act(async () => { useCompanion.getState().say({ nudgeId: 'cn_3', title: 'B', body: '', route: null, actionLabel: null }) })
+  await click(button('稍后'))
+  expect(coach.recordCoachNudgeFeedback).toHaveBeenCalledWith('cn_3', { outcome: 'later' })
+})
+
+it('opens the chat about the nudge when asked', async () => {
+  await render()
+  await act(async () => { useCompanion.getState().say({ nudgeId: 'cn_4', title: '补一补「链式法则」', body: '', route: null, actionLabel: null }) })
+  await click(button('问问教练'))
+  expect(host.querySelector('[role="dialog"]')?.textContent).toContain('补一补「链式法则」')
+})
+
+it('can be dragged to the other side, remembers it, and a drag is not a click', async () => {
+  await render()
+  const el = orb()!
+  el.setPointerCapture = () => {}
+  const pointer = (type: string, x: number, y: number) => act(async () => {
+    el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1 }))
+  })
+  await pointer('pointerdown', 1390, 850)
+  await pointer('pointermove', 300, 400)
+  await pointer('pointerup', 300, 400)
+  await click(el)
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(useCompanion.getState().position.side).toBe('left')
+  expect(JSON.parse(localStorage.getItem('mx_orb_position')!).side).toBe('left')
+  expect(orb()!.style.left).toBe('20px')
+})
