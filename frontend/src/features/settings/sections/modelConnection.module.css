@@ -30,6 +30,35 @@
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
 }
+.presetRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .38rem;
+}
+.presetLabel {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+  margin-right: .15rem;
+}
+.presetChip {
+  padding: .2rem .55rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-sunken);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+.presetChip:hover:not(:disabled) {
+  border-color: var(--mx-border-strong);
+  color: var(--mx-text);
+}
+.presetChipActive {
+  border-color: var(--mx-ink-line);
+  background: var(--mx-ink-soft);
+  color: var(--mx-ink-text);
+}
 .address {
   display: grid;
   grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.35fr);
@@ -121,18 +150,18 @@
   .searchMode { width: min(12rem, 49cqi); }
 }
 
-.optionNote{margin:0;color:var(--mx-muted);font-size:.77rem;line-height:1.6}
+.optionNote{margin:0;color:var(--mx-text-3);font-size:.77rem;line-height:1.6}
 .optionError{margin:0;color:var(--mx-danger,#b52c3d);font-size:.78rem}
 
 /* Optional tool-intent preflight, visually distinct from the main connection. */
 .toolRouterPanel{display:flex;flex-direction:column;gap:.8rem;padding:1rem 1.2rem;border:1px solid var(--mx-hairline);border-radius:14px;background:var(--mx-surface)}
 .toolRouterTitle{display:flex;align-items:flex-start;justify-content:space-between;gap:.75rem}
 .toolRouterTitle h3{font-size:.99rem;margin:0 0 .22rem}
-.toolRouterTitle p{margin:0;color:var(--mx-muted);font-size:.81rem;line-height:1.55}
-.toolRouterOptional,.toolRouterState{font-size:.71rem;font-weight:550;color:var(--mx-muted)}
+.toolRouterTitle p{margin:0;color:var(--mx-text-3);font-size:.81rem;line-height:1.55}
+.toolRouterOptional,.toolRouterState{font-size:.71rem;font-weight:550;color:var(--mx-text-3)}
 .toolRouterState{white-space:nowrap;padding:.28rem .6rem;border:1px solid var(--mx-hairline);border-radius:20px}
 .toolRouterInputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem}
 .toolRouterFields{border-top:1px solid var(--mx-hairline);padding-top:.75rem}
-.toolRouterHint{margin:0;color:var(--mx-muted);font-size:.76rem;line-height:1.6}
+.toolRouterHint{margin:0;color:var(--mx-text-3);font-size:.76rem;line-height:1.6}
 .toolRouterActions{display:flex;justify-content:flex-end}
 @media(max-width:660px){.toolRouterPanel{padding:.9rem}.toolRouterInputs{grid-template-columns:1fr}.toolRouterTitle{flex-wrap:wrap}}

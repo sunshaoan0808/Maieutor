@@ -74,7 +74,7 @@
 }
 .option:focus-visible, .expand:focus-visible,
 .days button:focus-visible {
-  outline: 3px solid var(--mx-accent, var(--mx-ink));
+  outline: 3px solid var(--mx-ink, var(--mx-ink));
   outline-offset: 2px;
 }
 .optionTitle {

@@ -847,7 +847,7 @@
   gap: 0.75rem;
   margin-top: 0.75rem;
   padding: 1rem;
-  background: var(--mx-surface-2, transparent);
+  background: var(--mx-sunken, transparent);
   border: 1px solid var(--mx-hairline);
   border-radius: 0.875rem;
 }
@@ -876,7 +876,7 @@
   gap: 0.25rem;
   padding: 0.625rem 0.75rem;
   border-radius: 0.5rem;
-  background: var(--mx-bg, transparent);
+  background: var(--mx-canvas, transparent);
 }
 .connectionEvidence strong {
   font-size: var(--mx-type-caption);

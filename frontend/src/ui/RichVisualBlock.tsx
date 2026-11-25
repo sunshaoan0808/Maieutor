@@ -51,7 +51,8 @@ function normalizeMermaidSource(lang: string, code: string): string {
 
 function isDarkMode(): boolean {
   if (typeof document === 'undefined') return false
-  return document.documentElement.dataset.theme === 'dark'
+  return document.documentElement.dataset.mxTheme === 'dark'
+    || document.documentElement.dataset.theme === 'dark'
     || document.documentElement.classList.contains('dark')
 }
 
@@ -158,7 +159,7 @@ export function RichVisualBlock({
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
     const obs = new MutationObserver(() => setDark(isDarkMode()))
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] })
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-mx-theme', 'data-theme', 'class'] })
     return () => obs.disconnect()
   }, [])
 

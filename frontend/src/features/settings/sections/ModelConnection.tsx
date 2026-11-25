@@ -20,6 +20,24 @@ const PROTOCOLS: Array<{ value: AIProtocol; label: string; url: string }> = [
   { value: 'gemini_generate_content', label: 'Gemini GenerateContent', url: 'https://generativelanguage.googleapis.com/v1beta' },
 ]
 
+const QUICK_PRESETS: Array<{
+  key: string
+  label: string
+  protocol: AIProtocol
+  url: string
+  name: string
+  id: string
+  defaultKey?: string
+  local?: boolean
+}> = [
+  { key: 'deepseek', label: 'DeepSeek', protocol: 'chat_completions', url: 'https://api.deepseek.com/v1', name: 'DeepSeek', id: 'deepseek' },
+  { key: 'openai', label: 'OpenAI', protocol: 'chat_completions', url: 'https://api.openai.com/v1', name: 'OpenAI', id: 'openai' },
+  { key: 'anthropic', label: 'Claude', protocol: 'messages', url: 'https://api.anthropic.com', name: 'Claude', id: 'claude' },
+  { key: 'siliconflow', label: '硅基流动', protocol: 'chat_completions', url: 'https://api.siliconflow.cn/v1', name: 'SiliconFlow', id: 'siliconflow' },
+  { key: 'ollama', label: 'Ollama (本地)', protocol: 'chat_completions', url: 'http://localhost:11434/v1', name: 'Ollama', id: 'ollama', defaultKey: 'ollama', local: true },
+  { key: 'lmstudio', label: 'LM Studio (本地)', protocol: 'chat_completions', url: 'http://localhost:1234/v1', name: 'LM Studio', id: 'lm-studio', defaultKey: 'lm-studio', local: true },
+]
+
 function parseUrl(value: string) {
   try {
     const url = new URL(value)
@@ -139,9 +157,33 @@ export function ModelConnection({ provider, primary, locked, onLock, onSaved, on
   }
 
   const busy = locked || action !== null
+  const isLocalEndpoint = !!url && /^(?:localhost|127\.0\.0\.1|host\.docker\.internal)$/i.test(url.hostname)
   return (
     <>
       <div className={s.credentials}>
+        {!provider && (
+          <div className={s.presetRow} aria-label={tr('常用服务商预设')}>
+            <span className={s.presetLabel}>{tr('快捷预设')}</span>
+            {QUICK_PRESETS.map(preset => (
+              <button
+                key={preset.key}
+                type="button"
+                className={baseUrl.trim() === preset.url ? `${s.presetChip} ${s.presetChipActive}` : s.presetChip}
+                disabled={busy}
+                onClick={() => {
+                  setProtocol(preset.protocol)
+                  setBaseUrl(preset.url)
+                  setName(preset.name)
+                  setIdentifier(preset.id)
+                  if (preset.defaultKey && !key.trim()) setKey(preset.defaultKey)
+                  clearDiscovery()
+                }}
+              >
+                {tr(preset.label)}
+              </button>
+            ))}
+          </div>
+        )}
         <div className={s.address}>
           <Field label="请求协议" htmlFor="ai-protocol">
             <Select id="ai-protocol" ariaLabel="请求协议" value={protocol} options={PROTOCOLS} disabled={busy}
@@ -152,7 +194,9 @@ export function ModelConnection({ provider, primary, locked, onLock, onSaved, on
                 clearDiscovery()
               }} />
           </Field>
-          <Field label="Base URL" htmlFor="ai-base-url" error={urlTouched && baseUrl.trim() && !url ? '请输入完整的 HTTP 或 HTTPS 地址' : undefined}>
+          <Field label="Base URL" htmlFor="ai-base-url"
+            hint={isLocalEndpoint ? tr('Docker 部署连接宿主机 Ollama / LM Studio 时，请将 localhost 改为 host.docker.internal 并在 .env 开启 ALLOW_PRIVATE_AI_ENDPOINTS=true。') : undefined}
+            error={urlTouched && baseUrl.trim() && !url ? '请输入完整的 HTTP 或 HTTPS 地址' : undefined}>
             <Input id="ai-base-url" type="url" spellCheck={false} autoComplete="off" disabled={busy} value={baseUrl}
               placeholder={officialUrl(protocol)} onBlur={() => setUrlTouched(true)}
               onChange={event => { setBaseUrl(event.target.value); clearDiscovery() }} />

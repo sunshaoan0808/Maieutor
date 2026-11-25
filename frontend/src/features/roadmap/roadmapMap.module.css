@@ -9,7 +9,7 @@
 }
 .toolbar > div:first-child { display:flex; align-items:center; gap:.75rem; flex-wrap:wrap; }
 .toolbar strong { font-size:.96rem; font-weight:750; }
-.toolbar span { color:var(--mx-muted); font-size:.73rem; }
+.toolbar span { color:var(--mx-text-3); font-size:.73rem; }
 .controls { display:flex; align-items:center; gap:.22rem; flex-wrap:wrap; }
 .controls button {
   border:1px solid var(--mx-hairline); border-radius:7px; background:var(--mx-surface);
@@ -17,20 +17,20 @@
   min-width:32px; min-height:32px; display:inline-flex; align-items:center; justify-content:center;
   font-size:.73rem;
 }
-.controls button:hover:not(:disabled){background:var(--mx-hover,var(--mx-bg));}
+.controls button:hover:not(:disabled){background:var(--mx-hover,var(--mx-canvas));}
 .controls button:disabled {opacity:.35;cursor:default;}
-.controls button:focus-visible {outline:2px solid var(--mx-accent,#3476b1);}
+.controls button:focus-visible {outline:2px solid var(--mx-ink,#3476b1);}
 .zoomLabel {min-width:39px; text-align:center; font-variant-numeric:tabular-nums;}
 .viewport{
   width:100%; height:clamp(480px,65vh,790px); overflow:hidden; position:relative;
   background:
     radial-gradient(circle at 12% 30%,rgba(49,145,130,.06),transparent 40%),
     radial-gradient(circle at 80% 80%,rgba(74,115,172,.055),transparent 40%),
-    var(--mx-bg);
+    var(--mx-canvas);
   cursor:grab; touch-action:none; user-select:none; outline-offset:-3px;
 }
 .viewport:active{cursor:grabbing;}
-.viewport:focus-visible {outline:2px solid var(--mx-accent,#3476b1);}
+.viewport:focus-visible {outline:2px solid var(--mx-ink,#3476b1);}
 .world { position:absolute; top:0; left:0; transform-origin:0 0; will-change:transform; }
 .island {
   position:absolute; left:18px; width:calc(100% - 36px); z-index:0;
@@ -41,7 +41,7 @@
 .island[data-tone='1']{border-color:rgba(73,117,185,.15); background:linear-gradient(145deg,rgba(60,122,199,.09),rgba(116,164,202,.04));}
 .island[data-tone='2']{border-color:rgba(189,148,71,.17);background:linear-gradient(145deg,rgba(199,158,74,.09),rgba(158,171,115,.04));}
 .islandTitle{display:block;font-size:19px;font-weight:730;color:var(--mx-text);letter-spacing:-.02em;max-width:500px;}
-.islandCount{display:block;font-size:12px;color:var(--mx-muted);margin-top:5px;}
+.islandCount{display:block;font-size:12px;color:var(--mx-text-3);margin-top:5px;}
 .links{position:absolute;top:0;left:0;overflow:visible;z-index:1;pointer-events:none;}
 .sequence{
   fill:none; stroke:#a8b8ba; stroke-width:8; stroke-linecap:round;
@@ -61,7 +61,7 @@
   background:transparent; color:var(--mx-text); cursor:pointer; overflow-wrap:anywhere;
 }
 .node:hover,.node[data-selected] {background:rgba(120,144,161,.11);}
-.node:focus-visible {outline:3px solid var(--mx-accent,#3476b1);outline-offset:2px;}
+.node:focus-visible {outline:3px solid var(--mx-ink,#3476b1);outline-offset:2px;}
 .orb{
   display:grid;place-items:center;width:76px;height:76px; flex:none;
   border-radius:50%;background:var(--mx-surface); color:#748391;
@@ -76,7 +76,7 @@
 .node[data-selected] .orb {outline:3px solid #377aa7;outline-offset:7px;}
 .node[data-due][data-selected] .orb {outline-style:dashed;outline-color:#da9033;}
 .node strong {font-weight:700;font-size:14px;line-height:1.22;max-width:174px;}
-.node small{font-size:11px;line-height:1.25;color:var(--mx-muted);}
+.node small{font-size:11px;line-height:1.25;color:var(--mx-text-3);}
 .legend{
   position:absolute;left:12px;bottom:12px;z-index:4;
   display:flex;flex-wrap:wrap;gap:10px;pointer-events:none;
@@ -90,10 +90,10 @@
 .footer{
   border-top:1px solid var(--mx-hairline);
   display:flex; justify-content:space-between; gap:.5rem 1rem; flex-wrap:wrap;
-  color:var(--mx-muted); font-size:.72rem; padding:.62rem .95rem;
+  color:var(--mx-text-3); font-size:.72rem; padding:.62rem .95rem;
 }
 .footer span {display:inline-flex;align-items:center;gap:.4rem;}
-.empty {border:1px dashed var(--mx-hairline);border-radius:12px;padding:2rem;text-align:center;color:var(--mx-muted);}
+.empty {border:1px dashed var(--mx-hairline);border-radius:12px;padding:2rem;text-align:center;color:var(--mx-text-3);}
 @media (max-width:700px){
   .viewport{height:calc(100dvh - 225px);min-height:450px;max-height:730px;}
   .toolbar{gap:.5rem;}

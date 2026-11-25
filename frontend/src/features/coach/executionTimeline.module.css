@@ -4,7 +4,7 @@
   border: 1px solid var(--mx-border, #d9dee5);
   border-radius: 10px;
   background: var(--mx-surface, transparent);
-  color: var(--mx-text-secondary, #687480);
+  color: var(--mx-text-2, #687480);
   font-size: 12px;
 }
 .toggle {
@@ -21,7 +21,7 @@
   cursor: pointer;
 }
 .toggle:focus-visible, .recover:focus-visible, .source:focus-visible {
-  outline: 2px solid var(--mx-primary, #2681a6);
+  outline: 2px solid var(--mx-ink, #2681a6);
   outline-offset: 3px;
   border-radius: 3px;
 }
@@ -74,13 +74,13 @@
 .resumeConfirm { display: grid; gap: 7px; width: 100%; padding-top: 7px; }
 .resumeConfirm label { display: flex; align-items: flex-start; gap: 8px; line-height: 1.6; }
 .resumeConfirm input { margin-top: 3px; }
-.recover { display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 0; color: var(--mx-primary, #2681a6); cursor: pointer; padding: 4px 2px; font: inherit; }
+.recover { display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 0; color: var(--mx-ink, #2681a6); cursor: pointer; padding: 4px 2px; font: inherit; }
 .eventJournal { display: grid; gap: 6px; flex-basis: 100%; min-width: 0; padding-top: 4px; }
 .journalList { max-height: 210px; overflow: auto; margin: 0; padding: 8px 12px 8px 30px; border: 1px solid var(--mx-border, #d9dee5); border-radius: 8px; line-height: 1.65; background: var(--mx-surface, transparent); }
 .journalList li { overflow-wrap: anywhere; }
 .journalList strong { color: var(--mx-text, inherit); font-weight: 600; }
 .journalSeq { font-variant-numeric: tabular-nums; margin-right: 6px; }
-.journalHint { color: var(--mx-text-secondary, #687480); font-size: 11px; line-height: 1.5; }
+.journalHint { color: var(--mx-text-2, #687480); font-size: 11px; line-height: 1.5; }
 .spinner { animation: spin 1.5s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }

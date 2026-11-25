@@ -367,7 +367,7 @@ class Settings(BaseSettings):
     MATERIAL_ARCHIVE_MAX_UNCOMPRESSED_MB: int = Field(default=50, ge=5, le=500)
 
     # App Update
-    APP_VERSION: str = "1.3.0"
+    APP_VERSION: str = "2.2.0"
     SOURCE_CODE_URL: str = "https://github.com/wlohf/Maieutor"
     AI_SETUP_GUIDE_URL: str = ""
     AI_SETUP_GUIDE_NAME: str = ""

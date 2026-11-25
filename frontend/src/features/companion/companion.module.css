@@ -181,7 +181,7 @@
   gap: 6px;
   padding: 4px 14px;
   border-bottom: 1px solid var(--mx-border);
-  color: var(--mx-text-secondary);
+  color: var(--mx-text-2);
   font-size: 13px;
 }
 .nextAction > span { min-width: 0; overflow-wrap: anywhere; }

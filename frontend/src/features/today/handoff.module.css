@@ -5,7 +5,7 @@
 .form label, .select { display: grid; gap: .3rem; font: inherit; font-weight: 600; min-width: 0; }
 .form input, .form textarea, .select select { font: inherit; font-weight: 400; box-sizing: border-box;
   width: 100%; min-width: 0; padding: .5rem .65rem; color: var(--mx-text); background: var(--mx-surface);
-  border: 1px solid var(--mx-border); border-radius: var(--mx-r-md, 8px); }
+  border: 1px solid var(--mx-border); border-radius: var(--mx-r-control, 8px); }
 .form textarea { resize: vertical; }
 .form :is(input, textarea):focus-visible, .select select:focus-visible, .references summary:focus-visible {
   outline: 2px solid var(--mx-ink); outline-offset: 1px; }

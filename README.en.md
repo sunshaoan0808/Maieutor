@@ -35,7 +35,15 @@ These are real screenshots of the sign-in and registration screens. The full “
 
 ## Self-host in 5 minutes
 
-Install Docker and Docker Compose, then run:
+### Option 1: Prebuilt Docker images (Recommended, no local build)
+
+~~~bash
+git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
+cp .env.example .env && nano .env
+docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d
+~~~
+
+### Option 2: Build from source
 
 ~~~bash
 git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
@@ -43,22 +51,21 @@ cp .env.example .env && nano .env
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 ~~~
 
-During line 2, replace **DB_PASSWORD** with a strong random database password and **SECRET_KEY** with a random string of at least 32 characters. For example: <code>python -c "import secrets; print(secrets.token_urlsafe(48))"</code>. Never commit your .env file.
+Replace **DB_PASSWORD** with a strong random database password and **SECRET_KEY** with a random string of at least 32 characters (for example: <code>python -c "import secrets; print(secrets.token_urlsafe(48))"</code>). Never commit your `.env` file.
 
-Open [http://localhost](http://localhost) and create an account.
+Open [http://localhost](http://localhost) and create an account (the first user on a fresh install becomes an administrator).
 
-**Configure AI in the web app**, in first-run onboarding or **Settings → AI Models**. Paste your own model provider API key. Logged-in users do not configure native AI through .env.
+**Configure AI in the web app** via first-run onboarding or **Settings → AI Models** using one-click presets for **DeepSeek, OpenAI, Claude, SiliconFlow, Ollama, or LM Studio**. When running in Docker against a host Ollama/LM Studio server, use `http://host.docker.internal:11434/v1` and set `ALLOW_PRIVATE_AI_ENDPOINTS=true` in `.env`.
 
 See the [deployment guide](docs/deployment.md) for public hosting, security and upgrades.
 
 ## Features
 
-- **AI learning coach:** multi-turn conversations, on-demand tools, cross-conversation recall, confirm-before-write drafts.
-- **Materials and notes:** imports, search and evidence-backed references.
-- **Planning and focus:** daily actions, goals, focus sessions and reflection.
-- **Active recall:** mistake notebook, review cards and spaced repetition.
-- **Learning insights:** events, progress, learner profiles and sourced suggestions.
-- **Integrations:** ChatGPT MCP/OAuth and optional sync tools.
+- **AI learning coach & visual rendering:** multi-turn coaching, 10 built-in slash Skills (`/mindmap`, `/diagram`, `/deepread`, `/feynman`, `/socratic`, `/compare`, `/quiz`, etc.), Mermaid diagrams/mind maps, sandboxed HTML/SVG visual cards, and drag-and-drop `.md/.json` Skill import.
+- **Side clarification chat:** highlight any unfamiliar term in chat or the source reader to ask in a separate branch without cluttering the main thread; fast-model distillation turns blindspots into lightweight main-thread hints and 1-click Anki flashcards.
+- **Batch upload & side-by-side PDF close reading:** drag and drop files, nested folders, or `.zip` archives; open a resizable PDF/Markdown reader next to chat with selection actions.
+- **Planning, focus & active recall:** daily actions, adaptive roadmaps, Pomodoro timer, mistake notebook, FSRS flashcards, and delayed independent retests.
+- **Integrations:** ChatGPT MCP / OAuth, local Ollama / LM Studio, and optional Obsidian sync.
 
 ## FAQ
 

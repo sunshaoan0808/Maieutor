@@ -17,7 +17,8 @@ const devAllowedHosts = (process.env.MNEMOX_DEV_ALLOWED_HOSTS || '')
 
 const vendorChunks: Record<string, string[]> = {
   'vendor-react': ['react', 'react-dom', 'react-router-dom'],
-  'vendor-markdown': ['@toast-ui/editor', 'react-markdown', 'remark-gfm', 'remark-math', 'rehype-katex', 'rehype-highlight', 'katex'],
+  'vendor-editor': ['@toast-ui/editor', '@toast-ui/toastmark', 'prosemirror-'],
+  'vendor-markdown': ['react-markdown', 'remark-gfm', 'remark-math', 'rehype-katex', 'rehype-highlight', 'katex'],
   'vendor-offline': ['dexie', 'dexie-react-hooks', 'zustand'],
 }
 

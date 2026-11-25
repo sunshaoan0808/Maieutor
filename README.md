@@ -35,7 +35,17 @@
 
 ## 5 分钟自己部署
 
-准备 Docker 和 Docker Compose，执行以下三行：
+### 方式一：预构建 Docker 镜像（推荐，免本地编译）
+
+准备 Docker 和 Docker Compose，拉取仓库配置后直接启动 GHCR 预构建镜像：
+
+~~~bash
+git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
+cp .env.example .env && nano .env
+docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d
+~~~
+
+### 方式二：拉代码本地构建
 
 ~~~bash
 git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
@@ -43,22 +53,21 @@ cp .env.example .env && nano .env
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 ~~~
 
-第二行请修改 **DB_PASSWORD**（强随机数据库密码）和 **SECRET_KEY**（至少 32 位的随机密钥）。可用 Python 生成密钥：<code>python -c "import secrets; print(secrets.token_urlsafe(48))"</code>。不要把 .env 提交到 Git。
+配置 `.env` 时请修改 **DB_PASSWORD**（强随机数据库密码）和 **SECRET_KEY**（至少 32 位的随机密钥）。可用 Python 生成密钥：<code>python -c "import secrets; print(secrets.token_urlsafe(48))"</code>。不要把 `.env` 提交到 Git。
 
-启动后访问 [http://localhost](http://localhost) 并注册。
+启动后访问 [http://localhost](http://localhost) 并注册（全新安装的首位注册用户自动成为管理员）。
 
-**AI 在网页里配置**：首次登录引导，或「设置 → AI 模型」里粘贴自己的 API Key，连接成功即可提问。登录用户无需往 .env 填 DeepSeek、OpenAI 等模型 Key。
+**AI 在网页里配置**：首次登录引导或「设置 → AI 模型」里可直接选择 **DeepSeek / OpenAI / Claude / 硅基流动 / Ollama / LM Studio** 快捷预设，粘贴 API Key（或本地模型地址）并测试连接即可提问。如在 Docker 中连接宿主机 Ollama / LM Studio，请将地址设为 `http://host.docker.internal:11434/v1` 并在 `.env` 中设置 `ALLOW_PRIVATE_AI_ENDPOINTS=true`。
 
 公网部署与生产安全配置见 [部署指南](docs/deployment.md)。
 
 ## 功能一览
 
-- **学习教练**：多轮对话、按需调用工具、跨对话记忆、待确认写入草案。
-- **资料与笔记**：导入资料、混合检索、来源追溯和笔记。
-- **计划与专注**：今日行动、学习目标、番茄钟与复盘。
-- **主动回忆**：错题、记忆卡与间隔复习。
-- **学习反馈**：进度、画像、学习事件及有依据的建议。
-- **外部连接**：ChatGPT MCP / OAuth 和可选的同步工具。
+- **学习教练与图表渲染**：多轮对话、10 个内置学习 Skill（`/mindmap` 思维导图、`/diagram` 原理图解、`/deepread` 原文精读、`/feynman`、`/socratic`、`/compare`、`/quiz` 等）、Mermaid 思维导图/流程图与沙箱 HTML/SVG 图文渲染、Skill 本地 `.md/.json` 拖拽导入。
+- **临时概念追问小窗**：主线或原文划词即可开启独立小窗追问生僻术语，不污染主线记录；快模型提炼盲点，轻量告知主线并同步到「记忆卡」页一键制成 Anki 复习卡。
+- **资料批量导入与右侧 PDF 精读**：支持单文件、嵌套文件夹与 `.zip` 压缩包拖拽/选择导入；对话页右侧可随时打开可调宽的 PDF 原件与原文精读分栏，划词直连精读、提问与摘录。
+- **计划、专注与主动回忆**：今日行动、学习路线画布、番茄钟、错题本、FSRS 间隔复习卡与延迟独立复测闭环。
+- **外部连接**：ChatGPT MCP / OAuth、本地 Ollama / LM Studio 与可选 Obsidian 同步。
 
 ## 常见问题
 

@@ -940,5 +940,5 @@ button.qDot:active {
   font-size: .81rem;
   font-weight: 600;
 }
-.roadmapLink:hover { border-color: var(--mx-accent,#6178a9); }
-.roadmapLink:focus-visible { outline: 2px solid var(--mx-accent,#6178a9); outline-offset: 2px; }
+.roadmapLink:hover { border-color: var(--mx-ink,#6178a9); }
+.roadmapLink:focus-visible { outline: 2px solid var(--mx-ink,#6178a9); outline-offset: 2px; }

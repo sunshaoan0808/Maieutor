@@ -4293,5 +4293,11 @@
   "概念或术语不能为空": "Concept or term cannot be empty.",
   "临时追问记录不存在": "Side clarification thread not found.",
   "提问内容不能为空": "Question cannot be empty.",
-  "当前临时小窗轮数已达上限，请沉淀总结或新开一个小窗": "This side chat reached its turn limit. Summarize it or start a new one."
+  "当前临时小窗轮数已达上限，请沉淀总结或新开一个小窗": "This side chat reached its turn limit. Summarize it or start a new one.",
+  "常用服务商预设": "Provider presets",
+  "快捷预设": "Presets",
+  "硅基流动": "SiliconFlow",
+  "Ollama (本地)": "Ollama (Local)",
+  "LM Studio (本地)": "LM Studio (Local)",
+  "Docker 部署连接宿主机 Ollama / LM Studio 时，请将 localhost 改为 host.docker.internal 并在 .env 开启 ALLOW_PRIVATE_AI_ENDPOINTS=true。": "When running in Docker with host Ollama/LM Studio, replace localhost with host.docker.internal and set ALLOW_PRIVATE_AI_ENDPOINTS=true in .env."
 }

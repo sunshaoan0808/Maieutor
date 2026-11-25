@@ -1,6 +1,7 @@
 """图片上传路由"""
 from __future__ import annotations
 
+import asyncio
 import html
 import os
 import tempfile
@@ -128,10 +129,10 @@ async def _save_image(file: UploadFile, user_id: int, max_size: int = MAX_SIZE) 
             ext = "jpg"
         if detected_ext != ext:
             raise HTTPException(status_code=400, detail="图片扩展名与实际文件内容不一致")
-        _validate_image_path(temp_path)
+        await asyncio.to_thread(_validate_image_path, temp_path)
         filename = f"{uuid.uuid4().hex}.{ext}"
         dest = dest_dir / filename
-        os.replace(temp_path, dest)
+        await asyncio.to_thread(os.replace, temp_path, dest)
         temp_path = None
     finally:
         if temp_path is not None:
