@@ -9,7 +9,7 @@ import type { RetrievalProjectionStatus } from '../../services/aiSettingsApi'
  * mirrors the backend's rules so the learner hears "why" before uploading.
  */
 
-export const ACCEPTED_EXT = ['.pdf', '.docx', '.md', '.txt'] as const
+export const ACCEPTED_EXT = ['.pdf', '.docx', '.pptx', '.epub', '.md', '.txt'] as const
 export const ARCHIVE_EXT = ['.zip'] as const
 export const ACCEPT_ATTR = ACCEPTED_EXT.join(',')
 export const ACCEPT_UPLOAD_ATTR = [...ACCEPTED_EXT, ...ARCHIVE_EXT].join(',')
@@ -26,11 +26,13 @@ export function checkArchiveUpload(file: Pick<File, 'name' | 'size'>): UploadChe
   return { ok: true }
 }
 
-export type FileKind = 'pdf' | 'docx' | 'md' | 'txt' | 'other'
+export type FileKind = 'pdf' | 'docx' | 'pptx' | 'epub' | 'md' | 'txt' | 'other'
 
 export const KIND_META: Record<FileKind, { label: string; short: string }> = {
   pdf: { label: 'PDF 文档', short: 'PDF' },
   docx: { label: 'Word 文档', short: 'DOCX' },
+  pptx: { label: 'PPT 演示文稿', short: 'PPT' },
+  epub: { label: 'EPUB 电子书', short: 'EPUB' },
   md: { label: 'Markdown', short: 'MD' },
   txt: { label: '纯文本', short: 'TXT' },
   other: { label: '其他', short: 'FILE' },
@@ -38,14 +40,14 @@ export const KIND_META: Record<FileKind, { label: string; short: string }> = {
 
 export function kindOf(m: Pick<MaterialItem, 'file_type' | 'title'>): FileKind {
   const raw = (m.file_type || m.title.split('.').pop() || '').toLowerCase().replace(/^\./, '')
-  if (raw === 'pdf' || raw === 'docx' || raw === 'md' || raw === 'txt') return raw
+  if (raw === 'pdf' || raw === 'docx' || raw === 'pptx' || raw === 'epub' || raw === 'md' || raw === 'txt') return raw
   if (raw === 'markdown') return 'md'
   return 'other'
 }
 
 /** Title without the file extension the upload used as its name. */
 export function displayTitle(title: string): string {
-  return title.replace(/\.(pdf|docx|md|markdown|txt)$/i, '')
+  return title.replace(/\.(pdf|docx|pptx|epub|md|markdown|txt)$/i, '')
 }
 
 export interface Readiness {
@@ -186,7 +188,7 @@ export function checkUpload(file: Pick<File, 'name' | 'size'>): UploadCheck {
   const lower = file.name.toLowerCase()
   const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.')) : ''
   if (!(ACCEPTED_EXT as readonly string[]).includes(ext)) {
-    const hint = ext === '.doc' ? '旧版 .doc 请另存为 .docx 再上传。' : '支持 PDF、Word（.docx）、Markdown 和 TXT。'
+    const hint = ext === '.doc' ? '旧版 .doc 请另存为 .docx 再上传。' : '支持 PDF、Word（.docx）、PPT（.pptx）、EPUB、Markdown 和 TXT。'
     return { ok: false, reason: `「${file.name}」的格式不支持。${hint}` }
   }
   if (file.size === 0) return { ok: false, reason: `「${file.name}」是空文件。` }

@@ -62,6 +62,7 @@ export function CoachPage() {
   const [listHidden, setListHidden] = useState(() => localStorage.getItem('mx_chat_list_hidden') === 'true')
   const [readerOpen, setReaderOpen] = useState(false)
   const [readerMaterialId, setReaderMaterialId] = useState<number | null>(null)
+  const [readerPageTarget, setReaderPageTarget] = useState<{ page: number; key: number } | null>(null)
   const [readerWidthPct, setReaderWidthPct] = useState(() => {
     const saved = Number(localStorage.getItem('mx_chat_reader_width_pct'))
     return Number.isFinite(saved) && saved >= 30 && saved <= 62 ? saved : 44
@@ -126,8 +127,9 @@ export function CoachPage() {
   useEffect(() => localStorage.setItem('mx_chat_list_hidden', String(listHidden)), [listHidden])
   useEffect(() => localStorage.setItem('mx_chat_reader_width_pct', String(readerWidthPct)), [readerWidthPct])
 
-  const openReaderWithMaterial = (matId?: number | null) => {
+  const openReaderWithMaterial = (matId?: number | null, page?: number | null) => {
     if (matId && matId > 0) setReaderMaterialId(matId)
+    if (page && page >= 1) setReaderPageTarget({ page, key: Date.now() })
     setReaderOpen(true)
     if (typeof window !== 'undefined' && window.innerWidth <= 1220) setListHidden(true)
   }
@@ -376,6 +378,7 @@ export function CoachPage() {
                     onBranch={chat.busy ? undefined : () => void chat.branchAt(i)}
                     onQuote={() => beginQuote(m.content, chat.messages.slice(0, i).reverse().find(turn => turn.role === 'user')?.content)}
                     onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt)}
+                    onOpenMaterial={(matId, page) => openReaderWithMaterial(matId, page)}
                     onImportRoadmap={() => navigate('/roadmap', { state: { roadmapOutline: m.content } })}
                     onOpenRoadmapDraft={path => navigate(path)}
                     onConnectAI={() => setConnectAI(true)}
@@ -448,7 +451,12 @@ export function CoachPage() {
         <div className={s.readerPane}>
           <SourceReaderPanel
             materialId={readerMaterialId}
-            onSelectMaterial={setReaderMaterialId}
+            targetPage={readerPageTarget?.page ?? null}
+            targetPageKey={readerPageTarget?.key}
+            onSelectMaterial={id => {
+              setReaderMaterialId(id)
+              setReaderPageTarget(null)
+            }}
             onClose={() => setReaderOpen(false)}
             onOpenInLibrary={id => navigate(id > 0 ? `/materials?id=${id}` : '/materials?upload=1')}
             onAskSelection={payload => {

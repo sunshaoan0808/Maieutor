@@ -18,6 +18,8 @@ export interface ReaderSelectionAction {
 
 interface SourceReaderPanelProps {
   materialId: number | null
+  targetPage?: number | null
+  targetPageKey?: number
   onSelectMaterial: (id: number | null) => void
   onClose: () => void
   onOpenInLibrary: (id: number) => void
@@ -31,6 +33,8 @@ interface SourceReaderPanelProps {
 
 export function SourceReaderPanel({
   materialId,
+  targetPage,
+  targetPageKey,
   onSelectMaterial,
   onClose,
   onOpenInLibrary,
@@ -75,6 +79,12 @@ export function SourceReaderPanel({
     setSelection(null)
     setShowOutline(false)
   }, [materialId])
+
+  useEffect(() => {
+    if (targetPage && targetPage >= 1) {
+      setPdfMode('pdf')
+    }
+  }, [targetPage, targetPageKey])
 
   const rawText = detail.data?.content ?? ''
   const textContent = useMemo(
@@ -243,6 +253,8 @@ export function SourceReaderPanel({
         ) : isPdf && pdfMode === 'pdf' ? (
           <PdfCanvasViewer
             materialId={material.id}
+            targetPage={targetPage}
+            targetPageKey={targetPageKey}
             onFallbackText={() => setPdfMode('text')}
             onSelection={(text, page) => setSelection({ text, page })}
           />
@@ -262,7 +274,7 @@ export function SourceReaderPanel({
           </div>
         ) : (
           <div className={s.textScroll} ref={bodyRef} onMouseUp={captureTextSelection}>
-            {kind === 'md' ? (
+            {kind === 'md' || kind === 'pptx' || kind === 'epub' ? (
               <Prose>{textContent}</Prose>
             ) : (
               <div className={s.plainText}>{textContent}</div>

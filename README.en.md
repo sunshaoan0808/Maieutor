@@ -63,7 +63,7 @@ See the [deployment guide](docs/deployment.md) for public hosting, security and 
 
 - **AI learning coach & visual rendering:** multi-turn coaching, 10 built-in slash Skills (`/mindmap`, `/diagram`, `/deepread`, `/feynman`, `/socratic`, `/compare`, `/quiz`, etc.), Mermaid diagrams/mind maps, sandboxed HTML/SVG visual cards, and drag-and-drop `.md/.json` Skill import.
 - **Side clarification chat:** highlight any unfamiliar term in chat or the source reader to ask in a separate branch without cluttering the main thread; fast-model distillation turns blindspots into lightweight main-thread hints and 1-click Anki flashcards.
-- **Batch upload & side-by-side PDF close reading:** drag and drop files, nested folders, or `.zip` archives; open a resizable PDF/Markdown reader next to chat with selection actions.
+- **Multi-format import & page-linked PDF close reading:** drag and drop files, nested folders, or `.zip` archives (PDF/DOCX/PPTX/EPUB/Markdown/TXT), or clip public web URLs into Markdown; open a resizable PDF/Markdown reader next to chat with clickable `[P.N]` page jumps and selection actions.
 - **Planning, focus & active recall:** daily actions, adaptive roadmaps, Pomodoro timer, mistake notebook, FSRS flashcards, and delayed independent retests.
 - **Integrations:** ChatGPT MCP / OAuth, local Ollama / LM Studio, and optional Obsidian sync.
 

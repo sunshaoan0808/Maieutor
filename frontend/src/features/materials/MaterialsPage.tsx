@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { FileSearch, FileUp, FolderUp, Library, ListChecks, MessageSquareText, Search, TextSearch, Upload, X } from 'lucide-react'
-import { Button, Empty, IconButton, Input, Notice, Select, Skeleton } from '../../ui'
+import { FileSearch, FileUp, FolderUp, Library, Link2, ListChecks, MessageSquareText, Search, TextSearch, Upload, X } from 'lucide-react'
+import { Button, Dialog, Empty, Field, IconButton, Input, Notice, Select, Skeleton, toast } from '../../ui'
+import { getApiErrorMessage } from '../../services/apiClient'
 import type { MaterialItem } from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { shortDate } from '../../lib/dates'
@@ -38,6 +39,10 @@ export function MaterialsPage() {
   const [bulkMode, setBulkMode] = useState(false)
   const [bulkSelected, setBulkSelected] = useState<number[]>([])
   const [dragging, setDragging] = useState(false)
+  const [urlDialogOpen, setUrlDialogOpen] = useState(false)
+  const [urlInput, setUrlInput] = useState('')
+  const [urlTitle, setUrlTitle] = useState('')
+  const [urlImporting, setUrlImporting] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
   const folderRef = useRef<HTMLInputElement | null>(null)
   const dragDepth = useRef(0)
@@ -108,6 +113,9 @@ export function MaterialsPage() {
     bare: true,
     actions: (
       <>
+        <Button size="sm" variant="ghost" icon={<Link2 />} onClick={() => setUrlDialogOpen(true)}>
+          网址导入
+        </Button>
         <Button size="sm" variant="ghost" icon={<FolderUp />} onClick={() => folderRef.current?.click()}>
           上传文件夹
         </Button>
@@ -117,6 +125,23 @@ export function MaterialsPage() {
       </>
     ),
   })
+
+  const submitUrlImport = async () => {
+    const clean = urlInput.trim()
+    if (!clean || urlImporting) return
+    setUrlImporting(true)
+    try {
+      const id = await lib.importUrl(clean, urlTitle.trim() || undefined)
+      setUrlDialogOpen(false)
+      setUrlInput('')
+      setUrlTitle('')
+      if (id) select(id)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '网页导入失败，请检查地址是否为可公开访问的 HTTP/HTTPS 网页'))
+    } finally {
+      setUrlImporting(false)
+    }
+  }
 
   const handleFiles = async (files: FileList | Array<File | CollectedUploadFile> | null) => {
     if (!files || files.length === 0) return
@@ -301,6 +326,9 @@ export function MaterialsPage() {
                   <Button variant="secondary" icon={<FolderUp />} onClick={() => folderRef.current?.click()}>
                     选择文件夹
                   </Button>
+                  <Button variant="ghost" icon={<Link2 />} onClick={() => setUrlDialogOpen(true)}>
+                    网址导入
+                  </Button>
                 </>
               }
             />
@@ -348,7 +376,7 @@ export function MaterialsPage() {
             </ul>
           )}
           {items.length >= MATERIAL_LIMIT && mode === 'title' && <p className={s.shelfNote}>只显示最近加入的 {MATERIAL_LIMIT} 份资料。</p>}
-          {items.length > 0 && mode === 'title' && <p className={s.shelfNote}>可直接拖入文件、整个文件夹或 .zip 压缩包。支持 PDF、Word、Markdown、TXT。</p>}
+          {items.length > 0 && mode === 'title' && <p className={s.shelfNote}>可直接拖入文件、整个文件夹或 .zip 压缩包。支持 PDF、Word、PPT、EPUB、Markdown、TXT 及网页链接。</p>}
         </div>
 
         {dragging && (
@@ -396,6 +424,46 @@ export function MaterialsPage() {
           </div>
         </section>
       )}
+
+      <Dialog
+        open={urlDialogOpen}
+        onOpenChange={v => !urlImporting && setUrlDialogOpen(v)}
+        width={34}
+        title="从网页链接导入资料"
+        description="粘贴公开的技术文章、文档或论文网页地址，自动剪藏为 Markdown 资料并接入检索。"
+        footer={
+          <>
+            <Button variant="ghost" disabled={urlImporting} onClick={() => setUrlDialogOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" loading={urlImporting} disabled={!urlInput.trim()} onClick={() => void submitUrlImport()}>
+              抓取并导入
+            </Button>
+          </>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <Field label="网页地址" htmlFor="material-import-url">
+            <Input
+              id="material-import-url"
+              type="url"
+              placeholder="https://example.com/article"
+              value={urlInput}
+              disabled={urlImporting}
+              onChange={e => setUrlInput(e.target.value)}
+            />
+          </Field>
+          <Field label="自定义标题" htmlFor="material-import-title" optional>
+            <Input
+              id="material-import-title"
+              placeholder="留空则自动使用网页标题"
+              value={urlTitle}
+              disabled={urlImporting}
+              onChange={e => setUrlTitle(e.target.value)}
+            />
+          </Field>
+        </div>
+      </Dialog>
     </div>
   )
 }

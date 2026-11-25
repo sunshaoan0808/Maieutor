@@ -105,6 +105,20 @@ export async function uploadMaterialArchive(
   })
 }
 
+export async function importMaterialFromUrl(
+  url: string,
+  options: { title?: string; syncToRag?: boolean } = {},
+): Promise<MaterialUploadResult> {
+  return apiFetch<MaterialUploadResult>('/api/materials/import-url', {
+    method: 'POST',
+    body: JSON.stringify({
+      url: url.trim(),
+      title: options.title?.trim() || undefined,
+      sync_to_rag: options.syncToRag !== false,
+    }),
+  })
+}
+
 export function materialFileUrl(materialId: number): string {
   return `/api/materials/${materialId}/file`
 }

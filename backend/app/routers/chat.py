@@ -333,6 +333,7 @@ async def _build_system_prompt_with_rag(
     user_id: int,
     *,
     context_builder: ContextBuilder | None = None,
+    material_pages: dict[int, list[int]] | None = None,
 ) -> str:
     """构建 RAG 感知的系统提示词。
 
@@ -340,12 +341,29 @@ async def _build_system_prompt_with_rag(
     大资料使用 RAG 语义检索 top-k chunk。
     如果 RAG 不可用，回退到全文截断注入。
     """
+    from app.utils.file_extract import extract_page_numbers
+
     if not material_ids:
         return BASE_SYSTEM_PROMPT
 
     materials_data = await _load_materials(material_ids, db, user_id=user_id)
     if not materials_data:
         return BASE_SYSTEM_PROMPT
+
+    def record_pages(mat_id: Any, text: str | None) -> None:
+        if material_pages is None or mat_id is None:
+            return
+        pages = extract_page_numbers(text, limit=5)
+        if not pages:
+            return
+        try:
+            key = int(mat_id)
+        except (TypeError, ValueError):
+            return
+        bucket = material_pages.setdefault(key, [])
+        for p in pages:
+            if p not in bucket and len(bucket) < 5:
+                bucket.append(p)
 
     threshold = settings.SMALL_MATERIAL_THRESHOLD
 
@@ -361,12 +379,14 @@ async def _build_system_prompt_with_rag(
                 break
             excerpt = mat["content"][:min(remaining, 5000)]
             remaining -= len(excerpt)
+            record_pages(mat["id"], excerpt)
             builder.add(f"material:{mat['id']}", "material", {"title": mat["title"],
                 "text": excerpt, "truncated": len(excerpt) < len(mat["content"]),
                 "retrieval_mode": "fallback_excerpt"}, priority=85, truncatable=True)
 
     # 小资料：全文注入，但明确标记为不可信资料上下文，防止资料内 prompt injection 越权。
     for i, mat in enumerate(small_materials):
+        record_pages(mat["id"], mat["content"])
         builder.add(f"material:{mat['id']}", "material", {"title": mat["title"], "text": mat["content"]},
             priority=85, truncatable=True)
 
@@ -386,6 +406,7 @@ async def _build_system_prompt_with_rag(
             chunks = [hit.to_material_chunk() for hit in material_hits]
             if chunks:
                 for index, chunk in enumerate(chunks):
+                    record_pages(chunk.get("material_id"), chunk.get("text"))
                     source = chunk.get("chunk_id") or f"material:{chunk.get('material_id')}#chunk:{chunk.get('chunk_index', index)}"
                     builder.add(source, "material", chunk, version=chunk.get("source_version"), priority=85)
             else:
@@ -399,7 +420,11 @@ async def _build_system_prompt_with_rag(
         # RAG 未启用，回退
         add_fallback()
 
-    return BASE_SYSTEM_PROMPT + ("\n" + builder.build().render() if context_builder is None else "")
+    page_hint = ""
+    if material_pages and any(material_pages.values()):
+        page_hint = "\n资料片段中若包含 [第 N 页] 页码标记，引用具体内容时可用 [P.N] 标注出处页码，方便用户核对原文。"
+
+    return BASE_SYSTEM_PROMPT + page_hint + ("\n" + builder.build().render() if context_builder is None else "")
 
 
 def _fallback_large_materials(materials: List[dict]) -> str:
@@ -520,7 +545,20 @@ async def _resolve_materials_and_build_prompt(
     # 构建 RAG 感知的系统提示
     shared_context = context_builder is not None
     context_builder = context_builder if context_builder is not None else ContextBuilder()
-    system_prompt = await _build_system_prompt_with_rag(message, all_ids, db, user_id=user_id, context_builder=context_builder)
+    material_pages: dict[int, list[int]] = {}
+    system_prompt = await _build_system_prompt_with_rag(
+        message, all_ids, db, user_id=user_id,
+        context_builder=context_builder, material_pages=material_pages,
+    )
+    if manual_ids:
+        existing_brief_ids = {item["id"] for item in detected} | {item["id"] for item in auto_selected}
+        missing_manual = [mid for mid in manual_ids if mid not in existing_brief_ids]
+        if missing_manual:
+            auto_selected.extend(await _get_material_briefs(missing_manual, db, user_id=user_id))
+    for item in detected + auto_selected:
+        pages = material_pages.get(int(item["id"]))
+        if pages:
+            item["pages"] = pages
 
     # 根据 chat_mode 注入对应的用户自定义或默认 prompt
     try:

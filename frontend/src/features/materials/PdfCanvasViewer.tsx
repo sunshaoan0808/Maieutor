@@ -8,6 +8,8 @@ import s from './pdfViewer.module.css'
 
 interface PdfViewerProps {
   materialId: number
+  targetPage?: number | null
+  targetPageKey?: number
   onPageChange?: (page: number, total: number) => void
   onFallbackText?: () => void
   onSelection?: (text: string, page: number) => void
@@ -30,7 +32,7 @@ async function loadPdfjs(): Promise<PdfModule> {
   return pdfjsPromise
 }
 
-export function PdfCanvasViewer({ materialId, onPageChange, onFallbackText, onSelection }: PdfViewerProps) {
+export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection }: PdfViewerProps) {
   const [doc, setDoc] = useState<PdfDocumentProxy | null>(null)
   const [numPages, setNumPages] = useState(0)
   const [page, setPage] = useState(1)
@@ -80,7 +82,12 @@ export function PdfCanvasViewer({ materialId, onPageChange, onFallbackText, onSe
         loadedDoc = pdfDoc
         setDoc(pdfDoc)
         setNumPages(pdfDoc.numPages)
-        onPageChange?.(1, pdfDoc.numPages)
+        const initial = targetPage && targetPage >= 1
+          ? Math.min(pdfDoc.numPages, Math.floor(targetPage))
+          : 1
+        setPage(initial)
+        setPageInput(String(initial))
+        onPageChange?.(initial, pdfDoc.numPages)
       })
       .catch(err => {
         if (!active || abort.signal.aborted) return
@@ -97,6 +104,13 @@ export function PdfCanvasViewer({ materialId, onPageChange, onFallbackText, onSe
       if (loadedDoc) void loadedDoc.destroy()
     }
   }, [materialId])
+
+  useEffect(() => {
+    if (!doc || !targetPage || targetPage < 1) return
+    const clamped = Math.max(1, Math.min(doc.numPages, Math.floor(targetPage)))
+    setPage(clamped)
+    setPageInput(String(clamped))
+  }, [doc, targetPage, targetPageKey])
 
   useEffect(() => {
     if (!doc || !canvasRef.current || !textLayerRef.current) return

@@ -139,6 +139,7 @@ export interface ChatMessage {
 export interface DetectedMaterial {
   id: number
   title: string
+  pages?: number[]
 }
 
 export interface MemoryIndicator {

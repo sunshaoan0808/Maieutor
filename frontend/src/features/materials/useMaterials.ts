@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   deleteMaterial,
   getMaterial,
+  importMaterialFromUrl,
   listMaterialChapters,
   listMaterials,
   searchMaterials,
@@ -255,5 +256,20 @@ export function useMaterialsLibrary() {
     [qc],
   )
 
-  return { list, projects, rag, uploads, upload, dismissUpload, remove, retryIndex, setProjects, startLearning }
+  const importUrl = useCallback(
+    async (url: string, title?: string, syncToRag = true): Promise<number | null> => {
+      const r = await importMaterialFromUrl(url, { title, syncToRag })
+      if (r.duplicate) {
+        toast.info('这篇网页资料已经在资料库里', { description: `沿用已有的「${displayTitle(r.title)}」。` })
+      } else {
+        toast.success('已剪藏网页到资料库', { description: displayTitle(r.title) })
+      }
+      await qc.invalidateQueries({ queryKey: qk.materials })
+      void qc.invalidateQueries({ queryKey: ['rag', 'health'] })
+      return r.id
+    },
+    [qc],
+  )
+
+  return { list, projects, rag, uploads, upload, importUrl, dismissUpload, remove, retryIndex, setProjects, startLearning }
 }

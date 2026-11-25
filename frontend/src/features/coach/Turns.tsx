@@ -112,6 +112,7 @@ export const CoachTurn = memo(function CoachTurn({
   onBranch,
   onQuote,
   onSideAsk,
+  onOpenMaterial,
   onImportRoadmap,
   onOpenRoadmapDraft,
   onConnectAI,
@@ -133,6 +134,7 @@ export const CoachTurn = memo(function CoachTurn({
   onBranch?: () => void
   onQuote?: () => void
   onSideAsk?: (term: string, sourceExcerpt: string) => void
+  onOpenMaterial?: (materialId: number, page?: number) => void
   onImportRoadmap?: () => void
   onOpenRoadmapDraft?: (path: string) => void
   onConnectAI?: () => void
@@ -227,7 +229,7 @@ export const CoachTurn = memo(function CoachTurn({
         {context && <TurnProcess steps={context.process || []} stopReason={context.stopReason}
           active={!!streaming} execution={context.execution} status={status}
           runId={runId} conversationId={conversationId} onResumed={onResumed} />}
-        {context && !streaming && <Consulted context={context} />}
+        {context && !streaming && <Consulted context={context} content={content} onOpenMaterial={onOpenMaterial} />}
         {!streaming && !!practiceFeedback?.length && <PracticeFeedback records={practiceFeedback} />}
         {!streaming && !!memoryEvents?.length && <MemoryChips events={memoryEvents} />}
         {!!(drafts?.length || context?.drafts?.length) && <ActionDraftCards drafts={drafts?.length ? drafts : context!.drafts} />}
@@ -290,19 +292,63 @@ export const CoachTurn = memo(function CoachTurn({
   )
 })
 
-function Consulted({ context }: { context: TurnContext }) {
+function extractCitedPages(content: string): number[] {
+  const pages: number[] = []
+  const seen = new Set<number>()
+  for (const m of content.matchAll(/(?:\[P\.(\d{1,5})\]|第\s*(\d{1,5})\s*页)/gi)) {
+    const num = Number(m[1] || m[2])
+    if (Number.isInteger(num) && num >= 1 && num <= 20000 && !seen.has(num)) {
+      seen.add(num)
+      pages.push(num)
+      if (pages.length >= 5) break
+    }
+  }
+  return pages
+}
+
+function Consulted({
+  context,
+  content,
+  onOpenMaterial,
+}: {
+  context: TurnContext
+  content?: string
+  onOpenMaterial?: (materialId: number, page?: number) => void
+}) {
   const navigate = useNavigate()
   const total = context.memories.length + context.notes.length + context.web.length + context.materials.length
   if (total === 0 && !context.notice) return null
+  const replyPages = content ? extractCitedPages(content) : []
   return (
     <div className={s.consulted}>
       <span className={s.consultedLabel}>参考了</span>
-      {context.materials.map(m => (
-        <button key={`m${m.id}`} type="button" className={s.srcChip} onClick={() => navigate(`/materials?id=${m.id}`)} title={m.title}>
-          <Library aria-hidden />
-          <span>{m.title}</span>
-        </button>
-      ))}
+      {context.materials.map(m => {
+        const mergedPages = Array.from(new Set([...(m.pages ?? []), ...(context.materials.length === 1 ? replyPages : [])])).slice(0, 5)
+        return (
+          <span key={`m${m.id}`} className={s.srcGroup}>
+            <button
+              type="button"
+              className={s.srcChip}
+              onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, mergedPages[0]) : navigate(`/materials?id=${m.id}`))}
+              title={m.title}
+            >
+              <Library aria-hidden />
+              <span>{m.title}</span>
+            </button>
+            {mergedPages.map(page => (
+              <button
+                key={`m${m.id}-p${page}`}
+                type="button"
+                className={s.pageChip}
+                title={tr('打开右侧精读定位到该页')}
+                onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, page) : navigate(`/?material_id=${m.id}&reader=1`))}
+              >
+                P.{page}
+              </button>
+            ))}
+          </span>
+        )
+      })}
       {context.notes.slice(0, 4).map(n => (
         <button key={`n${n.id}`} type="button" className={s.srcChip} onClick={() => navigate('/notes')} title={n.excerpt}>
           <FileText aria-hidden />

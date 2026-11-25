@@ -65,7 +65,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 
 - **学习教练与图表渲染**：多轮对话、10 个内置学习 Skill（`/mindmap` 思维导图、`/diagram` 原理图解、`/deepread` 原文精读、`/feynman`、`/socratic`、`/compare`、`/quiz` 等）、Mermaid 思维导图/流程图与沙箱 HTML/SVG 图文渲染、Skill 本地 `.md/.json` 拖拽导入。
 - **临时概念追问小窗**：主线或原文划词即可开启独立小窗追问生僻术语，不污染主线记录；快模型提炼盲点，轻量告知主线并同步到「记忆卡」页一键制成 Anki 复习卡。
-- **资料批量导入与右侧 PDF 精读**：支持单文件、嵌套文件夹与 `.zip` 压缩包拖拽/选择导入；对话页右侧可随时打开可调宽的 PDF 原件与原文精读分栏，划词直连精读、提问与摘录。
+- **资料批量导入与右侧 PDF 精读**：支持单文件、嵌套文件夹、`.zip` 压缩包及网页 URL 安全剪藏导入（覆盖 PDF/Word/PPT/EPUB/Markdown/TXT）；对话页右侧可随时打开可调宽的 PDF 原件与原文精读分栏，支持点击引用页码 `[P.N]` 直跳 PDF 对应页及划词联动。
 - **计划、专注与主动回忆**：今日行动、学习路线画布、番茄钟、错题本、FSRS 间隔复习卡与延迟独立复测闭环。
 - **外部连接**：ChatGPT MCP / OAuth、本地 Ollama / LM Studio 与可选 Obsidian 同步。
 

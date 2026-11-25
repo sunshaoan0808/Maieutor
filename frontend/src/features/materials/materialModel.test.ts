@@ -28,10 +28,14 @@ describe('file kinds and titles', () => {
   it('reads the kind from file_type, then from the title', () => {
     expect(kindOf({ file_type: 'PDF', title: 'x' })).toBe('pdf')
     expect(kindOf({ file_type: null, title: '笔记.markdown' })).toBe('md')
-    expect(kindOf({ file_type: 'epub', title: 'x' })).toBe('other')
+    expect(kindOf({ file_type: 'pptx', title: 'deck' })).toBe('pptx')
+    expect(kindOf({ file_type: 'epub', title: 'book' })).toBe('epub')
+    expect(kindOf({ file_type: 'rtf', title: 'x' })).toBe('other')
   })
   it('drops the upload extension from titles', () => {
     expect(displayTitle('线性代数讲义.pdf')).toBe('线性代数讲义')
+    expect(displayTitle('课程课件.pptx')).toBe('课程课件')
+    expect(displayTitle('机器学习导论.epub')).toBe('机器学习导论')
     expect(displayTitle('v1.2 notes')).toBe('v1.2 notes')
   })
 })

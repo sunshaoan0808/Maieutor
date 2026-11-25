@@ -31,10 +31,12 @@ from app.utils.utc import to_utc_iso
 
 router = APIRouter()
 
-ALLOWED_EXTENSIONS = {'.pdf', '.docx', '.txt', '.md'}
+ALLOWED_EXTENSIONS = {'.pdf', '.docx', '.pptx', '.epub', '.txt', '.md'}
 ALLOWED_CONTENT_TYPES = {
     ".pdf": {"application/pdf"},
-    ".docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+    ".docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream"},
+    ".pptx": {"application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/octet-stream"},
+    ".epub": {"application/epub+zip", "application/octet-stream"},
     ".txt": {"text/plain", "application/octet-stream"},
     ".md": {"text/markdown", "text/plain", "application/octet-stream"},
 }
@@ -47,6 +49,8 @@ INLINE_MEDIA_TYPES = {
     ".md": "text/markdown; charset=utf-8",
     ".txt": "text/plain; charset=utf-8",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".epub": "application/epub+zip",
 }
 
 
@@ -223,6 +227,29 @@ def _validate_material_file_signature(file_path: Path, extension: str) -> None:
                     or "word/document.xml" not in names
                 ):
                     raise HTTPException(status_code=400, detail="DOCX 文件结构或解压后大小不符合限制")
+        elif extension == ".pptx":
+            with zipfile.ZipFile(file_path) as archive:
+                infos = archive.infolist()
+                total_uncompressed = sum(max(0, int(info.file_size)) for info in infos)
+                names = {info.filename for info in infos}
+                if (
+                    len(infos) > 3_000
+                    or total_uncompressed > MAX_DOCX_UNCOMPRESSED_SIZE
+                    or "[Content_Types].xml" not in names
+                    or "ppt/presentation.xml" not in names
+                ):
+                    raise HTTPException(status_code=400, detail="PPTX 文件结构或解压后大小不符合限制")
+        elif extension == ".epub":
+            with zipfile.ZipFile(file_path) as archive:
+                infos = archive.infolist()
+                total_uncompressed = sum(max(0, int(info.file_size)) for info in infos)
+                names = {info.filename for info in infos}
+                if (
+                    len(infos) > 4_000
+                    or total_uncompressed > MAX_DOCX_UNCOMPRESSED_SIZE
+                    or "META-INF/container.xml" not in names
+                ):
+                    raise HTTPException(status_code=400, detail="EPUB 文件结构或解压后大小不符合限制")
         elif extension in {".txt", ".md"}:
             with file_path.open("rb") as source:
                 sample = source.read(8192)
@@ -498,6 +525,50 @@ async def _ingest_saved_material(
     except Exception as e:
         abs_file_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"创建资料失败: {redact_sensitive_text(e)}")
+
+
+class MaterialUrlImportBody(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    title: Optional[str] = Field(default=None, max_length=200)
+    sync_to_rag: bool = True
+
+
+@router.post("/import-url", response_model=MaterialUploadResponse)
+async def import_material_from_url(
+    body: MaterialUrlImportBody,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """安全抓取公网网页文章并剪藏为 Markdown 学习资料（防 SSRF、禁内网）。"""
+    from ..services.safe_web_fetch import fetch_public_url_markdown
+
+    try:
+        clipped = await fetch_public_url_markdown(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"抓取网页失败: {redact_sensitive_text(exc)}") from exc
+
+    ensure_data_dirs()
+    upload_dir = get_uploads_dir()
+    raw_bytes = clipped["markdown"].encode("utf-8")
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()
+    abs_file_path = upload_dir / f"{uuid.uuid4().hex}.md"
+    await asyncio.to_thread(abs_file_path.write_bytes, raw_bytes)
+
+    final_title = (body.title or "").strip() or clipped["title"]
+    if not final_title.lower().endswith(".md"):
+        final_title = f"{final_title[:195]}.md"
+
+    return await _ingest_saved_material(
+        db,
+        current_user,
+        abs_file_path=abs_file_path,
+        file_extension=".md",
+        file_hash=file_hash,
+        title=final_title,
+        sync_to_rag=body.sync_to_rag,
+    )
 
 
 @router.post("/upload-archive", response_model=MaterialArchiveUploadResponse)

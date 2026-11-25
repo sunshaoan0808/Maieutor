@@ -4299,5 +4299,21 @@
   "硅基流动": "SiliconFlow",
   "Ollama (本地)": "Ollama (Local)",
   "LM Studio (本地)": "LM Studio (Local)",
-  "Docker 部署连接宿主机 Ollama / LM Studio 时，请将 localhost 改为 host.docker.internal 并在 .env 开启 ALLOW_PRIVATE_AI_ENDPOINTS=true。": "When running in Docker with host Ollama/LM Studio, replace localhost with host.docker.internal and set ALLOW_PRIVATE_AI_ENDPOINTS=true in .env."
+  "Docker 部署连接宿主机 Ollama / LM Studio 时，请将 localhost 改为 host.docker.internal 并在 .env 开启 ALLOW_PRIVATE_AI_ENDPOINTS=true。": "When running in Docker with host Ollama/LM Studio, replace localhost with host.docker.internal and set ALLOW_PRIVATE_AI_ENDPOINTS=true in .env.",
+  "打开右侧精读定位到该页": "Open side reader at this page",
+  "从网页链接导入资料": "Import material from web URL",
+  "可直接拖入文件、整个文件夹或 .zip 压缩包。支持 PDF、Word、PPT、EPUB、Markdown、TXT 及网页链接。": "Drag and drop files, entire folders, or .zip archives. Supports PDF, Word, PPT, EPUB, Markdown, TXT, and web URLs.",
+  "留空则自动使用网页标题": "Leave blank to use the webpage title automatically",
+  "网页导入失败，请检查地址是否为可公开访问的 HTTP/HTTPS 网页": "Failed to import webpage. Check that the URL is a publicly reachable HTTP/HTTPS page.",
+  "网页地址": "Web URL",
+  "网址导入": "Import URL",
+  "已剪藏网页到资料库": "Webpage clipped to library",
+  "粘贴公开的技术文章、文档或论文网页地址，自动剪藏为 Markdown 资料并接入检索。": "Paste a public article, docs, or paper URL to clip as clean Markdown and index for retrieval.",
+  "这篇网页资料已经在资料库里": "This webpage is already in your library",
+  "抓取并导入": "Fetch & import",
+  "自定义标题": "Custom title",
+  "EPUB 电子书": "EPUB book",
+  "PPT 演示文稿": "PPT slides",
+  "PPTX 文件结构或解压后大小不符合限制": "Invalid PPTX structure or extracted size exceeds limit.",
+  "EPUB 文件结构或解压后大小不符合限制": "Invalid EPUB structure or extracted size exceeds limit."
 }
