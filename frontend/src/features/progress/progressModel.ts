@@ -52,6 +52,7 @@ export const METRICS: Array<{ key: keyof ProgressMaterialItem; label: string }> 
 ]
 
 export const PRIORITY_META: Record<string, { label: string; tone: Tone }> = {
+  unverified: { label: '待验证', tone: 'neutral' },
   high: { label: '优先', tone: 'danger' },
   medium: { label: '其次', tone: 'warning' },
   low: { label: '可缓', tone: 'success' },

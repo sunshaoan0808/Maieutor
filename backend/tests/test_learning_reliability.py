@@ -65,11 +65,12 @@ class LearningReliabilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_evaluation_outages_and_missing_scores_do_not_change_learning_state(self):
         actor = SimpleNamespace(id=self.user.id)
+        review_id = self.review.id
         for reply in (ConnectionError("provider unavailable"), "{}", "not json", '{"score":120,"feedback":"invalid"}'):
             provider = SimpleNamespace(chat=AsyncMock(side_effect=reply) if isinstance(reply, Exception) else AsyncMock(return_value=reply))
             with patch("app.ai.factory.AIProviderFactory.create_provider", new=AsyncMock(return_value=provider)):
                 with self.assertRaises(HTTPException) as error:
-                    await submit_review_answers(self.review.id, ReviewSubmitRequest(attempt_id=uuid.uuid4(), answers=[{"question":"q", "answer":"I do not know"}]), self.db, actor)
+                    await submit_review_answers(review_id, ReviewSubmitRequest(attempt_id=uuid.uuid4(), answers=[{"question":"q", "answer":"I do not know"}]), self.db, actor)
                 self.assertEqual(error.exception.status_code, 503)
                 await self.db.refresh(self.user)
                 await self.db.refresh(self.tasks[0])
@@ -77,6 +78,8 @@ class LearningReliabilityTests(unittest.IsolatedAsyncioTestCase):
                 await self.db.refresh(self.chapter)
                 with self.assertRaises(HTTPException):
                     await evaluate_output(OutputEvaluateRequest(task_id=self.tasks[0].id, output_text="long answer " * 300, mark_task_completed=True), self.db, self.user)
+        for entity in (self.review, self.chapter, self.tasks[0]):
+            await self.db.refresh(entity)
         self.assertEqual((self.review.repetitions, self.review.stability, self.chapter.mastery_level), (5, 12, 42))
         self.assertEqual(self.tasks[0].status, "pending")
         self.assertEqual(await self.db.scalar(select(func.count()).select_from(OutputEvaluation)), 0)

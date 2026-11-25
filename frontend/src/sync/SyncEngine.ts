@@ -1,6 +1,9 @@
 import { db as activeDb, type ModuleName, type QueuedOperation } from '../db/studyDb'
 import { isNetworkOnline } from '../services/apiClient'
 import { claimOperation, deleteLocalGoalChildren } from './enqueueOperation'
+import { LOCAL_SYNC_NEEDED } from './syncEvents'
+import { notifyTaskCompleted } from '../services/dailyFeedbackApi'
+import { invalidateToday } from '../app/queryClient'
 import { acknowledgeOperation, serverMeta, serverVersion, type PushResult, type ServerEntity } from './syncProtocol'
 
 // ── Adapter interface ──
@@ -41,6 +44,8 @@ export class SyncEngine {
   private listeners = new Set<Listener>()
   private state: SyncState = { status: 'idle', online: navigator.onLine, failedCount: 0, conflictCount: 0 }
   private intervalId: ReturnType<typeof setInterval> | null = null
+  private started = false
+  private readonly syncIntervalMs = 5 * 60_000
   private currentSyncPromise: Promise<void> | null = null
   private followUpRequested = false
   private authenticated = false
@@ -59,43 +64,70 @@ export class SyncEngine {
 
   // ── Lifecycle ──
 
+  private startTimer() {
+    if (!this.authenticated || document.visibilityState === 'hidden' || this.intervalId) return
+    this.intervalId = window.setInterval(() => {
+      void this.syncAll()
+    }, this.syncIntervalMs)
+  }
+
+  private stopTimer() {
+    if (this.intervalId) {
+      window.clearInterval(this.intervalId)
+      this.intervalId = null
+    }
+  }
+
+  private handleVisibility = () => {
+    if (!this.authenticated) return
+    if (document.visibilityState === 'hidden') {
+      this.stopTimer()
+    } else {
+      this.startTimer()
+      void this.syncAll()
+    }
+  }
+
+  private handleFocus = () => {
+    if (this.authenticated && document.visibilityState !== 'hidden') void this.syncAll()
+  }
+
+  private handleLocalSyncNeeded = () => {
+    if (this.authenticated) void this.syncAll()
+  }
+
   start(isAuthenticated = true) {
     this.authenticated = isAuthenticated
     if (!this.authenticated) {
       this.stop()
       return
     }
-    if (this.intervalId) return
+    if (this.started) return
+    this.started = true
     this.stopController = new AbortController()
     window.addEventListener('online', this.handleOnline)
     window.addEventListener('offline', this.handleOffline)
+    window.addEventListener('focus', this.handleFocus)
+    window.addEventListener(LOCAL_SYNC_NEEDED, this.handleLocalSyncNeeded)
+    document.addEventListener('visibilitychange', this.handleVisibility)
     this.state.online = navigator.onLine
     if (!navigator.onLine) this.setState({ status: 'offline', online: false })
-
-    if (this.intervalId) {
-      return
-    }
-
-    // Periodic sync every 30 seconds
-    this.intervalId = setInterval(() => {
-      void this.syncAll()
-    }, 30_000)
-
-    // Initial sync
-    void this.syncAll()
+    this.startTimer()
+    if (document.visibilityState !== 'hidden') void this.syncAll()
   }
 
   stop() {
     this.authenticated = false
+    this.started = false
     ++this.generation
     this.followUpRequested = false
     this.stopController.abort()
     window.removeEventListener('online', this.handleOnline)
     window.removeEventListener('offline', this.handleOffline)
-    if (this.intervalId) {
-      clearInterval(this.intervalId)
-      this.intervalId = null
-    }
+    window.removeEventListener('focus', this.handleFocus)
+    window.removeEventListener(LOCAL_SYNC_NEEDED, this.handleLocalSyncNeeded)
+    document.removeEventListener('visibilitychange', this.handleVisibility)
+    this.stopTimer()
     this.setState({ status: 'idle', online: navigator.onLine, failedCount: 0, conflictCount: 0, lastError: undefined })
   }
 
@@ -299,6 +331,10 @@ export class SyncEngine {
           else result = await adapter.pushDelete(op)
           if (!this.isActive(generation)) return 0
           await acknowledgeOperation(op, result, adapter.mapServer, db)
+          if (op.module === 'goalTasks' && result?.server.status === 'completed') {
+            void invalidateToday()
+            notifyTaskCompleted()
+          }
           break
         } catch (error) {
           if (!this.isActive(generation)) return 0

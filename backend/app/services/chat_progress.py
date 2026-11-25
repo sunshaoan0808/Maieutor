@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.services.chat_titles import is_placeholder_title
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.session import StudySession, Conversation
 from app.utils.mutation_lock import lock_user_mutation
@@ -18,7 +19,7 @@ def chat_request_hash(body) -> str:
 
 
 async def save_chat_progress(*, body, user_id: int, content=None, status="streaming", sessionmaker=None,
-                             request_hash: str | None = None):
+                             request_hash: str | None = None, context_diagnostics=None):
     if not (body.conversation_id or body.study_session_id):
         return None
     if sessionmaker is None:
@@ -29,6 +30,7 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
     digest = request_hash or chat_request_hash(body)
     async with sessionmaker() as db:
         await lock_user_mutation(db, user_id)
+        turn = await db.get(ChatTurn, turn_id)
         parents = []
         if body.conversation_id:
             conv = await db.scalar(select(ChatConversation).where(
@@ -36,20 +38,30 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             if conv is None:
                 raise HTTPException(404, "对话不存在")
             parents.append((ChatMessage, "conversation_id", conv.id))
+        valid_session_id = None
         if body.study_session_id:
+            from app.services.study_session_service import is_session_live
             sess = await db.scalar(select(StudySession).where(
                 StudySession.id == body.study_session_id, StudySession.user_id == user_id))
-            if sess is None:
-                raise HTTPException(404, "学习会话不存在")
-            parents.append((Conversation, "session_id", sess.id))
-        turn = await db.get(ChatTurn, turn_id)
+            # Stream chunks from a turn that legitimately started before the
+            # session ended may finish normally. New turns do not attach.
+            if sess and (is_session_live(sess) or (
+                    turn is not None and turn.study_session_id == sess.id)):
+                valid_session_id = int(sess.id)
+                parents.append((Conversation, "session_id", sess.id))
+                if turn is None and is_session_live(sess):
+                    sess.last_active_at = utc_now_db()
         existed = turn is not None
         if turn and (turn.user_id != user_id or turn.request_hash != digest):
             raise HTTPException(409, "本次消息标识已用于其他请求")
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         if not turn:
+            if body.conversation_id:
+                from app.services.memory_recall_service import reinforce_previous_recall
+                await reinforce_previous_recall(db, user_id, body.conversation_id,
+                    turn_id, body.message, now=now)
             turn = ChatTurn(id=turn_id, user_id=user_id, conversation_id=body.conversation_id,
-                            study_session_id=body.study_session_id, request_hash=digest,
+                            study_session_id=valid_session_id, request_hash=digest,
                             status="streaming", updated_at=now)
             db.add(turn)
             for model, parent, parent_id in parents:
@@ -60,6 +72,8 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
                 db.add(model(**{parent: parent_id}, turn_id=turn_id, role="assistant", content="",
                              status="streaming"))
             await db.flush()
+        if context_diagnostics is not None and turn.status == "streaming" and not existed:
+            turn.context_diagnostics = json.dumps(context_diagnostics, ensure_ascii=False)
         reply = ""
         for model, parent, parent_id in parents:
             message = await db.scalar(select(model).where(
@@ -76,7 +90,7 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
         # Intermediate checkpoints only touch the reply; the conversation row is
         # updated when the turn starts and when it reaches a terminal status.
         if body.conversation_id and (not existed or (content is not None and status != "streaming")):
-            if conv.title == "新对话":
+            if is_placeholder_title(conv.title):
                 conv.title = body.message[:50]
             conv.updated_at = now
         await db.commit()

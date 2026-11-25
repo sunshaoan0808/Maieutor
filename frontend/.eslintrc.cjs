@@ -24,4 +24,18 @@ module.exports = {
     '@typescript-eslint/no-explicit-any': 'off',
     'no-unused-vars': 'off',
   },
+  overrides: [
+    {
+      files: ['src/**/*.{ts,tsx}'],
+      excludedFiles: ['src/lib/dates.ts'],
+      rules: {
+        'no-restricted-syntax': ['error',
+          ...['Identifier', 'MemberExpression', 'TemplateLiteral'].map(type => ({
+            selector: `NewExpression[callee.name="Date"][arguments.length=1][arguments.0.type="${type}"]`,
+            message: '服务器时间请用 parseServerTime()，本地日期请用 lib/dates',
+          })),
+        ],
+      },
+    },
+  ],
 }

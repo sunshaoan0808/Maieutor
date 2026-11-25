@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.utils.utc import to_utc_iso
 from app.models.search_settings import AISearchSettings
 from app.utils.secret_crypto import decrypt_secret, encrypt_secret
 
@@ -107,7 +108,7 @@ def search_settings_to_dict(row: AISearchSettings | None, *, include_secret: boo
             "tavily_include_raw_content": row.tavily_include_raw_content,
             "timeout_seconds": row.timeout_seconds,
             "fallback_enabled": row.fallback_enabled,
-            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            "updated_at": to_utc_iso(row.updated_at) if row.updated_at else None,
         }
     )
 

@@ -7,6 +7,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from contextlib import asynccontextmanager
 
+class RedactPasswordResetQuery(logging.Filter):
+    """Uvicorn access logs must not expose reset tokens in GET query strings."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        import re
+        args = record.args
+        # Uvicorn access uses (client, method, full_path, http_version, status).
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            if "/password-reset/check?" in args[2]:
+                redacted = re.sub(r"([?&]token=)[^&\s]*", r"\1[REDACTED]", args[2])
+                record.args = (*args[:2], redacted, *args[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(RedactPasswordResetQuery())
 logger = logging.getLogger(__name__)
 
 from app.config import settings
@@ -45,9 +60,31 @@ def create_projection_outbox_worker(session_factory):
     )
 
 
+def create_external_connector_worker(session_factory):
+    from app.services.external_connector_worker import ExternalConnectorWorker
+
+    return ExternalConnectorWorker(
+        session_factory,
+        poll_interval_seconds=settings.EXTERNAL_CONNECTOR_WORKER_POLL_INTERVAL_SECONDS,
+        batch_size=settings.EXTERNAL_CONNECTOR_WORKER_BATCH_SIZE,
+        lease_seconds=settings.EXTERNAL_CONNECTOR_WORKER_LEASE_SECONDS,
+        max_attempts=settings.EXTERNAL_CONNECTOR_WORKER_MAX_ATTEMPTS,
+        retry_base_seconds=settings.EXTERNAL_CONNECTOR_WORKER_RETRY_BASE_SECONDS,
+    )
+
+
 def _outbox_worker_allowed() -> bool:
     """SQLite keeps request-time consumption as its single-consumer path."""
     return bool(settings.OUTBOX_WORKER_ENABLED and not _is_sqlite())
+
+
+def _coach_idle_digest_worker_allowed() -> bool:
+    """Use the server PostgreSQL scheduler, not the desktop SQLite process.
+
+    SQLite already receives post-turn digest and 70% pre-compaction; periodic
+    multi-process scans would create competing SQLite writers.
+    """
+    return bool(settings.COACH_IDLE_DIGEST_ENABLED and not _is_sqlite())
 
 
 def _agent_runtime_worker_allowed() -> bool:
@@ -126,13 +163,86 @@ async def lifespan(app: FastAPI):
     logger.info("数据库初始化完成")
 
     from app.database import async_session_maker
+    from sqlalchemy import func, select
+    from app.models.user import User
+    async with async_session_maker() as _account_db:
+        _total = int(await _account_db.scalar(select(func.count()).select_from(User)) or 0)
+        if _total and not await _account_db.scalar(select(User.id).where(
+            User.is_admin.is_(True), User.is_active.is_(True)).limit(1)):
+            logger.warning("还没有管理员账号。运行 python -m app.cli.accounts promote <用户名> 指定一个。")
+
+    # D4 disaster-recovery gate: a restored old SQL snapshot must NEVER
+    # serve users already deleted according to the independent fsynced journal.
+    from app.services.account_deletion_journal import assert_no_restored_accounts
+    async with async_session_maker() as _restore_guard_db:
+        await assert_no_restored_accounts(_restore_guard_db)
+
+    # Restart-safe export jobs: only truly stale jobs are marked failed.
+    # The main data export lifecycle is never started inside a GET request.
+    from app.services.account_export import cleanup_exports
+    try:
+        await cleanup_exports(restart_recovery=True)
+    except Exception as exc:
+        logger.warning("账号导出清理启动检查失败: %s", safe_exception_summary(exc))
+
+    async def _export_retention_loop():
+        import asyncio
+        while True:
+            await asyncio.sleep(3600)
+            try:
+                await cleanup_exports(restart_recovery=True)
+            except Exception as exc:
+                logger.warning("账号导出文件清理失败: %s", safe_exception_summary(exc))
+
+    import asyncio
+    export_cleanup_task = asyncio.create_task(_export_retention_loop())
+
+    # Pending D4 cleanup survives process crashes and dropped HTTP clients.
+    # Never claim completion until SQL/files/all external projections verify.
+    from app.services.account_deletion import (
+        pending_deletions, resume_deletion, account_deletion_runner,
+    )
+
+    def _schedule_deletion_retries():
+        from datetime import datetime, timezone
+        for item in pending_deletions():
+            until = item.get("next_retry_at")
+            if until:
+                try:
+                    retry_at = datetime.fromisoformat(until.replace("Z", "+00:00"))
+                    if retry_at > datetime.now(timezone.utc):
+                        continue
+                except (ValueError, TypeError):
+                    # Invalid retry metadata must not block the durable intent.
+                    pass
+            did = item["deletion_id"]
+            uid = item["user_id"]
+            account_deletion_runner.submit(
+                uid, lambda did=did: resume_deletion(did)
+            )
+
+    _schedule_deletion_retries()
+
+    async def _deletion_retry_loop():
+        while True:
+            await asyncio.sleep(900)
+            _schedule_deletion_retries()
+
+    deletion_retry_task = asyncio.create_task(_deletion_retry_loop())
 
     outbox_worker = None
+    external_connector_worker = None
+    vault_scheduler_task = None
     agent_runtime_worker = None
     agent_job_recovery_worker = None
     knowledge_extraction_worker = None
     knowledge_projection_worker = None
+    coach_idle_digest_worker = None
+    memory_index_worker = None
+    app.state.memory_index_worker = None
+    app.state.coach_idle_digest_worker = None
     app.state.projection_outbox_worker = None
+    app.state.external_connector_worker = None
     app.state.agent_runtime_worker = None
     app.state.agent_job_recovery_worker = None
     app.state.knowledge_extraction_worker = None
@@ -289,11 +399,35 @@ async def lifespan(app: FastAPI):
         agent_job_recovery_worker = create_agent_job_recovery_worker(async_session_maker)
         app.state.agent_job_recovery_worker = agent_job_recovery_worker
         agent_job_recovery_worker.start()
+        if settings.MEMORY_SEMANTIC_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+            from app.services.memory_index_worker import MemoryIndexWorker
+            memory_index_worker = MemoryIndexWorker(async_session_maker)
+            app.state.memory_index_worker = memory_index_worker
+            memory_index_worker.start()
+        scan_idle_digests = _coach_idle_digest_worker_allowed()
+        if settings.COACH_IDLE_DIGEST_ENABLED:
+            from app.services.coach_idle_digest_worker import CoachIdleDigestWorker
+            coach_idle_digest_worker = CoachIdleDigestWorker(
+                async_session_maker, interval=settings.COACH_IDLE_DIGEST_POLL_SECONDS,
+                retry_only=not scan_idle_digests,
+            )
+            app.state.coach_idle_digest_worker = coach_idle_digest_worker
+            coach_idle_digest_worker.start()
+            logger.info('Conversation digest scheduler started retry_only=%s', not scan_idle_digests)
         if _outbox_worker_allowed():
             outbox_worker = create_projection_outbox_worker(async_session_maker)
             app.state.projection_outbox_worker = outbox_worker
             outbox_worker.start()
             logger.info("projection outbox worker started worker_id=%s", outbox_worker.worker_id)
+        if settings.EXTERNAL_CONNECTOR_WORKER_ENABLED:
+            external_connector_worker = create_external_connector_worker(async_session_maker)
+            app.state.external_connector_worker = external_connector_worker
+            external_connector_worker.start()
+            logger.info("external connector inbox worker started")
+        if settings.OBSIDIAN_SCHEDULE_ENABLED and settings.OBSIDIAN_SCHEDULE_ROOT.strip():
+            from app.services.obsidian_schedule_service import run_scheduler
+
+            vault_scheduler_task = asyncio.create_task(run_scheduler(async_session_maker))
         if _agent_runtime_worker_allowed():
             from app.services.agent_runtime_worker import AgentRuntimeWorker
 
@@ -329,6 +463,14 @@ async def lifespan(app: FastAPI):
         else:
             yield
     finally:
+        if memory_index_worker is not None:
+            await memory_index_worker.stop()
+        if vault_scheduler_task is not None:
+            vault_scheduler_task.cancel()
+            await asyncio.gather(vault_scheduler_task, return_exceptions=True)
+        deletion_retry_task.cancel()
+        export_cleanup_task.cancel()
+        await asyncio.gather(deletion_retry_task, export_cleanup_task, return_exceptions=True)
         # Request-detached work (chat enrichment, material vectorization) uses
         # the database; let it finish briefly before workers and the engine stop.
         try:
@@ -337,6 +479,11 @@ async def lifespan(app: FastAPI):
             await drain_background_runners(timeout=BACKGROUND_DRAIN_TIMEOUT_SECONDS)
         except Exception as exc:
             logger.warning("后台任务收尾失败: %s", safe_exception_summary(exc))
+        if coach_idle_digest_worker is not None:
+            try:
+                await coach_idle_digest_worker.stop()
+            except Exception as exc:
+                logger.warning('idle digest worker shutdown failed: %s', safe_exception_summary(exc))
         if knowledge_projection_worker is not None:
             try:
                 await knowledge_projection_worker.stop()
@@ -364,6 +511,11 @@ async def lifespan(app: FastAPI):
                 logger.info("agent runtime worker stopped")
             except Exception as exc:
                 logger.warning("agent runtime worker shutdown failed: %s", safe_exception_summary(exc))
+        if external_connector_worker is not None:
+            try:
+                await external_connector_worker.stop()
+            except Exception as exc:
+                logger.warning("external connector worker shutdown failed error_type=%s", type(exc).__name__)
         if outbox_worker is not None:
             try:
                 await outbox_worker.stop()
@@ -458,6 +610,7 @@ async def health():
     """Public liveness/essential worker status; no internal queue telemetry."""
     checks = (
         ("projection_outbox_worker", _outbox_worker_allowed()),
+        ("external_connector_worker", settings.EXTERNAL_CONNECTOR_WORKER_ENABLED),
         ("agent_runtime_worker", _agent_runtime_worker_allowed()),
         ("knowledge_extraction_worker", _knowledge_extraction_worker_allowed()),
         ("knowledge_projection_worker", _knowledge_projection_worker_allowed()),
@@ -468,7 +621,8 @@ async def health():
             continue
         worker = getattr(app.state, name, None)
         try:
-            running = bool(worker is not None and worker.snapshot().get("running"))
+            snapshot = worker.snapshot() if worker is not None else {}
+            running = bool(snapshot.get("running") and snapshot.get("healthy", True))
         except Exception:
             running = False
         if not running:
@@ -479,17 +633,33 @@ async def health():
 # 引入路由
 from app.routers import materials, pomodoro, rag, plans, ai_settings, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
 
+from app.routers import plan_proposals
 from app.routers import sync as sync_router
+from app.routers import external_connectors, personal_access_tokens
 
 app.include_router(sync_router.router, prefix="/api/sync", tags=["离线同步"])
+app.include_router(external_connectors.router, prefix="/api/connectors", tags=["外部连接"])
+app.include_router(personal_access_tokens.router, prefix="/api/oauth", tags=["已连接应用"])
 app.include_router(auth.router, prefix="/api/auth", tags=["认证"])
+from app.routers import admin as account_admin
+app.include_router(account_admin.router, prefix="/api/admin", tags=["用户管理"])
+from app.routers import account as account_router
+app.include_router(account_router.router, prefix="/api/account", tags=["账号数据"])
 
 app.include_router(materials.router, prefix="/api/materials", tags=["资料管理"])
 app.include_router(pomodoro.router, prefix="/api/pomodoro", tags=["番茄钟"])
 app.include_router(rag.router, prefix="/api/rag", tags=["RAG 知识库"])
 app.include_router(plans.router, prefix="/api/plans", tags=["日历/计划"])
 app.include_router(ai_settings.router, prefix="/api/ai-settings", tags=["AI 设置"])
+from app.routers import ai_issues
+app.include_router(ai_issues.router, prefix="/api/ai/issues", tags=["AI 问题"])
 app.include_router(chat.router, prefix="/api/chat", tags=["AI 对话"])
+from app.routers import execution_runs
+app.include_router(execution_runs.router, prefix="/api/chat", tags=["Agent 执行历史"])
+from app.routers import execution_resume
+app.include_router(execution_resume.router, prefix="/api/chat", tags=["Agent 安全恢复执行"])
+from app.routers import chat_skills
+app.include_router(chat_skills.router, prefix="/api/chat-skills", tags=["聊天技能"])
 app.include_router(conversations.router, prefix="/api/conversations", tags=["对话管理"])
 app.include_router(chat_projects.router, prefix="/api/chat-projects", tags=["对话项目"])
 app.include_router(wrong_questions.router, prefix="/api/wrong-questions", tags=["错题本/复习"])
@@ -499,6 +669,15 @@ app.include_router(study_sessions.router, prefix="/api/study-sessions", tags=["�
 app.include_router(memory.router, prefix="/api/memory", tags=["AI记忆"])
 app.include_router(notes.router, prefix="/api/notes", tags=["笔记"])
 app.include_router(learning.router, prefix="/api/learning", tags=["学习驾驶舱"])
+from app.routers import interview_assessments
+app.include_router(interview_assessments.router, prefix="/api/learning", tags=["面试检测与补学记录"])
+from app.routers import learning_handoffs, learning_outcomes
+app.include_router(learning_handoffs.router, prefix="/api/learning", tags=["学习交接卡"])
+app.include_router(learning_outcomes.router, prefix="/api/learning", tags=["目标驱动学习验收与延迟复测"])
+from app.routers import chapter_quiz, daily_feedback
+app.include_router(chapter_quiz.router, tags=["章节小测"])
+app.include_router(daily_feedback.router, prefix="/api/learning", tags=["学习反馈"])
+app.include_router(plan_proposals.router, prefix="/api/plan-proposals", tags=["学习方案"])
 app.include_router(images.router, prefix="/api/images", tags=["图片上传"])
 app.include_router(obsidian_import.router, prefix="/api/obsidian", tags=["Obsidian 导入"])
 app.include_router(motivation.router, prefix="/api/motivation", tags=["今日激励"])
@@ -514,6 +693,11 @@ app.include_router(system.router, prefix="/api/system", tags=["系统"])
 app.include_router(concepts.router, prefix="/api/concepts", tags=["概念图谱"])
 app.include_router(knowledge.router, prefix="/api/knowledge", tags=["Claim 抽取"])
 app.include_router(learner_model.router, prefix="/api/learner-model", tags=["学习者模型"])
+from app.routers import learning_roadmaps, adaptive_learning
+app.include_router(learning_roadmaps.router, prefix="/api/learning-roadmaps", tags=["学习路线图"])
+app.include_router(adaptive_learning.router, prefix="/api", tags=["自适应学习日程"])
+from app.routers import coach_answer_feedback
+app.include_router(coach_answer_feedback.router, prefix="/api/learner-model", tags=["练习反馈"])
 app.include_router(outbox_operations.router, prefix="/internal/outbox")
 from app.routers import understanding
 app.include_router(understanding.router, prefix="/api/understanding", tags=["阶段性理解"])
@@ -611,18 +795,19 @@ async def get_uploaded_file(file_path: str, request: Request):
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    uploads_root = get_uploads_dir().resolve()
-    target = (uploads_root / unquote(file_path)).resolve()
-    try:
-        relative = target.relative_to(uploads_root)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="文件不存在")
-
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="文件不存在")
-
+    # Authenticate BEFORE probing the path, including existence or traversal.
+    # Anonymous/bad-token requests must all return 401, without disclosing
+    # whether an arbitrary uploaded filename exists.
     async with async_session_maker() as session:
         user = await get_user_from_token(token, session)
+        uploads_root = get_uploads_dir().resolve()
+        target = (uploads_root / unquote(file_path)).resolve()
+        try:
+            relative = target.relative_to(uploads_root)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="文件不存在")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="文件不存在")
         owned = await _is_upload_owned_by_user(session, int(user.id), relative)
 
     if not owned:

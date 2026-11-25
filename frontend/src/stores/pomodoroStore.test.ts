@@ -34,6 +34,27 @@ describe('pomodoro desktop reminder sync', () => {
     const id = usePomodoroStore.getState().currentStartRequestKey
     usePomodoroStore.getState().startTimer('Read', 25)
     expect(usePomodoroStore.getState().currentStartRequestKey).toBe(id)
+    expect(pomodoroApiMock.startPomodoro).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(5_000)
+    expect(pomodoroApiMock.startPomodoro).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops an accidental start without a backend session, local record or native reminder', () => {
+    usePomodoroStore.getState().startTimer('Misclick', 40, 47)
+    vi.advanceTimersByTime(4_999)
+    expect(usePomodoroStore.getState().cancelAccidentalStart()).toBe(true)
+    expect(usePomodoroStore.getState().records).toHaveLength(0)
+    expect(usePomodoroStore.getState().currentTaskId).toBeNull()
+    expect(reminderMock.clearPomodoroReminder).toHaveBeenCalled()
+    vi.advanceTimersByTime(10_000)
+    expect(pomodoroApiMock.startPomodoro).not.toHaveBeenCalled()
+    expect(pomodoroApiMock.batchCreatePomodoros).not.toHaveBeenCalled()
+  })
+
+  it('requires a normal stop once the 5-second grace period ends', () => {
+    usePomodoroStore.getState().startTimer('Real work', 40)
+    vi.advanceTimersByTime(5_000)
+    expect(usePomodoroStore.getState().cancelAccidentalStart()).toBe(false)
     expect(pomodoroApiMock.startPomodoro).toHaveBeenCalledTimes(1)
   })
 
@@ -70,17 +91,19 @@ describe('pomodoro desktop reminder sync', () => {
     expect(usePomodoroStore.getState().remainingTime).toBe(1200)
   })
 
-  it('does not pause the next break when focus expires at the pause click', () => {
+  it('shows a completed focus summary without starting or pausing a break', () => {
     usePomodoroStore.getState().startTimer('Read', 25)
     vi.advanceTimersByTime(25 * 60 * 1000)
     usePomodoroStore.getState().pauseTimer()
-    expect(usePomodoroStore.getState()).toMatchObject({ timerMode: 'break', isRunning: true, isPaused: false })
+    expect(usePomodoroStore.getState()).toMatchObject({ timerMode: 'focus', isRunning: false, isPaused: false })
     expect(usePomodoroStore.getState().records).toHaveLength(1)
+    expect(usePomodoroStore.getState().pendingCompletion).toMatchObject({ taskName: 'Read', duration: 25, completed: true })
   })
   it('keeps account records isolated and ignores late start responses', async () => {
     let finish!: (value: { id: number }) => void
     pomodoroApiMock.startPomodoro.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     usePomodoroStore.getState().startTimer('A private timer', 25)
+    vi.advanceTimersByTime(5_000)
     usePomodoroStore.getState().addRecord('A offline record', 5)
     setApiSessionUser(8)
     await switchPomodoroAccount(8)
@@ -114,6 +137,27 @@ describe('pomodoro desktop reminder sync', () => {
     await switchPomodoroAccount(8)
     expect(usePomodoroStore.getState().records).toHaveLength(0)
     expect(localStorage.getItem('pomodoro-storage')).toContain('private')
+  })
+
+  it('keeps the server session on the completed focus and isolates its summary on account switch', async () => {
+    pomodoroApiMock.startPomodoro.mockResolvedValueOnce({ id: 9, session_id: 44 })
+    usePomodoroStore.getState().startTimer('Chapter', 25, 12)
+    vi.advanceTimersByTime(5_000)
+    await Promise.resolve(); await Promise.resolve()
+    expect(usePomodoroStore.getState().currentStudySessionId).toBe(44)
+    vi.advanceTimersByTime(25 * 60 * 1000)
+    usePomodoroStore.getState().tick()
+    expect(usePomodoroStore.getState().pendingCompletion).toMatchObject({ taskId: 12, studySessionId: 44, duration: 25 })
+    usePomodoroStore.getState().setSoundEnabled(false)
+    setApiSessionUser(8)
+    await switchPomodoroAccount(8)
+    expect(usePomodoroStore.getState()).toMatchObject({ pendingCompletion: null, soundEnabled: true, currentStudySessionId: null })
+  })
+
+  it('reschedules the active native reminder silently when sound is turned off', () => {
+    usePomodoroStore.getState().startTimer('Quiet study', 25)
+    usePomodoroStore.getState().setSoundEnabled(false)
+    expect(reminderMock.setPomodoroReminder).toHaveBeenLastCalledWith(expect.objectContaining({ taskName: 'Quiet study', silent: true }))
   })
 
   beforeEach(async () => {
@@ -155,6 +199,7 @@ describe('pomodoro desktop reminder sync', () => {
       taskName: 'Read',
       dueAt: Date.parse('2026-05-23T10:25:00Z'),
       mode: 'focus',
+      silent: false,
     })
   })
 

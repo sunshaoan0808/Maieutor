@@ -35,10 +35,13 @@ import {
 import { generateNextWeekGoalTasks } from '../../services/goalApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { syncEngine } from '../../sync/SyncEngine'
+import { adoptServerTask } from '../../sync/adoptServerTask'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
-import { EvalDialog, GoalDialog, PlanDialog, TaskDialog } from './GoalDialogs'
+import { GoalDialog, PlanDialog, TaskDialog } from './GoalDialogs'
+import { EvalDialog } from '../learning/EvalDialog'
+import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import {
   buildTaskTree,
   deadlineLabel,
@@ -56,6 +59,7 @@ type Filter = 'all' | 'active' | 'completed' | 'paused'
 const STATUS_LABEL: Record<string, string> = { active: '进行中', completed: '已完成', paused: '已暂停' }
 
 const invalidateToday = (qc: ReturnType<typeof useQueryClient>) => {
+  void qc.invalidateQueries({ queryKey: ['day-progress'] })
   void qc.invalidateQueries({ queryKey: ['goals'] })
   void qc.invalidateQueries({ queryKey: qk.dashboard })
   void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
@@ -71,6 +75,7 @@ export function GoalsPage() {
   const [goalDialog, setGoalDialog] = useState<{ goal: OfflineGoalItem | null } | null>(null)
   const [taskDialog, setTaskDialog] = useState<{ mode: 'task' | 'milestone'; task?: OfflineGoalTaskItem; parentId?: number | null } | null>(null)
   const [planOpen, setPlanOpen] = useState(false)
+  const [planProposalId, setPlanProposalId] = useState<number | null>(null)
   const [evalTask, setEvalTask] = useState<OfflineGoalTaskItem | null>(null)
   const [removingGoal, setRemovingGoal] = useState<OfflineGoalItem | null>(null)
   const [removingTask, setRemovingTask] = useState<OfflineGoalTaskItem | null>(null)
@@ -127,7 +132,7 @@ export function GoalsPage() {
 
   // Selection lives in the URL (?goal=<localId>) so it survives reloads and links.
   const selectedId = params.get('goal')
-  const selected = goals.find(g => g._localId === selectedId) ?? goals[0] ?? null
+  const selected = goals.find(g => g._localId === selectedId || (g._serverId != null && String(g._serverId) === selectedId)) ?? goals[0] ?? null
   const select = (g: OfflineGoalItem) => {
     const next = new URLSearchParams(params)
     next.set('goal', g._localId)
@@ -164,7 +169,7 @@ export function GoalsPage() {
 
   const toggleDone = (t: OfflineGoalTaskItem) => {
     if (t.status === 'completed') void setStatus(t, 'pending')
-    else if (t.task_type === 'milestone') void setStatus(t, 'completed')
+    else if (t.task_type === 'milestone' || t.task_type === 'review') void setStatus(t, 'completed')
     else setEvalTask(t)
   }
 
@@ -177,7 +182,13 @@ export function GoalsPage() {
     try {
       const session = await startStudySession(t._serverId)
       if (!session) throw new Error('开始学习失败')
-      if (t.status === 'pending') await updateGoalTask(t._localId, { status: 'in_progress' })
+      // POST /start already transitions pending->in_progress on the server.
+      // Do not enqueue a second local update with an obsolete If-Match.
+      if (session.task) {
+        if (!await adoptServerTask(session.task)) void syncEngine.syncAll()
+      } else {
+        void syncEngine.syncAll()
+      }
       await sessions.refetch()
       toast.info('学习计时开始', { description: '结束时记得写下这次的产出。' })
     } catch (error) {
@@ -345,7 +356,17 @@ export function GoalsPage() {
         open={planOpen}
         onOpenChange={setPlanOpen}
         goal={selected}
+        onProposal={setPlanProposalId}
         onDone={() => {
+          void syncEngine.syncAll()
+          invalidateToday(qc)
+        }}
+      />
+      <PlanProposalSheet
+        key={planProposalId ?? 'none'}
+        proposalId={planProposalId}
+        onClose={() => setPlanProposalId(null)}
+        onConfirmed={() => {
           void syncEngine.syncAll()
           invalidateToday(qc)
         }}
@@ -355,12 +376,8 @@ export function GoalsPage() {
         open={Boolean(evalTask)}
         onOpenChange={v => !v && setEvalTask(null)}
         task={evalTask}
-        onEvaluated={async (_r, passed) => {
-          if (!evalTask) return
-          await updateGoalTask(evalTask._localId, {
-            status: passed ? 'completed' : 'in_progress',
-            completed_at: passed ? new Date().toISOString() : null,
-          })
+        onEvaluated={async () => {
+          // EvalDialog adopts the authoritative server state itself.
           invalidateToday(qc)
         }}
         onSkip={async () => {
@@ -824,8 +841,11 @@ function TaskItem({ node, sessionByTask, busyTask, ...h }: RowProps & { node: Ta
   const due = dueLabel(t.planned_date, undefined, done)
   const busy = busyTask[t._localId]
   const isMilestone = t.task_type === 'milestone'
+  const navigate = useNavigate()
 
   const menu: MenuEntry[] = [
+    ...(t._serverId && !isMilestone ? [{ key: 'exercise', label: '练习与复测', icon: <BookOpen />,
+      onSelect: () => navigate('/practice/' + t._serverId) } as MenuEntry] : []),
     ...(!done && t.status !== 'in_progress' ? [{ key: 'start', label: '标记为进行中', icon: <Play />, onSelect: () => h.onStartTask(t) } as MenuEntry] : []),
     ...(t._serverId != null && !isMilestone ? [{ key: 'sub', label: '添加子任务', icon: <Plus />, onSelect: () => h.onAddTask(t._serverId) } as MenuEntry] : []),
     { key: 'edit', label: '编辑', icon: <Pencil />, onSelect: () => h.onEditTask(t) },

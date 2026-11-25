@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     DATABASE_URL: str = _DEFAULT_DB_URL
 
     # MCP is an optional adapter in this API, not a separate server.
+    COACH_IDLE_DIGEST_ENABLED: bool = True
+    COACH_IDLE_DIGEST_POLL_SECONDS: int = Field(default=60, ge=30, le=3600)
+    COACH_IDLE_DIGEST_MAX_ATTEMPTS: int = 3
     MCP_ENABLED: bool = False
     MCP_DEV_NO_AUTH: bool = False
     MCP_DEV_USER_ID: int | None = Field(default=None, gt=0)
@@ -58,10 +61,10 @@ class Settings(BaseSettings):
             if not values or any(not value.strip() or "*" in value.removesuffix(":*") for value in values):
                 raise ValueError("MCP host/origin lists must name explicit hosts; only port wildcards are allowed")
         return self
-    
+
     # AI 提供商配置
     DEFAULT_AI_PROVIDER: str = "openai"
-    
+
     # OpenAI
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4"
@@ -71,16 +74,16 @@ class Settings(BaseSettings):
     OPENCODE_API_KEY_GGBOOM: str = ""
     OPENCODE_MODEL_GGBOOM: str = ""
     OPENCODE_BASE_URL_GGBOOM: str = ""
-    
+
     # Claude
     CLAUDE_API_KEY: str = ""
     CLAUDE_MODEL: str = "claude-opus-4-5-20251101"
     CLAUDE_BASE_URL: str = "https://api.anthropic.com"
-    
+
     # Gemini
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-1.5-flash"
-    
+
     # DeepSeek
     DEEPSEEK_API_KEY: str = ""
     DEEPSEEK_MODEL: str = "deepseek-chat"
@@ -90,10 +93,18 @@ class Settings(BaseSettings):
     QWEN_API_KEY: str = ""
     QWEN_MODEL: str = "qwen-turbo"
     QWEN_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    
+
     # RAG 知识库配置（LlamaIndex + ChromaDB）
     RAG_ENABLED: bool = True
+    # Global API Key never implies every tenant consented to external embeddings.
+    # A production operator must list each allowed user id explicitly.
+    RAG_EMBEDDING_ALLOWED_USER_IDS: str = ""
     RAG_EMBEDDING_MODEL: str = "text-embedding-3-small"
+    # External rerank only after SQL user scoping; NEVER opt in ordinary users by default.
+    RETRIEVAL_RERANK_ENABLED: bool = False
+    RETRIEVAL_RERANK_ALLOWED_USER_IDS: str = ""
+    RETRIEVAL_RERANK_MODEL: str = "Qwen/Qwen3-Reranker-0.6B"
+    RETRIEVAL_RERANK_TIMEOUT_SECONDS: float = Field(default=4.0, ge=0.5, le=15)
     RAG_CHUNK_SIZE: int = 512
     RAG_CHUNK_OVERLAP: int = 64
     RAG_TOP_K: int = 5
@@ -122,7 +133,7 @@ class Settings(BaseSettings):
     # available.
     RAG_SETTINGS_ADMIN_USERNAMES: str = ""
     AGENT_LLM_PLANNER_TIMEOUT_SECONDS: float = 12.0
-    # Maieutor V2 feature flags remain opt-in. Stage 6 ended 2026-09-04 with
+    # Mnemox V2 feature flags remain opt-in. Stage 6 ended 2026-09-04 with
     # Neo4j/Graphiti default-runtime NO-GO. Stage 7 adds an explicit graph
     # backend selector while keeping SQL as the default and canonical source.
     KNOWLEDGE_V2_ENABLED: bool = False
@@ -146,6 +157,44 @@ class Settings(BaseSettings):
     NEO4J_DATABASE: str = Field(default="neo4j", min_length=1, max_length=120)
     NEO4J_GRAPH_SHADOW_TIMEOUT_SECONDS: float = Field(default=2.0, ge=0.1, le=30.0)
     # Separate opt-ins: SQL understanding is available without Neo4j.
+    # Memory projections are disposable. Existing SQL records remain authoritative.
+    MEMORY_MULTIGRAIN_ENABLED: bool = True
+    MEMORY_TIERS_ENABLED: bool = True
+    MEMORY_RELATIVE_TIME_ENABLED: bool = True
+    MEMORY_CONTEXT_SEGMENTS_ENABLED: bool = True
+    MEMORY_RECALL_DECAY_ENABLED: bool = True
+    MEMORY_CONTINUATION_ENABLED: bool = True
+    MEMORY_HOT_DAYS: int = Field(default=7, ge=1, le=365)
+    MEMORY_COLD_DAYS: int = Field(default=90, ge=1, le=3650)
+    # M7 paid model calls require an explicit deployment-level authorization.
+    # The user-facing preference alone cannot enable billable requests.
+    SLEEP_MODEL_ENABLED: bool = False
+    MEMORY_CONSOLIDATION_ENABLED: bool = True
+    MEMORY_CONSOLIDATION_IDLE_SECONDS: int = Field(default=1800, ge=60, le=86400)
+    MEMORY_CONSOLIDATION_INTERVAL_SECONDS: int = Field(default=43200, ge=300, le=604800)
+    MEMORY_CONTEXT_IO_BUDGET_SECONDS: float = Field(default=2.5, ge=0.05, le=30)
+    MEMORY_SEMANTIC_ENABLED: bool = True
+    # Public SaaS: no external memory embedding of any user without explicit opt-in.
+    # For Beta tests set this to the numeric ID of the dedicated QA account.
+    MEMORY_SEMANTIC_ALLOWED_USER_IDS: str = ""
+    MEMORY_RETRIEVAL_TIMEOUT_SECONDS: float = Field(default=1.5, ge=0.05, le=15)
+    MEMORY_SEMANTIC_MIN_SCORE: float = Field(default=0.55, ge=0, le=1)
+    MEMORY_INDEX_POLL_SECONDS: int = Field(default=60, ge=5, le=3600)
+    MEMORY_INDEX_TIMEOUT_SECONDS: float = Field(default=20, ge=1, le=120)
+    MEMORY_INDEX_MAX_UPSERTS_PER_CYCLE: int = Field(default=32, ge=1, le=500)
+    MEMORY_INDEX_MAX_SOURCE_CHARS: int = Field(default=6000, ge=512, le=20000)
+    MEMORY_GRAPH_ON_DEMAND: bool = True
+    MEMORY_GRAPH_TIMEOUT_SECONDS: float = Field(default=0.8, ge=0.05, le=10)
+    MEMORY_DECISION_MODE: Literal["off", "shadow", "active"] = "off"
+    MEMORY_DECISION_TIMEOUT_SECONDS: float = Field(default=0.8, ge=0.05, le=10)
+    MEMORY_DECISION_MAX_CANDIDATES: int = Field(default=12, ge=1, le=30)
+    MEMORY_DECISION_MAX_CANDIDATE_CHARS: int = Field(default=1200, ge=200, le=4000)
+    MEMORY_DECISION_EXCLUDE_MAX: float = Field(default=0.1, ge=0, le=0.49)
+    MEMORY_DECISION_INCLUDE_MIN: float = Field(default=0.75, ge=0.5, le=1)
+    TYPESAFE_API_KEY: str = Field(default="", repr=False)
+    TYPESAFE_BASE_URL: str = "https://api.typesafe.ai/v1"
+    TYPESAFE_MODEL: str = "jev-latest"
+
     UNDERSTANDING_ENABLED: bool = True
     GRAPHITI_EPISODES_ENABLED: bool = False
     UNDERSTANDING_DAILY_MODEL_CALLS: int = Field(default=40, ge=1, le=500)
@@ -227,7 +276,7 @@ class Settings(BaseSettings):
         max_length=80,
     )
     COACH_INTERVENTION_EXPERIMENT_SPLIT_PERCENT: int = Field(default=50, ge=1, le=99)
-    
+
     # 服务器配置
     HOST: str = "127.0.0.1"
     PORT: int = 8000
@@ -252,6 +301,16 @@ class Settings(BaseSettings):
     # Kept empty by default: the internal Prometheus endpoint rejects every
     # request until the deployment provides a dedicated operations secret.
     OUTBOX_OPS_TOKEN: str = ""
+    # Roll out intake and consumption independently. Disabling both preserves
+    # the inbox and lets the application continue serving existing receipts.
+    EXTERNAL_CONNECTOR_INGEST_ENABLED: bool = False
+    EXTERNAL_CONNECTOR_WORKER_ENABLED: bool = False
+    EXTERNAL_CONNECTOR_USER_RATE_PER_MINUTE: int = Field(default=120, ge=1, le=10000)
+    EXTERNAL_CONNECTOR_WORKER_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0, le=60)
+    EXTERNAL_CONNECTOR_WORKER_BATCH_SIZE: int = Field(default=20, ge=1, le=100)
+    EXTERNAL_CONNECTOR_WORKER_LEASE_SECONDS: int = Field(default=30, ge=5, le=600)
+    EXTERNAL_CONNECTOR_WORKER_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)
+    EXTERNAL_CONNECTOR_WORKER_RETRY_BASE_SECONDS: int = Field(default=5, ge=1, le=300)
     # Server-side proactive Coach scan. It is safe to keep enabled because no
     # user is evaluated until that user explicitly turns on proactive Coach.
     AGENT_RUNTIME_SCHEDULER_ENABLED: bool = True
@@ -271,7 +330,10 @@ class Settings(BaseSettings):
     )
     # Obsidian vault 同步根目录白名单；生产环境必须配置后才允许 vault 同步（决策 D6）
     OBSIDIAN_VAULT_ROOT: str = ""
-    
+    CHAT_QUESTION_SETS_ENABLED: bool = False
+    OBSIDIAN_SCHEDULE_ENABLED: bool = False
+    OBSIDIAN_SCHEDULE_ROOT: str = ""
+
     # CORS
     CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000"]
 
@@ -279,6 +341,21 @@ class Settings(BaseSettings):
     SECRET_KEY: str = "change-me-in-production"
     AI_KEY_ENCRYPTION_SECRET: str = ""
     ACCESS_TOKEN_EXPIRE_HOURS: int = Field(default=168, ge=1, le=168)
+    REGISTRATION_MODE: Literal["open", "invite", "closed"] = "open"
+    ADMIN_RESET_LINK_HOURS: int = Field(default=24, ge=1, le=168)
+    ADMIN_SETUP_LINK_DAYS: int = Field(default=7, ge=1, le=30)
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = Field(default=587, ge=1, le=65535)
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = ""
+    SMTP_SECURITY: Literal["starttls", "ssl", "none"] = "starttls"
+    SMTP_TIMEOUT_SECONDS: float = Field(default=15, gt=0, le=60)
+    EMAIL_RESET_TOKEN_MINUTES: int = Field(default=30, ge=5, le=240)
+    EMAIL_VERIFY_TOKEN_HOURS: int = Field(default=48, ge=1, le=168)
+    ACCOUNT_EXPORT_RETENTION_HOURS: int = Field(default=24, ge=1, le=168)
+    ACCOUNT_EXPORT_MAX_BYTES: int = Field(default=524288000, ge=1048576, le=2147483648)
+    ACCOUNT_EXPORT_MAX_SECONDS: int = Field(default=300, ge=30, le=1800)
     AUTH_COOKIE_NAME: str = "mnemox_access_token"
     AUTH_PASSWORD_MIN_LENGTH: int = Field(default=12, ge=8, le=128)
     AUTH_ACCOUNT_MAX_FAILURES: int = Field(default=5, ge=3, le=20)
@@ -292,12 +369,17 @@ class Settings(BaseSettings):
     # App Update
     APP_VERSION: str = "1.3.0"
     SOURCE_CODE_URL: str = "https://github.com/wlohf/Maieutor"
+    AI_SETUP_GUIDE_URL: str = ""
+    AI_SETUP_GUIDE_NAME: str = ""
+    AI_SETUP_GUIDE_BASE_URL: str = ""
+    COMMUNITY_GROUP_TEXT: str = ""
+    MCP_PUBLIC_URL: str = ""
     APP_UPDATE_MANIFEST_URL: str = _DEFAULT_UPDATE_MANIFEST_URL
 
     # Local packaged app
     SERVE_FRONTEND: bool = False
     FRONTEND_DIST_DIR: str = ""
-    
+
     @model_validator(mode="after")
     def apply_opencode_defaults(self):
         if not self.OPENAI_API_KEY and self.OPENCODE_API_KEY_GGBOOM:

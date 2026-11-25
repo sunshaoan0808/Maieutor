@@ -1,4 +1,5 @@
 """日历计划路由：支持按天读写、按区间拉取（用于本周计划）。"""
+from app.utils.utc import utc_now_db
 
 from datetime import datetime, date, timedelta
 from typing import Any, List, Optional
@@ -16,6 +17,7 @@ from app.models.goal import Goal, Task
 from app.models.question import ReviewSchedule, WrongQuestion, Question
 from app.models.material import Chapter, Material
 from app.ai.factory import AIProviderFactory
+from app.i18n import language_instruction, user_locale
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.auth import get_current_user
 from app.models.user import User
@@ -219,7 +221,7 @@ async def generate_daily_plan(
     except ValueError:
         raise HTTPException(status_code=400, detail="日期格式错误，请使用 YYYY-MM-DD")
 
-    now = datetime.now()
+    now = utc_now_db()
     items = []
 
     # 1. Due ReviewSchedules — limit to most urgent
@@ -363,7 +365,7 @@ async def generate_feynman_probe(
         raise HTTPException(status_code=400, detail="请先写一段今日复盘或总结，再让 AI 进行明镜追问")
 
     max_questions = request.max_questions
-    system_prompt = """你是 启问 的“明镜追问”学习助手。
+    system_prompt = """你是启问的“明镜追问”学习助手。
 你现在不是老师，也不是总结器，而是一个认真但没有学懂的小白听众。
 你的任务：阅读用户的今日复盘，找出小白会听不懂、用户解释跳步、概念含糊或核心关系没讲清的地方，然后提出追问。
 
@@ -392,7 +394,7 @@ JSON 格式：
         provider = await AIProviderFactory.create_provider(scenario="coach", db=db, user_id=int(current_user.id))
         raw = await provider.chat(
             messages=[{"role": "user", "content": user_prompt}],
-            system_prompt=system_prompt,
+            system_prompt=system_prompt + "\n" + language_instruction(await user_locale(db, int(current_user.id))),
             temperature=0.45,
         )
         response = _coerce_probe_response(_parse_probe_payload(raw), reflection, target_date, max_questions)

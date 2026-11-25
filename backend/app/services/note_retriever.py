@@ -1,5 +1,6 @@
 """User-scoped note retrieval for goal evidence and agent previews."""
 from __future__ import annotations
+from app.utils.utc import to_utc_iso, utc_now_db
 
 import json
 import re
@@ -35,6 +36,8 @@ def _safe_tags(raw: str | None) -> list[str]:
 def _to_iso(value: Any) -> str | None:
     if value is None:
         return None
+    if isinstance(value, datetime):
+        return to_utc_iso(value)
     if hasattr(value, "isoformat"):
         return value.isoformat()
     return str(value)
@@ -82,7 +85,7 @@ def _days_since(value: Any) -> float | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return max(0.0, (datetime.now() - value).total_seconds() / 86400.0)
+        return max(0.0, (utc_now_db() - value).total_seconds() / 86400.0)
     return None
 
 
@@ -174,7 +177,7 @@ class NoteRetriever:
                 UserMemory.user_id == user_id,
                 UserMemory.status == "active",
                 UserMemory.review_status == CONFIRMED_REVIEW_STATUS,
-                or_(UserMemory.expires_at.is_(None), UserMemory.expires_at > datetime.now()),
+                or_(UserMemory.expires_at.is_(None), UserMemory.expires_at > utc_now_db()),
                 UserMemory.category == "agent_feedback",
             )
             .order_by(UserMemory.last_seen_at.desc(), UserMemory.id.desc())

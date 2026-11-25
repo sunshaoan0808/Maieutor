@@ -10,6 +10,7 @@ export interface PomodoroReminderPayload {
   taskName: string
   dueAt: number
   mode: 'focus' | 'break'
+  silent?: boolean
 }
 
 export interface CoachNotificationPayload {
@@ -24,7 +25,7 @@ export interface CoachNotificationRoutePayload {
   route: string
 }
 
-export interface MaieutorDesktopBridge {
+export interface MnemoxDesktopBridge {
   checkForUpdates?: () => Promise<DesktopUpdateState>
   getUpdateState?: () => Promise<DesktopUpdateState>
   getUpdateSettings?: () => Promise<DesktopUpdateSettings>
@@ -46,10 +47,10 @@ export interface MaieutorDesktopBridge {
 
 declare global {
   interface Window {
-    mnemoxDesktop?: MaieutorDesktopBridge
+    mnemoxDesktop?: MnemoxDesktopBridge
   }
 }
 
-export function getDesktopBridge(): MaieutorDesktopBridge | null {
+export function getDesktopBridge(): MnemoxDesktopBridge | null {
   return window.mnemoxDesktop ?? null
 }

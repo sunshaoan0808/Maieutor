@@ -7,10 +7,11 @@ import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { decideConsent, getConsentRequest, leaveFor, safeRedirectTarget } from '../../services/oauthApi'
 import { useAuthStore } from '../../stores/authStore'
 import { lifetimeLabel, scopeText } from './oauthText'
+import { trf } from '../../i18n'
 import s from './consent.module.css'
 
 /**
- * OAuth consent: an MCP client such as ChatGPT asks to connect to this Maieutor account.
+ * OAuth consent: an MCP client such as ChatGPT asks to connect to this Mnemox account.
  * Nothing is approved without an explicit click; the backend only shows the request to the
  * browser that opened the authorize URL.
  */
@@ -94,7 +95,7 @@ export function ConsentPage() {
       <>
         <header className={s.head}>
           <p className={s.kicker}>授权连接</p>
-          <h1 className={s.title} id="consent-title">{`${data.client.name} 想连接你的启问`}</h1>
+          <h1 className={s.title} id="consent-title">{trf('{0} 想连接你的启问', [data.client.name])}</h1>
           <p className={s.sub}>{`来自 ${data.client.host ?? data.client.id}`}</p>
         </header>
 

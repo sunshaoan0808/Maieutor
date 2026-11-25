@@ -8,7 +8,7 @@ import { useShell } from '../../app/shell/shellStore'
 import { routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
 import { shouldInterrupt } from '../../app/shell/globalBehaviours'
 import { markCoachNudgeShown, recordCoachNudgeFeedback, startCoachNudgeAction } from '../../services/coachApi'
-import { getNotificationUnreadCount, listNotifications } from '../../services/notificationApi'
+import { getNotificationUnreadCount, listNotifications, markNotificationRead } from '../../services/notificationApi'
 import { captureApiSession } from '../../services/sessionScope'
 import { refreshNotifications } from '../notifications/NotificationBell'
 import { syncCompanionAcrossTabs, useCompanion, type OrbPosition, type Utterance } from './companionStore'
@@ -66,6 +66,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const qc = useQueryClient()
   const { pathname } = useLocation()
   const immersive = useShell(st => st.immersive)
+  const covered = useShell(st => st.settingsOpen || st.onboardingOpen || st.conflictsOpen || st.commandOpen || st.mobileNavOpen)
   const createdAt = useAuthStore(st => st.user?.created_at)
   const { enabled, open, speech, position, setUser, setOpen, hush, setPosition, askAbout } = useCompanion()
   const vp = useViewport()
@@ -75,12 +76,22 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const drag = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null)
   const suppressClick = useRef(false)
   const hidden = !ready || !enabled || immersive || onCoachPage(pathname)
+  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
+  const canSpeak = visible && !hidden && !open && !covered
+  const expired = speech !== null && 'expiresAt' in speech && speech.expiresAt <= Date.now()
+  const prompt = canSpeak && !expired ? speech : null
+  const shown = useRef(new Set<string>())
 
   useEffect(() => {
     setUser(userId)
     return () => setUser(null)
   }, [setUser, userId])
   useEffect(() => syncCompanionAcrossTabs(), [])
+  useEffect(() => {
+    const update = () => setVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener('visibilitychange', update)
+  }, [])
   useEffect(() => { if (hidden && open) setOpen(false) }, [hidden, open, setOpen])
 
   // The same unread count the bell shows; the orb wears it as a dot.
@@ -106,30 +117,53 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
       n.kind === 'coach' && n.priority === 'high' && n.source_type === 'coach_nudge' && n.source_id
       && !useCompanion.getState().said.includes(n.source_id))
     if (!item?.source_id) return
-    const said = useCompanion.getState().say({
-      nudgeId: item.source_id, title: item.title, body: item.body, route: item.route, actionLabel: item.action_label,
-    })
-    if (said) void markCoachNudgeShown(item.source_id)
-  }, [createdAt, speakable.data])
+    useCompanion.getState().say({
+      kind: 'coach', nudgeId: item.source_id, title: item.title, body: item.body,
+      route: item.route, actionLabel: item.action_label,
+    }, userId)
+  }, [createdAt, speakable.data, userId])
 
-  // A bubble folds away by itself; the entry stays in the bell.
+  // Count a suggestion as shown only after the bubble can actually appear.
+  useEffect(() => {
+    if (prompt?.kind !== 'coach' || shown.current.has(prompt.nudgeId)) return
+    shown.current.add(prompt.nudgeId)
+    void markCoachNudgeShown(prompt.nudgeId)
+  }, [prompt])
+
+  // Hidden tabs, overlays and full-screen learning don't consume the reading time.
   const [holding, setHolding] = useState(false)
   useEffect(() => {
-    if (!speech || holding) return
-    const timer = window.setTimeout(hush, BUBBLE_MS)
+    if (canSpeak && expired) { hush(); return }
+    if (!prompt || holding) return
+    const delay = 'expiresAt' in prompt
+      ? Math.max(0, Math.min(BUBBLE_MS, prompt.expiresAt - Date.now()))
+      : BUBBLE_MS
+    const timer = window.setTimeout(hush, delay)
     return () => window.clearTimeout(timer)
-  }, [hush, holding, speech])
+  }, [canSpeak, expired, holding, hush, prompt])
 
   const start = async (u: Utterance) => {
     hush()
+    if (u.kind === 'day_completion') {
+      u.openSummary()
+      return
+    }
+    if (u.kind === 'review') {
+      navigate('/review')
+      void markNotificationRead(u.notificationId, scope)
+        .then(() => refreshNotifications(qc))
+        .catch(() => undefined)
+      return
+    }
     const started = await startCoachNudgeAction(u.nudgeId)
+    if (scope.signal.aborted) return
     refreshNotifications(qc)
     const target = safeInternalRoute(started?.nudge.route) ?? safeInternalRoute(u.route)
     if (started && target) navigate(routeWithCoachAttempt(target, started.attempt, u.nudgeId))
     else if (target) navigate(target)
     else if (!started) toast.error('暂时无法开始这条建议，请稍后再试')
   }
-  const feedback = async (u: Utterance, outcome: 'later' | 'too_disruptive') => {
+  const feedback = async (u: Extract<Utterance, { kind: 'coach' }>, outcome: 'later' | 'too_disruptive') => {
     hush()
     await recordCoachNudgeFeedback(u.nudgeId, { outcome })
     refreshNotifications(qc)
@@ -153,8 +187,8 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
     ...beside,
     top: Math.min(Math.max(16, lower ? top + box.size - panelHeight : top), Math.max(16, vp.h - panelHeight - 16)),
   }
-  const state = busy ? 'thinking' : speech ? 'speaking' : 'idle'
-  const label = speech ? '教练有话对你说' : open ? '收起和教练的聊天' : '和教练聊天'
+  const state = busy ? 'thinking' : prompt ? 'speaking' : 'idle'
+  const label = prompt ? '教练有话对你说' : open ? '收起和教练的聊天' : '和教练聊天'
 
   return (
     <>
@@ -208,7 +242,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
         </button>
       )}
 
-      {speech && !open && (
+      {prompt && (
         <aside
           className={s.bubble}
           style={bubbleStyle}
@@ -220,27 +254,23 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
           onBlur={() => setHolding(false)}
         >
           <span className={s.bubbleFrom}>教练</span>
-          <h3>{speech.title}</h3>
-          {speech.body && <p>{speech.body}</p>}
+          <h3>{prompt.title}</h3>
+          {prompt.body && <p>{prompt.body}</p>}
           <span className={s.bubbleClose}>
             <IconButton label="收起" size="sm" onClick={hush}>
               <X />
             </IconButton>
           </span>
           <div className={s.bubbleActions}>
-            <Button size="sm" variant="primary" onClick={() => void start(speech)}>
-              {speech.actionLabel || '开始'}
+            <Button size="sm" variant="primary" onClick={() => void start(prompt)}>
+              {prompt.actionLabel || (prompt.kind === 'review' ? '去复习' : '开始')}
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => void feedback(speech, 'later')}>
-              稍后
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => void feedback(speech, 'too_disruptive')}>
-              太打扰
-            </Button>
-            <span className={s.spacer} />
-            <Button size="sm" variant="soft" onClick={() => askAbout(speech.title)}>
-              问问教练
-            </Button>
+            {prompt.kind === 'coach' && <>
+              <Button size="sm" variant="ghost" onClick={() => void feedback(prompt, 'later')}>稍后</Button>
+              <Button size="sm" variant="ghost" onClick={() => void feedback(prompt, 'too_disruptive')}>太打扰</Button>
+              <span className={s.spacer} />
+              <Button size="sm" variant="soft" onClick={() => askAbout(prompt.title)}>问问教练</Button>
+            </>}
           </div>
         </aside>
       )}

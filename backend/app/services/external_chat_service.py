@@ -1,4 +1,4 @@
-"""External ChatGPT chats merged into native Maieutor chat rows by tolerant catch-up sync."""
+"""External ChatGPT chats merged into native Mnemox chat rows by tolerant catch-up sync."""
 from __future__ import annotations
 
 import hashlib
@@ -258,7 +258,7 @@ class _StoredTurn:
 async def _get_mapping_and_conversation(
     db: AsyncSession, *, user_id: int, external_session_id: str, title_seed: str,
 ) -> tuple[ExternalChatSession, ChatConversation] | None:
-    """None when the user deleted the Maieutor conversation for this chat."""
+    """None when the user deleted the Mnemox conversation for this chat."""
     await lock_user_mutation(db, user_id)
     mapping = await db.scalar(
         select(ExternalChatSession).where(

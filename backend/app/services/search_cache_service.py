@@ -1,5 +1,6 @@
 """Search cache helpers for app-layer web search."""
 from __future__ import annotations
+from app.utils.utc import utc_now_db
 
 from dataclasses import asdict, fields
 from datetime import datetime, timedelta
@@ -134,7 +135,7 @@ async def get_cached_search_results(
             .where(
                 WebSearchCache.user_id == user_id,
                 WebSearchCache.query_hash == query_hash,
-                WebSearchCache.expires_at > datetime.now(),
+                WebSearchCache.expires_at > utc_now_db(),
             )
             .order_by(WebSearchCache.created_at.desc(), WebSearchCache.id.desc())
             .limit(1)
@@ -160,7 +161,7 @@ async def store_search_results(
     if not results:
         return
     try:
-        now = datetime.now()
+        now = utc_now_db()
         query_hash = build_search_cache_hash(query, mode=mode, provider=provider, quality_key=quality_key)
         normalized_query = normalize_search_query(query)
         existing = await db.execute(

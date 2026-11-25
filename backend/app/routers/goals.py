@@ -1,20 +1,25 @@
 ﻿"""学习目标与任务路由（MVP）"""
+from app.services.user_today import user_today
+from app.i18n import t, user_locale
+from app.utils.utc import utc_today
 from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel
-from sqlalchemy import select, func, and_, delete, update
+from pydantic import BaseModel, Field
+from sqlalchemy import select, func, and_, or_, case, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models.goal import Goal, Task
+from app.models.learning_roadmap import LearningRoadmapVersion
 from app.models.pomodoro import Pomodoro
 from app.models.session import StudySession
 from app.models.material import Material, Chapter
 from app.auth import get_current_user
 from app.models.user import User
 from app.services.learning_event_service import record_learning_event
+from app.services.task_completion import complete_task
 from app.utils.pydantic_compat import provided_model_fields
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation, flush_sync_mutation, require_matching_version
 from app.utils.utc import to_utc_iso, utc_now_db
@@ -59,6 +64,8 @@ class TaskCreate(BaseModel):
     planned_date: Optional[date] = None
     chapter_id: Optional[int] = None
     parent_task_id: Optional[int] = None
+    estimated_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    date_locked: bool = False
 
 
 class TaskUpdate(BaseModel):
@@ -69,6 +76,8 @@ class TaskUpdate(BaseModel):
     chapter_id: Optional[int] = None
     parent_task_id: Optional[int] = None
     status: Optional[str] = None
+    estimated_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    date_locked: Optional[bool] = None
 
 
 def _goal_item(g: Goal, material_title: Optional[str] = None) -> dict:
@@ -98,6 +107,12 @@ def _task_item(t: Task, chapter_title: Optional[str] = None) -> dict:
         "description": t.description,
         "task_type": t.task_type,
         "planned_date": t.planned_date.isoformat() if t.planned_date else None,
+        "roadmap_version_id": t.roadmap_version_id,
+        "roadmap_node_key": t.roadmap_node_key,
+        "estimated_minutes": t.estimated_minutes,
+        "estimate_source": t.estimate_source,
+        "planner_origin": t.planner_origin,
+        "date_locked": bool(t.date_locked),
         "status": t.status,
         "completed_at": to_utc_iso(t.completed_at) if t.completed_at else None,
         "created_at": to_utc_iso(t.created_at) if t.created_at else None,
@@ -179,6 +194,14 @@ async def create_goal(
     return item
 
 
+@router.get("/tasks/{task_id:int}")
+async def get_task(task_id: int, db: AsyncSession = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    from app.services.study_session_service import owned_task
+    task = await owned_task(db, int(current_user.id), task_id)
+    return _task_item(task)
+
+
 @router.put("/tasks/{task_id}")
 async def update_task(
     task_id: int,
@@ -244,44 +267,52 @@ async def update_task(
         task.description = body.description
     if body.task_type is not None:
         task.task_type = body.task_type
-    if body.planned_date is not None:
+    if "planned_date" in fields_set:
+        if task.planner_origin == "roadmap" and body.planned_date != task.planned_date:
+            task.date_locked = True
         task.planned_date = body.planned_date
-    if body.status is not None:
-        previous_status = task.status
+    if "estimated_minutes" in fields_set:
+        task.estimated_minutes = body.estimated_minutes
+        task.estimate_source = "user" if body.estimated_minutes is not None else None
+    if body.date_locked is not None:
+        task.date_locked = bool(body.date_locked)
+    if body.status is not None and body.status != "completed":
         task.status = body.status
-        if body.status == "completed":
-            task.completed_at = task.completed_at or utc_now_db()
-        else:
-            task.completed_at = None
+        task.completed_at = None
 
-    for field in ("description", "task_type", "planned_date", "chapter_id"):
+    for field in ("description", "task_type", "chapter_id"):
         if field in fields_set and getattr(body, field) is None:
             setattr(task, field, None)
-    await flush_sync_mutation(db)
-    await db.refresh(task)
-    if body.status == "completed" and previous_status != "completed":
-        await record_learning_event(
-            db,
-            int(current_user.id),
-            "task.completed",
-            source="goals_router",
-            payload={"title": task.title, "planned_date": task.planned_date.isoformat() if task.planned_date else None},
-            goal_id=int(task.goal_id),
-            task_id=int(task.id),
-            dedupe_key=f"task.completed:{task.id}:{task.completed_at.date().isoformat() if task.completed_at else date.today().isoformat()}",
+    if body.status == "completed":
+        completion = await complete_task(
+            db, int(current_user.id), task, source="goals_router",
         )
+        # A status that was already completed can still carry title/date edits.
+        # Flush first: async refresh must not discard those pending mutations.
+        await flush_sync_mutation(db)
+        await db.refresh(task)
+        item = _task_item(task)
+        item["day_progress"] = {
+            "done": completion.day_done, "total": completion.day_total,
+            "all_done_now": completion.day_all_done_now,
+        }
+        if not completion.newly_completed:
+            await record_learning_event(
+                db, int(current_user.id), "task.updated", source="goals_router",
+                payload={"title": task.title, "status": task.status},
+                goal_id=int(task.goal_id), task_id=int(task.id),
+                dedupe_key=f"task.updated:{task.id}:{utc_now_db().strftime('%Y%m%d%H%M%S')}",
+            )
     else:
+        await flush_sync_mutation(db)
+        await db.refresh(task)
         await record_learning_event(
-            db,
-            int(current_user.id),
-            "task.updated",
-            source="goals_router",
+            db, int(current_user.id), "task.updated", source="goals_router",
             payload={"title": task.title, "status": task.status},
-            goal_id=int(task.goal_id),
-            task_id=int(task.id),
-            dedupe_key=f"task.updated:{task.id}:{datetime.now().strftime('%Y%m%d%H%M%S')}",
+            goal_id=int(task.goal_id), task_id=int(task.id),
+            dedupe_key=f"task.updated:{task.id}:{utc_now_db().strftime('%Y%m%d%H%M%S')}",
         )
-    item = _task_item(task)
+        item = _task_item(task)
     await complete_idempotent_operation(db, operation, item)
     return item
 
@@ -339,16 +370,51 @@ async def list_daily_tasks(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Only return tasks whose parent goal belongs to the current user
-    result = await db.execute(
-        select(Task)
-        .join(Goal, Task.goal_id == Goal.id)
-        .where(Task.planned_date == day, Goal.user_id == current_user.id)
+    # A date is a plan, NOT a completion signal. Unfinished tasks from the
+    # current confirmed adaptive roadmap stay visible on subsequent days.
+    # Keep their original planned_date intact; only an explicit/authorized
+    # adaptive-plan confirmation is allowed to persist a date change.
+    #
+    # Legacy/manual overdue tasks remain visible in Goals, but are not
+    # automatically merged into Today's learning queue (a learner may have
+    # dozens of old, deliberately unscheduled backlog tasks).
+    carryover = and_(
+        Task.planned_date < day,
+        Task.status.in_(("pending", "in_progress")),
+        Task.planner_origin == "roadmap",
+        Task.roadmap_version_id == LearningRoadmapVersion.id,
+        LearningRoadmapVersion.status == "active",
+        LearningRoadmapVersion.user_id == current_user.id,
+        LearningRoadmapVersion.goal_id == Goal.id,
+        Goal.status == "active",
     )
-    tasks = result.scalars().all()
+    # Remediation is a small supplementary queue, not an ever-growing daily
+    # backlog. Show at most two unfinished items, prioritizing old ones before
+    # the new day's items. Do not rewrite missed due dates or erase tasks.
+    remediation_carryover = and_(
+        Task.planned_date < day, Task.status.in_(("pending", "in_progress")),
+        Task.planner_origin == "remediation", Goal.status == "active",
+    )
+    result = await db.execute(
+        select(Task, Goal.material_id)
+        .join(Goal, Task.goal_id == Goal.id)
+        .outerjoin(LearningRoadmapVersion, Task.roadmap_version_id == LearningRoadmapVersion.id)
+        .where(Goal.user_id == current_user.id,
+               or_(Task.planned_date == day, carryover, remediation_carryover))
+        .order_by(case((or_(carryover, remediation_carryover), 0), else_=1),
+                  Task.planned_date.asc(), Task.id.asc())
+    )
+    tasks_and_materials = []
+    active_remediation_count = 0
+    for task, material_id in result.all():
+        if task.planner_origin == "remediation" and task.status in ("pending", "in_progress"):
+            if active_remediation_count >= 2:
+                continue
+            active_remediation_count += 1
+        tasks_and_materials.append((task, material_id))
 
-    # Batch load chapter titles to avoid N+1
-    chapter_ids = {t.chapter_id for t in tasks if t.chapter_id}
+    # Batch load owner-scoped chapters with material IDs (no N+1).
+    chapter_ids = {task.chapter_id for task, _ in tasks_and_materials if task.chapter_id}
     chapter_map = {}
     if chapter_ids:
         ch_result = await db.execute(
@@ -356,12 +422,17 @@ async def list_daily_tasks(
             .join(Material, Chapter.material_id == Material.id)
             .where(Chapter.id.in_(chapter_ids), Material.user_id == current_user.id)
         )
-        chapter_map = {c.id: c.title for c in ch_result.scalars().all()}
+        chapter_map = {chapter.id: chapter for chapter in ch_result.scalars().all()}
 
     out = []
-    for t in tasks:
-        chapter_title = chapter_map.get(t.chapter_id) if t.chapter_id else None
-        out.append(_task_item(t, chapter_title))
+    for task, goal_material_id in tasks_and_materials:
+        chapter = chapter_map.get(task.chapter_id) if task.chapter_id else None
+        out.append({
+            **_task_item(task, chapter.title if chapter else None),
+            "material_id": chapter.material_id if chapter else goal_material_id,
+            # Presentation-only annotation; does not change the task's date.
+            "is_carryover": bool(task.planned_date and task.planned_date < day),
+        })
     return out
 
 
@@ -417,7 +488,7 @@ async def update_goal(
         payload={"title": goal.title, "status": goal.status, "deadline": goal.deadline.isoformat() if goal.deadline else None},
         material_id=goal.material_id,
         goal_id=int(goal.id),
-        dedupe_key=f"goal.updated:{goal.id}:{datetime.now().strftime('%Y%m%d%H%M%S')}",
+        dedupe_key=f"goal.updated:{goal.id}:{utc_now_db().strftime('%Y%m%d%H%M%S')}",
     )
     item = _goal_item(goal)
     await complete_idempotent_operation(db, operation, item)
@@ -544,6 +615,9 @@ async def create_goal_task(
         description=body.description,
         task_type=body.task_type,
         planned_date=body.planned_date,
+        estimated_minutes=body.estimated_minutes,
+        estimate_source="user" if body.estimated_minutes is not None else None,
+        date_locked=bool(body.date_locked),
         status="pending",
     )
     db.add(task)
@@ -580,7 +654,7 @@ async def get_goal_time_summary(
     tasks = list(task_result.scalars().all())
     task_map = {t.id: t for t in tasks}
 
-    now = datetime.now()
+    now = utc_now_db()
     period = (range or "all").strip().lower()
     if period not in {"all", "week", "month"}:
         raise HTTPException(status_code=400, detail="range 仅支持 all/week/month")
@@ -667,36 +741,24 @@ async def create_goal_plan(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """设定学习计划并生成本周任务"""
-    # Verify goal ownership
-    goal_result = await db.execute(select(Goal).where(Goal.id == goal_id, Goal.user_id == current_user.id))
-    goal = goal_result.scalar_one_or_none()
-    if not goal:
-        raise HTTPException(status_code=404, detail="目标不存在")
-    
-    # Validate chapter if provided
-    if body.current_chapter_id:
+    """D1: no bulk task or Goal writes before a reviewed proposal."""
+    if not 1 <= body.total_days <= 365 or not 1 <= body.study_days_per_week <= 7:
+        raise HTTPException(status_code=422, detail='计划参数无效')
+    # Legacy callers can still send a selected starting chapter: never
+    # accept a foreign chapter merely because planning is now draft-only.
+    if body.current_chapter_id is not None:
         await _ensure_user_chapter(db, body.current_chapter_id, int(current_user.id))
-    
-    # Update goal with plan settings
-    from datetime import date
-    today = date.today()
-    goal.plan_total_days = body.total_days
-    goal.plan_current_chapter_id = body.current_chapter_id
-    goal.plan_study_days_per_week = body.study_days_per_week
-    goal.plan_start_date = today
-    goal.plan_last_generated_week = today
-    
-    await db.flush()
-    
-    # Generate this week's tasks
-    tasks = await _generate_weekly_tasks(goal, db, today)
-    
+    from app.services.study_plan_proposals import create_goal_plan_proposal
+    status, proposal, result = await create_goal_plan_proposal(
+        db, int(current_user.id), goal_id,
+    )
     return {
-        "goal_id": goal.id,
-        "plan_set": True,
-        "generated_tasks": len(tasks),
-        "tasks": tasks,
+        'goal_id': goal_id,
+        'status': status,
+        'generated_tasks': 0,
+        'proposal': {'id': int(proposal.id), 'status': proposal.status}
+                    if proposal else None,
+        'next_task': result.get('next_task') if result else None,
     }
 
 
@@ -707,26 +769,44 @@ async def generate_next_week_tasks(
     current_user: User = Depends(get_current_user),
 ):
     """生成下周任务"""
+    # Lock *before* the first SELECT to avoid a read-snapshot upgrade race
+    # on concurrent SQLite requests to the same account.
+    from app.utils.mutation_lock import lock_user_mutation
+    await lock_user_mutation(db, int(current_user.id))
     goal_result = await db.execute(select(Goal).where(Goal.id == goal_id, Goal.user_id == current_user.id))
     goal = goal_result.scalar_one_or_none()
     if not goal:
         raise HTTPException(status_code=404, detail="目标不存在")
-    
+
+    from app.services.learning_availability_service import adaptive_planning_enabled
+    if await adaptive_planning_enabled(db, int(current_user.id), int(goal_id)):
+        raise HTTPException(status_code=409, detail={
+            "code": "ADAPTIVE_PLANNER_OWNS_GOAL",
+            "message": "该目标已启用自适应日程，旧的下周计划器不能再创建任务。",
+        })
+
     if not goal.plan_start_date:
         raise HTTPException(status_code=400, detail="请先设定学习计划")
-    
+
     # Calculate next week start
     from datetime import timedelta
-    today = date.today()
+    today = await user_today(db, int(current_user.id))
     next_monday = today + timedelta(days=(7 - today.weekday()))
-    
+    if goal.plan_last_generated_week == next_monday:
+        return {
+            "goal_id": goal.id,
+            "week_start": str(next_monday),
+            "generated_tasks": 0,
+            "tasks": [],
+        }
+
     # Update last generated week
     goal.plan_last_generated_week = next_monday
     await db.flush()
-    
+
     # Generate next week's tasks
     tasks = await _generate_weekly_tasks(goal, db, next_monday)
-    
+
     return {
         "goal_id": goal.id,
         "week_start": str(next_monday),
@@ -736,80 +816,73 @@ async def generate_next_week_tasks(
 
 
 async def _generate_weekly_tasks(goal: Goal, db: AsyncSession, week_start: date) -> list:
-    """根据学习计划生成一周的任务"""
-    from datetime import timedelta
-    
+    """Next confirmed-plan week: whole-goal dedupe and learner weekdays.
+
+    A chapter can only have one task in this goal, irrespective of which
+    earlier week contains it. Never invent weekend work for a weekday plan.
+    """
     if not goal.material_id:
         return []
-    
-    # Get all chapters for this material
-    ch_result = await db.execute(
-        select(Chapter)
-        .where(Chapter.material_id == goal.material_id)
-        .order_by(Chapter.order_index)
-    )
-    chapters = ch_result.scalars().all()
-    
+    chapters = (await db.scalars(select(Chapter).where(
+        Chapter.material_id == goal.material_id,
+    ).order_by(Chapter.order_index, Chapter.id))).all()
     if not chapters:
         return []
-    
-    # Find current chapter index
-    current_idx = 0
+    existing = set((await db.scalars(select(Task.chapter_id).where(
+        Task.goal_id == goal.id, Task.chapter_id.is_not(None),
+    ))).all())
+    first = 0
     if goal.plan_current_chapter_id:
-        for i, ch in enumerate(chapters):
-            if ch.id == goal.plan_current_chapter_id:
-                current_idx = i
-                break
-    
-    # Calculate how many chapters to cover this week
-    study_days = goal.plan_study_days_per_week or 5
-    chapters_this_week = chapters[current_idx:current_idx + study_days]
-    
-    # Get existing tasks for this week to avoid duplicates
-    week_end = week_start + timedelta(days=6)
-    existing_result = await db.execute(
-        select(Task).where(
-            Task.goal_id == goal.id,
-            Task.planned_date >= week_start,
-            Task.planned_date <= week_end,
-        )
-    )
-    existing_chapter_ids = {t.chapter_id for t in existing_result.scalars().all() if t.chapter_id}
-    
-    # Generate tasks for this week
+        first = next((idx for idx, ch in enumerate(chapters)
+                      if ch.id == goal.plan_current_chapter_id), 0)
+    remaining = [ch for ch in chapters[first:] if ch.id not in existing]
+    if not remaining:
+        return []
+    raw_days = (goal.plan_weekdays or '').split(',')
+    try:
+        weekdays = sorted({int(day) for day in raw_days if day.strip()})
+    except ValueError:
+        weekdays = []
+    if not weekdays or any(day < 0 or day > 6 for day in weekdays):
+        weekdays = list(range(min(7, max(1, goal.plan_study_days_per_week or 5))))
+    per_session = min(3, max(1, int(goal.plan_per_session or 1)))
+    locale = await user_locale(db, int(goal.user_id))
+    from datetime import timedelta
     tasks = []
-    day_offset = 0
-    for ch in chapters_this_week:
-        if ch.id in existing_chapter_ids:
+    covered = iter(remaining)
+    for offset in range(7):
+        planned = week_start + timedelta(days=offset)
+        if planned.weekday() not in weekdays:
             continue
-        
-        # Skip weekends (assuming Monday=0, Sunday=6)
-        while (week_start + timedelta(days=day_offset)).weekday() >= 5:
-            day_offset += 1
-        
-        planned_date = week_start + timedelta(days=day_offset)
-        task = Task(
-            goal_id=goal.id,
-            chapter_id=ch.id,
-            title=f"学习：{ch.title}",
-            description=f"学习章节「{ch.title}」",
-            task_type="learn",
-            status="pending",
-            planned_date=planned_date,
-        )
-        db.add(task)
-        tasks.append({
-            "title": task.title,
-            "chapter_id": ch.id,
-            "planned_date": str(planned_date),
-        })
-        day_offset += 1
-    
+        for _ in range(per_session):
+            chapter = next(covered, None)
+            if chapter is None:
+                break
+            db.add(Task(
+                goal_id=goal.id, chapter_id=chapter.id,
+                title=t('学习：{chapter}', locale, chapter=chapter.title),
+                description=t('学习章节「{chapter}」', locale, chapter=chapter.title),
+                task_type='learn', status='pending', planned_date=planned,
+            ))
+            tasks.append({
+                'title': t('学习：{chapter}', locale, chapter=chapter.title),
+                'chapter_id': chapter.id, 'planned_date': str(planned),
+            })
+        if len(tasks) == len(remaining):
+            break
     if tasks:
+        goal.plan_current_chapter_id = tasks[-1]['chapter_id']
         await db.flush()
-        # Update current chapter to the last one generated
-        if chapters_this_week:
-            goal.plan_current_chapter_id = chapters_this_week[-1].id
-            await db.flush()
-    
+        # Maintain canonical history used by Today and Coach.
+        for row in (await db.scalars(select(Task).where(
+            Task.goal_id == goal.id,
+            Task.chapter_id.in_([t['chapter_id'] for t in tasks]),
+        ))).all():
+            await record_learning_event(
+                db, int(goal.user_id), 'task.created', source='goals_router',
+                payload={'title': row.title,
+                         'planned_date': row.planned_date.isoformat() if row.planned_date else None},
+                chapter_id=row.chapter_id, goal_id=int(goal.id), task_id=int(row.id),
+                dedupe_key=f'task.created:{row.id}',
+            )
     return tasks

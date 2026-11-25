@@ -115,8 +115,8 @@ def focus_evidence(
     canonical = {
         "id": row.id, "user_id": row.user_id, "origin": origin,
         "time_basis": row.time_basis,
-        "started_at": started.isoformat() if started else None,
-        "ended_at": ended.isoformat() if ended else None,
+        "started_at": to_utc_iso(started) if started else None,
+        "ended_at": to_utc_iso(ended) if ended else None,
         "planned": planned, "actual": actual, "recorded": reported,
         "completed": bool(row.completed), "stop_reason": row.stop_reason,
         "note": row.note, "task_name": row.task_name, "task_id": task.id if task else None,
@@ -184,7 +184,7 @@ async def read_focus_evidence(
     ).limit(1))
     records = [focus_evidence(
         p, task=t, session_id=s, time_zone=time_zone, now=now,
-        legacy_demo=bool(seeded and p.record_origin == "legacy" and p.note == "Demo 专注记录"),
+        legacy_demo=bool(seeded and p.record_origin == "legacy" and p.note in ("Demo 专注记录", "Demo focus session")),
     ) for p, t, s in rows[:MAX_FOCUS_RECORDS]]
     return records, len(rows) > MAX_FOCUS_RECORDS
 

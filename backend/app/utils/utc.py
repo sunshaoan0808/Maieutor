@@ -1,6 +1,6 @@
 """Canonical UTC conversion helpers.
 
-Maieutor currently stores database timestamps as *naive UTC* for SQLite and
+Mnemox currently stores database timestamps as *naive UTC* for SQLite and
 PostgreSQL compatibility.  Naive inputs to this module are therefore always
 interpreted as UTC, never as the host machine's local time.  API/log
 boundaries should use RFC 3339 strings ending in ``Z``.
@@ -8,6 +8,9 @@ boundaries should use RFC 3339 strings ending in ``Z``.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from typing import Annotated
+
+from pydantic import PlainSerializer
 
 
 UTC = timezone.utc
@@ -45,6 +48,9 @@ def to_utc_iso(value: datetime) -> str:
     """Serialize a datetime as RFC 3339 UTC with one unambiguous ``Z``."""
 
     return to_utc(value).isoformat().replace("+00:00", "Z")
+
+
+UtcDateTime = Annotated[datetime, PlainSerializer(to_utc_iso, return_type=str, when_used="json")]
 
 
 def utc_now_iso() -> str:

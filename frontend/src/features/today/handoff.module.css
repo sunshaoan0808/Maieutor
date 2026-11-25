@@ -1,0 +1,17 @@
+.entry { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .45rem; }
+.body, .form, .saved { display: grid; gap: .75rem; min-width: 0; }
+.body p, .saved h3, .saved ul, .references ul { margin: 0; }
+.body, .saved { overflow-wrap: anywhere; }
+.form label, .select { display: grid; gap: .3rem; font: inherit; font-weight: 600; min-width: 0; }
+.form input, .form textarea, .select select { font: inherit; font-weight: 400; box-sizing: border-box;
+  width: 100%; min-width: 0; padding: .5rem .65rem; color: var(--mx-text); background: var(--mx-surface);
+  border: 1px solid var(--mx-border); border-radius: var(--mx-r-md, 8px); }
+.form textarea { resize: vertical; }
+.form :is(input, textarea):focus-visible, .select select:focus-visible, .references summary:focus-visible {
+  outline: 2px solid var(--mx-ink); outline-offset: 1px; }
+.pair { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .7rem; }
+.meta, .references { color: var(--mx-text-2); font-size: .84rem; line-height: 1.55; }
+.references summary { cursor: pointer; padding-block: .25rem; }
+.saved ul, .references ul { padding-inline-start: 1.35rem; }
+.body [role=alert] { color: var(--mx-danger); }
+@media (max-width: 520px) { .pair { grid-template-columns: minmax(0,1fr); } .entry button, .select select { min-height: 44px; } }

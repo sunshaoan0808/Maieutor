@@ -10,6 +10,7 @@ function normalizeReminder(payload: PomodoroReminderPayload): PomodoroReminderPa
     taskName,
     dueAt,
     mode: payload.mode === 'break' ? 'break' : 'focus',
+    ...(typeof payload.silent === 'boolean' ? { silent: payload.silent } : {}),
   }
 }
 

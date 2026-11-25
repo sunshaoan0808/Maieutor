@@ -1,5 +1,7 @@
 """B/I: signed-user throttling and device-scoped session revocation."""
 import unittest
+import tempfile
+from pathlib import Path
 from secrets import token_urlsafe
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -75,21 +77,64 @@ class RateLimitBehaviorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PublicConfigTests(unittest.IsolatedAsyncioTestCase):
-    async def test_agpl_source_link_is_public_and_can_be_disabled(self):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app),
-                                     base_url="http://test") as client:
-            with patch.object(settings, "SOURCE_CODE_URL", "https://github.com/wlohf/Maieutor"):
-                shown = await client.get("/api/system/public-config")
-            with patch.object(settings, "SOURCE_CODE_URL", ""):
-                hidden = await client.get("/api/system/public-config")
-        self.assertEqual(shown.status_code, 200, shown.text)
-        self.assertEqual(shown.json(), {
-            "app_name": "启问",
-            "source_code_url": "https://github.com/wlohf/Maieutor",
-            "license": "AGPL-3.0-only",
-        })
-        self.assertEqual(hidden.status_code, 200, hidden.text)
-        self.assertEqual(hidden.json()["source_code_url"], "")
+    async def asyncSetUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.engine = create_async_engine(
+            f"sqlite+aiosqlite:///{Path(self.tmpdir.name) / 'public.sqlite3'}"
+        )
+        async with self.engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        self.sessionmaker = async_sessionmaker(self.engine, expire_on_commit=False)
+        sessions = self.sessionmaker
+
+        async def override_db():
+            async with sessions() as db:
+                try:
+                    yield db
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+        api_app.dependency_overrides[get_db] = override_db
+
+    async def asyncTearDown(self):
+        api_app.dependency_overrides.pop(get_db, None)
+        await self.engine.dispose()
+        self.tmpdir.cleanup()
+
+    async def test_mit_source_link_is_public_and_can_be_disabled(self):
+        with patch.object(settings, "REGISTRATION_MODE", "open"):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app),
+                                         base_url="http://test") as client:
+                with patch.object(settings, "SOURCE_CODE_URL", "https://github.com/wlohf/Maieutor"):
+                    shown = await client.get("/api/system/public-config")
+                with patch.object(settings, "SOURCE_CODE_URL", ""):
+                    hidden = await client.get("/api/system/public-config")
+            self.assertEqual(shown.status_code, 200, shown.text)
+            self.assertEqual(shown.json(), {
+                "app_name": "启问",
+                "source_code_url": "https://github.com/wlohf/Maieutor",
+                "license": "MIT",
+                "ai_setup_guide_url": "",
+                "ai_setup_guide_name": "",
+                "ai_setup_guide_base_url": "",
+                "community_group_text": "",
+                "mcp_public_url": "",
+                "registration_mode": "open",
+                "email_enabled": False,
+                "email_reset_minutes": 30,
+                "first_user": True,
+            })
+            self.assertEqual(hidden.status_code, 200, hidden.text)
+            self.assertEqual(hidden.json()["source_code_url"], "")
+            with patch.object(settings, "AI_SETUP_GUIDE_URL", "https://example.com/guide"), \
+                 patch.object(settings, "AI_SETUP_GUIDE_NAME", "示例供应商"):
+                from app.routers.system import public_config
+                async with self.sessionmaker() as db:
+                    public = await public_config(db=db)
+            self.assertEqual(public.ai_setup_guide_url, "https://example.com/guide")
+            self.assertEqual(public.ai_setup_guide_name, "示例供应商")
 
 
 class LogoutScopeTests(unittest.IsolatedAsyncioTestCase):

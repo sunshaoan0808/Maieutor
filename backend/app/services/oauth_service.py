@@ -22,10 +22,12 @@ from app.utils.utc import to_utc_iso, utc_now_db
 
 SCOPE_READ = "mnemox.read"
 SCOPE_SYNC = "mnemox.sync"
-SUPPORTED_SCOPES = (SCOPE_READ, SCOPE_SYNC)
+SCOPE_WRITE = "mnemox.write"
+SUPPORTED_SCOPES = (SCOPE_READ, SCOPE_SYNC, SCOPE_WRITE)
 SCOPE_DESCRIPTIONS = {
     SCOPE_READ: "读取你的学习资料、笔记、记忆和学习状态",
-    SCOPE_SYNC: "把 ChatGPT 聊天同步到 启问，并按你的设置沉淀为待确认的学习记忆",
+    SCOPE_SYNC: "把 ChatGPT 聊天同步到启问，并按你的设置沉淀为待确认的学习记忆",
+    SCOPE_WRITE: "写入 Anki 记忆卡、真实错题及待确认学习路线草案",
 }
 LIFETIME_DAYS_OPTIONS = (7, 30, 90)
 DEFAULT_LIFETIME_DAYS = 30
@@ -100,9 +102,9 @@ def canonical_resource(value: str) -> str:
 
 
 def granted_scopes(requested: str | None) -> tuple[str, ...]:
-    """All supported scopes when none are named; names Maieutor does not know (offline_access, ...) are ignored."""
+    """Legacy read/sync default; importing learning data requires explicit write consent."""
     if requested is None or not requested.strip():
-        return SUPPORTED_SCOPES
+        return (SCOPE_READ, SCOPE_SYNC)
     names = set(requested.split())
     return tuple(scope for scope in SUPPORTED_SCOPES if scope in names)
 

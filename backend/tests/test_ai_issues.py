@@ -1,0 +1,229 @@
+"""Offline API and scheduler verification over an isolated SQLite database."""
+import asyncio
+from datetime import timedelta
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import models  # noqa: F401
+from app.auth import create_access_token
+from app.config import settings
+from app.database import Base, get_db
+from app.models.ai_issue import AIIssue
+from app.models.chat import ChatConversation, ChatMessage
+from app.models.memory import ConversationSummary
+from app.models.notification import UserNotification
+from app.models.user import User
+from app.routers.ai_issues import router
+from app.services.ai_issue_service import retry_limit
+from app.services.coach_idle_digest_worker import run_digest_job, run_idle_digest_iteration
+from app.utils.utc import utc_now_db
+
+DIGEST = "app.services.conversation_digest_service.run_conversation_digest"
+
+
+@pytest_asyncio.fixture
+async def state(tmp_path):
+    url = f"sqlite+aiosqlite:///{tmp_path / 'issues.db'}"
+    engine = create_async_engine(url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    now = utc_now_db()
+    async with factory() as db:
+        for name in ("one", "two"):
+            db.add(User(username=name, email=f"{name}@example.test", hashed_password="mock"))
+        await db.flush()
+        for owner in (1, 1, 2):
+            conv = ChatConversation(user_id=owner, title="synthetic", updated_at=now - timedelta(hours=1))
+            db.add(conv)
+            await db.flush()
+            db.add(ChatMessage(conversation_id=conv.id, role="user", status="completed", content="offline"))
+        await db.commit()
+    yield factory, now, url
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def api(state):
+    factory, _, _ = state
+
+    async def isolated_db():
+        async with factory() as db:
+            yield db
+            await db.commit()
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/ai/issues")
+    app.dependency_overrides[get_db] = isolated_db
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        yield client
+
+
+def auth(owner):
+    return {"Authorization": f"Bearer {create_access_token({'sub': str(owner)})}"}
+
+
+async def finish_digest(db, user_id, conversation_id, **_):
+    cursor = await db.scalar(select(ChatMessage.id).where(ChatMessage.conversation_id == conversation_id))
+    db.add(ConversationSummary(user_id=user_id, conversation_id=conversation_id, digest_until_message_id=cursor,
+                               summary="Offline summary"))
+    return {"status": "digested"}
+
+
+@pytest.mark.asyncio
+async def test_owner_pause_dismissal_fairness_api_and_manual_success(state, api, monkeypatch, caplog):
+    factory, now, _ = state
+    calls = []
+    secret = "raw-prompt-and-credential"
+
+    async def fail_owner_one(db, owner, conversation_id, *, on_provider, **kwargs):
+        calls.append((owner, conversation_id))
+        on_provider("gateway")
+        if owner == 1:
+            raise ValueError(f"<html>{secret} API Key 未配置 https://upstream.test/path?secret=x</html>")
+        return await finish_digest(db, owner, conversation_id, **kwargs)
+
+    monkeypatch.setattr("app.services.ai_issue_service.settings.COACH_IDLE_DIGEST_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(DIGEST, fail_owner_one)
+    base = "/api/ai/issues"
+    assert (await api.get(base)).status_code == 401
+    assert await run_idle_digest_iteration(factory, now=now, limit=1) == {"attempted": 1, "digested": 0, "failed": 1}
+    page = (await api.get(base, headers=auth(1))).json()
+    issue, = page["items"]
+    assert page["retry_limit"] == 3
+    assert set(issue) == {
+        "id", "operation", "title", "code", "message", "action", "status", "attempts", "max_attempts",
+        "retryable", "next_retry_at", "upstream_status", "provider_name", "created_at", "updated_at",
+    }
+    assert issue["status"] == "paused" and issue["attempts"] == 1 and not issue["retryable"]
+    assert issue["operation"] == "conversation_digest" and issue["code"] == "api_key_missing"
+    assert issue["next_retry_at"] is None and issue["provider_name"] == "gateway"
+    assert issue["created_at"].endswith("Z") and issue["updated_at"].endswith("Z")
+    assert secret not in str(page) and secret not in caplog.text and "upstream.test" not in str(page)
+    item = f"{base}/{issue['id']}"
+    assert (await api.get(base, headers=auth(2))).json()["items"] == []
+    assert (await api.post(f"{item}/retry", headers=auth(2))).status_code == 404
+    assert (await api.delete(item, headers=auth(2))).status_code == 404
+    assert (await api.delete(item, headers=auth(1))).json() == {"ok": True}
+    assert (await api.get(base, headers=auth(1))).json()["items"] == []
+
+    assert (await run_idle_digest_iteration(factory, now=now + timedelta(hours=1), limit=1))["digested"] == 1
+    assert await run_digest_job(factory, 1, 1, force=True, now=now + timedelta(hours=1)) == "skipped"
+    assert await run_digest_job(factory, 1, 2, force=True, now=now + timedelta(hours=1)) == "skipped"
+    assert calls == [(1, 1), (2, 3)]
+    async with factory() as db:
+        notice, = (await db.scalars(select(UserNotification))).all()
+        assert notice.user_id == 1 and notice.source_type == "ai_issue" and notice.read_at is not None
+        assert secret not in notice.body
+
+    assert (await api.post(f"{item}/retry", headers=auth(1))).json() == {"ok": True}
+    assert (await api.post(f"{item}/retry", headers=auth(1))).json() == {"ok": True}
+    scheduled, = (await api.get(base, headers=auth(1))).json()["items"]
+    assert scheduled["status"] == "retrying" and scheduled["attempts"] == 0
+    await run_idle_digest_iteration(factory, now=now + timedelta(hours=1), limit=1, retry_only=True)
+    async with factory() as db:
+        notice, = (await db.scalars(select(UserNotification))).all()
+        assert notice.read_at is None
+
+    assert (await api.post(f"{item}/retry", headers=auth(1))).json() == {"ok": True}
+    monkeypatch.setattr(DIGEST, finish_digest)
+    assert (await run_idle_digest_iteration(factory, now=now + timedelta(hours=1), retry_only=True))["digested"] == 1
+    assert (await api.get(base, headers=auth(1))).json()["items"] == []
+    async with factory() as db:
+        notice, = (await db.scalars(select(UserNotification))).all()
+        assert notice.read_at is not None
+    assert (await run_idle_digest_iteration(factory, now=now + timedelta(hours=1)))["digested"] == 1
+
+
+@pytest.mark.asyncio
+async def test_transient_budget_delay_and_notice_threshold(state, api, monkeypatch):
+    factory, now, _ = state
+    monkeypatch.setattr(settings, "COACH_IDLE_DIGEST_MAX_ATTEMPTS", 999)
+    assert retry_limit() == 10 and retry_limit(0) == 1
+    calls = 0
+
+    async def timeout(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("private request body")
+
+    monkeypatch.setattr(DIGEST, timeout)
+    for count in range(1, 11):
+        assert await run_digest_job(factory, 1, 1, force=True, now=now) == "failed"
+        page = (await api.get("/api/ai/issues", headers=auth(1))).json()
+        issue, = page["items"]
+        assert page["retry_limit"] == issue["max_attempts"] == 10
+        assert issue["attempts"] == count and issue["retryable"]
+        assert issue["code"] == "provider_timeout"
+        if count < 10:
+            assert issue["status"] == "retrying"
+            assert await run_digest_job(factory, 1, 1, force=True, now=now) == "skipped"
+            now += timedelta(minutes=2 ** (count - 1))
+        else:
+            assert issue["status"] == "paused" and issue["next_retry_at"] is None
+    assert await run_digest_job(factory, 1, 1, force=True, now=now + timedelta(days=1)) == "skipped"
+    assert calls == 10
+    async with factory() as db:
+        notice, = (await db.scalars(select(UserNotification))).all()
+        assert "自动重试次数已用完" in notice.body and "private request body" not in notice.body
+
+
+@pytest.mark.asyncio
+async def test_default_budget_and_crashed_reservation_survive_new_engine(state, monkeypatch):
+    factory, now, url = state
+    monkeypatch.setattr(settings, "COACH_IDLE_DIGEST_MAX_ATTEMPTS", 3)
+    started = asyncio.Event()
+
+    async def interrupted(*args, **kwargs):
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(DIGEST, interrupted)
+    task = asyncio.create_task(run_digest_job(factory, 1, 1, force=True, now=now))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    assert await run_digest_job(factory, 1, 1, force=True, now=now) == "skipped"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    engine = create_async_engine(url)
+    try:
+        restarted = async_sessionmaker(engine, expire_on_commit=False)
+        assert (await run_idle_digest_iteration(restarted, now=now, retry_only=True))["attempted"] == 0
+        now += timedelta(minutes=3)
+        assert (await run_idle_digest_iteration(restarted, now=now, retry_only=True))["attempted"] == 0
+        async with restarted() as db:
+            issue, = (await db.scalars(select(AIIssue))).all()
+            assert issue.attempts == 1 and issue.status == "retrying" and issue.code == "digest_interrupted"
+
+        async def transient(*args, **kwargs):
+            raise ConnectionError("offline")
+
+        monkeypatch.setattr(DIGEST, transient)
+        assert await run_digest_job(restarted, 1, 1, force=True, now=now + timedelta(minutes=1)) == "failed"
+        assert await run_digest_job(restarted, 1, 1, force=True, now=now + timedelta(minutes=3)) == "failed"
+        assert await run_digest_job(restarted, 1, 1, force=True, now=now + timedelta(days=1)) == "skipped"
+        async with restarted() as db:
+            issue, = (await db.scalars(select(AIIssue))).all()
+            assert issue.attempts == 3 and issue.status == "paused"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_missing_provider_bound_to_owner_and_new_chat_does_not_bypass(state):
+    factory, now, _ = state
+    assert await run_digest_job(factory, 1, 1, force=True, now=now) == "failed"
+    async with factory() as db:
+        issue, = (await db.scalars(select(AIIssue))).all()
+        assert issue.code == "api_key_missing" and issue.status == "paused" and issue.blocks_owner
+        for _ in range(4):
+            db.add(ChatMessage(conversation_id=2, role="user", status="completed", content="new question"))
+        await db.commit()
+    assert await run_digest_job(factory, 1, 2, now=now) == "skipped"
+    assert await run_digest_job(factory, 2, 2, force=True, now=now) == "skipped"

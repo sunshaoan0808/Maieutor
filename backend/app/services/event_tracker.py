@@ -1,4 +1,5 @@
 """学习事件追踪服务"""
+from app.utils.utc import utc_now_db
 from datetime import datetime
 from typing import Optional, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,11 +11,11 @@ from app.services.learning_event_service import record_learning_event
 
 class EventTracker:
     """学习事件追踪器"""
-    
+
     def __init__(self, db: AsyncSession, user_id: int):
         self.db = db
         self.user_id = user_id
-    
+
     async def track(
         self,
         event_type: str,
@@ -34,7 +35,7 @@ class EventTracker:
     ) -> LearningEvent:
         """
         追踪学习事件
-        
+
         Args:
             event_type: 事件类型（使用 EventType 枚举）
             event_data: 事件详细数据
@@ -43,7 +44,7 @@ class EventTracker:
             chapter_id: 关联章节ID
             session_id: 学习会话ID
             duration: 持续时长（秒）
-        
+
         Returns:
             创建的事件记录
         """
@@ -71,7 +72,7 @@ class EventTracker:
         if event is None:  # pragma: no cover - record_learning_event flushed it
             raise RuntimeError("学习事件写入后无法读取")
         return event
-    
+
     def _infer_category(self, event_type: str) -> str:
         """根据事件类型推断分类"""
         normalized = str(event_type or "").replace("_", ".")
@@ -87,11 +88,11 @@ class EventTracker:
             return EventCategory.INTERACTION
         else:
             return EventCategory.STUDY
-    
+
     # ========== 便捷方法 ==========
-    
+
     async def track_study_start(
-        self, 
+        self,
         material_id: Optional[int] = None,
         chapter_id: Optional[int] = None,
         session_id: Optional[str] = None
@@ -108,7 +109,7 @@ class EventTracker:
             chapter_id=chapter_id,
             session_id=session_id
         )
-    
+
     async def track_study_end(
         self,
         session_id: str,
@@ -126,7 +127,7 @@ class EventTracker:
             duration=duration,
             material_id=material_id
         )
-    
+
     async def track_pomodoro_complete(
         self,
         pomodoro_duration: int = 25,
@@ -142,7 +143,7 @@ class EventTracker:
             duration=pomodoro_duration * 60,
             material_id=material_id
         )
-    
+
     async def track_question_answered(
         self,
         question_id: int,
@@ -153,10 +154,10 @@ class EventTracker:
     ):
         """追踪答题"""
         event_type = (
-            EventType.QUESTION_CORRECT if is_correct 
+            EventType.QUESTION_CORRECT if is_correct
             else EventType.QUESTION_WRONG
         )
-        
+
         return await self.track(
             event_type=event_type,
             event_data={
@@ -168,7 +169,7 @@ class EventTracker:
             material_id=material_id,
             chapter_id=chapter_id
         )
-    
+
     async def track_note_created(
         self,
         note_id: int,
@@ -186,7 +187,7 @@ class EventTracker:
             material_id=material_id,
             chapter_id=chapter_id
         )
-    
+
     async def track_goal_set(
         self,
         goal_id: int,
@@ -204,7 +205,7 @@ class EventTracker:
             },
             material_id=material_id
         )
-    
+
     async def track_goal_achieved(
         self,
         goal_id: int,
@@ -218,7 +219,7 @@ class EventTracker:
                 "completion_rate": completion_rate
             }
         )
-    
+
     async def track_material_uploaded(
         self,
         material_id: int,
@@ -235,7 +236,7 @@ class EventTracker:
             },
             material_id=material_id
         )
-    
+
     async def track_ai_question(
         self,
         question: str,
@@ -250,9 +251,9 @@ class EventTracker:
             },
             material_id=material_id
         )
-    
+
     # ========== 查询方法 ==========
-    
+
     async def get_recent_events(
         self,
         days: int = 7,
@@ -261,23 +262,23 @@ class EventTracker:
     ):
         """获取最近的事件"""
         from datetime import timedelta
-        
+
         query = select(LearningEvent).where(
             LearningEvent.user_id == self.user_id,
-            LearningEvent.timestamp >= datetime.now() - timedelta(days=days)
+            LearningEvent.timestamp >= utc_now_db() - timedelta(days=days)
         )
-        
+
         if event_type:
             query = query.where(LearningEvent.event_type == event_type)
-        
+
         if category:
             query = query.where(LearningEvent.event_category == category)
-        
+
         query = query.order_by(LearningEvent.timestamp.desc())
-        
+
         result = await self.db.execute(query)
         return result.scalars().all()
-    
+
     async def get_event_count(
         self,
         event_type: Optional[str] = None,
@@ -285,19 +286,19 @@ class EventTracker:
     ) -> int:
         """统计事件数量"""
         from datetime import timedelta
-        
+
         query = select(func.count(LearningEvent.id)).where(
             LearningEvent.user_id == self.user_id
         )
-        
+
         if event_type:
             query = query.where(LearningEvent.event_type == event_type)
-        
+
         if days:
             query = query.where(
-                LearningEvent.timestamp >= datetime.now() - timedelta(days=days)
+                LearningEvent.timestamp >= utc_now_db() - timedelta(days=days)
             )
-        
+
         result = await self.db.execute(query)
         return result.scalar() or 0
 

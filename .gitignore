@@ -97,3 +97,7 @@ release/desktop/
 .mcp.json
 oh-my-opencode.json
 tools/fast-search-mcp/
+
+# Local dependency links and disposable browser entries
+**/node_modules
+frontend/.feedback-selftest-*/

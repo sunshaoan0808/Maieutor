@@ -1,7 +1,13 @@
+import { getLocale } from '../../i18n'
+import { getGoalTask, listDailyTasks } from '../../services/goalApi'
+import { FocusCompletionDialog } from './FocusCompletionDialog'
+import { FocusStatsPage } from './FocusStatsPage'
+import { prepareFocusSound } from './focusFeedback'
+import { MotivationQuoteContent } from '../../ui/MotivationQuoteContent'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Coffee, FolderPlus, ImageMinus, ImagePlus, Lightbulb, Pause, Pencil, Play, Plus, RotateCcw, Square, Trash2 } from 'lucide-react'
+import { ArrowUpRight, BarChart3, Coffee, FolderPlus, ImageMinus, ImagePlus, Lightbulb, Pause, Pencil, Play, Plus, RotateCcw, Square, Trash2 } from 'lucide-react'
 import {
   Button,
   Chip,
@@ -24,6 +30,7 @@ import { getApiErrorMessage, withAuthQuery } from '../../services/apiClient'
 import { evaluateCoach } from '../../services/coachApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
+import { fromLocalDay, localDay, parseServerTime } from '../../lib/dates'
 import s from './focus.module.css'
 
 /* Reuse the account-scoped keys from the previous focus page. */
@@ -70,6 +77,7 @@ function readJson<T>(key: string, fallback: T): T {
 }
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 const clampMinutes = (n: number) => Math.max(1, Math.min(120, Math.floor(Number(n) || 25)))
+const FOCUS_PRESETS = [15, 25, 45, 60]
 const norm = (t: string) => t.trim().toLowerCase()
 
 function clock(seconds: number) {
@@ -92,6 +100,10 @@ const STOP_TOAST: Record<StopReason, string> = {
 
 export function FocusPage() {
   const accountId = useAuthStore(st => st.user?.id)
+  const [params] = useSearchParams()
+  // The timer ticker lives in App.tsx, so switching to the full statistics
+  // view does not interrupt an active focus session.
+  if (params.get('view') === 'stats') return <FocusStatsPage />
   return <AccountFocusPage key={accountId ?? 'guest'} accountId={accountId ?? 'guest'} />
 }
 
@@ -100,6 +112,11 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
   const setKey = `${SET_KEY}:user:${accountId}`
   const navigate = useNavigate()
   const [params] = useSearchParams()
+  const en = getLocale() === 'en-US'
+  const taskIdParam = Number(params.get('task_id'))
+  const linkedTaskId = Number.isSafeInteger(taskIdParam) && taskIdParam > 0 ? taskIdParam : undefined
+  const linkedTask = useQuery({ queryKey: ['focus', 'task', linkedTaskId], queryFn: () => getGoalTask(linkedTaskId!), enabled: !!linkedTaskId })
+  const dailyTasks = useQuery({ queryKey: ['focus', 'daily-tasks', localDay()], queryFn: () => listDailyTasks(localDay()), enabled: accountId !== 'guest' })
   const coachAttemptId = params.get('coach_attempt')?.trim() || null
   const coachMinutesRaw = Number(params.get('coach_minutes') || params.get('quick'))
   const suggestedMinutes = Number.isFinite(coachMinutesRaw) && coachMinutesRaw > 0 ? clampMinutes(coachMinutesRaw) : null
@@ -109,6 +126,9 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
 
   const [taskName, setTaskName] = useState('')
   const [minutes, setMinutes] = useState(suggestedMinutes ?? st.focusDuration ?? 25)
+  const [customOpen, setCustomOpen] = useState(false)
+  const [customMinutes, setCustomMinutes] = useState('')
+  const [customError, setCustomError] = useState('')
   const [stopOpen, setStopOpen] = useState(false)
   const [stopReason, setStopReason] = useState<StopReason>('early_done')
   const [range, setRange] = useState<DateRange>('week')
@@ -139,6 +159,10 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
   useEffect(() => localStorage.setItem(setKey, JSON.stringify(sets)), [sets, setKey])
   useEffect(() => localStorage.setItem(taskKey, JSON.stringify(tasks)), [tasks, taskKey])
 
+  useEffect(() => {
+    if (linkedTask.data && !isRunning && !isPaused) setTaskName(linkedTask.data.title)
+  }, [linkedTask.data, isRunning, isPaused])
+
   const active = isRunning || isPaused
   const isBreak = timerMode === 'break'
   const total = Math.max(1, duration * 60)
@@ -146,6 +170,18 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
   const shown = active ? remainingTime : minutes * 60
   const ringColor = isBreak ? 'var(--mx-success)' : 'var(--mx-ink)'
   const photo = backgroundImage ? withAuthQuery(backgroundImage) : null
+
+  const applyCustomMinutes = () => {
+    const raw = customMinutes.trim()
+    const value = Number(raw)
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1 || value > 120) {
+      setCustomError(en ? 'Enter a whole number from 1 to 120.' : '请输入 1～120 的整数分钟数')
+      return
+    }
+    setMinutes(value)
+    setCustomError('')
+    setCustomOpen(false)
+  }
 
   const guard = () => {
     if (active) {
@@ -155,11 +191,13 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
     return true
   }
 
-  const start = (title?: string, mins?: number) => {
+  const start = (title?: string, mins?: number, taskId?: number) => {
     if (!guard()) return
     const name = (title ?? taskName).trim() || '专注学习'
     const m = clampMinutes(mins ?? minutes)
-    st.startTimer(name, m, undefined, coachAttemptId)
+    prepareFocusSound()
+    const associatedId = taskId ?? (title === undefined ? linkedTaskId : undefined)
+    st.startTimer(name, m, associatedId, coachAttemptId)
     const now = new Date().toISOString()
     setTasks(prev => prev.map(t => (norm(t.title) === norm(name) ? { ...t, lastStartedAt: now, updatedAt: now, completed: false, completedAt: null } : t)))
     if (coachAttemptId) navigate('/pomodoro', { replace: true })
@@ -191,6 +229,11 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
     if (isBreak) {
       st.resetTimer()
       toast.success('休息结束')
+      return
+    }
+    if (st.cancelAccidentalStart()) {
+      setStopOpen(false)
+      toast.info(en ? 'Cancelled accidental start (not recorded)' : '已取消误触，不计入专注记录')
       return
     }
     setStopReason('early_done')
@@ -250,8 +293,10 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
   const stats = st.getStats()
   const cumulative = st.getCumulativeStats()
   const distribution = st.getTaskDistribution(range).slice(0, 5)
+  const recentRecords = st.getRecordsByRange(range).slice()
+    .sort((a, b) => (parseServerTime(b.completedAt)?.getTime() ?? 0) - (parseServerTime(a.completedAt)?.getTime() ?? 0)).slice(0, 12)
   const maxDay = Math.max(1, ...stats.weeklyData.map(d => d.minutes))
-  const todayIso = new Date().toISOString().slice(0, 10)
+  const todayIso = localDay()
 
   const uploadPhoto = async (file: File) => {
     if (!file.type.startsWith('image/')) {
@@ -292,7 +337,7 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
           )}
         </div>
 
-        {quote.data?.content && <p className={s.quote}>{quote.data.content}</p>}
+        {quote.data?.content && <p className={s.quote}><MotivationQuoteContent quote={quote.data} /></p>}
 
         <div className={s.ringWrap}>
           <svg viewBox="0 0 200 200" className={s.ring} aria-hidden>
@@ -320,6 +365,8 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
           <p className={s.task}>{isBreak ? '起来走走，喝口水' : currentTask}</p>
         ) : (
           <div className={s.setup}>
+            {linkedTask.data && <p>{en ? `Task: ${linkedTask.data.title}` : `关联任务：${linkedTask.data.title}`}</p>}
+            {linkedTaskId && linkedTask.isError && <Notice tone="warning">{en ? 'Could not load the linked task' : '无法读取关联任务'}</Notice>}
             <Input
               wrapperClassName={s.taskInput}
               size="lg"
@@ -327,22 +374,66 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
               aria-label="这次专注做什么"
               value={taskName}
               onChange={e => setTaskName(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && start()}
+              onKeyDown={e => e.key === 'Enter' && !customOpen && start()}
             />
-            <div className={s.presets} role="radiogroup" aria-label="专注时长">
-              {[15, 25, 45, 60].map(m => (
-                <Chip key={m} selected={minutes === m} onClick={() => setMinutes(m)}>
-                  {m} 分钟
+            <div className={s.presets} role="group" aria-label={en ? 'Focus duration' : '专注时长'}>
+              {FOCUS_PRESETS.map(m => (
+                <Chip key={m} selected={minutes === m && !customOpen} onClick={() => {
+                  setMinutes(m)
+                  setCustomOpen(false)
+                  setCustomError('')
+                }}>
+                  {m} {en ? 'min' : '分钟'}
                 </Chip>
               ))}
+              <Chip selected={customOpen || !FOCUS_PRESETS.includes(minutes)} onClick={() => {
+                if (!customOpen) {
+                  setCustomMinutes(String(minutes))
+                  setCustomError('')
+                }
+                setCustomOpen(!customOpen)
+              }}>
+                {en ? 'Custom' : '自定义'}
+              </Chip>
             </div>
+            {customOpen && (
+              <div className={s.customDuration}>
+                <label htmlFor="focus-custom-minutes">{en ? 'Minutes' : '分钟数'}</label>
+                <Input
+                  id="focus-custom-minutes"
+                  wrapperClassName={s.customMinutesInput}
+                  type="number"
+                  min={1}
+                  max={120}
+                  step={1}
+                  value={customMinutes}
+                  autoFocus
+                  invalid={!!customError}
+                  aria-describedby={customError ? 'focus-custom-error' : 'focus-custom-hint'}
+                  onChange={e => {
+                    setCustomMinutes(e.target.value)
+                    setCustomError('')
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') applyCustomMinutes()
+                    if (e.key === 'Escape') {
+                      setCustomOpen(false)
+                      setCustomError('')
+                    }
+                  }}
+                />
+                <Button size="sm" variant="secondary" onClick={applyCustomMinutes}>{en ? 'Apply' : '应用'}</Button>
+                <p id="focus-custom-hint" className={s.customHint}>{en ? '1–120 min' : '1～120 分钟'}</p>
+                {customError && <p id="focus-custom-error" className={s.customError} role="alert">{customError}</p>}
+              </div>
+            )}
           </div>
         )}
 
         <div className={s.controls}>
           {!active ? (
             <>
-              <Button variant="primary" size="lg" icon={<Play />} className={s.big} onClick={() => start()}>
+              <Button variant="primary" size="lg" icon={<Play />} className={s.big} disabled={customOpen || (!!linkedTaskId && (!linkedTask.data || linkedTask.data.status === 'completed'))} onClick={() => start()}>
                 开始专注
               </Button>
               <Button variant="secondary" size="lg" icon={<Coffee />} onClick={() => guard() && st.startBreakTimer(breakDuration)}>
@@ -372,6 +463,11 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
           )}
         </div>
 
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 12 }}>
+          <input type="checkbox" checked={st.soundEnabled} onChange={e => st.setSoundEnabled(e.target.checked)} />
+          {en ? 'Sound when focus ends' : '结束时提示音'}
+        </label>
+        {st.pendingCompletion && <FocusCompletionDialog key={st.pendingCompletion.id} record={st.pendingCompletion} />}
         {coachAttemptId && !active && (
           <Notice tone="ink" icon={<Lightbulb />} className={s.coachNote}>
             这一轮来自教练的建议{suggestedMinutes ? `，建议 ${suggestedMinutes} 分钟` : ''}。结束后结果会自动反馈给教练。
@@ -399,6 +495,11 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
                 <Plus />
               </IconButton>
             </span>
+          </div>
+          <div style={{ padding: 12 }}>
+            <h3>{en ? "Today's tasks" : '今天的任务'}</h3>
+            {dailyTasks.isError && <Button onClick={() => void dailyTasks.refetch()}>{en ? 'Retry loading tasks' : '重试读取任务'}</Button>}
+            {dailyTasks.data?.filter(t => t.status !== 'completed').map(t => <Button key={t.id} disabled={active} onClick={() => start(t.title, minutes, t.id)} style={{ margin: '4px 4px 4px 0' }}>{t.title}</Button>)}
           </div>
           <div className={s.sets}>
             <Chip selected={activeSet === 'all'} onClick={() => setActiveSet('all')}>
@@ -463,6 +564,11 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
             </span>
           </div>
           <div className={s.statsBody}>
+            <button type="button" className={s.statsDetailLink} onClick={() => navigate('/pomodoro?view=stats')}>
+              <BarChart3 size={15} aria-hidden />
+              <span>{en ? 'Full day / week / month study summary' : '查看每日／每周／每月学习汇总'}</span>
+              <ArrowUpRight size={15} aria-hidden />
+            </button>
             <div className={s.statLine}>
               <span className={s.statCell}>
                 <b>{stats.todayCount}</b>
@@ -487,10 +593,28 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
                     title={`${d.date} · ${Math.round(d.minutes)} 分钟`}
                     style={{ height: `${Math.max(4, (d.minutes / maxDay) * 100)}%`, '--i': i } as CSSProperties}
                   />
-                  <span className={s.barLabel}>{'日一二三四五六'[new Date(`${d.date}T00:00:00`).getDay()]}</span>
+                  <span className={s.barLabel}>{'日一二三四五六'[fromLocalDay(d.date).getDay()]}</span>
                 </span>
               ))}
             </div>
+            {recentRecords.length > 0 && (
+              <div className={s.history}>
+                <h3 className={s.historyTitle}>{en ? 'Recent sessions' : '最近专注'}</h3>
+                <ul className={s.historyList}>
+                  {recentRecords.map(r => (
+                    <li key={r.id} className={s.historyRow}>
+                      <div className={s.historyInfo}>
+                        <strong title={r.taskName}>{r.taskName}</strong>
+                        <span>{parseServerTime(r.completedAt)?.toLocaleString(en ? 'en-US' : 'zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) ?? r.date} · {r.duration} {en ? 'min' : '分钟'} · {r.completed === false ? (en ? 'Interrupted' : '未完成') : (en ? 'Session done' : '本轮完成')}</span>
+                      </div>
+                      <Button size="sm" variant="secondary" disabled={active} onClick={() => start(r.taskName, r.plannedDuration ?? Math.max(1, Math.ceil(r.duration)), r.taskId ?? undefined)}>
+                        <RotateCcw size={14} /> {en ? 'Continue task' : '继续此任务'}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {distribution.length > 0 && (
               <ul className={s.dist}>
                 {distribution.map(d => (

@@ -12,6 +12,7 @@ import {
   Library,
   Lightbulb,
   MessageSquareText,
+  Route,
   NotebookPen,
   Sunrise,
   Target,
@@ -20,11 +21,11 @@ import {
 } from 'lucide-react'
 
 /*
- * Navigation model: six entries, so a newcomer sees where to start.
- *   今天 · 教练对话                       — where the day starts
+ * Navigation model: primary shortcuts for daily work plus topic hubs.
+ *   今天 · 教练对话 · 番茄钟               — direct everyday actions
  *   复习  到期复习 · 错题本 · 记忆卡
  *   资料  资料库 · 笔记
- *   计划  学习计划 · 目标 · 专注
+ *   计划  学习计划 · 目标
  *   洞察  学习报告 · 掌握度 · 知识图谱 · 长期记忆   (shown once there is something to look at)
  * Each hub is a set of tabs over the existing pages, so every route the
  * backend deep-links to (/review, /goals, /pomodoro …) keeps working as is.
@@ -57,7 +58,9 @@ export interface NavEntry {
 
 export const PRIMARY_NAV: NavEntry[] = [
   { key: 'today', path: '/today', label: '今天', icon: <Sunrise />, match: ['/dashboard', '/agent', '/intervention'] },
+  { key: 'roadmap', path: '/roadmap', label: '学习路线', icon: <Route /> },
   { key: 'coach', path: '/', label: '教练对话', icon: <MessageSquareText />, match: ['/conversations'] },
+  { key: 'focus', path: '/pomodoro', label: '番茄钟', icon: <Timer /> },
 ]
 
 export const HUB_NAV: NavEntry[] = [
@@ -81,7 +84,6 @@ export const HUB_NAV: NavEntry[] = [
     tabs: [
       { path: '/plans', label: '学习计划', icon: <CalendarRange />, keywords: 'plan 计划 日程' },
       { path: '/goals', label: '目标', icon: <Target />, keywords: 'goal 目标 任务' },
-      { path: '/pomodoro', label: '专注', icon: <Timer />, keywords: 'pomodoro focus 番茄 专注' },
     ],
   },
   {

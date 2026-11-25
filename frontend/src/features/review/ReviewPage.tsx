@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, BookOpen, BookOpenCheck, Check, CircleX, Eye, Lightbulb, RotateCcw, Trash2 } from 'lucide-react'
@@ -31,9 +31,33 @@ import {
 import { listWrongQuestions, type WrongQuestionItem } from '../../services/wrongQuestionApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
+import { parseServerTime, shortDate } from '../../lib/dates'
 import { Page, PageHeader } from '../../ui'
 import { AnswerReveal, RecallGrades, gradeForKey, recallStyles } from './Recall'
 import s from './review.module.css'
+import { nextReviewLabel, reviewSummary } from './reviewFeedback'
+import { ConceptProgress } from '../../ui/ConceptProgress'
+import type { ChapterProgressSnapshot } from '../../services/learningApi'
+import { tr, trf } from '../../i18n'
+
+interface SessionResult {
+  quality: number; title: string; next?: string | null; before?: string | null; after?: string | null
+  key?: number; chapterTitle?: string; progressBefore?: ChapterProgressSnapshot | null; progressAfter?: ChapterProgressSnapshot | null
+}
+
+/** One panel per reviewed chapter: first snapshot before, last snapshot after. */
+function chapterChanges(results: SessionResult[]) {
+  const byChapter = new Map<number, { title?: string; key: string; before?: ChapterProgressSnapshot | null; after: ChapterProgressSnapshot }>()
+  for (const result of results) {
+    const after = result.progressAfter
+    if (!after) continue
+    const existing = byChapter.get(after.chapter_id)
+    byChapter.set(after.chapter_id, existing
+      ? { ...existing, after }
+      : { title: result.chapterTitle, key: `review-${after.chapter_id}-${result.key}`, before: result.progressBefore, after })
+  }
+  return [...byChapter.values()]
+}
 
 type Scope = 'due' | 'all'
 type Kind = 'all' | 'question' | 'chapter'
@@ -45,10 +69,7 @@ const MASTERY: Record<string, { label: string; tone: 'danger' | 'warning' | 'suc
 }
 
 function when(iso?: string | null) {
-  if (!iso) return null
-  const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`)
-  if (Number.isNaN(d.getTime())) return null
-  return d
+  return parseServerTime(iso)
 }
 
 function relative(d: Date | null) {
@@ -122,21 +143,21 @@ export function ReviewPage() {
 
       <div className={s.toolbar}>
         <Segmented
-          ariaLabel="范围"
+          ariaLabel="复习时间范围"
           value={scope}
           onChange={setScope}
           options={[
             { value: 'due', label: '今天到期' },
-            { value: 'all', label: '全部' },
+            { value: 'all', label: '全部时间' },
           ]}
         />
         <Segmented
-          ariaLabel="类型"
           size="sm"
+          ariaLabel="复习类型"
           value={kind}
           onChange={setKind}
           options={[
-            { value: 'all', label: '全部' },
+            { value: 'all', label: '全部类型' },
             { value: 'question', label: '错题' },
             { value: 'chapter', label: '章节' },
           ]}
@@ -187,7 +208,7 @@ export function ReviewPage() {
           {list.map(t => {
             const next = when(t.next_review_at ?? t.scheduled_date)
             const overdue = next ? next.getTime() < Date.now() - 86_400_000 : false
-            const m = MASTERY[t.mastery_status] ?? MASTERY.partial
+            const m = MASTERY[t.mastery_status ?? ''] ?? MASTERY.partial
             return (
               <li key={t.task_id} className={s.row}>
                 <span className={s.rowIcon} data-kind={t.item_type} aria-hidden>
@@ -200,7 +221,7 @@ export function ReviewPage() {
                   <span className={s.rowMeta}>
                     <span>{t.item_type === 'chapter' ? '章节复习' : '错题复习'}</span>
                     {t.chapter_title && t.chapter_title !== t.content && <span>{t.chapter_title}</span>}
-                    <Badge tone={m.tone}>{m.label}</Badge>
+                    <Badge tone={t.item_type === 'chapter' && t.chapter_mastery_level == null ? 'evidence' : m.tone}>{t.item_type === 'chapter' && t.chapter_mastery_level == null ? '待验证' : m.label}</Badge>
                     {t.item_type === 'chapter' && typeof t.chapter_mastery_level === 'number' && (
                       <span>掌握度 {Math.round(t.chapter_mastery_level)}%</span>
                     )}
@@ -259,17 +280,21 @@ function ReviewSession({
   onExit: () => void
 }) {
   const [index, setIndex] = useState(0)
-  const [results, setResults] = useState<number[]>([])
+  const [results, setResults] = useState<SessionResult[]>([])
   const current = queue[index]
   const finished = index >= queue.length
 
-  const advance = (quality?: number) => {
-    if (quality !== undefined) setResults(r => [...r, quality])
+  const advance = (quality?: number, saved?: ReviewTaskItem | null) => {
+    if (quality !== undefined) setResults(r => [...r, {
+      quality, title: current.content, next: saved?.next_review_at ?? saved?.scheduled_date,
+      before: saved?.mastery_status_before, after: saved?.mastery_status_after,
+      key: current.task_id, chapterTitle: current.chapter_title,
+      progressBefore: saved?.progress_before, progressAfter: saved?.progress_after,
+    }])
     setIndex(i => i + 1)
   }
 
   if (finished) {
-    const remembered = results.filter(q => q >= 4).length
     return (
       <div className={s.card}>
         <div className={s.done}>
@@ -278,12 +303,15 @@ function ReviewSession({
             已完成
           </span>
           <h2 className={s.doneTitle}>这一轮复习做完了</h2>
-          <p className={s.doneBody}>
+          <p className={s.doneBody} data-feedback="result">
             {results.length > 0
-              ? `${results.length} 项里有 ${remembered} 项想起来了。没想起来的会更早出现，这正是间隔复习起作用的方式。`
+              ? reviewSummary(results.map(r => r.quality))
               : '复习结果已经记录，下一次复习时间已按你的表现调整。'}
           </p>
-          <Button variant="primary" onClick={onExit}>
+          <ul data-feedback="change">{results.map((r, i) => <li key={i}>{r.title.slice(0, 80)} · {r.quality}/5 · {nextReviewLabel(r.next)}{r.before && r.after && r.before !== r.after ? ` · ${tr(MASTERY[r.before]?.label ?? r.before)} → ${tr(MASTERY[r.after]?.label ?? r.after)}` : null}</li>)}</ul>
+          {chapterChanges(results).map(change => <ConceptProgress key={change.key} className={s.doneProgress}
+            title={change.title} before={change.before} after={change.after} playKey={change.key} />)}
+          <Button data-feedback="next" variant="primary" onClick={onExit}>
             返回复习列表
           </Button>
         </div>
@@ -326,21 +354,39 @@ function QuestionReview({
   task: ReviewTaskItem
   wrong?: WrongQuestionItem
   coachAttemptId: string | null
-  onGraded: (q: number) => void
+  onGraded: (q: number, saved?: ReviewTaskItem | null) => void
 }) {
   const [attempt, setAttempt] = useState('')
   const [revealed, setRevealed] = useState(false)
   const [saving, setSaving] = useState(false)
-  const m = MASTERY[task.mastery_status] ?? MASTERY.partial
+  const [feedback, setFeedback] = useState<{quality: number; saved: ReviewTaskItem | null} | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const grading = useRef(false)
+  const mounted = useRef(true)
+  const advanced = useRef(false)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; clearTimeout(timer.current) } }, [])
+  const finish = (value: {quality: number; saved: ReviewTaskItem | null}) => {
+    if (advanced.current) return
+    advanced.current = true
+    clearTimeout(timer.current)
+    onGraded(value.quality, value.saved)
+  }
+  const m = MASTERY[task.mastery_status ?? ''] ?? MASTERY.partial
 
   useEffect(() => beginReviewTask(task.task_id), [task.task_id])
 
   const grade = async (quality: number) => {
+    if (grading.current) return
+    grading.current = true
     setSaving(true)
     try {
-      await completeReviewTask(task.task_id, quality, coachAttemptId)
-      onGraded(quality)
+      const saved = await completeReviewTask(task.task_id, quality, coachAttemptId, attempt)
+      if (!mounted.current) return
+      const value = {quality, saved}
+      setFeedback(value)
+      timer.current = setTimeout(() => finish(value), 1200)
     } catch (e) {
+      grading.current = false
       toast.error(e instanceof Error ? e.message : '保存失败，请重试')
     } finally {
       setSaving(false)
@@ -350,6 +396,7 @@ function QuestionReview({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement
+      if (feedback && gradeForKey(e.key)) { e.preventDefault(); finish(feedback); return }
       if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !revealed) setRevealed(true)
         return
@@ -386,6 +433,7 @@ function QuestionReview({
               autoGrow
               maxHeight={240}
               value={attempt}
+              maxLength={500}
               onChange={e => setAttempt(e.target.value)}
               placeholder="写下你的回答（可选）"
               aria-label="我的回答"
@@ -403,8 +451,9 @@ function QuestionReview({
         </>
       ) : (
         <>
+          {attempt.trim() && <div className={recallStyles.reveal}><p className={recallStyles.answerLabel}>你的回答</p><p className={recallStyles.answer}>{attempt}</p></div>}
           <AnswerReveal answer={wrong?.answer} explanation={wrong?.explanation} />
-          <RecallGrades disabled={saving} onGrade={q => void grade(q)} />
+          {feedback ? <div role="status"><p data-feedback="result">✓ 记下了</p><p data-feedback="change">{trf('记下了 · 下次：{0}', [nextReviewLabel(feedback.saved?.next_review_at ?? feedback.saved?.scheduled_date)])}</p><Button data-feedback="next" onClick={() => finish(feedback)}>继续</Button></div> : <RecallGrades disabled={saving} onGrade={q => void grade(q)} />}
         </>
       )}
     </article>
@@ -557,20 +606,21 @@ function ChapterReview({
       {step === 'result' && result && (
         <>
           <div className={s.result} style={{ marginTop: 20 }}>
-            <span className={s.score} data-band={result.score >= 80 ? 'good' : result.score >= 60 ? 'mid' : 'low'}>
+            <span data-feedback="result" className={s.score} data-band={result.score >= 80 ? 'good' : result.score >= 60 ? 'mid' : 'low'}>
               {result.score}
             </span>
             <div>
               <p className={recallStyles.answer} style={{ fontSize: 'var(--mx-type-body)' }}>
                 {result.feedback}
               </p>
-              <p className={s.recallHint} style={{ marginTop: 8 }}>
-                掌握度评级 {result.quality}/5 · 下次复习{' '}
-                {new Date(result.next_review_date).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })}
+              <p className={s.recallHint} style={{ marginTop: 8 }} data-feedback="change">
+                回忆表现 {result.quality}/5 · 下次复习{' '}
+                {shortDate(result.next_review_date)}
               </p>
             </div>
           </div>
-          <div className={s.actions}>
+          <p>{'本次复习已记录；章节掌握情况需要结合后续练习和复习验证。'}</p>
+          <div className={s.actions} data-feedback="next">
             <span className={s.spacer} />
             <Button variant="primary" onClick={onDone}>
               继续

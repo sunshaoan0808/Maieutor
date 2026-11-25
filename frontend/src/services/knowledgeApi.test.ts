@@ -1,9 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('antd', () => ({
-  message: { error: vi.fn(), warning: vi.fn() },
-}))
-
 import {
   listResolutionCandidates,
   rebuildKnowledgeProjection,

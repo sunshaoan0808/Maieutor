@@ -1,7 +1,6 @@
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-vi.mock('antd', () => ({ message: { error: vi.fn(), warning: vi.fn() } }))
 import { db, openStudyDatabase, closeStudyDatabase, type QueuedOperation } from '../db/studyDb'
 import { setApiSessionUser } from '../services/sessionScope'
 import { SyncEngine } from './SyncEngine'

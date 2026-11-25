@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user
 from app.config import settings
 from app.database import get_db
+from app.i18n import language_instruction, user_locale
 from app.models.anki import AnkiCard
 from app.models.user import User
 from app.ai.factory import AIProviderFactory
@@ -305,7 +306,7 @@ async def ai_generate_cards(
     )
 
     provider = await AIProviderFactory.create_provider(db=db, user_id=current_user.id)
-    ai_text = await provider.chat(messages=[{"role": "user", "content": prompt}], temperature=0.6)
+    ai_text = await provider.chat(messages=[{"role": "user", "content": prompt}], system_prompt=language_instruction(await user_locale(db,int(current_user.id))), temperature=0.6)
 
     raw = _extract_json(ai_text)
     try:
@@ -435,7 +436,7 @@ async def export_cards_csv(
                 "tags": card.tags or "",
                 "note": card.note or "",
                 "source": card.source or "manual",
-                "due_at": card.due_at.isoformat() if card.due_at else "",
+                "due_at": to_utc_iso(card.due_at) if card.due_at else "",
                 "interval_days": card.interval_days or 1,
                 "ease_factor": card.ease_factor or 250,
                 "repetitions": card.repetitions or 0,

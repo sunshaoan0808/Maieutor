@@ -7,7 +7,7 @@ from app.ai.request_params import default_output_tokens
 
 class AIProvider(ABC):
     """AI 提供商统一接口"""
-    
+
     def __init__(
         self,
         api_key: str,
@@ -33,6 +33,11 @@ class AIProvider(ABC):
         self._web_search_settings: Dict[str, Any] = {}
         self._web_search_events: list[Dict[str, Any]] = []
         self._hosted_web_search = False
+
+    async def observe_request_error(self, exc: Exception, params: Dict[str, Any]) -> None:
+        observer = getattr(self, '_capability_error_observer', None)
+        if observer is not None:
+            await observer(exc, params)
 
     @staticmethod
     def _price_decimal(value: Optional[float]) -> Optional[Decimal]:
@@ -147,7 +152,7 @@ class AIProvider(ABC):
         return True
 
     def supports_tool_calling(self) -> bool:
-        """Whether Maieutor has a native tool-calling loop for this adapter."""
+        """Whether Mnemox has a native tool-calling loop for this adapter."""
         return False
 
     def supports_native_web_search(self) -> bool:
@@ -182,42 +187,42 @@ class AIProvider(ABC):
     ) -> Any:
         """Optional native structured-output call; normal chat stays unchanged."""
         raise NotImplementedError("structured output is not supported by this provider")
-    
+
     @abstractmethod
     async def chat(
-        self, 
-        messages: List[Dict[str, str]], 
+        self,
+        messages: List[Dict[str, str]],
         system_prompt: str = None,
         temperature: float = 0.7
     ) -> str:
         """
         同步对话
-        
+
         Args:
             messages: 对话消息列表 [{"role": "user", "content": "..."}, ...]
             system_prompt: 系统提示词
             temperature: 温度参数（0-1）
-            
+
         Returns:
             AI 的回复内容
         """
         pass
-    
+
     @abstractmethod
     async def chat_stream(
-        self, 
-        messages: List[Dict[str, str]], 
+        self,
+        messages: List[Dict[str, str]],
         system_prompt: str = None,
         temperature: float = 0.7
     ) -> AsyncIterator[str]:
         """
         流式对话
-        
+
         Args:
             messages: 对话消息列表
             system_prompt: 系统提示词
             temperature: 温度参数
-            
+
         Yields:
             AI 回复的文本块
         """

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-vi.mock('antd', () => ({ message: { error: vi.fn(), warning: vi.fn() } }))
 import { apiFetch, scopedApiFetch } from './apiClient'
 import { captureApiSession, setApiSessionUser, SESSION_INVALIDATED_EVENT } from './sessionScope'
 

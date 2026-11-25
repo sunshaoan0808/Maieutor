@@ -1,4 +1,5 @@
 import { act } from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -16,13 +17,14 @@ const chat = vi.hoisted(() => ({
 const conversations = vi.hoisted(() => ({
   listConversations: vi.fn(async () => [] as any[]),
 }))
+vi.mock('../../services/studySessionApi', () => ({ getCurrentStudySession: vi.fn(async () => ({ session: null })) }))
 vi.mock('../../services/conversationApi', () => ({ listConversations: conversations.listConversations }))
 vi.mock('../coach/useChatController', () => ({
   useChatController: (id: number | null, options: ChatControllerOptions) => {
     chat.calls.push({ id, options })
     return {
       ...chat.state, streaming: '', loadingConversation: false, turn: undefined,
-      send: chat.send, stop: vi.fn(), writeDraft: null, setWriteDraft: vi.fn(), writeBusy: false,
+      send: chat.send, sendDraft: chat.send, stop: vi.fn(), writeDraft: null, setWriteDraft: vi.fn(), writeBusy: false,
       confirmWrite: vi.fn(), cancelWrite: vi.fn(),
     }
   },
@@ -41,9 +43,9 @@ function Where() {
 }
 async function render() {
   await act(async () => root.render(
-    <MemoryRouter initialEntries={['/today']}><TooltipProvider>
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={['/today']}><TooltipProvider>
       <QuickChat userId={5} style={{}} onBusy={() => {}} onClose={onClose} /><Where />
-    </TooltipProvider></MemoryRouter>,
+    </TooltipProvider></MemoryRouter></QueryClientProvider>,
   ))
   await settle()
 }
@@ -122,14 +124,14 @@ it('attaches the page context to the next question only, and the chip can be rem
   expect(host.textContent).toContain('@先创建一个当前学习目标')
   await type('从哪开始？')
   await act(async () => button('发送').click())
-  expect(chat.send).toHaveBeenCalledWith('关于「先创建一个当前学习目标」：从哪开始？')
+  expect(chat.send).toHaveBeenCalledWith('关于「先创建一个当前学习目标」：从哪开始？', { excludeStudySession: false })
   expect(useCompanion.getState().context).toBeNull()
 
   await act(async () => useCompanion.setState({ context: '复习 3 项到期内容' }))
   await act(async () => button('不带上这一条').click())
   await type('随便问问')
   await act(async () => button('发送').click())
-  expect(chat.send).toHaveBeenLastCalledWith('随便问问')
+  expect(chat.send).toHaveBeenLastCalledWith('随便问问', { excludeStudySession: false })
 })
 
 it('resets the auto-grown textarea after a successful send', async () => {
@@ -138,7 +140,7 @@ it('resets the auto-grown textarea after a successful send', async () => {
   const input = host.querySelector<HTMLTextAreaElement>('textarea')!
   input.style.height = '88px'
   await act(async () => button('发送').click())
-  expect(chat.send).toHaveBeenCalledWith('一段比较长的问题')
+  expect(chat.send).toHaveBeenCalledWith('一段比较长的问题', { excludeStudySession: false })
   expect(input.style.height).toBe('auto')
 })
 

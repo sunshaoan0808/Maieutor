@@ -123,22 +123,40 @@ export function isNetworkOnline(): boolean {
 let _redirecting = false
 let _lastNetworkToastAt = 0
 
+export interface ApiFetchOptions extends RequestInit {
+  /** Do not show a session-expired toast or change navigation for public probes. */
+  authRedirect?: boolean
+  /** The caller owns network and server error feedback. */
+  quiet?: boolean
+  /** This endpoint may use structured model errors as well as application errors. */
+  providerErrors?: boolean
+}
+
+export function isProviderUnauthorized(detail: unknown): boolean {
+  if (!detail || typeof detail !== 'object') return false
+  const { code, upstream_status } = detail as { code?: string; upstream_status?: number }
+  return upstream_status === 401 || upstream_status === 403
+    || (typeof code === 'string' && /^(ai_)?(provider_(unauthorized|auth|forbidden|authentication|auth_failed)|invalid_(api_)?key|authentication_error)$/i.test(code))
+}
+
 export async function apiFetch<T = any>(
   url: string,
-  options: RequestInit = {},
+  options: ApiFetchOptions = {},
   session: ApiSessionScope = captureApiSession(),
 ): Promise<T> {
   session.assertActive()
-  const headers = new Headers(options.headers || {})
+  const { authRedirect = true, quiet = false, providerErrors = false, ...fetchOptions } = options
+  const headers = new Headers(fetchOptions.headers || {})
   headers.set('Accept-Language', localeTag())
   headers.set('X-Mnemox-Locale', localeTag())
+  headers.set('X-Mnemox-Time-Zone', Intl.DateTimeFormat().resolvedOptions().timeZone)
   if (session.userId !== null) headers.set('X-Mnemox-User-Id', String(session.userId))
-  const signal = options.signal
-    ? AbortSignal.any([session.signal, options.signal])
+  const signal = fetchOptions.signal
+    ? AbortSignal.any([session.signal, fetchOptions.signal])
     : session.signal
 
   // Set Content-Type for non-FormData requests
-  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+  if (fetchOptions.body && !(fetchOptions.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
 
@@ -146,18 +164,18 @@ export async function apiFetch<T = any>(
   try {
     // Keep the fetch redirect behavior explicit while the browser attaches
     // the same-origin HttpOnly session cookie automatically.
-    res = await fetch(url, { ...options, signal, headers, redirect: 'follow', credentials: 'same-origin' })
+    res = await fetch(url, { ...fetchOptions, signal, headers, redirect: 'follow', credentials: 'same-origin' })
     session.assertActive()
   } catch (err) {
     // TypeError from fetch usually means network failure
     if (err instanceof TypeError) {
       _networkOnline = false
       const now = Date.now()
-      if (now - _lastNetworkToastAt > 5000) {
+      if (!quiet && now - _lastNetworkToastAt > 5000) {
         _lastNetworkToastAt = now
-        notify.error('后端服务不可用，请确认启问后端已启动')
+        notify.error('暂时连不上服务器，请稍后重试')
       }
-      throw new ApiRequestError('后端服务不可用，请确认启问后端已启动', {
+      throw new ApiRequestError('暂时连不上服务器，请稍后重试', {
         code: 'NETWORK_ERROR',
         detail: err.message,
       })
@@ -168,8 +186,17 @@ export async function apiFetch<T = any>(
   // Successful fetch means network is reachable
   _networkOnline = true
 
-  if (res.status === 401) {
-    // Only clear token and redirect once, not for every concurrent request
+  const publicRoute = ['/login', '/privacy', '/reset-password', '/verify-email'].some(
+    path => window.location.pathname === path
+  )
+  const errorText = res.ok ? '' : await res.text()
+  const parsed = parseErrorBody(errorText)
+  session.assertActive()
+  // A first-time guest (or a deliberate /me probe) has never had a known
+  // authenticated identity in this tab. Use AuthGate's client-side navigate;
+  // never flash 'session expired' or cause a full-page reload.
+  if (res.status === 401 && authRedirect && session.userId !== null && !publicRoute
+    && !(providerErrors && isProviderUnauthorized(parsed.detail))) {
     if (!_redirecting) {
       _redirecting = true
       clearToken()
@@ -183,9 +210,6 @@ export async function apiFetch<T = any>(
   }
 
   if (!res.ok) {
-    const errorText = await res.text()
-    const parsed = parseErrorBody(errorText)
-    session.assertActive()
     if (parsed.code === 'SESSION_USER_MISMATCH') invalidateApiSession()
     const error = new ApiRequestError(parsed.message || `HTTP ${res.status}`, {
       status: res.status,
@@ -193,7 +217,7 @@ export async function apiFetch<T = any>(
       detail: parsed.detail,
       body: errorText,
     })
-    if (res.status >= 500) {
+    if (!quiet && res.status >= 500) {
       notify.error(`${error.message || '服务器错误'} (${res.status})`)
     }
     throw error

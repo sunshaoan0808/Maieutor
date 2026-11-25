@@ -1,0 +1,14 @@
+- insert:
+    - id: maieutor-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: maieutor
+        transport: streamable-http
+        url: !!js "process.env.MNEMOX_MCP_URL || 'http://127.0.0.1:8000/api/mcp'"
+        headers: !!js "({ Authorization: 'Bearer ' + (process.env.MNEMOX_MCP_TOKEN || ''), 'X-Mnemox-Read-Only': '1' })"
+        failOnStartupError: false
+    - id: maieutor-bridge
+      name: '@local/dsh-maieutor'
+      config:
+        url: !!js "process.env.MNEMOX_MCP_URL || 'http://127.0.0.1:8000/api/mcp'"
+        syncEnabled: !!js "process.env.MNEMOX_SYNC_ENABLED === 'true'"

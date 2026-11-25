@@ -10,7 +10,7 @@ import { useLayoutEffect, type ReactNode } from 'react'
 const SIDEBAR_KEY = 'mx_sidebar_collapsed'
 const IMMERSIVE_KEY = 'mx_immersive'
 
-export type SettingsSection = 'appearance' | 'ai' | 'coach' | 'prompts' | 'motivation' | 'connections' | 'system' | 'account'
+export type SettingsSection = 'appearance' | 'ai' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
 
 interface ShellState {
   sidebarCollapsed: boolean

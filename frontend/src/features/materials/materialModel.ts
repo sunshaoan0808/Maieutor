@@ -1,4 +1,6 @@
 import type { MaterialItem } from '../../services/materialApi'
+import { formatNumber } from '../../lib/dates'
+import { getLocale } from '../../i18n'
 import type { RetrievalProjectionStatus } from '../../services/aiSettingsApi'
 
 /*
@@ -123,7 +125,7 @@ export function outlineOf(content: string | null | undefined, max = 60): Outline
       out.push({ level: md[1].length, text: md[2].trim(), line: i })
       continue
     }
-    const chapter = /^\s*(第[一二三四五六七八九十百零\d]+[章节篇部分])\s*[:：、.\s]?\s*(.{0,40})$/.exec(raw)
+    const chapter = /^\s*(第[一二三四五六七八九十百零\d]+(?:[章节篇]|部分))\s*[:：、.\s]?\s*(.{0,40})$/.exec(raw)
     if (chapter) out.push({ level: 2, text: `${chapter[1]}${chapter[2] ? ` ${chapter[2].trim()}` : ''}`, line: i })
   }
   return out
@@ -153,8 +155,11 @@ export function readingMinutes(content: string | null | undefined): number {
 }
 
 export function formatCount(n: number): string {
-  if (n >= 10_000) return `${(n / 10_000).toFixed(n >= 100_000 ? 0 : 1)} 万`
-  return n.toLocaleString('zh-CN')
+  if (n >= 10_000) {
+    if (getLocale() === 'en-US') return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n)
+    return `${(n / 10_000).toFixed(n >= 100_000 ? 0 : 1)} 万`
+  }
+  return formatNumber(n)
 }
 
 /* ---------------- Upload validation ---------------- */

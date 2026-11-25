@@ -18,6 +18,8 @@ from app.models.user import User
 from app.routers.learner_model import (
     BatchRecomputeRequest,
     ManualOverrideRequest,
+    LearnerEvidenceRequest,
+    add_concept_evidence,
     ReplayRequest,
     clear_concept_override,
     concept_evidence,
@@ -59,6 +61,30 @@ class LearnerModelApiTests(unittest.IsolatedAsyncioTestCase):
             concept_id = int(concept.id)
             await session.commit()
             return detached, concept_id
+
+    async def test_concept_practice_delta_is_server_owned_and_never_a_chapter_estimate(self):
+        async with self.sessions() as session:
+            first = await add_concept_evidence(self.owner_concept,
+                LearnerEvidenceRequest(evidence_type="recall", score=0.4, dedupe_key="f6-first"),
+                db=session, current_user=self.owner)
+            self.assertEqual(first["mastery_scope"], "concept")
+            self.assertIsNone(first["mastery_before"])
+            self.assertIsNone(first["mastery_after"])
+            self.assertIsNotNone(first["mastery_reason"])
+            second_body = LearnerEvidenceRequest(evidence_type="recall", score=0.9,
+                dedupe_key="f6-second", payload={"assessment_source": "self_rated_structured_practice"})
+            second = await add_concept_evidence(self.owner_concept, second_body,
+                db=session, current_user=self.owner)
+            self.assertEqual(second["mastery_scope"], "concept")
+            self.assertIsNone(second["mastery_reason"])
+            self.assertEqual(second["mastery_model_version"], first["state"]["model_version"])
+            self.assertAlmostEqual(second["mastery_before"], first["state"]["mastery_estimate"], places=3)
+            self.assertEqual(second["mastery_after"], second["state"]["mastery_estimate"])
+            self.assertEqual(second["assessment_source"], "self_rated_structured_practice")
+            retry = await add_concept_evidence(self.owner_concept, second_body,
+                db=session, current_user=self.owner)
+            self.assertEqual(retry["mastery_reason"], "already_recorded")
+            self.assertIsNone(retry["mastery_after"])
 
     async def _evidence(self, score: float, minute: int) -> None:
         async with self.sessions() as session:

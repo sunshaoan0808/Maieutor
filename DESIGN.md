@@ -1,4 +1,4 @@
-# 启问 · Maieutor 界面约定
+# 启问 Maieutor 界面约定
 
 界面采用「墨与纸」的视觉语言：浅色纸面、带墨色倾向的中性色、靛蓝色操作。默认浅色，提供深色与跟随系统。页面围绕下一步学习行动组织，证据和来源按需展开。
 
@@ -25,4 +25,4 @@
 
 同时检查浅色、深色、桌面与手机布局，以及按钮悬停、禁用、面板展开、输入框聚焦、加载和空状态。检查长标题、长链接及窄屏弹窗是否溢出，并启用系统减少动态效果设置复查动效。
 
-验收应打开 `App.tsx` 中的实际路由。`frontend/scripts/selftest-home.mjs` 和 `selftest-ui.mjs` 仍包含旧页面选择器，`shoot-prototype.mjs` 面向原型；这些脚本及旧页面测试不能替代新路由验收。代码检查使用 `cd frontend && npm run build`、`npm run lint`，行为回归优先运行 `src/features/` 中对应的测试。
+验收应打开 `App.tsx` 中的实际路由。原型和旧首页验收脚本已清理；`frontend/scripts/selftest-ui.mjs` 仍需在 CI 阶段改成新路由冒烟测试，不能替代完整的当前路由验收。代码检查使用 `cd frontend && npm run build`、`npm run lint`，行为回归优先运行 `src/features/` 中对应的测试。

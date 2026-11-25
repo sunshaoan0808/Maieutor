@@ -1,4 +1,6 @@
 import type { EDAReport } from '../../services/analyticsApi'
+import { addDays, formatWeekday } from '../../lib/dates'
+import { getLocale } from '../../i18n'
 
 /*
  * View model for 学习报告. Everything the charts need is derived here so the
@@ -9,11 +11,12 @@ export type Period = 7 | 30 | 90
 
 /** "25 分钟" below an hour, "1.6 小时" from an hour up. */
 export function formatMinutes(min: number | null | undefined): string {
-  if (min == null || !Number.isFinite(min)) return '未知'
+  if (min == null || !Number.isFinite(min)) return getLocale() === 'en-US' ? 'Unknown' : '未知'
   const m = Math.max(0, min)
-  if (m < 60) return `${Math.round(m)} 分钟`
+  if (m < 60) return getLocale() === 'en-US' ? `${Math.round(m)} min` : `${Math.round(m)} 分钟`
   const h = m / 60
-  return `${h >= 10 ? Math.round(h) : Number(h.toFixed(1))} 小时`
+  const value = h >= 10 ? Math.round(h) : Number(h.toFixed(1))
+  return getLocale() === 'en-US' ? `${value} hr` : `${value} 小时`
 }
 
 /** Clean axis ticks from 0 to at least `max` (0 / 10 / 20 / 30 …). */
@@ -113,7 +116,8 @@ export interface HeatGrid {
 
 export function heatGrid(report: Pick<EDAReport, 'charts'>): HeatGrid {
   const hm = report.charts?.hour_week_heatmap
-  const weekdays = hm?.weekdays?.length === 7 ? hm.weekdays : ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+  // The API weekdays are Chinese display labels; the indexed weekday is stable.
+  const weekdays = Array.from({ length: 7 }, (_, i) => formatWeekday(addDays('2026-10-12', i)))
   const cells = Array.from({ length: 7 }, () => Array.from({ length: 24 }, (): number | null => null))
   for (const [hour, day, minutes] of hm?.points ?? []) {
     if (day >= 0 && day < 7 && hour >= 0 && hour < 24 && minutes != null) cells[day][hour] = (cells[day][hour] ?? 0) + minutes

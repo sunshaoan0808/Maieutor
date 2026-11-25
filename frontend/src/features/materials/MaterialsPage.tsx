@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { FileSearch, FileUp, Library, MessageSquareText, Search, TextSearch, Upload, X } from 'lucide-react'
+import { FileSearch, FileUp, Library, ListChecks, MessageSquareText, Search, TextSearch, Upload, X } from 'lucide-react'
 import { Button, Empty, IconButton, Input, Notice, Select, Skeleton } from '../../ui'
 import type { MaterialItem } from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -20,6 +20,7 @@ import {
 } from './materialModel'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
 import { MaterialReader } from './MaterialReader'
+import { MaterialBulkTools } from './MaterialBulkTools'
 import s from './materials.module.css'
 
 type ProjectFilter = 'all' | 'none' | number
@@ -33,6 +34,8 @@ export function MaterialsPage() {
   const [kind, setKind] = useState<FileKind | 'all'>('all')
   const [project, setProject] = useState<ProjectFilter>('all')
   const [sort, setSort] = useState<SortKey>('recent')
+  const [bulkMode, setBulkMode] = useState(false)
+  const [bulkSelected, setBulkSelected] = useState<number[]>([])
   const [dragging, setDragging] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
   const dragDepth = useRef(0)
@@ -45,6 +48,11 @@ export function MaterialsPage() {
 
   const select = (id: number | null) => {
     const next = new URLSearchParams(params)
+    if (id !== selectedId) {
+      // Chapter and task belong to the previous material's learning entry.
+      next.delete('chapter')
+      next.delete('task')
+    }
     if (id == null) next.delete('id')
     else next.set('id', String(id))
     setParams(next, { replace: id != null && selectedId != null })
@@ -73,6 +81,13 @@ export function MaterialsPage() {
     [items, query, mode, kind, project, sort],
   )
   const search = useContentSearch(query, mode === 'content')
+  const toggleBulkSelected = (id: number, checked: boolean) => {
+    setBulkSelected(current => {
+      if (!checked) return current.filter(value => value !== id)
+      if (current.includes(id) || current.length >= 20) return current
+      return [...current, id]
+    })
+  }
 
   const kinds = useMemo(() => {
     const present = new Set(items.map(m => kindOf(m)))
@@ -205,6 +220,24 @@ export function MaterialsPage() {
           )}
         </div>
 
+        {items.length > 0 && mode === 'title' && (
+          <div className={s.bulkEntry}>
+            <button type="button" aria-pressed={bulkMode} onClick={() => {
+              setBulkMode(value => !value)
+              setBulkSelected([])
+            }}>
+              <ListChecks size={15} /> {bulkMode ? '收起批量操作' : '批量操作'}
+            </button>
+          </div>
+        )}
+        {bulkMode && mode === 'title' && <MaterialBulkTools
+          selectedIds={bulkSelected}
+          visibleIds={shown.map(m => m.id)}
+          onToggleMode={() => { setBulkMode(false); setBulkSelected([]) }}
+          onSelectVisible={() => setBulkSelected(shown.slice(0, 20).map(m => m.id))}
+          onClear={() => setBulkSelected([])}
+          onArchived={async () => { await Promise.all([lib.list.refetch(), lib.projects.refetch()]); setBulkSelected([]) }}
+        />}
         <div className={s.shelfScroll}>
           {lib.uploads.length > 0 && <Uploads jobs={lib.uploads} onDismiss={lib.dismissUpload} />}
 
@@ -270,7 +303,13 @@ export function MaterialsPage() {
           ) : (
             <ul className={s.shelfList}>
               {shown.map(m => (
-                <li key={m.id}>
+                <li key={m.id} className={bulkMode ? s.bulkItem : undefined}>
+                  {bulkMode && <label className={s.bulkPick} title={'选择 ' + displayTitle(m.title)}>
+                    <input type="checkbox" aria-label={'选择资料：' + displayTitle(m.title)}
+                      checked={bulkSelected.includes(m.id)}
+                      disabled={!bulkSelected.includes(m.id) && bulkSelected.length >= 20}
+                      onChange={event => toggleBulkSelected(m.id, event.target.checked)} />
+                  </label>}
                   <Book material={m} semantic={semantic} current={m.id === selected?.id} onOpen={() => select(m.id)} />
                 </li>
               ))}

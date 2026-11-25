@@ -77,10 +77,10 @@ export function EvidencePanel({
   return (
     <>
       <div className={s.head}>
-        <span className={s.headTitle}>证据</span>
+        <span className={s.headTitle}>依据</span>
         <span className={s.headCount}>{sources.length}</span>
         <div className={s.headEnd}>
-          <IconButton label="关闭证据面板" kbd={['Ctrl', '.']} size="sm" onClick={() => setAsideOpen(false)}>
+          <IconButton label="关闭依据面板" kbd={['Ctrl', '.']} size="sm" onClick={() => setAsideOpen(false)}>
             <X />
           </IconButton>
         </div>

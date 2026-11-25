@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -16,6 +18,9 @@ from app.models.material import Chapter, Material
 from app.models.user import User
 from app.services.association_coach_service import create_association_recall_nudge
 from app.services.association_service import find_associations
+from app.services.concept_connection_practice import (
+    create_connection_card, submit_connection_answer, revoke_connection_attempt,
+)
 from app.utils.ai_errors import format_ai_provider_error
 from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
 from app.services.concept_service import (
@@ -227,6 +232,60 @@ async def associate_text(
         "event": coach_result["event"] if coach_result else None,
         "nudge": coach_result["nudge"] if coach_result else None,
     }
+
+
+class ConnectionStartRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    mode: Literal["explain", "self_connect", "cloze"] = "explain"
+
+
+class ConnectionSubmitRequest(BaseModel):
+    edge_id: int = Field(gt=0)
+    mode: Literal["self_connect", "cloze"]
+    answer: str = Field(min_length=1, max_length=500)
+    attempt_id: UUID
+    use_ai: bool = False
+
+
+@router.post("/connection-practice/start")
+async def start_connection_practice(
+    body: ConnectionStartRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """One sourced relationship card. Read-only: does not mutate mastery or graph."""
+    return await create_connection_card(db, int(current_user.id), body.text, body.mode)
+
+
+@router.post("/connection-practice/submit")
+async def submit_connection_practice(
+    body: ConnectionSubmitRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        result = await submit_connection_answer(
+            db, int(current_user.id), edge_id=body.edge_id,
+            mode=body.mode, answer=body.answer,
+            attempt_id=str(body.attempt_id), use_ai=body.use_ai,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await db.commit()
+    return result
+
+
+@router.delete("/connection-practice/attempts/{attempt_id}")
+async def undo_connection_practice(
+    attempt_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    undone = await revoke_connection_attempt(db, int(current_user.id), str(attempt_id))
+    if not undone:
+        raise HTTPException(status_code=404, detail="没有找到这条练习记录")
+    await db.commit()
+    return {"ok": True, "revoked": True}
 
 
 class ConceptCreateRequest(BaseModel):

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { buildToday, shouldOfferFocusTimer } from './useTodayData'
+import { buildToday, prioritizeDailyTasks, shouldOfferFocusTimer } from './useTodayData'
 import type { AgentAction } from '../../services/agentApi'
 import type { GoalTaskItem } from '../../services/goalApi'
 import type { ReviewTaskItem } from '../../services/reviewApi'
@@ -16,6 +16,26 @@ const ctx = (focus?: Record<string, unknown>) => ({ today_focus: focus ?? null }
 const review = (n: number, type = 'chapter') => Array.from({ length: n }, (_, i) => ({ id: i + 1, item_type: type, chapter_title: `第 ${i + 1} 章` })) as unknown as ReviewTaskItem[]
 const task = (id: number, title: string, status = 'pending') => ({ id, goal_id: 1, title, status, chapter_title: null }) as unknown as GoalTaskItem
 const drill = { id: 'weakness_drill', title: '针对薄弱点专项练习：极限', reason: '最近三次都在这里出错', route: '/wrong-questions', explainability: { data_signals: [] } } as unknown as AgentAction
+
+it('resumes missed roadmap content before newer tasks even if API ordering changes', () => {
+  const yesterday = { ...task(41, 'A02 · Pydantic'), is_carryover: true, planned_date: '2026-11-15' }
+  const today = { ...task(42, 'A03 · FastAPI'), is_carryover: false, planned_date: '2026-11-16' }
+  const older = { ...task(40, 'A01 · Python'), is_carryover: true, planned_date: '2026-11-14' }
+  const ordered = prioritizeDailyTasks([today, yesterday, older])
+  expect(ordered.map(item => item.id)).toEqual([40, 41, 42])
+  const result = buildToday(dash(), ctx(), [], [], [today, yesterday, older], [])
+  expect(result.candidates[0].title).toBe('A01 · Python')
+  expect(result.candidates[0].reason).toContain('今天接着学')
+  expect(result.candidates[1].title).toBe('A02 · Pydantic')
+  expect(result.candidates.some(item => item.title === 'A03 · FastAPI')).toBe(false)
+})
+
+it('does not mark the day completed when previous roadmap work remains', () => {
+  const missed = { ...task(5, 'A02 严格校验'), is_carryover: true, planned_date: '2026-11-15' }
+  const result = buildToday(dash({today_study_minutes: 30}), ctx(), [], [], [missed], [])
+  expect(result.minimumDone).toBe(false)
+  expect(result.candidates[0].title).toContain('A02')
+})
 
 it('does not offer a focus timer for creating a goal or other setup steps', () => {
   const setup = { key: 'focus', kind: 'focus' as const, title: '先创建一个当前学习目标', reason: '',

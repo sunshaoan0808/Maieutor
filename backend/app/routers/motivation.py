@@ -1,10 +1,11 @@
 """今日激励语录路由"""
+import time
 from datetime import datetime, date
 import logging
 import hashlib
 from typing import Optional, List, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.motivation import MotivationQuote, MotivationSettings
 from app.ai.factory import AIProviderFactory
+from app.i18n import language_instruction, normalize_locale, user_locale
+from app.utils.utc import to_utc_iso
 from app.auth import get_current_user
 from app.models.user import User
 from app.services.user_today import user_today
@@ -70,6 +73,11 @@ PRESET_QUOTES = [
     {"content": "你正在积累一个更强的自己。", "author": "佚名"},
 ]
 
+# Presets are inserted in the account language. User-authored and AI quotes
+# remain untouched; changing language never rewrites a person's old entries.
+PRESET_QUOTES_ZH = [q for q in PRESET_QUOTES if any("一" <= c <= "龥" for c in q["content"])]
+PRESET_QUOTES_EN = [q for q in PRESET_QUOTES if not any("一" <= c <= "龥" for c in q["content"])]
+
 
 class QuoteOut(BaseModel):
     id: int
@@ -105,7 +113,7 @@ def _to_quote(q: MotivationQuote) -> QuoteOut:
         content=str(getattr(q, "content", "")),
         author=(str(getattr(q, "author")) if getattr(q, "author", None) is not None else None),
         source_type=str(getattr(q, "source_type", "preset")),
-        created_at=created_at.isoformat() if created_at else None,
+        created_at=to_utc_iso(created_at) if created_at else None,
     )
 
 
@@ -188,7 +196,7 @@ async def _ensure_presets(db: AsyncSession, user_id: int) -> None:
             author=quote.get("author"),
             source_type="preset",
         )
-        for quote in PRESET_QUOTES
+        for quote in (PRESET_QUOTES_EN if await user_locale(db, user_id) == 'en-US' else PRESET_QUOTES_ZH)
     ]
     db.add_all(presets)
     await db.flush()
@@ -367,6 +375,7 @@ async def update_quote_settings(
 
 @router.get("/current", response_model=Optional[QuoteOut])
 async def get_current_quote(
+    request: Request,
     refresh: Optional[int] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -380,8 +389,15 @@ async def get_current_quote(
         .where(MotivationQuote.user_id == user_id)
     )
     quotes = list(result.scalars().all())
-    if not quotes:
-        return None
+    # The browser language takes precedence over a stale persisted locale.
+    # Existing legacy presets can contain both languages. The owned custom and
+    # AI quotations intentionally stay verbatim regardless of locale.
+    locale = (normalize_locale(request.headers.get("X-Mnemox-Locale"))
+              if "X-Mnemox-Locale" in request.headers
+              else await user_locale(db, user_id))
+    wants_chinese = locale == "zh-CN"
+    quotes = [q for q in quotes if q.source_type != "preset"
+              or any("一" <= char <= "龥" for char in q.content) == wants_chinese]
 
     display_mode = str(getattr(settings, "display_mode", "auto") or "auto")
     selected_quote_id = getattr(settings, "selected_quote_id", None)
@@ -394,12 +410,19 @@ async def get_current_quote(
     ordered = _apply_sort(quotes, sort_mode)
     ordered = _dedupe_quotes(ordered)
     if not ordered:
-        return None
+        # A user may switch language after an older version seeded only the
+        # other language. Return a deterministic ephemeral preset rather
+        # than inserting account-wide records or displaying the wrong locale.
+        fallbacks = PRESET_QUOTES_ZH if wants_chinese else PRESET_QUOTES_EN
+        seed = f"{user_id}-{locale}-{int(time.time()) // DEFAULT_ROTATION_SECONDS}"
+        item = fallbacks[int(hashlib.md5(seed.encode()).hexdigest(), 16) % len(fallbacks)]
+        return QuoteOut(id=0, content=item["content"], author=item.get("author"),
+                        source_type="preset", created_at=None)
 
     rotation_seconds = int(getattr(settings, "rotation_seconds", DEFAULT_ROTATION_SECONDS) or DEFAULT_ROTATION_SECONDS)
     rotation_seconds = max(MIN_ROTATION_SECONDS, min(MAX_ROTATION_SECONDS, rotation_seconds))
 
-    epoch_slot = int(datetime.now().timestamp()) // rotation_seconds
+    epoch_slot = int(time.time()) // rotation_seconds
     if refresh:
         epoch_slot += int(refresh)
     seed = f"{user_id}-{epoch_slot}-{sort_mode}"
@@ -433,7 +456,7 @@ async def generate_quote(
         )
         reply = await provider.chat(
             messages=[{"role": "user", "content": prompt}],
-            system_prompt="你是克制、真诚、具体的学习教练。优先参考用户自己写过的笔记观点，但不要编造。",
+            system_prompt="你是克制、真诚、具体的学习教练。优先参考用户自己写过的笔记观点，但不要编造。\n" + language_instruction(await user_locale(db, user_id)),
             temperature=0.8,
         )
         text = (reply or "").strip().strip("\"“”")
@@ -445,8 +468,9 @@ async def generate_quote(
             user_id,
             safe_exception_summary(e),
         )
-        text = build_fallback_motivation_quote(snapshot)
-        author = "系统"
+        locale = await user_locale(db, user_id)
+        text = ("Do one meaningful learning step today. Small progress compounds." if locale == "en-US" else build_fallback_motivation_quote(snapshot))
+        author = "System" if locale == "en-US" else "系统"
     if not text:
         raise HTTPException(status_code=500, detail="生成激励失败")
 

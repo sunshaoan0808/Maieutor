@@ -1,0 +1,22 @@
+.panel {
+  display: grid;
+  gap: .7rem;
+  padding: 1rem 1.05rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: 12px;
+  background: var(--mx-surface-2, var(--mx-bg));
+  min-width: 0;
+}
+.heading { display: flex; justify-content: space-between; align-items: flex-start; gap: .7rem; }
+.headingText { display: grid; gap: .18rem; }
+.kicker { font-size: .65rem; font-weight: 700; letter-spacing: .08em; color: var(--mx-muted); }
+.heading h3 { margin: 0; font-size: .92rem; font-weight: 650; line-height: 1.4; }
+.questionId { flex-shrink: 0; font: 600 .7rem/1.6 var(--mx-font-mono, monospace); color: var(--mx-muted); }
+.question { font-size: .88rem; line-height: 1.7; font-weight: 550; margin: 0; overflow-wrap: anywhere; }
+.focus { margin: 0; font-size: .79rem; line-height: 1.65; color: var(--mx-muted); }
+.focus strong { color: var(--mx-text); font-weight: 600; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; }
+.source { display: inline-flex; gap: .2rem; align-items: center; font-size: .75rem; color: var(--mx-muted); text-decoration: underline; text-underline-offset: 3px; }
+.source:hover { color: var(--mx-text); }
+.note { margin: 0; padding-top: .55rem; border-top: 1px dashed var(--mx-hairline); font-size: .74rem; line-height: 1.55; color: var(--mx-muted); }
+@media (max-width: 480px) { .panel { padding: .8rem; } .heading { gap: .4rem; } }

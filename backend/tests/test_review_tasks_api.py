@@ -5,7 +5,7 @@
 import tempfile
 import unittest
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.database import Base, get_db
 from app.main import app
 from app.models.material import Chapter, Material
+from app.models.goal import Goal, Task
 
 
 class ReviewTasksApiTests(unittest.IsolatedAsyncioTestCase):
@@ -68,16 +69,36 @@ class ReviewTasksApiTests(unittest.IsolatedAsyncioTestCase):
         headers = await self._login()
         me = await self.client.get("/api/auth/me", headers=headers)
         async with self.sessionmaker() as session:
-            material = Material(user_id=me.json()["id"], title="复习资料", content="费曼复盘", content_status="extracted")
+            user_id = me.json()["id"]
+            material = Material(user_id=user_id, title="复习资料", content="费曼复盘", content_status="extracted")
             session.add(material)
             await session.flush()
-            session.add(Chapter(material_id=material.id, title="费曼复盘", order_index=1, mastery_level=40))
+            chapter = Chapter(material_id=material.id, title="费曼复盘", order_index=1, mastery_level=40)
+            session.add(chapter)
+            await session.flush()
+            goal = Goal(user_id=user_id, title="学习费曼")
+            session.add(goal)
+            await session.flush()
+            task = Task(goal_id=goal.id, chapter_id=chapter.id, title="学这章")
+            session.add(task)
             await session.commit()
+            task_id = task.id
 
-        # The review list creates the chapter task with an initial interval of 3 days.
+        # Merely GETting the review list must never schedule an unread chapter.
+        self.assertEqual(await self._chapter_tasks(headers), [])
+        self.assertEqual(await self._chapter_tasks(headers), [])
+
+        learned = await self.client.put(
+            f"/api/goals/tasks/{task_id}", json={"status": "completed"}, headers=headers
+        )
+        self.assertEqual(learned.status_code, 200, learned.text)
         [task] = await self._chapter_tasks(headers)
-        self.assertEqual(task["interval_days"], 3)
+        self.assertEqual(task["interval_days"], 1)
         self.assertEqual(task["repetitions"], 0)
+        # Tomorrow's review is shown in ALL, not in the due-only list.
+        due = await self.client.get("/api/review/tasks", headers=headers)
+        self.assertEqual(due.status_code, 200, due.text)
+        self.assertEqual(due.json(), [])
 
         completed = await self.client.post(
             f"/api/review/tasks/{task['task_id']}/complete",
@@ -89,8 +110,8 @@ class ReviewTasksApiTests(unittest.IsolatedAsyncioTestCase):
         [reviewed] = await self._chapter_tasks(headers)
         next_review = datetime.fromisoformat(reviewed["scheduled_date"])
         # A brand-new card answered "Good" comes back within days, not ~122 days later.
-        self.assertGreater(next_review, datetime.now())
-        self.assertLessEqual(next_review, datetime.now() + timedelta(days=3))
+        self.assertGreater(next_review, datetime.now(timezone.utc))
+        self.assertLessEqual(next_review, datetime.now(timezone.utc) + timedelta(days=3))
         self.assertEqual(reviewed["repetitions"], 1)
 
 

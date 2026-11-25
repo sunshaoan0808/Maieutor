@@ -45,6 +45,7 @@ export interface ModelSearchResult {
 }
 
 export interface ProviderUpdate {
+  make_active?: boolean
   api_protocol?: AIProtocol
   api_key?: string
   base_url?: string
@@ -58,6 +59,7 @@ export interface ProviderUpdate {
 }
 
 export interface ProviderCreate {
+  make_active?: boolean
   display_name: string
   provider_name?: string
   api_protocol?: AIProtocol
@@ -74,6 +76,8 @@ export interface ProviderCreate {
 }
 
 export interface TestResult {
+  code?: string
+  upstream_status?: number | null
   success: boolean
   message: string
   capability?: string
@@ -87,6 +91,43 @@ export interface ProviderProbeRequest {
   api_key?: string
   base_url?: string
   model?: string
+}
+
+export interface ModelLimits {
+  model: string
+  max_context_tokens: number | null
+  max_output_tokens: number | null
+  detected_context_tokens: number | null
+  detected_output_tokens: number | null
+  context_source: string
+  output_source: string
+}
+
+export interface ToolRouterSettings {
+  enabled: boolean
+  provider_name: string | null
+  model: string | null
+  retries: number
+}
+
+export function getModelLimits(provider: string, model: string): Promise<ModelLimits> {
+  return apiFetch<ModelLimits>(`${API_BASE}/${encodeURIComponent(provider)}/model-limits?model=${encodeURIComponent(model)}`)
+}
+
+export function updateModelLimits(provider: string, model: string, data: { max_context_tokens: number | null; max_output_tokens: number | null }): Promise<ModelLimits> {
+  return apiFetch<ModelLimits>(`${API_BASE}/${encodeURIComponent(provider)}/model-limits?model=${encodeURIComponent(model)}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  })
+}
+
+export function getToolRouterSettings(): Promise<ToolRouterSettings> {
+  return apiFetch<ToolRouterSettings>(`${API_BASE}/tool-router`)
+}
+
+export function updateToolRouterSettings(data: { enabled: boolean; provider_name: string | null; model: string | null }): Promise<ToolRouterSettings> {
+  return apiFetch<ToolRouterSettings>(`${API_BASE}/tool-router`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  })
 }
 
 export interface AIRoutingItem {
@@ -128,6 +169,8 @@ export interface SearchSettingsUpdate {
 }
 
 export interface SearchTestResult {
+  code?: string
+  upstream_status?: number | null
   success: boolean
   message: string
   provider: string
@@ -213,6 +256,8 @@ export async function testProvider(
   data: { api_protocol?: AIProtocol; api_key?: string; base_url?: string; model?: string } = {}
 ): Promise<TestResult> {
   return await apiFetch<TestResult>(`${API_BASE}/test/${providerName}`, {
+    quiet: true,
+    providerErrors: true,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -221,6 +266,8 @@ export async function testProvider(
 
 export async function probeProviderModels(data: ProviderProbeRequest): Promise<ModelSearchResult> {
   return await apiFetch<ModelSearchResult>(`${API_BASE}/probe/models`, {
+    quiet: true,
+    providerErrors: true,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -229,6 +276,8 @@ export async function probeProviderModels(data: ProviderProbeRequest): Promise<M
 
 export async function probeProviderConnection(data: ProviderProbeRequest): Promise<TestResult> {
   return await apiFetch<TestResult>(`${API_BASE}/probe/test`, {
+    quiet: true,
+    providerErrors: true,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -256,6 +305,8 @@ export async function searchProviderModels(
   data: { api_protocol?: AIProtocol; api_key?: string; base_url?: string; model_hint?: string }
 ): Promise<ModelSearchResult> {
   return await apiFetch<ModelSearchResult>(`${API_BASE}/${providerName}/models/search`, {
+    quiet: true,
+    providerErrors: true,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -276,6 +327,8 @@ export async function updateSearchSettings(data: SearchSettingsUpdate): Promise<
 
 export async function testSearchSettings(data: { query?: string; tavily_api_key?: string } = {}): Promise<SearchTestResult> {
   return await apiFetch<SearchTestResult>(`${API_BASE}/search/test`, {
+    quiet: true,
+    providerErrors: true,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -381,7 +434,7 @@ export async function updateRagSettings(
 }
 
 export async function testRagEmbedding(): Promise<TestResult> {
-  return await apiFetch<TestResult>('/api/rag/test-embedding', { method: 'POST' })
+  return await apiFetch<TestResult>('/api/rag/test-embedding', { method: 'POST', quiet: true, providerErrors: true })
 }
 
 export async function reindexAllRagMaterials(): Promise<RagReindexResult> {
@@ -391,5 +444,33 @@ export async function reindexAllRagMaterials(): Promise<RagReindexResult> {
 export async function retryRetrievalProjection(materialId: number): Promise<RetrievalProjectionStatus> {
   return await apiFetch<RetrievalProjectionStatus>(`/api/rag/projections/${materialId}/retry`, {
     method: 'POST',
+  })
+}
+
+
+export interface QuickConnectResult {
+  provider_name: string
+  display_name: string
+  api_protocol: AIProtocol
+  model: string
+  models: string[]
+  recommended_models: string[]
+  detected: boolean
+  connected: boolean
+}
+
+/** Never send provider keys to analytics, loggers or localStorage. */
+export async function quickConnectAI(data: {
+  api_key: string
+  base_url?: string
+  provider_hint?: string
+  model?: string
+}): Promise<QuickConnectResult> {
+  return await apiFetch<QuickConnectResult>(`${API_BASE}/quick-connect`, {
+    quiet: true,
+    providerErrors: true,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
   })
 }

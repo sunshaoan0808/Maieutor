@@ -1,4 +1,4 @@
-# 启问 · Maieutor | Product
+# Product
 
 ## Register
 

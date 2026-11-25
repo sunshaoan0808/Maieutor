@@ -1,7 +1,8 @@
 import { Suspense, lazy, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
-import { Bell, Bot, Cpu, Link2, Palette, Quote, ScrollText, ServerCog, X } from 'lucide-react'
+import { Bell, Bot, Cpu, Link2, Palette, Quote, ScrollText, WandSparkles, ServerCog, UserRound, ShieldCheck, X } from 'lucide-react'
 import { IconButton, Skeleton } from '../../ui'
+import { useAuthStore } from '../../stores/authStore'
 import { useShell, type SettingsSection } from '../../app/shell/shellStore'
 import overlay from '../../ui/overlays.module.css'
 import s from './settings.module.css'
@@ -10,17 +11,23 @@ const AppearanceSection = lazy(() => import('./sections/AppearanceSection').then
 const AISection = lazy(() => import('./sections/AISection').then(m => ({ default: m.AISection })))
 const CoachSection = lazy(() => import('./sections/CoachSection').then(m => ({ default: m.CoachSection })))
 const PromptsSection = lazy(() => import('./sections/PromptsSection').then(m => ({ default: m.PromptsSection })))
+const SkillsSection = lazy(() => import('./sections/SkillsSection').then(m => ({ default: m.SkillsSection })))
 const MotivationSection = lazy(() => import('./sections/MotivationSection').then(m => ({ default: m.MotivationSection })))
 const SystemSection = lazy(() => import('./sections/SystemSection').then(m => ({ default: m.SystemSection })))
+const AccountSection = lazy(() => import('./sections/AccountSection').then(m => ({ default: m.AccountSection })))
+const AdminSection = lazy(() => import('./sections/AdminSection').then(m => ({ default: m.AdminSection })))
 const ConnectionsSection = lazy(() => import('./sections/ConnectionsSection').then(m => ({ default: m.ConnectionsSection })))
 
 const SECTIONS: Array<{ key: SettingsSection; label: string; icon: ReactNode; title: string; desc: string }> = [
+  { key: 'account', label: '账号', icon: <UserRound />, title: '账号', desc: '登录信息、密码，以及你的数据。' },
   { key: 'appearance', label: '外观', icon: <Palette />, title: '外观', desc: '主题与背景。浅色适合白天，深色适合夜里长时间学习。' },
-  { key: 'ai', label: 'AI 模型', icon: <Cpu />, title: 'AI 模型与联网', desc: '配置模型供应商、各场景使用的模型，以及联网搜索。API Key 加密保存。' },
-  { key: 'coach', label: '教练与提醒', icon: <Bell />, title: '教练与提醒', desc: '教练什么时候主动找你、通过什么方式、多频繁。' },
+  { key: 'ai', label: 'AI 模型', icon: <Cpu />, title: 'AI 模型', desc: '连接模型服务，选择日常对话和学习任务使用的主用模型。' },
+  { key: 'coach', label: '教练与提醒', icon: <Bell />, title: '教练与提醒', desc: '教练怎么说话、什么时候主动找你、多频繁。' },
   { key: 'prompts', label: '提示词', icon: <ScrollText />, title: '提示词', desc: '每种学习场景都有独立的提示词。自定义之后会优先使用你的版本。' },
+  { key: 'skills', label: '聊天技能', icon: <WandSparkles />, title: 'Skill 管理', desc: '通过 / 指令选择内置或自定义工作流。自定义指令无法执行任意代码，也不能绕过写入确认。' },
   { key: 'motivation', label: '激励语录', icon: <Quote />, title: '激励语录', desc: '「今天」页面和专注页面展示的那一句话。' },
   { key: 'connections', label: '已连接应用', icon: <Link2 />, title: '已连接的应用', desc: 'ChatGPT 等应用经你授权后，可以读取学习数据、同步聊天。断开后对方立即失去访问。' },
+  { key: 'admin', label: '用户管理', icon: <ShieldCheck />, title: '用户管理', desc: '这个站点的注册方式和用户。只有管理员能看到。' },
   { key: 'system', label: '系统与更新', icon: <ServerCog />, title: '系统与更新', desc: '版本、更新检查和通知。' },
 ]
 
@@ -29,17 +36,27 @@ export function SettingsDialog() {
   const section = useShell(st => st.settingsSection)
   const close = useShell(st => st.closeSettings)
   const arg = useShell(st => st.settingsArg)
-  const go = (k: SettingsSection) => useShell.setState({ settingsSection: k })
-  const current = SECTIONS.find(x => x.key === section) ?? SECTIONS[0]
+  const isAdmin = useAuthStore(st => Boolean(st.user?.is_admin))
+  const sections = SECTIONS.filter(x => x.key !== 'admin' || isAdmin)
+  const go = (k: SettingsSection) => useShell.setState(state => ({ settingsSection: k, settingsArg: state.settingsSection === k ? state.settingsArg : null }))
+  const current = sections.find(x => x.key === section) ?? sections[0]
 
   return (
     <RDialog.Root open={open} onOpenChange={v => !v && close()}>
       <RDialog.Portal>
         <RDialog.Overlay className={overlay.overlay} />
-        <RDialog.Content className={s.dialog} aria-describedby={undefined}>
+        <RDialog.Content className={s.dialog} data-section={current.key} aria-describedby={undefined}
+          onCloseAutoFocus={event => {
+            if (section !== 'ai' || arg !== 'issues') return
+            const indicator = document.getElementById('ai-issue-indicator')
+            if (indicator) {
+              event.preventDefault()
+              indicator.focus()
+            }
+          }}>
           <nav className={s.nav} role="tablist" aria-label="设置分区" aria-orientation="vertical">
             <RDialog.Title className={s.navTitle}>设置</RDialog.Title>
-            {SECTIONS.map(x => (
+            {sections.map(x => (
               <button
                 key={x.key}
                 type="button"
@@ -79,10 +96,13 @@ export function SettingsDialog() {
                   </div>
                 }
               >
+                {current.key === 'account' && <AccountSection />}
+                {current.key === 'admin' && isAdmin && <AdminSection />}
                 {current.key === 'appearance' && <AppearanceSection />}
-                {current.key === 'ai' && <AISection />}
+                {current.key === 'ai' && <AISection focusIssues={arg === 'issues'} />}
                 {current.key === 'coach' && <CoachSection />}
                 {current.key === 'prompts' && <PromptsSection initialKey={arg ?? undefined} />}
+                {current.key === 'skills' && <SkillsSection />}
                 {current.key === 'motivation' && <MotivationSection />}
                 {current.key === 'connections' && <ConnectionsSection />}
                 {current.key === 'system' && <SystemSection />}

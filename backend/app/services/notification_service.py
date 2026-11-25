@@ -17,7 +17,7 @@ from app.utils.dialect import conflict_insert
 from app.utils.utc import to_utc_iso, utc_now_db
 
 RETENTION = timedelta(days=30)
-KINDS = frozenset({"coach", "progress", "app_update", "chatgpt_sync", "memory", "analysis"})
+KINDS = frozenset({"coach", "progress", "app_update", "chatgpt_sync", "memory", "analysis", "wrong_question", "account", "review"})
 PRIORITIES = frozenset({"normal", "high"})
 MAX_PAGE = 50
 _REFRESHED = ("priority", "title", "body", "route", "action_label", "created_at", "read_at")

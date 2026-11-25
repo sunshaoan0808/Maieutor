@@ -73,7 +73,9 @@ class ProgressEngineApiTests(unittest.IsolatedAsyncioTestCase):
         item = result["materials"][0]
         self.assertEqual(item["material_id"], int(material.id))
         self.assertEqual(item["practice_correct_rate"], 50.0)
-        self.assertEqual(item["chapter_progress"], 60.0)
+        self.assertIsNone(item["chapter_progress"])
+        self.assertEqual(item["mastery_reason"], "evidence_insufficient")
+        self.assertEqual(item["mastery_model_version"], "chapter-evidence-v1-calibration-pending")
 
     async def test_quiz_records_of_other_users_are_ignored(self):
         async with self.sessions() as session:

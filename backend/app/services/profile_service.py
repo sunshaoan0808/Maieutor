@@ -13,6 +13,7 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user_profile import UserProfile
+from app.i18n import t, user_locale
 from app.utils.dialect import conflict_insert
 from app.models.question import WrongQuestion
 from app.utils.error_safety import safe_exception_summary
@@ -58,10 +59,12 @@ async def get_or_compute_profile(db: AsyncSession, user_id: int) -> Optional[Use
     profile = result.scalar_one_or_none()
 
     time_zone, _ = await resolve_analysis_time_zone(db, user_id)
+    locale = await user_locale(db, user_id)
     perf = (profile.recent_performance or {}) if profile is not None else {}
     local_today = to_utc(utc_now_db()).astimezone(ZoneInfo(time_zone)).date().isoformat()
     should_recompute = (
-        perf.get("evidence_version") != EVIDENCE_VERSION
+        perf.get("locale", "zh-CN") != locale
+        or perf.get("evidence_version") != EVIDENCE_VERSION
         or perf.get("time_zone") != time_zone
         or perf.get("focus_evidence", {}).get("window", {}).get("last_local_date") != local_today
         or profile is None
@@ -117,6 +120,7 @@ def build_profile_prompt_snippet(profile: Optional[UserProfile]) -> str:
 async def _compute_profile(db: AsyncSession, user_id: int) -> UserProfile:
     """Project the shared canonical evidence without committing or inventing data."""
     now = utc_now_db()
+    locale = await user_locale(db, user_id)
     time_zone, tz_source = await resolve_analysis_time_zone(db, user_id)
     records, truncated = await read_focus_evidence(db, user_id, time_zone=time_zone, now=now)
     local_today = to_utc(now).astimezone(ZoneInfo(time_zone)).date()
@@ -144,7 +148,7 @@ async def _compute_profile(db: AsyncSession, user_id: int) -> UserProfile:
                     for key, hours in {"morning": range(6, 12), "afternoon": range(12, 18),
                                        "evening": range(18, 23), "night": [0, 1, 2, 3, 4, 5, 23]}.items()}
     perf = {
-        "evidence_version": EVIDENCE_VERSION, "time_zone": time_zone,
+        "evidence_version": EVIDENCE_VERSION, "time_zone": time_zone, "locale": locale,
         "streak": streak, "data_days": len(dates),
         # Compatibility flag refers to missing/comparability limitations, not
         # reaching an arbitrary number of days or proving a personal trait.
@@ -160,7 +164,7 @@ async def _compute_profile(db: AsyncSession, user_id: int) -> UserProfile:
         "dates": [d["date"] for d in report.daily],
         "lifetime_metrics": lifetime,
         "focus_evidence": report.model_dump(exclude={"records"}),
-        "insights": _evidence_insights(report),
+        "insights": _evidence_insights(report, locale=locale),
     }
     # Legacy numeric columns remain for API compatibility. New consumers use
     # nullable metrics in recent_performance, never these as trait scores.
@@ -177,26 +181,26 @@ async def _compute_profile(db: AsyncSession, user_id: int) -> UserProfile:
     )
 
 
-def _evidence_insights(report) -> list[str]:
+def _evidence_insights(report, *, locale: str = "zh-CN") -> list[str]:
     metrics, coverage = report.metrics, report.coverage
-    insights = [f"近 {report.window['days']} 天记录了 {coverage['included_record_count']} 次已结束专注，覆盖 {coverage['observed_days']} 天；这些是行为记录，尚不能确定稳定特性。"]
+    insights = [t("近 {days} 天记录了 {n} 次已结束专注，覆盖 {covered} 天；这些是行为记录，尚不能确定稳定特性。",locale,days=report.window["days"],n=coverage["included_record_count"],covered=coverage["observed_days"])]
     hour = metrics["most_recorded_hour"]
     if hour is not None:
-        insights.append(f"{hour:02d}:00-{(hour + 1) % 24:02d}:00 的结束记录最多，可能与可用时间有关，不能据此判断最佳学习时段。")
+        insights.append(t("{window} 的结束记录最多，可能与可用时间有关，不能据此判断最佳学习时段。",locale,window=f"{hour:02d}:00-{(hour + 1) % 24:02d}:00"))
     if metrics["median_actual_minutes"] is not None:
-        insights.append(f"有明确实际时长的 {metrics['actual_duration_count']} 条记录，中位数为 {metrics['median_actual_minutes']:g} 分钟；时长不直接代表学习效果。")
+        insights.append(t("有明确实际时长的 {count} 条记录，中位数为 {median} 分钟；时长不直接代表学习效果。",locale,count=metrics["actual_duration_count"],median=f"{metrics['median_actual_minutes']:g}"))
     if metrics["unknown_actual_duration_count"]:
-        insights.append(f"{metrics['unknown_actual_duration_count']} 条记录没有可信实际时长，未用计划时长代替。")
+        insights.append(t("{count} 条记录没有可信实际时长，未用计划时长代替。",locale,count=metrics["unknown_actual_duration_count"]))
     if metrics["early_done_count"]:
-        insights.append("提前完成可能来自任务较短或熟练等多种原因，需要结合任务结果理解。")
+        insights.append(t("提前完成可能来自任务较短或熟练等多种原因，需要结合任务结果理解。",locale))
     if len(coverage["task_type_counts"]) < 2:
-        insights.append("任务类型覆盖有限，暂不比较不同场景下的表现。")
+        insights.append(t("任务类型覆盖有限，暂不比较不同场景下的表现。",locale))
     if coverage.get("undated_record_count") or report.quality_counts.get("unknown_time_basis"):
-        insights.append("部分历史记录的时区不明确，未纳入时间分析；原记录仍然保留。")
+        insights.append(t("部分历史记录的时区不明确，未纳入时间分析；原记录仍然保留。",locale))
     if coverage.get("synthetic_all_time_count") or report.quality_counts.get("synthetic_record"):
-        insights.append("Demo 或模拟记录已排除，不用于判断真实学习表现。")
+        insights.append(t("Demo 或模拟记录已排除，不用于判断真实学习表现。",locale))
     if coverage["truncated"]:
-        insights.append("读取达到记录上限，当前结果为部分记录汇总。")
+        insights.append(t("读取达到记录上限，当前结果为部分记录汇总。",locale))
     return insights
 
 

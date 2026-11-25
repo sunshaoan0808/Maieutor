@@ -1,3 +1,18 @@
+.tokenForm { display: grid; gap: 0.5rem; max-width: 26rem; margin-bottom: 0.875rem; }
+.tokenForm > label, .tokenLabel { font-size: 0.8125rem; font-weight: 600; }
+.tokenChoices { display: flex; flex-wrap: wrap; gap: 0.875rem; }
+.tokenChoices label { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.8125rem; }
+.tokenList { list-style: none; padding: 0; margin: 0.75rem 0; display: grid; gap: 0.5rem; }
+.tokenRow { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.6rem; padding: 0.75rem; background: var(--mx-sunken); border-radius: var(--mx-r-control); }
+.tokenInfo { display: grid; gap: 0.3rem; min-width: 0; }
+.tokenInfo strong { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; font-size: 0.825rem; }
+.tokenInfo span { color: var(--mx-text-3); font-size: 0.75rem; overflow-wrap: anywhere; }
+.tokenInfo code { font-weight: 400; }
+.tokenActions { display: flex; align-items: center; gap: 0.375rem; flex-shrink: 0; }
+.tokenHelp { font-size: 0.78rem; color: var(--mx-text-3); line-height: 1.65; }
+.tokenSecret { display: block; overflow-wrap: anywhere; user-select: all; padding: 0.65rem; border: 1px solid var(--mx-border); background: var(--mx-sunken); border-radius: var(--mx-r-control); font-size: 0.78rem; }
+@media(max-width: 490px) { .tokenRow { flex-direction: column; } .tokenActions { align-self: stretch; justify-content: space-between; } }
+
 .controls {
   display: flex;
   flex-wrap: wrap;

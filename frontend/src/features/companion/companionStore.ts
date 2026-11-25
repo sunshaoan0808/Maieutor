@@ -11,14 +11,24 @@ const POSITION_KEY = 'mx_orb_position'
 const SAID_KEY = (userId: number) => `mx_orb_said:${userId}`
 const MAX_SAID = 200
 
-/** Something the coach says in a speech bubble. Only important coach nudges get here. */
-export interface Utterance {
-  /** The coach nudge id: the same nudge is never said twice. */
-  nudgeId: string
+interface UtteranceContent {
   title: string
   body: string
   route: string | null
   actionLabel: string | null
+}
+
+/** A learning prompt with the action appropriate to its source. */
+export type Utterance = UtteranceContent & (
+  | { kind: 'coach'; nudgeId: string }
+  | { kind: 'review'; notificationId: number; expiresAt: number }
+  | { kind: 'day_completion'; day: string; expiresAt: number; openSummary: () => void }
+)
+
+function utteranceId(u: Utterance): string {
+  if (u.kind === 'coach') return u.nudgeId
+  if (u.kind === 'review') return `review:${u.notificationId}`
+  return `day:${u.day}`
 }
 
 /** Which edge the orb sits on, and how far down (0 = top, 1 = bottom of the free space). */
@@ -82,8 +92,8 @@ interface CompanionState {
   setEnabled: (v: boolean) => void
   setOpen: (v: boolean) => void
   setContext: (v: string | null) => void
-  /** Returns false when the orb is switched off, so the caller can fall back to a plain popup. */
-  say: (u: Utterance) => boolean
+  /** Returns false when the orb is disabled or the prompt belongs to a different account. */
+  say: (u: Utterance, ownerId?: number) => boolean
   /** Consume the current bubble; the next queued nudge is shown immediately when chat is closed. */
   hush: () => void
   setPosition: (p: OrbPosition) => void
@@ -121,28 +131,30 @@ export const useCompanion = create<CompanionState>((set, get) => ({
       return
     }
     const [next, ...queue] = state.queue
-    set({ open: false, speech: next, queue, said: rememberSaid(state.userId, state.said, next.nudgeId) })
+    set({ open: false, speech: next, queue })
   },
   setContext: v => set({ context: v }),
-  say: u => {
+  say: (u, ownerId) => {
     const { enabled, open, speech, queue, said, userId } = get()
-    if (!enabled) return false
-    if (said.includes(u.nudgeId) || speech?.nudgeId === u.nudgeId || queue.some(item => item.nudgeId === u.nudgeId)) return true
+    if (!enabled || (ownerId !== undefined && userId !== ownerId)) return false
+    const id = utteranceId(u)
+    if (said.includes(id) || (speech && utteranceId(speech) === id) || queue.some(item => utteranceId(item) === id)) return true
+    const remembered = rememberSaid(userId, said, id)
     if (open || speech) {
-      set({ queue: [...queue, u], said: rememberSaid(userId, said, u.nudgeId) })
+      set({ queue: [...queue, u], said: remembered })
       return true
     }
-    set({ speech: u, said: rememberSaid(userId, said, u.nudgeId) })
+    set({ speech: u, said: remembered })
     return true
   },
   hush: () => {
-    const { open, queue, said, userId } = get()
+    const { open, queue } = get()
     if (open || queue.length === 0) {
       set({ speech: null })
       return
     }
     const [next, ...rest] = queue
-    set({ speech: next, queue: rest, said: rememberSaid(userId, said, next.nudgeId) })
+    set({ speech: next, queue: rest })
   },
   setPosition: p => {
     try { localStorage.setItem(POSITION_KEY, JSON.stringify(p)) } catch { /* session only */ }

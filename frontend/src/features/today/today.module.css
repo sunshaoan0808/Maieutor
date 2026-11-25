@@ -926,3 +926,19 @@ button.qDot:active {
     display: none;
   }
 }
+
+/* The direction and next node should be one tap away from the Today page. */
+.roadmapLink {
+  align-self: center;
+  flex-shrink: 0;
+  padding: .55rem .75rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: 9px;
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  cursor: pointer;
+  font-size: .81rem;
+  font-weight: 600;
+}
+.roadmapLink:hover { border-color: var(--mx-accent,#6178a9); }
+.roadmapLink:focus-visible { outline: 2px solid var(--mx-accent,#6178a9); outline-offset: 2px; }

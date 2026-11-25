@@ -179,8 +179,8 @@ export function useMaterialsLibrary() {
   const startLearning = useCallback(
     async (m: MaterialItem) => {
       const r = await startLearningPipeline(m.id)
-      void qc.invalidateQueries({ queryKey: ['goals'] })
-      void qc.invalidateQueries({ queryKey: qk.dashboard })
+      // Chapter metadata changes after analysis. Only confirmation changes
+      // goals/tasks; PlanProposalSheet invalidates those after explicit accept.
       void qc.invalidateQueries({ queryKey: chaptersKey(m.id) })
       void qc.invalidateQueries({ queryKey: ['review'] })
       return r

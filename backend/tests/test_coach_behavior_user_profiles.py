@@ -276,6 +276,7 @@ class CoachBehaviorUserProfileTests(unittest.IsolatedAsyncioTestCase):
             base_snapshot,
             {
                 **default_coach_preferences(),
+                "proactive_enabled": True, "proactivity_level": "medium",
                 "desktop_notifications_enabled": True,
                 "allowed_channels": ["desktop_notification", "in_app_nudge"],
                 "quiet_hours_start": "22:00",
@@ -286,7 +287,7 @@ class CoachBehaviorUserProfileTests(unittest.IsolatedAsyncioTestCase):
         disruption_decision = evaluate_coach_policy(
             interrupted,
             {**base_snapshot, "generated_at": NOW.isoformat()},
-            default_coach_preferences(),
+            {**default_coach_preferences(), "proactive_enabled": True, "proactivity_level": "medium"},
             [],
             [{"skill_id": "restart_after_interruption", "channel": "in_app_nudge", "event_type": "pomodoro.interrupted", "too_disruptive_count": 2, "recent_score": -2.0}],
         )

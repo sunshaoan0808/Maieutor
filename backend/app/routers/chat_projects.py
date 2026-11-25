@@ -5,10 +5,12 @@ from sqlalchemy import select, func, desc
 from pydantic import BaseModel, Field
 from typing import Optional, List
 
+from app.utils.utc import to_utc_iso
 from app.database import get_db
 from app.models.chat import ChatProject, ChatProjectMaterial, ChatConversation
 from app.models.material import Material
 from app.auth import get_current_user
+from app.i18n import t, user_locale
 from app.models.user import User
 
 router = APIRouter()
@@ -89,7 +91,8 @@ async def list_projects(
         .outerjoin(
             ChatConversation,
             (ChatConversation.project_id == ChatProject.id)
-            & (ChatConversation.user_id == current_user.id),
+            & (ChatConversation.user_id == current_user.id)
+            & ChatConversation.is_archived.is_(False),
         )
         .where(
             ChatProject.is_archived == False,
@@ -113,8 +116,8 @@ async def list_projects(
             "color": p.color,
             "is_archived": p.is_archived,
             "conversation_count": conv_count,
-            "created_at": str(p.created_at or ""),
-            "updated_at": str(p.updated_at or ""),
+            "created_at": to_utc_iso(p.created_at) if p.created_at else "",
+            "updated_at": to_utc_iso(p.updated_at) if p.updated_at else "",
         })
 
     return out
@@ -130,16 +133,17 @@ async def archive_unassigned_materials(
     result = await db.execute(
         select(ChatProject).where(
             ChatProject.user_id == current_user.id,
-            ChatProject.name == "未分类",
+            ChatProject.name.in_(("未分类", "Uncategorized")),
             ChatProject.is_archived == False,
         )
     )
     project = result.scalar_one_or_none()
     if not project:
+        locale = await user_locale(db, current_user.id)
         project = ChatProject(
             user_id=current_user.id,
-            name="未分类",
-            description="系统默认分类",
+            name=t("未分类", locale),
+            description=t("系统默认分类", locale),
             color="#bfbfbf",
         )
         db.add(project)
@@ -213,8 +217,8 @@ async def create_project(
         "color": project.color,
         "is_archived": project.is_archived,
         "conversation_count": 0,
-        "created_at": str(project.created_at or ""),
-        "updated_at": str(project.updated_at or ""),
+        "created_at": to_utc_iso(project.created_at) if project.created_at else "",
+        "updated_at": to_utc_iso(project.updated_at) if project.updated_at else "",
     }
 
 
@@ -260,8 +264,8 @@ async def get_project(
         "is_archived": project.is_archived,
         "conversation_count": conv_count,
         "material_ids": material_ids,
-        "created_at": str(project.created_at or ""),
-        "updated_at": str(project.updated_at or ""),
+        "created_at": to_utc_iso(project.created_at) if project.created_at else "",
+        "updated_at": to_utc_iso(project.updated_at) if project.updated_at else "",
     }
 
 
@@ -300,8 +304,8 @@ async def update_project(
         "default_instructions": project.default_instructions,
         "color": project.color,
         "is_archived": project.is_archived,
-        "created_at": str(project.created_at or ""),
-        "updated_at": str(project.updated_at or ""),
+        "created_at": to_utc_iso(project.created_at) if project.created_at else "",
+        "updated_at": to_utc_iso(project.updated_at) if project.updated_at else "",
     }
 
 

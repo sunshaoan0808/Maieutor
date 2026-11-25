@@ -5,7 +5,7 @@ from typing import List, Optional
 from uuid import UUID
 from app.services.review_attempts import reserve_review_attempt, finish_review_attempt, replay_review_attempt
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,9 +19,11 @@ from app.models.question import Question, WrongQuestion, ReviewSchedule
 from app.auth import get_current_user
 from app.models.user import User
 from app.services.event_tracker import EventTracker
+from app.i18n import t, user_locale
 from app.services.concept_service import link_concept, record_concept_source_evidence, upsert_concept
 from app.services.learner_model_service import record_evidence, record_review_result_evidence
 from app.services.review_scheduler import apply_review
+from app.services.learning_event_service import record_review_completed_event, record_review_scheduled_event
 from app.services.review_schedule_identity import ensure_review_schedule
 from app.models.learning_event import EventType
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation, flush_sync_mutation, require_matching_version
@@ -49,6 +51,7 @@ class WrongQuestionUpdate(BaseModel):
 
 
 class WrongQuestionReview(BaseModel):
+    user_answer: str | None = Field(None, max_length=500)
     attempt_id: UUID
     quality: int  # 0-5
     recall_difficulty: Optional[str] = None  # easy / hard / forgot
@@ -66,12 +69,13 @@ async def _ensure_default_chapter(db: AsyncSession, user_id: int) -> int:
         select(Material).where(Material.user_id == user_id).limit(1)
     )
     material = material_result.scalar_one_or_none()
+    locale = await user_locale(db, user_id)
     if not material:
         material = Material(
             user_id=user_id,
-            title="默认资料",
+            title=t("默认资料", locale),
             file_type="text",
-            content="系统自动创建的默认资料，用于承载未分类错题。",
+            content=t("系统自动创建的默认资料，用于承载未分类错题。", locale),
         )
         db.add(material)
         await db.flush()
@@ -80,8 +84,8 @@ async def _ensure_default_chapter(db: AsyncSession, user_id: int) -> int:
 
     chapter = Chapter(
         material_id=material.id,
-        title="未分类",
-        content="系统自动创建章节",
+        title=t("未分类", locale),
+        content=t("系统自动创建章节", locale),
         order_index=0,
     )
     db.add(chapter)
@@ -89,10 +93,10 @@ async def _ensure_default_chapter(db: AsyncSession, user_id: int) -> int:
     return chapter.id
 
 
-def _to_item(wq: WrongQuestion) -> dict:
+def _to_item(wq: WrongQuestion, locale: str = 'zh-CN') -> dict:
     q = wq.__dict__.get("question")
     chapter = q.__dict__.get("chapter") if q else None
-    chapter_title = chapter.title if chapter else "未分类"
+    chapter_title = chapter.title if chapter else t("未分类",locale)
     return {
         "id": wq.id,
         "question_id": wq.question_id,
@@ -197,7 +201,8 @@ async def list_wrong_questions(
         query = query.order_by(WrongQuestion.last_wrong_at.desc().nullslast(), WrongQuestion.id.desc()).offset(skip).limit(limit)
     result = await db.execute(query)
     items = result.scalars().all()
-    return [_to_item(i) for i in items]
+    locale = await user_locale(db,int(current_user.id))
+    return [_to_item(i, locale) for i in items]
 
 
 @router.post("")
@@ -301,7 +306,7 @@ async def create_wrong_question(
     saved = await _get_wrong_question_for_response(db, wrong.id, current_user.id)
     if not saved:
         raise HTTPException(status_code=500, detail="错题保存失败")
-    item = _to_item(saved)
+    item = _to_item(saved, await user_locale(db,int(current_user.id)))
     await complete_idempotent_operation(db, operation, item)
     return item
 
@@ -347,7 +352,7 @@ async def update_wrong_question(
     saved = await _get_wrong_question_for_response(db, item.id, current_user.id)
     if not saved:
         raise HTTPException(status_code=500, detail="错题保存失败")
-    response = _to_item(saved)
+    response = _to_item(saved, await user_locale(db,int(current_user.id)))
     await complete_idempotent_operation(db, operation, response)
     return response
 
@@ -403,11 +408,13 @@ async def review_wrong_question(
             status="pending",
         )
         await db.flush()
+    scheduled_for = review_task.scheduled_date or now
     schedule = apply_review(review_task, body.quality, now, "scheduled_date")
     days = int(schedule.interval_days)
     next_review_at = schedule.due_at
 
     # 更新错题本
+    mastery_status_before = item.mastery_status
     item.review_count = (item.review_count or 0) + 1
     item.mastery_status = _calc_mastery_status(body.quality)
     item.next_review_at = next_review_at
@@ -427,6 +434,19 @@ async def review_wrong_question(
     review_task.status = "pending"
 
     await db.flush()
+
+    await record_review_completed_event(
+        db, int(current_user.id), entity_type="review_schedule", entity_id=int(review_task.id),
+        scheduled_for=scheduled_for, source="wrong_questions_router", quality=body.quality,
+        user_answer=body.user_answer,
+        item_type="question", item_id=int(item.id), next_due_at=next_review_at,
+        scheduler=schedule.algorithm, concept_id=item.concept_id, occurred_at=now,
+    )
+    await record_review_scheduled_event(
+        db, int(current_user.id), entity_type="review_schedule", entity_id=int(review_task.id),
+        due_at=next_review_at, source="wrong_questions_router", item_type="question",
+        item_id=int(item.id), reason="review_completed", occurred_at=now,
+    )
 
     # 记录学习事件：复习答题
     tracker = EventTracker(db, user_id=current_user.id)
@@ -455,7 +475,13 @@ async def review_wrong_question(
     saved = await _get_wrong_question_for_response(db, item.id, current_user.id)
     if not saved:
         raise HTTPException(status_code=500, detail="错题保存失败")
-    return await finish_review_attempt(db, operation, _to_item(saved))
+    response = _to_item(saved, await user_locale(db,int(current_user.id)))
+    response.update(
+        next_review_at=to_utc_iso(next_review_at),
+        mastery_status_before=mastery_status_before,
+        mastery_status_after=item.mastery_status,
+    )
+    return await finish_review_attempt(db, operation, response)
 
 
 @router.delete("/{wrong_question_id}")

@@ -73,3 +73,14 @@ test('reminder manager fires due reminders immediately and emits payload', () =>
     payload: { taskName: 'Break', mode: 'break', dueAt: 9000 },
   })
 })
+
+test('muted focus reminders preserve silence through normalization and notification', () => {
+  const sent = []
+  const manager = createReminderManager({
+    now: () => 1000, setTimeoutFn: fn => { fn(); return 1 }, clearTimeoutFn: () => {},
+    notify: payload => sent.push(payload), emit: () => {},
+  })
+  manager.setReminder({ taskName: 'Quiet focus', dueAt: 1000, mode: 'focus', silent: true })
+  assert.equal(sent[0].silent, true)
+  assert.equal(normalizeReminderPayload({ taskName: 'Quiet focus', dueAt: 1000, silent: true }).silent, true)
+})

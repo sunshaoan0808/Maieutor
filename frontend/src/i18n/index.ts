@@ -1,6 +1,7 @@
 import enUS from './en-US.json'
 import { create } from 'zustand'
 import type { ReactNode } from 'react'
+import { captureApiSession } from '../services/sessionScope'
 
 export type Locale = 'zh-CN' | 'en-US'
 
@@ -13,12 +14,32 @@ function readLocale(): Locale {
   } catch {
     // storage can be unavailable in restricted browser contexts
   }
-  // Maieutor stays Chinese by default. English is an explicit user choice.
+  // Mnemox stays Chinese by default. English is an explicit user choice.
   return 'zh-CN'
 }
 
 function applyLocale(locale: Locale) {
   if (typeof document !== 'undefined') document.documentElement.lang = locale
+}
+
+async function saveLocaleBeforeReload(locale: Locale): Promise<void> {
+  const session = captureApiSession()
+  if (session.userId == null) return
+  try {
+    await fetch('/api/auth/locale', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      signal: AbortSignal.any([session.signal, AbortSignal.timeout(2500)]),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Mnemox-Locale': locale,
+        'X-Mnemox-User-Id': String(session.userId),
+      },
+      body: JSON.stringify({ locale }),
+    })
+  } catch {
+    // A failed server sync must not prevent the user from switching UI language.
+  }
 }
 
 const initialLocale = readLocale()
@@ -41,10 +62,11 @@ export const useLocaleStore = create<LocaleState>((set, get) => ({
     const locale: Locale = get().locale === 'zh-CN' ? 'en-US' : 'zh-CN'
     try { localStorage.setItem(STORAGE_KEY, locale) } catch { /* ignore */ }
     applyLocale(locale)
-    // Module-level navigation/options are evaluated once, so reload keeps every
-    // translated surface consistent instead of leaving mixed-language labels.
-    if (typeof window !== 'undefined') window.location.reload()
-    else set({ locale })
+    // Reload only after the server language update attempt has finished.
+    // Module-level navigation/options are translated at evaluation time.
+    if (typeof window !== 'undefined') {
+      void saveLocaleBeforeReload(locale).finally(() => window.location.reload())
+    } else set({ locale })
   },
 }))
 

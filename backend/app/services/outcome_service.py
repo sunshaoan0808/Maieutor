@@ -1,0 +1,316 @@
+"""Goal-aware, bounded remediation scheduling and delayed retest projection.
+
+Deterministic local policy; never uses an LLM to invent a question, never marks
+tasks complete, and never promotes an AI oral score into engineering mastery.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections import defaultdict
+from datetime import date, timedelta
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.goal import Goal, Task
+from app.models.progress import OutputEvaluation
+from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
+from app.models.material import Chapter, Material
+from app.models.question import Question
+from app.services.outcome_question_service import FIRST_PARTY_OUTCOME, retest_question
+from app.utils.utc import utc_today
+
+ASSESSMENT_MODES = frozenset({"goal_based", "interview", "past_exam", "practice", "source_based"})
+DEFAULT_MAX_DAILY = 2
+MAX_EXISTING_LOAD_PER_DAY = 3
+MAX_LOOKAHEAD_DAYS = 365
+
+
+async def owned_goal(db: AsyncSession, user_id: int, goal_id: int) -> Goal | None:
+    return await db.scalar(select(Goal).where(Goal.id == goal_id, Goal.user_id == user_id))
+
+
+async def policy_for(db: AsyncSession, user_id: int, goal_id: int) -> GoalOutcomePolicy | None:
+    return await db.scalar(select(GoalOutcomePolicy).where(
+        GoalOutcomePolicy.user_id == user_id, GoalOutcomePolicy.goal_id == goal_id,
+    ))
+
+
+def policy_data(policy: GoalOutcomePolicy | None, goal_id: int) -> dict:
+    if policy is None:
+        return {"goal_id": goal_id, "mode": "goal_based", "source_material_id": None,
+                "daily_remediation_limit": DEFAULT_MAX_DAILY, "auto_schedule": False,
+                "retest_delay_days": 2, "configured": False}
+    return {"goal_id": goal_id, "mode": policy.mode,
+            "source_material_id": policy.source_material_id,
+            "daily_remediation_limit": policy.daily_remediation_limit,
+            "auto_schedule": policy.auto_schedule, "retest_delay_days": policy.retest_delay_days,
+            "configured": True}
+
+
+def json_actions(raw: str | None) -> list[str]:
+    try:
+        items = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(items, list):
+        return []
+    cleaned: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            action = " ".join(item.split())[:180]
+            if len(action) >= 3 and action not in cleaned:
+                cleaned.append(action)
+    return cleaned
+
+
+async def _select_distinct_source_question(
+    db: AsyncSession, uid: int, goal: Goal, task: Task,
+    policy: GoalOutcomePolicy,
+    original_evaluation: OutputEvaluation,
+) -> Question | None:
+    material_id = policy.source_material_id or goal.material_id
+    if not material_id:
+        return None
+    prior = original_evaluation.source_ref if isinstance(original_evaluation.source_ref, dict) else {}
+    exclude = prior.get("question_id")
+    query = (
+        select(Question).join(Chapter, Question.chapter_id == Chapter.id)
+        .join(Material, Chapter.material_id == Material.id)
+        .where(Question.user_id == uid, Material.user_id == uid, Material.id == material_id,
+               Question.answer.is_not(None), Question.answer != "")
+    )
+    if task.chapter_id:
+        query = query.where(Question.chapter_id == task.chapter_id)
+    if isinstance(exclude, int):
+        query = query.where(Question.id != exclude)
+    return await db.scalar(query.order_by(Question.id).limit(1))
+
+
+async def schedule_bounded_remediation(
+    db: AsyncSession,
+    uid: int,
+    evaluation: OutputEvaluation,
+    *,
+    requested_actions: list[str] | None = None,
+    today: date | None = None,
+) -> dict:
+    """Caller holds per-user mutation lock; commit is caller's responsibility.
+
+    Idempotent by Task.planning_idempotency_key and OutcomeRetest unique eval ID.
+    Handles up to two actions from a single AI evaluation, with a hard per-user
+    daily budget and no forced catch-up of long overdue work.
+    """
+    if evaluation.user_id != uid:
+        raise ValueError("unowned_evaluation")
+    task = await db.get(Task, evaluation.task_id)
+    if task is None:
+        raise ValueError("task_removed")
+    goal = await owned_goal(db, uid, task.goal_id)
+    if goal is None:
+        raise ValueError("goal_not_owned")
+    policy = await policy_for(db, uid, goal.id)
+    if not policy:
+        raise ValueError("assessment_policy_not_configured")
+    if evaluation.passed is True:
+        return {"created": [], "existing": [], "retest": None, "reason": "assessment_passed"}
+    options = json_actions(evaluation.next_actions)
+    chosen = requested_actions or options[:2]
+    if any(action not in options for action in chosen) or not chosen or len(chosen) > 2:
+        raise ValueError("invalid_actions")
+    chosen = list(dict.fromkeys(chosen))
+    anchor = today or utc_today()
+    if not isinstance(anchor, date):
+        raise ValueError("invalid_date")
+    # Capacity across ALL the user's active goals. Overdue remediation tasks
+    # remain in the daily queue; scheduling never changes an older plan.
+    future = (await db.scalars(select(Task).join(Goal, Goal.id == Task.goal_id).where(
+        Goal.user_id == uid,
+        or_(Task.planner_origin == "remediation",
+            (Goal.status == "active") & (Task.status != "completed")),
+        Task.planned_date.is_not(None), Task.planned_date >= anchor + timedelta(days=1),
+        Task.planned_date <= anchor + timedelta(days=MAX_LOOKAHEAD_DAYS),
+    ))).all()
+    remediation_by_day: dict[date, int] = defaultdict(int)
+    goal_remediation_by_day: dict[date, int] = defaultdict(int)
+    original_by_day: dict[date, int] = defaultdict(int)
+    for existing in future:
+        target = remediation_by_day if existing.planner_origin == "remediation" else original_by_day
+        target[existing.planned_date] += 1
+        if existing.planner_origin == "remediation" and existing.goal_id == goal.id:
+            goal_remediation_by_day[existing.planned_date] += 1
+
+    created: list[dict] = []
+    existed: list[dict] = []
+    latest = anchor
+    for index, action in enumerate(chosen):
+        key = f"remediation:{evaluation.id}:{index}"
+        previous = await db.scalar(select(Task).where(
+            Task.goal_id == goal.id, Task.planning_idempotency_key == key,
+        ))
+        if previous is not None:
+            existed.append({"id": previous.id, "planned_date": previous.planned_date.isoformat(),
+                            "title": previous.title})
+            if previous.planned_date > latest:
+                latest = previous.planned_date
+            continue
+        plan_date = None
+        for offset in range(1, MAX_LOOKAHEAD_DAYS + 1):
+            candidate = anchor + timedelta(days=offset)
+            if (remediation_by_day[candidate] < DEFAULT_MAX_DAILY
+                    and goal_remediation_by_day[candidate] < policy.daily_remediation_limit
+                    and original_by_day[candidate] < MAX_EXISTING_LOAD_PER_DAY):
+                plan_date = candidate
+                break
+        if plan_date is None:
+            raise ValueError("no_safe_schedule_slot")
+        remediation_by_day[plan_date] += 1
+        goal_remediation_by_day[plan_date] += 1
+        remedial = Task(
+            goal_id=goal.id, parent_task_id=task.id,
+            roadmap_version_id=task.roadmap_version_id,
+            roadmap_node_key=task.roadmap_node_key,
+            title="补学：" + action[:186], description=(
+                f"来自学习效果检测 #{evaluation.id}，请针对这一个薄弱点练习并说明原因。"
+                "此补学不替代长期学习路线，完成后仍需延迟复测。"),
+            task_type="review", planned_date=plan_date, status="pending",
+            planner_origin="remediation", planning_idempotency_key=key,
+            date_locked=False, estimated_minutes=10, estimate_source="outcome_gap_v1",
+        )
+        db.add(remedial)
+        await db.flush()
+        created.append({"id": remedial.id, "planned_date": plan_date.isoformat(),
+                        "title": remedial.title})
+        if plan_date > latest:
+            latest = plan_date
+
+    retest = await db.scalar(select(OutcomeRetest).where(
+        OutcomeRetest.user_id == uid, OutcomeRetest.evaluation_id == evaluation.id))
+    if retest is None:
+        meta = evaluation.assessment_meta or {}
+        if meta.get("flow") == FIRST_PARTY_OUTCOME:
+            # Each confirmed new learning cycle requires a genuinely fresh
+            # source question. Old retests must not be reused as new proof.
+            chosen = await retest_question(
+                db, uid, task, goal, policy, evaluation.source_ref, meta["concept_ids"],
+                evaluation_id=evaluation.id,
+            )
+            source_ref = {"flow": FIRST_PARTY_OUTCOME}
+            question = None
+            if chosen:
+                source, concept_ids = chosen
+                question = source.question
+                source_ref.update(source.reference(), concept_ids=concept_ids, options=source.public_options)
+        else:
+            question = await _select_distinct_source_question(db, uid, goal, task, policy, evaluation)
+            source_ref = {"type": "imported_question", "question_id": question.id} if question else None
+        # Retest after the last remediation date. Candidate questions from
+        # imported study material are never rewritten or fabricated by a model.
+        retest = OutcomeRetest(
+            user_id=uid, goal_id=goal.id, task_id=task.id, evaluation_id=evaluation.id,
+            due_date=latest + timedelta(days=policy.retest_delay_days),
+            mode=policy.mode, question_id=question.id if question else None,
+            question_text=question.content[:4000] if question else None,
+            source_ref=source_ref,
+            status="scheduled" if question else "needs_question",
+        )
+        db.add(retest)
+        await db.flush()
+    return {"created": created, "existing": existed, "retest": retest_data(retest),
+            "reason": "scheduled"}
+
+
+async def retest_readiness(db: AsyncSession, row: OutcomeRetest, *, today: date | None = None) -> dict:
+    """Use completion evidence, not planned calendar dates, to unlock a retest.
+
+    A delayed task does NOT silently become completed when its due date passes.
+    The 1–2 item carryover queue remains the same until the learner finishes.
+    """
+    # Filter by the exact evaluation ID; other tasks on the same goal or node
+    # must not block or falsely satisfy this retest.
+    remedials = (await db.execute(select(Task.id, Task.title, Task.sync_version, Task.status, Task.completed_at).where(
+        Task.goal_id == row.goal_id,
+        Task.parent_task_id == row.task_id,
+        Task.planner_origin == "remediation",
+        Task.planning_idempotency_key.like(f"remediation:{row.evaluation_id}:%"),
+    ))).all()
+    incomplete = [t for t in remedials if t.status != "completed" or t.completed_at is None]
+    policy = await policy_for(db, row.user_id, row.goal_id)
+    delay = policy.retest_delay_days if policy is not None else 2
+    latest = max((task.completed_at.date() for task in remedials if task.completed_at),
+                 default=None)
+    completed_after = latest + timedelta(days=delay) if latest else None
+    effective = max(row.due_date, completed_after) if completed_after else row.due_date
+    reference_day = today or utc_today()
+    return {
+        "ready": not incomplete and bool(remedials) and reference_day >= effective,
+        "pending_remediation": len(incomplete),
+        "tasks": [{"id": t.id, "title": t.title, "sync_version": t.sync_version,
+                   "completed": t.status == "completed" and t.completed_at is not None} for t in remedials],
+        "effective_due_date": effective.isoformat(),
+        "reason": "remediation_unfinished" if incomplete or not remedials
+            else "retest_not_due" if reference_day < effective else "ready",
+    }
+
+
+def retest_data(row: OutcomeRetest) -> dict:
+    result = {"id": row.id, "goal_id": row.goal_id, "task_id": row.task_id,
+            "evaluation_id": row.evaluation_id, "mode": row.mode,
+            "due_date": row.due_date.isoformat(), "status": row.status,
+            "question_id": row.question_id, "question_text": row.question_text,
+            "source_ref": row.source_ref, "response_score": row.response_score,
+            "answer_without_hints": row.answer_without_hints,
+            "evidence_kind": row.evidence_kind, "evidence_quality": row.evidence_quality,
+            "mastery_status": mastery_projection(row)}
+    if (row.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME:
+        result["response_text"] = row.response_text
+    return result
+
+
+def mastery_projection(row: OutcomeRetest) -> str:
+    """No oral or AI-only result promotes engineering mastery."""
+    if row.status == "needs_question":
+        return "source_required"
+    if row.status == "awaiting_review" and row.evidence_quality == "ai_assessed":
+        return "provisional_needs_independent_evidence"
+    if row.status in ("scheduled", "awaiting_review"):
+        return "retest_pending"
+    if row.status != "passed":
+        return "needs_more_practice"
+    if not row.answer_without_hints:
+        return "guided_practice"
+    if row.mode in ("past_exam", "source_based") and row.evidence_quality == "answer_key":
+        return "goal_assessment_verified"
+    return "provisional_needs_independent_evidence"
+
+
+def normalized_objective_answer(text: str) -> str:
+    # Only objective single answers are automatically checked. No fuzzy free
+    # form semantic comparison that could incorrectly certify essay answers.
+    return re.sub(r"\s+", "", (text or "").strip()).casefold()
+
+
+def objective_answer_aliases(question: Question, text: str) -> set[str]:
+    """Recognize an unambiguous choice label or option text, including legacy banks."""
+    value = normalized_objective_answer(text)
+    options = question.options
+    if question.question_type != "choice" or not isinstance(options, list) or not all(isinstance(o, str) for o in options):
+        return {value, text.strip()}
+    groups = []
+    for i, option in enumerate(options):
+        label = re.match(r"^\s*([A-Za-z])[.、:：)）．]\s*(.+)$", option)
+        aliases = {option.strip()}
+        if label:
+            aliases.update((label[1].upper(), label[1].lower(), label[2].strip()))
+        elif i < 26:
+            aliases.update((chr(ord("A") + i), chr(ord("a") + i)))
+        groups.append(aliases | {normalized_objective_answer(alias) for alias in aliases})
+    matches = [group for group in groups if value in group]
+    if len(matches) != 1:
+        return {value, text.strip()}
+    group = matches[0]
+    return {alias for alias in group if sum(normalized_objective_answer(alias) in other for other in groups) == 1}
+
+
+def objective_answer_matches(question: Question, answer: str) -> bool:
+    return normalized_objective_answer(question.answer) in objective_answer_aliases(question, answer)

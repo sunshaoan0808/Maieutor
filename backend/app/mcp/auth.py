@@ -1,16 +1,18 @@
-"""Who is calling the MCP endpoint: an OAuth access token, a Maieutor session JWT, or the dev-only mode.
+"""MCP identity: OAuth, revocable personal bearer tokens, or gated development mode.
 
-OAuth tokens carry the scopes the user granted; the session JWT and the development mode keep full
-access for now and are to be retired once OAuth is verified with real clients.
+Ordinary Mnemox session JWTs are not MCP credentials. Both production token types
+carry explicit scopes and authenticate an active user on every request.
 """
 from fastapi import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from app.auth import get_user_from_token
 from app.mcp.oauth import challenge, oauth_urls
 from app.models.user import User
-from app.services.oauth_service import ACCESS_PREFIX, SUPPORTED_SCOPES, authenticate_access_token
+from app.services.oauth_service import ACCESS_PREFIX, SUPPORTED_SCOPES, SCOPE_SYNC, SCOPE_WRITE, authenticate_access_token
+from app.services.personal_access_token_service import (
+    PERSONAL_TOKEN_PREFIX, authenticate_personal_token,
+)
 
 FULL_ACCESS = frozenset(SUPPORTED_SCOPES)
 
@@ -36,6 +38,7 @@ class MCPIdentityMiddleware:
         request = Request(scope)
         token_presented = False
         grant = None
+        personal_scopes = None
         try:
             async with self.session_factory() as db:
                 if self.config.MCP_DEV_NO_AUTH:
@@ -57,9 +60,15 @@ class MCPIdentityMiddleware:
                             raise HTTPException(401, "Invalid or expired access token")
                         await db.commit()  # keeps the throttled last_used_at
                         user_id, auth = grant.user_id, "oauth"
+                    elif token.startswith(PERSONAL_TOKEN_PREFIX):
+                        personal = await authenticate_personal_token(db, token)
+                        if personal is None:
+                            raise HTTPException(401, "Invalid, revoked or expired personal token")
+                        await db.commit()  # persists throttled last_used_at
+                        user_id, auth = personal.user_id, "personal"
+                        personal_scopes = personal.scopes
                     else:
-                        user = await get_user_from_token(token, db)
-                        user_id, auth = int(user.id), "session"
+                        raise HTTPException(401, "MCP requires an OAuth access token or personal access token")
                 expected = request.headers.get("X-Mnemox-User-Id")
                 if expected is not None and expected != str(user_id):
                     raise HTTPException(409, "Session user mismatch")
@@ -77,5 +86,11 @@ class MCPIdentityMiddleware:
         state["mcp_user_id"] = user_id
         state["mcp_auth"] = auth
         state["mcp_grant_id"] = grant.grant_id if grant is not None else None
-        state["mcp_scopes"] = grant.scopes if grant is not None else FULL_ACCESS
+        scopes = grant.scopes if grant is not None else personal_scopes if personal_scopes is not None else FULL_ACCESS
+        # A client may voluntarily narrow its granted scopes per request.
+        # DSH's model-facing bridge ALWAYS uses this header: the model cannot
+        # upload chats even if the token also permits explicit plugin sync.
+        if request.headers.get('x-mnemox-read-only') == '1':
+            scopes = frozenset(scopes) - {SCOPE_SYNC, SCOPE_WRITE}
+        state["mcp_scopes"] = scopes
         await self.app(scope, receive, send)

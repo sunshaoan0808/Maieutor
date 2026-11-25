@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { BookOpenCheck, Copy, FolderSync, ListPlus, MessageSquareText, Sparkles, Upload, X } from 'lucide-react'
 import { Badge, Button, Dialog, Field, IconButton, Input, Notice, Segmented, Textarea, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
+import { VaultSchedulesPanel } from './VaultSchedulesPanel'
 import {
   askAgentAboutNote,
   assistNoteWithAI,
@@ -19,7 +20,7 @@ import {
   type ObsidianVaultSyncResult,
 } from '../../services/obsidianImportApi'
 import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
-import type { MarkdownLiveEditorHandle } from '../../components/MarkdownLiveEditor'
+import type { MarkdownLiveEditorHandle } from '../../ui/MarkdownLiveEditor'
 import { syncEngine } from '../../sync/SyncEngine'
 import { useShell } from '../../app/shell/shellStore'
 import s from './notes.module.css'
@@ -275,7 +276,12 @@ export function ImportDialog({
 /* ---------------------------------------------------------------------------
    Vault sync
 --------------------------------------------------------------------------- */
-export function VaultDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
+export function VaultDialog({ open, onOpenChange, manualSupported = true, schedulesSupported = false }: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  manualSupported?: boolean
+  schedulesSupported?: boolean
+}) {
   const [path, setPath] = useState('')
   const [busy, setBusy] = useState(false)
   const [res, setRes] = useState<ObsidianVaultSyncResult | null>(null)
@@ -313,22 +319,23 @@ export function VaultDialog({ open, onOpenChange }: { open: boolean; onOpenChang
       onOpenChange={onOpenChange}
       width={38}
       title="同步 Obsidian Vault"
-      description="从本机的 Vault 目录拉取笔记。同一篇在两边都改过时，会列出来让你决定。"
+      description="读取 Vault 中的 Markdown 笔记。发现两边都改过的笔记时，可以选择保留哪个版本。"
       footer={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             关闭
           </Button>
-          <Button variant="primary" icon={<FolderSync />} loading={busy} disabled={!path.trim()} onClick={() => void run()}>
+          {manualSupported && <Button variant="primary" icon={<FolderSync />} loading={busy} disabled={!path.trim()} onClick={() => void run()}>
             开始同步
-          </Button>
+          </Button>}
         </>
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <Field label="Vault 路径" htmlFor="vault-path" hint="本机上的绝对路径，例如 D:\Notes\MyVault">
+        {schedulesSupported && open && <VaultSchedulesPanel />}
+        {manualSupported && <Field label="Vault 路径" htmlFor="vault-path" hint="本机上的绝对路径，例如 D:\Notes\MyVault">
           <Input id="vault-path" value={path} onChange={e => setPath(e.target.value)} placeholder="D:\Notes\MyVault" />
-        </Field>
+        </Field>}
         {res && (
           <>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>

@@ -403,6 +403,48 @@ button.srcChip:hover {
   flex: none;
   padding: 0.5rem 2rem 1rem;
 }
+
+.questionSet {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid var(--mx-border);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.questionSet h3, .questionSet p { margin: 0; }
+.questionPrompt { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.questionPrompt textarea { width: 100%; min-height: 64px; }
+.questionSource { color: var(--mx-text-3); font-size: 12px; overflow-wrap: anywhere; }
+.questionActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.addQuestions { align-self: center; padding: 4px 0; }
+
+.dock[data-compact] {
+  width: 100%;
+  padding: 0;
+}
+
+.skillPicker button[data-active] {
+  background: var(--mx-hover);
+  outline: 1px solid var(--mx-border);
+}
+
+.skillPicker,.skillActive{
+  display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;
+  width:min(100%,46rem);margin:0 auto .4rem;padding:.55rem;
+  background:var(--mx-surface);border:1px solid var(--mx-border);border-radius:10px;
+}
+.skillPicker{flex-direction:column;align-items:stretch;max-height:min(340px,50vh);overflow-y:auto}
+.skillPicker button{
+  display:grid;gap:.2rem;text-align:left;padding:.65rem .7rem;border:0;
+  border-radius:7px;background:transparent;color:var(--mx-text);cursor:pointer;
+}
+.skillPicker button:hover,.skillActive button:hover{background:var(--mx-hover)}
+.skillPicker small{color:var(--mx-text-3);font-size:.72rem}
+.skillActive{justify-content:space-between;font-size:.74rem;color:var(--mx-text-2)}
+.skillActive button{border:0;border-radius:6px;background:transparent;color:var(--mx-ink);cursor:pointer;padding:.25rem .4rem;font-size:.73rem}
+
 .composer {
   max-width: 46rem;
   margin: 0 auto;
@@ -748,4 +790,21 @@ button.srcChip:hover {
   margin-top: 0.75rem;
   color: var(--mx-warning);
   font-size: var(--mx-type-meta);
+}
+
+.failure {
+  display: grid;
+  gap: var(--mx-space-2);
+  overflow-wrap: anywhere;
+}
+
+.failure p {
+  margin: 0;
+  color: var(--mx-danger);
+}
+
+.failureActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mx-space-2);
 }

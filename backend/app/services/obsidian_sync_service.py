@@ -13,6 +13,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from dataclasses import dataclass, field
+import asyncio
+import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +27,13 @@ from app.config import settings
 from app.models.note import Note
 from app.services.knowledge_source_service import delete_source, register_note_source
 from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
+from app.utils.mutation_lock import lock_user_mutation
 
 logger = logging.getLogger(__name__)
 
 MAX_FILES_PER_SYNC = 500
 MAX_NOTE_CHARS = 200_000
+MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 _SKIP_DIR_PREFIXES = (".",)  # .obsidian / .trash / .git 等
 _SYNC_ACTIVE = "active"
 _SYNC_MISSING = "missing"
@@ -73,19 +79,11 @@ def validate_vault_path(vault_path: str, *, local_request: bool = True) -> Path:
     elif settings.ENVIRONMENT.lower() in {"prod", "production"}:
         raise VaultPathError("生产环境需先配置 OBSIDIAN_VAULT_ROOT 才能使用 vault 同步")
     elif not local_request:
-        raise VaultPathError("未配置 OBSIDIAN_VAULT_ROOT 时，只能在运行 启问 的这台电脑上同步 vault")
+        raise VaultPathError("未配置 OBSIDIAN_VAULT_ROOT 时，只能在运行启问的这台电脑上同步 vault")
 
     if not path.is_dir():
         raise VaultPathError("vault 路径不存在或不是目录")
     return path
-
-
-def _iter_markdown_files(vault: Path):
-    for path in sorted(vault.rglob("*.md")):
-        relative = path.relative_to(vault)
-        if any(part.startswith(_SKIP_DIR_PREFIXES) for part in relative.parts[:-1]):
-            continue
-        yield path, relative.as_posix()
 
 
 def _filesystem_identity(path: Path) -> str:
@@ -110,12 +108,13 @@ def _read_vault_markdown(vault: Path, file_path: Path) -> str:
     if not resolved.is_file():
         raise VaultFileError("不是可读取的普通文件")
 
-    # UTF-8 code points are at most four bytes. Read one additional byte so a
-    # growing or oversized file is rejected before it can be partially stored.
-    max_bytes = MAX_NOTE_CHARS * 4
     with resolved.open("rb") as source:
-        raw = source.read(max_bytes + 1)
-    if len(raw) > max_bytes:
+        raw = source.read(MAX_NOTE_CHARS * 4 + 1)
+    return _decode_markdown(raw)
+
+
+def _decode_markdown(raw: bytes) -> str:
+    if len(raw) > MAX_NOTE_CHARS * 4:
         raise VaultFileError("文件内容超过单篇同步上限")
 
     try:
@@ -171,6 +170,85 @@ async def _attach_notes_to_concepts(
             logger.warning("vault 笔记挂图失败 note_id=%s err=%s", note.id, safe_exception_summary(exc))
 
 
+@dataclass
+class VaultScan:
+    vault_id: str
+    files: list[tuple[str, str, str, str, str]] = field(default_factory=list)
+    scanned: int = 0
+    truncated: bool = False
+    failures: list[dict[str, str]] = field(default_factory=list)
+
+
+def _scan_failure(error: OSError) -> None:
+    raise error
+
+
+def _read_at(dir_fd: int, name: str) -> tuple[str, str]:
+    if stat.S_ISLNK(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+        raise VaultFileError("符号链接文件不允许同步")
+    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd), "rb") as source:
+        before = os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise VaultFileError("不是可读取的普通文件")
+        raw = source.read(MAX_NOTE_CHARS * 4 + 1)
+        after = os.fstat(source.fileno())
+        if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+            raise VaultFileError("文件在读取时已发生变化")
+    return f"{before.st_dev}:{before.st_ino}", _decode_markdown(raw)
+
+
+def scan_vault(vault: Path, *, root_fd: int | None = None) -> VaultScan:
+    """Collect a bounded snapshot before opening the mutation transaction."""
+    root_stat = os.fstat(root_fd) if root_fd is not None else vault.stat()
+    snapshot = VaultScan(f"{root_stat.st_dev}:{root_stat.st_ino}")
+    if root_fd is None:
+        walk = (
+            (Path(directory).relative_to(vault), dirs, files, None)
+            for directory, dirs, files in os.walk(vault, onerror=_scan_failure)
+        )
+    else:
+        walk = (
+            (Path(directory), dirs, files, dir_fd)
+            for directory, dirs, files, dir_fd in
+            os.fwalk(".", onerror=_scan_failure, dir_fd=root_fd)
+        )
+    total_bytes = 0
+    known_ids: set[str] = set()
+    try:
+        for directory, dirs, files, dir_fd in walk:
+            dirs[:] = sorted(d for d in dirs if not d.startswith(_SKIP_DIR_PREFIXES))
+            for name in sorted(files):
+                if not name.endswith(".md"):
+                    continue
+                if snapshot.scanned >= MAX_FILES_PER_SYNC:
+                    snapshot.truncated = True
+                    return snapshot
+                relative = directory / name
+                source_path = relative.as_posix()
+                snapshot.scanned += 1
+                try:
+                    if dir_fd is None:
+                        path = vault / relative
+                        content = _read_vault_markdown(vault, path)
+                        file_id = _filesystem_identity(path)
+                    else:
+                        file_id, content = _read_at(dir_fd, name)
+                    if file_id in known_ids:
+                        continue
+                    total_bytes += len(content.encode("utf-8"))
+                    if total_bytes > MAX_SNAPSHOT_BYTES:
+                        snapshot.truncated = True
+                        return snapshot
+                    known_ids.add(file_id)
+                    title = relative.stem[:200] or "未命名笔记"
+                    snapshot.files.append((source_path, title, content, file_id, _snapshot_hash(title, content)))
+                except (OSError, VaultFileError) as exc:
+                    snapshot.failures.append(_failure_summary(source_path, exc))
+    except OSError as exc:
+        snapshot.failures.append(_failure_summary("", exc))
+    return snapshot
+
+
 async def sync_vault(
     db: AsyncSession,
     user_id: int,
@@ -180,7 +258,14 @@ async def sync_vault(
 ) -> dict[str, Any]:
     """Pull one vault snapshot without deleting or overwriting user changes."""
     vault = validate_vault_path(vault_path, local_request=local_request)
-    vault_id = _filesystem_identity(vault)
+    scan = await asyncio.to_thread(scan_vault, vault)
+    await lock_user_mutation(db, user_id)
+    return await apply_vault_scan(db, user_id, scan)
+
+
+async def apply_vault_scan(db: AsyncSession, user_id: int, scan: VaultScan) -> dict[str, Any]:
+    """Apply a snapshot inside the caller's account mutation transaction."""
+    vault_id = scan.vault_id
 
     existing_result = await db.execute(
         select(Note).where(Note.user_id == user_id, Note.source_path.is_not(None))
@@ -199,121 +284,108 @@ async def sync_vault(
     vault_notes_by_identity = dict(notes_by_identity)
 
     stats: dict[str, Any] = {
-        "scanned": 0,
+        "scanned": scan.scanned,
         "created": 0,
         "updated": 0,
         "skipped": 0,
-        "failed": 0,
-        "truncated": False,
+        "failed": len(scan.failures),
+        "truncated": scan.truncated,
         "renamed": 0,
         "missing": 0,
         "conflicted": 0,
         "conflicts": [],
-        "failures": [],
+        "failures": scan.failures,
     }
     changed_notes: list[Note] = []
     missing_notes: list[Note] = []
     seen_file_ids: set[str] = set()
 
-    for file_path, source_path in _iter_markdown_files(vault):
-        if stats["scanned"] >= MAX_FILES_PER_SYNC:
-            stats["truncated"] = True
-            break
-        stats["scanned"] += 1
-        try:
-            content = _read_vault_markdown(vault, file_path)
-            title = file_path.stem[:200] or "未命名笔记"
-            file_id = _filesystem_identity(file_path)
-            seen_file_ids.add(file_id)
-            incoming_hash = _snapshot_hash(title, content)
-            note = notes_by_identity.get(file_id)
-            matched_legacy_path = note is None and source_path in legacy_notes_by_path
-            if note is None:
-                note = legacy_notes_by_path.get(source_path)
-            if note is None:
-                note = Note(
-                    user_id=user_id,
-                    title=title,
-                    content=content,
-                    note_type="general",
-                    tags="[]",
-                    source_path=source_path,
-                    source_vault_id=vault_id,
-                    source_file_id=file_id,
-                    source_sync_hash=incoming_hash,
-                    source_sync_state=_SYNC_ACTIVE,
-                )
-                db.add(note)
-                await db.flush()
-                notes_by_identity[file_id] = note
-                vault_notes_by_identity[file_id] = note
-                stats["created"] += 1
-                changed_notes.append(note)
-            else:
-                was_missing = note.source_sync_state == _SYNC_MISSING
-                previous_path = str(note.source_path or "")
-                if previous_path != source_path:
-                    note.source_path = source_path
-                    stats["renamed"] += 1
+    for source_path, title, content, file_id, incoming_hash in scan.files:
+        seen_file_ids.add(file_id)
+        note = notes_by_identity.get(file_id)
+        matched_legacy_path = note is None and source_path in legacy_notes_by_path
+        if note is None:
+            note = legacy_notes_by_path.get(source_path)
+        if note is None:
+            note = Note(
+                user_id=user_id,
+                title=title,
+                content=content,
+                note_type="general",
+                tags="[]",
+                source_path=source_path,
+                source_vault_id=vault_id,
+                source_file_id=file_id,
+                source_sync_hash=incoming_hash,
+                source_sync_state=_SYNC_ACTIVE,
+            )
+            db.add(note)
+            await db.flush()
+            notes_by_identity[file_id] = note
+            vault_notes_by_identity[file_id] = note
+            stats["created"] += 1
+            changed_notes.append(note)
+        else:
+            was_missing = note.source_sync_state == _SYNC_MISSING
+            previous_path = str(note.source_path or "")
+            if previous_path != source_path:
+                note.source_path = source_path
+                stats["renamed"] += 1
 
-                if matched_legacy_path:
-                    # A relative path alone is not enough evidence to overwrite a
-                    # legacy local note: it may be a different vault, or have
-                    # diverged before stable file identity was introduced.
-                    if _note_snapshot_hash(note) != incoming_hash:
-                        note.source_sync_state = _SYNC_CONFLICT
-                        note.source_conflict_title = title
-                        note.source_conflict_content = content
-                        note.source_conflict_hash = incoming_hash
-                        note.source_conflict_vault_id = vault_id
-                        note.source_conflict_file_id = file_id
-                        stats["conflicted"] += 1
-                        stats["conflicts"].append(_conflict_summary(note))
-                        continue
-
-                    note.source_vault_id = vault_id
-                    note.source_file_id = file_id
-                    notes_by_identity[file_id] = note
-                    vault_notes_by_identity[file_id] = note
-                    note.source_sync_hash = incoming_hash
-                    note.source_sync_state = _SYNC_ACTIVE
-                    _clear_conflict(note)
-                    stats["skipped"] += 1
+            if matched_legacy_path:
+                # A relative path alone is not enough evidence to overwrite a
+                # legacy local note: it may be a different vault, or have
+                # diverged before stable file identity was introduced.
+                if _note_snapshot_hash(note) != incoming_hash:
+                    note.source_sync_state = _SYNC_CONFLICT
+                    note.source_conflict_title = title
+                    note.source_conflict_content = content
+                    note.source_conflict_hash = incoming_hash
+                    note.source_conflict_vault_id = vault_id
+                    note.source_conflict_file_id = file_id
+                    stats["conflicted"] += 1
+                    stats["conflicts"].append(_conflict_summary(note))
                     continue
 
                 note.source_vault_id = vault_id
                 note.source_file_id = file_id
                 notes_by_identity[file_id] = note
                 vault_notes_by_identity[file_id] = note
+                note.source_sync_hash = incoming_hash
+                note.source_sync_state = _SYNC_ACTIVE
+                _clear_conflict(note)
+                stats["skipped"] += 1
+                continue
 
-                baseline_hash = str(note.source_sync_hash or _note_snapshot_hash(note))
-                remote_changed = incoming_hash != baseline_hash
-                local_changed = _note_snapshot_hash(note) != baseline_hash
-                if remote_changed and local_changed:
-                    note.source_sync_state = _SYNC_CONFLICT
-                    note.source_conflict_title = title
-                    note.source_conflict_content = content
-                    note.source_conflict_hash = incoming_hash
-                    stats["conflicted"] += 1
-                    stats["conflicts"].append(_conflict_summary(note))
-                elif remote_changed:
-                    note.title = title
-                    note.content = content
-                    note.source_sync_hash = incoming_hash
-                    note.source_sync_state = _SYNC_ACTIVE
-                    _clear_conflict(note)
-                    stats["updated"] += 1
+            note.source_vault_id = vault_id
+            note.source_file_id = file_id
+            notes_by_identity[file_id] = note
+            vault_notes_by_identity[file_id] = note
+
+            baseline_hash = str(note.source_sync_hash or _note_snapshot_hash(note))
+            remote_changed = incoming_hash != baseline_hash
+            local_changed = _note_snapshot_hash(note) != baseline_hash
+            if remote_changed and local_changed:
+                note.source_sync_state = _SYNC_CONFLICT
+                note.source_conflict_title = title
+                note.source_conflict_content = content
+                note.source_conflict_hash = incoming_hash
+                stats["conflicted"] += 1
+                stats["conflicts"].append(_conflict_summary(note))
+            elif remote_changed:
+                note.title = title
+                note.content = content
+                note.source_sync_hash = incoming_hash
+                note.source_sync_state = _SYNC_ACTIVE
+                _clear_conflict(note)
+                stats["updated"] += 1
+                changed_notes.append(note)
+            else:
+                note.source_sync_state = _SYNC_ACTIVE
+                _clear_conflict(note)
+                stats["skipped"] += 1
+                if was_missing:
                     changed_notes.append(note)
-                else:
-                    note.source_sync_state = _SYNC_ACTIVE
-                    _clear_conflict(note)
-                    stats["skipped"] += 1
-                    if was_missing:
-                        changed_notes.append(note)
-        except Exception as exc:
-            stats["failed"] += 1
-            stats["failures"].append(_failure_summary(source_path, exc))
-            logger.warning("vault 文件同步失败 path=%s err=%s", source_path, safe_exception_summary(exc))
 
     # A partial or failed scan cannot distinguish an unseen file from a deleted
     # file, so retain the last known state until a complete scan succeeds.

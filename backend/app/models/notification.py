@@ -1,4 +1,4 @@
-"""In-app notifications behind the bell: everything Maieutor told the user on its own, kept for 30 days."""
+"""In-app notifications behind the bell: everything Mnemox told the user on its own, kept for 30 days."""
 from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 
 from app.database import Base

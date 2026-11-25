@@ -36,6 +36,36 @@ function displayDay(value: string): string {
   return `${month}月${day}日`
 }
 
+/** Locale-aware plain calendar-day label (no UTC midnight drift). */
+export function formatMonthDay(day: string): string {
+  return validPlainDay(day) ? displayDay(day) : '—'
+}
+
+export function formatWeekday(day: string, style: 'short' | 'long' = 'short'): string {
+  if (!validPlainDay(day)) return '—'
+  const [y, m, d] = day.split('-').map(Number)
+  return new Intl.DateTimeFormat(getLocale(), { weekday: style, timeZone: 'UTC' })
+    .format(new Date(Date.UTC(y, m - 1, d)))
+}
+
+export function formatFullDay(day: string): string {
+  return getLocale() === 'en-US'
+    ? `${formatWeekday(day, 'long')}, ${formatMonthDay(day)}`
+    : `${formatMonthDay(day)} ${formatWeekday(day, 'long')}`
+}
+
+export function formatMonth(month: string): string {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return '—'
+  const [y, m] = month.split('-').map(Number)
+  if (getLocale() === 'zh-CN') return `${y}年${m}月`
+  return new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', timeZone: 'UTC' })
+    .format(new Date(Date.UTC(y, m - 1, 1)))
+}
+
+export function formatNumber(value: number): string {
+  return new Intl.NumberFormat(getLocale()).format(value)
+}
+
 /** Format a Date as a local calendar day without UTC date drift. */
 export function localDay(date = new Date()): string {
   const year = date.getFullYear()
@@ -44,11 +74,32 @@ export function localDay(date = new Date()): string {
   return `${year}-${month}-${day}`
 }
 
+/** Interpret a YYYY-MM-DD calendar day in the viewer's local zone (never UTC midnight). */
+export function fromLocalDay(day: string): Date {
+  if (!validPlainDay(day)) throw new RangeError(`Invalid calendar day: ${day}`)
+  const [year, month, date] = day.split('-').map(Number)
+  return new Date(year, month - 1, date)
+}
+
+/** Advance the calendar rather than adding 24 hours across a DST boundary. */
+export function addDays(day: string, amount: number): string {
+  if (!Number.isInteger(amount)) throw new RangeError('Day offset must be an integer')
+  const [year, month, date] = day.split('-').map(Number)
+  if (!validPlainDay(day)) throw new RangeError(`Invalid calendar day: ${day}`)
+  return localDay(new Date(year, month - 1, date + amount))
+}
+
+/** Serialize a known millisecond epoch into a UTC instant. */
+export function epochIso(epochMilliseconds: number): string {
+  return new Date(epochMilliseconds).toISOString()
+}
+
 /** Backend datetimes without an explicit offset are UTC. */
 export function parseServerTime(value: string | null | undefined): Date | null {
   const input = value?.trim()
   if (!input) return null
-  const date = new Date(TIMEZONE_SUFFIX.test(input) ? input : `${input}Z`)
+  const normalized = input.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:)/, '$1T$2')
+  const date = new Date(TIMEZONE_SUFFIX.test(normalized) ? normalized : `${normalized}Z`)
   return Number.isNaN(date.getTime()) ? null : date
 }
 
@@ -73,6 +124,10 @@ export function dayDiff(value: string | null | undefined, today: string = localD
 export function shortDate(value: string | null | undefined): string {
   const day = toLocalDay(value)
   return day ? displayDay(day) : '—'
+}
+
+export function formatDateTime(value: Date | string | null | undefined): string {
+  return formatStamp(value)
 }
 
 export function formatStamp(value: Date | string | null | undefined): string {

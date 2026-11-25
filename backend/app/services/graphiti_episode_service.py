@@ -239,6 +239,6 @@ async def process_episode_job(factory, meter, task, payload):
             await provider.close_extraction()
 
 
-async def search_episode_memory(db, user_id, query, *, limit=8, use_graph=True):
+async def search_episode_memory(db, user_id, query, *, limit=8, use_graph=True, now=None):
     from app.services.episode_recall_service import recall_episodes
-    return await recall_episodes(db, user_id, query, limit=limit, use_graph=use_graph)
+    return await recall_episodes(db, user_id, query, limit=limit, use_graph=use_graph, now=now)

@@ -67,7 +67,7 @@ describe('chapterMatrix', () => {
       materials: [{ material_id: 1, material_title: '讲义', average_mastery: 53.3, chapter_count: 1, chapters: [{ chapter_id: 9, chapter_title: '费曼', mastery_level: 45, band: 'weak' }] }],
       weak_points: [],
     } as never)
-    expect(m).toEqual([{ id: 1, title: '讲义', average: 53, chapters: [{ id: 9, title: '费曼', mastery: 45, level: 2 }] }])
+    expect(m).toEqual([{ id: 1, title: '讲义', average: 53, chapters: [{ id: 9, title: '费曼', mastery: 45, projection: undefined, level: 2 }] }])
     expect(chapterMatrix(null)).toEqual([])
   })
 })
@@ -86,4 +86,17 @@ describe('recommendations and basis', () => {
     expect(basisOf(st({ direct_evidence_count: 4, indirect_signal_count: 1 }))).toBe('根据 4 条直接证据和 1 条间接信号估计。')
     expect(basisOf(st({}, true))).toContain('手动修正')
   })
+})
+
+
+it('keeps unverified chapters unknown instead of showing legacy or zero mastery', () => {
+  const rows = chapterMatrix({
+    materials: [{ material_id: 1, material_title: 'Notes', average_mastery: null,
+      chapter_count: 1, chapters: [{ chapter_id: 9, chapter_title: 'Vectors', mastery_level: null, band: 'unknown' }] }],
+    weak_points: [],
+  })
+  expect(rows[0].average).toBeNull()
+  expect(rows[0].chapters[0].mastery).toBeNull()
+  expect(rows[0].chapters[0].level).toBe(0)
+  expect(levelOf(null)).toBe(0)
 })

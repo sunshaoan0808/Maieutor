@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { deriveTodayAvailability } from './todayAvailability'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { getDashboard } from '../../services/learningApi'
 import {
@@ -13,8 +14,10 @@ import {
 import { getDailyStats } from '../../services/pomodoroApi'
 import { getCurrentQuote } from '../../services/motivationApi'
 import { listDailyTasks, type GoalTaskItem } from '../../services/goalApi'
+import { studyTaskRoute } from '../../services/studyEntry'
 import { listReviewTasks, type ReviewTaskItem } from '../../services/reviewApi'
 import { qk } from '../../app/queryClient'
+import { formatMonthDay, parseServerTime } from '../../lib/dates'
 import { buildEvidence, citeFor, parseCoreProfile, type EvidenceSource } from './evidence'
 
 export function localDay(d = new Date()): string {
@@ -107,9 +110,12 @@ export function useTodayData() {
     [ctx.data, brief.data, core.data],
   )
 
-  const plan = useMemo(
-    () => buildToday(dashboard.data, ctx.data, brief.data?.next_actions ?? [], reviews.data ?? [], tasks.data ?? [], sources),
-    [dashboard.data, ctx.data, brief.data, reviews.data, tasks.data, sources],
+  const availability = deriveTodayAvailability({ dashboard, goals: ctx, tasks, reviews })
+  const plan = useMemo<ReturnType<typeof buildToday>>(
+    () => availability.recommendationsReady
+      ? buildToday(dashboard.data, ctx.data, brief.data?.next_actions ?? [], reviews.data ?? [], tasks.data ?? [], sources)
+      : { candidates: [], extras: [], minimumDone: false, setup: null },
+    [availability.recommendationsReady, dashboard.data, ctx.data, brief.data, reviews.data, tasks.data, sources],
   )
 
   const queue: QueueItem[] = useMemo(() => buildQueue(tasks.data ?? [], reviews.data ?? []), [tasks.data, reviews.data])
@@ -143,8 +149,8 @@ export function useTodayData() {
     return groups.flatMap(g => g.items.slice(0, 2).map(text => ({ text: text.replace(/^画像摘要：/, ''), meta: `${label[g.category] ?? g.category} · 已确认` })))
   }, [core.data])
 
-  const loading = dashboard.isLoading || ctx.isLoading
-  const error = dashboard.isError && ctx.isError
+  const loading = dashboard.isLoading || ctx.isLoading || tasks.isLoading || reviews.isLoading
+  const error = availability.allUnavailable
 
   return {
     today,
@@ -164,6 +170,12 @@ export function useTodayData() {
     memories,
     loading,
     error,
+    criticalStates: availability.criticalStates,
+    recommendationsReady: availability.recommendationsReady,
+    queueKnownEmpty: availability.queueKnownEmpty,
+    tasksAllDone: availability.recommendationsReady && (tasks.data?.length ?? 0) > 0
+      && tasks.data!.every(task => task.status === 'completed'),
+    reviewsDone: availability.recommendationsReady && reviews.data?.length === 0,
     refetchAll: () => {
       void dashboard.refetch()
       void ctx.refetch()
@@ -177,9 +189,10 @@ export function useTodayData() {
 /* ---------------------------------------------------------------------------
    Today: ONE thing to do now, picked from what actually applies right now.
 
-   Order: due reviews (only when something is due) → today's unfinished plan
-   tasks → a weak spot worth drilling → the goal's next focus → the coach's
-   mission. Things already done drop out. Once today's minimum is done, the rest
+   Order: due reviews → unfinished earlier roadmap tasks (carryover) →
+   today's unfinished tasks → a weak spot → the goal's next focus →
+   coach mission. A missed day never implies a finished lesson.
+   Things already done drop out. Once today's minimum is done, the rest
    become optional extras ("想多做一点"). No durations are invented here: focus
    uses the learner's own pomodoro setting.
 --------------------------------------------------------------------------- */
@@ -209,12 +222,17 @@ export function buildToday(
       cta: '开始复习', route: '/review', cites: citeFor(sources, ['复习 到期']),
     })
   }
-  const pendingTasks = tasks.filter(t => t.status !== 'completed')
+  const pendingTasks = prioritizeDailyTasks(tasks.filter(t => t.status !== 'completed'))
   for (const t of pendingTasks.slice(0, 2)) {
     add({
       key: `task-${t.id}`, kind: 'task', title: t.title,
-      reason: sentence(['这是你今天计划里还没完成的事', t.chapter_title ? `对应「${t.chapter_title}」` : '']),
-      cta: '去完成', route: '/goals', cites: citeFor(sources, [t.title]),
+      reason: sentence([
+        t.is_carryover
+          ? `这是原定 ${formatMonthDay(t.planned_date!)} 的未完成学习任务；今天接着学，不跳过前置内容`
+          : '这是你今天计划里还没完成的事',
+        t.chapter_title ? `对应「${t.chapter_title}」` : '',
+      ]),
+      cta: '去完成', route: studyTaskRoute(t), cites: citeFor(sources, [t.title]),
     })
   }
   const drill = actions.find(a => a.id === 'weakness_drill')
@@ -267,16 +285,26 @@ export function sentence(parts: Array<string | undefined | null>): string {
 
 export function monthDay(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso)
-  return m ? `${Number(m[2])}月${Number(m[3])}日` : iso
+  return m ? formatMonthDay(m[0]) : iso
 }
 
 /* ---------------------------------------------------------------------------
    Queue: today's tasks + due reviews, as one ordered list.
 --------------------------------------------------------------------------- */
+export function prioritizeDailyTasks(tasks: GoalTaskItem[]): GoalTaskItem[] {
+  // A missed session stays ahead of newer lessons, regardless of server
+  // response order. Do not mutate the task objects or their planned dates.
+  return [...tasks].sort((a, b) =>
+    Number(Boolean(b.is_carryover)) - Number(Boolean(a.is_carryover))
+    || (a.planned_date ?? '').localeCompare(b.planned_date ?? '')
+    || a.id - b.id,
+  )
+}
+
 function buildQueue(tasks: GoalTaskItem[], reviews: ReviewTaskItem[]): QueueItem[] {
   const items: QueueItem[] = []
   if (reviews.length > 0) {
-    const overdue = reviews.filter(r => r.next_review_at && new Date(`${r.next_review_at}Z`).getTime() < Date.now() - 86_400_000).length
+    const overdue = reviews.filter(r => r.next_review_at && (parseServerTime(r.next_review_at)?.getTime() ?? Infinity) < Date.now() - 86_400_000).length
     items.push({
       key: 'review',
       kind: 'review',
@@ -287,14 +315,17 @@ function buildQueue(tasks: GoalTaskItem[], reviews: ReviewTaskItem[]): QueueItem
       tone: 'evidence',
     })
   }
-  for (const t of tasks) {
+  for (const t of prioritizeDailyTasks(tasks)) {
     items.push({
       key: `task-${t.id}`,
       kind: t.task_type === 'review' ? 'review' : 'task',
       title: t.title,
-      detail: [TASK_KIND[t.task_type ?? ''] ?? '任务', t.chapter_title].filter(Boolean).join(' · '),
+      detail: [
+        t.is_carryover ? `待续学 · 原定 ${t.planned_date ? formatMonthDay(t.planned_date) : '此前'}` : TASK_KIND[t.task_type ?? ''] ?? '任务',
+        t.chapter_title,
+      ].filter(Boolean).join(' · '),
       done: t.status === 'completed',
-      route: '/goals',
+      route: studyTaskRoute(t),
       taskId: t.id,
     })
   }

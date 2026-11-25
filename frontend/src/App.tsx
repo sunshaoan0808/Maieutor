@@ -15,13 +15,16 @@ import { ankiCardsSyncAdapter } from './sync/adapters/ankiCardsSyncAdapter'
 import { wrongQuestionsSyncAdapter } from './sync/adapters/wrongQuestionsSyncAdapter'
 import { useAuthStore } from './stores/authStore'
 import { usePomodoroStore } from './stores/pomodoroStore'
-import { PomodoroTicker } from './components/PomodoroTicker'
+import { syncBrowserTimeZone } from './services/browserTimeZone'
+import { PomodoroTicker } from './features/focus/PomodoroTicker'
 import { AuthGate } from './app/AuthGate'
 import { SettingsRedirect } from './app/SettingsRedirect'
 
-// Rebuilt screens (Maieutor UI kit)
+// Rebuilt screens (Mnemox UI kit)
 const TodayPage = lazy(() => import('./features/today/TodayPage').then(m => ({ default: m.TodayPage })))
 const LoginPage = lazy(() => import('./features/auth/LoginPage').then(m => ({ default: m.LoginPage })))
+const ResetPasswordPage = lazy(() => import('./features/auth/ResetPasswordPage').then(m => ({ default: m.ResetPasswordPage })))
+const VerifyEmailPage = lazy(() => import('./features/auth/VerifyEmailPage').then(m => ({ default: m.VerifyEmailPage })))
 const CoachPage = lazy(() => import('./features/coach/CoachPage').then(m => ({ default: m.CoachPage })))
 const ReviewPage = lazy(() => import('./features/review/ReviewPage').then(m => ({ default: m.ReviewPage })))
 const FocusPage = lazy(() => import('./features/focus/FocusPage').then(m => ({ default: m.FocusPage })))
@@ -36,6 +39,8 @@ const MasteryPage = lazy(() => import('./features/mastery/MasteryPage').then(m =
 const GraphPage = lazy(() => import('./features/graph/GraphPage').then(m => ({ default: m.GraphPage })))
 const ReportPage = lazy(() => import('./features/report/ReportPage').then(m => ({ default: m.ReportPage })))
 const ProgressPage = lazy(() => import('./features/progress/ProgressPage').then(m => ({ default: m.ProgressPage })))
+const TaskPracticePage = lazy(() => import('./features/learning/TaskPracticePage').then(m => ({ default: m.TaskPracticePage })))
+const RoadmapPage = lazy(() => import('./features/roadmap/RoadmapPage').then(m => ({ default: m.RoadmapPage })))
 const AgentPage = lazy(() => import('./features/agent/AgentPage').then(m => ({ default: m.AgentPage })))
 const KnowledgeLabPage = lazy(() => import('./features/knowledgeLab/KnowledgeLabPage').then(m => ({ default: m.KnowledgeLabPage })))
 const ConsentPage = lazy(() => import('./features/oauth/ConsentPage').then(m => ({ default: m.ConsentPage })))
@@ -81,17 +86,32 @@ function App() {
     return () => syncEngine.stop()
   }, [isAuthenticated, userId, refreshPomodoroRecords])
 
+  useEffect(() => {
+    if (!isAuthenticated || !userId) return
+    const syncIfVisible = () => {
+      if (document.visibilityState === 'visible') void syncBrowserTimeZone(userId)
+    }
+    document.addEventListener('visibilitychange', syncIfVisible)
+    window.addEventListener('focus', syncIfVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', syncIfVisible)
+      window.removeEventListener('focus', syncIfVisible)
+    }
+  }, [isAuthenticated, userId])
+
   useUpdateCheck(isAuthenticated)
   useNewVersionPrompt()
 
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <PomodoroTicker />
         <BrowserRouter>
+          <PomodoroTicker />
           <ScrollReset />
           <Routes key={userId ?? 'guest'}>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
+            <Route path="/verify-email" element={<VerifyEmailPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
             {/* Standalone: approving a connection must not happen inside the app chrome. */}
             <Route path="/oauth/consent" element={<AuthGate><Suspense fallback={null}><ConsentPage /></Suspense></AuthGate>} />
@@ -110,6 +130,8 @@ function App() {
               <Route path="/mastery" element={<MasteryPage />} />
               <Route path="/graph" element={<GraphPage />} />
               <Route path="/progress" element={<ProgressPage />} />
+              <Route path="/practice/:taskId" element={<TaskPracticePage />} />
+              <Route path="/roadmap" element={<RoadmapPage />} />
               <Route path="/profile" element={<Navigate to="/eda#profile" replace />} />
               <Route path="/prompts" element={<SettingsRedirect section="prompts" />} />
               <Route path="/eda" element={<ReportPage />} />

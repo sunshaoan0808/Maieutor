@@ -3,10 +3,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RotateCcw } from 'lucide-react'
 import { Badge, Button, Confirm, Empty, Skeleton, Textarea, toast } from '../../../ui'
 import { listPrompts, resetPrompt, updatePrompt } from '../../../services/promptApi'
+import { formatStamp } from '../../../lib/dates'
 import { settingsStyles as s } from '../SettingsDialog'
 
 export const PROMPT_MODES: Record<string, { desc: string; variables?: string[] }> = {
-  coach: { desc: '主对话的教练人格，所有对话都会带上它。' },
+  coach: { desc: '主对话的教学指引，和教练性格分开设置。' },
   feynman: { desc: '你用自己的话解释一个知识点时，教练如何评估。', variables: ['{knowledge_point}', '{user_explanation}'] },
   socratic: { desc: '苏格拉底式追问，引导你往深处想。', variables: ['{topic}', '{user_response}'] },
   review: { desc: '复习时如何提问，检验你对知识点的记忆。', variables: ['{knowledge_points}'] },
@@ -105,7 +106,7 @@ export function PromptsSection({ initialKey }: { initialKey?: string }) {
           )}
         </div>
         <span style={{ color: 'var(--mx-text-3)', fontSize: 'var(--mx-type-caption)' }}>
-          {current.updated_at ? `上次修改：${new Date(current.updated_at).toLocaleString('zh-CN', { hour12: false })}` : '使用系统默认提示词'}
+          {current.updated_at ? `上次修改：${formatStamp(current.updated_at)}` : '使用系统默认提示词'}
         </span>
       </div>
       <Confirm

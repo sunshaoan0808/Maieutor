@@ -23,6 +23,14 @@ from app.services.chat_progress import save_chat_progress
 from fastapi import HTTPException
 
 
+async def first_visible_text_frame(iterator):
+    """Stage E may emit lifecycle metadata; durability begins with actual text."""
+    while True:
+        frame = await anext(iterator)
+        if frame.startswith('data: {') and '"content"' in frame:
+            return frame
+
+
 class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -172,7 +180,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 stack.enter_context(patch(name, replacement))
             async with self.sessionmaker() as db:
                 response = await chat_send(body, db, SimpleNamespace(id=user_id))
-                first = await anext(response.body_iterator)
+                first = await first_visible_text_frame(response.body_iterator)
                 self.assertIn("已生成的第一段", first)
                 # This query precedes cancellation: it also covers abrupt process death.
                 async with self.sessionmaker() as saved:
@@ -348,7 +356,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patch("app.routers.chat._enrich_streamed_chat_turn", AsyncMock()))
             async with self.sessionmaker() as db:
                 response = await chat_send(body, db, SimpleNamespace(id=user_id))
-                first = await anext(response.body_iterator)
+                first = await first_visible_text_frame(response.body_iterator)
                 self.assertIn("第一段", first)
                 # The second chunk was held for batching; the flush deadline must
                 # commit and release it although the provider produces nothing more.

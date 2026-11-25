@@ -4,24 +4,25 @@ import { Eye, FilePlus2, FolderSync, Import, Pencil, Save, Search, Trash2, Undo2
 import { Button, Chip, Confirm, Empty, IconButton, Input, Menu, Segmented, Skeleton, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import { uploadImage } from '../../services/imageApi'
-import type { MarkdownLiveEditorHandle, MarkdownLiveEditorImageResult } from '../../components/MarkdownLiveEditor'
+import type { MarkdownLiveEditorHandle, MarkdownLiveEditorImageResult } from '../../ui/MarkdownLiveEditor'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { excerpt, useNotesEditor, type FolderKey } from './useNotesEditor'
 import { ImportDialog, NoteContextPanel, VaultDialog } from './NotePanels'
 import { getObsidianCapabilities } from '../../services/obsidianImportApi'
+import { formatMonthDay, localDay, parseServerTime } from '../../lib/dates'
 import s from './notes.module.css'
 
-const MarkdownLiveEditor = lazy(() => import('../../components/MarkdownLiveEditor').then(m => ({ default: m.MarkdownLiveEditor })))
+const MarkdownLiveEditor = lazy(() => import('../../ui/MarkdownLiveEditor').then(m => ({ default: m.MarkdownLiveEditor })))
 
 function when(iso: string | null | undefined) {
   if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
+  const d = parseServerTime(iso)
+  if (!d) return ''
   const today = new Date()
   const sameDay = d.toDateString() === today.toDateString()
   return sameDay
     ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    : `${d.getMonth() + 1}月${d.getDate()}日`
+    : formatMonthDay(localDay(d))
 }
 
 export function NotesPage() {
@@ -33,10 +34,14 @@ export function NotesPage() {
   const [importOpen, setImportOpen] = useState(false)
   const [vaultOpen, setVaultOpen] = useState(false)
   const [vaultSupported, setVaultSupported] = useState(false)
+  const [vaultSchedules, setVaultSchedules] = useState(false)
   useEffect(() => {
     let cancelled = false
     getObsidianCapabilities().then(caps => {
-      if (!cancelled) setVaultSupported(caps.vault_sync)
+      if (!cancelled) {
+        setVaultSupported(caps.vault_sync)
+        setVaultSchedules(caps.vault_schedules === true)
+      }
     }).catch(() => { if (!cancelled) setVaultSupported(false) })
     return () => { cancelled = true }
   }, [])
@@ -102,7 +107,7 @@ export function NotesPage() {
         }
         items={[
           { key: 'import', label: '导入 Markdown / Obsidian', icon: <Import />, onSelect: () => setImportOpen(true) },
-          ...(vaultSupported ? [{ key: 'vault', label: '同步 Obsidian Vault', icon: <FolderSync />, onSelect: () => setVaultOpen(true) }] : []),
+          ...(vaultSupported || vaultSchedules ? [{ key: 'vault', label: '同步 Obsidian Vault', icon: <FolderSync />, onSelect: () => setVaultOpen(true) }] : []),
         ]}
       />
     ),
@@ -338,7 +343,8 @@ export function NotesPage() {
           toast.success(`已导入 ${items.length} 篇笔记`, warnings ? { description: `有 ${warnings} 个提醒，比如找不到的图片附件。` } : undefined)
         }}
       />
-      {vaultSupported && <VaultDialog open={vaultOpen} onOpenChange={setVaultOpen} />}
+      {(vaultSupported || vaultSchedules) && <VaultDialog open={vaultOpen} onOpenChange={setVaultOpen}
+        manualSupported={vaultSupported} schedulesSupported={vaultSchedules} />}
     </div>
   )
 }

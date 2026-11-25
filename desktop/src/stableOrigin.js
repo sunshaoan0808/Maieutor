@@ -36,7 +36,7 @@ async function stableBackendPort(userData) {
   try {
     selected = await probePort(port ?? 0)
   } catch (error) {
-    throw new Error(`启问固定本地端口 ${port} 被占用，无法打开原离线数据。请关闭占用该端口的进程后重试。`, { cause: error })
+    throw new Error(`Mnemox 固定本地端口 ${port} 被占用，无法打开原离线数据。请关闭占用该端口的进程后重试。`, { cause: error })
   }
   if (!saved) fs.writeFileSync(file, JSON.stringify({ port: selected }), { flag: 'wx', mode: 0o600 })
   return selected

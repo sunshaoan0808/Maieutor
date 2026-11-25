@@ -9,12 +9,36 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.coach import CoachNudge
+from app.i18n import user_locale
+from app.i18n.coach_copy import localize_coach_result, localize_coach_draft
 from app.services.coach_experiment_service import build_coach_experiment_assignment
 from app.services.coach_learning_service import record_skill_shown
 from app.services.coach_skills.base import CoachSkillResult
+from app.services.coach_redline_service import guard_generated_copy
 from app.services.learning_event_service import CanonicalEventType, record_coach_nudge_event
 from app.services.notification_service import record_notification
 from app.utils.utc import to_utc_iso, utc_now_db
+
+
+def _evidence_label(value: str | int, locale: str) -> str:
+    kind, _, identifier = str(value).partition(":")
+    english = locale == "en-US"
+    if kind == "review_due_count":
+        return f"{identifier} due reviews" if english else f"{identifier} 条到期复习"
+    if kind == "activity":
+        return "Recent study activity" if english else "最近学习活动"
+    if kind == "hypothesis":
+        return "Learning insight" if english else "学习经验"
+    names = {
+        "goal": ("Goal", "目标"), "task": ("Task", "任务"),
+        "evaluation": ("Assessment", "评估记录"), "concept": ("Concept", "知识点"),
+        "chapter_quiz": ("Chapter quiz", "章节小测"),
+        "event": ("Learning event", "学习事件"),
+    }
+    name = names.get(kind)
+    if not name:
+        return "Learning evidence" if english else "学习依据"
+    return f"{name[0] if english else name[1]} #{identifier[:32]}"
 
 
 def coach_nudge_to_dict(row: CoachNudge, *, action_attempt: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -51,12 +75,40 @@ async def create_coach_nudge(
     policy: dict[str, Any],
     result: CoachSkillResult,
     nudge_id: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     from app.services.coach_understanding_service import snapshot_coach_understanding
 
     understanding_snapshot = await snapshot_coach_understanding(
         db, user_id, (result.explainability or {}).get("sources") or [])
     experiment = build_coach_experiment_assignment(user_id)
+    locale = await user_locale(db, user_id)
+    title, body, localized_action = localize_coach_result(skill_id, result, locale)
+    verified = (result.explainability or {}).get("p2_verified_copy") or {}
+    if (isinstance(verified, dict) and verified.get("locale") == locale
+            and isinstance(verified.get("message"), str)):
+        # Model only controls bounded copy; tool routing, confirmed draft and
+        # permissions remain owned by the original deterministic skill.
+        body = verified["message"]
+        title = "A learning suggestion" if locale == "en-US" else "学习建议"
+    # Guard the whole display copy before persistence and notification delivery.
+    _, blocked = guard_generated_copy("\n".join([title, body, str(localized_action.get("label") or "")]), "")
+    if blocked:
+        english = locale == "en-US"
+        title = "A learning suggestion" if english else "学习建议"
+        body = "You can review your learning records when you are ready." if english else "有空时可以看看你的学习记录，按自己的节奏来。"
+        localized_action = {**localized_action, "label": "View" if english else "查看"}
+    proactive = policy.get("proactive") or {}
+    now = utc_now_db()
+    if proactive:
+        from datetime import datetime
+        from app.utils.utc import to_db_utc
+        from app.services.coach_proactivity_service import duplicate_message
+        now = to_db_utc(datetime.fromisoformat(proactive["now"].replace("Z", "+00:00")))
+        for previous in proactive.get("recent_nudges") or []:
+            stamp = to_db_utc(datetime.fromisoformat(previous["created_at"].replace("Z", "+00:00")))
+            if now - timedelta(days=7) <= stamp <= now and duplicate_message(body, previous.get("body") or ""):
+                policy.update(should_intervene=False, reason="duplicate_content", evidence=["duplicate_content"])
+                return None
     nudge = CoachNudge(
         id=str(nudge_id or f"cn_{uuid4().hex[:24]}")[:40],
         user_id=user_id,
@@ -64,14 +116,15 @@ async def create_coach_nudge(
         skill_id=skill_id,
         channel=str(policy.get("channel") or "in_app_nudge"),
         priority=str(policy.get("priority") or "medium"),
-        title=result.title[:80],
-        body=result.body[:500],
-        suggested_action=result.suggested_action or {},
+        title=title[:80],
+        body=body[:500],
+        suggested_action=localized_action,
         route=result.route or (result.suggested_action or {}).get("route"),
         requires_confirmation=bool(result.requires_confirmation),
-        draft=result.draft,
+        draft=localize_coach_draft(skill_id, result.draft, locale),
         explainability={
             **(result.explainability or {}),
+            **({"proactive": {k: v for k, v in proactive.items() if k != "recent_nudges"}} if proactive else {}),
             "understanding_snapshot": understanding_snapshot,
             "policy": {
                 "reason": policy.get("reason"),
@@ -80,7 +133,8 @@ async def create_coach_nudge(
             **({"experiment": experiment} if experiment is not None else {}),
         },
         status="pending",
-        expires_at=utc_now_db() + timedelta(hours=24),
+        created_at=now,
+        expires_at=now + timedelta(hours=24),
     )
     db.add(nudge)
     await db.flush()
@@ -91,12 +145,22 @@ async def create_coach_nudge(
         nudge,
         CanonicalEventType.COACH_NUDGE_CREATED,
     )
+    evidence = (nudge.explainability or {}).get("p2_verified_copy") or {}
+    evidence_ids = evidence.get("evidence_ids") if isinstance(evidence, dict) else None
+    sources = (nudge.explainability or {}).get("sources") or []
+    labels = ([_evidence_label(value, locale) for value in (evidence_ids or [])[:4]] if evidence_ids else
+              [str(item.get("title") or item.get("type") or "") for item in sources[:4]
+               if isinstance(item, dict)])
+    evidence_text = ("Evidence: " if locale == "en-US" else "依据：") + " · ".join(labels)
     await record_notification(
         db,
         user_id,
         kind="coach",
-        title=nudge.title,
-        body=nudge.body,
+        # P4's message-as-title card is only for proactive nudges. Ordinary
+        # reactive Coach notices retain the pre-existing localized title/body
+        # contract used by the notification bell and other clients.
+        title=(nudge.body[:120] or nudge.title) if proactive else nudge.title,
+        body=evidence_text if proactive and labels else nudge.body,
         route=nudge.route,
         priority="high" if nudge.priority == "high" else "normal",
         action_label=(nudge.suggested_action or {}).get("label"),

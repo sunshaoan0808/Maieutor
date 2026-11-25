@@ -709,7 +709,7 @@ class Neo4jGraphStore:
             ") "
             "WITH p, "
             "reduce(path_score=1.0, r IN relationships(p) | "
-            "  path_score * coalesce(r.confidence, 1.0)" 
+            "  path_score * coalesce(r.confidence, 1.0)"
             ") AS path_score, "
             "[r IN relationships(p) | r.sql_id] AS edge_ids "
             "RETURN "

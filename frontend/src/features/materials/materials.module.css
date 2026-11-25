@@ -92,6 +92,49 @@
   list-style: none;
 }
 
+
+/* Batch actions are explicit and remain visible above the scrolling shelf. */
+.bulkEntry { padding: 0.15rem 1rem 0.45rem; }
+.bulkEntry button {
+  display: flex; align-items: center; gap: 0.4rem;
+  background: transparent; border: 0; padding: 0.25rem;
+  color: var(--mx-text-2); font-size: 0.75rem;
+  border-radius: var(--mx-r-control);
+}
+.bulkEntry button:hover { background: var(--mx-hover); color: var(--mx-text); }
+.bulkBar {
+  display: flex; align-items: center; gap: 0.45rem;
+  flex-wrap: wrap; padding: 0.55rem 0.85rem;
+  border-top: 1px solid var(--mx-border);
+  border-bottom: 1px solid var(--mx-border);
+  background: var(--mx-surface);
+}
+.bulkBar > button:not([class]) {
+  border: 0; background: transparent; color: var(--mx-ink);
+  font-size: 0.73rem; cursor: pointer; padding: 0.2rem;
+}
+.bulkBar button:disabled { opacity: 0.45; cursor: not-allowed; }
+.bulkCount {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  font-size: 0.76rem; color: var(--mx-text-2);
+  white-space: nowrap;
+}
+.bulkItem { display: flex; align-items: center; min-width: 0; }
+.bulkItem > .book { flex: 1; min-width: 0; }
+.bulkPick {
+  flex: 0 0 2rem; display: grid; place-items: center;
+  align-self: stretch; cursor: pointer;
+}
+.bulkPick input { width: 1rem; height: 1rem; accent-color: var(--mx-ink); }
+.bulkResults { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.bulkResults li {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 0.65rem; padding: 0.65rem 0.15rem;
+  border-bottom: 1px solid var(--mx-border); font-size: 0.8rem;
+}
+.bulkResults small { color: var(--mx-text-3); }
+.bulkResultName { min-width: 0; overflow-wrap: anywhere; }
+
 /* A book on the shelf: kind glyph as a small spine, title, readiness. */
 .book {
   display: grid;
@@ -619,6 +662,24 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.chapter[data-has-dots='true'] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.375rem;
+  padding: 0.4375rem 0;
+}
+.chapterDots { justify-self: start; }
+.chapterFresh {
+  margin-left: 0.375rem;
+  padding: 0 0.3125rem;
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-ink-soft);
+  color: var(--mx-ink-text);
+  font-size: 0.6875rem;
+  animation: chapterFreshIn var(--mx-t-reveal) var(--mx-ease) 300ms both;
+}
+@keyframes chapterFreshIn {
+  from { opacity: 0; transform: translateY(2px); }
+}
 
 .blank {
   display: grid;
@@ -703,4 +764,39 @@
   .readerScroll {
     scroll-behavior: auto;
   }
+}
+
+/* F1: always-visible, user-confirmed learning controls above the reader body. */
+.studyBar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--mx-border);
+  background: var(--mx-surface);
+}
+.studyBarInfo {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+}
+.studyBarInfo > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studyBarInfo > strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.studyBarActions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem; }
+@media (max-width: 820px) {
+  .studyBar { align-items: stretch; }
+  .studyBarInfo, .studyBarActions { width: 100%; }
+  .studyBarActions > * { flex: 1 1 auto; }
 }

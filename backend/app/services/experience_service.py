@@ -50,9 +50,12 @@ async def demo_goal_ids(db, user_id):
         UserMemory.memory_key == 'demo_mnemox_seeded').limit(1))
     if not seeded:
         return set()
-    return set((await db.scalars(select(Goal.id).where(Goal.user_id == user_id,
-        Goal.title == '7 天建立主动学习闭环',
-        Goal.description == '用 Demo 资料体验：资料理解 → 任务执行 → 番茄钟 → 费曼复盘 → 间隔复习。'))).all())
+    from app.demo import SEED_ZH, SEED_EN
+    return set((await db.scalars(select(Goal.id).where(
+        Goal.user_id == user_id,
+        Goal.title.in_((SEED_ZH["goal_title"], SEED_EN["goal_title"])),
+        Goal.description.in_((SEED_ZH["goal_description"], SEED_EN["goal_description"])),
+    ))).all())
 
 
 async def canonical_experiences(db, user_id, *, now=None):

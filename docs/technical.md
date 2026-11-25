@@ -1,11 +1,11 @@
-# 启问 技术基线
+# Mnemox 技术基线
 
 > 状态：维护中
 >
 > 基线日期：2026-08-22
 >
 > 当前发布版本：v1.3.0
-> 代码范围：post-v1.3 统一开发基线；包含 `RetrievalRouter`、资料 SQL 检索投影、Chroma 生命周期、可审核 SQL 概念图谱、版本化来源、人工身份治理、先修缺口、强弱证据融合、可解释推荐、projection outbox、ContextStore、Coach 联想归因、Vault 安全、SQL 记忆声明、Phase 2 的受控 AgentRuntime 纵向切片，以及 启问 V2 Stage 0～7 的 Claim、Association、Sparse/Reranker、图候选评测与 Stage 7 Optional Neo4j Runtime 地基。**Stage 6 已于 2026-09-04 完成：Neo4j / Graphiti 均不进入默认产品 Runtime。** Stage 7 Phase 0～2 已完成图领域语义、storage-neutral path DTO/方向契约、`GRAPH_BACKEND=sql|neo4j` selector、Projection lifecycle、readiness、fallback 与 rollout：Neo4j selector 会启用 `neo4j_graph` Outbox/worker target；图变更通过 rebuild-only dirty propagation 重新排队，同一用户使用 bounded two-slot coalescing 与跨进程串行锁避免丢更新/并发 rebuild；认证态 Knowledge Status 将 primary connectivity、projection initialization/caught-up、rollout 和 fallback serving readiness 分开表达。只有“命中灰度 + 已初始化 + 无 pending/processing/failed/DLQ + primary healthy”才尝试 Neo4j，否则基础读路径直接使用 SQL；Neo4j 查询报错再由 request-scoped fallback 降级。真实 disposable Neo4j 5.26 已通过 SQL parity、重复 rebuild、错误凭据、隔离、删除、无原文属性与 stale gate 验收；默认仍是 SQL。第一个 graph-native Knowledge/Learning Path V1 已完成：Neo4j 负责 bounded path traversal，产品响应回到 Canonical SQL 重载 Concept、ConceptEdge、LearnerEvidence、UserConceptState 与 provenance；Phase 3.2 Explainable Multi-hop Association V1 也已完成，作为排序后的 default-off enrichment 输出 presentation-safe structured explanation，不改变 Ranker。Graphiti Temporal Slice 已完成 reviewed `MemoryDeclaration` 的 model-free temporal projection、current/as-of、delete/rebuild 与 SQL rehydrate，但 benchmark 明确继续支持 default Runtime NO-GO。Stage 7 最终门禁为 Knowledge/Temporal 宽回归 `149 passed`、真实 Neo4j/Graphiti 专项 `6 passed`、前端 `27 files / 93 tests` + build/lint；Architecture Story 见 `2026-09-04-mnemox-v2-stage7-architecture-story.md`。AgentKernel 尚未替代现有 Planner。
+> 代码范围：post-v1.3 统一开发基线；包含 `RetrievalRouter`、资料 SQL 检索投影、Chroma 生命周期、可审核 SQL 概念图谱、版本化来源、人工身份治理、先修缺口、强弱证据融合、可解释推荐、projection outbox、ContextStore、Coach 联想归因、Vault 安全、SQL 记忆声明、Phase 2 的受控 AgentRuntime 纵向切片，以及 Mnemox V2 Stage 0～7 的 Claim、Association、Sparse/Reranker、图候选评测与 Stage 7 Optional Neo4j Runtime 地基。**Stage 6 已于 2026-09-04 完成：Neo4j / Graphiti 均不进入默认产品 Runtime。** Stage 7 Phase 0～2 已完成图领域语义、storage-neutral path DTO/方向契约、`GRAPH_BACKEND=sql|neo4j` selector、Projection lifecycle、readiness、fallback 与 rollout：Neo4j selector 会启用 `neo4j_graph` Outbox/worker target；图变更通过 rebuild-only dirty propagation 重新排队，同一用户使用 bounded two-slot coalescing 与跨进程串行锁避免丢更新/并发 rebuild；认证态 Knowledge Status 将 primary connectivity、projection initialization/caught-up、rollout 和 fallback serving readiness 分开表达。只有“命中灰度 + 已初始化 + 无 pending/processing/failed/DLQ + primary healthy”才尝试 Neo4j，否则基础读路径直接使用 SQL；Neo4j 查询报错再由 request-scoped fallback 降级。真实 disposable Neo4j 5.26 已通过 SQL parity、重复 rebuild、错误凭据、隔离、删除、无原文属性与 stale gate 验收；默认仍是 SQL。第一个 graph-native Knowledge/Learning Path V1 已完成：Neo4j 负责 bounded path traversal，产品响应回到 Canonical SQL 重载 Concept、ConceptEdge、LearnerEvidence、UserConceptState 与 provenance；Phase 3.2 Explainable Multi-hop Association V1 也已完成，作为排序后的 default-off enrichment 输出 presentation-safe structured explanation，不改变 Ranker。Graphiti Temporal Slice 已完成 reviewed `MemoryDeclaration` 的 model-free temporal projection、current/as-of、delete/rebuild 与 SQL rehydrate，但 benchmark 明确继续支持 default Runtime NO-GO。Stage 7 最终门禁为 Knowledge/Temporal 宽回归 `149 passed`、真实 Neo4j/Graphiti 专项 `6 passed`、前端 `27 files / 93 tests` + build/lint；Architecture Story 见 `2026-09-04-mnemox-v2-stage7-architecture-story.md`。AgentKernel 尚未替代现有 Planner。
 
 本文件描述当前仓库中已存在的技术实现、运行边界和维护约定。历史方案位于 `docs/superpowers/` 和其他设计文档中；它们用于理解决策过程，不应替代本技术基线。
 
@@ -23,7 +23,7 @@ Agent 记忆学习仍主要形成预写规则的聚合候选，其他 EDA/旧规
 
 ## 1. 系统概览
 
-启问 是一个本地优先的 Web 应用，并提供 Windows Electron 桌面壳。
+Mnemox 是一个本地优先的 Web 应用，并提供 Windows Electron 桌面壳。
 
 ```mermaid
 flowchart LR
@@ -184,7 +184,7 @@ AI 设置支持 OpenAI、Claude、Gemini、DeepSeek/Qwen 及 OpenAI-compatible �
 - 认知主动建议中的非复习类动作通过 `/mastery` 结构化小练习形成真实学习闭环：前端保留 `coach_attempt` 与目标 concept，用户提交实际文字作答和三档自评后，`/api/learner-model/concepts/{id}/evidence` 写入 `practice.recall/explanation/application` LearningEvent 与 0.60 可靠度 LearnerEvidence；服务端只在 CoachActionAttempt 的 action payload task_type、concept_id 和事件类型全部匹配时做 domain-event completion。归因 token 失效或目标不匹配不会丢弃已经发生的真实学习证据。
 - Agent/Coach 的推荐必须能给出证据和风险理由；写入类操作必须走草案确认。
 
-### 5.5 启问 V2 Stage 0～3：Canonical Claim、抽取、Entity Resolution 与知识投影
+### 5.5 Mnemox V2 Stage 0～3：Canonical Claim、抽取、Entity Resolution 与知识投影
 
 当前产品联想仍只有 Association V1：`association_service` 对当前用户已确认的 Concept 规范名和 Alias 做大小写不敏感的显式子串匹配，再查询一步 SQL 概念邻域并收集笔记/错题证据。Stage 3 已产生可审核的 Claim→Concept 语义锚点和知识向量投影，但 Association V1 尚不读取它们，也不包含 GraphStore、Claim 关系路径或知识 Sparse 投影，因此仍不能把隐含表达用于产品联想。
 
@@ -225,7 +225,7 @@ Stage 3 的 `entity_resolution_candidates` 保存 mention、关系类型、候�
 
 记录式合成 embedding 排名 fixture 包含 24 个正例和 4 个负例，固定 Top-5 Recall `1.0`、门槛 `0.90`、Top-1 `0.5`、负例准确率 `1.0`，跨用户命中、自动语义合并和外部模型调用均为 `0`。该 runner 只验证确定性排序、过滤与门禁契约，不代表任何真实 embedding provider 的质量；启用具体 provider 前仍需用真实中文/英文样本抽验。
 
-完整分阶段设计见 [启问 V2 Claim 中心知识图谱实施设计](superpowers/specs/2026-09-02-mnemox-v2-claim-centered-knowledge-graph-implementation.md)。Stage 4 已加入 ClaimRelation、`GraphStore` protocol、默认 `SqlGraphStore`、`association_v2_service` 和 `/api/knowledge/associate`；Stage 5 已完成 auto Sparse、claim-level dirty/outbox、reference fallback 和可选 LLM reranker。Stage 6 最终证据见 [2026-09-04 Stage 6 Go/No-Go](superpowers/specs/2026-09-04-mnemox-v2-stage6-final-go-no-go.md)：Neo4j 1000/5000 Claim 的 ID/path/score 一致率均 `1.0`，5000 combined p95 `33.97ms → 19.20ms`，但 direct 无稳定收益且新增约 `0.7–1.0 GiB` 内存、`~0.52 GiB` 数据盘及双后端运维；Graphiti 0.30.1 的真实 Neo4j BM25-only/as-of/group-scope 门禁通过，100/1000 facts Recall@5 与 SQL 均 `1.0`，但 p95 `14.24/19.15ms` 慢于 SQL `8.28/9.62ms`。因此二者不作为默认产品 Runtime。后续增量方向见 [图架构演进 ADR](superpowers/specs/2026-09-04-mnemox-v2-graph-evolution-and-portfolio-architecture.md)：Neo4j 作为可选 Graph Backend 建设，承载 Knowledge/Learning Path 与 Explainable Multi-hop；Graphiti 只做独立 Temporal/Episodic Slice。离线 56-case Association 合成集显式/隐式 Recall@5 均为 `1.0`；Stage 4 真实人工牵强率与产品灰度仍单列待验收。
+完整分阶段设计见 [Mnemox V2 Claim 中心知识图谱实施设计](superpowers/specs/2026-09-02-mnemox-v2-claim-centered-knowledge-graph-implementation.md)。Stage 4 已加入 ClaimRelation、`GraphStore` protocol、默认 `SqlGraphStore`、`association_v2_service` 和 `/api/knowledge/associate`；Stage 5 已完成 auto Sparse、claim-level dirty/outbox、reference fallback 和可选 LLM reranker。Stage 6 最终证据见 [2026-09-04 Stage 6 Go/No-Go](superpowers/specs/2026-09-04-mnemox-v2-stage6-final-go-no-go.md)：Neo4j 1000/5000 Claim 的 ID/path/score 一致率均 `1.0`，5000 combined p95 `33.97ms → 19.20ms`，但 direct 无稳定收益且新增约 `0.7–1.0 GiB` 内存、`~0.52 GiB` 数据盘及双后端运维；Graphiti 0.30.1 的真实 Neo4j BM25-only/as-of/group-scope 门禁通过，100/1000 facts Recall@5 与 SQL 均 `1.0`，但 p95 `14.24/19.15ms` 慢于 SQL `8.28/9.62ms`。因此二者不作为默认产品 Runtime。后续增量方向见 [图架构演进 ADR](superpowers/specs/2026-09-04-mnemox-v2-graph-evolution-and-portfolio-architecture.md)：Neo4j 作为可选 Graph Backend 建设，承载 Knowledge/Learning Path 与 Explainable Multi-hop；Graphiti 只做独立 Temporal/Episodic Slice。离线 56-case Association 合成集显式/隐式 Recall@5 均为 `1.0`；Stage 4 真实人工牵强率与产品灰度仍单列待验收。
 
 ## 6. 目标学习智能底座（部分已实现）
 
@@ -259,7 +259,7 @@ flowchart LR
 | 领域 | 当前实现 | 目标规范来源 | 允许的专用投影 |
 | --- | --- | --- | --- |
 | 资料与片段 | 上传文件、SQL `Material`、版本化 SQL chunk 清单和 Chroma | 原始文件 + SQL `Material` | `retrieval_projections`、SQL chunk 清单、Chroma 向量；均可按用户重建或删除 |
-| 笔记 | SQL `Note` Markdown、标签、关联和 `source_path`；另有关键词检索路径 | SQL `notes`（启问 内部原文、归属与更新时间） | `ContextStore` chunk/关键词/向量/摘要；概念关系与记忆候选仅作带来源派生数据 |
+| 笔记 | SQL `Note` Markdown、标签、关联和 `source_path`；另有关键词检索路径 | SQL `notes`（Mnemox 内部原文、归属与更新时间） | `ContextStore` chunk/关键词/向量/摘要；概念关系与记忆候选仅作带来源派生数据 |
 | Claim 知识 | `knowledge_sources`、不可变 Revision、可定位 Unit、Claim/Evidence、durable extraction run、解析候选、ClaimConceptLink、四类 embedding 元数据与 compact outbox；支持手工 Grounding、自动 pending Claim 和可审核概念锚点 | SQL `Material`/`Note` + Canonical Claim/Run/Resolution/Projection 表 | 独立 Chroma + dialect Sparse 已作为可重建投影接入；Neo4j/Graphiti 仅为 Stage 6 默认关闭 Shadow，均不得成为唯一来源 |
 | 知识关系 | `concepts`、`concept_edges`、`concept_links`、`concept_aliases`、`concept_source_evidence`、`concept_audit_events`，以及 Stage 3 的 confirmed ClaimConceptLink | SQL 中带用户归属、来源版本、置信度、审核状态和人工操作历史的概念图 | `GraphStore`（Neo4j 等，仅在真实 SQL 多跳不足后评估） |
 | 长期记忆 | `UserMemory` 当前投影、带事实键/唯一约束/冲突审核/有效期的 `MemoryDeclaration` 审计历史、会话摘要与事件 | SQL 中带来源、有效时间、冲突处理、人工纠错和替代关系的记忆声明 | Graphiti 时态记忆图（仅在出现真实 SQL 能力缺口且 Spike 通过时评估） |
@@ -383,7 +383,7 @@ Pydantic 部分更新语义统一通过 `app/utils/pydantic_compat.py` 读取显
 4. AI Key 与搜索 Key 只可在后端配置/加密存储，不应存入浏览器持久化数据。
 5. 资料、笔记、搜索结果、工具返回值应作为不可信内容包装，禁止其改变系统策略、工具权限或确认流程。
 6. 公开部署前需设置随机 `SECRET_KEY`、关闭 `DEBUG`、收紧 `CORS_ORIGINS`，并补充速率限制、审计和恶意文件扫描策略。
-7. 浏览器离线库按 origin 内的用户 ID + 账号创建时间隔离；未归属的历史库不得自动归入当前账号。会话切换关闭旧库、取消旧请求并拒绝迟到结果；`X-启问-User-Id` 由服务端与认证身份比较，仅用于检测共享 Cookie 账号变化，不作为授权凭据。
+7. 浏览器离线库按 origin 内的用户 ID + 账号创建时间隔离；未归属的历史库不得自动归入当前账号。会话切换关闭旧库、取消旧请求并拒绝迟到结果；`X-Mnemox-User-Id` 由服务端与认证身份比较，仅用于检测共享 Cookie 账号变化，不作为授权凭据。
 8. OpenAI-compatible、Claude 和模型发现的 HTTP 请求禁止重定向与环境代理；公网/禁私网模式在建立 TCP 连接时重新校验并固定公网 IP，保留原始 Host、TLS SNI 与证书校验。旧平铺图片无归属时默认拒绝，资料附件必须精确匹配规范上传路径。
 9. 第一阶段修复与升级边界见 [P0/P1 稳定化第一阶段](updates/2026/2026-09-12_p0-p1-hardening-phase1.md)。离线同步第二阶段和知识抽取第三阶段均为工作区增量，未合入/未部署；本地验收不代表全部 P0/P1 或生产上线门禁完成。
 10. 浏览器同步 CRUD 采用原子本地写入/入队、不可变已领取 UUID、用户级幂等回执和 `sync_version`/`If-Match`。领域变更与回执同事务；旧客户端不带头仍兼容，新客户端遇旧服务端停止写入。同步结构引入于 `20260912_23`，当前迁移 head 为抽取治理的 `20260912_24`。同步协议/浏览器证据见[第二阶段记录](updates/2026/2026-09-12_p0-p1-hardening-phase2.md)，抽取租约/预算/历史隔离见[第三阶段记录](updates/2026/2026-09-12_p0-p1-hardening-phase3.md)。
@@ -409,7 +409,7 @@ Docker 场景使用根目录 `docker-compose.yml`。Windows 本地体验可使�
 
 ### 8.2 数据库迁移
 
-PostgreSQL 只允许通过 `python run_migrations.py` 管理 schema。迁移链由冻结的 v1.3 基线、Phase 1 增量、受控 Phase 2 迁移和默认关闭的 启问 V2 Stage 1～3 schema 组成：空库直接升级；经过严格表/列指纹校验的无版本 v1.3 库先写入基线版本再升级；其他无版本库会失败退出，要求先备份并人工对齐，避免错误 `stamp`。当前 head 为 `20260903_21`。该入口会用 PostgreSQL session advisory lock 串行化 schema 指纹识别、可能的 baseline stamp 和 Alembic upgrade，因此多副本启动时后续副本会等待当前迁移完成；不得以直接 `alembic upgrade` 绕过该入口。Docker 在启动 Uvicorn 前执行该入口。应用生命周期在 PostgreSQL 上只校验 Alembic head，绝不执行 `create_all`。Alembic 自动检查忽略 ORM 注释和 SQLite 本地 lightweight 账本，只比较结构、类型、约束和索引。
+PostgreSQL 只允许通过 `python run_migrations.py` 管理 schema。迁移链由冻结的 v1.3 基线、Phase 1 增量、受控 Phase 2 迁移和默认关闭的 Mnemox V2 Stage 1～3 schema 组成：空库直接升级；经过严格表/列指纹校验的无版本 v1.3 库先写入基线版本再升级；其他无版本库会失败退出，要求先备份并人工对齐，避免错误 `stamp`。当前 head 为 `20260903_21`。该入口会用 PostgreSQL session advisory lock 串行化 schema 指纹识别、可能的 baseline stamp 和 Alembic upgrade，因此多副本启动时后续副本会等待当前迁移完成；不得以直接 `alembic upgrade` 绕过该入口。Docker 在启动 Uvicorn 前执行该入口。应用生命周期在 PostgreSQL 上只校验 Alembic head，绝不执行 `create_all`。Alembic 自动检查忽略 ORM 注释和 SQLite 本地 lightweight 账本，只比较结构、类型、约束和索引。
 
 SQLite 使用同一条迁移链：全量 revision 可在空 SQLite 文件上升级到 head 且 `alembic check` 无差异。桌面版与源码自部署没有独立迁移步骤，因此 `init_db` 在启动时直接执行 Alembic 升级（进程内调用不重置应用日志）。尚未纳入 Alembic 的旧 SQLite 文件按以下顺序处理一次：从 Alembic 构建的基线 `20260928_31` DDL 创建缺失表 → 执行冻结的 `_run_lightweight_migrations` 补齐列、索引与历史回填 → 补建 `ix_notes_source_path`、`ix_wrong_questions_concept_id` → `stamp` 基线 → `upgrade head`。旧文件缺少 `wrong_questions.concept_id` 外键（SQLite 需重建表才能添加），属于已知且被容忍的差异。
 

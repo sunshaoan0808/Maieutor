@@ -316,15 +316,19 @@ class DynamicUnderstandingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(draft['saved'])
         self.assertIn(f'<!-- task:{tid}:v1 -->', draft['content'])
         self.assertEqual((await self.client.get('/api/plans/2026-09-01')).json()['content'], '我的原始复盘')
-        body = {'content': draft['content'].replace('- [ ] 📝', '- [x] 📝'), 'expected_version': 1}
+        checked = {'content': draft['content'].replace('- [ ] 📝', '- [x] 📝'), 'expected_version': 1}
+        rejected = await self.client.put('/api/plans/2026-09-01', json=checked)
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(rejected.json()['detail']['code'], 'TASK_EVALUATION_REQUIRED')
+        body = {'content': draft['content'], 'expected_version': 1}
         saved = await self.client.put('/api/plans/2026-09-01',json=body)
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertEqual(saved.json()['version'], 2)
         self.assertEqual((await self.client.put('/api/plans/2026-09-01',json=body)).status_code, 409)
         async with self.factory() as db:
             t = await db.get(Task, tid)
-            self.assertEqual(t.status, 'completed')
-            self.assertIsNotNone(t.completed_at)
+            self.assertEqual(t.status, 'pending')
+            self.assertIsNone(t.completed_at)
             self.assertEqual(await db.scalar(select(func.count()).select_from(DailyPlanRevision)), 2)
 
     async def test_canonical_change_during_provider_call_fences_result_and_keeps_usage(self):

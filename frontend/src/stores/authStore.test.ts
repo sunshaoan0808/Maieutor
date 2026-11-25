@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const authApiMock = vi.hoisted(() => ({
   login: vi.fn(),
   getMe: vi.fn(),
+  updateUserLocale: vi.fn().mockResolvedValue({ locale: 'zh-CN' }),
   logoutSession: vi.fn().mockResolvedValue(undefined),
 }))
 

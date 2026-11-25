@@ -120,7 +120,7 @@ it('says so when nothing is connected yet', async () => {
 it('explains when the server has app connections switched off', async () => {
   api.listConnectedApps.mockRejectedValue(new ApiRequestError('Not Found', { status: 404 }))
   await render()
-  expect(host.textContent).toContain('这台启问还没开启应用连接')
+  expect(host.textContent).toContain('这个启问部署还没开启应用连接')
   expect(host.textContent).not.toContain('连接一个新应用')
 })
 

@@ -85,10 +85,15 @@ def do_run_migrations(connection):
 
 async def run_async_migrations() -> None:
     """Run migrations in 'online' mode with async engine."""
+    database_url = config.get_main_option("sqlalchemy.url") or ""
     connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=(
+            {"server_settings": {"timezone": "UTC"}}
+            if database_url.startswith("postgresql+asyncpg://") else {}
+        ),
     )
 
     async with connectable.connect() as connection:

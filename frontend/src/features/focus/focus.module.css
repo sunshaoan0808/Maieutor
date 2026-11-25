@@ -183,6 +183,34 @@
   gap: 0.375rem;
 }
 
+.customDuration {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  width: 100%;
+  font-size: var(--mx-type-caption);
+}
+
+.customMinutesInput {
+  width: 6.5rem;
+}
+
+.customHint {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--mx-text-3);
+  text-align: center;
+}
+
+.customError {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--mx-danger);
+  text-align: center;
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;
@@ -313,6 +341,37 @@
 .statsBody {
   padding: 0 1rem 1rem;
 }
+.statsDetailLink {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  margin: 0.125rem 0 0.95rem;
+  padding: 0.6rem 0.7rem;
+  text-align: left;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-hover);
+  color: var(--mx-text);
+  font-size: 0.76rem;
+  font-weight: 590;
+  cursor: pointer;
+}
+.statsDetailLink span { flex: 1; min-width: 0; }
+.statsDetailLink svg { flex: none; color: var(--mx-ink); }
+.statsDetailLink:hover { background: var(--mx-sunken); }
+.statsDetailLink:focus-visible { outline: 2px solid var(--mx-ink); outline-offset: 2px; }
+.history { margin-top: 1rem; padding-top: 0.875rem; border-top: 1px solid var(--mx-border); }
+.historyTitle { margin: 0 0 0.625rem; font-size: 0.8125rem; font-weight: 600; }
+.historyList { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.historyRow { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+.historyInfo { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+.historyInfo strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; }
+.historyInfo span { color: var(--mx-text-3); font-size: 0.6875rem; }
+.historyRow > button { flex-shrink: 0; }
+@media (max-width: 420px) { .historyRow { align-items: flex-start; } .historyInfo span { line-height: 1.4; } }
+
 .statLine {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

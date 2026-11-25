@@ -21,6 +21,8 @@ class CanonicalEventType:
     POMODORO_STARTED = "pomodoro.started"
     POMODORO_COMPLETED = "pomodoro.completed"
     POMODORO_INTERRUPTED = "pomodoro.interrupted"
+    EXTERNAL_FOCUS_COMPLETED = "external.focus.completed"
+    OUTCOME_OBJECTIVE_ASSESSED = "outcome.objective_assessed"
     REVIEW_SCHEDULED = "review.scheduled"
     REVIEW_COMPLETED = "review.completed"
     COACH_NUDGE_CREATED = "coach.nudge.created"
@@ -227,6 +229,12 @@ async def record_learning_event(
     # This happens before the caller commits, so the event and outbox cannot
     # become durable independently.
     await _ensure_projection_outbox(db, event)
+    # Routine study times are learned from recent activity. When new study
+    # evidence arrives, wake the worker to recompute its persisted schedule;
+    # otherwise the UI can show an earlier time than the worker actually polls.
+    if normalized_type.startswith(("pomodoro.", "session.", "study.")) or normalized_type in {"task.completed", "task.updated"}:
+        from app.services.coach_proactivity_service import refresh_proactivity_schedule
+        await refresh_proactivity_schedule(db, int(user_id))
     return learning_event_to_dict(event)
 
 
@@ -380,10 +388,13 @@ async def record_review_completed_event(
     scheduler: str | None = None,
     concept_id: int | None = None,
     normalized_score: float | None = None,
+    user_answer: str | None = None,
     occurred_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Record a completed review against the opportunity that was due."""
 
+    if user_answer is not None and len(user_answer) > 500:
+        raise ValueError("user_answer must be at most 500 characters")
     review_key = f"{entity_type}:{int(entity_id)}"
     scheduled_for_iso = _to_iso(scheduled_for)
     payload = {
@@ -394,6 +405,7 @@ async def record_review_completed_event(
         "item_type": str(item_type or "")[:40],
         "item_id": item_id,
         "quality": quality,
+        "user_answer": user_answer,
         "next_due_at": _to_iso(next_due_at),
         "scheduler": str(scheduler or "")[:20],
         "concept_id": int(concept_id) if concept_id is not None else None,

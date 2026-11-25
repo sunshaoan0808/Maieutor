@@ -1,4 +1,4 @@
-"""Provider-neutral output contract for Maieutor knowledge extraction."""
+"""Provider-neutral output contract for Mnemox knowledge extraction."""
 from __future__ import annotations
 
 from typing import Literal

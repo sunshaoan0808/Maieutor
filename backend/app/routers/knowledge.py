@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.utils.utc import to_utc_iso
 from app.auth import get_current_user
 from app.config import settings
 from app.database import get_db
@@ -218,7 +219,7 @@ async def review_knowledge_claim(
     return {
         "id": int(claim.id),
         "review_status": str(claim.review_status),
-        "reviewed_at": claim.reviewed_at.isoformat() if claim.reviewed_at else None,
+        "reviewed_at": to_utc_iso(claim.reviewed_at) if claim.reviewed_at else None,
     }
 
 

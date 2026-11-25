@@ -4,6 +4,8 @@ from contextlib import aclosing
 from typing import List, Dict, AsyncIterator, Any, Optional, cast
 
 from openai import AsyncOpenAI
+
+from app.utils.ai_errors import AIProviderResponseError
 from app.utils.outbound_transport import create_openai_http_client
 from app.ai.base import AIProvider
 from app.ai.protocols import CHAT_COMPLETIONS, RESPONSES
@@ -63,7 +65,7 @@ DEFAULT_RESPONSES_INSTRUCTIONS = "你是一个有帮助的 AI 助手。"
 
 class OpenAIProvider(AIProvider):
     """OpenAI (GPT-4, GPT-3.5) 提供商"""
-    
+
     def __init__(
         self,
         api_key: str,
@@ -140,7 +142,7 @@ class OpenAIProvider(AIProvider):
                 **params,
             )
         response = await request_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _send,
+            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
         )
         usage = self._get_attr_or_key(response, "usage", {}) or {}
         self.record_last_usage(
@@ -227,12 +229,23 @@ class OpenAIProvider(AIProvider):
     async def _responses_events(self, temperature: float, **kwargs) -> AsyncIterator[Any]:
         """Open one Responses stream and retry only before its first event."""
         async def _events(params):
-            async with self.client.responses.stream(**kwargs, **params) as stream:
+            # Use the raw SDK stream rather than the managed Response stream.
+            # Some OpenAI-compatible relays send vendor events such as
+            # `codex.rate_limits` before `response.created`. The managed helper
+            # validates event order and raises before any answer can be read.
+            # Raw streaming preserves response deltas without that state check.
+            stream = await self.client.responses.create(**kwargs, **params, stream=True)
+            try:
                 async for event in stream:
+                    event_type = self._get_attr_or_key(event, "type", "")
+                    if event_type == "codex.rate_limits":
+                        continue
                     yield event
+            finally:
+                await stream.close()
 
         async for event in stream_with_parameter_retry(
-            RESPONSES, self.model, self.base_url, temperature, self.max_output_tokens, _events,
+            RESPONSES, self.model, self.base_url, temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
         ):
             self._observe_response_event(event)
             yield event
@@ -249,6 +262,10 @@ class OpenAIProvider(AIProvider):
         event_type = self._get_attr_or_key(event, "type", "") or ""
         response = self._get_attr_or_key(event, "response", None)
         status = self._get_attr_or_key(response, "status", "")
+        if event_type == "response.failed" or status == "failed":
+            raise AIProviderResponseError(self._get_attr_or_key(response, "error", None))
+        if event_type == "error":
+            raise AIProviderResponseError(self._get_attr_or_key(event, "error", event))
         details = self._get_attr_or_key(response, "incomplete_details", None)
         reason = self._get_attr_or_key(details, "reason", "")
         if event_type == "response.incomplete" or status == "incomplete" or reason == "max_output_tokens":
@@ -719,7 +736,7 @@ class OpenAIProvider(AIProvider):
         content_parts: List[str] = []
         tool_call_deltas: Dict[int, Dict[str, Any]] = {}
         async for chunk in stream_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks,
+            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
         ):
             self._observe_chat_chunk(chunk)
             choices = self._get_attr_or_key(chunk, "choices", []) or []
@@ -747,7 +764,7 @@ class OpenAIProvider(AIProvider):
                 yield chunk
 
         async for chunk in stream_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks,
+            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
         ):
             self._observe_chat_chunk(chunk)
             choices = self._get_attr_or_key(chunk, "choices", []) or []
@@ -757,10 +774,10 @@ class OpenAIProvider(AIProvider):
             content = self._get_attr_or_key(delta, "content", None)
             if content:
                 yield str(content)
-    
+
     async def chat(
-        self, 
-        messages: List[Dict[str, Any]], 
+        self,
+        messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
         temperature: float = 0.7
     ) -> str:
@@ -771,13 +788,13 @@ class OpenAIProvider(AIProvider):
             messages = [{"role": "system", "content": system_prompt}] + messages
 
         normalized_messages = self._normalize_messages(messages)
-        
+
         async def _send(params):
             return await self.client.chat.completions.create(
                 model=self.model, messages=cast(Any, normalized_messages), **params,
             )
         response = await request_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _send,
+            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
         )
         self.last_response_truncated = self._chat_finish_is_length(response)
         usage = self._get_attr_or_key(response, "usage", {}) or {}
@@ -795,10 +812,10 @@ class OpenAIProvider(AIProvider):
             total_tokens=self._get_attr_or_key(usage, "total_tokens", 0),
         )
         return response.choices[0].message.content or ""
-    
+
     async def chat_stream(
-        self, 
-        messages: List[Dict[str, Any]], 
+        self,
+        messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
         temperature: float = 0.7
     ) -> AsyncIterator[str]:
@@ -808,7 +825,7 @@ class OpenAIProvider(AIProvider):
             messages = [{"role": "system", "content": system_prompt}] + messages
 
         normalized_messages = self._normalize_messages(messages)
-        
+
         self.last_response_truncated = False
 
         async def _chunks(params):
@@ -819,7 +836,7 @@ class OpenAIProvider(AIProvider):
                 yield chunk
 
         async for chunk in stream_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks,
+            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
         ):
             self._observe_chat_chunk(chunk)
             choices = self._get_attr_or_key(chunk, "choices", []) or []
@@ -839,7 +856,7 @@ class OpenAIProvider(AIProvider):
         """Stream a response with web search.
 
         Try hosted Responses web search first, then fall back to local
-        search executed by Maieutor through either Responses function tools
+        search executed by Mnemox through either Responses function tools
         or Chat Completions function tools.
         """
         try:
@@ -1043,7 +1060,7 @@ class OpenAIProvider(AIProvider):
 
             async for chunk in stream_with_parameter_retry(
                 CHAT_COMPLETIONS, self.model, self.base_url,
-                temperature, self.max_output_tokens, _chunks,
+                temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
             ):
                 self._observe_chat_chunk(chunk)
                 choices = self._get_attr_or_key(chunk, "choices", []) or []

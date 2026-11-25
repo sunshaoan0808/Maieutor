@@ -192,7 +192,8 @@ class RemainingReliabilityTests(unittest.IsolatedAsyncioTestCase):
         results = await asyncio.gather(submit(), submit())
         self.assertEqual(results[0], results[1])
         async with self.sessions() as db:
-            self.assertEqual((await db.get(Chapter, cid)).mastery_level, 14)
+            # A self-rating schedules recall; it is not calibrated mastery.
+            self.assertEqual((await db.get(Chapter, cid)).mastery_level, 0)
             self.assertEqual((await db.get(ReviewSchedule, sid)).repetitions, 1)
             self.assertEqual(await db.scalar(select(func.count()).select_from(LearningEvent)
                 .where(LearningEvent.event_type == "review.completed")), 1)

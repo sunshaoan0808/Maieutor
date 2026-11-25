@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest'
+import type { RoadmapStage, RoadmapNode } from '../../services/learningRoadmapApi'
+import { connectedMapNodes, layoutRoadmap, pathBetween } from './roadmapMapModel'
+
+const node = (key: string, status: RoadmapNode['status'], requires: string[] = []) => ({
+  key, title: key, status, status_label: status,
+  confirmed_prerequisites: requires, suggested_prerequisites: [],
+  review_due: false, blocked: false, required: true,
+}) as unknown as RoadmapNode
+
+const stages: RoadmapStage[] = [
+  { key:'s1',title:'工具基础',objective:'工具调用',exit_criteria:'测试',status:'learning',
+    nodes:[node('tool','mastered'),node('schema','learning')] },
+  { key:'s2',title:'状态管理',objective:'状态',exit_criteria:'测试',status:'not_started',
+    nodes:[node('checkpoint','not_started',['tool'])] },
+]
+
+describe('actual draggable learning map layout', () => {
+  it('flattens all stages into one continuous path with no accordion', () => {
+    const layout = layoutRoadmap(stages)
+    expect(layout.points.map(p => p.key)).toEqual(['tool','schema','checkpoint'])
+    expect(layout.points.map(p => p.stage.title)).toEqual(['工具基础','工具基础','状态管理'])
+    expect(layout.bands.map(b => b.count)).toEqual([2,1])
+    expect(layout.points.every((p,i) => i === 0 || p.y > layout.points[i-1].y)).toBe(true)
+    expect(new Set(layout.points.map(p => p.x)).size).toBeGreaterThan(1)
+  })
+  it('distinguishes recommended study sequence from confirmed prerequisite relationships', () => {
+    const layout = layoutRoadmap(stages)
+    expect(layout.edges.filter(e => e.type === 'sequence')).toHaveLength(2)
+    expect(layout.edges.filter(e => e.type === 'prerequisite')).toEqual([
+      {from:'tool',to:'checkpoint',type:'prerequisite'},
+    ])
+    expect(connectedMapNodes(layout, 'checkpoint')).toEqual(new Set(['checkpoint','tool']))
+    expect(connectedMapNodes(layout, 'schema')).toEqual(new Set(['schema']))
+    expect(pathBetween(layout.points[0],layout.points[1])).toMatch(/^M /)
+  })
+  it('positions are deterministic and never use mastery state to infer order', () => {
+    const a = layoutRoadmap(stages)
+    const b = layoutRoadmap([{...stages[0],nodes:stages[0].nodes.map(n=>({...n,status:'mastered' as const}))},stages[1]])
+    expect(a.points.map(p=>[p.key,p.x,p.y])).toEqual(b.points.map(p=>[p.key,p.x,p.y]))
+  })
+  it('ignores invalid or duplicate dependency refs rather than inventing edges', () => {
+    const copy = stages.map(s=>({...s,nodes:s.nodes.map(n=>({...n}))}))
+    copy[1].nodes[0].confirmed_prerequisites=['tool','tool','missing','checkpoint']
+    const edges=layoutRoadmap(copy).edges.filter(e=>e.type==='prerequisite')
+    expect(edges).toHaveLength(1)
+  })
+})

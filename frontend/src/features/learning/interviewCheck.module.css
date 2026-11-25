@@ -1,0 +1,8 @@
+.check { display: grid; gap: .85rem; }
+.intro { margin: 0; font-size: .84rem; line-height: 1.75; color: var(--mx-text-3); }
+.question { display: grid; gap: .2rem; padding: .75rem .85rem; border: 1px solid var(--mx-hairline); border-radius: 9px; background: var(--mx-sunken); }
+.step { color: var(--mx-text-3); font-size: .72rem; font-weight: 650; }
+.question p { margin: 0; font-size: .9rem; line-height: 1.75; font-weight: 550; }
+.hints { display: flex; align-items: flex-start; gap: .55rem; cursor: pointer; font-size: .77rem; line-height: 1.65; color: var(--mx-text-3); }
+.hints input { flex: 0 0 auto; margin-top: .25rem; accent-color: var(--mx-ink); }
+.footer { margin: 0; color: var(--mx-text-3); font-size: .75rem; line-height: 1.6; }

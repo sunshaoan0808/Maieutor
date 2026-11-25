@@ -34,12 +34,12 @@ Mnemox 功能闭环与内测准备评估（2026-09-28）
 
 1. **生成计划会覆盖已保存内容（优先级高，API 已复现）。**
    保存当天计划，勾选事项并写入自己的复盘后，再次请求生成计划，已保存的复盘和勾选状态均消失。后端直接替换 `DailyPlan.content`；页面“AI 生成”直接调用该接口。应改为先生成草稿，明确追加/合并/替换，并保留历史版本或可撤销快照。
-   证据：[plans.py](../backend/app/routers/plans.py) 的 `generate_daily_plan`，尤其第 344–354 行；[PlansPage.tsx](../frontend/src/pages/PlansPage.tsx) 的 `handleGenerate`。
+   证据：[plans.py](../backend/app/routers/plans.py) 的 `generate_daily_plan`，尤其第 344–354 行；旧版 PlansPage.tsx（已删除的旧前端实现） 的 `handleGenerate`。
 
 2. **计划完成不等于目标任务完成（优先级高，API 已复现）。**
    创建真实目标任务，生成当天计划，在计划中勾选并保存，任务仍为 `pending`。首页也把 dashboard 任务与 plan 文本分为两套更新路径。用户可能看到计划已完成，而目标、今日任务和学习事件仍显示未完成。
    应给关联任务的计划项保存稳定 `task_id`，通过领域接口完成任务并记录事件；独立文本清单则明确是个人勾选，不能冒充任务/复习完成。复习完成仍应由真实复习提交产生，不能直接从 Markdown 勾选推断。
-   证据：[plans.py](../backend/app/routers/plans.py) 的 `upsert_plan`；[ObsidianLayout.tsx](../frontend/src/components/Layout/ObsidianLayout.tsx) 第 2172 行起的列表合并与 `handleToggleTodayTask`；[daily_plan.py](../backend/app/models/daily_plan.py) 虽有 `task_ids`，普通生成/保存未建立项目级映射。
+   证据：[plans.py](../backend/app/routers/plans.py) 的 `upsert_plan`；旧版 ObsidianLayout.tsx（已删除的旧前端实现） 第 2172 行起的列表合并与 `handleToggleTodayTask`；[daily_plan.py](../backend/app/models/daily_plan.py) 虽有 `task_ids`，普通生成/保存未建立项目级映射。
 
 3. **“AI 生成计划”的 AI 分支始终退化（代码与模块检查已确认）。**
    第 308 行导入 `app.services.ai_client.get_ai_client`，仓库没有该模块；随后 `except Exception: pass` 吞掉异常。因此规则清单可以生成，但这里配置真实 Key 也无法获得预期的 AI 建议。应接入现有 `AIProviderFactory`，并让响应区分规则生成、AI 成功和 AI 失败降级。不能据此推断聊天或“明镜追问”的 AI 也不可用，它们使用不同实现。
@@ -48,11 +48,11 @@ Mnemox 功能闭环与内测准备评估（2026-09-28）
 4. **“今日”统计未统一用户自然日（隔离时钟与数据库已复现）。**
    `learning/dashboard` 以服务器 `date.today()` 和本机零点查询 UTC 存储的计时数据，没有用户时区转换。模拟 UTC 服务器 2026-09-28 01:00，一条北京时间当天 02:00 完成的番茄钟被统计为今日 0 条。前端计划日期又按浏览器本地日期计算，跨日时还有日期不一致的可能。
    应统一账户 IANA 时区，先计算用户当地一天，再转换为 UTC 查询区间；一并核对今日任务、计划、热力图和周报的日期口径。
-   证据：[learning.py](../backend/app/routers/learning.py) 第 336–375 行；[PlansPage.tsx](../frontend/src/pages/PlansPage.tsx) 的日期处理。
+   证据：[learning.py](../backend/app/routers/learning.py) 第 336–375 行；旧版 PlansPage.tsx（已删除的旧前端实现） 的日期处理。
 
 5. **计划编辑缺少与笔记同等级的内容保护（代码确认）。**
    编辑内容只保存在页面 state，切日期会替换 `editContent`，未找到该页面的持久草稿、离开确认或版本冲突检测。多设备保存同一天计划也没有同步协议中的版本条件，后保存者可覆盖前者。建议复用已有笔记草稿思路，补本地持久草稿、切换保护及服务端版本冲突；不必先把所有功能改为离线。
-   证据：[PlansPage.tsx](../frontend/src/pages/PlansPage.tsx) 第 94–96、153–158、182–194 行；[plans.py](../backend/app/routers/plans.py) 第 434–452 行。
+   证据：旧版 PlansPage.tsx（已删除的旧前端实现） 第 94–96、153–158、182–194 行；[plans.py](../backend/app/routers/plans.py) 第 434–452 行。
 
 6. **特殊重复注册组合会返回 500（API 已复现，较低优先级）。**
    已有 A、B 两个账号时，提交 A 的用户名和 B 的邮箱，OR 查询返回两行，而代码调用 `scalar_one_or_none()`，触发服务端错误。应返回受控的注册信息不可用提示，并处理唯一约束竞争。

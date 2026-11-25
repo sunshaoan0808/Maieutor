@@ -3,7 +3,7 @@ setlocal EnableExtensions
 chcp 65001 >nul
 
 echo ====================================
-echo        停止 启问 本地服务
+echo        停止 启问本地服务
 echo ====================================
 echo.
 
@@ -11,7 +11,7 @@ call :kill_port 8000
 call :kill_port 5173
 
 echo.
-echo [OK] 已尝试停止 8000/5173 端口上的 启问 服务。
+echo [OK] 已尝试停止 8000/5173 端口上的 启问服务。
 echo 如果还有残留窗口，直接关闭对应的 Backend/Frontend 窗口即可。
 echo.
 pause

@@ -207,6 +207,25 @@ class ProducerTests(NotificationCase):
             self.assertFalse(report["should_push"])
         self.assertEqual(await self.rows(UserNotification.user_id == uid), [])
 
+    async def test_private_maieutor_update_manifest_404_is_silent(self):
+        headers, uid = await self.login("bell_private_manifest")
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(404, json={"message": "Not Found"}))
+        fake_httpx = SimpleNamespace(
+            AsyncClient=lambda **kw: httpx.AsyncClient(transport=transport, **kw),
+            HTTPError=httpx.HTTPError,
+            HTTPStatusError=httpx.HTTPStatusError,
+        )
+        with patch.object(system_router, "httpx", fake_httpx), \
+                patch.object(system_router.settings, "APP_UPDATE_MANIFEST_URL",
+                             "https://raw.githubusercontent.com/wlohf/Maieutor/main/release-manifest/latest.json"):
+            response = await self.client.get("/api/system/update-check", headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertFalse(payload["has_update"])
+        self.assertIsNone(payload["latest_version"])
+        self.assertEqual(await self.rows(UserNotification.user_id == uid), [])
+
     async def test_a_new_version_is_announced_once(self):
         headers, uid = await self.login("bell_update")
         manifest = {"latest_version": "99.0.0", "release_notes": "新功能"}

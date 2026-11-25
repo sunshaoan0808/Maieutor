@@ -1,7 +1,7 @@
 import { Bug, Play, Radio, RotateCcw, Square } from 'lucide-react'
 import { Badge, Button, Skeleton } from '../../ui'
 import type { AgentAction, AgentBrief, AgentRuntimeInfo } from '../../services/agentApi'
-import { formatStamp } from '../../lib/dates'
+import { formatNumber, formatStamp } from '../../lib/dates'
 import { isActiveJob, jobId, jobStatus, kernelActionExecution, kernelActions, kernelUsesRulesFallback, logTone } from './agentModel'
 import s from './agent.module.css'
 
@@ -12,7 +12,7 @@ import s from './agent.module.css'
 
 type Job = Record<string, unknown>
 const num = (v: unknown) => Number(v ?? 0)
-const fmt = (v: unknown) => num(v).toLocaleString('zh-CN')
+const fmt = (v: unknown) => formatNumber(num(v))
 
 export function AgentRuntime({
   context,

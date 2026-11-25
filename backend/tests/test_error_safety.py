@@ -88,8 +88,9 @@ class ErrorSafetyTests(unittest.TestCase):
             RuntimeError("relay failed at https://example.test/v1?access_token=ui-secret")
         )
 
-        self.assertIn("relay failed", message)
-        self.assertIn("[REDACTED]", message)
+        self.assertIn("AI 服务请求失败", message)
+        self.assertNotIn("relay failed", message)
+        self.assertNotIn("example.test", message)
         self.assertNotIn("ui-secret", message)
 
     def test_provider_response_body_is_redacted_before_reaching_the_ui(self):
@@ -102,8 +103,8 @@ class ErrorSafetyTests(unittest.TestCase):
 
         message = format_ai_provider_error(error)  # type: ignore[arg-type]
 
-        self.assertIn("bad request", message)
-        self.assertIn("[REDACTED]", message)
+        self.assertIn("AI 服务请求失败", message)
+        self.assertNotIn("bad request", message)
         self.assertNotIn("response-secret", message)
 
     def test_historical_agent_diagnostics_are_redacted_again_on_read(self):

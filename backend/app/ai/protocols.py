@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import urlsplit
 
 CHAT_COMPLETIONS = "chat_completions"
 RESPONSES = "responses"
 MESSAGES = "messages"
 GEMINI_GENERATE_CONTENT = "gemini_generate_content"
+
+def gemini_api_root(base_url: str | None) -> str:
+    """Return the collection root used by both model discovery and generation."""
+    parsed = urlsplit(base_url or "https://generativelanguage.googleapis.com")
+    path = (parsed.path.rstrip("/") or "/v1beta").removesuffix("/models")
+    return parsed._replace(path=path).geturl()
+
 
 SUPPORTED_API_PROTOCOLS = {
     CHAT_COMPLETIONS,

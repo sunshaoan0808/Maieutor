@@ -64,9 +64,9 @@ async def graph_recall(graph, query, projections, limit):
     return seeds, linked, connections
 
 
-async def recall_episodes(db, user_id, query, *, limit=8, use_graph=True):
+async def recall_episodes(db, user_id, query, *, limit=8, use_graph=True, now=None):
     query, limit = query[:500], max(1, min(limit, 20))
-    live, incomplete = await live_experiences(db, user_id)
+    live, incomplete = await live_experiences(db, user_id, now=now)
     live = [r for r in live if meaningful(r)]
     # Freeze identities before I/O: populate_existing may update ORM instances.
     versions = {r.id: r.source_version for r in live}
@@ -84,7 +84,9 @@ async def recall_episodes(db, user_id, query, *, limit=8, use_graph=True):
             status['graph_attempted'] = True
             try:
                 graph = create_episode_graph()
-                seeds, linked, connections = await asyncio.wait_for(graph_recall(graph, query, projections, limit), timeout=4)
+                from app.services.memory_io_budget import remaining_timeout
+                timeout = remaining_timeout(settings.MEMORY_GRAPH_TIMEOUT_SECONDS)
+                seeds, linked, connections = await asyncio.wait_for(graph_recall(graph, query, projections, limit), timeout=timeout)
                 status['reason'] = 'entity_linked_recall' if seeds or linked else 'graphiti_no_matching_edges'
             except Exception:
                 seeds, linked, connections = set(), set(), []
@@ -97,7 +99,7 @@ async def recall_episodes(db, user_id, query, *, limit=8, use_graph=True):
                         pass  # Closing a failed read must not disable SQL fallback.
         else:
             status['reason'] = 'episode_projection_pending'
-    checked, _ = await live_experiences(db, user_id)
+    checked, _ = await live_experiences(db, user_id, now=now)
     live = [r for r in checked if versions.get(r.id) == r.source_version and meaningful(r)]
     pref = await db.get(UnderstandingPreference, user_id, populate_existing=True)
     if (pref.revision if pref else None) != preference_revision:
@@ -108,7 +110,11 @@ async def recall_episodes(db, user_id, query, *, limit=8, use_graph=True):
     linked = {groups[g] for g in linked if groups[g] in valid_ids}
     wanted = set(terms(query))
     def rank(row):
-        return (row.id in seeds | linked, len(wanted & set(terms(json.dumps(row.payload, ensure_ascii=False)))), chronology(row))
+        matches = len(wanted & set(terms(json.dumps(row.payload, ensure_ascii=False))))
+        if settings.MEMORY_RECALL_DECAY_ENABLED:
+            from app.services.memory_recall_service import experience_freshness_weight
+            return ((int(row.id in seeds | linked) + matches) * experience_freshness_weight(row, now), chronology(row))
+        return (row.id in seeds | linked, matches, chronology(row))
     ranked = sorted(live, key=rank, reverse=True)
     selected = ranked[:limit]
     # Reserve half of a graph-backed result for recent linked context so that a
@@ -130,7 +136,9 @@ async def recall_episodes(db, user_id, query, *, limit=8, use_graph=True):
             seen.add(key)
             connection_dtos.append({'from_id': left, 'to_id': right, 'entity': item['entity'], 'kind': 'shared_entity_index_hint'})
     def dto(row):
-        return {**public_experience(row), 'retrieved_by': 'graphiti_episode' if row.id in graph_ids else 'sql_record',
+        return {**public_experience(row),
+                'selected_by_relevance': bool(row.id in seeds | linked or wanted & set(terms(json.dumps(row.payload, ensure_ascii=False)))),
+                'retrieved_by': 'graphiti_episode' if row.id in graph_ids else 'sql_record',
                 'match_kind': 'entity_neighbor' if row.id in linked - seeds else 'direct_match' if row.id in seeds else 'sql_lexical_or_recent'}
     return {**status, 'experiences': [dto(r) for r in selected], 'connections': connection_dtos,
         'timeline': [{'id': r.id, 'version': r.source_version,

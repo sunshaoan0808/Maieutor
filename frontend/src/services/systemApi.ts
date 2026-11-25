@@ -4,6 +4,15 @@ export interface PublicSystemConfig {
   app_name: string
   source_code_url: string
   license: string
+  ai_setup_guide_url?: string
+  ai_setup_guide_name?: string
+  ai_setup_guide_base_url?: string
+  community_group_text?: string
+  mcp_public_url?: string
+  registration_mode?: 'open' | 'invite' | 'closed'
+  first_user?: boolean
+  email_enabled?: boolean
+  email_reset_minutes?: number
 }
 
 export async function getPublicSystemConfig(): Promise<PublicSystemConfig> {

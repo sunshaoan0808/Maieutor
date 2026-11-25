@@ -1,5 +1,6 @@
 """Coach attribution for explicit knowledge-association requests."""
 from __future__ import annotations
+import time
 
 import hashlib
 import re
@@ -29,7 +30,7 @@ def _query_hash(text: str) -> str:
 
 def _request_fingerprint(user_id: int, query_text: str, association_ids: list[int]) -> tuple[str, str]:
     sorted_ids = sorted(set(association_ids))
-    bucket = int(datetime.now().timestamp() // (6 * 60 * 60))
+    bucket = int(time.time() // (6 * 60 * 60))
     raw = f"{int(user_id)}:{_query_hash(query_text)}:{','.join(str(item) for item in sorted_ids)}:{bucket}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32], ",".join(str(item) for item in sorted_ids)
 

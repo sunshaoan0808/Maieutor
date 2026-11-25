@@ -5,6 +5,7 @@ import { Badge, Button, Dialog, Empty, Notice, toast } from '../../ui'
 import { db as activeDb, type ModuleName } from '../../db/studyDb'
 import { syncEngine } from '../../sync/SyncEngine'
 import { useShell } from '../../app/shell/shellStore'
+import { formatStamp } from '../../lib/dates'
 import s from './conflict.module.css'
 
 type SyncConflict = Record<string, unknown> & {
@@ -49,8 +50,7 @@ function preview(item: Record<string, unknown>, module: ModuleName): string {
 
 function when(value: string | null): string {
   if (!value) return '刚刚'
-  const d = new Date(value)
-  return Number.isNaN(d.getTime()) ? '刚刚' : d.toLocaleString('zh-CN', { hour12: false })
+  return formatStamp(value)
 }
 
 export function ConflictDialog() {

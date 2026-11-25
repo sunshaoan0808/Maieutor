@@ -24,6 +24,7 @@ from ..services.retrieval_projection_service import RetrievalProjectionService, 
 from ..services.retrieval_router import RetrievalRouter
 from ..utils.ai_errors import format_ai_provider_error
 from ..utils.error_safety import redact_sensitive_text
+from app.utils.utc import to_utc_iso
 
 
 router = APIRouter()
@@ -77,6 +78,7 @@ class MaterialChapterResponse(BaseModel):
     parent_id: Optional[int] = None
     order_index: Optional[int] = None
     mastery_level: Optional[float] = None
+    mastery_projection: Optional[dict] = None
 
     model_config = {"from_attributes": True}
 
@@ -110,8 +112,8 @@ def _build_material_response(
         file_type=str(file_type) if file_type is not None else None,
         content=content_text if content_text is None else str(content_text),
         content_status=str(content_status) if content_status is not None else None,
-        created_at=(created_at or material.created_at).isoformat(),
-        updated_at=(updated_at or material.updated_at).isoformat(),
+        created_at=to_utc_iso(created_at or material.created_at),
+        updated_at=to_utc_iso(updated_at or material.updated_at),
         project_ids=project_ids or [],
         retrieval_projection=retrieval_projection,
         knowledge_extraction=knowledge_extraction,
@@ -181,7 +183,7 @@ def _save_upload_with_hash(upload_file: UploadFile, abs_file_path: Path, max_siz
                 if total > max_size:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"文件大小超过限制 ({_format_size_limit(max_size)})",
+                        detail="文件大小超过限制，请使用更小的文件",
                     )
                 buffer.write(chunk)
                 hasher.update(chunk)
@@ -312,7 +314,7 @@ async def upload_material(
     if not file_extension or file_extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"不支持的文件类型: {file_extension or 'unknown'}，允许: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
+            detail="不支持的文件类型，请检查允许上传的格式",
         )
     content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
     allowed_types = ALLOWED_CONTENT_TYPES.get(file_extension, set())
@@ -462,8 +464,10 @@ async def list_materials(
     - **limit**: 限制数量（最大100）
     """
     from sqlalchemy import select as sa_select
+    from sqlalchemy.orm import defer
     result = await db.execute(
         sa_select(Material)
+        .options(defer(Material.content))
         .where(Material.user_id == current_user.id)
         .offset(skip)
         .limit(min(limit, 100))
@@ -587,7 +591,17 @@ async def list_material_chapters(
         .where(Chapter.material_id == material_id)
         .order_by(Chapter.order_index.asc(), Chapter.id.asc())
     )
-    return list(result.scalars().all())
+    chapters = list(result.scalars().all())
+    from app.services.chapter_mastery_service import get_chapter_masteries
+    projections = await get_chapter_masteries(
+        db, int(current_user.id), [chapter.id for chapter in chapters], include_concepts=True)
+    # Do not mutate ORM legacy columns while serializing a pure read endpoint.
+    return [{
+        "id": chapter.id, "title": chapter.title, "parent_id": chapter.parent_id,
+        "order_index": chapter.order_index,
+        "mastery_level": projections[chapter.id]["estimate"],
+        "mastery_projection": projections[chapter.id],
+    } for chapter in chapters]
 
 
 @router.get("/{material_id}", response_model=MaterialResponse)

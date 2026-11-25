@@ -12,11 +12,13 @@ import {
 } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { qk } from '../../app/queryClient'
+import { tr } from '../../i18n'
+import { parseServerTime } from '../../lib/dates'
 import s from './coach.module.css'
 
 function bucket(iso: string): string {
-  const d = new Date(iso.includes('T') || iso.endsWith('Z') ? iso : `${iso.replace(' ', 'T')}Z`)
-  if (Number.isNaN(d.getTime())) return '更早'
+  const d = parseServerTime(iso)
+  if (!d) return '更早'
   const start = new Date()
   start.setHours(0, 0, 0, 0)
   const diff = (start.getTime() - d.getTime()) / 86_400_000
@@ -157,7 +159,7 @@ export function ConversationList({
                     <button type="button" className={s.convBtn} onClick={() => navigate(getConversationPath(c.id))}>
                       <span className={s.convTitle}>
                         {c.is_pinned && <Pin aria-label="已置顶" />}
-                        {c.title || '未命名对话'}
+                        {(!c.title?.trim() || c.title === '新对话' || c.title === 'New chat') ? tr('新对话') : c.title}
                       </span>
                       {c.matched_preview && <span className={s.convMeta}>{c.matched_preview}</span>}
                     </button>

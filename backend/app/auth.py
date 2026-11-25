@@ -1,4 +1,5 @@
 """认证工具：密码哈希、JWT 生成与验证、FastAPI 依赖"""
+from app.utils.utc import utc_now_db
 from datetime import datetime, timedelta
 import os
 from typing import Optional
@@ -49,7 +50,7 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
-    expire = datetime.utcnow() + (expires_delta or timedelta(hours=settings.ACCESS_TOKEN_EXPIRE_HOURS))
+    expire = utc_now_db() + (expires_delta or timedelta(hours=settings.ACCESS_TOKEN_EXPIRE_HOURS))
     token_version = int(to_encode.pop("token_version", 0))
     to_encode.update({"exp": expire, "jti": uuid4().hex, "tv": token_version})
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm="HS256")

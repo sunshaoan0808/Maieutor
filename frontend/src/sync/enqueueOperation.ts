@@ -1,3 +1,5 @@
+import Dexie from 'dexie'
+import { signalLocalSyncNeeded } from './syncEvents'
 import { db as activeDb, type ModuleName, type QueuedOperation, type OpType, type SyncMeta } from '../db/studyDb'
 
 /** Queue changes share the caller's Dexie transaction, or create their own. */
@@ -8,6 +10,10 @@ export async function enqueueOperation(
   payload: Record<string, unknown> = {},
   db = activeDb,
 ): Promise<void> {
+  const enclosingTransaction = Dexie.currentTransaction
+  if (enclosingTransaction) {
+    enclosingTransaction.on('complete', signalLocalSyncNeeded)
+  }
   await db.transaction('rw', db.tables, async () => {
     const existing = (await db.opQueue.where({ module, localId }).toArray()).sort((a, b) => a.id! - b.id!)
     const last = existing[existing.length - 1]
@@ -48,6 +54,7 @@ export async function enqueueOperation(
       _syncError: null, _syncFailedAt: null,
     })
   })
+  if (!enclosingTransaction) signalLocalSyncNeeded()
 }
 
 /** The only offline write boundary: domain row + intent commit or roll back together. */

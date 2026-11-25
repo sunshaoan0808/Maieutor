@@ -4,7 +4,7 @@ function normalizeReminderPayload(value) {
   const dueAt = Number(value.dueAt)
   const mode = value.mode === 'break' ? 'break' : 'focus'
   if (!taskName || !Number.isFinite(dueAt) || dueAt <= 0) return null
-  return { taskName, dueAt, mode }
+  return { taskName, dueAt, mode, ...(typeof value.silent === 'boolean' ? { silent: value.silent } : {}) }
 }
 
 function createReminderManager({
@@ -33,6 +33,7 @@ function createReminderManager({
     const notificationPayload = {
       title: isBreak ? '休息时间到' : '番茄钟完成',
       body: payload.taskName,
+      silent: payload.silent === true,
     }
     notify(notificationPayload)
     emit('desktop-reminder:triggered', payload)

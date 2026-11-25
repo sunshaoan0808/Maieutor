@@ -63,6 +63,25 @@ class ProviderCredentialBoundaryTests(unittest.IsolatedAsyncioTestCase):
         await update_provider("openai", ProviderUpdate(api_key="my-own-key"), self.db, self.user)
         self.assertEqual(user_provider_key(row), "my-own-key")
 
+    async def test_missing_saved_user_key_uses_runtime_config_error_wording(self):
+        row = AIProviderSetting(
+            user_id=self.user.id,
+            provider_name="openai",
+            display_name="ChatGPT / OpenAI",
+            api_key="",
+            credential_source="user",
+            base_url="https://api.openai.com/v1",
+            model="gpt-4",
+            enabled=True,
+            is_active=True,
+        )
+        self.db.add(row)
+        await self.db.commit()
+        with self.assertRaisesRegex(ValueError, "API Key 未配置"):
+            await AIProviderFactory.create_provider(
+                db=self.db, user_id=self.user.id, provider_name="openai"
+            )
+
     async def test_missing_user_provider_does_not_fall_back_to_server(self):
         with patch("app.ai.factory.settings.OPENAI_API_KEY", "server-secret"):
             with self.assertRaisesRegex(ValueError, "自己的"):

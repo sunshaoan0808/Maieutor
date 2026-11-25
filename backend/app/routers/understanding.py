@@ -56,6 +56,7 @@ async def overview(db: AsyncSession = Depends(get_db), user: User = Depends(get_
         AgentJob.agent == 'understanding').order_by(AgentJob.created_at.desc()).limit(10))).all()
     checkpoints = (await db.scalars(select(AgentJob.checkpoint).where(AgentJob.user_id == user.id,
         AgentJob.agent == 'understanding'))).all()
+    # UTC usage accounting is intentional; user-local Today is separate.
     today = utc_now_db().date().isoformat()
     usage = understanding_usage_summary([c for cp in checkpoints for c in (cp or {}).get('calls', []) if c.get('date') == today])
     eligible = [r for r in live if meaningful(r)]

@@ -1,5 +1,6 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import { getMe, login as apiLogin, logoutSession, type UserInfo } from '../services/authApi'
+import { getMe, login as apiLogin, logoutSession, updateUserLocale, type UserInfo } from '../services/authApi'
+import { getLocale } from '../i18n'
 import { clearToken } from '../services/apiClient'
 import { clearSavedLogin, getSavedLogin, saveLoginIfAvailable } from '../services/desktopAuth'
 import { closeStudyDatabase, openStudyDatabase } from '../db/studyDb'
@@ -42,6 +43,13 @@ function mutateCookie<T>(action: () => Promise<T>): Promise<T> {
   const result = cookieMutation.then(action)
   cookieMutation = result.catch(() => undefined)
   return result
+}
+
+function syncSavedUserLocale(user: UserInfo): void {
+  const preferred = getLocale()
+  if (user.locale === preferred) return
+  // A browser's explicit language choice wins; old deployments may lack this endpoint.
+  void updateUserLocale(preferred).catch(() => {})
 }
 
 function suspendAccount(): number {
@@ -90,6 +98,7 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
       assertGeneration(current)
       set({ user, isAuthenticated: true, isLoading: false })
       void syncBrowserTimeZone(user.id)
+        syncSavedUserLocale(user)
     } catch (e) {
       if (generation === current) {
         suspendAccount()
@@ -132,6 +141,7 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
         assertGeneration(current)
         set({ user, isAuthenticated: true, isLoading: false })
         void syncBrowserTimeZone(user.id)
+        syncSavedUserLocale(user)
         return true
       }
       const savedLogin = await getSavedLogin()

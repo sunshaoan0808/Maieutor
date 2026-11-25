@@ -229,7 +229,7 @@ class DiscoveryTests(OAuthCase):
         challenge = anonymous.headers["www-authenticate"]
         self.assertTrue(challenge.startswith("Bearer "))
         self.assertIn(f'resource_metadata="{RESOURCE_METADATA}"', challenge)
-        self.assertIn(f'scope="{BOTH_SCOPES}"', challenge)
+        self.assertIn(f'scope="{BOTH_SCOPES} mnemox.write"', challenge)
         self.assertNotIn("error=", challenge)
         self.assertEqual(forged.status_code, 401)
         self.assertIn('error="invalid_token"', forged.headers["www-authenticate"])
@@ -242,7 +242,7 @@ class DiscoveryTests(OAuthCase):
         self.assertEqual(resource, root)
         self.assertEqual(resource["resource"], MCP_URL)
         self.assertEqual(resource["authorization_servers"], [ORIGIN])
-        self.assertEqual(resource["scopes_supported"], BOTH_SCOPES.split())
+        self.assertEqual(resource["scopes_supported"], [*BOTH_SCOPES.split(), "mnemox.write"])
         self.assertEqual(server["issuer"], ORIGIN)
         self.assertEqual(server["code_challenge_methods_supported"], ["S256"])
         self.assertEqual(server["token_endpoint_auth_methods_supported"], ["none"])
@@ -262,7 +262,17 @@ class DiscoveryTests(OAuthCase):
         self.assertEqual(schemes, {
             "search_context": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
             "get_learning_state": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
+            "get_learning_session_context": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
+            "get_learning_handoff": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
+            "save_learning_handoff": [{"type": "oauth2", "scopes": ["mnemox.write"]}],
+            "get_today_brief": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
+            "get_due_reviews": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
             "sync_conversation": [{"type": "oauth2", "scopes": ["mnemox.sync"]}],
+            "get_anki_cards": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
+            "get_learning_roadmaps": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
+            "create_anki_cards": [{"type": "oauth2", "scopes": ["mnemox.write"]}],
+            "create_wrong_questions": [{"type": "oauth2", "scopes": ["mnemox.write"]}],
+            "import_learning_roadmap": [{"type": "oauth2", "scopes": ["mnemox.write"]}],
         })
 
     async def test_without_a_public_base_url_oauth_is_simply_absent(self):
@@ -332,7 +342,7 @@ class SdkClientTests(OAuthCase):
                         provider.context.token_expiry_time = 1  # long past (0 means "no expiry"): refresh first
                         state = await session.call_tool("get_learning_state", {}, meta={"openai/session": "sdk-chat"})
 
-        self.assertEqual({tool.name for tool in listed.tools}, {"search_context", "get_learning_state", "sync_conversation"})
+        self.assertEqual({tool.name for tool in listed.tools}, {"search_context", "get_learning_state", "get_learning_session_context", "get_today_brief", "get_due_reviews", "sync_conversation", "get_anki_cards", "create_anki_cards", "create_wrong_questions", "get_learning_roadmaps", "import_learning_roadmap", "get_learning_handoff", "save_learning_handoff"})
         self.assertFalse(synced.is_error, synced)
         self.assertFalse(state.is_error, state)
         self.assertEqual(json.loads(state.content[0].text)["conversation_sync"]["stored_turns"], 1)
@@ -342,7 +352,7 @@ class SdkClientTests(OAuthCase):
             tokens = (await db.scalars(select(OAuthToken).order_by(OAuthToken.id))).all()
             chats = (await db.scalars(select(ExternalChatSession))).all()
         self.assertEqual((grant.user_id, grant.client_id, grant.scopes, grant.resource),
-                         (1, CLIENT_ID, BOTH_SCOPES, MCP_URL))
+                         (1, CLIENT_ID, BOTH_SCOPES + " mnemox.write", MCP_URL))
         self.assertEqual([(t.kind, t.used_at is not None) for t in tokens],
                          [("access", False), ("refresh", True), ("access", False), ("refresh", False)])
         self.assertEqual([(chat.user_id, chat.external_session_id) for chat in chats], [(1, "sdk-chat")])
@@ -594,7 +604,12 @@ class TokenTests(OAuthCase):
         dump = "\n".join(stored)
         for secret in secrets_issued:
             self.assertNotIn(secret, dump)
-            self.assertNotIn(secret.split("_", 2)[-1], dump)
+            # Random OAuth codes/bindings can contain underscores near the end.
+            # A one-character tail will inevitably occur in ordinary DB text;
+            # only test a sufficiently long secret fragment to avoid false alarms.
+            tail = secret.split("_", 2)[-1]
+            if len(tail) >= 12:
+                self.assertNotIn(tail, dump)
         self.assertIn(hashlib.sha256(tokens["access_token"].encode()).hexdigest(), dump)
 
 
@@ -661,12 +676,28 @@ class McpAccessTests(OAuthCase):
         denied_lines = [line for line in self.captured.lines if "tool=sync_conversation" in line]
         self.assertIn("status=denied", denied_lines[-1])
 
-    async def test_the_mnemox_login_token_still_works_for_now(self):
+    async def test_shared_context_requires_read_scope_and_respects_read_only_header(self):
         async with self.http() as http:
-            result, payload = await self.tool(http, create_access_token(data={"sub": "1", "token_version": 0}),
-                                              "get_learning_state", {})
-        self.assertFalse(result["isError"])
-        self.assertIn("auth=session", self.captured.lines[-1])
+            sync_only = await self.link(http, scope="mnemox.sync")
+            denied, _ = await self.tool(http, sync_only["access_token"], "get_learning_session_context", {})
+            self.assertTrue(denied["isError"])
+            self.assertIn('error="insufficient_scope"', denied["_meta"]["mcp/www_authenticate"][0])
+
+            both = await self.link(http, user_id=2)
+            http.headers["x-mnemox-read-only"] = "1"
+            ok, context = await self.tool(http, both["access_token"], "get_learning_session_context", {})
+            self.assertFalse(ok["isError"])
+            self.assertEqual(context["allowed_actions"], ["read"])
+            blocked_sync, _ = await self.tool(http, both["access_token"], "sync_conversation", turns(("q", "a")))
+            self.assertTrue(blocked_sync["isError"])
+        async with self.sessions() as db:
+            self.assertEqual((await db.scalars(select(ExternalChatSession))).all(), [])
+
+    async def test_mnemox_login_token_is_not_accepted_as_an_mcp_credential(self):
+        async with self.http() as http:
+            response = await self.call(http, create_access_token(data={"sub": "1", "token_version": 0}),
+                                       "get_learning_state", {})
+        self.assertEqual(response.status_code, 401)
 
     async def test_an_oauth_token_does_not_open_the_web_api(self):
         async with self.http() as http:

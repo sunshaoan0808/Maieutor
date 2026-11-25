@@ -27,23 +27,59 @@ export interface DashboardData {
   today_tasks: Array<{ id: number; title: string; task_type?: string; status: string }>
 }
 
+export type PracticeWay = 'explanation' | 'quiz' | 'review' | 'application'
+
+/** Facts behind one concept dot; no estimate is derived from them (D5). */
+export interface ConceptFact {
+  id: number
+  name: string
+  ways: PracticeWay[]
+  attention: 'due' | 'missed' | null
+  last_evidence_at: string | null
+}
+
+/** The dot-level part of a chapter projection, as stored on action results. */
+export interface ChapterProgressSnapshot {
+  chapter_id: number
+  observed_concepts: number
+  total_concepts: number
+  source_counts: Record<PracticeWay, number>
+  reason: string
+  concepts?: ConceptFact[]
+}
+
+export interface ChapterMasteryProjection extends Partial<ChapterProgressSnapshot> {
+  estimate: number | null
+  reason: string
+  coverage: number
+  confidence: number
+  observed_concepts: number
+  total_concepts: number
+  source_counts: { quiz: number; review: number; application: number; explanation: number }
+  model_version: string
+  evidence_insufficient: boolean
+  as_of: string
+}
+
 export interface MasteryMapData {
   materials: Array<{
     material_id: number
     material_title: string
-    average_mastery: number
+    average_mastery: number | null
     chapter_count: number
     chapters: Array<{
       chapter_id: number
       chapter_title: string
-      mastery_level: number
+      mastery_level: number | null
+      mastery_projection?: ChapterMasteryProjection
       band: 'weak' | 'medium' | 'strong' | string
     }>
   }>
   weak_points: Array<{
     material_title: string
     chapter_title: string
-    mastery_level: number
+    mastery_level: number | null
+      mastery_projection?: ChapterMasteryProjection
   }>
 }
 
@@ -54,8 +90,8 @@ export interface ProgressMaterialItem {
   profile_source?: string | null
   textbook_confidence: number
   chapter_count: number
-  chapter_progress: number
-  chapter_completion: number
+  chapter_progress: number | null
+  chapter_completion: number | null
   practice_correct_rate: number
   question_type_coverage?: number
   wrong_fix_rate: number
@@ -63,12 +99,12 @@ export interface ProgressMaterialItem {
   task_type_coverage?: number
   task_execution_quality?: number
   output_quality: number
-  overall_progress: number
+  overall_progress: number | null
   structure?: any
 }
 
 export interface ProgressEngineData {
-  total_progress: number
+  total_progress: number | null
   material_count: number
   weights?: {
     chapter: number
@@ -79,7 +115,49 @@ export interface ProgressEngineData {
   materials: ProgressMaterialItem[]
 }
 
+export interface EvaluationConcept {
+  concept_id: number
+  name: string
+  verdict: 'covered' | 'partial' | 'missing' | 'wrong'
+}
+
+export interface FeedbackComparison {
+  comparable: boolean
+  reason: string | null
+  previous_id?: number
+  previous_at?: string
+  kind?: 'evaluation' | 'quiz'
+  changes: Array<{ concept_id: number; name: string; before: string; after: string;
+    change: 'improved' | 'needs_attention' | 'unchanged' }>
+}
+
 export interface OutputEvalResult {
+  study_session_id?: number | null
+  comparison?: FeedbackComparison | null
+  next_step?: { kind: 'quiz' | 'revise'; chapter_id: number | null; material_id: number | null;
+    focus_concepts: Array<{ id: number; name: string }>; review_at: string | null } | null
+  evaluation_id?: number
+  attempt_id?: string | null
+  output_text?: string | null
+  rubric?: string | null
+  grounding?: 'chapter_text' | 'key_points' | 'task_only' | null
+  chapter_id?: number | null
+  chapter_title?: string | null
+  concepts?: EvaluationConcept[]
+  source_ref?: Record<string, unknown> | null
+  evaluator?: { provider: string; model: string; prompt_version: string } | null
+  passed?: boolean | null
+  task_completed_now?: boolean
+  mastery_before?: number | null
+  mastery_after?: number | null
+  mastery_reason?: string
+  mastery_model_version?: string | null
+  mastery_projection?: { coverage: number; confidence: number; observed_concepts: number; total_concepts: number } | null
+  progress_before?: ChapterProgressSnapshot | null
+  progress_after?: ChapterProgressSnapshot | null
+  created_at?: string
+  task?: import('../sync/syncProtocol').ServerEntity
+  day_progress?: { done: number; total: number; all_done_now: boolean } | null
   task_id: number
   task_title: string
   score: number
@@ -137,7 +215,8 @@ export async function getMaterialLearningPlan(materialId: number): Promise<{
   chapter_path: Array<{
     chapter_id: number
     chapter_title: string
-    mastery_level: number
+    mastery_level: number | null
+      mastery_projection?: ChapterMasteryProjection
     question_count: number
     question_types: string[]
     wrong_count: number
@@ -154,11 +233,18 @@ export async function getMaterialLearningPlan(materialId: number): Promise<{
   return await apiFetch(`/api/learning/progress-engine/materials/${materialId}/plan`)
 }
 
-export async function generateTrainingTasks(materialId: number, questionTypes?: string[]): Promise<{
+export interface ProgressTaskProposalResult {
   material_id: number
-  goal_id: number
-  created_task_count: number
-}> {
+  status: 'pending' | 'nothing_to_add' | 'no_tasks' | 'nothing_to_change'
+  proposal: { id: number; status: string } | null
+  goal_id: number | null
+  created_task_count?: number
+  rescheduled?: number
+  days?: number
+  focus_mode?: string
+}
+
+export async function generateTrainingTasks(materialId: number, questionTypes?: string[]): Promise<ProgressTaskProposalResult> {
   return await apiFetch(`/api/learning/progress-engine/materials/${materialId}/generate-training-tasks`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -166,12 +252,7 @@ export async function generateTrainingTasks(materialId: number, questionTypes?: 
   })
 }
 
-export async function generate7DayPlan(materialId: number, days = 7): Promise<{
-  material_id: number
-  goal_id: number
-  created_task_count: number
-  days: number
-}> {
+export async function generate7DayPlan(materialId: number, days = 7): Promise<ProgressTaskProposalResult> {
   return await apiFetch(`/api/learning/progress-engine/materials/${materialId}/generate-7day-plan?days=${days}`, {
     method: 'POST',
   })
@@ -180,14 +261,7 @@ export async function generate7DayPlan(materialId: number, days = 7): Promise<{
 export async function adaptiveReplan(materialId: number, params?: {
   days?: number
   focus_mode?: 'balanced' | 'weak_first' | 'output_first'
-}): Promise<{
-  material_id: number
-  goal_id: number
-  focus_mode: string
-  rescheduled: number
-  days: number
-  preview: Array<{ task_id: number; title: string; task_type?: string; planned_date?: string | null; priority: number }>
-}> {
+}): Promise<ProgressTaskProposalResult> {
   return await apiFetch(`/api/learning/progress-engine/materials/${materialId}/adaptive-replan`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -198,12 +272,56 @@ export async function adaptiveReplan(materialId: number, params?: {
   })
 }
 
-export async function evaluateTaskOutput(data: {
+export interface OutputEvaluateInput {
   task_id: number
   output_text: string
   rubric?: string
   mark_task_completed?: boolean
-}): Promise<OutputEvalResult> {
+  study_session_id?: number
+  task_version?: number
+  attempt_id?: string
+}
+
+export interface InterviewAttemptRecord {
+  id: number
+  task_id: number
+  created_at: string
+  question_id: string
+  primary_question: string
+  primary_answer: string
+  followup_question: string
+  followup_answer: string
+  hint_used: boolean
+  score: number
+  verdict: string
+  strengths: string[]
+  gaps: string[]
+  next_actions: string[]
+  oral_only: true
+  engineering_mastery_verified: false
+  remediation: { actions: string[]; due_date: string; confirmed_at: string; status: string } | null
+}
+
+export async function getTaskInterviewAttempts(taskId: number): Promise<InterviewAttemptRecord[]> {
+  const response = await apiFetch<{ attempts: InterviewAttemptRecord[] }>(`/api/learning/interview-attempts?task_id=${taskId}`)
+  return response.attempts
+}
+
+export async function confirmInterviewRemediation(
+  evaluationId: number, actions: string[], dueDate: string,
+): Promise<{ id: number; remediation: NonNullable<InterviewAttemptRecord['remediation']> }> {
+  return apiFetch(`/api/learning/interview-attempts/${evaluationId}/remediation`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actions, due_date: dueDate, confirm: true }),
+  })
+}
+
+export async function getTaskEvaluations(taskId: number): Promise<OutputEvalResult[]> {
+  const response = await apiFetch<{ evaluations: OutputEvalResult[] }>(`/api/learning/evaluations?task_id=${taskId}`)
+  return response.evaluations
+}
+
+export async function evaluateTaskOutput(data: OutputEvaluateInput): Promise<OutputEvalResult> {
   return await apiFetch<OutputEvalResult>('/api/learning/evaluate-output', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -211,26 +329,32 @@ export async function evaluateTaskOutput(data: {
   })
 }
 
-export async function startLearningPipeline(materialId: number): Promise<{
+export interface LearningAnalysisResponse {
   material_id: number
   is_textbook: boolean
   confidence: number
   created_chapters: number
   chapter_count: number
-  goal_id: number | null
-  auto_created_tasks: number
-  tasks: Array<{ id: number; title: string; task_type?: string; status: string; planned_date?: string | null }>
-}> {
-  return await apiFetch(`/api/learning/materials/${materialId}/start-learning`, { method: 'POST' })
+  status: 'ok' | 'partial' | 'no_chapters' | 'no_text' | 'already_planned'
+  chapter_source: string
+  ai: 'ok' | 'failed' | 'not_configured' | 'skipped'
+  coverage: { chapters: number; chapters_with_points: number; truncated: boolean }
+  proposal: { id: number; status: string } | null
+  goal_id?: number | null
+  next_task?: { id: number; title: string; planned_date?: string | null } | null
 }
 
-export interface BatchLearningResult {
+export async function startLearningPipeline(materialId: number): Promise<LearningAnalysisResponse> {
+  return apiFetch<LearningAnalysisResponse>(`/api/learning/materials/${materialId}/start-learning`, { method: 'POST' })
+}
+
+// Batch endpoint only analyzes materials and returns drafts. Creating goals/tasks
+// requires explicit per-proposal confirmation; it does NOT auto-create tasks.
+export type BatchLearningResult = Partial<LearningAnalysisResponse> & {
   material_id: number
   material_title?: string | null
   error?: string
-  goal_id: number | null
-  auto_created_tasks: number
-  tasks: Array<{ id: number; title: string; task_type?: string; status: string; planned_date?: string | null }>
+  proposal?: { id: number; status: string } | null
 }
 
 export async function startBatchLearningPipeline(materialIds: number[]): Promise<{

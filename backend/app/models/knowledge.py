@@ -1,4 +1,4 @@
-"""Canonical Maieutor V2 source, revision, Claim, and Evidence models.
+"""Canonical Mnemox V2 source, revision, Claim, and Evidence models.
 
 SQL remains the authority for ownership, lifecycle, review, and deletion.
 Chroma may consume the rebuildable Stage 3 knowledge projection; Neo4j and

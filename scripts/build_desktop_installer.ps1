@@ -137,10 +137,10 @@ Run-Cmd "npm test" $DesktopDir
 
 Write-Host "[5/5] Building Windows installer..."
 $stalePatterns = @(
-    "Maieutor Setup *.exe",
-    "Maieutor Setup *.exe.blockmap",
-    "Maieutor-Setup-*.exe",
-    "Maieutor-Setup-*.exe.blockmap"
+    "Mnemox Setup *.exe",
+    "Mnemox Setup *.exe.blockmap",
+    "Mnemox-Setup-*.exe",
+    "Mnemox-Setup-*.exe.blockmap"
 )
 foreach ($pattern in $stalePatterns) {
     Get-ChildItem -Path $ReleaseDesktopDir -Filter $pattern -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue

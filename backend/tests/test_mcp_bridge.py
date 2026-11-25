@@ -23,7 +23,10 @@ from app.models.external_chat import ExternalChatCheckpoint, ExternalChatSession
 from app.models.learning_event import LearningEvent
 from app.models.memory import UserMemory
 from app.models.notification import UserNotification
-from app.models.question import ReviewSchedule
+from app.models.question import ReviewSchedule, WrongQuestion, QuizRecord
+from app.models.anki import AnkiCard
+from app.models.goal import Goal
+from app.models.learning_roadmap import LearningRoadmapVersion
 from app.models.user import User
 from app.services import external_chat_service
 from app.services.background_runner import chat_turn_enrichment_runner
@@ -84,9 +87,9 @@ class MCPBridgeContractTests(unittest.TestCase):
             with self.subTest(meta=meta):
                 self.assertIsNone(external_session_id(_Context(meta)))
 
-    def test_only_the_three_tools_are_exposed_with_strict_schemas(self):
+    def test_learning_import_tools_are_exposed_with_strict_schemas(self):
         tools = self.tools()
-        self.assertEqual(set(tools), {"search_context", "get_learning_state", "sync_conversation"})
+        self.assertEqual(set(tools), {"search_context", "get_learning_state", "get_learning_session_context", "get_today_brief", "get_due_reviews", "sync_conversation", "get_anki_cards", "create_anki_cards", "create_wrong_questions", "get_learning_roadmaps", "import_learning_roadmap", "save_learning_handoff", "get_learning_handoff"})
         for tool in tools.values():
             self.assertFalse(tool.input_schema.get("additionalProperties", True))
             self.assertNotIn("external_session_id", tool.input_schema.get("properties", {}))
@@ -100,7 +103,12 @@ class MCPBridgeContractTests(unittest.TestCase):
         tools = self.tools()
         self.assertTrue(tools["search_context"].annotations.read_only_hint)
         self.assertTrue(tools["get_learning_state"].annotations.read_only_hint)
+        self.assertTrue(tools["get_learning_session_context"].annotations.read_only_hint)
         self.assertFalse(tools["sync_conversation"].annotations.read_only_hint)
+        for name in ("get_anki_cards", "get_learning_roadmaps", "get_learning_handoff"):
+            self.assertTrue(tools[name].annotations.read_only_hint)
+        for name in ("create_anki_cards", "create_wrong_questions", "import_learning_roadmap", "save_learning_handoff"):
+            self.assertFalse(tools[name].annotations.read_only_hint)
         for tool in tools.values():
             self.assertFalse(tool.annotations.destructive_hint)
             self.assertTrue(tool.annotations.idempotent_hint)
@@ -640,6 +648,88 @@ class CheckpointToolTests(TransportCase):
         self.assertEqual(await self.rows(ExternalChatSession), [])
         self.assertEqual(await self.rows(UserMemory), [])
         self.assertTrue(all("status=invalid" in line for line in self.captured.lines))
+
+
+class MCPImportTests(TransportCase):
+    async def test_anki_batch_dedupe_conflict_and_read(self):
+        async with self.client() as http:
+            payload = {"cards": [
+                {"front": "Does she play?", "back": "Yes"},
+                {"front": " does  she   play? ", "back": "Yes"},
+                {"front": "DOES SHE PLAY?", "back": "No"},
+            ]}
+            error, result = await self.call(http, "create_anki_cards", payload)
+            self.assertFalse(error, result)
+            self.assertEqual((result["created"], result["skipped_duplicates"], result["conflicts"]), (1, 1, 1))
+            self.assertIn("conversation_sync", result)
+            error, cards = await self.call(http, "get_anki_cards", {"query": "Does she"})
+            self.assertFalse(error, cards)
+            self.assertEqual(len(cards["cards"]), 1)
+            error, again = await self.call(http, "create_anki_cards", {"cards": [payload["cards"][0]]})
+            self.assertFalse(error, again)
+            self.assertEqual(again["created"], 0)
+        async with self.sessions() as db:
+            self.assertEqual(len((await db.scalars(select(AnkiCard))).all()), 1)
+
+    async def test_real_wrong_question_persists_attempt_and_review(self):
+        async with self.client() as http:
+            payload = {"questions": [{
+                "content": "int('abc') raises which error?", "user_answer": "TypeError",
+                "answer": "ValueError", "knowledge_point": "Python exceptions",
+                "misconception": "Confuses incompatible values with types",
+            }]}
+            error, result = await self.call(http, "create_wrong_questions", payload)
+            self.assertFalse(error, result)
+            self.assertEqual(result["created"], 1)
+            self.assertIn("conversation_sync", result)
+            error, again = await self.call(http, "create_wrong_questions", payload)
+            self.assertFalse(error, again)
+            self.assertEqual(again["skipped_duplicates"], 1)
+        async with self.sessions() as db:
+            self.assertEqual(len((await db.scalars(select(WrongQuestion))).all()), 1)
+            attempts = (await db.scalars(select(QuizRecord))).all()
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(attempts[0].user_answer, "TypeError")
+            self.assertFalse(attempts[0].is_correct)
+
+    async def test_roadmap_import_only_creates_a_draft_and_is_idempotent(self):
+        async with self.sessions.begin() as db:
+            db.add(Goal(id=10, user_id=1, title="Learn Python", status="active"))
+        outline = json.dumps({"stages": [{"title": "Python basics", "nodes": [
+            {"title": "Exceptions", "assessment_criteria": "Explain TypeError versus ValueError"}
+        ]}]})
+        async with self.client() as http:
+            error, goals = await self.call(http, "get_learning_roadmaps", {})
+            self.assertFalse(error, goals)
+            self.assertEqual(goals["goals"][0]["id"], 10)
+            args = {"goal_id": 10, "outline": outline, "direction_key": "general"}
+            error, result = await self.call(http, "import_learning_roadmap", args)
+            self.assertFalse(error, result)
+            self.assertEqual(result["status"], "draft_created")
+            self.assertIn("conversation_sync", result)
+            self.assertTrue(result["requires_confirmation"])
+            error, repeated = await self.call(http, "import_learning_roadmap", args)
+            self.assertFalse(error, repeated)
+            self.assertEqual(repeated["status"], "already_imported")
+            changed = {**args, "outline": outline.replace("Exceptions", "Data types")}
+            error, conflict = await self.call(http, "import_learning_roadmap", changed)
+            self.assertFalse(error, conflict)
+            self.assertEqual(conflict["status"], "pending_draft_exists")
+        async with self.sessions() as db:
+            versions = (await db.scalars(select(LearningRoadmapVersion))).all()
+            self.assertEqual(len(versions), 1)
+            self.assertEqual(versions[0].status, "draft")
+
+    async def test_schema_rejects_missing_user_answer_and_excess_cards(self):
+        async with self.client() as http:
+            error, _ = await self.call(http, "create_wrong_questions", {"questions": [
+                {"content": "Example", "answer": "Answer"}
+            ]})
+            self.assertTrue(error)
+            error, _ = await self.call(http, "create_anki_cards", {"cards": [
+                {"front": f"Q{index}", "back": "Answer"} for index in range(51)
+            ]})
+            self.assertTrue(error)
 
 
 if __name__ == "__main__":

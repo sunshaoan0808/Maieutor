@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.database import Base
 from app.models.note import Note
 from app.models.question import ReviewSchedule, WrongQuestion
+from app.models.learning_event import LearningEvent
 from app.models.user import User
 from app.models.user_profile import UserProfile
 from app.services.weekly_learning_report_service import build_weekly_learning_report
@@ -40,6 +41,28 @@ class WeeklyLearningReportServiceTests(unittest.IsolatedAsyncioTestCase):
             user_id = int(user.id)
             await session.commit()
         return user_id
+
+    async def test_english_report_localizes_generated_text_without_changing_metrics(self):
+        user_id = await self._create_user('weekly-english')
+        now = datetime(2026, 9, 3, 12)
+        async with self.sessions() as db:
+            db.add(Note(user_id=user_id, title='My own notes', content='User-written source text.',
+                        created_at=now - timedelta(hours=1), updated_at=now - timedelta(hours=1)))
+            await db.commit()
+            english = await build_weekly_learning_report(db, user_id, now=now, locale='en-US')
+            chinese = await build_weekly_learning_report(db, user_id, now=now, locale='zh-CN')
+        self.assertEqual(english['metrics'], chinese['metrics'])
+        self.assertEqual(english['consolidation']['source_counts'], chinese['consolidation']['source_counts'])
+        self.assertIn('## Summary', english['consolidation']['markdown'])
+        self.assertIn('Read-only draft', english['consolidation']['markdown'])
+        self.assertIn('User-written source text.', english['consolidation']['markdown'])
+        self.assertIn('copy', english['consolidation']['write_policy']['mode'])
+        from re import search
+        for text in [english['headline'], english['disclaimer'], *english['wins'], *english['attention'],
+                     *[step['title'] + step['reason'] for step in english['next_steps']]]:
+            self.assertIsNone(search(r'[\u3400-\u9fff]', text), text)
+        self.assertFalse(english['consolidation']['write_policy']['automatic_write'])
+        self.assertNotEqual(english['consolidation']['draft_key'], chinese['consolidation']['draft_key'])
 
     async def test_draft_is_stable_user_scoped_and_copy_only(self):
         owner_id = await self._create_user("weekly-owner")
@@ -102,6 +125,11 @@ class WeeklyLearningReportServiceTests(unittest.IsolatedAsyncioTestCase):
                     interval_days=3,
                     last_quality=4,
                     is_archived=False,
+                ),
+                LearningEvent(
+                    user_id=owner_id, event_type="review.completed", timestamp=observed,
+                    event_data={"review_key": "review_schedule:8", "item_type": "chapter",
+                                "item_id": 8, "quality": 4},
                 ),
                 WrongQuestion(
                     user_id=owner_id,

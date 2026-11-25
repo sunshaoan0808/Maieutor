@@ -1,0 +1,49 @@
+"""Explicit daily handoffs for the website. Previewing a draft never saves it."""
+from datetime import date
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth import get_current_user
+from app.database import get_db
+from app.models.user import User
+from app.schemas.learning_handoff import HandoffSave
+from app.services.learning_handoff_service import HandoffError, draft_handoff, read_handoff, save_handoff
+
+router = APIRouter()
+
+
+@router.get("/handoffs")
+async def latest(response: Response, goal_id: int | None = Query(None, ge=1), study_date: date | None = None,
+                 user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await read_handoff(db, user.id, goal_id, study_date)
+    except HandoffError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.get("/handoffs/draft")
+async def preview(response: Response, goal_id: int = Query(ge=1),
+                  zone: str | None = Header(None, alias="X-Mnemox-Time-Zone"),
+                  user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await draft_handoff(db, user.id, goal_id, zone)
+    except HandoffError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/handoffs")
+async def save(data: HandoffSave, response: Response,
+               zone: str | None = Header(None, alias="X-Mnemox-Time-Zone"),
+               user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    if zone and data.time_zone is None:
+        data = data.model_copy(update={"time_zone": zone})
+    try:
+        result = await save_handoff(db, user.id, data)
+        await db.commit()
+        return result
+    except HandoffError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc

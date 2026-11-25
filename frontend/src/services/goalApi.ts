@@ -1,4 +1,5 @@
 import { apiFetch } from './apiClient'
+import { notifyTaskCompleted } from './dailyFeedbackApi'
 
 export interface GoalItem {
   id: number
@@ -13,15 +14,24 @@ export interface GoalItem {
 }
 
 export interface GoalTaskItem {
+  day_progress?: { done: number; total: number; all_done_now: boolean }
+  sync_version?: number | null
   id: number
   goal_id: number
   parent_task_id?: number | null
   chapter_id?: number | null
   chapter_title?: string | null
+  material_id?: number | null
   title: string
   description?: string | null
   task_type?: string | null
   planned_date?: string | null
+  /** Unfinished task from an earlier day in the current confirmed roadmap.
+      Today's view may surface it without changing its original planned date. */
+  is_carryover?: boolean
+  roadmap_node_key?: string | null
+  roadmap_version_id?: number | null
+  planner_origin?: string | null
   status: 'pending' | 'in_progress' | 'completed' | string
   completed_at?: string | null
 }
@@ -71,12 +81,14 @@ export async function createGoalTask(goalId: number, data: {
   })
 }
 
-export async function updateGoalTask(taskId: number, data: Record<string, any>): Promise<GoalTaskItem | null> {
-  return await apiFetch<GoalTaskItem>(`/api/goals/tasks/${taskId}`, {
+export async function updateGoalTask(taskId: number, data: Record<string, any>, version?: number): Promise<GoalTaskItem | null> {
+  const result = await apiFetch<GoalTaskItem>(`/api/goals/tasks/${taskId}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(version == null ? {} : { 'If-Match': `"${version}"` }) },
     body: JSON.stringify(data),
   })
+  if (data.status === 'completed' && result?.status === 'completed') notifyTaskCompleted()
+  return result
 }
 
 export async function deleteGoalTask(taskId: number): Promise<boolean> {
@@ -91,6 +103,9 @@ export async function listDailyTasks(day: string): Promise<GoalTaskItem[]> {
 export interface GoalPlanGenerationResult {
   goal_id: number
   generated_tasks: number
+  status?: string
+  proposal?: { id: number; status: string } | null
+  next_task?: { id: number; title: string; planned_date?: string | null } | null
   plan_set?: boolean
   week_start?: string
   tasks?: unknown[]
@@ -108,4 +123,8 @@ export async function createGoalPlan(
 
 export async function generateNextWeekGoalTasks(goalId: number): Promise<GoalPlanGenerationResult> {
   return apiFetch<GoalPlanGenerationResult>(`/api/goals/${goalId}/plan/next-week`, { method: 'POST' })
+}
+
+export async function getGoalTask(taskId: number): Promise<GoalTaskItem> {
+  return await apiFetch<GoalTaskItem>(`/api/goals/tasks/${taskId}`)
 }

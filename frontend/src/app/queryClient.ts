@@ -24,11 +24,13 @@ export const queryClient = new QueryClient({
 
 /** Query keys shared across screens so invalidation stays consistent. */
 export const qk = {
+  dayProgress: ['day-progress'] as const,
   dashboard: ['learning', 'dashboard'] as const,
   goalContext: (goalId?: number) => ['agent', 'goal-context', goalId ?? 'active'] as const,
   brief: (llm = false) => ['agent', 'brief', llm] as const,
   dailyTasks: (day: string) => ['goals', 'daily', day] as const,
   goals: ['goals'] as const,
+  currentStudySession: ['study-sessions', 'current'] as const,
   reviewDue: ['review', 'due-count'] as const,
   reviewTasks: (scope: string, type: string) => ['review', 'tasks', scope, type] as const,
   masteryMap: ['learning', 'mastery-map'] as const,
@@ -38,6 +40,7 @@ export const qk = {
   coreProfile: ['agent', 'memory', 'core-profile'] as const,
   coachNudges: ['coach', 'nudges'] as const,
   coachPreferences: ['coach', 'preferences'] as const,
+  coachPersonas: ['coach', 'personas'] as const,
   conversations: (search = '', projectId?: number) => ['conversations', search, projectId ?? 'all'] as const,
   conversation: (id: number) => ['conversation', id] as const,
   projects: ['chat-projects'] as const,
@@ -49,4 +52,12 @@ export const qk = {
   materials: ['materials'] as const,
   wrongQuestions: ['wrong-questions'] as const,
   intervention: ['interventions', 'daily'] as const,
+}
+
+/** Refresh server facts after learning actions, including the daily recap. */
+export function invalidateToday(client: QueryClient = queryClient) {
+  return Promise.all([
+    ['learning'], ['goals'], ['agent', 'goal-context'], ['day-progress'],
+    ['review'], ['study-sessions'], ['pomodoro'],
+  ].map(queryKey => client.invalidateQueries({ queryKey })))
 }

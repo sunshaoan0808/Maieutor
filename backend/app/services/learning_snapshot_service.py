@@ -163,25 +163,25 @@ async def _collect_daily_plan_state(db: AsyncSession, user_id: int, today: date)
     }
 
 
-async def _collect_review_state(db: AsyncSession, user_id: int, now: datetime) -> dict[str, Any]:
-    count_result = await db.execute(
-        select(func.count(ReviewSchedule.id)).where(
-            ReviewSchedule.user_id == user_id,
-            ReviewSchedule.status == "pending",
-            ReviewSchedule.scheduled_date <= now,
-            ReviewSchedule.is_archived == False,
-        )
+def _due_review_filters(user_id: int, now: datetime) -> tuple:
+    return (
+        ReviewSchedule.user_id == user_id,
+        ReviewSchedule.status == "pending",
+        ReviewSchedule.scheduled_date <= now,
+        ReviewSchedule.is_archived.is_(False),
     )
-    due_count = int(count_result.scalar() or 0)
 
+
+async def count_due_reviews(db: AsyncSession, user_id: int, now: datetime) -> int:
+    count = await db.scalar(select(func.count(ReviewSchedule.id)).where(*_due_review_filters(user_id, now)))
+    return int(count or 0)
+
+
+async def _collect_review_state(db: AsyncSession, user_id: int, now: datetime) -> dict[str, Any]:
+    due_count = await count_due_reviews(db, user_id, now)
     due_result = await db.execute(
         select(ReviewSchedule)
-        .where(
-            ReviewSchedule.user_id == user_id,
-            ReviewSchedule.status == "pending",
-            ReviewSchedule.scheduled_date <= now,
-            ReviewSchedule.is_archived == False,
-        )
+        .where(*_due_review_filters(user_id, now))
         .order_by(ReviewSchedule.scheduled_date, ReviewSchedule.id)
         .limit(8)
     )
@@ -376,6 +376,7 @@ async def build_learning_snapshot(
     include_recent_notes: bool = True,
     include_memories: bool = True,
     include_understanding: bool = True,
+    allow_external_models: bool = True,
     time_zone: str | None = None,
     context_query: str = "当前学习任务、目标与近期变化",
 ) -> dict[str, Any]:
@@ -417,6 +418,7 @@ async def build_learning_snapshot(
     from app.services.understanding_context_service import understanding_context
     from app.services.context_policy import ContextRequest
     snapshot["understanding"] = (await understanding_context(db, user_id, context_query,
-        request=ContextRequest.from_query(context_query, now=current, time_zone=clean_time_zone))) if include_understanding else {}
+        request=ContextRequest.from_query(context_query, now=current, time_zone=clean_time_zone),
+        allow_external_models=allow_external_models)) if include_understanding else {}
     snapshot["risk_flags"] = _compute_risk_flags(snapshot)
     return snapshot

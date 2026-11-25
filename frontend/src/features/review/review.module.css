@@ -290,6 +290,11 @@
   font-size: var(--mx-type-headline);
   font-weight: 650;
 }
+.doneProgress {
+  max-width: 28rem;
+  margin: 0 auto 1.25rem;
+  text-align: left;
+}
 .doneBody {
   margin: 0.5rem auto 1.5rem;
   max-width: 28rem;

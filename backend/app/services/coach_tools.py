@@ -1,0 +1,196 @@
+"""Owner-scoped read tool execution for coach conversations.
+
+Each invocation has a separate DB session. The model controls neither user_id
+nor the privacy scope; private and external content is wrapped by turn_runtime.
+"""
+from __future__ import annotations
+from app.services.user_today import user_today
+from app.utils.utc import utc_now_db, utc_today
+
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select, func
+
+from app.services.tool_registry import COACH_READ_TOOLS
+
+
+def _parse_since(raw: str | None):
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
+                                  *, conversation_id: int | None = None,
+                                  search_settings: dict | None = None) -> Any:
+    if user_id <= 0 or name not in COACH_READ_TOOLS:
+        raise ValueError('unsupported_tool')
+    if name in ('web_search', 'fetch_url'):
+        if not (search_settings or {}).get('coach_web_search_enabled', False):
+            raise ValueError('web_search_disabled')
+        if name == 'fetch_url':
+            from app.services.safe_web_fetch import fetch_public_url_text
+            return await fetch_public_url_text(args['url'])
+        from app.services.web_search import search_web
+        cfg = search_settings or {}
+        results = await search_web(args['query'], limit=args.get('limit', 5),
+                                   settings={**cfg, 'enabled': bool(cfg.get('tavily_api_key')),
+                                             'fallback_enabled': cfg.get('fallback_enabled', True)})
+        return {'query': args['query'], 'results': [
+            {'title': item.title, 'url': item.url, 'snippet': item.snippet,
+             'source_provider': item.source_provider} for item in results]}
+
+    from app.database import async_session_maker
+    async with async_session_maker() as db:
+        if name in ('search_conversations', 'read_conversation'):
+            from app.services.coach_conversation_search import (
+                search_conversations, read_conversation)
+            if name == 'search_conversations':
+                return await search_conversations(
+                    db, user_id, args['query'], current_id=conversation_id,
+                    since=args.get('since'), limit=args.get('limit', 5))
+            return await read_conversation(
+                db, user_id, args['conversation_id'], current_id=conversation_id,
+                around_message_id=args.get('around_message_id'),
+                max_messages=args.get('max_messages', 10))
+
+        if name == 'get_tool_result':
+            from app.services.coach_chat_store import get_tool_receipt
+            from app.services.coach_conversation_search import cross_conversation_enabled
+            row = await get_tool_receipt(db, user_id, args['record_id'])
+            if row is None:
+                return {'error': 'not_found'}
+            if not await cross_conversation_enabled(db, user_id) and row.conversation_id != conversation_id:
+                return {'error': 'not_found_or_not_permitted'}
+            return {'id': row.id, 'tool': row.tool_name, 'status': row.status,
+                    'result': row.result_text[:32000],
+                    'digest': row.result_digest}
+
+        if name == 'read_material':
+            from app.models.material import Material
+            row = await db.scalar(select(Material).where(
+                Material.id == args['material_id'], Material.user_id == user_id))
+            if row is None:
+                return {'error': 'not_found'}
+            text = row.content or ''
+            offset, length = args['offset'], args['length']
+            return {'material_id': row.id, 'title': row.title,
+                    'offset': offset, 'next_offset': min(len(text), offset + length),
+                    'content': text[offset:offset + length],
+                    'total_chars': len(text), 'content_status': row.content_status}
+
+        if name == 'search_memories':
+            from app.services.context_policy import ContextRequest
+            from app.services.memory_context_service import select_memory_context, select_memory_candidates
+            request = ContextRequest.from_query(
+                args.get('query', ''), material_ids=tuple(args.get('material_ids') or ()),
+            )
+            limit = max(1, min(int(args.get('limit', 5)), 30))
+            confirmed = await select_memory_context(db, user_id, request, limit=limit)
+            candidates = await select_memory_candidates(db, user_id, request, limit=limit)
+            rows = sorted(confirmed + candidates,
+                          key=lambda row: (row['score'], row['locked'], row['id']), reverse=True)[:limit]
+            return {'results': [{
+                'id': row['id'], 'key': row['key'], 'value': row['value'][:1200],
+                'category': row['category'], 'unconfirmed': row['review_status'] != 'confirmed',
+                'status': row['review_status'], 'confirmed_by': row['confirmed_by'],
+            } for row in rows]}
+
+        if name == 'search_wrong_questions':
+            from app.models.question import Question, WrongQuestion
+            query = select(WrongQuestion, Question).join(
+                Question, Question.id == WrongQuestion.question_id).where(
+                WrongQuestion.user_id == user_id, Question.user_id == user_id)
+            if args.get('mastery_status'):
+                query = query.where(WrongQuestion.mastery_status == args['mastery_status'])
+            since = _parse_since(args.get('since'))
+            if since:
+                query = query.where(WrongQuestion.last_wrong_at >= since)
+            term = args.get('query', '').strip().lower()
+            if term:
+                searchable = func.lower(func.coalesce(Question.content, '') + ' ' +
+                                        func.coalesce(WrongQuestion.knowledge_point, ''))
+                query = query.where(searchable.contains(term, autoescape=True))
+            limit = max(1, min(int(args.get('limit', 5)), 30))
+            records = (await db.execute(query.order_by(WrongQuestion.id.desc()).limit(limit))).all()
+            result = []
+            for wrong, question in records:
+                result.append({
+                    'id': wrong.id, 'question': question.content[:1500],
+                    'knowledge_point': wrong.knowledge_point,
+                    'mastery_status': wrong.mastery_status,
+                    'next_review_at': wrong.next_review_at.isoformat() if wrong.next_review_at else None,
+                })
+                if len(result) >= args.get('limit', 5):
+                    break
+            return {'results': result}
+
+        if name == 'get_review_queue':
+            from app.models.question import ReviewSchedule
+            threshold = utc_now_db() + timedelta(days=7)
+            rows = (await db.scalars(select(ReviewSchedule).where(
+                ReviewSchedule.user_id == user_id, ReviewSchedule.is_archived.is_(False),
+                ReviewSchedule.status == 'pending', ReviewSchedule.scheduled_date <= threshold)
+                .order_by(ReviewSchedule.scheduled_date).limit(args.get('limit', 5)))).all()
+            return {'results': [{
+                'id': row.id, 'item_type': row.item_type, 'item_id': row.item_id,
+                'scheduled_date': row.scheduled_date.isoformat() if row.scheduled_date else '',
+                'due': bool(row.scheduled_date and row.scheduled_date <= utc_now_db()),
+            } for row in rows]}
+
+        if name == 'get_goals_and_plans':
+            from app.models.goal import Goal, Task
+            from app.models.daily_plan import DailyPlan
+            goals = (await db.scalars(select(Goal).where(
+                Goal.user_id == user_id, Goal.status == 'active')
+                .order_by(Goal.id.desc()).limit(args.get('limit', 5)))).all()
+            tasks = []
+            if goals:
+                for task, goal in (await db.execute(
+                    select(Task, Goal).join(Goal, Goal.id == Task.goal_id).where(
+                        Goal.user_id == user_id, Goal.id.in_([g.id for g in goals]),
+                        Task.status != 'completed')
+                    .order_by(Task.planned_date).limit(12))).all():
+                    tasks.append({'id': task.id, 'title': task.title, 'goal_id': goal.id,
+                                  'planned_date': str(task.planned_date) if task.planned_date else ''})
+            today = await db.scalar(select(DailyPlan).where(
+                DailyPlan.user_id == user_id, DailyPlan.date == (await user_today(db, user_id)).isoformat()))
+            return {'goals': [{'id': g.id, 'title': g.title, 'deadline': str(g.deadline or ''),
+                               'status': g.status} for g in goals],
+                    'tasks': tasks, 'daily_plan': (today.content or '')[:1500] if today else ''}
+
+        if name == 'get_study_stats':
+            from app.models.pomodoro import Pomodoro
+            from app.models.question import QuizRecord, Question
+            from app.services.review_stats import review_activity, review_period_bounds
+            days = args['days']
+            period = await review_period_bounds(db, user_id, days=days)
+            since, until = period['start_utc'], period['end_utc']
+            pomodoros = (await db.scalars(select(Pomodoro).where(
+                Pomodoro.user_id == user_id, Pomodoro.started_at >= since,
+                Pomodoro.started_at < until,
+                Pomodoro.completed.is_(True)))).all()
+            minutes = sum(float(p.actual_duration if p.actual_duration is not None
+                                else p.duration or 0) for p in pomodoros)
+            reviews = await review_activity(db, user_id, start_utc=since, end_utc=until)
+            attempts = (await db.execute(select(QuizRecord.is_correct).join(
+                Question, Question.id == QuizRecord.question_id).where(
+                Question.user_id == user_id, QuizRecord.created_at >= since, QuizRecord.created_at < until))).scalars().all()
+            known = [x for x in attempts if x is not None]
+            return {'days': days, 'completed_pomodoros': len(pomodoros),
+                    'focus_minutes': round(minutes, 1),
+                    'reviews_completed': reviews['done'], 'reviews_items': reviews['items'],
+                    'reviews_remembered': reviews['remembered'], 'reviews_by_type': reviews['by_type'],
+                    'period': {k: v for k, v in period.items() if k not in ('start_utc', 'end_utc')},
+                    'quiz_attempts': len(attempts),
+                    'quiz_accuracy': round(sum(known) / len(known), 3) if known else None,
+                    'note': '复习次数来自 review.completed 事件；项目数按 review_key 去重，质量≥3算记住。按用户时区自然日统计，days=7为本自然周。正确率只统计有明确对错的测验；无数据不推断连续天数。'}
+
+        # Remaining tools are the previously reviewed AgentKernel read
+        # implementations with enforced owner scope, run in separate sessions.
+        from app.agents.agent_kernel import _execute_tool
+        return await _execute_tool(db, user_id, name, args)

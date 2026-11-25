@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.utils.utc import to_utc_iso
 from app.models.concept import (
     Concept,
     ConceptAlias,
@@ -518,7 +519,7 @@ async def get_concept_detail(db: AsyncSession, user_id: int, concept_id: int) ->
                 "source_id": int(row.source_id), "source_version": int(row.source_version),
                 "excerpt": row.excerpt, "confidence": float(row.confidence),
                 "review_status": row.review_status,
-                "created_at": row.created_at.isoformat() if row.created_at else None,
+                "created_at": to_utc_iso(row.created_at) if row.created_at else None,
             }
             for row in source_evidence
         ],
@@ -1005,7 +1006,7 @@ async def list_concept_audit(
     return [
         {
             "id": int(row.id), "operation": row.operation, "actor": row.actor,
-            "payload": row.payload or {}, "created_at": row.created_at.isoformat() if row.created_at else None,
+            "payload": row.payload or {}, "created_at": to_utc_iso(row.created_at) if row.created_at else None,
         }
         for row in rows
     ]

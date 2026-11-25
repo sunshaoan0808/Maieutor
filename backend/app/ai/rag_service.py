@@ -485,6 +485,9 @@ class RAGService:
         每个 chunk 只写一份向量；项目范围由 SQL 解析为资料 ID 后再过滤，
         因此资料加入或移出项目不需要重新嵌入。
         """
+        from app.services.rag_provider_consent import rag_embedding_user_allowed
+        if not rag_embedding_user_allowed(user_id):
+            return 0
         if not self._initialized or not content:
             return 0
         if self._embed_model is None:
@@ -586,6 +589,10 @@ class RAGService:
 
         项目范围需由调用方在 SQL 中解析成 ``material_ids``。
         """
+        from app.services.rag_provider_consent import rag_embedding_user_allowed
+        if not rag_embedding_user_allowed(user_id):
+            self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "该账号尚未启用外部 Embedding"}, user_id)
+            return []
         if not self._initialized:
             self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "RAG 服务未初始化，已回退到普通资料上下文"}, user_id)
             return []

@@ -1,4 +1,5 @@
 import { apiFetch } from './apiClient'
+import type { FocusEvidenceReport } from '../features/focus/focusStatsModel'
 import type { ApiSessionScope } from './sessionScope'
 
 export type StopReason = 'early_done' | 'interrupted' | 'distracted'
@@ -9,10 +10,13 @@ export interface PomodoroStartResponse {
   id: number
   chapter_id: number | null
   task_id: number | null
+  session_id?: number | null
   task_name: string | null
   started_at: string
   ended_at: string | null
   duration: number
+  planned_duration?: number | null
+  actual_duration?: number | null
   completed: boolean
   note: string | null
   coach_action_attempt_id?: string | null
@@ -87,6 +91,22 @@ export async function getRecentPomodoros(
   session?: ApiSessionScope,
 ): Promise<PomodoroStartResponse[]> {
   return await apiFetch<PomodoroStartResponse[]>(`${API_BASE}/recent?limit=${limit}`, {}, session)
+}
+
+/** Canonical per-session focus evidence for the learner's configured time zone.
+ * Used by the day/week/month study dashboard, not limited to locally cached sessions. */
+export async function getFocusStudyEvidence(days = 31): Promise<FocusEvidenceReport> {
+  return apiFetch<FocusEvidenceReport>('/api/profile/evidence?days=' + days)
+}
+
+/** Historical or all-time records; when first/last are omitted this reads
+ * available history, with a truncation warning if the server's safety cap hits. */
+export async function getFocusHistoryEvidence(first?: string, last?: string): Promise<FocusEvidenceReport> {
+  const params = new URLSearchParams()
+  if (first) params.set('first_date', first)
+  if (last) params.set('last_date', last)
+  const qs = params.toString()
+  return apiFetch<FocusEvidenceReport>('/api/profile/evidence/history' + (qs ? '?' + qs : ''))
 }
 
 export async function getTotalStats(): Promise<PomodoroStatsResponse> {

@@ -1,5 +1,5 @@
 import type { ConceptState, ConceptSummary, EvidenceCategory, LearningRecommendation } from '../../services/learnerModelApi'
-import type { MasteryMapData } from '../../services/learningApi'
+import type { ChapterMasteryProjection, MasteryMapData } from '../../services/learningApi'
 
 /*
  * View model for 掌握度. Mastery lives on a 0–100 scale; the UI speaks in five
@@ -11,7 +11,7 @@ export type Level = 0 | 1 | 2 | 3 | 4 | 5
 
 /** 0 = no evidence yet; 1–5 from shaky to solid. */
 export function levelOf(mastery: number | null | undefined, hasEvidence = true): Level {
-  if (!hasEvidence) return 0
+  if (!hasEvidence || mastery == null) return 0
   const v = Math.max(0, Math.min(100, Number(mastery ?? 0)))
   if (v >= 85) return 5
   if (v >= 70) return 4
@@ -90,14 +90,15 @@ export function overviewOf(concepts: ConceptSummary[]): Overview {
 export interface ChapterRow {
   id: number
   title: string
-  mastery: number
+  mastery: number | null
+  projection?: ChapterMasteryProjection
   level: Level
 }
 
 export interface MaterialMastery {
   id: number
   title: string
-  average: number
+  average: number | null
   chapters: ChapterRow[]
 }
 
@@ -105,8 +106,8 @@ export function chapterMatrix(data: MasteryMapData | null | undefined): Material
   return (data?.materials ?? []).map(m => ({
     id: m.material_id,
     title: m.material_title,
-    average: pct(m.average_mastery),
-    chapters: m.chapters.map(c => ({ id: c.chapter_id, title: c.chapter_title, mastery: pct(c.mastery_level), level: levelOf(c.mastery_level) })),
+    average: m.average_mastery == null ? null : pct(m.average_mastery),
+    chapters: m.chapters.map(c => ({ id: c.chapter_id, title: c.chapter_title, mastery: c.mastery_level == null ? null : pct(c.mastery_level), projection: c.mastery_projection, level: levelOf(c.mastery_level) })),
   }))
 }
 

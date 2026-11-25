@@ -18,6 +18,27 @@ services:
       timeout: 5s
       retries: 5
 
+  # Runs with elevated rights for the narrowly scoped volume ownership
+  # migration, then exits. The application itself always runs as UID 10001.
+  # Existing named volumes are chowned only when Compose applies this change.
+  backend-volume-init:
+    image: alpine:3.21
+    user: "0:0"
+    restart: "no"
+    volumes:
+      - runtime_data:/mnt/runtime
+      - uploads:/mnt/uploads
+      - chromadb:/mnt/chromadb
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        for path in /mnt/runtime /mnt/uploads /mnt/chromadb; do
+          test -d "$$path"
+          test ! -L "$$path"
+          chown -R 10001:10001 "$$path"
+        done
+
   backend:
     restart: unless-stopped
     logging:
@@ -32,6 +53,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      backend-volume-init:
+        condition: service_completed_successfully
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/study_assistant
       MNEMOX_DATA_DIR: /app/data
@@ -39,6 +62,11 @@ services:
       AI_KEY_ENCRYPTION_SECRET: ${AI_KEY_ENCRYPTION_SECRET:-}
       DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Explicit external Embedding user consent; empty defaults deny production egress.
+      RAG_EMBEDDING_ALLOWED_USER_IDS: ${RAG_EMBEDDING_ALLOWED_USER_IDS:-}
+      MEMORY_SEMANTIC_ALLOWED_USER_IDS: ${MEMORY_SEMANTIC_ALLOWED_USER_IDS:-}
+      RETRIEVAL_RERANK_ENABLED: ${RETRIEVAL_RERANK_ENABLED:-false}
+      RETRIEVAL_RERANK_ALLOWED_USER_IDS: ${RETRIEVAL_RERANK_ALLOWED_USER_IDS:-}
       CLAUDE_API_KEY: ${CLAUDE_API_KEY:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       CORS_ORIGINS: '["http://localhost"]'
@@ -50,6 +78,21 @@ services:
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
       USER_RATE_LIMIT_PER_MINUTE: ${USER_RATE_LIMIT_PER_MINUTE:-600}
       AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-10}
+      REGISTRATION_MODE: ${REGISTRATION_MODE:-open}
+      ADMIN_RESET_LINK_HOURS: ${ADMIN_RESET_LINK_HOURS:-24}
+      ADMIN_SETUP_LINK_DAYS: ${ADMIN_SETUP_LINK_DAYS:-7}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_TIMEOUT_SECONDS: ${SMTP_TIMEOUT_SECONDS:-15}
+      EMAIL_RESET_TOKEN_MINUTES: ${EMAIL_RESET_TOKEN_MINUTES:-30}
+      EMAIL_VERIFY_TOKEN_HOURS: ${EMAIL_VERIFY_TOKEN_HOURS:-48}
+      ACCOUNT_EXPORT_RETENTION_HOURS: ${ACCOUNT_EXPORT_RETENTION_HOURS:-24}
+      ACCOUNT_EXPORT_MAX_BYTES: ${ACCOUNT_EXPORT_MAX_BYTES:-524288000}
+      ACCOUNT_EXPORT_MAX_SECONDS: ${ACCOUNT_EXPORT_MAX_SECONDS:-300}
       COACH_INTERVENTION_EXPERIMENT_ENABLED: ${COACH_INTERVENTION_EXPERIMENT_ENABLED:-false}
       COACH_INTERVENTION_EXPERIMENT_ID: ${COACH_INTERVENTION_EXPERIMENT_ID:-coach_intervention_aa_v1}
       COACH_INTERVENTION_EXPERIMENT_SPLIT_PERCENT: ${COACH_INTERVENTION_EXPERIMENT_SPLIT_PERCENT:-50}
@@ -89,6 +132,14 @@ services:
       OUTBOX_ALERT_TERMINAL_FAILURE_THRESHOLD: ${OUTBOX_ALERT_TERMINAL_FAILURE_THRESHOLD:-1}
       OUTBOX_ALERT_STALE_PROCESSING_THRESHOLD: ${OUTBOX_ALERT_STALE_PROCESSING_THRESHOLD:-1}
       OUTBOX_OPS_TOKEN: ${OUTBOX_OPS_TOKEN:-}
+      EXTERNAL_CONNECTOR_INGEST_ENABLED: ${EXTERNAL_CONNECTOR_INGEST_ENABLED:-false}
+      EXTERNAL_CONNECTOR_WORKER_ENABLED: ${EXTERNAL_CONNECTOR_WORKER_ENABLED:-false}
+      EXTERNAL_CONNECTOR_USER_RATE_PER_MINUTE: ${EXTERNAL_CONNECTOR_USER_RATE_PER_MINUTE:-120}
+      EXTERNAL_CONNECTOR_WORKER_POLL_INTERVAL_SECONDS: ${EXTERNAL_CONNECTOR_WORKER_POLL_INTERVAL_SECONDS:-2}
+      EXTERNAL_CONNECTOR_WORKER_BATCH_SIZE: ${EXTERNAL_CONNECTOR_WORKER_BATCH_SIZE:-20}
+      EXTERNAL_CONNECTOR_WORKER_LEASE_SECONDS: ${EXTERNAL_CONNECTOR_WORKER_LEASE_SECONDS:-30}
+      EXTERNAL_CONNECTOR_WORKER_MAX_ATTEMPTS: ${EXTERNAL_CONNECTOR_WORKER_MAX_ATTEMPTS:-5}
+      EXTERNAL_CONNECTOR_WORKER_RETRY_BASE_SECONDS: ${EXTERNAL_CONNECTOR_WORKER_RETRY_BASE_SECONDS:-5}
       # The worker only evaluates users who explicitly enable proactive Coach.
       AGENT_RUNTIME_SCHEDULER_ENABLED: ${AGENT_RUNTIME_SCHEDULER_ENABLED:-true}
       AGENT_RUNTIME_POLL_INTERVAL_SECONDS: ${AGENT_RUNTIME_POLL_INTERVAL_SECONDS:-300}

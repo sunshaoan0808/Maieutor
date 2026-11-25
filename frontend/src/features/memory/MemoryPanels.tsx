@@ -4,7 +4,7 @@ import { Button, Dialog, Drawer, Field, Input, KeyValue, Skeleton, Slider, Texta
 import { correctMemory, listMemoryDeclarations, updateMemory, type MemoryItem } from '../../services/memoryApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { shortDate } from '../../lib/dates'
-import { categoryLabel, confidenceLabel, creatorLabel, evidenceLines, sourceLabel, STATE_META, stateOf, timeline } from './memoryModel'
+import { categoryLabel, confidenceLabel, creatorLabel, evidenceLines, readableMemoryValue, sourceLabel, STATE_META, stateOf, timeline } from './memoryModel'
 import s from './memory.module.css'
 
 const DECL_TONE: Record<string, string> = {
@@ -37,7 +37,7 @@ export function ProvenanceDrawer({ memory, onOpenChange }: { memory: MemoryItem 
     <Drawer open={memory != null} onOpenChange={onOpenChange} title="这条记忆从哪来" description="教练只会引用生效中的记忆。每一次提炼、确认和修正都记录在下面。" width={30}>
       {memory && (
         <>
-          <p className={s.fact}>{memory.memory_value}</p>
+          <p className={s.fact}>{readableMemoryValue(memory)}</p>
           <KeyValue
             className={s.kv}
             items={[
@@ -70,7 +70,7 @@ export function ProvenanceDrawer({ memory, onOpenChange }: { memory: MemoryItem 
                       <span>{d.observed_at ? shortDate(d.observed_at) : ''}</span>
                       <span>{sourceLabel(d.source_type)}</span>
                     </div>
-                    <p className={s.eventValue}>{d.value}</p>
+                    <p className={s.eventValue}>{readableMemoryValue({ category: memory.category, memory_key: memory.memory_key, memory_value: d.value })}</p>
                     {lines.length > 0 && (
                       <ul className={s.evidence}>
                         {lines.map((l, i) => (

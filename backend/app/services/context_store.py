@@ -10,6 +10,7 @@
 - L2：全文（按需加载）
 """
 from __future__ import annotations
+from app.utils.utc import utc_now_db
 
 import json
 import re
@@ -229,7 +230,7 @@ class KeywordContextStore:
                     UserMemory.user_id == user_id,
                     UserMemory.status == "active",
                     UserMemory.review_status == "confirmed",
-                    or_(UserMemory.expires_at.is_(None), UserMemory.expires_at > datetime.now()),
+                    or_(UserMemory.expires_at.is_(None), UserMemory.expires_at > utc_now_db()),
                 )
             )
             memory = result.scalar_one_or_none()
@@ -328,7 +329,7 @@ class KeywordContextStore:
             UserMemory.user_id == user_id,
             UserMemory.status == "active",
             UserMemory.review_status == "confirmed",
-            or_(UserMemory.expires_at.is_(None), UserMemory.expires_at > datetime.now()),
+            or_(UserMemory.expires_at.is_(None), UserMemory.expires_at > utc_now_db()),
         )
         if keyword:
             like = f"%{keyword}%"

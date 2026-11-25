@@ -1,49 +1,43 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, Plus, Search, Trash2, Zap } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import {
   Badge,
   Button,
-  Checkbox,
-  Confirm,
-  Dialog,
   Field,
-  IconButton,
   Input,
   Notice,
-  Popover,
   Select,
   SwitchField,
   toast,
 } from '../../../ui'
 import {
-  createProvider,
-  deleteProvider,
   getAllProviders,
   getRagSettings,
   getRoutingSettings,
   getSearchSettings,
   notifyAIProvidersUpdated,
-  probeProviderConnection,
-  probeProviderModels,
   reindexAllRagMaterials,
-  searchProviderModels,
-  setActiveProvider,
   setStoredWebSearchMode,
-  testProvider,
   testRagEmbedding,
   testSearchSettings,
-  updateProvider,
   updateRagSettings,
   updateRoutingSetting,
   updateSearchSettings,
-  type AIProtocol,
   type AIProvider,
   type SearchSettings,
-  type TestResult,
   type WebSearchMode,
 } from '../../../services/aiSettingsApi'
+import { AIIssuePanel } from '../../aiIssues/AIIssuePanel'
+import { captureApiSession } from '../../../services/sessionScope'
+import { modelFailureMessage, modelRequestError } from '../../../services/modelFailure'
 import { getApiErrorMessage } from '../../../services/apiClient'
+import { getCoachPrivacy, updateCoachPrivacy } from '../../../services/conversationApi'
+import { localeTag, tr } from '../../../i18n'
+import { getProviderModels, getSelectableChatProviders } from '../../coach/chatModelOptions'
+import { ModelConnection } from './ModelConnection'
+import { ToolRouterPanel } from './ToolRouterPanel'
+import a from './modelConnection.module.css'
 import { qk } from '../../../app/queryClient'
 import { Group, Row, Rows, settingsStyles as s } from '../SettingsDialog'
 
@@ -56,670 +50,194 @@ const WEB_MODES: Array<{ value: WebSearchMode; label: string }> = [
   { value: 'local_fallback', label: 'DuckDuckGo / Bing' },
 ]
 
-const PROTOCOL_OPTIONS: Array<{ value: AIProtocol; label: string; hint: string }> = [
-  { value: 'chat_completions', label: 'OpenAI Chat Completions', hint: '/v1/chat/completions · 兼容中转最常见' },
-  { value: 'responses', label: 'OpenAI Responses', hint: '/v1/responses · OpenAI 新协议' },
-  { value: 'messages', label: 'Anthropic Messages', hint: '/v1/messages · Claude 兼容' },
-  { value: 'gemini_generate_content', label: 'Gemini GenerateContent', hint: 'Google Gemini 原生协议' },
-]
+const NEW_CONNECTION = '@new'
+const routingKey = ['ai-settings', 'routing'] as const
 
-const protocolLabel = (protocol: AIProtocol) =>
-  PROTOCOL_OPTIONS.find(item => item.value === protocol)?.label ?? protocol
-
-const splitModels = (v: string) =>
-  Array.from(new Set(v.split(/[,，\s]+/).map(x => x.trim()).filter(Boolean)))
-
-function numOrNull(v: string): number | null {
-  const n = Number(v)
-  return v.trim() && Number.isFinite(n) && n > 0 ? n : null
-}
-
-function ModelTools({
-  id,
-  value,
-  onValueChange,
-  catalog,
-  recommended,
-  selected,
-  onSelectedChange,
-  open,
-  onOpenChange,
-  onSearch,
-  onTest,
-  preferredTestModel,
-  searching,
-  testing,
-}: {
-  id: string
-  value: string
-  onValueChange: (value: string) => void
-  catalog: string[]
-  recommended: string[]
-  selected: string[]
-  onSelectedChange: (models: string[]) => void
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onSearch: () => void | Promise<void>
-  onTest: (model: string) => void | Promise<void>
-  preferredTestModel?: string
-  searching: boolean
-  testing: boolean
-}) {
-  const selectedSet = new Set(selected)
-  const testOptions = useMemo(
-    () => Array.from(new Set([preferredTestModel, ...catalog, ...splitModels(value)].map(item => (item || '').trim()).filter(Boolean))),
-    [preferredTestModel, catalog, value],
-  )
-  const [testModel, setTestModel] = useState('')
-
-  useEffect(() => {
-    if (testModel && testOptions.includes(testModel)) return
-    const preferred = (preferredTestModel || '').trim()
-    setTestModel(preferred && testOptions.includes(preferred) ? preferred : (testOptions[0] || ''))
-  }, [preferredTestModel, testModel, testOptions])
-  const updateSelection = (next: string[]) => {
-    onSelectedChange(next)
-    onValueChange(next.join(', '))
-  }
-  const toggle = (model: string, checked: boolean) => {
-    const next = checked
-      ? catalog.filter(item => item === model || selectedSet.has(item))
-      : selected.filter(item => item !== model)
-    updateSelection(next)
-  }
-
-  return (
-    <div className={s.modelToolsRow}>
-      <Input
-        id={id}
-        value={value}
-        onChange={event => {
-          const nextValue = event.target.value
-          onValueChange(nextValue)
-          const typed = new Set(splitModels(nextValue))
-          onSelectedChange(catalog.filter(item => typed.has(item)))
-        }}
-      />
-      <Popover
-        open={open}
-        onOpenChange={onOpenChange}
-        align="end"
-        width={320}
-        trigger={
-          <Button size="sm" icon={<Search />} loading={searching} disabled={searching} onClick={() => void onSearch()}>
-            搜索模型
-          </Button>
-        }
-      >
-        <div className={s.modelCatalog}>
-          <div className={s.modelCatalogHead}>
-            <div>
-              <strong>可用模型</strong>
-              <span>{searching ? '正在获取…' : catalog.length ? `已选 ${selected.length} / ${catalog.length}` : '暂无结果'}</span>
-            </div>
-            {catalog.length > 0 && (
-              <div className={s.modelCatalogActions}>
-                <Button size="sm" variant="ghost" onClick={() => updateSelection([...catalog])}>全选</Button>
-                <Button size="sm" variant="ghost" onClick={() => updateSelection([])}>清空</Button>
-              </div>
-            )}
-          </div>
-          {catalog.length > 0 ? (
-            <>
-              <div className={s.modelCatalogList}>
-                {catalog.map(item => (
-                  <Checkbox
-                    key={item}
-                    checked={selectedSet.has(item)}
-                    onCheckedChange={checked => toggle(item, checked)}
-                    label={<span className={s.modelCatalogName}>{item}{recommended.includes(item) && <Badge>推荐</Badge>}</span>}
-                  />
-                ))}
-              </div>
-            </>
-          ) : (
-            <p className={s.modelCatalogEmpty}>{searching ? '正在向供应商查询模型列表…' : '没有返回可选模型，请检查 API Key 和 Base URL。'}</p>
-          )}
-        </div>
-      </Popover>
-      <div className={s.modelTestSelect}>
-        <Select
-          size="sm"
-          ariaLabel="选择要测试的模型"
-          value={testModel || undefined}
-          placeholder="选择测试模型"
-          onValueChange={setTestModel}
-          options={testOptions.map(item => ({ value: item, label: item }))}
-        />
-      </div>
-      <Button size="sm" icon={<Zap />} loading={testing} disabled={testing || !testModel} onClick={() => void onTest(testModel)}>
-        测试模型
-      </Button>
-    </div>
-  )
-}
-
-export function AISection() {
+export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
+  const connectionHeading = useRef<HTMLHeadingElement>(null)
   const qc = useQueryClient()
   const providers = useQuery({ queryKey: qk.providers, queryFn: getAllProviders })
-  const routing = useQuery({ queryKey: ['ai-settings', 'routing'], queryFn: getRoutingSettings })
-  const [openName, setOpenName] = useState<string | null>(null)
-  const [adding, setAdding] = useState(false)
+  const routing = useQuery({ queryKey: routingKey, queryFn: getRoutingSettings })
+  const [editing, setEditing] = useState<string | null>(null)
+  const [locked, setLocked] = useState(false)
+  const [savingRoute, setSavingRoute] = useState<string | null>(null)
+  const list = providers.data ?? []
+  const configured = getSelectableChatProviders(list).filter(p => !p.requires_key_confirmation)
+  const primary = configured.find(p => p.is_active && p.model)
+  const fallback = primary ?? configured[0] ?? list.find(p => p.is_active) ?? list[0]
+  const current = editing === NEW_CONNECTION ? undefined : list.find(p => p.provider_name === editing) ?? fallback
+  const chatRoute = routing.data?.find(r => r.scenario === 'chat_main')
+  const pinned = list.find(p => p.provider_name === chatRoute?.provider_name)
+  const routeOverride = chatRoute?.provider_name
+    ? [pinned?.display_name || chatRoute.provider_name, chatRoute.model || pinned?.model].filter(Boolean).join(' · ')
+    : chatRoute?.model || undefined
 
-  const refresh = async (detail?: Parameters<typeof notifyAIProvidersUpdated>[0]) => {
-    await qc.invalidateQueries({ queryKey: qk.providers })
-    notifyAIProvidersUpdated(detail)
+  function saved(provider: AIProvider) {
+    qc.setQueryData<AIProvider[]>(qk.providers, (previous = []) => {
+      const others = previous.map(p => p.provider_name === provider.provider_name ? provider
+        : provider.is_active && p.is_active ? { ...p, is_active: false } : p)
+      return others.some(p => p.provider_name === provider.provider_name) ? others : [...others, provider]
+    })
+    setEditing(provider.provider_name)
+    notifyAIProvidersUpdated({ providerName: provider.provider_name, model: provider.model, availableModels: provider.available_models })
+    void qc.invalidateQueries({ queryKey: qk.providers })
+    void qc.invalidateQueries({ queryKey: ['ai-issues', captureApiSession().userId] })
+  }
+  function deleted(name: string) {
+    qc.setQueryData<AIProvider[]>(qk.providers, (previous = []) => previous.filter(p => p.provider_name !== name))
+    setEditing(null)
+    notifyAIProvidersUpdated({ resetChatModel: true })
+    void qc.invalidateQueries({ queryKey: qk.providers })
+    void qc.invalidateQueries({ queryKey: routingKey })
+  }
+  async function setRoute(scenario: string, providerName?: string | null, model?: string | null) {
+    setSavingRoute(scenario)
+    try {
+      await updateRoutingSetting(scenario, providerName, model)
+      await qc.invalidateQueries({ queryKey: routingKey })
+      notifyAIProvidersUpdated()
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '保存失败'))
+    } finally {
+      setSavingRoute(null)
+    }
   }
 
-  const list = providers.data ?? []
-  const active = list.find(p => p.is_active)
-  const configured = list.filter(p => p.enabled && p.api_key_masked)
+  const issuePanel = <AIIssuePanel autoFocus={focusIssues} checkingDisabled={locked || !providers.data}
+    onCheckSettings={providerName => {
+      if (providerName && list.some(provider => provider.provider_name === providerName)) setEditing(providerName)
+      connectionHeading.current?.focus()
+    }} />
 
+  if (providers.isPending) return <div className={a.workspace}>{issuePanel}<div className={a.loading} role="status">正在读取模型配置…</div></div>
+  if (!providers.data) return <div className={a.workspace}>{issuePanel}<Notice tone="danger" title="没能读取模型配置" actions={
+    <Button size="sm" onClick={() => void providers.refetch()}>重试</Button>
+  }>{getApiErrorMessage(providers.error, '请确认本地服务已启动')}</Notice></div>
+
+  const connections = list.filter(p => p.api_key_masked)
+  const presets = list.filter(p => !p.api_key_masked)
+  const choices = (items: AIProvider[]) => items.map(p => ({
+    value: p.provider_name, label: p.display_name,
+    hint: !p.enabled ? tr('已停用') : p === primary ? tr('主用连接') : p.model || undefined,
+  }))
   return (
-    <>
-      {providers.isError && (
-        <Notice tone="danger" title="没能读取模型配置">
-          {getApiErrorMessage(providers.error, '请确认本地服务已启动')}
-        </Notice>
-      )}
-
-      <Group title="默认模型供应商" desc="场景没有单独指定时，教练会使用这里的供应商和它的默认模型。">
-        <Rows>
-          <Row label="默认供应商" hint={configured.length === 0 ? '还没有配置好的供应商。先在下面填入 API Key。' : undefined}>
-            <div style={{ width: 240 }}>
-              <Select
-                ariaLabel="默认供应商"
-                value={active?.provider_name}
-                placeholder="选择供应商"
-                onValueChange={async v => {
-                  try {
-                    await setActiveProvider(v)
-                    await refresh({ resetChatModel: false })
-                    toast.success('默认供应商已切换')
-                  } catch (e) {
-                    toast.error(getApiErrorMessage(e, '切换失败'))
-                  }
-                }}
-                options={list
-                  .filter(p => p.enabled || p.is_active)
-                  .map(p => ({ value: p.provider_name, label: p.display_name, hint: p.api_key_masked ? p.model : '未配置 Key', disabled: !p.api_key_masked && !p.is_active }))}
-              />
-            </div>
-          </Row>
-        </Rows>
-      </Group>
-
-      <Group title="供应商" desc="填入 API Key 并验证连接后，就能在对话里选择它的模型。">
-        <div className={s.providers}>
-          {list.map(p => (
-            <ProviderCard
-              key={p.provider_name}
-              provider={p}
-              open={openName === p.provider_name}
-              onToggle={() => setOpenName(n => (n === p.provider_name ? null : p.provider_name))}
-              onSaved={refresh}
-            />
-          ))}
-          <Button variant="ghost" icon={<Plus />} onClick={() => setAdding(true)} style={{ alignSelf: 'flex-start' }}>
-            添加自定义供应商（OpenAI 兼容等）
-          </Button>
+    <div className={a.workspace}>
+      {issuePanel}
+      <div className={a.connectionHead}>
+        <h3 tabIndex={-1} ref={connectionHeading}>模型连接</h3>
+        <div className={a.picker}>
+          <Select ariaLabel="模型连接" size="sm" disabled={locked} value={current?.provider_name ?? NEW_CONNECTION} onValueChange={setEditing}
+            groups={[
+              ...(connections.length ? [{ label: '已保存的连接', options: choices(connections) }] : []),
+              ...(presets.length ? [{ label: '待配置的连接', options: choices(presets) }] : []),
+              ...(!current ? [{ label: '自定义', options: [{ value: NEW_CONNECTION, label: '新连接' }] }] : []),
+            ]} />
+          {current && <Button size="sm" variant="ghost" icon={<Plus />} disabled={locked} onClick={() => setEditing(NEW_CONNECTION)}>新建</Button>}
         </div>
-      </Group>
-
-      <Group title="按场景指定模型" desc="比如用便宜的模型做错题检测，用更强的模型做主对话。留空则跟随默认供应商。">
-        <Rows>
-          <div className={s.routing}>
+      </div>
+      <ModelConnection key={current?.provider_name ?? NEW_CONNECTION} provider={current} primary={primary}
+        locked={locked} onLock={setLocked} onSaved={saved} onDeleted={deleted} routeOverride={routeOverride}>
+        <Group title="按场景指定模型" desc="各场景默认跟随主用模型，可为个别任务单独指定。">
+          {routing.isError && <Notice tone="warning" actions={<Button size="sm" onClick={() => void routing.refetch()}>重试</Button>}>未能读取场景路由</Notice>}
+          <Rows>
             {(routing.data ?? []).map(r => {
               const prov = list.find(p => p.provider_name === r.provider_name)
-              const models = prov ? Array.from(new Set([prov.model, ...(prov.available_models ?? [])].filter(Boolean))) : []
+              const models = [...new Set([...(prov ? getProviderModels(prov) : []), ...(r.model ? [r.model] : [])])]
+              const options = r.provider_name && !configured.some(p => p.provider_name === r.provider_name)
+                ? [{ value: r.provider_name, label: prov?.display_name || r.provider_name, disabled: true }] : []
               return (
                 <div key={r.scenario} className={s.routeRow}>
                   <span className={s.routeLabel}>{r.label}</span>
-                  <Select
-                    size="sm"
-                    ariaLabel={`${r.label}使用的供应商`}
+                  <Select size="sm" ariaLabel={`${r.label}使用的供应商`} disabled={savingRoute !== null}
                     value={r.provider_name ?? '__active__'}
-                    onValueChange={async v => {
-                      try {
-                        await updateRoutingSetting(r.scenario, v === '__active__' ? null : v, null)
-                        await qc.invalidateQueries({ queryKey: ['ai-settings', 'routing'] })
-                      } catch (e) {
-                        toast.error(getApiErrorMessage(e, '保存失败'))
-                      }
-                    }}
-                    options={[{ value: '__active__', label: '跟随默认供应商' }, ...configured.map(p => ({ value: p.provider_name, label: p.display_name }))]}
-                  />
-                  <Select
-                    size="sm"
-                    ariaLabel={`${r.label}使用的模型`}
-                    disabled={!r.provider_name}
+                    onValueChange={value => void setRoute(r.scenario, value === '__active__' ? null : value, null)}
+                    options={[{ value: '__active__', label: '跟随主用模型' }, ...options, ...configured.map(p => ({ value: p.provider_name, label: p.display_name }))]} />
+                  <Select size="sm" ariaLabel={`${r.label}使用的模型`} disabled={(!r.provider_name && !r.model) || savingRoute !== null}
                     value={r.model ?? '__provider_default__'}
-                    onValueChange={async v => {
-                      try {
-                        await updateRoutingSetting(r.scenario, r.provider_name, v === '__provider_default__' ? null : v)
-                        await qc.invalidateQueries({ queryKey: ['ai-settings', 'routing'] })
-                      } catch (e) {
-                        toast.error(getApiErrorMessage(e, '保存失败'))
-                      }
-                    }}
-                    options={[{ value: '__provider_default__', label: '供应商默认模型' }, ...models.map(m => ({ value: m, label: m }))]}
-                  />
+                    onValueChange={value => void setRoute(r.scenario, r.provider_name, value === '__provider_default__' ? null : value)}
+                    options={[{ value: '__provider_default__', label: r.provider_name ? tr('连接默认模型') : tr('跟随主用模型') }, ...models.map(m => ({ value: m, label: m }))]} />
                 </div>
               )
             })}
-          </div>
-        </Rows>
-      </Group>
-
-      <WebSearchGroup />
-      <RagGroup />
-
-      <AddProviderDialog open={adding} onOpenChange={setAdding} onCreated={async p => { await refresh({ providerName: p.provider_name, model: p.model, availableModels: p.available_models }); setOpenName(p.provider_name) }} />
-    </>
-  )
-}
-
-/* ---------------------------------------------------------------------------
-   Provider card
---------------------------------------------------------------------------- */
-function ProviderCard({
-  provider,
-  open,
-  onToggle,
-  onSaved,
-}: {
-  provider: AIProvider
-  open: boolean
-  onToggle: () => void
-  onSaved: (detail?: Parameters<typeof notifyAIProvidersUpdated>[0]) => Promise<void>
-}) {
-  const [apiKey, setApiKey] = useState('')
-  const [clearKey, setClearKey] = useState(false)
-  const [apiProtocol, setApiProtocol] = useState<AIProtocol>(provider.api_protocol)
-  const [baseUrl, setBaseUrl] = useState(provider.base_url)
-  const [model, setModel] = useState(provider.model)
-  const [models, setModels] = useState((provider.available_models ?? []).join(', '))
-  const [ctxTokens, setCtxTokens] = useState(provider.max_context_tokens ? String(provider.max_context_tokens) : '')
-  const [outTokens, setOutTokens] = useState(provider.max_output_tokens ? String(provider.max_output_tokens) : '')
-  const [inPrice, setInPrice] = useState(provider.input_price_per_million != null ? String(provider.input_price_per_million) : '')
-  const [outPrice, setOutPrice] = useState(provider.output_price_per_million != null ? String(provider.output_price_per_million) : '')
-  const [busy, setBusy] = useState<'save' | 'test' | 'search' | 'toggle' | null>(null)
-  const [result, setResult] = useState<TestResult | null>(null)
-  const [deleting, setDeleting] = useState(false)
-  const [catalogOpen, setCatalogOpen] = useState(false)
-  const [catalog, setCatalog] = useState<string[]>([])
-  const [recommendedCatalog, setRecommendedCatalog] = useState<string[]>([])
-  const [selectedCatalog, setSelectedCatalog] = useState<string[]>(provider.available_models ?? [])
-
-  useEffect(() => {
-    setApiProtocol(provider.api_protocol)
-    setBaseUrl(provider.base_url)
-    setModel(provider.model)
-    setModels((provider.available_models ?? []).join(', '))
-    setSelectedCatalog(provider.available_models ?? [])
-  }, [provider.api_protocol, provider.base_url, provider.model, provider.available_models])
-
-  const keyPayload = () => (clearKey ? { api_key: '' } : apiKey.trim() ? { api_key: apiKey.trim() } : {})
-
-  const save = async () => {
-    setBusy('save')
-    try {
-      const available = splitModels(models)
-      const saved = await updateProvider(provider.provider_name, {
-        ...keyPayload(),
-        api_protocol: apiProtocol,
-        base_url: baseUrl.trim(),
-        model: model.trim(),
-        available_models: available,
-        max_context_tokens: numOrNull(ctxTokens),
-        max_output_tokens: numOrNull(outTokens),
-        input_price_per_million: inPrice.trim() ? Number(inPrice) : null,
-        output_price_per_million: outPrice.trim() ? Number(outPrice) : null,
-      })
-      setApiKey('')
-      setClearKey(false)
-      await onSaved({ providerName: saved.provider_name, model: saved.model, availableModels: saved.available_models })
-      toast.success(`${provider.display_name} 已保存`)
-    } catch (e) {
-      toast.error(getApiErrorMessage(e, '保存失败'))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const test = async (targetModel: string) => {
-    setBusy('test')
-    setResult(null)
-    try {
-      const r = await testProvider(provider.provider_name, { ...keyPayload(), api_protocol: apiProtocol, base_url: baseUrl.trim() || undefined, model: targetModel || undefined })
-      setResult(r)
-    } catch (e) {
-      setResult({ success: false, message: getApiErrorMessage(e, '连接失败') })
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const search = async () => {
-    setBusy('search')
-    setResult(null)
-    try {
-      const r = await searchProviderModels(provider.provider_name, { ...keyPayload(), api_protocol: apiProtocol, base_url: baseUrl.trim() || undefined, model_hint: model.trim() || undefined })
-      const found = Array.from(new Set(r.models.map(item => item.trim()).filter(Boolean)))
-      const current = new Set(splitModels(models))
-      setCatalog(found)
-      setRecommendedCatalog(r.recommended_models ?? [])
-      setSelectedCatalog(found.filter(item => current.has(item)))
-      setCatalogOpen(true)
-      toast.success(`找到 ${found.length} 个模型`, { description: '请选择需要加入可选模型的项目，也可以使用“全选”。' })
-    } catch (e) {
-      setCatalogOpen(false)
-      toast.error(getApiErrorMessage(e, '搜索模型失败'))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const toggleEnabled = async (enabled: boolean) => {
-    setBusy('toggle')
-    try {
-      await updateProvider(provider.provider_name, { enabled })
-      await onSaved({ resetChatModel: !enabled })
-    } catch (e) {
-      toast.error(getApiErrorMessage(e, '操作失败'))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const configured = Boolean(provider.api_key_masked)
-  return (
-    <div className={s.provider} data-open={open || undefined}>
-      <div className={s.providerHead}>
-        <button type="button" className={s.providerToggle} onClick={onToggle} aria-expanded={open}>
-          <span className={s.providerDot} data-on={(configured && provider.enabled) || undefined} aria-hidden />
-          <span className={s.providerName}>
-            <strong>{provider.display_name}</strong>
-            <span>{configured ? `${protocolLabel(provider.api_protocol)} · ${provider.model || '未设置默认模型'} · Key ${provider.api_key_masked}` : `${protocolLabel(provider.api_protocol)} · 未配置 API Key`}</span>
-          </span>
-          {provider.is_active && <Badge tone="ink">默认</Badge>}
-          {configured && !provider.enabled && <Badge>已停用</Badge>}
-          <ChevronDown className={s.providerChevron} aria-hidden />
-        </button>
-        <IconButton label={`删除 ${provider.display_name}`} size="sm" noTooltip onClick={() => setDeleting(true)}>
-          <Trash2 />
-        </IconButton>
-      </div>
-      {open && (
-        <div className={s.providerBody}>
-          <SwitchField label="启用" description="停用后不会出现在对话的模型列表里，已保存的配置保留。" checked={provider.enabled} disabled={busy === 'toggle'} onCheckedChange={v => void toggleEnabled(v)} />
-          <Field
-            label="API Key"
-            htmlFor={`key-${provider.provider_name}`}
-            hint={configured ? `已保存：${provider.api_key_masked}。留空表示不修改。` : 'API Key 加密保存。'}
-            aside={
-              configured && (
-                <Button size="sm" variant={clearKey ? 'soft' : 'ghost'} icon={<Trash2 />} onClick={() => setClearKey(v => !v)}>
-                  {clearKey ? '保存时清除 Key' : '清除 Key'}
-                </Button>
-              )
-            }
-          >
-            <Input id={`key-${provider.provider_name}`} type="password" autoComplete="off" value={apiKey} disabled={clearKey} placeholder={configured ? '••••••••' : 'sk-…'} onChange={e => setApiKey(e.target.value)} />
-          </Field>
-          <Field label="API 协议">
-            <div className={s.halfControl}>
-              <Select
-                ariaLabel={`${provider.display_name} API 协议`}
-                value={apiProtocol}
-                onValueChange={value => setApiProtocol(value as AIProtocol)}
-                options={PROTOCOL_OPTIONS}
-              />
-            </div>
-          </Field>
-          <Field label="Base URL" htmlFor={`url-${provider.provider_name}`}>
-            <Input id={`url-${provider.provider_name}`} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} />
-          </Field>
-          <Field label="默认模型" htmlFor={`model-${provider.provider_name}`}>
-            <div className={s.halfControl}>
-              <Input id={`model-${provider.provider_name}`} value={model} onChange={e => setModel(e.target.value)} />
-            </div>
-          </Field>
-          <Field label="可选模型" hint="可手动输入；搜索只展示结果，勾选后才加入，可一键全选/清空" htmlFor={`models-${provider.provider_name}`}>
-            <ModelTools
-              id={`models-${provider.provider_name}`}
-              value={models}
-              onValueChange={setModels}
-              catalog={catalog}
-              recommended={recommendedCatalog}
-              selected={selectedCatalog}
-              onSelectedChange={setSelectedCatalog}
-              open={catalogOpen}
-              onOpenChange={setCatalogOpen}
-              onSearch={search}
-              onTest={test}
-              preferredTestModel={model}
-              searching={busy === 'search'}
-              testing={busy === 'test'}
-            />
-          </Field>
-          <div className={s.grid2}>
-            <Field label="上下文上限（tokens）" optional htmlFor={`ctx-${provider.provider_name}`}>
-              <Input id={`ctx-${provider.provider_name}`} inputMode="numeric" placeholder="32000" value={ctxTokens} onChange={e => setCtxTokens(e.target.value)} />
-            </Field>
-            <Field label="输出上限（tokens）" optional htmlFor={`out-${provider.provider_name}`}>
-              <Input id={`out-${provider.provider_name}`} inputMode="numeric" placeholder="自动（推理模型 16000）" value={outTokens} onChange={e => setOutTokens(e.target.value)} />
-            </Field>
-            <Field label="输入价格（美元 / 百万 tokens）" optional htmlFor={`inp-${provider.provider_name}`}>
-              <Input id={`inp-${provider.provider_name}`} inputMode="decimal" value={inPrice} onChange={e => setInPrice(e.target.value)} />
-            </Field>
-            <Field label="输出价格（美元 / 百万 tokens）" optional htmlFor={`outp-${provider.provider_name}`}>
-              <Input id={`outp-${provider.provider_name}`} inputMode="decimal" value={outPrice} onChange={e => setOutPrice(e.target.value)} />
-            </Field>
-          </div>
-          {result && (
-            <Notice tone={result.success ? 'success' : 'danger'} title={result.success ? '连接正常' : '连接失败'} className={s.testResult} role="status">
-              {result.message}
-              {result.model ? ` · 模型 ${result.model}` : ''}
-            </Notice>
-          )}
-          <div className={s.actions}>
-            <Button variant="primary" loading={busy === 'save'} onClick={() => void save()}>
-              保存
-            </Button>
-            <span style={{ flex: 1 }} />
-            <Button variant="danger" icon={<Trash2 />} onClick={() => setDeleting(true)}>
-              删除供应商
-            </Button>
-          </div>
-        </div>
-      )}
-      <Confirm
-        open={deleting}
-        onOpenChange={setDeleting}
-        tone="danger"
-        title={`删除 ${provider.display_name}？`}
-        description="保存的 Key 和模型列表会被删除，使用它的场景会改为跟随默认供应商。"
-        confirmLabel="删除"
-        onConfirm={async () => {
-          try {
-            await deleteProvider(provider.provider_name)
-            await onSaved({ resetChatModel: true })
-            toast.success('已删除')
-          } catch (e) {
-            toast.error(getApiErrorMessage(e, '删除失败'))
-            throw e
-          }
-        }}
-      />
+          </Rows>
+        </Group>
+        <CoachToolPrivacyGroup />
+        <WebSearchGroup />
+        <RagGroup />
+      </ModelConnection>
+      <ToolRouterPanel providers={configured} />
     </div>
   )
 }
 
 /* ---------------------------------------------------------------------------
-   Add provider
+   Coach recall and bounded tools
 --------------------------------------------------------------------------- */
-function AddProviderDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (v: boolean) => void; onCreated: (p: AIProvider) => void | Promise<void> }) {
-  const [form, setForm] = useState<{ display_name: string; api_protocol: AIProtocol; provider_name: string; api_key: string; base_url: string; model: string; models: string }>({ display_name: '', api_protocol: 'chat_completions', provider_name: '', api_key: '', base_url: '', model: '', models: '' })
-  const [busy, setBusy] = useState<'add' | 'search' | 'test' | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [testResult, setTestResult] = useState<TestResult | null>(null)
-  const [catalogOpen, setCatalogOpen] = useState(false)
-  const [catalog, setCatalog] = useState<string[]>([])
-  const [recommendedCatalog, setRecommendedCatalog] = useState<string[]>([])
-  const [selectedCatalog, setSelectedCatalog] = useState<string[]>([])
-  const placeholder = form.api_protocol === 'messages'
-    ? 'https://api.anthropic.com'
-    : form.api_protocol === 'gemini_generate_content'
-      ? 'https://generativelanguage.googleapis.com'
-      : 'https://api.example.com/v1'
-  const submit = async () => {
-    if (!form.display_name.trim()) {
-      setError('请输入供应商显示名称')
+function CoachToolPrivacyGroup() {
+  const english = localeTag() === 'en-US'
+  const client = useQueryClient()
+  const query = useQuery({ queryKey: ['coach', 'privacy'], queryFn: getCoachPrivacy })
+  const [enabled, setEnabled] = useState(true)
+  const [rounds, setRounds] = useState('30')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!query.data) return
+    setEnabled(query.data.cross_conversation_enabled)
+    setRounds(String(query.data.max_tool_rounds))
+  }, [query.data])
+
+  const save = async (nextEnabled = enabled, nextRounds = rounds) => {
+    const count = Number(nextRounds)
+    if (!Number.isInteger(count) || count < 1 || count > 30) {
+      toast.warning(english ? 'Tool rounds must be between 1 and 30' : '工具轮数需为 1–30 的整数')
       return
     }
-    setBusy('add')
-    setError(null)
+    setBusy(true)
     try {
-      const p = await createProvider({
-        display_name: form.display_name.trim(),
-        api_protocol: form.api_protocol,
-        provider_name: form.provider_name.trim() || undefined,
-        api_key: form.api_key.trim() || undefined,
-        base_url: form.base_url.trim() || undefined,
-        model: form.model.trim() || undefined,
-        available_models: splitModels(form.models),
-      })
-      toast.success(`已添加 ${p.display_name}`)
-      onOpenChange(false)
-      setForm({ display_name: '', api_protocol: 'chat_completions', provider_name: '', api_key: '', base_url: '', model: '', models: '' })
-      setCatalog([])
-      setRecommendedCatalog([])
-      setSelectedCatalog([])
-      setTestResult(null)
-      await onCreated(p)
-    } catch (e) {
-      setError(getApiErrorMessage(e, '添加失败'))
+      await updateCoachPrivacy({ cross_conversation_enabled: nextEnabled, max_tool_rounds: count })
+      await client.invalidateQueries({ queryKey: ['coach', 'privacy'] })
+      toast.success(english ? 'Coach preferences saved' : '教练设置已保存')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, english ? 'Failed to save' : '保存失败'))
     } finally {
-      setBusy(null)
-    }
-  }
-  const searchModels = async () => {
-    setBusy('search')
-    setError(null)
-    setTestResult(null)
-    try {
-      const result = await probeProviderModels({
-        api_protocol: form.api_protocol,
-        api_key: form.api_key.trim() || undefined,
-        base_url: form.base_url.trim() || undefined,
-        model: form.model.trim() || undefined,
-      })
-      const found = Array.from(new Set(result.models.map(item => item.trim()).filter(Boolean)))
-      const current = new Set(splitModels(form.models))
-      setCatalog(found)
-      setRecommendedCatalog(result.recommended_models ?? [])
-      setSelectedCatalog(found.filter(item => current.has(item)))
-      setCatalogOpen(true)
-      toast.success(`找到 ${found.length} 个模型`, { description: '请选择需要加入可选模型的项目，也可以使用“全选”。' })
-    } catch (e) {
-      setCatalogOpen(false)
-      setError(getApiErrorMessage(e, '搜索模型失败'))
-    } finally {
-      setBusy(null)
-    }
-  }
-  const testModel = async (targetModel: string) => {
-    setBusy('test')
-    setError(null)
-    setTestResult(null)
-    try {
-      const result = await probeProviderConnection({
-        api_protocol: form.api_protocol,
-        api_key: form.api_key.trim() || undefined,
-        base_url: form.base_url.trim() || undefined,
-        model: targetModel || undefined,
-      })
-      setTestResult(result)
-    } catch (e) {
-      setTestResult({ success: false, message: getApiErrorMessage(e, '连接失败') })
-    } finally {
-      setBusy(null)
+      setBusy(false)
     }
   }
   return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      width={42}
-      title="添加自定义供应商"
-      description="供应商名称和 API 协议相互独立；按服务实际支持的协议选择 Chat Completions、Responses、Messages 或 Gemini。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
-          <Button variant="primary" loading={busy === 'add'} disabled={busy != null && busy !== 'add'} onClick={() => void submit()}>
-            添加
-          </Button>
-        </>
-      }
+    <Group
+      title={english ? 'Coach memory and tools' : '教练记忆与工具'}
+      desc={english
+        ? 'Control cross-chat recall and tool steps. Context is summarized near 80% usage; your source messages remain saved.'
+        : '控制跨对话引用和工具查询轮数。上下文使用到约 80% 会整理较早内容，原始聊天记录仍保留。'}
     >
-      <div className={s.stack}>
-        <div className={s.grid2}>
-          <Field label="显示名称" htmlFor="np-name" error={error && !form.display_name.trim() ? error : undefined}>
-            <Input id="np-name" autoFocus value={form.display_name} onChange={e => setForm({ ...form, display_name: e.target.value })} placeholder="例如：我的中转" />
-          </Field>
-          <Field label="API 协议">
-            <Select
-              ariaLabel="API 协议"
-              value={form.api_protocol}
-              onValueChange={v => setForm({ ...form, api_protocol: v as AIProtocol })}
-              options={PROTOCOL_OPTIONS}
-            />
-          </Field>
-        </div>
-        <Field label="API Key" htmlFor="np-key" optional>
-          <Input id="np-key" type="password" autoComplete="off" value={form.api_key} onChange={e => setForm({ ...form, api_key: e.target.value })} />
-        </Field>
-        <Field label="Base URL" htmlFor="np-url" optional>
-          <Input id="np-url" value={form.base_url} placeholder={placeholder} onChange={e => setForm({ ...form, base_url: e.target.value })} />
-        </Field>
-        <div className={s.grid2}>
-          <Field label="默认模型" htmlFor="np-model" optional>
-            <Input id="np-model" value={form.model} onChange={e => setForm({ ...form, model: e.target.value })} />
-          </Field>
-          <Field label="标识" htmlFor="np-id" optional hint="不填会自动生成">
-            <Input id="np-id" value={form.provider_name} onChange={e => setForm({ ...form, provider_name: e.target.value })} />
-          </Field>
-        </div>
-        <Field label="可选模型" htmlFor="np-models" optional hint="可手动输入；搜索只展示结果，勾选后才加入，可一键全选/清空">
-          <ModelTools
-            id="np-models"
-            value={form.models}
-            onValueChange={value => setForm(current => ({ ...current, models: value }))}
-            catalog={catalog}
-            recommended={recommendedCatalog}
-            selected={selectedCatalog}
-            onSelectedChange={setSelectedCatalog}
-            open={catalogOpen}
-            onOpenChange={setCatalogOpen}
-            onSearch={searchModels}
-            onTest={testModel}
-            preferredTestModel={form.model}
-            searching={busy === 'search'}
-            testing={busy === 'test'}
-          />
-        </Field>
-        {testResult && (
-          <Notice tone={testResult.success ? 'success' : 'danger'} title={testResult.success ? '模型连接正常' : '模型连接失败'} role="status">
-            {testResult.message}
-            {testResult.model ? ` · 模型 ${testResult.model}` : ''}
-          </Notice>
-        )}
-        {error && form.display_name.trim() && <Notice tone="danger">{error}</Notice>}
-      </div>
-    </Dialog>
+      <Rows>
+        <SwitchField
+          label={english ? 'Let the coach refer to my other conversations' : '允许教练参考我的其他对话'}
+          description={english ? 'On by default. Disable to limit reads to this conversation.' : '默认开启。关闭后，跨对话搜索和原文读取都会被服务端限制。'}
+          checked={enabled}
+          disabled={busy || query.isLoading}
+          onCheckedChange={v => { setEnabled(v); void save(v, rounds) }}
+        />
+        <Row label={english ? 'Maximum tool rounds' : '单轮最多工具查询次数'}
+          hint={english ? '1–30 rounds, default 30. Final response is tool-free.' : '1–30，默认 30。触达上限后直接回答，不再调用工具。'}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Input inputMode="numeric" value={rounds} onChange={e => setRounds(e.target.value)}
+              aria-label={english ? 'Tool rounds' : '工具查询轮数'} style={{ width: 100 }} />
+            <Button variant="ghost" size="sm" loading={busy} onClick={() => void save()}>
+              {english ? 'Save' : '保存'}
+            </Button>
+          </div>
+        </Row>
+        <Row label={english ? 'Default context budget' : '上下文默认上限'}
+          hint={english ? '258,000 tokens, capped by actual model limit' : '258,000 tokens，模型有更低硬上限时自动降至模型上限。'}>
+          <span>258k</span>
+        </Row>
+        <Row label={english ? 'Default output ceiling' : '输出默认上限'}
+          hint={english ? '128,000 token ceiling, not a target; capped by remaining room' : '128,000 tokens 是上限而非目标长度，受模型能力和剩余窗口限制。'}>
+          <span>128k</span>
+        </Row>
+      </Rows>
+    </Group>
   )
 }
 
@@ -754,9 +272,9 @@ function WebSearchGroup() {
     setBusy('test')
     try {
       const r = await testSearchSettings({ tavily_api_key: draft.tavily_api_key?.trim() || undefined })
-      setTestMsg({ ok: r.success, text: `${r.message}（${r.provider} · ${r.result_count} 条结果）` })
+      setTestMsg({ ok: r.success, text: r.success ? tr('连接测试通过。') : modelFailureMessage(r.code, r.message, r.upstream_status) })
     } catch (e) {
-      setTestMsg({ ok: false, text: getApiErrorMessage(e, '测试失败') })
+      setTestMsg({ ok: false, text: modelRequestError(e) })
     } finally {
       setBusy(null)
     }
@@ -770,7 +288,7 @@ function WebSearchGroup() {
           </div>
         </div>
         <Row label="默认方式">
-          <div style={{ width: 280 }}>
+          <div className={a.searchMode}>
             <Select ariaLabel="默认联网方式" value={cur.default_mode} onValueChange={v => set({ default_mode: v as WebSearchMode })} options={WEB_MODES} />
           </div>
         </Row>
@@ -835,14 +353,15 @@ function RagGroup() {
         toast.success(r.message || '检索设置已保存', r.requires_reindex ? { description: '嵌入模型变了，建议重建索引。' } : undefined)
       } else if (kind === 'test') {
         const r = await testRagEmbedding()
-        ;(r.success ? toast.success : toast.error)(r.message)
+        if (r.success) toast.success(tr('连接测试通过。'))
+        else toast.error(modelFailureMessage(r.code, r.message, r.upstream_status))
       } else {
         const r = await reindexAllRagMaterials()
         toast.success(r.message || `已重建 ${r.materials_indexed} 份资料的索引`)
       }
       await qc.invalidateQueries({ queryKey: ['rag', 'settings'] })
     } catch (e) {
-      toast.error(getApiErrorMessage(e, '操作失败'))
+      toast.error(kind === 'test' ? modelRequestError(e) : getApiErrorMessage(e, '操作失败'))
     } finally {
       setBusy(null)
     }

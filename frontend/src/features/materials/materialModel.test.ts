@@ -142,3 +142,23 @@ describe('stripLeadingTitle', () => {
     expect(stripLeadingTitle('# 第一章\n正文', '线性代数讲义')).toBe('# 第一章\n正文')
   })
 })
+
+
+describe('LP4 backend/frontend outline parity', () => {
+  it('detects all thirty chapter titles in a long Markdown source', () => {
+    const chapters = Array.from({ length: 30 }, (_, i) => 'Chapter ' + (i + 1))
+    const source = '# Book title\n' + chapters.map(title =>
+      '## ' + title + '\n' + 'lesson body '.repeat(350)
+    ).join('\n')
+    const detected = outlineOf(source)
+      .filter(entry => entry.level === 2)
+      .map(entry => entry.text)
+    expect(detected).toEqual(chapters)
+  })
+  it('recognizes Chinese part headings consistently', () => {
+    const source = '第一部分 导论\n内容\n第二部分 理论\n内容\n第三部分 实践'
+    expect(outlineOf(source).map(item => item.text)).toEqual(
+      ['第一部分 导论', '第二部分 理论', '第三部分 实践'],
+    )
+  })
+})

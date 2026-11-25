@@ -1,0 +1,192 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { RoadmapPage, findRoadmapNode } from './RoadmapPage'
+import type { LearningRoadmap, RoadmapNode } from '../../services/learningRoadmapApi'
+
+vi.mock('../../app/shell/shellStore', () => ({ usePageChrome: () => undefined }))
+
+const aiNode: RoadmapNode = {
+  key: 'tool-calling', title: 'Tool Calling / Schema 校验',
+  status: 'needs_diagnosis', status_label: '待诊断', required: true,
+  why: '模型选择工具不等于应用授权执行工具',
+  status_reason: '没有足够个人证据，待诊断不代表不会。',
+  assessment_criteria: '**L3**：独立写最小 Tool Calling 循环与权限测试',
+  action: { label: '去做诊断', path: '/' },
+  suggested_prerequisites: ['llm-api'], confirmed_prerequisites: [],
+  blocked: false, dependency_warning: false, review_due: false,
+  concept_ids: [],
+  dimensions: {
+    design: { label: '需求与设计', direct_count: 0 },
+    principle: { label: '原理解释', direct_count: 0 },
+    code_reading: { label: '读代码', direct_count: 0 },
+    debugging: { label: '排错与验证', direct_count: 0 },
+    independent_implementation: { label: '独立实现', direct_count: 0 },
+  },
+  evidence: [], evidence_counts: { direct: 0, indirect_or_manual: 0, independent_high_confidence: 0 },
+  task_count: 0,
+}
+const englishNode: RoadmapNode = {
+  ...aiNode, key: 'english-grammar', title: '基础句型与语法',
+  why: '建立可复用的造句结构',
+}
+
+const common = {
+  read_only: true as const,
+  template_version: '2026-11-14-v1',
+  generated_at: '2026-11-14T00:00:00Z',
+  goal: null,
+  goal_options: [
+    { id: 3, title: 'AI 应用开发', direction_key: 'ai_application' },
+    { id: 4, title: '英语听说', direction_key: 'english' },
+  ],
+  limitations: ['目标标题不是掌握度证据'],
+}
+
+const ai: LearningRoadmap = {
+  ...common,
+  direction: {
+    key: 'ai_application', title: 'AI 应用开发 / Agent / RAG',
+    kind: 'curated_pilot', is_preview: true, reason: '只读候选，无自动任务',
+  },
+  stages: [{key:'agent',title:'Agent Runtime',objective:'做工具调用',exit_criteria:'有独立测试',
+    status:'needs_diagnosis',nodes:[aiNode]}],
+  summary: { required_total:1,mastered:0,with_direct_evidence:0,
+    current_stage_key:'agent',next_node_key:'tool-calling',
+    mastered_definition:'2 日独立证据',progress_denominator:'必修节点'},
+}
+const en: LearningRoadmap = {
+  ...ai,
+  direction: {key:'english',title:'英语学习与表达',kind:'curated_pilot',
+    is_preview:true,reason:'只读候选'},
+  stages: [{key:'english-core',title:'理解与表达',objective:'读写句型',exit_criteria:'独立造句',
+    status:'needs_diagnosis',nodes:[englishNode]}],
+  summary: {...ai.summary,current_stage_key:'english-core',next_node_key:'english-grammar'},
+}
+const proven: LearningRoadmap = {
+  ...ai,
+  stages: [{...ai.stages[0], nodes: [{...aiNode,status:'mastered',
+    status_label:'已掌握',status_reason:'有独立复测证据',
+    review_due:true,
+    evidence_counts:{ direct:2, indirect_or_manual:0, independent_high_confidence:2 },
+    evidence:[{
+      id:1,category:'direct',kind:'application',dimension:'debugging',
+      score:0.95,reliability:0.96,source_type:'practice_event',
+      source_id:'301',source_event_id:301,observed_at:'2026-11-10T12:00:00',
+      independent:true,hint_free:true,provenance:'existing_learner_evidence',
+    }],
+  }]}],
+  summary:{...ai.summary,mastered:1,with_direct_evidence:1,next_node_key:null},
+}
+
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>()
+  return {
+    ...actual,
+    useQuery: ({ queryKey }: { queryKey: unknown[] }) => {
+      const key = queryKey[2]
+      return {
+        data: key === 'goal:4' ? en :
+          key === 'goal:3' ? proven : key === 'goal:5'
+            ? { ...ai, goal: null, goal_options: [] } : ai,
+        isLoading: false, isError: false, refetch: vi.fn(),
+      }
+    },
+  }
+})
+
+let host: HTMLDivElement
+let root: Root
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
+async function render(url = '/roadmap') {
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={[url]}>
+      <RoadmapPage />
+    </MemoryRouter>
+  ))
+}
+async function click(label: string) {
+  const button = [...host.querySelectorAll('button')].find(b => b.textContent?.includes(label))
+  expect(button, `Missing button: ${label}`).toBeTruthy()
+  await act(async () => {button!.click()})
+}
+async function select(value: string) {
+  const input = host.querySelector('select')!
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+    setter.call(input, value)
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+it('shows the same route shell with an honest unknown state and visible next node', async () => {
+  await render()
+  expect(host.textContent).toContain('AI 应用开发 / Agent / RAG')
+  const options = [...host.querySelectorAll('select option')].map(item => item.textContent)
+  expect(options).not.toContain('查看 AI 应用开发试点')
+  expect(options).not.toContain('查看英语学习试点')
+  expect(host.textContent).toContain('Tool Calling / Schema')
+  expect(host.textContent).toContain('0/1')
+  expect(host.textContent).toContain('待诊断')
+  expect(host.textContent).not.toContain('80% 已掌握')
+  expect(host.textContent).toContain('不自动证明掌握')
+  expect(host.querySelector('[aria-label="节点详情"]')).toBeTruthy()
+})
+
+it('uses the identical page for an English goal but changes nodes', async () => {
+  await render()
+  await select('goal:4')
+  expect(host.textContent).toContain('英语学习与表达')
+  expect(host.textContent).toContain('基础句型与语法')
+  expect(host.textContent).not.toContain('Tool Calling / Schema 校验')
+})
+
+it('ignores obsolete pilot-direction links instead of rendering sample roadmaps', async () => {
+  await render('/roadmap?view=english')
+  expect(host.textContent).toContain('AI 应用开发 / Agent / RAG')
+  expect(host.querySelector('option[value="english"]')).toBeNull()
+  expect(host.querySelector('option[value="ai_application"]')).toBeNull()
+})
+
+it('shows a real empty state without a goal instead of sample nodes', async () => {
+  await render('/roadmap?view=goal:5')
+  expect(host.textContent).toContain('还没有学习路线')
+  expect(host.textContent).toContain('创建学习目标')
+  expect(host.textContent).not.toContain('Tool Calling / Schema')
+})
+
+it('renders a different evidence state for another learner and keeps review due separate', async () => {
+  await render('/roadmap?view=goal:3')
+  expect(host.textContent).toContain('已掌握')
+  expect(host.textContent).toContain('复习到期')
+  expect(host.textContent).toContain('记录为独立无提示')
+  expect(host.textContent).toContain('当前必修节点都已有充分证据')
+  expect(host.textContent).not.toContain('查看下一节点')
+  expect(host.textContent).not.toContain('已掌握 100%')
+})
+
+it('node details give criteria, dimensions and source without writing a task', async () => {
+  await render()
+  await click('Tool Calling / Schema 校验')
+  expect(host.textContent).toContain('五维能力证据')
+  expect(host.textContent).toContain('需求与设计')
+  expect(host.textContent).toContain('完成条件')
+  expect(host.textContent).toContain('AI Coding 生成项目不算独立实现')
+  const criteria = [...host.querySelectorAll<HTMLDetailsElement>('details')].find(el => el.textContent?.includes('完成条件'))!
+  expect(criteria.open).toBe(false)
+  expect(criteria.querySelector('strong')?.textContent).toBe('L3')
+  expect(criteria.textContent).not.toContain('**L3**')
+  await act(async () => criteria.querySelector('summary')!.click())
+  expect(criteria.open).toBe(true)
+  expect(findRoadmapNode(ai, 'missing')?.key).toBe('tool-calling')
+})

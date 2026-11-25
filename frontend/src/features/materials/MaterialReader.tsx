@@ -1,5 +1,10 @@
+import { tr, trf } from '../../i18n'
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { qk } from '../../app/queryClient'
+import { getCurrentStudySession } from '../../services/studySessionApi'
+import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
   BookOpenText,
@@ -21,6 +26,12 @@ import { Prose } from '../../ui/Prose'
 import type { MaterialChapter, MaterialItem } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
 import { getApiErrorMessage } from '../../services/apiClient'
+import type { ChapterProgressSnapshot, LearningAnalysisResponse } from '../../services/learningApi'
+import { ConceptDotsMini, useSinceLastVisit } from '../../ui/ConceptProgress'
+import { useAuthStore } from '../../stores/authStore'
+import { PlanProposalSheet } from '../learning/PlanProposalSheet'
+import { StudyBar } from './StudyBar'
+import { getLocale } from '../../i18n'
 import { shortDate } from '../../lib/dates'
 import { KIND_META, displayTitle, formatCount, headingId, kindOf, outlineOf, readinessOf, readingMinutes, stripLeadingTitle, textLength } from './materialModel'
 import { useMaterialDetail } from './useMaterials'
@@ -38,18 +49,44 @@ interface ReaderProps {
   onRemove: (m: MaterialItem) => Promise<void>
   onRetryIndex: (m: MaterialItem) => Promise<void>
   onSetProjects: (m: MaterialItem, ids: number[]) => Promise<void>
-  onStartLearning: (m: MaterialItem) => Promise<{ auto_created_tasks: number; is_textbook: boolean; chapter_count: number }>
+  onStartLearning: (m: MaterialItem) => Promise<LearningAnalysisResponse>
 }
 
 export function MaterialReader({ material, projects, semanticAvailable, onBack, onRemove, onRetryIndex, onSetProjects, onStartLearning }: ReaderProps) {
   const navigate = useNavigate()
+  const [routeParams] = useSearchParams()
+  const linkedTaskId = Number(routeParams.get('task'))
+  const linkedChapterId = Number(routeParams.get('chapter'))
+  const validLinkedTask = Number.isSafeInteger(linkedTaskId) && linkedTaskId > 0
+  const validLinkedChapter = Number.isSafeInteger(linkedChapterId) && linkedChapterId > 0
   const { detail, chapters } = useMaterialDetail(material.id)
   const [removing, setRemoving] = useState(false)
+  const [quizChapterId, setQuizChapterId] = useState<number | null>(null)
+  const [readingChapterId, setReadingChapterId] = useState<number | null>(null)
+  const currentStudy = useQuery({queryKey: qk.currentStudySession, queryFn: getCurrentStudySession})
   const [projectsOpen, setProjectsOpen] = useState(false)
   const [learning, setLearning] = useState(false)
+  const [proposalId, setProposalId] = useState<number | null>(null)
+  const [savedProposalId, setSavedProposalId] = useState<number | null>(null)
+  const [studyResult, setStudyResult] = useState<LearningAnalysisResponse | null>(null)
+  const [alreadyPlanned, setAlreadyPlanned] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [limit, setLimit] = useState(RENDER_CHUNK)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+
+  const quiz = () => {
+    const available = chapters.data ?? []
+    const active = currentStudy.data?.task?.material_id === material.id ? currentStudy.data.session?.chapter_id : null
+    const selected = available.find(ch => ch.id === active)
+      ?? available.find(ch => ch.id === readingChapterId)
+      ?? available.find(ch => validLinkedChapter && ch.id === linkedChapterId)
+      ?? available.find(ch => (ch.mastery_level == null || ch.mastery_level < 80))
+      ?? available[0]
+    if (selected) { setQuizChapterId(selected.id); return }
+    const en = getLocale() === 'en-US'
+    toast.info(en ? 'No chapter is available. Continue in coach chat; this will not change review dates.' : '暂无可测章节，将在教练聊天中练习，不会改变复习排期。')
+    ask(en ? 'Give me three recall questions about this material, one at a time. This chat practice does not change scheduled reviews.' : '根据这份资料出3道主动回忆题，一题一题来。这次聊天练习不会改变正式复习排期。')
+  }
 
   const kind = kindOf(material)
   const title = displayTitle(material.title)
@@ -65,26 +102,87 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
 
   useEffect(() => {
     setLimit(RENDER_CHUNK)
+    setReadingChapterId(null)
+    setQuizChapterId(null)
     scrollRef.current?.scrollTo({ top: 0 })
   }, [material.id])
+
+  // URL-bound chapter navigation is stable across reloads, not only on clicks
+  // within the outline. Large sources reveal the relevant text chunk first.
+  useEffect(() => {
+    if (!validLinkedChapter || !chapters.data || !content) return
+    const chapter = chapters.data.find(item => item.id === linkedChapterId)
+    if (!chapter) return
+    const normalized = (value: string) => value.toLocaleLowerCase()
+      .replace(/[^\p{L}\p{N}]/gu, '')
+    const expected = normalized(chapter.title)
+    const index = outline.findIndex(entry => {
+      const heading = normalized(entry.text)
+      return expected.length >= 3 && (heading.includes(expected) || expected.includes(heading))
+    })
+    const sourcePosition = content.toLocaleLowerCase().indexOf(chapter.title.toLocaleLowerCase())
+    if (sourcePosition >= limit - 180 && sourcePosition >= 0 && content.length > limit) {
+      setLimit(Math.min(content.length, sourcePosition + RENDER_CHUNK))
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      const root = scrollRef.current
+      if (!root) return
+      const headings = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')
+      if (index >= 0 && headings[index]) {
+        headings[index].scrollIntoView({ block: 'start' })
+      } else if (sourcePosition >= 0 && content.length > 0) {
+        // Plain text / extracted PDF cannot expose semantic heading DOM IDs.
+        root.scrollTop = (sourcePosition / content.length) * root.scrollHeight
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [linkedChapterId, validLinkedChapter, chapters.data, content, outline, limit])
 
   const ask = (question: string) =>
     navigate(`/?${new URLSearchParams({ ask: question, context: title })}`)
 
+  const discussPlan = () => {
+    const en = getLocale() === 'en-US'
+    const ask = en
+      ? 'I want to study ' + title + '. Help me work out a study plan.'
+      : '我想学《' + title + '》，帮我一起定一个学习方案。'
+    navigate('/?' + new URLSearchParams({ ask, context: title, material_id: String(material.id) }))
+  }
+
   const learn = async () => {
+    if (alreadyPlanned) {
+      navigate('/goals')
+      return
+    }
+    if (savedProposalId) {
+      setProposalId(savedProposalId)
+      return
+    }
     setLearning(true)
     try {
       const r = await onStartLearning(material)
-      if (r.auto_created_tasks > 0) {
-        toast.success(`已排出 ${r.auto_created_tasks} 个学习任务`, {
-          description: r.is_textbook ? `按 ${r.chapter_count} 个章节拆好了，放进了目标里。` : '已放进目标里。',
-          actions: [{ label: '去看看', onClick: () => navigate('/goals') }],
+      setStudyResult(r)
+      if (r.status === 'already_planned') {
+        setAlreadyPlanned(true)
+        toast.info('这份资料已经安排过学习任务', {
+          description: '前往目标页，继续完成尚未学完的任务。',
+          actions: [{ label: '查看目标', onClick: () => navigate('/goals') }],
         })
+      } else if (r.status === 'no_text') {
+        toast.warning('这份资料里没有能识别的文字', {
+          description: '可能是扫描版 PDF。请尝试上传带有文字的文件。',
+        })
+      } else if (r.status === 'no_chapters') {
+        toast.warning('没能识别出这份资料的章节', {
+          description: '可以重试，或者手动添加章节后再开始学习。',
+          actions: [{ label: '重试', onClick: () => void learn() }],
+        })
+      } else if (r.proposal?.id) {
+        setSavedProposalId(r.proposal.id)
+        setProposalId(r.proposal.id)
       } else {
-        toast.info('已为这份资料建好学习目标', {
-          description: r.is_textbook ? '章节都已经有任务了。' : '它不像教材，没有按章节拆任务。可以在目标里手动添加。',
-          actions: [{ label: '打开目标', onClick: () => navigate('/goals') }],
-        })
+        toast.warning('学习方案暂时不可用，请重新分析资料。')
       }
     } catch (error) {
       toast.error(getApiErrorMessage(error, '没能开始学习，请稍后重试'))
@@ -140,6 +238,9 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
         />
       </div>
 
+      {validLinkedTask && <StudyBar key={linkedTaskId} taskId={linkedTaskId}
+        materialId={material.id} chapterId={validLinkedChapter ? linkedChapterId : null} />}
+
       <div className={s.readerScroll} ref={scrollRef}>
         <div className={s.readerBody} data-no-outline={outline.length < 2 || undefined}>
           <article>
@@ -186,12 +287,12 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
 
               <div className={s.actions}>
                 <Button variant="primary" icon={<GraduationCap />} loading={learning} onClick={() => void learn()}>
-                  开始学这份资料
+                  {alreadyPlanned ? '继续学习' : savedProposalId ? '查看学习方案' : '开始学这份资料'}
                 </Button>
-                <Button variant="secondary" icon={<CalendarDays />} onClick={() => ask('按这份资料帮我排一个 7 天的学习计划，每天一个最小可完成的任务，先给我草案。')}>
+                <Button variant="secondary" icon={<CalendarDays />} onClick={discussPlan}>
                   排学习计划
                 </Button>
-                <Button variant="ghost" icon={<BookOpenText />} onClick={() => ask('根据这份资料出 5 道主动回忆题考我，一题一题来，先别给答案。')}>
+                <Button variant="ghost" icon={<BookOpenText />} disabled={chapters.isLoading} onClick={quiz}>
                   出题考我
                 </Button>
               </div>
@@ -248,7 +349,7 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
             )}
           </article>
 
-          {outline.length >= 2 && <Outline items={outline} scrollRoot={scrollRef} chapters={chapters.data} />}
+          {outline.length >= 2 && <Outline items={outline} scrollRoot={scrollRef} chapters={chapters.data} onReadingChapterChange={setReadingChapterId} />}
         </div>
       </div>
 
@@ -266,6 +367,20 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
             toast.error(getApiErrorMessage(error, '更新项目失败'))
           }
         }}
+      />
+
+      {quizChapterId != null && <ChapterQuizDialog open onOpenChange={value => !value && setQuizChapterId(null)} chapterId={quizChapterId} studySessionId={currentStudy.data?.session?.chapter_id === quizChapterId ? currentStudy.data.session.id : undefined} />}
+      <PlanProposalSheet
+        key={proposalId ?? 'closed'}
+        proposalId={proposalId}
+        analysis={studyResult ? {
+          status: studyResult.status, ai: studyResult.ai,
+          chapterCount: studyResult.chapter_count,
+          withoutPoints: studyResult.coverage.chapters - studyResult.coverage.chapters_with_points,
+        } : null}
+        onClose={() => setProposalId(null)}
+        onDiscuss={discussPlan}
+        onConfirmed={() => setAlreadyPlanned(true)}
       />
 
       <Confirm
@@ -326,13 +441,20 @@ function Outline({
   items,
   scrollRoot,
   chapters,
+  onReadingChapterChange,
 }: {
   items: ReturnType<typeof outlineOf>
   scrollRoot: React.RefObject<HTMLDivElement | null>
   chapters?: MaterialChapter[]
+  onReadingChapterChange?: (id: number | null) => void
 }) {
   const [active, setActive] = useState(0)
   const minLevel = Math.min(...items.map(i => i.level))
+  useEffect(() => {
+    const title = items[active]?.text.trim()
+    const matches = (chapters ?? []).filter(ch => ch.title.trim() === title)
+    onReadingChapterChange?.(matches.length === 1 ? matches[0].id : null)
+  }, [active, chapters, items, onReadingChapterChange])
 
   useEffect(() => {
     const root = scrollRoot.current
@@ -357,7 +479,12 @@ function Outline({
     target?.scrollIntoView({ block: 'start' })
   }
 
-  const withMastery = (chapters ?? []).filter(c => typeof c.mastery_level === 'number')
+  const withMastery = chapters ?? []
+  const userId = useAuthStore(state => state.user?.id ?? null)
+  const snapshots = useMemo(() => withMastery
+    .filter(c => c.mastery_projection?.concepts)
+    .map(c => ({ chapter_id: c.id, concepts: c.mastery_projection!.concepts })), [withMastery])
+  const glow = useSinceLastVisit(userId == null ? null : String(userId), snapshots)
 
   return (
     <nav className={s.outline} aria-label="目录">
@@ -380,15 +507,22 @@ function Outline({
       {withMastery.length > 0 && (
         <>
           <p className={s.outlineTitle} style={{ marginTop: '1.5rem' }}>
-            章节掌握度
+            知识点进展
           </p>
           <ul className={s.chapters}>
-            {withMastery.map(c => (
-              <li key={c.id} className={s.chapter}>
-                <span title={c.title}>{c.title}</span>
-                <MasteryPips level={Math.round(((c.mastery_level ?? 0) / 100) * 5)} />
+            {withMastery.map(c => {
+              const projection = c.mastery_projection
+              const concepts = projection?.concepts
+              const fresh = glow.get(c.id)
+              return <li key={c.id} className={s.chapter} data-has-dots={String(!!concepts?.length)}>
+                <span title={c.title}>{c.title}{fresh && <span className={s.chapterFresh}>{trf('新进展 {0}', [fresh.size])}</span>}</span>
+                {concepts?.length
+                  ? <ConceptDotsMini after={projection as ChapterProgressSnapshot} glowIds={fresh} className={s.chapterDots} />
+                  : <span>{c.mastery_level != null
+                    ? <MasteryPips level={Math.round((c.mastery_level / 100) * 5)} />
+                    : projection?.reason === 'no_concepts' ? tr('未拆出知识点') : tr('待验证')}</span>}
               </li>
-            ))}
+            })}
           </ul>
         </>
       )}

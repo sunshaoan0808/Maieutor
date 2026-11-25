@@ -9,10 +9,13 @@ def _is_sqlite_url(database_url: str) -> bool:
     return database_url.startswith("sqlite")
 
 
-def _sqlite_connect_args() -> dict:
-    if not _is_sqlite_url(settings.DATABASE_URL):
-        return {}
-    return {"timeout": 30}
+def _database_connect_args() -> dict:
+    if _is_sqlite_url(settings.DATABASE_URL):
+        return {"timeout": 30}
+    if settings.DATABASE_URL.startswith("postgresql+asyncpg://"):
+        # Keep server_default=now() on the same UTC basis as naive DB timestamps.
+        return {"server_settings": {"timezone": "UTC"}}
+    return {}
 
 
 def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
@@ -30,7 +33,7 @@ engine = create_async_engine(
     settings.DATABASE_URL,
     echo=settings.DEBUG,
     future=True,
-    connect_args=_sqlite_connect_args(),
+    connect_args=_database_connect_args(),
 )
 
 if _is_sqlite_url(settings.DATABASE_URL):

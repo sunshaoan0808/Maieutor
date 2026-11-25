@@ -94,6 +94,14 @@ export interface AddConceptEvidenceRequest {
 }
 
 export interface AddConceptEvidenceResponse {
+  mastery_scope?: 'concept'
+  mastery_before?: number | null
+  mastery_after?: number | null
+  mastery_model_version?: string | null
+  mastery_reason?: string | null
+  mastery_confidence?: number | null
+  mastery_observed_at?: string | null
+  assessment_source?: string | null
   evidence: LearnerEvidence
   state: ConceptState
   coach_attribution?: {

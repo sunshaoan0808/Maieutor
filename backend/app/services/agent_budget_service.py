@@ -110,9 +110,14 @@ async def get_agent_kernel_daily_budget(
     estimated_token_limit: int,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Aggregate this user's UTC-day consumption from terminal Kernel jobs."""
+    """Aggregate shared daily model calls from Kernel and proactive judgements.
+
+    A proactive reservation is counted immediately (including failure), so a
+    concurrent Kernel start cannot grant a second budget against the same user.
+    """
 
     observed_at = to_db_utc(now) if now is not None else utc_now_db()
+    # Agent token quota intentionally resets on UTC days, not learner-local days.
     day_start = observed_at.replace(hour=0, minute=0, second=0, microsecond=0)
     day_end = day_start + timedelta(days=1)
     # Prepared jobs can cross midnight. Attribute consumption to the actual
@@ -122,9 +127,10 @@ async def get_agent_kernel_daily_budget(
     result = await db.execute(
         select(AgentJob.result).where(
             AgentJob.user_id == user_id,
-            AgentJob.agent == "kernel",
-            AgentJob.scenario == "agent_kernel_v1",
-            AgentJob.status.in_(("completed", "failed", "cancelled")),
+            ((AgentJob.agent == "kernel") & (AgentJob.scenario == "agent_kernel_v1") &
+             AgentJob.status.in_(("completed", "failed", "cancelled"))) |
+            ((AgentJob.agent == "proactive_ai") & (AgentJob.scenario == "coach_proactive_judgement_v1") &
+             AgentJob.status.in_(("running", "completed", "failed"))),
             consumed_at >= day_start,
             consumed_at < day_end,
         )

@@ -20,6 +20,7 @@ import { formatStamp, shortDate } from '../../../lib/dates'
 import { lifetimeLabel, scopeShort } from '../../oauth/oauthText'
 import { Group, Row, Rows } from '../SettingsDialog'
 import c from './connections.module.css'
+import { PersonalTokensSection } from './PersonalTokensSection'
 
 const QUERY_KEY = ['oauth', 'grants'] as const
 
@@ -108,7 +109,7 @@ function Connection({ app, options }: { app: ConnectedApp; options: number[] }) 
         onOpenChange={setConfirming}
         tone="danger"
         title={`断开 ${app.client.name}？`}
-        description="断开后，它立即无法再读取或同步你的启问。需要时可以在它那里重新连接。"
+        description="断开后，它立即无法再读取或同步你在启问里的数据。需要时可以在它那里重新连接。"
         confirmLabel="断开"
         onConfirm={disconnect}
       />
@@ -219,7 +220,7 @@ export function ConnectionsSection() {
     if (grants.error instanceof ApiRequestError && grants.error.status === 404) {
       return (
         <Group>
-          <Notice tone="ink" title="这台启问还没开启应用连接">
+          <Notice tone="ink" title="这个启问部署还没开启应用连接">
             需要在服务端开启 MCP，并配置对外访问地址（PUBLIC_BASE_URL），ChatGPT 才能连接。
           </Notice>
         </Group>
@@ -257,6 +258,7 @@ export function ConnectionsSection() {
         )}
       </Group>
       {userId !== undefined && <MemorySourceSettings key={userId} userId={userId} />}
+      {userId !== undefined && <PersonalTokensSection key={`tokens:${userId}`} />}
       <Group title="连接一个新应用">
         <McpAddress />
       </Group>

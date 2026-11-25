@@ -113,7 +113,7 @@ class ResponsesAdapter(OpenAIProvider):
         return True
 
     def supports_structured_output(self) -> bool:
-        # Maieutor currently keeps strict schema extraction on Chat Completions.
+        # Mnemox currently keeps strict schema extraction on Chat Completions.
         # Responses structured output can be added independently later.
         return False
 
@@ -146,7 +146,7 @@ class ResponsesAdapter(OpenAIProvider):
                 instructions=self._responses_instructions(system_prompt), **params,
             )
         response = await request_with_parameter_retry(
-            RESPONSES, self.model, self.base_url, temperature, self.max_output_tokens, _send,
+            RESPONSES, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
         )
         self._observe_response_event({"type": "", "response": response})
         usage = self._get_attr_or_key(response, "usage", {}) or {}
@@ -233,7 +233,7 @@ class MessagesAdapter(ClaudeProvider):
                         except (ValueError, TypeError):
                             continue
         async for event in stream_with_parameter_retry(
-            MESSAGES, self.model, self.base_url, temperature, self.max_output_tokens, _events,
+            MESSAGES, self.model, self.base_url, temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
         ):
             yield event
 
@@ -256,13 +256,13 @@ class MessagesAdapter(ClaudeProvider):
         emitted = False
         try:
             for round_index in range(4):
-                if round_index == 3:
-                    async for chunk in self.chat_stream(conversation, system_prompt, temperature):
-                        yield chunk
-                    return
+                # Keep the tool declarations even when forcing a final answer.
+                # Claude rejects history containing tool_use/tool_result without
+                # tools; calling chat_stream here would also convert wire-format
+                # messages twice, potentially destroying opaque thinking blocks.
                 payload: Dict[str, Any] = {
                     "model": self.model, "messages": conversation, "stream": True,
-                    "tools": tools, "tool_choice": {"type": "auto"},
+                    "tools": tools, "tool_choice": {"type": "none" if round_index == 3 else "auto"},
                 }
                 if system_prompt:
                     payload["system"] = system_prompt
@@ -303,7 +303,7 @@ class MessagesAdapter(ClaudeProvider):
                         self.last_response_truncated = (event.get("delta") or {}).get("stop_reason") == "max_tokens"
 
                 tool_indices = [i for i in sorted(blocks) if blocks[i].get("type") == "tool_use"]
-                if not tool_indices:
+                if not tool_indices or round_index == 3:
                     return
                 # Only tool inputs need reconstruction; all other blocks stay
                 # intact and in their original indexed positions.

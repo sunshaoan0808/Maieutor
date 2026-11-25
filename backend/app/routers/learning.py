@@ -4,13 +4,17 @@ from typing import Optional, List, Dict, Any
 import json
 import logging
 import re
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, func
+from sqlalchemy.orm import load_only
+from types import SimpleNamespace
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+from app.i18n import language_instruction, user_locale
 from app.models.goal import Goal, Task
 from app.models.question import ReviewSchedule, Question, WrongQuestion, QuizRecord
 from app.models.pomodoro import Pomodoro
@@ -24,6 +28,11 @@ from app.models.user import User
 from app.services.behavior_evidence_service import get_behavior_evidence
 from app.services.coach_time_service import local_day_utc_bounds
 from app.services.user_today import user_today
+from app.services.task_completion import complete_task
+from app.services.review_due_count import count_due_reviews, due_reviews_where
+from app.services.material_learning_analysis import analyze_material
+from app.services.chapter_mastery_service import get_chapter_masteries, CHAPTER_MASTERY_MODEL_VERSION
+from app.utils.sync import flush_sync_mutation
 from app.utils.utc import utc_now_db, to_db_utc
 
 router = APIRouter()
@@ -33,8 +42,11 @@ logger = logging.getLogger(__name__)
 class OutputEvaluateRequest(BaseModel):
     task_id: int
     output_text: str
-    rubric: Optional[str] = None
+    rubric: Optional[str] = Field(default=None, max_length=1000)
+    attempt_id: Optional[UUID] = None
+    task_version: Optional[int] = Field(default=None, ge=1)
     mark_task_completed: bool = False
+    study_session_id: Optional[int] = None
 
 
 class OutputAssessment(BaseModel):
@@ -43,6 +55,7 @@ class OutputAssessment(BaseModel):
     gaps: list[str]
     next_actions: list[str]
     verdict: str = Field(min_length=1)
+    concepts: list[Any] = Field(default_factory=list)
 
 
 class MaterialClassificationRequest(BaseModel):
@@ -50,7 +63,8 @@ class MaterialClassificationRequest(BaseModel):
 
 
 class GenerateTasksRequest(BaseModel):
-    material_id: int
+    # The path is authoritative; a redundant body material_id is optional.
+    material_id: Optional[int] = None
     question_types: Optional[List[str]] = None
     days: int = 7
 
@@ -173,72 +187,6 @@ async def _sync_chapters_from_structure(material_id: int, chapters: List[dict], 
     return created
 
 
-async def _auto_create_goal_and_tasks(material_id: int, db: AsyncSession, *, user_id: int) -> tuple:
-    """Auto-create one Goal per material + one Task per chapter (type='learn'), skipping duplicates.
-    Returns (goal_id, created_task_count).
-    """
-    mat_result = await db.execute(
-        select(Material).where(Material.id == material_id, Material.user_id == user_id)
-    )
-    material = mat_result.scalar_one_or_none()
-    if not material:
-        return (None, 0)
-
-    # Check for existing active goal for this material
-    goal_query = select(Goal).where(
-        Goal.material_id == material_id,
-        Goal.status == "active",
-        Goal.user_id == user_id,
-    )
-    goal_result = await db.execute(goal_query)
-    goal = goal_result.scalar_one_or_none()
-    if not goal:
-        goal = Goal(
-            user_id=user_id,
-            material_id=material_id,
-            title=f"学习目标：{material.title}",
-            description="由学习流程自动生成",
-            target_level="80%",
-            status="active",
-        )
-        db.add(goal)
-        await db.flush()
-        await db.refresh(goal)
-
-    # Get chapters for this material
-    chapter_result = await db.execute(
-        select(Chapter).where(Chapter.material_id == material_id).order_by(Chapter.order_index)
-    )
-    chapters = chapter_result.scalars().all()
-
-    # Get existing task titles for this goal to skip duplicates
-    task_result = await db.execute(select(Task).where(Task.goal_id == goal.id))
-    existing_tasks = task_result.scalars().all()
-    existing_chapter_ids = {t.chapter_id for t in existing_tasks if t.chapter_id is not None}
-
-    created = 0
-    today = await user_today(db, user_id)
-    for idx, ch in enumerate(chapters):
-        if ch.id in existing_chapter_ids:
-            continue
-        task = Task(
-            goal_id=goal.id,
-            chapter_id=ch.id,
-            title=f"学习：{ch.title}",
-            description=f"学习《{material.title}》中的「{ch.title}」章节",
-            task_type="learn",
-            status="pending",
-            planned_date=today.fromordinal(today.toordinal() + idx),
-        )
-        db.add(task)
-        created += 1
-
-    if created:
-        await db.flush()
-
-    return (goal.id, created)
-
-
 def _safe_parse_json(raw: str) -> Optional[dict]:
     text = (raw or "").strip()
     if not text:
@@ -350,27 +298,26 @@ async def get_learning_dashboard(
     today, today_start, today_end = local_day_utc_bounds(now, time_zone=evidence.time_zone)
 
     task_result = await db.execute(
-        select(Task).join(Goal, Task.goal_id == Goal.id).where(Goal.user_id == current_user.id)
+        select(Task).join(Goal, Task.goal_id == Goal.id).where(
+            Goal.user_id == current_user.id, Task.planned_date == today,
+        ).options(load_only(Task.id, Task.title, Task.task_type, Task.status))
     )
-    tasks = task_result.scalars().all()
-
-    today_tasks = [t for t in tasks if t.planned_date == today]
+    today_tasks = task_result.scalars().all()
     pending_today = [t for t in today_tasks if t.status in ("pending", "in_progress")]
-    completed_today = [
-        t for t in tasks
-        if t.status == "completed" and t.completed_at is not None
-        and today_start <= to_db_utc(t.completed_at) < today_end
-    ]
+    completed_today_count = int(await db.scalar(
+        select(func.count(Task.id)).join(Goal, Task.goal_id == Goal.id).where(
+            Goal.user_id == current_user.id, Task.status == "completed",
+            Task.completed_at >= today_start, Task.completed_at < today_end,
+        )
+    ) or 0)
 
     review_result = await db.execute(
-        select(ReviewSchedule).where(
-            ReviewSchedule.user_id == current_user.id,
-            ReviewSchedule.is_archived == False,
-            ReviewSchedule.status == "pending",
-            ReviewSchedule.scheduled_date <= now,
-        )
+        select(ReviewSchedule).where(*due_reviews_where(int(current_user.id), now))
+        .order_by(ReviewSchedule.scheduled_date, ReviewSchedule.id).limit(3)
+        .options(load_only(ReviewSchedule.id))
     )
     due_reviews = review_result.scalars().all()
+    due_review_count = await count_due_reviews(db, int(current_user.id), now)
 
     today_pomodoros = [r for r in evidence.records if r.included and r.outcome in {"completed", "early_done"}]
     today_minutes = round(evidence.metrics["actual_minutes"] or 0, 1)
@@ -387,15 +334,15 @@ async def get_learning_dashboard(
         pending_today=pending_today,
         today_pomodoros=today_pomodoros,
         today_minutes=today_minutes,
-        completed_today_count=len(completed_today),
+        completed_today_count=completed_today_count,
     )
 
     return {
         "today": str(today),
         "today_task_count": len(today_tasks),
         "today_pending_count": len(pending_today),
-        "today_completed_count": len(completed_today),
-        "due_review_count": len(due_reviews),
+        "today_completed_count": completed_today_count,
+        "due_review_count": due_review_count,
         "today_pomodoro_count": len(today_pomodoros),
         "today_study_minutes": today_minutes,
         "time_zone": evidence.time_zone,
@@ -426,77 +373,36 @@ async def batch_start_learning_pipeline(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Batch learning pipeline: analyze multiple materials and auto-create goals/tasks for each."""
+    """Recognize chapters and offer drafts; never create a Goal or Task."""
     if not body.material_ids:
         raise HTTPException(status_code=400, detail="material_ids 不能为空")
     if len(body.material_ids) > 20:
         raise HTTPException(status_code=400, detail="单次批量学习最多 20 份资料")
-
+    uid = int(current_user.id)
     results = []
-    total_tasks = 0
-
-    for mid in body.material_ids:
-        # Verify ownership
-        mat_result = await db.execute(
-            select(Material).where(Material.id == mid, Material.user_id == current_user.id)
-        )
-        material = mat_result.scalar_one_or_none()
-        if not material:
-            results.append({
-                "material_id": mid,
-                "material_title": None,
-                "error": "资料不存在或无权访问",
-                "goal_id": None,
-                "auto_created_tasks": 0,
-                "tasks": [],
-            })
+    for material_id in dict.fromkeys(body.material_ids):
+        material = await db.scalar(select(Material).where(
+            Material.id == material_id, Material.user_id == uid,
+        ))
+        if material is None:
+            results.append({"material_id": material_id,
+                            "error": "资料不存在或无权访问", "proposal": None})
             continue
-
+        title = material.title
         try:
-            analysis = await analyze_material_for_progress(mid, db, current_user)
-
-            tasks_out = []
-            if analysis.get("goal_id"):
-                task_result = await db.execute(
-                    select(Task).where(Task.goal_id == analysis["goal_id"]).order_by(Task.planned_date)
-                )
-                tasks = task_result.scalars().all()
-                tasks_out = [
-                    {
-                        "id": t.id,
-                        "title": t.title,
-                        "task_type": t.task_type,
-                        "status": t.status,
-                        "planned_date": t.planned_date.isoformat() if t.planned_date else None,
-                    }
-                    for t in tasks
-                ]
-
-            auto_created = int(analysis.get("auto_created_tasks", 0))
-            total_tasks += auto_created
-            results.append({
-                "material_id": mid,
-                "material_title": material.title,
-                "goal_id": analysis.get("goal_id"),
-                "auto_created_tasks": auto_created,
-                "tasks": tasks_out,
-            })
-        except Exception as e:
-            results.append({
-                "material_id": mid,
-                "material_title": material.title,
-                "error": redact_sensitive_text(e),
-                "goal_id": None,
-                "auto_created_tasks": 0,
-                "tasks": [],
-            })
-
-    await db.commit()
-
-    return {
-        "results": results,
-        "total_tasks": total_tasks,
-    }
+            item = await analyze_material(db, uid, material_id)
+            results.append({**item, "material_title": title})
+            # One material per transaction; next item releases its read
+            # snapshot before performing potentially slow AI operations.
+            await db.commit()
+        except HTTPException:
+            await db.rollback()
+            raise
+        except Exception as exc:
+            await db.rollback()
+            results.append({"material_id": material_id, "material_title": title,
+                            "error": redact_sensitive_text(exc), "proposal": None})
+    return {"results": results, "total_tasks": 0}
 
 
 @router.post("/materials/{material_id}/analyze")
@@ -505,97 +411,8 @@ async def analyze_material_for_progress(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    mat_result = await db.execute(
-        select(Material).where(Material.id == material_id, Material.user_id == current_user.id)
-    )
-    material = mat_result.scalar_one_or_none()
-    if not material:
-        raise HTTPException(status_code=404, detail="资料不存在")
-
-    fallback = _heuristic_profile(material)
-    is_textbook = bool(fallback["is_textbook"])
-    confidence = float(fallback["confidence"])
-    chapters: List[dict] = []
-
-    prompt = (
-        "你是学习资料结构化助手。请判断资料是否教材型，并提取章节学习地图。"
-        "只输出 JSON："
-        "{\"is_textbook\":true/false,\"confidence\":0~1,\"chapters\":[{\"title\":\"...\",\"key_points\":[...],\"question_types\":[...]}]}\n"
-        "要求：chapters 最多 20 条，key_points 和 question_types 各最多 8 条。\n"
-        + wrap_untrusted_context(
-            "资料内容",
-            f"标题：{material.title}\n内容片段：{(material.content or '')[:6000]}",
-            source=f"material:{material.id}",
-        )
-    )
-
-    try:
-        provider = await AIProviderFactory.create_provider(
-            db=db,
-            scenario="material_analyze",
-            user_id=current_user.id,
-        )
-        raw = await provider.chat(
-            messages=[{"role": "user", "content": prompt}],
-            system_prompt="你是结构化分析器，只输出 JSON。",
-            temperature=0.1,
-        )
-        obj = _safe_parse_json(raw) or {}
-        is_textbook = bool(obj.get("is_textbook", is_textbook))
-        confidence = float(obj.get("confidence", confidence) or confidence)
-        chapters = _safe_parse_json_list(raw)
-    except Exception:
-        chapters = []
-
-    structure_obj = {
-        "material_id": material_id,
-        "is_textbook": is_textbook,
-        "confidence": round(max(0.0, min(1.0, confidence)), 2),
-        "chapters": chapters,
-    }
-
-    profile = await _upsert_material_profile(
-        material_id=material_id,
-        is_textbook=is_textbook,
-        confidence=confidence,
-        structure_obj=structure_obj,
-        source="ai",
-        db=db,
-    )
-
-    created_chapters = 0
-    if is_textbook and chapters:
-        created_chapters = await _sync_chapters_from_structure(material_id, chapters, db)
-
-    # 概念图谱：把分析产出的 key_points 直接入图（零额外 LLM 成本，失败不阻塞分析）
-    ingested_concepts = 0
-    if chapters:
-        try:
-            from app.services.concept_service import ingest_structure_concepts
-
-            ingested_concepts = await ingest_structure_concepts(
-                db, int(current_user.id), material_id, chapters
-            )
-        except Exception as exc:
-            logger.warning(
-                "概念入图失败 material_id=%s err=%s",
-                material_id,
-                safe_exception_summary(exc),
-            )
-
-    # Auto-create goal and tasks for the material
-    goal_id, auto_tasks = await _auto_create_goal_and_tasks(material_id, db, user_id=current_user.id)
-
-    return {
-        "material_id": material_id,
-        "is_textbook": bool(profile.is_textbook),
-        "confidence": float(profile.confidence or 0.0),
-        "created_chapters": created_chapters,
-        "chapter_count": len(chapters),
-        "ingested_concepts": ingested_concepts,
-        "goal_id": goal_id,
-        "auto_created_tasks": auto_tasks,
-    }
+    """LP4 deterministic source analysis; Goal/Task writes require D1 confirm."""
+    return await analyze_material(db, int(current_user.id), material_id)
 
 
 @router.post("/materials/{material_id}/start-learning")
@@ -604,34 +421,8 @@ async def start_learning_pipeline(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Composite pipeline: analyze material + auto-create goals/tasks.
-    Returns summary with goal_id and task list.
-    """
-    # Run analysis (which also auto-creates goals/tasks)
-    analysis = await analyze_material_for_progress(material_id, db, current_user)
-
-    # Fetch created tasks for this material's goal
-    tasks_out = []
-    if analysis.get("goal_id"):
-        task_result = await db.execute(
-            select(Task).where(Task.goal_id == analysis["goal_id"]).order_by(Task.planned_date)
-        )
-        tasks = task_result.scalars().all()
-        tasks_out = [
-            {
-                "id": t.id,
-                "title": t.title,
-                "task_type": t.task_type,
-                "status": t.status,
-                "planned_date": t.planned_date.isoformat() if t.planned_date else None,
-            }
-            for t in tasks
-        ]
-
-    return {
-        **analysis,
-        "tasks": tasks_out,
-    }
+    """Return selectable, user-confirmable study plan; never create tasks."""
+    return await analyze_material(db, int(current_user.id), material_id)
 
 
 @router.put("/materials/{material_id}/classification")
@@ -696,22 +487,26 @@ async def get_mastery_map(
         by_material[m.id] = {
             "material_id": m.id,
             "material_title": m.title,
-            "average_mastery": 0.0,
+            "average_mastery": None,
+            "mastery_model_version": CHAPTER_MASTERY_MODEL_VERSION,
             "chapter_count": 0,
             "chapters": [],
         }
 
+    projections = await get_chapter_masteries(db, int(current_user.id), [ch.id for ch in chapters])
     for ch in chapters:
         item = by_material.get(ch.material_id)
         if not item:
             continue
-        level = float(ch.mastery_level or 0.0)
-        band = "weak" if level < 50 else ("medium" if level < 80 else "strong")
+        projection = projections[ch.id]
+        level = projection["estimate"]
+        band = "unknown" if level is None else ("weak" if level < 50 else ("medium" if level < 80 else "strong"))
         item["chapters"].append(
             {
                 "chapter_id": ch.id,
                 "chapter_title": ch.title,
                 "mastery_level": level,
+                "mastery_projection": projection,
                 "band": band,
             }
         )
@@ -722,12 +517,12 @@ async def get_mastery_map(
         if not item["chapters"]:
             continue
         levels = [c["mastery_level"] for c in item["chapters"]]
-        item["average_mastery"] = round(sum(levels) / len(levels), 1)
+        item["average_mastery"] = round(sum(levels) / len(levels), 1) if all(level is not None for level in levels) else None
         item["chapter_count"] = len(item["chapters"])
         result.append(item)
 
         for c in item["chapters"]:
-            if c["mastery_level"] < 50:
+            if c["mastery_level"] is not None and c["mastery_level"] < 50:
                 weak_points.append(
                     {
                         "material_title": item["material_title"],
@@ -756,6 +551,7 @@ async def get_progress_engine(
 ):
     mat_result = await db.execute(
         select(Material).where(Material.user_id == current_user.id)
+        .options(load_only(Material.id, Material.title))
     )
     materials = mat_result.scalars().all()
 
@@ -764,9 +560,18 @@ async def get_progress_engine(
     )
     profiles = profile_result.scalars().all()
     profile_map = {p.material_id: p for p in profiles}
+    # Classification only inspects the first 2000 characters, and only for
+    # materials without a saved profile. Never load every material body.
+    unprofiled_ids = [m.id for m in materials if m.id not in profile_map]
+    content_prefixes = dict((await db.execute(
+        select(Material.id, func.substr(Material.content, 1, 2000)).where(
+            Material.user_id == current_user.id, Material.id.in_(unprofiled_ids),
+        )
+    )).all()) if unprofiled_ids else {}
 
     chapter_result = await db.execute(
         select(Chapter).join(Material, Chapter.material_id == Material.id).where(Material.user_id == current_user.id)
+        .options(load_only(Chapter.id, Chapter.material_id, Chapter.title, Chapter.order_index))
     )
     chapters = chapter_result.scalars().all()
     chapter_by_material: Dict[int, List[Chapter]] = {}
@@ -775,33 +580,49 @@ async def get_progress_engine(
 
     question_result = await db.execute(
         select(Question).where(Question.user_id == current_user.id)
+        .options(load_only(Question.id, Question.chapter_id, Question.question_type))
     )
     questions = question_result.scalars().all()
     goal_result = await db.execute(
         select(Goal).where(Goal.user_id == current_user.id)
+        .options(load_only(Goal.id, Goal.material_id))
     )
     goals = goal_result.scalars().all()
     goal_ids = [g.id for g in goals]
     task_result = await db.execute(
-        select(Task).where(Task.goal_id.in_(goal_ids)) if goal_ids else select(Task).where(False)
+        select(Task).where(Task.goal_id.in_(goal_ids)).options(
+            load_only(Task.id, Task.goal_id, Task.status, Task.task_type)) if goal_ids else select(Task).where(False)
     )
     tasks = task_result.scalars().all()
     # 只查询当前用户相关的答题记录（通过 question_id 关联）
     question_ids = {q.id for q in questions}
     quiz_result = await db.execute(
-        select(QuizRecord).where(QuizRecord.question_id.in_(question_ids)) if question_ids else select(QuizRecord).where(False)
+        select(QuizRecord).where(QuizRecord.question_id.in_(question_ids)).options(
+            load_only(QuizRecord.id, QuizRecord.question_id, QuizRecord.is_correct)) if question_ids else select(QuizRecord).where(False)
     )
     quiz_records = quiz_result.scalars().all()
     wrong_result = await db.execute(
         select(WrongQuestion).where(WrongQuestion.user_id == current_user.id)
+        .options(load_only(WrongQuestion.id, WrongQuestion.question_id, WrongQuestion.mastery_status))
     )
     wrongs = wrong_result.scalars().all()
     # 只查询当前用户相关的输出评估（通过 task_id 关联）
     task_ids = {t.id for t in tasks}
     eval_result = await db.execute(
-        select(OutputEvaluation).where(OutputEvaluation.task_id.in_(task_ids)) if task_ids else select(OutputEvaluation).where(False)
+        select(OutputEvaluation).where(
+            OutputEvaluation.user_id == current_user.id,
+            OutputEvaluation.task_id.in_(task_ids),
+            OutputEvaluation.score.is_not(None),
+        ).options(load_only(OutputEvaluation.id, OutputEvaluation.task_id, OutputEvaluation.material_id,
+                            OutputEvaluation.score, OutputEvaluation.created_at))
+        .order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc())
+        if task_ids else select(OutputEvaluation).where(False)
     )
-    evaluations = eval_result.scalars().all()
+    # Revised answers replace the task score in aggregates; retries never add weight.
+    latest_evaluations = {}
+    for evaluation in eval_result.scalars().all():
+        latest_evaluations.setdefault(evaluation.task_id, evaluation)
+    evaluations = list(latest_evaluations.values())
 
     q_map = {q.id: q for q in questions}
     goal_material_map = {
@@ -816,6 +637,25 @@ async def get_progress_engine(
             continue
         tasks_by_material.setdefault(mid, []).append(t)
 
+    chapter_projections = await get_chapter_masteries(db, int(current_user.id))
+    questions_by_chapter = {}
+    quiz_by_qid = {}
+    wrongs_by_chapter = {}
+    wrongs_by_chapter_type = {}
+    evaluations_by_material = {}
+    for question in questions:
+        questions_by_chapter.setdefault(question.chapter_id, []).append(question)
+    for record in quiz_records:
+        quiz_by_qid.setdefault(record.question_id, []).append(record)
+    for wrong in wrongs:
+        question = q_map.get(wrong.question_id)
+        if question is not None:
+            wrongs_by_chapter.setdefault(question.chapter_id, []).append(wrong)
+            key = (int(question.chapter_id), str(question.question_type or "unknown"))
+            wrongs_by_chapter_type.setdefault(key, []).append(wrong)
+    for evaluation in evaluations:
+        evaluations_by_material.setdefault(int(evaluation.material_id or -1), []).append(evaluation)
+
     materials_out = []
     weighted_sum = 0.0
     total_weight = 0.0
@@ -826,23 +666,24 @@ async def get_progress_engine(
             is_textbook = bool(profile.is_textbook)
             confidence_value = float(profile.confidence or 0.0)
         else:
-            heuristic = _heuristic_profile(m)
+            heuristic = _heuristic_profile(SimpleNamespace(title=m.title, content=content_prefixes.get(m.id)))
             is_textbook = bool(heuristic["is_textbook"])
             confidence_value = float(heuristic["confidence"])
         if not include_non_textbook and not is_textbook:
             continue
 
         m_chapters = chapter_by_material.get(m.id, [])
-        chapter_levels = [float(c.mastery_level or 0.0) for c in m_chapters]
-        chapter_progress = round(sum(chapter_levels) / len(chapter_levels), 1) if chapter_levels else 0.0
+        chapter_levels = [chapter_projections[c.id]["estimate"] for c in m_chapters]
+        chapter_known = bool(chapter_levels) and all(level is not None for level in chapter_levels)
+        chapter_progress = round(sum(chapter_levels) / len(chapter_levels), 1) if chapter_known else None
         chapter_completion = round(
             (sum(1 for lv in chapter_levels if lv >= 80) / len(chapter_levels) * 100), 1
-        ) if chapter_levels else 0.0
+        ) if chapter_known else None
 
         m_chapter_ids = {c.id for c in m_chapters}
-        m_questions = [q for q in questions if q.chapter_id in m_chapter_ids]
+        m_questions = [q for chapter_id in m_chapter_ids for q in questions_by_chapter.get(chapter_id, [])]
         m_question_ids = {q.id for q in m_questions}
-        m_quiz = [r for r in quiz_records if r.question_id in m_question_ids]
+        m_quiz = [r for question_id in m_question_ids for r in quiz_by_qid.get(question_id, [])]
         correct_rate = 0.0
         if m_quiz:
             correct_rate = round(sum(1 for r in m_quiz if r.is_correct) / len(m_quiz) * 100, 1)
@@ -850,13 +691,9 @@ async def get_progress_engine(
         # 题型掌握覆盖：按章节题型计算掌握得分后取平均
         question_type_coverage = 0.0
         if m_questions:
-            quiz_by_qid: Dict[int, List[QuizRecord]] = {}
-            for r in m_quiz:
-                quiz_by_qid.setdefault(int(r.question_id), []).append(r)
-
             chapter_type_scores: List[float] = []
             for ch in m_chapters:
-                ch_questions = [q for q in m_questions if int(q.chapter_id) == int(ch.id)]
+                ch_questions = questions_by_chapter.get(ch.id, [])
                 if not ch_questions:
                     continue
                 types = sorted({str(q.question_type or "unknown") for q in ch_questions})
@@ -867,12 +704,7 @@ async def get_progress_engine(
                     attempts = len(recs)
                     accuracy = (sum(1 for rec in recs if rec.is_correct) / attempts) if attempts > 0 else 0.0
 
-                    type_wrongs = [
-                        w for w in wrongs
-                        if q_map.get(w.question_id)
-                        and int(q_map[w.question_id].chapter_id) == int(ch.id)
-                        and str(q_map[w.question_id].question_type or "unknown") == qt
-                    ]
+                    type_wrongs = wrongs_by_chapter_type.get((int(ch.id), qt), [])
                     if type_wrongs:
                         mastered_ratio = sum(1 for w in type_wrongs if w.mastery_status == "mastered") / len(type_wrongs)
                     else:
@@ -892,12 +724,12 @@ async def get_progress_engine(
             if chapter_type_scores:
                 question_type_coverage = round(sum(chapter_type_scores) / len(chapter_type_scores), 1)
 
-        m_wrongs = [w for w in wrongs if q_map.get(w.question_id) and q_map[w.question_id].chapter_id in m_chapter_ids]
+        m_wrongs = [w for chapter_id in m_chapter_ids for w in wrongs_by_chapter.get(chapter_id, [])]
         wrong_fix_rate = 100.0
         if m_wrongs:
             wrong_fix_rate = round(sum(1 for w in m_wrongs if w.mastery_status == "mastered") / len(m_wrongs) * 100, 1)
 
-        m_evals = [e for e in evaluations if int(e.material_id or -1) == m.id]
+        m_evals = evaluations_by_material.get(m.id, [])
         output_score = round(sum(int(e.score or 0) for e in m_evals) / len(m_evals), 1) if m_evals else 0.0
 
         m_tasks = tasks_by_material.get(m.id, [])
@@ -916,7 +748,7 @@ async def get_progress_engine(
             task_execution_quality = round(task_completion_rate * 0.7 + task_type_coverage * 0.3, 1)
 
         # 综合评分：任务计划 + 题型掌握驱动（支持前端可配置权重）
-        chapter_metric = round(chapter_progress * 0.7 + chapter_completion * 0.3, 1)
+        chapter_metric = round(chapter_progress * 0.7 + chapter_completion * 0.3, 1) if chapter_known else None
         quiz_metric = round(correct_rate * 0.6 + question_type_coverage * 0.4, 1)
         wrong_metric = round(wrong_fix_rate * 0.7 + task_execution_quality * 0.3, 1)
         metrics = [
@@ -926,8 +758,10 @@ async def get_progress_engine(
             (output_score, w_output if m_evals else 0.0),
         ]
         active_weight = sum(w for _, w in metrics if w > 0)
-        if active_weight <= 0:
-            overall = chapter_progress
+        # Preserve the chosen weights: unknown evidence is neither zero nor a
+        # reason to silently reweight a lone AI score into overall progress.
+        if active_weight <= 0 or any(value is None and weight > 0 for value, weight in metrics):
+            overall = None
         else:
             overall = round(sum(v * (w / active_weight) for v, w in metrics if w > 0), 1)
 
@@ -942,14 +776,16 @@ async def get_progress_engine(
             {
                 "chapter_id": c.id,
                 "chapter_title": c.title,
-                "mastery_level": float(c.mastery_level or 0.0),
+                "mastery_level": chapter_projections[c.id]["estimate"],
+                "mastery_projection": chapter_projections[c.id],
             }
             for c in sorted(m_chapters, key=lambda x: int(x.order_index or 0))
         ]
 
         item_weight = max(1, len(m_chapters))
-        weighted_sum += overall * item_weight
-        total_weight += item_weight
+        if overall is not None:
+            weighted_sum += overall * item_weight
+            total_weight += item_weight
 
         materials_out.append(
             {
@@ -961,6 +797,8 @@ async def get_progress_engine(
                 "chapter_count": len(m_chapters),
                 "chapter_progress": chapter_progress,
                 "chapter_completion": chapter_completion,
+                "mastery_model_version": CHAPTER_MASTERY_MODEL_VERSION,
+                "mastery_reason": None if chapter_known else "evidence_insufficient",
                 "practice_correct_rate": correct_rate,
                 "question_type_coverage": question_type_coverage,
                 "wrong_fix_rate": wrong_fix_rate,
@@ -974,8 +812,9 @@ async def get_progress_engine(
             }
         )
 
-    materials_out.sort(key=lambda x: x["overall_progress"])
-    total_progress = round(weighted_sum / total_weight, 1) if total_weight > 0 else 0.0
+    materials_out.sort(key=lambda x: (x["overall_progress"] is None, x["overall_progress"] or 0))
+    total_progress = (round(weighted_sum / total_weight, 1)
+                      if total_weight > 0 and all(item["overall_progress"] is not None for item in materials_out) else None)
 
     return {
         "total_progress": total_progress,
@@ -1018,7 +857,9 @@ async def get_material_learning_plan(
     wrongs = wrong_result.scalars().all()
     q_map = {q.id: q for q in questions}
 
-    # 章节学习路径：从低掌握到高掌握
+    # Unknown mastery is not a failing score. Use real wrong-question counts
+    # and stable chapter order until a calibrated projection is available.
+    chapter_projections = await get_chapter_masteries(db, int(current_user.id), [ch.id for ch in chapters])
     chapter_path = []
     for ch in chapters:
         ch_questions = [q for q in questions if q.chapter_id == ch.id]
@@ -1028,14 +869,16 @@ async def get_material_learning_plan(
             {
                 "chapter_id": ch.id,
                 "chapter_title": ch.title,
-                "mastery_level": float(ch.mastery_level or 0.0),
+                "mastery_level": chapter_projections[ch.id]["estimate"],
+                "mastery_projection": chapter_projections[ch.id],
                 "question_count": len(ch_questions),
                 "question_types": q_types,
                 "wrong_count": len(ch_wrongs),
-                "priority": "high" if float(ch.mastery_level or 0.0) < 50 else ("medium" if float(ch.mastery_level or 0.0) < 80 else "low"),
+                "priority": ("high" if ch_wrongs else "unverified") if chapter_projections[ch.id]["estimate"] is None else (
+                    "high" if chapter_projections[ch.id]["estimate"] < 50 else ("medium" if chapter_projections[ch.id]["estimate"] < 80 else "low")),
             }
         )
-    chapter_path.sort(key=lambda x: (x["mastery_level"], -x["wrong_count"]))
+    chapter_path.sort(key=lambda x: (-x["wrong_count"], x["mastery_level"] is None, x["mastery_level"] or 0))
 
     # 题型训练包：按错题与题型聚合
     type_stats: Dict[str, Dict[str, Any]] = {}
@@ -1079,38 +922,6 @@ async def get_material_learning_plan(
     }
 
 
-async def _ensure_goal_for_material(material_id: int, db: AsyncSession, *, user_id: int) -> Goal:
-    goal_query = select(Goal).where(
-        Goal.material_id == material_id,
-        Goal.status == "active",
-        Goal.user_id == user_id,
-    )
-    goal_result = await db.execute(goal_query)
-    goal = goal_result.scalar_one_or_none()
-    if goal:
-        return goal
-
-    # 资料归属校验：避免为他人资料创建目标或读取他人章节
-    mat_query = select(Material).where(Material.id == material_id, Material.user_id == user_id)
-    mat_result = await db.execute(mat_query)
-    material = mat_result.scalar_one_or_none()
-    if not material:
-        raise HTTPException(status_code=404, detail="资料不存在")
-
-    goal = Goal(
-        user_id=user_id,
-        material_id=material_id,
-        title=f"学习目标：{material.title}",
-        description="由进度引擎自动生成",
-        target_level="80%",
-        status="active",
-    )
-    db.add(goal)
-    await db.flush()
-    await db.refresh(goal)
-    return goal
-
-
 @router.post("/progress-engine/materials/{material_id}/generate-training-tasks")
 async def generate_training_tasks(
     material_id: int,
@@ -1118,33 +929,32 @@ async def generate_training_tasks(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Suggest a training task batch, creating neither Goals nor Tasks."""
+    from app.services.progress_plan_proposals import prepare_bulk_tasks
+    user_id = int(current_user.id)
     plan = await get_material_learning_plan(material_id, db, current_user)
-    goal = await _ensure_goal_for_material(material_id, db, user_id=current_user.id)
-
-    selected_types = set((body.question_types if body and body.question_types else []))
-    created = 0
-    for pack in plan["training_pack"]:
-        q_type = str(pack.get("question_type", "unknown"))
-        if selected_types and q_type not in selected_types:
+    types = set(body.question_types if body and body.question_types else [])
+    today = await user_today(db, user_id)
+    en = await user_locale(db, user_id) == "en-US"
+    desired = []
+    for item in plan['training_pack']:
+        kind = str(item.get('question_type', 'unknown'))
+        if types and kind not in types:
             continue
-        title = f"题型训练：{q_type}（{pack.get('suggest_count', 5)}题）"
-        task = Task(
-            goal_id=goal.id,
-            title=title,
-            description=f"建议训练数量：{pack.get('suggest_count', 5)}；当前错题：{pack.get('wrong', 0)}",
-            task_type="practice",
-            status="pending",
-            planned_date=await user_today(db, current_user.id),
-        )
-        db.add(task)
-        created += 1
-
-    await db.flush()
-    return {
-        "material_id": material_id,
-        "goal_id": goal.id,
-        "created_task_count": created,
-    }
+        amount = item.get('suggest_count', 5)
+        wrong = item.get('wrong', 0)
+        desired.append({
+            'title': (f"Practice {kind}: {amount} questions" if en
+                      else f"题型训练：{kind}（{amount}题）"),
+            'description': (f"Suggested: {amount} questions; mistakes: {wrong}"
+                            if en else f"建议训练数量：{amount}；当前错题：{wrong}"),
+            'task_type': 'practice', 'planned_date': today.isoformat(),
+        })
+    # Drop the read snapshot before the serialized write. On SQLite two
+    # concurrent read-then-UPDATES would otherwise contend upgrading locks.
+    await db.rollback()
+    return await prepare_bulk_tasks(db, user_id, material_id,
+                                    'training_tasks', desired)
 
 
 @router.post("/progress-engine/materials/{material_id}/generate-7day-plan")
@@ -1154,44 +964,32 @@ async def generate_7day_plan(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Show the exact 7-day batch for approval; no automatic Goals/Tasks."""
+    from app.services.progress_plan_proposals import prepare_bulk_tasks
+    user_id = int(current_user.id)
     plan = await get_material_learning_plan(material_id, db, current_user)
-    goal = await _ensure_goal_for_material(material_id, db, user_id=current_user.id)
-
-    chapter_path = plan["chapter_path"]
-    if not chapter_path:
-        return {
-            "material_id": material_id,
-            "goal_id": goal.id,
-            "created_task_count": 0,
-            "detail": "无章节数据可排期",
-        }
-
-    created = 0
-    today = await user_today(db, current_user.id)
-    for i in range(days):
-        target = chapter_path[i % len(chapter_path)]
-        title = f"第{i+1}天：学习 {target['chapter_title']}"
-        desc = f"掌握度 {int(target['mastery_level'])}%；建议先处理该章节高频错题"
-        db.add(
-            Task(
-                goal_id=goal.id,
-                chapter_id=target["chapter_id"],
-                title=title,
-                description=desc,
-                task_type="learn",
-                planned_date=today.fromordinal(today.toordinal() + i),
-                status="pending",
-            )
-        )
-        created += 1
-
-    await db.flush()
-    return {
-        "material_id": material_id,
-        "goal_id": goal.id,
-        "created_task_count": created,
-        "days": days,
-    }
+    path = plan['chapter_path']
+    today = await user_today(db, user_id)
+    en = await user_locale(db, user_id) == "en-US"
+    desired = []
+    for i in range(days if path else 0):
+        chapter = path[i % len(path)]
+        level = chapter['mastery_level']
+        description = ((f"Current mastery estimate {round(level)}%; start with frequently missed questions" if en
+                        else f"掌握度 {round(level)}%；建议先处理该章节高频错题") if level is not None else
+                       ("Chapter mastery needs more practice and review to verify; start with frequently missed questions" if en
+                        else "章节掌握情况仍待更多练习与复习验证；建议先处理该章节高频错题"))
+        desired.append({
+            'title': (f"Day {i+1}: Study {chapter['chapter_title']}" if en
+                      else f"第{i+1}天：学习 {chapter['chapter_title']}"),
+            'description': description,
+            'chapter_id': chapter['chapter_id'], 'task_type': 'learn',
+            'planned_date': date.fromordinal(today.toordinal() + i).isoformat(),
+        })
+    await db.rollback()
+    result = await prepare_bulk_tasks(db, user_id, material_id,
+                                      'seven_day', desired)
+    return {**result, 'days': days}
 
 
 @router.post("/progress-engine/materials/{material_id}/adaptive-replan")
@@ -1201,104 +999,14 @@ async def adaptive_replan(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """根据近期学习表现动态重排任务优先级与日期。"""
+    """Preview each old/new Task date. Confirm is a separate versioned write."""
+    from app.services.progress_plan_proposals import prepare_reschedule
     days = max(3, min(14, int(body.days or 7)))
-    focus_mode = body.focus_mode if body.focus_mode in ("balanced", "weak_first", "output_first") else "balanced"
-
-    goal = await _ensure_goal_for_material(material_id, db, user_id=current_user.id)
-
-    # 当前资料的章节与薄弱度
-    chapter_result = await db.execute(select(Chapter).where(Chapter.material_id == material_id))
-    chapters = chapter_result.scalars().all()
-    chapter_ids = {c.id for c in chapters}
-    chapter_level = {c.id: float(c.mastery_level or 0.0) for c in chapters}
-
-    # 统计错题压力（按章节）
-    q_result = await db.execute(
-        select(Question).where(Question.user_id == current_user.id)
-    )
-    questions = q_result.scalars().all()
-    q_map = {q.id: q for q in questions}
-    wrong_result = await db.execute(
-        select(WrongQuestion).where(WrongQuestion.user_id == current_user.id)
-    )
-    wrongs = wrong_result.scalars().all()
-    wrong_pressure: Dict[int, int] = {cid: 0 for cid in chapter_ids}
-    for w in wrongs:
-        q = q_map.get(w.question_id)
-        if not q or q.chapter_id not in chapter_ids:
-            continue
-        wrong_pressure[q.chapter_id] = wrong_pressure.get(q.chapter_id, 0) + int(w.wrong_count or 1)
-
-    # 拉取目标下待执行任务
-    task_result = await db.execute(select(Task).where(Task.goal_id == goal.id))
-    tasks = task_result.scalars().all()
-    candidates = [t for t in tasks if t.status in ("pending", "in_progress")]
-
-    if not candidates:
-        return {
-            "material_id": material_id,
-            "goal_id": goal.id,
-            "rescheduled": 0,
-            "detail": "无可重排任务",
-        }
-
-    def task_priority(t: Task) -> float:
-        base = 50.0
-        if t.task_type == "review":
-            base += 8
-        if t.task_type == "practice":
-            base += 10
-        if t.task_type == "summarize":
-            base += 6
-
-        cid = int(t.chapter_id) if t.chapter_id is not None else None
-        if cid and cid in chapter_level:
-            weak_score = 100.0 - chapter_level[cid]
-            base += weak_score * 0.35
-            base += float(wrong_pressure.get(cid, 0)) * 1.2
-
-        if focus_mode == "weak_first":
-            base += 12 if cid and chapter_level.get(cid, 100.0) < 60 else 0
-        elif focus_mode == "output_first":
-            base += 12 if t.task_type == "summarize" else 0
-
-        if t.status == "in_progress":
-            base += 5
-        return base
-
-    candidates.sort(key=task_priority, reverse=True)
-
-    # 只重排前 N 天可承载任务（每天最多2个）
-    capacity = days * 2
-    chosen = candidates[:capacity]
-    today = await user_today(db, current_user.id)
-
-    for idx, t in enumerate(chosen):
-        day_offset = idx // 2
-        t.planned_date = today.fromordinal(today.toordinal() + day_offset)
-
-    await db.flush()
-
-    preview = [
-        {
-            "task_id": t.id,
-            "title": t.title,
-            "task_type": t.task_type,
-            "planned_date": t.planned_date.isoformat() if t.planned_date else None,
-            "priority": round(task_priority(t), 1),
-        }
-        for t in chosen[:10]
-    ]
-
-    return {
-        "material_id": material_id,
-        "goal_id": goal.id,
-        "focus_mode": focus_mode,
-        "rescheduled": len(chosen),
-        "days": days,
-        "preview": preview,
-    }
+    mode = body.focus_mode if body.focus_mode in (
+        'balanced', 'weak_first', 'output_first'
+    ) else 'balanced'
+    return await prepare_reschedule(db, int(current_user.id), material_id,
+                                    days, mode)
 
 
 @router.post("/evaluate-output")
@@ -1307,96 +1015,195 @@ async def evaluate_output(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    from app.services.evaluation_service import (
+        EVALUATION_PATH, evaluation_snapshot, matched_concepts,
+        owned_task, owned_live_session, record_evaluation_evidence, evaluation_item,
+    )
+    from app.services.review_attempts import (
+        replay_review_attempt, reserve_review_attempt, finish_review_attempt,
+    )
+    from app.services.chapter_mastery_service import get_chapter_mastery
+    from app.utils.mutation_lock import lock_user_mutation
+    from app.utils.sync import _canonical_json, require_matching_version
+    import hashlib
+
+    uid = int(current_user.id)
     if not body.output_text.strip():
-        raise HTTPException(status_code=400, detail="output_text 不能为空")
-
-    # Verify task belongs to a goal owned by the current user
-    task_result = await db.execute(select(Task).where(Task.id == body.task_id))
-    task = task_result.scalar_one_or_none()
-    if not task:
-        raise HTTPException(status_code=404, detail="任务不存在")
-
-    if task.goal_id:
-        goal_result = await db.execute(
-            select(Goal).where(Goal.id == task.goal_id, Goal.user_id == current_user.id)
-        )
-        if not goal_result.scalar_one_or_none():
-            raise HTTPException(status_code=404, detail="任务不存在")
-
+        raise HTTPException(400, "output_text 不能为空")
+    if body.attempt_id is not None:
+        replay = await replay_review_attempt(db, uid, EVALUATION_PATH, body)
+        if replay is not None:
+            return replay
+    snapshot = await evaluation_snapshot(db, uid, body)
+    locale = await user_locale(db, uid)
+    reference_instruction = {
+        "chapter_text": "对照资料原文判断准确性；资料里没有的内容不算错，也不算覆盖。",
+        "key_points": "对照章节要点判断准确性与覆盖程度。",
+        "task_only": "没有对照资料，只评估表达是否清楚、完整、有没有明显错误。",
+    }[snapshot["grounding"]]
     prompt = (
-        "请你作为学习教练评估用户的学习产出。"
-        "只返回 JSON："
-        "{\"score\":0-100,\"strengths\":[...],\"gaps\":[...],\"next_actions\":[...],\"verdict\":\"通过|接近通过|需改进\"}\n"
-        "要求：strengths/gaps/next_actions 各给 2-4 条，简短可执行。\n"
+        "请作为学习教练评估用户产出。只返回 JSON："
+        '{"score":0-100,"strengths":[...],"gaps":[...],"next_actions":[...],'
+        '"verdict":"通过|接近通过|需改进","concepts":[{"name":"...","verdict":"covered|partial|missing|wrong"}]}\n'
+        "strengths/gaps/next_actions 各给2-4条，简短可执行。"
+        "concepts 只使用提供的概念名，分别判断；没有把握的概念可以不返回。\n"
+        + reference_instruction + "\n"
         + wrap_untrusted_context(
-            "待评估学习产出",
-            (
-                f"任务标题：{task.title}\n"
-                f"任务类型：{task.task_type or 'learn'}\n"
-                f"评估标准：{body.rubric or '准确性、结构清晰、覆盖关键点、可复述性'}\n"
-                f"用户产出：{body.output_text[:5000]}"
-            ),
-            source=f"task:{task.id}",
+            "评估资料与用户产出",
+            f"任务标题：{snapshot['task_title']}\n任务类型：{snapshot['task_type']}\n"
+            f"章节：{snapshot['chapter_title'] or ''}\n评估标准：{snapshot['rubric']}\n"
+            f"资料：{snapshot['reference_text']}\n"
+            f"概念：{json.dumps(snapshot['concepts'], ensure_ascii=False)}\n"
+            f"用户产出：{snapshot['output_text']}",
+            source=f"task:{snapshot['task_id']}",
         )
     )
-
-    result_obj = None
     try:
         provider = await AIProviderFactory.create_provider(
-            db=db,
-            scenario="output_evaluate",
-            user_id=current_user.id,
+            db=db, scenario="output_evaluate", user_id=uid,
         )
+        evaluator = {"provider": str(getattr(provider, "provider_name", provider.__class__.__name__)),
+                     "model": str(getattr(provider, "model", "unknown")),
+                     "prompt_version": "task-eval-v2"}
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(503, "AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
+    # All ORM values needed by the provider have been copied to plain snapshots.
+    # Never retain even a read transaction during external model I/O.
+    await db.rollback()
+    try:
         raw = await provider.chat(
             messages=[{"role": "user", "content": prompt}],
-            system_prompt="你是严格的学习评估器，只返回 JSON。",
+            system_prompt="你是严格的学习评估器，只返回 JSON。\n" + language_instruction(locale),
             temperature=0.2,
         )
-        result_obj = _safe_parse_json(raw)
-    except Exception:
-        result_obj = None
-
-    try:
-        result_obj = OutputAssessment.model_validate(result_obj).model_dump()
+        parsed = _safe_parse_json(raw)
+        if isinstance(parsed, dict) and not isinstance(parsed.get("concepts", []), list):
+            parsed["concepts"] = []
+        assessment = OutputAssessment.model_validate(parsed).model_dump()
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
+        raise HTTPException(503, "AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
 
-    score = int(result_obj.get("score", 0))
-    score = max(0, min(100, score))
-    strengths = result_obj.get("strengths", [])
-    gaps = result_obj.get("gaps", [])
-    next_actions = result_obj.get("next_actions", [])
-    verdict = str(result_obj.get("verdict", "需改进"))
-
-    if body.mark_task_completed and score >= 80:
-        task.status = "completed"
-        task.completed_at = datetime.now()
-    # 关联 material_id 以支持进度引擎汇总
-    material_id = None
-    if task.goal_id:
-        goal_result = await db.execute(select(Goal).where(Goal.id == task.goal_id))
-        goal = goal_result.scalar_one_or_none()
-        material_id = int(goal.material_id) if goal and goal.material_id is not None else None
-
-    db.add(
-        OutputEvaluation(
-            task_id=task.id,
-            material_id=material_id,
-            score=score,
-            verdict=verdict,
-            strengths=json.dumps(strengths, ensure_ascii=False),
-            gaps=json.dumps(gaps, ensure_ascii=False),
-            next_actions=json.dumps(next_actions, ensure_ascii=False),
-        )
+    operation = None
+    if body.attempt_id is not None:
+        operation = await reserve_review_attempt(db, uid, EVALUATION_PATH, body)
+        if operation.replay is not None:
+            return operation.replay
+    else:
+        await lock_user_mutation(db, uid)
+    # Re-read after the write reservation, including current ownership, session
+    # liveness, task version and exact reference/context. A stale result cannot
+    # overwrite edits made while the model was running.
+    fresh = await evaluation_snapshot(db, uid, body)
+    require_matching_version(fresh["task_version"], str(snapshot["task_version"]))
+    if any(fresh[key] != snapshot[key] for key in (
+            "goal_id", "material_id", "chapter_id", "reference_text", "source_ref", "concepts")):
+        raise HTTPException(409, "评估依据已更新，请重新提交")
+    task, _ = await owned_task(db, uid, body.task_id)
+    session = await owned_live_session(db, uid, task.id, body.study_session_id)
+    before = await get_chapter_mastery(db, uid, snapshot["chapter_id"]) if snapshot["chapter_id"] else None
+    row = OutputEvaluation(
+        user_id=uid, attempt_id=str(body.attempt_id) if body.attempt_id else None,
+        request_fingerprint=hashlib.sha256(_canonical_json(body.model_dump(mode="json")).encode()).hexdigest(),
+        task_id=task.id, material_id=snapshot["material_id"],
+        chapter_id=snapshot["chapter_id"], study_session_id=body.study_session_id,
+        output_text=snapshot["output_text"], rubric=snapshot["rubric"],
+        grounding=snapshot["grounding"], source_ref=snapshot["source_ref"], evaluator=evaluator,
+        score=assessment["score"], verdict=assessment["verdict"],
+        strengths=json.dumps(assessment["strengths"], ensure_ascii=False),
+        gaps=json.dumps(assessment["gaps"], ensure_ascii=False),
+        next_actions=json.dumps(assessment["next_actions"], ensure_ascii=False),
+        passed=assessment["score"] >= 80, completed_task=False,
+        concept_results=matched_concepts(assessment["concepts"], snapshot["concepts"]),
     )
+    db.add(row)
     await db.flush()
-
-    return {
-        "task_id": task.id,
-        "task_title": task.title,
-        "score": score,
-        "strengths": strengths,
-        "gaps": gaps,
-        "next_actions": next_actions,
-        "verdict": verdict,
+    evidence_count = await record_evaluation_evidence(db, uid, row, snapshot)
+    after = await get_chapter_mastery(db, uid, snapshot["chapter_id"]) if snapshot["chapter_id"] else None
+    from app.services.feedback_continuity import evaluation_comparison, evaluation_next_step, reference_signature
+    comparison = await evaluation_comparison(db, uid, row, snapshot)
+    row.assessment_meta = {
+        "comparison": comparison, "reference_signature": reference_signature(snapshot),
+        "chapter_content_hash": snapshot["chapter_content_hash"],
+        "task_title": snapshot["task_title"], "chapter_title": snapshot["chapter_title"],
+        "mastery_reason": (after["reason"] if after else "no_chapter"),
+        "mastery_model_version": after["model_version"] if after else None,
+        "projection": after, "projection_before": before, "evidence_count": evidence_count,
     }
+    if evidence_count and before and after and (
+            before["model_version"] == after["model_version"]
+            and not before["evidence_insufficient"] and not after["evidence_insufficient"]
+            and before["estimate"] is not None and after["estimate"] is not None):
+        row.mastery_before, row.mastery_after = before["estimate"], after["estimate"]
+    completion = None
+    if row.passed and body.mark_task_completed:
+        completion = await complete_task(db, uid, task, source="evaluation")
+        row.completed_task = completion.newly_completed
+    elif not row.passed and task.status == "pending":
+        task.status = "in_progress"
+        await flush_sync_mutation(db)
+    if session is not None:
+        from app.services.study_session_service import close_active_session
+        await close_active_session(db, uid, session, "evaluated")
+    await db.flush()
+    await db.refresh(task)
+    row.assessment_meta = {**row.assessment_meta, "next_step": await evaluation_next_step(db, uid, row)}
+    if not row.passed:
+        # An opt-in goal policy may schedule <=2 tiny remediation tasks/day.
+        # Use a savepoint: scheduling failure must never lose the assessment.
+        from app.services.outcome_service import policy_for, schedule_bounded_remediation
+        outcome_policy = await policy_for(db, uid, task.goal_id)
+        if outcome_policy and outcome_policy.auto_schedule:
+            try:
+                async with db.begin_nested():
+                    bounded_plan = await schedule_bounded_remediation(db, uid, row)
+                row.assessment_meta = {**row.assessment_meta,
+                                       "bounded_remediation": bounded_plan}
+            except Exception as exc:
+                logger.warning("目标驱动补学自动安排失败，保留已有评估记录: %s", type(exc).__name__)
+    await db.flush()
+    await db.refresh(row)
+    from app.routers.goals import _task_item
+    response = {
+        **evaluation_item(row), "task": _task_item(task),
+        "day_progress": (
+            {"done": completion.day_done, "total": completion.day_total,
+             "all_done_now": completion.day_all_done_now}
+            if completion is not None else None
+        ),
+    }
+    if operation is not None:
+        return await finish_review_attempt(db, operation, response)
+    return response
+
+
+@router.get("/evaluations")
+async def evaluation_history(
+    task_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.evaluation_service import owned_task, evaluation_item
+    uid = int(current_user.id)
+    task, _goal = await owned_task(db, uid, task_id)
+    rows = (await db.scalars(select(OutputEvaluation).where(
+        OutputEvaluation.user_id == uid, OutputEvaluation.task_id == task_id,
+    ).order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc()).limit(20))).all()
+    items = [evaluation_item(row) for row in rows]
+    if items:
+        # Historical evidence stays immutable; navigation uses the current schedule.
+        from app.services.feedback_continuity import evaluation_next_step
+        from app.routers.goals import _task_item
+        items[0]["next_step"] = await evaluation_next_step(db, uid, rows[0])
+        items[0]["task"] = _task_item(task)
+    return {"evaluations": items}
+
+
+@router.get("/chapters/{chapter_id}/mastery")
+async def chapter_mastery(
+    chapter_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.chapter_mastery_service import get_chapter_mastery
+    return await get_chapter_mastery(db, int(current_user.id), chapter_id)

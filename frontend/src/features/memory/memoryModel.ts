@@ -1,4 +1,5 @@
 import type { MemoryConflict, MemoryDeclaration, MemoryItem } from '../../services/memoryApi'
+import { getLocale, tr, trf } from '../../i18n'
 
 /*
  * View model for 长期记忆. The ledger groups what the coach believes about the
@@ -19,21 +20,65 @@ export const CATEGORY_META: Record<string, { label: string; order: number }> = {
   review: { label: '复习', order: 7 },
   note_signal: { label: '笔记线索', order: 8 },
   association_evidence: { label: '知识关联', order: 9 },
-  agent_feedback: { label: '对教练的反馈', order: 10 },
+  agent_feedback: { label: '教练建议反馈（单次记录）', order: 10 },
   coach_feedback: { label: '对教练的反馈', order: 10 },
   preference: { label: '偏好与风格', order: 1 },
 }
 
 export function categoryLabel(category: string | null | undefined): string {
-  return (category && CATEGORY_META[category]?.label) || '其他'
+  return tr((category && CATEGORY_META[category]?.label) || '其他')
 }
 
-/** System bookkeeping and the aggregate profile blob are not user facts. */
+/** These per-batch activity counters are operational summaries, not durable user facts. */
+export const ACTIVITY_SUMMARY_KEYS = [
+  'agent_recent_learning_activity',
+  'agent_dominant_learning_category',
+  'agent_time_investment_pattern',
+] as const
+const ACTIVITY_SUMMARIES = new Set<string>(ACTIVITY_SUMMARY_KEYS)
+
+/** Keep past telemetry rows intact for provenance, but do not mislabel them as long-term facts. */
 export function isUserFacing(m: Pick<MemoryItem, 'category' | 'memory_type' | 'memory_key'>): boolean {
-  if (m.category === 'system') return false
-  if (m.category === 'coach_feedback') return false
+  if (m.category === 'system' || m.category === 'coach_feedback') return false
   if (m.memory_type === 'profile') return false
+  if (ACTIVITY_SUMMARIES.has(m.memory_key)) return false
   return !m.memory_key.startsWith('agent_learning_profile')
+}
+
+/** The Agent retains structured feedback for routing, but the learner sees a readable record. */
+export function readableMemoryValue(m: Pick<MemoryItem, 'memory_key' | 'memory_value' | 'category'>): string {
+  const original = m.memory_value
+  if (m.category !== 'agent_feedback' || !m.memory_key.startsWith('agent_feedback_')) return original
+  let payload: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(original)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return original
+    payload = parsed as Record<string, unknown>
+  } catch { return original }
+  if (typeof payload.action_id !== 'string' || typeof payload.outcome !== 'string') return original
+
+  const actionNames: Record<string, string> = {
+    make_today_minimum_plan: '制定今日最小行动计划',
+    review_due: '复习提醒',
+    maintain_rhythm: '保持学习节奏',
+  }
+  const outcomeNames: Record<string, string> = {
+    accepted: '已采纳', completed: '已完成', dismissed: '已拒绝',
+    rejected: '已拒绝', later: '稍后处理', snoozed: '稍后处理',
+  }
+  const action = tr(actionNames[payload.action_id] ?? '学习建议')
+  const topic = typeof payload.topic === 'string' && payload.topic.trim()
+    ? payload.topic.trim()
+    : typeof payload.knowledge_point === 'string' ? payload.knowledge_point.trim() : ''
+  const outcome = tr(outcomeNames[payload.outcome] ?? '已记录反馈')
+  const notes = typeof payload.notes === 'string' ? payload.notes.trim() : ''
+  const reason = typeof payload.reason_label === 'string' ? payload.reason_label.trim() : ''
+  const parts = [trf('对教练建议「{0}」的反馈：{1}', [action, outcome])]
+  if (topic) parts.push(trf('关联主题：{0}', [topic]))
+  if (reason) parts.push(trf('原因：{0}', [reason]))
+  if (notes) parts.push(trf('备注：{0}', [notes]))
+  const sep = getLocale() === 'en-US' ? '. ' : '。'
+  return `${parts.join(sep)}${getLocale() === 'en-US' ? '.' : '。'}`
 }
 
 export function stateOf(m: Pick<MemoryItem, 'status' | 'review_status'>): MemoryState {
@@ -52,7 +97,7 @@ export const STATE_META: Record<MemoryState, { label: string; tone: 'success' | 
   superseded: { label: '已被取代', tone: 'neutral' },
 }
 
-export type MemoryView = 'active' | 'staged' | 'archive'
+export type MemoryView = 'active' | 'staged' | 'archive' | 'journal'
 
 export function viewOf(m: MemoryItem): MemoryView {
   const st = stateOf(m)
@@ -109,6 +154,7 @@ export function creatorLabel(createdBy: string | null | undefined): string {
 
 const SOURCE: Record<string, string> = {
   learning_event_aggregate: '学习记录汇总',
+  learning_event: '学习活动记录',
   conversation: '对话',
   chatgpt_checkpoint: 'ChatGPT 学习摘要',
   chat: '对话',
@@ -124,10 +170,24 @@ const SOURCE: Record<string, string> = {
 
 export function sourceLabel(sourceType: string | null | undefined): string {
   if (!sourceType) return '早期记录'
-  return SOURCE[sourceType] ?? sourceType
+  return tr(SOURCE[sourceType] ?? sourceType)
 }
 
-/** Readable lines from a declaration's evidence payload. */
+const EVENT_LABELS: Record<string, string> = {
+  'pomodoro.started': '开始专注',
+  'pomodoro.completed': '完成专注',
+  'pomodoro.interrupted': '中断专注',
+  'coach.nudge.created': '教练提醒',
+  'agent.action_feedback': '教练建议反馈',
+  'goal.created': '创建目标',
+  'note.created': '创建笔记',
+}
+const LEARNING_CATEGORIES: Record<string, string> = {
+  interaction: '互动', study: '学习', practice: '练习',
+  review: '复习', planning: '计划', feedback: '反馈',
+}
+
+/** Readable lines from a declaration's evidence payload; unknown events stay traceable. */
 export function evidenceLines(evidence: unknown): string[] {
   if (!evidence) return []
   const list = Array.isArray(evidence) ? evidence : [evidence]
@@ -140,9 +200,14 @@ export function evidenceLines(evidence: unknown): string[] {
         if (typeof o.text === 'string') return o.text
         if (o.kind === 'aggregate') {
           if (typeof o.event_type === 'string' && typeof o.duration_seconds === 'number')
-            return `${o.event_type} 累计 ${Math.round(o.duration_seconds / 60)} 分钟`
-          if (typeof o.category === 'string' && typeof o.count === 'number') return `${o.category} 类行为 ${o.count} 次`
+            return trf('{0}累计 {1} 分钟', [tr(EVENT_LABELS[o.event_type] ?? '学习活动'), Math.round(o.duration_seconds / 60)])
+          if (typeof o.category === 'string' && typeof o.count === 'number')
+            return trf('{0}活动 {1} 次', [tr(LEARNING_CATEGORIES[o.category] ?? '学习'), o.count])
+          if (typeof o.top_event_type === 'string' && typeof o.event_count === 'number')
+            return trf('近期记录 {0} 条，最多的是{1}', [o.event_count, tr(EVENT_LABELS[o.top_event_type] ?? '学习活动')])
         }
+        if (typeof o.event_type === 'string' && typeof o.event_id === 'number')
+          return trf('{0}（事件 #{1}）', [tr(EVENT_LABELS[o.event_type] ?? '学习活动'), o.event_id])
         return Object.entries(o)
           .filter(([k]) => k !== 'kind')
           .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)

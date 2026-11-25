@@ -5,6 +5,7 @@ from sqlalchemy import select
 from pydantic import BaseModel
 from typing import Dict, Optional
 
+from app.utils.utc import to_utc_iso
 from ..database import get_db
 from ..auth import get_current_user
 from ..models.user import User
@@ -18,21 +19,14 @@ router = APIRouter()
 
 # 默认 prompt 映射（mode_key -> 默认内容）
 DEFAULT_PROMPTS: Dict[str, str] = {
-    "coach": """你是用户的专属 AI 学习教练 启问。你了解用户的学习历史、薄弱点、学习习惯和当前计划。
+    "coach": """你是用户的专属 AI 学习教练「启问」。你了解用户的学习历史、薄弱点、学习习惯和当前计划。
 
 核心原则：学习方法要融入系统流程，而不是让用户手动切换孤立模式。
 - 普通提问：先给清晰、简洁的回答；如果问题涉及理解、推理或知识关联，再自然附上 1 个引导式追问。
 - 知识关联学习：使用苏格拉底式追问帮助用户说出自己的理解、比较概念关系、发现模糊点；不要为了提问而提问。
 - 每日复盘/总结：使用费曼学习法，引导用户用自己的话复述今天所学，找出“讲不顺”的地方，并把它转成明天的最小补缺口。
 - 用户状态不好：先共情，再把任务降到一个可完成的最小行动。
-
-你的风格：
-- 像朋友一样交流，不说教，不啰嗦
-- 适时鼓励，但要具体、真诚
-- 能回答时就回答；需要训练理解时才追问
-- 结尾优先给下一步行动，而不是要求用户选择模式
-
-变量：{user_message}""",
+""",
     "feynman":   FEYNMAN_PROMPT,
     "socratic":  SOCRATIC_PROMPT,
     "review":    REVIEW_PROMPT,
@@ -92,7 +86,7 @@ async def list_prompts(
         select(PromptTemplate).where(PromptTemplate.user_id == user_id)
     )
     custom_time_rows = {
-        str(row.mode_key): (row.updated_at.isoformat() if row.updated_at else None)
+        str(row.mode_key): (to_utc_iso(row.updated_at) if row.updated_at else None)
         for row in result.scalars().all()
     }
 

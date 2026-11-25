@@ -26,6 +26,20 @@ class ProspectiveTest(StrictModel):
     description: str = Field(min_length=1, max_length=500)
 
 
+class ReportedFeeling(StrictModel):
+    """An original user quote, never a model-created emotion label."""
+    evidence: EvidenceRef
+    field: Literal['note', 'text']
+
+
+class ExperienceRule(StrictModel):
+    when: str = Field(min_length=1, max_length=600)
+    attempted_action: str = Field(min_length=1, max_length=600)
+    observed_result: str = Field(min_length=1, max_length=600)
+    core: EvidenceRef
+    reported_feelings: list[ReportedFeeling] = Field(default_factory=list, max_length=3)
+
+
 class Candidate(StrictModel):
     statement: str = Field(min_length=4, max_length=1000)
     context: str = Field(min_length=1, max_length=1000)
@@ -36,6 +50,7 @@ class Candidate(StrictModel):
     next_signal: str = Field(min_length=1, max_length=1000)
     prospective_test: ProspectiveTest | None = None
     replaces: str | None = None
+    experience_rule: ExperienceRule | None = None
 
 
 class CandidateBatch(StrictModel):

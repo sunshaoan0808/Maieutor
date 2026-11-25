@@ -21,7 +21,7 @@ if (-not $ReleaseNotesPath) {
     $ReleaseNotesPath = Join-Path $Root "release-notes-v$Version.md"
 }
 
-$InstallerName = "Maieutor-Setup-$Version.exe"
+$InstallerName = "Mnemox-Setup-$Version.exe"
 $InstallerPath = Join-Path $DesktopReleaseDir $InstallerName
 $LatestYmlPath = Join-Path $DesktopReleaseDir "latest.yml"
 $BlockmapPath = Join-Path $DesktopReleaseDir "$InstallerName.blockmap"
@@ -58,7 +58,7 @@ if (-not $token) {
 $headers = @{
     Authorization = "Bearer $token"
     Accept = "application/vnd.github+json"
-    "User-Agent" = "Maieutor-Release-Script"
+    "User-Agent" = "Mnemox-Release-Script"
 }
 
 function Get-GitHubErrorMessage {
@@ -82,7 +82,7 @@ function Get-GitHubErrorMessage {
 }
 
 $tag = "v$Version"
-$releaseName = "Maieutor $tag"
+$releaseName = "Mnemox $tag"
 $body = [string](Get-Content -Raw $ReleaseNotesPath)
 $releaseApi = "https://api.github.com/repos/$Repo/releases"
 
@@ -123,7 +123,7 @@ foreach ($assetPath in $assets) {
     $assetHeaders = @{
         Authorization = "Bearer $token"
         Accept = "application/vnd.github+json"
-        "User-Agent" = "Maieutor-Release-Script"
+        "User-Agent" = "Mnemox-Release-Script"
         "Content-Type" = "application/octet-stream"
     }
 

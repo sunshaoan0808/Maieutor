@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { CircleCheck, CircleDashed, ClipboardCheck, Lightbulb, Plus, Trash2 } from 'lucide-react'
+import { Plus, Trash2 } from 'lucide-react'
 import { Button, Dialog, Field, IconButton, Input, Notice, Select, Skeleton, Textarea, toast } from '../../ui'
 import type { OfflineGoalItem } from '../../hooks/useOfflineGoals'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
-import { listMaterials, listMaterialChapters } from '../../services/materialApi'
+import { listMaterials } from '../../services/materialApi'
 import { createGoalPlan, createGoalTask } from '../../services/goalApi'
-import { evaluateTaskOutput, type OutputEvalResult } from '../../services/learningApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { qk } from '../../app/queryClient'
 import { TASK_TYPES, taskTypeLabel } from './taskTree'
@@ -334,40 +333,25 @@ export function PlanDialog({
   onOpenChange,
   goal,
   onDone,
+  onProposal,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   goal: OfflineGoalItem | null
   onDone: () => void
+  onProposal: (proposalId: number) => void
 }) {
   const goalId = goal?._serverId ?? null
   const materialId = goal?.material_id ?? null
-  const [days, setDays] = useState('14')
-  const [perWeek, setPerWeek] = useState('5')
-  const [chapter, setChapter] = useState(NO_PARENT)
   const [rows, setRows] = useState<ManualRow[]>([newRow()])
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
-  const chapters = useQuery({
-    queryKey: ['materials', materialId, 'chapters'],
-    queryFn: () => listMaterialChapters(materialId!),
-    enabled: open && materialId != null,
-    staleTime: 5 * 60_000,
-  })
 
   useEffect(() => {
     if (!open) return
-    setDays('14')
-    setPerWeek('5')
-    setChapter(NO_PARENT)
     setRows([newRow()])
     setNote('')
   }, [open])
-
-  const daysN = Number(days)
-  const perWeekN = Number(perWeek)
-  const daysBad = !Number.isInteger(daysN) || daysN < 1 || daysN > 365
-  const perWeekBad = !Number.isInteger(perWeekN) || perWeekN < 1 || perWeekN > 7
 
   const submit = async () => {
     if (!goalId) {
@@ -377,13 +361,18 @@ export function PlanDialog({
     setBusy(true)
     try {
       if (materialId) {
-        if (daysBad || perWeekBad) return
+        // The old endpoint now ONLY returns a proposal; no Tasks exist yet.
         const r = await createGoalPlan(goalId, {
-          total_days: daysN,
-          current_chapter_id: chapter !== NO_PARENT ? Number(chapter) : null,
-          study_days_per_week: perWeekN,
+          total_days: 14, study_days_per_week: 5,
         })
-        toast.success('学习计划已设定', { description: `生成了 ${r.generated_tasks} 个本周任务` })
+        if (!r.proposal?.id) {
+          toast.info(r.status === 'already_planned'
+            ? '这份资料的章节都已经排过任务' : '这份资料尚没有可规划的章节')
+          return
+        }
+        onOpenChange(false)
+        onProposal(r.proposal.id)
+        return
       } else {
         const filled = rows.map(r => ({ ...r, title: r.title.trim() })).filter(r => r.title)
         if (filled.length === 0) {
@@ -418,13 +407,13 @@ export function PlanDialog({
       title="制定学习计划"
       description={
         materialId
-          ? `按「${goal?.material_title ?? '绑定的资料'}」的章节，把目标拆成每周的学习任务。`
+          ? `按「${goal?.material_title ?? '绑定的资料'}」的章节，先预览可选择的方案。只有最终确认后才会创建任务。`
           : '这个目标没有绑定资料，可以一次写下几条任务，分别设好类型和日期。'
       }
       width={materialId ? 32 : 40}
       footerStart={
         <span className={s.planNote}>
-          {materialId ? '之后每周可以一键生成下一周的任务。' : '以后绑定资料，就能按章节自动排任务。'}
+          {materialId ? '学习日和每次章节数在下一步方案里调整。' : '以后绑定资料，就能按章节自动排任务。'}
         </span>
       }
       footer={
@@ -432,58 +421,16 @@ export function PlanDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             取消
           </Button>
-          <Button variant="primary" loading={busy} disabled={Boolean(materialId) && (daysBad || perWeekBad)} onClick={() => void submit()}>
-            {materialId ? '生成本周任务' : '添加这些任务'}
+          <Button variant="primary" loading={busy} onClick={() => void submit()}>
+            {materialId ? '预览学习方案' : '添加这些任务'}
           </Button>
         </>
       }
     >
       {materialId ? (
-        <div className={s.form}>
-          <div className={s.formRow}>
-            <Field label="计划用多少天学完" htmlFor="plan-days" error={daysBad ? '1–365 天' : undefined}>
-              <Input
-                id="plan-days"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                max={365}
-                value={days}
-                invalid={daysBad}
-                suffix="天"
-                onChange={e => setDays(e.target.value)}
-              />
-            </Field>
-            <Field label="每周学几天" htmlFor="plan-week" error={perWeekBad ? '1–7 天' : undefined} hint="周末会自动跳过">
-              <Input
-                id="plan-week"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                max={7}
-                value={perWeek}
-                invalid={perWeekBad}
-                suffix="天/周"
-                onChange={e => setPerWeek(e.target.value)}
-              />
-            </Field>
-          </div>
-          <Field label="从哪一章开始" htmlFor="plan-chapter" optional>
-            {chapters.isLoading ? (
-              <Skeleton height={36} radius={7} />
-            ) : chapters.isError ? (
-              <Notice tone="warning">章节没能加载，将从第一章开始。</Notice>
-            ) : (
-              <Select
-                id="plan-chapter"
-                ariaLabel="起始章节"
-                value={chapter}
-                onValueChange={setChapter}
-                options={[{ value: NO_PARENT, label: '从第一章开始' }, ...(chapters.data ?? []).map(c => ({ value: String(c.id), label: c.title }))]}
-              />
-            )}
-          </Field>
-        </div>
+        <Notice tone="ink" title="先选方案，再建任务">
+          会显示不同学习节奏的方案和完整的任务日期，确认无误后才写入目标。关闭预览不会创建任务。
+        </Notice>
       ) : (
         <div className={s.form}>
           <ul className={s.manualList}>
@@ -531,193 +478,5 @@ export function PlanDialog({
         </div>
       )}
     </Dialog>
-  )
-}
-
-/* ============================================================================
-   Output evaluation — finishing a task means showing what you learned
-   ========================================================================== */
-const DEFAULT_RUBRIC = '准确性、结构清晰、覆盖关键点、可复述性'
-const PASS_SCORE = 80
-
-export function EvalDialog({
-  open,
-  onOpenChange,
-  task,
-  onEvaluated,
-  onSkip,
-}: {
-  open: boolean
-  onOpenChange: (v: boolean) => void
-  task: OfflineGoalTaskItem | null
-  /** Called after grading; passed tells whether the task now counts as done. */
-  onEvaluated: (result: OutputEvalResult, passed: boolean) => Promise<void> | void
-  /** Mark done without an evaluation. */
-  onSkip: () => Promise<void> | void
-}) {
-  const [output, setOutput] = useState('')
-  const [rubric, setRubric] = useState(DEFAULT_RUBRIC)
-  const [result, setResult] = useState<OutputEvalResult | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [skipping, setSkipping] = useState(false)
-
-  useEffect(() => {
-    if (!open) return
-    setOutput('')
-    setRubric(DEFAULT_RUBRIC)
-    setResult(null)
-  }, [open, task?._localId])
-
-  const canEvaluate = task?._serverId != null
-  const submit = async () => {
-    if (!task?._serverId) return
-    if (!output.trim()) {
-      toast.warning('先写下这次的学习产出')
-      return
-    }
-    setBusy(true)
-    try {
-      const r = await evaluateTaskOutput({
-        task_id: task._serverId,
-        output_text: output,
-        rubric: rubric.trim() || DEFAULT_RUBRIC,
-        mark_task_completed: true,
-      })
-      setResult(r)
-      await onEvaluated(r, r.score >= PASS_SCORE)
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '评估失败，请稍后重试'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const skip = async () => {
-    setSkipping(true)
-    try {
-      await onSkip()
-      onOpenChange(false)
-    } finally {
-      setSkipping(false)
-    }
-  }
-
-  const passed = result ? result.score >= PASS_SCORE : false
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={result ? '评估结果' : '完成前，讲讲你学到了什么'}
-      description={
-        result
-          ? undefined
-          : '用自己的话写下这次的产出：要点、推导、例子都可以。AI 会按标准打分，80 分以上记为完成。'
-      }
-      width={38}
-      footerStart={
-        !result && (
-          <Button variant="ghost" size="sm" loading={skipping} onClick={() => void skip()}>
-            跳过评估，直接完成
-          </Button>
-        )
-      }
-      footer={
-        result ? (
-          <>
-            {!passed && (
-              <Button variant="ghost" onClick={() => setResult(null)}>
-                改一改再评
-              </Button>
-            )}
-            <Button variant="primary" onClick={() => onOpenChange(false)}>
-              {passed ? '好' : '先继续学'}
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
-              取消
-            </Button>
-            <Button variant="primary" icon={<ClipboardCheck />} loading={busy} disabled={!canEvaluate} onClick={() => void submit()}>
-              开始评估
-            </Button>
-          </>
-        )
-      }
-    >
-      {task && (
-        <div className={s.evalTask}>
-          <CircleDashed aria-hidden />
-          <strong title={task.title}>{task.title}</strong>
-        </div>
-      )}
-      {!canEvaluate && !result && (
-        <Notice tone="warning" title="这个任务还没同步">
-          同步完成后才能评估。也可以先跳过评估直接完成。
-        </Notice>
-      )}
-      {result ? (
-        <div aria-live="polite">
-          <div className={s.grade}>
-            <div className={s.score}>
-              <strong>{result.score}</strong>
-              <span>/ 100</span>
-            </div>
-            <p className={s.gradeText}>
-              {passed ? '讲清楚了。任务已记为完成，这次产出也会计入资料进度。' : `离 ${PASS_SCORE} 分还差一点。任务保持进行中，补上缺口再评一次。`}
-            </p>
-            <span
-              className={s.seal}
-              style={{ ['--seal' as string]: passed ? 'var(--mx-success)' : 'var(--mx-warning)' }}
-              aria-label={`结论：${result.verdict}`}
-            >
-              {result.verdict}
-            </span>
-          </div>
-          <div className={s.feedback}>
-            <FeedbackGroup kind="good" icon={<CircleCheck />} title="做得好的" items={result.strengths} />
-            <FeedbackGroup kind="gap" icon={<CircleDashed />} title="还缺的" items={result.gaps} />
-            <FeedbackGroup kind="next" icon={<Lightbulb />} title="下一步" items={result.next_actions} />
-          </div>
-        </div>
-      ) : (
-        <div className={s.form}>
-          <Field label="我的产出" htmlFor="eval-output">
-            <Textarea
-              id="eval-output"
-              reading
-              autoGrow
-              rows={6}
-              maxHeight={360}
-              value={output}
-              disabled={!canEvaluate}
-              placeholder="例如：费曼复盘的关键是用初学者能懂的话讲一遍。讲不顺的地方，就是理解的缺口……"
-              onChange={e => setOutput(e.target.value)}
-            />
-          </Field>
-          <Field label="评估标准" htmlFor="eval-rubric" hint="用逗号分隔几个维度">
-            <Input id="eval-rubric" value={rubric} disabled={!canEvaluate} onChange={e => setRubric(e.target.value)} />
-          </Field>
-        </div>
-      )}
-    </Dialog>
-  )
-}
-
-function FeedbackGroup({ kind, icon, title, items }: { kind: 'good' | 'gap' | 'next'; icon: React.ReactNode; title: string; items: string[] }) {
-  if (!items?.length) return null
-  return (
-    <section className={s.feedbackGroup} data-kind={kind}>
-      <h3>
-        {icon}
-        {title}
-      </h3>
-      <ul>
-        {items.map((it, i) => (
-          <li key={i}>{it}</li>
-        ))}
-      </ul>
-    </section>
   )
 }

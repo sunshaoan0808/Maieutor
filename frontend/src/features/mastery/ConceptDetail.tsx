@@ -1,3 +1,5 @@
+import { MasteryDelta } from '../../ui/MasteryDelta'
+import { getLocale } from '../../i18n'
 import { useEffect, useState, type CSSProperties } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -16,6 +18,7 @@ import {
   recomputeConceptState,
   renameConcept,
   reviewConcept,
+  type AddConceptEvidenceResponse,
   type ConceptState,
   type ConceptSummary,
   type EvidenceCategory,
@@ -67,6 +70,9 @@ export function ConceptDetail({
   onChanged: () => void
   onDeleted: () => void
 }) {
+  const en = getLocale() === 'en-US'
+  const [practiceResult, setPracticeResult] = useState<AddConceptEvidenceResponse | null>(null)
+  const [practiceAssessment, setPracticeAssessment] = useState('')
   const qc = useQueryClient()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
@@ -88,6 +94,8 @@ export function ConceptDetail({
     setPage(0)
     setPracticeText('')
   }, [concept.id, coachAttemptId, activeCoachPractice])
+
+  useEffect(() => { setPracticeResult(null) }, [concept.id])
 
   const stateKey = ['learner', 'state', concept.id] as const
   const state = useQuery({ queryKey: stateKey, queryFn: () => getConceptState(concept.id), retry: false })
@@ -140,11 +148,8 @@ export function ConceptDetail({
           coach_task_type: activeCoachPractice,
         },
       })
-      if (result.coach_attribution?.ok === false) {
-        toast.success('练习证据已记录', { description: '这次练习有效，但原来的 Coach 建议已经无法继续归因。' })
-      } else {
-        toast.success('这次练习已记录', { description: '学习证据已更新，这条 Coach 建议也已按真实练习行为完成。' })
-      }
+      setPracticeResult(result)
+      setPracticeAssessment(label)
       refresh()
       const next = new URLSearchParams(params)
       next.delete('coach_attempt')
@@ -198,7 +203,7 @@ export function ConceptDetail({
           <Menu
             items={[
               { key: 'override', label: '手动修正掌握度', icon: <SlidersHorizontal />, onSelect: () => setOverrideOpen(true), disabled: !st },
-              { key: 'recompute', label: '按证据重新计算', icon: <RefreshCw />, onSelect: () => void run(() => recomputeConceptState(concept.id), '已重新计算', '重新计算失败') },
+              { key: 'recompute', label: '重新计算掌握情况', icon: <RefreshCw />, onSelect: () => void run(() => recomputeConceptState(concept.id), '已重新计算', '重新计算失败') },
               { key: 'sep', type: 'separator' },
               { key: 'rename', label: '改名', onSelect: () => setIdentity('rename') },
               { key: 'alias', label: '添加别名', onSelect: () => setIdentity('alias') },
@@ -234,7 +239,7 @@ export function ConceptDetail({
             disabled={practiceBusy}
           />
           <p className={s.practiceHint}>
-            这是一条带实际作答内容的自评证据，可靠度按 60% 记录；一次自评不会直接把你判定为“完全掌握”。
+            这是你对本次作答的自评。掌握情况还需要后续练习和复习来验证。
           </p>
           <div className={s.practiceActions}>
             <Button size="sm" variant="ghost" loading={practiceBusy} onClick={() => void submitCoachPractice(0.15, '基本没想起来', 2)}>
@@ -250,14 +255,27 @@ export function ConceptDetail({
         </section>
       )}
 
+      {practiceResult && <section className={`${s.panel} ${s.practiceCard}`} aria-label={en ? 'Practice result' : '练习结果'}>
+        <p data-feedback="result">{en ? `Saved: ${concept.name} · ${practiceAssessment}` : `记下了：${concept.name} · ${practiceAssessment}`}</p>
+        <div data-feedback="change">
+          <MasteryDelta label={en ? 'Estimated concept mastery' : '概念掌握估计'} scope="concept"
+            before={practiceResult.mastery_before} after={practiceResult.mastery_after}
+            modelVersion={practiceResult.mastery_model_version} reason={practiceResult.mastery_reason}
+            confidence={practiceResult.mastery_confidence} observedAt={practiceResult.mastery_observed_at}
+            source={en ? 'This self-rated practice' : '本次自评练习'}
+            fallback={en ? 'Practice saved. More practice and review will help check your mastery.' : '练习已记录，掌握情况待后续练习和复习验证。'} />
+        </div>
+        <div data-feedback="next"><Button onClick={() => navigate('/review')}>{en ? 'Go to review' : '去复习'}</Button></div>
+      </section>}
+
       {st?.manual_override?.active && (
         <Notice
           tone="ink"
           className={s.override}
           title="这是你手动设定的掌握度"
           actions={
-            <Button size="sm" variant="ghost" icon={<Undo2 />} loading={busy} onClick={() => void run(() => clearConceptOverride(concept.id, '在掌握度页撤销手动修正'), '已恢复按证据计算', '撤销失败')}>
-              改回按证据计算
+            <Button size="sm" variant="ghost" icon={<Undo2 />} loading={busy} onClick={() => void run(() => clearConceptOverride(concept.id, '在掌握度页撤销手动修正'), '已恢复根据学习记录估计', '撤销失败')}>
+              根据学习记录估计
             </Button>
           }
         >
@@ -351,13 +369,13 @@ export function ConceptDetail({
       <section className={`${s.panel} ${s.panelBody} ${s.block}`} style={{ paddingTop: '1rem' }} aria-labelledby="ev-title">
         <div className={s.blockTitle} style={{ alignItems: 'center' }}>
           <h3 id="ev-title" style={{ margin: 0, fontSize: 'inherit', fontWeight: 'inherit' }}>
-            证据
+            依据
           </h3>
           <span>{total} 条</span>
           <span style={{ marginLeft: 'auto' }}>
             <Segmented
               size="sm"
-              ariaLabel="证据类别"
+              ariaLabel="依据类别"
               value={category}
               onChange={v => {
                 setCategory(v)
@@ -379,7 +397,7 @@ export function ConceptDetail({
           </div>
         ) : total === 0 ? (
           <p className={s.basis} style={{ marginTop: 0 }}>
-            {category === 'all' ? '还没有证据。做一次回忆、练习或复习，就会记录在这里。' : `没有${CATEGORY_META[category as EvidenceCategory].label}。`}
+            {category === 'all' ? '还没有学习记录。做一次回忆、练习或复习，就会记录在这里。' : `没有${CATEGORY_META[category as EvidenceCategory].label}。`}
           </p>
         ) : (
           <>
@@ -421,7 +439,7 @@ export function ConceptDetail({
         state={st}
         onApply={async body => {
           await applyConceptOverride(concept.id, body)
-          toast.success('已按你的判断修正', { description: '证据仍然保留，随时可以改回按证据计算。' })
+          toast.success('已按你的判断修正', { description: '学习记录仍然保留，随时可以恢复自动估计。' })
           refresh()
         }}
       />
@@ -486,7 +504,7 @@ function OverrideDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={`修正「${name}」的掌握度`}
-      description="如果你比系统更清楚自己的水平，可以直接设定。这会作为一条“你的修正”记进证据里。"
+      description="如果你比系统更清楚自己的水平，可以直接设定。这会作为一次“你的修正”保留在学习记录里。"
       width={32}
       footer={
         <>
@@ -584,7 +602,7 @@ function IdentityDialog({
       title={mode ? titles[mode] : ''}
       description={
         mode === 'merge'
-          ? `把重复的概念并进「${concept.name}」，它的证据和关系都会转过来。`
+          ? `把重复的概念并进「${concept.name}」，它的学习记录和关联都会转过来。`
           : mode === 'alias'
             ? '别名能让同一个概念在不同资料里被认出来。'
             : undefined

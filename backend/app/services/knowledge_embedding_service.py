@@ -110,6 +110,11 @@ class ChromaKnowledgeEmbeddingIndex:
         text: str,
         metadata: dict[str, Any],
     ) -> KnowledgeEmbeddingConfiguration:
+        from app.services.rag_provider_consent import rag_embedding_user_allowed
+        owner = metadata.get("user_id")
+        owner_id = int(owner) if owner is not None and str(owner).isdigit() else None
+        if not rag_embedding_user_allowed(owner_id):
+            raise KnowledgeEmbeddingUnavailable("external_embedding_consent_required")
         config = await self._ensure_ready()
         content = str(text or "").strip()
         if not content:
@@ -157,6 +162,9 @@ class ChromaKnowledgeEmbeddingIndex:
         text: str,
         top_k: int,
     ) -> list[dict[str, Any]]:
+        from app.services.rag_provider_consent import rag_embedding_user_allowed
+        if not rag_embedding_user_allowed(user_id):
+            return []
         await self._ensure_ready()
         query_text = str(text or "").strip()
         if not query_text:
@@ -199,6 +207,9 @@ class ChromaKnowledgeEmbeddingIndex:
         top_k: int,
     ) -> list[dict[str, Any]]:
         """Query the disposable Claim projection; callers must revalidate in SQL."""
+        from app.services.rag_provider_consent import rag_embedding_user_allowed
+        if not rag_embedding_user_allowed(user_id):
+            return []
         await self._ensure_ready()
         query_text = str(text or "").strip()
         if not query_text:

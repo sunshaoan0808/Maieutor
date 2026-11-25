@@ -1,6 +1,9 @@
 import unittest
 from unittest.mock import AsyncMock
 
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
 from app.services.context_store import L0, L1, ContextItem
 from app.services.material_retrieval_backend import MaterialChunkHit
 from app.services.retrieval_router import RetrievalHit, RetrievalRouter
@@ -159,6 +162,42 @@ class RetrievalRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hits[0].metadata["source"], "material:12")
         self.assertEqual(backend.calls, [])
         self.assertEqual(store.calls[0][1]["source_types"], ("material",))
+
+    async def test_sql_failure_in_one_source_rolls_back_only_its_savepoint(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with sessions() as db:
+                router = RetrievalRouter(
+                    db,
+                    material_backend=_FakeMaterialBackend(),
+                    context_store=_FakeContextStore(),
+                )
+
+                async def failing_note(*_args, **_kwargs):
+                    await db.execute(text("select * from definitely_missing_router_table"))
+                    return []
+
+                async def healthy_state(*_args, **_kwargs):
+                    value = await db.scalar(text("select 1"))
+                    self.assertEqual(value, 1)
+                    return [RetrievalHit("learner_state", 1, "state", "ok", 1.0)]
+
+                router._search_context_store = failing_note
+                router._search_learner_state = healthy_state
+
+                response = await router.search_with_diagnostics(
+                    "query",
+                    user_id=1,
+                    source_types=("note", "learner_state"),
+                    top_k=3,
+                )
+
+                self.assertEqual(response.diagnostics.degraded_sources, {"note": "OperationalError"})
+                self.assertEqual([hit.source_type for hit in response.hits], ["learner_state"])
+                self.assertEqual(await db.scalar(text("select 1")), 1)
+        finally:
+            await engine.dispose()
 
     async def test_l0_loading_uses_title_without_database_access(self):
         router = RetrievalRouter(

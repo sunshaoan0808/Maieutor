@@ -65,6 +65,11 @@ async def save_plan(db, user, day, content, expected_version):
             if version != task.sync_version:
                 raise HTTPException(409, '关联任务已变化，请重新读取计划后合并')
             if done != (task.status == 'completed'):
+                if done and task.task_type not in {'milestone', 'review'}:
+                    raise HTTPException(422, {
+                        'code': 'TASK_EVALUATION_REQUIRED',
+                        'message': '请在任务列表完成学习评估，或明确选择跳过评估',
+                    })
                 await update_task(task_id=task.id, body=TaskUpdate(status='completed' if done else 'pending'),
                                   if_match=str(version), idempotency_key=None, db=db, current_user=user)
                 content = content.replace(f'<!-- task:{task.id}:v{version} -->', f'<!-- task:{task.id}:v{task.sync_version} -->')

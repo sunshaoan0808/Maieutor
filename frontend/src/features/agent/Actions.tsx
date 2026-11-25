@@ -10,6 +10,7 @@ import type {
   AgentNegativeReasonCode,
 } from '../../services/agentApi'
 import type { AssociationRecallResponse, ConceptAssociation } from '../../services/associationApi'
+import { ConceptConnectionPractice } from './ConceptConnectionPractice'
 import { NEGATIVE_REASONS, PRIORITY, type NegativeOutcome } from './agentModel'
 import s from './agent.module.css'
 
@@ -60,7 +61,7 @@ export function GoalPanel({
           className={s.panelEmpty}
           icon={<Target />}
           title={ctx?.goal_creation?.title || '创建当前主目标'}
-          body={ctx?.goal_creation?.message || '当前没有活跃目标。先创建一个目标，Agent 会把任务、笔记、错题和复习证据组织到同一处。'}
+          body={ctx?.goal_creation?.message || '当前没有活跃目标。先创建一个目标，教练会把任务、笔记、错题和复习记录整理到同一处。'}
           actions={
             <Button size="sm" variant="primary" onClick={() => onNavigate('/goals')}>
               创建目标
@@ -358,7 +359,7 @@ export function AssociationRecall({
         </div>
         {result &&
           (result.associations.length === 0 ? (
-            <Notice tone="ink">没有达到证据门槛的关联。</Notice>
+            <Notice tone="ink">暂时没有足够依据推荐关联。</Notice>
           ) : (
             <ul className={s.rows}>
               {result.associations.map(a => {
@@ -373,10 +374,10 @@ export function AssociationRecall({
                         {open ? '收起依据' : '查看依据'}
                       </Button>
                     </div>
-                    <p className={s.rowBody}>{a.reason || '存在相关历史证据'}</p>
+                    <p className={s.rowBody}>{a.reason || '相关历史记录提供了依据'}</p>
                     {open &&
                       (ev.length === 0 ? (
-                        <p className={s.meta}>暂无可展开的直接证据。</p>
+                        <p className={s.meta}>暂无可展开的原始记录。</p>
                       ) : (
                         <ul className={s.support}>
                           {ev.map(item => (
@@ -403,6 +404,7 @@ export function AssociationRecall({
             已处理这次联想
           </Button>
         )}
+        <ConceptConnectionPractice text={text} onNavigate={onNavigate} />
       </div>
     </section>
   )

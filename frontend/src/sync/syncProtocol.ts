@@ -1,5 +1,6 @@
 import { db as activeDb, type QueuedOperation, type SyncMeta } from '../db/studyDb'
 import { deleteLocalGoalChildren } from './enqueueOperation'
+import { epochIso } from '../lib/dates'
 
 export interface ServerEntity {
   id: number
@@ -16,7 +17,7 @@ export function utcTimestamp(value: unknown): string | null {
   const iso = value.replace(' ', 'T')
   const qualified = /(?:Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : `${iso}Z`
   const time = Date.parse(qualified)
-  return Number.isFinite(time) ? new Date(time).toISOString() : null
+  return Number.isFinite(time) ? epochIso(time) : null
 }
 export function serverVersion(server: ServerEntity): number | null {
   return Number.isSafeInteger(server.sync_version) && server.sync_version! > 0 ? server.sync_version! : null

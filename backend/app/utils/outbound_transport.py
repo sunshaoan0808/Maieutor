@@ -15,9 +15,10 @@ from app.utils.outbound_url import resolve_allowed_ai_addresses, validate_ai_pro
 
 
 class PinnedAIEndpointNetworkBackend:
-    def __init__(self, core_module: str, backend: Any = None) -> None:
+    def __init__(self, core_module: str, backend: Any = None, resolver=None) -> None:
         self._core_module = core_module
         self._backend = backend
+        self._resolver = resolver
 
     async def _get_backend(self) -> Any:
         if self._backend is None:
@@ -35,7 +36,7 @@ class PinnedAIEndpointNetworkBackend:
         started = time.monotonic()
         try:
             addresses = await asyncio.wait_for(
-                asyncio.get_running_loop().run_in_executor(None, resolve_allowed_ai_addresses, host),
+                asyncio.get_running_loop().run_in_executor(None, self._resolver or resolve_allowed_ai_addresses, host),
                 timeout=timeout,
             )
         except asyncio.TimeoutError as exc:
@@ -110,13 +111,48 @@ def create_openai_http_client() -> Any:
     )
 
 
+def create_ai_http_transport() -> Any:
+    """Shared async transport for direct HTTP and SDK-owned httpx clients."""
+    return _pinned_transport(importlib.import_module("httpx"), "httpcore")
+
+
 def create_ai_http_client(*, timeout: Any = 120.0) -> Any:
     """Shared client for direct AI HTTP calls (Claude and model discovery)."""
     httpx = importlib.import_module("httpx")
     return httpx.AsyncClient(
-        timeout=timeout, transport=_pinned_transport(httpx, "httpcore"),
+        timeout=timeout, transport=create_ai_http_transport(),
         follow_redirects=False, trust_env=False,
     )
 
 
 create_claude_http_client = create_ai_http_client
+
+def create_public_web_client(*, timeout: Any = 20.0) -> Any:
+    """Pinned, proxy-free HTTP client with unconditional public-DNS enforcement.
+
+    Unlike normal AI endpoints, this is enforced in ALL deployment modes.
+    Callers must explicitly verify each redirect; follow_redirects stays False.
+    """
+    httpx = importlib.import_module('httpx')
+    httpcore = importlib.import_module('httpcore')
+    from app.utils.outbound_url import validate_public_web_url, resolve_public_web_addresses
+
+    class PublicWebTransport(httpx.AsyncHTTPTransport):
+        async def handle_async_request(self, request):
+            validate_public_web_url(str(request.url))
+            return await super().handle_async_request(request)
+
+    transport = PublicWebTransport(verify=True, trust_env=False)
+    limits = httpx.Limits()
+    transport._pool = httpcore.AsyncConnectionPool(
+        network_backend=PinnedAIEndpointNetworkBackend(
+            'httpcore', resolver=resolve_public_web_addresses),
+        max_connections=limits.max_connections,
+        max_keepalive_connections=limits.max_keepalive_connections,
+        keepalive_expiry=limits.keepalive_expiry, http1=True, http2=False,
+    )
+    return httpx.AsyncClient(
+        transport=transport, timeout=httpx.Timeout(timeout, connect=5),
+        follow_redirects=False, trust_env=False,
+        headers={'User-Agent': 'MaieutorCoachReader/1.0 (+public-text-only)'},
+    )

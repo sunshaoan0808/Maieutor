@@ -1,14 +1,28 @@
+import { apiFetch } from '../../services/apiClient'
+import type { CoachPracticeFeedback } from './PracticeFeedback'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { getAllProviders } from '../../services/aiSettingsApi'
+import { qk } from '../../app/queryClient'
+import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BookOpenCheck, Brain, CalendarPlus, Lightbulb, ListTree, MessagesSquare, PanelLeft } from 'lucide-react'
 import { Button, Dialog, Field, IconButton, Input, Skeleton, Textarea, toast } from '../../ui'
 import { parseConversationRouteId } from '../../services/conversationRoute'
-import { createNote } from '../../services/noteApi'
+import { createNote, suggestNoteMetadata } from '../../services/noteApi'
+import { mergeQuoteMetadata, type QuoteDraft } from './quoteMetadata'
+import { formatMonthDay, localDay } from '../../lib/dates'
+import { getLocale, trf } from '../../i18n'
+import { getCurrentStudySession } from '../../services/studySessionApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { useAuthStore } from '../../stores/authStore'
 import { ConversationList } from './ConversationList'
+import { CoachPersonaGreeting, CoachPersonaName } from './CoachPersona'
+import { CoachBreakNotice } from './CoachBreakNotice'
+import { CoachDependencyNotice } from './CoachDependencyNotice'
 import { CoachTurn, UserTurn } from './Turns'
 import { Composer, type ComposerHandle } from './Composer'
+import { AddQuestionSet } from './QuestionSetCard'
 import { WriteDraftDialog } from './WriteDraftDialog'
 import { useChatController } from './useChatController'
 import s from './coach.module.css'
@@ -20,17 +34,16 @@ const STARTERS = [
   { icon: <ListTree />, title: '理清一章资料', body: '给我当前资料的章节结构和先后顺序。', prompt: '帮我梳理当前资料的章节结构：哪些概念是先修，哪些最容易出错，我应该按什么顺序学？' },
 ]
 
-interface QuoteDraft {
-  title: string
-  content: string
-  saving: boolean
-}
-
 export function CoachPage() {
   const params = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
   const routeId = parseConversationRouteId(params.conversationId)
+  const practice = useQuery({
+    queryKey: ['coach', 'practice-feedback', routeId],
+    queryFn: () => apiFetch<CoachPracticeFeedback[]>(`/api/learner-model/practice-feedback?conversation_id=${routeId}`),
+    enabled: !!routeId,
+  })
   const chat = useChatController(routeId)
   const user = useAuthStore(st => st.user)
   const composerRef = useRef<ComposerHandle | null>(null)
@@ -43,6 +56,23 @@ export function CoachPage() {
   const [listHidden, setListHidden] = useState(() => localStorage.getItem('mx_chat_list_hidden') === 'true')
   const [context, setContext] = useState<string | null>(null)
   const [quote, setQuote] = useState<QuoteDraft | null>(null)
+  const quoteSequence = useRef(0)
+  const [connectAI, setConnectAI] = useState(false)
+  const providers = useQuery({ queryKey: qk.providers, queryFn: getAllProviders, staleTime: 30_000 })
+  const needsAI = !!providers.data && !providers.data.some(p => p.enabled && !!p.model && !!p.api_key_masked && !p.requires_key_confirmation)
+  const activeStudy = useQuery({
+    queryKey: qk.currentStudySession,
+    queryFn: getCurrentStudySession,
+    enabled: !!user,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+  })
+  const sessionId = activeStudy.data?.session?.id ?? null
+  const detachKey = sessionId && user
+    ? `mnemox.study-detach:${user.id}:${sessionId}:${routeId ?? 'new'}` : null
+  const [detachedKey, setDetachedKey] = useState<string | null>(null)
+  const detached = !!detachKey && (detachedKey === detachKey
+    || (routeId !== null && sessionStorage.getItem(detachKey) === '1'))
 
   useEffect(() => {
     if (params.conversationId !== undefined && routeId === null) navigate('/', { replace: true })
@@ -54,27 +84,58 @@ export function CoachPage() {
   }, [projectId])
   useEffect(() => localStorage.setItem('mx_chat_list_hidden', String(listHidden)), [listHidden])
 
+  // A new chat launched from a sidebar project must use that project's ID.
+  // Clear the navigation hint after applying it so future plain chats do not
+  // accidentally inherit a previously selected project.
+  useEffect(() => {
+    const value = searchParams.get('project_id')
+    if (value === null || routeId !== null) return
+    if (value !== 'none' && (!/^\d+$/.test(value) || Number(value) <= 0)) return
+    setProjectId(value === 'none' ? null : Number(value))
+    const next = new URLSearchParams(searchParams)
+    next.delete('project_id')
+    setSearchParams(next, { replace: true })
+  }, [routeId, searchParams, setSearchParams])
+
+  // Onboarding can prefill the first question without sending it.
+  useEffect(() => {
+    const draft = searchParams.get('draft')
+    if (!draft) return
+    composerRef.current?.fill(draft)
+    const next = new URLSearchParams(searchParams)
+    next.delete('draft')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams])
+
   // Handoff from 今天 / command palette: /?ask=…&context=…
   useEffect(() => {
     const ask = searchParams.get('ask')
     if (!ask) return
     const ctx = searchParams.get('context')
+    const sourceId = Number(searchParams.get('material_id'))
+    const materialIds = Number.isSafeInteger(sourceId) && sourceId > 0
+      ? [sourceId] : undefined
     setContext(ctx)
     const next = new URLSearchParams(searchParams)
     next.delete('ask')
     next.delete('context')
+    next.delete('material_id')
     setSearchParams(next, { replace: true })
     const text = ctx ? `关于「${ctx}」：${ask}` : ask
-    void chat.send(text, { projectId })
+    // A material handoff must bind its owner-checked ID, not just a title.
+    void chat.send(text, { projectId, materialIds })
   }, [])
 
   usePageChrome({
     title: '教练对话',
     bare: true,
     titleActions: (
+      <>
+      <CoachPersonaName />
       <IconButton label={listHidden ? '显示对话列表' : '隐藏对话列表'} onClick={() => setListHidden(v => !v)} className="mx-hide-compact">
         <PanelLeft />
       </IconButton>
+      </>
     ),
   })
 
@@ -92,6 +153,19 @@ export function CoachPage() {
 
   const empty = chat.messages.length === 0 && !chat.busy && !chat.loadingConversation
 
+  const beginQuote = (content: string, context?: string) => {
+    const version = ++quoteSequence.current
+    setQuote({
+      title: trf('对话摘录 {0}', [formatMonthDay(localDay())]),
+      content, tags: ['对话摘录'], saving: false,
+      metadataLoading: true, titleEdited: false, tagsEdited: false,
+    })
+    void suggestNoteMetadata(content, context).then(suggested => {
+      if (version === quoteSequence.current)
+        setQuote(prev => prev ? mergeQuoteMetadata(prev, suggested) : null)
+    }).catch(() => setQuote(prev => prev && version === quoteSequence.current ? { ...prev, metadataLoading: false } : prev))
+  }
+
   const saveQuote = async () => {
     if (!quote) return
     if (!quote.title.trim() || !quote.content.trim()) {
@@ -99,7 +173,10 @@ export function CoachPage() {
       return
     }
     setQuote({ ...quote, saving: true })
-    const created = await createNote({ title: quote.title.trim(), content: quote.content.trim(), note_type: 'summary', tags: ['对话摘录'] })
+    const created = await createNote({
+      title: quote.title.trim(), content: quote.content.trim(), note_type: 'summary',
+      tags: quote.tags.map(t => t.trim()).filter(Boolean).slice(0, 8),
+    })
     if (created) {
       toast.success('已摘录到笔记', { actions: [{ label: '打开笔记', onClick: () => navigate('/notes') }] })
       setQuote(null)
@@ -111,6 +188,7 @@ export function CoachPage() {
 
   return (
     <div className={s.root} data-list={listHidden ? 'hidden' : undefined}>
+      <CoachDependencyNotice userId={user?.id} />
       <ConversationList
         activeId={routeId}
         projectId={projectId}
@@ -130,6 +208,7 @@ export function CoachPage() {
             pinnedToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96
           }}
         >
+          <CoachBreakNotice userId={user?.id} />
           {chat.loadingConversation ? (
             <div className={s.stream} aria-busy="true">
               <Skeleton width="40%" height={40} radius={14} style={{ marginLeft: 'auto' }} />
@@ -140,7 +219,7 @@ export function CoachPage() {
           ) : empty ? (
             <div className={s.hero}>
               <p className={s.heroKicker}>教练对话</p>
-              <h1 className={s.heroTitle}>{user?.username ? `${user.username}，今天想弄明白什么？` : '今天想弄明白什么？'}</h1>
+              <h1 className={s.heroTitle}><CoachPersonaGreeting /></h1>
               <p className={s.heroLead}>
                 教练读得到你的资料、笔记、错题和复习记录。它会先追问你，再给出带来源的解释；要写入的内容都会先给你看草案。
               </p>
@@ -163,39 +242,95 @@ export function CoachPage() {
                   <UserTurn key={i} message={m} disabled={chat.busy} onEdit={next => void chat.editAndResend(i, next)} />
                 ) : (
                   <CoachTurn
-                    key={i}
-                    content={m.content}
+                    key={m.id ?? i}
+                    questionSets={user && m.id ? {
+                      userId: user.id, messageId: m.id, blocks: m.ui_blocks,
+                      onAppend: (text, source) => composerRef.current?.appendDraft(text, source) ?? false,
+                    } : undefined}
+                    practiceFeedback={m.turn_id ? practice.data?.filter(row => row.turn_id === m.turn_id) : undefined}
+                content={m.content}
                     status={m.status}
+                    failure={m.failure}
+                    runId={m.turn_id}
+                    conversationId={routeId}
+                    onResumed={chat.refreshConversation}
+                    memoryEvents={m.memory_events}
+                    drafts={m.drafts}
                     last={i === lastAssistant && !chat.busy}
-                    context={i === lastAssistant && !chat.busy ? chat.turn : undefined}
+                    context={m.process?.length ? { memories: [], notes: [], web: [], materials: [], process: m.process, execution: m.execution, drafts: m.drafts || [], stopReason: m.stop_reason } : i === lastAssistant && !chat.busy ? chat.turn : undefined}
                     onRegenerate={chat.busy ? undefined : () => void chat.regenerate(i)}
                     onBranch={chat.busy ? undefined : () => void chat.branchAt(i)}
-                    onQuote={() => setQuote({ title: `对话摘录 ${new Date().toLocaleDateString('zh-CN')}`, content: m.content, saving: false })}
+                    onQuote={() => beginQuote(m.content, chat.messages.slice(0, i).reverse().find(turn => turn.role === 'user')?.content)}
+                    onImportRoadmap={() => navigate('/roadmap', { state: { roadmapOutline: m.content } })}
+                    onOpenRoadmapDraft={path => navigate(path)}
+                    onConnectAI={() => setConnectAI(true)}
                   />
                 ),
               )}
-              {chat.busy && <CoachTurn content={chat.streaming || '思考中…'} streaming />}
+              {chat.busy && <CoachTurn content={chat.streaming || '思考中…'} streaming context={chat.turn}
+                runId={chat.turn.execution?.runId} conversationId={routeId}
+                drafts={chat.turn.drafts} />}
             </div>
           )}
         </div>
 
+        {needsAI && (
+          <div role="status" style={{ display: 'flex', justifyContent: 'space-between', gap: 12,
+            padding: '8px 14px', alignItems: 'center', fontSize: 13 }}>
+            <span>还没连接 AI · 可以先浏览资料、复习或专注</span>
+            <Button size="sm" onClick={() => setConnectAI(true)}>粘贴 Key 连接</Button>
+          </div>
+        )}
+        {sessionId && !detached && (
+          <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 8,
+            padding: '7px 15px', fontSize: 12, borderTop: '1px solid var(--mx-border)' }}>
+            <BookOpenCheck size={15} aria-hidden />
+            <span>{getLocale() === 'en-US'
+              ? `Studying: ${activeStudy.data?.task?.title ?? ''} · ${Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60)} min`
+              : `正在学：${activeStudy.data?.task?.title ?? ''} · ${Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60)} 分钟`}</span>
+            <button type="button" aria-label={getLocale() === 'en-US'
+              ? "Don't count this chat toward the session" : '这次对话不计入这段学习'}
+              title={getLocale() === 'en-US'
+                ? "Don't count this chat toward the session" : '这次对话不计入这段学习'}
+              onClick={() => {
+                if (!detachKey) return
+                if (routeId !== null) sessionStorage.setItem(detachKey, '1')
+                setDetachedKey(detachKey)
+              }} style={{ marginLeft: 'auto' }}>
+              <span aria-hidden>×</span>
+            </button>
+          </div>
+        )}
+        {routeId && chat.questionSetsAvailable && !chat.busy && !chat.writeBusy && (
+          <AddQuestionSet key={'question-set-' + routeId} conversationId={routeId} refresh={chat.refreshConversation} />
+        )}
         <Composer
+          key={user?.id}
           ref={composerRef}
+          userId={user?.id}
+          conversationId={routeId}
           busy={chat.busy || chat.writeBusy}
           streaming={chat.busy}
           onStop={chat.stop}
           context={context ? { label: context, onRemove: () => setContext(null) } : null}
+          onImportRoadmap={text => navigate('/roadmap', { state: { roadmapOutline: text } })}
           onSubmit={v =>
-            chat.send(context && chat.messages.length === 0 ? `关于「${context}」：${v.text}` : v.text, {
+            chat.sendDraft(context && chat.messages.length === 0 ? `关于「${context}」：${v.text}` : v.text, {
               images: v.images,
               providerName: v.providerName,
               model: v.model,
               webSearch: v.webSearch,
+              skillId: v.skillId,
               projectId,
+              excludeStudySession: detached,
             })
           }
         />
       </section>
+
+      <Dialog open={connectAI} onOpenChange={setConnectAI} title="连接 AI" width={38}>
+        <ConnectAIPanel onConnected={() => setConnectAI(false)} onSkip={() => setConnectAI(false)} />
+      </Dialog>
 
       <WriteDraftDialog
         draft={chat.writeDraft}
@@ -225,8 +360,14 @@ export function CoachPage() {
         {quote && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <Field label="标题" htmlFor="quote-title">
-              <Input id="quote-title" value={quote.title} onChange={e => setQuote({ ...quote, title: e.target.value })} />
+              <Input id="quote-title" value={quote.title} onChange={e => setQuote({ ...quote, title: e.target.value, titleEdited: true })} />
             </Field>
+            <Field label="标签（使用逗号分隔，最多8个）" htmlFor="quote-tags">
+              <Input id="quote-tags" value={quote.tags.join('，')} onChange={e => setQuote({
+                ...quote, tags: e.target.value.split(/[,，]/).slice(0, 8), tagsEdited: true,
+              })} />
+            </Field>
+            {quote.metadataLoading && <small role="status">正在推荐标题与标签…（可以直接修改）</small>}
             <Field label="内容" htmlFor="quote-content">
               <Textarea id="quote-content" reading autoGrow maxHeight={360} value={quote.content} onChange={e => setQuote({ ...quote, content: e.target.value })} />
             </Field>

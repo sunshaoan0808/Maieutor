@@ -1,12 +1,19 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, AtSign, Check, ChevronDown, Cpu, ImagePlus, Square, X } from 'lucide-react'
 import { IconButton, Popover, PopoverClose, toast } from '../../ui'
 import { getAllProviders, AI_PROVIDERS_UPDATED_EVENT } from '../../services/aiSettingsApi'
-import { getProviderModels, getSelectableChatProviders } from '../../components/Layout/chatModelOptions'
+import { getChatSkills } from '../../services/chatSkillsApi'
+import { getProviderModels, getSelectableChatProviders, parseChatModelOverride } from './chatModelOptions'
 import { qk } from '../../app/queryClient'
 import { useShell } from '../../app/shell/shellStore'
 import s from './coach.module.css'
+
+const CHAT_SKILLS = [
+  { id: 'roadmap', command: '/roadmap', name: '路线规划', description: '导入已有方案或与教练协作规划' },
+  { id: 'review', command: '/review', name: '复习规划', description: '根据到期记录规划复习' },
+  { id: 'plan', command: '/plan', name: '每日计划', description: '根据时间预算安排下一步' },
+] as const
 
 const MODEL_KEY = 'chat_model_override'
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -19,10 +26,12 @@ export interface ComposerSubmit {
   providerName?: string
   model?: string
   webSearch: boolean
+  skillId?: string
 }
 
 export interface ComposerHandle {
   fill: (text: string) => void
+  appendDraft: (fragment: string, sourceId: string) => boolean
   focus: () => void
 }
 
@@ -33,26 +42,82 @@ export const Composer = forwardRef<
     streaming: boolean
     onSubmit: (v: ComposerSubmit) => Promise<boolean> | boolean
     onStop: () => void
-    context?: { label: string; onRemove: () => void } | null
+    context?: { label: string; onRemove: () => void; removeLabel?: string } | null
     placeholder?: string
+    onImportRoadmap?: (text: string) => void
+    conversationId?: number | null
+    userId?: number
+    compact?: boolean
   }
->(function Composer({ busy, streaming, onSubmit, onStop, context, placeholder }, ref) {
+>(function Composer({ busy, streaming, onSubmit, onStop, context, placeholder, onImportRoadmap, conversationId, userId, compact }, ref) {
   const [text, setText] = useState('')
+  const [activeSkillId, setActiveSkillId] = useState<string | null>(null)
+  const lastConversationId = useRef(conversationId)
+  const requestEpoch = useRef(0)
+  const pending = useRef(false)
+  const appended = useRef(new Set<string>())
+  const lastAppend = useRef<{ source: string; before: string; after: string } | null>(null)
+  const [pickerClosed, setPickerClosed] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const id = useId()
+  const skillCatalog = useQuery({ queryKey: ['chat-skills', 'user-catalog', userId], queryFn: getChatSkills, staleTime: 15_000 })
+  const availableSkills = skillCatalog.data?.items.filter(skill => skill.enabled) ?? CHAT_SKILLS
+  const slash = /^\/([a-z]*)$/i.exec(text.trim())
+  const matches = slash ? availableSkills.filter(skill => skill.command.startsWith('/' + slash[1].toLowerCase())) : []
+  useEffect(() => {
+    if (skillCatalog.data && activeSkillId &&
+      !skillCatalog.data.items.some(skill => skill.id === activeSkillId && skill.enabled)) {
+      setActiveSkillId(null)
+    }
+  }, [skillCatalog.data, activeSkillId])
   const [images, setImages] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
+  const pickerOpen = matches.length > 0 && !pickerClosed
+  const highlighted = Math.min(activeIndex, matches.length - 1)
   const [model, setModel] = useState(() => localStorage.getItem(MODEL_KEY) || '__route__')
   const areaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
   const openSettings = useShell(st => st.openSettings)
   const providers = useQuery({ queryKey: qk.providers, queryFn: getAllProviders, staleTime: 60_000 })
 
+  useLayoutEffect(() => {
+    const previous = lastConversationId.current
+    lastConversationId.current = conversationId
+    if (previous === conversationId || (previous == null && pending.current && conversationId != null)) return
+    requestEpoch.current += 1
+    pending.current = false
+    appended.current.clear()
+    lastAppend.current = null
+    setText('')
+    setImages([])
+    setActiveSkillId(null)
+    setActiveIndex(0)
+    setPickerClosed(false)
+  }, [conversationId])
+
+  useEffect(() => {
+    if (compact) areaRef.current?.focus()
+  }, [compact])
+
   useImperativeHandle(ref, () => ({
     fill: v => {
+      setPickerClosed(false)
+      setActiveIndex(0)
       setText(v)
       requestAnimationFrame(() => {
         areaRef.current?.focus()
         areaRef.current?.setSelectionRange(v.length, v.length)
       })
+    },
+    appendDraft: (fragment, sourceId) => {
+      if (!fragment.trim() || busy || pending.current || appended.current.has(sourceId)) return false
+      const after = text.trim() ? text + '\n\n' + fragment.trim() : fragment.trim()
+      appended.current.add(sourceId)
+      lastAppend.current = { source: sourceId, before: text, after }
+      setText(after)
+      setPickerClosed(true)
+      areaRef.current?.focus()
+      return true
     },
     focus: () => areaRef.current?.focus(),
   }))
@@ -83,10 +148,10 @@ export const Composer = forwardRef<
     const el = areaRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 240)}px`
-  }, [text])
+    if (text) el.style.height = `${Math.min(el.scrollHeight, compact ? 112 : 240)}px`
+  }, [text, compact])
 
-  const [providerName, modelName] = model === '__route__' ? [undefined, undefined] : model.split('::')
+  const { providerName, model: modelName } = parseChatModelOverride(model)
   const modelLabel = model === '__route__' ? '自动选择模型' : modelName
 
   const addFiles = (files: FileList | File[]) => {
@@ -109,18 +174,64 @@ export const Composer = forwardRef<
     }
   }
 
+  const selectSkill = (id: string) => {
+    setActiveSkillId(id)
+    setText('')
+    setActiveIndex(0)
+    setPickerClosed(false)
+    areaRef.current?.focus()
+  }
+
   const submit = async () => {
+    if (busy || pending.current) return
+    if (pickerOpen) {
+      selectSkill(matches[highlighted].id)
+      return
+    }
     const value = text.trim()
-    if (!value || busy) return
-    const ok = await onSubmit({ text: value, images, providerName, model: modelName, webSearch: true })
-    if (ok) {
-      setText('')
-      setImages([])
+    if (!value && !activeSkillId) return
+    const explicit = availableSkills.find(skill => value === skill.command || value.startsWith(skill.command + ' '))
+    const skillId = explicit?.id || activeSkillId
+    const cleaned = explicit ? value.slice(explicit.command.length).trim() : value
+    const outgoing = cleaned || (skillId === 'roadmap' ? '我想规划一条学习路线，请先了解我的目标和基础。' : '请帮我开始规划。')
+    const epoch = requestEpoch.current
+    pending.current = true
+    try {
+      const ok = await onSubmit({ text: outgoing, images, providerName, model: modelName, webSearch: true, skillId: skillId ?? undefined })
+      if (ok && epoch === requestEpoch.current) {
+        if (explicit) setActiveSkillId(explicit.id)
+        setText(current => current === text ? '' : current)
+        setImages(current => current === images ? [] : current.filter(image => !images.includes(image)))
+        appended.current.clear()
+        lastAppend.current = null
+      }
+    } catch {
+      toast.error('发送失败，请重试')
+    } finally {
+      if (epoch === requestEpoch.current) pending.current = false
     }
   }
 
   return (
-    <div className={s.dock}>
+    <div className={s.dock} data-compact={compact || undefined}>
+      {pickerOpen && <div id={id + '-skills'} className={s.skillPicker} role="group" aria-label="选择聊天 Skill">
+        {matches.map((skill, index) => <button
+          type="button"
+          key={skill.id}
+          data-active={index === highlighted || undefined}
+          aria-current={index === highlighted || undefined}
+          onClick={() => selectSkill(skill.id)}
+        >
+          <strong>{skill.command} · {skill.name}</strong><small>{skill.description}</small>
+        </button>)}
+        <button type="button" onClick={() => openSettings('skills')} className={s.skillManage}>管理 / 创建我的 Skill</button>
+      </div>}
+      {activeSkillId && <div className={s.skillActive}>
+        <span>已启用 {availableSkills.find(skill => skill.id === activeSkillId)?.command ?? ('/' + activeSkillId)} · 多轮对话保持此模式</span>
+        {activeSkillId === 'roadmap' && text.trim() && onImportRoadmap &&
+          <button type="button" onClick={() => onImportRoadmap(text)}>将输入导入路线画布</button>}
+        <button type="button" onClick={() => setActiveSkillId(null)}>退出 Skill ×</button>
+      </div>}
       <div
         className={s.composer}
         data-dragging={dragging || undefined}
@@ -142,8 +253,8 @@ export const Composer = forwardRef<
             {context && (
               <span className={s.ctxChip}>
                 <AtSign aria-hidden />
-                <span>{context.label}</span>
-                <button type="button" aria-label="移除上下文" onClick={context.onRemove}>
+                <span>{compact ? '@' : ''}{context.label}</span>
+                <button type="button" aria-label={context.removeLabel ?? '移除上下文'} onClick={context.onRemove}>
                   <X />
                 </button>
               </span>
@@ -160,13 +271,18 @@ export const Composer = forwardRef<
         )}
         <textarea
           ref={areaRef}
-          id="mnemox-chat-input"
+          id={compact ? id : 'mnemox-chat-input'}
+          aria-controls={pickerOpen ? id + '-skills' : undefined}
           className={s.textarea}
           rows={1}
           value={text}
           aria-label="问教练"
           placeholder={placeholder ?? '问教练，或让它帮你记笔记、排计划…'}
-          onChange={e => setText(e.target.value)}
+          onChange={e => {
+            setText(e.target.value)
+            setActiveIndex(0)
+            setPickerClosed(false)
+          }}
           onPaste={e => {
             const files = Array.from(e.clipboardData.files).filter(f => f.type.startsWith('image/'))
             if (files.length) {
@@ -175,7 +291,25 @@ export const Composer = forwardRef<
             }
           }}
           onKeyDown={e => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) {
+              e.stopPropagation()
+              return
+            }
+            const undo = lastAppend.current
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && undo?.after === text) {
+              e.preventDefault()
+              setText(undo.before)
+              appended.current.delete(undo.source)
+              lastAppend.current = null
+              return
+            }
+            if (pickerOpen && ['ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) {
+              e.preventDefault()
+              if (e.key === 'Escape') setPickerClosed(true)
+              else setActiveIndex((highlighted + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length)
+              return
+            }
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               void submit()
             }
@@ -249,13 +383,13 @@ export const Composer = forwardRef<
               <Square />
             </button>
           ) : (
-            <button type="button" className={s.send} disabled={!text.trim() || busy} onClick={() => void submit()} aria-label="发送">
+            <button type="button" className={s.send} disabled={(!text.trim() && !activeSkillId) || busy} onClick={() => void submit()} aria-label="发送">
               <ArrowUp />
             </button>
           )}
         </div>
       </div>
-      <div className={s.foot}>回答会标注参考来源；记笔记、排计划这类写入，都会先生成草案等你确认。</div>
+      {!compact && <div className={s.foot}>回答会标注参考来源；记笔记、排计划这类写入，都会先生成草案等你确认。</div>}
     </div>
   )
 })

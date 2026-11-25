@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,10 +33,13 @@ from app.services.coach_workflow_service import advance_coach_workflow, list_coa
 from app.services.learning_event_service import record_learning_event
 from app.services.agent_service import execute_agent_write_draft
 from app.services.note_quote_service import attach_note_quote_feedback
+from app.services.learning_session_context import LearningScopeNotFound, build_learning_session_context
 from app.services.notification_service import mark_source_read
 from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
 
 router = APIRouter()
+from app.routers.coach_personas import router as persona_import_router
+router.include_router(persona_import_router)
 logger = logging.getLogger(__name__)
 
 class CoachEventCreateRequest(BaseModel):
@@ -75,16 +78,30 @@ class CoachFeedbackRequest(BaseModel):
 
 
 class CoachPreferencePatch(BaseModel):
+    persona_id: str | None = Field(None, max_length=40)
     enabled: bool | None = None
     proactive_enabled: bool | None = None
+    proactivity_level: Literal["quiet", "medium", "active"] | None = None
+    ai_judgement_enabled: bool | None = None
+    sleep_consolidation_enabled: bool | None = None
+    review_reminder_enabled: bool | None = None
+    review_reminder_time: str | None = Field(None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     desktop_notifications_enabled: bool | None = None
     time_zone: str | None = Field(None, max_length=64)
+    time_zone_auto: bool | None = None
     quiet_hours_start: str | None = None
     quiet_hours_end: str | None = None
     max_nudges_per_day: int | None = None
     min_minutes_between_nudges: int | None = None
     allowed_channels: list[str] | None = None
     disabled_skill_ids: list[str] | None = None
+
+    @field_validator("review_reminder_time")
+    @classmethod
+    def validate_review_reminder_time(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("review_reminder_time must be HH:mm")
+        return value
 
     @field_validator("time_zone")
     @classmethod
@@ -180,6 +197,20 @@ async def evaluate_coach(
             "payload": {},
         }
 
+    # Source and channel fields in this public endpoint are user-controlled.
+    # A reactive chat event is exempt from automatic nudge quotas only if it
+    # refers to a conversation owned by the authenticated user.
+    from app.models.chat import ChatConversation
+    conversation_id = (event.get("payload") or {}).get("conversation_id")
+    verified_chat = bool(
+        event.get("source") == "chat"
+        and str(event.get("event_type") or "").startswith("chat.")
+        and type(conversation_id) is int
+        and await db.scalar(select(ChatConversation.id).where(
+            ChatConversation.id == conversation_id,
+            ChatConversation.user_id == user_id,
+        ))
+    )
     try:
         return await evaluate_coach_event(
             db,
@@ -187,9 +218,56 @@ async def evaluate_coach(
             event,
             include_recent_notes=body.include_recent_notes,
             include_memories=body.include_memories,
+            explicit_chat=verified_chat,
         )
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=redact_sensitive_text(exc)) from exc
+
+
+_NEXT_ACTION_COPY = {
+    "continue_task": ("还有未完成的学习任务。", "继续学习"),
+    "prepare_task": ("下一项学习任务已经安排。", "查看学习任务"),
+    "complete_remediation": ("复测前还有一项补学任务。", "查看补学"),
+    "select_retest_question": ("复测还缺一道有来源的题。", "选择复测题"),
+    "take_retest": ("有一道延迟复测可以开始了。", "打开复测"),
+    "review_assessment": ("这次复测已作答，等待复核。", "查看复测"),
+    "review_failed_retest": ("上次独立复测仍有错。先核对证据、确认错因，再选择少量补学；不能直接标为已掌握。", "查看复测"),
+    "wait_for_retest": ("复测还未到期。", "查看复测安排"),
+    "choose_practice": ("当前目标暂无到期任务。", "查看学习目标"),
+    "choose_goal": ("选一个学习目标，再查看它的进度。", "查看目标"),
+    "clarify_goal": ("设置一个学习目标，就可以按目标推荐下一步。", "查看目标"),
+    "review_due": ("有到期的内容可以复习。", "开始复习"),
+}
+
+
+@router.get("/context/next-action")
+async def get_next_coach_action(
+    goal_id: int | None = Query(None, gt=0),
+    task_id: int | None = Query(None, gt=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Project one existing, account-owned next step for a manual Coach request."""
+    try:
+        context = await build_learning_session_context(
+            db, current_user.id, goal_id=goal_id, task_id=task_id, include_preferences=False,
+        )
+    except LearningScopeNotFound as exc:
+        raise HTTPException(404, "学习目标或任务不存在") from exc
+
+    step = context["recommended_next_step"]
+    goal = context["goal_summary"]
+    kind = step["kind"]
+    if kind in {"clarify_goal", "choose_goal"} and context["due_reviews"]["count"]:
+        kind = "review_due"
+    reason, label = _NEXT_ACTION_COPY.get(kind, _NEXT_ACTION_COPY["choose_practice"])
+    if kind == "continue_task":
+        prefix = "从之前未完成的任务继续" if step.get("overdue") else "继续当前任务"
+        reason = f"{prefix}「{context['active_task']['title']}」。"
+    route = f"/roadmap?view=goal:{goal['id']}" if goal else "/goals"
+    if kind == "review_due":
+        route = "/review"
+    return {"kind": kind, "reason": reason, "label": label, "route": route}
 
 
 @router.get("/nudges")
@@ -381,12 +459,64 @@ async def get_skills(
     return coach_skill_registry.list()
 
 
+@router.get("/personas")
+async def get_personas(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.coach_persona_service import list_coach_personas
+    from app.i18n import request_locale
+    return await list_coach_personas(db, int(current_user.id), request_locale(request))
+
+
 @router.get("/preferences")
 async def get_preferences(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return await get_or_create_coach_preferences(db, int(current_user.id))
+    from app.services.coach_compliance_service import dependency_notice_due
+    user_id = int(current_user.id)
+    result = await get_or_create_coach_preferences(db, user_id)
+    from app.services.coach_proactivity_service import preference_status
+    result.update(await preference_status(db, user_id, result))
+    result["dependency_notice_due"] = await dependency_notice_due(db, user_id, time_zone=result.get("time_zone"))
+    return result
+
+
+@router.post("/preferences/onboarding-complete")
+async def complete_proactivity_onboarding(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.models.coach import CoachPreference
+    from app.utils.mutation_lock import lock_user_mutation
+    await lock_user_mutation(db, int(current_user.id))
+    prefs = await get_or_create_coach_preferences(db, int(current_user.id))
+    from sqlalchemy import update
+    # A concurrent settings PATCH must keep an explicit Quiet choice, even
+    # when this request read the old onboarding flag before that PATCH committed.
+    claimed = await db.execute(update(CoachPreference).where(
+        CoachPreference.user_id == int(current_user.id),
+        CoachPreference.proactivity_onboarded.is_(False),
+    ).values(proactivity_onboarded=True))
+    if claimed.rowcount == 1:
+        prefs = await update_coach_preferences(db, int(current_user.id), {"proactivity_level": "medium"})
+    else:
+        from app.services.coach_preference_service import coach_preferences_to_dict
+        row = await db.get(CoachPreference, int(current_user.id))
+        await db.refresh(row)
+        prefs = coach_preferences_to_dict(row)
+    return prefs
+
+
+@router.post("/notices/dependency/ack")
+async def acknowledge_dependency(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.coach_compliance_service import acknowledge_dependency_notice
+    return {"show": await acknowledge_dependency_notice(db, int(current_user.id))}
 
 
 @router.patch("/preferences")
@@ -396,7 +526,10 @@ async def patch_preferences(
     current_user: User = Depends(get_current_user),
 ):
     patch = body.model_dump(exclude_unset=True)
-    result = await update_coach_preferences(db, int(current_user.id), patch)
+    try:
+        result = await update_coach_preferences(db, int(current_user.id), patch)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if 'time_zone' in patch:
         from app.services.understanding_runtime import enqueue_understanding
         await enqueue_understanding(db, int(current_user.id))
@@ -452,3 +585,61 @@ async def advance_workflow(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
+
+
+@router.get("/journal/yesterday")
+async def get_yesterday_journal(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Yesterday means the user's saved time zone, not the server's UTC day."""
+    from datetime import timedelta, timezone, datetime
+    from zoneinfo import ZoneInfo
+    from app.models.coach_sleep import CoachJournalEntry
+    from app.models.coach import CoachPreference
+    from app.services.coach_sleep_service import journal_response
+    pref = await db.get(CoachPreference, int(current_user.id))
+    zone = ZoneInfo(normalize_coach_time_zone(pref.time_zone if pref else "UTC"))
+    yesterday = datetime.now(timezone.utc).astimezone(zone).date() - timedelta(days=1)
+    row = await db.scalar(select(CoachJournalEntry).where(
+        CoachJournalEntry.user_id == int(current_user.id),
+        CoachJournalEntry.local_date == yesterday))
+    return await journal_response(db, row, int(current_user.id)) if row else None
+
+
+@router.get("/journal")
+async def list_journal_entries(
+    limit: int = 30,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from sqlalchemy import func
+    from app.models.coach_sleep import CoachJournalEntry
+    from app.services.coach_sleep_service import journal_response
+    if not 1 <= limit <= 30 or offset < 0:
+        raise HTTPException(status_code=422, detail="Invalid journal page")
+    owner = int(current_user.id)
+    total = await db.scalar(select(func.count(CoachJournalEntry.id)).where(CoachJournalEntry.user_id == owner))
+    rows = (await db.scalars(select(CoachJournalEntry)
+            .where(CoachJournalEntry.user_id == owner)
+            .order_by(CoachJournalEntry.local_date.desc(), CoachJournalEntry.id.desc())
+            .limit(limit).offset(offset))).all()
+    return {"items": [await journal_response(db, row, owner) for row in rows], "total": total or 0}
+
+
+@router.delete("/journal/{journal_id}")
+async def delete_journal_entry(
+    journal_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.models.coach_sleep import CoachJournalEntry
+    row = await db.scalar(select(CoachJournalEntry).where(
+        CoachJournalEntry.id == journal_id,
+        CoachJournalEntry.user_id == int(current_user.id)))
+    if not row:
+        raise HTTPException(status_code=404, detail="Journal not found")
+    await db.delete(row)
+    await db.commit()
+    return {"deleted": True}

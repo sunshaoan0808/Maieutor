@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
@@ -75,6 +76,27 @@ def test_fresh_sqlite_is_built_by_alembic_without_drift(tmp_path: Path):
 
     assert _revision(path) == {_head()}
     assert _schema_diffs(path) == []
+
+
+def test_owner_fk_repair_preserves_rows_and_enforces_delete_actions(tmp_path: Path):
+    path = tmp_path / "owner-fks.db"
+    config = database._alembic_config(_url(path))
+    command.upgrade(config, "20261015_59")
+    with sqlite3.connect(path) as conn:
+        conn.execute("INSERT INTO invite_codes (id,code_hash,code_hint,expires_at) VALUES (1,'test-hash','test','2099-01-01')")
+        conn.execute("INSERT INTO users (id,username,username_key,email,hashed_password,invite_code_id) VALUES (1,'owner','owner','owner@example.com','hash',1)")
+        conn.execute("INSERT INTO output_evaluations (id,user_id,score) VALUES (1,1,72)")
+    command.upgrade(config, "head")
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        assert conn.execute("SELECT user_id,score FROM output_evaluations WHERE id=1").fetchone() == (1,72)
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO users (id,username,username_key,email,hashed_password) VALUES (2,'other','other','OWNER@example.com','hash')")
+        conn.execute("DELETE FROM invite_codes WHERE id=1")
+        assert conn.execute("SELECT invite_code_id FROM users WHERE id=1").fetchone() == (None,)
+        conn.execute("DELETE FROM users WHERE id=1")
+        assert conn.execute("SELECT COUNT(*) FROM output_evaluations").fetchone() == (0,)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_versioned_sqlite_is_upgraded_to_head(tmp_path: Path):

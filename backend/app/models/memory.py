@@ -17,6 +17,13 @@ class ConversationSummary(Base):
     key_points = Column(Text, comment="JSON 列表，关键点")
     todo_items = Column(Text, comment="JSON 列表，后续待办")
     message_count = Column(Integer, default=0, comment="摘要时的消息数")
+    covers_until_message_id = Column(Integer, nullable=True, comment="累计摘要完整覆盖的最后一条消息 ID")
+    digest_until_message_id = Column(Integer, nullable=True)
+    decisions = Column(Text, nullable=True)
+    open_questions = Column(Text, nullable=True)
+    topics = Column(Text, nullable=True)
+    digest_model = Column(String(255), nullable=True)
+    digest_at = Column(DateTime, nullable=True)
     last_message_at = Column(DateTime, comment="摘要时最后一条消息时间")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     questions_asked = Column(Text, comment="JSON: 用户提出的关键问题")
@@ -47,9 +54,27 @@ class UserMemory(Base):
     review_status = Column(String(20), default="confirmed", index=True, comment="审核状态: staged/confirmed/ignored")
     material_id = Column(Integer, nullable=True, comment="关联资料ID，用于分科记忆隔离")
     memory_type = Column(String(20), default="semantic", comment="记忆类型: semantic(永久) / episodic(会话级，可衰减)")
+    confirmed_by = Column(String(12), nullable=True, comment="user/auto; legacy rows remain null")
+    memory_kind = Column(String(12), nullable=True, comment="stated/inferred/plan")
+    importance = Column(String(12), nullable=True, comment="low/high")
+    last_recalled_at = Column(DateTime, nullable=True)
+    recall_count = Column(Integer, nullable=False, default=0, server_default="0")
     last_seen_at = Column(DateTime, server_default=func.now(), comment="最近更新时间")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
+
+
+class ChatMemoryEvent(Base):
+    """Persist memory hints on the assistant reply; owner-scoped."""
+    __tablename__ = 'chat_memory_events'
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    conversation_id = Column(Integer, ForeignKey('chat_conversations.id', ondelete='CASCADE'), nullable=False, index=True)
+    message_id = Column(Integer, ForeignKey('chat_messages.id', ondelete='SET NULL'), nullable=True, index=True)
+    memory_id = Column(Integer, ForeignKey('user_memories.id', ondelete='CASCADE'), nullable=False)
+    action = Column(String(24), nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
 
 
 class MemoryDeclaration(Base):

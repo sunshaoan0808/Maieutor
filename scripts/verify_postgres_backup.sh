@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restore a Maieutor dump into a disposable database and optionally rehearse the
+# Restore a Mnemox dump into a disposable database and optionally rehearse the
 # current code's production migration against that restored copy.
 # Usage: ./scripts/verify_postgres_backup.sh [--upgrade] /absolute/path/to/*.dump
 set -euo pipefail

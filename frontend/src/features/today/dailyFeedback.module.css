@@ -1,0 +1,27 @@
+.card { padding: 18px 22px; border: 1px solid var(--mx-border); border-radius: 14px; background: var(--mx-surface); margin-bottom: 1.5rem; }
+.card h2 { margin: 0 0 12px; font-size: 16px; }
+.card p { margin: 8px 0 0; }
+.tags { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.tags span { padding: 4px 9px; border-radius: 6px; background: var(--mx-sunken); font-size: 13px; }
+.check { width: 36px; height: 36px; color: var(--mx-success, #27835b); animation: arrive 450ms ease-out; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+@keyframes arrive { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .check { animation: none; } }
+
+/* Today's lit concepts: a quiet row of dots, new ones pop once. */
+.lit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; font-size: 13px; color: var(--mx-text-2); }
+.litDots { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.litDots i {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, color-mix(in oklch, var(--mx-m3) 55%, white) 0%, transparent 46%), var(--mx-m3);
+  transition: transform var(--mx-t-base) cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.litDots i[data-new='true'] {
+  background: radial-gradient(circle at 34% 28%, color-mix(in oklch, var(--mx-m4) 55%, white) 0%, transparent 46%), var(--mx-m4);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--mx-m3) 35%, transparent);
+}
+.litDots i:hover { transform: scale(1.35); }
+.litDots em { font-style: normal; font-size: 12px; color: var(--mx-text-3); }
+.lit[data-play='true'] .litDots i { animation: litPop 520ms cubic-bezier(0.34, 1.56, 0.64, 1) calc(160ms + var(--i) * 60ms) both; }
+.litFresh { color: var(--mx-text-3); }
+@keyframes litPop { 0% { transform: scale(0); } 60% { transform: scale(1.3); } 100% { transform: scale(1); } }

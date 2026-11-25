@@ -246,7 +246,7 @@ export function AgentPage() {
           }
         }
       }
-      if (result.associations.length === 0) toast.info('暂未找到带有历史证据的关联')
+      if (result.associations.length === 0) toast.info('暂未找到有历史记录支持的关联')
     } catch {
       toast.error('联想请求失败，请稍后重试')
     } finally {
@@ -526,9 +526,9 @@ export function AgentPage() {
       await refreshRuntime()
       return
     }
-    if (result.status === 'completed') toast.success(result.strategy || 'AgentKernel 已完成证据检索与行动建议')
+    if (result.status === 'completed') toast.success(result.strategy || '已结合学习记录整理下一步建议')
     else if (result.status === 'fallback' && result.fallback?.source === 'rules')
-      toast.info('证据型 Kernel 暂未完成，已提供稳定规则简报', { description: '你可以先执行其中一步，或稍后从记录继续。' })
+      toast.info('暂时无法完成这次分析，已提供可执行的学习建议', { description: '你可以先执行其中一步，或稍后从记录继续。' })
     else if (result.status === 'unavailable') toast.warning('当前未配置可用的 Agent 模型；运行记录已保留，可稍后继续')
     else if (result.status === 'cancelled') toast.info('AgentKernel 已取消，没有执行写入')
     else if (result.error === 'daily_cost_budget_exceeded')

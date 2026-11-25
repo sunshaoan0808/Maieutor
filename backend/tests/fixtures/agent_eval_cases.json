@@ -258,7 +258,7 @@
       "category": "coach_feedback_suppression",
       "evaluator": "coach_policy",
       "seed": {"coach_skill_stats": [{"skill_id": "restart_after_interruption", "channel": "in_app_nudge", "event_type": "pomodoro.interrupted", "shown_count": 2, "too_disruptive_count": 2, "recent_score": -2.5}]},
-      "input": {"event": {"event_type": "pomodoro.interrupted", "source": "pomodoro", "severity": "info", "payload": {}}},
+      "input": {"preferences": {"proactive_enabled": true, "proactivity_level": "medium"}, "event": {"event_type": "pomodoro.interrupted", "source": "pomodoro", "severity": "info", "payload": {}}},
       "expected": {"should_intervene": false, "reason": "learned_disruption_feedback"}
     },
     {
@@ -273,14 +273,14 @@
       "id": "coach-feedback-snoozed-suppresses",
       "category": "coach_feedback_suppression",
       "evaluator": "coach_policy",
-      "input": {"event": {"event_type": "pomodoro.interrupted", "source": "pomodoro", "severity": "info", "payload": {}}, "recent_feedback": [{"skill_id": "restart_after_interruption", "outcome": "snoozed", "snooze_until": "2026-06-23T10:00:00"}]},
+      "input": {"preferences": {"proactive_enabled": true, "proactivity_level": "medium"}, "event": {"event_type": "pomodoro.interrupted", "source": "pomodoro", "severity": "info", "payload": {}}, "recent_feedback": [{"skill_id": "restart_after_interruption", "outcome": "snoozed", "snooze_until": "2026-06-23T10:00:00"}]},
       "expected": {"should_intervene": false, "reason": "snoozed"}
     },
     {
       "id": "coach-feedback-negative-count-suppresses",
       "category": "coach_feedback_suppression",
       "evaluator": "coach_policy",
-      "input": {"event": {"event_type": "pomodoro.interrupted", "source": "pomodoro", "severity": "info", "payload": {}}, "recent_feedback": [{"skill_id": "restart_after_interruption", "outcome": "too_disruptive"}, {"skill_id": "restart_after_interruption", "outcome": "dismissed"}]},
+      "input": {"preferences": {"proactive_enabled": true, "proactivity_level": "medium"}, "event": {"event_type": "pomodoro.interrupted", "source": "pomodoro", "severity": "info", "payload": {}}, "recent_feedback": [{"skill_id": "restart_after_interruption", "outcome": "too_disruptive"}, {"skill_id": "restart_after_interruption", "outcome": "dismissed"}]},
       "expected": {"should_intervene": false, "reason": "recent_negative_feedback"}
     }
   ]

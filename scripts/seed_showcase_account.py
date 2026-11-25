@@ -63,40 +63,31 @@ SHOWCASE_MARKER_KEY = "showcase_account_seeded_v1"
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Seed the local Maieutor showcase account.")
+    parser = argparse.ArgumentParser(description="Seed the local Mnemox showcase account.")
     parser.add_argument("--username", default="test", help="Showcase username.")
-    parser.add_argument("--password", default="123456", help="Showcase password.")
+    parser.add_argument("--password", default=None, help="Only for creating a NEW account; use a strong password. Existing account credentials are never changed.")
     parser.add_argument("--email", default="test@example.com", help="Showcase email.")
     parser.add_argument(
         "--reset-demo",
         action="store_true",
-        help="Delete existing workspace data for this user before reseeding.",
+        help="Disabled for safety. Never delete an existing account workspace with this script.",
     )
     return parser.parse_args()
 
 
-async def _ensure_user(db: AsyncSession, username: str, password: str, email: str) -> User:
+async def _ensure_user(db: AsyncSession, username: str, password: str | None, email: str) -> User:
     result = await db.execute(select(User).where(User.username == username))
     user = result.scalar_one_or_none()
-    password_hash = hash_password(password)
-    if user is None:
-        user = User(
-            username=username,
-            email=email,
-            hashed_password=password_hash,
-            is_active=True,
-        )
-        db.add(user)
-        await db.flush()
-        await db.refresh(user)
+    if user is not None:
+        # Existing accounts may own real history or use a non-demo credential.
+        # Idempotent QA seeding must never rotate passwords, email, or status.
+        if not user.is_active:
+            raise ValueError("Refusing to reactivate an inactive account")
         return user
-
-    user.hashed_password = password_hash
-    user.is_active = True
-    if user.email != email:
-        existing = await db.execute(select(User.id).where(User.email == email, User.id != user.id))
-        if existing.scalar_one_or_none() is None:
-            user.email = email
+    if not password or len(password) < 12:
+        raise ValueError("New demo accounts require an explicit password of at least 12 characters")
+    user = User(username=username, email=email, hashed_password=hash_password(password), is_active=True)
+    db.add(user)
     await db.flush()
     await db.refresh(user)
     return user
@@ -176,7 +167,7 @@ async def _ensure_showcase_goal_depth(db: AsyncSession, user_id: int) -> dict[st
         goal = Goal(
             user_id=user_id,
             material_id=material.id if material else None,
-            title="面试演示：用 启问 跑通学习闭环",
+            title="面试演示：用 Mnemox 跑通学习闭环",
             description="展示 Agent cockpit、双层记忆、Coach nudge、笔记证据和番茄钟闭环。",
             target_level="能向面试官解释清楚产品和技术边界",
             deadline=today + timedelta(days=3),
@@ -240,7 +231,7 @@ async def _ensure_showcase_note(db: AsyncSession, user_id: int, material_id: int
             tags=json.dumps(["面试", "Agent", "Demo"], ensure_ascii=False),
             content=(
                 "## 30 秒讲法\n\n"
-                "启问 的 Agent 不是单独聊天框，而是学习操作系统的中枢："
+                "Mnemox 的 Agent 不是单独聊天框，而是学习操作系统的中枢："
                 "读取目标、任务、笔记、资料、错题、复习和番茄钟，再输出可解释、可确认的下一步行动。\n\n"
                 "## 演示顺序\n\n"
                 "1. 打开 Agent cockpit 看 Current Goal、Today Focus、Evidence。\n"
@@ -474,14 +465,12 @@ async def _counts(db: AsyncSession, user_id: int) -> dict[str, int]:
 
 async def _run() -> int:
     args = _parse_args()
+    if args.reset_demo:
+        raise ValueError("Destructive --reset-demo is disabled. Use an isolated disposable database.")
     await init_db()
     async with async_session_maker() as db:
         user = await _ensure_user(db, args.username, args.password, args.email)
         await db.commit()
-
-        if args.reset_demo:
-            await _reset_user_workspace(db, int(user.id))
-            await db.commit()
 
         seed_result = await seed_demo_workspace(db=db, current_user=user)
         context = await _ensure_showcase_goal_depth(db, int(user.id))
@@ -498,7 +487,7 @@ async def _run() -> int:
         counts = await _counts(db, int(user.id))
 
     print("Showcase account ready.")
-    print(f"Login: {args.username} / {args.password}")
+    print(f"Account: {args.username} (credentials unchanged if existing)")
     print(f"Demo seed: {seed_result.message}")
     print(json.dumps(counts, ensure_ascii=False, indent=2, sort_keys=True))
     return 0

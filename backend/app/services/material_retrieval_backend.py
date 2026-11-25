@@ -152,6 +152,9 @@ class ChromaMaterialRetrievalBackend:
             return []
         if not settings.RAG_ENABLED:
             return []
+        from app.services.rag_provider_consent import rag_embedding_user_allowed
+        if not rag_embedding_user_allowed(scope.user_id):
+            return []
 
         await self.rag.initialize()
         if self.rag._embed_model is None:  # Legacy seam: isolated to this adapter.

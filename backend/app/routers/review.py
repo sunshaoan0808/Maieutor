@@ -1,4 +1,5 @@
 """复习任务路由（基于 review_schedule）"""
+from app.utils.utc import utc_now_db
 import logging
 from datetime import datetime, timedelta
 from typing import Any, List, Optional
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.database import get_db
+from app.i18n import language_instruction, t, user_locale
 from app.config import settings
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.material import Chapter, Material
@@ -19,6 +21,8 @@ from app.auth import get_current_user
 from app.models.user import User
 from app.services.review_scheduler import apply_review
 from app.services.review_schedule_identity import ensure_review_schedule
+from app.services.review_due_count import count_due_reviews
+from app.services.chapter_mastery_service import get_chapter_mastery
 from app.services.learning_event_service import (
     CanonicalEventType,
     record_review_completed_event,
@@ -28,6 +32,7 @@ from app.services.coach_action_attempt_service import bind_coach_attempt_to_doma
 from app.services.projection_outbox_service import process_event_projection
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
+from app.utils.utc import to_utc_iso
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -36,6 +41,7 @@ logger = logging.getLogger(__name__)
 class ReviewCompleteRequest(BaseModel):
     attempt_id: UUID
     quality: int  # 0-5
+    user_answer: str | None = Field(None, max_length=500)
     coach_action_attempt_id: str | None = Field(None, max_length=40)
 
 
@@ -79,89 +85,11 @@ async def _link_coach_review_attempt(
         raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
 
 
-async def _sync_wrong_questions_to_review_schedule(db: AsyncSession, user_id: int) -> list[ReviewSchedule]:
-    """增量同步：只为尚无 ReviewSchedule 的错题创建任务，避免全量遍历 N+1。"""
-    # 子查询：已有 review schedule 的错题 ID
-    existing_subq = (
-        select(ReviewSchedule.item_id)
-        .where(
-            ReviewSchedule.item_type == "question",
-            ReviewSchedule.user_id == user_id,
-        )
-        .scalar_subquery()
-    )
-    # 只查没有对应 ReviewSchedule 的错题
-    result = await db.execute(
-        select(WrongQuestion).where(
-            WrongQuestion.user_id == user_id,
-            WrongQuestion.id.notin_(existing_subq),
-        )
-    )
-    new_items = result.scalars().all()
-    now = datetime.now()
-
-    created: list[ReviewSchedule] = []
-    for wq in new_items:
-        next_time = wq.next_review_at or now
-        task, inserted = await ensure_review_schedule(db,
-            user_id=user_id,
-            item_type="question",
-            item_id=wq.id,
-            scheduled_date=next_time,
-            interval_days=1,
-            ease_factor=250,
-            repetitions=wq.review_count or 0,
-            status="pending",
-        )
-        if inserted:
-            created.append(task)
-    return created
-
-async def _sync_chapters_to_review_schedule(db: AsyncSession, user_id: int) -> list[ReviewSchedule]:
-    """增量同步：只为尚无 ReviewSchedule 的章节创建任务，避免全量遍历 N+1。"""
-    from app.models.material import Material
-    # 子查询：已有 review schedule 的章节 ID
-    existing_subq = (
-        select(ReviewSchedule.item_id)
-        .where(
-            ReviewSchedule.item_type == "chapter",
-            ReviewSchedule.user_id == user_id,
-        )
-        .scalar_subquery()
-    )
-    # 只查没有对应 ReviewSchedule 的章节
-    result = await db.execute(
-        select(Chapter)
-        .join(Material, Chapter.material_id == Material.id)
-        .where(
-            Material.user_id == user_id,
-            Chapter.id.notin_(existing_subq),
-        )
-    )
-    new_chapters = result.scalars().all()
-    now = datetime.now()
-
-    created: list[ReviewSchedule] = []
-    for chapter in new_chapters:
-        mastery = float(chapter.mastery_level or 0)
-        default_time = now if mastery < 60 else now + timedelta(days=3)
-        task, inserted = await ensure_review_schedule(db,
-            user_id=user_id,
-            item_type="chapter",
-            item_id=chapter.id,
-            scheduled_date=default_time,
-            interval_days=3,
-            ease_factor=250,
-            repetitions=0,
-            status="pending",
-        )
-        if inserted:
-            created.append(task)
-    return created
-
 def _to_iso(value: Any) -> Optional[str]:
     if value is None:
         return None
+    if isinstance(value, datetime):
+        return to_utc_iso(value)
     if hasattr(value, "isoformat"):
         return value.isoformat()
     return None
@@ -171,9 +99,10 @@ def _to_task_item(
     task: ReviewSchedule,
     wrong: Optional[WrongQuestion] = None,
     chapter: Optional[Chapter] = None,
+    locale: str = 'zh-CN',
 ) -> dict:
     content = ""
-    chapter_title = "未分类"
+    chapter_title = t("未分类",locale)
     mastery_status = "not_mastered"
     wrong_count = 0
     review_count = 0
@@ -183,20 +112,15 @@ def _to_task_item(
         if question:
             content = question.content or ""
             chapter = question.__dict__.get("chapter")
-            chapter_title = chapter.title if chapter else "未分类"
+            chapter_title = chapter.title if chapter else t("未分类",locale)
         mastery_status = wrong.mastery_status or "not_mastered"
         wrong_count = wrong.wrong_count or 0
         review_count = wrong.review_count or 0
     elif chapter:
-        content = chapter.title or "章节复习"
-        chapter_title = chapter.title or "未分类"
-        level = float(chapter.mastery_level or 0)
-        if level >= 80:
-            mastery_status = "mastered"
-        elif level >= 50:
-            mastery_status = "partial"
-        else:
-            mastery_status = "not_mastered"
+        content = chapter.title or t("章节复习",locale)
+        chapter_title = chapter.title or t("未分类",locale)
+        # Legacy chapter scores are not a calibrated mastery estimate.
+        mastery_status = None
 
     return {
         "task_id": task.id,
@@ -212,7 +136,7 @@ def _to_task_item(
         "mastery_status": mastery_status,
         "wrong_count": wrong_count,
         "review_count": review_count,
-        "chapter_mastery_level": float(getattr(chapter, "mastery_level", 0) or 0) if chapter else None,
+        "chapter_mastery_level": None,
         "last_wrong_at": _to_iso(getattr(wrong, "last_wrong_at", None)) if wrong else None,
         "next_review_at": _to_iso(getattr(wrong, "next_review_at", None)) if wrong else None,
     }
@@ -224,17 +148,7 @@ async def get_due_review_count(
     current_user: User = Depends(get_current_user),
 ):
     """Return count of due review items for badge display."""
-    now = datetime.now()
-    result = await db.execute(
-        select(ReviewSchedule).where(
-            ReviewSchedule.scheduled_date <= now,
-            ReviewSchedule.status == "pending",
-            ReviewSchedule.user_id == current_user.id,
-            ReviewSchedule.is_archived == False,
-        )
-    )
-    due_items = result.scalars().all()
-    return {"due_count": len(due_items)}
+    return {"due_count": await count_due_reviews(db, int(current_user.id), utc_now_db())}
 
 
 @router.get("/tasks")
@@ -246,29 +160,13 @@ async def list_review_tasks(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    created_schedules = await _sync_wrong_questions_to_review_schedule(db, user_id=current_user.id)
-    created_schedules.extend(await _sync_chapters_to_review_schedule(db, user_id=current_user.id))
-    if created_schedules:
-        await db.flush()
-        for schedule in created_schedules:
-            await record_review_scheduled_event(
-                db,
-                int(current_user.id),
-                entity_type="review_schedule",
-                entity_id=int(schedule.id),
-                due_at=schedule.scheduled_date,
-                source="review_router",
-                item_type=schedule.item_type,
-                item_id=schedule.item_id,
-                reason="initial_sync",
-            )
-
-    now = datetime.now()
+    now = utc_now_db()
     query = select(ReviewSchedule).where(ReviewSchedule.user_id == current_user.id, ReviewSchedule.is_archived == False)
     if item_type != "all":
         query = query.where(ReviewSchedule.item_type == item_type)
     if scope == "due":
-        query = query.where(ReviewSchedule.scheduled_date <= now)
+        # Match the badge's canonical meaning: only pending and overdue.
+        query = query.where(ReviewSchedule.status == "pending", ReviewSchedule.scheduled_date <= now)
     query = query.order_by(ReviewSchedule.scheduled_date.asc()).offset(skip).limit(limit)
 
     result = await db.execute(query)
@@ -303,13 +201,14 @@ async def list_review_tasks(
         ch_map = {c.id: c for c in ch_result.scalars().all()}
 
     out = []
+    locale = await user_locale(db, int(current_user.id))
     for task in tasks:
         if task.item_type == "question":
             wrong = wq_map.get(task.item_id)
-            out.append(_to_task_item(task, wrong=wrong))
+            out.append(_to_task_item(task, wrong=wrong, locale=locale))
         elif task.item_type == "chapter":
             chapter = ch_map.get(task.item_id)
-            out.append(_to_task_item(task, chapter=chapter))
+            out.append(_to_task_item(task, chapter=chapter, locale=locale))
     return out
 
 
@@ -340,7 +239,7 @@ async def complete_review_task(
     if task_type not in ("question", "chapter"):
         raise HTTPException(status_code=400, detail="暂不支持该任务类型")
 
-    now = datetime.now()
+    now = utc_now_db()
     scheduled_for = task.scheduled_date or now
     schedule = apply_review(task, body.quality, now, due_attr="scheduled_date")
     next_review_at = schedule.due_at
@@ -359,17 +258,8 @@ async def complete_review_task(
         if not chapter:
             raise HTTPException(status_code=404, detail="关联章节不存在")
 
-        delta_map = {
-            0: -8,
-            1: -4,
-            2: 0,
-            3: 6,
-            4: 10,
-            5: 14,
-        }
-        delta = delta_map.get(body.quality, 0)
-        level = float(chapter.mastery_level or 0)
-        chapter.mastery_level = max(0.0, min(100.0, level + delta))
+        # Preserve this self-rating as review evidence, not a chapter percentage.
+        mastery_before = await get_chapter_mastery(db, int(current_user.id), chapter.id)
 
         await db.flush()
         await db.refresh(task)
@@ -382,6 +272,7 @@ async def complete_review_task(
             scheduled_for=scheduled_for,
             source="review_router",
             quality=body.quality,
+            user_answer=body.user_answer,
             item_type=task.item_type,
             item_id=task.item_id,
             next_due_at=schedule.due_at,
@@ -413,7 +304,17 @@ async def complete_review_task(
             reason="review_completed",
             occurred_at=now,
         )
-        return await finish_review_attempt(db, operation, _to_task_item(task, chapter=chapter))
+        response = _to_task_item(task, chapter=chapter, locale=await user_locale(db,int(current_user.id)))
+        response["next_review_at"] = to_utc_iso(next_review_at)
+        mastery_after = await get_chapter_mastery(db, int(current_user.id), chapter.id)
+        response.update(
+            chapter_mastery=mastery_after,
+            chapter_mastery_level=mastery_after["estimate"],
+            mastery_before=mastery_before["estimate"],
+            mastery_after=mastery_after["estimate"],
+            progress_before=mastery_before, progress_after=mastery_after,
+        )
+        return await finish_review_attempt(db, operation, response)
 
     wrong_result = await db.execute(
         select(WrongQuestion).execution_options(populate_existing=True)
@@ -428,6 +329,7 @@ async def complete_review_task(
         raise HTTPException(status_code=404, detail="关联错题不存在")
 
     # 更新错题
+    mastery_status_before = wrong.mastery_status
     wrong.review_count = (wrong.review_count or 0) + 1
     wrong.mastery_status = _calc_mastery_status(body.quality)
     wrong.next_review_at = next_review_at
@@ -444,6 +346,7 @@ async def complete_review_task(
         scheduled_for=scheduled_for,
         source="review_router",
         quality=body.quality,
+        user_answer=body.user_answer,
         item_type=task.item_type,
         item_id=task.item_id,
         next_due_at=schedule.due_at,
@@ -477,7 +380,13 @@ async def complete_review_task(
         occurred_at=now,
     )
 
-    return await finish_review_attempt(db, operation, _to_task_item(task, wrong))
+    response = _to_task_item(task, wrong, locale=await user_locale(db,int(current_user.id)))
+    response.update(
+        next_review_at=to_utc_iso(next_review_at),
+        mastery_status_before=mastery_status_before,
+        mastery_status_after=wrong.mastery_status,
+    )
+    return await finish_review_attempt(db, operation, response)
 
 
 @router.delete("/tasks/{task_id}")
@@ -525,7 +434,7 @@ async def enqueue_chapter_review_task(
         )
     )
     task = task_result.scalar_one_or_none()
-    when = body.scheduled_date or datetime.now()
+    when = body.scheduled_date or utc_now_db()
 
     if not task:
         task, _ = await ensure_review_schedule(db,
@@ -558,7 +467,7 @@ async def enqueue_chapter_review_task(
         item_id=task.item_id,
         reason="manual_enqueue",
     )
-    return _to_task_item(task, chapter=chapter)
+    return _to_task_item(task, chapter=chapter, locale=await user_locale(db,int(current_user.id)))
 
 
 # ============ AI 复习评估 API ============
@@ -591,11 +500,11 @@ async def get_review_content(
     task = task_result.scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=404, detail="复习任务不存在")
-    
+
     # Get chapter content
     if task.item_type != "chapter":
         raise HTTPException(status_code=400, detail="暂只支持章节复习的AI评估")
-    
+
     chapter_result = await db.execute(
         select(Chapter, Material)
         .join(Material, Chapter.material_id == Material.id)
@@ -608,7 +517,7 @@ async def get_review_content(
     if not row:
         raise HTTPException(status_code=404, detail="章节不存在")
     chapter, _material = row
-    
+
     chapter_block = wrap_untrusted_context(
         "章节内容",
         f"章节标题：{chapter.title}\n章节内容：\n{chapter.content or '（无详细内容）'}",
@@ -648,7 +557,7 @@ async def get_review_content(
 - 选择题要有明确的正确答案
 - 简答题要提供参考答案用于评分
 """
-    
+
     try:
         from app.ai.factory import AIProviderFactory
 
@@ -657,8 +566,8 @@ async def get_review_content(
             scenario="review",
             user_id=current_user.id,
         )
-        response = await provider.chat([{"role": "user", "content": prompt}])
-        
+        response = await provider.chat([{"role": "user", "content": prompt}], system_prompt=language_instruction(await user_locale(db,int(current_user.id))))
+
         # Parse JSON from response
         import json
         import re
@@ -667,9 +576,9 @@ async def get_review_content(
             text = re.sub(r"^```(?:json)?", "", text, flags=re.IGNORECASE).strip()
             if text.endswith("```"):
                 text = text[:-3].strip()
-        
+
         data = json.loads(text)
-        
+
         return {
             "summary": data.get("summary", []),
             "questions": data.get("questions", []),
@@ -717,7 +626,7 @@ async def submit_review_answers(
     task = task_result.scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=404, detail="复习任务不存在")
-    
+
     if task.item_type != "chapter":
         raise HTTPException(status_code=400, detail="暂只支持章节复习的AI评估")
 
@@ -734,12 +643,12 @@ async def submit_review_answers(
     if not row:
         raise HTTPException(status_code=404, detail="章节不存在")
     chapter, _material = row
-    
+
     answers_text = "\n".join([
         f"问题{i+1}：{ans.get('question', '')}\n用户答案：{ans.get('answer', '')}"
         for i, ans in enumerate(body.answers)
     ])
-    
+
     quiz_block = wrap_untrusted_context(
         "章节内容与答题记录",
         (
@@ -769,7 +678,7 @@ async def submit_review_answers(
 - 评分要客观公正
 - quality要根据score转换：score>=90→5, >=80→4, >=60→3, >=40→2, >=20→1, <20→0
 """
-    
+
     try:
         from app.ai.factory import AIProviderFactory
 
@@ -778,10 +687,11 @@ async def submit_review_answers(
             scenario="review",
             user_id=uid,
         )
-        # Release the read transaction before external I/O. Reload rows for mutation below.
+        # Read locale before rollback; do not open a DB transaction while waiting for AI.
+        locale = await user_locale(db,uid)
         await db.rollback()
-        response = await provider.chat([{"role": "user", "content": prompt}])
-        
+        response = await provider.chat([{"role": "user", "content": prompt}], system_prompt=language_instruction(locale))
+
         import json
         import re
         text = response.strip()
@@ -789,16 +699,16 @@ async def submit_review_answers(
             text = re.sub(r"^```(?:json)?", "", text, flags=re.IGNORECASE).strip()
             if text.endswith("```"):
                 text = text[:-3].strip()
-        
+
         assessment = ChapterAssessment.model_validate(json.loads(text))
         score = assessment.score
         quality = next((quality for cutoff, quality in ((90, 5), (80, 4), (60, 3), (40, 2), (20, 1)) if score >= cutoff), 0)
         feedback = assessment.feedback
-        
+
     except Exception as e:
         logger.warning("AI 复习答案评估失败: %s", safe_exception_summary(e))
         raise HTTPException(status_code=503, detail="AI 评估暂不可用，本次未计入复习，请保留答案后重试或使用自评") from e
-    
+
     operation = await reserve_review_attempt(db, uid, path, body)
     if operation.replay is not None:
         return operation.replay
@@ -811,16 +721,15 @@ async def submit_review_answers(
     if chapter is None:
         raise HTTPException(status_code=404, detail="章节已删除")
     # 更新复习调度（FSRS 优先，SM-2 兜底）
-    now = datetime.now()
+    now = utc_now_db()
     scheduled_for = task.scheduled_date or now
     schedule = apply_review(task, quality, now, due_attr="scheduled_date")
     task.completed_at = now
     task.status = "pending"
 
-    # Update chapter mastery
-    old_mastery = float(chapter.mastery_level or 0)
-    new_mastery = old_mastery * 0.7 + score * 0.3
-    chapter.mastery_level = new_mastery
+    # This assessment score remains in the completion event; only mapped
+    # evidence may change concept state and the chapter projection.
+    mastery_before = await get_chapter_mastery(db, uid, chapter.id)
 
     await db.flush()
     completed_event = await record_review_completed_event(
@@ -864,9 +773,14 @@ async def submit_review_answers(
         occurred_at=now,
     )
 
+    mastery_after = await get_chapter_mastery(db, uid, chapter.id)
     return await finish_review_attempt(db, operation, {
+        "chapter_mastery": mastery_after,
+        "mastery_before": mastery_before["estimate"],
+        "mastery_after": mastery_after["estimate"],
+        "progress_before": mastery_before, "progress_after": mastery_after,
         "score": score,
         "quality": quality,
         "feedback": feedback,
-        "next_review_date": schedule.due_at.isoformat(),
+        "next_review_date": to_utc_iso(schedule.due_at),
     })

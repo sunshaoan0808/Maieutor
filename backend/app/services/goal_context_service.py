@@ -9,6 +9,8 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.user_today import user_today
+from app.i18n import t, user_locale
 from app.models.goal import Goal, Task
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, Material
@@ -20,7 +22,7 @@ from app.services.note_retriever import NoteRetriever
 from app.services.agent_long_memory_service import get_core_profile
 from app.services.agent_memory_learning_service import run_agent_memory_learning_if_due
 from app.utils.error_safety import safe_exception_summary
-from app.utils.utc import to_db_utc, utc_now_db
+from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 logger = logging.getLogger(__name__)
 CONFIRMED_REVIEW_STATUS = "confirmed"
@@ -29,6 +31,8 @@ CONFIRMED_REVIEW_STATUS = "confirmed"
 def _to_iso(value: Any) -> str | None:
     if value is None:
         return None
+    if isinstance(value, datetime):
+        return to_utc_iso(value)
     if hasattr(value, "isoformat"):
         return value.isoformat()
     return str(value)
@@ -182,7 +186,7 @@ async def _agent_feedback_scores(db: AsyncSession, user_id: int, goal_ids: list[
 
 
 async def _select_goal(db: AsyncSession, user_id: int, goal_id: int | None, now: datetime) -> tuple[Goal | None, dict[int, dict[str, Any]]]:
-    today = now.date()
+    today = await user_today(db, user_id, now=now)
     if goal_id is not None:
         goal = await _get_explicit_goal(db, user_id, goal_id)
         stats = await _goal_task_stats(db, [goal.id], today) if goal else {}
@@ -318,13 +322,13 @@ async def _supporting_review_items(db: AsyncSession, user_id: int, goal: Goal, n
     ]
 
 
-def _build_today_focus(goal: Goal | None, goal_stats: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+def _build_today_focus(goal: Goal | None, goal_stats: dict[str, Any], snapshot: dict[str, Any], locale: str = 'zh-CN') -> dict[str, Any]:
     if goal is None:
         return {
             "id": "create_goal",
             "action_id": "goal_context_create_goal",
-            "title": "先创建一个当前学习目标",
-            "reason": "当前没有活跃目标，教练需要一个目标才能组织任务、笔记和复习证据。",
+            "title": t("先创建一个当前学习目标",locale),
+            "reason": t("当前没有活跃目标，教练需要一个目标才能组织任务、笔记和复习证据。",locale),
             "estimated_minutes": 5,
             "route": "/goals",
             "target": None,
@@ -336,13 +340,13 @@ def _build_today_focus(goal: Goal | None, goal_stats: dict[str, Any], snapshot: 
         planned = task.planned_date
         if planned and planned < date.fromisoformat(snapshot["date"]):
             action_id = "rescue_overdue_task"
-            reason = "该任务已经过期，先补一个最小切片能降低拖延负担。"
+            reason = t("该任务已经过期，先补一个最小切片能降低拖延负担。",locale)
         elif planned and planned == date.fromisoformat(snapshot["date"]):
             action_id = "start_today_focus"
-            reason = "目标今天已有明确任务，直接进入执行比重新规划更有效。"
+            reason = t("目标今天已有明确任务，直接进入执行比重新规划更有效。",locale)
         else:
             action_id = "make_today_minimum_plan"
-            reason = "这是当前目标下最靠前的未完成任务，可以作为今天的最小行动。"
+            reason = t("这是当前目标下最靠前的未完成任务，可以作为今天的最小行动。",locale)
         return {
             "id": f"task:{task.id}",
             "action_id": action_id,
@@ -358,8 +362,8 @@ def _build_today_focus(goal: Goal | None, goal_stats: dict[str, Any], snapshot: 
         return {
             "id": "review_due",
             "action_id": "clear_due_review",
-            "title": "先清理一小组到期复习",
-            "reason": "当前没有未完成任务，但存在到期复习，先处理复习能降低遗忘风险。",
+            "title": t("先清理一小组到期复习",locale),
+            "reason": t("当前没有未完成任务，但存在到期复习，先处理复习能降低遗忘风险。",locale),
             "estimated_minutes": 15,
             "route": "/review",
             "target": ((snapshot.get("review") or {}).get("due_review_items") or [None])[0],
@@ -369,8 +373,8 @@ def _build_today_focus(goal: Goal | None, goal_stats: dict[str, Any], snapshot: 
     return {
         "id": f"goal:{goal.id}:minimum_plan",
         "action_id": "make_today_minimum_plan",
-        "title": f"为「{goal.title}」生成今天的最小行动",
-        "reason": "当前目标没有未完成任务，建议生成一个 25 分钟以内的学习切片。",
+        "title": t("为「{goal}」生成今天的最小行动",locale,goal=goal.title),
+        "reason": t("当前目标没有未完成任务，建议生成一个 25 分钟以内的学习切片。",locale),
         "estimated_minutes": 5,
         "route": "/plans",
         "target": {"id": goal.id, "title": goal.title, "route": "/goals"},
@@ -388,6 +392,7 @@ async def build_goal_context(
     """Build the user-scoped Agent home context around one selected goal."""
 
     current = to_db_utc(now) if now is not None else utc_now_db()
+    locale = await user_locale(db,user_id)
     try:
         await run_agent_memory_learning_if_due(db, user_id, now=current, interval_hours=6)
     except Exception as exc:
@@ -400,22 +405,22 @@ async def build_goal_context(
     if goal is None:
         return {
             "date": current.date().isoformat(),
-            "generated_at": current.isoformat(),
+            "generated_at": to_utc_iso(current),
             "active_goal": None,
             "goal_creation": {
-                "title": "创建当前主目标",
-                "message": "你还没有活跃目标。可以先创建一个两周内可完成、每天能推进的小目标。",
+                "title": t("创建当前主目标",locale),
+                "message": t("你还没有活跃目标。可以先创建一个两周内可完成、每天能推进的小目标。",locale),
                 "route": "/goals",
                 "requires_confirmation": True,
             },
-            "today_focus": _build_today_focus(None, {}, snapshot),
+            "today_focus": _build_today_focus(None, {}, snapshot,locale),
             "supporting_context": {"notes": [], "materials": [], "wrong_questions": [], "review_items": []},
             "risk_flags": {
                 "no_daily_plan": bool((snapshot.get("risk_flags") or {}).get("no_daily_plan")),
                 "review_debt_high": bool((snapshot.get("risk_flags") or {}).get("review_debt_high")),
                 "goal_stale": False,
             },
-            "evidence": ["当前没有活跃目标"],
+            "evidence": [t("当前没有活跃目标",locale)],
             "core_profile": core_profile,
             "snapshot": snapshot,
         }
@@ -428,7 +433,7 @@ async def build_goal_context(
         "wrong_questions": await _supporting_wrong_questions(db, user_id, goal),
         "review_items": await _supporting_review_items(db, user_id, goal, current),
     }
-    today_focus = _build_today_focus(goal, selected_stats, snapshot)
+    today_focus = _build_today_focus(goal, selected_stats, snapshot,locale)
     recent_event_result = await db.execute(
         select(func.count(LearningEvent.id)).where(
             LearningEvent.user_id == user_id,
@@ -442,21 +447,21 @@ async def build_goal_context(
 
     evidence = []
     if selected_stats.get("today_task_count"):
-        evidence.append(f"今日任务 {selected_stats.get('today_task_count')} 个")
+        evidence.append(t("今日任务 {n} 个",locale,n=selected_stats.get("today_task_count")))
     if selected_stats.get("overdue_task_count"):
-        evidence.append(f"过期任务 {selected_stats.get('overdue_task_count')} 个")
+        evidence.append(t("过期任务 {n} 个",locale,n=selected_stats.get("overdue_task_count")))
     if completed_today:
-        evidence.append(f"今天已完成 {completed_today} 个任务")
+        evidence.append(t("今天已完成 {n} 个任务",locale,n=completed_today))
     if supporting_context["notes"]:
-        evidence.append(f"找到 {len(supporting_context['notes'])} 条相关笔记")
+        evidence.append(t("找到 {n} 条相关笔记",locale,n=len(supporting_context["notes"])))
     if supporting_context["wrong_questions"]:
-        evidence.append(f"找到 {len(supporting_context['wrong_questions'])} 条相关错题")
+        evidence.append(t("找到 {n} 条相关错题",locale,n=len(supporting_context["wrong_questions"])))
     if not evidence:
-        evidence.append("根据活跃目标、任务状态和最近学习快照综合选择")
+        evidence.append(t("根据活跃目标、任务状态和最近学习快照综合选择",locale))
 
     return {
         "date": current.date().isoformat(),
-        "generated_at": current.isoformat(),
+        "generated_at": to_utc_iso(current),
         "active_goal": {
             "id": goal.id,
             "title": goal.title,

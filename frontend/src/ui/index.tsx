@@ -1,5 +1,5 @@
 /*
- * Maieutor UI kit — the single import surface for product screens.
+ * Mnemox UI kit — the single import surface for product screens.
  * Built on Radix primitives + CSS modules; tokens live in design/tokens.css.
  */
 export * from './controls'

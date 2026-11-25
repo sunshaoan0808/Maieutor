@@ -343,10 +343,10 @@ async def build_north_star_metrics(
 
     return {
         "definitions_version": METRIC_DEFINITIONS_VERSION,
-        "generated_at": end_at.isoformat(),
+        "generated_at": end_at.replace(tzinfo=metric_zone).isoformat(),
         "period": {
-            "start_at": start_at.isoformat(),
-            "end_at": end_at.isoformat(),
+            "start_at": start_at.replace(tzinfo=metric_zone).isoformat(),
+            "end_at": end_at.replace(tzinfo=metric_zone).isoformat(),
             "days": days,
             "time_zone": clean_time_zone,
             "timestamp_interpretation": "naive application clock in requested time zone",

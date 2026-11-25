@@ -19,7 +19,7 @@ class Question(Base):
     explanation = Column(Text, comment="答案解析")
     difficulty = Column(Integer, default=1, comment="难度 1-5")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
-    
+
     # 关联关系
     chapter = relationship("Chapter", back_populates="questions")
     quiz_records = relationship("QuizRecord", back_populates="question")
@@ -29,7 +29,7 @@ class Question(Base):
 class QuizRecord(Base):
     """答题记录表"""
     __tablename__ = "quiz_records"
-    
+
     id = Column(Integer, primary_key=True, autoincrement=True)
     question_id = Column(Integer, ForeignKey("questions.id"), nullable=False, comment="题目ID")
     session_id = Column(Integer, ForeignKey("study_sessions.id"), comment="所属学习会话")
@@ -37,7 +37,7 @@ class QuizRecord(Base):
     is_correct = Column(Boolean, comment="是否正确")
     time_spent = Column(Integer, comment="答题耗时（秒）")
     created_at = Column(DateTime, server_default=func.now(), comment="答题时间")
-    
+
     # 关联关系
     question = relationship("Question", back_populates="quiz_records")
     session = relationship("StudySession", back_populates="quiz_records")
@@ -67,7 +67,7 @@ class WrongQuestion(Base):
     sync_version = Column(Integer, nullable=False, server_default=text("1"), default=1, comment="离线同步版本")
 
     __mapper_args__ = {"version_id_col": sync_version}
-    
+
     # 关联关系
     question = relationship("Question", back_populates="wrong_questions")
 

@@ -1,6 +1,6 @@
 """OAuth wiring for the MCP endpoint: public URLs, discovery documents, the 401 challenge, mounting.
 
-OAuth is on when MCP is enabled and PUBLIC_BASE_URL names the origin clients reach Maieutor at.
+OAuth is on when MCP is enabled and PUBLIC_BASE_URL names the origin clients reach Mnemox at.
 """
 from dataclasses import dataclass
 from datetime import timedelta

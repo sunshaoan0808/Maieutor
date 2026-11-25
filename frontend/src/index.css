@@ -2,8 +2,8 @@
 
 /*
  * Legacy variable bridge: maps the old background, text and brand variables
- * onto the Maieutor design tokens (design/tokens.css). Routed pages use the
- * Maieutor UI kit; shared legacy components still need these variable aliases.
+ * onto the Mnemox design tokens (design/tokens.css). Routed pages use the
+ * Mnemox UI kit; shared legacy components still need these variable aliases.
  */
 :root {
   font-family: var(--mx-font-sans);

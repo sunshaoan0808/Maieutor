@@ -1,3 +1,4 @@
+import { MotivationQuoteContent } from '../../ui/MotivationQuoteContent'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
@@ -28,14 +29,24 @@ import {
   toast,
 } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
-import { useLocaleStore } from '../../i18n'
+import { dayDiff, formatFullDay, localDay } from '../../lib/dates'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
+import { getAllOutcomeRetests, type OutcomeRetest } from '../../services/outcomeApi'
 import { executeAgentAction, recordAgentActionFeedback } from '../../services/agentApi'
 import { updateGoalTask } from '../../services/goalApi'
 import { usePageChrome, useShell } from '../../app/shell/shellStore'
-import { qk } from '../../app/queryClient'
+import { qk, invalidateToday } from '../../app/queryClient'
+import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
+import { EvalDialog } from '../learning/EvalDialog'
+import { asEvaluationTask, requiresTaskEvaluation } from '../learning/taskEvaluation'
 import { useCompanion } from '../companion/companionStore'
 import { EvidencePanel } from './EvidencePanel'
+import { TodayDataNotices } from './TodayDataNotices'
+import { CoachSuggestion } from './CoachSuggestion'
+import { LearningHandoff } from './LearningHandoff'
+import { JournalStrip } from './JournalStrip'
+import { DayProgressCard, ProgressTags, useDayProgress } from './DayProgressCard'
+import { tr, trf } from '../../i18n'
 import { shouldOfferFocusTimer, useTodayData, type Candidate, type DraftCard, type QueueItem } from './useTodayData'
 import s from './today.module.css'
 
@@ -57,19 +68,31 @@ function greeting(h: number) {
 
 function daysUntil(deadline?: string | null): number | null {
   if (!deadline) return null
-  const d = new Date(`${deadline}T00:00:00`)
-  if (Number.isNaN(d.getTime())) return null
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  return Math.round((d.getTime() - today.getTime()) / 86_400_000)
+  return dayDiff(deadline)
 }
 
 /* ============================================================================
    Page
    ========================================================================== */
 export function TodayPage() {
+  const navigate = useNavigate()
   const data = useTodayData()
   const [activeCite, setActiveCite] = useState<number | null>(null)
+  const [dueOutcomeRetests, setDueOutcomeRetests] = useState<OutcomeRetest[]>([])
+  const [retestReloadKey, setRetestReloadKey] = useState(0)
+  useEffect(() => {
+    let active = true
+    getAllOutcomeRetests({ readyOnly: true, limit: 2 }).then(rows => {
+      if (!active) return
+      setDueOutcomeRetests(rows.filter(row => row.readiness?.ready &&
+        ['scheduled', 'needs_question'].includes(row.status)).slice(0, 2))
+    }).catch(() => { /* Retest widget is optional when API is temporarily down. */ })
+    return () => { active = false }
+  }, [retestReloadKey])
+  const refreshAll = () => {
+    data.refetchAll()
+    setRetestReloadKey(k => k + 1)
+  }
   const [pick, setPick] = useState(0)
   const setAsideOpen = useShell(st => st.setAsideOpen)
   const candidates = data.plan.candidates
@@ -96,9 +119,9 @@ export function TodayPage() {
   usePageChrome({
     title: '今天',
     aside,
-    asideLabel: '证据',
+    asideLabel: '依据',
     actions: (
-      <IconButton label="刷新今天的建议" onClick={data.refetchAll}>
+      <IconButton label="刷新今天的建议" onClick={refreshAll}>
         <RefreshCw />
       </IconButton>
     ),
@@ -133,10 +156,30 @@ export function TodayPage() {
   return (
     <div className={s.page}>
       <Greeting data={data} />
+      <TodayDataNotices data={data} />
+      <JournalStrip />
+      <DayProgressCard nextTitle={current?.title} />
+      <LearningHandoff />
+      {dueOutcomeRetests.length > 0 && (
+        <Notice title={tr('有一项延迟复测可以开始了')}
+          actions={<Button variant="secondary" size="sm"
+            onClick={() => {
+              const retest = dueOutcomeRetests[0]
+              navigate(retest.source_ref?.flow === 'first_party_outcome_v1'
+                ? '/practice/' + retest.task_id + '?evaluation=' + retest.evaluation_id
+                : '/roadmap?view=goal:' + retest.goal_id)
+            }}>
+            {tr('查看目标复测')}
+          </Button>}>
+          {tr('你已完成相应补学，今天可以用另一道题或新场景验证学习效果。')}
+          {dueOutcomeRetests.length > 1 ? ' · ' + tr('还有其他到期复测') : ''}
+        </Notice>
+      )}
+      <CoachSuggestion />
       <OneThing data={data} current={current} pick={pick} onPick={() => setPick(p => p + 1)} activeCite={activeCite} onCite={openCite} />
       <div className={s.below}>
         <Queue data={data} />
-        <Drafts data={data} onCite={openCite} />
+        <div id="drafts"><Drafts data={data} onCite={openCite} /></div>
         <DailyQuote data={data} />
       </div>
     </div>
@@ -152,7 +195,6 @@ function Greeting({ data }: { data: Data }) {
   const navigate = useNavigate()
   const user = useAuthStore(st => st.user)
   const now = new Date()
-  const week = '日一二三四五六'[now.getDay()]
   const goal = data.ctx.data?.active_goal
   const progress = goal?.progress
   const left = daysUntil(goal?.deadline)
@@ -164,7 +206,7 @@ function Greeting({ data }: { data: Data }) {
       <div>
         <div className={s.date}>
           <span>
-            {now.getMonth() + 1}月{now.getDate()}日 星期{week}
+            {formatFullDay(localDay(now))}
           </span>
           {left !== null && left >= 0 && (
             <>
@@ -187,6 +229,9 @@ function Greeting({ data }: { data: Data }) {
         )}
         <RhythmLine data={data} />
       </div>
+      <button type="button" className={s.roadmapLink} onClick={() => navigate('/roadmap')}>
+        {tr('学习路线 · 查看下一步')}
+      </button>
       {goal && (
         <button type="button" className={s.goalPill} onClick={() => navigate('/goals')}>
           <ProgressRing value={ratio} size={36} stroke={3} label={`今日安排完成 ${Math.round(ratio * 100)}%`}>
@@ -209,6 +254,9 @@ function Greeting({ data }: { data: Data }) {
    One thing to do now — picked from what applies, never a list of steps
    ========================================================================== */
 function TodayStatus({ data }: { data: Data }) {
+  if (data.criticalStates.tasks !== 'ready' || data.criticalStates.reviews !== 'ready') {
+    return <>{data.loading ? '正在读取今天的安排。' : '部分安排尚未更新。'}</>
+  }
   const total = data.queue.length
   const done = data.queue.filter(q => q.done).length
   if (data.plan.minimumDone) return <>今天的最小一步已经完成。</>
@@ -243,6 +291,7 @@ function OneThing({ data, current, pick, onPick, activeCite, onCite }: {
   const navigate = useNavigate()
   const focusMinutes = usePomodoroStore(st => st.focusDuration)
   const { candidates, extras, minimumDone, setup } = data.plan
+  const progress = useDayProgress()
   const focusLabel = `专注 ${focusMinutes} 分钟`
 
   if (data.loading) {
@@ -258,7 +307,12 @@ function OneThing({ data, current, pick, onPick, activeCite, onCite }: {
     )
   }
 
-  if (setup) {
+  if (!data.recommendationsReady) {
+    return <Notice title="今天的建议暂时不可用">请先重试上方未更新的数据。</Notice>
+  }
+
+  const todayProgress = progress.isSuccess && !progress.isError ? progress.data : undefined
+  if (setup && !todayProgress?.has_activity) {
     return (
       <section className={s.next} aria-labelledby="next-title">
         <div className={s.nextHead}>
@@ -283,20 +337,32 @@ function OneThing({ data, current, pick, onPick, activeCite, onCite }: {
     )
   }
 
-  if (minimumDone) {
+  if (todayProgress && todayProgress.tasks_total > 0 && todayProgress.tasks_done === todayProgress.tasks_total && todayProgress.due_reviews > 0) {
+    return <section className={s.next} aria-labelledby="next-title" data-done>
+      <h2 id="next-title" className={s.nextTitle} data-feedback="result">{trf('任务都完成了，还有 {0} 项复习', [todayProgress.due_reviews])}</h2>
+      <div data-feedback="change"><ProgressTags progress={todayProgress} /></div>
+      <div data-feedback="next"><Button variant="primary" onClick={() => navigate('/review')}>开始复习</Button></div>
+    </section>
+  }
+  if (minimumDone && !todayProgress) {
+    return <Notice title="学习进展暂时没能更新" actions={<Button size="sm" onClick={() => void progress.refetch()}>重试</Button>} />
+  }
+  if (todayProgress?.has_activity && todayProgress.tasks_done === todayProgress.tasks_total && todayProgress.due_reviews === 0) {
     return (
       <section className={s.next} aria-labelledby="next-title" data-done>
         <div className={s.nextHead}>
           <Check aria-hidden />
           今天
         </div>
-        <h2 id="next-title" className={s.nextTitle}>
-          今天的最小一步已经完成
+        <h2 id="next-title" className={s.nextTitle} data-feedback="result">
+          今天全部完成
         </h2>
+        <div data-feedback="change"><ProgressTags progress={todayProgress} />
+        <p>{trf('明天要复习 {0} 项', [todayProgress.tomorrow_reviews])}</p></div>
         <p className={s.helloSub} style={{ marginTop: -8, marginBottom: 18 }}>
           做到这里就够了。想多做一点的话，可以挑一件：
         </p>
-        <div className={s.nextActions}>
+        <div className={s.nextActions} data-feedback="next">
           {extras.map(c => (
             <Button key={c.key} size="sm" variant="secondary" onClick={() => navigate(c.route)}>
               {c.title}
@@ -397,16 +463,26 @@ function Queue({ data }: { data: Data }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [pending, setPending] = useState<Record<string, boolean>>({})
+  const [evalTask, setEvalTask] = useState<OfflineGoalTaskItem | null>(null)
   const items = data.queue
   const nowKey = items.find(q => !q.done)?.key
   const left = items.filter(q => !q.done).length
 
-  const complete = async (item: QueueItem) => {
+  const complete = async (item: QueueItem, skipEvaluation = false) => {
     if (!item.taskId) return
+    const task = data.tasks.data?.find(task => task.id === item.taskId)
+    if (!task) { toast.warning('任务信息尚未更新，请刷新后重试'); return }
+    if (!skipEvaluation && requiresTaskEvaluation(task)) {
+      setEvalTask(asEvaluationTask(task))
+      return
+    }
     setPending(p => ({ ...p, [item.key]: true }))
     try {
-      await updateGoalTask(item.taskId, { status: 'completed' })
-      toast.success('完成一项', {
+      const completed = await updateGoalTask(item.taskId, { status: 'completed' })
+      const progress = completed?.day_progress
+      toast.success(skipEvaluation ? '已完成。下次学完讲两句，就能看到自己掌握了多少。'
+        : task.is_carryover ? '已完成补学任务，接下来继续未完成的路线内容'
+        : progress ? trf('完成一项 · 今天 {0} / {1}', [progress.done, progress.total]) : '完成一项', {
         description: item.title,
         actions: [
           {
@@ -433,6 +509,13 @@ function Queue({ data }: { data: Data }) {
   }
 
   return (
+    <>
+    <EvalDialog open={!!evalTask} task={evalTask} onOpenChange={open => { if (!open) setEvalTask(null) }}
+      onEvaluated={() => { invalidateToday(qc) }}
+      onSkip={async () => {
+        const item = items.find(item => item.taskId === evalTask?._serverId)
+        if (item) await complete(item, true)
+      }} />
     <Section
       title="今日安排"
       meta={items.length > 0 ? `${items.length - left} / ${items.length} 已完成` : undefined}
@@ -444,6 +527,8 @@ function Queue({ data }: { data: Data }) {
             <Skeleton key={i} height={46} radius={10} />
           ))}
         </div>
+      ) : items.length === 0 && !data.queueKnownEmpty ? (
+        <Notice title="今日安排暂时不可用">请先重试上方未更新的数据。</Notice>
       ) : items.length === 0 ? (
         <Empty
           align="start"
@@ -517,6 +602,7 @@ function Queue({ data }: { data: Data }) {
         </ul>
       )}
     </Section>
+    </>
   )
 }
 
@@ -608,26 +694,12 @@ function Drafts({ data, onCite }: { data: Data; onCite: (n: number) => void }) {
 /* ============================================================================
    Quote — a single line, in the serif voice
    ========================================================================== */
-const ZH_PRESET_QUOTES: Record<string, string> = {
-  'Small steps every day lead to big results.': '每天迈出一小步，长期会有大变化。',
-  'Discipline is the bridge between goals and accomplishment.': '自律是连接目标与成果的桥梁。',
-  'You are one study session away from better understanding.': '再学一次，你就可能理解得更透彻。',
-  'Focus on progress, not perfection.': '关注进步，而不是追求完美。',
-  'The best time to learn was yesterday. The next best is now.': '开始学习最好的时间是昨天，其次是现在。',
-  'Keep showing up; the results will follow.': '持续行动，成果会逐渐显现。',
-}
-
 function DailyQuote({ data }: { data: Data }) {
   const q = data.quote.data
-  const locale = useLocaleStore(state => state.locale)
   if (!q?.content) return null
-  const translate = locale === 'zh-CN' && q.source_type === 'preset'
-  const content = translate ? (ZH_PRESET_QUOTES[q.content] || q.content) : q.content
-  const author = translate && q.author === 'Anonymous' ? '佚名' : q.author
   return (
     <blockquote className={s.quote}>
-      {content}
-      {author && <cite>— {author}</cite>}
+      <MotivationQuoteContent quote={q} author />
     </blockquote>
   )
 }

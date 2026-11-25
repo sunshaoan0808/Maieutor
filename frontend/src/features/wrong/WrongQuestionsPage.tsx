@@ -412,7 +412,7 @@ function WrongItem({
           front: item.content,
           back: cardBack(item),
           tags: ['错题', item.knowledge_point ?? ''].filter(Boolean).join(','),
-          note: item.chapter_title && item.chapter_title !== '未分类' ? item.chapter_title : undefined,
+          note: item.chapter_title && !['未分类', 'Uncategorized'].includes(item.chapter_title) ? item.chapter_title : undefined,
         })
         if (card) toast.success('已做成记忆卡', { actions: [{ label: '去看看', onClick: () => navigate('/anki') }] })
         else toast.error('没能创建记忆卡')
@@ -441,7 +441,7 @@ function WrongItem({
               </span>
               <span>{questionTypeLabel(item.question_type)}</span>
               {item.knowledge_point && <span className={s.kp}>#{item.knowledge_point}</span>}
-              {item.chapter_title && item.chapter_title !== '未分类' && item.chapter_title !== item.knowledge_point && (
+              {item.chapter_title && !['未分类', 'Uncategorized'].includes(item.chapter_title) && item.chapter_title !== item.knowledge_point && (
                 <span>{item.chapter_title}</span>
               )}
               {item.review_count > 0 && <span>复习 {item.review_count} 次</span>}

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
@@ -167,6 +168,30 @@ class AgentLongMemoryServiceTests(unittest.IsolatedAsyncioTestCase):
             loaded = await get_core_profile(session, user_id)
         self.assertEqual(loaded["profile"]["safety"], "sanitized_no_raw_note_bodies_or_secrets")
 
+    async def test_core_profile_ignores_one_off_feedback_but_preserves_audit_row(self):
+        user_id = await self._create_user('feedback_owner')
+        raw = json.dumps({'action_id': 'make_today_minimum_plan', 'outcome': 'accepted'}, ensure_ascii=False)
+        async with self.sessionmaker() as session:
+            await upsert_agent_memory(
+                session, user_id, memory_key='agent_feedback_test', memory_value=raw,
+                category='agent_feedback', review_status=CONFIRMED, confidence=0.9,
+            )
+            await upsert_agent_memory(
+                session, user_id, memory_key='long_term_goal',
+                memory_value='正在系统学习 RAG 与 Agent。', category='goal',
+                review_status=CONFIRMED, confidence=0.9,
+            )
+            profile = await rebuild_core_profile(session, user_id)
+            row = await session.scalar(select(UserMemory).where(
+                UserMemory.user_id == user_id, UserMemory.memory_key == 'agent_feedback_test'
+            ))
+            self.assertEqual(row.memory_value, raw)
+            await session.commit()
+        summary = json.dumps(profile['profile'], ensure_ascii=False)
+        self.assertIn('RAG 与 Agent', summary)
+        self.assertNotIn('accepted', summary)
+        self.assertNotIn('make_today_minimum_plan', summary)
+
     async def test_core_profile_read_ignores_staged_reserved_key_spoof(self):
         user_id = await self._create_user("owner")
         async with self.sessionmaker() as session:
@@ -220,3 +245,15 @@ class AgentLongMemoryServiceTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_batch_activity_counters_are_not_stable_user_traits():
+    from app.services.agent_long_memory_service import NON_PERSONAL_ACTIVITY_KEYS, _profile_values_from_memory
+    from app.models.memory import UserMemory
+
+    for key in NON_PERSONAL_ACTIVITY_KEYS:
+        row = UserMemory(memory_key=key, category='pattern', memory_value='最近统计 6 条事件。')
+        assert _profile_values_from_memory(row) == []
+
+    actual = UserMemory(memory_key='personal_learning_preference', category='style', memory_value='我偏好短句教学。')
+    assert _profile_values_from_memory(actual) == ['我偏好短句教学。']

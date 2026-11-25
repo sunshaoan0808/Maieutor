@@ -1,5 +1,7 @@
 """系统相关路由：版本与更新检查"""
 from __future__ import annotations
+from app.services.user_today import user_today
+from app.utils.utc import utc_today
 
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
@@ -13,6 +15,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
+from app.demo import SEED_ZH, SEED_EN, get_seed
+from app.i18n import t, user_locale
 from app.config import settings
 from app.database import get_db
 from app.models.anki import AnkiCard
@@ -24,6 +28,7 @@ from app.models.material import Chapter, Material
 from app.models.memory import UserMemory
 from app.models.motivation import MotivationQuote
 from app.models.note import Note
+from app.models.session import StudySession
 from app.models.pomodoro import Pomodoro
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.user import User
@@ -38,15 +43,36 @@ class PublicConfigOut(BaseModel):
     app_name: str
     source_code_url: str
     license: str
+    ai_setup_guide_url: str = ""
+    ai_setup_guide_name: str = ""
+    ai_setup_guide_base_url: str = ""
+    community_group_text: str = ""
+    mcp_public_url: str = ""
+    registration_mode: str = "open"
+    email_enabled: bool = False
+    email_reset_minutes: int = 30
+    first_user: bool = False
 
 
 @router.get("/public-config", response_model=PublicConfigOut)
-async def public_config() -> PublicConfigOut:
-    """AGPL source availability must be visible without an account."""
+async def public_config(db: AsyncSession = Depends(get_db)) -> PublicConfigOut:
+    """Public login controls are read-only and reveal no account identities."""
+    from app.services.account_service import registration_mode
+    from app.services.mailer import mail_enabled
+    mode, _ = await registration_mode(db)
+    first_user = not bool(await db.scalar(select(User.id).limit(1)))
     return PublicConfigOut(
+        registration_mode=mode, first_user=first_user,
+        email_enabled=mail_enabled(),
+        email_reset_minutes=settings.EMAIL_RESET_TOKEN_MINUTES,
         app_name="启问",
         source_code_url=settings.SOURCE_CODE_URL,
-        license="AGPL-3.0-only",
+        license="MIT",
+        ai_setup_guide_url=settings.AI_SETUP_GUIDE_URL,
+        ai_setup_guide_name=settings.AI_SETUP_GUIDE_NAME,
+        ai_setup_guide_base_url=settings.AI_SETUP_GUIDE_BASE_URL,
+        community_group_text=settings.COMMUNITY_GROUP_TEXT,
+        mcp_public_url=settings.MCP_PUBLIC_URL,
     )
 
 
@@ -114,7 +140,7 @@ async def _is_demo_seeded(db: AsyncSession, user_id: int) -> bool:
     if result.scalar_one_or_none() is not None:
         return True
     material_result = await db.execute(
-        select(Material.id).where(Material.user_id == user_id, Material.title == _DEMO_MATERIAL_TITLE)
+        select(Material.id).where(Material.user_id == user_id, Material.title.in_((SEED_ZH["material_title"], SEED_EN["material_title"])))
     )
     return material_result.scalar_one_or_none() is not None
 
@@ -225,33 +251,17 @@ def _build_onboarding_stage(counts: dict[str, int]) -> tuple[str, str, list[str]
     )
 
 
-async def _upsert_today_demo_plan(db: AsyncSession, user_id: int, task_ids: list[int]) -> int:
-    today = date.today().isoformat()
-    content = f"""# {today} 学习计划
-
-> Demo 引导：今天不需要切换什么“模式”，直接按学习流程走，启问 会在对话、计划和复盘中自然使用苏格拉底追问与费曼复述。
-
-## 今日最小闭环
-- [ ] 📚 阅读 Demo 资料：主动学习与记忆方法速览
-- [ ] ⏱ 开一个 25 分钟番茄钟，完成一个最小任务
-- [ ] 🧠 清理 1 条到期复习或错题
-
-## 晚间费曼复盘
-请用自己的话写 3-5 句话回答：
-1. 我今天真正理解了什么？
-2. 如果要讲给一个完全没学过的人，我会怎么解释？
-3. 哪一步还讲不顺？明天要补哪一个最小缺口？
-
-## 明日衔接
-- [ ] 把“讲不顺”的地方交给「明镜追问」，让 AI 以小白听众视角继续追问。
-"""
+async def _upsert_today_demo_plan(db: AsyncSession, user_id: int, task_ids: list[int], *, locale: str = "zh-CN") -> int:
+    today = (await user_today(db, user_id)).isoformat()
+    seed = get_seed(locale)
+    content = seed["daily_plan"].format(today=today)
     result = await db.execute(select(DailyPlan).where(DailyPlan.user_id == user_id, DailyPlan.date == today))
     row = result.scalar_one_or_none()
     if row is None:
         row = DailyPlan(user_id=user_id, date=today, content=content, task_ids=json.dumps(task_ids, ensure_ascii=False))
         db.add(row)
         return 1
-    if "Demo 引导" not in (row.content or ""):
+    if all(marker not in (row.content or "") for marker in (SEED_ZH["plan_marker"], SEED_EN["plan_marker"])):
         row.content = f"{row.content.rstrip()}\n\n---\n\n{content}" if row.content else content
         row.task_ids = json.dumps(task_ids, ensure_ascii=False)
         return 1
@@ -260,7 +270,7 @@ async def _upsert_today_demo_plan(db: AsyncSession, user_id: int, task_ids: list
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return to_utc_iso(datetime.now(timezone.utc))
 
 
 def _normalize_version(version: str) -> list[int]:
@@ -312,6 +322,10 @@ async def get_onboarding_status(
     auto_show_seen = await _has_system_memory(db, user_id, _ONBOARDING_AUTO_SHOWN_KEY)
     has_content = any(counts[key] > 0 for key in ("materials", "goals", "notes", "pomodoros", "wrong_questions", "anki_cards"))
     stage, stage_label, completed_steps, steps = _build_onboarding_stage(counts)
+    locale = await user_locale(db, user_id)
+    stage_label = t(stage_label, locale)
+    completed_steps = [t(value, locale) for value in completed_steps]
+    steps = [t(value, locale) for value in steps]
 
     return OnboardingStatusOut(
         has_content=has_content,
@@ -343,12 +357,14 @@ async def seed_demo_workspace(
 ):
     """为当前用户创建一组可体验完整学习闭环的 Demo 数据，幂等执行。"""
     user_id = int(current_user.id)
+    locale = await user_locale(db, user_id)
+    seed = get_seed(locale)
     if await _is_demo_seeded(db, user_id):
         counts = await _get_onboarding_counts(db, user_id)
-        return DemoSeedOut(ok=True, already_seeded=True, message="Demo 数据已经存在", created=counts)
+        return DemoSeedOut(ok=True, already_seeded=True, message=seed['already_seeded'], created=counts)
 
-    now = datetime.now()
-    today = date.today()
+    now = utc_now_db()
+    today = await user_today(db, user_id)
     created = {
         "materials": 0,
         "chapters": 0,
@@ -368,24 +384,11 @@ async def seed_demo_workspace(
         "quotes": 0,
     }
 
-    demo_content = """# 主动学习与记忆方法速览
-
-## 1. 为什么只看懂不等于学会
-看懂是识别，学会是能在没有提示时重新组织和输出。真正掌握一个概念，至少要能做到：用自己的话解释、举出例子、指出易错点，并能把它和旧知识连接起来。
-
-## 2. 费曼复盘：把知识讲给初学者
-每天学习结束后，不要只写“今天学了 X”。更有效的方式是：假设你要讲给一个完全没学过的人，用 3-5 句话复述。讲不顺的地方，就是明天的最小补缺口。
-
-## 3. 苏格拉底式追问：让问题推动理解
-当你问 AI“这是什么”时，启问 不应该只给结论，还应该适度追问：你目前怎么理解？这个概念和上一个概念有什么关系？如果换一个例子还成立吗？这些追问会帮助你暴露模糊点。
-
-## 4. 间隔复习与主动回忆
-复习不是重读，而是先尝试回忆，再看答案校准。错题、Anki 卡片和复习任务都服务于同一个目标：在遗忘发生前，用最小成本把知识重新激活。
-"""
+    demo_content = seed['material_content']
     content_hash = hashlib.sha256(demo_content.encode("utf-8")).hexdigest()
     material = Material(
         user_id=user_id,
-        title=_DEMO_MATERIAL_TITLE,
+        title=seed["material_title"],
         file_type="md",
         content=demo_content,
         content_status="extracted",
@@ -398,9 +401,9 @@ async def seed_demo_workspace(
     created["materials"] += 1
 
     chapters = [
-        Chapter(material_id=material.id, title="看懂与学会的区别", content="识别不等于可输出，输出可以暴露理解漏洞。", order_index=1, mastery_level=65),
-        Chapter(material_id=material.id, title="费曼复盘", content="用自己的话讲给初学者，讲不顺就是补缺口。", order_index=2, mastery_level=45),
-        Chapter(material_id=material.id, title="苏格拉底式追问", content="通过问题推动理解，而不是让答案替代思考。", order_index=3, mastery_level=50),
+        Chapter(material_id=material.id, title=seed['chapter_0_title'], content=seed['chapter_0_content'], order_index=1, mastery_level=65),
+        Chapter(material_id=material.id, title=seed['feynman_label'], content=seed['chapter_1_content'], order_index=2, mastery_level=45),
+        Chapter(material_id=material.id, title=seed['chapter_2_title'], content=seed['chapter_2_content'], order_index=3, mastery_level=50),
     ]
     db.add_all(chapters)
     await db.flush()
@@ -408,9 +411,9 @@ async def seed_demo_workspace(
 
     project = ChatProject(
         user_id=user_id,
-        name="Demo 学习项目",
-        description="体验资料问答、任务计划、复盘和记忆卡片的完整闭环。",
-        default_instructions="围绕主动学习方法给出简洁解释，并适度用追问帮助用户形成自己的理解。",
+        name=seed['project_name'],
+        description=seed['project_description'],
+        default_instructions=seed['project_instructions'],
         color="#6366f1",
     )
     db.add(project)
@@ -418,15 +421,15 @@ async def seed_demo_workspace(
     db.add(ChatProjectMaterial(project_id=project.id, material_id=material.id))
     created["projects"] += 1
 
-    conversation = ChatConversation(user_id=user_id, project_id=project.id, title="Demo：怎样开始主动学习？", is_pinned=True)
+    conversation = ChatConversation(user_id=user_id, project_id=project.id, title=seed['conversation_title'], is_pinned=True)
     db.add(conversation)
     await db.flush()
     db.add_all([
-        ChatMessage(conversation_id=conversation.id, role="user", content="我刚开始用 启问，应该怎么体验主动学习闭环？"),
+        ChatMessage(conversation_id=conversation.id, role="user", content=seed['conversation_user']),
         ChatMessage(
             conversation_id=conversation.id,
             role="assistant",
-            content="可以先读左侧 Demo 资料，再生成今日计划。晚上复盘时，请试着用自己的话解释“看懂”和“学会”的区别；如果卡住，我会用问题帮你拆开。",
+            content=seed['conversation_assistant'],
         ),
     ])
     created["conversations"] += 1
@@ -434,9 +437,9 @@ async def seed_demo_workspace(
     goal = Goal(
         user_id=user_id,
         material_id=material.id,
-        title="7 天建立主动学习闭环",
-        description="用 Demo 资料体验：资料理解 → 任务执行 → 番茄钟 → 费曼复盘 → 间隔复习。",
-        target_level="能用自己的话解释并稳定执行",
+        title=seed['goal_title'],
+        description=seed['goal_description'],
+        target_level=seed['goal_target_level'],
         deadline=today + timedelta(days=7),
         status="active",
         plan_total_days=7,
@@ -448,15 +451,25 @@ async def seed_demo_workspace(
     created["goals"] += 1
 
     tasks = [
-        Task(goal_id=goal.id, chapter_id=chapters[0].id, title="阅读 Demo 资料并划出 3 个关键词", description="先建立整体概念。", task_type="learn", planned_date=today, status="completed", completed_at=now - timedelta(hours=2)),
-        Task(goal_id=goal.id, chapter_id=chapters[1].id, title="用费曼法复述：看懂和学会有什么区别", description="写 3-5 句话，不追求完美，重点是暴露讲不顺的地方。", task_type="summarize", planned_date=today, status="pending"),
-        Task(goal_id=goal.id, chapter_id=chapters[2].id, title="向 AI 提一个关联性问题，让它追问你", description="例如：费曼复盘和错题复习有什么关系？", task_type="practice", planned_date=today + timedelta(days=1), status="pending"),
-        Task(goal_id=goal.id, chapter_id=chapters[1].id, title="把讲不顺的点做成 Anki 卡片", description="用主动回忆巩固今天的薄弱点。", task_type="review", planned_date=today + timedelta(days=2), status="pending"),
+        Task(goal_id=goal.id, chapter_id=chapters[0].id, title=seed['task_0_title'], description=seed['task_0_description'], task_type="learn", planned_date=today, status="completed", completed_at=now - timedelta(hours=2)),
+        Task(goal_id=goal.id, chapter_id=chapters[1].id, title=seed['task_1_title'], description=seed['task_1_description'], task_type="summarize", planned_date=today, status="pending"),
+        Task(goal_id=goal.id, chapter_id=chapters[2].id, title=seed['task_2_title'], description=seed['task_2_description'], task_type="practice", planned_date=today + timedelta(days=1), status="pending"),
+        Task(goal_id=goal.id, chapter_id=chapters[1].id, title=seed['task_3_title'], description=seed['task_3_description'], task_type="review", planned_date=today + timedelta(days=2), status="pending"),
     ]
     db.add_all(tasks)
     await db.flush()
     created["tasks"] += len(tasks)
-    created["daily_plans"] += await _upsert_today_demo_plan(db, user_id, [int(t.id) for t in tasks])
+    # This demo chapter was ACTUALLY studied before its scheduled review.
+    # The LP3 data migration must not archive it as a phantom unread chapter.
+    db.add(StudySession(
+        user_id=user_id, task_id=tasks[2].id, chapter_id=chapters[2].id,
+        session_type="new_learning",
+        started_at=now - timedelta(days=1, hours=1),
+        ended_at=now - timedelta(days=1, minutes=30),
+        summary="Demo: reviewed the key ideas in this chapter.",
+    ))
+    await db.flush()
+    created["daily_plans"] += await _upsert_today_demo_plan(db, user_id, [int(t.id) for t in tasks], locale=locale)
 
     for idx, minutes in enumerate([25, 25, 18, 25]):
         started = now - timedelta(days=3 - idx, hours=idx + 1)
@@ -470,7 +483,7 @@ async def seed_demo_workspace(
             stop_reason=None if idx != 2 else "distracted",
             started_at=started,
             ended_at=started + timedelta(minutes=minutes),
-            note="Demo 专注记录",
+            note=seed['pomodoro_note'],
             record_origin="demo",
             time_basis="utc",
             planned_duration=25,
@@ -482,9 +495,9 @@ async def seed_demo_workspace(
         user_id=user_id,
         chapter_id=chapters[1].id,
         question_type="short_answer",
-        content="为什么费曼复盘强调‘用自己的话讲给初学者’？",
-        answer="因为这能检验你是否真的重组了知识，而不是只是在识别熟悉文本。讲不顺的地方会暴露理解缺口。",
-        explanation="主动输出会迫使大脑重建概念结构，是发现薄弱点的高效方式。",
+        content=seed['question_content'],
+        answer=seed['question_answer'],
+        explanation=seed['question_explanation'],
         difficulty=2,
     )
     db.add(question)
@@ -500,7 +513,7 @@ async def seed_demo_workspace(
         mastery_status="partial",
         next_review_at=now - timedelta(minutes=10),
         review_count=0,
-        knowledge_point="费曼复盘",
+        knowledge_point=seed['feynman_label'],
         recall_difficulty="hard",
         mastery_score=42,
     )
@@ -518,17 +531,10 @@ async def seed_demo_workspace(
         user_id=user_id,
         material_id=material.id,
         chapter_id=chapters[1].id,
-        title="Demo 笔记：费曼复盘模板",
+        title=seed['note_title'],
         note_type="summary",
-        tags=json.dumps(["Demo", "费曼复盘", "主动学习"], ensure_ascii=False),
-        content="""## 费曼复盘模板
-
-- 今天我真正理解的是：
-- 如果讲给初学者，我会这样说：
-- 我讲不顺的地方是：
-- 明天最小补缺口：
-
-> 不需要切换模式；在每日计划里直接写，AI 会根据你的复述继续追问。""",
+        tags=json.dumps(["Demo", seed['feynman_label'], seed['active_learning_tag']], ensure_ascii=False),
+        content=seed['note_content'],
     )
     db.add(demo_note)
     await db.flush()
@@ -537,20 +543,20 @@ async def seed_demo_workspace(
     created["notes"] += 1
 
     db.add_all([
-        AnkiCard(user_id=user_id, front="看懂和学会的核心区别是什么？", back="看懂是识别熟悉信息；学会是能脱离提示重新组织、解释、应用。", source="ai", tags="Demo,主动学习", due_at=now),
-        AnkiCard(user_id=user_id, front="费曼复盘中‘讲不顺’代表什么？", back="代表理解结构中仍有缺口，可以转成明天的最小补缺任务。", source="ai", tags="Demo,费曼复盘", due_at=now + timedelta(days=1)),
+        AnkiCard(user_id=user_id, front=seed['anki_0_front'], back=seed['anki_0_back'], source="ai", tags=seed['anki_0_tags'], due_at=now),
+        AnkiCard(user_id=user_id, front=seed['anki_1_front'], back=seed['anki_1_back'], source="ai", tags=seed['anki_1_tags'], due_at=now + timedelta(days=1)),
     ])
     created["anki_cards"] += 2
 
     memories = [
-        UserMemory(user_id=user_id, memory_key="demo_learning_goal", memory_value="正在体验 启问 的主动学习闭环：资料、计划、番茄钟、复盘、复习。", category="goal", confidence=0.9, memory_type="semantic", last_seen_at=now),
-        UserMemory(user_id=user_id, memory_key="demo_preferred_coaching", memory_value="希望苏格拉底式追问自然融入普通对话，而不是作为孤立模式切换。", category="style", confidence=0.95, memory_type="semantic", last_seen_at=now, is_locked=1),
+        UserMemory(user_id=user_id, memory_key="demo_learning_goal", memory_value=seed['memory_goal'], category="goal", confidence=0.9, memory_type="semantic", last_seen_at=now),
+        UserMemory(user_id=user_id, memory_key="demo_preferred_coaching", memory_value=seed['memory_style'], category="style", confidence=0.95, memory_type="semantic", last_seen_at=now, is_locked=1),
         UserMemory(user_id=user_id, memory_key=_DEMO_MARKER_KEY, memory_value=now.isoformat(), category="system", confidence=1.0, status="ignored", memory_type="semantic", last_seen_at=now, is_locked=1),
     ]
     db.add_all(memories)
     created["memories"] += len(memories)
 
-    db.add(MotivationQuote(user_id=user_id, content="把讲不顺的地方留下来，它就是明天最好的学习入口。", author="启问 Demo", source_type="preset"))
+    db.add(MotivationQuote(user_id=user_id, content=seed['quote_content'], author=seed['quote_author'], source_type="preset"))
     created["quotes"] += 1
 
     events = [
@@ -579,7 +585,7 @@ async def seed_demo_workspace(
     except Exception:
         pass
 
-    return DemoSeedOut(ok=True, already_seeded=False, message="Demo 数据已导入，可以开始体验学习闭环", created=created)
+    return DemoSeedOut(ok=True, already_seeded=False, message=seed['created_message'], created=created)
 
 
 @router.get("/version", response_model=VersionInfoOut)
@@ -621,6 +627,15 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
             response = await client.get(manifest_url)
             response.raise_for_status()
             payload = _parse_manifest(response.json())
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            # A private/unpublished Maieutor manifest is expected before launch.
+            # No update toast and no bell notification are warranted.
+            return UpdateInfoOut(
+                has_update=False, current_version=settings.APP_VERSION,
+                latest_version=None, checked_at=checked_at,
+            )
+        raise HTTPException(status_code=502, detail=f"更新源访问失败: {exc}")
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"更新源访问失败: {exc}")
     except ValueError:
@@ -638,9 +653,12 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
     )
     has_update = _is_newer(latest_version, settings.APP_VERSION)
     if has_update:
+        locale = await user_locale(db, int(current_user.id))
         await record_notification(
-            db, int(current_user.id), kind="app_update", title=f"启问 v{latest_version[:40]} 已发布",
-            body="可以在「设置 · 系统与更新」中查看更新说明并安装。", action_label="查看",
+            db, int(current_user.id), kind="app_update",
+            title=t("启问 v{version} 已发布", locale, version=latest_version[:40]),
+            body=t("可以在「设置 · 系统与更新」中查看更新说明并安装。", locale),
+            action_label=t("查看", locale),
             dedupe_key=f"app_update:{latest_version[:60]}",
         )
 

@@ -839,3 +839,58 @@
     transition: none;
   }
 }
+
+/* P0: evidence-gated knowledge connection practice, opt-in from associations. */
+.connectionPractice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding: 1rem;
+  background: var(--mx-surface-2, transparent);
+  border: 1px solid var(--mx-hairline);
+  border-radius: 0.875rem;
+}
+.connectionModes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+.connectionCard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  border-top: 1px solid var(--mx-hairline);
+  padding-top: 0.875rem;
+}
+.connectionPrompt {
+  font-weight: 550;
+  color: var(--mx-text);
+  margin: 0;
+  line-height: 1.6;
+}
+.connectionEvidence {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--mx-bg, transparent);
+}
+.connectionEvidence strong {
+  font-size: var(--mx-type-caption);
+}
+.connectionFeedback {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: 0.625rem;
+}
+.connectionFeedback p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}

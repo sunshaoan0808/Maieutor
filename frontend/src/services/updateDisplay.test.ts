@@ -19,6 +19,18 @@ const systemNoUpdate: SystemUpdateInfo = {
 }
 
 describe('update display helpers', () => {
+  it('shows no release link when a private manifest is unavailable (HTTP 404)', () => {
+    const unavailable: SystemUpdateInfo = {
+      has_update: false,
+      current_version: '1.3.0',
+      latest_version: null,
+      checked_at: '2026-10-13T00:00:00Z',
+    }
+    expect(getDisplayedLatestVersion(unavailable)).toBeNull()
+    expect(hasDownloadableUpdate(unavailable)).toBe(false)
+    expect(getUpdateOpenUrl(unavailable)).toBeNull()
+  })
+
   it('uses desktop updater availability even when the system manifest has no update', () => {
     const desktopState: DesktopUpdateState = {
       phase: 'available',
@@ -66,7 +78,7 @@ describe('update display helpers', () => {
       current_version: '1.0.6',
       latest_version: '1.0.7',
       release_page: 'https://github.com/wlohf/Maieutor/releases/tag/v1.0.7',
-      download_url: 'https://github.com/wlohf/Maieutor/releases/download/v1.0.7/Maieutor-Setup-1.0.7.exe',
+      download_url: 'https://github.com/wlohf/Maieutor/releases/download/v1.0.7/Mnemox-Setup-1.0.7.exe',
       checked_at: '2026-06-06T00:00:00Z',
     }
 

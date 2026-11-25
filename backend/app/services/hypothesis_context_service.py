@@ -80,7 +80,7 @@ async def select_hypothesis_context(db, user_id, experiences, request: ContextRe
                 compact_refs = refs + sampled
                 item.update(status=status, assessment=compact_assessment, derived_memory={
                     "source": "system_inferred", "hypothesis_id": h.id, "hypothesis_version": h.version,
-                    "epistemic_type": "behavioral_hypothesis", "confirmed_fact": False,
+                    "epistemic_type": "conditional_experience_rule" if details.get("experience_rule") else "behavioral_hypothesis", "confirmed_fact": False,
                     "support_level": status, "scope": scope, "scope_match": scope_match,
                     "context": details.get("context"), "policy_version": POLICY_VERSION,
                     "assessed_at": to_utc_iso(request.now),

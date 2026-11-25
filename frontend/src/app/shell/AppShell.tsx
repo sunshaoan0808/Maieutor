@@ -12,9 +12,11 @@ import { useChrome, useShell } from './shellStore'
 import { Sidebar } from './Sidebar'
 import { CommandPalette } from './CommandPalette'
 import { BackendWaiting } from './BackendWaiting'
-import { useCoachNudges, useDailyIntervention, useOnboardingAutoShow } from './globalBehaviours'
+import { useCoachNudges, useOnboardingAutoShow } from './globalBehaviours'
+import { AIIssueIndicator } from '../../features/aiIssues/AIIssueIndicator'
 import { NotificationBell } from '../../features/notifications/NotificationBell'
 import { CoachOrb } from '../../features/companion/CoachOrb'
+import { DayCompletionFeedback } from '../../features/today/DayCompletionFeedback'
 import s from './shell.module.css'
 
 const SettingsDialog = lazy(() => import('../../features/settings/SettingsDialog').then(m => ({ default: m.SettingsDialog })))
@@ -76,7 +78,7 @@ function Breadcrumbs({ title }: { title?: ReactNode }) {
   }
   return (
     <nav className={s.crumbs} aria-label="位置">
-      <strong>{title ?? entry?.label ?? tr('启问')}</strong>
+      <strong>{title ?? entry?.label ?? '启问'}</strong>
     </nav>
   )
 }
@@ -118,6 +120,7 @@ function ChromeTopbar({ ready }: { ready: boolean }) {
       <div className={s.topbarEnd}>
         <OfflinePill />
         <NotificationBell ready={ready} />
+        <AIIssueIndicator ready={ready} />
         {chrome.actions && <div className={s.topbarSlot}>{chrome.actions}</div>}
         <Button
           size="sm"
@@ -178,7 +181,6 @@ export function AppShell() {
 
   useShellShortcuts()
   useCoachNudges(ready)
-  useDailyIntervention(ready)
   useEffect(() => {
     if (!ready) return
     const id = window.setTimeout(clearChunkReloadGuard, 15_000)
@@ -228,6 +230,7 @@ export function AppShell() {
       </main>
 
       <CoachOrb ready={ready} />
+      {ready && <DayCompletionFeedback />}
 
       <aside className={s.aside} aria-label={chrome.asideLabel ?? '上下文'} aria-hidden={!(hasAside && asideOpen)}>
         <div className={s.asideInner}>{chrome.aside}</div>

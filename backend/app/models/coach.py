@@ -1,8 +1,8 @@
 """Autonomous coach runtime models."""
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
-from sqlalchemy.sql import func
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy.sql import func, false, true
 
 from app.database import Base
 
@@ -86,11 +86,23 @@ class CoachPreference(Base):
 
     __tablename__ = "coach_preferences"
 
-    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    persona_id = Column(String(40), ForeignKey("coach_personas.id", ondelete="SET NULL"), nullable=True)
     enabled = Column(Boolean, nullable=False, default=True)
     proactive_enabled = Column(Boolean, nullable=False, default=False)
+    proactivity_level = Column(String(10), nullable=False, default="quiet", server_default="quiet")
+    ai_judgement_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
+    sleep_consolidation_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
+    proactivity_onboarded = Column(Boolean, nullable=False, default=False, server_default=false())
+    review_reminder_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    review_reminder_time = Column(String(5), nullable=False, default="20:00", server_default="20:00")
+    review_snoozed_until_utc = Column(DateTime, nullable=True)
+    review_snoozed_local_day = Column(Date, nullable=True)
+    cross_conversation_enabled = Column(Boolean, nullable=False, default=True, server_default='1')
+    max_tool_rounds = Column(Integer, nullable=False, default=30, server_default='30')
     desktop_notifications_enabled = Column(Boolean, nullable=False, default=False)
     time_zone = Column(String(64), nullable=False, default="UTC", server_default="UTC")
+    time_zone_auto = Column(Boolean, nullable=False, default=True, server_default="true")
     quiet_hours_start = Column(String(5), nullable=True)
     quiet_hours_end = Column(String(5), nullable=True)
     max_nudges_per_day = Column(Integer, nullable=False, default=3)

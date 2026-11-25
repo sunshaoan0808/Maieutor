@@ -70,7 +70,7 @@ async def test_source_changed_during_graph_read_is_not_returned_from_identity_ma
 @pytest.mark.asyncio
 async def test_disabling_consumption_during_retrieval_drops_context(fixture):
     await source(fixture)
-    async def disable(*_args):
+    async def disable(*_args, **_kwargs):
         async with fixture.factory() as db:
             pref = await db.get(UnderstandingPreference, fixture.uid)
             pref.consume_enabled, pref.revision = False, pref.revision + 1

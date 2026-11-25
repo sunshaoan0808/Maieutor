@@ -27,6 +27,7 @@ from app.services.obsidian_sync_service import (
     resolve_vault_conflict,
     sync_vault,
 )
+from app.services import obsidian_schedule_service as vault_schedule
 from app.utils.error_safety import redact_sensitive_text
 from app.services.knowledge_source_service import register_note_source
 router = APIRouter()
@@ -220,7 +221,53 @@ async def obsidian_capabilities(
         settings.ENVIRONMENT.lower() not in {"production", "prod"}
         and is_local_request(request)
     )
-    return {"vault_sync": allowed, "file_import": True}
+    return {"vault_sync": allowed, "file_import": True, "vault_schedules": vault_schedule.schedule_available()}
+
+
+class VaultScheduleRequest(BaseModel):
+    vault_ref: str
+    interval_minutes: Literal[30, 60] = 60
+    consent: Literal[True]
+
+
+class VaultScheduleAction(BaseModel):
+    action: Literal["pause", "resume", "run_now", "revoke", "set_interval"]
+    interval_minutes: Literal[30, 60] | None = None
+
+
+def require_vault_schedule() -> None:
+    if not vault_schedule.schedule_available():
+        raise HTTPException(503, "服务器未启用 Vault 定时同步")
+
+
+@router.get("/sync-vault/schedules")
+async def list_vault_schedules(
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    return await vault_schedule.list_schedules(db, current_user.id)
+
+
+@router.post("/sync-vault/schedules", dependencies=[Depends(require_vault_schedule)])
+async def enroll_vault_schedule(
+    body: VaultScheduleRequest,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    if len(body.vault_ref) > 512:
+        raise HTTPException(422, "Vault 相对路径过长")
+    try:
+        return await vault_schedule.enroll(db, current_user.id, body.vault_ref, body.interval_minutes)
+    except VaultPathError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/sync-vault/schedules/{connection_id}/actions")
+async def control_vault_schedule(
+    connection_id: str, body: VaultScheduleAction,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    if body.action in {"resume", "run_now"}:
+        require_vault_schedule()
+    return await vault_schedule.control(db, current_user.id, connection_id, body.action, body.interval_minutes)
 
 
 @router.post("/sync-vault")

@@ -1,13 +1,26 @@
+import { useShell } from '../../app/shell/shellStore'
+import { apiFetch } from '../../services/apiClient'
+import type { CoachPracticeFeedback } from '../coach/PracticeFeedback'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { qk } from '../../app/queryClient'
+import { getCurrentStudySession } from '../../services/studySessionApi'
+import { getLocale } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
-import { ArrowUp, Maximize2, Square, X } from 'lucide-react'
-import { Button, IconButton } from '../../ui'
+import { Maximize2, X } from 'lucide-react'
+import { Badge, IconButton } from '../../ui'
 import { listConversations } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { CoachTurn, UserTurn } from '../coach/Turns'
+import { Composer, type ComposerHandle } from '../coach/Composer'
+import { AddQuestionSet } from '../coach/QuestionSetCard'
+import { CoachBreakNotice } from '../coach/CoachBreakNotice'
+import { CoachNextAction } from './CoachNextAction'
 import { WriteDraftDialog } from '../coach/WriteDraftDialog'
 import { useChatController } from '../coach/useChatController'
 import { localDay } from '../today/useTodayData'
+import { formatMonthDay } from '../../lib/dates'
+import { trf } from '../../i18n'
 import { useCompanion } from './companionStore'
 import s from './companion.module.css'
 
@@ -29,7 +42,7 @@ function rememberToday(userId: number, id: number | null) {
 }
 
 export function quickChatTitle(d = new Date()) {
-  return `随手问 · ${d.getMonth() + 1}月${d.getDate()}日`
+  return trf('随手问 · {0}', [formatMonthDay(localDay(d))])
 }
 
 export function QuickChat({ userId, style, onBusy, onClose }: {
@@ -40,12 +53,22 @@ export function QuickChat({ userId, style, onBusy, onClose }: {
 }) {
   const navigate = useNavigate()
   const [conversationId, setConversationId] = useState<number | null>(() => readToday(userId))
+  const activeStudy = useQuery({ queryKey: qk.currentStudySession, queryFn: getCurrentStudySession, refetchOnWindowFocus: true, refetchInterval: 60_000 })
+  const sessionId = activeStudy.data?.session?.id
+  const detachKey = sessionId ? `mnemox.study-detach:${userId}:${sessionId}:${conversationId ?? 'quick-new'}` : null
+  const [detachedKey, setDetachedKey] = useState<string | null>(null)
+  const detached = !!detachKey && (detachedKey === detachKey || (conversationId !== null && sessionStorage.getItem(detachKey) === '1'))
+  const en = getLocale() === 'en-US'
+  const practice = useQuery({
+    queryKey: ['coach', 'practice-feedback', conversationId],
+    queryFn: () => apiFetch<CoachPracticeFeedback[]>(`/api/learner-model/practice-feedback?conversation_id=${conversationId}`),
+    enabled: !!conversationId,
+  })
   // Another device may already have started today's quick chat: find it by its title before the first send.
   const [resolving, setResolving] = useState(conversationId === null)
   const context = useCompanion(st => st.context)
   const setContext = useCompanion(st => st.setContext)
-  const [text, setText] = useState('')
-  const input = useRef<HTMLTextAreaElement>(null)
+  const composerRef = useRef<ComposerHandle>(null)
   const body = useRef<HTMLDivElement>(null)
   const chat = useChatController(conversationId, {
     embedded: true,
@@ -70,23 +93,11 @@ export function QuickChat({ userId, style, onBusy, onClose }: {
   }, [resolving, userId])
   useEffect(() => { onBusy(chat.busy) }, [chat.busy, onBusy])
   useEffect(() => () => onBusy(false), [onBusy])
-  useEffect(() => { input.current?.focus() }, [])
   useEffect(() => {
     const el = body.current
     if (el) el.scrollTop = el.scrollHeight
   }, [chat.messages.length, chat.streaming])
 
-  const send = async () => {
-    const question = text.trim()
-    if (!question || chat.busy || resolving) return
-    // The chip is consumed by the question it was attached to.
-    const sent = await chat.send(context ? `关于「${context}」：${question}` : question)
-    if (sent) {
-      setText('')
-      if (input.current) input.current.style.height = 'auto'
-      if (context) setContext(null)
-    }
-  }
   const lastAssistant = chat.messages.map(m => m.role).lastIndexOf('assistant')
 
   return (
@@ -105,7 +116,7 @@ export function QuickChat({ userId, style, onBusy, onClose }: {
       <header className={s.panelHead}>
         <span className={s.miniOrb} aria-hidden />
         <span className={s.panelTitle}>
-          <strong>教练</strong>
+          <strong>教练 <Badge>AI</Badge></strong>
           <span>随手问，记录会保存在“教练对话”里</span>
         </span>
         <IconButton
@@ -123,7 +134,9 @@ export function QuickChat({ userId, style, onBusy, onClose }: {
         </IconButton>
       </header>
 
+      <CoachNextAction userId={userId} onClose={onClose} />
       <div className={s.panelBody} ref={body} aria-live="polite" aria-busy={chat.busy || resolving}>
+        <CoachBreakNotice userId={userId} />
         {chat.messages.length === 0 && !chat.busy ? (
           <p className={s.panelEmpty}>
             {resolving ? '正在查找今天的随手问…' : chat.loadingConversation ? '正在打开今天的对话…' : '想问什么都可以。我会结合你的资料、笔记和学习记录来回答。'}
@@ -134,56 +147,67 @@ export function QuickChat({ userId, style, onBusy, onClose }: {
               <UserTurn key={i} message={m} />
             ) : (
               <CoachTurn
-                key={i}
+                key={m.id ?? i}
+                questionSets={m.id ? {
+                  userId, messageId: m.id, blocks: m.ui_blocks,
+                  onAppend: (text, source) => composerRef.current?.appendDraft(text, source) ?? false,
+                } : undefined}
+                practiceFeedback={m.turn_id ? practice.data?.filter(row => row.turn_id === m.turn_id) : undefined}
                 content={m.content}
                 status={m.status}
+                failure={m.failure}
+                runId={m.turn_id}
+                conversationId={conversationId}
+                onResumed={chat.refreshConversation}
+                onConnectAI={() => useShell.getState().openSettings('ai')}
+                onRegenerate={m.failure && !chat.busy ? () => void chat.regenerate(i) : undefined}
                 last={i === lastAssistant && !chat.busy}
-                context={i === lastAssistant && !chat.busy ? chat.turn : undefined}
+                context={m.process?.length ? { memories: [], notes: [], web: [], materials: [], process: m.process,
+                  execution: m.execution, drafts: m.drafts || [], stopReason: m.stop_reason }
+                  : i === lastAssistant && !chat.busy ? chat.turn : undefined}
               />
             ),
           )
         )}
-        {chat.busy && <CoachTurn content={chat.streaming} streaming />}
+        {chat.busy && <CoachTurn content={chat.streaming} streaming context={chat.turn}
+          runId={chat.turn.execution?.runId} conversationId={conversationId} />}
       </div>
 
       <footer className={s.panelFoot}>
-        {context && (
-          <span className={s.chip}>
-            <span>@{context}</span>
-            <button type="button" aria-label="不带上这一条" onClick={() => setContext(null)}>
-              <X />
-            </button>
-          </span>
+        {sessionId && !detached && <span className={s.chip} role="status">
+          <span>{en
+            ? `Studying: ${activeStudy.data?.task?.title ?? ''} · ${Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60)} min`
+            : `正在学：${activeStudy.data?.task?.title ?? ''} · ${Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60)} 分钟`}</span>
+          <button type="button" aria-label={en ? "Don't count this chat toward the session" : '这次对话不计入这段学习'} onClick={() => {
+            if (!detachKey) return
+            if (conversationId !== null) sessionStorage.setItem(detachKey, '1')
+            setDetachedKey(detachKey)
+          }}><X /></button>
+        </span>}
+        {conversationId && chat.questionSetsAvailable && !chat.busy && !chat.writeBusy && (
+          <AddQuestionSet key={conversationId} conversationId={conversationId} refresh={chat.refreshConversation} />
         )}
-        <div className={s.inputRow}>
-          <textarea
-            ref={input}
-            className={s.input}
-            rows={1}
-            aria-label="问教练"
-            placeholder={context ? '关于这一条，想问什么？' : '问教练一个问题…'}
-            value={text}
-            onChange={e => {
-              setText(e.target.value)
-              // Grow with the question, up to the CSS max-height.
-              e.target.style.height = 'auto'
-              e.target.style.height = `${e.target.scrollHeight}px`
-            }}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                void send()
-              }
-            }}
-          />
-          {chat.busy ? (
-            <IconButton label="停止生成" onClick={chat.stop}>
-              <Square />
-            </IconButton>
-          ) : (
-            <Button variant="primary" icon={<ArrowUp />} aria-label="发送" disabled={!text.trim() || chat.writeBusy || resolving} onClick={() => void send()} />
-          )}
-        </div>
+        <Composer
+          ref={composerRef}
+          userId={userId}
+          conversationId={conversationId}
+          compact
+          busy={chat.busy || chat.writeBusy || chat.loadingConversation || resolving}
+          streaming={chat.busy}
+          placeholder={context ? '关于这一条，想问什么？' : '问教练一个问题…'}
+          context={context ? { label: context, onRemove: () => setContext(null), removeLabel: '不带上这一条' } : null}
+          onStop={chat.stop}
+          onSubmit={async v => {
+            const sent = await chat.sendDraft(context ? `关于「${context}」：${v.text}` : v.text, {
+              excludeStudySession: detached,
+              ...(v.images.length ? { images: v.images } : {}),
+              ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
+              ...(v.skillId ? { skillId: v.skillId } : {}),
+            })
+            if (sent && context) setContext(null)
+            return sent
+          }}
+        />
       </footer>
 
       <WriteDraftDialog

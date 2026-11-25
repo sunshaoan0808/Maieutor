@@ -1,5 +1,6 @@
 """用户学习画像路由"""
-from fastapi import APIRouter, Depends, Query
+from datetime import date
+from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field
 from typing import Optional, Any
@@ -8,7 +9,7 @@ from ..database import get_db
 from ..auth import get_current_user
 from ..models.user import User
 from app.schemas.behavior_evidence import BehaviorEvidenceReport
-from app.services.behavior_evidence_service import get_behavior_evidence
+from app.services.behavior_evidence_service import get_behavior_evidence, read_focus_date_range
 from app.utils.utc import to_utc_iso
 from app.services.profile_service import (
     get_or_compute_profile,
@@ -95,6 +96,42 @@ def _build_response(uid: int, profile: Any) -> ProfileResponse:
 
 
 # ── routes ────────────────────────────────────────────────────────────────────
+
+@router.get("/evidence/history")
+async def get_focus_evidence_history(
+    first_date: date | None = Query(None),
+    last_date: date | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Read-only focus history for explicit day/week/month or all-time summaries.
+
+    Uses the same canonical inclusion rules as /evidence. Never infers a
+    duration from the planned timer. Large histories report truncation.
+    """
+    if first_date and last_date and first_date > last_date:
+        raise HTTPException(status_code=422, detail="开始日期不能晚于结束日期")
+    records, meta = await read_focus_date_range(
+        db, int(current_user.id), first_day=first_date, last_day=last_date,
+    )
+    to = last_date or meta["today"]
+    known_dates = [date.fromisoformat(r.local_date) for r in records if r.local_date]
+    frm = first_date or (min(known_dates) if known_dates else to)
+    return {
+        "time_zone": meta["time_zone"],
+        "time_zone_source": "coach_preference_or_utc_fallback",
+        "window": {
+            "first_local_date": frm.isoformat(),
+            "last_local_date": to.isoformat(),
+            "days": max(1, (to - frm).days + 1),
+        },
+        "coverage": {
+            "truncated": meta["truncated"],
+            "excluded_record_count": sum(not r.included for r in records),
+        },
+        "records": records,
+    }
+
 
 @router.get("/evidence", response_model=BehaviorEvidenceReport)
 async def get_profile_evidence(

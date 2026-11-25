@@ -93,18 +93,15 @@ it('does not navigate back when stopping while a new conversation is still being
   expect(chat.messages[0].content).toBe('新问题')
 })
 
-it('sends only the latest non-empty turns as model history', async () => {
+it('loads full UI history but delegates model context reconstruction to the server', async () => {
   const loaded = Array.from({ length: 130 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `m${i}` }))
   loaded[129] = { role: 'assistant', content: '', status: 'interrupted' } as (typeof loaded)[number]
   api.get.mockResolvedValue({ messages: loaded })
   await render()
   await act(async () => { await chat.send('新问题') })
   const history = callbacks[1]
-  // A failed (empty) reply is never resent, and the newest turns win over the oldest.
-  expect(history).toHaveLength(100)
-  expect(history.every(m => m.content.trim())).toBe(true)
-  expect(history[0].content).toBe('m29')
-  expect(history[history.length - 1].content).toBe('m128')
+  // History must no longer come from browser state (which may be forged).
+  expect(history).toEqual([])
   expect(chat.messages).toHaveLength(131)
 })
 

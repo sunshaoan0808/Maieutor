@@ -69,6 +69,49 @@ async def _resolved_addresses(hostname: str) -> tuple[str, ...]:
     return addresses
 
 
+def resolve_public_web_addresses(hostname: str) -> tuple[str, ...]:
+    """Always deny internal addresses; never honor ALLOW_PRIVATE_AI_ENDPOINTS."""
+    try:
+        addresses = _resolve_host(hostname)
+    except (OSError, socket.gaierror) as exc:
+        raise ValueError('无法解析网页地址') from exc
+    for address in addresses:
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError as exc:
+            raise ValueError('网页DNS结果无效') from exc
+        if not ip.is_global:
+            raise ValueError('禁止读取内网、本机或保留网段的网址')
+    return addresses
+
+
+def validate_public_web_url(raw: str) -> str:
+    parsed = urlsplit(str(raw or '').strip())
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        raise ValueError('只允许公网HTTP/HTTPS网址')
+    if parsed.username or parsed.password:
+        raise ValueError('网页地址不能包含身份凭证')
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError('网页地址端口无效') from exc
+    if port not in (None, 80, 443):
+        raise ValueError('只允许标准HTTP/HTTPS端口')
+    hostname = parsed.hostname.lower()
+    if hostname in ('localhost', 'localhost.localdomain') or hostname.endswith(('.local', '.internal')):
+        raise ValueError('禁止内部网站地址')
+    try:
+        literal_ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None and not literal_ip.is_global:
+        raise ValueError('禁止内网和保留网段IP地址')
+    # DNS is *also* resolved and pinned immediately before TCP connects.
+    # URL fragments are client-side anchors, never sent over HTTP. Allow links
+    # found in search results while removing the fragment before DNS/connect.
+    return parsed._replace(fragment='').geturl()
+
+
 async def validate_ai_provider_url(value: str | None) -> str:
     """Validate a custom provider URL and return its normalized text.
 

@@ -125,7 +125,7 @@ export function collectUiStrings(code, id = 'file.tsx') {
 
 export function uiI18nTransformPlugin() {
   return {
-    name: 'maieutor-ui-i18n',
+    name: 'mnemox-ui-i18n',
     enforce: 'pre',
     transform(code, id) {
       const cleanId = id.split('?')[0]

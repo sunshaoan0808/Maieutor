@@ -1,0 +1,332 @@
+"""Bounded, read-only learning facts shared by the Coach and external clients."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import and_, case, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
+
+from app.models.coach import CoachPreference
+from app.models.concept import Concept
+from app.models.goal import Goal, Task
+from app.models.knowledge import KnowledgeSource, KnowledgeSourceRevision
+from app.models.learner_model import LearnerEvidence, UserConceptState
+from app.models.learning_event import LearningEvent
+from app.models.material import Chapter, Material
+from app.models.outcome import OutcomeRetest
+from app.models.progress import OutputEvaluation
+from app.services.learning_handoff_service import read_handoff, resume_pointer
+from app.services.behavior_evidence_service import resolve_analysis_time_zone
+from app.services.adaptive_teaching_service import scoped_teaching_adjustment
+from app.services.learning_event_service import CanonicalEventType
+from app.services.learning_snapshot_service import count_due_reviews
+from app.services.outcome_service import ASSESSMENT_MODES, mastery_projection, policy_for, retest_readiness
+from app.services.teaching_policy_service import TEACHING_POLICY_VERSION, teaching_policy_view
+from app.utils.error_safety import redact_sensitive_text
+from app.utils.utc import to_db_utc, to_utc, to_utc_iso, utc_now_db
+
+MAX_CONTEXT_BYTES = 4096
+MAX_CONTEXT_TOPIC_CHARS = 120
+_GOAL_COUNT = 3
+_OPEN_TASKS = ("pending", "in_progress")
+_PENDING_RETESTS = ("scheduled", "needs_question", "awaiting_review")
+_PROACTIVITY_LEVELS = {"quiet", "medium", "active"}
+_GOAL_STATUSES = {"active", "completed", "paused"}
+_MATERIAL_DIGEST = re.compile(r"[0-9a-f]{64}")
+_GOAL_VIEW_COLUMNS = (Goal.id, Goal.title, Goal.status, Goal.material_id)
+_TASK_VIEW_COLUMNS = (Task.id, Task.title, Task.status, Task.planned_date, Task.chapter_id)
+
+
+class LearningScopeNotFound(LookupError):
+    """The requested scope is missing, unowned, or inconsistent."""
+
+
+def _label(value: str | None) -> str:
+    return redact_sensitive_text(value, max_chars=56, fallback="未命名")
+
+
+def _json_bytes(value: dict) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _version(prefix: str, payload: dict) -> str:
+    return prefix + hashlib.sha256(_json_bytes(payload)).hexdigest()[:20]
+
+
+def _goal_view(goal: Goal) -> dict:
+    status = goal.status if goal.status in _GOAL_STATUSES else "unknown"
+    return {"id": goal.id, "title": _label(goal.title), "status": status}
+
+
+async def _resolve_scope(db: AsyncSession, user_id: int, goal_id: int | None, task_id: int | None):
+    if task_id is not None:
+        row = (await db.execute(
+            select(Goal, Task).join(Task, Task.goal_id == Goal.id)
+            .where(Task.id == task_id, Goal.user_id == user_id)
+            .options(load_only(*_GOAL_VIEW_COLUMNS, raiseload=True), load_only(*_TASK_VIEW_COLUMNS, raiseload=True))
+        )).one_or_none()
+        if row is None or (goal_id is not None and row.Goal.id != goal_id):
+            raise LearningScopeNotFound
+        return row.Goal, row.Task, [], False
+
+    owned_goals = select(Goal).where(Goal.user_id == user_id).options(load_only(*_GOAL_VIEW_COLUMNS, raiseload=True))
+    if goal_id is not None:
+        goal = await db.scalar(owned_goals.where(Goal.id == goal_id))
+        if goal is None:
+            raise LearningScopeNotFound
+    else:
+        active = list(await db.scalars(
+            owned_goals.where(Goal.status == "active")
+            .order_by(Goal.deadline.is_(None), Goal.deadline, Goal.id).limit(_GOAL_COUNT + 1)
+        ))
+        if len(active) != 1:
+            return None, None, [_goal_view(item) for item in active[:_GOAL_COUNT]], len(active) > _GOAL_COUNT
+        goal = active[0]
+    task = await db.scalar(select(Task).where(
+        Task.goal_id == goal.id, Task.status.in_(_OPEN_TASKS),
+    ).options(load_only(*_TASK_VIEW_COLUMNS, raiseload=True)).order_by(Task.planned_date.is_(None), Task.planned_date, Task.id).limit(1))
+    return goal, task, [], False
+
+
+async def _preferences(db: AsyncSession, user_id: int) -> dict:
+    preference = (await db.execute(select(
+        CoachPreference.proactivity_level, CoachPreference.review_reminder_enabled,
+    ).where(CoachPreference.user_id == user_id))).one_or_none()
+    if preference is None:
+        return {"proactivity_level": "quiet", "review_reminder_enabled": True}
+    level = preference.proactivity_level
+    return {
+        "proactivity_level": level if level in _PROACTIVITY_LEVELS else "quiet",
+        "review_reminder_enabled": bool(preference.review_reminder_enabled),
+    }
+
+
+async def _source_refs(db: AsyncSession, user_id: int, material_ids: list[int]) -> tuple[list[dict], str]:
+    if not material_ids:
+        return [], "missing"
+    rows = (await db.execute(
+        select(
+            Material.id, Material.content_hash, KnowledgeSource.id.label("source_id"),
+            KnowledgeSource.status, KnowledgeSourceRevision.revision,
+        )
+        .select_from(Material)
+        .outerjoin(KnowledgeSource, and_(
+            KnowledgeSource.user_id == user_id,
+            KnowledgeSource.source_type == "material",
+            KnowledgeSource.source_record_id == Material.id,
+        ))
+        .outerjoin(KnowledgeSourceRevision, and_(
+            KnowledgeSourceRevision.knowledge_source_id == KnowledgeSource.id,
+            KnowledgeSourceRevision.user_id == user_id,
+            KnowledgeSourceRevision.revision == KnowledgeSource.current_revision,
+            KnowledgeSourceRevision.status == "current",
+        ))
+        .where(Material.user_id == user_id, Material.id.in_(material_ids))
+        .order_by(Material.id)
+    )).all()
+    sources = []
+    stale = False
+    for material_id, content_hash, source_id, status, revision in rows:
+        if source_id is not None:
+            if status != "active" or revision is None:
+                stale = True
+                continue
+            sources.append({"type": "knowledge_source", "id": source_id, "revision": revision,
+                            "material_id": material_id})
+        elif content_hash and _MATERIAL_DIGEST.fullmatch(content_hash):
+            sources.append({"type": "material", "id": material_id, "revision": content_hash})
+    if stale:
+        return sources, "stale"
+    return sources, "available" if sources else "missing"
+
+
+async def _evidence(db: AsyncSession, user_id: int, goal_id: int, task_id: int | None, topic: str):
+    rows = select(
+        LearnerEvidence.id, LearnerEvidence.concept_id, LearnerEvidence.score,
+        LearningEvent.id.label("event_id"), LearningEvent.timestamp.label("event_at"),
+    ).join(LearningEvent, LearningEvent.id == LearnerEvidence.source_event_id).where(
+        LearnerEvidence.user_id == user_id, LearnerEvidence.evidence_category == "direct",
+        LearnerEvidence.source_type.in_(("output_evaluation", "outcome_retest")),
+        LearningEvent.user_id == user_id, LearningEvent.goal_id == goal_id,
+        LearningEvent.event_type == CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED,
+        LearningEvent.source == "first_party_outcome",
+    )
+    if task_id is not None:
+        rows = rows.where(LearningEvent.task_id == task_id)
+    scoped = rows.subquery()
+    total = await db.scalar(select(func.count(func.distinct(scoped.c.event_id))))
+    summary = {"status": "insufficient_evidence", "verified_attempts": int(total or 0), "refs": []}
+    if not total:
+        return summary, []
+
+    recent = (await db.execute(
+        select(scoped.c.event_id, scoped.c.event_at).distinct()
+        .order_by(scoped.c.event_at.desc(), scoped.c.event_id.desc()).limit(3)
+    )).all()
+    summary.update(status="partial", refs=[
+        {"type": "learning_event", "id": event_id, "observed_at": to_utc_iso(moment)}
+        for event_id, moment in recent
+    ])
+    ranked = select(scoped, func.row_number().over(
+        partition_by=scoped.c.concept_id,
+        order_by=(scoped.c.event_at.desc(), scoped.c.id.desc()),
+    ).label("position")).subquery()
+    gaps_query = (
+        select(Concept.id, Concept.name, UserConceptState.mastery_estimate,
+               UserConceptState.confidence, ranked.c.event_id)
+        .join(ranked, ranked.c.concept_id == Concept.id)
+        .join(UserConceptState, and_(UserConceptState.concept_id == Concept.id,
+                                    UserConceptState.user_id == user_id))
+        .where(Concept.user_id == user_id, Concept.review_status == "confirmed",
+               ranked.c.position == 1, ranked.c.score == 0)
+    )
+    if topic:
+        gaps_query = gaps_query.order_by(func.lower(Concept.name).contains(topic.lower(), autoescape=True).desc())
+    gaps = (await db.execute(gaps_query.order_by(UserConceptState.mastery_estimate, Concept.id).limit(2))).all()
+    return summary, [
+        {"concept_id": concept_id, "name": _label(name), "status": "hypothesis",
+         "mastery_estimate": round(mastery, 2), "confidence": round(confidence, 2), "event_id": event_id}
+        for concept_id, name, mastery, confidence, event_id in gaps
+    ]
+
+
+async def _retest(db: AsyncSession, user_id: int, goal_id: int, task_id: int | None, now: datetime):
+    pending = OutcomeRetest.status.in_(_PENDING_RETESTS)
+    query = (
+        select(OutcomeRetest)
+        .join(Task, and_(Task.id == OutcomeRetest.task_id, Task.goal_id == goal_id))
+        .join(OutputEvaluation, and_(OutputEvaluation.id == OutcomeRetest.evaluation_id,
+                                    OutputEvaluation.user_id == user_id,
+                                    OutputEvaluation.task_id == OutcomeRetest.task_id))
+        .where(OutcomeRetest.user_id == user_id, OutcomeRetest.goal_id == goal_id)
+        .options(load_only(
+            OutcomeRetest.id, OutcomeRetest.user_id, OutcomeRetest.goal_id, OutcomeRetest.task_id,
+            OutcomeRetest.evaluation_id, OutcomeRetest.status, OutcomeRetest.due_date,
+            OutcomeRetest.mode, OutcomeRetest.evidence_quality, OutcomeRetest.answer_without_hints,
+            raiseload=True,
+        ))
+    )
+    if task_id is not None:
+        query = query.where(OutcomeRetest.task_id == task_id)
+    row = await db.scalar(query.order_by(
+        case((pending, 0), else_=1), case((pending, OutcomeRetest.due_date)),
+        OutcomeRetest.completed_at.desc(), OutcomeRetest.id.desc(),
+    ).limit(1))
+    if row is None:
+        return None
+    status = row.status if row.status in (*_PENDING_RETESTS, "passed", "failed") else "unknown"
+    view = {"id": row.id, "status": status, "mastery_status": mastery_projection(row)}
+    if row.status in ("scheduled", "needs_question"):
+        readiness = await retest_readiness(db, row, today=now.date())
+        view.update(ready=readiness["ready"], effective_due_date=readiness["effective_due_date"],
+                    pending_remediation=readiness["pending_remediation"])
+    return view
+
+
+def _next_step(goal, task, retest, *, today, due_count, needs_goal_choice) -> dict:
+    if goal is None or goal.status != "active":
+        return {"kind": "choose_goal" if needs_goal_choice or goal is not None else "clarify_goal"}
+    if retest and retest["status"] == "failed":
+        # An independently failed retest is not a pass or a generic to-do.
+        # Suggest inspecting its evidence; never create new tasks without consent.
+        return {"kind": "review_failed_retest", "retest_id": retest["id"]}
+    if task and task.status in _OPEN_TASKS and (
+        task.status == "in_progress" or task.planned_date is None or task.planned_date <= today
+    ):
+        return {"kind": "continue_task", "task_id": task.id,
+                "overdue": task.planned_date is not None and task.planned_date < today}
+    if retest and retest.get("pending_remediation"):
+        return {"kind": "complete_remediation", "retest_id": retest["id"]}
+    if retest and retest.get("ready"):
+        kind = "select_retest_question" if retest["status"] == "needs_question" else "take_retest"
+        return {"kind": kind, "retest_id": retest["id"]}
+    if due_count:
+        return {"kind": "review_due"}
+    if retest and retest["status"] == "awaiting_review":
+        return {"kind": "review_assessment", "retest_id": retest["id"]}
+    if retest and retest["status"] in _PENDING_RETESTS:
+        return {"kind": "wait_for_retest", "retest_id": retest["id"]}
+    return {"kind": "prepare_task", "task_id": task.id} if task and task.status in _OPEN_TASKS else {"kind": "choose_practice"}
+
+
+async def build_learning_session_context(
+    db: AsyncSession, user_id: int, *, goal_id: int | None = None, task_id: int | None = None,
+    topic: str | None = None, include_preferences: bool = True, now: datetime | None = None,
+    skill: dict | None = None,
+) -> dict:
+    """Build a fresh snapshot. Only allowlisted fields enter the shared model view."""
+    moment = to_db_utc(now) if now is not None else utc_now_db()
+    with db.no_autoflush:
+        goal, task, candidates, more_goals = await _resolve_scope(db, user_id, goal_id, task_id)
+        zone, _ = await resolve_analysis_time_zone(db, user_id)
+        day = to_utc(moment).astimezone(ZoneInfo(zone)).date()
+        preferences = await _preferences(db, user_id) if include_preferences else None
+        due = await count_due_reviews(db, user_id, moment)
+        assessment = await policy_for(db, user_id, goal.id) if goal is not None else None
+
+        material_ids = [
+            value for value in (assessment.source_material_id if assessment else None,
+                                goal.material_id if goal else None) if value is not None
+        ]
+        if task is not None and task.chapter_id is not None:
+            material_id = await db.scalar(select(Chapter.material_id).where(Chapter.id == task.chapter_id))
+            if material_id is not None:
+                material_ids.append(material_id)
+        refs, source_status = await _source_refs(db, user_id, material_ids)
+        evidence = {"status": "insufficient_evidence", "verified_attempts": 0, "refs": []}
+        gaps, retest, teaching_adjustment = [], None, None
+        if goal is not None:
+            evidence, gaps = await _evidence(db, user_id, goal.id, task_id, (topic or "").strip()[:MAX_CONTEXT_TOPIC_CHARS])
+            retest = await _retest(db, user_id, goal.id, task_id, moment)
+            teaching_adjustment = await scoped_teaching_adjustment(
+                db, user_id, goal.id, task_id,
+                pending_remediation=(retest or {}).get("pending_remediation", 0),
+            )
+
+    snapshot = {
+        "policy_version": TEACHING_POLICY_VERSION, "teaching_policy": teaching_policy_view(),
+        "preference_revision": _version("pref-", preferences) if preferences is not None else None,
+        "preferences": preferences,
+        "scope_status": "resolved" if goal else "choose_goal" if candidates else "no_active_goal",
+        "goal_summary": _goal_view(goal) if goal else None,
+        "goal_candidates": candidates, "more_goals": more_goals,
+        "active_task": (
+            {"id": task.id, "title": _label(task.title),
+             "status": task.status if task.status in (*_OPEN_TASKS, "completed") else "unknown",
+             "planned_date": task.planned_date.isoformat() if task.planned_date else None}
+            if task else None
+        ),
+        "assessment_mode": assessment.mode if assessment and assessment.mode in ASSESSMENT_MODES else "goal_based",
+        "teaching_adjustment": teaching_adjustment,
+        "evidence_summary": evidence, "suspected_gaps": gaps, "retest": retest,
+        "due_reviews": {"count": due, "scope": "account"},
+        "source_status": source_status, "source_refs": refs,
+        "recommended_next_step": _next_step(goal, task, retest, today=day, due_count=due, needs_goal_choice=bool(candidates)),
+        "allowed_actions": ["read"],
+    }
+    if goal is not None and task_id is None and not (topic or "").strip():
+        saved = (await read_handoff(db, user_id, goal.id))["handoff"]
+        if saved:
+            pointer = resume_pointer(saved)
+            snapshot["teaching_resume"] = pointer
+            snapshot["recommended_next_step"] = {"kind": "resume_handoff", "goal_id": goal.id,
+                                                 "study_date": saved["study_date"]}
+    if skill:
+        snapshot["skill"] = {"id": str(skill["id"])[:48], "version": int(skill.get("revision", 1))}
+    # Truncate whole optional items only, keeping the JSON and mandatory references intact.
+    for optional in (gaps, evidence["refs"], refs):
+        while optional and len(_json_bytes(snapshot)) > MAX_CONTEXT_BYTES - 112:
+            optional.pop()
+            snapshot["truncated"] = True
+    if "teaching_resume" in snapshot and len(_json_bytes(snapshot)) > MAX_CONTEXT_BYTES - 112:
+        saved = snapshot["teaching_resume"]
+        snapshot["teaching_resume"] = {k: saved[k] for k in ("goal_id", "study_date", "version")}
+        snapshot["truncated"] = True
+    snapshot["context_version"] = _version("ctx-", snapshot)
+    snapshot["generated_at"] = to_utc_iso(moment)
+    return snapshot

@@ -1,0 +1,13 @@
+.list { display: grid; gap: 14px; }
+.entry { border: 1px solid var(--mx-line, rgba(127,127,127,.2)); border-radius: 12px; padding: 15px 18px; background: var(--mx-surface, transparent); }
+.head { display: flex; align-items: center; gap: 10px; }
+.head time { font-size: .89rem; font-weight: 650; }
+.mode { font-size: .73rem; border-radius: 12px; color: var(--mx-text-2); padding: 2px 7px; background: rgba(127,127,127,.12); }
+.delete { border: 0; background: none; color: var(--mx-text-2); cursor: pointer; display: inline-flex; margin-left: auto; }
+.entry p { line-height: 1.7; font-size: .9rem; margin: 9px 0; white-space: pre-wrap; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips > span { background: rgba(127,127,127,.1); border-radius: 14px; padding: 3px 8px; font-size: .74rem; max-width: 100%; overflow-wrap: anywhere; }
+.chips button { border: 0; background: none; cursor: pointer; color: inherit; }
+.memories { border-top: 1px solid rgba(127,127,127,.15); margin-top: 12px; padding-top: 10px; display: grid; gap: 8px; }
+.memories strong { font-size: .78rem; }
+@media (max-width: 390px) { .entry { padding: 12px; } .chips { flex-wrap: nowrap; overflow-x: auto; } .chips > span { flex: none; } }

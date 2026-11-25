@@ -4,6 +4,11 @@ __pycache__
 venv/
 .venv/
 data/
+# Ship the static persona catalog, not runtime data.
+!app/data/
+app/data/*
+!app/data/coach_persona_presets.json
+!app/data/coach_redline_rules.json
 *.db
 *.db-journal
 .pytest_cache/

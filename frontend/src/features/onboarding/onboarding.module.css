@@ -180,3 +180,7 @@
     flex-wrap: wrap;
   }
 }
+
+.firstPractice { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; padding: 1rem; margin-bottom: 1.25rem; border: 1px solid var(--mx-ink-line); border-radius: 12px; background: var(--mx-ink-soft); }
+.firstPractice > div { flex: 1 1 16rem; min-width: 0; }
+.firstPractice p { margin: .35rem 0 0; color: var(--mx-text-2); line-height: 1.55; font-size: .875rem; }

@@ -79,6 +79,19 @@
   line-height: 1.34;
   letter-spacing: 0.01em;
 }
+/* Keep the two Chinese slogan lines balanced, without orphan characters. */
+.folioTitle {
+  text-wrap: balance;
+}
+.mobileBrand {
+  display: none;
+}
+.mobileBrand p {
+  margin: 0.5rem 0 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+}
+
 .folioTitle mark {
   padding: 0 0.125rem;
   color: inherit;
@@ -147,14 +160,6 @@
 }
 
 /* ---------- Right: form ---------- */
-.mobileBrand {
-  display: none;
-}
-.mobileBrand p {
-  margin: 0.625rem 0 0;
-  color: var(--mx-text-2);
-  font-size: var(--mx-type-caption);
-}
 .panel {
   display: flex;
   align-items: center;
@@ -257,12 +262,12 @@
   .folio {
     display: none;
   }
-  .panel {
-    align-items: flex-start;
-    padding-top: 9vh;
-  }
   .mobileBrand {
     display: block;
     margin-bottom: 2rem;
+  }
+  .panel {
+    align-items: flex-start;
+    padding-top: 12vh;
   }
 }

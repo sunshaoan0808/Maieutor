@@ -1,6 +1,6 @@
 import { apiFetch } from './apiClient'
 
-export async function getObsidianCapabilities(): Promise<{ vault_sync: boolean; file_import: boolean }> {
+export async function getObsidianCapabilities(): Promise<{ vault_sync: boolean; file_import: boolean; vault_schedules?: boolean }> {
   return apiFetch('/api/obsidian/capabilities')
 }
 
@@ -21,6 +21,31 @@ export interface ObsidianVaultFailure {
   source_path: string
   reason: string
 }
+
+export interface ObsidianVaultSchedule {
+  connection_id: string
+  display_name: string
+  status: 'active' | 'paused' | 'revoked' | 'expired'
+  interval_minutes: 30 | 60
+  running: boolean
+  next_run_at: string | null
+  last_success_at: string | null
+  last_summary: { created: number; updated: number; conflicted: number } | null
+  last_error_code: 'vault_unavailable' | 'partial_scan' | 'sync_failed' | null
+}
+
+const schedulesUrl = '/api/obsidian/sync-vault/schedules'
+
+export const listObsidianVaultSchedules = () => apiFetch<ObsidianVaultSchedule[]>(schedulesUrl)
+export const enrollObsidianVault = (vaultRef: string, interval: 30 | 60) =>
+  apiFetch<ObsidianVaultSchedule>(schedulesUrl, {
+    method: 'POST', body: JSON.stringify({ vault_ref: vaultRef, interval_minutes: interval, consent: true }),
+  })
+
+export const controlObsidianVaultSchedule = (id: string, action: string, interval?: 30 | 60) =>
+  apiFetch<ObsidianVaultSchedule>(`${schedulesUrl}/${encodeURIComponent(id)}/actions`, {
+    method: 'POST', body: JSON.stringify({ action, interval_minutes: interval }),
+  })
 
 export interface ObsidianVaultSyncResult {
   scanned: number

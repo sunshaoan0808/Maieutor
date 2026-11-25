@@ -5,12 +5,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
 from app.models.chat import ChatConversation, ChatMessage
-from app.models.goal import Goal
+from app.models.goal import Goal, Task
 from app.models.material import Material
 from app.models.memory import ConversationSummary
 from app.models.user import User
@@ -76,22 +77,26 @@ class OwnerScopingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(summary)
         self.assertEqual(summary.user_id, self.owner)
 
-    async def test_auto_goal_creation_ignores_other_users_materials(self) -> None:
-        from app.routers.learning import _auto_create_goal_and_tasks
-
+    async def test_plan_proposal_is_owner_scoped_and_requires_confirmation(self) -> None:
+        from app.services.study_plan_proposals import create_material_proposal
+        from app.models.material import Chapter
         async with self.sessions() as db:
             material = Material(user_id=self.owner, title="线性代数", content="矩阵")
             db.add(material)
+            await db.flush()
+            material_id = int(material.id)
+            db.add(Chapter(material_id=material_id, title="矩阵", content="矩阵"))
             await db.commit()
-
-            foreign = await _auto_create_goal_and_tasks(int(material.id), db, user_id=self.intruder)
-            goals_after_foreign = await db.scalar(select(func.count()).select_from(Goal))
-            own_goal_id, _ = await _auto_create_goal_and_tasks(int(material.id), db, user_id=self.owner)
-            own_goal = await db.get(Goal, own_goal_id)
-
-        self.assertEqual(foreign, (None, 0))
-        self.assertEqual(goals_after_foreign, 0)
-        self.assertEqual(own_goal.user_id, self.owner)
+            with self.assertRaises(HTTPException) as error:
+                await create_material_proposal(db, self.intruder, material_id)
+            self.assertEqual(error.exception.status_code, 404)
+            await db.rollback()
+            state, proposal, result = await create_material_proposal(db, self.owner, material_id)
+            self.assertEqual(state, "pending")
+            self.assertEqual(proposal.user_id, self.owner)
+            self.assertIsNone(result)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Goal)), 0)
+            self.assertEqual(await db.scalar(select(func.count()).select_from(Task)), 0)
 
     async def test_material_service_reads_and_deletes_only_owned_materials(self) -> None:
         from app.services.material_service import MaterialService

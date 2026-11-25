@@ -1,5 +1,6 @@
 """Explainable, read-only learning decisions from canonical SQL evidence."""
 from __future__ import annotations
+from app.utils.utc import to_utc_iso, utc_now_db
 
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -9,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.concept import Concept, ConceptEdge, ConceptLink
+from app.i18n import t, user_locale
 from app.models.goal import Goal
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.material import Chapter
@@ -20,7 +22,7 @@ RECOMMENDATION_MODEL_VERSION = "explainable-learning-rules-v1"
 
 
 def _local_now(value: datetime | None = None) -> datetime:
-    value = value or datetime.now()
+    value = value or utc_now_db()
     return value.astimezone().replace(tzinfo=None) if value.tzinfo else value
 
 
@@ -62,6 +64,7 @@ async def list_learning_recommendations(
 ) -> dict[str, Any]:
     """Rank confirmed concepts without modifying goals, plans, or user state."""
     now = _local_now(as_of)
+    locale = await user_locale(db,user_id)
     concept_rows = (
         await db.execute(
             select(Concept, UserConceptState)
@@ -75,7 +78,7 @@ async def list_learning_recommendations(
     ).all()
     if not concept_rows:
         return {
-            "items": [], "total": 0, "generated_at": now.isoformat(),
+            "items": [], "total": 0, "generated_at": to_utc_iso(now),
             "model_version": RECOMMENDATION_MODEL_VERSION,
         }
 
@@ -236,12 +239,12 @@ async def list_learning_recommendations(
         due = bool(due_at and _local_now(due_at) <= now + timedelta(hours=24))
         if due or risk >= 0.68:
             reason = (
-                f"“{concept.name}”的复习已到期，当前遗忘风险为 {risk * 100:.0f}%。"
-                if due else f"“{concept.name}”的遗忘风险已达到 {risk * 100:.0f}%，建议先进行无提示回忆。"
+                t("“{name}”的复习已到期，当前遗忘风险为 {risk}%。",locale,name=concept.name,risk=f"{risk * 100:.0f}")
+                if due else t("“{name}”的遗忘风险已达到 {risk}%，建议先进行无提示回忆。",locale,name=concept.name,risk=f"{risk * 100:.0f}")
             )
             add_candidate(
                 task_type="review_due", concept_id=concept_id, reason=reason,
-                action=f"用 3 到 5 分钟不看资料复述“{concept.name}”。", goal=goal,
+                action=t("用 3 到 5 分钟不看资料复述“{name}”。",locale,name=concept.name), goal=goal,
                 risk=risk, errors=error_frequency, extra_urgency=1.0 if due else 0.2,
                 review=concept_review,
             )
@@ -253,11 +256,8 @@ async def list_learning_recommendations(
             prerequisite_risk = float(prerequisite_state.forgetting_risk) if prerequisite_state is not None else 0.85
             add_candidate(
                 task_type="prerequisite_gap", concept_id=prerequisite_id,
-                reason=(
-                    f"学习“{concept.name}”前，需要先补齐“{gap['name']}”："
-                    f"其掌握度仅 {gap['mastery_estimate']:.0f}%，置信度为 {gap['confidence'] * 100:.0f}%。"
-                ),
-                action=f"先用一个例子解释“{gap['name']}”，再回到“{concept.name}”。",
+                reason=t("学习“{name}”前，需要先补齐“{prerequisite}”：其掌握度仅 {mastery}%，置信度为 {confidence}%。",locale,name=concept.name,prerequisite=gap["name"],mastery=f"{gap['mastery_estimate']:.0f}",confidence=f"{gap['confidence'] * 100:.0f}"),
+                action=t("先用一个例子解释“{prerequisite}”，再回到“{name}”。",locale,prerequisite=gap["name"],name=concept.name),
                 goal=goal, risk=prerequisite_risk,
                 blockage=max(0.4, 1.0 - float(gap["mastery_estimate"]) / 100.0),
                 errors=error_frequency, blocked_concept_id=concept_id,
@@ -266,31 +266,25 @@ async def list_learning_recommendations(
         if mastery >= 40 and confidence < 0.65:
             add_candidate(
                 task_type="retrieval_practice", concept_id=concept_id,
-                reason=(
-                    f"“{concept.name}”目前显示掌握度 {mastery:.0f}%，"
-                    f"但直接证据置信度只有 {confidence * 100:.0f}%，尚不能证明真正掌握。"
-                ),
-                action=f"合上资料，用自己的话完整解释“{concept.name}”。",
+                reason=t("“{name}”目前显示掌握度 {mastery}%，但直接证据置信度只有 {confidence}%，尚不能证明真正掌握。",locale,name=concept.name,mastery=f"{mastery:.0f}",confidence=f"{confidence * 100:.0f}"),
+                action=t("合上资料，用自己的话完整解释“{name}”。",locale,name=concept.name),
                 goal=goal, risk=risk, errors=error_frequency,
             )
 
         if recent_errors >= 1 or (state is not None and state.common_error_type):
-            error_label = str(state.common_error_type or "近期反复出错") if state is not None else "近期反复出错"
+            error_label = str(state.common_error_type or t("近期反复出错",locale)) if state is not None else t("近期反复出错",locale)
             add_candidate(
                 task_type="targeted_practice", concept_id=concept_id,
-                reason=(
-                    f"过去 7 天内，“{concept.name}”出现 {recent_errors} 次低分证据，"
-                    f"主要问题为“{error_label}”。"
-                ),
-                action=f"针对“{error_label}”完成一道“{concept.name}”的变式题。",
+                reason=t("过去 7 天内，“{name}”出现 {errors} 次低分证据，主要问题为“{label}”。",locale,name=concept.name,errors=recent_errors,label=error_label),
+                action=t("针对“{label}”完成一道“{name}”的变式题。",locale,label=error_label,name=concept.name),
                 goal=goal, risk=risk, errors=error_frequency,
             )
 
         if goal is not None and mastery < 85 and not gaps:
             add_candidate(
                 task_type="continue_goal", concept_id=concept_id,
-                reason=f"“{concept.name}”属于当前目标“{goal.title}”，掌握度 {mastery:.0f}%，适合继续推进。",
-                action=f"围绕“{concept.name}”完成当前学习目标的下一段练习。",
+                reason=t("“{name}”属于当前目标“{goal}”，掌握度 {mastery}%，适合继续推进。",locale,name=concept.name,goal=goal.title,mastery=f"{mastery:.0f}"),
+                action=t("围绕“{name}”完成当前学习目标的下一段练习。",locale,name=concept.name),
                 goal=goal, risk=risk, errors=error_frequency,
             )
 
@@ -302,7 +296,7 @@ async def list_learning_recommendations(
     return {
         "items": bounded,
         "total": len(ordered),
-        "generated_at": now.isoformat(),
+        "generated_at": to_utc_iso(now),
         "model_version": RECOMMENDATION_MODEL_VERSION,
         "decision_rule": (
             "0.28*forgetting_risk + 0.20*goal_relevance + 0.24*prerequisite_blockage "

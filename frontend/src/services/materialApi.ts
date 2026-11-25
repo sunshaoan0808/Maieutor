@@ -40,6 +40,7 @@ export interface MaterialChapter {
   parent_id?: number | null
   order_index?: number | null
   mastery_level?: number | null
+  mastery_projection?: import('./learningApi').ChapterMasteryProjection
 }
 
 export async function listMaterials(limit = 100, skip = 0): Promise<MaterialItem[]> {

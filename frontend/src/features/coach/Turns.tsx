@@ -1,11 +1,19 @@
 import { memo, useState } from 'react'
+import { useShell } from '../../app/shell/shellStore'
+import { tr } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
-import { Brain, Check, Copy, FileText, GitBranch, Globe, Library, NotebookPen, Pencil, RefreshCw, X } from 'lucide-react'
-import { BrandMark, Button, IconButton, Textarea, toast } from '../../ui'
+import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, NotebookPen, Pencil, RefreshCw, X } from 'lucide-react'
+import { Badge, BrandMark, Button, IconButton, Textarea, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import type { ChatMessage } from '../../services/chatApi'
 import type { TurnContext } from './useChatController'
 import s from './coach.module.css'
+import { TurnProcess } from './TurnProcess'
+import { MemoryChips } from './MemoryChips'
+import { QuestionSetCard, readQuestionSets } from './QuestionSetCard'
+import { ActionDraftCards } from './ActionDraftCards'
+import { PracticeFeedback, type CoachPracticeFeedback } from './PracticeFeedback'
+import type { MemoryEvent, ChatActionDraft } from '../../services/chatApi'
 
 function imageSrc(img: string) {
   return img.startsWith('data:') ? img : `data:image/png;base64,${img}`
@@ -92,30 +100,68 @@ export const CoachTurn = memo(function CoachTurn({
   content,
   streaming,
   status,
+  runId,
+  conversationId,
   last,
   context,
+  memoryEvents,
+  practiceFeedback,
+  drafts,
+  failure,
   onRegenerate,
   onBranch,
   onQuote,
+  onImportRoadmap,
+  onOpenRoadmapDraft,
+  onConnectAI,
+  onResumed,
+  questionSets,
 }: {
   content: string
   streaming?: boolean
   status?: ChatMessage['status']
+  failure?: string
+  runId?: string
+  conversationId?: number | null
   last?: boolean
   context?: TurnContext
+  memoryEvents?: MemoryEvent[]
+  practiceFeedback?: CoachPracticeFeedback[]
+  drafts?: ChatActionDraft[]
   onRegenerate?: () => void
   onBranch?: () => void
   onQuote?: () => void
+  onImportRoadmap?: () => void
+  onOpenRoadmapDraft?: (path: string) => void
+  onConnectAI?: () => void
+  onResumed?: () => void | Promise<void>
+  questionSets?: { userId: number; messageId: number; blocks: unknown; onAppend: (text: string, source: string) => boolean }
 }) {
   const [copied, setCopied] = useState(false)
-  const incomplete = !streaming && (status === 'interrupted' || status === 'streaming')
+  const draftPreviewPath = content.match(/\/roadmap\?goal_id=\d+&draft=\d+/)?.[0] ?? null
+  const needsAI = status === 'needs_ai'
+  const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
+  const incomplete = !streaming && !needsAI && (status === 'interrupted' || status === 'streaming')
   return (
     <div className={s.turnCoach} data-last={last || undefined}>
       <span className={s.seal} aria-hidden>
         <BrandMark size={15} />
       </span>
       <div className={s.coachBody}>
-        {content ? (
+        <Badge>AI</Badge>
+        {needsAI ? (
+          <div role="alert" style={{ display: 'grid', gap: 8, padding: 12 }}>
+            <strong>需要先连接 AI</strong>
+            <p>教练需要你自己的 API Key。连接后可以重新发送这条问题。</p>
+            <div><Button size="sm" onClick={onConnectAI}>粘贴 Key 连接</Button></div>
+          </div>
+        ) : blocks.length > 0 && questionSets && conversationId ? (
+          blocks.map(block => (
+            <QuestionSetCard key={`${questionSets.userId}:${conversationId}:${questionSets.messageId}:${block.block_id}`}
+              block={block} userId={questionSets.userId} conversationId={conversationId}
+              messageId={questionSets.messageId} onAppend={questionSets.onAppend} />
+          ))
+        ) : content ? (
           <Prose streaming={streaming}>{content}</Prose>
         ) : incomplete ? <p>这次回复未能生成正文。</p> : (
           <span className={s.thinking} role="status">
@@ -127,8 +173,23 @@ export const CoachTurn = memo(function CoachTurn({
             正在查阅你的学习记录…
           </span>
         )}
-        {incomplete && <p className={s.incomplete} role="status">未完成的回复 · 已保留收到的内容，可以重新生成。</p>}
+        {incomplete && failure && (
+          <div className={s.failure}>
+            <p role="alert">{failure}</p>
+            <div className={s.failureActions}>
+              <Button size="sm" variant="soft" onClick={() => useShell.getState().openSettings('ai')}>{tr('检查模型设置')}</Button>
+              {onRegenerate && <Button size="sm" variant="ghost" onClick={onRegenerate}>{tr('重新尝试')}</Button>}
+            </div>
+          </div>
+        )}
+        {incomplete && (!failure || content) && <p className={s.incomplete} role="status">未完成的回复 · 已保留收到的内容，可以重新生成。</p>}
+        {context && <TurnProcess steps={context.process || []} stopReason={context.stopReason}
+          active={!!streaming} execution={context.execution} status={status}
+          runId={runId} conversationId={conversationId} onResumed={onResumed} />}
         {context && !streaming && <Consulted context={context} />}
+        {!streaming && !!practiceFeedback?.length && <PracticeFeedback records={practiceFeedback} />}
+        {!streaming && !!memoryEvents?.length && <MemoryChips events={memoryEvents} />}
+        {!!(drafts?.length || context?.drafts?.length) && <ActionDraftCards drafts={drafts?.length ? drafts : context!.drafts} />}
         {!streaming && (content || incomplete) && (
           <div className={s.coachTools}>
             <IconButton
@@ -148,7 +209,18 @@ export const CoachTurn = memo(function CoachTurn({
                 <NotebookPen />
               </IconButton>
             )}
-            {onRegenerate && (
+            {onImportRoadmap && /(?:["']stages["']\s*:|^#{1,2}\s*(?:阶段|S\d|Stage))/im.test(content) && (
+              <IconButton label="导入路线画布" size="sm" onClick={onImportRoadmap}>
+                <FileInput />
+              </IconButton>
+            )}
+            {draftPreviewPath && onOpenRoadmapDraft && (
+              <Button variant="secondary" size="sm"
+                onClick={() => onOpenRoadmapDraft(draftPreviewPath)}>
+                <FileInput size={15}/> 检查 AI 修改的路线草案
+              </Button>
+            )}
+            {onRegenerate && !failure && (
               <IconButton label="重新生成" size="sm" onClick={onRegenerate}>
                 <RefreshCw />
               </IconButton>

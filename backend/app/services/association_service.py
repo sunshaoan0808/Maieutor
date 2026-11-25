@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.utils.utc import to_utc_iso
 from app.models.concept import Concept, ConceptAlias, ConceptEdge, ConceptLink
 from app.models.learner_model import UserConceptState
 from app.models.note import Note
@@ -136,7 +137,7 @@ async def _collect_evidence(
                         {
                             "id": int(note.id),
                             "title": str(note.title or "未命名笔记"),
-                            "updated_at": note.updated_at.isoformat() if note.updated_at else None,
+                            "updated_at": to_utc_iso(note.updated_at) if note.updated_at else None,
                             "route": "/notes",
                         }
                     )

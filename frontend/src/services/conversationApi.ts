@@ -10,6 +10,7 @@ export interface Conversation {
   title: string
   project_id: number | null
   is_pinned: boolean
+  is_archived: boolean
   summary: string | null
   matched_preview?: string | null
   created_at: string
@@ -17,8 +18,13 @@ export interface Conversation {
 }
 
 export interface ConversationMessage {
+  ui_blocks?: unknown
   status?: 'streaming' | 'interrupted' | 'completed'
   turn_id?: string
+  process?: import('./chatApi').ToolProcessEntry[]
+  stop_reason?: string
+  memory_events?: import('./chatApi').MemoryEvent[]
+  drafts?: import('./chatApi').ChatActionDraft[]
   id: number
   role: 'user' | 'assistant'
   content: string
@@ -29,6 +35,7 @@ export interface ConversationMessage {
 export interface ConversationDetail extends Conversation {
   messages: ConversationMessage[]
   total_messages?: number
+  question_sets_available?: boolean
 }
 
 export interface ConversationMessageCreate {
@@ -54,13 +61,42 @@ export interface ChatProject {
 
 // ---- Conversation API ----
 
+export function appendQuestionSet(conversationId: number, requestId: string, goalId?: number): Promise<{ message_id: number }> {
+  return apiFetch(`/api/conversations/${conversationId}/question-set`, {
+    method: 'POST', body: JSON.stringify({ request_id: requestId, goal_id: goalId }),
+  })
+}
+
+export interface CoachPrivacySettings {
+  cross_conversation_enabled: boolean
+  max_tool_rounds: number
+}
+
+export async function getCoachPrivacy(): Promise<CoachPrivacySettings> {
+  return apiFetch<CoachPrivacySettings>('/api/conversations/coach-privacy')
+}
+
+export async function updateCoachPrivacy(value: CoachPrivacySettings): Promise<CoachPrivacySettings> {
+  return apiFetch<CoachPrivacySettings>('/api/conversations/coach-privacy', {
+    method: 'PUT', body: JSON.stringify(value),
+  })
+}
+
 export async function listConversations(params?: {
   project_id?: number
   search?: string
+  archived?: boolean
+  unfiled?: boolean
+  skip?: number
+  limit?: number
 }): Promise<Conversation[]> {
   const query = new URLSearchParams()
   if (params?.project_id !== undefined) query.set('project_id', String(params.project_id))
   if (params?.search) query.set('search', params.search)
+  if (params?.archived) query.set('archived', 'true')
+  if (params?.unfiled) query.set('unfiled', 'true')
+  if (params?.skip !== undefined) query.set('skip', String(params.skip))
+  if (params?.limit !== undefined) query.set('limit', String(params.limit))
   const qs = query.toString()
   return await apiFetch<Conversation[]>(`${CONV_BASE}${qs ? '?' + qs : ''}`)
 }
@@ -108,7 +144,7 @@ export async function appendConversationMessages(
 
 export async function updateConversation(
   id: number,
-  data: { title?: string; is_pinned?: boolean; project_id?: number | null }
+  data: { title?: string; is_pinned?: boolean; is_archived?: boolean; project_id?: number | null }
 ): Promise<Conversation> {
   return await apiFetch<Conversation>(`${CONV_BASE}/${id}`, {
     method: 'PUT',

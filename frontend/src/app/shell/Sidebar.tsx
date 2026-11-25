@@ -1,23 +1,21 @@
-import { useMemo } from 'react'
+import { Fragment } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Command, LogOut, PanelLeft, RefreshCw, Rocket, Search, Settings, TriangleAlert } from 'lucide-react'
+import { Command, LogOut, PanelLeft, RefreshCw, Rocket, Search, Settings, TriangleAlert, UserRound } from 'lucide-react'
 import { IconButton, Kbd, Menu, ProgressRing, Tooltip, Wordmark } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
-import { tr } from '../../i18n'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { syncEngine } from '../../sync/SyncEngine'
 import { getDueReviewCount } from '../../services/reviewApi'
 import { listAgentMemoryCandidates } from '../../services/agentApi'
-import { listConversations } from '../../services/conversationApi'
-import { getConversationPath } from '../../services/conversationRoute'
 import { HUB_NAV, PRIMARY_NAV, isEntryActive, type NavEntry } from '../nav'
 import { getDailyStats } from '../../services/pomodoroApi'
 import { accountAgeDays } from './globalBehaviours'
 import { qk } from '../queryClient'
 import { useShell } from './shellStore'
 import s from './shell.module.css'
+import { ChatSidebarSection } from './ChatSidebarSection'
 
 function formatClock(seconds: number) {
   const m = Math.floor(seconds / 60)
@@ -50,13 +48,6 @@ export function Sidebar({ ready, inert }: { ready: boolean; inert?: boolean }) {
   const collapsed = useShell(st => st.sidebarCollapsed)
   const { toggleSidebar, setCommandOpen, setMobileNav, openSettings, setOnboardingOpen, setConflictsOpen } = useShell()
   const badges = useNavBadges(ready, user?.created_at)
-  const recents = useQuery({
-    queryKey: qk.conversations(),
-    queryFn: () => listConversations(),
-    enabled: ready,
-    staleTime: 20_000,
-  })
-
   const go = (path: string) => {
     navigate(path)
     setMobileNav(false)
@@ -86,13 +77,6 @@ export function Sidebar({ ready, inert }: { ready: boolean; inert?: boolean }) {
     )
   }
 
-  const recentList = useMemo(() => {
-    const list = recents.data ?? []
-    return [...list]
-      .sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned) || (a.updated_at < b.updated_at ? 1 : -1))
-      .slice(0, 4)
-  }, [recents.data])
-
   return (
     <aside
       className={s.sidebar}
@@ -103,7 +87,7 @@ export function Sidebar({ ready, inert }: { ready: boolean; inert?: boolean }) {
       }}
     >
       <div className={s.brandRow}>
-        <button type="button" className={s.brandLink} onClick={() => go('/today')} aria-label={tr('启问首页')}>
+        <button type="button" className={s.brandLink} onClick={() => go('/today')} aria-label="启问首页">
           <Wordmark compact={collapsed} />
         </button>
         <span className={`${s.brandToggle} ${s.desktopOnly}`}>
@@ -126,23 +110,12 @@ export function Sidebar({ ready, inert }: { ready: boolean; inert?: boolean }) {
 
       <nav className={s.navScroll} aria-label="页面">
         <div className={s.navGroup}>
-          {PRIMARY_NAV.map(item)}
-          {recentList.length > 0 && (
-            <div className={s.recent}>
-              {recentList.map(c => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={s.recentItem}
-                  aria-current={pathname === getConversationPath(c.id) ? 'page' : undefined}
-                  title={c.title}
-                  onClick={() => go(getConversationPath(c.id))}
-                >
-                  {c.title || '未命名对话'}
-                </button>
-              ))}
-            </div>
-          )}
+          {PRIMARY_NAV.map(n => (
+            <Fragment key={n.key}>
+              {item(n)}
+              {n.key === 'coach' && <ChatSidebarSection ready={ready} pathname={pathname} onGo={go} />}
+            </Fragment>
+          ))}
         </div>
         <div className={s.navGroup}>
           {HUB_NAV.filter(hub => !hub.needsData || badges.hasData || isEntryActive(pathname, hub)).map(item)}
@@ -167,6 +140,7 @@ export function Sidebar({ ready, inert }: { ready: boolean; inert?: boolean }) {
             </button>
           }
           items={[
+            { key: 'account', label: '账号', icon: <UserRound />, onSelect: () => openSettings('account') },
             { key: 'settings', label: '设置', icon: <Settings />, hint: 'Ctrl ,', onSelect: () => openSettings('appearance') },
             { key: 'sync', label: '立即同步', icon: <RefreshCw />, onSelect: () => void syncEngine.syncAll({ retryFailed: true }) },
             { key: 'conflicts', label: '处理同步冲突', icon: <TriangleAlert />, onSelect: () => setConflictsOpen(true) },

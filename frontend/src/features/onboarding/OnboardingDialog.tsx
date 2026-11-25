@@ -1,9 +1,15 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { ConnectAIPanel } from './ConnectAIPanel'
+import { startSamplePractice } from '../../services/outcomeApi'
+import { getApiErrorMessage } from '../../services/apiClient'
+import { tr } from '../../i18n'
+import { getAllProviders } from '../../services/aiSettingsApi'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, BookOpen, Check, Compass, Library, Sparkles } from 'lucide-react'
-import { Button, Dialog, toast } from '../../ui'
+import { Button, Dialog, Field, Input, toast } from '../../ui'
 import { getOnboardingStatus, seedDemoWorkspace } from '../../services/systemApi'
+import { completeProactivityOnboarding, getCoachPreferences, updateCoachPreferences } from '../../services/coachApi'
 import { qk } from '../../app/queryClient'
 import { useShell } from '../../app/shell/shellStore'
 import s from './onboarding.module.css'
@@ -21,14 +27,52 @@ export function OnboardingDialog() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const status = useQuery({ queryKey: qk.onboarding, queryFn: getOnboardingStatus, staleTime: 30_000 })
+  const coach = useQuery({queryKey:qk.coachPreferences, queryFn:getCoachPreferences})
+  const [quiet, setQuiet] = useState(false)
+  const isQuiet = quiet || (coach.data?.proactivity_onboarded && coach.data.proactivity_level === 'quiet')
+  const isActive = coach.data?.proactivity_onboarded && coach.data.proactivity_level === 'active'
+  const [finishing, setFinishing] = useState(false)
   const [seeding, setSeeding] = useState(false)
+  const [openingPractice, setOpeningPractice] = useState(false)
+  const [connectingAI, setConnectingAI] = useState(false)
+  const [learningGoal, setLearningGoal] = useState('')
+  const providers = useQuery({ queryKey: qk.providers, queryFn: getAllProviders, staleTime: 30_000 })
+  const hasAI = (providers.data ?? []).some(p => p.enabled && !!p.model && !!p.api_key_masked && !p.requires_key_confirmation)
   const done = new Set(status.data?.completed_steps ?? [])
   const counts = status.data?.counts ?? {}
 
-  const close = () => setOpen(false)
-  const go = (path: string) => {
-    close()
-    navigate(path)
+  const finish = async (path?: string) => {
+    if (finishing) return
+    setFinishing(true)
+    try {
+      await completeProactivityOnboarding()
+      await qc.invalidateQueries({queryKey:qk.coachPreferences})
+      setConnectingAI(false); setOpen(false)
+      if (path) navigate(path)
+    } catch { toast.error('教练设置保存失败，请重试。') }
+    finally { setFinishing(false) }
+  }
+  const close = () => void finish()
+  const go = (path: string) => void finish(path)
+  const chooseQuiet = async () => {
+    setFinishing(true)
+    try {
+      const result = await updateCoachPreferences({proactivity_level:'quiet'})
+      if (!result) throw new Error('save')
+      setQuiet(true)
+      await qc.invalidateQueries({queryKey:qk.coachPreferences})
+      toast.success('已改为安静，只保留晚上的复习提醒。')
+    } catch { toast.error('教练设置保存失败，请重试。') }
+    finally { setFinishing(false) }
+  }
+
+  const practice = async () => {
+    setOpeningPractice(true)
+    try {
+      const result = await startSamplePractice()
+      await finish('/practice/' + result.task_id)
+    } catch (cause) { toast.error(getApiErrorMessage(cause, '练习暂时无法打开，请重试。')) }
+    finally { setOpeningPractice(false) }
   }
 
   const seed = async () => {
@@ -50,11 +94,33 @@ export function OnboardingDialog() {
   return (
     <Dialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={value => value ? setOpen(true) : close()}
       width={44}
       title={<span className="mx-serif">先跑通一个学习闭环</span>}
       description="启问不是一个聊天框。它把资料、计划、专注和复盘连起来，每条建议都能追溯到你自己的学习记录。"
     >
+      {connectingAI ? (
+        <ConnectAIPanel onSkip={() => setConnectingAI(false)}
+          onConnected={() => go('/?draft=' + encodeURIComponent(learningGoal.trim()))} />
+      ) : <>
+      <div className={s.firstPractice}>
+        <div><strong>{tr('先用一道样题试试')}</strong>
+          <p>{tr('用检索样题建一个练习目标，无需模型 Key。答完就能查看原答和下一步。')}</p></div>
+        <Button variant="primary" loading={openingPractice} disabled={finishing || seeding}
+          onClick={() => void practice()}>{tr('开始第一题')}</Button>
+      </div>
+      <div style={{ display: 'grid', gap: 12, marginBottom: 20 }}>
+        <Field label="这次想学会什么？" htmlFor="onboarding-goal" hint="写下自己的目标，教练会先了解你的基础，再与你讨论学习方案。">
+          <Input id="onboarding-goal" value={learningGoal} maxLength={500}
+            onChange={event => setLearningGoal(event.target.value)}
+            placeholder="例如：能独立解释数据库索引，并回答面试中的应用题" />
+        </Field>
+        <Button variant="secondary" disabled={!learningGoal.trim() || openingPractice} onClick={() => {
+          if (hasAI) go('/?draft=' + encodeURIComponent(learningGoal.trim()))
+          else setConnectingAI(true)
+        }}>从这个目标开始</Button>
+        <p style={{ margin: 0, fontSize: 13 }}>还没准备好模型 Key？可以先用下面的示例体验。</p>
+      </div>
       <ol className={s.loop} role="list">
         {LOOP.map((step, i) => (
           <li key={step.key} className={s.step} data-done={isDone(step.key, done, counts) || undefined}>
@@ -70,7 +136,7 @@ export function OnboardingDialog() {
       </ol>
 
       <div className={s.paths}>
-        <button type="button" className={s.path} data-primary onClick={() => void seed()} disabled={seeding}>
+        <button type="button" className={s.path} data-primary onClick={() => void seed()} disabled={seeding || openingPractice}>
           <span className={s.pathIcon}>
             <Sparkles />
           </span>
@@ -96,21 +162,27 @@ export function OnboardingDialog() {
           </span>
           <span className={s.pathText}>
             <span className={s.pathTitle}>直接看今天该做什么</span>
-            <span className={s.pathBody}>已有学习数据时，从今日建议和证据开始。</span>
+            <span className={s.pathBody}>已有学习数据时，从今日建议和学习记录开始。</span>
           </span>
           <ArrowRight className={s.pathArrow} />
         </button>
       </div>
 
+      <div style={{display:'grid',gap:8,marginTop:16}}>
+        <p style={{margin:0}}>{isQuiet ? '已改为安静，只保留晚上的复习提醒。' : isActive ? '教练每天最多主动找你 5 次（积极），没什么要说时不会打扰你。' : '教练每天最多主动找你 3 次（中等），没什么要说时不会打扰你。'}</p>
+        {!isQuiet && <Button variant="ghost" size="sm" loading={finishing} onClick={() => void chooseQuiet()}>改成安静</Button>}
+        <p style={{margin:0}}>想换个说话风格？在 设置 → 教练与提醒 里选。</p>
+      </div>
       <div className={s.foot}>
         <BookOpen aria-hidden />
         <span>
           费曼复述与苏格拉底追问已经融进日常流程：普通提问时教练会适度追问，每天的计划里固定留一段复盘。
         </span>
-        <Button variant="ghost" size="sm" onClick={close}>
+        <Button variant="ghost" size="sm" loading={finishing} onClick={close}>
           稍后再说
         </Button>
       </div>
+      </>}
     </Dialog>
   )
 }

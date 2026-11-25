@@ -34,6 +34,7 @@ from app.services.agent_service import (
 from app.services.goal_context_service import build_goal_context
 from app.services.learning_event_service import record_learning_event
 from app.services.weekly_learning_report_service import build_weekly_learning_report
+from app.i18n import user_locale
 from app.services.coach_preference_service import get_or_create_coach_preferences
 from app.services.agent_kernel_action_service import (
     KernelActionConflict,
@@ -106,7 +107,7 @@ class AgentWriteDraftRequest(BaseModel):
 
 
 class AgentWriteExecuteRequest(BaseModel):
-    intent: Literal["create_note", "create_goal_tasks", "add_daily_plan_items"]
+    intent: Literal["create_note", "create_goal_tasks", "add_daily_plan_items", "create_review_cards", "add_wrong_question"]
     draft: dict[str, Any]
 
 
@@ -465,6 +466,7 @@ async def get_weekly_report(
             db,
             int(current_user.id),
             time_zone=time_zone,
+            locale=await user_locale(db, int(current_user.id)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc

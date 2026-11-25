@@ -1,0 +1,72 @@
+.panel {
+  display: grid;
+  gap: 16px;
+  border: 1px solid var(--mx-border, #dce3e8);
+  border-radius: 14px;
+  padding: clamp(14px, 2.3vw, 24px);
+  background: var(--mx-surface, #fff);
+  color: var(--mx-text, #243240);
+}
+.head { display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap; }
+.head h3 { margin: 0 0 4px; font-size: 16px; font-weight: 700; }
+.head p { margin: 0; font-size: 12px; line-height: 1.65; color: var(--mx-text-2); }
+.settingsToggle { display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:7px 12px;white-space:nowrap;border:1px solid var(--mx-border,#dce3e8);border-radius:8px;background:var(--mx-surface,#fff);color:var(--mx-text);font:inherit;font-size:12px;font-weight:600;cursor:pointer; }
+.settingsToggle:hover { border-color:var(--mx-ink,#48677c); }
+.settingsToggle:focus-visible,.retests summary:focus-visible { outline:2px solid var(--mx-ink,#48677c);outline-offset:3px; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+.field { display: grid; gap: 5px; font-size: 13px; font-weight: 600; min-width: 0; }
+.field select, .field input, .field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--mx-surface, #fff);
+  color: var(--mx-text, #243240);
+  border: 1px solid var(--mx-border, #ccd4db);
+  font: inherit;
+  font-weight: 400;
+}
+.field textarea { min-height: 68px; resize: vertical; }
+.field small, .note { color: var(--mx-text-2); font-size: 12px; line-height: 1.55; font-weight: 400; }
+.checkbox { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.65; }
+.checkbox input { accent-color: var(--mx-ink); margin: 4px 0 0; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 12px; }
+.retests { display: grid; gap: 10px; border-top: 1px solid var(--mx-border, #dce3e8); padding-top: 14px; }
+.retests summary { cursor:pointer;font-size:13px;font-weight:650; }
+.retests h4 { margin: .45rem 0 0; font-size: 14px; }
+.retests > p { margin: 0; }
+.retest { display: grid; gap: 8px; border: 1px solid var(--mx-border, #dce3e8); border-radius: 10px; padding: 12px; }
+.retest p { margin: 0; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.retestHeader { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+.retestHeader span { color: var(--mx-text-2); }
+.review { display: grid; gap: 8px; font-size: 12px; }
+.error { color: var(--mx-danger, #b52c3d); }
+.field select:focus-visible, .field input:focus-visible, .field textarea:focus-visible {
+  outline: 2px solid var(--mx-ink); outline-offset: 1px;
+}
+@media (max-width: 720px) {
+  .grid { grid-template-columns: 1fr; }
+  .retestHeader { display: grid; }
+}
+
+.practice { width: min(100%, 44rem); margin-inline: auto; padding: clamp(12px, 3vw, 32px); box-sizing: border-box; }
+.practice .panel { min-width: 0; overflow-wrap: anywhere; }
+.practice h2, .practice h3 { margin: 0; color: var(--mx-text); }
+.practice h2 { font-size: clamp(1.2rem, 3vw, 1.55rem); line-height: 1.45; }
+.practice p { margin: 0; line-height: 1.65; }
+.practice a { color: var(--mx-ink); text-underline-offset: .18em; }
+.options { display: grid; gap: .5rem; min-width: 0; border: 0; margin: 0; padding: 0; }
+.options legend { margin-bottom: .5rem; padding: 0; font-size: .875rem; font-weight: 600; }
+.option { display: flex; align-items: center; gap: .75rem; min-height: 44px; padding: .5rem .75rem; box-sizing: border-box; border: 1px solid var(--mx-border); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; }
+.option input { flex: none; margin: 0; accent-color: var(--mx-ink); }
+.option:has(:checked) { border-color: var(--mx-ink); background: var(--mx-ink-soft); }
+.option:focus-within { outline: 2px solid var(--mx-ink); outline-offset: 2px; }
+.remedy { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem; }
+.remedy span { flex: 1 1 14rem; min-width: 0; }
+.receipt { display: grid; gap: .4rem; padding-inline-start: 1rem; border-inline-start: 3px solid var(--mx-ink-line); }
+.receipt p { white-space: pre-wrap; }
+
+.bank { border-block-start: 1px solid var(--mx-border); padding-block-start: .7rem; }
+.bank summary { cursor: pointer; font-weight: 600; color: var(--mx-text); }
+.bankBody { display: grid; gap: .65rem; margin-block-start: .75rem; color: var(--mx-text-2); font-size: .875rem; }
+.bankBody input { min-width: 0; max-width: 100%; }

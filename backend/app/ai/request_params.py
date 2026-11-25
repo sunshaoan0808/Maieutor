@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, TypeVar
 
 from app.ai.protocols import CHAT_COMPLETIONS, RESPONSES, MESSAGES, GEMINI_GENERATE_CONTENT
+from app.utils.ai_errors import classify_ai_failure
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -132,6 +133,16 @@ def _learn_and_adjust(
     exc: Exception, protocol: str, model: str, base_url: str,
     params: dict[str, Any],
 ) -> dict[str, Any] | None:
+    # A numeric output ceiling returned by the vendor is stronger than the
+    # client's configured upper bound; reduce it and reissue only once.
+    from app.ai.model_capability_store import classify_capability_error
+    observation = classify_capability_error(exc)
+    if 'max_output' in observation:
+        corrected = dict(params)
+        for output_field in ('max_output_tokens', 'max_completion_tokens', 'max_tokens'):
+            if output_field in corrected and corrected[output_field] > observation['max_output']:
+                corrected[output_field] = observation['max_output']
+                return corrected
     field = _unsupported_parameter(exc, params)
     if not field:
         return None
@@ -160,11 +171,20 @@ def _learn_and_adjust(
 async def request_with_parameter_retry(
     protocol: str, model: str, base_url: str, temperature: float | None,
     output_tokens: int | None, call: Callable[[dict[str, Any]], Awaitable[T]],
+    *, on_error: Callable[[Exception, dict[str, Any]], Awaitable[None]] | None = None,
 ) -> T:
     params = request_parameters(protocol, model, temperature, output_tokens, base_url=base_url)
     try:
         return await call(params)
     except Exception as exc:
+        if on_error is not None:
+            try:
+                await on_error(exc, params)
+            except Exception:
+                logger.exception('Failed to persist upstream model capability error')
+        failure = classify_ai_failure(exc)
+        if failure.configuration or failure.retryable:
+            raise
         corrected = _learn_and_adjust(exc, protocol, model, base_url, params)
         if corrected is None:
             raise
@@ -174,6 +194,7 @@ async def request_with_parameter_retry(
 async def stream_with_parameter_retry(
     protocol: str, model: str, base_url: str, temperature: float | None,
     output_tokens: int | None, stream: Callable[[dict[str, Any]], AsyncIterator[T]],
+    *, on_error: Callable[[Exception, dict[str, Any]], Awaitable[None]] | None = None,
 ) -> AsyncIterator[T]:
     """Retry once only if the failed attempt emitted NO stream events."""
     params = request_parameters(protocol, model, temperature, output_tokens, base_url=base_url)
@@ -186,6 +207,11 @@ async def stream_with_parameter_retry(
                 yield event
             return
         except Exception as exc:
+            if on_error is not None:
+                try:
+                    await on_error(exc, params)
+                except Exception:
+                    logger.exception('Failed to persist upstream model capability error')
             if emitted or attempted:
                 raise
             corrected = _learn_and_adjust(exc, protocol, model, base_url, params)
@@ -193,3 +219,21 @@ async def stream_with_parameter_retry(
                 raise
             params = corrected
             attempted = True
+
+
+def seed_parameter_compatibility(protocol: str, model: str, base_url: str,
+                                 unsupported: list[str]) -> None:
+    """Restore persistent parameter rejections when constructing a provider."""
+    key = _cache_key(protocol, model, base_url)
+    learned = _UNSUPPORTED.setdefault(key, {})
+    for field in unsupported:
+        if field not in _PARAMETERS:
+            continue
+        learned[field] = (
+            'max_completion_tokens' if field == 'max_tokens' and protocol == CHAT_COMPLETIONS
+            else 'max_tokens' if field == 'max_completion_tokens' and protocol == CHAT_COMPLETIONS
+            else 'drop'
+        )
+    _UNSUPPORTED.move_to_end(key)
+    if len(_UNSUPPORTED) > _CACHE_LIMIT:
+        _UNSUPPORTED.popitem(last=False)

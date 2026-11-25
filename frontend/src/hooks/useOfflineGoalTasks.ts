@@ -6,6 +6,7 @@ import { syncEngine } from '../sync/SyncEngine'
 export interface OfflineGoalTaskItem {
   _localId: string
   _serverId: number | null
+  _serverVersion?: number
   _syncStatus: string
   goal_id: number | null
   _localGoalId: string | null
@@ -26,6 +27,7 @@ function toOfflineItem(local: LocalGoalTask): OfflineGoalTaskItem {
   return {
     _localId: local._localId,
     _serverId: local._serverId,
+    _serverVersion: local._serverVersion ?? undefined,
     _syncStatus: local._syncStatus,
     goal_id: local.goal_id,
     _localGoalId: local._localGoalId,

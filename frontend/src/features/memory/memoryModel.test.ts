@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { MemoryConflict, MemoryDeclaration, MemoryItem } from '../../services/memoryApi'
+import { useLocaleStore } from '../../i18n'
 import {
   categoryLabel,
   confidenceLabel,
   evidenceLines,
   groupMemories,
   isUserFacing,
+  readableMemoryValue,
   stagedWithoutConflicts,
   stateOf,
   sourceLabel,
@@ -30,6 +32,47 @@ describe('state and visibility', () => {
     expect(isUserFacing({ category: 'system', memory_type: 'profile', memory_key: 'agent_learning_profile' })).toBe(false)
     expect(isUserFacing({ category: 'coach_feedback', memory_type: 'episodic', memory_key: 'coach_feedback_1' })).toBe(false)
     expect(isUserFacing({ category: 'goal', memory_type: 'semantic', memory_key: 'demo_goal' })).toBe(true)
+    for (const memory_key of ['agent_recent_learning_activity', 'agent_dominant_learning_category', 'agent_time_investment_pattern']) {
+      expect(isUserFacing({ category: 'pattern', memory_type: 'semantic', memory_key })).toBe(false)
+    }
+    expect(isUserFacing({ category: 'pattern', memory_type: 'semantic', memory_key: 'user_actual_study_habit' })).toBe(true)
+  })
+})
+
+describe('structured Agent feedback is readable but original data stays intact', () => {
+  it('shows a real accepted minimum-plan feedback as a normal sentence, not JSON fields', () => {
+    const raw = JSON.stringify({
+      action_id: 'make_today_minimum_plan', action_type: 'plan',
+      topic: 'AI 应用开发求职学习路线 V1 (JH 驱动)', outcome: 'accepted',
+      notes: '已创建任务：完成今日最小行动', recorded_at: '2026-11-13T23:30:29Z',
+    })
+    const row = mem({ id: 8, category: 'agent_feedback', memory_key: 'agent_feedback_2026-11-13_1', memory_value: raw })
+    const display = readableMemoryValue(row)
+    expect(display).toContain('制定今日最小行动计划')
+    expect(display).toContain('已采纳')
+    expect(display).toContain('已创建任务')
+    expect(display).not.toContain('action_id')
+    expect(display).not.toContain('recorded_at')
+    expect(row.memory_value).toBe(raw)
+  })
+  it('actually localizes Agent feedback to English when the user switches language', () => {
+    const row = mem({id: 12, category: 'agent_feedback', memory_key: 'agent_feedback_en',
+      memory_value: '{"action_id":"make_today_minimum_plan","outcome":"accepted"}' })
+    const previous = useLocaleStore.getState().locale
+    try {
+      useLocaleStore.getState().setLocale('en-US')
+      expect(readableMemoryValue(row)).toBe('Feedback on coach suggestion "Make a minimal plan for today": Accepted.')
+      expect(categoryLabel('agent_feedback')).toBe('Coach suggestion feedback (individual events)')
+    } finally { useLocaleStore.getState().setLocale(previous) }
+  })
+  it('describes sparse feedback without inventing absent details, and leaves normal memories unchanged', () => {
+    const sparse = mem({ id: 9, category: 'agent_feedback', memory_key: 'agent_feedback_old',
+      memory_value: '{"action_id":"make_today_minimum_plan","outcome":"accepted"}' })
+    expect(readableMemoryValue(sparse)).toBe('对教练建议「制定今日最小行动计划」的反馈：已采纳。')
+    const normal = mem({ id: 10, category: 'goal', memory_value: '我正在学习 RAG 评测' })
+    expect(readableMemoryValue(normal)).toBe(normal.memory_value)
+    const invalid = mem({ id: 11, category: 'agent_feedback', memory_key: 'agent_feedback_bad', memory_value: '手动写下的感受' })
+    expect(readableMemoryValue(invalid)).toBe('手动写下的感受')
   })
 })
 
@@ -69,8 +112,9 @@ describe('provenance helpers', () => {
     expect(confidenceLabel(0.2)).toBe('把握不大')
   })
   it('turns aggregate evidence into readable lines', () => {
-    expect(evidenceLines([{ kind: 'aggregate', event_type: 'pomodoro.started', duration_seconds: 1500 }])).toEqual(['pomodoro.started 累计 25 分钟'])
-    expect(evidenceLines([{ kind: 'aggregate', category: 'practice', count: 2 }])).toEqual(['practice 类行为 2 次'])
+    expect(evidenceLines([{ kind: 'aggregate', event_type: 'pomodoro.started', duration_seconds: 1500 }])).toEqual(['开始专注累计 25 分钟'])
+    expect(evidenceLines([{ kind: 'aggregate', category: 'practice', count: 2 }])).toEqual(['练习活动 2 次'])
+    expect(evidenceLines([{ kind: 'aggregate', top_event_type: 'coach.nudge.created', event_count: 6 }])).toEqual(['近期记录 6 条，最多的是教练提醒'])
     expect(evidenceLines('直接引用')).toEqual(['直接引用'])
     expect(evidenceLines(null)).toEqual([])
   })

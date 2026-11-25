@@ -48,6 +48,15 @@ for (const file of files) {
   }
 }
 
+// Only date-fragment tokens are forbidden here. Other short Chinese keys
+// (e.g. 保存, 删除) are legitimate action labels and must remain translatable.
+const dateFragments = ['年', '月', '日', '周', '星期'].filter(key => Object.hasOwn(dict, key))
+if (dateFragments.length) {
+  console.error('Date fragments cannot be translated separately: ' + dateFragments.join(', ') +
+    '. Use locale-aware helpers in lib/dates.ts instead.')
+  process.exitCode = 1
+}
+
 const missing = [...usages.entries()]
   .filter(([source]) => !dict[source])
   .sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))

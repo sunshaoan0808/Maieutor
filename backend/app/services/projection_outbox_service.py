@@ -21,6 +21,7 @@ from app.models.learner_model import (
 )
 from app.models.learning_event import LearningEvent
 from app.services.learner_model_service import record_evidence, record_review_result_evidence
+from app.services.learning_event_service import CanonicalEventType
 from app.utils.error_safety import (
     safe_error_diagnostic,
     safe_exception_summary,
@@ -783,8 +784,11 @@ async def enqueue_for_learning_event(
             )
             if owned is not None:
                 concept_id = int(candidate)
-    from app.services.understanding_runtime import enqueue_understanding
-    await enqueue_understanding(db, user_id)
+    # This ledger event measures activity only. Keep its Outbox entry for
+    # replay while avoiding an understanding refresh on every external timer.
+    if event_type != CanonicalEventType.EXTERNAL_FOCUS_COMPLETED:
+        from app.services.understanding_runtime import enqueue_understanding
+        await enqueue_understanding(db, user_id)
     return await enqueue_projection(
         db, user_id, event_id, concept_id=concept_id,
         idempotency_key=f"learner_state:{event_id}:{concept_id if concept_id is not None else '*'}",
@@ -810,6 +814,10 @@ async def _project_event(
         raise LookupError("source event was deleted")
     payload = dict(event.event_data or {})
     event_type = str(event.event_type or "")
+    if event_type == CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED:
+        from app.services.outcome_attempt_service import project_objective_outcome
+
+        return await project_objective_outcome(db, event, row.concept_id)
     if event_type == "learner.manual_override" and row.concept_id is not None:
         active = bool(payload.get("active"))
         mastery_estimate = payload.get("mastery_estimate")
@@ -887,6 +895,7 @@ def _is_noop_learner_state_projection(
     if row.projection_type != "learner_state":
         return False
     return str(event.event_type or "") not in {
+        CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED,
         "learner.manual_override",
         "review.completed",
         "review_complete",
@@ -916,6 +925,8 @@ async def _event_targets_concept(
     except (TypeError, ValueError):
         pass
 
+    if event.event_type == CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED:
+        return concept_id in (payload.get("concept_ids") or [])
     if str(event.event_type or "") not in {"review.completed", "review_complete"}:
         return False
     target_type = str(payload.get("target_type") or payload.get("item_type") or "").strip()

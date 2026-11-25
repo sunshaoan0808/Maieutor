@@ -326,7 +326,7 @@ export function GraphInspector({
           问教练
         </Button>
         <Button size="sm" variant="ghost" iconRight={<ArrowUpRight />} onClick={() => navigate(evidenceRoute(node.id))}>
-          看证据
+          看依据
         </Button>
       </footer>
     </article>

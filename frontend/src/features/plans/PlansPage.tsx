@@ -23,11 +23,10 @@ import { generateFeynmanProbe, type FeynmanProbeResult } from '../../services/fe
 import { confirmCoachNudgeDraft, getCoachNudgeDraft } from '../../services/coachApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { usePageChrome } from '../../app/shell/shellStore'
-import { localDay } from '../../lib/dates'
-import type { MarkdownLiveEditorHandle } from '../../components/MarkdownLiveEditor'
+import { addDays, formatMonth, formatWeekday, fromLocalDay, localDay } from '../../lib/dates'
+import type { MarkdownLiveEditorHandle } from '../../ui/MarkdownLiveEditor'
 import {
   appendTasks,
-  checklistOf,
   dayTitle,
   isPlainDay,
   mergeGenerated,
@@ -35,15 +34,19 @@ import {
   monthRange,
   previewOf,
   shiftMonth,
-  statsOf,
   toggleLine,
 } from './planModel'
 import { usePlanDoc } from './usePlanDoc'
+import { dayPlanContents } from './planTaskSource'
+import { useOfflineGoalTasks, type OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
+import { EvalDialog } from '../learning/EvalDialog'
+import { requiresTaskEvaluation } from '../learning/taskEvaluation'
+import { syncEngine } from '../../sync/SyncEngine'
 import s from './plans.module.css'
 
-const MarkdownLiveEditor = lazy(() => import('../../components/MarkdownLiveEditor').then(m => ({ default: m.MarkdownLiveEditor })))
+const MarkdownLiveEditor = lazy(() => import('../../ui/MarkdownLiveEditor').then(m => ({ default: m.MarkdownLiveEditor })))
 
-const WEEK = ['一', '二', '三', '四', '五', '六', '日']
+const WEEK = Array.from({ length: 7 }, (_, i) => formatWeekday(addDays('2026-10-12', i), 'short'))
 
 export function PlansPage() {
   const navigate = useNavigate()
@@ -82,8 +85,33 @@ export function PlansPage() {
   const docError = dayInRange ? plans.isError : single.isError
   const doc = usePlanDoc(day, serverPlan, !loadingDoc && !docError, dayInRange ? rangeKey : ['plans', day, day])
 
-  const stats = statsOf(doc.content)
-  const tasks = useMemo(() => checklistOf(doc.content), [doc.content])
+  const { goalTasks: offlineTasks, updateGoalTask } = useOfflineGoalTasks()
+  const [evalTask, setEvalTask] = useState<OfflineGoalTaskItem | null>(null)
+  const refreshEvaluation = () => {
+    for (const queryKey of [['day-progress'], ['learning'], ['goals'], ['agent', 'goal-context'], ['plans']]) {
+      void qc.invalidateQueries({ queryKey })
+    }
+  }
+  const offlineDayTasks = offlineTasks.filter(task => task.planned_date === day)
+  const taskSource = dayPlanContents(doc.content, offlineDayTasks)
+  const taskByDay = useMemo(() => {
+    const grouped = new Map<string, typeof offlineTasks>()
+    for (const task of offlineTasks) {
+      if (!task.planned_date) continue
+      const list = grouped.get(task.planned_date) ?? []
+      list.push(task)
+      grouped.set(task.planned_date, list)
+    }
+    const result = new Map<string, ReturnType<typeof dayPlanContents>>()
+    for (const date of new Set([...planByDay.keys(), ...grouped.keys()])) {
+      result.set(date, dayPlanContents(
+        planByDay.get(date)?.content || '', grouped.get(date) ?? [],
+      ))
+    }
+    return result
+  }, [offlineTasks, planByDay])
+  const { tasks, notes } = taskSource
+  const stats = taskSource
   const title = dayTitle(day, today)
 
   const coachAttempt = params.get('coach_attempt')?.trim() || null
@@ -181,6 +209,32 @@ export function PlansPage() {
     toast.success('已追加到今天的计划', { description: '最后一条变成了明天要补的任务。' })
   }
 
+  const toggleCanonicalTask = async (
+    entry: (typeof tasks)[number],
+  ) => {
+    if (entry.localId) {
+      const task = offlineTasks.find(task => task._localId === entry.localId)
+      if (!entry.done && task && requiresTaskEvaluation(task)) {
+        setEvalTask(task)
+        return
+      }
+      try {
+        await updateGoalTask(entry.localId, {
+          status: entry.done ? 'pending' : 'completed',
+        })
+        void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
+        void qc.invalidateQueries({ queryKey: ['learning', 'dashboard'] })
+        void qc.invalidateQueries({ queryKey: ['goals'] })
+      } catch (error) {
+        toast.error(getApiErrorMessage(error, '更新任务失败'))
+      }
+    } else if (entry.documentLine !== undefined) {
+      // Do not bypass evaluation before the canonical task/type is available.
+      void syncEngine.syncAll()
+      toast.warning('任务还没同步，请稍后重试')
+    }
+  }
+
   const toggle = (line: number) => {
     const next = toggleLine(doc.content, line)
     doc.setContent(next)
@@ -205,6 +259,8 @@ export function PlansPage() {
       toast.success(r.result.message || '已加入计划')
       const planDate = String(r.result.created?.plan?.date || draft.data?.draft.date || day)
       void qc.invalidateQueries({ queryKey: ['plans'] })
+      void syncEngine.syncAll()
+      void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
       go(isPlainDay(planDate) ? planDate : day)
     } catch (error) {
       toast.error(getApiErrorMessage(error, '确认失败'))
@@ -215,12 +271,21 @@ export function PlansPage() {
 
   return (
     <div className={s.root} data-rail={railOpen ? 'open' : undefined}>
+      <EvalDialog open={!!evalTask} task={evalTask} onOpenChange={open => { if (!open) setEvalTask(null) }}
+        onEvaluated={refreshEvaluation}
+        onSkip={async () => {
+          if (!evalTask) return
+          await updateGoalTask(evalTask._localId, { status: 'completed' })
+          refreshEvaluation()
+          toast.success('已完成。下次学完讲两句，就能看到自己掌握了多少。')
+        }} />
       <PlanRail
         month={month}
         onMonth={setMonth}
         day={day}
         today={today}
         planByDay={planByDay}
+        taskByDay={taskByDay}
         loading={plans.isLoading}
         onPick={go}
       />
@@ -232,10 +297,10 @@ export function PlansPage() {
               <CalendarDays />
             </IconButton>
           </span>
-          <IconButton label="前一天" size="sm" onClick={() => go(localDay(new Date(Date.parse(`${day}T00:00:00`) - 86_400_000)))}>
+          <IconButton label="前一天" size="sm" onClick={() => go(addDays(day, -1))}>
             <ChevronLeft />
           </IconButton>
-          <IconButton label="后一天" size="sm" onClick={() => go(localDay(new Date(Date.parse(`${day}T00:00:00`) + 86_400_000)))}>
+          <IconButton label="后一天" size="sm" onClick={() => go(addDays(day, 1))}>
             <ChevronRight />
           </IconButton>
           {day !== today && (
@@ -325,8 +390,8 @@ export function PlansPage() {
                   ) : (
                     <ul className={s.tasks}>
                       {tasks.map(t => (
-                        <li key={t.line}>
-                          <button type="button" className={s.task} aria-pressed={t.done} onClick={() => toggle(t.line)}>
+                        <li key={t.key}>
+                          <button type="button" className={s.task} aria-pressed={t.done} onClick={() => void toggleCanonicalTask(t)}>
                             <span className={s.box} aria-hidden>
                               <Check />
                             </span>
@@ -335,6 +400,25 @@ export function PlansPage() {
                         </li>
                       ))}
                     </ul>
+                  )}
+                  {notes.length > 0 && (
+                    <div>
+                      <p className={s.editorLabel}>
+                        <NotebookPen style={{ width: 14, height: 14 }} aria-hidden />
+                        备忘（不计入任务完成数）
+                      </p>
+                      <ul className={s.tasks}>
+                        {notes.map(note => (
+                          <li key={note.line}>
+                            <button type="button" className={s.task} aria-pressed={note.done}
+                              onClick={() => toggle(note.line)}>
+                              <span className={s.box} aria-hidden><Check /></span>
+                              <span className={s.taskText}>{note.title}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                   <form
                     className={s.addRow}
@@ -346,8 +430,8 @@ export function PlansPage() {
                     <input
                       className={s.addInput}
                       value={newTask}
-                      placeholder="加一件事，回车确认"
-                      aria-label="新任务"
+                      placeholder="写一条备忘（不计入任务），回车确认"
+                      aria-label="新备忘"
                       onChange={e => setNewTask(e.target.value)}
                     />
                     {newTask.trim() && (
@@ -409,6 +493,7 @@ function PlanRail({
   day,
   today,
   planByDay,
+  taskByDay,
   loading,
   onPick,
 }: {
@@ -417,21 +502,24 @@ function PlanRail({
   day: string
   today: string
   planByDay: Map<string, PlanItem>
+  taskByDay: Map<string, ReturnType<typeof dayPlanContents>>
   loading: boolean
   onPick: (d: string) => void
 }) {
   const grid = monthGrid(month, today)
-  const [y, m] = month.split('-').map(Number)
-  const inMonth = [...planByDay.values()]
-    .filter(p => p.date.startsWith(month) && p.content.trim())
-    .sort((a, b) => b.date.localeCompare(a.date))
+  const inMonth = Array.from(new Set([
+    ...[...planByDay.values()].filter(p => p.date.startsWith(month)
+      && p.content.trim()).map(p => p.date),
+    ...[...taskByDay.entries()].filter(([date, st]) =>
+      date.startsWith(month) && st.total > 0).map(([date]) => date),
+  ])).sort((a, b) => b.localeCompare(a))
 
   return (
     <aside className={s.rail} aria-label="计划日历">
       <div className={s.railScroll}>
         <div className={s.monthHead}>
           <h2 className={s.monthTitle}>
-            {y}年{m}月
+            {formatMonth(month)}
           </h2>
           <IconButton label="上个月" size="sm" onClick={() => onMonth(shiftMonth(month, -1))}>
             <ChevronLeft />
@@ -445,11 +533,11 @@ function PlanRail({
             <span key={w}>{w}</span>
           ))}
         </div>
-        <div className={s.grid} role="grid" aria-label={`${y}年${m}月`}>
+        <div className={s.grid} role="grid" aria-label={formatMonth(month)}>
           {grid.map(c => {
             const plan = planByDay.get(c.day)
-            const st = plan ? statsOf(plan.content) : null
-            const hasText = Boolean(plan?.content.trim())
+            const st = taskByDay.get(c.day)
+            const hasText = Boolean(plan?.content.trim()) || Boolean(st?.total)
             return (
               <button
                 key={c.day}
@@ -496,21 +584,23 @@ function PlanRail({
             />
           ) : (
             <ul className={s.days}>
-              {inMonth.map(p => {
-                const st = statsOf(p.content)
-                const [, mm, dd] = p.date.split('-').map(Number)
-                const dt = new Date(Date.parse(`${p.date}T00:00:00`))
+              {inMonth.map(date => {
+                const st = taskByDay.get(date)
+                const plan = planByDay.get(date)
+                const [, mm, dd] = date.split('-').map(Number)
+                const dt = fromLocalDay(date)
                 return (
-                  <li key={p.date}>
-                    <button type="button" className={s.day} aria-current={p.date === day || undefined} onClick={() => onPick(p.date)}>
+                  <li key={date}>
+                    <button type="button" className={s.day} aria-current={date === day || undefined} onClick={() => onPick(date)}>
                       <span className={s.dayDate}>
                         <b>
                           {mm}/{dd}
                         </b>
-                        <span>{p.date === today ? '今天' : `周${'日一二三四五六'[dt.getDay()]}`}</span>
+                        <span>{date === today ? '今天' : `周${'日一二三四五六'[dt.getDay()]}`}</span>
                       </span>
-                      <span className={s.dayPreview}>{previewOf(p.content) || '空白计划'}</span>
-                      {st.total > 0 && (
+                      <span className={s.dayPreview}>{previewOf(plan?.content || '')
+                        || st?.tasks[0]?.title || '空白计划'}</span>
+                      {st && st.total > 0 && (
                         <span className={s.dayCount} data-done={st.done === st.total || undefined}>
                           {st.done}/{st.total}
                         </span>

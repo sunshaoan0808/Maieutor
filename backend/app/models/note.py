@@ -8,7 +8,7 @@ from app.database import Base
 class Note(Base):
     """笔记表"""
     __tablename__ = "notes"
-    
+
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, comment="所属用户")
     material_id = Column(Integer, ForeignKey("materials.id"), comment="关联资料")
@@ -30,7 +30,7 @@ class Note(Base):
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
     sync_version = Column(Integer, nullable=False, server_default=text("1"), default=1, comment="离线同步版本")
-    
+
     __table_args__ = (
         Index(
             "uq_notes_source_identity",

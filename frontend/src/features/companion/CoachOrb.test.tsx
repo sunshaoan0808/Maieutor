@@ -13,7 +13,7 @@ import { useCompanion } from './companionStore'
 const coach = vi.hoisted(() => ({
   startCoachNudgeAction: vi.fn(), recordCoachNudgeFeedback: vi.fn(), markCoachNudgeShown: vi.fn(),
 }))
-const notes = vi.hoisted(() => ({ getNotificationUnreadCount: vi.fn(), listNotifications: vi.fn() }))
+const notes = vi.hoisted(() => ({ getNotificationUnreadCount: vi.fn(), listNotifications: vi.fn(), markNotificationRead: vi.fn() }))
 const auth = vi.hoisted(() => ({ user: { id: 7, created_at: '2026-01-01 08:00:00' } as { id: number; created_at: string } | null }))
 vi.mock('../../services/coachApi', () => coach)
 vi.mock('../../services/notificationApi', () => notes)
@@ -66,6 +66,7 @@ beforeEach(() => {
   useShell.setState({ immersive: false })
   useCompanion.setState({ enabled: true, open: false, speech: null, queue: [], context: null, userId: null, said: [], position: { side: 'right', y: 1 } })
   feed = []
+  notes.markNotificationRead.mockReset().mockResolvedValue({ ok: true, unread_count: 0 })
   notes.getNotificationUnreadCount.mockImplementation(async () => feed.filter(n => !n.read).length)
   notes.listNotifications.mockImplementation(async () => ({ items: feed, has_more: false, unread_count: feed.length }))
   Object.values(coach).forEach(fn => fn.mockReset())
@@ -139,11 +140,11 @@ it('keeps a new account’s first week quiet even for important nudges', async (
 it('queues back-to-back important nudges instead of overwriting the current bubble', async () => {
   await render()
   await act(async () => {
-    useCompanion.getState().say({ nudgeId: 'cn_a', title: '第一条', body: '', route: null, actionLabel: null })
-    useCompanion.getState().say({ nudgeId: 'cn_b', title: '第二条', body: '', route: null, actionLabel: null })
+    useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_a', title: '第一条', body: '', route: null, actionLabel: null })
+    useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_b', title: '第二条', body: '', route: null, actionLabel: null })
   })
   expect(host.querySelector('[role="status"]')?.textContent).toContain('第一条')
-  expect(useCompanion.getState().queue.map(item => item.nudgeId)).toEqual(['cn_b'])
+  expect(useCompanion.getState().queue).toMatchObject([{ nudgeId: 'cn_b' }])
   await click(host.querySelector<HTMLButtonElement>('[role="status"] button[aria-label="收起"]')!)
   expect(host.querySelector('[role="status"]')?.textContent).toContain('第二条')
   expect(useCompanion.getState().queue).toEqual([])
@@ -153,8 +154,8 @@ it('queues back-to-back important nudges instead of overwriting the current bubb
 it('holds queued nudges while quick chat is open and resumes them when chat closes', async () => {
   await render()
   await act(async () => {
-    useCompanion.getState().say({ nudgeId: 'cn_chat_a', title: '当前提醒', body: '', route: null, actionLabel: null })
-    useCompanion.getState().say({ nudgeId: 'cn_chat_b', title: '排队提醒', body: '', route: null, actionLabel: null })
+    useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_chat_a', title: '当前提醒', body: '', route: null, actionLabel: null })
+    useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_chat_b', title: '排队提醒', body: '', route: null, actionLabel: null })
   })
   await click(button('问问教练'))
   expect(host.querySelector('[role="dialog"]')?.textContent).toContain('当前提醒')
@@ -166,7 +167,7 @@ it('holds queued nudges while quick chat is open and resumes them when chat clos
 it('keeps a speech bubble inside a narrow viewport', async () => {
   Object.assign(window, { innerWidth: 390, innerHeight: 844 })
   await render()
-  await act(async () => useCompanion.getState().say({ nudgeId: 'cn_mobile', title: '手机提醒', body: '不会跑出屏幕', route: null, actionLabel: null }))
+  await act(async () => useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_mobile', title: '手机提醒', body: '不会跑出屏幕', route: null, actionLabel: null }))
   const bubble = host.querySelector<HTMLElement>('[role="status"]')!
   expect(bubble.style.left).toBe('16px')
   expect(bubble.style.right).toBe('16px')
@@ -185,7 +186,7 @@ it('syncs orb position when another tab moves it', async () => {
 it('starts the suggested action from the bubble, carrying the attempt into the page', async () => {
   coach.startCoachNudgeAction.mockResolvedValue({ nudge: { id: 'cn_1', route: '/review' }, attempt: { id: 'att_9' } })
   await render()
-  await act(async () => { useCompanion.getState().say({ nudgeId: 'cn_1', title: '先复习三张卡', body: '', route: '/review', actionLabel: '开始复习' }) })
+  await act(async () => { useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_1', title: '先复习三张卡', body: '', route: '/review', actionLabel: '开始复习' }) })
   expect(orb()?.dataset.state).toBe('speaking')
   await click(button('开始复习'))
   expect(coach.startCoachNudgeAction).toHaveBeenCalledWith('cn_1')
@@ -195,19 +196,49 @@ it('starts the suggested action from the bubble, carrying the attempt into the p
 
 it('records 稍后 / 太打扰 as feedback on the nudge', async () => {
   await render()
-  await act(async () => { useCompanion.getState().say({ nudgeId: 'cn_2', title: 'A', body: '', route: null, actionLabel: null }) })
+  await act(async () => { useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_2', title: 'A', body: '', route: null, actionLabel: null }) })
   await click(button('太打扰'))
   expect(coach.recordCoachNudgeFeedback).toHaveBeenCalledWith('cn_2', { outcome: 'too_disruptive' })
-  await act(async () => { useCompanion.getState().say({ nudgeId: 'cn_3', title: 'B', body: '', route: null, actionLabel: null }) })
+  await act(async () => { useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_3', title: 'B', body: '', route: null, actionLabel: null }) })
   await click(button('稍后'))
   expect(coach.recordCoachNudgeFeedback).toHaveBeenCalledWith('cn_3', { outcome: 'later' })
 })
 
 it('opens the chat about the nudge when asked', async () => {
   await render()
-  await act(async () => { useCompanion.getState().say({ nudgeId: 'cn_4', title: '补一补「链式法则」', body: '', route: null, actionLabel: null }) })
+  await act(async () => { useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_4', title: '补一补「链式法则」', body: '', route: null, actionLabel: null }) })
   await click(button('问问教练'))
   expect(host.querySelector('[role="dialog"]')?.textContent).toContain('补一补「链式法则」')
+})
+
+it('opens the review route and reads the real notification without calling a coach nudge', async () => {
+  await render()
+  await act(async () => useCompanion.getState().say({
+    kind: 'review', notificationId: 42, expiresAt: Date.now() + 10_000,
+    title: '还有两项复习', body: '', route: '/review', actionLabel: '去复习',
+  }, 7))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('还有两项复习')
+  await click(button('去复习'))
+  expect(location()).toBe('/review')
+  expect(notes.markNotificationRead).toHaveBeenCalledWith(42, expect.objectContaining({ userId: 7 }))
+  expect(coach.startCoachNudgeAction).not.toHaveBeenCalled()
+  expect(coach.markCoachNudgeShown).not.toHaveBeenCalled()
+})
+
+it('does not spend the reading time or mark a nudge shown while the window is hidden', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  feed = [coachItem()]
+  await render()
+  vi.useFakeTimers()
+  try {
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    expect(host.querySelector('[role="status"]')).toBeNull()
+    expect(coach.markCoachNudgeShown).not.toHaveBeenCalled()
+    visibility.mockReturnValue('visible')
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('该复习「极限」了')
+    expect(coach.markCoachNudgeShown).toHaveBeenCalledTimes(1)
+  } finally { vi.useRealTimers() }
 })
 
 it('can be dragged to the other side, remembers it, and a drag is not a click', async () => {

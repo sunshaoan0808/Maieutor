@@ -1,4 +1,5 @@
 """AI 记忆管理路由"""
+from app.utils.utc import to_utc_iso, utc_now_db
 import json
 from datetime import datetime
 
@@ -79,7 +80,7 @@ def _memory_response(memory: UserMemory) -> dict:
         "status": memory.status,
         "review_status": memory.review_status,
         "is_locked": memory.is_locked,
-        "expires_at": memory.expires_at.isoformat() if memory.expires_at else None,
+        "expires_at": to_utc_iso(memory.expires_at) if memory.expires_at else None,
     }
 
 
@@ -189,8 +190,11 @@ async def get_memories(
                 "source_type": getattr(memory, "source_type", None),
                 "source_id": getattr(memory, "source_id", None),
                 "evidence": _safe_json_loads(getattr(memory, "evidence", None), []),
-                "expires_at": memory.expires_at.isoformat() if getattr(memory, "expires_at", None) else None,
+                "expires_at": to_utc_iso(memory.expires_at) if getattr(memory, "expires_at", None) else None,
                 "review_status": getattr(memory, "review_status", "confirmed") or "confirmed",
+                "confirmed_by": getattr(memory, "confirmed_by", None),
+                "memory_kind": getattr(memory, "memory_kind", None),
+                "importance": getattr(memory, "importance", None),
                 "fact_key": declaration.fact_key if declaration else memory.memory_key,
                 "conflicts_with_id": declaration.conflicts_with_id if declaration else None,
                 "resolution_reason": declaration.resolution_reason if declaration else None,
@@ -274,7 +278,7 @@ async def create_memory(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    now = datetime.now()
+    now = utc_now_db()
     # Upsert by key
     result = await db.execute(
         select(UserMemory)
@@ -318,6 +322,29 @@ async def create_memory(
     await db.refresh(row)
     return _memory_response(row)
 
+
+
+@router.post('/memories/{memory_id}/undo-auto')
+async def undo_auto_memory(memory_id: int, db: AsyncSession = Depends(get_db),
+                           current_user: User = Depends(get_current_user)):
+    """User rejection permanently takes precedence over future model digests."""
+    row = await db.scalar(select(UserMemory).where(
+        UserMemory.id == memory_id, UserMemory.user_id == current_user.id))
+    if row is None:
+        raise HTTPException(404, '记忆不存在')
+    if row.confirmed_by != 'auto':
+        raise HTTPException(409, '此记忆不是自动记住的内容')
+    row.status = 'ignored'
+    row.review_status = 'ignored'
+    row.last_seen_at = utc_now_db()
+    await db.flush()
+    await sync_memory_declaration_review_status(
+        db, user_id=current_user.id, memory_id=memory_id, review_status='ignored',
+        resolution_reason='user_undo_auto_memory')
+    await invalidate_derived_memory_profiles(db, user_id=current_user.id,
+                                              memory_ids={memory_id})
+    await db.commit()
+    return {'id': memory_id, 'status': 'ignored'}
 
 
 @router.put("/memories/{memory_id}")
@@ -367,7 +394,7 @@ async def update_memory(
         row.source_id = None
         row.evidence = None
         row.status = "active"
-    now = datetime.now()
+    now = utc_now_db()
     row.last_seen_at = now
 
     await db.flush()
@@ -450,3 +477,28 @@ async def delete_memory(
     await delete_memory_declarations(db, user_id=current_user.id, memory_id=memory_id)
     await db.delete(row)
     return {"ok": True}
+
+
+@router.post('/memories/{memory_id}/restore-auto')
+async def restore_sleep_memory(memory_id: int, db: AsyncSession = Depends(get_db),
+                               current_user: User = Depends(get_current_user)):
+    """Restore an explicitly undone sleep memory; never restore unrelated rows."""
+    row = await db.scalar(select(UserMemory).where(
+        UserMemory.id == memory_id, UserMemory.user_id == current_user.id))
+    if not row:
+        raise HTTPException(404, '记忆不存在')
+    if row.source_type != 'sleep_consolidation' or row.confirmed_by != 'auto' or row.review_status != 'ignored':
+        raise HTTPException(409, '只能恢复撤销的睡眠整理记忆')
+    from datetime import timedelta
+    from app.utils.utc import utc_now_db
+    now = utc_now_db()
+    if not row.last_seen_at or now - row.last_seen_at > timedelta(minutes=5):
+        raise HTTPException(409, '恢复窗口已过期')
+    row.status, row.review_status = 'active', 'confirmed'
+    row.last_seen_at = now
+    await db.flush()
+    await sync_memory_declaration_review_status(
+        db, user_id=current_user.id, memory_id=memory_id,
+        review_status='confirmed', resolution_reason='user_restore_sleep_memory')
+    await db.commit()
+    return {'id': memory_id, 'status': 'active'}

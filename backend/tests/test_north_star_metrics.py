@@ -263,8 +263,8 @@ class NorthStarMetricsTests(unittest.IsolatedAsyncioTestCase):
                 session, user_id, days=7, time_zone="Asia/Shanghai", now=utc_now
             )
 
-        self.assertEqual(utc_report["period"]["end_at"], "2026-08-09T23:30:00")
-        self.assertEqual(shanghai_report["period"]["end_at"], "2026-08-10T07:30:00")
+        self.assertEqual(utc_report["period"]["end_at"], "2026-08-09T23:30:00+00:00")
+        self.assertEqual(shanghai_report["period"]["end_at"], "2026-08-10T07:30:00+08:00")
         self.assertEqual(utc_report["metrics"]["weekly_effective_study_sessions"]["value"], 0)
         self.assertEqual(shanghai_report["metrics"]["weekly_effective_study_sessions"]["value"], 1)
 

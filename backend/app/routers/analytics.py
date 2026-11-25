@@ -1,5 +1,7 @@
 """数据分析路由 — 学习趋势、时段效率相关性、目标完成预测"""
 from __future__ import annotations
+from app.services.user_today import user_today
+from app.utils.utc import utc_now_db, utc_today
 
 from datetime import datetime, timedelta, date
 from typing import Optional, List
@@ -10,9 +12,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from scipy import stats as sp_stats
 from sqlalchemy import select, func, and_, case
+from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
+from app.i18n import t as tr, user_locale
+from app.services.study_export_formatter import build_export_tables, SHEET_NAMES
 from app.database import get_db
 from app.models.goal import Goal, Task
 from app.models.pomodoro import Pomodoro
@@ -191,16 +196,17 @@ async def get_time_slot_efficiency(
 ):
     """Activity distribution only: completion is not learning efficiency."""
     report = await get_behavior_evidence(db, current_user.id, days=days)
+    locale = await user_locale(db,int(current_user.id))
     slots = []
     for name, (_, _, label) in _SLOT_RANGES.items():
         records = [r for r in report.records if r.included and r.local_hour is not None and _hour_to_slot(r.local_hour) == name]
         values = summarize_focus(records)
-        slots.append(SlotEfficiency(slot=name,slot_label=label,pomodoro_count=values['finished_count'],
+        slots.append(SlotEfficiency(slot=name,slot_label=tr(label,locale),pomodoro_count=values['finished_count'],
             completed_count=values['completed_count'], avg_duration=values['mean_actual_minutes'],
             completion_rate=values['completion_rate']*100 if values['completion_rate'] is not None else None,
             early_done_count=values['early_done_count'],efficiency_score=None))
     return EfficiencyResponse(slots=slots,correlation={'method':'not_estimated','coefficient':None,'p_value':None},
-        best_slot=None,insight='这里只展示各时段的记录分布和完成情况，尚不能判断学习效率或最适合你的时段。')
+        best_slot=None,insight=tr('这里只展示各时段的记录分布和完成情况，尚不能判断学习效率或最适合你的时段。',locale))
 
 
 # ════════════════════════════════════════════
@@ -227,6 +233,8 @@ async def predict_goal_completion(
         return []
 
     predictions: List[PredictionResponse] = []
+    locale = await user_locale(db,int(current_user.id))
+    today = await user_today(db, int(current_user.id))
 
     for goal in goals:
         # 查询该目标下所有任务
@@ -247,7 +255,7 @@ async def predict_goal_completion(
                 predicted_days_remaining=None,
                 confidence=None,
                 on_track=False,
-                insight="该目标尚未创建任务，无法预测。",
+                insight=tr("该目标尚未创建任务，无法预测。",locale),
             ))
             continue
 
@@ -267,7 +275,7 @@ async def predict_goal_completion(
                 predicted_days_remaining=0,
                 confidence=1.0,
                 on_track=True,
-                insight="目标已完成！",
+                insight=tr("目标已完成！",locale),
             ))
             continue
 
@@ -279,11 +287,11 @@ async def predict_goal_completion(
         if len(completed_with_time) < 2:
             # 数据不足，用简单速率估算
             if completed_count > 0 and goal.plan_start_date:
-                days_elapsed = (date.today() - goal.plan_start_date).days or 1
+                days_elapsed = (today - goal.plan_start_date).days or 1
                 rate = completed_count / days_elapsed  # 每天完成任务数
                 remaining = total_tasks - completed_count
                 est_days = int(remaining / rate) if rate > 0 else None
-                est_date = (date.today() + timedelta(days=est_days)).isoformat() if est_days else None
+                est_date = (today + timedelta(days=est_days)).isoformat() if est_days else None
                 on_track = (
                     goal.deadline is not None
                     and est_date is not None
@@ -299,7 +307,7 @@ async def predict_goal_completion(
                     predicted_days_remaining=est_days,
                     confidence=0.3,
                     on_track=on_track,
-                    insight=f"数据较少，粗略估计还需 {est_days} 天完成。" if est_days else "无法估计完成时间。",
+                    insight=tr("数据较少，粗略估计还需 {days} 天完成。",locale,days=est_days) if est_days else tr("无法估计完成时间。",locale),
                 ))
             else:
                 predictions.append(PredictionResponse(
@@ -312,7 +320,7 @@ async def predict_goal_completion(
                     predicted_days_remaining=None,
                     confidence=None,
                     on_track=False,
-                    insight="完成数据不足（至少需要 2 个已完成任务），暂无法预测。",
+                    insight=tr("完成数据不足（至少需要 2 个已完成任务），暂无法预测。",locale),
                 ))
             continue
 
@@ -342,11 +350,11 @@ async def predict_goal_completion(
                 total_tasks=total_tasks,
                 completed_tasks=completed_count,
                 progress_rate=progress_rate,
-                predicted_completion_date=(date.today() + timedelta(days=est_days)).isoformat() if est_days else None,
+                predicted_completion_date=(today + timedelta(days=est_days)).isoformat() if est_days else None,
                 predicted_days_remaining=est_days,
                 confidence=0.4,
                 on_track=True,
-                insight=f"任务集中完成，预计还需 {est_days} 天。" if est_days else "无法预测。",
+                insight=tr("任务集中完成，预计还需 {days} 天。",locale,days=est_days) if est_days else tr("无法预测。",locale),
             ))
             continue
 
@@ -373,7 +381,7 @@ async def predict_goal_completion(
                 predicted_days_remaining=None,
                 confidence=confidence,
                 on_track=False,
-                insight="完成速度趋于停滞，建议调整学习计划。",
+                insight=tr("完成速度趋于停滞，建议调整学习计划。",locale),
             ))
             continue
 
@@ -381,7 +389,7 @@ async def predict_goal_completion(
         target_day = (total_tasks - intercept) / slope
         days_from_base = max(0, int(target_day))
         predicted_date = base_date + timedelta(days=days_from_base)
-        days_remaining = (predicted_date - date.today()).days
+        days_remaining = (predicted_date - today).days
         days_remaining = max(0, days_remaining)
 
         on_track = goal.deadline is not None and predicted_date <= goal.deadline
@@ -389,12 +397,12 @@ async def predict_goal_completion(
         if goal.deadline:
             deadline_str = goal.deadline.isoformat()
             if on_track:
-                insight = f"按当前进度，预计 {predicted_date.isoformat()} 完成，在截止日期（{deadline_str}）之前。"
+                insight = tr("按当前进度，预计 {date} 完成，在截止日期（{deadline}）之前。",locale,date=predicted_date.isoformat(),deadline=deadline_str)
             else:
                 overdue_days = (predicted_date - goal.deadline).days
-                insight = f"按当前进度，预计 {predicted_date.isoformat()} 完成，将超出截止日期 {overdue_days} 天，建议加快进度。"
+                insight = tr("按当前进度，预计 {date} 完成，将超出截止日期 {days} 天，建议加快进度。",locale,date=predicted_date.isoformat(),days=overdue_days)
         else:
-            insight = f"按当前进度，预计 {predicted_date.isoformat()} 完成（还需约 {days_remaining} 天）。"
+            insight = tr("按当前进度，预计 {date} 完成（还需约 {days} 天）。",locale,date=predicted_date.isoformat(),days=days_remaining)
 
         predictions.append(PredictionResponse(
             goal_id=goal.id,
@@ -441,8 +449,9 @@ async def get_review_forecast(
     基于 SM-2 复习计划表，预测未来 N 天每天需要复习的任务数量。
     同时统计已逾期未复习的任务。
     """
-    now = datetime.now()
-    today = now.date()
+    now = utc_now_db()
+    locale = await user_locale(db,int(current_user.id))
+    today = await user_today(db, int(current_user.id), now=now)
     end_date = today + timedelta(days=days)
 
     # 查询所有 pending 的复习任务
@@ -496,13 +505,13 @@ async def get_review_forecast(
 
     # 生成洞察
     if total_due == 0 and overdue_count == 0:
-        insight = f"未来 {days} 天没有待复习任务，保持学习节奏！"
+        insight = tr("未来 {days} 天没有待复习任务，保持学习节奏！",locale,days=days)
     elif overdue_count > 0:
-        insight = f"有 {overdue_count} 个逾期任务需要尽快复习，未来 {days} 天共 {total_due} 个复习任务。"
+        insight = tr("有 {overdue} 个逾期任务需要尽快复习，未来 {days} 天共 {due} 个复习任务。",locale,overdue=overdue_count,days=days,due=total_due)
     else:
         avg = total_due / days
         peak_day = max(forecast_days_list, key=lambda d: d.total)
-        insight = f"未来 {days} 天共 {total_due} 个复习任务，日均 {avg:.1f} 个，{peak_day.date} 最多（{peak_day.total} 个）。"
+        insight = tr("未来 {days} 天共 {due} 个复习任务，日均 {avg} 个，{date} 最多（{peak} 个）。",locale,days=days,due=total_due,avg=f"{avg:.1f}",date=peak_day.date,peak=peak_day.total)
 
     return ReviewForecastResponse(
         forecast_days=days,
@@ -535,8 +544,8 @@ async def export_study_report(
     import io
 
     # 复用 trend 的时间段解析逻辑
-    now = datetime.now()
-    end_date = now.date()
+    now = utc_now_db()
+    end_date = await user_today(db, int(current_user.id), now=now)
 
     if period == "custom":
         if not start or not end:
@@ -564,66 +573,23 @@ async def export_study_report(
     )
     pomodoros = result.scalars().all()
 
-    # 构建 DataFrame
-    if pomodoros:
-        records = []
-        for p in pomodoros:
-            ts = p.started_at or p.created_at
-            records.append({
-                "日期": ts.date().isoformat() if ts else "",
-                "开始时间": ts.strftime("%H:%M") if ts else "",
-                "时长(分钟)": float(p.duration) if p.duration else 0.0,
-                "是否完成": "是" if p.completed else "否",
-                "停止原因": {"early_done": "提前完成", "interrupted": "临时中断", "distracted": "走神"}.get(p.stop_reason or "", "正常完成" if p.completed else ""),
-                "任务名称": p.task_name or "",
-            })
-        df = pd.DataFrame(records)
-    else:
-        df = pd.DataFrame(columns=["日期", "开始时间", "时长(分钟)", "是否完成", "停止原因", "任务名称"])
-
-    # 追加汇总行
-    if not df.empty:
-        summary_row = {
-            "日期": "汇总",
-            "开始时间": "",
-            "时长(分钟)": df["时长(分钟)"].sum(),
-            "是否完成": f'{(df["是否完成"] == "是").sum()}/{len(df)}',
-            "停止原因": "",
-            "任务名称": "",
-        }
-        df = pd.concat([df, pd.DataFrame([summary_row])], ignore_index=True)
-
     # 查询错题数据
     wq_result = await db.execute(
-        select(WrongQuestion).where(
+        select(WrongQuestion).options(selectinload(WrongQuestion.question)).where(
             WrongQuestion.user_id == current_user.id,
         )
     )
     wrong_questions = wq_result.scalars().all()
 
-    if wrong_questions:
-        wq_records = []
-        for wq in wrong_questions:
-            q = wq.question
-            wq_records.append({
-                "错题内容": q.content if q else "",
-                "知识点": wq.knowledge_point or "",
-                "错误次数": wq.wrong_count or 0,
-                "复习次数": wq.review_count or 0,
-                "回忆难度": {"easy": "很快做出来", "hard": "有点卡", "forgot": "完全想不起来"}.get(wq.recall_difficulty or "", "未评估"),
-                "掌握度": wq.mastery_score or 0.0,
-                "掌握状态": {"mastered": "已掌握", "partial": "部分掌握", "not_mastered": "未掌握"}.get(wq.mastery_status or "", "未掌握"),
-            })
-        wq_df = pd.DataFrame(wq_records)
-    else:
-        wq_df = pd.DataFrame(columns=["错题内容", "知识点", "错误次数", "复习次数", "回忆难度", "掌握度", "掌握状态"])
+    locale = await user_locale(db, int(current_user.id))
+    df, wq_df = build_export_tables(pomodoros, wrong_questions, locale)
 
     # 导出
     if format == "excel":
         buffer = io.BytesIO()
         with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-            df.to_excel(writer, sheet_name="番茄钟记录", index=False)
-            wq_df.to_excel(writer, sheet_name="错题分析", index=False)
+            df.to_excel(writer, sheet_name=SHEET_NAMES[locale][0], index=False)
+            wq_df.to_excel(writer, sheet_name=SHEET_NAMES[locale][1], index=False)
         buffer.seek(0)
         filename = f"study_report_{start_date}_{end_date}.xlsx"
         return StreamingResponse(
@@ -679,6 +645,7 @@ async def get_eda_report(
 ):
     """Reproducible descriptive report over the same canonical evidence as DI."""
     report = await get_behavior_evidence(db, current_user.id, days=days)
+    locale = await user_locale(db,int(current_user.id))
     records = [r for r in report.records if r.included]
     first, last = report.window['first_local_date'], report.window['last_local_date']
     def distribution(subset):
@@ -694,7 +661,7 @@ async def get_eda_report(
             'completion_rate':v['completion_rate'],'rolling7_minutes':None,'status':point['status'],
             'unknown_duration_count':point['unknown_duration_count']})
     hourly = [{'hour':hour, **distribution([r for r in records if r.local_hour == hour])} for hour in range(24)]
-    labels = ['周一','周二','周三','周四','周五','周六','周日']
+    labels = [tr(label,locale) for label in ['周一','周二','周三','周四','周五','周六','周日']]
     weekday = [{'weekday':i,'label':label, **distribution([r for r in records if date.fromisoformat(r.local_date).weekday()==i])} for i,label in enumerate(labels)]
     heat = [[hour, wd, distribution([r for r in records if r.local_hour==hour and date.fromisoformat(r.local_date).weekday()==wd])['minutes']]
             for wd in range(7) for hour in range(24)]
@@ -709,28 +676,28 @@ async def get_eda_report(
     reasons = {'completed':m['completed_count']-m['early_done_count'],'early_done':m['early_done_count'],
                'interrupted':m['interrupted_count']-m['distracted_count'],'distracted':m['distracted_count']}
     values = [measured_minutes(r) for r in records if measured_minutes(r) is not None]
-    buckets = [{'bucket':label,'count':sum(low <= v < high for v in values)} for label,low,high in
+    buckets = [{'bucket':tr(label,locale),'count':sum(low <= v < high for v in values)} for label,low,high in
                [('少于 20 分钟',0,20),('20–30 分钟',20,30),('30–45 分钟',30,45),('45 分钟以上',45,1441)]]
-    boundary = '描述性记录，不推断固定人格或学习效率'
+    boundary = tr('描述性记录，不推断固定人格或学习效率',locale)
     summary = {'total_minutes':m['actual_minutes'],
         'avg_daily_minutes':round(m['actual_minutes']/actual_days,1) if actual_days else None,
-        'average_basis':'仅实际时长已记录的日期；未记录日期未知',
+        'average_basis':tr('仅实际时长已记录的日期；未记录日期未知',locale),
         'pomodoro_count':m['finished_count'],'completion_rate':m['completion_rate']*100 if m['completion_rate'] is not None else None,
         'active_days':report.coverage['observed_days'],'total_tasks':len(tasks),'completed_tasks':completed,
         'pending_tasks':len(tasks)-completed,'peak_hour':m['most_recorded_hour'],
         'profile_type':boundary,'profile_confidence':None,'stop_reason_counts':reasons,
         'unknown_duration_count':m['unknown_actual_duration_count'],'coverage':report.coverage,
         'time_zone':report.time_zone,'quality_counts':report.quality_counts}
-    notes = [f"按 {report.time_zone} 的自然日归属结束记录。", '只累加明确记录的实际时长，缺失不是零。',
-             '同源记录不增加独立证据；记录分布不能推断效率、原因或长期特性。',
-             f"有 {m['unknown_actual_duration_count']} 条结束记录缺少可用实际时长。"]
+    notes = [tr("按 {zone} 的自然日归属结束记录。",locale,zone=report.time_zone), tr("只累加明确记录的实际时长，缺失不是零。",locale),
+             tr('同源记录不增加独立证据；记录分布不能推断效率、原因或长期特性。',locale),
+             tr('有 {n} 条结束记录缺少可用实际时长。',locale,n=m['unknown_actual_duration_count'])]
     charts = {'daily_trend':daily,'hourly_distribution':hourly,'weekday_distribution':weekday,
         'hour_week_heatmap':{'hours':list(range(24)),'weekdays':labels,'points':heat},
         'stop_reason_distribution':[{'reason':name,'key':key,'count':reasons[key]} for key,name in
-            [('completed','正常完成'),('early_done','提前完成'),('interrupted','临时中断'),('distracted','走神终止')]],
+            [('completed',tr('正常完成',locale)),('early_done',tr('提前完成',locale)),('interrupted',tr('临时中断',locale)),('distracted',tr('走神终止',locale))]],
         'duration_bucket_distribution':buckets,'completion_funnel':[]}
     return EDAReportResponse(period_days=days,start_date=first,end_date=last,summary=summary,daily_points=daily,
-        insights=[],recommendations=['如需探索适用条件和反例，可在学习画像中启用阶段性理解。'],
-        profile=EDAProfile(profile_type=boundary,confidence=None,best_study_window='暂不推断',evidence=notes),
-        chart_analysis=notes,charts=charts,markdown='\n'.join([f'# 学习记录报告（近 {days} 天）', boundary,
-            '实际记录分钟：'+str(m['actual_minutes'] if m['actual_minutes'] is not None else '未知'), *notes]))
+        insights=[],recommendations=[tr('如需探索适用条件和反例，可在学习画像中启用阶段性理解。',locale)],
+        profile=EDAProfile(profile_type=boundary,confidence=None,best_study_window=tr('暂不推断',locale),evidence=notes),
+        chart_analysis=notes,charts=charts,markdown='\n'.join([tr('# 学习记录报告（近 {days} 天）',locale,days=days), boundary,
+            tr('实际记录分钟：{n}',locale,n=m['actual_minutes'] if m['actual_minutes'] is not None else tr('未知',locale)), *notes]))

@@ -7,6 +7,7 @@
 - 降级纪律：本服务任何失败都不应阻塞 Coach / 激励主流程（调用方需捕获）。
 """
 from __future__ import annotations
+from app.utils.utc import utc_now_db
 
 from datetime import datetime, timedelta
 from typing import Any
@@ -37,7 +38,7 @@ async def recently_used_hashes(
     cooldown_days: int = QUOTE_COOLDOWN_DAYS,
 ) -> set[str]:
     """返回冷却期内已被引用的摘录指纹集合。"""
-    now = now or datetime.now()
+    now = now or utc_now_db()
     threshold = now - timedelta(days=max(1, int(cooldown_days)))
     result = await db.execute(
         select(NoteQuoteUsage.excerpt_hash).where(
@@ -116,7 +117,7 @@ def _when_phrase(noted_at: str | None) -> str:
         moment = datetime.fromisoformat(noted_at)
     except ValueError:
         return "之前"
-    if moment.year == datetime.now().year:
+    if moment.year == utc_now_db().year:
         return f"{moment.month}月{moment.day}日"
     return f"{moment.year}年{moment.month}月"
 
@@ -151,7 +152,7 @@ async def record_note_quote_usage(
             excerpt_preview=excerpt[:200],
             channel=(channel or "coach")[:40],
             nudge_id=nudge_id,
-            quoted_at=now or datetime.now(),
+            quoted_at=now or utc_now_db(),
         )
     )
     await db.flush()

@@ -1,0 +1,4 @@
+.selector { min-width: 0; }
+.title { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--mx-space-2, 0.5rem); }
+.description { display: grid; gap: 0.75rem; line-height: 1.6; overflow-wrap: anywhere; }
+.sample { color: var(--mx-text-2); font-size: var(--mx-type-small, 0.8125rem); }

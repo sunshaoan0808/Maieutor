@@ -19,8 +19,7 @@
   touch-action: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
-  animation: breathe 3.8s ease-in-out infinite;
-  transition: transform 160ms ease, box-shadow 160ms ease;
+  transition: box-shadow 160ms ease;
 }
 .orb:hover {
   box-shadow:
@@ -34,10 +33,9 @@
 }
 .orb[data-dragging] {
   cursor: grabbing;
-  animation: none;
   transition: none;
 }
-.orb[data-state='speaking'] {
+.orb[data-state='speaking'] .face {
   animation: hop 640ms cubic-bezier(0.3, 1.6, 0.5, 1) 1, breathe 3.8s ease-in-out 640ms infinite;
 }
 
@@ -50,7 +48,9 @@
   gap: 0.5rem;
   padding-bottom: 0.125rem;
   pointer-events: none;
+  animation: breathe 3.8s ease-in-out infinite;
 }
+.orb[data-dragging] .face { animation: none; }
 .eye {
   display: block;
   width: 0.4375rem;
@@ -173,6 +173,19 @@
   box-shadow: var(--mx-shadow-lg);
   animation: pop 200ms cubic-bezier(0.2, 1.2, 0.5, 1);
 }
+.nextAction {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--mx-border);
+  color: var(--mx-text-secondary);
+  font-size: 13px;
+}
+.nextAction > span { min-width: 0; overflow-wrap: anywhere; }
+
 .panelHead {
   display: flex;
   flex: none;
@@ -345,8 +358,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .orb,
-  .orb[data-state='speaking'],
+  .face,
+  .orb[data-state='speaking'] .face,
   .eye,
   .orb[data-state='thinking']::after,
   .bubble,

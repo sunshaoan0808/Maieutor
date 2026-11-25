@@ -17,7 +17,7 @@ from app.config import settings
 
 # Token exchange and revocation share the stricter login budget.
 _OAUTH_CREDENTIAL_PATHS = frozenset({"/api/oauth/token"})
-_AUTH_CREDENTIAL_PATHS = frozenset({"/api/auth/login", "/api/auth/register"})
+_AUTH_CREDENTIAL_PATHS = frozenset({"/api/auth/login", "/api/auth/register", "/api/auth/password-reset/check", "/api/auth/password-reset/confirm", "/api/auth/password-reset/request", "/api/auth/email/verify/confirm"})
 
 
 def _signed_session_user_id(request: Request) -> str | None:

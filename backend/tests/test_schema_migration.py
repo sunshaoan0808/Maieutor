@@ -517,7 +517,13 @@ def test_postgresql_offline_ddl_includes_the_required_foreign_keys():
         "postgresql+asyncpg://postgres:password@localhost:5432/mnemox_test",
     )
 
-    command.upgrade(config, "head", sql=True)
+    # Account normalization needs real rows and Python Unicode casefold.
+    # Keep the structural DDL checks, and assert later data migrations fail closed.
+    with pytest.raises(RuntimeError, match="requires an online migration connection"):
+        command.upgrade(config, "head", sql=True)
+    output.seek(0)
+    output.truncate()
+    command.upgrade(config, "20261013_48", sql=True)
 
     ddl = output.getvalue()
     assert "CREATE TABLE concepts" in ddl
@@ -1036,8 +1042,8 @@ def test_sqlite_lightweight_migration_backfills_legacy_mastery_idempotently(tmp_
                 await connection.run_sync(Base.metadata.create_all)
                 await connection.execute(
                     text(
-                        "INSERT INTO users (id, username, email, hashed_password) "
-                        "VALUES (1, 'local-user', 'local@example.test', 'hash')"
+                        "INSERT INTO users (id, username, username_key, email, hashed_password) "
+                        "VALUES (1, 'local-user', 'local-user', 'local@example.test', 'hash')"
                     )
                 )
                 await connection.execute(
@@ -1104,8 +1110,8 @@ def test_sqlite_lightweight_migration_restores_event_dedupe_index(tmp_path: Path
                 await connection.execute(text("DROP INDEX uq_learning_events_user_type_dedupe"))
                 await connection.execute(
                     text(
-                        "INSERT INTO users (id, username, email, hashed_password) "
-                        "VALUES (1, 'dedupe-user', 'dedupe@example.test', 'hash')"
+                        "INSERT INTO users (id, username, username_key, email, hashed_password) "
+                        "VALUES (1, 'dedupe-user', 'dedupe-user', 'dedupe@example.test', 'hash')"
                     )
                 )
                 for event_id in (1, 2):

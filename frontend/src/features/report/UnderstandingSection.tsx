@@ -13,7 +13,7 @@ import {
 import s from './understanding.module.css'
 
 const STATUS: Record<string, string> = { candidate: '待验证猜测', observing: '后续观察中', contested: '出现反例', needs_review: '待复查', withdrawn: '已撤回', superseded: '已替代' }
-const REVISION_REASON: Record<string, string> = { model_proposal: '提出待验证观察', evidence_reassessment: '新证据触发重评', user_correct: '你补充了纠正', user_ignore: '你暂停了观察', user_restore: '你恢复了观察', user_withdraw: '你撤回了判断', source_changed_or_deleted: '依据已变化或删除', replaced_by_new_proposal: '由新观察替代' }
+const REVISION_REASON: Record<string, string> = { model_proposal: '提出待验证观察', evidence_reassessment: '新依据触发重评', user_correct: '你补充了纠正', user_ignore: '你暂停了观察', user_restore: '你恢复了观察', user_withdraw: '你撤回了判断', source_changed_or_deleted: '依据已变化或删除', replaced_by_new_proposal: '由新观察替代' }
 const JOB_STATUS: Record<string, string> = { pending: '等待处理', running: '处理中', succeeded: '已完成', completed: '已完成', failed: '失败', cancelled: '已取消' }
 const JOB_ERRORS: Record<string, string> = {
   understanding_ai_configuration_required: '请在 AI 设置中配置 Coach 提供商和密钥，再重试',
@@ -85,7 +85,7 @@ export function UnderstandingSection() {
         {data.graph_projection && <p className={s.meta}>可抽取经历 {data.graph_projection.eligible} 条，已保存抽取 {data.graph_projection.saved} 条，待处理 {data.graph_projection.pending} 条。</p>}
         {data.daily_usage && <p className={s.meta}>今日用量（UTC {data.daily_usage.date_utc}）：{usageText(data.daily_usage)}。调用上限 {data.daily_usage.call_limit} 次。</p>}
         <div className={s.actions}>
-          <Button size="sm" disabled={busy} onClick={() => void run(refreshUnderstanding)}>更新证据并重评</Button>
+          <Button size="sm" disabled={busy} onClick={() => void run(refreshUnderstanding)}>更新依据并重评</Button>
           <Button size="sm" disabled={!data.preferences.analysis_enabled || busy || pending} onClick={() => void run(analyzeUnderstanding)}>提出新观察（使用 AI）</Button>
           <span className={s.meta}>可用经历：{data.evidence_count}</span>
         </div>

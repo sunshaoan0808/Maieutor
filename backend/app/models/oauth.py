@@ -5,7 +5,7 @@ from app.database import Base
 
 
 class OAuthGrant(Base):
-    """One approved connection between a Maieutor user and an MCP client such as ChatGPT."""
+    """One approved connection between a Mnemox user and an MCP client such as ChatGPT."""
 
     __tablename__ = "oauth_grants"
     __table_args__ = (

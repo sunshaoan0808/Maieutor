@@ -1,0 +1,91 @@
+.announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.indicator {
+  flex: none;
+  color: var(--mx-danger);
+  background: var(--mx-danger-soft);
+}
+
+.panel {
+  display: grid;
+  gap: 0.625rem;
+  min-width: 0;
+  color: var(--mx-text-2);
+  overflow-wrap: anywhere;
+}
+
+.panel h3,
+.panel h4,
+.panel p {
+  margin: 0;
+}
+
+.panel h3,
+.panel h4,
+.cause {
+  color: var(--mx-text);
+  font-weight: 600;
+}
+
+.panel h3 {
+  font-size: var(--mx-type-ui);
+}
+
+.panel p {
+  max-inline-size: 65ch;
+}
+
+.list {
+  display: grid;
+  min-width: 0;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.item {
+  display: grid;
+  min-width: 0;
+  gap: 0.375rem;
+  padding-block: 0.75rem;
+  border-block-start: 1px solid var(--mx-border);
+}
+
+.summary,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.625rem;
+}
+
+.actions {
+  margin-block-start: 0.25rem;
+}
+
+.progress {
+  font-size: var(--mx-type-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--mx-text-3);
+}
+
+.panel [role='alert'] {
+  color: var(--mx-danger);
+}
+
+@media (max-width: 540px) {
+  .panel {
+    font-size: var(--mx-type-read);
+  }
+
+  .actions button {
+    min-block-size: 2.5rem;
+  }
+}

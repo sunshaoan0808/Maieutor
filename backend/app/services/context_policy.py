@@ -48,6 +48,7 @@ class ContextRequest:
     material_ids: tuple[int, ...] = ()
     target_scope: dict[str, Any] = field(default_factory=dict)
     mode: str = "current"
+    conversation_id: int | None = None
 
     @classmethod
     def from_query(cls, query: str, *, now=None, time_zone="UTC", material_ids=(), target_scope=None):
@@ -111,15 +112,23 @@ class ContextRequest:
         return "unknown" if unknown else "matched"
 
 
-async def request_for_user(db, user_id, query, *, material_ids=(), target_scope=None, now=None):
+async def request_for_user(db, user_id, query, *, material_ids=(), target_scope=None, now=None,
+                           browser_time_zone=None):
     from app.services.behavior_evidence_service import resolve_analysis_time_zone
     time_zone, source = await resolve_analysis_time_zone(db, user_id)
+    if browser_time_zone:
+        from app.services.coach_time_service import normalize_coach_time_zone
+        try:
+            time_zone = normalize_coach_time_zone(browser_time_zone)
+            source = "browser"
+        except ValueError:
+            pass
     request = ContextRequest.from_query(query, time_zone=time_zone, material_ids=material_ids,
         target_scope=target_scope, now=now)
-    if source != "coach_preference" and request.mode == "current":
+    if source not in {"coach_preference", "browser"} and request.mode == "current":
         # UTC is a storage fallback, not evidence of the user's local clock.
         request = replace(request, target_scope=dict(target_scope or {}))
-    elif source != "coach_preference" and re.search(r"明天|\btomorrow\b", query, re.I) and not re.search(r"工作日|周末|(?:星期|周)[一二三四五六日天]|weekday|weekend", query, re.I):
+    elif source not in {"coach_preference", "browser"} and re.search(r"明天|\btomorrow\b", query, re.I) and not re.search(r"工作日|周末|(?:星期|周)[一二三四五六日天]|weekday|weekend", query, re.I):
         request = replace(request, target_scope={key: value for key, value in request.target_scope.items()
             if key not in {"weekday", "day_type"} or key in (target_scope or {})})
     return request

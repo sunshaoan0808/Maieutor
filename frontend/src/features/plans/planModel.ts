@@ -1,4 +1,5 @@
-import { localDay } from '../../lib/dates'
+import { dayDiff, formatMonthDay, formatWeekday, localDay } from '../../lib/dates'
+import { getLocale, tr } from '../../i18n'
 
 /*
  * Pure helpers for the daily plan documents: checklist parsing and toggling
@@ -139,18 +140,15 @@ export function monthRange(month: string): { start: string; end: string } {
   return { start: grid[0].day, end: grid[grid.length - 1].day }
 }
 
-const WEEKDAY = ['日', '一', '二', '三', '四', '五', '六']
 
 /** "今天 · 9月25日 周五", "明天 · …", "9月27日 周日" */
 export function dayTitle(day: string, today: string = localDay()): { primary: string; secondary: string } {
-  const [y, m, d] = day.split('-').map(Number)
-  const date = new Date(y, m - 1, d)
-  const base = `${m}月${d}日`
-  const week = `周${WEEKDAY[date.getDay()]}`
-  const t = Date.parse(`${today}T00:00:00`)
-  const diff = Math.round((date.getTime() - t) / 86_400_000)
-  const rel = diff === 0 ? '今天' : diff === 1 ? '明天' : diff === -1 ? '昨天' : null
-  return rel ? { primary: rel, secondary: `${base} ${week}` } : { primary: base, secondary: `${y}年 · ${week}` }
+  const year = day.slice(0, 4)
+  const base = formatMonthDay(day)
+  const week = formatWeekday(day, 'short')
+  const diff = dayDiff(day, today)
+  const rel = diff === 0 ? tr('今天') : diff === 1 ? tr('明天') : diff === -1 ? tr('昨天') : null
+  return rel ? { primary: rel, secondary: `${base} ${week}` } : { primary: base, secondary: `${year}${getLocale() === 'zh-CN' ? '年' : ''} · ${week}` }
 }
 
 export function isPlainDay(value: string | null | undefined): value is string {

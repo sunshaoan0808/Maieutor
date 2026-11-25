@@ -1,7 +1,7 @@
 -- 为 Goal 表添加学习计划相关字段
 -- 执行方式: psql -U your_user -d your_db -f add_goal_plan_fields.sql
 
-ALTER TABLE goals 
+ALTER TABLE goals
 ADD COLUMN IF NOT EXISTS plan_total_days INTEGER,
 ADD COLUMN IF NOT EXISTS plan_current_chapter_id INTEGER REFERENCES chapters(id),
 ADD COLUMN IF NOT EXISTS plan_study_days_per_week INTEGER,

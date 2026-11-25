@@ -24,6 +24,15 @@ export function captureApiSession(): ApiSessionScope {
 }
 
 export function setApiSessionUser(nextUserId: number | null): void {
+  if (userId !== null && nextUserId !== userId) {
+    try {
+      const prefix = `mnemox.question-answers:${userId}:`
+      for (let index = sessionStorage.length - 1; index >= 0; index--) {
+        const key = sessionStorage.key(index)
+        if (key?.startsWith(prefix)) sessionStorage.removeItem(key)
+      }
+    } catch { /* storage can be unavailable */ }
+  }
   controller.abort()
   controller = new AbortController()
   userId = nextUserId

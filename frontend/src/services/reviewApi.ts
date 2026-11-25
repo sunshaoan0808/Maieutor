@@ -12,10 +12,14 @@ export interface ReviewTaskItem {
   status?: string | null
   content: string
   chapter_title: string
-  mastery_status: 'not_mastered' | 'partial' | 'mastered'
+  mastery_status: 'not_mastered' | 'partial' | 'mastered' | null
   wrong_count: number
   review_count: number
   chapter_mastery_level?: number | null
+  mastery_status_before?: string | null
+  mastery_status_after?: string | null
+  progress_before?: import('./learningApi').ChapterProgressSnapshot | null
+  progress_after?: import('./learningApi').ChapterProgressSnapshot | null
   last_wrong_at?: string | null
   next_review_at?: string | null
 }
@@ -37,9 +41,10 @@ export async function completeReviewTask(
   taskId: number,
   quality: number,
   coachActionAttemptId?: string | null,
+  userAnswer?: string,
 ): Promise<ReviewTaskItem | null> {
   return submitReviewAttempt<ReviewTaskItem>(`/api/review/tasks/${taskId}/complete`,
-    { quality, coach_action_attempt_id: coachActionAttemptId ?? null })
+    { quality, coach_action_attempt_id: coachActionAttemptId ?? null, user_answer: userAnswer?.slice(0, 500) ?? null })
 }
 
 export async function deleteReviewTask(taskId: number): Promise<boolean> {

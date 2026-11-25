@@ -181,6 +181,21 @@ class AgentJobRecoveryWorker:
             if recovered:
                 await session.commit()
                 self._recovered_jobs += recovered
+        from app.services.memory_consolidation_service import schedule_consolidation_once
+        try:
+            scheduled = await schedule_consolidation_once(self._session_factory,
+                after_user_id=getattr(self, '_memory_consolidation_cursor', 0))
+            self._memory_consolidation_cursor = scheduled['cursor']
+        except Exception as exc:
+            logger.warning('Memory consolidation scheduling failed: %s', safe_exception_summary(exc))
+        # M6/M7: bounded, isolated no-model replay; never calls paid providers.
+        from app.services.coach_sleep_service import run_sleep_cycle
+        try:
+            sleep_status = await run_sleep_cycle(self._session_factory,
+                after_user_id=getattr(self, "_sleep_cursor", 0))
+            self._sleep_cursor = sleep_status["cursor"]
+        except Exception as exc:
+            logger.warning('Sleep journal cycle failed: %s', safe_exception_summary(exc))
         from app.services.understanding_runtime import run_understanding_once
         await run_understanding_once(self._session_factory)
         return recovered

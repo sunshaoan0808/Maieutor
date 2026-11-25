@@ -1,8 +1,135 @@
+import { modelFailureMessage } from './modelFailure'
 import type { WebSearchMode } from './aiSettingsApi'
-import { captureApiSession } from './sessionScope'
+import { captureApiSession, invalidateApiSession } from './sessionScope'
+import { apiFetch, isProviderUnauthorized } from './apiClient'
+import { localeTag, tr } from '../i18n'
+
+export interface ToolProcessEntry {
+  call_id: string
+  run_id?: string
+  event_id?: string
+  seq?: number
+  timestamp?: string
+  step_id?: string
+  tool: string
+  label?: string
+  preview?: string
+  status?: string
+  summary?: string
+  duration_ms?: number
+  sources?: WebSearchResult[]
+  round?: number
+}
+
+export interface AgentExecutionEvent {
+  type: 'run_started' | 'phase_started' | 'run_completed' | 'run_failed' | 'run_cancelled' | 'confirmation_required'
+  run_id: string
+  seq: number
+  event_id: string
+  timestamp: string
+  status?: string
+  phase?: string
+  draft_id?: number
+}
+
+export interface ExecutionSnapshot {
+  run_id: string
+  status: 'streaming' | 'completed' | 'interrupted'
+  stop_reason?: string | null
+  updated_at: string
+  steps: ToolProcessEntry[]
+  recovered_from: 'durable_receipts'
+  can_resume_model: false
+  can_continue_from_checkpoint?: boolean
+  continuation_requires_confirmation?: boolean
+  resume_strategy?: 'new_read_only_model_turn'
+  resumed_turn_id?: string | null
+  can_auto_reexecute_tools: false
+}
+
+export async function getExecutionSnapshot(turnId: string, conversationId: number): Promise<ExecutionSnapshot> {
+  return apiFetch<ExecutionSnapshot>(`/api/chat/executions/${encodeURIComponent(turnId)}?conversation_id=${conversationId}`)
+}
+
+export interface ExecutionEventJournal {
+  run_id: string
+  events: Array<{
+    run_id: string
+    seq: number
+    event_id: string
+    type: string
+    timestamp?: string
+    tool?: string
+    call_id?: string
+    status?: string
+    phase?: string
+    duration_ms?: number
+  }>
+  next_after_seq: number
+  has_more: boolean
+  replay_mode: 'durable_metadata_only'
+  can_replay_model_tokens: false
+  can_auto_reexecute_tools: false
+}
+
+export function getExecutionEventJournal(
+  turnId: string, conversationId: number, afterSeq = 0,
+): Promise<ExecutionEventJournal> {
+  return apiFetch<ExecutionEventJournal>(
+    `/api/chat/executions/${encodeURIComponent(turnId)}/events?conversation_id=${conversationId}&after_seq=${afterSeq}&limit=50`,
+  )
+}
+
+/** Explicit continuation starts a NEW read-only model turn and may be billable.
+ * Calling this never retries old write tools; the server enforces the allowlist.
+ */
+export async function continueExecutionFromCheckpoint(
+  sourceTurnId: string,
+  conversationId: number,
+  onChunk: (part: string) => void,
+  onDone: () => void,
+  onError: (message: string) => void,
+  onExecutionEvent?: (event: AgentExecutionEvent) => void,
+): Promise<void> {
+  const args: Parameters<typeof sendMessageStream> = ['', [], onChunk, onDone, onError]
+  args[8] = conversationId
+  args[28] = onExecutionEvent
+  args[29] = sourceTurnId
+  return sendMessageStream(...args)
+}
+
+export interface MemoryEvent {
+  id: number
+  memory_id: number
+  value: string
+  action: 'auto_remembered' | 'needs_confirmation'
+  status: string
+  review_status: string
+  confirmed_by?: string
+}
+
+export interface ChatActionDraft {
+  id: number
+  intent: 'create_note' | 'create_goal_tasks' | 'propose_study_plan' | 'add_daily_plan_items' | 'create_review_cards' | 'add_wrong_question'
+  conversation_id: number
+  message_id?: number
+  tool_call_id: string
+  payload: Record<string, unknown>
+  status: 'pending' | 'confirmed' | 'dismissed' | 'expired'
+  result?: Record<string, unknown>
+  created_at?: string
+}
 
 export interface ChatMessage {
-  status?: 'streaming' | 'interrupted' | 'completed'
+  id?: number
+  ui_blocks?: unknown
+  drafts?: ChatActionDraft[]
+  memory_events?: MemoryEvent[]
+  process?: ToolProcessEntry[]
+  execution?: import('../features/coach/executionRun').ExecutionRunState
+  stop_reason?: string
+  status?: 'streaming' | 'interrupted' | 'completed' | 'needs_ai'
+  failure?: string
   turn_id?: string
   role: 'user' | 'assistant'
   content: string
@@ -51,30 +178,12 @@ export interface WebSearchResult {
   merged_from_providers?: string[]
 }
 
-function enhanceChatErrorMessage(error: string) {
-  const text = (error || '').trim()
-  if (!text) return '网络错误，请检查后端是否启动'
-
-  const lower = text.toLowerCase()
-  if (
-    lower.includes('api key 不正确')
-    || lower.includes('没有权限')
-    || lower.includes('api key 未配置')
-    || lower.includes('ai_provider_not_configured')
-    || lower.includes('ai 提供商未配置')
-  ) {
-    return `${text} 请打开“AI 提供商设置”，检查当前供应商的 API Key、Base URL 和验证模型；联网搜索不会单独使用一个搜索 Key。`
-  }
-
-  return text
-}
-
 /**
  * 通过 SSE 流式发送消息，逐块回调 AI 回复内容
  */
 export async function sendMessageStream(
   message: string,
-  history: ChatMessage[],
+  _history: ChatMessage[],
   onChunk: (chunk: string) => void,
   onDone: () => void,
   onError: (error: string) => void,
@@ -95,14 +204,23 @@ export async function sendMessageStream(
   webSearchProviderName?: string,
   onWebSearchResults?: (results: WebSearchResult[]) => void,
   onWebSearchNotice?: (notice: string) => void,
+  onToolProcess?: (event: ToolProcessEntry & { type: string; reason?: string }) => void,
+  onDraftCreated?: (draft: ChatActionDraft) => void,
+  onMemoryCreated?: (memory: { id: number; status: string; value: string }) => void,
+  onStudySession?: (session: { id: number } | null) => void,
+  onTurnId?: (turnId: string) => void,
+  skillId?: string,
+  onExecutionEvent?: (event: AgentExecutionEvent) => void,
+  resumeSourceTurnId?: string,
 ): Promise<void> {
   const session = captureApiSession()
   try {
     const payload: any = {
       turn_id: crypto.randomUUID(),
       message,
-      history: history.map(m => ({ role: m.role, content: m.content })),
     }
+    if (!resumeSourceTurnId) onTurnId?.(payload.turn_id)
+    if (skillId) payload.skill_id = skillId
     if (materialIds && materialIds.length > 0) {
       payload.material_ids = materialIds
     }
@@ -133,13 +251,22 @@ export async function sendMessageStream(
         payload.web_search_provider_name = webSearchProviderName.trim()
       }
     }
-    const res = await fetch('/api/chat/send', {
+    const endpoint = resumeSourceTurnId
+      ? `/api/chat/executions/${encodeURIComponent(resumeSourceTurnId)}/resume`
+      : '/api/chat/send'
+    if (resumeSourceTurnId && !conversationId) throw new Error('恢复执行需要原始对话')
+    const requestBody = resumeSourceTurnId
+      ? { conversation_id: conversationId, confirm_new_model_call: true }
+      : payload
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'X-Mnemox-Locale': localeTag(),
+        'X-Mnemox-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone,
         ...(session.userId === null ? {} : { 'X-Mnemox-User-Id': String(session.userId) }),
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(requestBody),
       signal: signal ? AbortSignal.any([signal, session.signal]) : session.signal,
       credentials: 'same-origin',
     })
@@ -148,16 +275,30 @@ export async function sendMessageStream(
     if (!res.ok) {
       const err = await res.json().catch(() => null)
       session.assertActive()
-      const detail = err?.detail
-      const rawMessage =
-        typeof detail === 'string' ? detail : detail?.message || `请求失败 (${res.status})`
-      onError(enhanceChatErrorMessage(rawMessage))
+      const detail = err?.detail ?? err
+      if (res.status === 401 && !isProviderUnauthorized(detail)) {
+        onError(tr('登录状态已过期，请重新登录'))
+        if (session.userId !== null) invalidateApiSession()
+        return
+      }
+      if (detail?.code === 'SESSION_USER_MISMATCH') {
+        invalidateApiSession()
+        return
+      }
+      if (['ai_provider_not_configured', 'ai_not_configured'].includes(String(detail?.code).toLowerCase())
+          && detail?.upstream_status == null && (typeof detail?.message !== 'string'
+            || /未配置|配置自己的提供商|not configured/i.test(detail.message))) {
+        onError('__AI_NOT_CONFIGURED__')
+        return
+      }
+      const code = detail?.code === 'AI_PROVIDER_NOT_CONFIGURED' ? undefined : detail?.code
+      onError(modelFailureMessage(code, typeof detail === 'string' ? detail : detail?.message, detail?.upstream_status))
       return
     }
 
     const reader = res.body?.getReader()
     if (!reader) {
-      onError('浏览器不支持流式读取')
+      onError(tr('浏览器不支持流式读取'))
       return
     }
 
@@ -186,6 +327,10 @@ export async function sendMessageStream(
 
         try {
           const parsed = JSON.parse(data)
+          if (parsed.type === 'study_session') {
+            onStudySession?.(parsed.session ?? null)
+            continue
+          }
           if (parsed.type === 'materials_detected' && parsed.materials) {
             onMaterialsDetected?.(parsed.materials as DetectedMaterial[])
             continue
@@ -206,12 +351,37 @@ export async function sendMessageStream(
             onWebSearchResults?.((parsed.results || []) as WebSearchResult[])
             continue
           }
+          if (parsed.type === 'tool_fallback_notice' && parsed.message) {
+            onWebSearchNotice?.(String(parsed.message))
+            continue
+          }
+          if (parsed.type === 'memory_created' && parsed.memory) {
+            onMemoryCreated?.(parsed.memory)
+            continue
+          }
           if (parsed.type === 'web_search_notice' && parsed.message) {
             onWebSearchNotice?.(String(parsed.message))
             continue
           }
-          if (parsed.error) {
-            onError(enhanceChatErrorMessage(parsed.error))
+          if (parsed.type === 'draft_created' && parsed.draft) {
+            onDraftCreated?.(parsed.draft as ChatActionDraft)
+            continue
+          }
+          if (['run_started', 'phase_started', 'run_completed', 'run_failed', 'run_cancelled', 'confirmation_required'].includes(parsed.type)) {
+            onExecutionEvent?.(parsed as AgentExecutionEvent)
+            continue
+          }
+          if (['tool_call_started', 'tool_call_finished', 'tool_call_failed', 'loop_stopped', 'context_compacted'].includes(parsed.type)) {
+            onToolProcess?.(parsed)
+            continue
+          }
+          if (parsed.error || parsed.type === 'error') {
+            const detail = typeof parsed.error === 'object' ? parsed.error : parsed
+            const message = typeof parsed.error === 'string' ? parsed.error : detail?.message
+            const onErrorMessage = typeof message === 'string' && message.startsWith('AI 回复已生成，但消息保存失败。')
+              ? tr('AI 回复已生成，但消息保存失败。请重试，本次回复未确认持久化。')
+              : modelFailureMessage(detail?.code ?? parsed.code, message, detail?.upstream_status ?? parsed.upstream_status)
+            onError(onErrorMessage)
             return
           }
           if (parsed.content) {
@@ -223,13 +393,13 @@ export async function sendMessageStream(
       }
     }
 
-    onError('连接在回复完成前中断，请检查历史记录后重试')
+    onError(tr('连接在回复完成前中断，请检查历史记录后重试'))
   } catch (e: any) {
     if (session.signal.aborted) return
     if (e?.name === 'AbortError') {
-      onError('已停止生成，当前回复尚未完成')
+      onError(tr('已停止生成，当前回复尚未完成'))
       return
     }
-    onError(enhanceChatErrorMessage(e?.message || '网络错误，请检查后端是否启动'))
+    onError(modelFailureMessage(e instanceof TypeError ? 'network_error' : undefined, e?.message))
   }
 }

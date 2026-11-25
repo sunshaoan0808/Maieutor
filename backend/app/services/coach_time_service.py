@@ -30,6 +30,32 @@ def normalize_coach_time_zone(value: Any) -> str:
     return candidate
 
 
+def resolve_coach_time_zone(browser: Any = None, preference: Any = None) -> tuple[str, bool]:
+    """Browser header wins, then saved preference; UTC is an explicit fallback."""
+    for candidate in (browser, preference):
+        if not candidate:
+            continue
+        try:
+            return normalize_coach_time_zone(candidate), False
+        except ValueError:
+            continue
+    return DEFAULT_COACH_TIME_ZONE, True
+
+
+def current_time_line(time_zone: str, locale: str = "zh-CN", *,
+                      unknown_time_zone: bool = False, now: datetime | None = None) -> str:
+    """User-visible current wall time, with the fallback explicitly disclosed."""
+    zone = normalize_coach_time_zone(time_zone)
+    local = (now or datetime.now(ZoneInfo("UTC"))).astimezone(ZoneInfo(zone))
+    chinese_days = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+    english_days = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    if str(locale).lower().startswith("en"):
+        suffix = f"{zone}; user time zone unknown" if unknown_time_zone else zone
+        return f"Current time: {local:%Y-%m-%d} {english_days[local.weekday()]} {local:%H:%M} ({suffix})"
+    suffix = f"{zone}；用户时区未知" if unknown_time_zone else zone
+    return f"当前时间：{local:%Y-%m-%d} {chinese_days[local.weekday()]} {local:%H:%M}（{suffix}）"
+
+
 def parse_quiet_hour(value: Any) -> time | None:
     """Parse a strict ``HH:mm`` wall-clock value."""
 

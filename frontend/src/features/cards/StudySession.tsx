@@ -5,6 +5,8 @@ import { beginAnkiReview, reviewAnkiCard } from '../../services/ankiApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { CARD_GRADES, STATE_META, scheduleLabel, stateOf, tagsOf, type StudyCard } from './cardModel'
 import s from './cards.module.css'
+import { nextReviewLabel, reviewCounts, reviewSummary } from '../review/reviewFeedback'
+import { trf } from '../../i18n'
 
 /*
  * One card at a time. Space (or a click) turns the card over; 1–4 grade it.
@@ -14,13 +16,16 @@ import s from './cards.module.css'
 
 interface Result {
   quality: number
+  title: string
+  due?: string | null
 }
 
 export function StudySession({ queue, onExit, onReview }: { queue: StudyCard[]; onExit: (reviewed: number) => void; onReview?: (card: StudyCard, quality: number) => Promise<void> }) {
   const [index, setIndex] = useState(0)
   const [flipped, setFlipped] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [leaving, setLeaving] = useState(false)
+  const [feedback, setFeedback] = useState<Result | null>(null)
+  const leaving = false
   const [results, setResults] = useState<Result[]>([])
   const grading = useRef(false)
   const timer = useRef<number | undefined>(undefined)
@@ -40,26 +45,34 @@ export function StudySession({ queue, onExit, onReview }: { queue: StudyCard[]; 
     if (!onReview && typeof currentId === 'number') beginAnkiReview(currentId)
   }, [index, currentId, onReview])
 
+  const advance = () => {
+    if (!grading.current) return
+    window.clearTimeout(timer.current)
+    grading.current = false
+    setSaving(false)
+    setFeedback(null)
+    setFlipped(false)
+    setIndex(i => i + 1)
+  }
+
   const grade = async (quality: number) => {
     if (!current || grading.current) return
     grading.current = true
     setSaving(true)
     try {
+      let due: string | null | undefined
       if (onReview) await onReview(current, quality)
-      else if (typeof current.id !== 'number' || !await reviewAnkiCard(current.id, quality)) throw new Error('这次复习没有保存成功')
+      else {
+        if (typeof current.id !== 'number') throw new Error('这次复习没有保存成功')
+        const saved = await reviewAnkiCard(current.id, quality)
+        if (!saved) throw new Error('这次复习没有保存成功')
+        due = saved.due_at
+      }
       if (!mounted.current) return
-      setResults(r => [...r, { quality }])
-      setLeaving(true)
-      timer.current = window.setTimeout(
-        () => {
-          grading.current = false
-          setSaving(false)
-          setLeaving(false)
-          setFlipped(false)
-          setIndex(i => i + 1)
-        },
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280,
-      )
+      const result = { quality, title: current.front, due }
+      setResults(r => [...r, result])
+      setFeedback(result)
+      timer.current = window.setTimeout(advance, 1200)
     } catch (error) {
       grading.current = false
       if (mounted.current) {
@@ -72,6 +85,7 @@ export function StudySession({ queue, onExit, onReview }: { queue: StudyCard[]; 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (finished) return
+      if (feedback && CARD_GRADES.some(g => g.hotkey === e.key)) { e.preventDefault(); advance(); return }
       const t = e.target as HTMLElement
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable) return
       if (!flipped && (e.key === ' ' || e.key === 'Enter')) {
@@ -90,8 +104,7 @@ export function StudySession({ queue, onExit, onReview }: { queue: StudyCard[]; 
   })
 
   if (finished) {
-    const remembered = results.filter(r => r.quality >= 4).length
-    const again = results.filter(r => r.quality < 3).length
+    const { remembered, missed: again } = reviewCounts(results.map(r => r.quality))
     return (
       <div className={s.session}>
         <div className={s.done}>
@@ -100,11 +113,8 @@ export function StudySession({ queue, onExit, onReview }: { queue: StudyCard[]; 
             今日已毕
           </span>
           <h2 className={s.doneTitle}>这一轮做完了</h2>
-          <p className={s.doneBody}>
-            {again > 0
-              ? `有 ${again} 张忘了，它们会比别的卡更早回来。这不是退步，是间隔复习在帮你把薄弱的地方补牢。`
-              : '每一张都想起来了。间隔会按你的表现拉长，下次见面会更晚一些。'}
-          </p>
+          <p className={s.doneBody} data-feedback="result">{reviewSummary(results.map(r => r.quality))}</p>
+          <ul data-feedback="change">{results.map((r, i) => <li key={i}>{r.title.slice(0, 80)} · {r.quality}/5 · {nextReviewLabel(r.due)}</li>)}</ul>
           {onReview && <p className={s.doneBody}>复习结果已保存在本机。联网同步后会更新下次复习时间，等待同步的卡不会重复出题。</p>}
           <ul className={s.tally}>
             <li>
@@ -120,7 +130,7 @@ export function StudySession({ queue, onExit, onReview }: { queue: StudyCard[]; 
               忘了
             </li>
           </ul>
-          <Button variant="primary" onClick={() => onExit(results.length)}>
+          <Button data-feedback="next" variant="primary" onClick={() => onExit(results.length)}>
             回到卡组
           </Button>
         </div>
@@ -185,7 +195,7 @@ export function StudySession({ queue, onExit, onReview }: { queue: StudyCard[]; 
         </div>
       </div>
 
-      {flipped ? (
+      {feedback ? <div role="status"><p data-feedback="result">✓ 记下了</p><p data-feedback="change">{trf('记下了 · 下次：{0}', [nextReviewLabel(feedback.due)])}</p><Button data-feedback="next" onClick={advance}>继续</Button></div> : flipped ? (
         <div className={s.grades} role="group" aria-label="这张卡记得多少">
           {CARD_GRADES.map(g => (
             <button key={g.key} type="button" className={s.grade} data-g={g.key} disabled={saving || leaving} onClick={() => void grade(g.quality)}>

@@ -4,6 +4,7 @@ from sqlalchemy import select
 from app.models.concept import Concept
 from app.models.learner_model import UserConceptState
 from app.models.learning_event import LearningEvent
+from app.services.learning_handoff_service import read_handoff, resume_pointer
 from app.services.learning_snapshot_service import build_learning_snapshot
 from app.utils.utc import to_utc_iso
 
@@ -23,8 +24,11 @@ async def get_mcp_learning_state(db, user_id: int) -> dict:
     events = (await db.scalars(select(LearningEvent).where(
         LearningEvent.user_id == user_id,
     ).order_by(LearningEvent.timestamp.desc(), LearningEvent.id.desc()).limit(8))).all()
+    resume = await read_handoff(db, user_id)
+    if resume["handoff"]:
+        resume["handoff"] = resume_pointer(resume["handoff"])
     return {
-        "generated_at": snapshot["generated_at"], "time_zone": snapshot["time_zone"],
+        "teaching_resume": resume, "generated_at": snapshot["generated_at"], "time_zone": snapshot["time_zone"],
         "current_focus": focus,
         "recent_topics": [],  # No canonical topic list; do not invent a summary.
         "weak_concepts": [{"concept_id": concept.id, "name": concept.name,

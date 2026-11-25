@@ -5,12 +5,13 @@ factory for an AIProvider; the factory selects a protocol adapter using the
 stored api_protocol field.
 """
 
-from typing import Optional
+from typing import Callable, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import AIProvider
+from app.ai.model_profile import resolve_profile
 from app.ai.protocol_adapters import (
     ChatCompletionsAdapter,
     GeminiGenerateContentAdapter,
@@ -96,24 +97,24 @@ class AIProviderFactory:
         )
 
         if protocol == CHAT_COMPLETIONS:
-            return ChatCompletionsAdapter(
-                **common,
-                base_url=base_url or None,
-            )
-        if protocol == RESPONSES:
-            return ResponsesAdapter(
-                **common,
-                base_url=base_url or None,
-            )
-        if protocol == MESSAGES:
-            return MessagesAdapter(
-                **common,
-                base_url=base_url or None,
-            )
-        if protocol == GEMINI_GENERATE_CONTENT:
-            return GeminiGenerateContentAdapter(**common)
-
-        raise ValueError(f"不支持的 API 协议: {protocol}")
+            provider = ChatCompletionsAdapter(**common, base_url=base_url or None)
+        elif protocol == RESPONSES:
+            provider = ResponsesAdapter(**common, base_url=base_url or None)
+        elif protocol == MESSAGES:
+            provider = MessagesAdapter(**common, base_url=base_url or None)
+        elif protocol == GEMINI_GENERATE_CONTENT:
+            provider = GeminiGenerateContentAdapter(**common, base_url=base_url or None)
+        else:
+            raise ValueError(f"不支持的 API 协议: {protocol}")
+        provider.model_profile = resolve_profile(base_url, model, user={
+            'context_window': max_context_tokens,
+            'max_output': max_output_tokens,
+        })
+        from app.ai.codecs import ChatCompletionsCodec, ResponsesCodec, MessagesCodec
+        codec_map = {CHAT_COMPLETIONS: ChatCompletionsCodec,
+                     RESPONSES: ResponsesCodec, MESSAGES: MessagesCodec}
+        provider.codec = codec_map[protocol]() if protocol in codec_map else None
+        return provider
 
     @staticmethod
     async def create_provider(
@@ -122,6 +123,7 @@ class AIProviderFactory:
         scenario: Optional[str] = None,
         db: Optional[AsyncSession] = None,
         user_id: Optional[int] = None,
+        on_provider_selected: Callable[[str], None] | None = None,
     ) -> AIProvider:
         """Create the effective provider for one runtime request.
 
@@ -163,27 +165,100 @@ class AIProviderFactory:
                 row = result.scalar_one_or_none()
 
             if row:
+                if on_provider_selected is not None:
+                    on_provider_selected(row.provider_name)
                 if not row.enabled:
                     raise ValueError(f"{row.display_name or row.provider_name} 已禁用")
                 api_key = user_provider_key(row)
                 if not api_key:
                     raise ValueError(
-                        f"{row.display_name or row.provider_name} 请在 AI 设置中重新填写自己的 API Key"
+                        f"{row.display_name or row.provider_name} API Key 未配置；"
+                        "请在 AI 设置中重新填写并保存自己的 API Key"
                     )
                 from app.utils.outbound_url import validate_ai_provider_url
 
                 safe_base_url = await validate_ai_provider_url(row.base_url)
-                return AIProviderFactory.create_provider_from_settings(
+                # The same connection can host models with different windows.
+                # Only an exact user + connection + model override may replace
+                # the model's vendor/catalog limits.
+                from app.models.ai_model_preference import AIModelPreference
+                selected_model = model or row.model
+                override = await db.scalar(select(AIModelPreference).where(
+                    AIModelPreference.user_id == user_id,
+                    AIModelPreference.provider_name == row.provider_name,
+                    AIModelPreference.model == selected_model,
+                ))
+                # Model limits are never inherited from the connection. The
+                # v80 migration copied old limits to the original model; keep
+                # the historical columns only for old-image rollback.
+                context_limit = override.max_context_tokens if override else None
+                output_limit = override.max_output_tokens if override else None
+                provider = AIProviderFactory.create_provider_from_settings(
                     provider_name=row.provider_name,
                     api_key=api_key,
-                    model=model or row.model,
+                    model=selected_model,
                     base_url=safe_base_url,
                     api_protocol=getattr(row, "api_protocol", None),
-                    max_context_tokens=row.max_context_tokens,
-                    max_output_tokens=row.max_output_tokens,
+                    max_context_tokens=context_limit,
+                    max_output_tokens=output_limit,
                     input_price_per_million=row.input_price_per_million,
                     output_price_per_million=row.output_price_per_million,
                 )
+                # DB observations survive restarts and override catalog defaults;
+                # never persist the key or raw endpoint URL.
+                from app.ai.model_capability_store import read_profile
+                provider.model_profile = await read_profile(
+                    db, safe_base_url, provider.model,
+                    user={'context_window': context_limit,
+                          'max_output': output_limit},
+                )
+                from app.models.ai_model_capability import AIModelCapability
+                import json
+                cap_row = await db.get(AIModelCapability,
+                                       (provider.model_profile.base_url_hash, provider.model))
+                if cap_row is not None:
+                    from app.ai.request_params import seed_parameter_compatibility
+                    seed_parameter_compatibility(provider.api_protocol, provider.model,
+                                                 safe_base_url, json.loads(cap_row.unsupported_parameters or '[]'))
+                    if cap_row.supports_tools is False:
+                        from app.ai.tool_compat import remember_tool_unsupported
+                        remember_tool_unsupported(provider.api_protocol, safe_base_url, provider.model)
+
+                async def _save_model_error(exc, params):
+                    # Streaming responses outlive the request database session;
+                    # use a fresh short transaction for durable observations.
+                    from app.database import async_session_maker
+                    from app.ai.model_capability_store import (
+                        persist_error_observation, remember_unsupported_parameter,
+                    )
+                    from app.ai.request_params import _unsupported_parameter
+                    from app.ai.model_capability_store import classify_capability_error
+                    field = _unsupported_parameter(exc, params)
+                    observation = classify_capability_error(exc)
+                    if not field and not observation:
+                        return
+                    async with async_session_maker() as observation_db:
+                        if observation:
+                            await persist_error_observation(observation_db, safe_base_url,
+                                                            provider.model, exc)
+                        if field:
+                            await remember_unsupported_parameter(
+                                observation_db, safe_base_url, provider.model, field)
+                        await observation_db.commit()
+
+                async def _save_tools_unsupported():
+                    from app.database import async_session_maker
+                    from app.ai.model_capability_store import persist_observations
+                    async with async_session_maker() as observation_db:
+                        await persist_observations(observation_db, safe_base_url,
+                                                   provider.model, {'supports_tools': False})
+                        await observation_db.commit()
+
+                provider._on_tool_unsupported = _save_tools_unsupported
+                provider._capability_error_observer = _save_model_error
+                if provider.codec is not None:
+                    provider.codec.on_error = provider.observe_request_error
+                return provider
 
         if user_id is not None:
             raise ValueError("请先在 AI 设置中配置自己的提供商和 API Key")

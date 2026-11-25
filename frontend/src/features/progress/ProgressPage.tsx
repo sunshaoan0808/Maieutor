@@ -30,10 +30,12 @@ import {
   setMaterialClassification,
   type ProgressMaterialItem,
 } from '../../services/learningApi'
+import { tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { syncEngine } from '../../sync/SyncEngine'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
+import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import {
   DEFAULT_WEIGHTS,
   METRICS,
@@ -51,7 +53,6 @@ import {
 import s from './progress.module.css'
 
 type MaterialPlan = Awaited<ReturnType<typeof getMaterialLearningPlan>>
-type ReplanResult = Awaited<ReturnType<typeof adaptiveReplan>>
 
 /** Tasks were written on the server: pull them into the offline store and today's lists. */
 function useTasksWritten() {
@@ -69,6 +70,8 @@ export function ProgressPage() {
   const [weights, setWeights] = useState<Weights>(DEFAULT_WEIGHTS)
   const [draft, setDraft] = useState<Weights>(DEFAULT_WEIGHTS)
   const [replanFor, setReplanFor] = useState<ProgressMaterialItem | null>(null)
+  const [proposalId, setProposalId] = useState<number | null>(null)
+  const tasksWritten = useTasksWritten()
 
   const engine = useQuery({
     queryKey: ['learning', 'progress-engine', includeAll, weights],
@@ -114,11 +117,12 @@ export function ProgressPage() {
             <Skeleton width="6rem" height={36} />
           ) : (
             <span className={s.totalValue}>
-              {pct(data?.total_progress)}
-              <small>%</small>
+              {data?.total_progress == null ? tr('待验证') : pct(data.total_progress)}
+              {data?.total_progress != null && <small>%</small>}
             </span>
           )}
-          <ProgressBar value={pct(data?.total_progress) / 100} color="var(--mx-m5)" label="总进度" className={s.totalBar} />
+          {data?.total_progress != null && <ProgressBar value={pct(data.total_progress) / 100} color="var(--mx-m5)" label="总进度" className={s.totalBar} />}
+          {data?.total_progress == null && <p>{tr('章节掌握情况尚待验证，暂不合成总进度')}</p>}
           <span className={s.totalFoot}>{data ? `${data.material_count} 份资料参与计算` : ' '}</span>
         </div>
 
@@ -192,13 +196,18 @@ export function ProgressPage() {
         ) : (
           <div className={s.stack}>
             {materials.map(m => (
-              <MaterialCard key={m.material_id} material={m} onChanged={() => void engine.refetch()} onReplan={() => setReplanFor(m)} />
+              <MaterialCard key={m.material_id} material={m}
+                onChanged={() => void engine.refetch()}
+                onReplan={() => setReplanFor(m)} onProposal={setProposalId} />
             ))}
           </div>
         )}
       </section>
 
-      <ReplanDialog material={replanFor} onClose={() => setReplanFor(null)} />
+      <ReplanDialog material={replanFor} onClose={() => setReplanFor(null)} onProposal={setProposalId} />
+      <PlanProposalSheet key={proposalId ?? 'none'} proposalId={proposalId}
+        onClose={() => setProposalId(null)}
+        onConfirmed={() => { tasksWritten(); void engine.refetch() }} />
     </Page>
   )
 }
@@ -241,9 +250,12 @@ function WeightEditor({ draft, onChange, onApply, dirty }: { draft: Weights; onC
   )
 }
 
-function MaterialCard({ material: m, onChanged, onReplan }: { material: ProgressMaterialItem; onChanged: () => void; onReplan: () => void }) {
-  const navigate = useNavigate()
-  const tasksWritten = useTasksWritten()
+function MaterialCard({ material: m, onChanged, onReplan, onProposal }: {
+  material: ProgressMaterialItem
+  onChanged: () => void
+  onReplan: () => void
+  onProposal: (proposalId: number) => void
+}) {
   const [busy, setBusy] = useState<'analyze' | 'classify' | 'plan' | 'tasks' | 'week' | null>(null)
   const [plan, setPlan] = useState<MaterialPlan | null>(null)
   const [planOpen, setPlanOpen] = useState(false)
@@ -258,7 +270,6 @@ function MaterialCard({ material: m, onChanged, onReplan }: { material: Progress
     }
   }
 
-  const goalAction = (goalId: number) => [{ label: '查看目标', onClick: () => navigate(`/goals?goal=${goalId}`) }]
 
   const analyze = () =>
     run('analyze', async () => {
@@ -307,8 +318,8 @@ function MaterialCard({ material: m, onChanged, onReplan }: { material: Progress
     run('tasks', async () => {
       try {
         const r = await generateTrainingTasks(m.material_id)
-        tasksWritten()
-        toast.success(`已生成 ${r.created_task_count} 个训练任务`, { actions: goalAction(r.goal_id) })
+        if (r.proposal?.id) onProposal(r.proposal.id)
+        else toast.info('暂时没有新的训练任务可以安排')
       } catch (error) {
         toast.error(getApiErrorMessage(error, '生成训练任务失败'))
       }
@@ -318,8 +329,8 @@ function MaterialCard({ material: m, onChanged, onReplan }: { material: Progress
     run('week', async () => {
       try {
         const r = await generate7DayPlan(m.material_id, 7)
-        tasksWritten()
-        toast.success(`已生成 ${r.created_task_count} 个计划任务`, { description: '排在接下来 7 天。', actions: goalAction(r.goal_id) })
+        if (r.proposal?.id) onProposal(r.proposal.id)
+        else toast.info('没有新的章节任务需要安排')
       } catch (error) {
         toast.error(getApiErrorMessage(error, '生成 7 天计划失败'))
       }
@@ -341,8 +352,8 @@ function MaterialCard({ material: m, onChanged, onReplan }: { material: Progress
         </div>
         <div className={s.overall}>
           <span className={s.overallValue}>
-            {pct(m.overall_progress)}
-            <small>%</small>
+            {m.overall_progress == null ? tr('待验证') : pct(m.overall_progress)}
+            {m.overall_progress != null && <small>%</small>}
           </span>
           <span className={s.overallLabel}>资料进度</span>
         </div>
@@ -350,12 +361,12 @@ function MaterialCard({ material: m, onChanged, onReplan }: { material: Progress
 
       <ul className={s.metrics}>
         {METRICS.map(({ key, label }) => {
-          const v = pct(m[key] as number | undefined)
+          const v = typeof m[key] === 'number' ? pct(m[key] as number) : null
           return (
             <li key={key} className={s.metric}>
               <span className={s.metricLabel}>{label}</span>
-              <b className={s.metricValue}>{v}%</b>
-              <ProgressBar value={v / 100} label={label} className={s.metricBar} />
+              <b className={s.metricValue}>{v == null ? tr('待验证') : `${v}%`}</b>
+              {v != null && <ProgressBar value={v / 100} label={label} className={s.metricBar} />}
             </li>
           )
         })}
@@ -434,7 +445,7 @@ function PlanPanel({ plan }: { plan: MaterialPlan }) {
                     <Badge tone={meta?.tone ?? 'neutral'}>{meta?.label ?? c.priority}</Badge>
                   </div>
                   <span className={s.chapterMeta}>
-                    掌握 {pct(c.mastery_level)}% · 题 {c.question_count} · 错题 {c.wrong_count}
+                    {c.mastery_level == null ? tr('待验证') : trf('掌握 {0}%', [pct(c.mastery_level)])} · 题 {c.question_count} · 错题 {c.wrong_count}
                     {c.question_types.length > 0 && ` · ${c.question_types.join(' / ')}`}
                   </span>
                 </li>
@@ -464,28 +475,27 @@ function PlanPanel({ plan }: { plan: MaterialPlan }) {
   )
 }
 
-function ReplanDialog({ material, onClose }: { material: ProgressMaterialItem | null; onClose: () => void }) {
-  const navigate = useNavigate()
-  const tasksWritten = useTasksWritten()
+function ReplanDialog({ material, onClose, onProposal }: {
+  material: ProgressMaterialItem | null
+  onClose: () => void
+  onProposal: (proposalId: number) => void
+}) {
   const [mode, setMode] = useState<ReplanMode>('balanced')
   const [running, setRunning] = useState(false)
-  const [result, setResult] = useState<ReplanResult | null>(null)
-
-  const close = () => {
-    if (running) return
-    onClose()
-    setResult(null)
-  }
 
   const apply = async () => {
     if (!material) return
     setRunning(true)
     try {
-      const r = await adaptiveReplan(material.material_id, { days: 7, focus_mode: mode })
-      setResult({ ...r, preview: r.preview ?? [] })
-      tasksWritten()
+      const draft = await adaptiveReplan(material.material_id, { days: 7, focus_mode: mode })
+      if (draft.proposal?.id) {
+        onClose()
+        onProposal(draft.proposal.id)
+      } else {
+        toast.info('没有需要调整的任务日期')
+      }
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '动态重排失败'))
+      toast.error(getApiErrorMessage(error, '生成重排方案失败'))
     } finally {
       setRunning(false)
     }
@@ -494,56 +504,21 @@ function ReplanDialog({ material, onClose }: { material: ProgressMaterialItem | 
   return (
     <Dialog
       open={material !== null}
-      onOpenChange={v => !v && close()}
+      onOpenChange={v => !v && !running && onClose()}
       width={30}
-      title={result ? `已重排 ${result.rescheduled} 个任务` : '动态重排未来 7 天'}
-      description={
-        !material
-          ? undefined
-          : result
-            ? `已按「${REPLAN_MODES.find(m => m.value === mode)?.title}」把「${material.title}」的任务排进接下来 ${result.days} 天。`
-            : `「${material.title}」关联目标下未完成的任务会按新顺序排进日程。`
-      }
+      title="预览未来 7 天重排方案"
+      description={!material ? undefined :
+        `先预览「${material.title}」所有将变更的任务日期。点击最终确认前，不会改动任何任务。`}
       footer={
-        result ? (
-          <>
-            <Button variant="ghost" onClick={() => navigate(`/goals?goal=${result.goal_id}`)}>
-              查看目标
-            </Button>
-            <Button variant="primary" onClick={close}>
-              完成
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button variant="ghost" onClick={close} disabled={running}>
-              取消
-            </Button>
-            <Button variant="primary" loading={running} onClick={() => void apply()}>
-              重排
-            </Button>
-          </>
-        )
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={running}>取消</Button>
+          <Button variant="primary" loading={running} onClick={() => void apply()}>
+            预览重排方案
+          </Button>
+        </>
       }
     >
-      {result ? (
-        result.preview.length === 0 ? (
-          <p className={s.muted}>没有需要调整的任务。</p>
-        ) : (
-          <ul className={s.preview}>
-            {result.preview.map(t => (
-              <li key={t.task_id}>
-                <span className={s.previewTitle}>{t.title}</span>
-                <span className={s.chapterMeta}>
-                  {t.planned_date || '未定日期'} · 优先级 {t.priority}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )
-      ) : (
-        <RadioCards value={mode} onValueChange={setMode} ariaLabel="重排偏好" options={REPLAN_MODES} />
-      )}
+      <RadioCards value={mode} onValueChange={setMode} ariaLabel="重排偏好" options={REPLAN_MODES} />
     </Dialog>
   )
 }
