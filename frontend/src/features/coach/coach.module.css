@@ -832,3 +832,46 @@ button.srcChip:hover {
   flex-wrap: wrap;
   gap: var(--mx-space-2);
 }
+
+.sidePickBar {
+  margin-top: 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  max-width: 100%;
+  padding: 0.28rem 0.5rem;
+  border: 1px solid var(--mx-ink-line);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-ink-soft);
+  font-size: var(--mx-type-caption);
+}
+
+.sidePickText {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mx-text-2);
+}
+
+.sidePickBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border: 0;
+  border-radius: var(--mx-r-full);
+  padding: 0.18rem 0.55rem;
+  background: var(--mx-ink);
+  color: var(--mx-on-ink);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+
+.sidePickDismiss {
+  border: 0;
+  background: transparent;
+  color: var(--mx-text-3);
+  cursor: pointer;
+  padding: 0.1rem;
+  display: inline-flex;
+}

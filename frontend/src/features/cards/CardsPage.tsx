@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
-import { ArrowUpDown, Check, Layers, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowUpDown, Check, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { Badge, Button, Chip, Confirm, Empty, IconButton, Input, Menu, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { useOfflineAnki } from '../../hooks/useOfflineAnki'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { syncEngine } from '../../sync/SyncEngine'
 import { getApiErrorMessage } from '../../services/apiClient'
+import { convertSideThreadToAnki, listSideThreads, patchSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import {
@@ -41,6 +42,41 @@ export function CardsPage() {
   const [editing, setEditing] = useState<{ card: LocalStudyCard | null } | null>(null)
   const [generating, setGenerating] = useState(false)
   const [csvOpen, setCsvOpen] = useState(false)
+  const [busyBlindspotId, setBusyBlindspotId] = useState<number | null>(null)
+  const pendingBlindspots = useQuery({
+    queryKey: ['side-threads', 'pending-anki'],
+    queryFn: () => listSideThreads({ pendingAnki: true, limit: 8 }),
+    enabled: sync.online,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const blindspots = pendingBlindspots.data ?? []
+
+  const makeCardFromBlindspot = async (item: SideThreadItem) => {
+    setBusyBlindspotId(item.id)
+    try {
+      await convertSideThreadToAnki(item.id)
+      qc.setQueryData<SideThreadItem[]>(['side-threads', 'pending-anki'], prev => (prev ?? []).filter(x => x.id !== item.id))
+      await syncEngine.syncAll()
+      toast.success(`已为「${item.term}」生成记忆卡`)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '生成记忆卡失败'))
+    } finally {
+      setBusyBlindspotId(null)
+    }
+  }
+
+  const dismissBlindspot = async (item: SideThreadItem) => {
+    setBusyBlindspotId(item.id)
+    try {
+      await patchSideThread(item.id, { anki_dismissed: true })
+      qc.setQueryData<SideThreadItem[]>(['side-threads', 'pending-anki'], prev => (prev ?? []).filter(x => x.id !== item.id))
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '操作失败'))
+    } finally {
+      setBusyBlindspotId(null)
+    }
+  }
   const [removing, setRemoving] = useState<LocalStudyCard | null>(null)
 
   const cards = useMemo(() => offline.cards.map(c => localStudyCard(c, offline.pendingReviews)), [offline.cards, offline.pendingReviews])
@@ -124,6 +160,49 @@ export function CardsPage() {
         {sync.lastError || '本机改动已保留，请重试。'}
       </Notice>}
       {cards.some(c => c.syncStatus === 'conflicted') && <Notice tone="warning">部分卡片有同步冲突，已暂停复习。请在账户菜单的同步冲突中选择保留的版本。</Notice>}
+      {sync.online && blindspots.length > 0 && (
+        <section className={s.blindspots} aria-label="对话中沉淀的待制卡概念">
+          <div className={s.blindspotsHead}>
+            <span className={s.blindspotsTitle}>
+              <MessageCircleQuestion size={16} aria-hidden />
+              你在对话小窗中问过 <strong>{blindspots.length}</strong> 个概念，可以顺手制成复习卡
+            </span>
+          </div>
+          <ul className={s.blindspotList}>
+            {blindspots.map(item => (
+              <li key={item.id} className={s.blindspotItem}>
+                <div className={s.blindspotText}>
+                  <div className={s.blindspotTop}>
+                    <strong>{item.term}</strong>
+                    <Badge tone={item.status === 'needs_review' ? 'warning' : 'neutral'}>
+                      {item.status === 'needs_review' ? '待巩固' : '已理清'}
+                    </Badge>
+                  </div>
+                  <p>{item.review_prompt || item.resolution_summary}</p>
+                </div>
+                <div className={s.blindspotActions}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={busyBlindspotId === item.id}
+                    onClick={() => void makeCardFromBlindspot(item)}
+                  >
+                    一键制卡
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busyBlindspotId === item.id}
+                    onClick={() => void dismissBlindspot(item)}
+                  >
+                    暂不需要
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {loading ? (
         <Skeleton height={96} radius={14} style={{ marginBottom: 32 }} />
       ) : cards.length > 0 ? (

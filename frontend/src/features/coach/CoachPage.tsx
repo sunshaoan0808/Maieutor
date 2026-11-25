@@ -1,12 +1,12 @@
 import { apiFetch } from '../../services/apiClient'
 import type { CoachPracticeFeedback } from './PracticeFeedback'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getAllProviders } from '../../services/aiSettingsApi'
 import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BookOpen, BookOpenCheck, Brain, CalendarPlus, Lightbulb, ListTree, MessagesSquare, PanelLeft } from 'lucide-react'
+import { BookOpen, BookOpenCheck, Brain, CalendarPlus, Lightbulb, ListTree, MessageCircleQuestion, MessagesSquare, PanelLeft } from 'lucide-react'
 import { Button, Dialog, Field, IconButton, Input, Skeleton, Textarea, toast } from '../../ui'
 import { parseConversationRouteId } from '../../services/conversationRoute'
 import { createNote, suggestNoteMetadata } from '../../services/noteApi'
@@ -24,6 +24,9 @@ import { CoachTurn, UserTurn } from './Turns'
 import { Composer, type ComposerHandle } from './Composer'
 import { AddQuestionSet } from './QuestionSetCard'
 import { SourceReaderPanel, type ReaderSelectionAction } from './SourceReaderPanel'
+import { SideThreadDrawer } from './SideThreadDrawer'
+import { createSideThread, listSideThreads, type SideThreadItem } from '../../services/sideThreadsApi'
+import { syncEngine } from '../../sync/SyncEngine'
 import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
 import { useChatController } from './useChatController'
@@ -40,6 +43,7 @@ export function CoachPage() {
   const params = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const routeId = parseConversationRouteId(params.conversationId)
   const practice = useQuery({
     queryKey: ['coach', 'practice-feedback', routeId],
@@ -62,6 +66,34 @@ export function CoachPage() {
     const saved = Number(localStorage.getItem('mx_chat_reader_width_pct'))
     return Number.isFinite(saved) && saved >= 30 && saved <= 62 ? saved : 44
   })
+  const [sideOpen, setSideOpen] = useState(false)
+  const [activeSideThread, setActiveSideThread] = useState<SideThreadItem | null>(null)
+  const sideThreadsQuery = useQuery({
+    queryKey: ['side-threads', routeId ?? 'none'],
+    queryFn: () => listSideThreads({ conversationId: routeId ?? undefined, limit: 25 }),
+    enabled: !!user,
+    staleTime: 20_000,
+  })
+  const sideThreads = sideThreadsQuery.data ?? []
+
+  const launchSideThread = async (term: string, sourceExcerpt?: string, materialId?: number | null) => {
+    const cleanTerm = term.trim().slice(0, 120)
+    if (!cleanTerm) return
+    try {
+      const created = await createSideThread({
+        term: cleanTerm,
+        source_excerpt: sourceExcerpt?.slice(0, 1200),
+        conversation_id: routeId,
+        material_id: materialId ?? (readerOpen ? readerMaterialId : null),
+        inject_main_context: true,
+      })
+      setActiveSideThread(created)
+      setSideOpen(true)
+      qc.setQueryData<SideThreadItem[]>(['side-threads', routeId ?? 'none'], prev => [created, ...(prev ?? [])])
+    } catch {
+      toast.error('无法打开临时追问小窗，请稍后重试')
+    }
+  }
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [context, setContext] = useState<string | null>(null)
   const [quote, setQuote] = useState<QuoteDraft | null>(null)
@@ -183,6 +215,19 @@ export function CoachPage() {
     titleActions: (
       <>
       <CoachPersonaName />
+      <IconButton
+        label={sideOpen ? '关闭临时追问小窗' : '打开临时追问小窗'}
+        onClick={() => {
+          if (sideOpen) {
+            setSideOpen(false)
+          } else {
+            if (!activeSideThread && sideThreads.length > 0) setActiveSideThread(sideThreads[0])
+            setSideOpen(true)
+          }
+        }}
+      >
+        <MessageCircleQuestion />
+      </IconButton>
       <IconButton
         label={readerOpen ? '关闭精读原文' : '打开精读原文'}
         onClick={() => (readerOpen ? setReaderOpen(false) : openReaderWithMaterial())}
@@ -330,6 +375,7 @@ export function CoachPage() {
                     onRegenerate={chat.busy ? undefined : () => void chat.regenerate(i)}
                     onBranch={chat.busy ? undefined : () => void chat.branchAt(i)}
                     onQuote={() => beginQuote(m.content, chat.messages.slice(0, i).reverse().find(turn => turn.role === 'user')?.content)}
+                    onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt)}
                     onImportRoadmap={() => navigate('/roadmap', { state: { roadmapOutline: m.content } })}
                     onOpenRoadmapDraft={path => navigate(path)}
                     onConnectAI={() => setConnectAI(true)}
@@ -421,6 +467,10 @@ export function CoachPage() {
               const title = displayTitle(payload.material.title)
               beginQuote(payload.text, payload.page ? `${title} 第 ${payload.page} 页` : title)
             }}
+            onSideAskSelection={payload => {
+              const term = payload.text.length <= 48 ? payload.text : payload.text.slice(0, 48)
+              void launchSideThread(term, payload.text, payload.material.id)
+            }}
             onQuickSkill={(skillId, material) => {
               const title = displayTitle(material.title)
               const prompt = skillId === 'mindmap'
@@ -437,6 +487,32 @@ export function CoachPage() {
           />
         </div>
       )}
+
+      <SideThreadDrawer
+        open={sideOpen}
+        active={activeSideThread}
+        threads={sideThreads}
+        onSelect={setActiveSideThread}
+        onUpdated={next => {
+          setActiveSideThread(next)
+          qc.setQueryData<SideThreadItem[]>(['side-threads', routeId ?? 'none'], prev =>
+            (prev ?? []).some(t => t.id === next.id)
+              ? (prev ?? []).map(t => (t.id === next.id ? next : t))
+              : [next, ...(prev ?? [])],
+          )
+        }}
+        onDeleted={id => {
+          const remaining = sideThreads.filter(t => t.id !== id)
+          qc.setQueryData<SideThreadItem[]>(['side-threads', routeId ?? 'none'], remaining)
+          setActiveSideThread(remaining[0] ?? null)
+          if (remaining.length === 0) setSideOpen(false)
+        }}
+        onClose={() => setSideOpen(false)}
+        onAnkiCreated={() => {
+          void syncEngine.syncAll()
+          void qc.invalidateQueries({ queryKey: ['side-threads', 'pending-anki'] })
+        }}
+      />
 
       <Dialog open={connectAI} onOpenChange={setConnectAI} title="连接 AI" width={38}>
         <ConnectAIPanel onConnected={() => setConnectAI(false)} onSkip={() => setConnectAI(false)} />

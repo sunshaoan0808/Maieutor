@@ -1,8 +1,8 @@
-import { memo, useState } from 'react'
+import { memo, useRef, useState } from 'react'
 import { useShell } from '../../app/shell/shellStore'
 import { tr } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
-import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, NotebookPen, Pencil, RefreshCw, X } from 'lucide-react'
+import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, MessageCircleQuestion, NotebookPen, Pencil, RefreshCw, X } from 'lucide-react'
 import { Badge, BrandMark, Button, IconButton, Textarea, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import type { ChatMessage } from '../../services/chatApi'
@@ -111,6 +111,7 @@ export const CoachTurn = memo(function CoachTurn({
   onRegenerate,
   onBranch,
   onQuote,
+  onSideAsk,
   onImportRoadmap,
   onOpenRoadmapDraft,
   onConnectAI,
@@ -131,6 +132,7 @@ export const CoachTurn = memo(function CoachTurn({
   onRegenerate?: () => void
   onBranch?: () => void
   onQuote?: () => void
+  onSideAsk?: (term: string, sourceExcerpt: string) => void
   onImportRoadmap?: () => void
   onOpenRoadmapDraft?: (path: string) => void
   onConnectAI?: () => void
@@ -138,6 +140,19 @@ export const CoachTurn = memo(function CoachTurn({
   questionSets?: { userId: number; messageId: number; blocks: unknown; onAppend: (text: string, source: string) => boolean }
 }) {
   const [copied, setCopied] = useState(false)
+  const [pickedTerm, setPickedTerm] = useState('')
+  const proseWrapRef = useRef<HTMLDivElement | null>(null)
+
+  const handleProseMouseUp = () => {
+    if (!onSideAsk || streaming || !proseWrapRef.current) return
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed) return
+    if (!sel.anchorNode || !proseWrapRef.current.contains(sel.anchorNode)) return
+    const picked = sel.toString().replace(/\s+/g, ' ').trim()
+    if (picked.length >= 2 && picked.length <= 80) {
+      setPickedTerm(picked)
+    }
+  }
   const draftPreviewPath = content.match(/\/roadmap\?goal_id=\d+&draft=\d+/)?.[0] ?? null
   const needsAI = status === 'needs_ai'
   const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
@@ -162,7 +177,33 @@ export const CoachTurn = memo(function CoachTurn({
               messageId={questionSets.messageId} onAppend={questionSets.onAppend} />
           ))
         ) : content ? (
-          <Prose streaming={streaming}>{content}</Prose>
+          <div ref={proseWrapRef} onMouseUp={handleProseMouseUp}>
+            <Prose streaming={streaming}>{content}</Prose>
+            {pickedTerm && onSideAsk && !streaming && (
+              <div className={s.sidePickBar} role="region" aria-label={tr('划词临时追问')}>
+                <span className={s.sidePickText}>{pickedTerm}</span>
+                <button
+                  type="button"
+                  className={s.sidePickBtn}
+                  onClick={() => {
+                    onSideAsk(pickedTerm, content.slice(0, 900))
+                    setPickedTerm('')
+                  }}
+                >
+                  <MessageCircleQuestion size={13} aria-hidden />
+                  <span>{tr('临时小窗追问')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={s.sidePickDismiss}
+                  aria-label={tr('取消划词')}
+                  onClick={() => setPickedTerm('')}
+                >
+                  <X size={12} aria-hidden />
+                </button>
+              </div>
+            )}
+          </div>
         ) : incomplete ? <p>这次回复未能生成正文。</p> : (
           <span className={s.thinking} role="status">
             <span className={s.thinkingDots} aria-hidden>
@@ -207,6 +248,18 @@ export const CoachTurn = memo(function CoachTurn({
             {onQuote && (
               <IconButton label="摘录到笔记" size="sm" onClick={onQuote}>
                 <NotebookPen />
+              </IconButton>
+            )}
+            {onSideAsk && (
+              <IconButton
+                label="开临时小窗追问概念"
+                size="sm"
+                onClick={() => {
+                  const firstLine = content.split(/\r?\n/).map(l => l.replace(/^[#*\-\s>`]+/, '').trim()).find(Boolean) || '概念追问'
+                  onSideAsk(firstLine.slice(0, 40), content.slice(0, 900))
+                }}
+              >
+                <MessageCircleQuestion />
               </IconButton>
             )}
             {onImportRoadmap && /(?:["']stages["']\s*:|^#{1,2}\s*(?:阶段|S\d|Stage))/im.test(content) && (

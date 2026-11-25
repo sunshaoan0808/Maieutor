@@ -1475,6 +1475,13 @@ async def chat_send(
     if recent:
         system_prompt += '\n[最近其他学习对话]\n' + wrap_untrusted_context(
             '近期对话线索', recent, source='recent_conversations') + '\n[/最近其他学习对话]'
+    try:
+        from app.services.side_thread_service import build_side_thread_context_block
+        side_context = await build_side_thread_context_block(db, int(user_id), body.conversation_id)
+        if side_context:
+            system_prompt += '\n' + side_context
+    except Exception:
+        logger.debug("跳过临时概念澄清上下文组装")
     if live_session and session_task:
         minutes = max(0, int((utc_now_db() - live_session.started_at).total_seconds() // 60))
         task_name = session_task.get("title") or ""

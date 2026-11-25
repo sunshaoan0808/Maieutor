@@ -620,3 +620,86 @@
     animation: none;
   }
 }
+
+.blindspots {
+  margin-bottom: 1.5rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--mx-ink-line);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-ink-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.blindspotsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.blindspotsTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text);
+}
+
+.blindspotsTitle svg {
+  color: var(--mx-ink);
+  flex: none;
+}
+
+.blindspotList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.blindspotItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+}
+
+.blindspotText {
+  flex: 1;
+  min-width: 12rem;
+}
+
+.blindspotTop {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.2rem;
+}
+
+.blindspotTop strong {
+  font-size: var(--mx-type-ui);
+  color: var(--mx-text);
+}
+
+.blindspotText p {
+  margin: 0;
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-2);
+  line-height: 1.5;
+}
+
+.blindspotActions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+}

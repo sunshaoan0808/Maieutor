@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { BookOpen, ExternalLink, FileText, GitBranch, MessageSquareText, NotebookPen, Sparkles, X } from 'lucide-react'
+import { BookOpen, ExternalLink, FileText, GitBranch, MessageCircleQuestion, MessageSquareText, NotebookPen, Sparkles, X } from 'lucide-react'
 import { qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
 import { getMaterial, listMaterials, type MaterialItem } from '../../services/materialApi'
@@ -24,6 +24,7 @@ interface SourceReaderPanelProps {
   onAskSelection: (payload: ReaderSelectionAction) => void
   onDeepReadSelection: (payload: ReaderSelectionAction) => void
   onQuoteSelection: (payload: ReaderSelectionAction) => void
+  onSideAskSelection?: (payload: ReaderSelectionAction) => void
   onQuickSkill: (skillId: 'deepread' | 'mindmap', material: MaterialItem) => void
   onResizeStart?: (clientX: number) => void
 }
@@ -36,6 +37,7 @@ export function SourceReaderPanel({
   onAskSelection,
   onDeepReadSelection,
   onQuoteSelection,
+  onSideAskSelection,
   onQuickSkill,
   onResizeStart,
 }: SourceReaderPanelProps) {
@@ -308,6 +310,19 @@ export function SourceReaderPanel({
             >
               {tr('问教练')}
             </Button>
+            {onSideAskSelection && (
+              <Button
+                size="sm"
+                variant="soft"
+                icon={<MessageCircleQuestion />}
+                onClick={() => {
+                  onSideAskSelection({ text: selection.text, material, page: selection.page })
+                  setSelection(null)
+                }}
+              >
+                {tr('临时小窗')}
+              </Button>
+            )}
             <Button
               size="sm"
               variant="ghost"

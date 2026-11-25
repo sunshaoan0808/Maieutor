@@ -1,0 +1,340 @@
+import { useEffect, useRef, useState } from 'react'
+import { ArrowUp, Check, Layers, MessageCircleQuestion, Sparkles, Trash2, X } from 'lucide-react'
+import { tr } from '../../i18n'
+import {
+  askSideThread,
+  convertSideThreadToAnki,
+  deleteSideThread,
+  patchSideThread,
+  settleSideThread,
+  type SideThreadItem,
+} from '../../services/sideThreadsApi'
+import { getApiErrorMessage } from '../../services/apiClient'
+import { Badge, Button, IconButton, toast } from '../../ui'
+import { Prose } from '../../ui/Prose'
+import s from './sideThread.module.css'
+
+interface SideThreadDrawerProps {
+  open: boolean
+  active: SideThreadItem | null
+  threads: SideThreadItem[]
+  onSelect: (thread: SideThreadItem) => void
+  onUpdated: (thread: SideThreadItem) => void
+  onDeleted: (threadId: number) => void
+  onClose: () => void
+  onAnkiCreated?: () => void
+}
+
+const QUICK_PROMPTS = [
+  '用大白话讲清这个概念的核心含义',
+  '举一个具体直觉例子帮我理解',
+  '它和容易混淆的相关概念有什么区别？',
+]
+
+export function SideThreadDrawer({
+  open,
+  active,
+  threads,
+  onSelect,
+  onUpdated,
+  onDeleted,
+  onClose,
+  onAnkiCreated,
+}: SideThreadDrawerProps) {
+  const [question, setQuestion] = useState('')
+  const [preferFast, setPreferFast] = useState(true)
+  const [sending, setSending] = useState(false)
+  const [settling, setSettling] = useState(false)
+  const [converting, setConverting] = useState(false)
+  const [showList, setShowList] = useState(false)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (open && active && !sending) {
+      requestAnimationFrame(() => inputRef.current?.focus())
+    }
+  }, [open, active?.id])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [active?.messages.length, active?.resolution_summary, sending])
+
+  if (!open) return null
+
+  const sendQuestion = async (raw?: string) => {
+    if (!active || sending) return
+    const text = (raw ?? question).trim()
+    if (!text) return
+    setSending(true)
+    if (!raw) setQuestion('')
+    try {
+      const updated = await askSideThread(active.id, { question: text, prefer_fast: preferFast })
+      onUpdated(updated)
+    } catch (error) {
+      if (!raw) setQuestion(text)
+      toast.error(getApiErrorMessage(error, '临时追问未能得到回复，请检查模型设置'))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const handleSettle = async (status: 'resolved' | 'needs_review') => {
+    if (!active || settling) return
+    setSettling(true)
+    try {
+      const updated = await settleSideThread(active.id, {
+        status,
+        inject_main_context: active.inject_main_context,
+      })
+      onUpdated(updated)
+      toast.success(
+        status === 'needs_review'
+          ? '已沉淀为复习盲点，教练和记忆卡页会提醒你巩固'
+          : '已整理摘要并记录给教练',
+      )
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '整理摘要失败'))
+    } finally {
+      setSettling(false)
+    }
+  }
+
+  const toggleMainContext = async (next: boolean) => {
+    if (!active) return
+    try {
+      const updated = await patchSideThread(active.id, { inject_main_context: next })
+      onUpdated(updated)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '更新主线感知开关失败'))
+    }
+  }
+
+  const handleToAnki = async () => {
+    if (!active || converting) return
+    setConverting(true)
+    try {
+      const res = await convertSideThreadToAnki(active.id)
+      onUpdated(res.thread)
+      onAnkiCreated?.()
+      toast.success(res.created ? '已生成 Anki 记忆卡' : '该概念已关联记忆卡')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '生成记忆卡失败'))
+    } finally {
+      setConverting(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!active) return
+    try {
+      await deleteSideThread(active.id)
+      onDeleted(active.id)
+      toast.success('已删除这条临时追问')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '删除失败'))
+    }
+  }
+
+  return (
+    <section className={s.drawer} aria-label={tr('临时概念追问小窗')}>
+      <header className={s.head}>
+        <div className={s.headLeft}>
+          <MessageCircleQuestion size={16} className={s.headIcon} aria-hidden />
+          <div className={s.headTitles}>
+            <strong>{active ? active.term : tr('临时追问小窗')}</strong>
+            <span>{tr('独立分支 · 不占用主线聊天记录')}</span>
+          </div>
+        </div>
+        <div className={s.headActions}>
+          {threads.length > 1 && (
+            <button
+              type="button"
+              className={s.listToggle}
+              onClick={() => setShowList(v => !v)}
+            >
+              {showList ? tr('返回小窗') : `${tr('记录')} (${threads.length})`}
+            </button>
+          )}
+          {active && (
+            <IconButton label={tr('删除临时追问')} size="sm" onClick={() => void handleDelete()}>
+              <Trash2 size={14} />
+            </IconButton>
+          )}
+          <IconButton label={tr('关闭临时追问')} size="sm" onClick={onClose}>
+            <X size={15} />
+          </IconButton>
+        </div>
+      </header>
+
+      {showList ? (
+        <div className={s.listBody}>
+          {threads.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              className={active?.id === item.id ? `${s.listRow} ${s.listRowActive}` : s.listRow}
+              onClick={() => {
+                onSelect(item)
+                setShowList(false)
+              }}
+            >
+              <div className={s.listRowTop}>
+                <strong>{item.term}</strong>
+                <Badge tone={item.status === 'needs_review' ? 'warning' : item.status === 'resolved' ? 'success' : 'neutral'}>
+                  {item.status === 'needs_review' ? tr('待巩固') : item.status === 'resolved' ? tr('已理清') : tr('追问中')}
+                </Badge>
+              </div>
+              {item.resolution_summary && <p>{item.resolution_summary}</p>}
+            </button>
+          ))}
+        </div>
+      ) : !active ? (
+        <div className={s.empty}>{tr('在对话或右侧原文中选中不懂的名词，就能开一个临时小窗单独追问。')}</div>
+      ) : (
+        <>
+          {active.source_excerpt && (
+            <div className={s.excerpt}>
+              <span>{tr('原文背景')}</span>
+              <p>{active.source_excerpt}</p>
+            </div>
+          )}
+
+          <div className={s.body} ref={scrollRef}>
+            {active.messages.length === 0 && !sending && (
+              <div className={s.starters}>
+                <p>{tr('选一个快捷追问，或直接输入你卡住的点：')}</p>
+                <div className={s.starterList}>
+                  {QUICK_PROMPTS.map(prompt => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      className={s.starterBtn}
+                      onClick={() => void sendQuestion(`${prompt}（关于「${active.term}」）`)}
+                    >
+                      {tr(prompt)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {active.messages.map((m, idx) => (
+              <div key={idx} className={m.role === 'user' ? s.msgUser : s.msgAssistant}>
+                {m.role === 'user' ? <p>{m.content}</p> : <Prose>{m.content}</Prose>}
+              </div>
+            ))}
+
+            {sending && (
+              <div className={s.msgAssistant} role="status">
+                <p className={s.thinking}>{tr('正在快速解答…')}</p>
+              </div>
+            )}
+
+            {active.resolution_summary && (
+              <div className={s.summaryCard}>
+                <div className={s.summaryTop}>
+                  <span className={s.summaryTitle}>
+                    <Sparkles size={13} aria-hidden />
+                    {tr('已沉淀摘要')}
+                  </span>
+                  <Badge tone={active.status === 'needs_review' ? 'warning' : 'success'}>
+                    {active.status === 'needs_review' ? tr('待巩固') : tr('已理清')}
+                  </Badge>
+                </div>
+                {active.confusion_point && (
+                  <p className={s.summaryLine}><strong>{tr('原卡点：')}</strong>{active.confusion_point}</p>
+                )}
+                <p className={s.summaryLine}><strong>{tr('核心结论：')}</strong>{active.resolution_summary}</p>
+                {active.review_prompt && (
+                  <p className={s.summaryLine}><strong>{tr('复习抽查：')}</strong>{active.review_prompt}</p>
+                )}
+                <div className={s.summaryActions}>
+                  {active.anki_card_id ? (
+                    <span className={s.ankiDone}>
+                      <Check size={13} aria-hidden />
+                      {tr('已制成 Anki 记忆卡')}
+                    </span>
+                  ) : (
+                    <Button size="sm" variant="secondary" icon={<Layers />} loading={converting} onClick={() => void handleToAnki()}>
+                      {tr('一键制成记忆卡')}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <footer className={s.foot}>
+            <div className={s.controls}>
+              <label className={s.toggleLabel} title={tr('开启后仅向当前主线传 1 行结论，不污染聊天记录')}>
+                <input
+                  type="checkbox"
+                  checked={active.inject_main_context}
+                  onChange={e => void toggleMainContext(e.target.checked)}
+                />
+                <span>{tr('轻量告知主线')}</span>
+              </label>
+              <label className={s.toggleLabel}>
+                <input
+                  type="checkbox"
+                  checked={preferFast}
+                  onChange={e => setPreferFast(e.target.checked)}
+                />
+                <span>{tr('优先快模型')}</span>
+              </label>
+            </div>
+
+            {active.messages.length > 0 && (
+              <div className={s.settleBar}>
+                <Button
+                  size="sm"
+                  variant="soft"
+                  loading={settling}
+                  onClick={() => void handleSettle('resolved')}
+                >
+                  {tr('懂了，整理沉淀')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={settling}
+                  onClick={() => void handleSettle('needs_review')}
+                >
+                  {tr('还需巩固 · 加入复习盲点')}
+                </Button>
+              </div>
+            )}
+
+            <form
+              className={s.inputRow}
+              onSubmit={e => {
+                e.preventDefault()
+                void sendQuestion()
+              }}
+            >
+              <input
+                ref={inputRef}
+                type="text"
+                className={s.input}
+                placeholder={tr('继续追问这个概念，不影响主线…')}
+                value={question}
+                disabled={sending}
+                onChange={e => setQuestion(e.target.value)}
+              />
+              <button
+                type="submit"
+                className={s.sendBtn}
+                disabled={sending || !question.trim()}
+                aria-label={tr('发送临时追问')}
+              >
+                <ArrowUp size={15} aria-hidden />
+              </button>
+            </form>
+          </footer>
+        </>
+      )}
+    </section>
+  )
+}
