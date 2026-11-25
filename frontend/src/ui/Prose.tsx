@@ -6,11 +6,27 @@ import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { cx } from './controls'
+import { classifyVisualBlock, extractCodeLanguage, RichVisualBlock } from './RichVisualBlock'
 import s from './prose.module.css'
 
-function CodeBlock({ children }: { children: ReactNode }) {
+function CodeBlock({ children, streaming }: { children: ReactNode; streaming?: boolean }) {
   const [copied, setCopied] = useState(false)
   const text = extractText(children)
+  const lang = extractCodeLanguage(children)
+  const visual = classifyVisualBlock(lang, text)
+  if (visual) {
+    return (
+      <RichVisualBlock
+        lang={lang}
+        code={text}
+        kind={visual.kind}
+        autoPreview={visual.autoPreview}
+        streaming={streaming}
+      >
+        {children}
+      </RichVisualBlock>
+    )
+  }
   return (
     <pre>
       <button
@@ -60,7 +76,7 @@ export const Prose = memo(function Prose({
         skipHtml
         components={{
           a: props => <a {...props} target="_blank" rel="noreferrer noopener" />,
-          pre: props => <CodeBlock>{props.children}</CodeBlock>,
+          pre: props => <CodeBlock streaming={streaming}>{props.children}</CodeBlock>,
         }}
       >
         {children}

@@ -1,12 +1,12 @@
 import { apiFetch } from '../../services/apiClient'
 import type { CoachPracticeFeedback } from './PracticeFeedback'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getAllProviders } from '../../services/aiSettingsApi'
 import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BookOpenCheck, Brain, CalendarPlus, Lightbulb, ListTree, MessagesSquare, PanelLeft } from 'lucide-react'
+import { BookOpen, BookOpenCheck, Brain, CalendarPlus, Lightbulb, ListTree, MessagesSquare, PanelLeft } from 'lucide-react'
 import { Button, Dialog, Field, IconButton, Input, Skeleton, Textarea, toast } from '../../ui'
 import { parseConversationRouteId } from '../../services/conversationRoute'
 import { createNote, suggestNoteMetadata } from '../../services/noteApi'
@@ -23,6 +23,8 @@ import { CoachDependencyNotice } from './CoachDependencyNotice'
 import { CoachTurn, UserTurn } from './Turns'
 import { Composer, type ComposerHandle } from './Composer'
 import { AddQuestionSet } from './QuestionSetCard'
+import { SourceReaderPanel, type ReaderSelectionAction } from './SourceReaderPanel'
+import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
 import { useChatController } from './useChatController'
 import s from './coach.module.css'
@@ -54,6 +56,13 @@ export function CoachPage() {
     return raw ? Number(raw) || null : null
   })
   const [listHidden, setListHidden] = useState(() => localStorage.getItem('mx_chat_list_hidden') === 'true')
+  const [readerOpen, setReaderOpen] = useState(false)
+  const [readerMaterialId, setReaderMaterialId] = useState<number | null>(null)
+  const [readerWidthPct, setReaderWidthPct] = useState(() => {
+    const saved = Number(localStorage.getItem('mx_chat_reader_width_pct'))
+    return Number.isFinite(saved) && saved >= 30 && saved <= 62 ? saved : 44
+  })
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const [context, setContext] = useState<string | null>(null)
   const [quote, setQuote] = useState<QuoteDraft | null>(null)
   const quoteSequence = useRef(0)
@@ -83,6 +92,31 @@ export function CoachPage() {
     else localStorage.setItem('chat_activeProjectId', String(projectId))
   }, [projectId])
   useEffect(() => localStorage.setItem('mx_chat_list_hidden', String(listHidden)), [listHidden])
+  useEffect(() => localStorage.setItem('mx_chat_reader_width_pct', String(readerWidthPct)), [readerWidthPct])
+
+  const openReaderWithMaterial = (matId?: number | null) => {
+    if (matId && matId > 0) setReaderMaterialId(matId)
+    setReaderOpen(true)
+    if (typeof window !== 'undefined' && window.innerWidth <= 1220) setListHidden(true)
+  }
+
+  const startResizeReader = (startX: number) => {
+    const container = rootRef.current
+    if (!container) return
+    const totalWidth = container.getBoundingClientRect().width
+    if (totalWidth <= 0) return
+    const startPct = readerWidthPct
+    const onMove = (e: MouseEvent) => {
+      const deltaPct = ((startX - e.clientX) / totalWidth) * 100
+      setReaderWidthPct(Math.round(Math.max(30, Math.min(62, startPct + deltaPct))))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
 
   // A new chat launched from a sidebar project must use that project's ID.
   // Clear the navigation hint after applying it so future plain chats do not
@@ -107,6 +141,19 @@ export function CoachPage() {
     setSearchParams(next, { replace: true })
   }, [searchParams, setSearchParams])
 
+  // Open right-side source reader directly via /?material_id=123&reader=1
+  useEffect(() => {
+    const wantReader = searchParams.get('reader') === '1'
+    const sourceId = Number(searchParams.get('material_id'))
+    const hasAsk = Boolean(searchParams.get('ask'))
+    if (!wantReader || hasAsk) return
+    openReaderWithMaterial(Number.isSafeInteger(sourceId) && sourceId > 0 ? sourceId : null)
+    const next = new URLSearchParams(searchParams)
+    next.delete('reader')
+    next.delete('material_id')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams])
+
   // Handoff from 今天 / command palette: /?ask=…&context=…
   useEffect(() => {
     const ask = searchParams.get('ask')
@@ -115,11 +162,15 @@ export function CoachPage() {
     const sourceId = Number(searchParams.get('material_id'))
     const materialIds = Number.isSafeInteger(sourceId) && sourceId > 0
       ? [sourceId] : undefined
+    if (materialIds && searchParams.get('reader') === '1') {
+      openReaderWithMaterial(materialIds[0])
+    }
     setContext(ctx)
     const next = new URLSearchParams(searchParams)
     next.delete('ask')
     next.delete('context')
     next.delete('material_id')
+    next.delete('reader')
     setSearchParams(next, { replace: true })
     const text = ctx ? `关于「${ctx}」：${ask}` : ask
     // A material handoff must bind its owner-checked ID, not just a title.
@@ -132,6 +183,12 @@ export function CoachPage() {
     titleActions: (
       <>
       <CoachPersonaName />
+      <IconButton
+        label={readerOpen ? '关闭精读原文' : '打开精读原文'}
+        onClick={() => (readerOpen ? setReaderOpen(false) : openReaderWithMaterial())}
+      >
+        <BookOpen />
+      </IconButton>
       <IconButton label={listHidden ? '显示对话列表' : '隐藏对话列表'} onClick={() => setListHidden(v => !v)} className="mx-hide-compact">
         <PanelLeft />
       </IconButton>
@@ -186,8 +243,20 @@ export function CoachPage() {
     }
   }
 
+  const formatSelectionPrefix = ({ text, material, page }: ReaderSelectionAction) => {
+    const title = displayTitle(material.title)
+    const loc = page ? `（第 ${page} 页）` : ''
+    return `关于《${title}》${loc}的这段原文：\n> ${text}\n\n`
+  }
+
   return (
-    <div className={s.root} data-list={listHidden ? 'hidden' : undefined}>
+    <div
+      ref={rootRef}
+      className={s.root}
+      data-list={listHidden ? 'hidden' : undefined}
+      data-reader={readerOpen ? 'open' : undefined}
+      style={{ '--mx-reader-width': `${readerWidthPct}%` } as CSSProperties}
+    >
       <CoachDependencyNotice userId={user?.id} />
       <ConversationList
         activeId={routeId}
@@ -322,11 +391,52 @@ export function CoachPage() {
               webSearch: v.webSearch,
               skillId: v.skillId,
               projectId,
+              materialIds: readerOpen && readerMaterialId ? [readerMaterialId] : undefined,
               excludeStudySession: detached,
             })
           }
         />
       </section>
+
+      {readerOpen && (
+        <div className={s.readerPane}>
+          <SourceReaderPanel
+            materialId={readerMaterialId}
+            onSelectMaterial={setReaderMaterialId}
+            onClose={() => setReaderOpen(false)}
+            onOpenInLibrary={id => navigate(id > 0 ? `/materials?id=${id}` : '/materials?upload=1')}
+            onAskSelection={payload => {
+              composerRef.current?.fill(`${formatSelectionPrefix(payload)}请帮我解释这段内容：`)
+              composerRef.current?.focus()
+            }}
+            onDeepReadSelection={payload => {
+              void chat.send(`${formatSelectionPrefix(payload)}请带我精读这段原文，拆解核心论点、隐含前提和关键术语。`, {
+                projectId,
+                materialIds: [payload.material.id],
+                skillId: 'deepread',
+                excludeStudySession: detached,
+              })
+            }}
+            onQuoteSelection={payload => {
+              const title = displayTitle(payload.material.title)
+              beginQuote(payload.text, payload.page ? `${title} 第 ${payload.page} 页` : title)
+            }}
+            onQuickSkill={(skillId, material) => {
+              const title = displayTitle(material.title)
+              const prompt = skillId === 'mindmap'
+                ? `请为《${title}》生成一份结构化的核心知识思维导图，并标出最关键的阅读主干。`
+                : `请带我精读《${title}》，先梳理核心问题与论证框架，再逐层深入。`
+              void chat.send(prompt, {
+                projectId,
+                materialIds: [material.id],
+                skillId,
+                excludeStudySession: detached,
+              })
+            }}
+            onResizeStart={startResizeReader}
+          />
+        </div>
+      )}
 
       <Dialog open={connectAI} onOpenChange={setConnectAI} title="连接 AI" width={38}>
         <ConnectAIPanel onConnected={() => setConnectAI(false)} onSkip={() => setConnectAI(false)} />

@@ -9,7 +9,15 @@ from app.routers.chat import ChatRequest
 
 
 def test_skill_registry_has_explicit_roadmap_review_plan():
-    assert set(BUILTIN_CHAT_SKILLS) >= {"roadmap", "review", "plan"}
+    assert set(BUILTIN_CHAT_SKILLS) >= {
+        "roadmap", "review", "plan",
+        "mindmap", "diagram", "deepread", "feynman", "socratic", "compare", "quiz",
+    }
+    for skill_id, skill in BUILTIN_CHAT_SKILLS.items():
+        assert skill["command"] == f"/{skill_id}"
+        assert skill["name"].strip()
+        assert len(skill["instructions"].strip()) >= 20
+        assert resolve_chat_skill(None, f"/{skill_id} 测试")["id"] == skill_id
     roadmap = resolve_chat_skill("roadmap", "请做规划")
     assert roadmap["command"] == "/roadmap"
     prompt = chat_skill_system_appendix("roadmap", "这是已有路线")

@@ -1,0 +1,150 @@
+.card {
+  margin: 0.9em 0;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  overflow: hidden;
+  box-shadow: var(--mx-shadow-xs);
+}
+
+.expanded {
+  position: fixed;
+  inset: 1rem;
+  z-index: 60;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--mx-shadow-xl);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--mx-border);
+  background: var(--mx-sunken);
+  font-size: var(--mx-type-caption);
+}
+
+.badge {
+  font-weight: 600;
+  color: var(--mx-text-2);
+}
+
+.status {
+  color: var(--mx-text-3);
+}
+
+.error {
+  color: var(--mx-warning);
+}
+
+.actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.tabs {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--mx-r-control);
+  background: var(--mx-canvas);
+  border: 1px solid var(--mx-border);
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.16rem 0.48rem;
+  border: 0;
+  border-radius: calc(var(--mx-r-control) - 2px);
+  background: transparent;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--mx-text);
+}
+
+.tabActive {
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  box-shadow: var(--mx-shadow-xs);
+}
+
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  cursor: pointer;
+}
+
+.iconBtn:hover {
+  border-color: var(--mx-border-strong);
+  color: var(--mx-text);
+}
+
+.canvas {
+  padding: 1rem;
+  overflow: auto;
+  max-height: 540px;
+  background: var(--mx-surface);
+}
+
+.expanded .canvas {
+  flex: 1;
+  max-height: none;
+}
+
+.mermaidInner {
+  display: flex;
+  justify-content: center;
+  min-width: min-content;
+}
+
+.mermaidInner svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.frameWrap {
+  background: var(--mx-surface);
+  overflow: hidden;
+}
+
+.expanded .frameWrap {
+  flex: 1;
+}
+
+.iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.loading {
+  padding: 1.5rem 1rem;
+  text-align: center;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+}
+
+.codePre {
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+}

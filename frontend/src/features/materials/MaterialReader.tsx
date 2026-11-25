@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { Button, Checkbox, Confirm, Dialog, Empty, IconButton, MasteryPips, Menu, Notice, Skeleton, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
+import { PdfCanvasViewer } from './PdfCanvasViewer'
 import type { MaterialChapter, MaterialItem } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
 import { getApiErrorMessage } from '../../services/apiClient'
@@ -71,6 +72,7 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
   const [studyResult, setStudyResult] = useState<LearningAnalysisResponse | null>(null)
   const [alreadyPlanned, setAlreadyPlanned] = useState(false)
   const [retrying, setRetrying] = useState(false)
+  const [pdfViewMode, setPdfViewMode] = useState<'text' | 'pdf'>('text')
   const [limit, setLimit] = useState(RENDER_CHUNK)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
@@ -225,6 +227,24 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
           </IconButton>
         </span>
         <span className={s.spacer} />
+        {kind === 'pdf' && (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<FileText />}
+            onClick={() => setPdfViewMode(v => (v === 'pdf' ? 'text' : 'pdf'))}
+          >
+            {pdfViewMode === 'pdf' ? '提取文本' : '原件 PDF'}
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<BookOpenText />}
+          onClick={() => navigate(`/?material_id=${material.id}&reader=1`)}
+        >
+          对话精读
+        </Button>
         <Button size="sm" variant="ghost" icon={<MessageSquareText />} onClick={() => ask('请先帮我梳理这份资料的主线：它在解决什么问题、核心概念有哪些、我应该按什么顺序读？')}>
           问教练
         </Button>
@@ -316,7 +336,14 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
               )}
             </header>
 
-            {detail.isLoading ? (
+            {kind === 'pdf' && pdfViewMode === 'pdf' ? (
+              <div style={{ height: '72vh', minHeight: 460, border: '1px solid var(--mx-border)', borderRadius: 10, overflow: 'hidden' }}>
+                <PdfCanvasViewer
+                  materialId={material.id}
+                  onFallbackText={() => setPdfViewMode('text')}
+                />
+              </div>
+            ) : detail.isLoading ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} aria-busy="true" aria-label="正在加载正文">
                 {[92, 100, 86, 97, 64].map((w, i) => (
                   <Skeleton key={i} width={`${w}%`} height={15} />

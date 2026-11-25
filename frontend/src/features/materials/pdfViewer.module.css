@@ -1,0 +1,148 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--mx-sunken);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid var(--mx-border);
+  background: var(--mx-surface);
+  font-size: var(--mx-type-caption);
+}
+
+.group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--mx-border-strong);
+  color: var(--mx-text);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pageForm {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.pageInput {
+  width: 2.75rem;
+  height: 26px;
+  padding: 0 0.35rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  text-align: center;
+  font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.pageTotal {
+  color: var(--mx-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.scaleLabel {
+  min-width: 3rem;
+  height: 26px;
+  padding: 0 0.4rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.hint {
+  margin-left: auto;
+  color: var(--mx-text-3);
+}
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.85rem;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.pageFrame {
+  position: relative;
+  background: #fff;
+  box-shadow: var(--mx-shadow-md);
+  border-radius: 4px;
+  overflow: hidden;
+  line-height: 1;
+}
+
+.canvas {
+  display: block;
+}
+
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  opacity: 0.28;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  user-select: text;
+}
+
+.textLayer span,
+.textLayer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.textLayer ::selection {
+  background: var(--mx-evidence-mark);
+}
+
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 2.5rem 1.25rem;
+  text-align: center;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+}

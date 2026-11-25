@@ -27,6 +27,18 @@ export interface MaterialUploadResult extends MaterialItem {
   duplicate: boolean
 }
 
+export interface MaterialArchiveSkippedItem {
+  filename: string
+  reason: string
+}
+
+export interface MaterialArchiveUploadResult {
+  uploaded: MaterialUploadResult[]
+  skipped: MaterialArchiveSkippedItem[]
+  failed: MaterialArchiveSkippedItem[]
+  total_entries: number
+}
+
 export interface MaterialSearchResult {
   material_id: number
   title: string
@@ -78,6 +90,23 @@ export async function uploadMaterial(file: File, options: { title?: string; sync
     method: 'POST',
     body: formData,
   })
+}
+
+export async function uploadMaterialArchive(
+  file: File,
+  options: { syncToRag?: boolean } = {},
+): Promise<MaterialArchiveUploadResult> {
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('sync_to_rag', options.syncToRag === false ? 'false' : 'true')
+  return apiFetch<MaterialArchiveUploadResult>('/api/materials/upload-archive', {
+    method: 'POST',
+    body: formData,
+  })
+}
+
+export function materialFileUrl(materialId: number): string {
+  return `/api/materials/${materialId}/file`
 }
 
 export async function getMaterial(materialId: number): Promise<MaterialItem> {

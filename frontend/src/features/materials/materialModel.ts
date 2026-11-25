@@ -10,8 +10,21 @@ import type { RetrievalProjectionStatus } from '../../services/aiSettingsApi'
  */
 
 export const ACCEPTED_EXT = ['.pdf', '.docx', '.md', '.txt'] as const
+export const ARCHIVE_EXT = ['.zip'] as const
 export const ACCEPT_ATTR = ACCEPTED_EXT.join(',')
+export const ACCEPT_UPLOAD_ATTR = [...ACCEPTED_EXT, ...ARCHIVE_EXT].join(',')
 export const MAX_UPLOAD_MB = 200
+
+export function isArchiveFile(file: Pick<File, 'name'>): boolean {
+  return file.name.toLowerCase().endsWith('.zip')
+}
+
+export function checkArchiveUpload(file: Pick<File, 'name' | 'size'>): UploadCheck {
+  if (!isArchiveFile(file)) return { ok: false, reason: `「${file.name}」不是 .zip 压缩包。` }
+  if (file.size === 0) return { ok: false, reason: `「${file.name}」是空文件。` }
+  if (file.size > MAX_UPLOAD_MB * 1024 * 1024) return { ok: false, reason: `「${file.name}」超过 ${MAX_UPLOAD_MB} MB。` }
+  return { ok: true }
+}
 
 export type FileKind = 'pdf' | 'docx' | 'md' | 'txt' | 'other'
 

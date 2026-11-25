@@ -1,12 +1,13 @@
-import { useState } from 'react'
+import { useRef, useState, type DragEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Edit3, Plus, Save, ShieldCheck, Trash2, X } from 'lucide-react'
+import { Check, Edit3, FileUp, Plus, Save, ShieldCheck, Trash2, X } from 'lucide-react'
 import { Button, Confirm, toast } from '../../../ui'
 import { getApiErrorMessage } from '../../../services/apiClient'
 import {
   createChatSkill, deleteChatSkill, getChatSkills, updateChatSkill,
   type ChatSkillItem, type SkillInput,
 } from '../../../services/chatSkillsApi'
+import { MAX_SKILL_IMPORT_BYTES, parseSkillFileContent } from './skillImport'
 import s from './skills.module.css'
 
 const EMPTY: SkillInput = { slug: '', name: '', description: '', instructions: '', enabled: true }
@@ -20,6 +21,36 @@ export function SkillsSection() {
   const [busy, setBusy] = useState(false)
   const [deleting, setDeleting] = useState<ChatSkillItem | null>(null)
   const [showBuiltin, setShowBuiltin] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const importInputRef = useRef<HTMLInputElement | null>(null)
+
+  const handleImportFile = async (file: File | null | undefined) => {
+    if (!file) return
+    if (file.size > MAX_SKILL_IMPORT_BYTES) {
+      toast.error('Skill 文件不能超过 200 KB')
+      return
+    }
+    try {
+      const text = await file.text()
+      const parsed = parseSkillFileContent(file.name, text)
+      setEditing('new')
+      setDraft(parsed.draft)
+      if (parsed.warnings.length > 0) {
+        toast.warning('已解析 Skill，请核对后保存', { description: parsed.warnings.join('；') })
+      } else {
+        toast.success('已从文件载入 Skill，请审核后保存')
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '导入 Skill 文件失败')
+    }
+  }
+
+  const onDropFile = (event: DragEvent) => {
+    event.preventDefault()
+    setDragging(false)
+    const file = event.dataTransfer.files?.[0]
+    void handleImportFile(file)
+  }
 
   const openEdit = (skill: ChatSkillItem | 'new') => {
     setEditing(skill)
@@ -101,8 +132,36 @@ export function SkillsSection() {
       <div className={s.heading}>
         <div><h3>我创建的 Skill</h3>
           <p>{customs.length} / {query.data?.max_custom ?? 30} · 仅在你的账号可见</p></div>
-        <Button size="sm" variant="secondary" disabled={busy || Boolean(editing) || customs.length >= (query.data?.max_custom ?? 30)}
-          onClick={() => openEdit('new')}><Plus size={15}/> 创建 Skill</Button>
+        <div className={s.headActions}>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".md,.markdown,.txt,.json"
+            hidden
+            onChange={event => {
+              void handleImportFile(event.target.files?.[0])
+              event.target.value = ''
+            }}
+          />
+          <Button size="sm" variant="ghost" disabled={busy || customs.length >= (query.data?.max_custom ?? 30)}
+            onClick={() => importInputRef.current?.click()}><FileUp size={15}/> 导入文件</Button>
+          <Button size="sm" variant="secondary" disabled={busy || Boolean(editing) || customs.length >= (query.data?.max_custom ?? 30)}
+            onClick={() => openEdit('new')}><Plus size={15}/> 创建 Skill</Button>
+        </div>
+      </div>
+      <div
+        className={dragging ? `${s.dropzone} ${s.dropzoneActive}` : s.dropzone}
+        onDragOver={event => {
+          if (event.dataTransfer.types.includes('Files')) {
+            event.preventDefault()
+            setDragging(true)
+          }
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={onDropFile}
+      >
+        <FileUp size={15} aria-hidden />
+        <span>拖拽 <strong>SKILL.md</strong> / <strong>.md</strong> / <strong>.json</strong> 文件到此处，快速导入并预览确认</span>
       </div>
       {query.isError && <p role="alert">{getApiErrorMessage(query.error, '无法读取 Skill 列表')}</p>}
       {!query.isLoading && customs.length === 0 && !editing && <p className={s.empty}>还没有自定义 Skill。比如创建 /interview 让教练按你的标准模拟面试。</p>}

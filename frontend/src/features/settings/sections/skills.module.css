@@ -29,4 +29,7 @@
 .editor .check{display:flex;align-items:center;gap:.5rem;font-weight:450}
 .formActions{display:flex;justify-content:flex-end;gap:.45rem}
 .iconButton{border:0;background:transparent;cursor:pointer;color:var(--mx-text-3);padding:.2rem}
+.headActions{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+.dropzone{display:flex;align-items:center;gap:.55rem;padding:.65rem .85rem;border:1px dashed var(--mx-border-strong,var(--mx-border));border-radius:10px;background:var(--mx-sunken);color:var(--mx-text-2);font-size:.77rem;transition:border-color 140ms ease,background 140ms ease}
+.dropzoneActive{border-color:var(--mx-ink);background:var(--mx-ink-soft);color:var(--mx-ink-text)}
 @media(max-width:530px){.editor{padding:.7rem}.cards{grid-template-columns:minmax(0,1fr)}}

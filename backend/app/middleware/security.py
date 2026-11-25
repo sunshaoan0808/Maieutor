@@ -54,7 +54,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; "
-            "form-action 'self'; object-src 'none'; script-src 'self'; "
+            "frame-src 'self' blob:; form-action 'self'; object-src 'none'; script-src 'self'; "
             "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
             "font-src 'self' data:; connect-src 'self' https:; "
             "worker-src 'self' blob:; manifest-src 'self'",
@@ -73,7 +73,7 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
             except ValueError:
                 size = 0
             limit_mb = settings.MAX_REQUEST_BODY_MB
-            if request.url.path == "/api/materials/upload":
+            if request.url.path in {"/api/materials/upload", "/api/materials/upload-archive"}:
                 # Multipart needs a little boundary overhead; the route itself
                 # enforces the exact material-file limit while streaming.
                 limit_mb = settings.MATERIAL_UPLOAD_MAX_MB + 5

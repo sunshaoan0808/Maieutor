@@ -1,0 +1,345 @@
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, ZoomIn, ZoomOut } from 'lucide-react'
+import DOMPurify from 'dompurify'
+import { tr } from '../i18n'
+import s from './richVisual.module.css'
+
+export type VisualKind = 'mermaid' | 'html'
+
+const MERMAID_LANGS = new Set(['mermaid', 'mindmap'])
+const ALWAYS_PREVIEW_HTML_LANGS = new Set(['visual-html', 'html-preview', 'svg'])
+const OPTIONAL_HTML_LANGS = new Set(['html', 'htm'])
+
+export function extractCodeLanguage(node: ReactNode): string {
+  if (node && typeof node === 'object' && 'props' in node) {
+    const props = (node as { props?: { className?: string; children?: ReactNode } }).props
+    const match = /\blanguage-([a-z0-9_-]+)\b/i.exec(props?.className ?? '')
+    if (match) return match[1].toLowerCase()
+    if (props?.children) return extractCodeLanguage(props.children)
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const lang = extractCodeLanguage(item)
+      if (lang) return lang
+    }
+  }
+  return ''
+}
+
+export function classifyVisualBlock(lang: string, code: string): { kind: VisualKind; autoPreview: boolean } | null {
+  const normalized = lang.toLowerCase()
+  if (MERMAID_LANGS.has(normalized)) return { kind: 'mermaid', autoPreview: true }
+  if (ALWAYS_PREVIEW_HTML_LANGS.has(normalized)) return { kind: 'html', autoPreview: true }
+  if (OPTIONAL_HTML_LANGS.has(normalized)) {
+    const trimmed = code.trim()
+    const looksVisual =
+      /^<!doctype\s+html/i.test(trimmed)
+      || /<(?:html|svg|canvas|style)\b/i.test(trimmed)
+      || (/<div\b[^>]*style=/i.test(trimmed) && trimmed.length >= 80)
+    return { kind: 'html', autoPreview: looksVisual }
+  }
+  return null
+}
+
+function normalizeMermaidSource(lang: string, code: string): string {
+  const trimmed = code.trim()
+  if (lang === 'mindmap' && !/^mindmap\b/i.test(trimmed)) {
+    return `mindmap\n${trimmed}`
+  }
+  return trimmed
+}
+
+function isDarkMode(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.documentElement.dataset.theme === 'dark'
+    || document.documentElement.classList.contains('dark')
+}
+
+let mermaidLoader: Promise<typeof import('mermaid')> | null = null
+function loadMermaid() {
+  if (!mermaidLoader) mermaidLoader = import('mermaid')
+  return mermaidLoader
+}
+
+export function buildSandboxedHtml(code: string, lang: string, frameId: string, dark: boolean): string {
+  const trimmed = code.trim()
+  const csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;"
+  const baseCss = `
+    :root { color-scheme: ${dark ? 'dark' : 'light'}; }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 14px;
+      background: ${dark ? '#18191d' : '#fcfcfd'};
+      color: ${dark ? '#eceef2' : '#1e2028'};
+      font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+      line-height: 1.6;
+      overflow-x: auto;
+    }
+    svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  `
+  const heightScript = `<script>
+    (function(){
+      var id = ${JSON.stringify(frameId)};
+      function send(){
+        try {
+          var h = Math.max(
+            document.body ? document.body.scrollHeight : 0,
+            document.documentElement ? document.documentElement.scrollHeight : 0
+          );
+          if (h > 0) window.parent.postMessage({ type: 'mx-visual-height', id: id, height: h }, '*');
+        } catch(e) {}
+      }
+      window.addEventListener('load', send);
+      if (typeof ResizeObserver !== 'undefined' && document.body) {
+        new ResizeObserver(send).observe(document.body);
+      }
+      setTimeout(send, 60);
+      setTimeout(send, 300);
+    })();
+  </script>`
+
+  if (/^<!doctype\s+html/i.test(trimmed) || /<html[\s>]/i.test(trimmed)) {
+    const injectHead = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">`
+    let doc = trimmed
+    if (/<head[\s>]/i.test(doc)) {
+      doc = doc.replace(/<head([^>]*)>/i, `<head$1>${injectHead}`)
+    } else {
+      doc = doc.replace(/<html([^>]*)>/i, `<html$1><head>${injectHead}</head>`)
+    }
+    if (/<\/body>/i.test(doc)) {
+      return doc.replace(/<\/body>/i, `${heightScript}</body>`)
+    }
+    return `${doc}${heightScript}`
+  }
+
+  const bodyContent = lang === 'svg' && !trimmed.startsWith('<svg')
+    ? `<svg xmlns="http://www.w3.org/2000/svg">${trimmed}</svg>`
+    : trimmed
+
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}</style></head><body>${bodyContent}${heightScript}</body></html>`
+}
+
+function sanitizeSvg(rawSvg: string): string {
+  return DOMPurify.sanitize(rawSvg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_TAGS: ['foreignObject', 'div', 'span', 'p', 'br', 'b', 'i', 'strong', 'em', 'ul', 'ol', 'li'],
+    ADD_ATTR: ['xmlns', 'dominant-baseline', 'text-anchor', 'marker-end', 'marker-start', 'viewBox', 'preserveAspectRatio'],
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'],
+    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus'],
+  })
+}
+
+export function RichVisualBlock({
+  lang,
+  code,
+  kind,
+  autoPreview,
+  streaming,
+  children,
+}: {
+  lang: string
+  code: string
+  kind: VisualKind
+  autoPreview: boolean
+  streaming?: boolean
+  children: ReactNode
+}) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const [mode, setMode] = useState<'preview' | 'code'>(autoPreview ? 'preview' : 'code')
+  const [copied, setCopied] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [zoom, setZoom] = useState(1)
+  const [svg, setSvg] = useState<string>('')
+  const [renderError, setRenderError] = useState<string>('')
+  const [frameHeight, setFrameHeight] = useState(320)
+  const [dark, setDark] = useState(isDarkMode)
+  const copyTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
+    const obs = new MutationObserver(() => setDark(isDarkMode()))
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] })
+    return () => obs.disconnect()
+  }, [])
+
+  useEffect(() => () => {
+    if (copyTimer.current) window.clearTimeout(copyTimer.current)
+  }, [])
+
+  // Mermaid rendering effect
+  useEffect(() => {
+    if (kind !== 'mermaid' || mode !== 'preview' || streaming) return
+    let cancelled = false
+    const source = normalizeMermaidSource(lang, code)
+    if (!source) return
+    setRenderError('')
+    void loadMermaid().then(async mod => {
+      if (cancelled) return
+      const mermaid = mod.default
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        theme: dark ? 'dark' : 'neutral',
+        fontFamily: 'Inter, PingFang SC, Microsoft YaHei, sans-serif',
+      })
+      const renderId = `mx-mmd-${uid}-${Math.random().toString(36).slice(2, 7)}`
+      const result = await mermaid.render(renderId, source)
+      if (cancelled) return
+      setSvg(sanitizeSvg(result.svg))
+      setRenderError('')
+    }).catch(() => {
+      if (cancelled) return
+      setSvg('')
+      setRenderError(tr('图表语法未能解析，已显示源码'))
+    })
+    return () => { cancelled = true }
+  }, [kind, lang, code, mode, streaming, dark, uid])
+
+  // HTML sandbox blob URL + height listener
+  const blobUrl = useMemo(() => {
+    if (kind !== 'html' || mode !== 'preview' || streaming) return ''
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return ''
+    const html = buildSandboxedHtml(code, lang, uid, dark)
+    return URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
+  }, [kind, mode, streaming, code, lang, uid, dark])
+
+  useEffect(() => () => {
+    if (blobUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(blobUrl)
+  }, [blobUrl])
+
+  useEffect(() => {
+    if (kind !== 'html' || mode !== 'preview') return
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; id?: string; height?: number } | null
+      if (data?.type === 'mx-visual-height' && data.id === uid && typeof data.height === 'number' && Number.isFinite(data.height)) {
+        setFrameHeight(Math.max(180, Math.min(760, Math.ceil(data.height) + 12)))
+      }
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [kind, mode, uid])
+
+  useEffect(() => {
+    if (!expanded) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [expanded])
+
+  const copySource = () => {
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopied(true)
+      if (copyTimer.current) window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1400)
+    })
+  }
+
+  const downloadSvg = () => {
+    if (!svg) return
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `maieutor-diagram-${lang || 'chart'}.svg`
+    a.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const badgeLabel = kind === 'mermaid'
+    ? (lang === 'mindmap' ? tr('思维导图') : tr('图表渲染'))
+    : (lang === 'svg' ? tr('SVG 图形') : tr('HTML 图卡'))
+
+  const showVisual = mode === 'preview' && !streaming && !renderError
+
+  return (
+    <div className={expanded ? `${s.card} ${s.expanded}` : s.card}>
+      <div className={s.toolbar}>
+        <span className={s.badge}>{badgeLabel}</span>
+        {streaming && <span className={s.status}>{tr('生成中…')}</span>}
+        {renderError && <span className={s.error}>{renderError}</span>}
+        <div className={s.actions}>
+          <div className={s.tabs} role="tablist" aria-label={tr('切换视图')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'preview'}
+              className={mode === 'preview' ? `${s.tab} ${s.tabActive}` : s.tab}
+              onClick={() => setMode('preview')}
+            >
+              <Eye size={13} aria-hidden />
+              <span>{tr('预览')}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'code'}
+              className={mode === 'code' ? `${s.tab} ${s.tabActive}` : s.tab}
+              onClick={() => setMode('code')}
+            >
+              <Code2 size={13} aria-hidden />
+              <span>{tr('源码')}</span>
+            </button>
+          </div>
+          {kind === 'mermaid' && showVisual && svg && (
+            <>
+              <button type="button" className={s.iconBtn} title={tr('缩小')} aria-label={tr('缩小')}
+                onClick={() => setZoom(z => Math.max(0.6, +(z - 0.15).toFixed(2)))}>
+                <ZoomOut size={13} aria-hidden />
+              </button>
+              <button type="button" className={s.iconBtn} title={tr('放大')} aria-label={tr('放大')}
+                onClick={() => setZoom(z => Math.min(2.2, +(z + 0.15).toFixed(2)))}>
+                <ZoomIn size={13} aria-hidden />
+              </button>
+              <button type="button" className={s.iconBtn} title={tr('导出 SVG')} aria-label={tr('导出 SVG')}
+                onClick={downloadSvg}>
+                <Download size={13} aria-hidden />
+              </button>
+            </>
+          )}
+          <button type="button" className={s.iconBtn} title={copied ? tr('已复制') : tr('复制源码')}
+            aria-label={copied ? tr('已复制') : tr('复制源码')} onClick={copySource}>
+            {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+          </button>
+          <button type="button" className={s.iconBtn} title={expanded ? tr('退出全屏') : tr('全屏查看')}
+            aria-label={expanded ? tr('退出全屏') : tr('全屏查看')} onClick={() => setExpanded(v => !v)}>
+            {expanded ? <Minimize2 size={13} aria-hidden /> : <Maximize2 size={13} aria-hidden />}
+          </button>
+        </div>
+      </div>
+
+      {showVisual ? (
+        kind === 'mermaid' ? (
+          <div className={s.canvas}>
+            {svg ? (
+              <div
+                className={s.mermaidInner}
+                style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
+                dangerouslySetInnerHTML={{ __html: svg }}
+              />
+            ) : (
+              <div className={s.loading}>{tr('正在渲染图表…')}</div>
+            )}
+          </div>
+        ) : (
+          <div className={s.frameWrap}>
+            {blobUrl ? (
+              <iframe
+                title={tr('图文预览')}
+                src={blobUrl}
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                className={s.iframe}
+                style={{ height: expanded ? 'calc(100vh - 76px)' : `${frameHeight}px` }}
+              />
+            ) : (
+              <div className={s.loading}>{tr('当前环境不支持沙箱预览，请切换到源码查看')}</div>
+            )}
+          </div>
+        )
+      ) : (
+        <pre className={s.codePre}>{children}</pre>
+      )}
+    </div>
+  )
+}

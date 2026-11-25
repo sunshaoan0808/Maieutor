@@ -1,0 +1,281 @@
+import { useEffect, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, FileText, ZoomIn, ZoomOut } from 'lucide-react'
+import { tr, trf } from '../../i18n'
+import { materialFileUrl } from '../../services/materialApi'
+import { captureApiSession } from '../../services/sessionScope'
+import { Button } from '../../ui'
+import s from './pdfViewer.module.css'
+
+interface PdfViewerProps {
+  materialId: number
+  onPageChange?: (page: number, total: number) => void
+  onFallbackText?: () => void
+  onSelection?: (text: string, page: number) => void
+}
+
+type PdfModule = typeof import('pdfjs-dist')
+type PdfDocumentProxy = Awaited<ReturnType<PdfModule['getDocument']>['promise']>
+
+let pdfjsPromise: Promise<PdfModule> | null = null
+async function loadPdfjs(): Promise<PdfModule> {
+  if (!pdfjsPromise) {
+    pdfjsPromise = import('pdfjs-dist').then(mod => {
+      mod.GlobalWorkerOptions.workerSrc = new URL(
+        'pdfjs-dist/build/pdf.worker.min.mjs',
+        import.meta.url,
+      ).toString()
+      return mod
+    })
+  }
+  return pdfjsPromise
+}
+
+export function PdfCanvasViewer({ materialId, onPageChange, onFallbackText, onSelection }: PdfViewerProps) {
+  const [doc, setDoc] = useState<PdfDocumentProxy | null>(null)
+  const [numPages, setNumPages] = useState(0)
+  const [page, setPage] = useState(1)
+  const [pageInput, setPageInput] = useState('1')
+  const [scale, setScale] = useState(1.1)
+  const [loading, setLoading] = useState(true)
+  const [rendering, setRendering] = useState(false)
+  const [error, setError] = useState('')
+
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const textLayerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    let active = true
+    let loadedDoc: PdfDocumentProxy | null = null
+    const session = captureApiSession()
+    const abort = new AbortController()
+    const onSessionAbort = () => abort.abort()
+    session.signal.addEventListener('abort', onSessionAbort)
+
+    setLoading(true)
+    setError('')
+    setDoc(null)
+    setPage(1)
+    setPageInput('1')
+    setNumPages(0)
+
+    const headers: Record<string, string> = {}
+    if (session.userId !== null) headers['X-Mnemox-User-Id'] = String(session.userId)
+
+    void fetch(materialFileUrl(materialId), {
+      credentials: 'include',
+      headers,
+      signal: abort.signal,
+    })
+      .then(async res => {
+        if (!res.ok) throw new Error(res.status === 404 ? tr('未找到 PDF 原件文件') : tr('加载 PDF 原件失败'))
+        const buf = await res.arrayBuffer()
+        const pdfjs = await loadPdfjs()
+        const task = pdfjs.getDocument({ data: new Uint8Array(buf) })
+        const pdfDoc = await task.promise
+        if (!active) {
+          void pdfDoc.destroy()
+          return
+        }
+        loadedDoc = pdfDoc
+        setDoc(pdfDoc)
+        setNumPages(pdfDoc.numPages)
+        onPageChange?.(1, pdfDoc.numPages)
+      })
+      .catch(err => {
+        if (!active || abort.signal.aborted) return
+        setError(err instanceof Error ? err.message : tr('无法渲染 PDF 原件'))
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => {
+      active = false
+      session.signal.removeEventListener('abort', onSessionAbort)
+      abort.abort()
+      if (loadedDoc) void loadedDoc.destroy()
+    }
+  }, [materialId])
+
+  useEffect(() => {
+    if (!doc || !canvasRef.current || !textLayerRef.current) return
+    let cancelled = false
+    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null
+    let textLayerCancel: (() => void) | null = null
+
+    setRendering(true)
+    onPageChange?.(page, doc.numPages)
+
+    void doc.getPage(page).then(async pdfPage => {
+      if (cancelled || !canvasRef.current || !textLayerRef.current) return
+      const pdfjs = await loadPdfjs()
+      if (cancelled || !canvasRef.current || !textLayerRef.current) return
+
+      const baseViewport = pdfPage.getViewport({ scale: 1 })
+      const stageWidth = stageRef.current ? Math.max(260, stageRef.current.clientWidth - 28) : 520
+      const fitScale = stageWidth / baseViewport.width
+      const effectiveScale = Math.max(0.5, Math.min(3, fitScale * scale))
+      const viewport = pdfPage.getViewport({ scale: effectiveScale })
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const canvas = canvasRef.current
+      canvas.width = Math.floor(viewport.width * dpr)
+      canvas.height = Math.floor(viewport.height * dpr)
+      canvas.style.width = `${Math.floor(viewport.width)}px`
+      canvas.style.height = `${Math.floor(viewport.height)}px`
+
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+      renderTask = pdfPage.render({ canvasContext: ctx, viewport })
+      await renderTask.promise
+      if (cancelled || !textLayerRef.current) return
+
+      const layerEl = textLayerRef.current
+      layerEl.innerHTML = ''
+      layerEl.style.width = `${Math.floor(viewport.width)}px`
+      layerEl.style.height = `${Math.floor(viewport.height)}px`
+      layerEl.style.setProperty('--scale-factor', String(viewport.scale))
+
+      const textContent = await pdfPage.getTextContent()
+      if (cancelled) return
+      const textLayer = new pdfjs.TextLayer({
+        textContentSource: textContent,
+        container: layerEl,
+        viewport,
+      })
+      textLayerCancel = () => textLayer.cancel()
+      await textLayer.render()
+    }).catch(() => {
+      // Cancelled page switch or transient render abort
+    }).finally(() => {
+      if (!cancelled) setRendering(false)
+    })
+
+    return () => {
+      cancelled = true
+      try { renderTask?.cancel() } catch { /* ignore */ }
+      try { textLayerCancel?.() } catch { /* ignore */ }
+    }
+  }, [doc, page, scale])
+
+  const goTo = (nextPage: number) => {
+    if (!numPages) return
+    const clamped = Math.max(1, Math.min(numPages, Math.floor(nextPage)))
+    setPage(clamped)
+    setPageInput(String(clamped))
+  }
+
+  const reportSelection = () => {
+    if (!onSelection || !textLayerRef.current) return
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed) return
+    const anchor = sel.anchorNode
+    if (!anchor || !textLayerRef.current.contains(anchor)) return
+    const picked = sel.toString().replace(/\s+/g, ' ').trim()
+    if (picked.length >= 2) onSelection(picked.slice(0, 1200), page)
+  }
+
+  if (loading) {
+    return <div className={s.state}>{tr('正在加载 PDF 原件…')}</div>
+  }
+
+  if (error) {
+    return (
+      <div className={s.state}>
+        <p>{error}</p>
+        {onFallbackText && (
+          <Button size="sm" variant="secondary" icon={<FileText />} onClick={onFallbackText}>
+            {tr('查看提取文本')}
+          </Button>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className={s.wrap}>
+      <div className={s.bar}>
+        <div className={s.group}>
+          <button
+            type="button"
+            className={s.btn}
+            disabled={page <= 1}
+            aria-label={tr('上一页')}
+            onClick={() => goTo(page - 1)}
+          >
+            <ChevronLeft size={14} aria-hidden />
+          </button>
+          <form
+            className={s.pageForm}
+            onSubmit={e => {
+              e.preventDefault()
+              const parsed = Number(pageInput)
+              if (Number.isFinite(parsed)) goTo(parsed)
+              else setPageInput(String(page))
+            }}
+          >
+            <input
+              type="text"
+              inputMode="numeric"
+              aria-label={tr('当前页码')}
+              className={s.pageInput}
+              value={pageInput}
+              onChange={e => setPageInput(e.target.value)}
+              onBlur={() => setPageInput(String(page))}
+            />
+            <span className={s.pageTotal}>/ {numPages}</span>
+          </form>
+          <button
+            type="button"
+            className={s.btn}
+            disabled={page >= numPages}
+            aria-label={tr('下一页')}
+            onClick={() => goTo(page + 1)}
+          >
+            <ChevronRight size={14} aria-hidden />
+          </button>
+        </div>
+
+        <div className={s.group}>
+          <button
+            type="button"
+            className={s.btn}
+            disabled={scale <= 0.65}
+            aria-label={tr('缩小页面')}
+            onClick={() => setScale(v => Math.max(0.6, +(v - 0.15).toFixed(2)))}
+          >
+            <ZoomOut size={14} aria-hidden />
+          </button>
+          <button
+            type="button"
+            className={s.scaleLabel}
+            title={tr('重置缩放')}
+            onClick={() => setScale(1.0)}
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button
+            type="button"
+            className={s.btn}
+            disabled={scale >= 2.2}
+            aria-label={tr('放大页面')}
+            onClick={() => setScale(v => Math.min(2.2, +(v + 0.15).toFixed(2)))}
+          >
+            <ZoomIn size={14} aria-hidden />
+          </button>
+        </div>
+        {rendering && <span className={s.hint}>{trf('第 {0} 页渲染中…', [page])}</span>}
+      </div>
+
+      <div className={s.stage} ref={stageRef} onMouseUp={reportSelection}>
+        <div className={s.pageFrame}>
+          <canvas ref={canvasRef} className={s.canvas} />
+          <div ref={textLayerRef} className={s.textLayer} />
+        </div>
+      </div>
+    </div>
+  )
+}

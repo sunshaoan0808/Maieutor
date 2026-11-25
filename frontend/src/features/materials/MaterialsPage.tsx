@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { FileSearch, FileUp, Library, ListChecks, MessageSquareText, Search, TextSearch, Upload, X } from 'lucide-react'
+import { FileSearch, FileUp, FolderUp, Library, ListChecks, MessageSquareText, Search, TextSearch, Upload, X } from 'lucide-react'
 import { Button, Empty, IconButton, Input, Notice, Select, Skeleton } from '../../ui'
 import type { MaterialItem } from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { shortDate } from '../../lib/dates'
 import {
-  ACCEPT_ATTR,
+  ACCEPT_UPLOAD_ATTR,
   KIND_META,
   displayTitle,
   filterMaterials,
@@ -18,6 +18,7 @@ import {
   type FileKind,
   type SortKey,
 } from './materialModel'
+import { extractDroppedFiles, type CollectedUploadFile } from './folderDrop'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
 import { MaterialReader } from './MaterialReader'
 import { MaterialBulkTools } from './MaterialBulkTools'
@@ -38,7 +39,15 @@ export function MaterialsPage() {
   const [bulkSelected, setBulkSelected] = useState<number[]>([])
   const [dragging, setDragging] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const folderRef = useRef<HTMLInputElement | null>(null)
   const dragDepth = useRef(0)
+
+  useEffect(() => {
+    const el = folderRef.current
+    if (!el) return
+    el.setAttribute('webkitdirectory', '')
+    el.setAttribute('directory', '')
+  }, [])
 
   const items = lib.list.data ?? []
   const semantic = Boolean(lib.rag.data?.embedding_enabled || lib.rag.data?.rag_online)
@@ -98,13 +107,18 @@ export function MaterialsPage() {
     title: '资料库',
     bare: true,
     actions: (
-      <Button size="sm" variant="secondary" icon={<Upload />} onClick={() => fileRef.current?.click()}>
-        上传资料
-      </Button>
+      <>
+        <Button size="sm" variant="ghost" icon={<FolderUp />} onClick={() => folderRef.current?.click()}>
+          上传文件夹
+        </Button>
+        <Button size="sm" variant="secondary" icon={<Upload />} onClick={() => fileRef.current?.click()}>
+          上传资料
+        </Button>
+      </>
     ),
   })
 
-  const handleFiles = async (files: FileList | File[] | null) => {
+  const handleFiles = async (files: FileList | Array<File | CollectedUploadFile> | null) => {
     if (!files || files.length === 0) return
     const landed = await lib.upload(Array.from(files))
     if (landed.length > 0) select(landed[0])
@@ -124,18 +138,35 @@ export function MaterialsPage() {
     e.preventDefault()
     dragDepth.current = 0
     setDragging(false)
-    void handleFiles(e.dataTransfer.files)
+    void extractDroppedFiles(e.dataTransfer).then(collected => handleFiles(collected))
   }
 
   const filtered = query.trim().length > 0 || kind !== 'all' || project !== 'all'
 
   return (
-    <div className={s.root} data-open={selected ? true : undefined}>
+    <div
+      className={s.root}
+      data-open={selected ? true : undefined}
+      onDragEnter={onDragEnter}
+      onDragOver={e => e.dataTransfer.types.includes('Files') && e.preventDefault()}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <input
         ref={fileRef}
         type="file"
         multiple
-        accept={ACCEPT_ATTR}
+        accept={ACCEPT_UPLOAD_ATTR}
+        hidden
+        onChange={e => {
+          void handleFiles(e.target.files)
+          e.target.value = ''
+        }}
+      />
+      <input
+        ref={folderRef}
+        type="file"
+        multiple
         hidden
         onChange={e => {
           void handleFiles(e.target.files)
@@ -147,10 +178,6 @@ export function MaterialsPage() {
         className={s.shelf}
         aria-label="资料列表"
         style={{ position: 'relative' }}
-        onDragEnter={onDragEnter}
-        onDragOver={e => e.dataTransfer.types.includes('Files') && e.preventDefault()}
-        onDragLeave={onDragLeave}
-        onDrop={onDrop}
       >
         <div className={s.shelfHead}>
           <div className={s.shelfTitleRow}>
@@ -267,9 +294,14 @@ export function MaterialsPage() {
               title="资料库还是空的"
               body="上传课本、讲义或自己的笔记。教练回答时会引用其中的原文，还能按章节帮你排学习计划。"
               actions={
-                <Button variant="primary" icon={<FileUp />} onClick={() => fileRef.current?.click()}>
-                  上传第一份资料
-                </Button>
+                <>
+                  <Button variant="primary" icon={<FileUp />} onClick={() => fileRef.current?.click()}>
+                    上传资料或 ZIP
+                  </Button>
+                  <Button variant="secondary" icon={<FolderUp />} onClick={() => folderRef.current?.click()}>
+                    选择文件夹
+                  </Button>
+                </>
               }
             />
           ) : shown.length === 0 ? (
@@ -316,14 +348,14 @@ export function MaterialsPage() {
             </ul>
           )}
           {items.length >= MATERIAL_LIMIT && mode === 'title' && <p className={s.shelfNote}>只显示最近加入的 {MATERIAL_LIMIT} 份资料。</p>}
-          {items.length > 0 && mode === 'title' && <p className={s.shelfNote}>可以把文件直接拖到这里上传。支持 PDF、Word、Markdown、TXT。</p>}
+          {items.length > 0 && mode === 'title' && <p className={s.shelfNote}>可直接拖入文件、整个文件夹或 .zip 压缩包。支持 PDF、Word、Markdown、TXT。</p>}
         </div>
 
         {dragging && (
           <div className={s.drop} aria-hidden>
             <span>
               <FileUp />
-              松开即可上传
+              松开即可上传文件、文件夹或 ZIP
             </span>
           </div>
         )}

@@ -7,6 +7,7 @@ import {
   listMaterials,
   searchMaterials,
   uploadMaterial,
+  uploadMaterialArchive,
   type MaterialItem,
 } from '../../services/materialApi'
 import { batchUpdateProjectMaterials, listProjects } from '../../services/conversationApi'
@@ -16,7 +17,8 @@ import { getRagHealth } from '../../services/ragApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { toast } from '../../ui'
 import { qk } from '../../app/queryClient'
-import { checkUpload, displayTitle } from './materialModel'
+import { checkArchiveUpload, checkUpload, displayTitle, isArchiveFile } from './materialModel'
+import { formatUploadTitle, isIgnoredPath, type CollectedUploadFile } from './folderDrop'
 
 /*
  * Server state for the materials library. The list is the whole shelf
@@ -89,41 +91,106 @@ export function useMaterialsLibrary() {
     [qc],
   )
 
-  /** Upload several files; returns the ids of the materials that landed. */
+  /** Upload files, folder entries, or .zip archives; returns the ids of landed materials. */
   const upload = useCallback(
-    async (files: File[], syncToRag = true): Promise<number[]> => {
-      const accepted: File[] = []
-      for (const f of files) {
-        const check = checkUpload(f)
-        if (check.ok) accepted.push(f)
-        else toast.warning('这份文件没有上传', { description: check.reason })
-      }
-      if (accepted.length === 0) return []
+    async (input: Array<File | CollectedUploadFile>, syncToRag = true): Promise<number[]> => {
+      const entries: CollectedUploadFile[] = input
+        .map(item => ('file' in item ? item : { file: item, relativePath: (item as File & { webkitRelativePath?: string }).webkitRelativePath || item.name }))
+        .filter(item => !isIgnoredPath(item.relativePath || item.file.name))
 
-      const jobs = accepted.map(f => ({ id: `u${++seq.current}`, name: f.name, state: 'uploading' as const }))
-      setUploads(prev => [...jobs, ...prev])
+      const archives: CollectedUploadFile[] = []
+      const accepted: CollectedUploadFile[] = []
+      const rejectedReasons: string[] = []
+
+      for (const entry of entries) {
+        if (isArchiveFile(entry.file)) {
+          const check = checkArchiveUpload(entry.file)
+          if (check.ok) archives.push(entry)
+          else if (check.reason) rejectedReasons.push(check.reason)
+          continue
+        }
+        const check = checkUpload(entry.file)
+        if (check.ok) accepted.push(entry)
+        else if (check.reason) rejectedReasons.push(check.reason)
+      }
+
+      if (rejectedReasons.length > 0) {
+        if (rejectedReasons.length === 1) {
+          toast.warning('这份文件没有上传', { description: rejectedReasons[0] })
+        } else {
+          toast.warning(`已跳过 ${rejectedReasons.length} 个不支持或无效文件`, {
+            description: rejectedReasons.slice(0, 2).join('；'),
+          })
+        }
+      }
+      if (accepted.length === 0 && archives.length === 0) return []
+
+      const allQueue = [
+        ...archives.map(a => ({ kind: 'archive' as const, entry: a, id: `u${++seq.current}`, name: a.file.name })),
+        ...accepted.map(a => ({ kind: 'file' as const, entry: a, id: `u${++seq.current}`, name: formatUploadTitle(a.file, a.relativePath) })),
+      ]
+      setUploads(prev => [...allQueue.map(q => ({ id: q.id, name: q.name, state: 'uploading' as const })), ...prev])
 
       const landed: number[] = []
-      await Promise.all(
-        accepted.map(async (file, i) => {
-          const job = jobs[i]
-          try {
-            const r = await uploadMaterial(file, { syncToRag })
-            landed.push(r.id)
-            setUploads(prev => prev.filter(u => u.id !== job.id))
-            if (r.duplicate) {
-              toast.info('这份资料已经在资料库里', { description: `沿用已有的「${displayTitle(r.title)}」。` })
-            } else if (r.content_status === 'failed') {
-              toast.warning('已上传，但没能读出文字', { description: `「${displayTitle(r.title)}」可能是扫描件。` })
-            } else {
-              toast.success('已加入资料库', { description: displayTitle(r.title) })
+      const batchMode = allQueue.length > 3
+      let batchCreated = 0
+      let batchDuplicates = 0
+
+      const runQueue = async (concurrency: number) => {
+        let cursor = 0
+        const workers = Array.from({ length: Math.min(concurrency, allQueue.length) }, async () => {
+          while (cursor < allQueue.length) {
+            const item = allQueue[cursor++]
+            try {
+              if (item.kind === 'archive') {
+                const res = await uploadMaterialArchive(item.entry.file, { syncToRag })
+                setUploads(prev => prev.filter(u => u.id !== item.id))
+                for (const m of res.uploaded) landed.push(m.id)
+                const freshCount = res.uploaded.filter(m => !m.duplicate).length
+                const dupCount = res.uploaded.length - freshCount
+                const skipCount = res.skipped.length + res.failed.length
+                if (res.uploaded.length === 0) {
+                  toast.warning('压缩包里没有可导入的资料', {
+                    description: skipCount > 0 ? `共跳过 ${skipCount} 个非支持或无效条目。` : '请确认包含 PDF、DOCX、MD 或 TXT 文件。',
+                  })
+                } else {
+                  const parts = [`新增 ${freshCount} 份`]
+                  if (dupCount > 0) parts.push(`复用已有 ${dupCount} 份`)
+                  if (skipCount > 0) parts.push(`跳过 ${skipCount} 项`)
+                  toast.success(`压缩包「${item.name}」导入完成`, { description: parts.join('，') })
+                }
+              } else {
+                const title = formatUploadTitle(item.entry.file, item.entry.relativePath)
+                const r = await uploadMaterial(item.entry.file, { title, syncToRag })
+                landed.push(r.id)
+                setUploads(prev => prev.filter(u => u.id !== item.id))
+                if (batchMode) {
+                  if (r.duplicate) batchDuplicates += 1
+                  else batchCreated += 1
+                } else if (r.duplicate) {
+                  toast.info('这份资料已经在资料库里', { description: `沿用已有的「${displayTitle(r.title)}」。` })
+                } else if (r.content_status === 'failed') {
+                  toast.warning('已上传，但没能读出文字', { description: `「${displayTitle(r.title)}」可能是扫描件。` })
+                } else {
+                  toast.success('已加入资料库', { description: displayTitle(r.title) })
+                }
+              }
+            } catch (error) {
+              const message = getApiErrorMessage(error, '上传失败，请稍后重试')
+              setUploads(prev => prev.map(u => (u.id === item.id ? { ...u, state: 'failed', error: message } : u)))
             }
-          } catch (error) {
-            const message = getApiErrorMessage(error, '上传失败，请稍后重试')
-            setUploads(prev => prev.map(u => (u.id === job.id ? { ...u, state: 'failed', error: message } : u)))
           }
-        }),
-      )
+        })
+        await Promise.all(workers)
+      }
+
+      await runQueue(4)
+      if (batchMode && (batchCreated > 0 || batchDuplicates > 0)) {
+        const parts = []
+        if (batchCreated > 0) parts.push(`新增 ${batchCreated} 份`)
+        if (batchDuplicates > 0) parts.push(`复用已有 ${batchDuplicates} 份`)
+        toast.success('批量导入完成', { description: parts.join('，') })
+      }
       await qc.invalidateQueries({ queryKey: qk.materials })
       void qc.invalidateQueries({ queryKey: ['rag', 'health'] })
       return landed

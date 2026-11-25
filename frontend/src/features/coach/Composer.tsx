@@ -13,6 +13,13 @@ const CHAT_SKILLS = [
   { id: 'roadmap', command: '/roadmap', name: '路线规划', description: '导入已有方案或与教练协作规划' },
   { id: 'review', command: '/review', name: '复习规划', description: '根据到期记录规划复习' },
   { id: 'plan', command: '/plan', name: '每日计划', description: '根据时间预算安排下一步' },
+  { id: 'mindmap', command: '/mindmap', name: '思维导图', description: '将主题拆解为可渲染的层级思维导图' },
+  { id: 'diagram', command: '/diagram', name: '原理图解', description: '绘制流程图、架构图或图文卡片' },
+  { id: 'deepread', command: '/deepread', name: '原文精读', description: '拆解原文论点、假设、术语与逻辑链' },
+  { id: 'feynman', command: '/feynman', name: '费曼检验', description: '用白话复述原理并揪出模糊跳步' },
+  { id: 'socratic', command: '/socratic', name: '苏格拉底追问', description: '用最小脚手架问题引导自己推导' },
+  { id: 'compare', command: '/compare', name: '概念对比', description: '对比易混概念的差异与适用场景' },
+  { id: 'quiz', command: '/quiz', name: '递进自测', description: '出 3 道递进检验题并独立作答纠错' },
 ] as const
 
 const MODEL_KEY = 'chat_model_override'

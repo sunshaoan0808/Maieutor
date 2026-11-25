@@ -1,0 +1,75 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '../../ui'
+
+const api = vi.hoisted(() => ({
+  listMaterials: vi.fn(),
+  getMaterial: vi.fn(),
+  materialFileUrl: vi.fn((id: number) => `/api/materials/${id}/file`),
+}))
+vi.mock('../../services/materialApi', () => api)
+
+import { SourceReaderPanel } from './SourceReaderPanel'
+
+const mdMaterial = {
+  id: 11,
+  title: 'Transformer 笔记.md',
+  file_type: 'md',
+  content: '# Attention\n\n缩放点积注意力通过除以根号 dk 来稳定梯度。',
+  created_at: '2026-11-24T00:00:00Z',
+  updated_at: '2026-11-24T00:00:00Z',
+}
+
+let host: HTMLDivElement
+let root: Root
+let client: QueryClient
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  api.listMaterials.mockReset().mockResolvedValue([mdMaterial])
+  api.getMaterial.mockReset().mockResolvedValue(mdMaterial)
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  client.clear()
+})
+
+it('renders selected markdown material and triggers quick deepread/mindmap actions', async () => {
+  const onQuickSkill = vi.fn()
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <SourceReaderPanel
+            materialId={11}
+            onSelectMaterial={vi.fn()}
+            onClose={vi.fn()}
+            onOpenInLibrary={vi.fn()}
+            onAskSelection={vi.fn()}
+            onDeepReadSelection={vi.fn()}
+            onQuoteSelection={vi.fn()}
+            onQuickSkill={onQuickSkill}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+  })
+  await act(async () => { await new Promise(r => setTimeout(r, 40)) })
+
+  expect(host.textContent).toContain('Transformer 笔记')
+  expect(host.textContent).toContain('缩放点积注意力')
+
+  const mindmapBtn = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.includes('思维导图'))
+  expect(mindmapBtn).toBeTruthy()
+  await act(async () => mindmapBtn!.click())
+  expect(onQuickSkill).toHaveBeenCalledWith('mindmap', expect.objectContaining({ id: 11 }))
+})
