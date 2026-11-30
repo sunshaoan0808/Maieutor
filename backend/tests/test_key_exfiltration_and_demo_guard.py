@@ -154,3 +154,25 @@ class KeyExfiltrationAndDemoGuardTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as ctx2:
                 await run_test_provider("openai", None, self.db, self.demo)
             self.assertEqual(ctx2.exception.status_code, 403)
+
+    async def test_exclusive_demo_prefill_requires_exact_access_key(self):
+        from fastapi import Response
+        from app.routers.system import DemoPrefillRequest, demo_prefill, public_config
+
+        with (
+            patch("app.routers.system.settings.PUBLIC_DEMO_LOGIN_USERNAME", "test"),
+            patch("app.routers.system.settings.PUBLIC_DEMO_LOGIN_PASSWORD", "demo-pass-123"),
+            patch("app.routers.system.settings.PUBLIC_DEMO_ACCESS_KEY", "secret-invite-code"),
+        ):
+            pub = await public_config(self.db)
+            self.assertNotIn("demo-pass-123", pub.model_dump_json())
+
+            with self.assertRaises(HTTPException) as wrong:
+                await demo_prefill(DemoPrefillRequest(code="wrong-code"), Response())
+            self.assertEqual(wrong.exception.status_code, 403)
+
+            resp = Response()
+            ok = await demo_prefill(DemoPrefillRequest(code="secret-invite-code"), resp)
+            self.assertEqual(ok.username, "test")
+            self.assertEqual(ok.password, "demo-pass-123")
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")

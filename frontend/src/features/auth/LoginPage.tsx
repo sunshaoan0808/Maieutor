@@ -4,6 +4,7 @@ import { Eye, EyeOff, Lock, Mail, UserRound } from 'lucide-react'
 import { Button, Checkbox, Field, Input, Notice, Segmented, Wordmark, toast } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { register, requestPasswordResetEmail } from '../../services/authApi'
+import { fetchDemoPrefill, type DemoPrefillCredentials } from '../../services/systemApi'
 import { clearSavedLogin, getSavedLogin, isDesktopAuthAvailable } from '../../services/desktopAuth'
 import { tr, trf, useLocaleStore } from '../../i18n'
 import { usePublicConfig, useSourceCodeUrl } from '../../app/useSourceCodeUrl'
@@ -69,6 +70,8 @@ export function LoginPage() {
   const [invite, setInvite] = useState(() => new URLSearchParams(window.location.search).get('invite') || '')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [userEdited, setUserEdited] = useState(() => Boolean(new URLSearchParams(window.location.search).get('username')))
+  const [demoCredentials, setDemoCredentials] = useState<DemoPrefillCredentials | null>(null)
   const [remember, setRemember] = useState(false)
   const [autoLogin, setAutoLogin] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -96,6 +99,49 @@ export function LoginPage() {
       setMode('register')
     }
   }, [location.search, canRegister])
+
+  // Exclusive showcase link: prefill demo credentials ONLY when a valid `?demo=` code was supplied.
+  useEffect(() => {
+    if (desktop || isAuthenticated || demoCredentials || userEdited) return
+    const params = new URLSearchParams(location.search)
+    if (params.get('invite')) return
+    const urlCode = params.get('demo')?.trim() || ''
+    let savedCode = ''
+    try {
+      savedCode = sessionStorage.getItem('maieutor:demo_code')?.trim() || ''
+      if (urlCode) sessionStorage.setItem('maieutor:demo_code', urlCode)
+    } catch {
+      // Ignore storage errors in restricted browsing modes.
+    }
+    const code = urlCode || savedCode
+    if (!code) return
+
+    let cancelled = false
+    void (async () => {
+      try {
+        const creds = await fetchDemoPrefill(code)
+        if (cancelled || !creds.username || !creds.password) return
+        setDemoCredentials(creds)
+        setUsername(creds.username)
+        setPassword(creds.password)
+        if (urlCode && typeof window !== 'undefined') {
+          const clean = new URLSearchParams(window.location.search)
+          clean.delete('demo')
+          const qs = clean.toString()
+          window.history.replaceState(window.history.state, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`)
+        }
+      } catch {
+        try {
+          sessionStorage.removeItem('maieutor:demo_code')
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [desktop, isAuthenticated, demoCredentials, userEdited, location.search])
 
   // Desktop: prefill the saved login; auto-login if the learner asked for it.
   useEffect(() => {
@@ -199,7 +245,15 @@ export function LoginPage() {
   }
 
   const switchMode = (m: Mode) => {
-    setMode(m === 'register' && !canRegister ? 'login' : m)
+    const nextMode = m === 'register' && !canRegister ? 'login' : m
+    if (nextMode === 'register' && demoCredentials && !userEdited) {
+      setUsername('')
+      setPassword('')
+    } else if (nextMode === 'login' && !userEdited && demoCredentials) {
+      setUsername(demoCredentials.username)
+      setPassword(demoCredentials.password)
+    }
+    setMode(nextMode)
     setErrors({})
     setFormError(null)
     setRecoverSent(false)
@@ -299,6 +353,9 @@ export function LoginPage() {
           </div>}
           {firstUser && mode === 'register' && <Notice tone="ink">{tr('这是这个站点的第一个账号，它会成为管理员。')}</Notice>}
           {registrationMode === 'closed' && !firstUser && <Notice tone="ink">{tr('这个站点暂未开放注册。')}</Notice>}
+          {mode === 'login' && !desktop && demoCredentials && (
+            <Notice tone="ink">{tr('已为你填好演示体验账号，直接点击下方「登录」即可体验完整功能。')}</Notice>
+          )}
 
           {mode === 'recover' ? (
             <section className={s.form}>
@@ -338,7 +395,10 @@ export function LoginPage() {
                 prefix={<UserRound />}
                 value={username}
                 invalid={!!errors.username}
-                onChange={e => setUsername(e.target.value)}
+                onChange={e => {
+                  setUserEdited(true)
+                  setUsername(e.target.value)
+                }}
                 autoFocus
               />
             </Field>
@@ -372,7 +432,10 @@ export function LoginPage() {
               <PasswordInput
                 id={`${mode}-password`}
                 value={password}
-                onChange={setPassword}
+                onChange={v => {
+                  setUserEdited(true)
+                  setPassword(v)
+                }}
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                 invalid={!!errors.password}
               />

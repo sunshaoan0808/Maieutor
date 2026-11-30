@@ -14,6 +14,9 @@ services:
       PUBLIC_BASE_URL: "https://maieutor.com"
       # Lock sensitive credential/account mutations on the shared showcase demo account.
       LOCKED_DEMO_USERNAMES: "test"
+      PUBLIC_DEMO_LOGIN_USERNAME: "${PUBLIC_DEMO_LOGIN_USERNAME:-}"
+      PUBLIC_DEMO_LOGIN_PASSWORD: "${PUBLIC_DEMO_LOGIN_PASSWORD:-}"
+      PUBLIC_DEMO_ACCESS_KEY: "${PUBLIC_DEMO_ACCESS_KEY:-}"
 
   frontend:
     ports:

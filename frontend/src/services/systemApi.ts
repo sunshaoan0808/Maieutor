@@ -15,8 +15,20 @@ export interface PublicSystemConfig {
   email_reset_minutes?: number
 }
 
+export interface DemoPrefillCredentials {
+  username: string
+  password: string
+}
+
 export async function getPublicSystemConfig(): Promise<PublicSystemConfig> {
   return await apiFetch<PublicSystemConfig>('/api/system/public-config')
+}
+
+export async function fetchDemoPrefill(code: string): Promise<DemoPrefillCredentials> {
+  return await apiFetch<DemoPrefillCredentials>('/api/system/demo-prefill', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+  })
 }
 
 export interface SystemVersionInfo {

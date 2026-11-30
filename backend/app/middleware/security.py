@@ -19,25 +19,36 @@ from app.config import settings
 
 # Token exchange and revocation share the stricter login budget.
 _OAUTH_CREDENTIAL_PATHS = frozenset({"/api/oauth/token"})
-_AUTH_CREDENTIAL_PATHS = frozenset({"/api/auth/login", "/api/auth/register", "/api/auth/password-reset/check", "/api/auth/password-reset/confirm", "/api/auth/password-reset/request", "/api/auth/email/verify/confirm"})
+_AUTH_CREDENTIAL_PATHS = frozenset({
+    "/api/auth/login", "/api/auth/register", "/api/auth/password-reset/check",
+    "/api/auth/password-reset/confirm", "/api/auth/password-reset/request",
+    "/api/auth/email/verify/confirm", "/api/system/demo-prefill",
+})
+_DEMO_AI_PREFIXES = ("/api/chat", "/api/side-threads")
 
 
-def _signed_session_user_id(request: Request) -> str | None:
+def _signed_session_identity(request: Request) -> tuple[str | None, str | None]:
     """Never trust caller-provided user IDs; verify the signed session token."""
     token = request.cookies.get(settings.AUTH_COOKIE_NAME) or ""
     authorization = request.headers.get("authorization", "")
     if not token and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
     if not token:
-        return None
+        return None, None
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
         user_id = payload.get("sub")
+        username = str(payload.get("username") or "").strip().casefold() or None
         if user_id is not None and str(user_id).isdigit():
-            return str(user_id)
+            return str(user_id), username
     except (InvalidTokenError, ValueError, TypeError):
         pass
-    return None
+    return None, None
+
+
+def _signed_session_user_id(request: Request) -> str | None:
+    uid, _ = _signed_session_identity(request)
+    return uid
 
 
 
@@ -164,9 +175,21 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         client = get_request_client_ip(request)
         path = request.url.path
         credential_path = path in _AUTH_CREDENTIAL_PATHS or path in _OAUTH_CREDENTIAL_PATHS
-        signed_user = None if credential_path else _signed_session_user_id(request)
+        signed_user, signed_username = (None, None) if credential_path else _signed_session_identity(request)
+        locked_demos = {
+            item.strip().casefold()
+            for item in str(getattr(settings, "LOCKED_DEMO_USERNAMES", "") or "").split(",")
+            if item.strip()
+        }
+        is_demo_ai_call = (
+            bool(signed_username and signed_username in locked_demos)
+            and request.method == "POST"
+            and any(path == prefix or path.startswith(f"{prefix}/") for prefix in _DEMO_AI_PREFIXES)
+        )
         if credential_path:
             bucket, limit = f"{client}:auth", settings.AUTH_RATE_LIMIT_PER_MINUTE
+        elif is_demo_ai_call:
+            bucket, limit = f"{client}:demo_ai", settings.DEMO_AI_RATE_LIMIT_PER_MINUTE
         elif signed_user:
             bucket, limit = f"user:{signed_user}:api", settings.USER_RATE_LIMIT_PER_MINUTE
         else:

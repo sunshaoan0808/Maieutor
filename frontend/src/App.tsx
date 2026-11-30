@@ -57,10 +57,26 @@ setNotifySink((level, text) => {
 })
 
 function ScrollReset() {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   useEffect(() => {
     document.getElementById('mx-scroll')?.scrollTo({ top: 0 })
   }, [pathname])
+  useEffect(() => {
+    const params = new URLSearchParams(search)
+    const demoCode = params.get('demo')?.trim()
+    if (demoCode) {
+      try {
+        sessionStorage.setItem('maieutor:demo_code', demoCode)
+      } catch {
+        // Ignore storage errors in restricted browsing modes.
+      }
+      if (pathname !== '/login') {
+        params.delete('demo')
+        const qs = params.toString()
+        window.history.replaceState(window.history.state, '', `${pathname}${qs ? `?${qs}` : ''}`)
+      }
+    }
+  }, [pathname, search])
   return null
 }
 

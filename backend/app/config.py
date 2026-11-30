@@ -136,6 +136,13 @@ class Settings(BaseSettings):
     # AI/RAG/search settings, account security, export/delete, PAT and OAuth
     # mutations are blocked while normal learning features remain usable.
     LOCKED_DEMO_USERNAMES: str = ""
+    DEMO_AI_RATE_LIMIT_PER_MINUTE: int = Field(default=8, ge=1, le=120)
+    # Optional public showcase login prefill, unlocked ONLY when the caller
+    # presents PUBLIC_DEMO_ACCESS_KEY via POST /api/system/demo-prefill.
+    # All three default to empty so self-hosted installs never expose prefill.
+    PUBLIC_DEMO_LOGIN_USERNAME: str = ""
+    PUBLIC_DEMO_LOGIN_PASSWORD: str = ""
+    PUBLIC_DEMO_ACCESS_KEY: str = ""
     AGENT_LLM_PLANNER_TIMEOUT_SECONDS: float = 12.0
     # Mnemox V2 feature flags remain opt-in. Stage 6 ended 2026-09-04 with
     # Neo4j/Graphiti default-runtime NO-GO. Stage 7 adds an explicit graph

@@ -6,11 +6,12 @@ from app.utils.utc import utc_today
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 import hashlib
+import hmac
 import json
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +55,15 @@ class PublicConfigOut(BaseModel):
     first_user: bool = False
 
 
+class DemoPrefillRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=256)
+
+
+class DemoPrefillOut(BaseModel):
+    username: str
+    password: str
+
+
 @router.get("/public-config", response_model=PublicConfigOut)
 async def public_config(db: AsyncSession = Depends(get_db)) -> PublicConfigOut:
     """Public login controls are read-only and reveal no account identities."""
@@ -74,6 +84,21 @@ async def public_config(db: AsyncSession = Depends(get_db)) -> PublicConfigOut:
         community_group_text=settings.COMMUNITY_GROUP_TEXT,
         mcp_public_url=settings.MCP_PUBLIC_URL,
     )
+
+
+@router.post("/demo-prefill", response_model=DemoPrefillOut)
+async def demo_prefill(body: DemoPrefillRequest, response: Response) -> DemoPrefillOut:
+    """Return showcase credentials ONLY when caller presents the exact exclusive access code."""
+    response.headers["Cache-Control"] = "no-store"
+    expected_key = str(settings.PUBLIC_DEMO_ACCESS_KEY or "").strip()
+    demo_user = str(settings.PUBLIC_DEMO_LOGIN_USERNAME or "").strip()
+    demo_pass = str(settings.PUBLIC_DEMO_LOGIN_PASSWORD or "").strip()
+    submitted = body.code.strip()
+    if not expected_key or not demo_user or not demo_pass or not submitted:
+        raise HTTPException(status_code=404, detail="专属演示入口未开启或链接无效")
+    if not hmac.compare_digest(submitted.encode("utf-8"), expected_key.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="专属演示链接无效或已过期")
+    return DemoPrefillOut(username=demo_user, password=demo_pass)
 
 
 class VersionInfoOut(BaseModel):
