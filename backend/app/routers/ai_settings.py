@@ -23,6 +23,7 @@ from app.utils.secret_crypto import decrypt_secret, encrypt_secret
 from app.utils.provider_credentials import user_provider_key
 from app.utils.outbound_url import validate_ai_provider_url
 from app.utils.outbound_transport import create_ai_http_client
+from app.utils.demo_guard import ensure_not_locked_demo_account
 from app.models.search_settings import AISearchSettings
 from app.services.search_settings_service import (
     get_or_create_search_settings,
@@ -696,6 +697,7 @@ async def put_web_search_settings(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "修改联网搜索配置")
     patch = body.model_dump(exclude_unset=True)
     if "tavily_api_key" in patch and patch["tavily_api_key"] is None:
         patch.pop("tavily_api_key")
@@ -714,6 +716,7 @@ async def test_web_search_settings(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "测试联网搜索配置")
     from app.services.search_settings_service import SEARCH_KEY_PROVIDERS, parse_api_key_list
 
     row = await get_or_create_search_settings(db, current_user.id)
@@ -826,6 +829,7 @@ async def update_tool_router(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "修改工具路由配置")
     base_url = (body.base_url or '').strip() or None
     new_key = (body.api_key or '').strip()
     provider_name = (body.provider_name or '').strip().lower() or None
@@ -900,6 +904,7 @@ async def test_tool_router(
     current_user: User = Depends(get_current_user),
 ):
     """测试 JEV System One / Decisions API 连通性与返回协议。"""
+    ensure_not_locked_demo_account(current_user, "测试工具路由连接")
     from app.services.ai_tool_router import DEFAULT_JEV_MODEL, test_jev_connection
 
     row = await db.scalar(select(AIToolRouterSetting).where(AIToolRouterSetting.user_id == current_user.id))
@@ -951,7 +956,7 @@ async def probe_provider_models(
     current_user: User = Depends(get_current_user),
 ):
     """在保存供应商前，用临时配置查询模型列表，不写入数据库。"""
-    del current_user
+    ensure_not_locked_demo_account(current_user, "探测模型连接")
     api_key = (body.api_key or "").strip()
     if not api_key:
         raise HTTPException(status_code=400, detail="请先填写 API Key")
@@ -976,7 +981,7 @@ async def probe_provider_connection(
     current_user: User = Depends(get_current_user),
 ):
     """在保存供应商前测试模型连通性，不写入数据库。"""
-    del current_user
+    ensure_not_locked_demo_account(current_user, "探测模型连接")
     api_key = (body.api_key or "").strip()
     model = (body.model or "").strip()
     api_protocol = _request_api_protocol(body.api_protocol, body.provider_type)
@@ -1066,6 +1071,7 @@ async def quick_connect_provider(
     current_user: User = Depends(get_current_user),
 ):
     """Identify, verify, and atomically activate a user-owned AI provider."""
+    ensure_not_locked_demo_account(current_user, "修改 AI 模型配置")
     from app.ai.quick_connect import detect_candidate, choose_chat_model
     from app.ai.factory import AIProviderFactory
     from app.ai.model_capability_store import persist_observations
@@ -1156,6 +1162,7 @@ async def create_provider(
     current_user: User = Depends(get_current_user),
 ):
     """创建自定义 AI 提供商（支持 OpenAI/Anthropic/Gemini）"""
+    ensure_not_locked_demo_account(current_user, "新增 AI 模型配置")
     display_name = body.display_name.strip()
     if not display_name:
         raise HTTPException(status_code=400, detail="display_name 不能为空")
@@ -1206,6 +1213,7 @@ async def update_provider(
     current_user: User = Depends(get_current_user),
 ):
     """更新提供商设置（部分更新，仅非 None 字段）"""
+    ensure_not_locked_demo_account(current_user, "修改 AI 模型配置")
     result = await db.execute(
         select(AIProviderSetting).where(
             AIProviderSetting.provider_name == provider_name,
@@ -1216,18 +1224,34 @@ async def update_provider(
     if not row:
         raise HTTPException(status_code=404, detail="提供商不存在")
 
+    saved_key, saved_base_url, _ = _get_effective_values(row)
+    validated_new_url: Optional[str] = None
+    origin_changed = False
+    if body.base_url is not None:
+        validated_new_url = await validate_ai_provider_url(body.base_url)
+        origin_changed = bool(
+            saved_base_url and validated_new_url and _url_origin(validated_new_url) != _url_origin(saved_base_url)
+        )
+
+    new_key = (body.api_key or "").strip() if body.api_key is not None else ""
+    if origin_changed and saved_key and not new_key:
+        if body.make_active:
+            raise HTTPException(status_code=400, detail="服务地址已更换，请重新输入该地址对应的 API Key")
+        row.api_key = ""
+        row.credential_source = "user"
+
     if body.api_protocol is not None:
         row.api_protocol = _request_api_protocol(
             body.api_protocol,
             provider_name=row.provider_name,
-            base_url=body.base_url if body.base_url is not None else row.base_url,
+            base_url=validated_new_url if validated_new_url is not None else row.base_url,
             model=body.model if body.model is not None else row.model,
         )
     if body.api_key is not None:
         row.api_key = encrypt_secret(body.api_key) if body.api_key else ""
         row.credential_source = "user"
-    if body.base_url is not None:
-        row.base_url = await validate_ai_provider_url(body.base_url)
+    if validated_new_url is not None:
+        row.base_url = validated_new_url
     if body.model is not None:
         row.model = body.model
         if row.available_models:
@@ -1271,6 +1295,7 @@ async def search_provider_models(
     current_user: User = Depends(get_current_user),
 ):
     """使用当前或临时 API 配置查询供应商可用模型。"""
+    ensure_not_locked_demo_account(current_user, "测试或查询模型连接")
     result = await db.execute(
         select(AIProviderSetting).where(
             AIProviderSetting.provider_name == provider_name,
@@ -1282,6 +1307,7 @@ async def search_provider_models(
         raise HTTPException(status_code=404, detail="提供商不存在")
 
     saved_key, saved_base_url, saved_model = _get_effective_values(row)
+    submitted_key = (body.api_key or "").strip() if body.api_key is not None else ""
     api_key = _connection_value(saved_key, body.api_key, use_saved_for_blank=False)
     base_url = _connection_value(saved_base_url, body.base_url)
     model_hint = _connection_value(saved_model, body.model_hint)
@@ -1302,6 +1328,13 @@ async def search_provider_models(
 
     try:
         base_url = await validate_ai_provider_url(base_url)
+    except Exception:
+        raise HTTPException(status_code=400, detail="搜索模型失败，请检查服务地址和密钥")
+
+    if saved_key and not submitted_key and saved_base_url and _url_origin(base_url) != _url_origin(saved_base_url):
+        raise HTTPException(status_code=400, detail="服务地址已更换，请重新输入该地址对应的 API Key")
+
+    try:
         metadata: dict[str, dict[str, int]] = {}
         discovered = await _fetch_model_catalog(api_protocol, api_key, base_url, model_hint,
                                                 metadata_out=metadata)
@@ -1324,6 +1357,7 @@ async def delete_provider(
     current_user: User = Depends(get_current_user),
 ):
     """删除当前用户的 AI 提供商。"""
+    ensure_not_locked_demo_account(current_user, "删除 AI 模型配置")
     result = await db.execute(
         select(AIProviderSetting).where(
             AIProviderSetting.provider_name == provider_name,
@@ -1389,6 +1423,7 @@ async def set_active_provider(
     current_user: User = Depends(get_current_user),
 ):
     """设置当前激活的提供商（单选）"""
+    ensure_not_locked_demo_account(current_user, "切换默认 AI 模型连接")
     # 验证目标存在
     result = await db.execute(
         select(AIProviderSetting).where(
@@ -1418,6 +1453,7 @@ async def test_provider(
     current_user: User = Depends(get_current_user),
 ):
     """测试提供商连通性"""
+    ensure_not_locked_demo_account(current_user, "测试 AI 模型连接")
     result = await db.execute(
         select(AIProviderSetting).where(
             AIProviderSetting.provider_name == provider_name,
@@ -1429,6 +1465,7 @@ async def test_provider(
         raise HTTPException(status_code=404, detail="提供商不存在")
 
     saved_key, saved_base_url, saved_model = _get_effective_values(row)
+    submitted_key = (body.api_key or "").strip() if body and body.api_key is not None else ""
     api_key = _connection_value(
         saved_key,
         body.api_key if body else None,
@@ -1455,6 +1492,27 @@ async def test_provider(
 
     try:
         base_url = await validate_ai_provider_url(base_url)
+    except Exception as e:
+        failure = classify_ai_failure(e)
+        return TestResult(
+            success=False,
+            message=f"Chat 连接失败：{failure.message}",
+            capability="chat",
+            provider_name=row.provider_name,
+            model=model,
+            **failure.metadata(),
+        )
+
+    if saved_key and not submitted_key and saved_base_url and _url_origin(base_url) != _url_origin(saved_base_url):
+        return TestResult(
+            success=False,
+            message="服务地址已更换，请重新输入该地址对应的 API Key",
+            capability="chat",
+            provider_name=row.provider_name,
+            model=model,
+        )
+
+    try:
         from app.ai.factory import AIProviderFactory
         provider = AIProviderFactory.create_provider_from_settings(
             provider_name=row.provider_name,
@@ -1565,6 +1623,7 @@ async def update_model_limits(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "修改模型上下文配置")
     provider, preference, model = await _owned_model_settings(db, current_user.id, provider_name, model)
     if preference is None:
         preference = AIModelPreference(user_id=current_user.id, provider_name=provider.provider_name, model=model)
@@ -1610,6 +1669,7 @@ async def update_routing(
     current_user: User = Depends(get_current_user),
 ):
     """更新单个场景的 AI 路由。provider_name 为 null 表示跟随全局。"""
+    ensure_not_locked_demo_account(current_user, "修改 AI 场景路由")
     if scenario not in ROUTING_SCENARIOS:
         raise HTTPException(status_code=404, detail="场景不存在")
 

@@ -15,6 +15,7 @@ from app.database import get_db
 from app.mcp.oauth import authorization_server_metadata, protected_resource_metadata
 from app.models.user import User
 from app.services import oauth_service
+from app.utils.demo_guard import ensure_not_locked_demo_account
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 METADATA_CACHE = {"Cache-Control": "public, max-age=300"}
@@ -157,6 +158,7 @@ async def consent_decision(
     request_id: str, decision: ConsentDecision, request: Request,
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "授权外部应用连接")
     location = await oauth_service.decide_authorization(
         db, request_id, binding=request.cookies.get(BINDING_COOKIE), user_id=current_user.id, approve=decision.approve,
         lifetime_days=decision.lifetime_days, issuer=_server(request).urls.issuer,

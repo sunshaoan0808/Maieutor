@@ -1,6 +1,7 @@
 """RAG 知识库诊断路由。"""
 
 import os
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -25,6 +26,15 @@ from app.services.knowledge_projection_service import (
 )
 from app.utils.ai_errors import format_ai_provider_error
 from app.utils.error_safety import redact_sensitive_text
+from app.utils.demo_guard import ensure_not_locked_demo_account
+
+
+def _rag_url_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlsplit((url or "").strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else None)
+    return (scheme, host, port)
 
 
 router = APIRouter()
@@ -148,13 +158,26 @@ async def update_rag_settings(
     current_user: User = Depends(get_current_user),
 ):
     """更新当前用户独立的 RAG embedding 配置并热重载其向量检索服务。"""
+    ensure_not_locked_demo_account(current_user, "修改向量检索配置")
     uid = int(current_user.id)
     current = load_rag_settings(user_id=uid)
+    saved_key = str(current.get("api_key") or "").strip()
+    saved_base_url = str(current.get("base_url") or settings.OPENAI_BASE_URL or "").strip()
+    new_key = (body.api_key or "").strip() if body.api_key is not None else ""
 
-    if body.api_key is not None and body.api_key != "":
-        current["api_key"] = body.api_key
-    if body.base_url is not None:
-        current["base_url"] = body.base_url
+    if body.base_url is not None and body.base_url.strip():
+        try:
+            validated_new_url = await validate_ai_provider_url(body.base_url.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
+        if saved_key and not new_key and saved_base_url and _rag_url_origin(validated_new_url) != _rag_url_origin(saved_base_url):
+            raise HTTPException(status_code=400, detail="服务地址已更换，请重新输入该地址对应的 API Key")
+        current["base_url"] = validated_new_url
+
+    if new_key:
+        current["api_key"] = new_key
+    elif body.base_url is not None and not body.base_url.strip():
+        current["base_url"] = ""
     if body.model is not None:
         current["model"] = body.model
     if body.auto_vectorize is not None:
@@ -234,18 +257,21 @@ async def test_rag_embedding(
     current_user: User = Depends(get_current_user),
 ):
     """使用当前用户的独立配置（或请求中临时填写的配置）测试 embedding 连接。"""
+    ensure_not_locked_demo_account(current_user, "测试向量检索连接")
     uid = int(current_user.id)
     file_cfg = load_rag_settings(user_id=uid)
     is_public = settings.ENVIRONMENT.lower() in {"prod", "production"} or bool(os.environ.get("DB_PASSWORD"))
+    submitted_key = body.api_key.strip() if body and body.api_key and body.api_key.strip() else ""
+    saved_key = str(file_cfg.get("api_key") or "").strip()
+    saved_base_url = str(file_cfg.get("base_url") or settings.OPENAI_BASE_URL or "").strip()
     api_key = (
-        (body.api_key.strip() if body and body.api_key and body.api_key.strip() else "")
-        or file_cfg.get("api_key")
+        submitted_key
+        or saved_key
         or ("" if is_public else settings.OPENAI_API_KEY)
     )
     base_url = (
         (body.base_url.strip() if body and body.base_url and body.base_url.strip() else "")
-        or file_cfg.get("base_url")
-        or settings.OPENAI_BASE_URL
+        or saved_base_url
     )
     model = (
         (body.model.strip() if body and body.model and body.model.strip() else "")
@@ -262,6 +288,14 @@ async def test_rag_embedding(
         return {
             "success": False,
             "message": redact_sensitive_text(exc),
+            "capability": "embedding",
+            "model": model,
+        }
+
+    if saved_key and not submitted_key and saved_base_url and _rag_url_origin(base_url) != _rag_url_origin(saved_base_url):
+        return {
+            "success": False,
+            "message": "服务地址已更换，请重新输入该地址对应的 API Key",
             "capability": "embedding",
             "model": model,
         }

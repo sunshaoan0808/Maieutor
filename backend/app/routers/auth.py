@@ -25,6 +25,7 @@ from app.auth import (
 )
 from starlette.concurrency import run_in_threadpool
 from app.config import settings
+from app.utils.demo_guard import ensure_not_locked_demo_account
 from app.database import get_db
 from app.models.user import User
 from app.models.revoked_session_token import RevokedSessionToken
@@ -437,6 +438,7 @@ async def change_email(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "修改邮箱")
     # The same serial lock is shared with token confirm/reset operations.
     await lock_account_writes(db)
     user = await db.scalar(select(User).where(User.id == current_user.id).with_for_update())
@@ -497,6 +499,7 @@ async def change_password(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "修改密码")
     await lock_account_writes(db)
     user = await db.scalar(select(User).where(User.id == current_user.id).with_for_update())
     _ensure_login_not_throttled(user.username, user)

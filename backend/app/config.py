@@ -132,6 +132,10 @@ class Settings(BaseSettings):
     # disables browser-side mutation while env-based RAG configuration remains
     # available.
     RAG_SETTINGS_ADMIN_USERNAMES: str = ""
+    # Comma-separated usernames of shared demo accounts where credential,
+    # AI/RAG/search settings, account security, export/delete, PAT and OAuth
+    # mutations are blocked while normal learning features remain usable.
+    LOCKED_DEMO_USERNAMES: str = ""
     AGENT_LLM_PLANNER_TIMEOUT_SECONDS: float = 12.0
     # Mnemox V2 feature flags remain opt-in. Stage 6 ended 2026-09-04 with
     # Neo4j/Graphiti default-runtime NO-GO. Stage 7 adds an explicit graph

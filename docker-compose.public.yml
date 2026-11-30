@@ -4,7 +4,7 @@
 services:
   backend:
     environment:
-      CORS_ORIGINS: '["https://maieutor.com","https://www.maieutor.com","https://mnemox.wlohf.com"]'
+      CORS_ORIGINS: '["https://maieutor.com","https://www.maieutor.com"]'
       # Requests reach the backend through Caddy and the frontend Nginx
       # proxy. The backend itself has no public port, so two forwarded hops
       # are the trusted public deployment boundary.
@@ -12,6 +12,8 @@ services:
       TRUSTED_PROXY_HOPS: "2"
       # OAuth issuer and MCP resource origin; MCP itself is switched on with MCP_ENABLED in .env.
       PUBLIC_BASE_URL: "https://maieutor.com"
+      # Lock sensitive credential/account mutations on the shared showcase demo account.
+      LOCKED_DEMO_USERNAMES: "test"
 
   frontend:
     ports:

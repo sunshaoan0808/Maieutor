@@ -11,6 +11,7 @@ from app.database import get_db
 from app.models.user import User
 from app.services import personal_access_token_service as tokens
 from app.services.oauth_service import SCOPE_READ, SCOPE_SYNC
+from app.utils.demo_guard import ensure_not_locked_demo_account
 
 router = APIRouter(prefix="/personal-tokens")
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
@@ -34,6 +35,7 @@ async def create_token(
     payload: CreatePersonalToken,
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "创建个人访问令牌")
     try:
         record, secret = await tokens.create_personal_token(
             db, user_id=int(current_user.id), name=payload.name,
@@ -48,6 +50,7 @@ async def create_token(
 async def revoke_token(
     token_id: int, db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "管理个人访问令牌")
     if not await tokens.revoke_personal_token(db, user_id=int(current_user.id), token_id=token_id):
         raise HTTPException(status_code=404, detail="连接令牌不存在或已撤销")
     return JSONResponse({"ok": True}, headers=_NO_STORE)

@@ -26,6 +26,7 @@ from app.services.account_export import (
     account_export_runner, export_file_path, run_export_job, validated_export_file,
 )
 from app.utils.utc import utc_now_db, to_utc_iso
+from app.utils.demo_guard import ensure_not_locked_demo_account
 
 router = APIRouter()
 
@@ -47,6 +48,7 @@ async def create_export(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "导出账号数据")
     await lock_account_writes(db)
     user = await db.get(User, current_user.id, populate_existing=True)
     if not user or not user.is_active:
@@ -121,6 +123,7 @@ async def delete_own_account(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "注销账号")
     # A password and exact-case username are both required. Wrong passwords
     # count toward the durable login throttle.
     if body.confirm_username != current_user.username:
