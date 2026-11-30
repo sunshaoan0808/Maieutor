@@ -251,7 +251,9 @@ def _read_claim(claim: Claim) -> VaultScan:
         return scan_vault(Path("."), root_fd=fd)
 
 
-async def finish_claim(db: AsyncSession, claim: Claim, scan: VaultScan | None, error: str | None) -> bool:
+async def finish_claim(db: AsyncSession, claim: Claim, scan: VaultScan | None, error: str | None, *,
+                       final: bool = True, totals: dict | None = None,
+                       seen_file_ids: set[str] | None = None) -> bool:
     await lock_user_mutation(db, claim.user_id)
     connection = await db.get(ConnectorConnection, claim.connection_id, with_for_update=True)
     schedule = await db.get(Schedule, claim.connection_id, with_for_update=True)
@@ -261,20 +263,34 @@ async def finish_claim(db: AsyncSession, claim: Claim, scan: VaultScan | None, e
     now = utc_now_db()
     if schedule.lease_until <= now:
         return False
-    schedule.lease_token = schedule.lease_until = None
     if (not active_owner or connection is None or connection.user_id != claim.user_id
             or connection.status != "active" or connection.consent_revision != claim.consent_revision
             or CAPABILITY not in connection.allowed_capabilities):
+        schedule.lease_token = schedule.lease_until = None
         return False
     if scan is not None:
-        stats = await apply_vault_scan(db, claim.user_id, scan)
+        stats = await apply_vault_scan(db, claim.user_id, scan, seen_file_ids=seen_file_ids)
+        if totals is not None:
+            for key in SUMMARY_FIELDS:
+                if key != "truncated":
+                    totals[key] = totals.get(key, 0) + stats[key]
+            totals["truncated"] = scan.truncated
+            stats = totals
         schedule.last_summary = {key: stats[key] for key in SUMMARY_FIELDS}
+        if not final:
+            return True
         if stats["failed"] or stats["truncated"]:
             error = "partial_scan"
         else:
             schedule.last_success_at = now
     schedule.last_error_code = error
-    schedule.next_run_at = now + timedelta(minutes=min(10, schedule.interval_minutes) if error else schedule.interval_minutes)
+    schedule.lease_token = schedule.lease_until = None
+    # A bounded/truncated snapshot is useful partial work, not a transient
+    # transport error. Repeating the same first 500 files every ten minutes
+    # cannot turn it into a complete scan.
+    schedule.next_run_at = now + timedelta(minutes=(
+        min(10, schedule.interval_minutes) if error and error != "partial_scan"
+        else schedule.interval_minutes))
     return True
 
 
@@ -290,8 +306,28 @@ async def run_once(session_factory) -> bool:
     except (OSError, VaultPathError):
         error = "vault_unavailable"
     try:
-        async with session_factory.begin() as db:
-            await finish_claim(db, claim, scan, error)
+        if scan is None:
+            async with session_factory.begin() as db:
+                await finish_claim(db, claim, None, error)
+        else:
+            # Each batch rechecks account ownership, consent and the lease.
+            # Never commit inside apply_vault_scan: its public caller still
+            # owns its transaction. Only the scheduler owns these boundaries.
+            from dataclasses import replace
+            batch_size = 50
+            totals = {}
+            seen = {item[3] for item in scan.files}
+            offsets = list(range(0, len(scan.files), batch_size)) or [0]
+            for offset in offsets:
+                final = offset == offsets[-1]
+                batch = replace(scan, files=scan.files[offset:offset + batch_size],
+                    scanned=(scan.scanned if final else 0),
+                    failures=(scan.failures if final else []),
+                    truncated=(scan.truncated if final else True))
+                async with session_factory.begin() as db:
+                    if not await finish_claim(db, claim, batch, error, final=final,
+                                              totals=totals, seen_file_ids=seen):
+                        break
     except Exception as exc:
         logger.warning("Vault synchronization failed (%s)", type(exc).__name__)
         async with session_factory.begin() as db:

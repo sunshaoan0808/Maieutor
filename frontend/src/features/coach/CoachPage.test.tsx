@@ -1,0 +1,313 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '../../ui'
+import { CoachPage } from './CoachPage'
+
+const mocks = vi.hoisted(() => ({
+  sendDraft: vi.fn(async () => true),
+  enqueue: vi.fn(() => true),
+  steer: vi.fn(async () => true),
+  listProjects: vi.fn(async () => [
+    {
+      id: 7,
+      name: '深度学习项目',
+      description: '反向传播与优化',
+      color: null,
+      is_archived: false,
+      material_ids: [],
+      default_instructions: null,
+    },
+  ]),
+  chatState: {
+    messages: [] as Array<any>,
+    busy: false,
+    writeBusy: false,
+    loadingConversation: false,
+    streaming: '',
+    conversationTitle: '',
+    queue: [] as Array<any>,
+    queuePaused: false,
+    questionSetsAvailable: false,
+    writeDraft: null,
+    turn: { memories: [], notes: [], web: [], materials: [], process: [], drafts: [] },
+  },
+  lastComposerProps: null as Record<string, any> | null,
+}))
+
+vi.mock('../../app/shell/shellStore', () => ({
+  usePageChrome: () => undefined,
+  useShell: (sel: (st: any) => unknown) => sel({ openSettings: vi.fn(), openAISettings: vi.fn() }),
+}))
+vi.mock('../../stores/authStore', () => ({
+  useAuthStore: (sel: (st: any) => unknown) => sel({ user: { id: 1, username: 'tester' } }),
+}))
+vi.mock('../../services/conversationApi', () => ({
+  listProjects: mocks.listProjects,
+  getProject: vi.fn(async () => null),
+  listConversations: vi.fn(async () => []),
+  addProjectMaterial: vi.fn(),
+  batchUpdateProjectMaterials: vi.fn(),
+  removeProjectMaterial: vi.fn(),
+}))
+vi.mock('../../services/materialApi', () => ({
+  listMaterials: vi.fn(async () => []),
+  uploadMaterial: vi.fn(),
+}))
+vi.mock('../../services/coachApi', () => ({
+  getLearningFocus: vi.fn(async () => ({ starter_hooks: [] })),
+}))
+vi.mock('../../services/studySessionApi', () => ({
+  getCurrentStudySession: vi.fn(async () => ({ session: null })),
+}))
+vi.mock('../../services/sideThreadsApi', () => ({
+  createSideThread: vi.fn(),
+}))
+vi.mock('./CoachPersona', () => ({
+  CoachPersonaGreeting: () => <span>你好</span>,
+  CoachPersonaName: () => <span>教练</span>,
+}))
+vi.mock('./CoachBreakNotice', () => ({ CoachBreakNotice: () => null }))
+vi.mock('./CoachDependencyNotice', () => ({ CoachDependencyNotice: () => null }))
+vi.mock('./ProjectDialog', () => ({ ProjectDialog: () => null }))
+vi.mock('./WriteDraftDialog', () => ({ WriteDraftDialog: () => null }))
+vi.mock('./SourceReaderPanel', () => ({
+  SourceReaderPanel: ({ onClose }: { onClose: () => void }) => (
+    <aside data-mock-reader="true">
+      <button type="button" onClick={onClose}>关闭原文</button>
+    </aside>
+  ),
+}))
+vi.mock('./ProjectWorkspace', () => ({
+  ProjectWorkspace: ({ project, composer }: { project: { name: string }; composer: React.ReactNode }) => (
+    <section data-mock-project-workspace={project.name}>
+      <h1>{project.name}</h1>
+      {composer}
+    </section>
+  ),
+}))
+vi.mock('./Composer', async () => {
+  const React = await import('react')
+  return {
+    Composer: React.forwardRef(function MockComposer(props: Record<string, any>, ref: React.ForwardedRef<any>) {
+      mocks.lastComposerProps = props
+      const [val, setVal] = React.useState('')
+      React.useImperativeHandle(ref, () => ({
+        fill: (v: string) => setVal(v),
+        appendDraft: () => true,
+        focus: () => {},
+      }))
+      return (
+        <div data-mock-composer="true" data-placeholder={props.placeholder ?? ''}>
+          <textarea
+            aria-label="mock-composer-input"
+            value={val}
+            onChange={e => {
+              setVal(e.target.value)
+              props.onDraftChange?.(e.target.value.trim().length > 0)
+            }}
+          />
+          <button
+            type="button"
+            data-mock-submit="true"
+            onClick={() => void props.onSubmit({ text: val || '我的回答', images: [], webSearch: true })}
+          >
+            提交测试消息
+          </button>
+        </div>
+      )
+    }),
+  }
+})
+vi.mock('./useChatController', () => ({
+  useChatController: () => ({
+    ...mocks.chatState,
+    send: mocks.sendDraft,
+    sendDraft: mocks.sendDraft,
+    enqueue: mocks.enqueue,
+    steer: mocks.steer,
+    steerQueued: vi.fn(),
+    promoteQueued: vi.fn(),
+    removeQueued: vi.fn(),
+    resumeQueue: vi.fn(),
+    clearQueue: vi.fn(),
+    stop: vi.fn(),
+    regenerate: vi.fn(),
+    branchAt: vi.fn(),
+    editAndResend: vi.fn(),
+    refreshConversation: vi.fn(),
+    setWriteDraft: vi.fn(),
+    cancelWrite: vi.fn(),
+    confirmWrite: vi.fn(),
+  }),
+}))
+
+let host: HTMLDivElement
+let root: Root
+let client: QueryClient
+let navigateFn: ReturnType<typeof useNavigate>
+
+function NavCapture() {
+  navigateFn = useNavigate()
+  return null
+}
+
+const settle = () => act(async () => { await new Promise(r => setTimeout(r, 0)) })
+
+async function renderPage(url: string) {
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[url]}>
+          <TooltipProvider>
+            <NavCapture />
+            <Routes>
+              <Route path="/" element={<CoachPage />} />
+              <Route path="/conversations/:conversationId" element={<CoachPage />} />
+            </Routes>
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  })
+  await settle()
+  await settle()
+}
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  localStorage.clear()
+  mocks.sendDraft.mockClear()
+  mocks.enqueue.mockClear()
+  mocks.steer.mockClear()
+  mocks.lastComposerProps = null
+  mocks.chatState = {
+    messages: [],
+    busy: false,
+    writeBusy: false,
+    loadingConversation: false,
+    streaming: '',
+    conversationTitle: '',
+    queue: [],
+    queuePaused: false,
+    questionSetsAvailable: false,
+    writeDraft: null,
+    turn: { memories: [], notes: [], web: [], materials: [], process: [], drafts: [] },
+  }
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  client.clear()
+  document.querySelectorAll('[data-side-pick-popover]').forEach(n => n.remove())
+  vi.restoreAllMocks()
+})
+
+it('prioritizes ?probe= over stale localStorage chat_activeProjectId and clears active project', async () => {
+  localStorage.setItem('chat_activeProjectId', '7')
+  await renderPage('/?probe=%E4%BB%80%E4%B9%88%E6%98%AF%E6%A2%AF%E5%BA%A6%E6%B6%88%E5%A4%B1%EF%BC%9F&context=%E5%8F%8D%E5%90%91%E4%BC%A0%E6%92%AD')
+
+  expect(host.querySelector('[data-mock-project-workspace]')).toBeNull()
+  expect(host.querySelector('[aria-label="教练开场微探针"]')).not.toBeNull()
+  expect(host.textContent).toContain('什么是梯度消失？')
+  expect(localStorage.getItem('chat_activeProjectId')).toBeNull()
+
+  const submitBtn = host.querySelector<HTMLButtonElement>('[data-mock-submit="true"]')!
+  await act(async () => { submitBtn.click() })
+  expect(mocks.sendDraft).toHaveBeenCalledWith(
+    expect.stringContaining('> 教练开场问题：什么是梯度消失？'),
+    expect.objectContaining({ projectId: null }),
+  )
+})
+
+it('clears stale localStorage chat_activeProjectId on ?ask= without explicit project_id and prefills composer', async () => {
+  localStorage.setItem('chat_activeProjectId', '7')
+  await renderPage('/?ask=%E5%B8%AE%E6%88%91%E6%9F%A5%E7%9C%8B%E4%BB%8A%E5%A4%A9%E8%AE%A1%E5%88%92')
+
+  expect(host.querySelector('[data-mock-project-workspace]')).toBeNull()
+  const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="mock-composer-input"]')!
+  expect(textarea.value).toBe('帮我查看今天计划')
+})
+
+it('shares quote/draft composerProps and formatOutgoingWithQuote inside ProjectWorkspace', async () => {
+  await renderPage('/?project_id=7')
+  expect(host.querySelector('[data-mock-project-workspace="深度学习项目"]')).not.toBeNull()
+
+  expect(mocks.lastComposerProps).not.toBeNull()
+  expect(Array.isArray(mocks.lastComposerProps?.quotes)).toBe(true)
+  expect(typeof mocks.lastComposerProps?.onUpdateQuoteComment).toBe('function')
+  expect(typeof mocks.lastComposerProps?.onRemoveQuote).toBe('function')
+  expect(typeof mocks.lastComposerProps?.onClearQuotes).toBe('function')
+  expect(typeof mocks.lastComposerProps?.onDraftChange).toBe('function')
+
+  const submitBtn = host.querySelector<HTMLButtonElement>('[data-mock-submit="true"]')!
+  await act(async () => { submitBtn.click() })
+  expect(mocks.sendDraft).toHaveBeenCalledWith(
+    '我的回答',
+    expect.objectContaining({ projectId: 7 }),
+  )
+})
+
+it('registers a single document selection listener across multiple CoachTurns and closes popover when SourceReaderPanel opens', async () => {
+  const addSpy = vi.spyOn(document, 'addEventListener')
+  const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+    cb(0)
+    return 1
+  })
+  mocks.chatState.messages = [
+    { id: 101, role: 'user', content: '问题一' },
+    { id: 102, role: 'assistant', content: '第一轮教练回复正文，包含梯度裁剪概念。' },
+    { id: 103, role: 'user', content: '问题二' },
+    { id: 104, role: 'assistant', content: '第二轮教练回复正文，包含残差连接结构。' },
+    { id: 105, role: 'user', content: '问题三' },
+    { id: 106, role: 'assistant', content: '第三轮教练回复正文，包含层归一化机制。' },
+  ]
+
+  await renderPage('/conversations/9')
+
+  const mouseupListeners = addSpy.mock.calls.filter(([type]) => type === 'mouseup')
+  expect(mouseupListeners).toHaveLength(1)
+
+  const proseBodies = host.querySelectorAll<HTMLElement>('[data-coach-prose-body="true"]')
+  expect(proseBodies).toHaveLength(3)
+
+  const textNode = proseBodies[1].querySelector('p')?.firstChild
+  expect(textNode).toBeTruthy()
+  const fakeRange = {
+    startContainer: textNode!,
+    endContainer: textNode!,
+    cloneRange() { return this },
+    toString: () => '残差连接结构',
+    getBoundingClientRect: () => ({ top: 200, bottom: 220, left: 100, right: 200, width: 100, height: 20 } as DOMRect),
+    getClientRects: () => [] as unknown as DOMRectList,
+  } as unknown as Range
+  vi.spyOn(window, 'getSelection').mockReturnValue({
+    isCollapsed: false,
+    rangeCount: 1,
+    getRangeAt: () => fakeRange,
+    removeAllRanges: vi.fn(),
+  } as unknown as Selection)
+
+  await act(async () => {
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+  })
+  expect(document.body.querySelector('[data-side-pick-popover]')).not.toBeNull()
+
+  // Opening SourceReaderPanel via URL handoff dismisses the floating selection popover
+  await act(async () => {
+    navigateFn('/conversations/9?material_id=3&reader=1')
+  })
+  await settle()
+  expect(host.querySelector('[data-mock-reader="true"]')).not.toBeNull()
+  const popover = document.body.querySelector('[data-side-pick-popover]')
+  expect(popover === null || popover.getAttribute('data-state') === 'closing').toBe(true)
+
+  rafSpy.mockRestore()
+})

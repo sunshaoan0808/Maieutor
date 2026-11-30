@@ -5,6 +5,7 @@ import { useAuthStore } from '../../stores/authStore'
 import {
   evaluateCoach,
   getCoachPreferences,
+  isSilentPrepNudge,
   markCoachNudgeShown,
   startCoachNudgeAction,
   type CoachChannel,
@@ -68,7 +69,7 @@ export function useCoachNudges(ready: boolean) {
   }, [qc])
 
   const present = useCallback((nudge: CoachNudge | null) => {
-    if (!userId || !nudge || shown.current.has(nudge.id)) return
+    if (!userId || !nudge || isSilentPrepNudge(nudge) || shown.current.has(nudge.id)) return
     shown.current.add(nudge.id)
     // Persisted notifications remain in the bell, including the quiet first week.
     refreshNotifications(qc)

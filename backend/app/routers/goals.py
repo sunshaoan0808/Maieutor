@@ -11,6 +11,7 @@ from sqlalchemy import select, func, and_, or_, case, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+from app.models.adaptive_schedule import LearningAvailability, LearningDayOverride
 from app.models.goal import Goal, Task
 from app.models.learning_roadmap import LearningRoadmapVersion
 from app.models.pomodoro import Pomodoro
@@ -364,20 +365,75 @@ async def delete_task(
     return item
 
 
+DEFAULT_DAILY_ROADMAP_TASK_LIMIT = 4
+DEFAULT_DAILY_MINUTES = 120
+DEFAULT_ROADMAP_TASK_MINUTES = 60
+MAX_BUDGET_DERIVED_ROADMAP_TASKS = 10
+
+
+def _budget_roadmap_limit(
+    goal_tasks: list[Task],
+    *,
+    day: date,
+    availability: Optional[LearningAvailability],
+    override: Optional[LearningDayOverride],
+) -> Optional[int]:
+    """Return a user-customized daily roadmap task cap when availability was explicitly set.
+
+    Returns None when the user is on unconfigured/default 120-min settings so the calm
+    default frontier cap (DEFAULT_DAILY_ROADMAP_TASK_LIMIT) applies.
+    """
+    weekday_key = str(day.weekday())
+    weekday_map = (availability.weekday_minutes or {}) if availability is not None else {}
+    has_weekday = weekday_key in weekday_map and weekday_map[weekday_key] is not None
+    has_custom_default = (
+        availability is not None and int(availability.default_minutes) != DEFAULT_DAILY_MINUTES
+    )
+    if override is None and not has_weekday and not has_custom_default:
+        return None
+
+    if override is not None:
+        capacity = int(override.minutes)
+    elif has_weekday:
+        capacity = int(weekday_map[weekday_key])
+    else:
+        capacity = int(availability.default_minutes) if availability is not None else DEFAULT_DAILY_MINUTES
+
+    if capacity <= 0:
+        return 0
+
+    count = 0
+    used = 0
+    for task in goal_tasks:
+        est = max(15, int(task.estimated_minutes or DEFAULT_ROADMAP_TASK_MINUTES))
+        if count == 0 or used + est <= capacity:
+            count += 1
+            used += est
+            if count >= MAX_BUDGET_DERIVED_ROADMAP_TASKS:
+                break
+        else:
+            break
+    return max(1, count)
+
+
 @router.get("/tasks/daily")
 async def list_daily_tasks(
     day: date = Query(...),
+    max_roadmap: Optional[int] = Query(default=None, ge=1, le=50),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     # A date is a plan, NOT a completion signal. Unfinished tasks from the
-    # current confirmed adaptive roadmap stay visible on subsequent days.
+    # current confirmed adaptive roadmap stay visible on subsequent days,
+    # anchored at the learner's current frontier rather than piling up without
+    # bound when the learner takes days off.
     # Keep their original planned_date intact; only an explicit/authorized
     # adaptive-plan confirmation is allowed to persist a date change.
     #
     # Legacy/manual overdue tasks remain visible in Goals, but are not
     # automatically merged into Today's learning queue (a learner may have
     # dozens of old, deliberately unscheduled backlog tasks).
+    explicit_roadmap_limit = max_roadmap if isinstance(max_roadmap, int) else None
     carryover = and_(
         Task.planned_date < day,
         Task.status.in_(("pending", "in_progress")),
@@ -404,13 +460,67 @@ async def list_daily_tasks(
         .order_by(case((or_(carryover, remediation_carryover), 0), else_=1),
                   Task.planned_date.asc(), Task.id.asc())
     )
+    raw_rows = result.all()
+
+    # Load user availability/day overrides for active roadmap goals so customized
+    # study budgets determine how many frontier tasks surface; otherwise stay at
+    # a calm default cap (DEFAULT_DAILY_ROADMAP_TASK_LIMIT) so missed days never
+    # snowball into a 14+ item backlog.
+    roadmap_goal_tasks: dict[int, list[Task]] = {}
+    for task, _ in raw_rows:
+        if task.planner_origin == "roadmap" and task.status in ("pending", "in_progress"):
+            roadmap_goal_tasks.setdefault(int(task.goal_id), []).append(task)
+
+    goal_roadmap_limits: dict[int, int] = {}
+    if roadmap_goal_tasks and explicit_roadmap_limit is None:
+        goal_ids = list(roadmap_goal_tasks.keys())
+        avail_rows = (await db.execute(
+            select(LearningAvailability).where(
+                LearningAvailability.user_id == current_user.id,
+                LearningAvailability.goal_id.in_(goal_ids),
+            )
+        )).scalars().all()
+        override_rows = (await db.execute(
+            select(LearningDayOverride).where(
+                LearningDayOverride.user_id == current_user.id,
+                LearningDayOverride.goal_id.in_(goal_ids),
+                LearningDayOverride.local_date == day,
+            )
+        )).scalars().all()
+        avail_by_goal = {int(row.goal_id): row for row in avail_rows}
+        override_by_goal = {int(row.goal_id): row for row in override_rows}
+        for gid, gtasks in roadmap_goal_tasks.items():
+            custom_limit = _budget_roadmap_limit(
+                gtasks,
+                day=day,
+                availability=avail_by_goal.get(gid),
+                override=override_by_goal.get(gid),
+            )
+            if custom_limit is not None:
+                goal_roadmap_limits[gid] = custom_limit
+
     tasks_and_materials = []
     active_remediation_count = 0
-    for task, material_id in result.all():
+    active_roadmap_total = 0
+    active_roadmap_by_goal: dict[int, int] = {}
+    for task, material_id in raw_rows:
         if task.planner_origin == "remediation" and task.status in ("pending", "in_progress"):
             if active_remediation_count >= 2:
                 continue
             active_remediation_count += 1
+        elif task.planner_origin == "roadmap" and task.status in ("pending", "in_progress"):
+            gid = int(task.goal_id)
+            if explicit_roadmap_limit is not None:
+                if active_roadmap_total >= explicit_roadmap_limit:
+                    continue
+            elif gid in goal_roadmap_limits:
+                if active_roadmap_by_goal.get(gid, 0) >= goal_roadmap_limits[gid]:
+                    continue
+            else:
+                if active_roadmap_total >= DEFAULT_DAILY_ROADMAP_TASK_LIMIT:
+                    continue
+            active_roadmap_total += 1
+            active_roadmap_by_goal[gid] = active_roadmap_by_goal.get(gid, 0) + 1
         tasks_and_materials.append((task, material_id))
 
     # Batch load owner-scoped chapters with material IDs (no N+1).

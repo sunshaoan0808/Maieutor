@@ -14,7 +14,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
-from app.models.chat import ChatConversation, ChatMessage
+from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.user import User
 from app.routers.chat import ChatRequest, _persist_streamed_chat_turn
 from app.routers.chat import chat_send
@@ -66,7 +66,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch(
-            "app.routers.chat.upsert_conversation_summary",
+            "app.routers.chat.enrich_streamed_chat_turn",
             side_effect=RuntimeError("summary service unavailable"),
         ):
             enrichment = await _persist_streamed_chat_turn(
@@ -105,17 +105,13 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
             history=[],
         )
 
-        with (
-            patch("app.routers.chat.upsert_conversation_summary", AsyncMock()),
-            patch("app.routers.chat.upsert_user_memories_from_turn", AsyncMock()),
-        ):
-            enrichment = await _persist_streamed_chat_turn(
-                body=body,
-                full_reply="好的，我们继续。",
-                user_id=user_id,
-                sessionmaker=self.sessionmaker,
-            )
-            await enrichment
+        enrichment = await _persist_streamed_chat_turn(
+            body=body,
+            full_reply="好的，我们继续。",
+            user_id=user_id,
+            sessionmaker=self.sessionmaker,
+        )
+        await enrichment
 
         async with self.sessionmaker() as session:
             conversation = await session.get(ChatConversation, conversation_id)
@@ -141,8 +137,6 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("app.routers.chat._persist_streamed_chat_turn_once", new_callable=AsyncMock) as persist_once,
             patch("app.routers.chat.asyncio.sleep", new_callable=AsyncMock) as sleep_mock,
-            patch("app.routers.chat.upsert_conversation_summary", AsyncMock()),
-            patch("app.routers.chat.upsert_user_memories_from_turn", AsyncMock()),
         ):
             persist_once.side_effect = [locked_error, None]
 
@@ -174,7 +168,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 ("app.database.async_session_maker", self.sessionmaker),
                 ("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
                 ("app.routers.chat.search_note_context", AsyncMock(return_value=[])),
-                ("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+                ("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
                 ("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=Provider())),
             ):
                 stack.enter_context(patch(name, replacement))
@@ -233,7 +227,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
             patch("app.database.async_session_maker", self.sessionmaker),
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
             patch("app.routers.chat.search_note_context", AsyncMock(return_value=[])),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=Provider())),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock(side_effect=RuntimeError("disk full"))),
@@ -251,7 +245,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
             ("app.database.async_session_maker", self.sessionmaker),
             ("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
             ("app.routers.chat.search_note_context", AsyncMock(return_value=[])),
-            ("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            ("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             ("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
             ("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
         ):
@@ -393,6 +387,76 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
         await save(content="final", status="completed")
         async with self.sessionmaker() as db:
             self.assertGreater((await db.get(ChatConversation, conversation_id)).updated_at, old_time)
+
+    async def test_tool_separator_done_persistence_equals_sse_and_timeline(self):
+        user_id, conversation_id = await self._create_conversation()
+        body = ChatRequest(message="tool separator", conversation_id=conversation_id)
+
+        class Provider:
+            max_context_tokens = None
+
+            async def chat_stream(self, **kwargs):
+                yield "before"
+                yield {"type": "tool_call_started", "call_id": "test-call", "tool": "search_notes"}
+                yield {"type": "tool_call_finished", "call_id": "test-call", "tool": "search_notes"}
+                yield "after"
+
+        with ExitStack() as stack:
+            self._patch_stream_dependencies(stack, Provider())
+            stack.enter_context(patch("app.routers.chat._enrich_streamed_chat_turn", AsyncMock()))
+            async with self.sessionmaker() as db:
+                response = await chat_send(body, db, SimpleNamespace(id=user_id))
+                events = [chunk async for chunk in response.body_iterator]
+            await chat_turn_enrichment_runner.drain(timeout=5)
+        streamed = "".join(
+            payload["content"]
+            for event in events if event.startswith("data: {")
+            for payload in [json.loads(event[len("data: "):])]
+            if "content" in payload)
+        self.assertTrue(any("[DONE]" in event for event in events))
+        async with self.sessionmaker() as db:
+            assistant = await db.scalar(select(ChatMessage).where(ChatMessage.role == "assistant"))
+            self.assertEqual((assistant.content, assistant.status), (streamed, "completed"))
+            self.assertEqual(streamed, "before\n\nafter")
+            turn = await db.get(ChatTurn, assistant.turn_id)
+            timeline = json.loads(turn.timeline)
+            self.assertEqual(
+                "".join(item["text"] for item in timeline if item["type"] == "text"),
+                streamed,
+            )
+
+    async def test_consulted_sources_persist_and_hydrate_on_get_conversation(self):
+        from app.routers.conversations import get_conversation
+        from app.services.chat_progress import save_chat_progress
+
+        user_id, conv_id = await self._create_conversation()
+        body = ChatRequest(message="解释 RAG", conversation_id=conv_id, turn_id="00000000-0000-4000-8000-000000000001")
+        consulted = {
+            "materials": [{"id": 7, "title": "生产级 AI Agent 架构与评测实战"}],
+            "notes": [{"id": 11, "title": "睡眠架构与记忆重放", "excerpt": "摘要"}],
+            "memories": [{"id": 21, "category": "preference", "value": "偏好先看框架再看细节"}],
+            "web": [{"title": "Docs", "url": "https://example.com/docs", "source_domain": "example.com"}],
+        }
+        await save_chat_progress(
+            body=body,
+            user_id=user_id,
+            sessionmaker=self.sessionmaker,
+            context_diagnostics={"decisions": [{"source": "memory:21", "reason": "selected"}]},
+            consulted=consulted,
+        )
+        await save_chat_progress(
+            body=body,
+            user_id=user_id,
+            content="已结合资料回答。",
+            status="completed",
+            sessionmaker=self.sessionmaker,
+            consulted=consulted,
+        )
+        async with self.sessionmaker() as db:
+            detail = await get_conversation(conv_id, limit=100, offset=0, db=db, current_user=SimpleNamespace(id=user_id))
+        assistant_msgs = [m for m in detail["messages"] if m["role"] == "assistant"]
+        self.assertEqual(len(assistant_msgs), 1)
+        self.assertEqual(assistant_msgs[0]["consulted"], consulted)
 
 
 if __name__ == "__main__":

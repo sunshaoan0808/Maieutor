@@ -21,6 +21,7 @@ from app.services.projection_outbox_service import (
 )
 from app.utils.error_safety import safe_error_diagnostic, safe_exception_summary
 from app.utils.utc import to_utc_iso, utc_now_db
+from app.services.worker_cleanup import stop_worker_tasks
 
 
 logger = logging.getLogger(__name__)
@@ -235,7 +236,8 @@ class ProjectionOutboxWorker:
 
     def start(self) -> None:
         """Start a single polling task if this process has not already started it."""
-        if self._task is not None and not self._task.done():
+        if any(task is not None and not task.done()
+               for task in (self._task, self._heartbeat_task, self._alert_task)):
             return
         self._stop_event.clear()
         self._running = True
@@ -250,23 +252,24 @@ class ProjectionOutboxWorker:
             name=f"projection-outbox-worker:{self.worker_id}",
         )
 
-    async def stop(self) -> None:
-        """Wake the poller and wait for its current database transaction to finish."""
+    async def stop(self, *, grace_seconds: float = 5.0, cancel_seconds: float = 2.0) -> None:
+        """Join all owned work before returning, or report incomplete shutdown."""
         self._stop_event.set()
-        task = self._task
-        heartbeat_task = self._heartbeat_task
-        if task is not None and task is not asyncio.current_task():
-            await task
-        if heartbeat_task is not None and heartbeat_task is not asyncio.current_task():
-            await heartbeat_task
-        alert_task = self._alert_task
-        if alert_task is not None and alert_task is not asyncio.current_task():
-            await alert_task
+        await stop_worker_tasks(
+            [self._task, self._heartbeat_task, self._alert_task],
+            grace_seconds=grace_seconds, cancel_seconds=cancel_seconds)
+        if self._heartbeat_enabled:
+            # The final database write is owned and bounded too.
+            self._heartbeat_task = asyncio.create_task(
+                self._persist_heartbeat(stopped_at=_now(), force=True),
+                name=f"projection-outbox-stop-heartbeat:{self.worker_id}")
+            await stop_worker_tasks(
+                [self._heartbeat_task], grace_seconds=grace_seconds,
+                cancel_seconds=cancel_seconds)
         self._task = None
         self._heartbeat_task = None
         self._alert_task = None
         self._running = False
-        await self._persist_heartbeat(stopped_at=_now(), force=True)
 
     async def _persist_heartbeat(
         self,

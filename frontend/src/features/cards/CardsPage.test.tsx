@@ -68,8 +68,12 @@ it('creates and reviews offline through the routed page, then excludes the pendi
   })
   await settle()
   expect(host.textContent).toContain('等待同步后更新')
-  await click('继续')
-  expect(host.textContent).toContain('这一轮做完了')
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('本机已保存')
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('下次：等待同步后更新')
+   expect(host.textContent).toContain('这一轮做完了')
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '3' }))
+  })
   expect((await db.opQueue.toArray()).map(o => o.opType)).toEqual(['create', 'review'])
   const review = (await db.opQueue.toArray()).find(o => o.opType === 'review')!
   expect(JSON.parse(review.payload).quality).toBe(4)

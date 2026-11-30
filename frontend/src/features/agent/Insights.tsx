@@ -1,4 +1,4 @@
-import { ArrowRight, CalendarCheck, Copy, RefreshCw } from 'lucide-react'
+import { ArrowRight, CalendarCheck, ChevronDown, Copy, RefreshCw } from 'lucide-react'
 import { Badge, Button, IconButton, Notice, Skeleton, Switch, toast } from '../../ui'
 import type { AgentProactiveRuntimeStatus, WeeklyLearningReport } from '../../services/agentApi'
 import type { CoachExperimentReport, NorthStarMetricsReport } from '../../services/analyticsApi'
@@ -154,11 +154,15 @@ function Metric({ label, value, unit, foot }: { label: string; value: number | n
 export function BehaviourMetrics({
   report,
   experiment,
+  open,
+  onToggle,
   loading,
   onRefresh,
 }: {
   report: NorthStarMetricsReport | null | undefined
   experiment: CoachExperimentReport | null | undefined
+  open: boolean
+  onToggle: (open: boolean) => void
   loading: boolean
   onRefresh: () => void
 }) {
@@ -168,43 +172,61 @@ export function BehaviourMetrics({
     <section className={s.panel} aria-labelledby="agent-behaviour">
       <div className={s.panelHead}>
         <h2 id="agent-behaviour" className={s.panelTitle}>
-          学习行为反馈
+          <button
+            type="button"
+            className={s.panelToggle}
+            aria-expanded={open}
+            aria-controls="agent-behaviour-body"
+            onClick={() => onToggle(!open)}
+          >
+            <ChevronDown aria-hidden className={s.panelChevron} data-open={open ? 'true' : undefined} />
+            学习行为反馈
+          </button>
         </h2>
         <span className={s.panelMeta}>近 28 天</span>
-        <IconButton label="刷新数据" size="sm" onClick={onRefresh}>
-          <RefreshCw />
-        </IconButton>
+        {open && (
+          <IconButton label="刷新数据" size="sm" onClick={onRefresh}>
+            <RefreshCw />
+          </IconButton>
+        )}
       </div>
-      {loading ? (
-        <div className={s.panelBody}>
-          <Skeleton height={96} radius={8} />
-        </div>
-      ) : !m ? (
-        <p className={s.panelLead}>暂无足够的已记录学习事件。完成几次学习、复习或 Coach 行动后，这里会逐步出现趋势。</p>
+      {!open ? (
+        <p className={s.panelLead}>展开后加载行为趋势与实验指标。</p>
       ) : (
-        <div className={s.panelBody}>
-          <div className={s.metrics}>
-            <Metric
-              label="建议执行"
-              value={m.suggestion_execution_rate.value}
-              unit="%"
-              foot={`真实行为 ${m.suggestion_execution_rate.completed_by_domain_event_count ?? 0} · 手动确认 ${m.suggestion_execution_rate.completed_by_user_confirmation_count ?? 0}`}
-            />
-            <Metric label="中断后恢复" value={m.interruption_recovery_time.value} unit=" 分钟" foot={`尚未恢复 ${m.interruption_recovery_time.unrecovered_count ?? 0} 次`} />
-            <Metric label="复习按时率" value={m.review_on_time_rate.value} unit="%" foot={`已成熟机会 ${m.review_on_time_rate.denominator ?? 0} 次`} />
-            <Metric label="本周有效学习" value={m.weekly_effective_study_sessions.value ?? 0} unit=" 次" foot="至少 15 分钟才计入" />
-          </div>
-          <p className={s.disclaimer}>只统计已经过观察期的原始学习事件；它用于看趋势，不会把相关性当作 Coach 的因果效果。</p>
-          {experiment?.enabled && (
-            <div className={s.experiment}>
-              <div className={s.chips}>
-                <span className={s.rowTitle}>策略学习观察</span>
-                <Badge tone="ink">A/A</Badge>
-                <Badge>本账号分组 {experiment.assignment?.variant === 'control' ? 'A' : 'B'}</Badge>
-                <Badge>成熟曝光 {assigned?.mature_exposure_count ?? 0}</Badge>
-                <Badge>归因中 {assigned?.pending_attribution_count ?? 0}</Badge>
+        <div id="agent-behaviour-body">
+          {loading ? (
+            <div className={s.panelBody} role="status" aria-live="polite">
+              <p className={s.meta}>正在加载行为与实验指标…</p>
+              <Skeleton height={96} radius={8} />
+            </div>
+          ) : !m ? (
+            <p className={s.panelLead}>暂无足够的已记录学习事件。完成几次学习、复习或 Coach 行动后，这里会逐步出现趋势。</p>
+          ) : (
+            <div className={s.panelBody}>
+              <div className={s.metrics}>
+                <Metric
+                  label="建议执行"
+                  value={m.suggestion_execution_rate.value}
+                  unit="%"
+                  foot={`真实行为 ${m.suggestion_execution_rate.completed_by_domain_event_count ?? 0} · 手动确认 ${m.suggestion_execution_rate.completed_by_user_confirmation_count ?? 0}`}
+                />
+                <Metric label="中断后恢复" value={m.interruption_recovery_time.value} unit=" 分钟" foot={`尚未恢复 ${m.interruption_recovery_time.unrecovered_count ?? 0} 次`} />
+                <Metric label="复习按时率" value={m.review_on_time_rate.value} unit="%" foot={`已成熟机会 ${m.review_on_time_rate.denominator ?? 0} 次`} />
+                <Metric label="本周有效学习" value={m.weekly_effective_study_sessions.value ?? 0} unit=" 次" foot="至少 15 分钟才计入" />
               </div>
-              <p className={s.meta}>两组当前执行完全相同的 Coach 策略，只校验分桶和 7 天归因链路；不会自动调整建议。</p>
+              <p className={s.disclaimer}>只统计已经过观察期的原始学习事件；它用于看趋势，不会把相关性当作 Coach 的因果效果。</p>
+              {experiment?.enabled && (
+                <div className={s.experiment}>
+                  <div className={s.chips}>
+                    <span className={s.rowTitle}>策略学习观察</span>
+                    <Badge tone="ink">A/A</Badge>
+                    <Badge>本账号分组 {experiment.assignment?.variant === 'control' ? 'A' : 'B'}</Badge>
+                    <Badge>成熟曝光 {assigned?.mature_exposure_count ?? 0}</Badge>
+                    <Badge>归因中 {assigned?.pending_attribution_count ?? 0}</Badge>
+                  </div>
+                  <p className={s.meta}>两组当前执行完全相同的 Coach 策略，只校验分桶和 7 天归因链路；不会自动调整建议。</p>
+                </div>
+              )}
             </div>
           )}
         </div>

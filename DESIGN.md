@@ -1,15 +1,15 @@
 # 启问 Maieutor 界面约定
 
-界面采用「墨与纸」的视觉语言：浅色纸面、带墨色倾向的中性色、靛蓝色操作。默认浅色，提供深色与跟随系统。页面围绕下一步学习行动组织，证据和来源按需展开。
+界面采用「暖纸与炭墨」的视觉语言：浅色暖纸面（`#F4F1EA`）、炭墨单色操作（`#171614` / 深色 `#EEEAE2`），并以朱砂红（活跃与提示）、暖琥珀（证据）和鼠尾草绿（掌握度）承担克制的语义角色。默认浅色，提供深色与跟随系统。页面围绕下一步学习行动组织，证据和来源按需展开。
 
 ## 颜色与组件
 
 - 颜色、字体、间距、圆角、阴影、动效时长和层级统一定义在 [`frontend/src/design/tokens.css`](frontend/src/design/tokens.css)。浅色使用 `:root`，深色使用 `:root[data-mx-theme='dark']`；组件通过 `--mx-*` 变量引用，避免复制调色板。
 - 背景按 `canvas`、`sunken`、`surface`、`raised` 区分层次。正文和说明使用 `text`、`text-2`、`text-3`；`text-4` 只用于禁用和装饰信息。
-- 靛蓝 `ink` 用于操作、选中状态与教练提示；琥珀 `evidence` 用于来源与证据；`m1` 至 `m5` 表示掌握程度。成功、警告、错误使用对应的语义色。
+- 炭墨 `ink` 用于主要操作、选中状态与高对比强调；朱砂红 `live` 专用于活跃、进行中状态、输入光标与聚焦提示（`--mx-focus-color`）；暖琥珀 `evidence` 用于来源与证据高亮；鼠尾草绿 `m1` 至 `m5` 表示五级掌握程度。成功、警告、错误使用对应的语义色。
 - 页面标题和长文阅读使用衬线字体，操作界面使用无衬线字体，代码使用等宽字体。圆角按控件、卡片、弹窗等角色选用。
 - 全局基础样式位于 [`frontend/src/design/base.css`](frontend/src/design/base.css)，通用组件位于 `frontend/src/ui/`，业务样式使用各功能目录的 CSS Modules。笔记和计划共用 `ui/markdownEditor.css` 的 `.mx-md` 编辑器皮肤。
-- `frontend/src/index.css` 保留旧组件的兼容样式和变量映射。所有路由页均已使用 `src/features/` 中的新页面，不再经过 Ant Design 主题边界。
+- 旧版 `frontend/src/index.css` 已清理删除，全站样式统一由 `frontend/src/design/tokens.css` 与 `frontend/src/design/base.css` 驱动。所有路由页均已使用 `src/features/` 中的新页面，不再经过 Ant Design 主题边界。
 - 本地存储键 `theme_mode` 保留 `warm`（浅色）、`dark`、`system`。`themeStore` 在首屏前设置主题，并响应系统偏好与其他标签页的变更。
 
 ## 交互

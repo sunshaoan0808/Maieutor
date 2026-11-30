@@ -42,9 +42,10 @@ describe('coachApi emotional event classifier', () => {
     }))
     vi.stubGlobal('fetch', fetchMock)
     const nudges = [
-      { id: 'nudge-1', status: 'pending' },
-      { id: 'nudge-1', status: 'pending' },
-      { id: 'nudge-2', status: 'accepted' },
+      { id: 'nudge-1', status: 'pending', channel: 'agent_panel' },
+      { id: 'nudge-1', status: 'pending', channel: 'agent_panel' },
+      { id: 'nudge-2', status: 'accepted', channel: 'agent_panel' },
+      { id: 'nudge-silent', status: 'pending', channel: 'silent_prep' },
     ] as CoachNudge[]
 
     const marked = await markPendingCoachNudgesShown(nudges)

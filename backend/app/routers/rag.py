@@ -96,6 +96,7 @@ class RagSettingsUpdate(BaseModel):
     api_key: Optional[str] = None
     base_url: Optional[str] = None
     model: Optional[str] = None
+    auto_vectorize: Optional[bool] = None
     chunk_size: Optional[int] = None
     chunk_overlap: Optional[int] = None
     top_k: Optional[int] = None
@@ -107,19 +108,23 @@ async def get_rag_settings_endpoint(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """获取当前 RAG embedding 配置（api_key 脱敏）。"""
-    file_cfg = load_rag_settings()
-    api_key = file_cfg.get("api_key") or settings.OPENAI_API_KEY
+    """获取当前用户独立的 RAG embedding 配置（api_key 脱敏）。"""
+    uid = int(current_user.id)
+    file_cfg = load_rag_settings(user_id=uid)
+    is_public = settings.ENVIRONMENT.lower() in {"prod", "production"} or bool(os.environ.get("DB_PASSWORD"))
+    api_key = file_cfg.get("api_key") or ("" if is_public else settings.OPENAI_API_KEY)
     base_url = file_cfg.get("base_url") or settings.OPENAI_BASE_URL
     model = file_cfg.get("model") or settings.RAG_EMBEDDING_MODEL
+    auto_vectorize = True if file_cfg.get("auto_vectorize") is None else bool(file_cfg.get("auto_vectorize"))
 
     rag = get_rag_service()
-    status = await rag.get_status(int(current_user.id))
+    status = await rag.get_status(uid)
 
     return {
         "api_key_masked": _mask_key(api_key),
         "base_url": base_url,
         "model": model,
+        "auto_vectorize": auto_vectorize,
         "initialized": status["initialized"],
         "total_chunks": status.get("total_chunks", 0),
         "chunk_size": status.get("chunk_size", settings.RAG_CHUNK_SIZE),
@@ -132,9 +137,7 @@ async def get_rag_settings_endpoint(
         "last_error_fingerprint": status.get("last_error_fingerprint"),
         "last_retrieval_status": status.get("last_retrieval_status", {}),
         "fallback_active": status.get("fallback_active", False),
-        "projection_summary": await RetrievalProjectionService(db, rag=rag).status_summary(
-            int(current_user.id)
-        ),
+        "projection_summary": await RetrievalProjectionService(db, rag=rag).status_summary(uid),
     }
 
 
@@ -144,9 +147,9 @@ async def update_rag_settings(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """更新 RAG embedding 配置并热重载服务。"""
-    _require_rag_settings_manager(current_user)
-    current = load_rag_settings()
+    """更新当前用户独立的 RAG embedding 配置并热重载其向量检索服务。"""
+    uid = int(current_user.id)
+    current = load_rag_settings(user_id=uid)
 
     if body.api_key is not None and body.api_key != "":
         current["api_key"] = body.api_key
@@ -154,6 +157,8 @@ async def update_rag_settings(
         current["base_url"] = body.base_url
     if body.model is not None:
         current["model"] = body.model
+    if body.auto_vectorize is not None:
+        current["auto_vectorize"] = bool(body.auto_vectorize)
     if body.chunk_size is not None:
         current["chunk_size"] = body.chunk_size
     if body.chunk_overlap is not None:
@@ -164,9 +169,10 @@ async def update_rag_settings(
         current["similarity_threshold"] = body.similarity_threshold
 
     current = _validate_rag_runtime_settings(current)
+    auto_vectorize = True if current.get("auto_vectorize") is None else bool(current.get("auto_vectorize"))
 
-    # 热重载 RAG 服务
-    api_key = current.get("api_key") or settings.OPENAI_API_KEY
+    is_public = settings.ENVIRONMENT.lower() in {"prod", "production"} or bool(os.environ.get("DB_PASSWORD"))
+    api_key = current.get("api_key") or ("" if is_public else settings.OPENAI_API_KEY)
     base_url = current.get("base_url") or settings.OPENAI_BASE_URL
     if api_key:
         try:
@@ -177,23 +183,26 @@ async def update_rag_settings(
     model = current.get("model") or settings.RAG_EMBEDDING_MODEL
     rag = get_rag_service()
     async with serialized_retrieval_configuration_change(db):
-        save_rag_settings(current)
+        save_rag_settings(current, user_id=uid)
         await rag.reinitialize(
             api_key=api_key,
             base_url=base_url,
             model=model,
+            auto_vectorize=auto_vectorize,
             chunk_size=current.get("chunk_size"),
             chunk_overlap=current.get("chunk_overlap"),
             top_k=current.get("top_k"),
             similarity_threshold=current.get("similarity_threshold"),
+            user_id=uid,
         )
-        status = await rag.get_status(int(current_user.id))
+        status = await rag.get_status(uid)
         status_message = (status.get("last_retrieval_status") or {}).get("message", "")
         stale_count = await RetrievalProjectionService(db, rag=rag).mark_configuration_stale(
-            configuration_lock_held=True
+            user_id=uid,
+            configuration_lock_held=True,
         )
         knowledge_change = (
-            await invalidate_knowledge_embedding_configuration(db)
+            await invalidate_knowledge_embedding_configuration(db, user_id=uid)
             if settings.KNOWLEDGE_V2_ENABLED
             else {"users": 0, "stale_projections": 0, "rebuilds_enqueued": 0}
         )
@@ -203,6 +212,7 @@ async def update_rag_settings(
         "api_key_masked": _mask_key(api_key),
         "base_url": base_url,
         "model": model,
+        "auto_vectorize": auto_vectorize,
         "requires_reindex": "重新索引" in status_message or stale_count > 0,
         "stale_projections": stale_count,
         "stale_knowledge_projections": knowledge_change["stale_projections"],
@@ -212,16 +222,36 @@ async def update_rag_settings(
     }
 
 
+class RagTestRequest(BaseModel):
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+
+
 @router.post("/test-embedding")
 async def test_rag_embedding(
+    body: Optional[RagTestRequest] = None,
     current_user: User = Depends(get_current_user),
 ):
-    """使用当前配置测试 embedding 连接。"""
-    _require_rag_settings_manager(current_user)
-    file_cfg = load_rag_settings()
-    api_key = file_cfg.get("api_key") or settings.OPENAI_API_KEY
-    base_url = file_cfg.get("base_url") or settings.OPENAI_BASE_URL
-    model = file_cfg.get("model") or settings.RAG_EMBEDDING_MODEL
+    """使用当前用户的独立配置（或请求中临时填写的配置）测试 embedding 连接。"""
+    uid = int(current_user.id)
+    file_cfg = load_rag_settings(user_id=uid)
+    is_public = settings.ENVIRONMENT.lower() in {"prod", "production"} or bool(os.environ.get("DB_PASSWORD"))
+    api_key = (
+        (body.api_key.strip() if body and body.api_key and body.api_key.strip() else "")
+        or file_cfg.get("api_key")
+        or ("" if is_public else settings.OPENAI_API_KEY)
+    )
+    base_url = (
+        (body.base_url.strip() if body and body.base_url and body.base_url.strip() else "")
+        or file_cfg.get("base_url")
+        or settings.OPENAI_BASE_URL
+    )
+    model = (
+        (body.model.strip() if body and body.model and body.model.strip() else "")
+        or file_cfg.get("model")
+        or settings.RAG_EMBEDDING_MODEL
+    )
 
     if not api_key:
         return {"success": False, "message": "未配置 API Key", "capability": "embedding", "model": model}
@@ -280,6 +310,7 @@ async def rag_health(
         "chunk_size": status.get("chunk_size", 0),
         "rag_online": status["initialized"] and status.get("embedding_enabled", False),
         "embedding_enabled": status.get("embedding_enabled", False),
+        "auto_vectorize": status.get("auto_vectorize", True),
         "fallback_active": status.get("fallback_active", False),
         "vector_incompatible": status.get("vector_incompatible", False),
         "last_error": status.get("last_error", ""),

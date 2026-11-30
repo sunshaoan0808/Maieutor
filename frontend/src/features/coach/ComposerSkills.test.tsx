@@ -117,3 +117,146 @@ it('appends once, supports undo and retains manual text after a failed send', as
   expect(input.value).toBe('')
 })
 
+
+it('keeps the model trigger honest without placeholder depth tags or slider', async () => {
+  const previous = localStorage.getItem('mx_chat_depth_level')
+  try {
+    localStorage.setItem('mx_chat_depth_level', '2')
+    await render()
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label^="聊天模型"]')!
+    expect(trigger.getAttribute('aria-label')).toBe('聊天模型：自动选择模型')
+    expect(trigger.textContent).toContain('自动选择模型')
+    expect(trigger.textContent).not.toMatch(/\b(low|med|high|max)\b/i)
+    await act(async () => { trigger.click() })
+    expect(document.body.textContent).not.toContain('思考与讲解深度')
+    expect(document.body.textContent).not.toContain('展示预览')
+    await type('解释贝叶斯定理')
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!.click())
+    expect(onSubmit).toHaveBeenCalled()
+    expect(onSubmit.mock.calls[0][0].text).toBe('解释贝叶斯定理')
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('reasoning_effort')
+  } finally {
+    if (previous === null) localStorage.removeItem('mx_chat_depth_level')
+    else localStorage.setItem('mx_chat_depth_level', previous)
+  }
+})
+
+it('supports Enter to enqueue, Ctrl+Enter to steer while streaming, and renders queue controls', async () => {
+  const onEnqueue = vi.fn().mockReturnValue(true)
+  const onSteer = vi.fn().mockResolvedValue(true)
+  const onSteerQueued = vi.fn()
+  const onRemoveQueued = vi.fn()
+  const onPromoteQueued = vi.fn()
+
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <Composer
+            ref={composer}
+            busy
+            streaming
+            onSubmit={onSubmit}
+            onStop={vi.fn()}
+            onEnqueue={onEnqueue}
+            onSteer={onSteer}
+            onSteerQueued={onSteerQueued}
+            onPromoteQueued={onPromoteQueued}
+            onRemoveQueued={onRemoveQueued}
+            queue={[
+              { id: 'q1', text: '排队问题一' },
+              { id: 'q2', text: '排队问题二' },
+            ]}
+            conversationId={1}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    ),
+  )
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+
+  // Queue tray is rendered with both items
+  expect(host.textContent).toContain('待发送队列 · 2')
+  expect(host.textContent).toContain('排队问题一')
+  expect(host.textContent).toContain('排队问题二')
+
+  // Enter while streaming queues and clears composer
+  await type('提前准备的下一题')
+  expect(host.querySelector('button[aria-label="加入发送队列"]')).not.toBeNull()
+  expect(host.querySelector('button[aria-label="插队发送"]')).not.toBeNull()
+  await key('Enter')
+  expect(onEnqueue).toHaveBeenCalledWith(expect.objectContaining({ text: '提前准备的下一题' }))
+  expect(host.querySelector('textarea')!.value).toBe('')
+
+  // Ctrl+Enter while streaming triggers steer immediately and clears composer
+  await type('方向偏了，请改用表格')
+  await key('Enter', { ctrlKey: true })
+  expect(onSteer).toHaveBeenCalledWith(expect.objectContaining({ text: '方向偏了，请改用表格' }))
+  expect(host.querySelector('textarea')!.value).toBe('')
+
+  // Clicking steer on a queued item invokes onSteerQueued
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('button[aria-label="立即插队发送：排队问题一"]')?.click()
+  })
+  expect(onSteerQueued).toHaveBeenCalledWith('q1')
+
+  // Clicking edit pulls item back into composer and removes it from queue
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('button[aria-label="编辑排队消息：排队问题二"]')?.click()
+  })
+  expect(onRemoveQueued).toHaveBeenCalledWith('q2')
+  expect(host.querySelector('textarea')!.value).toBe('排队问题二')
+})
+
+it('renders multi-quote cards with per-quote comment inputs and allows Enter submit with empty main box', async () => {
+  const onUpdateQuoteComment = vi.fn()
+  const onRemoveQuote = vi.fn()
+  const onClearQuotes = vi.fn()
+
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <Composer
+            ref={composer}
+            busy={false}
+            streaming={false}
+            onSubmit={onSubmit}
+            onStop={vi.fn()}
+            quotes={[
+              { id: 'r1', excerpt: '引用段落一', comment: '针对第一段的说明' },
+              { id: 'r2', excerpt: '引用段落二', comment: '针对第二段的说明' },
+            ]}
+            onUpdateQuoteComment={onUpdateQuoteComment}
+            onRemoveQuote={onRemoveQuote}
+            onClearQuotes={onClearQuotes}
+            conversationId={1}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    ),
+  )
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+
+  expect(host.textContent).toContain('已引用 2 段')
+  expect(host.textContent).toContain('引用段落一')
+  expect(host.textContent).toContain('引用段落二')
+
+  // Send button is enabled even though main textarea is empty
+  const sendBtn = host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!
+  expect(sendBtn.disabled).toBe(false)
+
+  // Typing inside quote 2 comment fires onUpdateQuoteComment
+  const quote2Input = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="针对引用 2 的补充说明"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(quote2Input, '修改后的说明')
+    quote2Input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(onUpdateQuoteComment).toHaveBeenCalledWith('r2', '修改后的说明')
+
+  // Pressing Enter inside quote 2 comment submits directly without injecting placeholder skill text
+  await act(async () => {
+    quote2Input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ text: '' }))
+})

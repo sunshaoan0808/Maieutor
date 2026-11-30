@@ -7,12 +7,16 @@ import { useAuthStore } from '../../stores/authStore'
 import { useShell } from '../../app/shell/shellStore'
 import { routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
 import { shouldInterrupt } from '../../app/shell/globalBehaviours'
-import { markCoachNudgeShown, recordCoachNudgeFeedback, startCoachNudgeAction } from '../../services/coachApi'
+import { getCoachPreferences, markCoachNudgeShown, recordCoachNudgeFeedback, startCoachNudgeAction } from '../../services/coachApi'
+import { qk } from '../../app/queryClient'
 import { getNotificationUnreadCount, listNotifications, markNotificationRead } from '../../services/notificationApi'
 import { captureApiSession } from '../../services/sessionScope'
 import { refreshNotifications } from '../notifications/NotificationBell'
 import { syncCompanionAcrossTabs, useCompanion, type OrbPosition, type Utterance } from './companionStore'
+import { CompanionArtwork } from './CompanionArtwork'
 import { QuickChat } from './QuickChat'
+import { CoachSidePanel } from './CoachSidePanel'
+import { parseConversationRouteId } from '../../services/conversationRoute'
 import s from './companion.module.css'
 
 const BUBBLE_MS = 15_000
@@ -55,6 +59,11 @@ export function snapPosition(left: number, top: number, vp: { w: number; h: numb
 
 const onCoachPage = (pathname: string) => pathname === '/' || pathname.startsWith('/conversations')
 
+function parseRouteConversationId(pathname: string): number | null {
+  const m = /^\/conversations\/([^/]+)/.exec(pathname)
+  return m ? parseConversationRouteId(m[1]) : null
+}
+
 export function CoachOrb({ ready }: { ready: boolean }) {
   const userId = useAuthStore(st => st.user?.id)
   // A new instance per account: its chat, speech and requests never cross accounts.
@@ -68,16 +77,20 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const immersive = useShell(st => st.immersive)
   const covered = useShell(st => st.settingsOpen || st.onboardingOpen || st.conflictsOpen || st.commandOpen || st.mobileNavOpen)
   const createdAt = useAuthStore(st => st.user?.created_at)
-  const { enabled, open, speech, position, setUser, setOpen, hush, setPosition, askAbout } = useCompanion()
+  const { enabled, open, mode, speech, position, orbName, orbAvatarUrl, orbStyle, setUser, setOpen, setMode, hush, setPosition, askAbout, setAppearance } = useCompanion()
+  const [avatarFailed, setAvatarFailed] = useState(false)
   const vp = useViewport()
   const box = orbBox(position, vp)
   const [busy, setBusy] = useState(false)
   const [live, setLive] = useState<{ left: number; top: number } | null>(null)
+  const liveRef = useRef<{ left: number; top: number } | null>(null)
   const drag = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null)
   const suppressClick = useRef(false)
-  const hidden = !ready || !enabled || immersive || onCoachPage(pathname)
+  const inCoach = onCoachPage(pathname)
+  const routeConversationId = parseRouteConversationId(pathname)
+  const hidden = !ready || (!enabled && !(open && mode === 'side')) || immersive
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
-  const canSpeak = visible && !hidden && !open && !covered
+  const canSpeak = visible && !hidden && !open && !covered && !inCoach
   const expired = speech !== null && 'expiresAt' in speech && speech.expiresAt <= Date.now()
   const prompt = canSpeak && !expired ? speech : null
   const shown = useRef(new Set<string>())
@@ -93,6 +106,54 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
     return () => document.removeEventListener('visibilitychange', update)
   }, [])
   useEffect(() => { if (hidden && open) setOpen(false) }, [hidden, open, setOpen])
+
+  // Clicking outside the orb panel (e.g. back to the main chat thread) collapses it automatically.
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      if (
+        target.closest('[data-coach-orb-panel]') ||
+        target.closest('[data-coach-orb-trigger]') ||
+        target.closest('[data-side-pick-popover]') ||
+        target.closest('[data-side-thread-nav]') ||
+        target.closest('[data-radix-popper-content-wrapper]') ||
+        target.closest('[role="menu"]') ||
+        target.closest('[role="listbox"]') ||
+        target.closest('[role="dialog"]:not([data-coach-orb-panel])')
+      ) {
+        return
+      }
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [open, setOpen])
+
+  useEffect(() => {
+    setAvatarFailed(false)
+  }, [orbAvatarUrl])
+
+  // Sync orb custom name, avatar and style from backend preferences.
+  const prefsQuery = useQuery({
+    queryKey: qk.coachPreferences,
+    queryFn: () => getCoachPreferences(),
+    enabled: ready && typeof getCoachPreferences === 'function',
+    staleTime: 60_000,
+    retry: false,
+  })
+  useEffect(() => {
+    const data = prefsQuery.data
+    if (!data) return
+    if ('orb_name' in data || 'orb_avatar_url' in data || 'orb_style' in data) {
+      setAppearance({
+        orbName: data.orb_name ?? null,
+        orbAvatarUrl: data.orb_avatar_url ?? null,
+        orbStyle: data.orb_style ?? 'classic',
+      }, userId)
+    }
+  }, [prefsQuery.data, setAppearance, userId])
 
   // The same unread count the bell shows; the orb wears it as a dot.
   const scope = useMemo(() => captureApiSession(), [userId])
@@ -175,32 +236,58 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const left = live?.left ?? box.left
   const top = live?.top ?? box.top
   const lower = top + box.size / 2 > vp.h / 2
+  const sideGap = box.narrow ? 10 : 14
   const beside: CSSProperties = position.side === 'right'
-    ? { right: vp.w - left + 12 }
-    : { left: left + box.size + 12 }
-  // On phones a side-by-side bubble can run beyond the viewport. Center it and place it above/below the orb instead.
-  const bubbleStyle: CSSProperties = box.narrow
-    ? { left: box.margin, right: box.margin, width: 'auto', ...(lower ? { bottom: vp.h - top + 8 } : { top: top + box.size + 8 }) }
-    : { ...beside, ...(lower ? { bottom: vp.h - top - box.size } : { top }) }
+    ? { right: vp.w - left + sideGap }
+    : { left: left + box.size + sideGap }
+  // Always keep the speech bubble beside the companion (on its left when docked right) so it never covers the figure.
+  const availableBeside = position.side === 'right'
+    ? left - box.margin - sideGap
+    : vp.w - (left + box.size + sideGap) - box.margin
+  const placeBeside = availableBeside >= 180
+  const bubbleStyle: CSSProperties = placeBeside
+    ? {
+      ...beside,
+      maxWidth: Math.min(336, availableBeside),
+      width: box.narrow ? availableBeside : undefined,
+      ...(lower ? { bottom: Math.max(box.margin, vp.h - top - box.size) } : { top: Math.max(box.margin, top) }),
+    }
+    : {
+      left: box.margin,
+      right: box.margin,
+      width: 'auto',
+      ...(lower ? { bottom: vp.h - top + 10 } : { top: top + box.size + 10 }),
+    }
   const panelHeight = Math.min(544, vp.h - 32)
   const panelStyle: CSSProperties = {
     ...beside,
     top: Math.min(Math.max(16, lower ? top + box.size - panelHeight : top), Math.max(16, vp.h - panelHeight - 16)),
   }
   const state = busy ? 'thinking' : prompt ? 'speaking' : 'idle'
-  const label = prompt ? '教练有话对你说' : open ? '收起和教练的聊天' : '和教练聊天'
+  const displayName = orbName?.trim() || '教练'
+  const showCustomAvatar = Boolean(orbAvatarUrl && !avatarFailed)
+  const label = prompt
+    ? `${displayName}有话对你说`
+    : open
+      ? `收起和${displayName}的聊天`
+      : `和${displayName}聊天`
 
   return (
     <>
-      {!(open && box.narrow) && (
+      {enabled && !(open && box.narrow) && (
         <button
           type="button"
           className={s.orb}
+          data-coach-orb-trigger="true"
+          data-orb-style={orbStyle}
+          data-custom-avatar={showCustomAvatar || undefined}
+          data-side={position.side}
           style={{ left, top }}
           data-state={state}
           data-dragging={drag.current?.moved || undefined}
           aria-label={count ? `${label}（${count} 条未读通知）` : label}
           aria-expanded={open}
+          title={orbName ? displayName : undefined}
           onPointerDown={e => {
             if (e.button !== 0) return
             e.currentTarget.setPointerCapture(e.pointerId)
@@ -213,31 +300,51 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
             const dy = e.clientY - d.y
             if (!d.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
             d.moved = true
-            setLive({
+            const next = {
               left: Math.min(Math.max(0, d.left + dx), vp.w - box.size),
               top: Math.min(Math.max(box.margin, d.top + dy), box.maxTop),
-            })
+            }
+            liveRef.current = next
+            setLive(next)
           }}
           onPointerUp={() => {
             const d = drag.current
+            const pos = liveRef.current
             drag.current = null
-            if (!d?.moved || !live) return
+            liveRef.current = null
+            if (!d?.moved || !pos) {
+              setLive(null)
+              return
+            }
             suppressClick.current = true
-            setPosition(snapPosition(live.left, live.top, vp))
+            setPosition(snapPosition(pos.left, pos.top, vp))
             setLive(null)
           }}
-          onPointerCancel={() => { drag.current = null; setLive(null) }}
+          onPointerCancel={() => {
+            drag.current = null
+            liveRef.current = null
+            setLive(null)
+          }}
           onClick={() => {
             if (suppressClick.current) { suppressClick.current = false; return }
-            setOpen(!open)
+            if (!open) {
+              setMode(inCoach ? 'side' : 'quick')
+              setOpen(true)
+            } else {
+              setOpen(false)
+            }
           }}
         >
-          <span className={s.face} aria-hidden>
-            <i className={s.cheek} />
-            <i className={s.eye} />
-            <i className={s.eye} />
-            <i className={s.cheek} />
-          </span>
+          <CompanionArtwork
+            style={orbStyle}
+            state={state}
+            avatarUrl={orbAvatarUrl}
+            avatarFailed={avatarFailed}
+            onAvatarError={() => setAvatarFailed(true)}
+            displayName={displayName}
+            size="main"
+          />
+          {orbName && <span className={s.nameTag} aria-hidden>{displayName}</span>}
           {count > 0 && <span className={s.dot} aria-hidden />}
         </button>
       )}
@@ -245,6 +352,8 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
       {prompt && (
         <aside
           className={s.bubble}
+          data-side={placeBeside ? position.side : 'vertical'}
+          data-anchor={lower ? 'bottom' : 'top'}
           style={bubbleStyle}
           role="status"
           aria-live="polite"
@@ -253,7 +362,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
           onFocus={() => setHolding(true)}
           onBlur={() => setHolding(false)}
         >
-          <span className={s.bubbleFrom}>教练</span>
+          <span className={s.bubbleFrom}>{displayName}</span>
           <h3>{prompt.title}</h3>
           {prompt.body && <p>{prompt.body}</p>}
           <span className={s.bubbleClose}>
@@ -269,13 +378,31 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
               <Button size="sm" variant="ghost" onClick={() => void feedback(prompt, 'later')}>稍后</Button>
               <Button size="sm" variant="ghost" onClick={() => void feedback(prompt, 'too_disruptive')}>太打扰</Button>
               <span className={s.spacer} />
-              <Button size="sm" variant="soft" onClick={() => askAbout(prompt.title)}>问问教练</Button>
+              <Button size="sm" variant="soft" onClick={() => askAbout(prompt.title)}>问问{displayName}</Button>
             </>}
           </div>
         </aside>
       )}
 
-      {open && <QuickChat userId={userId} style={panelStyle} onBusy={onBusy} onClose={() => setOpen(false)} />}
+      {open && (
+        mode === 'side' || inCoach ? (
+          <CoachSidePanel
+            conversationId={routeConversationId}
+            style={panelStyle}
+            showQuickSwitch={!inCoach}
+            onSwitchToQuick={() => setMode('quick')}
+            onClose={() => setOpen(false)}
+          />
+        ) : (
+          <QuickChat
+            userId={userId}
+            style={panelStyle}
+            onBusy={onBusy}
+            onSwitchToSide={() => setMode('side')}
+            onClose={() => setOpen(false)}
+          />
+        )
+      )}
     </>
   )
 }

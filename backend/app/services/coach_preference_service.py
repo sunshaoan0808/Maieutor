@@ -1,6 +1,7 @@
 """Coach preference persistence."""
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -12,6 +13,52 @@ from app.services.coach_policy_engine import SUPPORTED_CHANNELS, default_coach_p
 from app.services.coach_time_service import normalize_coach_time_zone, parse_quiet_hour
 from app.utils.utc import to_utc_iso, utc_now_db
 
+SUPPORTED_ORB_STYLES = (
+    "lantern",
+    "bearded_elder",
+    "seal",
+    "ember_jade",
+    "freeform",
+    "classic",
+    "aurora",
+    "amber",
+    "mint",
+    "obsidian",
+)
+DEFAULT_ORB_STYLE = "lantern"
+_SAFE_IMAGE_FILENAME = re.compile(r"^[A-Za-z0-9._-]{1,160}$")
+
+
+def _normalize_orb_avatar_url(value: Any, user_id: int) -> str | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    prefix = f"/api/uploads/images/{user_id}/"
+    if not raw.startswith(prefix):
+        raise ValueError("Invalid coach orb avatar URL")
+    filename = raw[len(prefix):]
+    if not filename or "/" in filename or "\\" in filename or ".." in filename or not _SAFE_IMAGE_FILENAME.match(filename):
+        raise ValueError("Invalid coach orb avatar filename")
+    return f"{prefix}{filename}"
+
+
+def _normalize_orb_name(value: Any) -> str | None:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    if not cleaned:
+        return None
+    return cleaned[:24]
+
+
+def _normalize_orb_style(value: Any) -> str:
+    cleaned = str(value or "").strip().lower()
+    if cleaned not in SUPPORTED_ORB_STYLES:
+        raise ValueError("Invalid coach orb style")
+    return cleaned
+
 
 def _utc_iso(value: datetime | None) -> str | None:
     return to_utc_iso(value) if value is not None else None
@@ -19,9 +66,19 @@ def _utc_iso(value: datetime | None) -> str | None:
 
 def coach_preferences_to_dict(row: CoachPreference | None) -> dict[str, Any]:
     from app.services.coach_persona_service import DEFAULT_PERSONA_ID
-    base = {**default_coach_preferences(), "persona_id": DEFAULT_PERSONA_ID}
+    base = {
+        **default_coach_preferences(),
+        "persona_id": DEFAULT_PERSONA_ID,
+        "orb_name": None,
+        "orb_avatar_url": None,
+        "orb_style": DEFAULT_ORB_STYLE,
+    }
     if not row:
         return base
+    raw_style = row.orb_style
+    style = raw_style if raw_style in SUPPORTED_ORB_STYLES else DEFAULT_ORB_STYLE
+    if style == "classic":
+        style = DEFAULT_ORB_STYLE
     return {
         **base,
         "persona_id": row.persona_id or DEFAULT_PERSONA_ID,
@@ -45,6 +102,9 @@ def coach_preferences_to_dict(row: CoachPreference | None) -> dict[str, Any]:
         "proactive_last_evaluated_at": _utc_iso(row.proactive_last_evaluated_at),
         "proactive_next_evaluate_at": _utc_iso(row.proactive_next_evaluate_at),
         "proactive_failure_count": int(row.proactive_failure_count or 0),
+        "orb_name": row.orb_name or None,
+        "orb_avatar_url": row.orb_avatar_url or None,
+        "orb_style": style,
         "updated_at": _utc_iso(row.updated_at),
     }
 
@@ -140,6 +200,12 @@ async def update_coach_preferences(db: AsyncSession, user_id: int, patch: dict[s
         row.allowed_channels = [item for item in channels if item in SUPPORTED_CHANNELS] or default_coach_preferences()["allowed_channels"]
     if "disabled_skill_ids" in patch and isinstance(patch["disabled_skill_ids"], list):
         row.disabled_skill_ids = [str(item)[:80] for item in patch["disabled_skill_ids"][:30]]
+    if "orb_name" in patch:
+        row.orb_name = _normalize_orb_name(patch["orb_name"])
+    if "orb_avatar_url" in patch:
+        row.orb_avatar_url = _normalize_orb_avatar_url(patch["orb_avatar_url"], user_id)
+    if "orb_style" in patch:
+        row.orb_style = _normalize_orb_style(patch["orb_style"])
     from app.services.coach_proactivity_service import LEVEL_CAPS, schedule_context
     ceiling = LEVEL_CAPS[row.proactivity_level or "quiet"]
     if ceiling:

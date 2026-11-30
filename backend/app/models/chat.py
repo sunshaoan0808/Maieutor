@@ -151,4 +151,5 @@ class ChatTurn(Base):
     context_diagnostics = Column(Text, nullable=False, default="{}", server_default="{}")
     status = Column(String(20), nullable=False)
     stop_reason = Column(String(24), nullable=True)
+    timeline = Column(Text, nullable=True)
     updated_at = Column(DateTime, nullable=False)

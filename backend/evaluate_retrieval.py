@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 import chromadb
-from llama_index.core.node_parser import SentenceSplitter
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -40,6 +39,7 @@ from app.services.material_retrieval_backend import (
 )
 from app.services.retrieval_projection_service import RetrievalProjectionService
 from app.services.retrieval_router import RetrievalRouter
+from app.services.text_chunker import TextChunkSplitter
 
 FIXTURE = Path(__file__).resolve().parent / "tests" / "fixtures" / "retrieval_eval_cases.json"
 DIMENSION = 64
@@ -161,7 +161,7 @@ def _ephemeral_rag() -> RAGService:
         metadata={"hnsw:space": "cosine"},
     )
     rag._embed_model = DeterministicEmbedding()
-    rag._splitter = SentenceSplitter(
+    rag._splitter = TextChunkSplitter(
         chunk_size=int(settings.RAG_CHUNK_SIZE),
         chunk_overlap=int(settings.RAG_CHUNK_OVERLAP),
     )

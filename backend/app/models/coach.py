@@ -112,6 +112,9 @@ class CoachPreference(Base):
     proactive_last_evaluated_at = Column(DateTime, nullable=True)
     proactive_next_evaluate_at = Column(DateTime, nullable=True, index=True)
     proactive_failure_count = Column(Integer, nullable=False, default=0)
+    orb_name = Column(String(40), nullable=True)
+    orb_avatar_url = Column(String(500), nullable=True)
+    orb_style = Column(String(24), nullable=False, default="classic", server_default="classic")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
 

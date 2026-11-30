@@ -37,6 +37,9 @@ class _ResponsesStream(_Stream):
     async def __aexit__(self, *_args):
         return False
 
+    async def close(self):
+        return None
+
 
 class _ResponsesEndpoint:
     def __init__(self, *rounds):
@@ -46,6 +49,9 @@ class _ResponsesEndpoint:
     def stream(self, **kwargs):
         self.requests.append(kwargs)
         return _ResponsesStream(self.rounds.pop(0))
+
+    async def create(self, **kwargs):
+        return self.stream(**kwargs)
 
 
 class AutoSearchTests(unittest.IsolatedAsyncioTestCase):

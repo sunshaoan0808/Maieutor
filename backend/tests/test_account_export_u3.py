@@ -20,7 +20,8 @@ from app.database import Base, get_db
 from app.main import app
 from app.models.account_export import AccountExport
 from app.models.material import Material
-from app.models.note import Note
+from app.models.note import Note, NoteLink
+from app.models.goal import Goal
 from app.models.user import User
 from app.models.memory import UserMemory
 from app.models.coach import CoachPreference
@@ -182,6 +183,25 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
         await self.request_and_run(a)
         fourth = await self.client.post('/api/account/export', headers=self.auth(a))
         self.assertEqual(fourth.status_code, 429, fourth.text)
+
+    async def test_goal_and_conversation_note_links_are_exportable(self):
+        owner = self.ids[0]
+        async with self.sessions.begin() as db:
+            goal = Goal(user_id=owner, title="linked goal")
+            db.add(goal)
+            await db.flush()
+            note = await db.scalar(select(Note).where(Note.user_id == owner).limit(1))
+            conversation = await db.scalar(select(ChatConversation).where(ChatConversation.user_id == owner))
+            db.add_all([
+                NoteLink(note_id=note.id, link_type="goal", link_id=goal.id),
+                NoteLink(note_id=note.id, link_type="conversation", link_id=conversation.id),
+            ])
+        job_id = await self.request_and_run(owner)
+        response = await self.client.get(f'/api/account/export/{job_id}/download', headers=self.auth(owner))
+        self.assertEqual(response.status_code, 200, response.text if response.status_code != 200 else "zip")
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            rows = [json.loads(line) for line in archive.read('data/note_links.jsonl').splitlines()]
+            self.assertEqual({row['link_type'] for row in rows}, {'goal', 'conversation'})
 
     async def test_expiry_removes_real_file_and_blocks_download(self):
         a,_ = self.ids

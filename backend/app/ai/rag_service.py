@@ -1,4 +1,4 @@
-"""RAG 服务：基于 LlamaIndex + ChromaDB 的本地向量检索。"""
+"""RAG 服务：基于 ChromaDB 的本地向量检索。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 import httpx
 
 from app.config import settings
+from app.services.text_chunker import TextChunkSplitter
 from app.utils.error_safety import safe_error_diagnostic, safe_exception_summary
 from app.utils.secret_crypto import decrypt_secret, encrypt_secret
 from app.utils.outbound_url import validate_ai_provider_url
@@ -23,13 +24,18 @@ VECTOR_INCOMPATIBLE_MESSAGE = (
 )
 
 
-def _get_rag_settings_path():
+def _is_public_deployment() -> bool:
+    import os
+    return settings.ENVIRONMENT.lower() in {"prod", "production"} or bool(os.environ.get("DB_PASSWORD"))
+
+
+def _get_rag_settings_path(user_id: Optional[int] = None):
+    if user_id is not None:
+        return get_data_dir() / "rag_settings" / f"user_{int(user_id)}.json"
     return get_data_dir() / "rag_settings.json"
 
 
-def load_rag_settings() -> Dict[str, Any]:
-    """从 data/rag_settings.json 读取 RAG embedding 配置，不存在则返回空 dict。"""
-    path = _get_rag_settings_path()
+def _read_rag_settings_file(path) -> Dict[str, Any]:
     if path.exists():
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -43,15 +49,37 @@ def load_rag_settings() -> Dict[str, Any]:
     return {}
 
 
-def save_rag_settings(data: Dict[str, Any]) -> None:
-    """将 RAG embedding 配置写入 data/rag_settings.json。"""
-    path = _get_rag_settings_path()
+def load_rag_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
+    """读取 RAG embedding 配置；传入 user_id 时优先读取该用户独立配置。"""
+    if user_id is not None:
+        user_data = _read_rag_settings_file(_get_rag_settings_path(user_id))
+        if user_data:
+            return user_data
+        if _is_public_deployment():
+            return {}
+        return _read_rag_settings_file(_get_rag_settings_path(None))
+    return _read_rag_settings_file(_get_rag_settings_path(None))
+
+
+def has_user_rag_api_key(user_id: Optional[int]) -> bool:
+    """Return True only when this specific user saved their own personal Embedding API key."""
+    if user_id is None:
+        return False
+    user_data = _read_rag_settings_file(_get_rag_settings_path(user_id))
+    return bool(str(user_data.get("api_key") or "").strip())
+
+
+def save_rag_settings(data: Dict[str, Any], user_id: Optional[int] = None) -> None:
+    """将 RAG embedding 配置写入对应文件（支持按 user_id 独立存储）。"""
+    path = _get_rag_settings_path(user_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = dict(data)
     if payload.get("api_key"):
         payload["api_key"] = encrypt_secret(str(payload["api_key"]))
-    with open(path, "w", encoding="utf-8") as f:
+    tmp_path = path.with_suffix(".json.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
+    tmp_path.replace(path)
 
 
 class OpenAICompatibleEmbedding:
@@ -152,7 +180,38 @@ class OpenAICompatibleEmbedding:
 
         # A validated provider URL must not be allowed to redirect to a
         # different host after the initial DNS/IP safety check.
-        with httpx.Client(timeout=self.timeout, follow_redirects=False) as client:
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+        from app.utils.outbound_transport import create_ai_http_client
+
+        timeout = self.timeout
+
+        class PinnedEmbeddingTransport(httpx.BaseTransport):
+            def handle_request(self, request):
+                content = request.read()
+
+                async def send():
+                    async with create_ai_http_client(timeout=timeout) as client:
+                        result = await client.request(request.method, str(request.url),
+                            headers=request.headers, content=content)
+                        # aread() is decoded; do not ask the sync response to
+                        # decompress the buffered body a second time.
+                        response_headers = [(key, value) for key, value in result.headers.multi_items()
+                            if key.lower() not in {"content-encoding", "content-length", "transfer-encoding"}]
+                        return httpx.Response(result.status_code, headers=response_headers,
+                                              content=await result.aread(), request=request)
+
+                # The embedding SDK exposes a synchronous interface. Bridge
+                # to the shared pinning transport without nesting event loops.
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    return asyncio.run(send())
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    return executor.submit(lambda: asyncio.run(send())).result()
+
+        with httpx.Client(timeout=self.timeout, transport=PinnedEmbeddingTransport(),
+                          trust_env=False, follow_redirects=False) as client:
             response = client.post(self.embeddings_url, headers=headers, json=payload)
 
         try:
@@ -183,7 +242,7 @@ def create_embedding_model(api_key: str, base_url: str, model: str) -> OpenAICom
 
 
 class RAGService:
-    """单例 RAG 服务，封装 LlamaIndex + ChromaDB。"""
+    """单例 RAG 服务，封装文本分块与 ChromaDB。"""
 
     def __init__(self) -> None:
         self._initialized = False
@@ -194,45 +253,59 @@ class RAGService:
         self._current_api_key: str = ""
         self._current_base_url: str = ""
         self._current_model: str = ""
+        self._auto_vectorize: bool = True
         self._last_error: str = ""
         self._last_retrieval_status: Dict[str, Any] = {"ok": True, "mode": "not_run", "message": "尚未检索"}
         self._last_retrieval_status_by_user: Dict[str, Dict[str, Any]] = {}
+        self._user_runtimes: Dict[int, Dict[str, Any]] = {}
         # Set when the embedding dimension no longer matches the shared
         # collection. Semantic reads and writes pause until the lifecycle
         # handler resets the collection and flags projections for rebuild.
         self._vector_incompatible = False
         self._incompatibility_handler: Optional[Callable[[], None]] = None
 
-    def _ensure_chroma_collection(self):
+    @staticmethod
+    def _user_collection_name(user_id: int) -> str:
+        return f"{settings.RAG_COLLECTION_NAME}_u{int(user_id)}"
+
+    def _ensure_chroma_client(self):
         if self._chroma_client is None:
             import chromadb
 
             chroma_path = str(get_chromadb_dir())
             self._chroma_client = chromadb.PersistentClient(path=chroma_path)
+        return self._chroma_client
+
+    def _ensure_chroma_collection(self, collection_name: Optional[str] = None):
+        client = self._ensure_chroma_client()
+        if collection_name is not None:
+            return client.get_or_create_collection(
+                name=collection_name,
+                metadata={"hnsw:space": "cosine"},
+            )
         if self._collection is None:
-            self._collection = self._chroma_client.get_or_create_collection(
+            self._collection = client.get_or_create_collection(
                 name=settings.RAG_COLLECTION_NAME,
                 metadata={"hnsw:space": "cosine"},
             )
         return self._collection
 
-    def _reset_chroma_collection(self):
-        if self._chroma_client is None:
-            import chromadb
-
-            chroma_path = str(get_chromadb_dir())
-            self._chroma_client = chromadb.PersistentClient(path=chroma_path)
+    def _reset_chroma_collection(self, collection_name: Optional[str] = None):
+        client = self._ensure_chroma_client()
+        target = collection_name or settings.RAG_COLLECTION_NAME
         try:
-            self._chroma_client.delete_collection(name=settings.RAG_COLLECTION_NAME)
+            client.delete_collection(name=target)
         except Exception as exc:
             text = str(exc).lower()
             if "does not exist" not in text and "not found" not in text:
                 logger.warning("清空 RAG Chroma collection 时遇到异常: %s", safe_exception_summary(exc))
-        self._collection = self._chroma_client.get_or_create_collection(
-            name=settings.RAG_COLLECTION_NAME,
+        created = client.get_or_create_collection(
+            name=target,
             metadata={"hnsw:space": "cosine"},
         )
-        return self._collection
+        if collection_name is None:
+            self._collection = created
+        return created
 
     @staticmethod
     def _looks_like_dimension_mismatch(exc: Exception) -> bool:
@@ -282,6 +355,24 @@ class RAGService:
 
     async def reset_index(self, message: Optional[str] = None, user_id: Optional[int] = None) -> None:
         """清空 Chroma collection。用于 embedding 模型维度变化后的安全重建。"""
+        if user_id is not None and (int(user_id) in self._user_runtimes or _get_rag_settings_path(user_id).exists()):
+            cname = self._user_collection_name(int(user_id))
+            col = await asyncio.to_thread(self._reset_chroma_collection, cname)
+            rt = self._user_runtimes.get(int(user_id))
+            if rt is not None:
+                rt["collection"] = col
+                rt["vector_incompatible"] = False
+                rt["last_error"] = ""
+            self._set_retrieval_status(
+                {
+                    "ok": False,
+                    "mode": "fallback",
+                    "message": message or "RAG 向量库已清空，请重新索引资料。",
+                },
+                user_id,
+            )
+            return
+
         await asyncio.to_thread(self._reset_chroma_collection)
         self._initialized = True
         self._vector_incompatible = False
@@ -296,15 +387,19 @@ class RAGService:
         )
 
     # ------------------------------------------------------------------
-    # 解析配置（JSON 文件 > config.py 默认值）
+    # 解析配置（用户独立 JSON > 全局配置）
     # ------------------------------------------------------------------
 
-    def _resolve_config(self) -> Dict[str, Any]:
-        """合并 JSON 文件与 config.py 的配置，JSON 优先。"""
-        file_cfg = load_rag_settings()
-        api_key = file_cfg.get("api_key") or settings.OPENAI_API_KEY
+    def _resolve_config(self, user_id: Optional[int] = None) -> Dict[str, Any]:
+        """合并 JSON 文件与 config.py 的配置；传入 user_id 时使用该用户独立配置。"""
+        file_cfg = load_rag_settings(user_id=user_id)
+        if user_id is not None and _is_public_deployment():
+            api_key = file_cfg.get("api_key") or ""
+        else:
+            api_key = file_cfg.get("api_key") or settings.OPENAI_API_KEY
         base_url = file_cfg.get("base_url") or settings.OPENAI_BASE_URL
         model = file_cfg.get("model") or settings.RAG_EMBEDDING_MODEL
+        auto_vectorize = True if file_cfg.get("auto_vectorize") is None else bool(file_cfg.get("auto_vectorize"))
         chunk_size = file_cfg.get("chunk_size") or settings.RAG_CHUNK_SIZE
         chunk_overlap = file_cfg.get("chunk_overlap") or settings.RAG_CHUNK_OVERLAP
         top_k = file_cfg.get("top_k") or settings.RAG_TOP_K
@@ -314,12 +409,86 @@ class RAGService:
             "api_key": api_key,
             "base_url": base_url,
             "model": model,
+            "auto_vectorize": auto_vectorize,
             "chunk_size": int(chunk_size),
             "chunk_overlap": int(chunk_overlap),
             "top_k": int(top_k),
             "similarity_threshold": float(similarity_threshold),
             "embedding_enabled": embedding_enabled,
         }
+
+    def _has_personal_settings(self, user_id: Optional[int]) -> bool:
+        if user_id is None:
+            return False
+        uid = int(user_id)
+        return uid in self._user_runtimes or _get_rag_settings_path(uid).exists()
+
+    async def _ensure_user_runtime(self, user_id: int) -> Optional[Dict[str, Any]]:
+        uid = int(user_id)
+        existing = self._user_runtimes.get(uid)
+        if existing is not None:
+            return existing
+        if not _get_rag_settings_path(uid).exists():
+            return None
+        cfg = self._resolve_config(user_id=uid)
+        if cfg["embedding_enabled"]:
+            cfg["base_url"] = await validate_ai_provider_url(cfg["base_url"])
+        cname = self._user_collection_name(uid)
+
+        def _build():
+            col = self._ensure_chroma_collection(cname)
+            embed = (
+                create_embedding_model(
+                    api_key=cfg["api_key"],
+                    base_url=cfg["base_url"],
+                    model=cfg["model"],
+                )
+                if cfg["embedding_enabled"]
+                else None
+            )
+            splitter = TextChunkSplitter(
+                chunk_size=cfg["chunk_size"],
+                chunk_overlap=cfg["chunk_overlap"],
+            )
+            return col, embed, splitter
+
+        col, embed, splitter = await asyncio.to_thread(_build)
+        rt = {
+            "collection": col,
+            "collection_name": cname,
+            "embed_model": embed,
+            "splitter": splitter,
+            "api_key": cfg["api_key"],
+            "base_url": cfg["base_url"],
+            "model": cfg["model"],
+            "auto_vectorize": cfg["auto_vectorize"],
+            "chunk_size": cfg["chunk_size"],
+            "chunk_overlap": cfg["chunk_overlap"],
+            "top_k": cfg["top_k"],
+            "similarity_threshold": cfg["similarity_threshold"],
+            "embedding_enabled": cfg["embedding_enabled"],
+            "vector_incompatible": False,
+            "last_error": "",
+        }
+        self._user_runtimes[uid] = rt
+        return rt
+
+    def get_user_runtime_snapshot(self, user_id: Optional[int]) -> Optional[Dict[str, Any]]:
+        if user_id is None:
+            return None
+        return self._user_runtimes.get(int(user_id))
+
+    def is_auto_vectorize_enabled(self, user_id: Optional[int] = None) -> bool:
+        """返回导入/更新资料时是否允许自动执行后台向量化。"""
+        if user_id is not None:
+            rt = self._user_runtimes.get(int(user_id))
+            if rt is not None:
+                return bool(rt.get("auto_vectorize", True))
+            if _get_rag_settings_path(user_id).exists():
+                return bool(self._resolve_config(user_id=user_id).get("auto_vectorize", True))
+        if self._initialized:
+            return bool(getattr(self, "_auto_vectorize", True))
+        return bool(self._resolve_config().get("auto_vectorize", True))
 
     def _set_retrieval_status(self, status: Dict[str, Any], user_id: Optional[int] = None) -> None:
         safe_status = dict(status)
@@ -355,8 +524,6 @@ class RAGService:
                 cfg["base_url"] = await validate_ai_provider_url(cfg["base_url"])
 
             def _init():
-                from llama_index.core.node_parser import SentenceSplitter
-
                 self._ensure_chroma_collection()
 
                 self._embed_model = None
@@ -366,7 +533,7 @@ class RAGService:
                         base_url=cfg["base_url"],
                         model=cfg["model"],
                     )
-                self._splitter = SentenceSplitter(
+                self._splitter = TextChunkSplitter(
                     chunk_size=cfg["chunk_size"],
                     chunk_overlap=cfg["chunk_overlap"],
                 )
@@ -375,6 +542,7 @@ class RAGService:
             self._current_api_key = cfg["api_key"]
             self._current_base_url = cfg["base_url"]
             self._current_model = cfg["model"]
+            self._auto_vectorize = cfg["auto_vectorize"]
             self._chunk_size = cfg["chunk_size"]
             self._chunk_overlap = cfg["chunk_overlap"]
             self._top_k = cfg["top_k"]
@@ -395,16 +563,115 @@ class RAGService:
         api_key: str,
         base_url: str,
         model: str,
+        auto_vectorize: Optional[bool] = None,
         chunk_size: Optional[int] = None,
         chunk_overlap: Optional[int] = None,
         top_k: Optional[int] = None,
         similarity_threshold: Optional[float] = None,
+        user_id: Optional[int] = None,
     ) -> None:
-        """使用新的 embedding 配置重建模型，不影响 ChromaDB 数据。"""
+        """使用新的 embedding 配置重建模型；传入 user_id 时仅热更新该用户独立实例。"""
         if api_key:
             base_url = await validate_ai_provider_url(base_url)
+
+        if user_id is not None:
+            uid = int(user_id)
+            prev = self._user_runtimes.get(uid) or {}
+            new_chunk_size = int(chunk_size or prev.get("chunk_size") or settings.RAG_CHUNK_SIZE)
+            new_chunk_overlap = int(
+                chunk_overlap if chunk_overlap is not None else prev.get("chunk_overlap", settings.RAG_CHUNK_OVERLAP)
+            )
+            new_auto_vectorize = (
+                bool(auto_vectorize)
+                if auto_vectorize is not None
+                else bool(prev.get("auto_vectorize", True))
+            )
+            old_base_url = (prev.get("base_url") or "").rstrip("/")
+            old_model = prev.get("model") or ""
+            old_chunk_size = prev.get("chunk_size")
+            old_chunk_overlap = prev.get("chunk_overlap")
+            new_base_url = (base_url or "").rstrip("/")
+            should_reset_user_index = (
+                bool(prev)
+                and bool(api_key)
+                and bool(old_model)
+                and (
+                    old_base_url != new_base_url
+                    or old_model != model
+                    or old_chunk_size != new_chunk_size
+                    or old_chunk_overlap != new_chunk_overlap
+                )
+            )
+            cname = self._user_collection_name(uid)
+
+            def _reinit_user():
+                embed = (
+                    create_embedding_model(api_key=api_key, base_url=base_url, model=model)
+                    if api_key
+                    else None
+                )
+                col = self._ensure_chroma_collection(cname)
+                splitter = TextChunkSplitter(
+                    chunk_size=new_chunk_size,
+                    chunk_overlap=new_chunk_overlap,
+                )
+                return col, embed, splitter
+
+            col, embed, splitter = await asyncio.to_thread(_reinit_user)
+            self._user_runtimes[uid] = {
+                "collection": col,
+                "collection_name": cname,
+                "embed_model": embed,
+                "splitter": splitter,
+                "api_key": api_key,
+                "base_url": base_url,
+                "model": model,
+                "auto_vectorize": new_auto_vectorize,
+                "chunk_size": new_chunk_size,
+                "chunk_overlap": new_chunk_overlap,
+                "top_k": top_k if top_k is not None else prev.get("top_k", settings.RAG_TOP_K),
+                "similarity_threshold": (
+                    similarity_threshold
+                    if similarity_threshold is not None
+                    else prev.get("similarity_threshold", settings.RAG_SIMILARITY_THRESHOLD)
+                ),
+                "embedding_enabled": bool(api_key),
+                "vector_incompatible": False,
+                "last_error": "",
+            }
+            if should_reset_user_index:
+                await self.reset_index(
+                    "RAG Embedding 配置已变更，旧向量库已清空；请重新索引资料以启用语义检索。",
+                    user_id=uid,
+                )
+            else:
+                status_msg = (
+                    "RAG 配置已更新，尚未检索"
+                    if api_key and new_auto_vectorize
+                    else "RAG 配置已更新（已关闭自动向量化）"
+                    if api_key
+                    else "未配置 embedding API Key，将使用普通资料上下文 fallback"
+                )
+                self._set_retrieval_status(
+                    {"ok": bool(api_key), "mode": "not_run", "message": status_msg},
+                    uid,
+                )
+            logger.info(
+                "用户独立 RAG 服务重新初始化完成 (user_id=%s, model=%s, embedding_enabled=%s, auto_vectorize=%s)",
+                uid,
+                model,
+                bool(api_key),
+                new_auto_vectorize,
+            )
+            return
+
         new_chunk_size = int(chunk_size or getattr(self, '_chunk_size', settings.RAG_CHUNK_SIZE))
         new_chunk_overlap = int(chunk_overlap or getattr(self, '_chunk_overlap', settings.RAG_CHUNK_OVERLAP))
+        new_auto_vectorize = (
+            bool(auto_vectorize)
+            if auto_vectorize is not None
+            else bool(getattr(self, '_auto_vectorize', True))
+        )
         old_base_url = (getattr(self, '_current_base_url', "") or "").rstrip("/")
         old_model = getattr(self, '_current_model', "") or ""
         old_chunk_size = getattr(self, '_chunk_size', None)
@@ -439,8 +706,7 @@ class RAGService:
             # 确保 ChromaDB client 和 collection 存在
             self._ensure_chroma_collection()
             if rebuild_splitter or self._splitter is None:
-                from llama_index.core.node_parser import SentenceSplitter
-                self._splitter = SentenceSplitter(
+                self._splitter = TextChunkSplitter(
                     chunk_size=new_chunk_size,
                     chunk_overlap=new_chunk_overlap,
                 )
@@ -449,6 +715,7 @@ class RAGService:
         self._current_api_key = api_key
         self._current_base_url = base_url
         self._current_model = model
+        self._auto_vectorize = new_auto_vectorize
         self._chunk_size = new_chunk_size
         self._chunk_overlap = new_chunk_overlap
         self._top_k = top_k if top_k is not None else getattr(self, '_top_k', settings.RAG_TOP_K)
@@ -463,10 +730,22 @@ class RAGService:
                 "RAG Embedding 配置已变更，旧向量库已清空；请重新索引资料以启用语义检索。"
             )
         else:
-            self._set_retrieval_status(
-                {"ok": bool(api_key), "mode": "not_run", "message": "RAG 配置已更新，尚未检索" if api_key else "未配置 embedding API Key，将使用普通资料上下文 fallback"}
+            status_msg = (
+                "RAG 配置已更新，尚未检索"
+                if api_key and new_auto_vectorize
+                else "RAG 配置已更新（已关闭自动向量化）"
+                if api_key
+                else "未配置 embedding API Key，将使用普通资料上下文 fallback"
             )
-        logger.info("RAG 服务重新初始化完成 (model=%s, embedding_enabled=%s)", model, bool(api_key))
+            self._set_retrieval_status(
+                {"ok": bool(api_key), "mode": "not_run", "message": status_msg}
+            )
+        logger.info(
+            "RAG 服务重新初始化完成 (model=%s, embedding_enabled=%s, auto_vectorize=%s)",
+            model,
+            bool(api_key),
+            new_auto_vectorize,
+        )
 
     # ------------------------------------------------------------------
     # 索引
@@ -488,31 +767,53 @@ class RAGService:
         from app.services.rag_provider_consent import rag_embedding_user_allowed
         if not rag_embedding_user_allowed(user_id):
             return 0
-        if not self._initialized or not content:
+        if not content:
             return 0
-        if self._embed_model is None:
-            logger.info("RAG 索引跳过资料 id=%s：未配置 embedding API Key", material_id)
-            return 0
-        if self._vector_incompatible:
-            # Embedding calls would be wasted until the collection is reset.
-            self._last_error = VECTOR_INCOMPATIBLE_MESSAGE
-            return 0
+
+        user_rt = await self._ensure_user_runtime(int(user_id)) if user_id is not None else None
+        if user_rt is not None:
+            embed_model = user_rt["embed_model"]
+            collection = user_rt["collection"]
+            splitter_obj = user_rt["splitter"]
+            chunk_size_val = user_rt["chunk_size"]
+            chunk_overlap_val = user_rt["chunk_overlap"]
+            if embed_model is None:
+                logger.info("RAG 索引跳过资料 id=%s：用户 %s 未配置 embedding API Key", material_id, user_id)
+                return 0
+            if user_rt.get("vector_incompatible"):
+                user_rt["last_error"] = VECTOR_INCOMPATIBLE_MESSAGE
+                return 0
+        else:
+            if not self._initialized:
+                return 0
+            embed_model = self._embed_model
+            collection = self._collection
+            splitter_obj = self._splitter
+            chunk_size_val = getattr(self, "_chunk_size", settings.RAG_CHUNK_SIZE)
+            chunk_overlap_val = getattr(self, "_chunk_overlap", settings.RAG_CHUNK_OVERLAP)
+            if embed_model is None:
+                logger.info("RAG 索引跳过资料 id=%s：未配置 embedding API Key", material_id)
+                return 0
+            if self._vector_incompatible:
+                # Embedding calls would be wasted until the collection is reset.
+                self._last_error = VECTOR_INCOMPATIBLE_MESSAGE
+                return 0
 
         # 先删除当前用户该资料的旧 chunk，避免误删其他用户同 id/历史数据
         await self.remove_material(material_id, user_id=user_id)
 
         def _index():
-            from llama_index.core import Document
-
-            doc = Document(text=content, metadata={"material_id": str(material_id), "title": title, "file_type": file_type or ""})
-            nodes = self._splitter.get_nodes_from_documents([doc])
-            if not nodes:
+            splitter = splitter_obj or TextChunkSplitter(
+                chunk_size=chunk_size_val,
+                chunk_overlap=chunk_overlap_val,
+            )
+            documents = splitter.split_text(content)
+            if not documents:
                 return 0
 
-            documents = [n.get_content() for n in nodes]
-            embeddings = self._embed_model.get_text_embedding_batch(documents)
+            embeddings = embed_model.get_text_embedding_batch(documents)
 
-            ids = [f"mat{material_id}_chunk{i}" for i in range(len(nodes))]
+            ids = [f"mat{material_id}_chunk{i}" for i in range(len(documents))]
             metadatas = [
                 {
                     "material_id": str(material_id),
@@ -521,29 +822,44 @@ class RAGService:
                     "chunk_index": i,
                     "user_id": str(user_id or 0),
                 }
-                for i in range(len(nodes))
+                for i in range(len(documents))
             ]
 
-            self._collection.add(
+            collection.add(
                 ids=ids,
                 documents=documents,
                 metadatas=metadatas,
                 embeddings=embeddings,
             )
-            return len(nodes)
+            return len(documents)
 
         try:
             count = await asyncio.to_thread(_index)
         except Exception as exc:
             if self._looks_like_dimension_mismatch(exc):
+                if user_rt is not None:
+                    user_rt["vector_incompatible"] = True
+                    user_rt["last_error"] = VECTOR_INCOMPATIBLE_MESSAGE
+                    self._set_retrieval_status(
+                        {"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE},
+                        user_id,
+                    )
+                    return 0
                 self.mark_vector_incompatible(exc, user_id=user_id)
                 return 0
-            self._last_error = safe_exception_summary(exc)
-            logger.warning("资料 '%s' (id=%d) 索引失败，已跳过向量索引: %s", title, material_id, self._last_error)
+            err_msg = safe_exception_summary(exc)
+            if user_rt is not None:
+                user_rt["last_error"] = err_msg
+            else:
+                self._last_error = err_msg
+            logger.warning("资料 '%s' (id=%d) 索引失败，已跳过向量索引: %s", title, material_id, err_msg)
             return 0
         if count <= 0:
             return 0
-        self._last_error = ""
+        if user_rt is not None:
+            user_rt["last_error"] = ""
+        else:
+            self._last_error = ""
         self._set_retrieval_status(
             {"ok": True, "mode": "not_run", "message": f"资料 '{title}' 已索引 {count} 个片段，尚未检索"},
             user_id,
@@ -557,21 +873,30 @@ class RAGService:
 
     async def remove_material(self, material_id: int, user_id: Optional[int] = None) -> None:
         """删除指定资料的 chunk；传入 user_id 时仅删除该用户的数据。"""
-        if not self._initialized:
-            return
+        user_rt = await self._ensure_user_runtime(int(user_id)) if user_id is not None else None
+        if user_rt is not None:
+            collection = user_rt["collection"]
+        else:
+            if not self._initialized:
+                return
+            collection = self._collection
 
         def _remove():
             filters = [{"material_id": str(material_id)}]
             if user_id is not None:
                 filters.append({"user_id": str(user_id)})
             where_filter = {"$and": filters} if len(filters) > 1 else filters[0]
-            self._collection.delete(where=where_filter)
+            collection.delete(where=where_filter)
 
         try:
             await asyncio.to_thread(_remove)
         except Exception as exc:
-            self._last_error = safe_exception_summary(exc)
-            logger.warning("删除资料 chunk 失败 (material_id=%s): %s", material_id, self._last_error)
+            err_msg = safe_exception_summary(exc)
+            if user_rt is not None:
+                user_rt["last_error"] = err_msg
+            else:
+                self._last_error = err_msg
+            logger.warning("删除资料 chunk 失败 (material_id=%s): %s", material_id, err_msg)
             raise
 
     # ------------------------------------------------------------------
@@ -593,23 +918,39 @@ class RAGService:
         if not rag_embedding_user_allowed(user_id):
             self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "该账号尚未启用外部 Embedding"}, user_id)
             return []
-        if not self._initialized:
-            self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "RAG 服务未初始化，已回退到普通资料上下文"}, user_id)
-            return []
 
-        k = top_k or getattr(self, '_top_k', settings.RAG_TOP_K)
-        threshold = getattr(self, '_similarity_threshold', settings.RAG_SIMILARITY_THRESHOLD)
+        user_rt = await self._ensure_user_runtime(int(user_id)) if user_id is not None else None
+        if user_rt is not None:
+            k = top_k or user_rt.get("top_k", settings.RAG_TOP_K)
+            threshold = user_rt.get("similarity_threshold", settings.RAG_SIMILARITY_THRESHOLD)
+            embed_model = user_rt["embed_model"]
+            collection = user_rt["collection"]
+            if embed_model is None:
+                self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "未配置 embedding API Key，已回退到普通资料上下文"}, user_id)
+                return []
+            if user_rt.get("vector_incompatible"):
+                self._set_retrieval_status({"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE}, user_id)
+                return []
+        else:
+            if not self._initialized:
+                self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "RAG 服务未初始化，已回退到普通资料上下文"}, user_id)
+                return []
 
-        if self._embed_model is None:
-            logger.info("RAG 检索跳过：未配置 embedding API Key")
-            self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "未配置 embedding API Key，已回退到普通资料上下文"}, user_id)
-            return []
-        if self._vector_incompatible:
-            self._set_retrieval_status({"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE}, user_id)
-            return []
+            k = top_k or getattr(self, '_top_k', settings.RAG_TOP_K)
+            threshold = getattr(self, '_similarity_threshold', settings.RAG_SIMILARITY_THRESHOLD)
+            embed_model = self._embed_model
+            collection = self._collection
+
+            if embed_model is None:
+                logger.info("RAG 检索跳过：未配置 embedding API Key")
+                self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "未配置 embedding API Key，已回退到普通资料上下文"}, user_id)
+                return []
+            if self._vector_incompatible:
+                self._set_retrieval_status({"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE}, user_id)
+                return []
 
         def _retrieve():
-            query_embedding = self._embed_model.get_text_embedding(query)
+            query_embedding = embed_model.get_text_embedding(query)
 
             filters = []
             if user_id is not None:
@@ -630,7 +971,7 @@ class RAGService:
 
             # Indexes written before single-copy vectors hold one copy of each
             # chunk per project; oversample so duplicates cannot crowd out top-k.
-            results = self._collection.query(
+            results = collection.query(
                 query_embeddings=[query_embedding],
                 n_results=k * 4,
                 where=where_filter,
@@ -665,7 +1006,10 @@ class RAGService:
 
         try:
             items = await asyncio.to_thread(_retrieve)
-            self._last_error = ""
+            if user_rt is not None:
+                user_rt["last_error"] = ""
+            else:
+                self._last_error = ""
             if items:
                 self._set_retrieval_status({"ok": True, "mode": "rag", "message": f"RAG 检索命中 {len(items)} 个片段"}, user_id)
             else:
@@ -673,11 +1017,20 @@ class RAGService:
             return items
         except Exception as exc:
             if self._looks_like_dimension_mismatch(exc):
+                if user_rt is not None:
+                    user_rt["vector_incompatible"] = True
+                    user_rt["last_error"] = VECTOR_INCOMPATIBLE_MESSAGE
+                    self._set_retrieval_status({"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE}, user_id)
+                    return []
                 self.mark_vector_incompatible(exc, user_id=user_id)
                 return []
-            self._last_error = safe_exception_summary(exc)
-            self._set_retrieval_status({"ok": False, "mode": "fallback", "message": f"RAG 检索失败，已回退到普通资料上下文: {self._last_error}"}, user_id)
-            logger.warning("RAG 检索失败，已返回空结果: %s", self._last_error)
+            err_msg = safe_exception_summary(exc)
+            if user_rt is not None:
+                user_rt["last_error"] = err_msg
+            else:
+                self._last_error = err_msg
+            self._set_retrieval_status({"ok": False, "mode": "fallback", "message": f"RAG 检索失败，已回退到普通资料上下文: {err_msg}"}, user_id)
+            logger.warning("RAG 检索失败，已返回空结果: %s", err_msg)
             return []
 
     async def retrieve_for_material(
@@ -695,11 +1048,73 @@ class RAGService:
     # ------------------------------------------------------------------
 
     async def get_status(self, user_id: Optional[int] = None) -> Dict[str, Any]:
-        """返回 RAG 服务健康信息。
-
-        user_id 仅用于读取该用户最近一次检索状态，避免多用户页面互相显示状态。
-        """
+        """返回 RAG 服务健康信息；支持按 user_id 隔离展示该用户独立 Embedding 状态。"""
         retrieval_status = self._get_retrieval_status(user_id)
+
+        user_rt = await self._ensure_user_runtime(int(user_id)) if user_id is not None else None
+        if user_rt is not None:
+            last_err = user_rt.get("last_error", "")
+            diagnostic = (
+                safe_error_diagnostic(last_err, code="rag.operation_failed")
+                if last_err
+                else None
+            )
+            total = await asyncio.to_thread(user_rt["collection"].count)
+            embed_ok = user_rt.get("embed_model") is not None
+            incompatible = bool(user_rt.get("vector_incompatible"))
+            return {
+                "enabled": settings.RAG_ENABLED,
+                "initialized": True,
+                "total_chunks": total,
+                "embedding_model": user_rt.get("model") or settings.RAG_EMBEDDING_MODEL,
+                "chunk_size": user_rt.get("chunk_size", settings.RAG_CHUNK_SIZE),
+                "chunk_overlap": user_rt.get("chunk_overlap", settings.RAG_CHUNK_OVERLAP),
+                "top_k": user_rt.get("top_k", settings.RAG_TOP_K),
+                "similarity_threshold": user_rt.get("similarity_threshold", settings.RAG_SIMILARITY_THRESHOLD),
+                "embedding_enabled": embed_ok,
+                "auto_vectorize": bool(user_rt.get("auto_vectorize", True)),
+                "last_error": diagnostic.summary if diagnostic else "",
+                "last_error_code": diagnostic.code if diagnostic else None,
+                "last_error_fingerprint": diagnostic.fingerprint if diagnostic else None,
+                "last_retrieval_status": retrieval_status,
+                "vector_incompatible": incompatible,
+                "fallback_active": (
+                    retrieval_status.get("mode") == "fallback"
+                    or not embed_ok
+                    or incompatible
+                ),
+                "message": (
+                    "未配置 embedding API Key，将使用普通资料上下文 fallback"
+                    if not embed_ok
+                    else VECTOR_INCOMPATIBLE_MESSAGE if incompatible
+                    else "RAG 服务运行正常" if not last_err
+                    else f"RAG embedding 最近一次调用失败: {last_err}"
+                ),
+            }
+
+        if user_id is not None and _is_public_deployment():
+            from app.services.rag_provider_consent import rag_embedding_user_allowed
+            if not rag_embedding_user_allowed(user_id):
+                return {
+                    "enabled": settings.RAG_ENABLED,
+                    "initialized": True,
+                    "total_chunks": 0,
+                    "embedding_model": settings.RAG_EMBEDDING_MODEL,
+                    "chunk_size": settings.RAG_CHUNK_SIZE,
+                    "chunk_overlap": settings.RAG_CHUNK_OVERLAP,
+                    "top_k": settings.RAG_TOP_K,
+                    "similarity_threshold": settings.RAG_SIMILARITY_THRESHOLD,
+                    "embedding_enabled": False,
+                    "auto_vectorize": True,
+                    "last_error": "",
+                    "last_error_code": None,
+                    "last_error_fingerprint": None,
+                    "last_retrieval_status": retrieval_status,
+                    "vector_incompatible": False,
+                    "fallback_active": True,
+                    "message": "未配置个人 Embedding API Key，当前使用关键词检索。",
+                }
+
         diagnostic = (
             safe_error_diagnostic(
                 self._last_error,
@@ -714,6 +1129,7 @@ class RAGService:
                 "initialized": False,
                 "total_chunks": 0,
                 "embedding_enabled": False,
+                "auto_vectorize": self.is_auto_vectorize_enabled(),
                 "last_error": diagnostic.summary if diagnostic else "",
                 "last_error_code": diagnostic.code if diagnostic else None,
                 "last_error_fingerprint": diagnostic.fingerprint if diagnostic else None,
@@ -738,6 +1154,7 @@ class RAGService:
             "top_k": getattr(self, '_top_k', settings.RAG_TOP_K),
             "similarity_threshold": getattr(self, '_similarity_threshold', settings.RAG_SIMILARITY_THRESHOLD),
             "embedding_enabled": self._embed_model is not None,
+            "auto_vectorize": self.is_auto_vectorize_enabled(),
             "last_error": diagnostic.summary if diagnostic else "",
             "last_error_code": diagnostic.code if diagnostic else None,
             "last_error_fingerprint": diagnostic.fingerprint if diagnostic else None,

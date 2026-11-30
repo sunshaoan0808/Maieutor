@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, ShieldCheck, X } from 'lucide-react'
-import { Button, Empty, Highlight, IconButton, Tabs, toast } from '../../ui'
+import { Button, Empty, Highlight, IconButton, Tabs, prefersReducedMotion, toast, useFocusPulse } from '../../ui'
 import {
   confirmAgentMemoryCandidate,
   ignoreAgentMemoryCandidate,
@@ -51,13 +51,18 @@ export function EvidencePanel({
   const setAsideOpen = useShell(st => st.setAsideOpen)
   const [tab, setTab] = useState<'sources' | 'memory'>('sources')
   const refs = useRef<Record<number, HTMLElement | null>>({})
+  const pulse = useFocusPulse()
   const [busy, setBusy] = useState<number | null>(null)
 
   useEffect(() => {
     if (active == null) return
     setTab('sources')
-    requestAnimationFrame(() => refs.current[active]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
-  }, [active])
+    requestAnimationFrame(() => {
+      const el = refs.current[active]
+      el?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+      pulse(el ?? null)
+    })
+  }, [active, pulse])
 
   const decide = async (c: AgentMemoryCandidate, action: 'confirm' | 'ignore') => {
     setBusy(c.id)

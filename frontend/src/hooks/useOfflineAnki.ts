@@ -2,7 +2,6 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db as activeDb, type LocalAnkiCard } from '../db/studyDb'
 import { createLocalAnkiCard, queueAnkiReview } from '../services/offlineAnki'
 import { saveLocalOperation } from '../sync/enqueueOperation'
-import { syncEngine } from '../sync/SyncEngine'
 
 const EMPTY_CARDS: LocalAnkiCard[] = []
 const EMPTY_REVIEWS = new Set<string>()
@@ -20,20 +19,16 @@ export function useOfflineAnki() {
     loading: snapshot === undefined, error: snapshot?.error,
     async createCard(data: { front: string; back: string; tags?: string; note?: string }) {
       const saved = await createLocalAnkiCard(data, db)
-      void syncEngine.syncAll()
       return saved
     },
     async updateCard(id: string, data: { front: string; back: string; tags?: string; note?: string }) {
       if (!await saveLocalOperation('ankiCards', 'update', id, data, db)) throw new Error('卡片不存在')
-      void syncEngine.syncAll()
     },
     async deleteCard(id: string) {
       await saveLocalOperation('ankiCards', 'delete', id, {}, db)
-      void syncEngine.syncAll()
     },
     async reviewCard(id: string, quality: number) {
       await queueAnkiReview(id, quality, db)
-      void syncEngine.syncAll()
     },
   }
 }

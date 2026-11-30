@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.services.external_focus_projection import ExternalLeaseLost, project_external_focus_receipt
 from app.services.external_inbox_queue import claim_next_external_receipt, record_external_projection_failure
+from app.services.worker_cleanup import stop_worker_tasks
 
 logger = logging.getLogger(__name__)
 _OUTCOMES = ("processed", "retry_scheduled", "dead_lettered", "quarantined", "revoked", "paused", "fenced")
@@ -93,17 +94,12 @@ class ExternalConnectorWorker:
         self._poll_failed = False
         self._task = asyncio.create_task(self._run(), name="external-connector-inbox")
 
-    async def stop(self) -> None:
+    async def stop(self, *, grace_seconds: float = 5.0, cancel_seconds: float = 2.0) -> None:
         self._stop.set()
         self._wake.set()
-        if self._task is None:
-            return
-        try:
-            await asyncio.wait_for(self._task, timeout=5)
-        except asyncio.TimeoutError:
-            logger.warning("External connector worker stopped with a recoverable lease")
-        finally:
-            self._task = None
+        await stop_worker_tasks(
+            [self._task], grace_seconds=grace_seconds, cancel_seconds=cancel_seconds)
+        self._task = None
 
     async def _run(self) -> None:
         while not self._stop.is_set():

@@ -263,7 +263,8 @@ async def sync_vault(
     return await apply_vault_scan(db, user_id, scan)
 
 
-async def apply_vault_scan(db: AsyncSession, user_id: int, scan: VaultScan) -> dict[str, Any]:
+async def apply_vault_scan(db: AsyncSession, user_id: int, scan: VaultScan, *,
+                           seen_file_ids: set[str] | None = None) -> dict[str, Any]:
     """Apply a snapshot inside the caller's account mutation transaction."""
     vault_id = scan.vault_id
 
@@ -298,7 +299,7 @@ async def apply_vault_scan(db: AsyncSession, user_id: int, scan: VaultScan) -> d
     }
     changed_notes: list[Note] = []
     missing_notes: list[Note] = []
-    seen_file_ids: set[str] = set()
+    seen_file_ids = set(seen_file_ids or ())
 
     for source_path, title, content, file_id, incoming_hash in scan.files:
         seen_file_ids.add(file_id)
@@ -364,7 +365,9 @@ async def apply_vault_scan(db: AsyncSession, user_id: int, scan: VaultScan) -> d
 
             baseline_hash = str(note.source_sync_hash or _note_snapshot_hash(note))
             remote_changed = incoming_hash != baseline_hash
-            local_changed = _note_snapshot_hash(note) != baseline_hash
+            # Local content only matters when the vault changed; skip hashing
+            # large unchanged notes on every scheduled pass.
+            local_changed = remote_changed and _note_snapshot_hash(note) != baseline_hash
             if remote_changed and local_changed:
                 note.source_sync_state = _SYNC_CONFLICT
                 note.source_conflict_title = title

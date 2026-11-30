@@ -22,6 +22,8 @@ export interface ConversationMessage {
   status?: 'streaming' | 'interrupted' | 'completed'
   turn_id?: string
   process?: import('./chatApi').ToolProcessEntry[]
+  timeline?: import('./chatApi').TurnTimelineItem[]
+  consulted?: import('./chatApi').ConsultedSources
   stop_reason?: string
   memory_events?: import('./chatApi').MemoryEvent[]
   drafts?: import('./chatApi').ChatActionDraft[]

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RotateCcw } from 'lucide-react'
 import { Badge, Button, Confirm, Empty, Skeleton, Textarea, toast } from '../../../ui'
-import { listPrompts, resetPrompt, updatePrompt } from '../../../services/promptApi'
+import { listPrompts, resetPrompt, updatePrompt, type PromptListResponse } from '../../../services/promptApi'
 import { formatStamp } from '../../../lib/dates'
 import { settingsStyles as s } from '../SettingsDialog'
 
@@ -19,7 +19,7 @@ export const PROMPT_MODES: Record<string, { desc: string; variables?: string[] }
   okr: { desc: '把学习目标拆解成可执行的任务。', variables: ['{goal_description}', '{material_info}', '{deadline}'] },
 }
 
-export function PromptsSection({ initialKey }: { initialKey?: string }) {
+export function PromptsSection({ initialKey, onDirtyChange }: { initialKey?: string; onDirtyChange?: (dirty: boolean) => void }) {
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['prompts'], queryFn: listPrompts })
   const templates = q.data?.templates ?? []
@@ -29,29 +29,53 @@ export function PromptsSection({ initialKey }: { initialKey?: string }) {
   const [resetting, setResetting] = useState(false)
   const [pendingKey, setPendingKey] = useState<string | null>(null)
   const current = templates.find(t => t.mode_key === key) ?? templates[0]
+  const [baseline, setBaseline] = useState('')
+  const dirty = Boolean(current && text !== baseline)
+  const draftRef = useRef({ key: '', dirty: false })
+  draftRef.current.dirty = dirty
 
   useEffect(() => {
     if (!current) return
+    if (draftRef.current.key === current.mode_key && draftRef.current.dirty) return
+    draftRef.current.key = current.mode_key
     if (!key) setKey(current.mode_key)
     setText(current.content)
+    setBaseline(current.content)
   }, [current?.mode_key, current?.content])
+
+  useEffect(() => {
+    onDirtyChange?.(dirty || saving)
+    return () => onDirtyChange?.(false)
+  }, [dirty, saving, onDirtyChange])
+
+  useEffect(() => {
+    if (!dirty && !saving) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty, saving])
 
   if (q.isLoading) return <Skeleton height={320} radius={12} />
   if (!current) return <Empty title="提示词没能加载" body="请确认本地服务已启动后重新打开设置。" />
 
-  const dirty = text !== current.content
   const info = PROMPT_MODES[current.mode_key] ?? { desc: '' }
 
   const save = async () => {
     setSaving(true)
-    const ok = await updatePrompt(current.mode_key, text)
-    setSaving(false)
-    if (!ok) {
+    try {
+      const ok = await updatePrompt(current.mode_key, text)
+      if (!ok) {
+        toast.error('保存失败')
+        return
+      }
+      setBaseline(text)
+      toast.success(`「${current.name}」已保存`)
+      await qc.invalidateQueries({ queryKey: ['prompts'] })
+    } catch {
       toast.error('保存失败')
-      return
+    } finally {
+      setSaving(false)
     }
-    toast.success(`「${current.name}」已保存`)
-    await qc.invalidateQueries({ queryKey: ['prompts'] })
   }
 
   return (
@@ -64,7 +88,8 @@ export function PromptsSection({ initialKey }: { initialKey?: string }) {
             role="option"
             aria-selected={t.mode_key === current.mode_key}
             className={s.promptItem}
-            onClick={() => (dirty ? setPendingKey(t.mode_key) : setKey(t.mode_key))}
+            disabled={saving}
+            onClick={() => { if (t.mode_key !== current.mode_key) dirty ? setPendingKey(t.mode_key) : setKey(t.mode_key) }}
           >
             {t.name}
             {t.is_custom && <i aria-label="已自定义" />}
@@ -88,19 +113,19 @@ export function PromptsSection({ initialKey }: { initialKey?: string }) {
             ))}
           </div>
         )}
-        <Textarea className={s.promptEditor} value={text} onChange={e => setText(e.target.value)} rows={14} aria-label={`${current.name}提示词`} />
+        <Textarea className={s.promptEditor} disabled={saving} value={text} onChange={e => setText(e.target.value)} rows={14} aria-label={`${current.name}提示词`} />
         <div className={s.actions}>
-          <Button variant="primary" loading={saving} disabled={!dirty} onClick={() => void save()}>
+            <Button variant="primary" loading={saving} disabled={!dirty || saving} onClick={() => void save()}>
             保存
           </Button>
           {dirty && (
-            <Button variant="ghost" onClick={() => setText(current.content)}>
+            <Button variant="ghost" disabled={saving} onClick={() => { setText(current.content); setBaseline(current.content) }}>
               撤销修改
             </Button>
           )}
           <span style={{ flex: 1 }} />
           {current.is_custom && (
-            <Button variant="ghost" icon={<RotateCcw />} onClick={() => setResetting(true)}>
+            <Button variant="ghost" disabled={saving} icon={<RotateCcw />} onClick={() => setResetting(true)}>
               恢复默认
             </Button>
           )}
@@ -122,7 +147,13 @@ export function PromptsSection({ initialKey }: { initialKey?: string }) {
             throw new Error('reset failed')
           }
           toast.success('已恢复默认')
+          draftRef.current.key = ''
           await qc.invalidateQueries({ queryKey: ['prompts'] })
+          const restored = qc.getQueryData<PromptListResponse>(['prompts'])?.templates.find(t => t.mode_key === current.mode_key)
+          if (restored) {
+            setText(restored.content)
+            setBaseline(restored.content)
+          }
         }}
       />
       <Confirm

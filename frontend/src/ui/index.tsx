@@ -8,3 +8,7 @@ export * from './overlays'
 export * from './layout'
 export { toast, Toaster, type ToastTone, type ToastAction } from './toast'
 export { BrandMark, Wordmark } from './brand'
+export { prefersReducedMotion, useSoftReveal, useFocusPulse } from './motion'
+
+export { LiquidSlider, type LiquidSliderProps } from './LiquidSlider'
+export { Timeline, TimelineStep, type StepStatus } from './Timeline'

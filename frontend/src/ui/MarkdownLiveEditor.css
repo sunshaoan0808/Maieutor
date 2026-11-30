@@ -1,7 +1,7 @@
 .markdown-live-editor {
-  border: 1px solid var(--border-light);
+  border: 1px solid var(--mx-border);
   border-radius: 8px;
-  background: var(--bg-elevated);
+  background: var(--mx-sunken);
   overflow: hidden;
 }
 
@@ -10,15 +10,15 @@
 }
 
 .markdown-live-editor .toastui-editor-main {
-  background: var(--bg-elevated);
+  background: var(--mx-sunken);
 }
 
 .markdown-live-editor .toastui-editor-main-container {
-  border-top: 1px solid var(--border-light);
+  border-top: 1px solid var(--mx-border);
 }
 
 .markdown-live-editor .toastui-editor-contents {
-  color: var(--text-primary);
+  color: var(--mx-text);
 }
 
 .markdown-live-editor .toastui-editor-contents p,
@@ -27,8 +27,8 @@
 }
 
 .markdown-live-editor .toastui-editor-toolbar {
-  border-bottom: 1px solid var(--border-light);
-  background: var(--bg-surface);
+  border-bottom: 1px solid var(--mx-border);
+  background: var(--mx-surface);
 }
 
 .markdown-live-editor .toastui-editor-toolbar-icons {

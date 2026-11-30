@@ -355,14 +355,13 @@
 /* ---------- Toast ---------- */
 .toastViewport {
   position: fixed;
-  right: 1rem;
-  /* Above the coach orb's default bottom-right spot (3.5rem orb + 1.25rem margin), never on top of it. */
-  bottom: 5.5rem;
+  left: 0.875rem;
+  bottom: calc(0.75rem + var(--mx-sab));
   z-index: var(--mx-z-toast);
   display: flex;
   flex-direction: column-reverse;
   gap: 0.5rem;
-  width: min(24rem, calc(100vw - 2rem));
+  width: min(24rem, calc(100vw - 1.75rem));
   margin: 0;
   padding: 0;
   outline: none;
@@ -370,7 +369,9 @@
 }
 @media (max-width: 640px) {
   .toastViewport {
-    bottom: 4.75rem; /* the phone orb is 3rem with a 1rem margin */
+    left: 0.75rem;
+    bottom: calc(0.625rem + var(--mx-sab));
+    width: calc(100vw - 1.5rem);
   }
 }
 .toast {
@@ -409,7 +410,7 @@
 @keyframes toastOut {
   to {
     opacity: 0;
-    transform: translateX(12px);
+    transform: translateX(-12px);
   }
 }
 @keyframes toastSwipe {
@@ -418,7 +419,7 @@
   }
   to {
     opacity: 0;
-    transform: translateX(110%);
+    transform: translateX(-110%);
   }
 }
 .toastIcon {
@@ -479,3 +480,12 @@
 .toastClose {
   margin: -0.25rem -0.25rem 0 0;
 }
+
+/* Editorial glass deployment adaptation */
+
+.dialog,.drawer,.popover,.menu,.toast { border:0; background:var(--mx-glass-strong); backdrop-filter:var(--mx-glass-blur); -webkit-backdrop-filter:var(--mx-glass-blur); box-shadow:inset 0 0 0 .5px var(--mx-glass-rim),inset 0 1px 0 var(--mx-glass-rim),var(--mx-glass-shadow); }
+.dialog,.drawer { border-radius:24px; }
+.popover { border-radius:22px; }
+.menu,.toast { border-radius:16px; }
+.dialog[data-state='open'],.drawer[data-state='open'] { animation-timing-function:var(--mx-spring-soft); animation-duration:var(--mx-t-spring-soft); }
+@media(max-width:640px) { .dialog { border-radius:22px; max-width:calc(100vw - 24px); } }

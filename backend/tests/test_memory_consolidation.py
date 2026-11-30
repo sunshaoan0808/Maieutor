@@ -248,6 +248,9 @@ class MemoryConsolidationTests(unittest.IsolatedAsyncioTestCase):
             turn = ChatTurn(id='turn', user_id=self.uid, request_hash='x', status='streaming', updated_at=self.now-timedelta(days=1))
             db.add(turn)
             await db.commit()
+            self.assertTrue(await is_idle(db, self.uid))
+            turn.updated_at = utc_now_db()
+            await db.commit()
             self.assertFalse(await is_idle(db, self.uid))
             await db.delete(turn)
             user = await db.get(User, self.uid)
@@ -342,6 +345,7 @@ class MemoryConsolidationTests(unittest.IsolatedAsyncioTestCase):
                    side_effect=RuntimeError('test scheduling failure')), patch(
             'app.services.understanding_runtime.run_understanding_once') as run:
             await worker.run_once()
+            await worker.stop()
             run.assert_awaited_once_with(self.factory)
 
     async def test_opt_out_after_enqueue_cancels_before_provider(self):

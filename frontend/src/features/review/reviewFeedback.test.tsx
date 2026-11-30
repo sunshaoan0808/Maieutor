@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StudySession } from '../cards/StudySession'
 import { reviewAnkiCard } from '../../services/ankiApi'
-import { reviewCounts } from './reviewFeedback'
+import { nextReviewLabel, reviewCounts } from './reviewFeedback'
 
 vi.mock('../../services/ankiApi', () => ({ beginAnkiReview: vi.fn(), reviewAnkiCard: vi.fn() }))
 vi.mock('../../ui', () => ({
@@ -26,19 +26,38 @@ describe('F4 review feedback', () => {
     expect(reviewCounts([1, 3, 4, 5])).toEqual({remembered: 3, effort: 1, missed: 1})
   })
 
-  it('shows saved due before advancing, lets a grade hotkey skip without resubmitting', async () => {
-    vi.useFakeTimers()
-    vi.mocked(reviewAnkiCard).mockResolvedValue({id: 1, due_at: '2027-01-01T12:00:00Z'} as any)
-    await act(async () => { root.render(<StudySession queue={[{id: 1, front: 'Question', back: 'Answer', source: 'manual'} as any]} onExit={() => {}} />) })
+  it('automatically advances after saving and retains announced due feedback without resubmitting', async () => {
+    let save!: (value: any) => void
+    const due = '2027-01-01T12:00:00Z'
+    vi.mocked(reviewAnkiCard).mockImplementationOnce(() => new Promise(resolve => { save = resolve }))
+    vi.mocked(reviewAnkiCard).mockResolvedValue({id: 2, due_at: due} as any)
+    await act(async () => { root.render(<StudySession queue={[
+      {id: 1, front: 'Question', back: 'Answer', source: 'manual'} as any,
+      {id: 2, front: 'Next question', back: 'Next answer', source: 'manual'} as any,
+    ]} onExit={() => {}} />) })
+    const status = host.querySelector('[role="status"]')
+    expect(status?.textContent).toBe('')
     await act(async () => { key(' ') })
-    await act(async () => { key('2') })
-    expect(host.querySelector('[role="status"]')?.textContent).toContain('记下了')
+    await act(async () => { key('2'); key('3') })
+    expect(reviewAnkiCard).toHaveBeenCalledTimes(1)
+    expect(status?.textContent).toBe('')
     expect(host.textContent).not.toContain('这一轮做完了')
+    await act(async () => { save({id: 1, due_at: due}) })
+    expect(host.querySelector('[role="status"]')).toBe(status)
+    expect(status?.textContent).toContain(`已保存 · Question · 下次：${nextReviewLabel(due)}`)
+    expect(host.querySelector('article')?.textContent).toContain('Next question')
+    expect(host.querySelector('article')?.textContent).not.toContain('Next answer')
+    expect(host.querySelector('[aria-label="这张卡记得多少"]')).toBeNull()
+    // A trailing grade key cannot grade the next card until it has been revealed.
+    await act(async () => { key('3') })
+    expect(reviewAnkiCard).toHaveBeenCalledTimes(1)
+    await act(async () => { key(' ') })
     await act(async () => { key('3') })
     expect(host.textContent).toContain('这一轮做完了')
-    expect(document.querySelector('[data-feedback="result"]')?.textContent).toContain('答对了 1')
-    expect(reviewAnkiCard).toHaveBeenCalledTimes(1)
-    await act(async () => { vi.advanceTimersByTime(1200) })
-    expect(reviewAnkiCard).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[role="status"]')).toBe(status)
+    expect(status?.textContent).toContain(`已保存 · Next question · 下次：${nextReviewLabel(due)}`)
+    expect(host.querySelector('[data-feedback="result"]')?.textContent).toContain('答对了 2')
+    await act(async () => { key('3'); key('1') })
+    expect(vi.mocked(reviewAnkiCard).mock.calls).toEqual([[1, 3], [2, 4]])
   })
 })

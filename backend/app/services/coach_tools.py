@@ -35,11 +35,39 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
         if name == 'fetch_url':
             from app.services.safe_web_fetch import fetch_public_url_text
             return await fetch_public_url_text(args['url'])
-        from app.services.web_search import search_web
         cfg = search_settings or {}
-        results = await search_web(args['query'], limit=args.get('limit', 5),
-                                   settings={**cfg, 'enabled': bool(cfg.get('tavily_api_key')),
-                                             'fallback_enabled': cfg.get('fallback_enabled', True)})
+        effective_cfg = {**cfg, 'enabled': bool(cfg.get('tavily_api_key')),
+                         'fallback_enabled': cfg.get('fallback_enabled', True)}
+        session_key = f"conv:{conversation_id}" if conversation_id else None
+        limit = args.get('limit', 5)
+        results = None
+        search_failed = False
+
+        async def search_func(query: str, **kwargs):
+            nonlocal search_failed
+            from app.services.web_search import search_web
+            try:
+                return await search_web(query, session_key=session_key, **kwargs)
+            except Exception:
+                search_failed = True
+                raise
+
+        try:
+            from app.database import async_session_maker
+            from app.services.search_cache_service import search_web_with_cache
+            async with async_session_maker() as db:
+                results = await search_web_with_cache(
+                    args['query'], db=db, user_id=user_id, limit=limit,
+                    settings=effective_cfg, mode=cfg.get('default_mode') or 'auto',
+                    search_func=search_func,
+                )
+                await db.commit()
+        except Exception:
+            # The cache is optional; keep fetched results if committing/closing fails.
+            if search_failed:
+                raise
+            if results is None:
+                results = await search_func(args['query'], limit=limit, settings=effective_cfg)
         return {'query': args['query'], 'results': [
             {'title': item.title, 'url': item.url, 'snippet': item.snippet,
              'source_provider': item.source_provider} for item in results]}

@@ -1,0 +1,211 @@
+.timeline {
+  --tl-rail-x: 10px;
+  --tl-gutter: 24px;
+  --tl-row-h: 28px;
+  --tl-gap: 4px;
+  --tl-clear: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tl-gap);
+  min-width: 0;
+}
+
+.step {
+  position: relative;
+  min-width: 0;
+  padding-left: var(--tl-gutter);
+}
+
+.step[data-up='true']::before,
+.step[data-down='true']::after {
+  content: '';
+  position: absolute;
+  left: calc(var(--tl-rail-x) - 0.5px);
+  z-index: 1;
+  width: 1px;
+  background: var(--mx-border-strong);
+  pointer-events: none;
+}
+
+.step[data-up='true']::before {
+  top: calc(-1 * var(--tl-gap));
+  height: max(0px, calc(var(--tl-gap) + (var(--tl-row-h) / 2) - var(--tl-clear)));
+}
+
+.step[data-down='true']::after {
+  top: calc((var(--tl-row-h) / 2) + var(--tl-clear));
+  bottom: 0;
+}
+
+.node {
+  position: absolute;
+  left: var(--tl-rail-x);
+  top: calc(var(--tl-row-h) / 2);
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.dot {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mx-border-strong);
+  transition:
+    background-color var(--mx-t-base) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease);
+}
+
+.dot[data-status='running'] {
+  background: var(--mx-live);
+  box-shadow: 0 0 0 3px var(--mx-live-soft);
+  animation: tlBreathe 1.8s var(--mx-ease-in-out) infinite;
+}
+
+.dot[data-status='error'] {
+  background: var(--mx-danger);
+}
+
+.dot[data-status='waiting'] {
+  background: var(--mx-warning);
+  animation: mx-breathe 1.8s var(--mx-ease-in-out) infinite;
+}
+
+@keyframes tlBreathe {
+  50% {
+    opacity: 0.45;
+    box-shadow: 0 0 0 1px var(--mx-live-soft);
+  }
+}
+
+.head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% + var(--tl-gutter) + 12px);
+  min-height: var(--tl-row-h);
+  margin-left: calc(-1 * var(--tl-gutter) - 6px);
+  padding: 2px 6px 2px calc(var(--tl-gutter) + 6px);
+  border: 0;
+  border-radius: var(--mx-r-sm);
+  background: transparent;
+  text-align: left;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  line-height: var(--mx-leading-tight);
+}
+
+button.head {
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+
+@media (hover: hover) {
+  button.head:hover {
+    background: var(--mx-surface-2);
+    color: var(--mx-text);
+  }
+  button.head:hover .chev {
+    opacity: 0.9;
+  }
+}
+
+button.head:active {
+  background: var(--mx-surface-3);
+}
+
+.line {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.verb {
+  flex: none;
+  font-size: var(--mx-type-meta);
+  font-weight: 520;
+  color: var(--mx-text);
+  white-space: nowrap;
+}
+
+.verb[data-status='error'] {
+  color: var(--mx-danger);
+}
+
+.meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+.meta[data-mono='true'] {
+  font-family: var(--mx-font-mono);
+}
+
+.tail {
+  flex: none;
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tail[data-status='error'] {
+  color: var(--mx-danger);
+}
+
+.chev {
+  display: inline-flex;
+  flex: none;
+  color: var(--mx-text-3);
+  opacity: 0.55;
+  transition:
+    transform var(--mx-t-base) var(--mx-ease-expo),
+    opacity var(--mx-t-fast) var(--mx-ease);
+}
+
+.chev svg {
+  width: 14px;
+  height: 14px;
+}
+
+.chev[data-open='true'] {
+  transform: rotate(180deg);
+  opacity: 0.85;
+}
+
+.body {
+  min-width: 0;
+  padding: 4px 0 8px;
+}
+
+.card {
+  border-radius: var(--mx-r-md);
+  background: var(--mx-surface);
+  box-shadow: 0 0 0 1px var(--mx-hairline);
+  padding: 8px 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot[data-status='running'],
+  .dot[data-status='waiting'] {
+    animation: none;
+  }
+  .chev {
+    transition: opacity var(--mx-t-fast) var(--mx-ease);
+  }
+}

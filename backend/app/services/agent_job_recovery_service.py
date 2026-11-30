@@ -3,18 +3,56 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update, exists, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.base import new_job_id
 from app.models.agent import AgentExecutionLog, AgentJob
+from app.models.chat import ChatMessage, ChatTurn
 from app.utils.error_safety import safe_exception_summary
 from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
+from app.services.worker_cleanup import stop_worker_tasks
 
 logger = logging.getLogger(__name__)
+STALE_STREAM_SECONDS = 900
+
+
+def active_streaming_message(cutoff):
+    """Messages have no updated_at; a linked turn is their heartbeat."""
+    linked = exists(select(ChatTurn.id).where(
+        ChatTurn.id == ChatMessage.turn_id,
+        ChatTurn.conversation_id == ChatMessage.conversation_id))
+    live = exists(select(ChatTurn.id).where(
+        ChatTurn.id == ChatMessage.turn_id,
+        ChatTurn.conversation_id == ChatMessage.conversation_id,
+        ChatTurn.status == 'streaming', ChatTurn.updated_at >= cutoff))
+    return and_(ChatMessage.status == 'streaming', or_(
+        live, and_(~linked, ChatMessage.created_at >= cutoff)))
+
+
+async def recover_stale_streaming_turns(db: AsyncSession, *, now: datetime | None = None) -> int:
+    """Atomically close expired heartbeats and orphan replies; caller commits.
+
+    ChatConversation has no status column. Preserve its activity timestamp, so
+    recovery itself does not postpone Sleep or the idle digest.
+    """
+    cutoff = (to_db_utc(now) if now is not None else utc_now_db()) - timedelta(
+        seconds=STALE_STREAM_SECONDS)
+    result = await db.execute(update(ChatTurn).where(
+        ChatTurn.status == 'streaming', ChatTurn.updated_at < cutoff
+    ).values(status='interrupted').execution_options(synchronize_session=False))
+    messages = await db.execute(update(ChatMessage).where(
+        ChatMessage.status == 'streaming',
+        or_(exists(select(ChatTurn.id).where(
+            ChatTurn.id == ChatMessage.turn_id,
+            ChatTurn.conversation_id == ChatMessage.conversation_id,
+            ChatTurn.status == 'interrupted', ChatTurn.updated_at < cutoff)),
+            and_(~active_streaming_message(cutoff), ChatMessage.created_at < cutoff)),
+    ).values(status='interrupted').execution_options(synchronize_session=False))
+    return result.rowcount + messages.rowcount
 
 
 def _checkpoint_step(checkpoint: Any) -> int | None:
@@ -36,7 +74,7 @@ async def recover_expired_agent_kernel_jobs(
     *,
     now: datetime | None = None,
 ) -> int:
-    """Terminalize only active Kernel jobs whose lease has expired.
+    """Terminalize active Kernel and proactive AI jobs with expired leases.
 
     PostgreSQL locks candidate rows with ``SKIP LOCKED`` so concurrent app
     startups cannot recover the same run. Jobs created before leases existed
@@ -130,7 +168,15 @@ async def recover_expired_agent_kernel_jobs(
 
     if jobs:
         await db.flush()
-    return len(jobs)
+    proactive = await db.execute(update(AgentJob).where(
+        AgentJob.agent == "proactive_ai",
+        AgentJob.status == "running",
+        AgentJob.lease_expires_at.is_not(None),
+        AgentJob.lease_expires_at <= recovered_at,
+    ).values(status="failed", finished_at=recovered_at, updated_at=recovered_at,
+             lease_owner=None, lease_expires_at=None,
+             summary="Proactive AI process interrupted"))
+    return len(jobs) + proactive.rowcount
 
 
 class AgentJobRecoveryWorker:
@@ -148,6 +194,7 @@ class AgentJobRecoveryWorker:
         self._poll_interval_seconds = float(poll_interval_seconds)
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._maintenance_tasks: dict[str, asyncio.Task[None]] = {}
         self._running = False
         self._last_run_at: datetime | None = None
         self._recovered_jobs = 0
@@ -161,44 +208,71 @@ class AgentJobRecoveryWorker:
         }
 
     def start(self) -> None:
-        if self._task is not None and not self._task.done():
+        if (self._task is not None and not self._task.done()) or any(
+            not task.done() for task in self._maintenance_tasks.values()
+        ):
             return
         self._stop_event.clear()
         self._running = True
         self._task = asyncio.create_task(self._run(), name="agent-job-recovery-worker")
 
-    async def stop(self) -> None:
+    async def stop(self, *, grace_seconds: float = 5.0, cancel_seconds: float = 2.0) -> None:
         self._stop_event.set()
-        if self._task is not None and self._task is not asyncio.current_task():
-            await self._task
+        await stop_worker_tasks(
+            [self._task, *self._maintenance_tasks.values()],
+            grace_seconds=grace_seconds, cancel_seconds=cancel_seconds)
         self._task = None
+        self._maintenance_tasks.clear()
         self._running = False
 
     async def run_once(self) -> int:
+        # None of these may hold up lease/stream recovery, or overlap itself.
+        self._schedule_maintenance()
         self._last_run_at = utc_now_db().replace(microsecond=0)
         async with self._session_factory() as session:
             recovered = await recover_expired_agent_kernel_jobs(session, now=self._last_run_at)
-            if recovered:
+            recovered_streams = await recover_stale_streaming_turns(session, now=self._last_run_at)
+            if recovered or recovered_streams:
                 await session.commit()
                 self._recovered_jobs += recovered
+        return recovered
+
+    def _schedule_maintenance(self) -> None:
+        if self._stop_event.is_set():
+            return
+        for name, cycle in (
+            ("consolidation", self._run_consolidation),
+            ("sleep", self._run_sleep),
+            ("understanding", self._run_understanding),
+        ):
+            task = self._maintenance_tasks.get(name)
+            if task is None or task.done():
+                self._maintenance_tasks[name] = asyncio.create_task(
+                    self._run_maintenance(name, cycle),
+                    name=f"agent-recovery-{name}")
+
+    async def _run_maintenance(self, name, cycle) -> None:
+        try:
+            await cycle()
+        except Exception as exc:
+            logger.warning("Agent recovery %s cycle failed: %s", name, safe_exception_summary(exc))
+
+    async def _run_consolidation(self) -> None:
         from app.services.memory_consolidation_service import schedule_consolidation_once
-        try:
-            scheduled = await schedule_consolidation_once(self._session_factory,
-                after_user_id=getattr(self, '_memory_consolidation_cursor', 0))
-            self._memory_consolidation_cursor = scheduled['cursor']
-        except Exception as exc:
-            logger.warning('Memory consolidation scheduling failed: %s', safe_exception_summary(exc))
-        # M6/M7: bounded, isolated no-model replay; never calls paid providers.
+        scheduled = await schedule_consolidation_once(
+            self._session_factory,
+            after_user_id=getattr(self, '_memory_consolidation_cursor', 0))
+        self._memory_consolidation_cursor = scheduled['cursor']
+
+    async def _run_sleep(self) -> None:
         from app.services.coach_sleep_service import run_sleep_cycle
-        try:
-            sleep_status = await run_sleep_cycle(self._session_factory,
-                after_user_id=getattr(self, "_sleep_cursor", 0))
-            self._sleep_cursor = sleep_status["cursor"]
-        except Exception as exc:
-            logger.warning('Sleep journal cycle failed: %s', safe_exception_summary(exc))
+        sleep_status = await run_sleep_cycle(
+            self._session_factory, after_user_id=getattr(self, "_sleep_cursor", 0))
+        self._sleep_cursor = sleep_status["cursor"]
+
+    async def _run_understanding(self) -> None:
         from app.services.understanding_runtime import run_understanding_once
         await run_understanding_once(self._session_factory)
-        return recovered
 
     async def _run(self) -> None:
         while not self._stop_event.is_set():

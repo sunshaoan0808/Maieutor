@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,9 +30,11 @@ from app.services.knowledge_embedding_service import (
 )
 from app.services.knowledge_projection_service import (
     KNOWLEDGE_PROJECTION_TARGET,
+    NEO4J_GRAPH_PROJECTION_TARGET,
     SPARSE_KNOWLEDGE_PROJECTION_TARGET,
     claim_next_knowledge_projection,
     enqueue_knowledge_object_projection,
+    enqueue_knowledge_projection,
     process_claimed_knowledge_projection,
     schedule_user_knowledge_rebuild,
 )
@@ -214,6 +217,118 @@ class KnowledgeProjectionTests(unittest.IsolatedAsyncioTestCase):
                 await db.commit()
                 statuses.append(status)
         return statuses
+
+    async def test_exhausted_expired_lease_deadletters_and_unblocks_neo4j_followup(self):
+        user_id, *_ = await self._seed()
+        async with self.sessions() as db:
+            for key in ("crashed", "followup"):
+                row = await enqueue_knowledge_projection(db, user_id=user_id,
+                    aggregate_type="user", aggregate_id=user_id, operation="rebuild_user",
+                    idempotency_key=key, projection_target=NEO4J_GRAPH_PROJECTION_TARGET)
+                if key == "crashed":
+                    row.status, row.attempts = "processing", 2
+                    row.lease_owner = "dead-worker"
+                    row.locked_at = utc_now_db() - timedelta(seconds=121)
+                    dead_id = int(row.id)
+            await db.commit()
+        async with self.sessions() as db:
+            claimed = await claim_next_knowledge_projection(db, worker_id="new-worker",
+                max_attempts=2, lease_seconds=120, projection_targets=(NEO4J_GRAPH_PROJECTION_TARGET,))
+            self.assertEqual(claimed.idempotency_key, "followup")
+            await db.commit()
+        async with self.sessions() as db:
+            dead = await db.get(KnowledgeProjectionOutbox, dead_id)
+            self.assertEqual(dead.status, "failed")
+            self.assertIsNotNone(dead.dead_lettered_at)
+            self.assertIsNone(dead.lease_owner)
+            self.assertIsNone(dead.locked_at)
+
+    async def test_worker_commits_reaper_when_no_claimable_task_remains(self):
+        user_id, *_ = await self._seed()
+        async with self.sessions() as db:
+            row = await enqueue_knowledge_projection(db, user_id=user_id,
+                aggregate_type="user", aggregate_id=user_id, operation="rebuild_user",
+                idempotency_key="last-crash")
+            row.status, row.attempts = "processing", 5
+            row.locked_at = utc_now_db() - timedelta(seconds=121)
+            identifier = int(row.id)
+            await db.commit()
+        worker = KnowledgeProjectionWorker(self.sessions)
+        worker._projection_targets = (KNOWLEDGE_PROJECTION_TARGET,)
+        self.assertIsNone(await worker._claim_one())
+        async with self.sessions() as db:
+            row = await db.get(KnowledgeProjectionOutbox, identifier)
+            self.assertEqual(row.status, "failed")
+            self.assertIsNotNone(row.dead_lettered_at)
+
+    async def test_embedding_network_io_has_no_transaction_and_fences_same_worker_reclaim(self):
+        user_id, _, _, concept_id = await self._seed()
+        async with self.sessions() as db:
+            row = await enqueue_knowledge_object_projection(db, user_id=user_id,
+                object_type="concept", object_id=concept_id, mark_graph_dirty=False)
+            await db.commit()
+            claimed = await claim_next_knowledge_projection(db, worker_id="same-worker",
+                max_attempts=5, lease_seconds=120)
+            identifier = int(claimed.id)
+            await db.commit()
+        async with self.sessions() as db:
+            owner = self
+            class ReclaimedIndex:
+                async def upsert(self, **kwargs):
+                    owner.assertFalse(db.in_transaction())
+                    # A second writer must complete while the external call is
+                    # outstanding, even on SQLite; emulate a newer same-worker lease.
+                    async with owner.sessions() as other:
+                        row = await other.get(KnowledgeProjectionOutbox, identifier)
+                        row.attempts += 1
+                        row.locked_at = utc_now_db()
+                        await other.commit()
+
+            with self.assertRaises(LookupError):
+                await process_claimed_knowledge_projection(db, outbox_id=identifier,
+                    worker_id="same-worker", embedding_index=ReclaimedIndex(),
+                    max_attempts=5, retry_base_seconds=0)
+            await db.rollback()
+        async with self.sessions() as db:
+            row = await db.get(KnowledgeProjectionOutbox, identifier)
+            self.assertEqual(row.status, "processing")
+            self.assertEqual(row.attempts, 2)
+            self.assertIsNone(await db.scalar(select(KnowledgeEmbeddingProjection)))
+
+    async def test_neo4j_network_commands_run_without_sql_transaction(self):
+        user_id, *_ = await self._seed()
+        async with self.sessions() as db:
+            await enqueue_knowledge_projection(db, user_id=user_id,
+                aggregate_type="user", aggregate_id=user_id, operation="rebuild_user",
+                idempotency_key="network-rebuild", projection_target=NEO4J_GRAPH_PROJECTION_TARGET)
+            await db.commit()
+            row = await claim_next_knowledge_projection(db, worker_id="neo4j-worker",
+                max_attempts=5, lease_seconds=120, projection_targets=(NEO4J_GRAPH_PROJECTION_TARGET,))
+            identifier = int(row.id)
+            await db.commit()
+        async with self.sessions() as db:
+            owner = self
+            commands = []
+            class CheckingExecutor:
+                async def execute(self, query, parameters=None):
+                    owner.assertFalse(db.in_transaction())
+                    commands.append(query)
+                    async with owner.sessions() as other:
+                        user = await other.get(User, user_id)
+                        user.hashed_password = "concurrent-writer"
+                        await other.commit()
+                    return []
+
+                async def close(self):
+                    owner.assertFalse(db.in_transaction())
+
+            with patch("app.services.graph_store.neo4j_store.create_neo4j_executor", return_value=CheckingExecutor()):
+                status = await process_claimed_knowledge_projection(db,
+                    outbox_id=identifier, worker_id="neo4j-worker",
+                    max_attempts=5, retry_base_seconds=0)
+            self.assertEqual(status, "processed")
+            self.assertTrue(any("DETACH DELETE" in query for query in commands))
+            await db.commit()
 
     async def test_claim_concept_and_material_unit_projection_is_idempotent_and_compact(self):
         user_id, unit_id, claim_id, concept_id = await self._seed()
@@ -503,6 +618,9 @@ class KnowledgeProjectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row.status, "failed")
             self.assertEqual(row.attempts, 1)
             self.assertIsNone(row.dead_lettered_at)
+            projection = await db.scalar(select(KnowledgeEmbeddingProjection))
+            self.assertEqual(projection.status, "failed")
+            self.assertEqual(projection.attempt_count, 1)
             row.available_at = utc_now_db()
             await db.commit()
         second = await self._drain(index, max_attempts=2, retry_base_seconds=60)

@@ -9,8 +9,17 @@ import { useLayoutEffect, type ReactNode } from 'react'
 
 const SIDEBAR_KEY = 'mx_sidebar_collapsed'
 const IMMERSIVE_KEY = 'mx_immersive'
+const COACH_CHAT_OPEN_KEY = 'mx_sidebar_coach_open'
 
-export type SettingsSection = 'appearance' | 'ai' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
+export type SettingsSection = 'home' | 'appearance' | 'ai' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
+
+export interface AISettingsFocusTarget {
+  providerName?: string | null
+  model?: string | null
+  scenario?: string | null
+  title?: string | null
+  nonce: number
+}
 
 interface ShellState {
   sidebarCollapsed: boolean
@@ -21,8 +30,12 @@ interface ShellState {
   settingsOpen: boolean
   settingsSection: SettingsSection
   settingsArg: string | null
+  settingsFocus: AISettingsFocusTarget | null
   onboardingOpen: boolean
   conflictsOpen: boolean
+  coachChatOpen: boolean
+  /** True once the user explicitly toggles/persists coachChatOpen instead of following route default. */
+  coachChatPinned: boolean
   toggleSidebar: () => void
   setSidebarCollapsed: (v: boolean) => void
   setMobileNav: (v: boolean) => void
@@ -31,16 +44,29 @@ interface ShellState {
   setImmersive: (v: boolean) => void
   setCommandOpen: (v: boolean) => void
   openSettings: (section?: SettingsSection, arg?: string | null) => void
+  openAISettings: (target?: Omit<AISettingsFocusTarget, 'nonce'>) => void
+  clearSettingsFocus: () => void
   closeSettings: () => void
   setOnboardingOpen: (v: boolean) => void
   setConflictsOpen: (v: boolean) => void
+  toggleCoachChatOpen: () => void
+  setCoachChatOpen: (v: boolean) => void
 }
 
-const readBool = (key: string) => {
+const hasStoredKey = (key: string) => {
   try {
-    return localStorage.getItem(key) === 'true'
+    return localStorage.getItem(key) !== null
   } catch {
     return false
+  }
+}
+const readBool = (key: string, fallback = false) => {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === null) return fallback
+    return raw === 'true'
+  } catch {
+    return fallback
   }
 }
 const writeBool = (key: string, v: boolean) => {
@@ -60,8 +86,11 @@ export const useShell = create<ShellState>(set => ({
   settingsOpen: false,
   settingsSection: 'appearance',
   settingsArg: null,
+  settingsFocus: null,
   onboardingOpen: false,
   conflictsOpen: false,
+  coachChatOpen: readBool(COACH_CHAT_OPEN_KEY, false),
+  coachChatPinned: hasStoredKey(COACH_CHAT_OPEN_KEY),
   toggleSidebar: () =>
     set(s => {
       writeBool(SIDEBAR_KEY, !s.sidebarCollapsed)
@@ -80,10 +109,27 @@ export const useShell = create<ShellState>(set => ({
   },
   setCommandOpen: v => set({ commandOpen: v }),
   // An explicit settings action wins over an automatic guide, even before its lazy dialog mounts.
-  openSettings: (section, arg = null) => set({ settingsOpen: true, onboardingOpen: false, settingsSection: section ?? 'appearance', settingsArg: arg }),
-  closeSettings: () => set({ settingsOpen: false }),
+  openSettings: (section, arg = null) => set({ settingsOpen: true, onboardingOpen: false, settingsSection: section ?? 'home', settingsArg: arg, settingsFocus: null }),
+  openAISettings: target => set({
+    settingsOpen: true,
+    onboardingOpen: false,
+    settingsSection: 'ai',
+    settingsArg: null,
+    settingsFocus: target ? { ...target, nonce: Date.now() } : null,
+  }),
+  clearSettingsFocus: () => set({ settingsFocus: null }),
+  closeSettings: () => set({ settingsOpen: false, settingsFocus: null }),
   setOnboardingOpen: v => set({ onboardingOpen: v }),
   setConflictsOpen: v => set({ conflictsOpen: v }),
+  toggleCoachChatOpen: () =>
+    set(s => {
+      writeBool(COACH_CHAT_OPEN_KEY, !s.coachChatOpen)
+      return { coachChatOpen: !s.coachChatOpen, coachChatPinned: true }
+    }),
+  setCoachChatOpen: v => {
+    writeBool(COACH_CHAT_OPEN_KEY, v)
+    set({ coachChatOpen: v, coachChatPinned: true })
+  },
 }))
 
 /* ---------------------------------------------------------------------------
@@ -106,10 +152,39 @@ export interface PageChrome {
 
 export const useChrome = create<PageChrome>(() => ({}))
 
+/** Close transient dialogs/drawers and clear session-specific shell chrome on account switch or sign-out. */
+export function resetShellSession(): void {
+  useShell.setState({
+    mobileNavOpen: false,
+    asideOpen: false,
+    commandOpen: false,
+    settingsOpen: false,
+    settingsSection: 'appearance',
+    settingsArg: null,
+    settingsFocus: null,
+    onboardingOpen: false,
+    conflictsOpen: false,
+  })
+  useChrome.setState({}, true)
+}
+
+function sameChrome(a: PageChrome, b: PageChrome): boolean {
+  return (
+    Object.is(a.title, b.title)
+    && Object.is(a.titleActions, b.titleActions)
+    && Object.is(a.actions, b.actions)
+    && Object.is(a.aside, b.aside)
+    && Object.is(a.asideLabel, b.asideLabel)
+    && Object.is(a.bare, b.bare)
+  )
+}
+
 /** Register page chrome for the lifetime of the calling page. */
 export function usePageChrome(chrome: PageChrome) {
   useLayoutEffect(() => {
-    useChrome.setState(chrome, true)
+    if (!sameChrome(useChrome.getState(), chrome)) {
+      useChrome.setState(chrome, true)
+    }
   })
   useLayoutEffect(() => () => useChrome.setState({}, true), [])
 }

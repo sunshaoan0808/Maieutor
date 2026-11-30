@@ -147,3 +147,7 @@
   width: 0.75rem;
   height: 0.75rem;
 }
+
+/* Editorial preview finish */
+
+.palette { border:0; border-radius:22px; background:var(--mx-glass-strong); backdrop-filter:var(--mx-glass-blur); -webkit-backdrop-filter:var(--mx-glass-blur); box-shadow:inset 0 1px 0 var(--mx-glass-rim),var(--mx-glass-shadow); }

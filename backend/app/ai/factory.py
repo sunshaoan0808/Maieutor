@@ -29,6 +29,18 @@ from app.config import settings
 from app.utils.provider_credentials import user_provider_key
 
 
+# Runtime names predate the configurable settings scenarios. Resolve aliases
+# here so every caller uses the same user-owned route (including its model).
+# Targets must remain keys in ai_settings.ROUTING_SCENARIOS.
+SCENARIO_ALIASES = {
+    "coach": "chat_main",
+    "chat": "chat_main",
+    "agent_planner": "chat_main",
+    "note_assist": "note_metadata",
+    "knowledge_reranker": "material_analyze",
+}
+
+
 class AIProviderFactory:
     """Create protocol-specific provider adapters."""
 
@@ -139,7 +151,7 @@ class AIProviderFactory:
                 from app.models.ai_routing import AIRoutingSetting
 
                 route_query = select(AIRoutingSetting).where(
-                    AIRoutingSetting.scenario == scenario,
+                    AIRoutingSetting.scenario == SCENARIO_ALIASES.get(scenario, scenario),
                     AIRoutingSetting.user_id == user_id,
                 )
                 route_result = await db.execute(route_query)

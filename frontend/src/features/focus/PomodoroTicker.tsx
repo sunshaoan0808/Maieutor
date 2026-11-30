@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { getLocale } from '../../i18n'
 import { toast } from '../../ui'
 import { signalFocusCompletion } from './focusFeedback'
-import { usePomodoroStore } from '../../stores/pomodoroStore'
+import { syncPomodoroFromStorageEvent, usePomodoroStore } from '../../stores/pomodoroStore'
 
 export function PomodoroTicker() {
   const navigate = useNavigate()
@@ -39,11 +39,20 @@ export function PomodoroTicker() {
         tick()
       }
     }
+    const handleStorage = (event: StorageEvent) => {
+      if (!syncPomodoroFromStorageEvent(event)) return
+      const synced = usePomodoroStore.getState().pendingCompletion
+      if (synced) {
+        signaled.current = synced.id
+      }
+    }
     document.addEventListener('visibilitychange', handleVisibilityChange)
     window.addEventListener('focus', tick)
+    window.addEventListener('storage', handleStorage)
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       window.removeEventListener('focus', tick)
+      window.removeEventListener('storage', handleStorage)
     }
   }, [tick])
 

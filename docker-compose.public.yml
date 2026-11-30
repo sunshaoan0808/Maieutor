@@ -1,17 +1,17 @@
-# Public deployment (future primary host: maieutor.wlohf.com). Caddy runs on the host, so the
+# Public deployment (primary host: www.maieutor.com). Caddy runs on the host, so the
 # frontend is published only on loopback and remains unreachable directly
 # from the public internet.
 services:
   backend:
     environment:
-      CORS_ORIGINS: '["https://mnemox.wlohf.com"]'
+      CORS_ORIGINS: '["https://www.maieutor.com","https://maieutor.com","https://mnemox.wlohf.com"]'
       # Requests reach the backend through Caddy and the frontend Nginx
       # proxy. The backend itself has no public port, so two forwarded hops
       # are the trusted public deployment boundary.
       TRUST_PROXY_HEADERS: "true"
       TRUSTED_PROXY_HOPS: "2"
       # OAuth issuer and MCP resource origin; MCP itself is switched on with MCP_ENABLED in .env.
-      PUBLIC_BASE_URL: "https://mnemox.wlohf.com"
+      PUBLIC_BASE_URL: "https://www.maieutor.com"
 
   frontend:
     ports:

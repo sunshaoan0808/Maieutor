@@ -171,13 +171,14 @@ export function PlansPage() {
   }
 
   const runProbe = async () => {
-    if (doc.content.trim().length < 12) {
+    const latest = doc.current()
+    if (latest.trim().length < 12) {
       toast.warning('先写几句今天的复盘', { description: '用自己的话讲讲今天学懂了什么，小白才能追问。' })
       return
     }
     setProbing(true)
     try {
-      const r = await generateFeynmanProbe(day, doc.content, 4)
+      const r = await generateFeynmanProbe(day, latest, 4)
       if (!r) throw new Error('追问没有生成')
       setProbe(r)
     } catch (error) {
@@ -204,8 +205,8 @@ export function PlansPage() {
       `- [ ] ${probe.next_focus}`,
       '',
     ].join('\n')
-    doc.setContent(prev => `${prev.trimEnd()}\n${block}`)
-    editorRef.current?.setMarkdown(`${doc.content.trimEnd()}\n${block}`)
+    const next = `${doc.current().trimEnd()}\n${block}`
+    setDoc(next)
     toast.success('已追加到今天的计划', { description: '最后一条变成了明天要补的任务。' })
   }
 
@@ -236,17 +237,15 @@ export function PlansPage() {
   }
 
   const toggle = (line: number) => {
-    const next = toggleLine(doc.content, line)
-    doc.setContent(next)
-    editorRef.current?.setMarkdown(next)
+    const next = toggleLine(doc.current(), line)
+    setDoc(next)
   }
 
   const addTask = () => {
     const t = newTask.trim()
     if (!t) return
-    const next = appendTasks(doc.content, [t])
-    doc.setContent(next)
-    editorRef.current?.setMarkdown(next)
+    const next = appendTasks(doc.current(), [t])
+    setDoc(next)
     setNewTask('')
   }
 
@@ -293,16 +292,19 @@ export function PlansPage() {
       <section className={s.doc} aria-label="当天计划">
         <div className={s.docBar}>
           <span className="mx-show-compact">
-            <IconButton label="选择日期" onClick={() => setRailOpen(true)}>
-              <CalendarDays />
-            </IconButton>
+            <Button size="sm" variant="secondary" icon={<CalendarDays />} onClick={() => setRailOpen(true)}>
+              选择日期
+            </Button>
           </span>
-          <IconButton label="前一天" size="sm" onClick={() => go(addDays(day, -1))}>
-            <ChevronLeft />
-          </IconButton>
-          <IconButton label="后一天" size="sm" onClick={() => go(addDays(day, 1))}>
-            <ChevronRight />
-          </IconButton>
+          <div className={s.dayNav}>
+            <IconButton label="前一天" size="sm" onClick={() => go(addDays(day, -1))}>
+              <ChevronLeft />
+            </IconButton>
+            <span className={s.dayNavDate}>{day}</span>
+            <IconButton label="后一天" size="sm" onClick={() => go(addDays(day, 1))}>
+              <ChevronRight />
+            </IconButton>
+          </div>
           {day !== today && (
             <Button size="sm" variant="ghost" icon={<Undo2 />} onClick={() => go(today)}>
               回到今天

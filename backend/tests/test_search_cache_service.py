@@ -103,6 +103,119 @@ class SearchCacheServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(search_func.await_count, 2)
 
+    async def test_keyless_auto_cache_ignores_tavily_only_knobs(self):
+        user_id = await self._create_user("keyless")
+        search_func = AsyncMock(
+            return_value=[
+                WebSearchResult(
+                    title="FastAPI Docs",
+                    url="https://fastapi.tiangolo.com/",
+                    snippet="FastAPI framework.",
+                    source_provider="exa",
+                )
+            ]
+        )
+        first_settings = SearchProviderSettings(
+            enabled=False,
+            provider="auto",
+            tavily_api_key="",
+            tavily_search_depth="basic",
+            tavily_max_results=5,
+            tavily_chunks_per_source=1,
+            tavily_include_answer=False,
+            tavily_include_raw_content=False,
+            fallback_enabled=True,
+        )
+        changed_tavily_settings = SearchProviderSettings(
+            enabled=False,
+            provider="auto",
+            tavily_api_key="",
+            tavily_search_depth="advanced",
+            tavily_max_results=10,
+            tavily_chunks_per_source=5,
+            tavily_include_answer=True,
+            tavily_include_raw_content=True,
+            fallback_enabled=True,
+        )
+
+        async with self.sessionmaker() as session:
+            first = await search_web_with_cache(
+                "FastAPI docs",
+                db=session,
+                user_id=user_id,
+                limit=5,
+                settings=first_settings,
+                mode="auto",
+                search_func=search_func,
+            )
+            await session.commit()
+
+        async with self.sessionmaker() as session:
+            second = await search_web_with_cache(
+                "fastapi docs",
+                db=session,
+                user_id=user_id,
+                limit=5,
+                settings=changed_tavily_settings,
+                mode="deep",
+                search_func=search_func,
+            )
+
+        self.assertEqual(search_func.await_count, 1)
+        self.assertEqual(first[0].url, second[0].url)
+
+    async def test_paid_tavily_cache_respects_tavily_search_depth(self):
+        user_id = await self._create_user("paid")
+        search_func = AsyncMock(
+            return_value=[
+                WebSearchResult(
+                    title="Paid Tavily Result",
+                    url="https://example.com/tavily",
+                    snippet="Deep search snippet.",
+                    source_provider="tavily",
+                )
+            ]
+        )
+        basic_settings = SearchProviderSettings(
+            enabled=True,
+            provider="auto",
+            tavily_api_key="tvly-secret",
+            tavily_search_depth="basic",
+            tavily_chunks_per_source=2,
+        )
+        advanced_settings = SearchProviderSettings(
+            enabled=True,
+            provider="auto",
+            tavily_api_key="tvly-secret",
+            tavily_search_depth="advanced",
+            tavily_chunks_per_source=5,
+        )
+
+        async with self.sessionmaker() as session:
+            await search_web_with_cache(
+                "Paid query",
+                db=session,
+                user_id=user_id,
+                limit=5,
+                settings=basic_settings,
+                mode="auto",
+                search_func=search_func,
+            )
+            await session.commit()
+
+        async with self.sessionmaker() as session:
+            await search_web_with_cache(
+                "Paid query",
+                db=session,
+                user_id=user_id,
+                limit=5,
+                settings=advanced_settings,
+                mode="auto",
+                search_func=search_func,
+            )
+
+        self.assertEqual(search_func.await_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,7 +52,7 @@
   bottom: 0;
   left: 2.25rem;
   width: 1px;
-  background: oklch(from var(--mx-danger) l c h / 0.22);
+  background: color-mix(in srgb, var(--mx-danger) 22%, transparent);
 }
 
 .folioBrand {
@@ -271,3 +271,7 @@
     padding-top: 12vh;
   }
 }
+
+/* Editorial preview finish */
+
+.card { border-radius:24px; background:var(--mx-surface); padding:30px; box-shadow:inset 0 1px 0 var(--mx-sheen),0 0 0 1px var(--mx-hairline),var(--mx-shadow-md); }

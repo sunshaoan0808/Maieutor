@@ -25,6 +25,64 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+def _hydrate_turn_timeline(raw_timeline: Any, process_entries: List[dict]) -> Optional[List[dict]]:
+    """Reconstruct interleaved thinking/text/tool segments from ChatTurn.timeline and ChatToolCall receipts."""
+    if not raw_timeline:
+        return None
+    if isinstance(raw_timeline, str):
+        try:
+            parsed = json.loads(raw_timeline)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+    elif isinstance(raw_timeline, list):
+        parsed = raw_timeline
+    else:
+        return None
+    if not isinstance(parsed, list) or not parsed:
+        return None
+
+    step_by_call_id = {
+        str(step.get("call_id")): step
+        for step in process_entries
+        if isinstance(step, dict) and step.get("call_id")
+    }
+    used_call_ids: set[str] = set()
+    hydrated: List[dict] = []
+    for idx, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "text":
+            text = str(item.get("text") or "")
+            if text:
+                hydrated.append({"type": "text", "id": f"text-{idx}", "text": text})
+        elif kind == "thinking":
+            text = str(item.get("text") or "").strip()
+            if text:
+                hydrated.append({"type": "thinking", "id": f"thinking-{idx}", "text": text, "status": "done"})
+        elif kind == "tools":
+            call_ids = item.get("call_ids")
+            if isinstance(call_ids, list):
+                steps = []
+                for cid in call_ids:
+                    key = str(cid)
+                    if key in step_by_call_id and key not in used_call_ids:
+                        used_call_ids.add(key)
+                        steps.append(step_by_call_id[key])
+                if steps:
+                    hydrated.append({"type": "tools", "id": f"tools-{idx}", "steps": steps})
+
+    leftover = [
+        step for step in process_entries
+        if isinstance(step, dict) and str(step.get("call_id") or "") not in used_call_ids
+    ]
+    if leftover:
+        hydrated.insert(0, {"type": "tools", "id": "tools-leftover", "steps": leftover})
+
+    has_non_text = any(block.get("type") in ("tools", "thinking") for block in hydrated)
+    return hydrated if has_non_text else None
+
+
 def _parse_message_image_data(raw: Any) -> Optional[List[str]]:
     """Best-effort parse of stored image_data. Never fail conversation load for bad rows."""
     if raw is None:
@@ -320,11 +378,32 @@ async def get_conversation(
             })
     turn_ids = [m.turn_id for m in messages if m.role == 'assistant' and m.turn_id]
     stopped = {}
+    timelines = {}
+    consulted_by_turn = {}
     if turn_ids:
         turns = (await db.scalars(select(ChatTurn).where(
             ChatTurn.user_id == current_user.id, ChatTurn.conversation_id == conversation_id,
             ChatTurn.id.in_(turn_ids)))).all()
         stopped = {item.id: item.stop_reason for item in turns if item.stop_reason}
+        timelines = {item.id: item.timeline for item in turns if item.timeline}
+        for item in turns:
+            if not item.context_diagnostics:
+                continue
+            try:
+                diag = json.loads(item.context_diagnostics)
+            except (ValueError, TypeError):
+                continue
+            raw_consulted = diag.get("consulted") if isinstance(diag, dict) else None
+            if not isinstance(raw_consulted, dict):
+                continue
+            cleaned = {
+                "materials": [x for x in (raw_consulted.get("materials") or []) if isinstance(x, dict)],
+                "notes": [x for x in (raw_consulted.get("notes") or []) if isinstance(x, dict)],
+                "memories": [x for x in (raw_consulted.get("memories") or []) if isinstance(x, dict)],
+                "web": [x for x in (raw_consulted.get("web") or []) if isinstance(x, dict)],
+            }
+            if any(cleaned.values()):
+                consulted_by_turn[item.id] = cleaned
 
     return {
         "id": conv.id,
@@ -344,6 +423,14 @@ async def get_conversation(
                 "status": m.status, "turn_id": m.turn_id,
                 **({"ui_blocks": blocks_by_message[m.id]} if m.id in blocks_by_message else {}),
                 "process": process_by_message.get(m.id, []),
+                **({
+                    "timeline": hydrated,
+                } if m.role == "assistant" and m.turn_id and (hydrated := _hydrate_turn_timeline(
+                    timelines.get(m.turn_id), process_by_message.get(m.id, []),
+                )) else {}),
+                **({
+                    "consulted": consulted_by_turn[m.turn_id],
+                } if m.role == "assistant" and m.turn_id and m.turn_id in consulted_by_turn else {}),
                 "memory_events": memory_events_by_message.get(m.id, []),
                 "drafts": draft_by_message.get(m.id, []),
                 "stop_reason": stopped.get(m.turn_id),
@@ -519,7 +606,7 @@ async def fork_conversation(
             role=msg.role,
             content=msg.content,
             image_data=msg.image_data,
-            status=msg.status,
+            status='interrupted' if msg.status == 'streaming' else msg.status,
         )
         db.add(copy)
         forked_messages.append((msg, copy))

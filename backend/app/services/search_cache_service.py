@@ -66,13 +66,21 @@ def _settings_quality_key(settings: SearchProviderSettings | dict | None, limit:
     if isinstance(settings, dict):
         allowed = SearchProviderSettings.__dataclass_fields__
         settings = SearchProviderSettings(**{key: value for key, value in settings.items() if key in allowed})
-    provider = getattr(settings, "provider", None) or "auto"
+    provider = (getattr(settings, "provider", None) or "auto").strip().lower() or "auto"
+    fallback = int(bool(getattr(settings, "fallback_enabled", True)))
+    uses_paid_tavily = (
+        bool(getattr(settings, "enabled", False) and getattr(settings, "tavily_api_key", ""))
+        or provider == "tavily"
+    )
+    if not uses_paid_tavily:
+        quality_key = f"limit={limit}|provider={provider}|fallback={fallback}"
+        return "keyless", provider, quality_key
+
     depth = getattr(settings, "tavily_search_depth", None) or "advanced"
     max_results = getattr(settings, "tavily_max_results", None) or limit
     chunks = getattr(settings, "tavily_chunks_per_source", None) or 3
     include_answer = int(bool(getattr(settings, "tavily_include_answer", False)))
     include_raw = int(bool(getattr(settings, "tavily_include_raw_content", False)))
-    fallback = int(bool(getattr(settings, "fallback_enabled", True)))
     quality_key = (
         f"limit={limit}|mode={mode}|provider={provider}|depth={depth}|"
         f"max={max_results}|chunks={chunks}|answer={include_answer}|raw={include_raw}|fallback={fallback}"

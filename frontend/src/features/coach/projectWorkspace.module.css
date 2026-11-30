@@ -1,0 +1,582 @@
+/* Editorial Paper & Charcoal Ink — Project Dialog & Project Workspace */
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  color: var(--mx-text-2);
+}
+
+.textarea {
+  width: 100%;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  padding: 0.6rem 0.7rem;
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font: inherit;
+  font-weight: 400;
+  resize: vertical;
+}
+
+.textarea:focus {
+  outline: none;
+  border-color: var(--mx-ink);
+}
+
+.colors {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.8125rem;
+  font-weight: 550;
+  color: var(--mx-text-2);
+}
+
+.colorRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.colorDot {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  cursor: pointer;
+  border: 2px solid transparent;
+  outline: 1px solid var(--mx-border);
+  transition: transform 120ms ease;
+}
+
+.colorDot:hover {
+  transform: scale(1.08);
+}
+
+.colorDot[aria-pressed='true'] {
+  outline: 2px solid var(--mx-text);
+  outline-offset: 2px;
+}
+
+.colorDot:focus-visible {
+  box-shadow: 0 0 0 3px var(--mx-ink-soft);
+}
+
+/* Material sources section inside ProjectDialog */
+.sourceBox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--mx-hairline);
+  min-width: 0;
+  font-size: 0.8125rem;
+}
+
+.sourceHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.sourceHeader strong {
+  color: var(--mx-text);
+  font-weight: 600;
+}
+
+.sourceCount {
+  font-size: 0.75rem;
+  color: var(--mx-text-3);
+}
+
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  padding: 0.85rem 0.9rem;
+  border: 1.5px dashed var(--mx-border-strong);
+  border-radius: var(--mx-r-md);
+  background: var(--mx-sunken);
+  color: var(--mx-text-2);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.dropzone:hover,
+.dropzone[data-dragging='true'] {
+  border-color: var(--mx-ink);
+  background: var(--mx-selected);
+}
+
+.dropzoneIcon {
+  color: var(--mx-text-3);
+}
+
+.dropzoneTitle {
+  font-size: 0.8rem;
+  font-weight: 560;
+  color: var(--mx-text);
+}
+
+.dropzoneSub {
+  font-size: 0.72rem;
+  color: var(--mx-text-3);
+}
+
+.hiddenInput {
+  display: none;
+}
+
+.selectedChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.selectedChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  padding: 0.2rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--mx-border);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-size: 0.73rem;
+}
+
+.selectedChip span {
+  max-width: 13rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selectedChip button {
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--mx-text-3);
+  cursor: pointer;
+}
+
+.selectedChip button:hover {
+  color: var(--mx-text);
+}
+
+.materialSearch {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.materialSearch > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.materialList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  max-height: 10.5rem;
+  overflow-y: auto;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+  padding: 0.35rem;
+}
+
+.materialRow {
+  display: flex;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  padding: 0.38rem 0.45rem;
+  border-radius: var(--mx-r-sm);
+  cursor: pointer;
+  font-weight: 400 !important;
+  color: var(--mx-text) !important;
+}
+
+.materialRow:hover {
+  background: var(--mx-hover);
+}
+
+.materialRow input {
+  flex: 0 0 0.95rem;
+  width: 0.95rem;
+  height: 0.95rem;
+  accent-color: var(--mx-ink);
+  cursor: pointer;
+}
+
+.materialTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8rem;
+}
+
+.materialType {
+  flex: none;
+  padding: 0.08rem 0.35rem;
+  border-radius: 4px;
+  background: var(--mx-sunken);
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-mono);
+  font-size: 0.65rem;
+  text-transform: uppercase;
+}
+
+.muted {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--mx-text-3);
+  line-height: 1.5;
+}
+
+.errorText {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--mx-danger);
+}
+
+/* ==========================================================================
+   Project Workspace View (ChatGPT-style landing inside CoachPage)
+   ========================================================================== */
+.workspace {
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: clamp(1.75rem, 4.5vh, 3.25rem) 1.75rem 3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.wsHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.wsTitleWrap {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-width: 0;
+}
+
+.wsFolder {
+  width: 2.35rem;
+  height: 2.35rem;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: var(--mx-surface);
+  border: 1px solid var(--mx-hairline);
+  box-shadow: var(--mx-shadow-xs);
+  flex-shrink: 0;
+}
+
+.wsTitleText {
+  min-width: 0;
+}
+
+.wsTitle {
+  margin: 0;
+  font-family: var(--mx-font-serif);
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--mx-text);
+  letter-spacing: -0.02em;
+}
+
+.wsDesc {
+  margin: 0.2rem 0 0;
+  font-size: 0.82rem;
+  color: var(--mx-text-3);
+  line-height: 1.5;
+}
+
+.wsActions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.wsComposerSlot {
+  width: 100%;
+}
+
+/* Clean pill tabs: 聊天 | 来源 */
+.wsTabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border-bottom: 1px solid var(--mx-hairline);
+  padding-bottom: 0.55rem;
+}
+
+.wsTabGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.wsTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  border: 0;
+  border-radius: 999px;
+  padding: 0.38rem 0.85rem;
+  background: transparent;
+  color: var(--mx-text-3);
+  font: inherit;
+  font-size: 0.83rem;
+  font-weight: 540;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.wsTab:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.wsTab[data-active='true'] {
+  background: var(--mx-sunken);
+  color: var(--mx-text);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--mx-hairline);
+}
+
+.wsTabCount {
+  font-size: 0.72rem;
+  color: var(--mx-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Chats tab list */
+.wsEmpty {
+  padding: 2.75rem 1.25rem;
+  text-align: center;
+  color: var(--mx-text-3);
+}
+
+.wsEmpty strong {
+  display: block;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--mx-text-2);
+  margin-bottom: 0.3rem;
+}
+
+.wsEmpty p {
+  margin: 0;
+  font-size: 0.81rem;
+}
+
+.wsChatList {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  overflow: hidden;
+}
+
+.wsChatItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.78rem 1rem;
+  border: 0;
+  border-bottom: 1px solid var(--mx-hairline);
+  background: transparent;
+  color: var(--mx-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.wsChatItem:last-child {
+  border-bottom: 0;
+}
+
+.wsChatItem:hover {
+  background: var(--mx-hover);
+}
+
+.wsChatTitle {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  font-size: 0.875rem;
+  font-weight: 520;
+}
+
+.wsChatTitle span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wsChatTime {
+  flex: none;
+  font-size: 0.73rem;
+  color: var(--mx-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sources tab */
+.wsSources {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.wsSourceActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.wsSourceCard {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  overflow: hidden;
+}
+
+.wsSourceRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.7rem 0.95rem;
+  border-bottom: 1px solid var(--mx-hairline);
+}
+
+.wsSourceRow:last-child {
+  border-bottom: 0;
+}
+
+.wsSourceInfo {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.wsSourceInfo svg {
+  flex: none;
+  color: var(--mx-text-3);
+}
+
+.wsSourceName {
+  font-size: 0.85rem;
+  font-weight: 520;
+  color: var(--mx-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wsSourceRowActions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+}
+
+.wsInstructions {
+  padding: 0.8rem 0.95rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-md);
+  background: var(--mx-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.wsInstructionsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--mx-text-3);
+}
+
+.wsInstructions p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--mx-text-2);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.wsLibraryPicker {
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-surface);
+  padding: 0.8rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.wsLibraryPickerHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.wsLibraryPickerHead strong {
+  font-size: 0.82rem;
+  color: var(--mx-text);
+}
+
+@media (max-width: 640px) {
+  .workspace {
+    padding: 1.25rem 1rem 2.25rem;
+  }
+}

@@ -1,0 +1,107 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
+import { TooltipProvider } from '@radix-ui/react-tooltip'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { MaterialItem } from '../../services/materialApi'
+
+const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>() }))
+vi.mock('./useMaterials', () => ({
+  useMaterialDetail: (id: number) => ({
+    detail: { data: data.materials.get(id), isLoading: false, isError: false },
+    chapters: { data: [], isLoading: false },
+  }),
+}))
+vi.mock('@tanstack/react-query', async original => ({
+  ...(await original<object>()), useQuery: () => ({ data: null }),
+}))
+vi.mock('./PdfCanvasViewer', () => ({
+  PdfCanvasViewer: ({ materialId, embedded }: { materialId: number; embedded?: boolean }) =>
+    <div data-testid="pdf" data-embedded={embedded}>{materialId}</div>,
+}))
+vi.mock('../learning/PlanProposalSheet', () => ({ PlanProposalSheet: () => null }))
+vi.mock('../learning/ChapterQuizDialog', () => ({ ChapterQuizDialog: () => null }))
+import { MaterialReader } from './MaterialReader'
+
+let root: Root
+let host: HTMLDivElement
+let scrolled: ReturnType<typeof vi.fn>
+const callbacks = {
+  onBack: vi.fn(), onRemove: vi.fn(), onRetryIndex: vi.fn(),
+  onSetProjects: vi.fn(), onStartLearning: vi.fn(),
+}
+function material(id: number, file_type = 'pdf', content = ''): MaterialItem {
+  return { id, title: `资料 ${id}`, file_type, content, content_status: content ? 'ready' : 'failed', created_at: '2026-11-01', updated_at: '2026-11-01' }
+}
+async function show(item: MaterialItem, route = '/materials') {
+  data.materials.set(item.id, item)
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={[route]}>
+      <TooltipProvider>
+        <MaterialReader material={item} projects={[]} semanticAvailable={false} {...callbacks} />
+      </TooltipProvider>
+    </MemoryRouter>,
+  ))
+}
+function click(text: string) {
+  const button = [...host.querySelectorAll('button')].find(el => el.textContent?.trim() === text)
+  expect(button).toBeTruthy()
+  button!.click()
+}
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  data.materials.clear()
+  scrolled = vi.fn()
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrolled })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  vi.unstubAllGlobals()
+})
+
+it('opens scanned PDFs as originals without first presenting an empty-text error', async () => {
+  await show(material(1))
+  expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('1')
+  expect(host.querySelector('[data-testid="pdf"]')?.getAttribute('data-embedded')).toBe('true')
+  expect(host.textContent).not.toContain('这份资料没有可显示的文字')
+  expect(host.textContent).toContain('提取文本')
+})
+
+it('scopes explicit view choices to each material and restores text for text-bearing PDFs', async () => {
+  await show(material(1))
+  await act(async () => click('提取文本'))
+  expect(host.textContent).toContain('这份资料没有可显示的文字')
+  await show(material(2))
+  expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('2')
+  await show(material(3, 'pdf', '可读的提取正文'))
+  expect(host.querySelector('[data-testid="pdf"]')).toBeNull()
+  expect(host.textContent).toContain('可读的提取正文')
+  await act(async () => click('原件 PDF'))
+  await show(material(4, 'pdf', '另一份正文'))
+  expect(host.querySelector('[data-testid="pdf"]')).toBeNull()
+})
+
+it('reveals a long markdown outline target before scrolling and resets its chunk on source switch', async () => {
+  const long = '# 第一章\n\n' + '正文内容。'.repeat(13_000) + '\n\n## 最后章节\n\n末尾独有正文'
+  await show(material(1, 'md', long))
+  expect(host.querySelector('h2')).toBeNull()
+  await act(async () => click('最后章节'))
+  expect(host.querySelector('h2')?.textContent).toBe('最后章节')
+  expect(host.textContent).toContain('末尾独有正文')
+  expect(scrolled).toHaveBeenCalled()
+  await show(material(2, 'md', long))
+  expect(host.querySelector('h2')).toBeNull()
+  expect(host.textContent).toContain('继续显示')
+})
+
+it('keeps the full long title available while the heading is visually clamped', async () => {
+  const item = { ...material(1), title: '很长的资料标题'.repeat(80) }
+  await show(item)
+  expect(host.querySelector('h1')?.getAttribute('title')).toBe(item.title)
+})

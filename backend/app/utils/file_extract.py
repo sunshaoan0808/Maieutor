@@ -11,7 +11,18 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 # Bounded plain-text reads cannot hang, so they skip the process start-up cost.
-_IN_PROCESS_EXTENSIONS = {".txt", ".md"}
+TEXT_LIKE_EXTENSIONS = {
+    ".txt", ".md", ".markdown", ".html", ".htm",
+    ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".xml",
+    ".rst", ".tex", ".log", ".ini", ".toml", ".rtf",
+    ".ipynb", ".cfg", ".conf", ".properties", ".env",
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".vue", ".svelte",
+    ".java", ".kt", ".swift", ".scala", ".rb", ".php",
+    ".c", ".cpp", ".h", ".hpp", ".go", ".rs", ".r", ".m",
+    ".sql", ".css", ".scss", ".less", ".sh", ".zsh", ".bat", ".ps1",
+    ".proto", ".graphql", ".prisma",
+}
+_IN_PROCESS_EXTENSIONS = TEXT_LIKE_EXTENSIONS
 _PAGE_MARKER_RE = re.compile(r"(?:\[第\s*(\d{1,5})\s*页\]|\[P\.(\d{1,5})\]|<!--\s*page:(\d{1,5})\s*-->)", re.IGNORECASE)
 _SLIDE_NUM_RE = re.compile(r"ppt/slides/slide(\d+)\.xml$", re.IGNORECASE)
 _MAX_ARCHIVE_EXTRACT_BYTES = 80 * 1024 * 1024
@@ -217,17 +228,91 @@ def _trim_text(value: str, max_chars: int) -> str:
     return value[:max_chars] if max_chars > 0 else value
 
 
+def _read_text_file(file_path: Path, max_chars: int) -> str:
+    try:
+        with file_path.open("r", encoding="utf-8") as source:
+            return _trim_text(source.read(max_chars + 1), max_chars)
+    except UnicodeDecodeError:
+        # 兼容部分 Windows 文本
+        with file_path.open("r", encoding="gbk", errors="ignore") as source:
+            return _trim_text(source.read(max_chars + 1), max_chars)
+
+
+def _extract_docx(file_path: Path, max_chars: int) -> Optional[str]:
+    try:
+        import docx  # python-docx
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+    except Exception:
+        return None
+
+    try:
+        d = docx.Document(str(file_path))
+        blocks: list[str] = []
+        total = 0
+        body = d.element.body
+        for child in body.iterchildren():
+            if total >= max_chars:
+                break
+            tag = child.tag.rsplit("}", 1)[-1] if "}" in child.tag else child.tag
+            piece = ""
+            if tag == "p":
+                para = Paragraph(child, d)
+                text = (para.text or "").strip()
+                if not text:
+                    continue
+                style_name = ((para.style.name if para.style else "") or "").strip().lower()
+                heading_level = 0
+                m = re.match(r"^(?:heading|标题)\s*([1-4])$", style_name)
+                if m:
+                    heading_level = int(m.group(1))
+                piece = f"{'#' * heading_level} {text}" if heading_level else text
+            elif tag == "tbl":
+                tbl = Table(child, d)
+                rows: list[list[str]] = []
+                for row in tbl.rows:
+                    cells = [
+                        re.sub(r"\s+", " ", (cell.text or "").strip()).replace("|", "\\|")
+                        for cell in row.cells
+                    ]
+                    if any(cells):
+                        rows.append(cells)
+                if not rows:
+                    continue
+                col_count = max(len(r) for r in rows)
+                norm = [r + [""] * (col_count - len(r)) for r in rows]
+                md_lines = [
+                    "| " + " | ".join(norm[0]) + " |",
+                    "| " + " | ".join(["---"] * col_count) + " |",
+                ]
+                for r in norm[1:]:
+                    md_lines.append("| " + " | ".join(r) + " |")
+                piece = "\n".join(md_lines)
+            if not piece:
+                continue
+            remaining = max_chars - total
+            clipped = piece[:remaining]
+            blocks.append(clipped)
+            total += len(clipped)
+        return "\n\n".join(blocks) if blocks else None
+    except Exception:
+        return None
+
+
 def extract_text(file_path: Path, max_chars: int = 2_000_000) -> Optional[str]:
     ext = file_path.suffix.lower()
 
-    if ext in {".txt", ".md"}:
-        try:
-            with file_path.open("r", encoding="utf-8") as source:
-                return _trim_text(source.read(max_chars + 1), max_chars)
-        except UnicodeDecodeError:
-            # 兼容部分 Windows 文本
-            with file_path.open("r", encoding="gbk", errors="ignore") as source:
-                return _trim_text(source.read(max_chars + 1), max_chars)
+    if ext in {".html", ".htm"}:
+        raw_html = _read_text_file(file_path, max_chars * 2)
+        if not raw_html.strip():
+            return None
+        parser = _XhtmlToMarkdown()
+        parser.feed(raw_html)
+        rendered = parser.render()
+        return _trim_text(rendered, max_chars) if rendered else None
+
+    if ext in TEXT_LIKE_EXTENSIONS:
+        return _read_text_file(file_path, max_chars)
 
     if ext == ".pdf":
         try:
@@ -253,29 +338,8 @@ def extract_text(file_path: Path, max_chars: int = 2_000_000) -> Optional[str]:
         except Exception:
             return None
 
-    if ext in {".docx"}:
-        try:
-            import docx  # python-docx
-        except Exception:
-            return None
-
-        try:
-            d = docx.Document(str(file_path))
-            paras: list[str] = []
-            total = 0
-            for paragraph in d.paragraphs:
-                text = paragraph.text
-                if not text or not text.strip():
-                    continue
-                remaining = max_chars - total
-                if remaining <= 0:
-                    break
-                piece = text[:remaining]
-                paras.append(piece)
-                total += len(piece)
-            return "\n".join(paras) if paras else None
-        except Exception:
-            return None
+    if ext == ".docx":
+        return _extract_docx(file_path, max_chars)
 
     if ext == ".pptx":
         return _extract_pptx(file_path, max_chars)

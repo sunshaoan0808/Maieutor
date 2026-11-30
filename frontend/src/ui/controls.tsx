@@ -45,9 +45,19 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type={type}
       className={cx(s.btn, s[variant], size !== 'md' && s[size], block && s.block, className)}
       disabled={disabled}
-      aria-busy={loading || undefined}
-      onClick={loading ? undefined : onClick}
       {...rest}
+      aria-busy={loading || rest['aria-busy']}
+      aria-disabled={loading || rest['aria-disabled']}
+      onClick={event => {
+        if (loading) {
+          // Keep focus while busy, but cancel native submit activation too.
+          // Forms still need their own guard for other submission entry points.
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        onClick?.(event)
+      }}
     >
       <span className={s.btnLabel}>
         {icon}

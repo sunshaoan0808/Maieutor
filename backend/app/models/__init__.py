@@ -48,6 +48,7 @@ from app.models.coach import CoachActionAttempt, CoachEvent, CoachNudge, CoachPr
 from app.models.coach_sleep import CoachJournalEntry, MemorySleepRun  # noqa: F401
 from app.models.coach_persona import CoachPersona  # noqa: F401
 from app.models.coach_persona_preview import CoachPersonaPreviewUsage  # noqa: F401
+from app.models.coach_persona_quote import CoachPersonaQuote  # noqa: F401
 from app.models.coach_notice import CoachNoticeState  # noqa: F401
 from app.models.note_quote import NoteQuoteUsage  # noqa: F401
 from app.models.concept import (  # noqa: F401

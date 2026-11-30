@@ -5,17 +5,25 @@ import { listAIIssues } from '../../services/aiIssuesApi'
 import { captureApiSession } from '../../services/sessionScope'
 import { useAuthStore } from '../../stores/authStore'
 
+export function aiIssuesKeyPrefix(owner: number | null | undefined) {
+  return ['ai-issues', owner] as const
+}
+
+export function aiIssuesKey(owner: number | null | undefined, locale: string) {
+  return ['ai-issues', owner, locale] as const
+}
+
 export function useAIIssues({ enabled = true, poll = false } = {}) {
   const owner = useAuthStore(state => state.isAuthenticated ? state.user?.id : undefined)
   const locale = useLocaleStore(state => state.locale)
   const client = useQueryClient()
   const scope = useMemo(() => captureApiSession(), [owner])
-  const queryKey = ['ai-issues', owner, locale] as const
+  const queryKey = aiIssuesKey(owner, locale)
   const active = owner !== undefined && scope.userId === owner && !scope.signal.aborted
 
   useEffect(() => {
     if (owner === undefined || scope.userId !== owner) return
-    const clear = () => client.removeQueries({ queryKey: ['ai-issues', owner] })
+    const clear = () => client.removeQueries({ queryKey: aiIssuesKeyPrefix(owner) })
     if (scope.signal.aborted) clear()
     else scope.signal.addEventListener('abort', clear, { once: true })
     return () => scope.signal.removeEventListener('abort', clear)

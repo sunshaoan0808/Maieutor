@@ -50,7 +50,6 @@ export function Dialog({
           style={{ '--dialog-w': `${width}rem` } as CSSProperties}
           onOpenAutoFocus={onOpenAutoFocus}
           onPointerDownOutside={preventOutsideClose ? e => e.preventDefault() : undefined}
-          aria-describedby={description ? undefined : undefined}
         >
           <div className={s.dialogHead}>
             <div className={s.dialogHeadText}>
@@ -220,6 +219,7 @@ export function Popover({
   align = 'start',
   width,
   sideOffset = 6,
+  className,
 }: {
   trigger: ReactNode
   children: ReactNode
@@ -229,6 +229,7 @@ export function Popover({
   align?: 'start' | 'center' | 'end'
   width?: number | string
   sideOffset?: number
+  className?: string
 }) {
   return (
     <RPopover.Root open={open} onOpenChange={onOpenChange}>
@@ -239,7 +240,7 @@ export function Popover({
           align={align}
           sideOffset={sideOffset}
           collisionPadding={8}
-          className={s.popover}
+          className={cx(s.popover, className)}
           style={width !== undefined ? ({ '--popover-w': typeof width === 'number' ? `${width}px` : width } as CSSProperties) : undefined}
         >
           {children}

@@ -129,7 +129,7 @@ async def load_understanding_provider(db, user_id):
 
 
 ANALYSIS_ERRORS = {
-    'understanding_ai_configuration_required': '请在 AI 设置中配置 Coach 提供商和密钥，再重试。',
+    'understanding_ai_configuration_required': '请在 AI 设置中配置「主对话」场景使用的连接、模型和 API Key，再重试。',
     'understanding_call_exceeds_daily_budget': '单次请求超过每日预算，请减少输入或调整预算后再试。',
     'source_changed_before_reextraction': '依据已变化，请重新查看原始记录后再试。',
 }

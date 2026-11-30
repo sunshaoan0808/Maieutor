@@ -1,7 +1,15 @@
+import { useMemo } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db as activeDb, type LocalGoalTask } from '../db/studyDb'
 import { saveLocalOperation } from '../sync/enqueueOperation'
-import { syncEngine } from '../sync/SyncEngine'
+
+function compareGoalTasksStable(a: LocalGoalTask, b: LocalGoalTask): number {
+  if (b._updatedAt !== a._updatedAt) return b._updatedAt > a._updatedAt ? 1 : -1
+  const sa = a._serverId ?? -1
+  const sb = b._serverId ?? -1
+  if (sb !== sa) return sb - sa
+  return a._localId.localeCompare(b._localId)
+}
 
 export interface OfflineGoalTaskItem {
   _localId: string
@@ -57,21 +65,21 @@ export function useOfflineGoalTasks(params?: {
     [] as LocalGoalTask[],
   )
 
-  let filtered = tasks
-  if (params?.goalLocalId) {
-    const gLocalId = params.goalLocalId
-    filtered = filtered.filter((t) => t._localGoalId === gLocalId)
-  } else if (params?.goalServerId) {
-    const gServerId = params.goalServerId
-    filtered = filtered.filter((t) => t.goal_id === gServerId)
-  }
-  if (params?.plannedDate) {
-    const pd = params.plannedDate
-    filtered = filtered.filter((t) => t.planned_date === pd)
-  }
-
-  filtered.sort((a, b) => (b._updatedAt > a._updatedAt ? 1 : -1))
-  const goalTasks: OfflineGoalTaskItem[] = filtered.map(toOfflineItem)
+  const goalTasks: OfflineGoalTaskItem[] = useMemo(() => {
+    let filtered = tasks
+    if (params?.goalLocalId) {
+      const gLocalId = params.goalLocalId
+      filtered = filtered.filter((t) => t._localGoalId === gLocalId)
+    } else if (params?.goalServerId) {
+      const gServerId = params.goalServerId
+      filtered = filtered.filter((t) => t.goal_id === gServerId)
+    }
+    if (params?.plannedDate) {
+      const pd = params.plannedDate
+      filtered = filtered.filter((t) => t.planned_date === pd)
+    }
+    return [...filtered].sort(compareGoalTasksStable).map(toOfflineItem)
+  }, [tasks, params?.goalLocalId, params?.goalServerId, params?.plannedDate])
 
   const createGoalTask = async (
     goalLocalId: string,
@@ -110,7 +118,6 @@ export function useOfflineGoalTasks(params?: {
     }
     const saved = await saveLocalOperation<LocalGoalTask>('goalTasks', 'create', localId, record, db)
     if (!saved) throw new Error('Unable to save goal task locally')
-    void syncEngine.syncAll()
     return toOfflineItem(saved)
   }
 
@@ -128,13 +135,11 @@ export function useOfflineGoalTasks(params?: {
     if (data.completed_at !== undefined) updates.completed_at = data.completed_at
 
     const saved = await saveLocalOperation<LocalGoalTask>('goalTasks', 'update', localId, updates, db)
-    void syncEngine.syncAll()
     return saved ? toOfflineItem(saved) : null
   }
 
   const deleteGoalTask = async (localId: string): Promise<boolean> => {
     const saved = await saveLocalOperation<LocalGoalTask>('goalTasks', 'delete', localId, {}, db)
-    void syncEngine.syncAll()
     return saved !== undefined
   }
 

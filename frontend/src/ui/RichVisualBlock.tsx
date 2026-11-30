@@ -1,7 +1,16 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, ZoomIn, ZoomOut } from 'lucide-react'
+import { BookmarkPlus, Check, Code2, Copy, Download, Eye, Loader2, Maximize2, Minimize2, ZoomIn, ZoomOut } from 'lucide-react'
 import DOMPurify from 'dompurify'
 import { tr } from '../i18n'
+import { createNote } from '../services/noteApi'
+import { toast } from './toast'
+import {
+  MindmapCanvas,
+  buildMindmapSvgString,
+  isMindmapSource,
+  parseMermaidMindmap,
+  type MindmapLayoutMode,
+} from './MindmapCanvas'
 import s from './richVisual.module.css'
 
 export type VisualKind = 'mermaid' | 'html'
@@ -120,10 +129,11 @@ export function buildSandboxedHtml(code: string, lang: string, frameId: string, 
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}</style></head><body>${bodyContent}${heightScript}</body></html>`
 }
 
-function sanitizeSvg(rawSvg: string): string {
+export function sanitizeSvg(rawSvg: string): string {
   return DOMPurify.sanitize(rawSvg, {
-    USE_PROFILES: { svg: true, svgFilters: true },
-    ADD_TAGS: ['foreignObject', 'div', 'span', 'p', 'br', 'b', 'i', 'strong', 'em', 'ul', 'ol', 'li'],
+    USE_PROFILES: { svg: true, svgFilters: true, html: true },
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+    ADD_TAGS: ['foreignObject'],
     ADD_ATTR: ['xmlns', 'dominant-baseline', 'text-anchor', 'marker-end', 'marker-start', 'viewBox', 'preserveAspectRatio'],
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'],
     FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus'],
@@ -151,10 +161,35 @@ export function RichVisualBlock({
   const [expanded, setExpanded] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [svg, setSvg] = useState<string>('')
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
+  const [mindmapMode, setMindmapMode] = useState<MindmapLayoutMode>('balanced')
+  const [savingNote, setSavingNote] = useState(false)
+  const [savedNote, setSavedNote] = useState(false)
   const [renderError, setRenderError] = useState<string>('')
   const [frameHeight, setFrameHeight] = useState(320)
   const [dark, setDark] = useState(isDarkMode)
   const copyTimer = useRef<number | null>(null)
+  const parsedMindmap = useMemo(
+    () => (kind === 'mermaid' && !streaming && isMindmapSource(lang, code) ? parseMermaidMindmap(code) : null),
+    [kind, lang, code, streaming],
+  )
+  const toggleCollapse = (id: string) => {
+    setCollapsedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const hasCollapsed = collapsedIds.size > 0
+  const toggleAllBranches = () => {
+    if (!parsedMindmap) return
+    if (collapsedIds.size > 0) {
+      setCollapsedIds(new Set())
+    } else {
+      setCollapsedIds(new Set(parsedMindmap.children.filter(c => c.children.length > 0).map(c => c.id)))
+    }
+  }
 
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
@@ -167,9 +202,9 @@ export function RichVisualBlock({
     if (copyTimer.current) window.clearTimeout(copyTimer.current)
   }, [])
 
-  // Mermaid rendering effect
+  // Mermaid rendering effect (skipped when rendered natively by MindmapCanvas)
   useEffect(() => {
-    if (kind !== 'mermaid' || mode !== 'preview' || streaming) return
+    if (kind !== 'mermaid' || mode !== 'preview' || streaming || parsedMindmap) return
     let cancelled = false
     const source = normalizeMermaidSource(lang, code)
     if (!source) return
@@ -180,7 +215,66 @@ export function RichVisualBlock({
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
-        theme: dark ? 'dark' : 'neutral',
+        theme: 'base',
+        themeVariables: dark
+          ? {
+              darkMode: true,
+              background: '#1C1A17',
+              primaryColor: '#2A2621',
+              primaryTextColor: '#EEEAE2',
+              primaryBorderColor: '#4A453D',
+              secondaryColor: '#233228',
+              secondaryTextColor: '#DCE8DF',
+              secondaryBorderColor: '#4E7A5B',
+              tertiaryColor: '#342A1E',
+              tertiaryTextColor: '#F2E5D0',
+              tertiaryBorderColor: '#98610F',
+              lineColor: '#8A857C',
+              textColor: '#EEEAE2',
+              mainBkg: '#25231F',
+              nodeBorder: '#524D45',
+              cScale0: '#2E2B26',
+              cScale1: '#233429',
+              cScale2: '#362A1D',
+              cScale3: '#27303C',
+              cScale4: '#35252A',
+              cScale5: '#2E2A36',
+              cScaleLabel0: '#EEEAE2',
+              cScaleLabel1: '#DCECE0',
+              cScaleLabel2: '#F5E6CE',
+              cScaleLabel3: '#DCE7F4',
+              cScaleLabel4: '#F3DDE2',
+              cScaleLabel5: '#E8E2F4',
+            }
+          : {
+              darkMode: false,
+              background: '#FBFAF6',
+              primaryColor: '#EEEAE2',
+              primaryTextColor: '#171614',
+              primaryBorderColor: '#C9C3B8',
+              secondaryColor: '#E5EDE6',
+              secondaryTextColor: '#1D3324',
+              secondaryBorderColor: '#95BA9B',
+              tertiaryColor: '#F5ECDC',
+              tertiaryTextColor: '#4D3208',
+              tertiaryBorderColor: '#D4B07A',
+              lineColor: '#8C867B',
+              textColor: '#171614',
+              mainBkg: '#FBFAF6',
+              nodeBorder: '#C9C3B8',
+              cScale0: '#EEEAE2',
+              cScale1: '#E5EDE6',
+              cScale2: '#F5ECDC',
+              cScale3: '#E7EEF4',
+              cScale4: '#F3E6E4',
+              cScale5: '#ECE8F3',
+              cScaleLabel0: '#171614',
+              cScaleLabel1: '#1D3324',
+              cScaleLabel2: '#4D3208',
+              cScaleLabel3: '#1B344B',
+              cScaleLabel4: '#512026',
+              cScaleLabel5: '#32264A',
+            },
         fontFamily: 'Inter, PingFang SC, Microsoft YaHei, sans-serif',
       })
       const renderId = `mx-mmd-${uid}-${Math.random().toString(36).slice(2, 7)}`
@@ -194,7 +288,7 @@ export function RichVisualBlock({
       setRenderError(tr('图表语法未能解析，已显示源码'))
     })
     return () => { cancelled = true }
-  }, [kind, lang, code, mode, streaming, dark, uid])
+  }, [kind, lang, code, mode, streaming, dark, uid, parsedMindmap])
 
   // HTML sandbox blob URL + height listener
   const blobUrl = useMemo(() => {
@@ -237,27 +331,55 @@ export function RichVisualBlock({
     })
   }
 
+  const saveToNote = async () => {
+    if (savingNote || !parsedMindmap) return
+    setSavingNote(true)
+    try {
+      const normalized = normalizeMermaidSource(lang, code)
+      const created = await createNote({
+        title: `思维导图：${parsedMindmap.label}`.slice(0, 120),
+        content: `\`\`\`mindmap\n${normalized}\n\`\`\`\n`,
+        note_type: 'summary',
+        tags: ['思维导图'],
+      })
+      if (created) {
+        setSavedNote(true)
+        toast.success('已保存到笔记', { description: created.title })
+      } else {
+        toast.error('保存到笔记失败，请稍后重试')
+      }
+    } finally {
+      setSavingNote(false)
+    }
+  }
+
   const downloadSvg = () => {
-    if (!svg) return
-    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
+    const output = parsedMindmap ? buildMindmapSvgString(parsedMindmap, collapsedIds, dark, mindmapMode) : svg
+    if (!output) return
+    const url = URL.createObjectURL(new Blob([output], { type: 'image/svg+xml;charset=utf-8' }))
     const a = document.createElement('a')
     a.href = url
-    a.download = `maieutor-diagram-${lang || 'chart'}.svg`
+    a.download = parsedMindmap ? `maieutor-mindmap-${uid}.svg` : `maieutor-diagram-${lang || 'chart'}.svg`
     a.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const badgeLabel = kind === 'mermaid'
-    ? (lang === 'mindmap' ? tr('思维导图') : tr('图表渲染'))
+    ? (parsedMindmap || isMindmapSource(lang, code) ? tr('思维导图') : tr('图表渲染'))
     : (lang === 'svg' ? tr('SVG 图形') : tr('HTML 图卡'))
 
   const showVisual = mode === 'preview' && !streaming && !renderError
 
   return (
-    <div className={expanded ? `${s.card} ${s.expanded}` : s.card}>
+    <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-no-recall-hotkeys="">
       <div className={s.toolbar}>
         <span className={s.badge}>{badgeLabel}</span>
-        {streaming && <span className={s.status}>{tr('生成中…')}</span>}
+        {streaming && (
+          <span className={s.status}>
+            <Loader2 size={12} className={s.spinner} aria-hidden />
+            {tr('生成中…')}
+          </span>
+        )}
         {renderError && <span className={s.error}>{renderError}</span>}
         <div className={s.actions}>
           <div className={s.tabs} role="tablist" aria-label={tr('切换视图')}>
@@ -282,16 +404,54 @@ export function RichVisualBlock({
               <span>{tr('源码')}</span>
             </button>
           </div>
-          {kind === 'mermaid' && showVisual && svg && (
+          {kind === 'mermaid' && showVisual && (parsedMindmap || svg) && (
             <>
-              <button type="button" className={s.iconBtn} title={tr('缩小')} aria-label={tr('缩小')}
-                onClick={() => setZoom(z => Math.max(0.6, +(z - 0.15).toFixed(2)))}>
-                <ZoomOut size={13} aria-hidden />
-              </button>
-              <button type="button" className={s.iconBtn} title={tr('放大')} aria-label={tr('放大')}
-                onClick={() => setZoom(z => Math.min(2.2, +(z + 0.15).toFixed(2)))}>
-                <ZoomIn size={13} aria-hidden />
-              </button>
+              {parsedMindmap && (
+                <>
+                  {parsedMindmap.children.length >= 2 && (
+                    <button
+                      type="button"
+                      className={s.tab}
+                      style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
+                      onClick={() => setMindmapMode(m => (m === 'balanced' ? 'right' : 'balanced'))}
+                      title={tr('切换思维导图布局方向')}
+                    >
+                      {mindmapMode === 'balanced' ? tr('左右分布') : tr('右侧展开')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={s.tab}
+                    style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
+                    onClick={toggleAllBranches}
+                  >
+                    {hasCollapsed ? tr('展开全部') : tr('仅看主干')}
+                  </button>
+                  <button
+                    type="button"
+                    className={s.tab}
+                    style={{ border: '1px solid var(--mx-border)', background: 'var(--mx-raised)' }}
+                    disabled={savingNote}
+                    onClick={() => void saveToNote()}
+                    title={tr('将这张思维导图保存到笔记')}
+                  >
+                    {savedNote ? <Check size={12} aria-hidden /> : <BookmarkPlus size={12} aria-hidden />}
+                    <span>{savedNote ? tr('已存笔记') : tr('存到笔记')}</span>
+                  </button>
+                </>
+              )}
+              {!parsedMindmap && (
+                <>
+                  <button type="button" className={s.iconBtn} title={tr('缩小')} aria-label={tr('缩小')}
+                    onClick={() => setZoom(z => Math.max(0.6, +(z - 0.15).toFixed(2)))}>
+                    <ZoomOut size={13} aria-hidden />
+                  </button>
+                  <button type="button" className={s.iconBtn} title={tr('放大')} aria-label={tr('放大')}
+                    onClick={() => setZoom(z => Math.min(2.2, +(z + 0.15).toFixed(2)))}>
+                    <ZoomIn size={13} aria-hidden />
+                  </button>
+                </>
+              )}
               <button type="button" className={s.iconBtn} title={tr('导出 SVG')} aria-label={tr('导出 SVG')}
                 onClick={downloadSvg}>
                 <Download size={13} aria-hidden />
@@ -311,17 +471,31 @@ export function RichVisualBlock({
 
       {showVisual ? (
         kind === 'mermaid' ? (
-          <div className={s.canvas}>
-            {svg ? (
-              <div
-                className={s.mermaidInner}
-                style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
-                dangerouslySetInnerHTML={{ __html: svg }}
-              />
-            ) : (
-              <div className={s.loading}>{tr('正在渲染图表…')}</div>
-            )}
-          </div>
+          parsedMindmap ? (
+            <MindmapCanvas
+              root={parsedMindmap}
+              dark={dark}
+              mode={mindmapMode}
+              expanded={expanded}
+              collapsedIds={collapsedIds}
+              onToggleCollapse={toggleCollapse}
+            />
+          ) : (
+            <div className={s.canvas}>
+              {svg ? (
+                <div
+                  className={s.mermaidInner}
+                  style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
+                  dangerouslySetInnerHTML={{ __html: svg }}
+                />
+              ) : (
+                <div className={s.loading}>
+                  <Loader2 size={15} className={s.spinner} aria-hidden />
+                  <span>{tr('正在渲染图表…')}</span>
+                </div>
+              )}
+            </div>
+          )
         ) : (
           <div className={s.frameWrap}>
             {blobUrl ? (

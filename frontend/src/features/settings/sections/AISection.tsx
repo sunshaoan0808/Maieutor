@@ -9,6 +9,7 @@ import {
   Notice,
   Select,
   SwitchField,
+  Textarea,
   toast,
 } from '../../../ui'
 import {
@@ -18,37 +19,55 @@ import {
   getSearchSettings,
   notifyAIProvidersUpdated,
   reindexAllRagMaterials,
-  setStoredWebSearchMode,
   testRagEmbedding,
   testSearchSettings,
   updateRagSettings,
   updateRoutingSetting,
   updateSearchSettings,
   type AIProvider,
+  type SearchKeyProvider,
   type SearchSettings,
-  type WebSearchMode,
+  type WebSearchProvider,
 } from '../../../services/aiSettingsApi'
 import { AIIssuePanel } from '../../aiIssues/AIIssuePanel'
+import { aiIssuesKeyPrefix } from '../../aiIssues/useAIIssues'
+import { recoverAIIssue, type AIIssue } from '../../../services/aiIssuesApi'
+import { useShell } from '../../../app/shell/shellStore'
 import { captureApiSession } from '../../../services/sessionScope'
 import { modelFailureMessage, modelRequestError } from '../../../services/modelFailure'
 import { getApiErrorMessage } from '../../../services/apiClient'
 import { getCoachPrivacy, updateCoachPrivacy } from '../../../services/conversationApi'
-import { localeTag, tr } from '../../../i18n'
+import { localeTag, tr, trf } from '../../../i18n'
 import { getProviderModels, getSelectableChatProviders } from '../../coach/chatModelOptions'
-import { ModelConnection } from './ModelConnection'
+import { ModelConnection, type InspectedModelIssue } from './ModelConnection'
 import { ToolRouterPanel } from './ToolRouterPanel'
 import a from './modelConnection.module.css'
 import { qk } from '../../../app/queryClient'
 import { Group, Row, Rows, settingsStyles as s } from '../SettingsDialog'
 
-const WEB_MODES: Array<{ value: WebSearchMode; label: string }> = [
-  { value: 'auto', label: '自动（Tavily 优先，失败后兜底）' },
-  { value: 'tavily', label: 'Tavily 优先' },
-  { value: 'provider_hosted', label: 'OpenAI 内置搜索（按次计费）' },
-  { value: 'app_search', label: '后端检索后注入' },
-  { value: 'grok_summary', label: 'Grok 先搜索总结' },
+const WEB_PROVIDERS: Array<{ value: WebSearchProvider; label: string }> = [
+  { value: 'auto', label: '自动' },
+  { value: 'random', label: '随机轮换' },
+  { value: 'exa', label: 'Exa' },
+  { value: 'firecrawl', label: 'Firecrawl' },
+  { value: 'parallel', label: 'Parallel' },
+  { value: 'tinyfish', label: 'TinyFish' },
+  { value: 'tavily', label: 'Tavily' },
+  { value: 'ddgs', label: 'DDGS' },
   { value: 'local_fallback', label: 'DuckDuckGo / Bing' },
 ]
+
+const SEARCH_KEY_PROVIDERS: Array<{ id: SearchKeyProvider; label: string }> = [
+  { id: 'tavily', label: 'Tavily' },
+  { id: 'exa', label: 'Exa' },
+  { id: 'firecrawl', label: 'Firecrawl' },
+  { id: 'parallel', label: 'Parallel' },
+  { id: 'tinyfish', label: 'TinyFish' },
+]
+
+function isSearchKeyProvider(value: WebSearchProvider): value is SearchKeyProvider {
+  return SEARCH_KEY_PROVIDERS.some(item => item.id === value)
+}
 
 const NEW_CONNECTION = '@new'
 const routingKey = ['ai-settings', 'routing'] as const
@@ -56,9 +75,12 @@ const routingKey = ['ai-settings', 'routing'] as const
 export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
   const connectionHeading = useRef<HTMLHeadingElement>(null)
   const qc = useQueryClient()
+  const settingsFocus = useShell(st => st.settingsFocus)
+  const clearSettingsFocus = useShell(st => st.clearSettingsFocus)
   const providers = useQuery({ queryKey: qk.providers, queryFn: getAllProviders })
   const routing = useQuery({ queryKey: routingKey, queryFn: getRoutingSettings })
   const [editing, setEditing] = useState<string | null>(null)
+  const [inspected, setInspected] = useState<InspectedModelIssue | null>(null)
   const [locked, setLocked] = useState(false)
   const [savingRoute, setSavingRoute] = useState<string | null>(null)
   const list = providers.data ?? []
@@ -72,6 +94,89 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
     ? [pinned?.display_name || chatRoute.provider_name, chatRoute.model || pinned?.model].filter(Boolean).join(' · ')
     : chatRoute?.model || undefined
 
+  function inspectTargetModel(target: {
+    issueId?: number | null
+    providerName?: string | null
+    model?: string | null
+    scenario?: string | null
+    title?: string | null
+    nonce?: number
+  }) {
+    const route = target.scenario ? routing.data?.find(r => r.scenario === target.scenario) : undefined
+    const byExplicit = target.providerName ? list.find(p => p.provider_name === target.providerName) : undefined
+    const byRoute = route?.provider_name ? list.find(p => p.provider_name === route.provider_name) : undefined
+    const resolvedProvider = byExplicit ?? byRoute ?? primary ?? fallback
+    if (!resolvedProvider) {
+      connectionHeading.current?.focus()
+      return
+    }
+    const routeModel = route?.model && (!route.provider_name || route.provider_name === resolvedProvider.provider_name)
+      ? route.model : null
+    const resolvedModel = target.model?.trim() || routeModel || resolvedProvider.model || null
+    setEditing(resolvedProvider.provider_name)
+    setInspected({
+      issueId: target.issueId ?? null,
+      providerName: resolvedProvider.provider_name,
+      model: resolvedModel,
+      scenario: target.scenario ?? null,
+      scenarioLabel: route?.label || target.title || '',
+      nonce: target.nonce ?? Date.now(),
+    })
+  }
+
+  async function handleIssueRecovered(issueId: number) {
+    const scope = captureApiSession()
+    const owner = scope.userId
+    if (owner === null) return
+    try {
+      await recoverAIIssue(owner, scope, issueId)
+      const issuesPrefix = aiIssuesKeyPrefix(owner)
+      await qc.cancelQueries({ queryKey: issuesPrefix })
+      qc.setQueriesData<{ items: AIIssue[]; retry_limit: number }>({ queryKey: issuesPrefix }, data => data && ({
+        ...data,
+        items: data.items.filter(item => item.id !== issueId),
+      }))
+      void qc.invalidateQueries({ queryKey: ['notifications', owner] })
+      void qc.invalidateQueries({ queryKey: issuesPrefix })
+    } catch {
+      // Keep the verified UI state; user can still manually retry/dismiss from the issue panel.
+    }
+  }
+
+  async function handleModelTestPassed(providerName: string, testedModel: string) {
+    const scope = captureApiSession()
+    const owner = scope.userId
+    if (owner === null) return
+    const cachedQueries = qc.getQueriesData<{ items: AIIssue[]; retry_limit: number }>({
+      queryKey: aiIssuesKeyPrefix(owner),
+    })
+    const seen = new Set<number>()
+    const matches: AIIssue[] = []
+    for (const [, cached] of cachedQueries) {
+      if (!cached?.items.length) continue
+      for (const item of cached.items) {
+        if (seen.has(item.id)) continue
+        const sameProvider = !item.provider_name || item.provider_name.toLowerCase() === providerName.toLowerCase()
+        const sameModel = !item.model_name || item.model_name === testedModel
+        if (sameProvider && sameModel) {
+          seen.add(item.id)
+          matches.push(item)
+        }
+      }
+    }
+    for (const item of matches) {
+      await handleIssueRecovered(item.id)
+    }
+  }
+
+  useEffect(() => {
+    if (!settingsFocus || !providers.data) return
+    if (settingsFocus.scenario && routing.isPending) return
+    inspectTargetModel(settingsFocus)
+    clearSettingsFocus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsFocus?.nonce, providers.data, routing.data, routing.isPending])
+
   function saved(provider: AIProvider) {
     qc.setQueryData<AIProvider[]>(qk.providers, (previous = []) => {
       const others = previous.map(p => p.provider_name === provider.provider_name ? provider
@@ -81,33 +186,47 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
     setEditing(provider.provider_name)
     notifyAIProvidersUpdated({ providerName: provider.provider_name, model: provider.model, availableModels: provider.available_models })
     void qc.invalidateQueries({ queryKey: qk.providers })
-    void qc.invalidateQueries({ queryKey: ['ai-issues', captureApiSession().userId] })
+    void qc.invalidateQueries({ queryKey: aiIssuesKeyPrefix(captureApiSession().userId) })
   }
   function deleted(name: string) {
     qc.setQueryData<AIProvider[]>(qk.providers, (previous = []) => previous.filter(p => p.provider_name !== name))
     setEditing(null)
+    setInspected(cur => (cur?.providerName === name ? null : cur))
     notifyAIProvidersUpdated({ resetChatModel: true })
     void qc.invalidateQueries({ queryKey: qk.providers })
     void qc.invalidateQueries({ queryKey: routingKey })
   }
-  async function setRoute(scenario: string, providerName?: string | null, model?: string | null) {
+  async function setRoute(scenario: string, providerName?: string | null, model?: string | null): Promise<boolean> {
     setSavingRoute(scenario)
     try {
       await updateRoutingSetting(scenario, providerName, model)
       await qc.invalidateQueries({ queryKey: routingKey })
       notifyAIProvidersUpdated()
+      return true
     } catch (error) {
       toast.error(getApiErrorMessage(error, '保存失败'))
+      return false
     } finally {
       setSavingRoute(null)
     }
   }
 
-  const issuePanel = <AIIssuePanel autoFocus={focusIssues} checkingDisabled={locked || !providers.data}
+  const issuePanel = <AIIssuePanel
+    autoFocus={focusIssues}
+    checkingDisabled={locked || !providers.data}
     onCheckSettings={providerName => {
-      if (providerName && list.some(provider => provider.provider_name === providerName)) setEditing(providerName)
-      connectionHeading.current?.focus()
-    }} />
+      inspectTargetModel({ providerName })
+    }}
+    onInspectIssue={issue => {
+      inspectTargetModel({
+        issueId: issue.id,
+        providerName: issue.provider_name,
+        model: issue.model_name ?? null,
+        scenario: issue.operation,
+        title: issue.title,
+      })
+    }}
+  />
 
   if (providers.isPending) return <div className={a.workspace}>{issuePanel}<div className={a.loading} role="status">正在读取模型配置…</div></div>
   if (!providers.data) return <div className={a.workspace}>{issuePanel}<Notice tone="danger" title="没能读取模型配置" actions={
@@ -126,17 +245,32 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
       <div className={a.connectionHead}>
         <h3 tabIndex={-1} ref={connectionHeading}>模型连接</h3>
         <div className={a.picker}>
-          <Select ariaLabel="模型连接" size="sm" disabled={locked} value={current?.provider_name ?? NEW_CONNECTION} onValueChange={setEditing}
+          <Select ariaLabel="模型连接" size="sm" disabled={locked} value={current?.provider_name ?? NEW_CONNECTION} onValueChange={value => { setEditing(value); setInspected(null) }}
             groups={[
               ...(connections.length ? [{ label: '已保存的连接', options: choices(connections) }] : []),
               ...(presets.length ? [{ label: '待配置的连接', options: choices(presets) }] : []),
               ...(!current ? [{ label: '自定义', options: [{ value: NEW_CONNECTION, label: '新连接' }] }] : []),
             ]} />
-          {current && <Button size="sm" variant="ghost" icon={<Plus />} disabled={locked} onClick={() => setEditing(NEW_CONNECTION)}>新建</Button>}
+          {current && <Button size="sm" variant="ghost" icon={<Plus />} disabled={locked} onClick={() => { setEditing(NEW_CONNECTION); setInspected(null) }}>新建</Button>}
         </div>
       </div>
-      <ModelConnection key={current?.provider_name ?? NEW_CONNECTION} provider={current} primary={primary}
-        locked={locked} onLock={setLocked} onSaved={saved} onDeleted={deleted} routeOverride={routeOverride}>
+      <ModelConnection
+        key={current?.provider_name ?? NEW_CONNECTION}
+        provider={current}
+        primary={primary}
+        locked={locked}
+        onLock={setLocked}
+        onSaved={saved}
+        onDeleted={deleted}
+        routeOverride={routeOverride}
+        inspectTarget={inspected && current?.provider_name === inspected.providerName ? inspected : null}
+        onClearInspect={() => setInspected(null)}
+        onIssueRecovered={handleIssueRecovered}
+        onModelTestPassed={handleModelTestPassed}
+        scenarioRoute={inspected?.scenario ? routing.data?.find(r => r.scenario === inspected.scenario) : undefined}
+        configuredProviders={configured}
+        onReplaceScenarioModel={setRoute}
+      >
         <Group title="按场景指定模型" desc="各场景默认跟随主用模型，可为个别任务单独指定。">
           {routing.isError && <Notice tone="warning" actions={<Button size="sm" onClick={() => void routing.refetch()}>重试</Button>}>未能读取场景路由</Notice>}
           <Rows>
@@ -162,10 +296,10 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
           </Rows>
         </Group>
         <CoachToolPrivacyGroup />
+        <ToolRouterPanel />
         <WebSearchGroup />
         <RagGroup />
       </ModelConnection>
-      <ToolRouterPanel providers={configured} />
     </div>
   )
 }
@@ -211,13 +345,17 @@ function CoachToolPrivacyGroup() {
         : '控制跨对话引用和工具查询轮数。上下文使用到约 80% 会整理较早内容，原始聊天记录仍保留。'}
     >
       <Rows>
-        <SwitchField
-          label={english ? 'Let the coach refer to my other conversations' : '允许教练参考我的其他对话'}
-          description={english ? 'On by default. Disable to limit reads to this conversation.' : '默认开启。关闭后，跨对话搜索和原文读取都会被服务端限制。'}
-          checked={enabled}
-          disabled={busy || query.isLoading}
-          onCheckedChange={v => { setEnabled(v); void save(v, rounds) }}
-        />
+        <div className={s.row}>
+          <div className={s.rowText} style={{ flex: 1 }}>
+            <SwitchField
+              label={english ? 'Let the coach refer to my other conversations' : '允许教练参考我的其他对话'}
+              description={english ? 'On by default. Disable to limit reads to this conversation.' : '默认开启。关闭后，跨对话搜索和原文读取都会被服务端限制。'}
+              checked={enabled}
+              disabled={busy || query.isLoading}
+              onCheckedChange={v => { setEnabled(v); void save(v, rounds) }}
+            />
+          </div>
+        </div>
         <Row label={english ? 'Maximum tool rounds' : '单轮最多工具查询次数'}
           hint={english ? '1–30 rounds, default 30. Final response is tool-free.' : '1–30，默认 30。触达上限后直接回答，不再调用工具。'}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -229,12 +367,12 @@ function CoachToolPrivacyGroup() {
           </div>
         </Row>
         <Row label={english ? 'Default context budget' : '上下文默认上限'}
-          hint={english ? '258,000 tokens, capped by actual model limit' : '258,000 tokens，模型有更低硬上限时自动降至模型上限。'}>
-          <span>258k</span>
+          hint={english ? 'Uses official model windows by default (GPT 500k, Gemini/DeepSeek V4 1M); unknown models fall back to 258k.' : '默认按模型配置生效（GPT 500K，Gemini / DeepSeek V4 1M），未知模型回退 258K；可在上方模型列表展开单独调整。'}>
+          <span>{english ? 'By model' : '按模型默认'}</span>
         </Row>
         <Row label={english ? 'Default output ceiling' : '输出默认上限'}
-          hint={english ? '128,000 token ceiling, not a target; capped by remaining room' : '128,000 tokens 是上限而非目标长度，受模型能力和剩余窗口限制。'}>
-          <span>128k</span>
+          hint={english ? 'Uses official model output ceilings by default (GPT 128k, Gemini 64k, DeepSeek V4 384k); capped by remaining window.' : '默认按模型配置生效（GPT 128K，Gemini 64K，DeepSeek V4 384K），受剩余窗口与服务商限制约束。'}>
+          <span>{english ? 'By model' : '按模型默认'}</span>
         </Row>
       </Rows>
     </Group>
@@ -247,19 +385,56 @@ function CoachToolPrivacyGroup() {
 function WebSearchGroup() {
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['ai-settings', 'search'], queryFn: getSearchSettings })
-  const [draft, setDraft] = useState<Partial<SearchSettings> & { tavily_api_key?: string }>({})
+  const [draft, setDraft] = useState<Partial<SearchSettings>>({})
+  const [keyDrafts, setKeyDrafts] = useState<Partial<Record<SearchKeyProvider, string>>>({})
+  const [clearedProviders, setClearedProviders] = useState<Partial<Record<SearchKeyProvider, boolean>>>({})
+  const [selectedKeyProvider, setSelectedKeyProvider] = useState<SearchKeyProvider>('tavily')
   const [busy, setBusy] = useState<'save' | 'test' | null>(null)
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const cur = useMemo(() => ({ ...(q.data ?? {}), ...draft }) as SearchSettings & { tavily_api_key?: string }, [q.data, draft])
+  const cur = useMemo(() => ({ ...(q.data ?? {}), ...draft }) as SearchSettings, [q.data, draft])
   if (!q.data) return null
-  const set = (p: Partial<SearchSettings> & { tavily_api_key?: string }) => setDraft(d => ({ ...d, ...p }))
+
+  const set = (p: Partial<SearchSettings>) => setDraft(d => ({ ...d, ...p }))
+  const showKeyEditor = cur.provider !== 'ddgs' && cur.provider !== 'local_fallback'
+  const activeKeyProvider: SearchKeyProvider = isSearchKeyProvider(cur.provider) ? cur.provider : selectedKeyProvider
+  const activeProviderLabel = SEARCH_KEY_PROVIDERS.find(item => item.id === activeKeyProvider)?.label ?? 'Tavily'
+
+  const getSavedMaskedList = (pid: SearchKeyProvider): string[] => {
+    if (clearedProviders[pid]) return []
+    const fromMap = q.data?.provider_api_keys_masked?.[pid]
+    if (Array.isArray(fromMap)) return fromMap
+    if (pid === 'tavily' && q.data?.tavily_api_key_masked) return [q.data.tavily_api_key_masked]
+    return []
+  }
+
+  const buildPendingKeyPatch = (): Partial<Record<SearchKeyProvider, string>> => {
+    const out: Partial<Record<SearchKeyProvider, string>> = {}
+    for (const item of SEARCH_KEY_PROVIDERS) {
+      const pid = item.id
+      if (clearedProviders[pid]) {
+        out[pid] = ''
+      } else if (typeof keyDrafts[pid] === 'string' && keyDrafts[pid]!.trim()) {
+        out[pid] = keyDrafts[pid]!.trim()
+      }
+    }
+    return out
+  }
+
+  const pendingKeys = buildPendingKeyPatch()
+  const hasChanges = Object.keys(draft).length > 0 || Object.keys(pendingKeys).length > 0
+
   const save = async () => {
     setBusy('save')
     try {
-      const { tavily_api_key, ...rest } = draft
-      await updateSearchSettings({ ...rest, ...(tavily_api_key?.trim() ? { tavily_api_key: tavily_api_key.trim() } : {}) })
-      if (draft.default_mode) setStoredWebSearchMode(draft.default_mode)
+      const payload = {
+        ...draft,
+        fallback_enabled: true,
+        ...(Object.keys(pendingKeys).length > 0 ? { provider_api_keys: pendingKeys } : {}),
+      }
+      await updateSearchSettings(payload)
       setDraft({})
+      setKeyDrafts({})
+      setClearedProviders({})
       await qc.invalidateQueries({ queryKey: ['ai-settings', 'search'] })
       toast.success('联网搜索设置已保存')
     } catch (e) {
@@ -268,46 +443,120 @@ function WebSearchGroup() {
       setBusy(null)
     }
   }
+
   const test = async () => {
     setBusy('test')
     try {
-      const r = await testSearchSettings({ tavily_api_key: draft.tavily_api_key?.trim() || undefined })
-      setTestMsg({ ok: r.success, text: r.success ? tr('连接测试通过。') : modelFailureMessage(r.code, r.message, r.upstream_status) })
+      const r = await testSearchSettings({
+        provider: cur.provider,
+        ...(Object.keys(pendingKeys).length > 0 ? { provider_api_keys: pendingKeys } : {}),
+      })
+      setTestMsg({
+        ok: r.success,
+        text: r.success
+          ? (r.provider
+            ? trf('连接测试通过（{0}，返回 {1} 条结果）。', [r.provider, r.result_count])
+            : tr('连接测试通过。'))
+          : modelFailureMessage(r.code, r.message, r.upstream_status),
+      })
     } catch (e) {
       setTestMsg({ ok: false, text: modelRequestError(e) })
     } finally {
       setBusy(null)
     }
   }
+
+  const activeSavedMasked = getSavedMaskedList(activeKeyProvider)
+  const keyHint = clearedProviders[activeKeyProvider]
+    ? tr('保存后将清空该引擎已保存的 Key。')
+    : activeSavedMasked.length > 0
+      ? trf('已保存 {0} 个 Key（{1}）。留空表示不修改；填写多行将在额度用尽时自动轮转下一个。', [
+          activeSavedMasked.length,
+          activeSavedMasked.slice(0, 2).join('、') + (activeSavedMasked.length > 2 ? '…' : ''),
+        ])
+      : tr('选填，每行一个 Key；支持填入多个 Key，额度用尽时自动切换下一个。')
+
   return (
-    <Group title="联网搜索" desc="是否检索由模型自行决定；发生搜索时才会调用外部服务。">
+    <Group title="联网搜索" desc="是否搜索及检索次数由模型自主判断，发生搜索时才会调用外部服务。">
       <Rows>
         <div className={s.row}>
           <div className={s.rowText} style={{ flex: 1 }}>
             <SwitchField label="允许教练联网搜索" description="默认开启。关闭后教练不会发起任何网页搜索。" checked={cur.coach_web_search_enabled} onCheckedChange={v => set({ coach_web_search_enabled: v })} />
           </div>
         </div>
-        <Row label="默认方式">
+        <Row label="搜索引擎">
           <div className={a.searchMode}>
-            <Select ariaLabel="默认联网方式" value={cur.default_mode} onValueChange={v => set({ default_mode: v as WebSearchMode })} options={WEB_MODES} />
+            <Select ariaLabel="搜索引擎" value={cur.provider} onValueChange={v => set({ provider: v as WebSearchProvider })} options={WEB_PROVIDERS} />
           </div>
         </Row>
-        <div className={s.row}>
-          <div className={s.stack} style={{ flex: 1 }}>
-            <Field label="Tavily API Key" htmlFor="tavily-key" optional hint={cur.tavily_api_key_masked ? `已保存：${cur.tavily_api_key_masked}。留空表示不修改。` : '没有 Key 时会自动使用 DuckDuckGo / Bing。'}>
-              <Input id="tavily-key" type="password" autoComplete="off" value={draft.tavily_api_key ?? ''} onChange={e => set({ tavily_api_key: e.target.value })} />
-            </Field>
-            <div className={s.grid2}>
-              <Field label="搜索深度">
-                <Select ariaLabel="搜索深度" value={cur.tavily_search_depth} onValueChange={v => set({ tavily_search_depth: v as 'basic' | 'advanced' })} options={[{ value: 'basic', label: '标准' }, { value: 'advanced', label: '深入' }]} />
+        {showKeyEditor && (
+          <div className={s.row}>
+            <div className={s.stack} style={{ flex: 1 }}>
+              {!isSearchKeyProvider(cur.provider) && (
+                <div className={a.searchKeyBar}>
+                  <div className={a.searchKeyTabs} role="tablist" aria-label={tr('选择要配置 Key 的搜索引擎')}>
+                    {SEARCH_KEY_PROVIDERS.map(item => {
+                      const count = getSavedMaskedList(item.id).length
+                      const isActive = activeKeyProvider === item.id
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          className={isActive ? `${a.presetChip} ${a.presetChipActive}` : a.presetChip}
+                          onClick={() => setSelectedKeyProvider(item.id)}
+                        >
+                          {count > 0 ? `${item.label} · ${count}` : item.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+              <Field
+                label={`${activeProviderLabel} API Key`}
+                htmlFor="search-provider-keys"
+                optional
+                hint={keyHint}
+              >
+                <Textarea
+                  id="search-provider-keys"
+                  rows={3}
+                  spellCheck={false}
+                  autoComplete="off"
+                  className={a.searchKeyArea}
+                  placeholder={tr('每行填入一个 Key，支持多 Key 轮转（选填）')}
+                  value={keyDrafts[activeKeyProvider] ?? ''}
+                  onChange={e => {
+                    const value = e.target.value
+                    setClearedProviders(prev => {
+                      if (!prev[activeKeyProvider]) return prev
+                      const next = { ...prev }
+                      delete next[activeKeyProvider]
+                      return next
+                    })
+                    setKeyDrafts(prev => ({ ...prev, [activeKeyProvider]: value }))
+                  }}
+                />
               </Field>
-              <Field label="结果数量" htmlFor="tavily-n">
-                <Input id="tavily-n" type="number" min={1} max={10} value={cur.tavily_max_results} onChange={e => set({ tavily_max_results: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })} />
-              </Field>
+              {activeSavedMasked.length > 0 && (
+                <div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setKeyDrafts(prev => ({ ...prev, [activeKeyProvider]: '' }))
+                      setClearedProviders(prev => ({ ...prev, [activeKeyProvider]: true }))
+                    }}
+                  >
+                    {tr('清空已保存的 Key')}
+                  </Button>
+                </div>
+              )}
             </div>
-            <SwitchField label="失败时使用兜底搜索" checked={cur.fallback_enabled} onCheckedChange={v => set({ fallback_enabled: v })} />
           </div>
-        </div>
+        )}
       </Rows>
       {testMsg && (
         <Notice tone={testMsg.ok ? 'success' : 'danger'} className={s.testResult} role="status">
@@ -315,7 +564,7 @@ function WebSearchGroup() {
         </Notice>
       )}
       <div className={s.actions} style={{ marginTop: 12 }}>
-        <Button variant="primary" loading={busy === 'save'} disabled={Object.keys(draft).length === 0} onClick={() => void save()}>
+        <Button variant="primary" loading={busy === 'save'} disabled={!hasChanges} onClick={() => void save()}>
           保存联网设置
         </Button>
         <Button loading={busy === 'test'} onClick={() => void test()}>
@@ -335,29 +584,76 @@ function RagGroup() {
   const [key, setKey] = useState('')
   const [url, setUrl] = useState('')
   const [model, setModel] = useState('')
-  const [busy, setBusy] = useState<'save' | 'test' | 'reindex' | null>(null)
+  const [autoVectorize, setAutoVectorize] = useState(true)
+  const [busy, setBusy] = useState<'save' | 'test' | 'reindex' | 'toggle' | null>(null)
   useEffect(() => {
     if (!q.data) return
     setUrl(q.data.base_url)
     setModel(q.data.model)
-  }, [q.data])
+  }, [q.data?.base_url, q.data?.model])
+  useEffect(() => {
+    if (!q.data) return
+    setAutoVectorize(q.data.auto_vectorize ?? true)
+  }, [q.data?.auto_vectorize])
   if (q.isError || !q.data) return null
   const d = q.data
   const summary = d.projection_summary
+  const toggleAutoVectorize = async (next: boolean) => {
+    setAutoVectorize(next)
+    setBusy('toggle')
+    try {
+      await updateRagSettings({ auto_vectorize: next })
+      toast.success(next ? '已开启自动向量化' : '已关闭自动向量化')
+      await qc.invalidateQueries({ queryKey: ['rag', 'settings'] })
+    } catch (e) {
+      setAutoVectorize(!next)
+      toast.error(getApiErrorMessage(e, '操作失败'))
+    } finally {
+      setBusy(null)
+    }
+  }
   const run = async (kind: 'save' | 'test' | 'reindex') => {
     setBusy(kind)
     try {
       if (kind === 'save') {
-        const r = await updateRagSettings({ ...(key.trim() ? { api_key: key.trim() } : {}), base_url: url.trim(), model: model.trim() })
+        const r = await updateRagSettings({
+          ...(key.trim() ? { api_key: key.trim() } : {}),
+          base_url: url.trim(),
+          model: model.trim(),
+          auto_vectorize: autoVectorize,
+        })
         setKey('')
         toast.success(r.message || '检索设置已保存', r.requires_reindex ? { description: '嵌入模型变了，建议重建索引。' } : undefined)
       } else if (kind === 'test') {
-        const r = await testRagEmbedding()
-        if (r.success) toast.success(tr('连接测试通过。'))
+        const r = await testRagEmbedding({
+          ...(key.trim() ? { api_key: key.trim() } : {}),
+          ...(url.trim() ? { base_url: url.trim() } : {}),
+          ...(model.trim() ? { model: model.trim() } : {}),
+        })
+        if (r.success) toast.success(r.message || tr('连接测试通过。'))
         else toast.error(modelFailureMessage(r.code, r.message, r.upstream_status))
       } else {
+        const hasPendingChanges = Boolean(
+          key.trim() || url.trim() !== (d.base_url || '') || model.trim() !== (d.model || ''),
+        )
+        if (hasPendingChanges) {
+          await updateRagSettings({
+            ...(key.trim() ? { api_key: key.trim() } : {}),
+            base_url: url.trim(),
+            model: model.trim(),
+            auto_vectorize: autoVectorize,
+          })
+          setKey('')
+        }
         const r = await reindexAllRagMaterials()
-        toast.success(r.message || `已重建 ${r.materials_indexed} 份资料的索引`)
+        const firstErr = r.failures?.find(item => item.error)?.error || undefined
+        if ((r.failed ?? 0) > 0) {
+          toast.error(r.message || `重建完成，但有 ${r.failed} 份资料失败`, firstErr ? { description: firstErr } : undefined)
+        } else if ((r.degraded ?? 0) > 0) {
+          toast.warning(r.message || `已重建 ${r.materials_indexed} 份资料，${r.degraded} 份仍为关键词检索`)
+        } else {
+          toast.success(r.message || `已重建 ${r.materials_indexed} 份资料的索引`)
+        }
       }
       await qc.invalidateQueries({ queryKey: ['rag', 'settings'] })
     } catch (e) {
@@ -375,6 +671,17 @@ function RagGroup() {
         >
           <Badge tone={d.fallback_active ? 'warning' : d.embedding_enabled ? 'success' : 'neutral'}>{d.fallback_active ? '关键词回退' : d.embedding_enabled ? '正常' : '未配置'}</Badge>
         </Row>
+        <div className={s.row}>
+          <div className={s.rowText} style={{ flex: 1 }}>
+            <SwitchField
+              label="允许导入时自动向量化"
+              description="默认开启。关闭后导入的资料仍会自动切片并保留关键词检索，不再自动调用 Embedding。"
+              checked={autoVectorize}
+              disabled={busy !== null}
+              onCheckedChange={v => void toggleAutoVectorize(v)}
+            />
+          </div>
+        </div>
         <div className={s.row}>
           <div className={s.stack} style={{ flex: 1 }}>
             <Field label="Embedding API Key" htmlFor="rag-key" optional hint={d.api_key_masked ? `已保存：${d.api_key_masked}` : undefined}>

@@ -1,6 +1,7 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { deriveTodayAvailability } from './todayAvailability'
 import { useQueries, useQuery } from '@tanstack/react-query'
+import { useAuthStore } from '../../stores/authStore'
 import { getDashboard } from '../../services/learningApi'
 import {
   getAgentActionDraft,
@@ -81,12 +82,58 @@ const TASK_KIND: Record<string, string> = {
 // Must match the action ids emitted by backend agent_service (write-type drafts).
 const WRITE_ACTIONS = ['weakness_drill', 'reduce_distraction', 'make_today_minimum_plan', 'maintain_rhythm']
 
+export type TodayTaskLimitSetting = 'auto' | '3' | '4' | '5' | 'all'
+const VALID_TODAY_LIMITS = new Set<TodayTaskLimitSetting>(['auto', '3', '4', '5', 'all'])
+
+function todayLimitStorageKey(userId?: number | string | null): string {
+  return `mnemox.today.taskLimit.${userId ?? 'anon'}`
+}
+
+export function readTodayTaskLimit(userId?: number | string | null): TodayTaskLimitSetting {
+  try {
+    const raw = window.localStorage.getItem(todayLimitStorageKey(userId))
+    if (raw && VALID_TODAY_LIMITS.has(raw as TodayTaskLimitSetting)) {
+      return raw as TodayTaskLimitSetting
+    }
+  } catch {
+    // Ignore storage unavailability in private/SSR contexts.
+  }
+  return 'auto'
+}
+
+export function writeTodayTaskLimit(value: TodayTaskLimitSetting, userId?: number | string | null): void {
+  try {
+    window.localStorage.setItem(todayLimitStorageKey(userId), value)
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function resolveMaxRoadmapParam(setting: TodayTaskLimitSetting): number | undefined {
+  if (setting === 'auto') return undefined
+  if (setting === 'all') return 50
+  return Number(setting)
+}
+
 export function useTodayData() {
   const today = localDay()
+  const userId = useAuthStore(st => st.user?.id)
+  const [dailyLimit, setDailyLimitState] = useState<TodayTaskLimitSetting>(() => readTodayTaskLimit(userId))
+  const setDailyLimit = useCallback(
+    (next: TodayTaskLimitSetting) => {
+      setDailyLimitState(next)
+      writeTodayTaskLimit(next, userId)
+    },
+    [userId],
+  )
+  const maxRoadmap = resolveMaxRoadmapParam(dailyLimit)
   const dashboard = useQuery({ queryKey: qk.dashboard, queryFn: getDashboard })
   const ctx = useQuery({ queryKey: qk.goalContext(), queryFn: () => getAgentGoalContext() })
   const brief = useQuery({ queryKey: qk.brief(false), queryFn: () => getAgentBrief(false), staleTime: 60_000 })
-  const tasks = useQuery({ queryKey: qk.dailyTasks(today), queryFn: () => listDailyTasks(today) })
+  const tasks = useQuery({
+    queryKey: [...qk.dailyTasks(today), dailyLimit],
+    queryFn: () => listDailyTasks(today, maxRoadmap),
+  })
   const reviews = useQuery({ queryKey: qk.reviewTasks('due', 'all'), queryFn: () => listReviewTasks('due', 'all') })
   const week = useQuery({ queryKey: qk.pomodoroDaily(7), queryFn: () => getDailyStats(7), staleTime: 60_000 })
   const quote = useQuery({ queryKey: qk.motivation, queryFn: () => getCurrentQuote(), staleTime: 30 * 60_000 })
@@ -168,6 +215,8 @@ export function useTodayData() {
     draftCards,
     draftsLoading: drafts.some(d => d.isLoading),
     memories,
+    dailyLimit,
+    setDailyLimit,
     loading,
     error,
     criticalStates: availability.criticalStates,

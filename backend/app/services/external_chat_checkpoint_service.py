@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.mcp.schemas import Checkpoint, MemoryCandidate
 from app.models.chat import ChatMessage
+from app.models.memory import ConversationSummary
 from app.models.external_chat import ExternalChatCheckpoint, ExternalChatTurn
 from app.models.learning_event import EventType
 from app.services.event_tracker import EventTracker
@@ -284,6 +285,15 @@ async def apply_checkpoint(
     )
     dropped += [{"item": skipped["memory_key"], "reason": "already_decided_by_user"} for skipped in counts["memories_skipped"]]
 
+    summary = await db.scalar(select(ConversationSummary).where(
+        ConversationSummary.conversation_id == conversation.id,
+        ConversationSummary.user_id == user_id,
+    ))
+    if summary is not None:
+        last_id = await db.scalar(select(func.max(ChatMessage.id)).where(
+            ChatMessage.conversation_id == conversation.id,
+        ))
+        summary.digest_until_message_id = max(summary.digest_until_message_id or 0, last_id or 0)
     mapping.checkpointed_turns = covered
     db.add(
         ExternalChatCheckpoint(

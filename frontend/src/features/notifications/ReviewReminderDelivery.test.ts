@@ -84,3 +84,25 @@ it('uses the granted browser notification in background without prompting for ac
   expect(await deliverReviewReminder({ ...item, id: 5 }, 1, preferences, vi.fn(), now)).toBe(false)
   expect(notify).toHaveBeenCalledTimes(1)
 })
+
+it('falls back to browser local timezone without throwing when time_zone is invalid', async () => {
+  const localHour = String(now.getHours()).padStart(2, '0')
+  const nextHour = String((now.getHours() + 1) % 24).padStart(2, '0')
+  const quietInvalid = {
+    ...preferences,
+    time_zone: 'Invalid/Zone_Name',
+    quiet_hours_start: `${localHour}:00`,
+    quiet_hours_end: `${nextHour}:59`,
+  }
+  expect(await deliverReviewReminder(item, 1, quietInvalid, vi.fn(), now)).toBe(false)
+
+  const awayStart = String((now.getHours() + 4) % 24).padStart(2, '0')
+  const awayEnd = String((now.getHours() + 5) % 24).padStart(2, '0')
+  const activeInvalid = {
+    ...preferences,
+    time_zone: 'Invalid/Zone_Name',
+    quiet_hours_start: `${awayStart}:00`,
+    quiet_hours_end: `${awayEnd}:00`,
+  }
+  expect(await deliverReviewReminder(item, 1, activeInvalid, vi.fn(), now)).toBe(true)
+})

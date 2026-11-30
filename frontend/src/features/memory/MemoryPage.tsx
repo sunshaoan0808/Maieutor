@@ -129,22 +129,22 @@ export function MemoryPage() {
         <div>
           <h1 className={s.title}>长期记忆</h1>
           <p className={s.lead}>
-            教练回答时会参考这些关于你的事实。
-            {!loading && (
+            教练会在日常学习中自动记住你的习惯与偏好；只有影响方向的关键变动或说法冲突，才会请你决定。
+            {!loading && !list.isError && (
               <>
-                现在有 <strong>{active.length}</strong> 条生效
+                {' '}当前已记住 <strong>{active.length}</strong> 条
                 {pendingCount > 0 && (
                   <>
-                    ，<strong>{pendingCount}</strong> 条等你确认
+                    ，<strong>{pendingCount}</strong> 项关键变动等你拍板
                   </>
                 )}
-                。每一条都能查到来源，也能随时修正。
+                。
               </>
             )}
           </p>
         </div>
         <Button variant="secondary" icon={<Sparkles />} loading={learning} onClick={() => void runLearning()}>
-          从最近的学习里整理
+          整理近期学习习惯
         </Button>
       </header>
 
@@ -154,10 +154,10 @@ export function MemoryPage() {
         onValueChange={v => { setView(v); setSearch(v === 'active' ? {} : { tab: v }, { replace: true }) }}
         ariaLabel="记忆视图"
         items={[
-          { value: 'active', label: '生效中', count: active.length },
-          { value: 'staged', label: '待确认', count: pendingCount },
-          { value: 'archive', label: '已归档', count: archive.length },
+          { value: 'active', label: '已记住', count: active.length },
+          { value: 'staged', label: '需决策', count: pendingCount || undefined },
           { value: 'journal', label: '手记', count: journals.data?.total ?? 0 },
+          { value: 'archive', label: '已归档', count: archive.length || undefined },
         ]}
       />
 
@@ -169,13 +169,13 @@ export function MemoryPage() {
             <Skeleton key={i} height={52} radius={10} />
           ))}
         </div>
-      ) : list.isError ? (
-        <Notice tone="danger" title="记忆没能加载" actions={<Button size="sm" onClick={() => void list.refetch()}>重试</Button>}>
+      ) : list.isError || (view === 'staged' && conflicts.isError) ? (
+        <Notice tone="danger" title="记忆没能加载" actions={<Button size="sm" onClick={() => { void list.refetch(); void conflicts.refetch() }}>重试</Button>}>
           暂时连不上服务器，请稍后重试。
         </Notice>
       ) : view === 'staged' ? (
         pendingCount === 0 ? (
-          <Empty icon={<Brain />} title="没有等你确认的记忆" body="低风险的聚合结论会自动生效；敏感或主观的推断会先放到这里等你点头。" />
+          <Empty icon={<Brain />} title="暂时没有需要你拍板的变动" body="常规学习偏好与习惯会自动沉淀生效；只有涉及长期方向变化或新旧说法冲突时，才会出现在这里。" />
         ) : (
           <>
             {conflictList.length > 0 && (

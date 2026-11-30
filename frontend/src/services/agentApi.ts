@@ -1,4 +1,6 @@
 import { apiFetch } from './apiClient'
+import { captureApiSession, invalidateApiSession } from './sessionScope'
+import { localeTag } from '../i18n'
 import type { CoachPreferences } from './coachApi'
 
 export type AgentNegativeReasonCode =
@@ -677,19 +679,54 @@ export async function streamAgentJobEvents(
   handlers: AgentJobStreamHandlers = {},
   signal?: AbortSignal,
 ): Promise<AgentJobStreamOutcome> {
+  const session = captureApiSession()
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
   try {
+    session.assertActive()
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+      'Accept-Language': localeTag(),
+      'X-Mnemox-Locale': localeTag(),
+      'X-Mnemox-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }
+    if (session.userId !== null) {
+      headers['X-Mnemox-User-Id'] = String(session.userId)
+    }
+    const mergedSignal = signal ? AbortSignal.any([signal, session.signal]) : session.signal
     const response = await fetch(`/api/agent/jobs/${encodeURIComponent(jobId)}/events`, {
       method: 'GET',
       credentials: 'same-origin',
-      headers: { Accept: 'text/event-stream' },
-      signal,
+      headers,
+      signal: mergedSignal,
     })
+    session.assertActive()
     if (!response.ok || !response.body) {
+      const errorText = response.ok ? '' : await response.text().catch(() => '')
+      session.assertActive()
+      let errorCode: string | undefined
+      try {
+        const parsed = errorText ? JSON.parse(errorText) : null
+        const detail = parsed?.detail ?? parsed
+        if (detail && typeof detail === 'object' && typeof detail.code === 'string') {
+          errorCode = detail.code
+        }
+      } catch {
+        // ignore non-JSON error body
+      }
+      if (errorCode === 'SESSION_USER_MISMATCH') {
+        invalidateApiSession()
+        return 'aborted'
+      }
+      if (response.status === 401) {
+        if (session.userId !== null) invalidateApiSession()
+        handlers.onError?.('http_401')
+        return 'error'
+      }
       handlers.onError?.(`http_${response.status}`)
       return 'error'
     }
 
-    const reader = response.body.getReader()
+    reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
 
@@ -725,10 +762,12 @@ export async function streamAgentJobEvents(
 
     while (true) {
       const { done, value } = await reader.read()
+      session.assertActive()
       buffer += decoder.decode(value || new Uint8Array(), { stream: !done })
       const blocks = buffer.split(/\r?\n\r?\n/)
       buffer = blocks.pop() || ''
       for (const block of blocks) {
+        session.assertActive()
         const outcome = dispatchBlock(block)
         if (outcome) {
           await reader.cancel().catch(() => undefined)
@@ -736,12 +775,14 @@ export async function streamAgentJobEvents(
         }
       }
       if (done) {
+        session.assertActive()
         const outcome = buffer ? dispatchBlock(buffer) : null
         return outcome || 'ended'
       }
     }
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') return 'aborted'
+    if (reader) await reader.cancel().catch(() => undefined)
+    if (session.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return 'aborted'
     handlers.onError?.('stream_unavailable')
     return 'error'
   }

@@ -1,68 +1,111 @@
 /**
- * Maieutor mark: two page arcs meeting at a spine — an open book that also
- * reads as an "M". Drawn on a 16-unit grid so it stays crisp at 14–28px.
+ * Maieutor mark: two G1-continuous open-book folio arcs meeting at a spine
+ * (reading as an "M"), crowned by a subtle spark of inquiry ("启问").
+ * Drawn on a 20-unit optical grid so curves stay razor-crisp from 14px to 48px.
  */
 import { tr, useLocaleStore } from '../i18n'
+import s from './brand.module.css'
 
-export function BrandMark({ size = 16, title }: { size?: number; title?: string }) {
+export function BrandMark({
+  size = 18,
+  title,
+  live,
+  squeeze,
+  spark = true,
+  sparkTone = 'ink',
+  className,
+}: {
+  size?: number
+  title?: string
+  live?: boolean
+  squeeze?: boolean
+  spark?: boolean
+  sparkTone?: 'ink' | 'live'
+  className?: string
+}) {
   return (
     <svg
-      viewBox="0 0 16 16"
+      viewBox="0 0 20 20"
       width={size}
       height={size}
       fill="none"
+      className={className ? `${s.mark} ${className}` : s.mark}
+      data-live={live || undefined}
       role={title ? 'img' : undefined}
       aria-label={title}
       aria-hidden={title ? undefined : true}
     >
-      <path
-        d="M2.5 12.6V5.3c0-.8.9-1.3 1.6-.9L8 6.7l3.9-2.3c.7-.4 1.6.1 1.6.9v7.3"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path d="M8 6.7v6.1" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <g className={s.body} data-squeeze={squeeze || undefined}>
+        <path
+          className={s.leftPage}
+          d="M3.4 15.75V7.9C3.4 6.65 4.55 5.97 5.65 6.5C7.15 7.22 8.85 8.2 10 9.8"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          className={s.rightPage}
+          d="M16.6 15.75V7.9C16.6 6.65 15.45 5.97 14.35 6.5C12.85 7.22 11.15 8.2 10 9.8"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          className={s.spine}
+          d="M10 9.8V16.2"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+        />
+        {spark && (
+          <circle
+            className={s.spark}
+            data-tone={sparkTone}
+            cx="10"
+            cy="4.75"
+            r="1.25"
+          />
+        )}
+      </g>
     </svg>
   )
 }
 
-/** Mark set on an ink tile + locale wordmark. Lockup appears on login only. */
-export function Wordmark({ compact, tile = 26, variant }: {
+/** Mark set on a sculpted inkstone squircle tile + editorial wordmark. */
+export function Wordmark({
+  compact,
+  tile = 26,
+  variant,
+  live,
+}: {
   compact?: boolean
   tile?: number
-  variant?: 'lockup'
+  variant?: 'lockup' | 'sidebar'
+  live?: boolean
 }) {
-  const en = useLocaleStore(s => s.locale) === 'en-US'
+  const en = useLocaleStore(st => st.locale) === 'en-US'
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+    <span className={s.wordmark} data-variant={variant} data-compact={compact || undefined}>
       <span
         aria-hidden
+        className={s.tile}
         style={{
-          display: 'grid',
-          placeItems: 'center',
-          flex: 'none',
           width: tile,
           height: tile,
-          borderRadius: Math.round(tile * 0.27),
-          background: 'var(--mx-text)',
-          color: 'var(--mx-canvas)',
+          borderRadius: Math.round(tile * 0.285),
         }}
       >
-        <BrandMark size={Math.round(tile * 0.62)} />
+        <BrandMark size={Math.round(tile * 0.68)} live={live} spark sparkTone="live" />
       </span>
       {!compact && (
-        <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-          <span style={{
-            fontSize: '0.9375rem',
-            fontWeight: en ? 660 : 600,
-            letterSpacing: en ? '-0.02em' : '0.06em',
-            color: 'var(--mx-text)',
-          }}>
+        <span className={s.wordText}>
+          <span className={s.wordTitle} data-en={en || undefined}>
             {tr('启问')}
           </span>
-          {variant === 'lockup' && (
-            <span style={{ color: 'var(--mx-text-3)', fontSize: '0.6875rem', letterSpacing: '0.12em' }}>
+          {(variant === 'lockup' || variant === 'sidebar') && (
+            <span className={s.wordSub} data-variant={variant}>
               {en ? '启问' : 'Maieutor'}
             </span>
           )}

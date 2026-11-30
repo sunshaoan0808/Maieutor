@@ -5,19 +5,52 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useChatController } from './useChatController'
 import { CoachTurn } from './Turns'
-import { TooltipProvider } from '../../ui'
+import { TooltipProvider, toast } from '../../ui'
 import { setApiSessionUser } from '../../services/sessionScope'
-import type { sendMessageStream } from '../../services/chatApi'
+import type { SendMessageStreamParams } from '../../services/chatApi'
 
-const api = vi.hoisted(() => ({ stream: vi.fn(), get: vi.fn(), create: vi.fn(), navigate: vi.fn() }))
-vi.mock('../../services/chatApi', () => ({ sendMessageStream: api.stream }))
-vi.mock('../../services/conversationApi', async original => ({ ...await original<object>(), getConversation: api.get, createConversation: api.create }))
+const api = vi.hoisted(() => ({
+  stream: vi.fn(),
+  steer: vi.fn(),
+  get: vi.fn(),
+  create: vi.fn(),
+  append: vi.fn(),
+  fork: vi.fn(),
+  draftWrite: vi.fn(),
+  executeWrite: vi.fn(),
+  apiFetch: vi.fn(),
+  syncAll: vi.fn(),
+  navigate: vi.fn(),
+}))
+vi.mock('../../services/chatApi', () => ({
+  sendMessageStream: api.stream,
+  steerActiveTurn: api.steer,
+}))
+vi.mock('../../services/conversationApi', async original => ({
+  ...await original<object>(),
+  getConversation: api.get,
+  createConversation: api.create,
+  appendConversationMessages: api.append,
+  forkConversation: api.fork,
+}))
+vi.mock('../../services/agentApi', async original => ({
+  ...await original<object>(),
+  draftAgentWrite: api.draftWrite,
+  executeAgentWrite: api.executeWrite,
+}))
+vi.mock('../../services/apiClient', async original => ({
+  ...await original<object>(),
+  apiFetch: api.apiFetch,
+}))
+vi.mock('../../sync/SyncEngine', () => ({
+  syncEngine: { syncAll: api.syncAll },
+}))
 let root: Root
 let host: HTMLDivElement
 let client: QueryClient
 let router: ReturnType<typeof createMemoryRouter>
 let chat: ReturnType<typeof useChatController>
-let callbacks: Parameters<typeof sendMessageStream>
+let lastStreamParams: SendMessageStreamParams
 function Harness() {
   const params = useParams()
   chat = useChatController(params.id ? Number(params.id) : null)
@@ -32,9 +65,22 @@ beforeEach(() => {
   setApiSessionUser(1)
   api.get.mockResolvedValue({ messages: [] })
   api.create.mockResolvedValue({ id: 2 })
-  api.stream.mockImplementation((...args: Parameters<typeof sendMessageStream>) => {
-    callbacks = args
-    return new Promise<void>(resolve => args[7]?.addEventListener('abort', () => { args[4]('已停止生成'); resolve() }))
+  api.append.mockResolvedValue({ ok: true })
+  api.fork.mockResolvedValue({ id: 5 })
+  api.draftWrite.mockResolvedValue({ intent: 'none', requires_confirmation: false, draft: {}, summary: '' })
+  api.executeWrite.mockResolvedValue({ status: 'created', message: '已创建笔记：积分要点', route: '/notes' })
+  api.apiFetch.mockResolvedValue({ supports_tools: false })
+  api.syncAll.mockResolvedValue(undefined)
+  api.steer.mockResolvedValue({ accepted: false, mode: 'soft_interrupt', reason: 'streaming_text' })
+  api.stream.mockImplementation((params: SendMessageStreamParams) => {
+    lastStreamParams = params
+    params.callbacks.onTurnId?.('turn-test-' + api.stream.mock.calls.length)
+    return new Promise<void>(resolve =>
+      params.signal?.addEventListener('abort', () => {
+        params.callbacks.onError('已停止生成')
+        resolve()
+      }),
+    )
   })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -46,19 +92,19 @@ afterEach(() => {
 it('keeps streamed text after stop and marks it incomplete in the actual turn UI', async () => {
   await render()
   await act(async () => { await chat.send('解释一下极限') })
-  act(() => callbacks[2]('先看定义，再'))
+  act(() => lastStreamParams.callbacks.onChunk('先看定义，再'))
   act(() => chat.stop())
   expect(chat.messages[chat.messages.length - 1]).toMatchObject({ content: '先看定义，再', status: 'interrupted' })
   expect(chat.busy).toBe(false)
   expect(host.textContent).toContain('未完成的回复')
   expect(host.querySelector('[aria-label="重新生成"]')).not.toBeNull()
-  act(() => callbacks[2]('过期的数据'))
+  act(() => lastStreamParams.callbacks.onChunk('过期的数据'))
   expect(chat.messages[chat.messages.length - 1]?.content).toBe('先看定义，再')
 })
 it('retains a partial reply on connection loss and preserves status when reloading history', async () => {
   await render()
   await act(async () => { await chat.send('解释一下极限') })
-  act(() => { callbacks[2]('部分回复'); callbacks[4]('连接中断') })
+  act(() => { lastStreamParams.callbacks.onChunk('部分回复'); lastStreamParams.callbacks.onError('连接中断') })
   expect(chat.messages[chat.messages.length - 1]).toMatchObject({ content: '部分回复', status: 'interrupted' })
   api.get.mockResolvedValue({ messages: [{ role: 'assistant', content: '上次的半截回复', status: 'interrupted', turn_id: 't1' }] })
   await act(async () => { await router.navigate('/conversations/3') })
@@ -74,11 +120,31 @@ it('serializes sends and ignores callbacks from a conversation after navigating 
     await first
   })
   expect(api.stream).toHaveBeenCalledTimes(1)
-  const previous = callbacks
+  const previous = lastStreamParams
   api.get.mockResolvedValue({ messages: [{ role: 'user', content: '新会话' }] })
   await act(async () => { await router.navigate('/conversations/3') })
-  act(() => { previous[2]('旧会话数据'); previous[3]() })
+  act(() => { previous.callbacks.onChunk('旧会话数据'); previous.callbacks.onDone() })
   expect(chat.messages).toEqual([{ role: 'user', content: '新会话' }])
+})
+it('ignores late stream callbacks after switching accounts', async () => {
+  await render()
+  await act(async () => { await chat.send('账号1的问题') })
+  expect(api.stream).toHaveBeenCalledTimes(1)
+  const account1Stream = lastStreamParams
+  act(() => { account1Stream.callbacks.onChunk('账号1的部分内容') })
+  expect(chat.streaming).toBe('账号1的部分内容')
+
+  // Account changes while stream is in flight
+  act(() => { setApiSessionUser(2) })
+  act(() => {
+    account1Stream.callbacks.onChunk('迟到的私密回复')
+    account1Stream.callbacks.onDone()
+    account1Stream.callbacks.onError('迟到的错误')
+  })
+
+  expect(chat.streaming).toBe('账号1的部分内容')
+  expect(chat.messages.some(m => m.content.includes('迟到的私密回复'))).toBe(false)
+  expect(chat.messages.every(m => m.role === 'user')).toBe(true)
 })
 it('does not navigate back when stopping while a new conversation is still being created', async () => {
   let resolve!: (value: { id: number }) => void
@@ -99,9 +165,9 @@ it('loads full UI history but delegates model context reconstruction to the serv
   api.get.mockResolvedValue({ messages: loaded })
   await render()
   await act(async () => { await chat.send('新问题') })
-  const history = callbacks[1]
   // History must no longer come from browser state (which may be forged).
-  expect(history).toEqual([])
+  expect('history' in lastStreamParams).toBe(false)
+  expect(lastStreamParams.conversationId).toBe(1)
   expect(chat.messages).toHaveLength(131)
 })
 
@@ -110,7 +176,7 @@ it('keeps the active stream when creating and routing to a new conversation', as
   await act(async () => { await chat.send('新的问题') })
   expect(router.state.location.pathname).toBe('/conversations/2')
   expect(api.get).not.toHaveBeenCalled()
-  act(() => { callbacks[2]('完整回答'); callbacks[3]() })
+  act(() => { lastStreamParams.callbacks.onChunk('完整回答'); lastStreamParams.callbacks.onDone() })
   expect(chat.messages.map(m => m.content)).toEqual(['新的问题', '完整回答'])
   expect(chat.messages[1].status).toBe('completed')
 })
@@ -135,4 +201,293 @@ it('embedded (the orb quick chat): creates its conversation in place, never navi
   await act(async () => { await router.navigate('/missing') })
   expect(missing).toHaveBeenCalledTimes(1)
   expect(router.state.location.pathname).toBe('/missing')
+})
+
+it('sendDraft resolves true immediately once streaming begins so the composer clears right away', async () => {
+  await render()
+  let resolved: boolean | undefined
+  await act(async () => {
+    resolved = await chat.sendDraft('帮我规划中转站增长方向', {})
+  })
+  // Stream is still in-flight (not yet completed), yet sendDraft already resolved true
+  expect(resolved).toBe(true)
+  expect(chat.busy).toBe(true)
+  expect(chat.messages[0]).toMatchObject({ role: 'user', content: '帮我规划中转站增长方向' })
+  // Complete the stream cleanly afterward
+  act(() => { lastStreamParams.callbacks.onChunk('好的，我们分三步看'); lastStreamParams.callbacks.onDone() })
+  expect(chat.busy).toBe(false)
+})
+
+it('queues follow-up messages while streaming, auto-drains on completion, and pauses safely on manual stop', async () => {
+  await render()
+  await act(async () => { await chat.send('第一个问题') })
+  expect(chat.busy).toBe(true)
+
+  act(() => {
+    expect(chat.enqueue('第二个排队问题')).toBe(true)
+    expect(chat.enqueue('第三个排队问题')).toBe(true)
+  })
+  expect(chat.queue.map(q => q.text)).toEqual(['第二个排队问题', '第三个排队问题'])
+
+  // Complete first turn -> second queued message auto-sends
+  act(() => { lastStreamParams.callbacks.onChunk('第一轮回答'); lastStreamParams.callbacks.onDone() })
+  await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+  expect(api.stream).toHaveBeenCalledTimes(2)
+  expect((api.stream.mock.calls[1][0] as SendMessageStreamParams).message).toBe('第二个排队问题')
+  expect(chat.queue.map(q => q.text)).toEqual(['第三个排队问题'])
+
+  // Manually stop second turn -> third message stays paused instead of blind auto-send
+  act(() => { chat.stop() })
+  await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+  expect(chat.queuePaused).toBe(true)
+  expect(api.stream).toHaveBeenCalledTimes(2)
+  expect(chat.queue.map(q => q.text)).toEqual(['第三个排队问题'])
+
+  // Resuming queue dispatches the third message
+  act(() => { chat.resumeQueue() })
+  await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+  expect(chat.queuePaused).toBe(false)
+  expect(api.stream).toHaveBeenCalledTimes(3)
+  expect((api.stream.mock.calls[2][0] as SendMessageStreamParams).message).toBe('第三个排队问题')
+  expect(chat.queue).toHaveLength(0)
+})
+
+it('uses mid-loop steering without aborting when backend accepts /steer during tool loop', async () => {
+  api.steer.mockResolvedValueOnce({ accepted: true, mode: 'mid_loop', pending_count: 1 })
+  await render()
+  await act(async () => { await chat.send('帮我查资料') })
+  expect(api.stream).toHaveBeenCalledTimes(1)
+
+  let ok = false
+  await act(async () => { ok = await chat.steer('别讲原理，直接给步骤') })
+  expect(ok).toBe(true)
+  expect(api.steer).toHaveBeenCalledWith('turn-test-1', '别讲原理，直接给步骤', 1)
+  // Stream was NOT aborted or restarted
+  expect(api.stream).toHaveBeenCalledTimes(1)
+  expect(chat.busy).toBe(true)
+  expect(chat.turn.pendingSteers).toEqual(['别讲原理，直接给步骤'])
+
+  // When backend emits steer_applied SSE event, pending moves to applied & process timeline
+  act(() => { lastStreamParams.callbacks.onSteerApplied?.({ message: '别讲原理，直接给步骤', round: 1 }) })
+  expect(chat.turn.pendingSteers).toEqual([])
+  expect(chat.turn.appliedSteers).toEqual(['别讲原理，直接给步骤'])
+  expect(chat.turn.process.some(step => step.tool === 'user_steer')).toBe(true)
+})
+
+it('soft-interrupts preserving partial text and redirects when model is already streaming final text', async () => {
+  api.steer.mockResolvedValueOnce({ accepted: false, mode: 'soft_interrupt', reason: 'streaming_text' })
+  await render()
+  await act(async () => { await chat.send('介绍一下 Kubernetes') })
+  act(() => { lastStreamParams.callbacks.onChunk('Kubernetes 是一个容器编排系统，起源于 Google…') })
+
+  let ok = false
+  await act(async () => {
+    ok = await chat.steer('先别讲历史，直接讲 Pod 和 Deployment 区别')
+  })
+  expect(ok).toBe(true)
+  // Partial reply is preserved cleanly without failure error, and new turn is dispatched with steerRedirect=true
+  expect(api.stream).toHaveBeenCalledTimes(2)
+  const redirected = api.stream.mock.calls[1][0] as SendMessageStreamParams
+  expect(redirected.message).toBe('先别讲历史，直接讲 Pod 和 Deployment 区别')
+  expect(redirected.steerRedirect).toBe(true)
+  expect(chat.messages[1]).toMatchObject({
+    role: 'assistant',
+    content: 'Kubernetes 是一个容器编排系统，起源于 Google…',
+    status: 'interrupted',
+  })
+  expect(chat.messages[1].failure).toBeUndefined()
+  expect(chat.messages[2]).toMatchObject({
+    role: 'user',
+    content: '先别讲历史，直接讲 Pod 和 Deployment 区别',
+  })
+})
+
+it('confirmWrite in a new conversation appends messages before navigating, skips destructive reload, and blocks concurrent re-entry', async () => {
+  const order: string[] = []
+  let resolveWrite!: (value: { status: string; message: string; route: string }) => void
+  api.executeWrite.mockImplementation(() => {
+    order.push('executeWrite')
+    return new Promise(r => { resolveWrite = r })
+  })
+  api.create.mockImplementation(async () => {
+    order.push('createConversation')
+    return { id: 42 }
+  })
+  api.append.mockImplementation(async () => {
+    order.push('appendMessages')
+    // Route must still be '/' while appendConversationMessages is in flight!
+    expect(router.state.location.pathname).toBe('/')
+    return { ok: true }
+  })
+
+  api.draftWrite.mockResolvedValueOnce({
+    intent: 'create_note',
+    requires_confirmation: true,
+    draft: { title: '积分要点', content: '换元时记得改上下限' },
+    summary: '准备创建笔记',
+  })
+
+  await render('/')
+  await act(async () => { await chat.send('记个笔记：积分换元要改上下限') })
+  expect(chat.writeDraft?.intent).toBe('create_note')
+  const draft = chat.writeDraft!
+
+  // Trigger confirmWrite twice synchronously before it settles -> second must be ignored by writeBusyRef lock
+  let p1!: Promise<void>
+  let p2!: Promise<void>
+  await act(async () => {
+    p1 = chat.confirmWrite(draft)
+    p2 = chat.confirmWrite(draft)
+    resolveWrite({ status: 'created', message: '已创建笔记：积分要点', route: '/notes' })
+    await Promise.all([p1, p2])
+  })
+
+  expect(api.executeWrite).toHaveBeenCalledTimes(1)
+  expect(order).toEqual(['executeWrite', 'createConversation', 'appendMessages'])
+  expect(router.state.location.pathname).toBe('/conversations/42')
+  // Must NOT trigger getConversation on the newly created conversation and wipe the appended messages
+  expect(api.get).not.toHaveBeenCalled()
+  expect(chat.messages).toEqual([
+    { role: 'user', content: '记个笔记：积分换元要改上下限' },
+    { role: 'assistant', content: '已创建笔记：积分要点' },
+  ])
+  expect(api.syncAll).toHaveBeenCalledTimes(1)
+})
+
+it('sends directly instead of deadlocking in queue if active stream finishes while steerActiveTurn is in flight', async () => {
+  let resolveSteer!: (value: { accepted: boolean; mode: string; reason: string }) => void
+  api.steer.mockImplementationOnce(() => new Promise(r => { resolveSteer = r }))
+  await render()
+  await act(async () => { await chat.send('先帮我整理提纲') })
+  expect(api.stream).toHaveBeenCalledTimes(1)
+
+  let steerPromise!: Promise<boolean>
+  act(() => { steerPromise = chat.steer('顺便补充三个例题') })
+
+  // Original stream completes naturally BEFORE steerActiveTurn returns
+  act(() => {
+    lastStreamParams.callbacks.onChunk('这是提纲内容')
+    lastStreamParams.callbacks.onDone()
+  })
+  expect(chat.busy).toBe(false)
+
+  let ok = false
+  await act(async () => {
+    resolveSteer({ accepted: false, mode: 'soft_interrupt', reason: 'turn_finished' })
+    ok = await steerPromise
+  })
+
+  expect(ok).toBe(true)
+  expect(chat.queue).toHaveLength(0)
+  expect(api.stream).toHaveBeenCalledTimes(2)
+  expect((api.stream.mock.calls[1][0] as SendMessageStreamParams).message).toBe('顺便补充三个例题')
+})
+
+it('awaits the aborted stream promise in Phase B steer instead of a hardcoded 180ms sleep', async () => {
+  let finishAbortedStream!: () => void
+  api.stream.mockImplementationOnce((params: SendMessageStreamParams) => {
+    lastStreamParams = params
+    params.callbacks.onTurnId?.('turn-slow-abort')
+    return new Promise<void>(resolve => {
+      params.signal?.addEventListener('abort', () => {
+        params.callbacks.onError('已停止生成')
+        finishAbortedStream = resolve
+      })
+    })
+  })
+  api.steer.mockResolvedValueOnce({ accepted: false, mode: 'soft_interrupt', reason: 'streaming_text' })
+  await render()
+  await act(async () => { await chat.send('长输出问题') })
+  act(() => { lastStreamParams.callbacks.onChunk('输出到一半') })
+
+  let steerDone = false
+  let steerPromise!: Promise<boolean>
+  await act(async () => {
+    steerPromise = chat.steer('换个角度讲').then(res => { steerDone = true; return res })
+    await new Promise(r => setTimeout(r, 220))
+  })
+  // Even after 220ms (> old 180ms), next turn must NOT start before previous stream promise settles
+  expect(steerDone).toBe(false)
+  expect(api.stream).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    finishAbortedStream()
+    await steerPromise
+  })
+  expect(steerDone).toBe(true)
+  expect(api.stream).toHaveBeenCalledTimes(2)
+  expect((api.stream.mock.calls[1][0] as SendMessageStreamParams).message).toBe('换个角度讲')
+})
+
+it('releases sendingRef lock on pre-stream abort/failure and guards regenerate & editAndResend against re-entry', async () => {
+  api.get.mockResolvedValueOnce({
+    messages: [
+      { role: 'user', content: '原问题' },
+      { role: 'assistant', content: '原回答', status: 'completed' },
+    ],
+  })
+  await render('/conversations/1')
+
+  // Fork failure in regenerate must be caught and must not permanently leak sendingRef
+  api.fork.mockRejectedValueOnce(new Error('网络异常'))
+  await act(async () => { await chat.regenerate(1) })
+  expect(api.stream).not.toHaveBeenCalled()
+
+  // Concurrent editAndResend calls while fork is pending must only fork once
+  let resolveFork!: (v: { id: number }) => void
+  api.fork.mockImplementationOnce(() => new Promise(r => { resolveFork = r }))
+  let first!: Promise<void>
+  let second!: Promise<void>
+  await act(async () => {
+    first = chat.editAndResend(0, '修改后的问题')
+    second = chat.editAndResend(0, '重复触发')
+    resolveFork({ id: 12 })
+    await second
+    await new Promise(r => setTimeout(r, 0))
+  })
+  expect(api.fork).toHaveBeenCalledTimes(2)
+  expect(api.stream).toHaveBeenCalledTimes(1)
+  expect((api.stream.mock.calls[0][0] as SendMessageStreamParams).message).toBe('修改后的问题')
+  // Finish the stream so first promise settles cleanly
+  await act(async () => {
+    chat.stop()
+    await first
+  })
+})
+
+it('routes progress feedback toast action to /roadmap?tab=materials', async () => {
+  const spy = vi.spyOn(toast, 'evidence')
+  router = createMemoryRouter(
+    [
+      { path: '/', element: <Harness /> },
+      { path: '/conversations/:id', element: <Harness /> },
+      { path: '/roadmap', element: <div>roadmap</div> },
+    ],
+    { initialEntries: ['/conversations/1'] },
+  )
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <RouterProvider router={router} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    ),
+  )
+  await act(async () => { await chat.send('检查学习进度') })
+  act(() => {
+    lastStreamParams.callbacks.onProgressFeedback?.({
+      feedback_type: 'milestone',
+      emoji: '📈',
+      message: '第 2 章掌握度提升',
+    })
+  })
+  expect(spy).toHaveBeenCalledTimes(1)
+  const opts = spy.mock.calls[0][1]
+  await act(async () => {
+    opts?.actions?.[0]?.onClick()
+  })
+  expect(router.state.location.pathname).toBe('/roadmap')
+  expect(router.state.location.search).toBe('?tab=materials')
+  spy.mockRestore()
 })

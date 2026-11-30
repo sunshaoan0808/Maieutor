@@ -125,13 +125,13 @@
 /* ---------- Sheet: the paper surface ---------- */
 .sheet {
   position: relative;
-  border: 1px solid var(--mx-border);
+  border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
-  box-shadow: var(--mx-shadow-sm);
+  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-sm);
 }
 .sheet[data-elevated='true'] {
-  box-shadow: var(--mx-shadow-md);
+  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-md);
 }
 .sheet[data-pad='sm'] {
   padding: 0.875rem 1rem;
@@ -293,21 +293,21 @@ a.row:hover {
   color: var(--mx-evidence);
 }
 .notice[data-tone='warning'] {
-  border-color: oklch(from var(--mx-warning) l c h / 0.35);
+  border-color: color-mix(in srgb, var(--mx-warning) 35%, transparent);
   background: var(--mx-warning-soft);
 }
 .notice[data-tone='warning'] > svg {
   color: var(--mx-warning);
 }
 .notice[data-tone='danger'] {
-  border-color: oklch(from var(--mx-danger) l c h / 0.35);
+  border-color: color-mix(in srgb, var(--mx-danger) 35%, transparent);
   background: var(--mx-danger-soft);
 }
 .notice[data-tone='danger'] > svg {
   color: var(--mx-danger);
 }
 .notice[data-tone='success'] {
-  border-color: oklch(from var(--mx-success) l c h / 0.35);
+  border-color: color-mix(in srgb, var(--mx-success) 35%, transparent);
   background: var(--mx-success-soft);
 }
 .notice[data-tone='success'] > svg {
@@ -342,7 +342,7 @@ a.row:hover {
   padding: 0.875rem 1rem;
 }
 .statGrid > .stat + .stat {
-  border-left: 1px solid var(--mx-border);
+  border-left: 1px solid var(--mx-hairline);
 }
 .statLabel {
   color: var(--mx-text-3);
@@ -353,6 +353,7 @@ a.row:hover {
   align-items: baseline;
   gap: 0.25rem;
   color: var(--mx-text);
+  white-space: nowrap;
 }
 .statNum {
   font-size: 1.375rem;

@@ -1,7 +1,7 @@
 import { MotivationQuoteContent } from '../../ui/MotivationQuoteContent'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
   BookOpenCheck,
@@ -27,11 +27,12 @@ import {
   Section,
   Skeleton,
   toast,
+  useSoftReveal,
 } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { dayDiff, formatFullDay, localDay } from '../../lib/dates'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
-import { getAllOutcomeRetests, type OutcomeRetest } from '../../services/outcomeApi'
+import { getLearningFocus, listCoachNudges, type LearningFocusView } from '../../services/coachApi'
 import { executeAgentAction, recordAgentActionFeedback } from '../../services/agentApi'
 import { updateGoalTask } from '../../services/goalApi'
 import { usePageChrome, useShell } from '../../app/shell/shellStore'
@@ -42,12 +43,19 @@ import { asEvaluationTask, requiresTaskEvaluation } from '../learning/taskEvalua
 import { useCompanion } from '../companion/companionStore'
 import { EvidencePanel } from './EvidencePanel'
 import { TodayDataNotices } from './TodayDataNotices'
-import { CoachSuggestion } from './CoachSuggestion'
+import { CoachSuggestion, todayCoachSuggestion } from './CoachSuggestion'
 import { LearningHandoff } from './LearningHandoff'
 import { JournalStrip } from './JournalStrip'
 import { DayProgressCard, ProgressTags, useDayProgress } from './DayProgressCard'
 import { tr, trf } from '../../i18n'
-import { shouldOfferFocusTimer, useTodayData, type Candidate, type DraftCard, type QueueItem } from './useTodayData'
+import {
+  shouldOfferFocusTimer,
+  useTodayData,
+  type Candidate,
+  type DraftCard,
+  type QueueItem,
+  type TodayTaskLimitSetting,
+} from './useTodayData'
 import s from './today.module.css'
 
 const QUEUE_ICON: Record<QueueItem['kind'], JSX.Element> = {
@@ -75,28 +83,37 @@ function daysUntil(deadline?: string | null): number | null {
    Page
    ========================================================================== */
 export function TodayPage() {
-  const navigate = useNavigate()
+  const userId = useAuthStore(st => st.user?.id)
   const data = useTodayData()
   const [activeCite, setActiveCite] = useState<number | null>(null)
-  const [dueOutcomeRetests, setDueOutcomeRetests] = useState<OutcomeRetest[]>([])
-  const [retestReloadKey, setRetestReloadKey] = useState(0)
-  useEffect(() => {
-    let active = true
-    getAllOutcomeRetests({ readyOnly: true, limit: 2 }).then(rows => {
-      if (!active) return
-      setDueOutcomeRetests(rows.filter(row => row.readiness?.ready &&
-        ['scheduled', 'needs_question'].includes(row.status)).slice(0, 2))
-    }).catch(() => { /* Retest widget is optional when API is temporarily down. */ })
-    return () => { active = false }
-  }, [retestReloadKey])
+  const focus = useQuery({
+    queryKey: ['coach', 'focus', userId],
+    queryFn: () => getLearningFocus(),
+    enabled: userId != null,
+    staleTime: 20_000,
+    refetchOnWindowFocus: true,
+  })
+  const nudges = useQuery({
+    queryKey: ['today', 'coach-suggestion', userId],
+    queryFn: () => listCoachNudges(undefined, 30),
+    enabled: userId != null,
+    staleTime: 20_000,
+    refetchOnWindowFocus: true,
+  })
+  const hasCoachSuggestion = Boolean(todayCoachSuggestion(nudges.data ?? null))
   const refreshAll = () => {
     data.refetchAll()
-    setRetestReloadKey(k => k + 1)
+    void focus.refetch()
+    void nudges.refetch()
   }
   const [pick, setPick] = useState(0)
   const setAsideOpen = useShell(st => st.setAsideOpen)
   const candidates = data.plan.candidates
   const current = candidates.length ? candidates[pick % candidates.length] : null
+  const primaryTitle =
+    focus.data && (focus.data.primary_focus.priority_tier === 'P1' || focus.data.primary_focus.priority_tier === 'P2')
+      ? focus.data.primary_focus.title
+      : current?.title
 
   const openCite = (n: number) => {
     setActiveCite(n)
@@ -128,11 +145,13 @@ export function TodayPage() {
   })
 
   // The evidence rail stays closed until the learner asks "why" (a citation opens it).
+  const pageRef = useRef<HTMLDivElement | null>(null)
+  useSoftReveal(pageRef, [data.loading])
   const setCompanionContext = useCompanion(st => st.setContext)
   useEffect(() => {
-    setCompanionContext(current?.title ?? null)
+    setCompanionContext(primaryTitle ?? null)
     return () => setCompanionContext(null)
-  }, [current?.title, setCompanionContext])
+  }, [primaryTitle, setCompanionContext])
 
   if (data.error) {
     return (
@@ -154,32 +173,45 @@ export function TodayPage() {
   }
 
   return (
-    <div className={s.page}>
+    <div ref={pageRef} className={s.page}>
       <Greeting data={data} />
       <TodayDataNotices data={data} />
-      <JournalStrip />
-      <DayProgressCard nextTitle={current?.title} />
-      <LearningHandoff />
-      {dueOutcomeRetests.length > 0 && (
-        <Notice title={tr('有一项延迟复测可以开始了')}
-          actions={<Button variant="secondary" size="sm"
-            onClick={() => {
-              const retest = dueOutcomeRetests[0]
-              navigate(retest.source_ref?.flow === 'first_party_outcome_v1'
-                ? '/practice/' + retest.task_id + '?evaluation=' + retest.evaluation_id
-                : '/roadmap?view=goal:' + retest.goal_id)
-            }}>
-            {tr('查看目标复测')}
-          </Button>}>
-          {tr('你已完成相应补学，今天可以用另一道题或新场景验证学习效果。')}
-          {dueOutcomeRetests.length > 1 ? ' · ' + tr('还有其他到期复测') : ''}
-        </Notice>
-      )}
-      <CoachSuggestion />
-      <OneThing data={data} current={current} pick={pick} onPick={() => setPick(p => p + 1)} activeCite={activeCite} onCite={openCite} />
-      <div className={s.below}>
+      <div data-reveal>
+        <OneThing
+          data={data}
+          focus={focus.data ?? null}
+          current={current}
+          pick={pick}
+          onPick={() => setPick(p => p + 1)}
+          activeCite={activeCite}
+          onCite={openCite}
+        />
+      </div>
+      <div className={s.below} data-reveal>
+        <DayProgressCard nextTitle={primaryTitle} />
+        <JournalStrip />
         <Queue data={data} />
-        <div id="drafts"><Drafts data={data} onCite={openCite} /></div>
+        <div id="drafts" className={s.proposals}>
+          <CoachSuggestion />
+          {hasCoachSuggestion ? (
+            data.draftCards.length > 0 && (
+              <details className={s.moreDrafts}>
+                <summary className={s.moreDraftsSummary}>
+                  {trf('还有 {0} 条待确认学习草案', [data.draftCards.length])}
+                </summary>
+                <div className={s.moreDraftsBody}>
+                  <Drafts data={data} onCite={openCite} compact />
+                </div>
+              </details>
+            )
+          ) : (
+            <Drafts data={data} onCite={openCite} />
+          )}
+        </div>
+        <div className={s.handoffBar}>
+          <span className={s.handoffHint}>{tr('学习交接 · 记录今日断点，下次直接续学')}</span>
+          <LearningHandoff />
+        </div>
         <DailyQuote data={data} />
       </div>
     </div>
@@ -194,6 +226,8 @@ type Data = ReturnType<typeof useTodayData>
 function Greeting({ data }: { data: Data }) {
   const navigate = useNavigate()
   const user = useAuthStore(st => st.user)
+  const dayProgress = useDayProgress()
+  const hasTodayProgress = Boolean(dayProgress.isSuccess && !dayProgress.isError && dayProgress.data?.has_activity)
   const now = new Date()
   const goal = data.ctx.data?.active_goal
   const progress = goal?.progress
@@ -221,29 +255,40 @@ function Greeting({ data }: { data: Data }) {
           {greeting(now.getHours())}，{user?.username ?? '同学'}
         </h1>
         {data.loading ? (
-          <Skeleton width={260} height={14} style={{ marginTop: 12 }} />
+          <Skeleton width={220} height={14} style={{ marginTop: 10 }} />
         ) : (
-          <p className={s.helloSub}>
-            <TodayStatus data={data} />
-          </p>
+          <GreetingSummary data={data} hasTodayProgress={hasTodayProgress} />
         )}
-        <RhythmLine data={data} />
       </div>
-      <button type="button" className={s.roadmapLink} onClick={() => navigate('/roadmap')}>
-        {tr('学习路线 · 查看下一步')}
-      </button>
-      {goal && (
-        <button type="button" className={s.goalPill} onClick={() => navigate('/goals')}>
-          <ProgressRing value={ratio} size={36} stroke={3} label={`今日安排完成 ${Math.round(ratio * 100)}%`}>
-            <span className={s.goalPct}>{Math.round(ratio * 100)}%</span>
-          </ProgressRing>
-          <span className={s.goalText}>
-            <span className={s.goalTitle}>{goal.title}</span>
-            <span className={s.goalMeta}>
-              待办 {progress?.pending_task_count ?? 0}
-              {progress?.overdue_task_count ? ` · 逾期 ${progress.overdue_task_count}` : ''}
+      {goal ? (
+        <div className={s.goalPill}>
+          <button type="button" className={s.goalMain} onClick={() => navigate('/goals')}>
+            <ProgressRing value={ratio} size={36} stroke={3} label={`今日安排完成 ${Math.round(ratio * 100)}%`}>
+              <span className={s.goalPct}>{Math.round(ratio * 100)}%</span>
+            </ProgressRing>
+            <span className={s.goalText}>
+              <span className={s.goalTitle}>{goal.title}</span>
+              <span className={s.goalMeta}>
+                待办 {progress?.pending_task_count ?? 0}
+                {progress?.overdue_task_count ? ` · 逾期 ${progress.overdue_task_count}` : ''}
+              </span>
             </span>
-          </span>
+          </button>
+          <button
+            type="button"
+            className={s.goalRouteBtn}
+            aria-label={tr('查看学习路线')}
+            onClick={() => navigate('/roadmap')}
+          >
+            <span>{tr('查看路线')}</span>
+            <ArrowRight aria-hidden />
+          </button>
+        </div>
+      ) : (
+        <button type="button" className={s.roadmapPill} onClick={() => navigate('/roadmap')}>
+          <Compass aria-hidden />
+          <span>{tr('查看学习路线')}</span>
+          <ArrowRight aria-hidden />
         </button>
       )}
     </header>
@@ -253,35 +298,112 @@ function Greeting({ data }: { data: Data }) {
 /* ============================================================================
    One thing to do now — picked from what applies, never a list of steps
    ========================================================================== */
-function TodayStatus({ data }: { data: Data }) {
+function GreetingSummary({ data, hasTodayProgress }: { data: Data; hasTodayProgress: boolean }) {
   if (data.criticalStates.tasks !== 'ready' || data.criticalStates.reviews !== 'ready') {
-    return <>{data.loading ? '正在读取今天的安排。' : '部分安排尚未更新。'}</>
+    return <p className={s.helloSub}>{tr('部分安排尚未更新。')}</p>
   }
-  const total = data.queue.length
-  const done = data.queue.filter(q => q.done).length
-  if (data.plan.minimumDone) return <>今天的最小一步已经完成。</>
-  if (total === 0) return <>今天还没有安排。</>
-  if (done === total) return <>今天的安排都完成了。</>
-  return <>{`今天完成 ${done} / ${total} 件。`}</>
+
+  const parts: string[] = []
+  if (!hasTodayProgress) {
+    const total = data.queue.length
+    const done = data.queue.filter(q => q.done).length
+    if (data.plan.minimumDone) parts.push(tr('今天的最小一步已经完成'))
+    else if (total === 0) parts.push(tr('今天还没有安排'))
+    else if (done === total) parts.push(tr('今天的安排都完成了'))
+    else parts.push(trf('今天完成 {0} / {1} 件', [done, total]))
+  }
+
+  const d = data.dashboard.data
+  if (d && d.due_review_count > 0) {
+    parts.push(trf('待复习 {0} 项', [d.due_review_count]))
+  }
+  const days = data.week.data ?? []
+  if (days.length > 0) {
+    const activeDays = days.filter(x => (x.total_minutes ?? 0) > 0).length
+    parts.push(trf('本周学习 {0} / 7 天', [activeDays]))
+  }
+
+  if (parts.length === 0) return null
+  return <p className={s.helloSub}>{parts.join(' · ')}</p>
 }
 
-function RhythmLine({ data }: { data: Data }) {
-  const d = data.dashboard.data
-  if (!d) return null
-  const days = data.week.data ?? []
-  const activeDays = days.filter(x => (x.total_minutes ?? 0) > 0).length
-  const minutes = Math.round(d.today_study_minutes)
+function FrictionEscape({
+  focus,
+  userId,
+}: {
+  focus: LearningFocusView | null
+  userId: number | undefined
+}) {
+  const navigate = useNavigate()
+  const friction = focus?.friction
+  const commitmentId = friction?.commitment_id || focus?.primary_focus.commitment_id || 'current'
+  const optOutKey = `mx_friction_optout:${userId ?? 0}:${commitmentId}`
+  const [optedOut, setOptedOut] = useState(() => {
+    try {
+      return localStorage.getItem(optOutKey) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  if (!friction || friction.state !== 'suspected' || !friction.allow_one_minute_escape || optedOut) {
+    return null
+  }
+
+  const openProbe = (question: string, badge: string) => {
+    const qs = new URLSearchParams({
+      probe: question,
+      probe_title: focus.primary_focus.title,
+      probe_badge: badge,
+      probe_role: 'check',
+    })
+    if (focus.primary_focus.evidence_label) qs.set('probe_evidence', focus.primary_focus.evidence_label)
+    navigate(`/?${qs.toString()}`)
+  }
+
+  const dismissForever = () => {
+    try {
+      localStorage.setItem(optOutKey, '1')
+    } catch { /* ignore storage restrictions */ }
+    setOptedOut(true)
+  }
+
   return (
-    <p className={s.rhythmLine}>
-      {days.length > 0
-        ? `今日专注 ${minutes} 分钟 · 待复习 ${d.due_review_count} 项 · 本周学习 ${activeDays} / 7 天`
-        : `今日专注 ${minutes} 分钟 · 待复习 ${d.due_review_count} 项`}
-    </p>
+    <details className={s.frictionBox}>
+      <summary className={s.frictionSummary}>{tr('卡住了？先缩到 1 分钟起步')}</summary>
+      <div className={s.frictionBody}>
+        {friction.reason && <p className={s.frictionNote}>{friction.reason}</p>}
+        <div className={s.frictionActions}>
+          {friction.one_minute_prompt && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => openProbe(friction.one_minute_prompt!, '1 分钟破冰')}
+            >
+              {tr('缩到 1 分钟')}
+            </Button>
+          )}
+          {friction.alternate_prompt && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => openProbe(friction.alternate_prompt!, '换种练法')}
+            >
+              {tr('换种方式理解')}
+            </Button>
+          )}
+          <button type="button" className={s.frictionOptOut} onClick={dismissForever}>
+            {tr('不再建议换方法')}
+          </button>
+        </div>
+      </div>
+    </details>
   )
 }
 
-function OneThing({ data, current, pick, onPick, activeCite, onCite }: {
+function OneThing({ data, focus, current, pick, onPick, activeCite, onCite }: {
   data: Data
+  focus: LearningFocusView | null
   current: Candidate | null
   pick: number
   onPick: () => void
@@ -289,6 +411,7 @@ function OneThing({ data, current, pick, onPick, activeCite, onCite }: {
   onCite: (n: number) => void
 }) {
   const navigate = useNavigate()
+  const userId = useAuthStore(st => st.user?.id)
   const focusMinutes = usePomodoroStore(st => st.focusDuration)
   const { candidates, extras, minimumDone, setup } = data.plan
   const progress = useDayProgress()
@@ -303,6 +426,52 @@ function OneThing({ data, current, pick, onPick, activeCite, onCite }: {
           <Skeleton height={16} />
           <Skeleton height={16} width="74%" />
         </div>
+      </section>
+    )
+  }
+
+  const authoritative =
+    focus?.primary_focus && (focus.primary_focus.priority_tier === 'P1' || focus.primary_focus.priority_tier === 'P2')
+      ? focus.primary_focus
+      : null
+
+  if (authoritative) {
+    const tierTag = authoritative.priority_tier === 'P1' ? tr('能力验收') : tr('上次断点')
+    return (
+      <section className={s.next} aria-labelledby="next-title">
+        <div className={s.nextHead}>
+          <Compass aria-hidden />
+          {tr('今天这一件事')}
+          <span className={s.nextHeadMuted}>{tierTag}</span>
+        </div>
+        <h2 id="next-title" className={s.nextTitle}>
+          {authoritative.title}
+        </h2>
+        {(authoritative.reason || authoritative.handoff_summary?.next_step) && (
+          <div className={s.rationale}>
+            {authoritative.reason && (
+              <div className={s.reason}>
+                <span className={s.reasonLabel}>{tr('为什么')}</span>
+                <span>{authoritative.reason}</span>
+              </div>
+            )}
+            {authoritative.handoff_summary?.next_step && (
+              <p className={s.recall}>
+                <strong>{tr('下次从这里继续')}</strong>
+                {authoritative.handoff_summary.next_step}
+              </p>
+            )}
+          </div>
+        )}
+        <div className={s.nextActions}>
+          <Button variant="primary" icon={<Play />} onClick={() => navigate(authoritative.route)}>
+            {tr(authoritative.label || '继续')}
+          </Button>
+          {authoritative.evidence_label && (
+            <span className={s.focusEvidence}>{authoritative.evidence_label}</span>
+          )}
+        </div>
+        <FrictionEscape focus={focus} userId={userId} />
       </section>
     )
   }
@@ -414,23 +583,26 @@ function OneThing({ data, current, pick, onPick, activeCite, onCite }: {
         {current.title}
       </h2>
 
-      {current.reason && (
-        <div className={s.reason}>
-          <span className={s.reasonLabel}>为什么</span>
-          <span>
-            {current.reason}{' '}
-            {current.cites.map(c => (
-              <Cite key={c} n={c} active={activeCite === c} onClick={() => onCite(c)} />
-            ))}
-          </span>
+      {(current.reason || current.recall) && (
+        <div className={s.rationale}>
+          {current.reason && (
+            <div className={s.reason}>
+              <span className={s.reasonLabel}>为什么</span>
+              <span>
+                {current.reason}{' '}
+                {current.cites.map(c => (
+                  <Cite key={c} n={c} active={activeCite === c} onClick={() => onCite(c)} />
+                ))}
+              </span>
+            </div>
+          )}
+          {current.recall && (
+            <p className={s.recall}>
+              <strong>开始前先想一想</strong>
+              {current.recall}
+            </p>
+          )}
         </div>
-      )}
-
-      {current.recall && (
-        <p className={s.recall}>
-          <strong>开始前先想一想</strong>
-          {current.recall}
-        </p>
       )}
 
       <div className={s.nextActions}>
@@ -452,6 +624,7 @@ function OneThing({ data, current, pick, onPick, activeCite, onCite }: {
           调整计划
         </Button>
       </div>
+      <FrictionEscape focus={focus} userId={userId} />
     </section>
   )
 }
@@ -519,7 +692,23 @@ function Queue({ data }: { data: Data }) {
     <Section
       title="今日安排"
       meta={items.length > 0 ? `${items.length - left} / ${items.length} 已完成` : undefined}
-      aside={<LinkButton onClick={() => navigate(`/plans?date=${data.today}`)}>查看计划</LinkButton>}
+      aside={
+        <span className={s.queueAside}>
+          <select
+            className={s.queueLimitSelect}
+            aria-label="今日路线任务上限"
+            value={data.dailyLimit}
+            onChange={e => data.setDailyLimit(e.target.value as TodayTaskLimitSetting)}
+          >
+            <option value="auto">默认 3–5 条</option>
+            <option value="3">最多 3 条</option>
+            <option value="4">最多 4 条</option>
+            <option value="5">最多 5 条</option>
+            <option value="all">显示全部</option>
+          </select>
+          <LinkButton onClick={() => navigate(`/plans?date=${data.today}`)}>查看计划</LinkButton>
+        </span>
+      }
     >
       {data.tasks.isLoading || data.reviews.isLoading ? (
         <div className={s.skelStack}>
@@ -553,7 +742,7 @@ function Queue({ data }: { data: Data }) {
             return (
               <li key={q.key} className={s.qItem} data-done={q.done || undefined} data-now={isNow || undefined}>
                 <span className={s.qTime} aria-hidden>
-                  {q.done ? '完成' : isNow ? '现在' : ''}
+                  {q.done ? tr('完成') : isNow ? tr('现在') : ''}
                 </span>
                 {q.taskId && !q.done ? (
                   <button
@@ -601,6 +790,13 @@ function Queue({ data }: { data: Data }) {
           })}
         </ul>
       )}
+      {items.length > 0 &&
+        data.dailyLimit !== 'all' &&
+        data.tasks.data?.some(t => t.is_carryover && t.status !== 'completed') && (
+          <p className={s.queueHint}>
+            未完成路线内容会停留在当前进度，不会持续堆积；完成当前几项后会自动衔接后续内容。
+          </p>
+        )}
     </Section>
     </>
   )
@@ -609,7 +805,7 @@ function Queue({ data }: { data: Data }) {
 /* ============================================================================
    Drafts — coach proposals that write nothing until confirmed
    ========================================================================== */
-function Drafts({ data, onCite }: { data: Data; onCite: (n: number) => void }) {
+function Drafts({ data, onCite, compact = false }: { data: Data; onCite: (n: number) => void; compact?: boolean }) {
   const qc = useQueryClient()
   const [state, setState] = useState<Record<string, 'busy' | 'committed' | 'gone'>>({})
   const visible = data.draftCards.filter(d => state[d.id] !== 'gone')
@@ -639,54 +835,60 @@ function Drafts({ data, onCite }: { data: Data; onCite: (n: number) => void }) {
 
   if (!data.draftsLoading && data.draftCards.length === 0) return null
 
+  const list = (
+    <div className={s.drafts}>
+      {data.draftsLoading && data.draftCards.length === 0 && <Skeleton height={118} radius={12} />}
+      {!data.draftsLoading && visible.length === 0 && (
+        <p className={s.helloSub} style={{ margin: 0, fontSize: 'var(--mx-type-meta)' }}>
+          都处理完了。新的建议会出现在这里。
+        </p>
+      )}
+      {visible.map(d => {
+        const st = state[d.id]
+        return (
+          <article key={d.id} className={s.draft} data-state={st}>
+            <div className={s.draftTop}>
+              <span className={s.draftKind}>{st === 'committed' ? trf('已写入{0}', [tr(d.kind)]) : trf('{0}草案', [tr(d.kind)])}</span>
+              <span className={s.draftFrom}>来自今天的分析</span>
+              {d.cites.length > 0 && (
+                <span className={s.draftCites}>
+                  {d.cites.map(c => (
+                    <Cite key={c} n={c} onClick={() => onCite(c)} />
+                  ))}
+                </span>
+              )}
+            </div>
+            <h4 className={s.draftTitle}>{d.title}</h4>
+            <p className={s.draftBody}>{d.body}</p>
+            <div className={s.draftActions}>
+              {st === 'committed' ? (
+                <span className={s.stamp}>
+                  <Check aria-hidden />
+                  已确认
+                </span>
+              ) : (
+                <>
+                  <Button size="sm" variant="primary" icon={<Check />} loading={st === 'busy'} onClick={() => void confirm(d)}>
+                    确认写入
+                  </Button>
+                  <span className={s.spacer} />
+                  <IconButton label="不需要" size="sm" disabled={st === 'busy'} onClick={() => dismiss(d)}>
+                    <X />
+                  </IconButton>
+                </>
+              )}
+            </div>
+          </article>
+        )
+      })}
+    </div>
+  )
+
+  if (compact) return list
+
   return (
     <Section title="待你确认" meta="教练的建议，确认后才会写入">
-      <div className={s.drafts}>
-        {data.draftsLoading && data.draftCards.length === 0 && <Skeleton height={118} radius={12} />}
-        {!data.draftsLoading && visible.length === 0 && (
-          <p className={s.helloSub} style={{ margin: 0, fontSize: 'var(--mx-type-meta)' }}>
-            都处理完了。新的建议会出现在这里。
-          </p>
-        )}
-        {visible.map(d => {
-          const st = state[d.id]
-          return (
-            <article key={d.id} className={s.draft} data-state={st}>
-              <div className={s.draftTop}>
-                <span className={s.draftKind}>{st === 'committed' ? `已写入${d.kind}` : `${d.kind}草案`}</span>
-                <span className={s.draftFrom}>来自今天的分析</span>
-                {d.cites.length > 0 && (
-                  <span className={s.draftCites}>
-                    {d.cites.map(c => (
-                      <Cite key={c} n={c} onClick={() => onCite(c)} />
-                    ))}
-                  </span>
-                )}
-              </div>
-              <h4 className={s.draftTitle}>{d.title}</h4>
-              <p className={s.draftBody}>{d.body}</p>
-              <div className={s.draftActions}>
-                {st === 'committed' ? (
-                  <span className={s.stamp}>
-                    <Check aria-hidden />
-                    已确认
-                  </span>
-                ) : (
-                  <>
-                    <Button size="sm" variant="primary" icon={<Check />} loading={st === 'busy'} onClick={() => void confirm(d)}>
-                      确认写入
-                    </Button>
-                    <span className={s.spacer} />
-                    <IconButton label="不需要" size="sm" disabled={st === 'busy'} onClick={() => dismiss(d)}>
-                      <X />
-                    </IconButton>
-                  </>
-                )}
-              </div>
-            </article>
-          )
-        })}
-      </div>
+      {list}
     </Section>
   )
 }

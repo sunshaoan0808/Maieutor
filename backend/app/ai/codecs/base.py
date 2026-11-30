@@ -73,11 +73,15 @@ class ToolCallAssembler:
         if not state or not state.get('name') or not state.get('id'):
             return []
         raw = state['arguments']
+        parse_error = False
         try:
             arguments = json.loads(raw) if isinstance(raw, str) and raw else (raw or {})
         except (TypeError, ValueError):
             arguments = {}
+            parse_error = True
         if not isinstance(arguments, dict):
             arguments = {}
+            parse_error = True
         return [NormalizedEvent('ToolCallDone', {'id': state['id'], 'name': state['name'],
-                                                'arguments': arguments})]
+                                                'arguments': arguments,
+                                                **({'arguments_parse_error': True} if parse_error else {})})]

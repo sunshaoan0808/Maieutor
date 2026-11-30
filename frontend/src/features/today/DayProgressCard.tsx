@@ -61,7 +61,7 @@ export function DayProgressCard({ nextTitle }: { nextTitle?: string }) {
       <ProgressChanges progress={progress} />
     </div>
     {complete ? <Button variant="soft" size="sm" onClick={() => setSummaryOpen(true)}>{tr('查看今日小结')}</Button>
-      : <p data-feedback="next">{isToday ? tr('继续下面的下一件事') : nextTitle
+      : <p data-feedback="next">{isToday ? tr('继续今天的下一件事') : nextTitle
         ? trf('今天从这里接着：{0}', [nextTitle]) : tr('看看今天的安排')}</p>}
     {summaryOpen && complete && <DayCompleteDialog progress={progress} onClose={() => setSummaryOpen(false)} />}
   </section>

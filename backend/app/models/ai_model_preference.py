@@ -23,4 +23,6 @@ class AIToolRouterSetting(Base):
     user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
     enabled = Column(Boolean, nullable=False, default=False, server_default='false')
     provider_name = Column(String(50), nullable=True)
+    base_url = Column(String(500), nullable=True)
+    api_key = Column(String(500), nullable=True)
     model = Column(String(255), nullable=True)

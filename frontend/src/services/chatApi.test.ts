@@ -1,24 +1,24 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { sendMessageStream } from './chatApi'
+import { continueExecutionFromCheckpoint, sendMessageStream } from './chatApi'
 import { setApiSessionUser } from './sessionScope'
 
 afterEach(() => { vi.unstubAllGlobals(); setApiSessionUser(null) })
 
 it('only reports success after the explicit server completion marker', async () => {
-  const chunk = vi.fn(), done = vi.fn(), error = vi.fn()
+  const onChunk = vi.fn(), onDone = vi.fn(), onError = vi.fn()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('data: {"content":"partial"}\n\n')))
-  await sendMessageStream('question', [], chunk, done, error)
-  expect(chunk).toHaveBeenCalledWith('partial')
-  expect(done).not.toHaveBeenCalled()
-  expect(error).toHaveBeenCalledWith(expect.stringContaining('中断'))
+  await sendMessageStream({ message: 'question', callbacks: { onChunk, onDone, onError } })
+  expect(onChunk).toHaveBeenCalledWith('partial')
+  expect(onDone).not.toHaveBeenCalled()
+  expect(onError).toHaveBeenCalledWith(expect.stringContaining('中断'))
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('data: {"content":"complete"}\n\ndata: [DONE]\n\n')))
-  await sendMessageStream('question', [], chunk, done, error)
-  expect(done).toHaveBeenCalledOnce()
+  await sendMessageStream({ message: 'question', callbacks: { onChunk, onDone, onError } })
+  expect(onDone).toHaveBeenCalledOnce()
 })
 
 it('forwards Stage E lifecycle and tool events without treating them as assistant text', async () => {
   const onChunk = vi.fn(), onDone = vi.fn(), onError = vi.fn()
-  const toolEvents = vi.fn(), executionEvents = vi.fn()
+  const onToolProcess = vi.fn(), onExecutionEvent = vi.fn()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response([
     'id: run-1:1', 'data: {"type":"run_started","run_id":"run-1","seq":1,"event_id":"run-1:1","timestamp":"2026-11-17T00:00:00Z"}', '',
     'id: run-1:2', 'data: {"type":"tool_call_started","run_id":"run-1","seq":2,"call_id":"c","tool":"search_notes"}', '',
@@ -27,44 +27,48 @@ it('forwards Stage E lifecycle and tool events without treating them as assistan
     'id: run-1:5', 'data: {"type":"run_completed","run_id":"run-1","seq":5,"timestamp":"2026-11-17T00:00:00Z"}', '',
     'data: [DONE]', '',
   ].join('\n'))))
-  const call: Parameters<typeof sendMessageStream> = ['q', [], onChunk, onDone, onError]
-  call[22] = toolEvents
-  call[28] = executionEvents
-  await sendMessageStream(...call)
+  await sendMessageStream({
+    message: 'q',
+    callbacks: { onChunk, onDone, onError, onToolProcess, onExecutionEvent },
+  })
   expect(onChunk).toHaveBeenCalledExactlyOnceWith('answer')
-  expect(toolEvents).toHaveBeenCalledTimes(2)
-  expect(executionEvents.mock.calls.map(([event]) => event.type)).toEqual(['run_started', 'run_completed'])
+  expect(onToolProcess).toHaveBeenCalledTimes(2)
+  expect(onExecutionEvent.mock.calls.map(([event]) => event.type)).toEqual(['run_started', 'run_completed'])
   expect(onDone).toHaveBeenCalledTimes(1)
   expect(onError).not.toHaveBeenCalled()
 })
 
 it('binds the stream to its account and does not complete a cancelled stream', async () => {
   setApiSessionUser(7)
-  const done = vi.fn(), error = vi.fn(), controller = new AbortController()
+  const onDone = vi.fn(), onError = vi.fn(), controller = new AbortController()
   const fetch = vi.fn().mockRejectedValue(new DOMException('Stopped', 'AbortError'))
   vi.stubGlobal('fetch', fetch)
-  await sendMessageStream('q', [], vi.fn(), done, error, undefined, undefined, controller.signal)
+  await sendMessageStream({
+    message: 'q',
+    signal: controller.signal,
+    callbacks: { onChunk: vi.fn(), onDone, onError },
+  })
   expect(fetch.mock.calls[0][1].headers['X-Mnemox-User-Id']).toBe('7')
-  expect(done).not.toHaveBeenCalled()
-  expect(error).toHaveBeenCalledWith(expect.stringContaining('停止'))
+  expect(onDone).not.toHaveBeenCalled()
+  expect(onError).toHaveBeenCalledWith(expect.stringContaining('停止'))
 })
 
 it('ignores a late response when the account changed while fetch was pending', async () => {
   setApiSessionUser(7)
   let resolveFetch!: (response: Response) => void
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { resolveFetch = resolve })))
-  const chunk = vi.fn(), done = vi.fn(), error = vi.fn()
-  const pending = sendMessageStream('q', [], chunk, done, error)
+  const onChunk = vi.fn(), onDone = vi.fn(), onError = vi.fn()
+  const pending = sendMessageStream({ message: 'q', callbacks: { onChunk, onDone, onError } })
   setApiSessionUser(8)
   resolveFetch(new Response('data: {"content":"account 7 private reply"}\n\ndata: [DONE]\n\n'))
   await pending
-  expect(chunk).not.toHaveBeenCalled()
-  expect(done).not.toHaveBeenCalled()
-  expect(error).not.toHaveBeenCalled()
+  expect(onChunk).not.toHaveBeenCalled()
+  expect(onDone).not.toHaveBeenCalled()
+  expect(onError).not.toHaveBeenCalled()
 })
 
 it('shows provider unauthorized as a model failure and application unauthorized as an expired login', async () => {
-  const error = vi.fn()
+  const onError = vi.fn()
   setApiSessionUser(7)
   const invalidated = vi.fn()
   window.addEventListener('mnemox:session-invalidated', invalidated)
@@ -76,13 +80,13 @@ it('shows provider unauthorized as a model failure and application unauthorized 
     }, { status: 401 }))
     vi.stubGlobal('fetch', fetch)
 
-    await sendMessageStream('q', [], vi.fn(), vi.fn(), error)
-    expect(error).toHaveBeenLastCalledWith(expect.stringContaining('模型服务拒绝了 API Key 或模型权限'))
-    expect(error.mock.lastCall?.[0]).not.toContain('sk-cannot-display123')
+    await sendMessageStream({ message: 'q', callbacks: { onChunk: vi.fn(), onDone: vi.fn(), onError } })
+    expect(onError).toHaveBeenLastCalledWith(expect.stringContaining('模型服务拒绝了 API Key 或模型权限'))
+    expect(onError.mock.lastCall?.[0]).not.toContain('sk-cannot-display123')
     expect(invalidated).not.toHaveBeenCalled()
 
-    await sendMessageStream('q', [], vi.fn(), vi.fn(), error)
-    expect(error).toHaveBeenLastCalledWith('登录状态已过期，请重新登录')
+    await sendMessageStream({ message: 'q', callbacks: { onChunk: vi.fn(), onDone: vi.fn(), onError } })
+    expect(onError).toHaveBeenLastCalledWith('登录状态已过期，请重新登录')
     expect(invalidated).toHaveBeenCalledOnce()
   } finally {
     window.removeEventListener('mnemox:session-invalidated', invalidated)
@@ -90,13 +94,129 @@ it('shows provider unauthorized as a model failure and application unauthorized 
 })
 
 it('keeps received chunks and classifies structured streaming failure without showing upstream text', async () => {
-  const chunk = vi.fn(), done = vi.fn(), error = vi.fn()
+  const onChunk = vi.fn(), onDone = vi.fn(), onError = vi.fn()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
     'data: {"content":"partial"}\n\ndata: {"error":"{raw unsafe provider payload}","code":"insufficient_quota","upstream_status":429}\n\n',
   )))
-  await sendMessageStream('q', [], chunk, done, error)
-  expect(chunk).toHaveBeenCalledWith('partial')
-  expect(done).not.toHaveBeenCalled()
-  expect(error).toHaveBeenCalledWith(expect.stringContaining('模型账户余额或配额不足'))
-  expect(error.mock.lastCall?.[0]).not.toContain('raw unsafe')
+  await sendMessageStream({ message: 'q', callbacks: { onChunk, onDone, onError } })
+  expect(onChunk).toHaveBeenCalledWith('partial')
+  expect(onDone).not.toHaveBeenCalled()
+  expect(onError).toHaveBeenCalledWith(expect.stringContaining('模型账户余额或配额不足'))
+  expect(onError.mock.lastCall?.[0]).not.toContain('raw unsafe')
+})
+
+it('serializes web_search_enabled for undefined, false, and true values', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response('data: [DONE]\n\n'))
+    .mockResolvedValueOnce(new Response('data: [DONE]\n\n'))
+    .mockResolvedValueOnce(new Response('data: [DONE]\n\n'))
+  vi.stubGlobal('fetch', fetchMock)
+
+  await sendMessageStream({
+    message: 'q-default',
+    webSearchMode: 'auto',
+    webSearchProviderName: 'exa',
+    callbacks: { onChunk: vi.fn(), onDone: vi.fn(), onError: vi.fn() },
+  })
+  const defaultPayload = JSON.parse(fetchMock.mock.calls[0][1].body)
+  expect('web_search_enabled' in defaultPayload).toBe(false)
+  expect(defaultPayload.web_search_mode).toBeUndefined()
+  expect(defaultPayload.web_search_provider_name).toBeUndefined()
+
+  await sendMessageStream({
+    message: 'q-local',
+    webSearchEnabled: false,
+    webSearchMode: 'auto',
+    webSearchProviderName: 'exa',
+    callbacks: { onChunk: vi.fn(), onDone: vi.fn(), onError: vi.fn() },
+  })
+  const disabledPayload = JSON.parse(fetchMock.mock.calls[1][1].body)
+  expect(disabledPayload.web_search_enabled).toBe(false)
+  expect(disabledPayload.web_search_mode).toBeUndefined()
+  expect(disabledPayload.web_search_provider_name).toBeUndefined()
+
+  await sendMessageStream({
+    message: 'q-web',
+    webSearchEnabled: true,
+    webSearchMode: 'auto',
+    webSearchProviderName: 'exa',
+    callbacks: { onChunk: vi.fn(), onDone: vi.fn(), onError: vi.fn() },
+  })
+  const enabledPayload = JSON.parse(fetchMock.mock.calls[2][1].body)
+  expect(enabledPayload.web_search_enabled).toBe(true)
+  expect(enabledPayload.web_search_mode).toBe('auto')
+  expect(enabledPayload.web_search_provider_name).toBe('exa')
+})
+
+it('resumes from checkpoint via named params without triggering onTurnId', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response([
+      'data: {"type":"run_started","run_id":"run-2","seq":1,"event_id":"run-2:1","timestamp":"2026-11-17T00:00:00Z"}',
+      '',
+      'data: {"content":"resumed answer"}',
+      '',
+      'data: [DONE]',
+      '',
+    ].join('\n')))
+    .mockResolvedValueOnce(new Response('data: [DONE]\n\n'))
+  vi.stubGlobal('fetch', fetchMock)
+
+  const onChunk = vi.fn(), onDone = vi.fn(), onError = vi.fn(), onExecutionEvent = vi.fn()
+  await continueExecutionFromCheckpoint('turn/source-1', 42, onChunk, onDone, onError, onExecutionEvent)
+
+  expect(fetchMock.mock.calls[0][0]).toBe('/api/chat/executions/turn%2Fsource-1/resume')
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+    conversation_id: 42,
+    confirm_new_model_call: true,
+  })
+  expect(onChunk).toHaveBeenCalledExactlyOnceWith('resumed answer')
+  expect(onExecutionEvent.mock.calls.map(([event]) => event.type)).toEqual(['run_started'])
+  expect(onDone).toHaveBeenCalledOnce()
+  expect(onError).not.toHaveBeenCalled()
+
+  const onTurnId = vi.fn()
+  await sendMessageStream({
+    message: '',
+    conversationId: 42,
+    resumeSourceTurnId: 'turn-source-2',
+    callbacks: { onChunk: vi.fn(), onDone: vi.fn(), onError: vi.fn(), onTurnId },
+  })
+  expect(onTurnId).not.toHaveBeenCalled()
+})
+
+it('flushes final SSE frames without a trailing newline and accepts data: without a space', async () => {
+  const onChunk = vi.fn(), onDone = vi.fn(), onError = vi.fn()
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode('data:{"content":"hello "}\n'))
+      controller.enqueue(encoder.encode('data:{"content":"world"}\ndata:[DONE]'))
+      controller.close()
+    },
+  })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(stream)))
+
+  await sendMessageStream({ message: 'question', callbacks: { onChunk, onDone, onError } })
+
+  expect(onChunk.mock.calls.map(([part]) => part)).toEqual(['hello ', 'world'])
+  expect(onDone).toHaveBeenCalledOnce()
+  expect(onError).not.toHaveBeenCalled()
+})
+
+it('warns on unparseable non-empty SSE JSON frames without dropping valid frames', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const onChunk = vi.fn(), onDone = vi.fn(), onError = vi.fn()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+    'data: {broken json\n\ndata:{"content":"ok"}\n\ndata: [DONE]',
+  )))
+
+  try {
+    await sendMessageStream({ message: 'question', callbacks: { onChunk, onDone, onError } })
+    expect(warn).toHaveBeenCalledOnce()
+    expect(onChunk).toHaveBeenCalledExactlyOnceWith('ok')
+    expect(onDone).toHaveBeenCalledOnce()
+    expect(onError).not.toHaveBeenCalled()
+  } finally {
+    warn.mockRestore()
+  }
 })

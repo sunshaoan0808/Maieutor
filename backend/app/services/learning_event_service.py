@@ -274,6 +274,9 @@ async def record_coach_nudge_event(
         "requires_confirmation": bool(_event_value(nudge, "requires_confirmation", False)),
     }
     explainability = _event_value(nudge, "explainability", {}) or {}
+    proactive = explainability.get("proactive") or {}
+    if proactive.get("candidate_kind"):
+        payload["candidate_kind"] = str(proactive["candidate_kind"])[:80]
     experiment = explainability.get("experiment") if isinstance(explainability, dict) else None
     if isinstance(experiment, dict):
         try:

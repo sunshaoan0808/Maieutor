@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 _UNSUPPORTED: OrderedDict[tuple[str, str, str], dict[str, str]] = OrderedDict()
 _CACHE_LIMIT = 1024
-_PARAMETERS = ("max_completion_tokens", "max_output_tokens", "max_tokens", "temperature", "top_p", "top_k")
+_PARAMETERS = ("max_completion_tokens", "max_output_tokens", "max_tokens", "temperature", "top_p", "top_k", "store", "include")
 _MARKERS = ("unsupported", "not supported", "does not support", "not allowed", "invalid parameter", "unknown parameter", "unrecognized", "unexpected", "not permitted", "cannot be used")
 
 

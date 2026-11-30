@@ -109,7 +109,7 @@
   background: var(--mx-evidence);
 }
 .cell[aria-pressed='true'] .mark {
-  background: oklch(from var(--mx-on-ink) l c h / 0.35);
+  background: color-mix(in srgb, var(--mx-on-ink) 35%, transparent);
 }
 .cell[aria-pressed='true'] .mark i {
   background: var(--mx-on-ink);
@@ -214,6 +214,22 @@
   gap: 0.5rem;
   min-height: 2.75rem;
   padding: 0.25rem 1.5rem 0.5rem;
+}
+.dayNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.125rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+}
+.dayNavDate {
+  padding: 0 0.375rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .save {
   display: inline-flex;
@@ -579,6 +595,7 @@
     display: none;
   }
   .docBar {
+    flex-wrap: wrap;
     padding: 0.25rem 0.75rem 0.5rem;
   }
   .page {

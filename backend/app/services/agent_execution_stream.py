@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 _PUBLIC_EVENTS = frozenset({
     "tool_call_started", "tool_call_finished", "tool_call_failed",
-    "context_compacted", "loop_stopped", "draft_created",
+    "context_compacted", "loop_stopped", "draft_created", "steer_applied",
 })
 
 
@@ -42,7 +42,8 @@ async def execution_event_stream(
         # stream: independently persisted ChatToolCall receipts remain usable.
         if on_metadata_event is not None and event.get("type") != "text_delta":
             try:
-                await on_metadata_event(event)
+                journal_event = {k: v for k, v in event.items() if k != "message"}
+                await on_metadata_event(journal_event)
             except Exception as exc:
                 logger.warning("Agent metadata journal unavailable: %s", type(exc).__name__)
         # Preserve the legacy one-data-frame shape for existing clients.
@@ -106,13 +107,15 @@ async def execution_event_stream(
                     continue
                 allowed = {
                     "type", "call_id", "tool", "label", "preview", "status",
-                    "summary", "duration_ms", "round", "phase", "reason", "rounds",
+                    "summary", "duration_ms", "round", "phase", "reason", "rounds", "message",
                 }
                 public = {key: val for key, val in data.items() if key in allowed}
                 if "preview" in public:
                     public["preview"] = str(public["preview"])[:180]
                 if "summary" in public:
                     public["summary"] = str(public["summary"])[:300]
+                if "message" in public:
+                    public["message"] = str(public["message"])[:400]
                 yield await encode(public)
             elif data.get("type") == "text_delta":
                 # Visible assistant text is handled by the existing chat UI,

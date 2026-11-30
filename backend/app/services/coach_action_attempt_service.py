@@ -473,6 +473,7 @@ async def expire_due_coach_nudges(db: AsyncSession, user_id: int, *, now: dateti
     )
     expired = list(result.scalars().all())
     for nudge in expired:
+        ignored = nudge.status == "shown" and nudge.channel != "silent_prep"
         nudge.status = "expired"
         nudge.updated_at = current
         attempts = await db.execute(
@@ -492,10 +493,13 @@ async def expire_due_coach_nudges(db: AsyncSession, user_id: int, *, now: dateti
             int(user_id),
             nudge,
             CanonicalEventType.COACH_NUDGE_EXPIRED,
-            outcome="expired",
-            attribution={"method": "time_window_expired"},
+            outcome="ignored_after_shown" if ignored else "expired",
+            attribution={"method": "shown_window_expired" if ignored else "time_window_expired"},
             occurred_at=current,
         )
+        if ignored:
+            from app.services.coach_learning_service import record_skill_feedback
+            await record_skill_feedback(db, int(user_id), nudge, "ignored_after_shown")
     await db.flush()
     return len(expired)
 

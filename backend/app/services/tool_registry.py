@@ -187,6 +187,35 @@ class RememberArguments(ToolArguments):
     category: Literal['preference', 'goal', 'weakness', 'style'] = 'preference'
 
 
+class PersonaQuoteSearchArguments(ToolArguments):
+    query: str = Field(default='', max_length=200)
+    scene: Literal['low_motivation', 'frustration', 'comeback', 'breakthrough', 'calm_focus', 'general'] | None = None
+    limit: int = Field(default=5, ge=1, le=10)
+
+
+class SavePersonaQuoteArguments(ToolArguments):
+    content: str = Field(min_length=4, max_length=400)
+    source: str = Field(default='', max_length=120)
+    scene: Literal['low_motivation', 'frustration', 'comeback', 'breakthrough', 'calm_focus', 'general'] = 'general'
+
+
+COACH_READ_TOOLS['search_persona_quotes'] = ToolSpec(
+    'search_persona_quotes',
+    '按需检索当前教练人格的专属语录库（仅在用户明确要求查看、引用或核对角色语录时调用，日常答疑无需调用）',
+    PersonaQuoteSearchArguments,
+    label='查角色语录库',
+)
+COACH_READ_TOOLS['save_persona_quote'] = ToolSpec(
+    'save_persona_quote',
+    '仅在用户明确要求把某句台词、书摘或联网搜到的原句收藏进当前教练语录库时保存（独立于学习记忆，不占日常上下文）',
+    SavePersonaQuoteArguments,
+    permission='owner_write_explicit',
+    risk_level='bounded_write',
+    kind='memory_direct',
+    parallel_safe=False,
+    label='收藏角色语录',
+)
+
 COACH_READ_TOOLS['remember'] = ToolSpec(
     'remember', '仅当用户本条消息明确要求记住某事实时立即保存；敏感或冲突记忆等待确认',
     RememberArguments, permission='owner_write_explicit', risk_level='bounded_write',

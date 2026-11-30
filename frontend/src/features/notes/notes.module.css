@@ -325,3 +325,8 @@
     font-size: 1.5rem;
   }
 }
+
+/* Editorial preview finish */
+
+.list { background:color-mix(in srgb,var(--mx-sunken) 52%,var(--mx-canvas)); border-color:var(--mx-hairline); }
+.item[aria-current='true'] { box-shadow:inset 0 1px 0 var(--mx-sheen),0 0 0 1px var(--mx-hairline),var(--mx-shadow-xs); }

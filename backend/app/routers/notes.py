@@ -25,10 +25,12 @@ from app.models.goal import Goal, Task
 from app.models.note import Note, NoteLink
 from app.models.question import ReviewSchedule, WrongQuestion
 from app.models.material import Chapter, Material
+from app.models.session import StudySession
 from app.ai.factory import AIProviderFactory
 from app.auth import get_current_user
 from app.models.user import User
 from app.services.learning_event_service import record_learning_event
+from app.services.account_data_graph import NOTE_LINK_PARENT_TABLES
 from app.services.knowledge_source_service import delete_source, register_note_source
 from app.utils.error_safety import safe_exception_summary
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -326,16 +328,7 @@ async def _ensure_owned_note_links(
     user_id: int,
     links: list[NoteLinkIn] | None,
 ) -> None:
-    allowed = {
-        "goal",
-        "task",
-        "material",
-        "chapter",
-        "wrong_question",
-        "conversation",
-        "pomodoro",
-        "review_schedule",
-    }
+    allowed = NOTE_LINK_PARENT_TABLES
     for link in links or []:
         link_type = str(link.link_type or "").strip()
         if link_type not in allowed:
@@ -366,6 +359,9 @@ async def _ensure_owned_note_links(
             result = await db.execute(select(Pomodoro.id).where(Pomodoro.id == link.link_id, Pomodoro.user_id == user_id))
         elif link_type == "review_schedule":
             result = await db.execute(select(ReviewSchedule.id).where(ReviewSchedule.id == link.link_id, ReviewSchedule.user_id == user_id))
+        elif link_type == "session":
+            result = await db.execute(select(StudySession.id).where(
+                StudySession.id == link.link_id, StudySession.user_id == user_id))
         else:
             result = None
         if result is None or not result.scalar_one_or_none():

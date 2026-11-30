@@ -72,41 +72,57 @@ export function UnderstandingSection() {
   const recall = () => { if (query.trim()) void show(async () => ({ kind: 'recall', value: await searchUnderstandingMemory(query.trim()) })) }
   return (
     <section id="report-understanding" className={s.section} aria-labelledby="understanding-title" tabIndex={-1}>
-      <div className={s.heading}><div><h2 id="understanding-title">阶段性理解与连续记忆</h2><p>查看依据、补充情境，并纠正教练对你的阶段性观察。</p></div></div>
-      <Notice tone="ink">这些是可以被推翻的阶段性估计。记录数量和使用天数不等于可信度；原始经历与后续验证分别计算。</Notice>
+      <div className={s.heading}>
+        <div>
+          <h2 id="understanding-title">阶段性理解与连续记忆</h2>
+          <p>查看并纠正教练对你的阶段性观察。</p>
+        </div>
+        {data && (
+          <div className={s.actions}>
+            <span className={s.meta}>可用经历 {data.evidence_count}</span>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(refreshUnderstanding)}>更新依据并重评</Button>
+            <Button size="sm" variant="soft" disabled={!data.preferences.analysis_enabled || busy || pending} onClick={() => void run(analyzeUnderstanding)}>提出新观察（使用 AI）</Button>
+          </div>
+        )}
+      </div>
       {overview.isLoading ? <Skeleton height={160} /> : overview.isError ? <Notice tone="warning" title="阶段性理解暂不可用" actions={<Button size="sm" onClick={() => void overview.refetch()}>重试</Button>}>{getApiErrorMessage(overview.error, '请稍后重试')}</Notice> : data && <>
-        <div className={s.preferences}>
-          {([['analysis_enabled', '阶段性分析'], ['graph_enabled', 'Graphiti 经历增强'], ['consume_enabled', '用于聊天与 Coach']] as const).map(([key, label]) => <label key={key}>
-            <Switch ariaLabel={label} checked={data.preferences[key]} disabled={busy || (key === 'graph_enabled' && !data.capabilities.graphiti_episodes)} onCheckedChange={value => void run(() => setUnderstandingPreferences({ ...data.preferences, [key]: value }))} />{label}
-          </label>)}
-        </div>
-        {data.preferences.graph_enabled && <p className={s.meta}>新复盘、带备注的专注记录及 Coach 结果会在后台抽取，使用你的 AI 配置和每日预算。</p>}
-        {!data.capabilities.graphiti_episodes && <p className={s.meta}>Graphiti 经历增强是实验功能，需要在服务器配置中开启；当前部署未开启，所以这个开关暂时不能打开。</p>}
-        {data.graph_projection && <p className={s.meta}>可抽取经历 {data.graph_projection.eligible} 条，已保存抽取 {data.graph_projection.saved} 条，待处理 {data.graph_projection.pending} 条。</p>}
-        {data.daily_usage && <p className={s.meta}>今日用量（UTC {data.daily_usage.date_utc}）：{usageText(data.daily_usage)}。调用上限 {data.daily_usage.call_limit} 次。</p>}
-        <div className={s.actions}>
-          <Button size="sm" disabled={busy} onClick={() => void run(refreshUnderstanding)}>更新依据并重评</Button>
-          <Button size="sm" disabled={!data.preferences.analysis_enabled || busy || pending} onClick={() => void run(analyzeUnderstanding)}>提出新观察（使用 AI）</Button>
-          <span className={s.meta}>可用经历：{data.evidence_count}</span>
-        </div>
+        <details className={s.fold}>
+          <summary>分析偏好与用量说明</summary>
+          <div className={s.foldBody}>
+            <div className={s.preferences}>
+              {([['analysis_enabled', '阶段性分析'], ['graph_enabled', 'Graphiti 经历增强'], ['consume_enabled', '用于聊天与 Coach']] as const).map(([key, label]) => <label key={key}>
+                <Switch ariaLabel={label} checked={data.preferences[key]} disabled={busy || (key === 'graph_enabled' && !data.capabilities.graphiti_episodes)} onCheckedChange={value => void run(() => setUnderstandingPreferences({ ...data.preferences, [key]: value }))} />{label}
+              </label>)}
+            </div>
+            <p className={s.meta}>这些是可以被推翻的阶段性估计。记录数量和使用天数不等于可信度；原始经历与后续验证分别计算。</p>
+            {data.preferences.graph_enabled && <p className={s.meta}>新复盘、带备注的专注记录及 Coach 结果会在后台抽取，使用你的 AI 配置和每日预算。</p>}
+            {!data.capabilities.graphiti_episodes && <p className={s.meta}>Graphiti 经历增强是实验功能，需要在服务器配置中开启；当前部署未开启，所以这个开关暂时不能打开。</p>}
+            {data.graph_projection && <p className={s.meta}>可抽取经历 {data.graph_projection.eligible} 条，已保存抽取 {data.graph_projection.saved} 条，待处理 {data.graph_projection.pending} 条。</p>}
+            {data.daily_usage && <p className={s.meta}>今日用量（UTC {data.daily_usage.date_utc}）：{usageText(data.daily_usage)}。调用上限 {data.daily_usage.call_limit} 次。</p>}
+          </div>
+        </details>
         {data.hypotheses.length === 0 ? <Empty title="还没有阶段性观察" body="目前没有足够依据提出判断，也可以启用分析，再尝试提出新观察。" /> : <ul className={s.list}>
           {data.hypotheses.map(h => <li key={h.id} className={s.observation}>
             <div className={s.actions}><Badge tone={h.status === 'contested' ? 'warning' : 'neutral'}>{STATUS[h.status] || h.status}</Badge><Badge>估计 · v{h.version}</Badge>{h.review_status === 'ignored' && <Badge>已忽略</Badge>}</div>
             <h3>{h.statement}</h3>
-            <p>适用情境：{h.details.context || '待重新确认'}</p>
-            <p>后续独立分组：支持 {h.assessment.support_groups ?? 0}，反例 {h.assessment.counter_groups ?? 0}，未知 {h.assessment.unknown_groups ?? 0}</p>
-            {h.assessment.interval_95 && <p>记录符合比例区间：{h.assessment.interval_95.map(v => `${Math.round(v * 100)}%`).join('–')}；{h.assessment.interval_meaning}</p>}
-            <p>尚不清楚：{h.details.unknowns?.join('；') || '暂无可验证结论'}；下一步观察：{h.details.next_signal || '等待新记录'}</p>
-            {h.details.user_correction && <p>你的纠正：{h.details.user_correction}</p>}
-            <div className={s.actions}>{[...(h.details.support || []), ...(h.details.counter || []), ...(h.details.context_refs || [])].map((ref, i) => <Button key={`${ref.id}-${i}`} size="sm" disabled={busy} onClick={() => showEvidence(ref.id)}>查看依据：{ref.quote.slice(0, 30)}</Button>)}</div>
-            <Input aria-label={`纠正 ${h.id}`} placeholder="补充不适用的情境，纠正不会自动变成事实" value={corrections[h.id] || ''} onChange={e => setCorrections(prev => ({ ...prev, [h.id]: e.target.value }))} />
-            <div className={s.actions}>
-              <Button size="sm" disabled={busy || !corrections[h.id]?.trim()} onClick={() => review(h, 'correct')}>提交纠正</Button>
-              <Button size="sm" disabled={busy} onClick={() => review(h, h.review_status === 'ignored' ? 'restore' : 'ignore')}>{h.review_status === 'ignored' ? '恢复观察' : '忽略'}</Button>
-              <Button size="sm" disabled={busy} onClick={() => review(h, 'withdraw')}>撤回判断</Button>
-              <Button size="sm" variant="danger" disabled={busy} onClick={() => review(h, 'delete')}>删除判断</Button>
-              <Button size="sm" disabled={busy} onClick={() => void show(async () => ({ kind: 'history', value: await getUnderstandingHistory(h.id) as Revision[] }))}>修订历史</Button>
-            </div>
+            <p className={s.meta}>适用情境：{h.details.context || '待重新确认'}{h.details.user_correction ? ` · 你的纠正：${h.details.user_correction}` : ''}</p>
+            <details className={s.obsMore}>
+              <summary>查看依据与纠正</summary>
+              <div className={s.obsMoreBody}>
+                <p>后续独立分组：支持 {h.assessment.support_groups ?? 0}，反例 {h.assessment.counter_groups ?? 0}，未知 {h.assessment.unknown_groups ?? 0}</p>
+                {h.assessment.interval_95 && <p>记录符合比例区间：{h.assessment.interval_95.map(v => `${Math.round(v * 100)}%`).join('–')}；{h.assessment.interval_meaning}</p>}
+                <p>尚不清楚：{h.details.unknowns?.join('；') || '暂无可验证结论'}；下一步观察：{h.details.next_signal || '等待新记录'}</p>
+                <div className={s.actions}>{[...(h.details.support || []), ...(h.details.counter || []), ...(h.details.context_refs || [])].map((ref, i) => <Button key={`${ref.id}-${i}`} size="sm" variant="secondary" disabled={busy} onClick={() => showEvidence(ref.id)}>查看依据：{ref.quote.slice(0, 30)}</Button>)}</div>
+                <Input aria-label={`纠正 ${h.id}`} placeholder="补充不适用的情境，纠正不会自动变成事实" value={corrections[h.id] || ''} onChange={e => setCorrections(prev => ({ ...prev, [h.id]: e.target.value }))} />
+                <div className={s.actions}>
+                  <Button size="sm" variant="soft" disabled={busy || !corrections[h.id]?.trim()} onClick={() => review(h, 'correct')}>提交纠正</Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => review(h, h.review_status === 'ignored' ? 'restore' : 'ignore')}>{h.review_status === 'ignored' ? '恢复观察' : '忽略'}</Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => review(h, 'withdraw')}>撤回判断</Button>
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => review(h, 'delete')}>删除判断</Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void show(async () => ({ kind: 'history', value: await getUnderstandingHistory(h.id) as Revision[] }))}>修订历史</Button>
+                </div>
+              </div>
+            </details>
           </li>)}
         </ul>}
         <form className={s.search} onSubmit={e => { e.preventDefault(); recall() }}><Input aria-label="连续经历检索" value={query} onChange={e => setQuery(e.target.value)} /><Button type="submit" disabled={busy || !query.trim()}>回看经历</Button></form>

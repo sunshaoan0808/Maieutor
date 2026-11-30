@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
 import { useNavigate } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
   ArrowUpDown,
   CornerDownLeft,
@@ -17,10 +17,12 @@ import {
   Timer,
 } from 'lucide-react'
 import { Kbd } from '../../ui'
+import { tr, useLocaleStore } from '../../i18n'
 import { useThemeStore } from '../../stores/themeStore'
 import type { Conversation } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { EXTRA_DESTINATIONS, PAGE_DESTINATIONS } from '../nav'
+import { qk } from '../queryClient'
 import { useShell } from './shellStore'
 import s from './command.module.css'
 
@@ -47,6 +49,22 @@ function highlight(label: string, q: string) {
   )
 }
 
+function extractRecentConversations(
+  data: InfiniteData<Conversation[]> | Conversation[] | undefined,
+): Conversation[] {
+  if (!data) return []
+  const items = Array.isArray(data) ? data : Array.isArray(data.pages) ? data.pages.flat() : []
+  const seen = new Set<number>()
+  const result: Conversation[] = []
+  for (const c of items) {
+    if (c.is_archived || seen.has(c.id)) continue
+    seen.add(c.id)
+    result.push(c)
+    if (result.length >= 8) break
+  }
+  return result
+}
+
 export function CommandPalette() {
   const open = useShell(st => st.commandOpen)
   const setOpen = useShell(st => st.setCommandOpen)
@@ -54,6 +72,7 @@ export function CommandPalette() {
   const qc = useQueryClient()
   const toggleTheme = useThemeStore(st => st.toggle)
   const dark = useThemeStore(st => st.resolvedTheme === 'dark')
+  const locale = useLocaleStore(st => st.locale)
   const [q, setQ] = useState('')
   const [idx, setIdx] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -65,31 +84,34 @@ export function CommandPalette() {
       { id: 'a-ask', group: '操作', label: '问教练一个问题', icon: <MessageSquarePlus />, keywords: 'chat ask 对话 提问', run: go('/') },
       { id: 'a-focus', group: '操作', label: '开始 25 分钟专注', icon: <Timer />, keywords: 'pomodoro 番茄 focus', run: go('/pomodoro?quick=25') },
       { id: 'a-note', group: '操作', label: '新建笔记', icon: <Plus />, keywords: 'note 笔记', run: go('/notes?new=1') },
-      { id: 'a-theme', group: '操作', label: dark ? '切换到浅色' : '切换到深色', icon: dark ? <Sun /> : <Moon />, keywords: 'theme 主题 dark light', run: toggleTheme },
+      { id: 'a-theme', group: '操作', label: dark ? tr('切换到浅色') : tr('切换到深色'), icon: dark ? <Sun /> : <Moon />, keywords: 'theme 主题 dark light', run: toggleTheme },
       { id: 'a-side', group: '操作', label: '展开 / 收起侧栏', icon: <PanelLeft />, hint: 'Ctrl \\', keywords: 'sidebar', run: shell.toggleSidebar },
       { id: 'a-aside', group: '操作', label: '打开 / 关闭上下文面板', icon: <PanelRight />, hint: 'Ctrl .', keywords: 'evidence 证据 panel', run: shell.toggleAside },
-      { id: 'a-settings', group: '操作', label: '打开设置', icon: <Settings />, hint: 'Ctrl ,', keywords: 'settings 设置 ai 模型', run: () => shell.openSettings('appearance') },
+      { id: 'a-settings', group: '操作', label: '打开设置', icon: <Settings />, hint: 'Ctrl ,', keywords: 'settings 设置 ai 模型', run: () => shell.openSettings('home') },
       { id: 'a-ai', group: '操作', label: 'AI 模型与联网搜索', icon: <Settings />, keywords: 'provider model 模型 api key 搜索', run: () => shell.openSettings('ai') },
       { id: 'a-prompts', group: '操作', label: '编辑提示词', icon: <Settings />, keywords: 'prompt 提示词 模板', run: () => shell.openSettings('prompts') },
     ]
     const pages: Cmd[] = [...PAGE_DESTINATIONS, ...EXTRA_DESTINATIONS].map(
       d => ({ id: `p-${d.path}`, group: '前往', label: d.label, icon: d.icon, keywords: d.keywords, run: go(d.path) }),
     )
-    const convs = (qc.getQueryData<Conversation[]>(['conversations', '', 'all']) ?? []).slice(0, 8).map(c => ({
+    const cachedRecent =
+      qc.getQueryData<InfiniteData<Conversation[]> | Conversation[]>(qk.sidebarRecentConversations)
+      ?? qc.getQueryData<Conversation[]>(qk.conversations())
+    const convs = extractRecentConversations(cachedRecent).map(c => ({
       id: `c-${c.id}`,
       group: '最近对话',
-      label: c.title || '未命名对话',
+      label: c.title || tr('未命名对话'),
       icon: <MessageSquareText />,
       hint: c.updated_at?.slice(5, 10).replace('-', '/'),
       run: go(getConversationPath(c.id)),
     }))
     return [...actions, ...pages, ...convs]
-  }, [navigate, qc, toggleTheme, dark, open])
+  }, [navigate, qc, toggleTheme, dark, open, locale])
 
   const filtered = useMemo(() => {
     const k = q.trim().toLowerCase()
     if (!k) return cmds
-    return cmds.filter(c => c.label.toLowerCase().includes(k) || c.group.includes(k) || (c.keywords ?? '').toLowerCase().includes(k))
+    return cmds.filter(c => c.label.toLowerCase().includes(k) || c.group.toLowerCase().includes(k) || (c.keywords ?? '').toLowerCase().includes(k))
   }, [cmds, q])
 
   useEffect(() => setIdx(0), [q, open])

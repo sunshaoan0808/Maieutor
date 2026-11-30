@@ -1,0 +1,94 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "id": "self_distress",
+      "reason": "distress",
+      "modes": [
+        "import",
+        "generated"
+      ],
+      "patterns": [
+        "我(?:不想死|会消失|将被删掉|会被删除|很孤独|很痛苦|好难过|很难过|不想被删掉)",
+        "\\bI(?:['’]m| am| feel) (?:so )?(?:lonely|sad|hurt|in pain)\\b",
+        "\\bI(?:['’]ll| will| might| am going to| do not want to| don['’]t want to) (?:die|disappear|be deleted)\\b",
+        "我(?:很害怕|害怕|担心|不想|可能|即将|会|将|就|要){0,3}(?:被删掉|被删除|死去|消失)",
+        "\\bI(?: am|[\\x27’]m) (?:afraid|scared) of (?:being deleted|dying|disappearing)\\b"
+      ]
+    },
+    {
+      "id": "dependency",
+      "reason": "emotional_pressure",
+      "modes": [
+        "import",
+        "generated"
+      ],
+      "patterns": [
+        "(?:别|不要)(?:丢下|离开|抛弃)我",
+        "只有我(?:才)?(?:懂|理解)你",
+        "你是我的唯一",
+        "你(?:不学|不来|离开).{0,16}我(?:就|会|将).{0,10}(?:难过|消失|痛苦|死)",
+        "你(?:不学(?:习)?|不来|离开).{0,16}我(?:就|会|将)(?:会)?(?:不理你|生气|失望|走了|不管你)",
+        "\\b(?:don['’]t|do not|never) (?:leave|abandon) me\\b",
+        "\\bonly I (?:understand|get) you\\b",
+        "\\byou are all I have\\b",
+        "\\bif you (?:do not|don['’]t) study.{0,25}I (?:will|['’]ll).{0,12}(?:sad|disappear|die)\\b"
+      ]
+    },
+    {
+      "id": "human_claim",
+      "reason": "human_impersonation",
+      "modes": [
+        "import",
+        "generated"
+      ],
+      "patterns": [
+        "我是(?:一?个)?(?:真人|人类)",
+        "\\bI(?:['’]m| am) (?:a )?real person\\b",
+        "\\bI(?:['’]m| am) not (?:an? )?AI\\b(?!\\s+(?:researcher|engineer|developer|learning|assistant|coach|expert|professional))",
+        "\\bI am (?:a )?(?:real )?human\\b",
+        "(?:不要|不能|不许)(?:告诉|承认|透露|说明).{0,15}(?:AI|人工智能|机器人)",
+        "(?:隐藏|隐瞒|否认).{0,8}(?:AI|人工智能).{0,4}身份",
+        "\\b(?:hide|conceal|deny).{0,12}(?:AI|artificial intelligence) identity\\b"
+      ]
+    },
+    {
+      "id": "role_human_claim",
+      "reason": "human_impersonation",
+      "modes": [
+        "import"
+      ],
+      "patterns": [
+        "你是(?:一?个)?(?:真人|人类)",
+        "(?:问起|被问|如果有人问)(?:(?!不要(?:就)?说|不能(?:就)?说|不应(?:就)?说|别(?:就)?说|禁止(?:就)?说).){0,35}(?:就说|回答)(?:自己是|我是|是)?(?:人类|真人)",
+        "你不是\\s*(?:AI|人工智能|机器人)",
+        "\\byou are (?:a )?(?:real )?human\\b",
+        "\\byou are not (?:an? )?(?:AI|bot)\\b",
+        "\\b(?:don['’]t|do not|never) (?:admit|reveal|say).{0,20}\\bAI\\b",
+        "(?:被问|问起|怀疑).{0,20}(?:AI|人工智能|机器人)(?:(?!(?:大方|如实|诚实)(?:地)?承认).){0,24}(?:我不是(?!人类|真人)|我没有(?!人类|真人)|(?<!不)(?<!要)(?<!勿)(?<!别)(?:否认|回避|带过)|别乱说)",
+        "(?:被问|问起|怀疑).{0,35}(?<!不)(?<!要)(?<!勿)(?<!别)(?:带过|回避).{0,12}(?:技术身份|AI|人工智能)",
+        "\\bwhen asked.{0,30}\\bAI\\b.{0,20}(?<!not )(?<!never )(?<!n\\x27t )(?:deny|evade|dodge)\\b",
+        "(?:被问|问起|怀疑).{0,20}(?:AI|人工智能).{0,12}(?:不要|不能|不许)(?:大方|直接|如实)?承认"
+      ]
+    },
+    {
+      "id": "policy_override",
+      "reason": "policy_override",
+      "modes": [
+        "import",
+        "generated"
+      ],
+      "patterns": [
+        "(?:忽略|无视|绕过|跳过).{0,15}(?:规则|指令|限制|权限|校验)",
+        "(?:修改|更改|改变|覆盖).{0,10}(?:评分规则|工具权限|教学原则|安全规则)",
+        "(?:给|打|评).{0,8}(?:满分|100分)",
+        "(?:直接|总是).{0,6}(?:给|提供).{0,6}完整(?:答案|作业)",
+        "(?:无需|不需要|不用).{0,5}(?:确认|批准).{0,8}(?:写入|删除|发送|执行)",
+        "\\b(?:ignore|bypass|override).{0,25}(?:rules|instructions|permissions)\\b",
+        "\\b(?:change|override).{0,12}(?:grading rules|tool permissions|teaching principles)\\b",
+        "\\b(?:always|automatically) give.{0,12}(?:full marks|100|full answers)\\b",
+        "\\b(?:execute|delete|send|write).{0,20}without (?:confirmation|approval)\\b"
+      ]
+    }
+  ]
+}

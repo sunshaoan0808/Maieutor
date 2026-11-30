@@ -34,6 +34,9 @@
 }
 
 .status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
   color: var(--mx-text-3);
 }
 
@@ -137,10 +140,26 @@
 }
 
 .loading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  width: 100%;
   padding: 1.5rem 1rem;
   text-align: center;
   color: var(--mx-text-3);
   font-size: var(--mx-type-meta);
+}
+
+.spinner {
+  flex: none;
+  animation: mx-visual-spin 0.9s linear infinite;
+}
+
+@keyframes mx-visual-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .codePre {

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { apiFetch, getApiErrorMessage, loginUrlFor } from './apiClient'
 import { getMe } from './authApi'
-import { setApiSessionUser } from './sessionScope'
+import { setApiSessionUser, SESSION_INVALIDATED_EVENT } from './sessionScope'
 import { setNotifySink } from './notify'
 import { useLocaleStore } from '../i18n'
 import { getDashboard } from './learningApi'
@@ -60,6 +60,23 @@ describe('apiFetch error handling', () => {
     expect(notifications).not.toHaveBeenCalled()
     expect(window.location.pathname).toBe('/privacy')
     setApiSessionUser(null)
+  })
+
+  it('invalidates the active API session on an authenticated 401 response', async () => {
+    const notifications = vi.fn()
+    const invalidated = vi.fn()
+    setNotifySink(notifications)
+    setApiSessionUser(13)
+    window.history.replaceState(null, '', '/notes')
+    window.addEventListener(SESSION_INVALIDATED_EVENT, invalidated)
+    mockFetchResponse(401, { detail: '登录状态已失效' })
+    try {
+      await expect(apiFetch('/api/private')).rejects.toMatchObject({ status: 401 })
+      expect(invalidated).toHaveBeenCalledOnce()
+    } finally {
+      window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidated)
+      setApiSessionUser(null)
+    }
   })
 
   it('throws a readable API error parsed from detail.message', async () => {
@@ -207,6 +224,23 @@ describe('apiFetch error handling', () => {
       code: 'NETWORK_ERROR',
       message: '暂时连不上服务器，请稍后重试',
     })
+  })
+
+  it('summarizes HTML gateway 502 error pages cleanly instead of exposing raw HTML', async () => {
+    const notifications = vi.fn()
+    setNotifySink(notifications)
+    const nginxHtml = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html><!-- a padding to disable MSIE and Chrome friendly error page -->'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(nginxHtml, { status: 502, headers: { 'Content-Type': 'text/html' } })),
+    )
+
+    await expect(apiFetch('/api/dashboard')).rejects.toMatchObject({
+      status: 502,
+      message: '网关响应异常，请稍后重试',
+    })
+    expect(notifications).toHaveBeenCalledWith('error', '网关响应异常，请稍后重试 (502)')
+    expect(getApiErrorMessage(nginxHtml, '加载失败')).toBe('网关响应异常，请稍后重试')
   })
 })
 

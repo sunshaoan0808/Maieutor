@@ -1,0 +1,69 @@
+.viewport {
+  position: relative;
+  width: 100%;
+  height: clamp(360px, 58vh, 540px);
+  overflow: hidden;
+  background-color: var(--mx-surface);
+  background-image: radial-gradient(var(--mx-hairline) 1px, transparent 1px);
+  background-size: 20px 20px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.viewport[data-expanded='true'] {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+}
+
+.viewport[data-dragging='true'] {
+  cursor: grabbing;
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  font-family: var(--mx-font-sans);
+  overflow: visible;
+  shape-rendering: geometricPrecision;
+  text-rendering: geometricPrecision;
+}
+
+.nodeGroup {
+  cursor: default;
+}
+
+.nodeGroup[data-collapsible='true'] {
+  cursor: pointer;
+}
+
+.nodeGroup[data-collapsible='true']:hover .nodeBox {
+  filter: brightness(0.97);
+}
+
+.toggleCircle {
+  transition: transform 140ms ease;
+}
+
+.nodeGroup[data-collapsible='true']:hover .toggleCircle {
+  stroke-width: 1.8;
+}
+
+.hint {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  z-index: 2;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--mx-hairline);
+  background: var(--mx-glass-strong, var(--mx-surface));
+  backdrop-filter: var(--mx-glass-blur, blur(14px));
+  -webkit-backdrop-filter: var(--mx-glass-blur, blur(14px));
+  color: var(--mx-text-3);
+  font-size: 11px;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}

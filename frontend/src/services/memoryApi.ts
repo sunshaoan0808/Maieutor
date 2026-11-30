@@ -75,27 +75,15 @@ export async function createMemory(data: {
 
 
 export async function listMemories(): Promise<MemoryItem[]> {
-  try {
-    return await apiFetch<MemoryItem[]>('/api/memory/memories')
-  } catch {
-    return []
-  }
+  return apiFetch<MemoryItem[]>('/api/memory/memories')
 }
 
 export async function listMemoryDeclarations(id: number): Promise<MemoryDeclaration[]> {
-  try {
-    return await apiFetch<MemoryDeclaration[]>(`/api/memory/memories/${id}/declarations`)
-  } catch {
-    return []
-  }
+  return apiFetch<MemoryDeclaration[]>(`/api/memory/memories/${id}/declarations`)
 }
 
 export async function listMemoryConflicts(): Promise<MemoryConflict[]> {
-  try {
-    return await apiFetch<MemoryConflict[]>('/api/memory/conflicts')
-  } catch {
-    return []
-  }
+  return apiFetch<MemoryConflict[]>('/api/memory/conflicts')
 }
 
 export async function updateMemory(

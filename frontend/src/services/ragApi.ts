@@ -6,6 +6,7 @@ export interface RagHealth {
   rag_online: boolean
   total_chunks: number
   embedding_enabled?: boolean
+  auto_vectorize?: boolean
   fallback_active?: boolean
   last_retrieval_status?: {
     message?: string

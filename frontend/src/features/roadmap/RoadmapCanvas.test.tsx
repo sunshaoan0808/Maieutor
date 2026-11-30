@@ -104,3 +104,60 @@ it('restores an in-progress draft and previews node AI suggestion locally withou
   expect(host.textContent).toContain('让 AI 只修改这张卡片')
   expect(api.editRoadmapCanvas).not.toHaveBeenCalled()
 })
+
+it('resets aiInstruction, aiNote, and error when switching edited nodes and marks all buttons type="button"', async () => {
+  const twoNodeDraft = {
+    ...draft,
+    route: {
+      ...draft.route,
+      stages: [{
+        ...draft.route.stages[0],
+        nodes: [
+          node,
+          { ...node, key: 'node-2', title: 'Checkpoint 持久化', why: '断点续跑' },
+        ],
+      }],
+    },
+  }
+  api.getRoadmapDraft.mockResolvedValue(twoNodeDraft)
+  await render({ initialDraftId: 12 })
+  await flush()
+
+  // Every rendered button inside RoadmapCanvas has explicit type="button"
+  const buttons = [...host.querySelectorAll<HTMLButtonElement>('button')]
+  expect(buttons.length).toBeGreaterThan(0)
+  for (const btn of buttons) {
+    expect(btn.getAttribute('type')).toBe('button')
+  }
+
+  // Edit first node, enter AI instruction, and trigger AI suggestion + error
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('button[aria-label="编辑节点：Tool Calling"]')!.click()
+  })
+  const aiInput = host.querySelector<HTMLInputElement>('input[placeholder*="验收标准"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(aiInput, '改成实战测试')
+    aiInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    findButton('生成局部建议').click()
+  })
+  await flush()
+  expect(host.textContent).toContain('改进测试标准')
+
+  api.suggestRoadmapNodeEdit.mockRejectedValueOnce(new Error('模拟局部建议失败'))
+  await act(async () => {
+    findButton('生成局部建议').click()
+  })
+  await flush()
+  expect(host.textContent).toContain('模拟局部建议失败')
+
+  // Switch to editing the second node: aiInstruction, aiNote, and error must all reset
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('button[aria-label="编辑节点：Checkpoint 持久化"]')!.click()
+  })
+  const nextAiInput = host.querySelector<HTMLInputElement>('input[placeholder*="验收标准"]')!
+  expect(nextAiInput.value).toBe('')
+  expect(host.textContent).not.toContain('改进测试标准')
+  expect(host.textContent).not.toContain('模拟局部建议失败')
+})

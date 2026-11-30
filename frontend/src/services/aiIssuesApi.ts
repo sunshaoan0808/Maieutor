@@ -15,6 +15,7 @@ export interface AIIssue {
   next_retry_at: string | null
   upstream_status: number | null
   provider_name: string | null
+  model_name?: string | null
   created_at: string
   updated_at: string
 }
@@ -44,4 +45,10 @@ export async function changeAIIssue(owner: number, scope: ApiSessionScope, id: n
   } else {
     await apiFetch(`${BASE}/${id}`, { method: 'DELETE', quiet: true }, scope)
   }
+}
+
+export async function recoverAIIssue(owner: number, scope: ApiSessionScope, id: number) {
+  requireOwner(scope, owner)
+  const result = await apiFetch<{ ok: true }>(`${BASE}/${id}/recover`, { method: 'POST', quiet: true }, scope)
+  if (result?.ok !== true) throw new Error('Recover was not accepted')
 }

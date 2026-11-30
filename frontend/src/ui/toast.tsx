@@ -26,13 +26,31 @@ export interface ToastItem {
   /** ms; 0 keeps it until dismissed */
   duration: number
   open: boolean
+  dedupeKey?: string
+  updatedAt: number
 }
 
 type Listener = () => void
 
 let items: ToastItem[] = []
 const listeners = new Set<Listener>()
+const removeTimers = new Map<string, number>()
 let seq = 0
+
+function clearRemoveTimer(id: string) {
+  const timer = removeTimers.get(id)
+  if (timer !== undefined) {
+    window.clearTimeout(timer)
+    removeTimers.delete(id)
+  }
+}
+
+function pruneOrphanTimers() {
+  const alive = new Set(items.map(t => t.id))
+  for (const id of removeTimers.keys()) {
+    if (!alive.has(id)) clearRemoveTimer(id)
+  }
+}
 
 function emit() {
   for (const l of listeners) l()
@@ -48,29 +66,88 @@ function snapshot() {
 }
 
 const MAX_VISIBLE = 4
+const BURST_WINDOW_MS = 500
+
+function textFingerprint(node: ReactNode): string | null {
+  if (node == null || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node).trim().replace(/\s+/g, ' ')
+  }
+  return null
+}
+
+function dedupeKeyFor(tone: ToastTone, title: ReactNode, description: ReactNode): string | undefined {
+  const titleText = textFingerprint(title)
+  const descText = textFingerprint(description)
+  if (titleText === null || descText === null) return undefined
+  return `${tone}\u0000${titleText}\u0000${descText}`
+}
 
 function push(
   tone: ToastTone,
   title: ReactNode,
   opts: { description?: ReactNode; actions?: ToastAction[]; duration?: number; id?: string } = {},
 ): string {
-  const id = opts.id ?? `t${++seq}`
+  const now = Date.now()
   const duration = opts.duration ?? (tone === 'danger' ? 7000 : opts.actions?.length ? 9000 : 4200)
-  const existing = items.find(t => t.id === id)
-  const next: ToastItem = { id, tone, title, description: opts.description, actions: opts.actions, duration, open: true }
-  items = existing ? items.map(t => (t.id === id ? next : t)) : [...items, next].slice(-MAX_VISIBLE - 2)
+  const dedupeKey = opts.id ? undefined : dedupeKeyFor(tone, title, opts.description)
+  const existingById = opts.id ? items.find(t => t.id === opts.id) : undefined
+  const existingDup = !existingById && dedupeKey
+    ? [...items].reverse().find(t => t.open && t.dedupeKey === dedupeKey)
+    : undefined
+
+  const id = opts.id ?? (
+    existingDup && now - existingDup.updatedAt < BURST_WINDOW_MS
+      ? existingDup.id
+      : `t${++seq}`
+  )
+  const next: ToastItem = {
+    id,
+    tone,
+    title,
+    description: opts.description,
+    actions: opts.actions,
+    duration,
+    open: true,
+    dedupeKey,
+    updatedAt: now,
+  }
+
+  clearRemoveTimer(id)
+  if (existingById) {
+    items = items.map(t => (t.id === id ? next : t))
+  } else if (existingDup) {
+    // Keep only the latest copy of repeated notifications instead of stacking duplicates.
+    items = [...items.filter(t => t.dedupeKey !== dedupeKey), next].slice(-MAX_VISIBLE - 2)
+  } else {
+    items = [...items, next].slice(-MAX_VISIBLE - 2)
+  }
+  pruneOrphanTimers()
   emit()
   return id
 }
 
 function dismiss(id?: string) {
-  items = items.map(t => (id === undefined || t.id === id ? { ...t, open: false } : t))
+  const targets: string[] = []
+  items = items.map(t => {
+    if (id === undefined || t.id === id) {
+      targets.push(t.id)
+      return t.open ? { ...t, open: false } : t
+    }
+    return t
+  })
   emit()
-  // Allow the exit animation before removing.
-  window.setTimeout(() => {
-    items = items.filter(t => t.open)
-    emit()
-  }, 260)
+  // Allow each dismissed toast to finish its exit animation independently.
+  for (const targetId of targets) {
+    clearRemoveTimer(targetId)
+    const timer = window.setTimeout(() => {
+      removeTimers.delete(targetId)
+      const prevLen = items.length
+      items = items.filter(t => !(t.id === targetId && !t.open))
+      if (items.length !== prevLen) emit()
+    }, 260)
+    removeTimers.set(targetId, timer)
+  }
 }
 
 type ToastOpts = { description?: ReactNode; actions?: ToastAction[]; duration?: number; id?: string }
@@ -95,7 +172,7 @@ const ICONS: Record<ToastTone, ReactNode> = {
 export function Toaster() {
   const list = useSyncExternalStore(subscribe, snapshot, snapshot)
   return (
-    <RToast.Provider swipeDirection="right" label="通知">
+    <RToast.Provider swipeDirection="left" label="通知">
       {list.slice(-MAX_VISIBLE).map(t => (
         <RToast.Root
           key={t.id}

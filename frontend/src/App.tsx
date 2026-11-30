@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { Toaster, TooltipProvider, toast } from './ui'
+import { Spinner, Toaster, TooltipProvider, toast } from './ui'
 import { queryClient } from './app/queryClient'
 import { AppShell } from './app/shell/AppShell'
 import { useUpdateCheck } from './app/shell/globalBehaviours'
@@ -12,17 +12,18 @@ import { notesSyncAdapter } from './sync/adapters/notesSyncAdapter'
 import { goalsSyncAdapter } from './sync/adapters/goalsSyncAdapter'
 import { goalTasksSyncAdapter } from './sync/adapters/goalTasksSyncAdapter'
 import { ankiCardsSyncAdapter } from './sync/adapters/ankiCardsSyncAdapter'
-import { wrongQuestionsSyncAdapter } from './sync/adapters/wrongQuestionsSyncAdapter'
 import { useAuthStore } from './stores/authStore'
 import { usePomodoroStore } from './stores/pomodoroStore'
+import { useLocaleStore } from './i18n'
 import { syncBrowserTimeZone } from './services/browserTimeZone'
 import { PomodoroTicker } from './features/focus/PomodoroTicker'
 import { AuthGate } from './app/AuthGate'
 import { SettingsRedirect } from './app/SettingsRedirect'
+import { LoginPage } from './features/auth/LoginPage'
+import { FolioIntroHost } from './features/onboarding/FolioIntro'
 
 // Rebuilt screens (Mnemox UI kit)
 const TodayPage = lazy(() => import('./features/today/TodayPage').then(m => ({ default: m.TodayPage })))
-const LoginPage = lazy(() => import('./features/auth/LoginPage').then(m => ({ default: m.LoginPage })))
 const ResetPasswordPage = lazy(() => import('./features/auth/ResetPasswordPage').then(m => ({ default: m.ResetPasswordPage })))
 const VerifyEmailPage = lazy(() => import('./features/auth/VerifyEmailPage').then(m => ({ default: m.VerifyEmailPage })))
 const CoachPage = lazy(() => import('./features/coach/CoachPage').then(m => ({ default: m.CoachPage })))
@@ -45,6 +46,7 @@ const AgentPage = lazy(() => import('./features/agent/AgentPage').then(m => ({ d
 const KnowledgeLabPage = lazy(() => import('./features/knowledgeLab/KnowledgeLabPage').then(m => ({ default: m.KnowledgeLabPage })))
 const ConsentPage = lazy(() => import('./features/oauth/ConsentPage').then(m => ({ default: m.ConsentPage })))
 const PrivacyPage = lazy(() => import('./features/legal/PrivacyPage').then(m => ({ default: m.PrivacyPage })))
+const LandingPage = lazy(() => import('./features/landing/LandingPage').then(m => ({ default: m.LandingPage })))
 
 // Route services' notifications into the new toast system.
 setNotifySink((level, text) => {
@@ -62,7 +64,39 @@ function ScrollReset() {
   return null
 }
 
+/** Legacy /mastery deep links route cleanly into Learning Map or Knowledge Nebula, while preserving guided practice flows. */
+export function MasteryRedirect() {
+  const { search } = useLocation()
+  const sp = new URLSearchParams(search)
+  if (sp.get('practice') || sp.get('coach_attempt') || sp.get('practice_done')) return <MasteryPage />
+  const concept = sp.get('concept')
+  if (concept) return <Navigate to={`/graph?concept=${encodeURIComponent(concept)}`} replace />
+  if (sp.get('view') === 'concepts') return <Navigate to="/graph?focus=pending" replace />
+  return <Navigate to="/roadmap?tab=materials" replace />
+}
+
+function AppBootFallback() {
+  return (
+    <div
+      role="status"
+      aria-label="正在加载"
+      style={{
+        display: 'grid',
+        placeItems: 'center',
+        minHeight: '100dvh',
+        background: 'var(--mx-canvas)',
+        color: 'var(--mx-text-3)',
+      }}
+    >
+      <Spinner size={18} />
+    </div>
+  )
+}
+
 function App() {
+  // Subscribe at the root so in-place locale switches re-render every mounted
+  // route without remounting or discarding unsaved drafts.
+  useLocaleStore(st => st.locale)
   const isAuthenticated = useAuthStore(st => st.isAuthenticated)
   const userId = useAuthStore(st => st.user?.id)
   const refreshPomodoroRecords = usePomodoroStore(st => st.refreshRecordsFromBackend)
@@ -72,7 +106,7 @@ function App() {
     syncEngine.registerAdapter(goalsSyncAdapter)
     syncEngine.registerAdapter(goalTasksSyncAdapter)
     syncEngine.registerAdapter(ankiCardsSyncAdapter)
-    syncEngine.registerAdapter(wrongQuestionsSyncAdapter)
+    // wrongQuestionsSyncAdapter is intentionally omitted: WrongQuestionsPage queries the API via React Query and nothing reads db.wrongQuestions.
   }, [])
 
   useEffect(() => {
@@ -108,41 +142,45 @@ function App() {
         <BrowserRouter>
           <PomodoroTicker />
           <ScrollReset />
-          <Routes key={userId ?? 'guest'}>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/reset-password" element={<ResetPasswordPage />} />
-            <Route path="/verify-email" element={<VerifyEmailPage />} />
-            <Route path="/privacy" element={<PrivacyPage />} />
-            {/* Standalone: approving a connection must not happen inside the app chrome. */}
-            <Route path="/oauth/consent" element={<AuthGate><Suspense fallback={null}><ConsentPage /></Suspense></AuthGate>} />
-            <Route element={<AuthGate><AppShell /></AuthGate>}>
-              <Route path="/today" element={<TodayPage />} />
-              <Route path="/dashboard" element={<Navigate to="/today" replace />} />
-              <Route path="/" element={<CoachPage />} />
-              <Route path="/conversations/:conversationId" element={<CoachPage />} />
-              <Route path="/pomodoro" element={<FocusPage />} />
-              <Route path="/wrong-questions" element={<WrongQuestionsPage />} />
-              <Route path="/review" element={<ReviewPage />} />
-              <Route path="/goals" element={<GoalsPage />} />
-              <Route path="/notes" element={<NotesPage />} />
-              <Route path="/materials" element={<MaterialsPage />} />
-              <Route path="/memory" element={<MemoryPage />} />
-              <Route path="/mastery" element={<MasteryPage />} />
-              <Route path="/graph" element={<GraphPage />} />
-              <Route path="/progress" element={<ProgressPage />} />
-              <Route path="/practice/:taskId" element={<TaskPracticePage />} />
-              <Route path="/roadmap" element={<RoadmapPage />} />
-              <Route path="/profile" element={<Navigate to="/eda#profile" replace />} />
-              <Route path="/prompts" element={<SettingsRedirect section="prompts" />} />
-              <Route path="/eda" element={<ReportPage />} />
-              <Route path="/intervention" element={<Navigate to="/eda?tab=intervention" replace />} />
-              <Route path="/agent" element={<AgentPage />} />
-              <Route path="/anki" element={<CardsPage />} />
-              <Route path="/plans" element={<PlansPage />} />
-              <Route path="/knowledge-lab" element={<KnowledgeLabPage />} />
-            </Route>
-            <Route path="*" element={<Navigate to="/today" replace />} />
-          </Routes>
+          <FolioIntroHost />
+          <Suspense fallback={<AppBootFallback />}>
+            <Routes key={userId ?? 'guest'}>
+              <Route path="/welcome" element={<LandingPage />} />
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
+              <Route path="/verify-email" element={<VerifyEmailPage />} />
+              <Route path="/privacy" element={<PrivacyPage />} />
+              {/* Standalone: approving a connection must not happen inside the app chrome. */}
+              <Route path="/oauth/consent" element={<AuthGate><Suspense fallback={null}><ConsentPage /></Suspense></AuthGate>} />
+              <Route element={<AuthGate><AppShell /></AuthGate>}>
+                <Route path="/today" element={<TodayPage />} />
+                <Route path="/dashboard" element={<Navigate to="/today" replace />} />
+                <Route path="/" element={<CoachPage />} />
+                <Route path="/conversations/:conversationId" element={<CoachPage />} />
+                <Route path="/pomodoro" element={<FocusPage />} />
+                <Route path="/wrong-questions" element={<WrongQuestionsPage />} />
+                <Route path="/review" element={<ReviewPage />} />
+                <Route path="/goals" element={<GoalsPage />} />
+                <Route path="/notes" element={<NotesPage />} />
+                <Route path="/materials" element={<MaterialsPage />} />
+                <Route path="/memory" element={<MemoryPage />} />
+                <Route path="/mastery" element={<MasteryRedirect />} />
+                <Route path="/graph" element={<GraphPage />} />
+                <Route path="/progress" element={<ProgressPage />} />
+                <Route path="/practice/:taskId" element={<TaskPracticePage />} />
+                <Route path="/roadmap" element={<RoadmapPage />} />
+                <Route path="/profile" element={<Navigate to="/eda#profile" replace />} />
+                <Route path="/prompts" element={<SettingsRedirect section="prompts" />} />
+                <Route path="/eda" element={<ReportPage />} />
+                <Route path="/intervention" element={<Navigate to="/eda?tab=intervention" replace />} />
+                <Route path="/agent" element={<AgentPage />} />
+                <Route path="/anki" element={<CardsPage />} />
+                <Route path="/plans" element={<PlansPage />} />
+                <Route path="/knowledge-lab" element={<KnowledgeLabPage />} />
+              </Route>
+              <Route path="*" element={<Navigate to="/today" replace />} />
+            </Routes>
+          </Suspense>
         </BrowserRouter>
         <Toaster />
       </TooltipProvider>

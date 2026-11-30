@@ -6,10 +6,11 @@ import '@fontsource/jetbrains-mono/400.css'
 import '@fontsource/jetbrains-mono/500.css'
 import './design/tokens.css'
 import './design/base.css'
-// Compatibility styles and token aliases for shared legacy components.
-import './index.css'
+import { installSpringTokens } from './design/springs'
 import './stores/themeStore' // applies the theme attribute before first paint
 import './i18n' // applies the persisted language before first paint
+
+installSpringTokens()
 import App from './App'
 import { ErrorBoundary, recoverStaleChunk } from './app/ErrorBoundary'
 

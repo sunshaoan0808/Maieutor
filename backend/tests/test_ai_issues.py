@@ -98,7 +98,7 @@ async def test_owner_pause_dismissal_fairness_api_and_manual_success(state, api,
     assert page["retry_limit"] == 3
     assert set(issue) == {
         "id", "operation", "title", "code", "message", "action", "status", "attempts", "max_attempts",
-        "retryable", "next_retry_at", "upstream_status", "provider_name", "created_at", "updated_at",
+        "retryable", "next_retry_at", "upstream_status", "provider_name", "model_name", "created_at", "updated_at",
     }
     assert issue["status"] == "paused" and issue["attempts"] == 1 and not issue["retryable"]
     assert issue["operation"] == "conversation_digest" and issue["code"] == "api_key_missing"
@@ -227,3 +227,68 @@ async def test_real_missing_provider_bound_to_owner_and_new_chat_does_not_bypass
         await db.commit()
     assert await run_digest_job(factory, 1, 2, now=now) == "skipped"
     assert await run_digest_job(factory, 2, 2, force=True, now=now) == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_list_ai_issues_resolves_failing_model_from_route_or_provider_default(state, monkeypatch):
+    from app.models.ai_routing import AIRoutingSetting
+    from app.models.ai_settings import AIProviderSetting
+    from app.services.ai_issue_service import list_ai_issues
+
+    factory, now, _ = state
+
+    async def fail_timeout(*args, **kwargs):
+        kwargs["on_provider"]("relay")
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(DIGEST, fail_timeout)
+    async with factory() as db:
+        db.add(AIProviderSetting(
+            user_id=1, provider_name="relay", display_name="Relay",
+            api_protocol="chat_completions", api_key="enc", base_url="https://relay.example/v1",
+            model="gpt-5", enabled=True, is_active=True,
+        ))
+        await db.commit()
+
+    assert await run_digest_job(factory, 1, 1, force=True, now=now) == "failed"
+    async with factory() as db:
+        listed = await list_ai_issues(db, 1)
+        assert listed["items"][0]["provider_name"] == "relay"
+        assert listed["items"][0]["model_name"] == "gpt-5"
+
+        db.add(AIRoutingSetting(
+            user_id=1, scenario="conversation_digest", provider_name="relay", model="gemini-2.5-pro",
+        ))
+        await db.commit()
+        listed_routed = await list_ai_issues(db, 1)
+        assert listed_routed["items"][0]["model_name"] == "gemini-2.5-pro"
+
+
+@pytest.mark.asyncio
+async def test_recover_issue_clears_alert_and_requeues_silently(state, monkeypatch):
+    from app.services.ai_issue_service import list_ai_issues, recover_issue_after_check
+
+    factory, now, _ = state
+
+    async def fail_timeout(*args, **kwargs):
+        kwargs["on_provider"]("openai")
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(DIGEST, fail_timeout)
+    assert await run_digest_job(factory, 1, 1, force=True, now=now) == "failed"
+    async with factory() as db:
+        issue = (await list_ai_issues(db, 1))["items"][0]
+        assert await recover_issue_after_check(db, 1, issue["id"]) is True
+        await db.commit()
+        assert (await list_ai_issues(db, 1))["items"] == []
+        row = await db.get(AIIssue, issue["id"])
+        assert row is not None and row.status == "retrying" and row.attempts == 0 and row.code is None
+
+    async def succeed(*args, **kwargs):
+        return {"status": "digested"}
+
+    monkeypatch.setattr(DIGEST, succeed)
+    assert await run_digest_job(factory, 1, 1, force=True, now=now + timedelta(minutes=1)) == "digested"
+    async with factory() as db:
+        row = await db.get(AIIssue, issue["id"])
+        assert row is not None and row.status == "resolved"

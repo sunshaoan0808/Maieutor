@@ -53,6 +53,12 @@ class LowMotivationSkill(CoachSkill):
             body = "状态低的时候，把目标降到10分钟：打开番茄钟，只做一个能开始的动作。"
             signals = ["无明确今日任务"]
 
+        persona_quote = ctx.snapshot.get("persona_quote") if isinstance(ctx.snapshot, dict) else None
+        if isinstance(persona_quote, dict) and str(persona_quote.get("content") or "").strip():
+            q_text = trim_text(persona_quote.get("content"), 90)
+            body = f"「{q_text}」\n{body}"
+            signals.append("角色语录支持")
+
         body, used_quote = render_note_quote(ctx, body, signals)
         explainability = explain_with_context(ctx, "你表达了低动力或难以开始，Coach 只给一个小动作。", signals)
         if used_quote:

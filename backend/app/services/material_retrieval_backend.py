@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import math
 import re
 import sys
@@ -16,7 +17,7 @@ from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.rag_service import RAGService, get_rag_service, load_rag_settings
@@ -24,6 +25,33 @@ from app.config import settings
 from app.models.chat import ChatProject, ChatProjectMaterial
 from app.models.material import Material, material_content_digest
 from app.models.retrieval import RetrievalProjection, RetrievalProjectionChunk
+from app.services.text_chunker import split_text_into_chunks
+
+logger = logging.getLogger(__name__)
+
+DB_PREFILTER_MIN_CHUNKS = 300
+DB_PREFILTER_MAX_CANDIDATES = 240
+
+_CJK_TOKEN_RE = re.compile(r"^[\u4e00-\u9fff]+$")
+_LATIN_STOPWORDS = frozenset({
+    "a", "an", "and", "any", "are", "as", "at", "be", "been", "being", "but",
+    "by", "can", "could", "did", "do", "does", "for", "from", "had", "has",
+    "have", "he", "her", "him", "his", "how", "if", "in", "into", "is", "it",
+    "its", "just", "may", "me", "might", "more", "most", "my", "no", "not",
+    "of", "on", "only", "or", "other", "our", "out", "over", "she", "should",
+    "so", "some", "such", "than", "that", "the", "their", "them", "then",
+    "there", "these", "they", "this", "those", "to", "too", "up", "us",
+    "very", "was", "we", "were", "what", "when", "where", "which", "who",
+    "whom", "why", "will", "with", "would", "you", "your",
+})
+_CJK_STOPWORDS = frozenset({
+    "什么", "怎么", "如何", "为什么", "哪些", "哪个", "请问", "一下", "可以",
+    "是否", "关于", "这份", "资料", "内容", "主要", "以及", "或者", "但是",
+    "因为", "所以", "如果", "这个", "那个", "这些", "那些", "我们", "你们",
+    "他们", "进行", "使用", "通过", "根据", "属于", "需要", "应该", "不能",
+    "没有", "不是", "就是",
+})
+_CJK_PARTICLE_CHARS = frozenset("的了是在和与吗呢啊把被让给从对为以中上下请我你他这那么什")
 
 
 @dataclass(frozen=True)
@@ -281,29 +309,147 @@ def _tokenize(text: str) -> List[str]:
     return expanded
 
 
+def _escape_like_term(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _select_spread_terms(items: Sequence[str], limit: int) -> List[str]:
+    if limit <= 0 or not items:
+        return []
+    if len(items) <= limit:
+        return list(items)
+    if limit == 1:
+        return [items[0]]
+    # Spread indices across the sequence so long CJK queries retain terms from
+    # both the start and the end of the query instead of truncating the tail.
+    selected: List[str] = []
+    seen: set[str] = set()
+    span = len(items) - 1
+    for slot in range(limit):
+        idx = round(slot * span / (limit - 1))
+        term = items[idx]
+        if term not in seen:
+            seen.add(term)
+            selected.append(term)
+    if len(selected) < limit:
+        for term in items:
+            if term not in seen:
+                seen.add(term)
+                selected.append(term)
+                if len(selected) >= limit:
+                    break
+    return selected
+
+
+def _prefilter_terms(
+    query: str,
+    query_tokens: Sequence[str],
+    *,
+    max_terms: int = 8,
+) -> List[str]:
+    """Select up to ``max_terms`` selective terms for DB-side ILIKE pre-filtering."""
+    del query
+    if max_terms <= 0:
+        return []
+
+    unique_tokens: List[str] = []
+    seen: set[str] = set()
+    for raw in query_tokens:
+        token = (raw or "").strip().lower()
+        if token and token not in seen:
+            seen.add(token)
+            unique_tokens.append(token)
+    if not unique_tokens:
+        return []
+
+    latin_selective: List[tuple[int, int, str]] = []
+    cjk_phrases: List[tuple[int, int, str]] = []
+    cjk_clean_bigrams: List[str] = []
+    cjk_other_bigrams: List[str] = []
+
+    for index, token in enumerate(unique_tokens):
+        if _CJK_TOKEN_RE.fullmatch(token):
+            if len(token) < 2 or token in _CJK_STOPWORDS:
+                continue
+            has_particle = any(ch in _CJK_PARTICLE_CHARS for ch in token)
+            if len(token) == 2:
+                if has_particle:
+                    cjk_other_bigrams.append(token)
+                else:
+                    cjk_clean_bigrams.append(token)
+            elif len(token) <= 4 and not has_particle:
+                cjk_phrases.append((-len(token), index, token))
+        else:
+            if len(token) >= 2 and token not in _LATIN_STOPWORDS:
+                latin_selective.append((-len(token), index, token))
+
+    latin_selective.sort()
+    cjk_phrases.sort()
+    latin_terms = [token for _, _, token in latin_selective]
+    cjk_terms = [token for _, _, token in cjk_phrases]
+
+    picked: List[str] = []
+    picked_set: set[str] = set()
+
+    def _add(term: str) -> None:
+        if term not in picked_set and len(picked) < max_terms:
+            picked_set.add(term)
+            picked.append(term)
+
+    if latin_terms and (cjk_terms or cjk_clean_bigrams or cjk_other_bigrams):
+        # Bilingual query: allocate slots to both Latin and CJK terms.
+        cjk_pool = cjk_terms + _select_spread_terms(cjk_clean_bigrams, max_terms)
+        if not cjk_pool:
+            cjk_pool = _select_spread_terms(cjk_other_bigrams, max_terms)
+        latin_quota = min(len(latin_terms), max(1, (max_terms + 1) // 2))
+        cjk_quota = min(len(cjk_pool), max_terms - latin_quota)
+        latin_quota = min(len(latin_terms), max_terms - cjk_quota)
+        for term in latin_terms[:latin_quota]:
+            _add(term)
+        for term in cjk_pool[:cjk_quota]:
+            _add(term)
+        for term in latin_terms[latin_quota:]:
+            _add(term)
+        for term in cjk_pool[cjk_quota:]:
+            _add(term)
+    elif latin_terms:
+        for term in latin_terms[:max_terms]:
+            _add(term)
+    else:
+        for term in cjk_terms[:max_terms]:
+            _add(term)
+        remaining = max_terms - len(picked)
+        if remaining > 0:
+            for term in _select_spread_terms(cjk_clean_bigrams, remaining):
+                _add(term)
+        remaining = max_terms - len(picked)
+        if remaining > 0 and not picked:
+            for term in _select_spread_terms(cjk_other_bigrams, remaining):
+                _add(term)
+
+    if picked:
+        return picked[:max_terms]
+
+    # Fall back to all tokens (preferring longer ones) if everything was filtered out.
+    fallback = sorted(
+        enumerate(unique_tokens),
+        key=lambda item: (-len(item[1]), item[0]),
+    )
+    return [token for _, token in fallback[:max_terms]]
+
+
 def _chunk_material_text(content: str) -> List[str]:
-    """Use the same SentenceSplitter settings as Chroma indexing when possible."""
+    """Use the same Markdown/sentence-aware chunking settings as Chroma indexing."""
     if not content:
         return []
     cfg = load_rag_settings()
     chunk_size = int(cfg.get("chunk_size") or settings.RAG_CHUNK_SIZE)
     chunk_overlap = int(cfg.get("chunk_overlap") or settings.RAG_CHUNK_OVERLAP)
-    try:
-        from llama_index.core import Document
-        from llama_index.core.node_parser import SentenceSplitter
-
-        splitter = SentenceSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-        nodes = splitter.get_nodes_from_documents([Document(text=content)])
-        return [node.get_content() for node in nodes if node.get_content().strip()]
-    except Exception:
-        size = max(256, chunk_size * 2)
-        overlap = min(max(0, chunk_overlap * 2), size // 2)
-        step = max(1, size - overlap)
-        return [
-            content[start:start + size]
-            for start in range(0, len(content), step)
-            if content[start:start + size].strip()
-        ]
+    return split_text_into_chunks(
+        content,
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+    )
 
 
 async def _settle_projection_currency(
@@ -399,6 +545,52 @@ class KeywordMaterialRetrievalBackend:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
+    async def _prefilter_chunk_ids(
+        self,
+        user_id: int,
+        material_ids: Sequence[int],
+        terms: Sequence[str],
+        *,
+        limit: int,
+    ) -> List[int]:
+        if not material_ids or not terms or limit <= 0:
+            return []
+        predicates = [
+            RetrievalProjectionChunk.text.ilike(
+                f"%{_escape_like_term(term)}%",
+                escape="\\",
+            )
+            for term in terms
+            if term
+        ]
+        if not predicates:
+            return []
+        result = await self.db.execute(
+            select(RetrievalProjectionChunk.id)
+            .join(
+                RetrievalProjection,
+                RetrievalProjection.id == RetrievalProjectionChunk.projection_id,
+            )
+            .where(
+                RetrievalProjectionChunk.user_id == int(user_id),
+                RetrievalProjectionChunk.source_type == "material",
+                RetrievalProjectionChunk.source_id.in_(list(material_ids)),
+                RetrievalProjection.user_id == int(user_id),
+                RetrievalProjection.source_id == RetrievalProjectionChunk.source_id,
+                RetrievalProjection.source_version == RetrievalProjectionChunk.source_version,
+                RetrievalProjection.status.in_(("indexing", "ready", "degraded", "failed")),
+                RetrievalProjection.last_operation != "forget",
+                or_(*predicates),
+            )
+            .order_by(
+                RetrievalProjectionChunk.source_id,
+                RetrievalProjectionChunk.chunk_index,
+                RetrievalProjectionChunk.id,
+            )
+            .limit(int(limit))
+        )
+        return [int(row[0]) for row in result.all()]
+
     async def _chunk_texts(self, user_id: int, chunk_ids: Sequence[int]) -> Dict[int, str]:
         texts: Dict[int, str] = {}
         ids = list(chunk_ids)
@@ -475,6 +667,33 @@ class KeywordMaterialRetrievalBackend:
             {material_id: head.content_hash for material_id, head in heads.items()},
             projected_digests,
         )
+
+        total_persisted = sum(len(persisted_chunks.get(mid, [])) for mid in current)
+        if total_persisted > DB_PREFILTER_MIN_CHUNKS:
+            prefilter_terms = _prefilter_terms(query, query_tokens)
+            if prefilter_terms:
+                try:
+                    allowed_chunk_ids = await self._prefilter_chunk_ids(
+                        scope.user_id,
+                        sorted(current),
+                        prefilter_terms,
+                        limit=max(int(top_k) * 30, DB_PREFILTER_MAX_CANDIDATES),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "DB-side chunk prefilter failed; falling back to full scan: %s",
+                        exc,
+                    )
+                    allowed_chunk_ids = []
+                if allowed_chunk_ids:
+                    allowed_set = set(allowed_chunk_ids)
+                    for mid in current:
+                        if mid in persisted_chunks:
+                            persisted_chunks[mid] = [
+                                item
+                                for item in persisted_chunks[mid]
+                                if item[0] in allowed_set
+                            ]
 
         # (material_id, chunk_index, chunk_id or None, text or None, stats)
         docs: List[tuple[int, int, Optional[int], Optional[str], ChunkTokenStats]] = []

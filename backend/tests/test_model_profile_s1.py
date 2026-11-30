@@ -25,7 +25,16 @@ def test_precedence_and_url_is_hashed():
 def test_known_model_families():
     assert resolve_profile('', 'claude-sonnet-4-5-20250929').max_output == 64_000
     assert resolve_profile('', 'claude-sonnet-5').context_window == 1_000_000
-    assert resolve_profile('', 'gpt-5').context_window == 400_000
+    assert resolve_profile('', 'gpt-5').context_window == 500_000
+    assert resolve_profile('', 'gpt-5').max_output == 128_000
+    assert resolve_profile('', 'gpt-4o').context_window == 500_000
+    assert resolve_profile('', 'gpt-4o').max_output == 128_000
+    assert resolve_profile('', 'gpt-4.1-mini').context_window == 500_000
+    assert resolve_profile('', 'gpt-4.1-mini').max_output == 128_000
+    assert resolve_profile('', 'gemini-2.5-pro').context_window == 1_048_576
+    assert resolve_profile('', 'gemini-2.5-pro').max_output == 65_536
+    assert resolve_profile('', 'deepseek-v4.1-flash').context_window == 1_048_576
+    assert resolve_profile('', 'deepseek-v4.1-flash').max_output == 393_216
 
 
 def test_unknown_model_user_can_expand_to_two_million():
@@ -35,16 +44,28 @@ def test_unknown_model_user_can_expand_to_two_million():
     assert compute_budget(profile).output_limit == 1_000_000
 
 
-def test_user_cannot_inflate_known_model_hard_limit():
+def test_user_cannot_inflate_observed_vendor_or_learned_hard_limit():
     profile = resolve_profile('https://relay.example', 'claude-sonnet-4-5',
+                              learned={'context_window': 200_000, 'max_output': 64_000},
                               user={'context_window': 2_000_000, 'max_output': 1_000_000})
     budget = compute_budget(profile)
     assert budget.effective_context == 200_000
     assert budget.output_limit == 64_000
 
 
-def test_default_uses_258k_even_for_large_context_model():
-    assert compute_budget(resolve_profile('', 'claude-sonnet-5')).effective_context == 258_000
+def test_catalog_default_applies_to_budget_and_allows_explicit_user_override():
+    gpt_budget = compute_budget(resolve_profile('', 'gpt-5'))
+    assert gpt_budget.effective_context == 500_000
+    assert gpt_budget.output_limit == 128_000
+    gemini_budget = compute_budget(resolve_profile('', 'gemini-2.5-pro'))
+    assert gemini_budget.effective_context == 1_048_576
+    assert gemini_budget.output_limit == 65_536
+    deepseek_budget = compute_budget(resolve_profile('', 'deepseek-v4-pro'))
+    assert deepseek_budget.effective_context == 1_048_576
+    assert deepseek_budget.output_limit == 393_216
+    custom_gpt = compute_budget(resolve_profile('', 'gpt-4.1', user={'context_window': 1_000_000, 'max_output': 65_536}))
+    assert custom_gpt.effective_context == 1_000_000
+    assert custom_gpt.output_limit == 65_536
 
 
 def test_2026_claude_55_family_catalog():

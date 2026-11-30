@@ -1,7 +1,7 @@
 import { db as activeDb, type ModuleName, type QueuedOperation, type SyncMeta } from '../../db/studyDb'
 import { scopedApiFetch } from '../../services/apiClient'
 import type { ModuleSyncAdapter } from '../SyncEngine'
-import { serverMeta, serverVersion, type ServerEntity } from '../syncProtocol'
+import { getSyncCapabilities, serverMeta, serverVersion, type ServerEntity } from '../syncProtocol'
 
 type ScopedFetch = ReturnType<typeof scopedApiFetch>
 interface Config {
@@ -21,13 +21,7 @@ export function pick(source: Record<string, unknown>, keys: string[]): Record<st
 }
 
 async function requireProtocol(fetch: ScopedFetch) {
-  let capabilities: { protocol_version: number }
-  try {
-    capabilities = await fetch('/api/sync/capabilities')
-  } catch (error) {
-    if ((error as { status?: number }).status !== 404) throw error
-    capabilities = { protocol_version: 0 }
-  }
+  const capabilities = await getSyncCapabilities(fetch)
   if (capabilities.protocol_version !== 1) {
     throw Object.assign(new Error('服务器不支持安全同步协议，请先升级服务器'), { status: 426 })
   }

@@ -8,7 +8,6 @@ failed step is NOT reported as successfully deleted.
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import logging
 import os
 import re
@@ -27,11 +26,11 @@ from app.models.account import AccountEvent, InviteCode
 from app.models.material import Material
 from app.models.user import User
 from app.services.account_data_graph import (
-    OwnershipError, audit_ownership, audit_schema, classification_map,
+    NOTE_LINK_PARENT_TABLES, OwnershipError, audit_ownership, audit_schema, classification_map,
     owner_predicate, ownership_counts,
 )
 from app.services.account_deletion_journal import (
-    DeletionJournalError, account_identity, append_stage, read_latest,
+    DeletionJournalError, account_identity, append_stage, lock_fd, read_latest, unlock_fd,
 )
 from app.services.account_projection_cleanup import (
     clear_user_projections, verify_user_projections_empty,
@@ -75,12 +74,14 @@ async def _per_user_lock(user_id: int):
     path = folder / f"{int(user_id)}.lock"
     if path.is_symlink():
         raise DeletionJournalError("deletion lock path is a symlink")
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        await asyncio.to_thread(fcntl.flock, fd, fcntl.LOCK_EX)
-        yield
+        await asyncio.to_thread(lock_fd, fd)
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(unlock_fd, fd)
     finally:
-        await asyncio.to_thread(fcntl.flock, fd, fcntl.LOCK_UN)
         os.close(fd)
 
 
@@ -132,11 +133,24 @@ async def _collect_material_paths(db, user_id: int) -> list[str]:
         Material.user_id == user_id, Material.file_path.is_not(None)
     ))).all()
     owned = {_material_relpath(value) for value in raw_paths if value}
+    material_ids = (await db.scalars(select(Material.id).where(Material.user_id == user_id))).all()
+    # Store directories in the existing journal's relative file_paths allowlist.
+    # No new journal fields, absolute paths, or traversal components are needed.
+    for material_id in material_ids:
+        relative = f"material_assets/{int(material_id)}"
+        folder = _verified_material_path(relative)
+        if folder.exists():
+            for member in folder.rglob("*"):
+                if member.is_symlink():
+                    raise OwnershipError("linked material asset")
+        owned.add(relative)
     other_rows = await db.stream(select(Material.file_path).where(
         Material.user_id != user_id, Material.file_path.is_not(None)))
     async for value in other_rows.scalars():
-        if value and _material_relpath(value) in owned:
-            raise OwnershipError("material source file shared with another account")
+        if value:
+            relative = _material_relpath(value)
+            if any(relative == item or relative.startswith(item + "/") for item in owned):
+                raise OwnershipError("material source file shared with another account")
     return sorted(owned)
 
 
@@ -144,10 +158,7 @@ async def _check_reverse_soft_links(db, user_id: int) -> None:
     """Prevent leaving another account's polymorphic link dangling."""
     note_links = Base.metadata.tables["note_links"]
     notes = Base.metadata.tables["notes"]
-    for link_type, parent_name in {
-        "task": "tasks", "session": "study_sessions",
-        "material": "materials", "chapter": "chapters",
-    }.items():
+    for link_type, parent_name in NOTE_LINK_PARENT_TABLES.items():
         parent = Base.metadata.tables[parent_name]
         cross = int(await db.scalar(select(func.count()).select_from(note_links).where(
             note_links.c.link_type == link_type,
@@ -322,8 +333,13 @@ async def _assert_no_other_material_uses(db, item) -> None:
             Material.file_path.is_not(None)
         ))
         async for path in others.scalars():
-            if path and _material_relpath(path) == relpath:
+            if path and (_material_relpath(path) == relpath or
+                         _material_relpath(path).startswith(relpath + "/")):
                 raise OwnershipError("material still referenced after SQL cleanup")
+        parts = Path(relpath).parts
+        if len(parts) == 2 and parts[0] == "material_assets" and parts[1].isdigit():
+            if await db.scalar(select(Material.id).where(Material.id == int(parts[1]))):
+                raise OwnershipError("material assets still owned after SQL cleanup")
 
 
 async def _delete_files(item, *, factory) -> None:
@@ -332,7 +348,11 @@ async def _delete_files(item, *, factory) -> None:
         await db.rollback()
     for relative in item.get("file_paths", []):
         path = _verified_material_path(relative)
-        path.unlink(missing_ok=True)
+        parts = Path(relative).parts
+        if len(parts) == 2 and parts[0] == "material_assets" and parts[1].isdigit():
+            _delete_user_directory(path, int(parts[1]))
+        else:
+            path.unlink(missing_ok=True)
         if path.exists():
             raise OwnershipError("material deletion not verified")
     uid = int(item["user_id"])

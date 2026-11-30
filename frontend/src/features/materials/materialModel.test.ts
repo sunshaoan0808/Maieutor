@@ -68,6 +68,20 @@ describe('outlineOf', () => {
   it('is empty for missing content', () => {
     expect(outlineOf(null)).toEqual([])
   })
+  it('records exact character offsets and keeps headingIndex strictly aligned with markdown headings', () => {
+    const text = '# 标题\r\n第一章 概览\r\n正文\r\n## 小节一\r\n第二章 深入\r\n### 子节'
+    const items = outlineOf(text)
+    expect(items.map(o => ({ text: o.text, headingIndex: o.headingIndex }))).toEqual([
+      { text: '标题', headingIndex: 0 },
+      { text: '第一章 概览', headingIndex: null },
+      { text: '小节一', headingIndex: 1 },
+      { text: '第二章 深入', headingIndex: null },
+      { text: '子节', headingIndex: 2 },
+    ])
+    for (const item of items) {
+      expect(text.slice(item.offset)).toMatch(new RegExp(`^(?:#{1,4}\\s+)?${item.text.split(' ')[0]}`))
+    }
+  })
 })
 
 describe('length helpers', () => {

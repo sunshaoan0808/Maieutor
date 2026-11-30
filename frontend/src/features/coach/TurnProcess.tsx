@@ -1,9 +1,33 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Clock3, History, LoaderCircle, RotateCcw } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Clock3, History, LoaderCircle, RotateCcw, Sparkles } from 'lucide-react'
 import { continueExecutionFromCheckpoint, getExecutionEventJournal, getExecutionSnapshot, type ExecutionSnapshot, type ExecutionEventJournal, type ToolProcessEntry, type ChatMessage } from '../../services/chatApi'
 import type { ExecutionRunState } from './executionRun'
 import { useLocaleStore } from '../../i18n'
 import s from './executionTimeline.module.css'
+
+export function ThinkingStep({ text, active = false }: { text: string; active?: boolean }) {
+  const [expanded, setExpanded] = useState(false)
+  const en = useLocaleStore(value => value.locale) === 'en-US'
+  const clean = text.trim()
+  if (!clean) return null
+  const preview = clean.replace(/\s+/g, ' ')
+  return (
+    <div className={s.thinkingBlock} data-active={active || undefined}>
+      <button
+        type="button"
+        className={s.thinkingToggle}
+        aria-expanded={expanded}
+        onClick={() => setExpanded(v => !v)}
+      >
+        {active ? <LoaderCircle className={s.spinner} size={13} aria-hidden /> : <Sparkles size={13} aria-hidden />}
+        <span className={s.thinkingLabel}>{en ? 'Thinking' : '思考'}</span>
+        {!expanded && <span className={s.thinkingPreview}>{preview}</span>}
+        {expanded ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
+      </button>
+      {expanded && <div className={s.thinkingBody}>{clean}</div>}
+    </div>
+  )
+}
 
 const toolNamesEn: Record<string, string> = {
   search_notes: 'Notes', search_materials: 'Materials', read_material: 'Material text',
@@ -17,7 +41,7 @@ const toolNamesEn: Record<string, string> = {
   web_search: 'Web search', create_note: 'Note draft',
   create_goal_tasks: 'Goal draft', propose_study_plan: 'Study plan draft',
   add_daily_plan_items: 'Plan draft', create_review_cards: 'Review cards',
-  add_wrong_question: 'Mistake draft',
+  add_wrong_question: 'Mistake draft', user_steer: 'Live steer',
 }
 
 const stops: Record<string, [string, string]> = {
@@ -34,7 +58,7 @@ function stepOutcome(step: ToolProcessEntry, en: boolean) {
 }
 
 export function TurnProcess({
-  steps, stopReason, active = false, execution, status, runId, conversationId, onResumed,
+  steps, stopReason, active = false, execution, status, runId, conversationId, onResumed, compact = false,
 }: {
   steps: ToolProcessEntry[]
   stopReason?: string
@@ -44,8 +68,10 @@ export function TurnProcess({
   runId?: string
   conversationId?: number | null
   onResumed?: () => void | Promise<void>
+  compact?: boolean
 }) {
   const [expanded, setExpanded] = useState(active)
+  const [userToggled, setUserToggled] = useState(false)
   const [snapshot, setSnapshot] = useState<ExecutionSnapshot | null>(null)
   const [recovering, setRecovering] = useState(false)
   const [recoverError, setRecoverError] = useState('')
@@ -66,22 +92,33 @@ export function TurnProcess({
     setResumeConsent(false)
     setResumeText('')
     setResumed(false)
+    setUserToggled(false)
   }, [runId, conversationId])
 
   const displaySteps = snapshot?.steps?.length ? snapshot.steps : steps
-  const runStatus = active ? execution?.status ?? 'running'
+  const failed = displaySteps.filter(step => step.status === 'error' || step.status === 'failed').length
+  const inProgress = displaySteps.filter(step => !step.status || ['running', 'started', 'interrupted'].includes(step.status)).length
+  const done = displaySteps.length - failed - inProgress
+  const stepsAllSettled = displaySteps.length > 0 && inProgress === 0
+  const runStatus = active
+    ? (stepsAllSettled ? (failed > 0 ? 'failed' : 'completed') : (execution?.status ?? 'running'))
     : execution?.status === 'failed' ? 'failed'
       : snapshot?.status === 'streaming' ? 'interrupted'
         : snapshot?.status ?? (status === 'interrupted' || status === 'streaming' ? 'interrupted' : 'completed')
+
+  // Auto-collapse once all tool steps in this block finish (unless the user manually toggled).
+  useEffect(() => {
+    if (userToggled) return
+    if (active && !stepsAllSettled) setExpanded(true)
+    else if (stepsAllSettled && compact) setExpanded(false)
+  }, [active, compact, stepsAllSettled, userToggled])
+
   const hasProgress = displaySteps.length > 0 || !!stopReason || !!execution?.needsConfirmation
   if (!hasProgress && !active) return null
   if (!hasProgress && active && execution?.phase !== 'tool_execution') return null
 
-  const failed = displaySteps.filter(step => step.status === 'error' || step.status === 'failed').length
-  const inProgress = displaySteps.filter(step => !step.status || ['running', 'started', 'interrupted'].includes(step.status)).length
-  const done = displaySteps.length - failed - inProgress
   const isIncomplete = runStatus === 'interrupted' || runStatus === 'failed'
-  const canRecover = isIncomplete && !!runId && !!conversationId
+  const canRecover = !active && isIncomplete && !!runId && !!conversationId
   const liveStep = [...displaySteps].reverse().find(step =>
     !step.status || step.status === 'running' || step.status === 'started')
   const liveName = liveStep ? (en ? toolNamesEn[liveStep.tool] || liveStep.tool : liveStep.label || liveStep.tool) : ''
@@ -146,8 +183,8 @@ export function TurnProcess({
       : runStatus === 'interrupted' ? '执行已中断' : 'Agent 执行记录'
 
   return (
-    <section className={s.timeline} aria-label={en ? 'Agent execution timeline' : 'Agent 执行时间线'}>
-      <button type="button" className={s.toggle} aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>
+    <section className={s.timeline} data-compact={compact || undefined} aria-label={en ? 'Agent execution timeline' : 'Agent 执行时间线'}>
+      <button type="button" className={s.toggle} aria-expanded={expanded} onClick={() => { setUserToggled(true); setExpanded(v => !v) }}>
         {expanded ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />}
         <span className={s.heading}>{heading}</span>
         <span className={s.count}>{en ? `${done}/${displaySteps.length} steps` : `${done}/${displaySteps.length} 步完成`}</span>
@@ -155,13 +192,13 @@ export function TurnProcess({
           : failed || isIncomplete ? <CircleAlert size={14} aria-hidden />
             : <CheckCircle2 size={14} aria-hidden />}
       </button>
-      {(runStatus === 'running' || isIncomplete) && (
+      {(runStatus === 'running' || (!active && isIncomplete)) && (
         <p className={s.status} role="status">
           {runStatus === 'running'
             ? liveStep
               ? en ? `${searching ? 'Searching' : 'Running'} ${liveName}`
                 : `${searching ? '正在查询' : '正在执行'}：${liveName}`
-              : en ? 'Waiting for real tool events' : '等待真实工具事件'
+              : en ? 'Preparing tool call…' : '正在准备调用工具…'
             : en ? 'The response did not finish. Refreshing history does not rerun tools.'
               : '本次回复未正常完成。查看历史不会重新调用工具。'}
         </p>
@@ -186,11 +223,34 @@ export function TurnProcess({
                   </div>
                   {step.preview && <p className={s.context}>{step.preview}</p>}
                   {step.summary && <p className={s.context}>{step.summary}</p>}
-                  {step.sources?.filter(source => /^https?:\/\//i.test(source.url || '')).map(source => (
-                    <a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer" className={s.source}>
-                      {source.title || (en ? 'Source' : '来源')}
-                    </a>
-                  ))}
+                  {step.sources?.filter(source => /^https?:\/\//i.test(source.url || '')).map(source => {
+                    const meta = [source.source_domain?.trim(), source.source_provider?.trim()].filter(Boolean).join(' · ')
+                    return (
+                      <a
+                        key={source.url}
+                        href={source.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={s.source}
+                        title={source.snippet || source.title || source.url}
+                      >
+                        {source.title || (en ? 'Source' : '来源')}
+                        {meta && (
+                          <span
+                            style={{
+                              marginLeft: 5,
+                              fontSize: '0.88em',
+                              opacity: 0.72,
+                              textDecoration: 'none',
+                              display: 'inline-block',
+                            }}
+                          >
+                            ({meta})
+                          </span>
+                        )}
+                      </a>
+                    )
+                  })}
                 </div>
               </li>
             )

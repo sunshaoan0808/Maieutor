@@ -15,6 +15,21 @@ DEFAULT_CONTEXT_WINDOW = 258_000
 DEFAULT_MAX_OUTPUT = 128_000
 
 
+def model_supports_images(model: str) -> bool:
+    """Shared conservative fallback; explicit capability metadata takes priority."""
+    name = (model or '').lower().rsplit('/', 1)[-1]
+    return (name.startswith(('gpt-4o', 'gpt-4.1', 'gpt-4-turbo', 'gpt-4-vision', 'gpt-4v',
+                             'gpt-5', 'o3', 'o4', 'gemini-', 'claude-3',
+                             'claude-sonnet-', 'claude-opus-', 'claude-haiku-'))
+            and not name.startswith('o3-mini')) or (
+        'qwen' in name and ('vl' in name or 'vision' in name)
+    )
+
+
+def images_enabled(profile: ModelProfile) -> bool:
+    return profile.supports_images if profile.supports_images is not None else model_supports_images(profile.model)
+
+
 @dataclass(frozen=True)
 class ModelProfile:
     model: str
@@ -29,6 +44,8 @@ class ModelProfile:
     sources: dict[str, str] = field(default_factory=dict)
     model_window: int | None = None
     model_output: int | None = None
+    observed_window: int | None = None
+    observed_output: int | None = None
 
 
 @dataclass(frozen=True)
@@ -51,19 +68,25 @@ def resolve_profile(
         'max_output': catalog.max_output if catalog else DEFAULT_MAX_OUTPUT,
         'thinking': catalog.thinking if catalog else None,
         'prompt_cache': catalog.prompt_cache if catalog else 'auto',
+        'supports_images': model_supports_images(model),
     }
     sources: dict[str, str] = {key: ('catalog' if catalog else 'default') for key in default}
     vendor_window = (vendor or {}).get('context_window')
     learned_window = (learned or {}).get('context_window')
     vendor_output = (vendor or {}).get('max_output')
     learned_output = (learned or {}).get('max_output')
-    # A user setting controls their requested budget, never enlarges a known
-    # hard model limit supplied by the vendor or learned from a 400 response.
-    hard_window = learned_window or vendor_window or (catalog.context_window if catalog else None)
-    hard_output = learned_output or vendor_output or (catalog.max_output if catalog else None)
+    # Observed vendor metadata or learned HTTP 400 limits are hard server caps.
+    # Catalog entries serve as official defaults that users may explicitly override.
+    observed_window = learned_window or vendor_window
+    observed_output = learned_output or vendor_output
+    hard_window = observed_window or (catalog.context_window if catalog else None)
+    hard_output = observed_output or (catalog.max_output if catalog else None)
     for source_name, supplied in (('vendor', vendor), ('learned', learned), ('user', user)):
         for key, value in (supplied or {}).items():
-            if key not in ModelProfile.__dataclass_fields__ or key in ('model', 'base_url_hash', 'sources', 'model_window', 'model_output') or value is None:
+            if key not in ModelProfile.__dataclass_fields__ or key in (
+                'model', 'base_url_hash', 'sources',
+                'model_window', 'model_output', 'observed_window', 'observed_output',
+            ) or value is None:
                 continue
             if key in ('context_window', 'max_output') and (not isinstance(value, int) or isinstance(value, bool) or value <= 0):
                 raise ValueError(f'Invalid {key}: expected positive integer')
@@ -71,33 +94,43 @@ def resolve_profile(
             sources[key] = source_name
     identity = hashlib.sha256(base_url.strip().lower().rstrip('/').encode('utf-8')).hexdigest()
     return ModelProfile(model=model, base_url_hash=identity, sources=sources,
-                        model_window=hard_window, model_output=hard_output, **default)
+                        model_window=hard_window, model_output=hard_output,
+                        observed_window=observed_window, observed_output=observed_output, **default)
 
 
 def compute_budget(profile: ModelProfile, *, configured_context: int | None = None,
                    configured_output: int | None = None, input_tokens: int = 0,
                    tool_tokens: int = 0) -> ContextBudget:
+    """Output <= context - prompt - tools - guard (tools charged exactly once).
+
+    input_tokens excludes declarations; safety_margin is only the 2% guard.
+    Preparation/runtime guards add tool_tokens explicitly, as do wire codecs here.
+    """
     if min(input_tokens, tool_tokens) < 0:
         raise ValueError('Token estimates cannot be negative')
     for name, value in (('configured_context', configured_context), ('configured_output', configured_output)):
         if value is not None and value <= 0:
             raise ValueError(f'{name} must be positive')
-    requested_context = configured_context or (
-        profile.context_window if profile.sources.get('context_window') == 'user'
-        else DEFAULT_CONTEXT_WINDOW
-    )
+    requested_context = configured_context or profile.context_window
     if profile.sources.get('context_window') == 'user':
         requested_context = min(requested_context, profile.context_window)
-    context = min(requested_context, profile.model_window or requested_context)
-    margin = tool_tokens + max(1, (context * 2 + 99) // 100)
-    requested_output = configured_output or (
-        profile.max_output if profile.sources.get('max_output') == 'user'
-        else DEFAULT_MAX_OUTPUT
+    context_cap = (
+        profile.observed_window
+        if profile.sources.get('context_window') == 'user'
+        else (profile.observed_window or profile.model_window)
     )
+    context = min(requested_context, context_cap or requested_context)
+    margin = max(1, (context * 2 + 99) // 100)
+    requested_output = configured_output or profile.max_output
     if profile.sources.get('max_output') == 'user':
         requested_output = min(requested_output, profile.max_output)
-    declared = max(0, min(requested_output, profile.model_output or requested_output,
-                          context - input_tokens - margin))
+    output_cap = (
+        profile.observed_output
+        if profile.sources.get('max_output') == 'user'
+        else (profile.observed_output or profile.model_output)
+    )
+    declared = max(0, min(requested_output, output_cap or requested_output,
+                          context - input_tokens - tool_tokens - margin))
     return ContextBudget(effective_context=context, compress_at=context * 80 // 100,
                          compact_to=context * 50 // 100, output_limit=declared,
                          safety_margin=margin)

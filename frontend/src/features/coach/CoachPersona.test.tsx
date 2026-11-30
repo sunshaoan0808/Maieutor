@@ -15,6 +15,12 @@ import { CoachTurn } from './Turns'
 
 const api = vi.hoisted(() => ({
   getCoachPersonas: vi.fn(),
+  getCoachPersonaTemplates: vi.fn(),
+  installCoachPersonaTemplate: vi.fn(),
+  listPersonaQuotes: vi.fn(),
+  addPersonaQuotes: vi.fn(),
+  discoverPersonaQuotes: vi.fn(),
+  deletePersonaQuote: vi.fn(),
   updateCoachPreferences: vi.fn(),
   getCoachPreferences: vi.fn(),
 }))
@@ -59,6 +65,8 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
   client.setQueryData(qk.coachPreferences, { ...preferences })
   api.getCoachPersonas.mockImplementation(async () => cards())
+  api.getCoachPersonaTemplates.mockResolvedValue([])
+  api.listPersonaQuotes.mockResolvedValue([])
   api.getCoachPreferences.mockResolvedValue({ ...preferences })
   api.updateCoachPreferences.mockImplementation(async patch => ({ ...preferences, ...patch }))
 })
@@ -161,10 +169,102 @@ describe('immediate persona selection', () => {
     expect(host.textContent).toContain('Where would you like to start today?')
     expect(api.updateCoachPreferences).not.toHaveBeenCalled()
   })
+
+  it('isolates template address and orb sync state per card and renders dynamic orb names', async () => {
+    api.getCoachPersonaTemplates.mockResolvedValue([
+      {
+        id: 'tpl-elder',
+        work: '《蛊真人》',
+        name: '大胡子蛊师',
+        intro: '铁血务实的前辈。',
+        sample: '今日多走一步。',
+        greeting: '开始吧。',
+        default_user_address: '方源',
+        recommended_orb_name: '大胡子前辈',
+        recommended_orb_style: 'bearded-elder',
+        quote_count: 12,
+        sample_quotes: [],
+        installed_persona_id: null,
+      },
+      {
+        id: 'tpl-sage',
+        work: '《青莲志》',
+        name: '青莲先生',
+        intro: '清朗克制的导师。',
+        sample: '先理清前提。',
+        greeting: '今天从哪一节开始？',
+        default_user_address: '同学',
+        recommended_orb_name: '青莲灯灵',
+        recommended_orb_style: 'ink-orb',
+        quote_count: 8,
+        sample_quotes: [],
+        installed_persona_id: null,
+      },
+    ])
+    api.installCoachPersonaTemplate.mockImplementation(async (templateId: string) => ({
+      id: `installed-${templateId}`,
+      name: templateId === 'tpl-elder' ? '大胡子蛊师' : '青莲先生',
+      orb_style: null,
+      orb_name: null,
+    }))
+
+    await render(<CoachPersonaSelector />)
+
+    expect(host.textContent).toContain('同步切换大胡子前辈外观')
+    expect(host.textContent).toContain('同步切换青莲灯灵外观')
+
+    const elderInput = host.querySelector<HTMLInputElement>('input[aria-label="对你的称呼（大胡子蛊师）"]')!
+    const sageInput = host.querySelector<HTMLInputElement>('input[aria-label="对你的称呼（青莲先生）"]')!
+    const checkboxes = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="checkbox"]'))
+    expect(checkboxes).toHaveLength(2)
+
+    const setValue = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    await act(async () => {
+      setValue(elderInput, '阿源')
+      checkboxes[0].click()
+    })
+
+    expect(elderInput.value).toBe('阿源')
+    expect(sageInput.value).toBe('')
+    expect(checkboxes[0].getAttribute('aria-checked')).toBe('false')
+    expect(checkboxes[1].getAttribute('aria-checked')).toBe('true')
+
+    await act(async () => {
+      setValue(sageInput, '小林')
+    })
+    expect(elderInput.value).toBe('阿源')
+    expect(sageInput.value).toBe('小林')
+
+    const installBtns = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).filter(
+      btn => btn.textContent?.includes('一键启用'),
+    )
+    expect(installBtns).toHaveLength(2)
+
+    await act(async () => { installBtns[1].click() })
+    await settle()
+    expect(api.installCoachPersonaTemplate).toHaveBeenLastCalledWith('tpl-sage', {
+      user_address: '小林',
+      activate: true,
+      sync_orb: true,
+    })
+
+    await act(async () => { installBtns[0].click() })
+    await settle()
+    expect(api.installCoachPersonaTemplate).toHaveBeenLastCalledWith('tpl-elder', {
+      user_address: '阿源',
+      activate: true,
+      sync_orb: false,
+    })
+  })
 })
 
-it.each(ids)('keeps the fixed AI badge for %s independently of its voice', async id => {
+it.each(ids)('renders coach replies cleanly without an AI badge for %s', async id => {
   api.getCoachPersonas.mockResolvedValue(cards().map(item => ({ ...item, active: item.id === id })))
   await render(<><CoachPersonaName /><CoachTurn content="先独立回答，再核对。" /></>)
-  expect(Array.from(host.querySelectorAll('span')).some(span => span.textContent === 'AI')).toBe(true)
+  expect(Array.from(host.querySelectorAll('span')).some(span => span.textContent === 'AI')).toBe(false)
 })

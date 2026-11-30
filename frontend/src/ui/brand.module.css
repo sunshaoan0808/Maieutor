@@ -1,0 +1,302 @@
+.mark {
+  display: block;
+  flex: none;
+  overflow: visible;
+  color: inherit;
+}
+
+.body {
+  transform-box: view-box;
+  transform-origin: 10px 10px;
+  transition: transform var(--mx-t-spring) var(--mx-spring);
+}
+
+.body[data-squeeze='true'] {
+  transform: scale(0.88);
+}
+
+.leftPage,
+.rightPage {
+  transform-box: view-box;
+  transform-origin: 10px 14.8px;
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.spine {
+  transform-box: view-box;
+  transform-origin: 10px 12.4px;
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.spark {
+  fill: currentColor;
+  transform-box: view-box;
+  transform-origin: 10px 4.35px;
+  transition:
+    transform var(--mx-t-spring-pop) var(--mx-spring-pop),
+    opacity var(--mx-t-fast) var(--mx-ease-tactile);
+}
+
+.spark[data-tone='live'] {
+  fill: color-mix(in srgb, var(--mx-live) 92%, #ff8a6b);
+}
+
+:global([data-mx-theme='dark']) .spark[data-tone='live'] {
+  fill: var(--mx-live);
+}
+
+.mark[data-live='true'] .leftPage {
+  animation: mx-page-left 2.1s var(--mx-ease-in-out) infinite;
+}
+
+.mark[data-live='true'] .rightPage {
+  animation: mx-page-right 2.1s var(--mx-ease-in-out) infinite;
+}
+
+.mark[data-live='true'] .spine {
+  animation: mx-spine-pulse 1.5s var(--mx-ease-in-out) infinite;
+}
+
+.mark[data-live='true'] .spark {
+  animation: mx-spark-float 2.1s var(--mx-ease-in-out) infinite;
+}
+
+@keyframes mx-page-left {
+  0%,
+  100% {
+    opacity: 1;
+    transform: rotate(0deg);
+  }
+  50% {
+    opacity: 0.62;
+    transform: rotate(-4.5deg);
+  }
+}
+
+@keyframes mx-page-right {
+  0%,
+  100% {
+    opacity: 1;
+    transform: rotate(0deg);
+  }
+  50% {
+    opacity: 0.62;
+    transform: rotate(4.5deg);
+  }
+}
+
+@keyframes mx-spine-pulse {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.86);
+  }
+}
+
+@keyframes mx-spark-float {
+  0%,
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    opacity: 0.72;
+    transform: translateY(-0.9px) scale(1.16);
+  }
+}
+
+/* ---------- Wordmark lockup ---------- */
+
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+}
+
+.wordmark[data-compact='true'] {
+  gap: 0;
+}
+
+.tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+  background: linear-gradient(168deg, #2d2b27 0%, #191816 56%, #0f0e0d 100%);
+  color: var(--mx-on-ink);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 250, 242, 0.22),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.42),
+    0 0 0 0.5px rgba(23, 22, 20, 0.34),
+    0 1px 2px rgba(23, 22, 20, 0.18),
+    0 4px 10px -3px rgba(23, 22, 20, 0.22);
+  transition:
+    transform var(--mx-t-spring) var(--mx-spring),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple);
+}
+
+/* Subtle diagonal obsidian catch-light that glides on hover */
+.tile::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    110% 80% at 24% 8%,
+    rgba(255, 252, 245, 0.22) 0%,
+    rgba(255, 252, 245, 0.04) 44%,
+    transparent 70%
+  );
+  opacity: 0.85;
+  pointer-events: none;
+  transition:
+    opacity var(--mx-t-base) var(--mx-ease-apple),
+    transform var(--mx-t-slow) var(--mx-ease-apple);
+}
+
+:global([data-mx-theme='dark']) .tile {
+  background: linear-gradient(168deg, #faf7f0 0%, #ede8de 62%, #dfd9cc 100%);
+  color: #161513;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 1px rgba(23, 22, 20, 0.12),
+    0 0 0 0.5px rgba(255, 255, 255, 0.16),
+    0 2px 6px -1px rgba(0, 0, 0, 0.5),
+    0 6px 14px -4px rgba(0, 0, 0, 0.44);
+}
+
+:global([data-mx-theme='dark']) .tile::before {
+  background: radial-gradient(
+    110% 80% at 24% 8%,
+    rgba(255, 255, 255, 0.65) 0%,
+    rgba(255, 255, 255, 0.12) 48%,
+    transparent 72%
+  );
+}
+
+/* Interactive book-open spring choreography when inside an interactive link/button */
+:global(button:hover) .wordmark .tile,
+:global(a:hover) .wordmark .tile {
+  transform: translateY(-0.5px) scale(1.045);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 250, 242, 0.28),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.45),
+    0 0 0 0.5px rgba(23, 22, 20, 0.36),
+    0 2px 5px rgba(23, 22, 20, 0.18),
+    0 8px 16px -4px rgba(23, 22, 20, 0.24);
+}
+
+:global([data-mx-theme='dark']) :global(button:hover) .wordmark .tile,
+:global([data-mx-theme='dark']) :global(a:hover) .wordmark .tile {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 1px rgba(23, 22, 20, 0.12),
+    0 0 0 0.5px rgba(255, 255, 255, 0.24),
+    0 3px 10px -1px rgba(0, 0, 0, 0.56),
+    0 10px 20px -6px rgba(0, 0, 0, 0.5);
+}
+
+:global(button:hover) .wordmark .tile::before,
+:global(a:hover) .wordmark .tile::before {
+  opacity: 1;
+  transform: translate(1px, 1px);
+}
+
+:global(button:hover) .wordmark .leftPage,
+:global(a:hover) .wordmark .leftPage {
+  transform: rotate(-5.2deg);
+}
+
+:global(button:hover) .wordmark .rightPage,
+:global(a:hover) .wordmark .rightPage {
+  transform: rotate(5.2deg);
+}
+
+:global(button:hover) .wordmark .spine,
+:global(a:hover) .wordmark .spine {
+  transform: scaleY(1.04);
+}
+
+:global(button:hover) .wordmark .spark,
+:global(a:hover) .wordmark .spark {
+  transform: translateY(-0.9px) scale(1.22);
+}
+
+:global(button:active) .wordmark .tile,
+:global(a:active) .wordmark .tile {
+  transform: scale(0.935);
+  transition-duration: var(--mx-t-instant);
+  transition-timing-function: var(--mx-ease-tactile);
+}
+
+:global(button:active) .wordmark .leftPage,
+:global(a:active) .wordmark .leftPage {
+  transform: rotate(2deg);
+}
+
+:global(button:active) .wordmark .rightPage,
+:global(a:active) .wordmark .rightPage {
+  transform: rotate(-2deg);
+}
+
+.wordText {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  gap: 1px;
+}
+
+.wordTitle {
+  color: var(--mx-text);
+  font-size: 0.9375rem;
+  font-weight: 630;
+  letter-spacing: 0.045em;
+  line-height: 1.12;
+  white-space: nowrap;
+  transition: color var(--mx-t-fast) var(--mx-ease-tactile);
+}
+
+.wordTitle[data-en='true'] {
+  font-weight: 660;
+  letter-spacing: -0.02em;
+}
+
+.wordSub {
+  color: var(--mx-text-4);
+  font-size: 0.625rem;
+  font-weight: 540;
+  letter-spacing: 0.12em;
+  line-height: 1.1;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.wordSub[data-variant='lockup'] {
+  color: var(--mx-text-3);
+  font-size: 0.6875rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mark[data-live='true'] .leftPage,
+  .mark[data-live='true'] .rightPage,
+  .mark[data-live='true'] .spine,
+  .mark[data-live='true'] .spark {
+    animation: none;
+  }
+  .mark[data-live='true'] {
+    animation: mx-breathe 1.6s ease-in-out infinite;
+  }
+  .tile,
+  .tile::before,
+  .leftPage,
+  .rightPage,
+  .spine,
+  .spark {
+    transition: none;
+  }
+}

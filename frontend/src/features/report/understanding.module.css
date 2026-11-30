@@ -25,3 +25,58 @@
 .recall { display: grid; gap: 0.75rem; }
 .jobs summary { cursor: pointer; padding: 0.5rem 0; color: var(--mx-text-2); font-size: var(--mx-type-meta); }
 .jobs > .actions { margin: 0.75rem 0; }
+.fold {
+  border: 1px solid var(--mx-hairline);
+  border-radius: 10px;
+  padding: 0.5rem 0.75rem;
+  background: var(--mx-canvas);
+}
+.fold summary {
+  cursor: pointer;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  user-select: none;
+}
+.fold summary:hover {
+  color: var(--mx-text-2);
+}
+.foldBody {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.625rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--mx-hairline);
+}
+.foldBody p {
+  margin: 0;
+}
+.obsMore {
+  margin-top: 0.125rem;
+}
+.obsMore summary {
+  cursor: pointer;
+  color: var(--mx-ink-text);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  user-select: none;
+}
+.obsMore summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.obsMoreBody {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.625rem;
+  padding: 0.75rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: 10px;
+  background: var(--mx-canvas);
+}
+.obsMoreBody p {
+  margin: 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  line-height: 1.65;
+}

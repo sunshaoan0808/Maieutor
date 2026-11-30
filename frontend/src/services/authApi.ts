@@ -84,18 +84,38 @@ export async function updateUserLocale(locale: Locale): Promise<UserInfo> {
   })
 }
 
+export function isAuthUnreachableError(error: unknown): boolean {
+  if (!error) return false
+  if (error instanceof TypeError) return true
+  if (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+    return true
+  }
+  if (typeof error === 'object') {
+    const { status, code, name } = error as { status?: unknown; code?: unknown; name?: unknown }
+    if (status === 401 || status === 403) return false
+    if (code === 'NETWORK_ERROR') return true
+    if (typeof status === 'number' && status >= 500 && status <= 599) return true
+    if (name === 'AbortError' || name === 'TimeoutError') return true
+  }
+  return false
+}
+
 export async function getMe(): Promise<UserInfo | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      return await apiFetch<UserInfo>('/api/auth/me', { authRedirect: false })
+      return await apiFetch<UserInfo>('/api/auth/me', { authRedirect: false, quiet: true })
     } catch (error) {
+      const status = (error as { status?: number })?.status
       // Rate limiting is not an authentication failure; retry with backoff.
-      if ((error as { status?: number })?.status === 429) {
+      if (status === 429) {
         if (attempt === 2) throw error
         await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt))
         continue
       }
-      return null
+      if (status === 401 || status === 403) {
+        return null
+      }
+      throw error
     }
   }
   return null

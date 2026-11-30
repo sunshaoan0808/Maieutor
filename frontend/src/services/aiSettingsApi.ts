@@ -6,6 +6,17 @@ const WEB_SEARCH_MODE_KEY = 'chat_web_search_mode'
 const WEB_SEARCH_PROVIDER_KEY = 'chat_web_search_provider'
 
 export type WebSearchMode = 'auto' | 'provider_hosted' | 'app_search' | 'grok_summary' | 'tavily' | 'local_fallback'
+export type SearchKeyProvider = 'tavily' | 'exa' | 'firecrawl' | 'parallel' | 'tinyfish'
+export type WebSearchProvider =
+  | 'auto'
+  | 'random'
+  | 'exa'
+  | 'firecrawl'
+  | 'parallel'
+  | 'tinyfish'
+  | 'tavily'
+  | 'ddgs'
+  | 'local_fallback'
 export type AIProtocol = 'chat_completions' | 'responses' | 'messages' | 'gemini_generate_content'
 export const DEFAULT_WEB_SEARCH_MODE: WebSearchMode = 'auto'
 
@@ -21,6 +32,11 @@ export function notifyAIProvidersUpdated(detail: AIProvidersUpdatedDetail = {}) 
   window.dispatchEvent(new CustomEvent(AI_PROVIDERS_UPDATED_EVENT, { detail }))
 }
 
+export interface ModelLimitSummary {
+  max_context_tokens?: number | null
+  max_output_tokens?: number | null
+}
+
 export interface AIProvider {
   provider_name: string
   display_name: string
@@ -30,6 +46,7 @@ export interface AIProvider {
   base_url: string
   model: string
   available_models: string[]
+  model_limits?: Record<string, ModelLimitSummary>
   max_context_tokens?: number | null
   max_output_tokens?: number | null
   input_price_per_million?: number | null
@@ -105,9 +122,20 @@ export interface ModelLimits {
 
 export interface ToolRouterSettings {
   enabled: boolean
-  provider_name: string | null
+  base_url: string | null
+  api_key_masked: string
+  has_api_key: boolean
   model: string | null
+  protocol: string
   retries: number
+  provider_name?: string | null
+}
+
+export interface ToolRouterUpdatePayload {
+  enabled: boolean
+  base_url: string | null
+  api_key?: string | null
+  model: string | null
 }
 
 export function getModelLimits(provider: string, model: string): Promise<ModelLimits> {
@@ -124,9 +152,15 @@ export function getToolRouterSettings(): Promise<ToolRouterSettings> {
   return apiFetch<ToolRouterSettings>(`${API_BASE}/tool-router`)
 }
 
-export function updateToolRouterSettings(data: { enabled: boolean; provider_name: string | null; model: string | null }): Promise<ToolRouterSettings> {
+export function updateToolRouterSettings(data: ToolRouterUpdatePayload): Promise<ToolRouterSettings> {
   return apiFetch<ToolRouterSettings>(`${API_BASE}/tool-router`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  })
+}
+
+export function testToolRouterSettings(data?: { base_url?: string | null; api_key?: string | null; model?: string | null }): Promise<TestResult> {
+  return apiFetch<TestResult>(`${API_BASE}/tool-router/test`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data ?? {}),
   })
 }
 
@@ -141,8 +175,9 @@ export interface SearchSettings {
   enabled: boolean
   coach_web_search_enabled: boolean
   default_mode: WebSearchMode
-  provider: 'auto' | 'tavily' | 'local_fallback'
+  provider: WebSearchProvider
   tavily_api_key_masked: string
+  provider_api_keys_masked?: Partial<Record<SearchKeyProvider, string[]>>
   tavily_search_depth: 'basic' | 'advanced'
   tavily_max_results: number
   tavily_chunks_per_source: number
@@ -157,8 +192,9 @@ export interface SearchSettingsUpdate {
   enabled?: boolean
   coach_web_search_enabled?: boolean
   default_mode?: WebSearchMode
-  provider?: 'auto' | 'tavily' | 'local_fallback'
+  provider?: WebSearchProvider
   tavily_api_key?: string
+  provider_api_keys?: Partial<Record<SearchKeyProvider, string | string[]>>
   tavily_search_depth?: 'basic' | 'advanced'
   tavily_max_results?: number
   tavily_chunks_per_source?: number
@@ -253,9 +289,11 @@ export async function setActiveProvider(
 
 export async function testProvider(
   providerName: string,
-  data: { api_protocol?: AIProtocol; api_key?: string; base_url?: string; model?: string } = {}
+  data: { api_protocol?: AIProtocol; api_key?: string; base_url?: string; model?: string } = {},
+  signal?: AbortSignal,
 ): Promise<TestResult> {
   return await apiFetch<TestResult>(`${API_BASE}/test/${providerName}`, {
+    signal,
     quiet: true,
     providerErrors: true,
     method: 'POST',
@@ -264,8 +302,9 @@ export async function testProvider(
   })
 }
 
-export async function probeProviderModels(data: ProviderProbeRequest): Promise<ModelSearchResult> {
+export async function probeProviderModels(data: ProviderProbeRequest, signal?: AbortSignal): Promise<ModelSearchResult> {
   return await apiFetch<ModelSearchResult>(`${API_BASE}/probe/models`, {
+    signal,
     quiet: true,
     providerErrors: true,
     method: 'POST',
@@ -274,8 +313,9 @@ export async function probeProviderModels(data: ProviderProbeRequest): Promise<M
   })
 }
 
-export async function probeProviderConnection(data: ProviderProbeRequest): Promise<TestResult> {
+export async function probeProviderConnection(data: ProviderProbeRequest, signal?: AbortSignal): Promise<TestResult> {
   return await apiFetch<TestResult>(`${API_BASE}/probe/test`, {
+    signal,
     quiet: true,
     providerErrors: true,
     method: 'POST',
@@ -302,9 +342,11 @@ export async function updateRoutingSetting(
 
 export async function searchProviderModels(
   providerName: string,
-  data: { api_protocol?: AIProtocol; api_key?: string; base_url?: string; model_hint?: string }
+  data: { api_protocol?: AIProtocol; api_key?: string; base_url?: string; model_hint?: string },
+  signal?: AbortSignal,
 ): Promise<ModelSearchResult> {
   return await apiFetch<ModelSearchResult>(`${API_BASE}/${providerName}/models/search`, {
+    signal,
     quiet: true,
     providerErrors: true,
     method: 'POST',
@@ -325,7 +367,14 @@ export async function updateSearchSettings(data: SearchSettingsUpdate): Promise<
   })
 }
 
-export async function testSearchSettings(data: { query?: string; tavily_api_key?: string } = {}): Promise<SearchTestResult> {
+export async function testSearchSettings(
+  data: {
+    query?: string
+    tavily_api_key?: string
+    provider_api_keys?: Partial<Record<SearchKeyProvider, string | string[]>>
+    provider?: WebSearchProvider
+  } = {},
+): Promise<SearchTestResult> {
   return await apiFetch<SearchTestResult>(`${API_BASE}/search/test`, {
     quiet: true,
     providerErrors: true,
@@ -375,6 +424,7 @@ export interface RagSettings {
   api_key_masked: string
   base_url: string
   model: string
+  auto_vectorize?: boolean
   initialized: boolean
   total_chunks: number
   chunk_size: number
@@ -392,6 +442,7 @@ export interface RagSettingsUpdate {
   api_key?: string
   base_url?: string
   model?: string
+  auto_vectorize?: boolean
   chunk_size?: number
   chunk_overlap?: number
   top_k?: number
@@ -407,6 +458,7 @@ export interface RagSettingsUpdateResult {
   api_key_masked: string
   base_url: string
   model: string
+  auto_vectorize?: boolean
   requires_reindex?: boolean
   stale_projections?: number
   message?: string
@@ -420,6 +472,7 @@ export interface RagReindexResult {
   failed?: number
   degraded?: number
   total_chunks: number
+  failures?: Array<{ material_id: number; title?: string; error?: string | null }>
   message?: string
 }
 
@@ -433,8 +486,15 @@ export async function updateRagSettings(
   })
 }
 
-export async function testRagEmbedding(): Promise<TestResult> {
-  return await apiFetch<TestResult>('/api/rag/test-embedding', { method: 'POST', quiet: true, providerErrors: true })
+export async function testRagEmbedding(
+  data?: { api_key?: string; base_url?: string; model?: string }
+): Promise<TestResult> {
+  return await apiFetch<TestResult>('/api/rag/test-embedding', {
+    method: 'POST',
+    quiet: true,
+    providerErrors: true,
+    ...(data ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}),
+  })
 }
 
 export async function reindexAllRagMaterials(): Promise<RagReindexResult> {

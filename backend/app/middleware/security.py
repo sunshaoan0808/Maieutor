@@ -12,6 +12,8 @@ from typing import Deque
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import settings
 
@@ -64,30 +66,68 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next) -> Response:
-        content_length = request.headers.get("content-length")
-        if content_length:
-            try:
-                size = int(content_length)
-            except ValueError:
-                size = 0
-            limit_mb = settings.MAX_REQUEST_BODY_MB
-            if request.url.path in {"/api/materials/upload", "/api/materials/upload-archive"}:
-                # Multipart needs a little boundary overhead; the route itself
-                # enforces the exact material-file limit while streaming.
-                limit_mb = settings.MATERIAL_UPLOAD_MAX_MB + 5
-            elif request.url.path in {
-                "/api/images/upload",
-                "/api/images/upload-background",
-                "/api/images/upload-batch",
-            }:
-                # Do not let an image request reserve the much larger material
-                # upload allowance before the image route can reject it.
-                limit_mb = settings.IMAGE_UPLOAD_MAX_MB + 5
-            if limit_mb > 0 and size > limit_mb * 1024 * 1024:
-                return JSONResponse(status_code=413, content={"detail": f"请求体超过限制 ({limit_mb}MB)"})
-        return await call_next(request)
+class _RequestBodyTooLarge(HTTPException):
+    """HTTPException survives FastAPI's body-parser exception handling."""
+
+
+class RequestSizeLimitMiddleware:
+    """Count incoming ASGI bytes lazily, without buffering bodies or SSE."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        limit_mb = settings.MAX_REQUEST_BODY_MB
+        if request.url.path in {"/api/materials/upload", "/api/materials/upload-archive"}:
+            # Routes enforce exact file limits; reserve multipart overhead here.
+            limit_mb = settings.MATERIAL_UPLOAD_MAX_MB + 5
+        elif request.url.path in {
+            "/api/images/upload", "/api/images/upload-background", "/api/images/upload-batch",
+        }:
+            limit_mb = settings.IMAGE_UPLOAD_MAX_MB + 5
+        if limit_mb <= 0:
+            await self.app(scope, receive, send)
+            return
+        limit = limit_mb * 1024 * 1024
+        detail = f"请求体超过限制 ({limit_mb}MB)"
+        try:
+            declared_size = int(request.headers.get("content-length", "0"))
+        except ValueError:
+            declared_size = 0
+        if declared_size > limit:
+            await JSONResponse(status_code=413, content={"detail": detail})(scope, receive, send)
+            return
+
+        total = 0
+        response_started = False
+
+        async def limited_receive() -> Message:
+            nonlocal total
+            message = await receive()
+            if message["type"] == "http.request":
+                total += len(message.get("body", b""))
+                if total > limit:
+                    raise _RequestBodyTooLarge(status_code=413, detail=detail)
+            return message
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except _RequestBodyTooLarge:
+            # FastAPI normally handles this exception itself. Bare ASGI apps
+            # propagate it here; never start a second response after SSE starts.
+            if response_started:
+                raise
+            await JSONResponse(status_code=413, content={"detail": detail})(scope, receive, send)
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -108,7 +148,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next) -> Response:
         enabled = settings.RATE_LIMIT_ENABLED or _is_production()
-        if not enabled or request.url.path in {"/health", "/"}:
+        if (
+            not enabled
+            or request.url.path in {"/health", "/"}
+            or (
+                request.method == "OPTIONS"
+                and "origin" in request.headers
+                and "access-control-request-method" in request.headers
+            )
+        ):
             return await call_next(request)
 
         now = time.monotonic()

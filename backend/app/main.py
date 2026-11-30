@@ -251,11 +251,12 @@ async def lifespan(app: FastAPI):
     # A process may have stopped between two durable Kernel steps. Reclaim
     # only expired leases; a still-live owner keeps renewing its own lease.
     try:
-        from app.services.agent_job_recovery_service import recover_expired_agent_kernel_jobs
+        from app.services.agent_job_recovery_service import recover_expired_agent_kernel_jobs, recover_stale_streaming_turns
 
         async with async_session_maker() as session:
             recovered = await recover_expired_agent_kernel_jobs(session)
-            if recovered:
+            recovered_streams = await recover_stale_streaming_turns(session)
+            if recovered or recovered_streams:
                 await session.commit()
                 logger.warning("已回收 %d 个租约过期的 AgentKernel 任务", recovered)
     except Exception as exc:
@@ -365,6 +366,7 @@ async def lifespan(app: FastAPI):
                                         mat,
                                         user_id=getattr(mat, "user_id", None),
                                         operation="rebuild",
+                                        sync_vectors=rag.is_auto_vectorize_enabled(),
                                     )
                                     if projection.get("status") == "ready":
                                         indexed += 1
@@ -544,7 +546,12 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# 配置 CORS
+# Starlette executes the last registered middleware first. Keep CORS outside
+# early 429/413 responses, and let preflight terminate before rate limiting.
+# Keep the ASGI size limiter inside BaseHTTP rate limiting so receive errors
+# reach FastAPI's exception handlers without a BaseHTTP task-group wrapper.
+app.add_middleware(RequestSizeLimitMiddleware)
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -552,8 +559,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(RateLimitMiddleware)
-app.add_middleware(RequestSizeLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
 
@@ -595,7 +600,6 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-@app.get("/")
 async def root():
     """根路径"""
     return {
@@ -628,6 +632,18 @@ async def health():
         if not running:
             healthy = False
     return {"status": "ok" if healthy else "degraded"}
+
+
+@app.get("/health/live")
+async def health_live():
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+async def health_ready():
+    from fastapi.responses import JSONResponse
+    state = await health()
+    return JSONResponse(state, status_code=200 if state["status"] == "ok" else 503)
 
 
 # 引入路由
@@ -837,8 +853,8 @@ if settings.MCP_ENABLED:
     mount_oauth(app, settings)
     mount_mcp(app, settings, async_session_maker)
 
-if settings.SERVE_FRONTEND:
-    register_frontend_static(app, _resolve_frontend_dist_dir())
+if not (settings.SERVE_FRONTEND and register_frontend_static(app, _resolve_frontend_dist_dir())):
+    app.get("/")(root)
 
 
 if __name__ == "__main__":

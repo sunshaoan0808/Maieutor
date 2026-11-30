@@ -441,7 +441,7 @@
 }
 .statusBtn[aria-pressed='true'] {
   border-color: var(--seg);
-  background: oklch(from var(--seg) l c h / 0.1);
+  background: color-mix(in srgb, var(--seg) 10%, transparent);
   color: var(--mx-text);
   font-weight: 560;
 }
@@ -594,3 +594,5 @@
     transition: none;
   }
 }
+.gradedText { line-height: 1.75; overflow-wrap: anywhere; }
+.graded { gap: .75rem; }

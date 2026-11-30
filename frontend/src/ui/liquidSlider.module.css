@@ -1,0 +1,151 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sl {
+  position: relative;
+  height: 40px;
+  width: 100%;
+  touch-action: pan-y;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sl[data-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.track,
+.fill {
+  position: absolute;
+  left: 0;
+  top: 17px;
+  height: 6px;
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.track {
+  right: 0;
+  background: var(--mx-surface-3);
+}
+
+.fill {
+  background: var(--mx-ink);
+}
+
+.tick {
+  position: absolute;
+  top: 18px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--mx-text-3) 55%, transparent);
+  transition: background-color 120ms var(--mx-ease);
+}
+
+.tick[data-on='true'] {
+  background: color-mix(in srgb, var(--mx-on-ink) 85%, transparent);
+}
+
+.knob {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  display: block;
+  width: 38px;
+  height: 24px;
+  border-radius: 12px;
+  pointer-events: none;
+  will-change: transform, width, height, background-color, box-shadow;
+  background: var(--mx-raised);
+  box-shadow:
+    0 0 0 0.5px var(--mx-hairline),
+    0 6px 13px rgba(23, 22, 20, 0.14),
+    0 0.5px 4px rgba(23, 22, 20, 0.12);
+  transition:
+    width var(--mx-t-spring-snap) var(--mx-spring-snap),
+    height var(--mx-t-spring-snap) var(--mx-spring-snap),
+    border-radius var(--mx-t-spring-snap) var(--mx-spring-snap),
+    background-color 160ms var(--mx-ease),
+    box-shadow 180ms var(--mx-ease);
+}
+
+.knob[data-pressed='true'] {
+  width: 56px;
+  height: 36px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--mx-raised) 22%, transparent);
+  box-shadow:
+    inset 0 0 0 0.75px var(--mx-glass-rim),
+    inset 0 1.5px 1px var(--mx-glass-rim),
+    0 10px 26px -4px rgba(23, 22, 20, 0.24),
+    0 2px 6px rgba(23, 22, 20, 0.12);
+}
+
+:global([data-mx-theme='dark']) .knob[data-pressed='true'] {
+  background: rgba(238, 234, 226, 0.08);
+  box-shadow:
+    inset 0 0 0 0.75px rgba(255, 255, 255, 0.24),
+    inset 0 1px 1px rgba(255, 255, 255, 0.18),
+    0 12px 28px -4px rgba(0, 0, 0, 0.65);
+}
+
+.sl:focus-visible .track {
+  box-shadow: 0 0 0 3px var(--mx-live-soft);
+}
+
+.labels {
+  position: relative;
+  height: 18px;
+  margin-top: -2px;
+}
+
+.labelBtn {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--mx-text-3);
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-type-xs);
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--mx-t-fast) var(--mx-ease);
+}
+
+.labelBtn[data-first='true'] {
+  transform: translateX(-19px);
+}
+
+.labelBtn[data-last='true'] {
+  transform: translateX(calc(-100% + 19px));
+}
+
+.labelBtn[data-on='true'] {
+  color: var(--mx-text);
+  font-weight: 560;
+}
+
+@media (hover: hover) {
+  .labelBtn:hover:not([data-on='true']) {
+    color: var(--mx-text-2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .knob {
+    transition: none;
+  }
+}

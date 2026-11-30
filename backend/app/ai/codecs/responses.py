@@ -3,9 +3,10 @@ from __future__ import annotations
 from contextlib import aclosing
 from app.ai.protocols import RESPONSES
 from app.ai.model_profile import ModelProfile, compute_budget
-from app.ai.request_params import request_parameters
+from app.ai.request_params import request_parameters, _learn_and_adjust, _unsupported_parameter
 from app.utils.ai_errors import AIProviderResponseError
 from .base import AssistantTurn, NormalizedEvent, ToolCallAssembler, same_wire, tool_choice_value
+from .messages import multimodal_messages
 
 
 class ResponsesCodec:
@@ -19,13 +20,17 @@ class ResponsesCodec:
         budget = compute_budget(profile, input_tokens=input_tokens, tool_tokens=tool_tokens)
         if budget.output_limit <= 0:
             raise ValueError('No output tokens fit in the model context')
-        body = {'model': model, 'input': messages, 'stream': True,
+        body = {'model': model, 'input': multimodal_messages(messages, profile, self.protocol), 'stream': True,
                 **request_parameters(self.protocol, model, temperature, budget.output_limit, base_url=base_url)}
         optional = {'store', 'include'} if supported_optional is None else supported_optional
         if 'store' in optional:
             body['store'] = False
         if 'include' in optional:
             body['include'] = ['reasoning.encrypted_content']
+        # Optional fields must pass through the same learned compatibility filter
+        # as generation parameters, not be appended after that filter.
+        body = request_parameters(self.protocol, model, None, None,
+                                  base_url=base_url, extra=body)
         if tools:
             body['tools'] = tools
             body['tool_choice'] = choice
@@ -99,22 +104,19 @@ class ResponsesCodec:
             except Exception as exc:
                 if emitted:
                     raise
-                response = getattr(exc, 'response', None)
-                code = getattr(exc, 'status_code', None) or getattr(response, 'status_code', None)
-                message = str(exc).lower()
-                if code == 400:
-                    try:
-                        details = response.json() if response is not None else {}
-                        message += ' ' + str(details).lower()
-                    except Exception:
-                        pass
-                field = next((f for f in ('include', 'store') if f in options and f not in removed
-                              and f in message and any(marker in message for marker in
-                              ('unsupported', 'not supported', 'unknown', 'unexpected', 'invalid'))), None)
-                if code != 400 or field is None:
+                field = _unsupported_parameter(exc, options)
+                if field not in ('include', 'store') or field in removed:
+                    raise
+                from app.utils.ai_errors import classify_ai_failure
+                failure = classify_ai_failure(exc)
+                if failure.configuration or failure.retryable:
+                    raise
+                corrected = _learn_and_adjust(exc, self.protocol, options['model'],
+                                              str(getattr(client, 'base_url', '') or ''), options)
+                if corrected is None:
                     raise
                 observer = getattr(self, 'on_error', None)
                 if observer is not None:
                     await observer(exc, options)
                 removed.add(field)
-                options.pop(field)
+                options = corrected

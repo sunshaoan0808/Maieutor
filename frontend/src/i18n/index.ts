@@ -22,24 +22,36 @@ function applyLocale(locale: Locale) {
   if (typeof document !== 'undefined') document.documentElement.lang = locale
 }
 
-async function saveLocaleBeforeReload(locale: Locale): Promise<void> {
+let localeSync = Promise.resolve()
+let localeRevision = 0
+
+function syncLocale(locale: Locale) {
   const session = captureApiSession()
+  const revision = ++localeRevision
+  useLocaleStore.setState({ localeSyncFailed: false })
   if (session.userId == null) return
-  try {
-    await fetch('/api/auth/locale', {
-      method: 'PUT',
-      credentials: 'same-origin',
-      signal: AbortSignal.any([session.signal, AbortSignal.timeout(2500)]),
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Mnemox-Locale': locale,
-        'X-Mnemox-User-Id': String(session.userId),
-      },
-      body: JSON.stringify({ locale }),
-    })
-  } catch {
-    // A failed server sync must not prevent the user from switching UI language.
-  }
+  // Serialize writes so rapid toggles cannot leave the server at an older locale.
+  localeSync = localeSync.then(async () => {
+    try {
+      session.assertActive()
+      const response = await fetch('/api/auth/locale', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        signal: AbortSignal.any([session.signal, AbortSignal.timeout(2500)]),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Mnemox-Locale': locale,
+          'X-Mnemox-User-Id': String(session.userId),
+        },
+        body: JSON.stringify({ locale }),
+      })
+      if (!response.ok) throw new Error('Locale sync failed')
+    } catch {
+      if (!session.signal.aborted && revision === localeRevision) {
+        useLocaleStore.setState({ localeSyncFailed: true })
+      }
+    }
+  })
 }
 
 const initialLocale = readLocale()
@@ -47,26 +59,24 @@ applyLocale(initialLocale)
 
 interface LocaleState {
   locale: Locale
+  localeSyncFailed: boolean
   setLocale: (locale: Locale) => void
   toggleLocale: () => void
 }
 
 export const useLocaleStore = create<LocaleState>((set, get) => ({
   locale: initialLocale,
+  localeSyncFailed: false,
   setLocale: locale => {
+    ++localeRevision
     try { localStorage.setItem(STORAGE_KEY, locale) } catch { /* ignore */ }
     applyLocale(locale)
-    set({ locale })
+    set({ locale, localeSyncFailed: false })
   },
   toggleLocale: () => {
     const locale: Locale = get().locale === 'zh-CN' ? 'en-US' : 'zh-CN'
-    try { localStorage.setItem(STORAGE_KEY, locale) } catch { /* ignore */ }
-    applyLocale(locale)
-    // Reload only after the server language update attempt has finished.
-    // Module-level navigation/options are translated at evaluation time.
-    if (typeof window !== 'undefined') {
-      void saveLocaleBeforeReload(locale).finally(() => window.location.reload())
-    } else set({ locale })
+    get().setLocale(locale)
+    syncLocale(locale)
   },
 }))
 
@@ -81,11 +91,11 @@ export function tr(source: string): string {
 }
 
 export function trf(source: string, values: readonly unknown[]): string {
-  let out = tr(source)
-  values.forEach((value, index) => {
-    out = out.split(`{${index}}`).join(String(value ?? ''))
+  // Replace the template only once; user text containing "{1}" is not a token.
+  return tr(source).replace(/\{(\d+)\}/g, (token, index: string) => {
+    const position = Number(index)
+    return position < values.length ? String(values[position] ?? '') : token
   })
-  return out
 }
 
 export function trNode(node: ReactNode): ReactNode {

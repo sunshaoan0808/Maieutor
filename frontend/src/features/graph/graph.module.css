@@ -1,6 +1,6 @@
 /* ==========================================================================
-   知识图谱 — a full-bleed map on paper. The canvas owns the whole stage;
-   controls float above it on frosted sheets so the map is never boxed in.
+   知识图谱 — a full-bleed map on paper. The canvas owns the map region;
+   controls use a flowing frosted top region; map tools stay inside the map.
 
    Graph colours are local variables read by the canvas (GraphCanvas.tsx):
    - mastery is an ordinal ramp in the mastery hue, stepped so its lightest
@@ -17,23 +17,30 @@
   --g-text-strong: var(--mx-text);
   --g-edge: var(--mx-text-3);
   --g-ink: var(--mx-ink);
+  --g-live: var(--mx-live);
   --g-danger: var(--mx-danger);
   --g-pending: var(--mx-evidence);
   --g-m0: var(--mx-text-4);
-  --g-m1: #84baa5;
-  --g-m2: #63a58a;
-  --g-m3: #439071;
-  --g-m4: #267a5a;
-  --g-m5: #0e6346;
-  --g-cat1: #2a78d6;
-  --g-cat2: #eb6834;
-  --g-cat3: #1baf7a;
+  --g-m1: #95ba9b;
+  --g-m2: #75aa83;
+  --g-m3: #5e9970;
+  --g-m4: #48865c;
+  --g-m5: #3d7a4a;
+  --g-cat1: #3d7a4a;
+  --g-cat2: #c8412b;
+  --g-cat3: #9e5e12;
+  --g-neb1: #5e9970;
+  --g-neb2: #c8412b;
+  --g-neb3: #9e5e12;
   --g-other: var(--mx-text-4);
 
   position: relative;
+  display: flex;
+  flex-direction: column;
   height: 100%;
   min-height: 24rem;
   overflow: hidden;
+  overflow-y: auto;
   isolation: isolate;
   background:
     radial-gradient(ellipse 70% 60% at 50% 42%, color-mix(in oklch, var(--mx-ink) 5%, transparent), transparent 70%),
@@ -41,14 +48,17 @@
 }
 
 :global(:root[data-mx-theme='dark']) .stage {
-  --g-m1: #336352;
-  --g-m2: #428067;
-  --g-m3: #529e7e;
-  --g-m4: #68bc96;
-  --g-m5: #86d9b0;
-  --g-cat1: #3987e5;
-  --g-cat2: #d95926;
-  --g-cat3: #199e70;
+  --g-m1: #354736;
+  --g-m2: #486e4e;
+  --g-m3: #588662;
+  --g-m4: #68a475;
+  --g-m5: #79b887;
+  --g-cat1: #79b887;
+  --g-cat2: #e4553a;
+  --g-cat3: #e2ac55;
+  --g-neb1: #60966b;
+  --g-neb2: #e4553a;
+  --g-neb3: #e2ac55;
   background:
     radial-gradient(ellipse 70% 60% at 50% 42%, color-mix(in oklch, var(--mx-ink) 7%, transparent), transparent 70%),
     var(--mx-canvas);
@@ -59,6 +69,26 @@
 .canvasWrap {
   position: absolute;
   inset: 0;
+}
+.mapArea {
+  position: relative;
+  flex: 1;
+  min-height: 12rem;
+}
+.topArea {
+  flex: none;
+  order: -1;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.875rem 1rem 0.5rem;
+}
+.topArea > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .canvas {
   display: block;
@@ -78,7 +108,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-width: 18rem;
+  max-width: min(18rem, calc(100% - 1rem));
+  overflow-wrap: anywhere;
   padding: 0.4375rem 0.625rem;
   border: 1px solid var(--mx-border);
   border-radius: var(--mx-r-control);
@@ -141,9 +172,7 @@
 /* ---------- Search & summary ---------- */
 
 .topLeft {
-  position: absolute;
-  top: 0.875rem;
-  left: 1rem;
+  position: relative;
   z-index: 3;
   width: min(19rem, calc(100% - 2rem));
   padding: 0.5rem;
@@ -255,18 +284,84 @@
   display: block;
   color: var(--mx-text-4);
 }
+.focusChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.45rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--mx-hairline);
+}
+.focusChip {
+  padding: 0.24rem 0.55rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-full);
+  background: transparent;
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: var(--mx-type-xs);
+  font-weight: 560;
+  cursor: pointer;
+  transition: background var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease), border-color var(--mx-t-fast) var(--mx-ease);
+}
+.focusChip:hover:not(:disabled) {
+  background: var(--mx-hover);
+  border-color: var(--mx-border-strong);
+}
+.focusChip:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.focusChip[aria-pressed='true'] {
+  background: var(--mx-ink);
+  border-color: var(--mx-ink);
+  color: var(--mx-on-ink);
+}
+.focusChip[data-tone='weak'][aria-pressed='true'] {
+  background: var(--mx-live);
+  border-color: var(--mx-live);
+  color: var(--mx-on-live);
+}
+.focusChip[data-tone='pending'][aria-pressed='true'] {
+  background: var(--mx-evidence);
+  border-color: var(--mx-evidence);
+  color: var(--mx-on-live);
+}
 
 /* ---------- Toolbar ---------- */
 
 .topRight {
-  position: absolute;
-  top: 0.875rem;
-  right: 1rem;
+  position: relative;
   z-index: 3;
   display: flex;
+  flex-wrap: wrap;
+  margin-left: auto;
   align-items: center;
   gap: 0.375rem;
   padding: 0.3125rem;
+}
+.topRight > * {
+  min-width: 0;
+  max-width: 100%;
+}
+/* Keep translated/long English labels readable on one line; let whole groups wrap neatly. */
+.topArea .topRight :global([role='radiogroup'][data-size]) :global([role='radio']) {
+  flex: none;
+  min-width: 0;
+  min-height: 1.5rem;
+  height: auto;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .topRight {
+    gap: 0.25rem;
+    padding: 0.25rem;
+  }
+  .topArea .topRight :global([role='radiogroup'][data-size]) :global([role='radio']) {
+    min-height: 1.875rem;
+    padding-inline: 0.45rem;
+    gap: 0.25rem;
+  }
 }
 .filterBtn {
   position: relative;
@@ -305,9 +400,6 @@
 /* ---------- Hint ---------- */
 
 .hint {
-  position: absolute;
-  top: 7.5rem;
-  left: 1rem;
   z-index: 2;
   display: flex;
   align-items: flex-start;
@@ -322,6 +414,7 @@
 }
 .hint p {
   margin: 0;
+  min-width: 0;
 }
 .hint b {
   color: var(--mx-ink-text);
@@ -429,6 +522,14 @@
   width: 1rem;
   border-top: 1.5px dashed var(--g-edge);
 }
+.keyNebula {
+  flex: none;
+  width: 0.75rem;
+  height: 0.5rem;
+  border-radius: var(--mx-r-full);
+  border: 1px dashed var(--g-neb1);
+  background: color-mix(in srgb, var(--g-neb1) 18%, transparent);
+}
 
 /* ---------- Zoom ---------- */
 
@@ -472,7 +573,7 @@
 
 .panel {
   position: absolute;
-  top: 4rem;
+  top: 0.875rem;
   right: 1rem;
   bottom: 0.875rem;
   z-index: 3;
@@ -741,38 +842,107 @@
   padding: 0.625rem 0.875rem;
   border-top: 1px solid var(--mx-border);
 }
+.evidenceBox {
+  border-top: 1px solid var(--mx-hairline);
+  padding-top: 0.65rem;
+}
+.evidenceBox summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.evidenceBox summary::-webkit-details-marker {
+  display: none;
+}
+.evidenceBox summary svg {
+  transition: transform var(--mx-t-fast) var(--mx-ease);
+}
+.evidenceBox[open] summary svg {
+  transform: rotate(180deg);
+}
+.evidenceContent {
+  margin-top: 0.55rem;
+}
+.evidenceHint {
+  margin: 0;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  line-height: 1.55;
+}
+.evidenceList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.evidenceItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-sunken);
+}
+.evidenceTop {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: var(--mx-type-caption);
+}
+.evidenceTop strong {
+  color: var(--mx-text);
+  font-weight: 600;
+}
+.evidenceTop span {
+  color: var(--mx-text-3);
+}
+.evidenceTop b {
+  margin-left: auto;
+  color: var(--mx-m5);
+  font-family: var(--mx-font-mono);
+  font-weight: 620;
+}
+.evidenceItem small {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+}
 
 /* ---------- Compact: toolbar under search, panel as a bottom sheet ---------- */
 
 @media (max-width: 820px) {
   .topLeft {
-    right: 0.75rem;
-    left: 0.75rem;
-    width: auto;
+    width: 100%;
   }
   .summary,
   .slash {
     display: none;
   }
   .topRight {
-    top: 4rem;
-    right: 0.75rem;
-    left: 0.75rem;
-    overflow-x: auto;
-    scrollbar-width: none;
+    width: 100%;
+    margin-left: 0;
   }
   .hint {
-    top: 7.25rem;
-    right: 0.75rem;
-    left: 0.75rem;
-    width: auto;
+    width: 100%;
+  }
+  .topArea {
+    padding-inline: 0.75rem;
   }
   .legend {
     left: 0.75rem;
-    max-width: calc(100% - 5rem);
+    max-width: calc(100% - 5.25rem);
   }
   .zoom {
     right: 0.75rem;
+    bottom: 5.5rem;
   }
   .stage[data-panel] .zoom,
   .stage[data-panel] .legend {

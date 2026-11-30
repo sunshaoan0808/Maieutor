@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { BookOpen, ExternalLink, FileText, GitBranch, MessageCircleQuestion, MessageSquareText, NotebookPen, Sparkles, X } from 'lucide-react'
 import { qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
-import { getMaterial, listMaterials, type MaterialItem } from '../../services/materialApi'
+import { getMaterial, listMaterials, materialAssetUrl, type MaterialItem } from '../../services/materialApi'
 import { Button, Empty, IconButton, Skeleton } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from '../materials/PdfCanvasViewer'
@@ -275,7 +275,7 @@ export function SourceReaderPanel({
         ) : (
           <div className={s.textScroll} ref={bodyRef} onMouseUp={captureTextSelection}>
             {kind === 'md' || kind === 'pptx' || kind === 'epub' ? (
-              <Prose>{textContent}</Prose>
+              <Prose resolveImageSrc={material?.id ? src => materialAssetUrl(material.id, src) : undefined}>{textContent}</Prose>
             ) : (
               <div className={s.plainText}>{textContent}</div>
             )}

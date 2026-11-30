@@ -19,10 +19,20 @@ function quietNow(preferences: CoachPreferences, now: Date) {
   const start = preferences.quiet_hours_start
   const end = preferences.quiet_hours_end
   if (!start || !end || start === end) return false
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: preferences.time_zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(now)
-  const clock = parts.find(p => p.type === 'hour')!.value + ':' + parts.find(p => p.type === 'minute')!.value
+  let clock: string
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: preferences.time_zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(now)
+    const hour = parts.find(p => p.type === 'hour')?.value
+    const minute = parts.find(p => p.type === 'minute')?.value
+    if (!hour || !minute) throw new Error('missing time parts')
+    clock = `${hour}:${minute}`
+  } catch {
+    const hour = String(now.getHours()).padStart(2, '0')
+    const minute = String(now.getMinutes()).padStart(2, '0')
+    clock = `${hour}:${minute}`
+  }
   return start < end ? start <= clock && clock < end : clock >= start || clock < end
 }
 

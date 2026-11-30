@@ -97,3 +97,26 @@ class ProviderConsentTests(unittest.IsolatedAsyncioTestCase):
         ), patch.object(settings, "RAG_EMBEDDING_ALLOWED_USER_IDS", ""):
             self.assertTrue(memory_semantic_user_allowed(1))
             self.assertTrue(rag_embedding_user_allowed(1))
+
+    async def test_per_user_personal_embedding_key_is_isolated_and_self_authorized(self):
+        import tempfile
+        from pathlib import Path
+        from app.ai.rag_service import load_rag_settings, save_rag_settings
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            with patch("app.ai.rag_service.get_data_dir", return_value=tmp_path), patch.object(
+                settings, "ENVIRONMENT", "production"
+            ), patch.object(settings, "RAG_EMBEDDING_ALLOWED_USER_IDS", ""):
+                save_rag_settings(
+                    {
+                        "api_key": "sk-user-101-personal",
+                        "base_url": "https://api.siliconflow.cn/v1",
+                        "model": "Qwen/Qwen3-Embedding-0.6B",
+                    },
+                    user_id=101,
+                )
+                self.assertEqual(load_rag_settings(user_id=101)["api_key"], "sk-user-101-personal")
+                self.assertEqual(load_rag_settings(user_id=102), {})
+                self.assertTrue(rag_embedding_user_allowed(101))
+                self.assertFalse(rag_embedding_user_allowed(102))

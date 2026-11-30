@@ -133,6 +133,50 @@ class MaterialArchiveAndFileTests(unittest.IsolatedAsyncioTestCase):
         resp = await self.client.get(f"/api/materials/{mat_id}/file")
         self.assertEqual(resp.status_code, 404)
 
+    async def test_upload_docx_with_tables_and_html_and_text(self):
+        import docx as python_docx
+
+        self.uid = 1
+        # 1. Build a real .docx with heading + paragraph + table and upload with browser-style application/zip MIME
+        doc = python_docx.Document()
+        doc.add_heading("LangGraph 状态机", level=1)
+        doc.add_paragraph("节点执行到 END 并不自动代表任务验收完成。")
+        tbl = doc.add_table(rows=2, cols=2)
+        tbl.rows[0].cells[0].text = "阶段"
+        tbl.rows[0].cells[1].text = "关键点"
+        tbl.rows[1].cells[0].text = "恢复"
+        tbl.rows[1].cells[1].text = "检查点回放"
+        docx_buf = io.BytesIO()
+        doc.save(docx_buf)
+
+        resp_docx = await self.client.post(
+            "/api/materials/upload",
+            files={"file": ("langgraph.docx", docx_buf.getvalue(), "application/zip")},
+            data={"title": "langgraph.docx", "sync_to_rag": "false"},
+        )
+        self.assertEqual(resp_docx.status_code, 200, resp_docx.text)
+        docx_body = resp_docx.json()
+        self.assertEqual(docx_body["content_status"], "extracted")
+        self.assertIn("LangGraph 状态机", docx_body["content"])
+        self.assertIn("检查点回放", docx_body["content"])
+
+        # 2. Upload an .html file and ensure script is stripped & inline file serves as text/plain
+        html_bytes = b"<html><head><title>x</title><script>alert(1)</script></head><body><h1>Agent</h1><p>Memory loop</p></body></html>"
+        resp_html = await self.client.post(
+            "/api/materials/upload",
+            files={"file": ("guide.html", html_bytes, "text/html")},
+            data={"title": "guide.html", "sync_to_rag": "false"},
+        )
+        self.assertEqual(resp_html.status_code, 200, resp_html.text)
+        html_body = resp_html.json()
+        self.assertEqual(html_body["content_status"], "extracted")
+        self.assertIn("# Agent", html_body["content"])
+        self.assertIn("Memory loop", html_body["content"])
+        self.assertNotIn("alert(1)", html_body["content"])
+        raw_html = await self.client.get(f"/api/materials/{html_body['id']}/file")
+        self.assertEqual(raw_html.status_code, 200)
+        self.assertTrue(raw_html.headers.get("content-type", "").startswith("text/plain"))
+
 
 if __name__ == "__main__":
     unittest.main()

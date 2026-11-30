@@ -126,14 +126,35 @@ async def list_coach_personas(db: AsyncSession, user_id: int, locale="zh-CN"):
     rows = (await db.scalars(select(CoachPersona).where(accessible_personas(user_id)))).all()
     rows.sort(key=lambda row: (list(PRESETS).index(row.id) if row.id in PRESETS else len(PRESETS),
                                row.created_at, row.id))
+    quote_counts: dict[str, int] = {}
+    try:
+        from sqlalchemy import func as sa_func
+        from app.models.coach_persona_quote import CoachPersonaQuote
+
+        counts = (
+            await db.execute(
+                select(CoachPersonaQuote.persona_id, sa_func.count(CoachPersonaQuote.id))
+                .where(CoachPersonaQuote.user_id == user_id)
+                .group_by(CoachPersonaQuote.persona_id)
+            )
+        ).all()
+        quote_counts = {str(pid): int(cnt or 0) for pid, cnt in counts}
+    except Exception:
+        quote_counts = {}
     result = []
     for row in rows:
         card = localized_card(row, locale)
+        raw_card = row.card if isinstance(row.card, dict) else {}
         result.append({"id": row.id, "name": card.get("name") or row.name,
             "source": row.source, "intro": card.get("intro", ""), "sample": card.get("sample", ""),
             "greeting": card.get("greeting") or ("Where would you like to start today?" if _locale(locale) == "en-US"
                                                else "今天想从哪里开始？"),
-            "active": row.id == selected_id, "is_default": row.id == DEFAULT_PERSONA_ID})
+            "active": row.id == selected_id, "is_default": row.id == DEFAULT_PERSONA_ID,
+            "quote_count": quote_counts.get(row.id, 0),
+            "template_id": raw_card.get("template_id"),
+            "recommended_orb_style": raw_card.get("recommended_orb_style"),
+            "recommended_orb_name": raw_card.get("recommended_orb_name"),
+            "user_address": card.get("user_address") or ""})
     return result
 
 
@@ -154,10 +175,37 @@ def render_persona_block(persona, *, locale="zh-CN", purpose="coach_chat") -> st
 
 
 async def build_coach_persona_prompt(db: AsyncSession, user_id: int, *, locale="zh-CN",
-                                    chat_mode="normal", purpose="coach_chat") -> str:
+                                    chat_mode="normal", purpose="coach_chat",
+                                    user_message: str | None = None,
+                                    scene_hint: str | None = None) -> str:
     if chat_mode not in ("normal", "coach") or purpose not in PERSONA_PURPOSES:
         return ""
-    return render_persona_block(await resolve_coach_persona(db, user_id), locale=locale, purpose=purpose)
+    persona = await resolve_coach_persona(db, user_id)
+    base = render_persona_block(persona, locale=locale, purpose=purpose)
+    if not base or (not user_message and not scene_hint):
+        return base
+    persona_id = persona.id if isinstance(persona, CoachPersona) else persona["id"]
+    try:
+        from app.services.coach_persona_quote_service import (
+            render_situational_quote_hint,
+            retrieve_persona_quote_for_turn,
+        )
+
+        quote = await retrieve_persona_quote_for_turn(
+            db,
+            user_id,
+            persona_id,
+            message=user_message,
+            scene_hint=scene_hint,
+            mark_used=True,
+            strict_cooldown=(purpose == "proactive_copy"),
+        )
+        if quote:
+            base += render_situational_quote_hint(quote, locale=locale)
+    except Exception:
+        # Cold quote retrieval is strictly additive; never block the primary turn.
+        pass
+    return base
 
 
 def append_context_then_persona(system_prompt: str, context: str, persona_prompt: str = "") -> str:

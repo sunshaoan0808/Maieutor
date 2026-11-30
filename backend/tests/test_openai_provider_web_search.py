@@ -17,6 +17,9 @@ class _FakeResponsesStream:
     async def __aexit__(self, *_args):
         return None
 
+    async def close(self):
+        return None
+
     def __aiter__(self):
         self._iter = iter(self.events)
         return self
@@ -40,6 +43,9 @@ class _FakeResponses:
             raise events[0]
         return _FakeResponsesStream(events)
 
+    async def create(self, **kwargs):
+        return self.stream(**kwargs)
+
 
 class _FailingResponses:
     def __init__(self, exc):
@@ -49,6 +55,9 @@ class _FailingResponses:
     def stream(self, **kwargs):
         self.calls.append(deepcopy(kwargs))
         raise self.exc
+
+    async def create(self, **kwargs):
+        return self.stream(**kwargs)
 
 
 class _FakeChatCompletions:

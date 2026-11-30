@@ -332,6 +332,7 @@ async def _collect_coach_state(
     nudges_today_result = await db.execute(
         select(func.count(CoachNudge.id)).where(
             CoachNudge.user_id == user_id,
+            CoachNudge.channel != "silent_prep",
             CoachNudge.created_at >= day_start_utc,
             CoachNudge.created_at < day_end_utc,
             CoachNudge.status.in_(["pending", "shown", "accepted", "completed", "snoozed"]),
@@ -339,7 +340,7 @@ async def _collect_coach_state(
     )
     last_result = await db.execute(
         select(CoachNudge)
-        .where(CoachNudge.user_id == user_id)
+        .where(CoachNudge.user_id == user_id, CoachNudge.channel != "silent_prep")
         .order_by(CoachNudge.created_at.desc())
         .limit(1)
     )

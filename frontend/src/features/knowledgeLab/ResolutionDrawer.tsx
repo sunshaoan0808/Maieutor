@@ -99,11 +99,11 @@ export function ResolutionDrawer({
         <LinkButton
           onClick={() => {
             onOpenChange(false)
-            navigate('/mastery?view=concepts')
+            navigate('/graph?focus=pending')
           }}
         >
           <GitMerge aria-hidden />
-          去掌握度合并重复概念
+          去知识星图合并重复概念
         </LinkButton>
       </div>
 

@@ -21,6 +21,11 @@ export interface ToolProcessEntry {
   round?: number
 }
 
+export type TurnTimelineItem =
+  | { type: 'thinking'; id: string; text: string; status?: 'running' | 'done' }
+  | { type: 'text'; id: string; text: string }
+  | { type: 'tools'; id: string; steps: ToolProcessEntry[] }
+
 export interface AgentExecutionEvent {
   type: 'run_started' | 'phase_started' | 'run_completed' | 'run_failed' | 'run_cancelled' | 'confirmation_required'
   run_id: string
@@ -83,6 +88,32 @@ export function getExecutionEventJournal(
 /** Explicit continuation starts a NEW read-only model turn and may be billable.
  * Calling this never retries old write tools; the server enforces the allowlist.
  */
+export interface SteerTurnResult {
+  accepted: boolean
+  mode: 'mid_loop' | 'soft_interrupt'
+  reason?: string
+  pending_count?: number
+}
+
+/** Try to inject a steering correction into an active tool-loop turn; falls back cleanly to soft_interrupt. */
+export async function steerActiveTurn(
+  turnId: string,
+  message: string,
+  conversationId?: number | null,
+): Promise<SteerTurnResult> {
+  try {
+    return await apiFetch<SteerTurnResult>(`/api/chat/turns/${encodeURIComponent(turnId)}/steer`, {
+      method: 'POST',
+      body: JSON.stringify({
+        message,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
+      }),
+    })
+  } catch {
+    return { accepted: false, mode: 'soft_interrupt', reason: 'request_failed' }
+  }
+}
+
 export async function continueExecutionFromCheckpoint(
   sourceTurnId: string,
   conversationId: number,
@@ -91,11 +122,17 @@ export async function continueExecutionFromCheckpoint(
   onError: (message: string) => void,
   onExecutionEvent?: (event: AgentExecutionEvent) => void,
 ): Promise<void> {
-  const args: Parameters<typeof sendMessageStream> = ['', [], onChunk, onDone, onError]
-  args[8] = conversationId
-  args[28] = onExecutionEvent
-  args[29] = sourceTurnId
-  return sendMessageStream(...args)
+  return sendMessageStream({
+    message: '',
+    conversationId,
+    resumeSourceTurnId: sourceTurnId,
+    callbacks: {
+      onChunk,
+      onDone,
+      onError,
+      onExecutionEvent,
+    },
+  })
 }
 
 export interface MemoryEvent {
@@ -120,16 +157,28 @@ export interface ChatActionDraft {
   created_at?: string
 }
 
+export interface ConsultedSources {
+  materials?: DetectedMaterial[]
+  notes?: NoteContextIndicator[]
+  memories?: MemoryIndicator[]
+  web?: WebSearchResult[]
+  notice?: string
+}
+
 export interface ChatMessage {
   id?: number
   ui_blocks?: unknown
   drafts?: ChatActionDraft[]
   memory_events?: MemoryEvent[]
+  consulted?: ConsultedSources
   process?: ToolProcessEntry[]
+  timeline?: TurnTimelineItem[]
   execution?: import('../features/coach/executionRun').ExecutionRunState
   stop_reason?: string
   status?: 'streaming' | 'interrupted' | 'completed' | 'needs_ai'
   failure?: string
+  failure_provider?: string
+  failure_model?: string
   turn_id?: string
   role: 'user' | 'assistant'
   content: string
@@ -179,41 +228,85 @@ export interface WebSearchResult {
   merged_from_providers?: string[]
 }
 
+export interface SendMessageStreamCallbacks {
+  onChunk: (chunk: string) => void
+  onDone: () => void
+  onError: (error: string) => void
+  onMaterialsDetected?: (materials: DetectedMaterial[]) => void
+  onMemoryIndicators?: (memories: MemoryIndicator[]) => void
+  onNoteContextIndicators?: (notes: NoteContextIndicator[]) => void
+  onProgressFeedback?: (feedback: ProgressFeedback) => void
+  onWebSearchResults?: (results: WebSearchResult[]) => void
+  onWebSearchNotice?: (notice: string) => void
+  onToolProcess?: (event: ToolProcessEntry & { type: string; reason?: string }) => void
+  onDraftCreated?: (draft: ChatActionDraft) => void
+  onMemoryCreated?: (memory: { id: number; status: string; value: string }) => void
+  onStudySession?: (session: { id: number } | null) => void
+  onTurnId?: (turnId: string) => void
+  onExecutionEvent?: (event: AgentExecutionEvent) => void
+  onSteerApplied?: (event: { message: string; round?: number }) => void
+  onThinkingDelta?: (text: string) => void
+}
+
+export interface SendMessageStreamParams {
+  message: string
+  conversationId?: number
+  materialIds?: number[]
+  imageData?: string[]
+  studySessionId?: number
+  chatMode?: string
+  skillId?: string
+  providerName?: string
+  model?: string
+  webSearchEnabled?: boolean
+  webSearchMode?: WebSearchMode
+  webSearchProviderName?: string
+  signal?: AbortSignal
+  resumeSourceTurnId?: string
+  steerRedirect?: boolean
+  callbacks: SendMessageStreamCallbacks
+}
+
 /**
  * 通过 SSE 流式发送消息，逐块回调 AI 回复内容
  */
-export async function sendMessageStream(
-  message: string,
-  _history: ChatMessage[],
-  onChunk: (chunk: string) => void,
-  onDone: () => void,
-  onError: (error: string) => void,
-  materialIds?: number[],
-  onMaterialsDetected?: (materials: DetectedMaterial[]) => void,
-  signal?: AbortSignal,
-  conversationId?: number,
-  imageData?: string[],
-  studySessionId?: number,
-  chatMode?: string,
-  onMemoryIndicators?: (memories: MemoryIndicator[]) => void,
-  onNoteContextIndicators?: (notes: NoteContextIndicator[]) => void,
-  onProgressFeedback?: (feedback: ProgressFeedback) => void,
-  providerName?: string,
-  model?: string,
-  webSearchEnabled?: boolean,
-  webSearchMode?: WebSearchMode,
-  webSearchProviderName?: string,
-  onWebSearchResults?: (results: WebSearchResult[]) => void,
-  onWebSearchNotice?: (notice: string) => void,
-  onToolProcess?: (event: ToolProcessEntry & { type: string; reason?: string }) => void,
-  onDraftCreated?: (draft: ChatActionDraft) => void,
-  onMemoryCreated?: (memory: { id: number; status: string; value: string }) => void,
-  onStudySession?: (session: { id: number } | null) => void,
-  onTurnId?: (turnId: string) => void,
-  skillId?: string,
-  onExecutionEvent?: (event: AgentExecutionEvent) => void,
-  resumeSourceTurnId?: string,
-): Promise<void> {
+export async function sendMessageStream({
+  message,
+  conversationId,
+  materialIds,
+  imageData,
+  studySessionId,
+  chatMode,
+  skillId,
+  providerName,
+  model,
+  webSearchEnabled,
+  webSearchMode,
+  webSearchProviderName,
+  signal,
+  resumeSourceTurnId,
+  steerRedirect,
+  callbacks,
+}: SendMessageStreamParams): Promise<void> {
+  const {
+    onChunk,
+    onDone,
+    onError,
+    onMaterialsDetected,
+    onMemoryIndicators,
+    onNoteContextIndicators,
+    onProgressFeedback,
+    onWebSearchResults,
+    onWebSearchNotice,
+    onToolProcess,
+    onDraftCreated,
+    onMemoryCreated,
+    onStudySession,
+    onTurnId,
+    onExecutionEvent,
+    onSteerApplied,
+    onThinkingDelta,
+  } = callbacks
   const session = captureApiSession()
   try {
     const payload: any = {
@@ -221,6 +314,7 @@ export async function sendMessageStream(
       message,
     }
     if (!resumeSourceTurnId) onTurnId?.(payload.turn_id)
+    if (steerRedirect) payload.steer_redirect = true
     if (skillId) payload.skill_id = skillId
     if (materialIds && materialIds.length > 0) {
       payload.material_ids = materialIds
@@ -243,8 +337,10 @@ export async function sendMessageStream(
     if (model) {
       payload.model = model
     }
+    if (typeof webSearchEnabled === 'boolean') {
+      payload.web_search_enabled = webSearchEnabled
+    }
     if (webSearchEnabled) {
-      payload.web_search_enabled = true
       if (webSearchMode) {
         payload.web_search_mode = webSearchMode
       }
@@ -306,91 +402,115 @@ export async function sendMessageStream(
     const decoder = new TextDecoder()
     let buffer = ''
 
+    const processLine = (line: string): 'done' | 'error' | null => {
+      const trimmed = line.trim()
+      if (!trimmed || !trimmed.startsWith('data:')) return null
+
+      const data = trimmed.slice(5).trimStart()
+      if (!data) return null
+      if (data === '[DONE]') {
+        onDone()
+        return 'done'
+      }
+
+      try {
+        const parsed = JSON.parse(data)
+        if (parsed.type === 'study_session') {
+          onStudySession?.(parsed.session ?? null)
+          return null
+        }
+        if (parsed.type === 'materials_detected' && parsed.materials) {
+          onMaterialsDetected?.(parsed.materials as DetectedMaterial[])
+          return null
+        }
+        if (parsed.type === 'memory_indicators' && parsed.memories) {
+          onMemoryIndicators?.(parsed.memories as MemoryIndicator[])
+          return null
+        }
+        if (parsed.type === 'note_context_indicators' && parsed.notes) {
+          onNoteContextIndicators?.(parsed.notes as NoteContextIndicator[])
+          return null
+        }
+        if (parsed.type === 'progress_feedback' && parsed.feedback) {
+          onProgressFeedback?.(parsed.feedback as ProgressFeedback)
+          return null
+        }
+        if (parsed.type === 'web_search_results') {
+          onWebSearchResults?.((parsed.results || []) as WebSearchResult[])
+          return null
+        }
+        if (parsed.type === 'tool_fallback_notice' && parsed.message) {
+          onWebSearchNotice?.(String(parsed.message))
+          return null
+        }
+        if (parsed.type === 'memory_created' && parsed.memory) {
+          onMemoryCreated?.(parsed.memory)
+          return null
+        }
+        if (parsed.type === 'web_search_notice' && parsed.message) {
+          onWebSearchNotice?.(String(parsed.message))
+          return null
+        }
+        if (parsed.type === 'draft_created' && parsed.draft) {
+          onDraftCreated?.(parsed.draft as ChatActionDraft)
+          return null
+        }
+        if (['run_started', 'phase_started', 'run_completed', 'run_failed', 'run_cancelled', 'confirmation_required'].includes(parsed.type)) {
+          onExecutionEvent?.(parsed as AgentExecutionEvent)
+          return null
+        }
+        if (parsed.type === 'thinking_delta' && typeof parsed.text === 'string') {
+          if (parsed.text) onThinkingDelta?.(parsed.text)
+          return null
+        }
+        if (parsed.type === 'steer_applied') {
+          onSteerApplied?.({ message: String(parsed.message ?? ''), round: parsed.round })
+          return null
+        }
+        if (['tool_call_started', 'tool_call_finished', 'tool_call_failed', 'loop_stopped', 'context_compacted'].includes(parsed.type)) {
+          onToolProcess?.(parsed)
+          return null
+        }
+        if (parsed.error || parsed.type === 'error') {
+          const detail = typeof parsed.error === 'object' ? parsed.error : parsed
+          const message = typeof parsed.error === 'string' ? parsed.error : detail?.message
+          const onErrorMessage = typeof message === 'string' && message.startsWith('AI 回复已生成，但消息保存失败。')
+            ? tr('AI 回复已生成，但消息保存失败。请重试，本次回复未确认持久化。')
+            : modelFailureMessage(detail?.code ?? parsed.code, message, detail?.upstream_status ?? parsed.upstream_status)
+          onError(onErrorMessage)
+          return 'error'
+        }
+        if (parsed.content) {
+          onChunk(parsed.content)
+        }
+      } catch (parseError) {
+        console.warn('[chatApi] Failed to parse SSE JSON frame:', parseError)
+      }
+      return null
+    }
+
     while (true) {
       const { done, value } = await reader.read()
       session.assertActive()
-      if (done) break
+      if (done) {
+        buffer += decoder.decode(value)
+        if (buffer) {
+          for (const line of buffer.split(/\r?\n/)) {
+            const status = processLine(line)
+            if (status === 'done' || status === 'error') return
+          }
+        }
+        break
+      }
 
       buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
+      const lines = buffer.split(/\r?\n/)
       // 保留最后一个可能不完整的行
       buffer = lines.pop() || ''
 
       for (const line of lines) {
-        const trimmed = line.trim()
-        if (!trimmed || !trimmed.startsWith('data: ')) continue
-
-        const data = trimmed.slice(6)
-        if (data === '[DONE]') {
-          onDone()
-          return
-        }
-
-        try {
-          const parsed = JSON.parse(data)
-          if (parsed.type === 'study_session') {
-            onStudySession?.(parsed.session ?? null)
-            continue
-          }
-          if (parsed.type === 'materials_detected' && parsed.materials) {
-            onMaterialsDetected?.(parsed.materials as DetectedMaterial[])
-            continue
-          }
-          if (parsed.type === 'memory_indicators' && parsed.memories) {
-            onMemoryIndicators?.(parsed.memories as MemoryIndicator[])
-            continue
-          }
-          if (parsed.type === 'note_context_indicators' && parsed.notes) {
-            onNoteContextIndicators?.(parsed.notes as NoteContextIndicator[])
-            continue
-          }
-          if (parsed.type === 'progress_feedback' && parsed.feedback) {
-            onProgressFeedback?.(parsed.feedback as ProgressFeedback)
-            continue
-          }
-          if (parsed.type === 'web_search_results') {
-            onWebSearchResults?.((parsed.results || []) as WebSearchResult[])
-            continue
-          }
-          if (parsed.type === 'tool_fallback_notice' && parsed.message) {
-            onWebSearchNotice?.(String(parsed.message))
-            continue
-          }
-          if (parsed.type === 'memory_created' && parsed.memory) {
-            onMemoryCreated?.(parsed.memory)
-            continue
-          }
-          if (parsed.type === 'web_search_notice' && parsed.message) {
-            onWebSearchNotice?.(String(parsed.message))
-            continue
-          }
-          if (parsed.type === 'draft_created' && parsed.draft) {
-            onDraftCreated?.(parsed.draft as ChatActionDraft)
-            continue
-          }
-          if (['run_started', 'phase_started', 'run_completed', 'run_failed', 'run_cancelled', 'confirmation_required'].includes(parsed.type)) {
-            onExecutionEvent?.(parsed as AgentExecutionEvent)
-            continue
-          }
-          if (['tool_call_started', 'tool_call_finished', 'tool_call_failed', 'loop_stopped', 'context_compacted'].includes(parsed.type)) {
-            onToolProcess?.(parsed)
-            continue
-          }
-          if (parsed.error || parsed.type === 'error') {
-            const detail = typeof parsed.error === 'object' ? parsed.error : parsed
-            const message = typeof parsed.error === 'string' ? parsed.error : detail?.message
-            const onErrorMessage = typeof message === 'string' && message.startsWith('AI 回复已生成，但消息保存失败。')
-              ? tr('AI 回复已生成，但消息保存失败。请重试，本次回复未确认持久化。')
-              : modelFailureMessage(detail?.code ?? parsed.code, message, detail?.upstream_status ?? parsed.upstream_status)
-            onError(onErrorMessage)
-            return
-          }
-          if (parsed.content) {
-            onChunk(parsed.content)
-          }
-        } catch {
-          // 忽略解析失败的行
-        }
+        const status = processLine(line)
+        if (status === 'done' || status === 'error') return
       }
     }
 

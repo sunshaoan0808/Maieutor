@@ -1,18 +1,34 @@
 import { useRef, useState, type CSSProperties } from 'react'
-import { ImagePlus, RotateCcw, Trash2 } from 'lucide-react'
-import { Button, Slider, toast } from '../../../ui'
+import { ImagePlus, Play, RotateCcw, Trash2 } from 'lucide-react'
+import { Button, LiquidSlider, toast } from '../../../ui'
 import { useThemeStore, type ThemeMode } from '../../../stores/themeStore'
+import { useShell } from '../../../app/shell/shellStore'
+import { requestReplayFolioIntro } from '../../onboarding/maieutorCalligraphy'
 import { uploadBackgroundImageStrict } from '../../../services/imageApi'
 import { getApiErrorMessage, withAuthQuery } from '../../../services/apiClient'
 import { Group, Row, Rows, settingsStyles as s } from '../SettingsDialog'
+import themeTokens from '../../../design/tokens.css?raw'
 
+// Use the workspace declarations rather than maintaining a second preview palette.
+const warmTokens = themeTokens.match(/:root\s*\{([^}]+)\}/)?.[1] ?? ''
+const darkTokens = themeTokens.match(/:root\[data-mx-theme='dark'\]\s*\{([^}]+)\}/)?.[1] ?? ''
+function previewTokens(source: string): Record<string, string> {
+  return Object.fromEntries(Object.entries({ side: 'sunken', canvas: 'canvas', text: 'text', ink: 'ink' }).map(([key, token]) => [
+    `--p-${key}`, source.match(new RegExp(`--mx-${token}:\\s*([^;]+);`))?.[1]?.trim()
+      ?? warmTokens.match(new RegExp(`--mx-${token}:\\s*([^;]+);`))?.[1]?.trim() ?? `var(--mx-${token})`,
+  ]))
+}
+const warmPreview = previewTokens(warmTokens)
+const darkPreview = previewTokens(darkTokens)
 const THEMES: Array<{ value: ThemeMode; label: string; preview: Record<string, string> }> = [
-  { value: 'warm', label: '浅色', preview: { '--p-side': '#eef0f5', '--p-canvas': '#f6f7fa', '--p-text': '#191e29', '--p-ink': '#284f88' } },
-  { value: 'dark', label: '深色', preview: { '--p-side': '#0b0d12', '--p-canvas': '#101318', '--p-text': '#e7eaef', '--p-ink': '#8db3ea' } },
+  { value: 'warm', label: '浅色', preview: warmPreview },
+  { value: 'dark', label: '深色', preview: darkPreview },
   {
     value: 'system',
     label: '跟随系统',
-    preview: { '--p-side': 'linear-gradient(135deg,#eef0f5 50%,#0b0d12 50%)', '--p-canvas': 'linear-gradient(135deg,#f6f7fa 50%,#101318 50%)', '--p-text': '#7a808c', '--p-ink': '#5a82bd' },
+    preview: Object.fromEntries(Object.keys(warmPreview).map(key => [
+      key, `linear-gradient(135deg,${warmPreview[key]} 50%,${darkPreview[key]} 50%)`,
+    ])),
   },
 ]
 
@@ -81,7 +97,7 @@ export function AppearanceSection() {
           {bgImage && (
             <Row label="透明度" hint={`${Math.round(bgOpacity * 100)}%`}>
               <div style={{ width: 200 }}>
-                <Slider ariaLabel="背景透明度" min={5} max={40} step={1} value={Math.round(bgOpacity * 100)} onValueChange={v => setBgOpacity(v / 100)} />
+                <LiquidSlider ariaLabel="背景透明度" min={5} max={40} step={1} value={Math.round(bgOpacity * 100)} onValueChange={v => setBgOpacity(v / 100)} />
               </div>
             </Row>
           )}
@@ -89,9 +105,22 @@ export function AppearanceSection() {
       </Group>
 
       <Group>
-        <Button variant="ghost" size="sm" icon={<RotateCcw />} onClick={resetToDefault}>
-          恢复默认外观
-        </Button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Play />}
+            onClick={() => {
+              useShell.getState().closeSettings()
+              requestReplayFolioIntro()
+            }}
+          >
+            重播开场动画
+          </Button>
+          <Button variant="ghost" size="sm" icon={<RotateCcw />} onClick={resetToDefault}>
+            恢复默认外观
+          </Button>
+        </div>
       </Group>
     </>
   )

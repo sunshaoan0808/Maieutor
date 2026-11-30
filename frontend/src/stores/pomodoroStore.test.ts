@@ -26,7 +26,14 @@ const desktopPreferencesMock = vi.hoisted(() => ({
 vi.mock('../services/desktopPreferences', () => desktopPreferencesMock)
 
 import { setApiSessionUser } from '../services/sessionScope'
-import { switchPomodoroAccount, POMODORO_BACKGROUND_PREFERENCE_KEY, usePomodoroStore } from './pomodoroStore'
+import {
+  POMODORO_BACKGROUND_PREFERENCE_KEY,
+  STALE_COMPLETION_GRACE_SECONDS,
+  getPomodoroStorageKey,
+  switchPomodoroAccount,
+  syncPomodoroFromStorageEvent,
+  usePomodoroStore,
+} from './pomodoroStore'
 
 describe('pomodoro desktop reminder sync', () => {
   it('ignores rapid repeated starts without losing the active identity', () => {
@@ -383,5 +390,162 @@ describe('pomodoro desktop reminder sync', () => {
     const stored = JSON.parse(window.localStorage.getItem('pomodoro-storage:user:7') || '{}')
     expect(stored.state.backgroundImage).toBeNull()
     expect(desktopPreferencesMock.setDesktopPreference).not.toHaveBeenCalled()
+  })
+
+  it('requires user confirmation instead of auto-completing after overnight sleep (> 120s overtime)', () => {
+    vi.setSystemTime(new Date('2026-05-23T23:30:00Z'))
+    usePomodoroStore.getState().startTimer('Late study', 25)
+    // Wake up next morning (well past 120s grace after 23:55:00Z)
+    vi.setSystemTime(new Date('2026-05-24T09:00:00Z'))
+    usePomodoroStore.getState().tick()
+
+    expect(usePomodoroStore.getState()).toMatchObject({
+      isRunning: false,
+      isPaused: true,
+      remainingTime: 0,
+      needsOvertimeConfirm: true,
+      pendingCompletion: null,
+    })
+    expect(usePomodoroStore.getState().records).toHaveLength(0)
+
+    // Cannot resume an expired overtime timer without resolving it first
+    usePomodoroStore.getState().resumeTimer()
+    expect(usePomodoroStore.getState().isRunning).toBe(false)
+    expect(usePomodoroStore.getState().needsOvertimeConfirm).toBe(true)
+
+    // Confirming as completed attributes completion to the theoretical end time (23:55:00Z), not next morning
+    usePomodoroStore.getState().resolveOvertime('completed')
+    expect(usePomodoroStore.getState().needsOvertimeConfirm).toBe(false)
+    expect(usePomodoroStore.getState().records).toHaveLength(1)
+    expect(usePomodoroStore.getState().records[0]).toMatchObject({
+      taskName: 'Late study',
+      duration: 25,
+      completed: true,
+      completedAt: '2026-05-23T23:55:00.000Z',
+    })
+  })
+
+  it('supports marking an overtime session as interrupted or discarding it', () => {
+    vi.setSystemTime(new Date('2026-05-23T23:30:00Z'))
+    usePomodoroStore.getState().startTimer('Interrupted overnight', 25)
+    vi.setSystemTime(new Date('2026-05-24T08:00:00Z'))
+    usePomodoroStore.getState().tick()
+    expect(usePomodoroStore.getState().needsOvertimeConfirm).toBe(true)
+
+    usePomodoroStore.getState().resolveOvertime('interrupted')
+    expect(usePomodoroStore.getState().needsOvertimeConfirm).toBe(false)
+    expect(usePomodoroStore.getState().records[0]).toMatchObject({
+      taskName: 'Interrupted overnight',
+      completed: false,
+      stopReason: 'interrupted',
+      completedAt: '2026-05-23T23:55:00.000Z',
+    })
+
+    // Second run: discard writes no record
+    vi.setSystemTime(new Date('2026-05-24T23:30:00Z'))
+    usePomodoroStore.getState().startTimer('Discard me', 25)
+    vi.setSystemTime(new Date('2026-05-25T08:00:00Z'))
+    usePomodoroStore.getState().tick()
+    expect(usePomodoroStore.getState().needsOvertimeConfirm).toBe(true)
+
+    usePomodoroStore.getState().resolveOvertime('discard')
+    expect(usePomodoroStore.getState()).toMatchObject({
+      isRunning: false,
+      isPaused: false,
+      needsOvertimeConfirm: false,
+      currentTask: '',
+    })
+    expect(usePomodoroStore.getState().records).toHaveLength(1)
+  })
+
+  it('uses theoretical end time for normal background completions within the 120s grace window', () => {
+    vi.setSystemTime(new Date('2026-05-23T23:34:00Z'))
+    usePomodoroStore.getState().startTimer('Midnight study', 25)
+    // 25m + 90s (within STALE_COMPLETION_GRACE_SECONDS = 120s) wakes up after midnight UTC
+    vi.advanceTimersByTime((25 * 60 + Math.min(90, STALE_COMPLETION_GRACE_SECONDS)) * 1000)
+    usePomodoroStore.getState().tick()
+
+    expect(usePomodoroStore.getState().needsOvertimeConfirm).toBe(false)
+    expect(usePomodoroStore.getState().records).toHaveLength(1)
+    expect(usePomodoroStore.getState().records[0].completedAt).toBe('2026-05-23T23:59:00.000Z')
+  })
+
+  it('syncs cross-tab storage updates and prevents duplicate completions when another tab stops the timer', () => {
+    usePomodoroStore.getState().startTimer('Shared tab study', 25)
+    const key = getPomodoroStorageKey()!
+    expect(key).toBe('pomodoro-storage:user:7')
+
+    const stoppedPayload = JSON.stringify({
+      state: {
+        isRunning: false,
+        isPaused: false,
+        remainingTime: 1500,
+        currentTask: '',
+        currentTaskId: null,
+        currentStartRequestKey: null,
+        startedAt: null,
+        pausedAt: null,
+        pausedTotalMs: 0,
+        needsOvertimeConfirm: false,
+        records: [{
+          id: 'tab-a-record',
+          taskName: 'Shared tab study',
+          duration: 10,
+          completed: false,
+          stopReason: 'interrupted',
+          completedAt: '2026-05-23T10:10:00.000Z',
+          date: '2026-05-23',
+        }],
+      },
+      version: 0,
+    })
+
+    // Simulate Tab A updating localStorage and browser firing storage event in Tab B
+    window.localStorage.setItem(key, stoppedPayload)
+    const synced = syncPomodoroFromStorageEvent(new StorageEvent('storage', { key, newValue: stoppedPayload }))
+    expect(synced).toBe(true)
+    expect(usePomodoroStore.getState()).toMatchObject({
+      isRunning: false,
+      isPaused: false,
+      currentTask: '',
+    })
+    expect(usePomodoroStore.getState().records).toHaveLength(1)
+    expect(reminderMock.clearPomodoroReminder).toHaveBeenCalled()
+
+    // Even if Tab B calls tick() before storage event fires, tick() inspects persisted storage first
+    usePomodoroStore.getState().startTimer('Race study', 1)
+    const stoppedBeforeTick = JSON.stringify({
+      state: {
+        isRunning: false,
+        isPaused: false,
+        remainingTime: 1500,
+        currentTask: '',
+        currentStartRequestKey: null,
+        startedAt: null,
+        pausedAt: null,
+        pausedTotalMs: 0,
+        records: usePomodoroStore.getState().records,
+      },
+      version: 0,
+    })
+    window.localStorage.setItem(key, stoppedBeforeTick)
+    vi.advanceTimersByTime(60 * 1000)
+    usePomodoroStore.getState().tick()
+    expect(usePomodoroStore.getState().isRunning).toBe(false)
+    expect(usePomodoroStore.getState().records).toHaveLength(1)
+  })
+
+  it('assigns muted Ink & Paper academic palette colors in getTaskDistribution', () => {
+    const legacyNeon = new Set(['#007AFF', '#34C759', '#FF9500', '#AF52DE', '#FF2D55', '#5AC8FA', '#FFCC00', '#FF3B30', '#5856D6', '#00C7BE'])
+    for (let i = 0; i < 10; i++) {
+      usePomodoroStore.getState().addRecord(`Task ${i}`, 25 - i)
+    }
+    const dist = usePomodoroStore.getState().getTaskDistribution('all')
+    expect(dist).toHaveLength(10)
+    expect(new Set(dist.map(d => d.color)).size).toBe(10)
+    for (const item of dist) {
+      expect(legacyNeon.has(item.color.toUpperCase())).toBe(false)
+      expect(item.color).toMatch(/^#[0-9A-Fa-f]{6}$/)
+    }
   })
 })

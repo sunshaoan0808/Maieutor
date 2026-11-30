@@ -18,7 +18,6 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import chromadb
-from llama_index.core.node_parser import SentenceSplitter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -35,6 +34,7 @@ from app.services.material_retrieval_backend import ChromaMaterialRetrievalBacke
 from app.services.rag_quality_eval import QualityDataset, evidence_metrics, review_template, summarize
 from app.services.retrieval_projection_service import RetrievalProjectionService
 from app.services.retrieval_router import RetrievalRouter
+from app.services.text_chunker import TextChunkSplitter
 from app.utils.outbound_url import validate_ai_provider_url
 from evaluate_retrieval import DeterministicEmbedding
 
@@ -138,7 +138,7 @@ async def run(args):
         rag._current_model, rag._current_base_url = cfg["model"], cfg["base_url"]
         rag._chunk_size, rag._chunk_overlap = cfg["chunk_size"], cfg["chunk_overlap"]
         rag._similarity_threshold = cfg["similarity_threshold"]
-        rag._splitter = SentenceSplitter(chunk_size=cfg["chunk_size"], chunk_overlap=cfg["chunk_overlap"])
+        rag._splitter = TextChunkSplitter(chunk_size=cfg["chunk_size"], chunk_overlap=cfg["chunk_overlap"])
         with tempfile.TemporaryDirectory(prefix="mnemox-rag-quality-") as directory:
             engine = create_async_engine("sqlite+aiosqlite:///" + str(Path(directory) / "eval.db"))
             try:

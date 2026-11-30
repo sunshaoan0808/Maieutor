@@ -2,8 +2,7 @@ import { createCrudAdapter, pick } from './createCrudAdapter'
 import { scopedApiFetch } from '../../services/apiClient'
 import { fetchAllPages } from '../../services/pagedCollection'
 import type { QueuedOperation } from '../../db/studyDb'
-import { serverVersion, type ServerEntity } from '../syncProtocol'
-import { utcTimestamp } from '../syncProtocol'
+import { getSyncCapabilities, serverVersion, utcTimestamp, type ServerEntity } from '../syncProtocol'
 
 const crud = createCrudAdapter({
   module: 'ankiCards', collection: '/api/anki/cards',
@@ -21,7 +20,7 @@ export const ankiCardsSyncAdapter = {
   async pushReview(op: QueuedOperation) {
     if (!op.serverId || !op.operationId || !op.claimedAt) throw new Error('复习前置创建尚未确认')
     const fetch = scopedApiFetch()
-    const capabilities = await fetch<{ review_attempts?: boolean }>('/api/sync/capabilities')
+    const capabilities = await getSyncCapabilities(fetch)
     if (!capabilities.review_attempts) throw Object.assign(new Error('服务器不支持安全复习同步，请先升级服务器'), { status: 426 })
     const server = await fetch<ServerEntity>(`/api/anki/cards/${op.serverId}/review`, {
       method: 'POST', body: JSON.stringify({ ...JSON.parse(op.payload), attempt_id: op.operationId,

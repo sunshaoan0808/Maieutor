@@ -1,0 +1,218 @@
+"""Phase 1: one read-only decision, lifecycle stop loss and tenant boundaries."""
+import json
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import event, select
+from test_external_connector_migration import isolated_database_url, migrated_database, migrated_database_url  # noqa: F401
+from test_first_party_outcome_loop import site, bank, clock, verified_failure, finish_remediation  # noqa: F401
+from test_learning_handoffs import CARD
+from test_proactive_coach_v2 import policy
+
+from app.models.coach import CoachNudge
+from app.models.concept import Concept, ConceptEdge
+from app.models.goal import Goal, Task
+from app.models.learning_event import LearningEvent
+from app.models.outcome import OutcomeRetest
+from app.models.progress import OutputEvaluation
+from app.models.question import ReviewSchedule
+from app.models.session import StudySession
+from app.schemas.learning_handoff import HandoffSave
+from app.services.learning_focus_service import resolve_learning_focus, LearningScopeNotFound
+from app.services.learning_handoff_service import save_handoff
+from app.services.learning_session_context import build_learning_session_context
+from app.services.mcp_today_brief_service import get_today_brief, MAX_CARD_CHARS
+from app.services.coach_proactive_judgement import additional_rule_candidates
+from app.services.coach_proactivity_service import proactive_policy_context
+from app.services.outcome_service import retest_readiness
+from app.utils.utc import utc_now_db
+
+pytestmark = pytest.mark.asyncio
+
+
+async def test_priority_realtime_and_handoff_cannot_override(site, bank):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        await save_handoff(db, 1, HandoffSave(goal_id=bank.goal_id, card=CARD), now=now)
+    async with site.sessions() as db:
+        assert (await resolve_learning_focus(db, 1))["primary_focus"]["kind"] == "resume_handoff"
+    first = await verified_failure(site, bank)
+    remediate = await site.remediate(first["evaluation_id"])
+    rid = remediate["retest"]["id"]
+    async with site.sessions() as db:
+        assert (await resolve_learning_focus(db, 1))["primary_focus"]["kind"] == "complete_remediation"
+        assert (await build_learning_session_context(db, 1, goal_id=bank.goal_id))["recommended_next_step"]["kind"] == "complete_remediation"
+    await finish_remediation(site, remediate)
+    async with site.sessions.begin() as db:
+        row = await db.get(OutcomeRetest, rid)
+        row.due_date = now.date() - timedelta(days=1)
+    async with site.sessions() as db:
+        ready = await resolve_learning_focus(db, 1, now=now + timedelta(days=3))
+        assert ready["primary_focus"]["kind"] in {"take_retest", "select_retest_question"}
+        assert ready["primary_focus"]["route"] == f"/practice/{bank.task_id}?evaluation={first['evaluation_id']}"
+        candidates = await additional_rule_candidates(db, 1, now + timedelta(days=3), "UTC")
+        candidate = next(c for c in candidates if c["kind"] == "retest_ready")
+        assert candidate["payload"]["commitment_id"] == f"retest:{rid}"
+    async with site.sessions.begin() as db:
+        (await db.get(OutcomeRetest, rid)).status = "failed"
+    async with site.sessions() as db:
+        assert (await resolve_learning_focus(db, 1))["primary_focus"]["kind"] == "review_failed_retest"
+        assert (await build_learning_session_context(db, 1, goal_id=bank.goal_id))["recommended_next_step"]["kind"] == "review_failed_retest"
+
+
+async def test_api_mcp_same_focus_zero_writes_and_tenant_isolation(site, bank, migrated_database):
+    first = await verified_failure(site, bank)
+    await site.remediate(first["evaluation_id"])
+    writes = []
+    def capture(conn, cursor, statement, params, context, many):
+        if statement.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")):
+            writes.append(statement)
+    event.listen(migrated_database.sync_engine, "before_cursor_execute", capture)
+    try:
+        async with site.sessions() as db:
+            focus = await resolve_learning_focus(db, 1)
+            brief = await get_today_brief(db, 1)
+            assert brief["primary_focus"] == focus["primary_focus"]
+            assert brief["friction_state"] == focus["friction"]["state"]
+            assert len(brief["card"]) <= MAX_CARD_CHARS
+            foreign = await resolve_learning_focus(db, 2)
+            assert foreign["goal_summary"] is None and foreign["starter_hooks"] == []
+            for kwargs in ({"goal_id": bank.goal_id}, {"task_id": bank.task_id}):
+                with pytest.raises(LearningScopeNotFound):
+                    await resolve_learning_focus(db, 2, **kwargs)
+        response = await site.request("GET", "/api/coach/focus")
+        assert response.status_code == 200
+        assert response.json()["primary_focus"] == focus["primary_focus"]
+        assert (await site.request("GET", f"/api/coach/focus?goal_id={bank.goal_id}", user_id=2)).status_code == 404
+        assert writes == []
+    finally:
+        event.remove(migrated_database.sync_engine, "before_cursor_execute", capture)
+
+
+async def test_hooks_two_distinct_slots_confirmed_evidence(site, bank):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        c = Concept(user_id=1, name="直觉联结", name_normalized="link", review_status="confirmed")
+        db.add(c)
+        await db.flush()
+        db.add(ConceptEdge(user_id=1, from_concept_id=bank.concept_id, to_concept_id=c.id,
+                           edge_type="related_to", review_status="confirmed"))
+        db.add(OutputEvaluation(user_id=1, task_id=bank.task_id, score=20, passed=False,
+            gaps=json.dumps([f"{bank.concept_id} Python conversion 边界错误"]), created_at=now,
+            concept_results=[{"concept_id": bank.concept_id}]))
+    async with site.sessions() as db:
+        hooks = (await resolve_learning_focus(db, 1, now=now))["starter_hooks"]
+        assert [h["role"] for h in hooks] == ["check", "explore"]
+        assert all(h["evidence_label"] and len(h["prompt_question"]) <= 140 for h in hooks)
+        assert len({h["hook_id"] for h in hooks}) == 2
+        assert (await resolve_learning_focus(db, 2))["starter_hooks"] == []
+
+
+async def test_explicit_friction_stays_scoped_and_preserves_readiness(site, bank):
+    first = await verified_failure(site, bank)
+    outcome = await site.remediate(first["evaluation_id"])
+    rid = outcome["retest"]["id"]
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        db.add(CoachNudge(id="focus-friction", user_id=1, skill_id="learning_priority",
+            channel="agent_panel", priority="low", title="probe", body="probe", created_at=now,
+            explainability={"proactive": {"goal_id": bank.goal_id, "commitment_id": f"retest:{rid}"}}))
+        for i in range(2):
+            db.add(LearningEvent(user_id=1, event_type="coach.nudge.feedback", source="coach",
+                timestamp=now - timedelta(minutes=i), event_data={"nudge_id": "focus-friction", "outcome": "too_hard"}))
+    async with site.sessions() as db:
+        row = await db.get(OutcomeRetest, rid)
+        before = await retest_readiness(db, row, today=now.date())
+        focus = await resolve_learning_focus(db, 1, now=now)
+        assert focus["friction"]["allow_one_minute_escape"]
+        assert await retest_readiness(db, row, today=now.date()) == before
+        assert not (await resolve_learning_focus(db, 2, now=now))["friction"]["allow_one_minute_escape"]
+
+
+async def test_permanent_commitment_push_stop_and_silent_exclusion(site):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        for i, channel in enumerate(["agent_panel", "desktop_notification", "silent_prep"]):
+            db.add(CoachNudge(id=f"lifetime-{i}", user_id=1, skill_id="learning_priority", channel=channel,
+                priority="low", title="probe", body="probe", created_at=now - timedelta(days=30),
+                explainability={"proactive": {"source": "automatic", "commitment_id": "retest:1"}}))
+        db.add(CoachNudge(id="stop-one", user_id=1, skill_id="learning_priority", channel="agent_panel",
+            priority="low", title="probe", body="probe", created_at=now - timedelta(days=30),
+            explainability={"proactive": {"source": "automatic", "commitment_id": "retest:2"}}))
+        db.add(LearningEvent(user_id=1, event_type="coach.nudge.feedback", source="coach",
+            timestamp=now - timedelta(days=29), event_data={"nudge_id": "stop-one", "outcome": "later"}))
+    async with site.sessions() as db:
+        context = await proactive_policy_context(db, 1, now)
+        assert context["commitment_push_counts"]["retest:1"] == 2
+        assert "retest:2" in context["commitment_push_stopped"]
+        for cid in ("retest:1", "retest:2"):
+            result = policy(coach=context, payload={"commitment_id": cid, "candidate_kind": "retest_ready"})
+            assert result["channel"] == "silent_prep"
+            assert "commitment_push_exhausted" in result["evidence"]
+        assert (await proactive_policy_context(db, 2, now))["commitment_push_counts"] == {}
+
+
+async def test_p3_and_multi_goal_recent_focus_then_deadline(site, bank):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        db.add(Goal(user_id=1, title="Earlier deadline", deadline=now.date()))
+        db.add(StudySession(user_id=1, task_id=bank.task_id, started_at=now, ended_at=now))
+    async with site.sessions() as db:
+        focus = await resolve_learning_focus(db, 1, now=now)
+        assert focus["goal_summary"]["id"] == bank.goal_id
+        assert len(focus["goal_candidates"]) == 2
+        assert focus["primary_focus"]["kind"] == "continue_task"
+    async with site.sessions.begin() as db:
+        task = await db.get(Task, bank.task_id)
+        task.status, task.planned_date = "pending", now.date() + timedelta(days=1)
+    async with site.sessions() as db:
+        assert (await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=now))["primary_focus"]["kind"] == "prepare_task"
+    async with site.sessions.begin() as db:
+        db.add(ReviewSchedule(user_id=1, item_type="chapter", item_id=bank.chapter_id,
+                             scheduled_date=now - timedelta(hours=1), status="pending"))
+        await save_handoff(db, 1, HandoffSave(goal_id=bank.goal_id, card=CARD), now=now - timedelta(days=4))
+    async with site.sessions() as db:
+        focus = await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=now)
+        assert focus["primary_focus"]["kind"] == "review_due"
+        assert focus["primary_focus"]["route"] == "/review"
+
+
+async def test_silent_friction_two_distinct_days_and_progress_resets(site, bank):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        task = await db.get(Task, bank.task_id)
+        task.planned_date = now.date() - timedelta(days=3)
+        other = Task(goal_id=bank.goal_id, title="其他学习", status="completed")
+        db.add(other)
+        await db.flush()
+        for days in (1, 2):
+            stamp = now - timedelta(days=days)
+            db.add(StudySession(user_id=1, task_id=other.id, started_at=stamp, ended_at=stamp))
+    async with site.sessions() as db:
+        focus = await resolve_learning_focus(db, 1, now=now)
+        assert focus["friction"]["allow_one_minute_escape"]
+        assert focus["friction"]["commitment_id"] == f"task:{bank.task_id}"
+    async with site.sessions.begin() as db:
+        stamp = now - timedelta(minutes=1)
+        db.add(StudySession(user_id=1, task_id=bank.task_id, started_at=stamp, ended_at=stamp))
+    async with site.sessions() as db:
+        assert not (await resolve_learning_focus(db, 1, now=now))["friction"]["allow_one_minute_escape"]
+
+
+async def test_parallel_other_goal_activity_never_triggers_false_friction(site, bank):
+    now = utc_now_db()
+    async with site.sessions.begin() as db:
+        task = await db.get(Task, bank.task_id)
+        task.planned_date = now.date() - timedelta(days=3)
+        other_goal = Goal(user_id=1, title="并行英语目标", status="active")
+        db.add(other_goal)
+        await db.flush()
+        other_task = Task(goal_id=other_goal.id, title="背单词", status="completed")
+        db.add(other_task)
+        await db.flush()
+        for days in (1, 2):
+            stamp = now - timedelta(days=days)
+            db.add(StudySession(user_id=1, task_id=other_task.id, started_at=stamp, ended_at=stamp))
+    async with site.sessions() as db:
+        focus = await resolve_learning_focus(db, 1, goal_id=bank.goal_id, now=now)
+        assert not focus["friction"]["allow_one_minute_escape"]

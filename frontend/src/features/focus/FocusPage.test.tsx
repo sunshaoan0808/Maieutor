@@ -4,11 +4,24 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { FocusPage } from './FocusPage'
+import { PomodoroTicker } from './PomodoroTicker'
 import { TooltipProvider } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
-import { usePomodoroStore } from '../../stores/pomodoroStore'
+import { switchPomodoroAccount, usePomodoroStore } from '../../stores/pomodoroStore'
+import { setApiSessionUser } from '../../services/sessionScope'
 import type { UserInfo } from '../../services/authApi'
 
+const coachMocks = vi.hoisted(() => ({ evaluateCoach: vi.fn().mockResolvedValue({}) }))
+const feedbackMocks = vi.hoisted(() => ({
+  prepareFocusSound: vi.fn(),
+  signalFocusCompletion: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock('../../services/coachApi', async importOriginal => ({
+  ...await importOriginal<typeof import('../../services/coachApi')>(),
+  ...coachMocks,
+}))
+vi.mock('./focusFeedback', () => feedbackMocks)
 vi.mock('../../services/goalApi', () => ({
   getGoalTask: async (id: number) => ({ id, title: '章节任务', status: 'pending', task_type: 'learn' }),
   listDailyTasks: async () => [{ id: 47, title: '今日练习', status: 'pending', task_type: 'practice' }],
@@ -21,13 +34,15 @@ const task = (title: string) => ({ id: title, title, minutes: 25, setId: 'defaul
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   localStorage.clear()
+  coachMocks.evaluateCoach.mockClear()
+  feedbackMocks.signalFocusCompletion.mockClear()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   usePomodoroStore.setState({ records: [], lastSyncError: null, loadBackgroundImagePreference: vi.fn(async () => {}) })
   useAuthStore.setState({ user: { id: 101 } as UserInfo })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
-afterEach(() => { act(() => root.unmount()); host.remove(); client.clear(); vi.unstubAllGlobals(); useAuthStore.setState({ user: null }); usePomodoroStore.setState(usePomodoroStore.getInitialState()) })
+afterEach(() => { act(() => root.unmount()); host.remove(); client.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); setApiSessionUser(null); useAuthStore.setState({ user: null }); usePomodoroStore.setState(usePomodoroStore.getInitialState()); document.querySelectorAll('[data-radix-portal]').forEach(n => n.remove()) })
 async function render(route = '/pomodoro') {
   await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[route]}><TooltipProvider><FocusPage /></TooltipProvider></MemoryRouter></QueryClientProvider>))
 }
@@ -144,14 +159,14 @@ it('sets a custom duration before starting a new focus timer, without editing an
   expect(start).toHaveBeenLastCalledWith('专注学习', 20, undefined, null)
 })
 
-it.each(['0', '121', '2.5', ''])('rejects invalid custom duration %j without silently clamping', async value => {
+it.each(['0', '181', '2.5', ''])('rejects invalid custom duration %j without silently clamping', async value => {
   const start = vi.fn()
   usePomodoroStore.setState({ startTimer: start })
   await render()
   await clickFocusButton('自定义')
   await enterCustomMinutes(value)
   await clickFocusButton('应用')
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('1～120')
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('1～180')
   expect(host.querySelector<HTMLInputElement>('#focus-custom-minutes')).not.toBeNull()
   expect(host.textContent).toContain('25:00')
   expect(start).not.toHaveBeenCalled()
@@ -168,4 +183,253 @@ it('allows switching back from an open custom editor to a preset duration', asyn
   expect(host.textContent).toContain('45:00')
   await clickFocusButton('开始专注')
   expect(start).toHaveBeenLastCalledWith('专注学习', 45, undefined, null)
+})
+
+it('switches between inkstone dial and hourglass instruments and persists preference', async () => {
+  await render()
+  const dialBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('墨砚日晷'))!
+  const hgBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('液态沙漏'))!
+  expect(dialBtn.getAttribute('aria-pressed')).toBe('true')
+  expect(hgBtn.getAttribute('aria-pressed')).toBe('false')
+  await act(async () => hgBtn.click())
+  expect(hgBtn.getAttribute('aria-pressed')).toBe('true')
+  expect(localStorage.getItem('mnemox_focus_instrument')).toBe('hourglass')
+})
+
+it('prefills task from learning map focus_title query and renders today focus seals', async () => {
+  const start = vi.fn()
+  const today = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`
+  usePomodoroStore.setState({
+    startTimer: start,
+    records: [{
+      id: 'seal-1', taskName: '异步并发', duration: 25, plannedDuration: 25,
+      completed: true, completedAt: new Date().toISOString(), date: today,
+    }],
+  })
+  await render('/pomodoro?focus_title=Tool%20Calling&quick=30')
+  expect(host.textContent).toContain('来自学习地图：Tool Calling')
+  expect(host.textContent).toContain('30:00')
+  expect(host.textContent).toContain('今日专注印记')
+  expect(host.textContent).toContain('异步并发')
+  await clickFocusButton('开始专注')
+  expect(start).toHaveBeenLastCalledWith('Tool Calling', 30, undefined, null)
+})
+
+it('winds multiple laps on the inkstone dial past 60 min up to 180 min', async () => {
+  const start = vi.fn()
+  usePomodoroStore.setState({ startTimer: start })
+  await render()
+  const dial = host.querySelector<SVGSVGElement>('svg[data-dial-svg="true"]')!
+  expect(dial).toBeTruthy()
+  vi.spyOn(dial, 'getBoundingClientRect').mockReturnValue({
+    left: 0, top: 0, width: 200, height: 200, right: 200, bottom: 200, x: 0, y: 0, toJSON: () => ({}),
+  })
+  const pt = (deg: number) => {
+    const rad = ((deg - 90) * Math.PI) / 180
+    return { clientX: 100 + Math.cos(rad) * 80, clientY: 100 + Math.sin(rad) * 80 }
+  }
+  await act(async () => {
+    dial.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, pointerType: 'mouse', button: 0, ...pt(180) }))
+  })
+  expect(host.textContent).toContain('30:00')
+  // Wind clockwise past 12 o'clock into lap 2 (30 -> 45 -> 60 -> 75 -> 90)
+  for (const deg of [270, 355, 90, 180]) {
+    await act(async () => {
+      dial.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, pointerType: 'mouse', ...pt(deg) }))
+    })
+  }
+  expect(host.textContent).toContain('90:00')
+  expect(host.textContent).toContain('第 2 圈')
+  // Wind two more full laps to verify cap at 180 min
+  for (let i = 0; i < 10; i++) {
+    for (const deg of [270, 355, 90, 180]) {
+      await act(async () => {
+        dial.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, pointerType: 'mouse', ...pt(deg) }))
+      })
+    }
+  }
+  await act(async () => {
+    dial.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse', ...pt(180) }))
+  })
+  expect(host.textContent).toContain('180:00')
+  expect(host.textContent).toContain('第 3 圈')
+  await clickFocusButton('开始专注')
+  expect(start).toHaveBeenLastCalledWith('专注学习', 180, undefined, null)
+})
+
+it('excludes ongoing paused time when confirming stop and reporting actual_minutes to coach', async () => {
+  vi.useFakeTimers()
+  const t0 = Date.parse('2026-05-23T10:00:00Z')
+  vi.setSystemTime(t0 + 25 * 60 * 1000) // 20 minutes spent paused after 5 minutes of focus
+  const completeTimer = vi.fn()
+  usePomodoroStore.setState({
+    isRunning: false,
+    isPaused: true,
+    timerMode: 'focus',
+    currentTask: '线性代数',
+    currentBackendId: 88,
+    duration: 25,
+    remainingTime: 20 * 60,
+    startedAt: t0,
+    pausedAt: t0 + 5 * 60 * 1000,
+    pausedTotalMs: 0,
+    cancelAccidentalStart: vi.fn(() => false),
+    completeTimer,
+  })
+  await render()
+
+  await clickFocusButton('结束')
+  const interruptedOption = [...document.body.querySelectorAll('button, label, [role="radio"]')].find(
+    el => el.textContent?.includes('临时有事，被打断了'),
+  ) as HTMLElement
+  expect(interruptedOption).toBeTruthy()
+  await act(async () => { interruptedOption.click() })
+
+  const confirmBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '结束这一轮')!
+  await act(async () => { confirmBtn.click() })
+
+  expect(completeTimer).toHaveBeenCalledWith(undefined, {
+    startBreak: false,
+    completed: false,
+    stopReason: 'interrupted',
+  })
+  expect(coachMocks.evaluateCoach).toHaveBeenCalledWith(expect.objectContaining({
+    event: expect.objectContaining({
+      event_type: 'pomodoro.interrupted',
+      payload: expect.objectContaining({
+        pomodoro_id: 88,
+        actual_minutes: 5,
+        stop_reason: 'interrupted',
+      }),
+    }),
+  }))
+})
+
+it('freezes auto-completion while stop-reason dialog is open and resumes when cancelled', async () => {
+  vi.useFakeTimers()
+  const t0 = Date.parse('2026-05-23T10:00:00Z')
+  vi.setSystemTime(t0)
+  usePomodoroStore.setState({
+    isRunning: true,
+    isPaused: false,
+    timerMode: 'focus',
+    currentTask: '算法题',
+    duration: 1,
+    remainingTime: 5,
+    startedAt: t0 - 55 * 1000,
+    pausedAt: null,
+    pausedTotalMs: 0,
+  })
+  await render()
+
+  // Opening the stop dialog pauses the running timer immediately
+  await clickFocusButton('结束')
+  expect(usePomodoroStore.getState().isPaused).toBe(true)
+  expect(usePomodoroStore.getState().isRunning).toBe(false)
+
+  // Advancing past the original deadline while reading stop reasons must NOT auto-complete
+  vi.advanceTimersByTime(30 * 1000)
+  act(() => { usePomodoroStore.getState().tick() })
+  expect(usePomodoroStore.getState().records).toHaveLength(0)
+  expect(usePomodoroStore.getState().pendingCompletion).toBeNull()
+
+  // Clicking "继续专注" closes the dialog and resumes the timer
+  const resumeBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '继续专注')!
+  await act(async () => { resumeBtn.click() })
+  expect(usePomodoroStore.getState().isRunning).toBe(true)
+  expect(usePomodoroStore.getState().isPaused).toBe(false)
+})
+
+it('shows overtime confirmation actions when a focus session expired during sleep', async () => {
+  const resolveOvertime = vi.fn()
+  usePomodoroStore.setState({
+    isRunning: false,
+    isPaused: true,
+    timerMode: 'focus',
+    currentTask: '操作系统',
+    duration: 25,
+    remainingTime: 0,
+    needsOvertimeConfirm: true,
+    resolveOvertime,
+  })
+  await render()
+
+  expect(host.textContent).toContain('这轮专注已超时结束，未自动计入统计')
+  expect(host.textContent).toContain('操作系统')
+  await clickFocusButton('记为已完成')
+  expect(resolveOvertime).toHaveBeenCalledWith('completed')
+  await clickFocusButton('记为已中断')
+  expect(resolveOvertime).toHaveBeenCalledWith('interrupted')
+  await clickFocusButton('放弃本轮')
+  expect(resolveOvertime).toHaveBeenCalledWith('discard')
+})
+
+it('syncs PomodoroTicker state from window storage events without double-chiming', async () => {
+  setApiSessionUser(101)
+  await switchPomodoroAccount(101)
+  usePomodoroStore.getState().startTimer('跨标签专注', 25)
+
+  await act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/pomodoro']}>
+        <TooltipProvider>
+          <PomodoroTicker />
+        </TooltipProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  ))
+
+  const key = 'pomodoro-storage:user:101'
+  const syncedPayload = JSON.stringify({
+    state: {
+      isRunning: false,
+      isPaused: false,
+      remainingTime: 1500,
+      currentTask: '',
+      pendingCompletion: {
+        id: 'other-tab-done',
+        taskName: '跨标签专注',
+        duration: 25,
+        completed: true,
+        completedAt: '2026-05-23T10:25:00.000Z',
+        date: '2026-05-23',
+      },
+      records: [],
+    },
+    version: 0,
+  })
+  localStorage.setItem(key, syncedPayload)
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: syncedPayload }))
+    await Promise.resolve()
+  })
+
+  expect(usePomodoroStore.getState().isRunning).toBe(false)
+  expect(usePomodoroStore.getState().pendingCompletion?.id).toBe('other-tab-done')
+  expect(feedbackMocks.signalFocusCompletion).not.toHaveBeenCalled()
+})
+
+it('updates the countdown clock on remainingTime ticks without recomputing page statistics', async () => {
+  const realGetStats = usePomodoroStore.getState().getStats
+  const getStatsSpy = vi.fn(() => realGetStats())
+  usePomodoroStore.setState({
+    isRunning: true,
+    isPaused: false,
+    timerMode: 'focus',
+    currentTask: '编译原理',
+    duration: 25,
+    remainingTime: 1500,
+    getStats: getStatsSpy,
+  })
+  await render()
+  expect(host.textContent).toContain('25:00')
+  const callsAfterMount = getStatsSpy.mock.calls.length
+
+  for (const nextSeconds of [1499, 1498, 1497]) {
+    act(() => {
+      usePomodoroStore.setState({ remainingTime: nextSeconds })
+    })
+  }
+  expect(host.textContent).toContain('24:57')
+  expect(getStatsSpy.mock.calls.length).toBe(callsAfterMount)
 })

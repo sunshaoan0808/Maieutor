@@ -235,16 +235,19 @@ def _next_step(goal, task, retest, *, today, due_count, needs_goal_choice) -> di
         # An independently failed retest is not a pass or a generic to-do.
         # Suggest inspecting its evidence; never create new tasks without consent.
         return {"kind": "review_failed_retest", "retest_id": retest["id"]}
+    if retest and retest.get("pending_remediation"):
+        step = {"kind": "complete_remediation", "retest_id": retest["id"]}
+        if task and task.status in _OPEN_TASKS:
+            step.update(task_id=task.id, overdue=bool(task.planned_date and task.planned_date < today))
+        return step
+    if retest and retest.get("ready"):
+        kind = "select_retest_question" if retest["status"] == "needs_question" else "take_retest"
+        return {"kind": kind, "retest_id": retest["id"]}
     if task and task.status in _OPEN_TASKS and (
         task.status == "in_progress" or task.planned_date is None or task.planned_date <= today
     ):
         return {"kind": "continue_task", "task_id": task.id,
                 "overdue": task.planned_date is not None and task.planned_date < today}
-    if retest and retest.get("pending_remediation"):
-        return {"kind": "complete_remediation", "retest_id": retest["id"]}
-    if retest and retest.get("ready"):
-        kind = "select_retest_question" if retest["status"] == "needs_question" else "take_retest"
-        return {"kind": kind, "retest_id": retest["id"]}
     if due_count:
         return {"kind": "review_due"}
     if retest and retest["status"] == "awaiting_review":
@@ -311,11 +314,13 @@ async def build_learning_session_context(
     }
     if goal is not None and task_id is None and not (topic or "").strip():
         saved = (await read_handoff(db, user_id, goal.id))["handoff"]
+        from app.services.learning_focus_service import fresh_handoff, P1_KINDS
         if saved:
             pointer = resume_pointer(saved)
             snapshot["teaching_resume"] = pointer
-            snapshot["recommended_next_step"] = {"kind": "resume_handoff", "goal_id": goal.id,
-                                                 "study_date": saved["study_date"]}
+            if fresh_handoff(saved, day) and snapshot["recommended_next_step"]["kind"] not in P1_KINDS:
+                snapshot["recommended_next_step"] = {"kind": "resume_handoff", "goal_id": goal.id,
+                                                     "study_date": saved["study_date"]}
     if skill:
         snapshot["skill"] = {"id": str(skill["id"])[:48], "version": int(skill.get("revision", 1))}
     # Truncate whole optional items only, keeping the JSON and mandatory references intact.

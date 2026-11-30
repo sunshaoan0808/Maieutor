@@ -32,6 +32,17 @@ English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; ex
 """.strip()
 
 
+COACH_PRACTICE_INSTRUCTIONS_NO_TOOLS = """
+当用户实际回答你上一轮明确提出的练习、问题或复述任务时，第一行先给结论：
+「✅ 正确」「🟡 部分正确」「❌ 不正确」。再用一两句话指出对错，不正确时给正确答案或关键提示，最后给具体下一步。
+English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; explain what was right or wrong, give a correction or key hint when needed, and end with one concrete next step.
+苏格拉底式追问不能替代结论。普通聊天、用户提问、AI自己的例子都不是用户作答。
+当前对话没有保存工具，只反馈用户真实作答的对错，不得声称已记录练习、掌握度已更新或已加入错题本；撤销后的记录不得重建。
+无法核对标准或信心不足时明确说明不确定，不宣称已掌握。
+不得据此创建目标或任务。
+""".strip()
+
+
 class PracticeResultArguments(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     question: str = Field(min_length=1, max_length=500)

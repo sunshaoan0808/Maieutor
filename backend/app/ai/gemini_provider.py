@@ -1,4 +1,5 @@
 """Google Gemini 提供商实现。"""
+import base64
 from typing import AsyncIterator, Dict, List, Optional
 
 from google import genai
@@ -70,6 +71,13 @@ class GeminiProvider(AIProvider):
         """Close the async Gemini client used by this extraction run."""
         await self.client.aio.aclose()
 
+    async def aclose(self) -> None:
+        client = getattr(self, "client", None)
+        try:
+            await self._close_resource(getattr(client, "aio", None), "aclose", "close")
+        finally:
+            await self._close_resource(client, "close", "aclose")
+
     def _chat_config(self, system_prompt: str, temperature: float, params=None):
         config_kwargs = {
             "system_instruction": system_prompt,
@@ -81,12 +89,32 @@ class GeminiProvider(AIProvider):
             config_kwargs["http_options"] = self._extraction_http_options
         return types.GenerateContentConfig(**config_kwargs)
 
-    def _convert_messages(self, messages: List[Dict[str, str]]) -> str:
+    def _convert_messages(self, messages: List[Dict[str, str]]) -> list[types.Content]:
         conversation = []
         for msg in messages:
-            role = "User" if msg.get("role") == "user" else "Assistant"
-            conversation.append(f"{role}: {msg.get('content', '')}")
-        return "\n\n".join(conversation)
+            role = "model" if msg.get("role") == "assistant" else "user"
+            content = msg.get('content', '')
+            parts = []
+            if isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get('type') in ('text', 'input_text'):
+                        parts.append(types.Part.from_text(text=block.get('text', '')))
+                    elif block.get('type') in ('image_url', 'input_image'):
+                        url = block.get('image_url') or ''
+                        url = url.get('url', '') if isinstance(url, dict) else url
+                        if url.startswith('data:'):
+                            header, sep, data = url.partition(',')
+                            if sep and header.endswith(';base64') and header[5:].startswith('image/'):
+                                parts.append(types.Part.from_bytes(data=base64.b64decode(data, validate=True), mime_type=header[5:-7]))
+                        elif url.startswith(('https://', 'http://', 'gs://')):
+                            parts.append(types.Part.from_uri(file_uri=url))
+            else:
+                parts.append(types.Part.from_text(text=str(content or '')))
+            if parts:
+                conversation.append(types.Content(role=role, parts=parts))
+        return conversation
 
     async def chat(
         self,

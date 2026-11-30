@@ -108,6 +108,14 @@ def parse_kernel_decision(raw: str) -> dict[str, Any] | None:
 async def _execute_tool(
     db: AsyncSession, user_id: int, tool: str, args: dict[str, Any]
 ) -> dict[str, Any]:
+    # Roll back a failing tool's writes without poisoning the run transaction.
+    async with db.begin_nested():
+        return await _execute_tool_in_savepoint(db, user_id, tool, args)
+
+
+async def _execute_tool_in_savepoint(
+    db: AsyncSession, user_id: int, tool: str, args: dict[str, Any]
+) -> dict[str, Any]:
     """执行白名单只读工具。"""
     spec = TOOL_REGISTRY.get(tool)
     if spec is None:

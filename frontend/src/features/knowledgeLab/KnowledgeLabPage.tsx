@@ -67,7 +67,7 @@ const labKey = {
   material: (id?: number) => ['knowledge-lab', 'material', id] as const,
 }
 
-const ACCEPT = '.md,.txt,.pdf,.docx'
+const ACCEPT = '.md,.markdown,.txt,.html,.htm,.pdf,.docx,.pptx,.epub,.csv,.json'
 
 export function KnowledgeLabPage() {
   const qc = useQueryClient()

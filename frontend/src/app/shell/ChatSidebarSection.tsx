@@ -1,105 +1,891 @@
-import { useState, type DragEvent } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Folder, FolderPlus, MessageSquarePlus, MoreHorizontal, Pencil, Pin, PinOff, Search, Trash2, X } from 'lucide-react'
-import { Button, Confirm, Dialog, Input, Menu, toast } from '../../ui'
 import {
-  createProject,
-  batchUpdateProjectMaterials,
-  getProject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+  type WheelEvent,
+} from 'react'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  ChevronDown,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  MessageCircleQuestion,
+  MessageSquarePlus,
+  MoreHorizontal,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { Button, Confirm, Dialog, Input, Menu, Skeleton, toast } from '../../ui'
+import {
   deleteConversation,
   deleteProject,
   listConversations,
   listProjects,
   updateConversation,
-  updateProject,
   type ChatProject,
   type Conversation,
 } from '../../services/conversationApi'
+import { deleteSideThread, listSideThreads, type SideThreadItem } from '../../services/sideThreadsApi'
+import { useCompanion } from '../../features/companion/companionStore'
 import { getConversationPath } from '../../services/conversationRoute'
 import { qk } from '../queryClient'
-import { listMaterials, type MaterialItem } from '../../services/materialApi'
+import { ProjectDialog } from '../../features/coach/ProjectDialog'
 import s from './shell.module.css'
+import { tr, trf, useLocaleStore } from '../../i18n'
 
-type Scope = 'all' | 'unfiled' | number
-type ProjectDraft = {
-  id: number | null
-  name: string
-  description: string
-  default_instructions: string
-  color: string
-  materials: MaterialItem[]
-  selectedMaterialIds: number[]
-  originalMaterialIds: number[]
-  loadingMaterials: boolean
-  materialsError: string | null
-}
-const PROJECT_COLORS = ['#1890ff', '#16a34a', '#e07a3e', '#8b5cf6', '#d9467d', '#64748b']
-const PAGE_SIZE = 50
+const RECENT_BATCH_SIZE = 8
+const API_PAGE_SIZE = 24
+const SEARCH_PAGE_SIZE = 50
+const PROJECT_FETCH_LIMIT = 100
+const PROJECT_PREVIEW_LIMIT = 8
+const SIDE_THREAD_PREVIEW_LIMIT = 6
+const EXPANDED_PROJECTS_KEY = 'mx_sidebar_expanded_projects'
+const PINNED_OPEN_KEY = 'mx_sidebar_pinned_open'
+const PROJECTS_OPEN_KEY = 'mx_sidebar_projects_open'
+const SIDE_THREADS_OPEN_KEY = 'mx_sidebar_side_threads_open'
+const RECENT_OPEN_KEY = 'mx_sidebar_recent_open'
+
+type DropTarget = 'recent' | number
 
 function message(error: unknown): string {
-  return error instanceof Error ? error.message : '操作失败，请稍后重试'
+  return error instanceof Error ? error.message : tr('操作失败，请稍后重试')
+}
+
+function readBool(key: string, fallback = true): boolean {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === null) return fallback
+    return raw === 'true'
+  } catch {
+    return fallback
+  }
+}
+
+function writeBool(key: string, value: boolean) {
+  try {
+    localStorage.setItem(key, String(value))
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+function readExpandedProjects(): number[] {
+  try {
+    const raw = localStorage.getItem(EXPANDED_PROJECTS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is number => typeof id === 'number' && Number.isFinite(id))
+      : []
+  } catch {
+    return []
+  }
+}
+
+function writeExpandedProjects(ids: number[]) {
+  try {
+    localStorage.setItem(EXPANDED_PROJECTS_KEY, JSON.stringify(ids))
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+function useAnimatedPresence(open: boolean, durationMs = 260): boolean {
+  const [present, setPresent] = useState(open)
+  useEffect(() => {
+    if (open) {
+      setPresent(true)
+      return
+    }
+    const timer = window.setTimeout(() => setPresent(false), durationMs)
+    return () => window.clearTimeout(timer)
+  }, [open, durationMs])
+  return open || present
+}
+
+interface ConversationRowProps {
+  conversation: Conversation
+  variant: 'pinned' | 'project' | 'recent' | 'search'
+  isActive: boolean
+  isDragging: boolean
+  parentProject: ChatProject | null
+  onOpen: (id: number) => void
+  onDragStart: (conversation: Conversation, event: DragEvent) => void
+  onDragEnd: () => void
+  onRename: (conversation: Conversation) => void
+  onTogglePin: (conversation: Conversation) => void
+  onMove: (conversation: Conversation) => void
+  onDelete: (conversation: Conversation) => void
+}
+
+function ConversationRow({
+  conversation: c,
+  variant,
+  isActive,
+  isDragging,
+  parentProject,
+  onOpen,
+  onDragStart,
+  onDragEnd,
+  onRename,
+  onTogglePin,
+  onMove,
+  onDelete,
+}: ConversationRowProps) {
+  useLocaleStore(st => st.locale)
+  const titleText = c.title || tr('新对话')
+  const tooltip =
+    titleText + (parentProject && variant !== 'project' ? ' · ' + parentProject.name : '')
+
+  return (
+    <div
+      className={s.chatHistoryRow}
+      draggable
+      data-variant={variant}
+      data-dragging={isDragging || undefined}
+      data-active={isActive || undefined}
+      onDragStart={event => onDragStart(c, event)}
+      onDragEnd={onDragEnd}
+    >
+      <button
+        type="button"
+        className={s.chatHistoryItem}
+        title={tooltip}
+        aria-current={isActive ? 'page' : undefined}
+        onClick={() => onOpen(c.id)}
+      >
+        {variant === 'project' && c.is_pinned && (
+          <Pin className={s.chatInlinePin} aria-label="已置顶" />
+        )}
+        <span className={s.chatEllipsis}>{titleText}</span>
+        {variant === 'search' && parentProject && (
+          <span className={s.chatSearchProjectTag}>
+            <span
+              className={s.chatSearchProjectPip}
+              style={{ backgroundColor: parentProject.color }}
+              aria-hidden="true"
+            />
+            <span className={s.chatEllipsis}>{parentProject.name}</span>
+          </span>
+        )}
+      </button>
+      <div className={s.chatRowActions}>
+        <Menu
+          side="right"
+          align="start"
+          trigger={
+            <button type="button" className={s.chatRowMore} aria-label={trf('管理对话：{0}', [titleText])}>
+              <MoreHorizontal />
+            </button>
+          }
+          items={[
+            { key: 'rename', label: '重命名', icon: <Pencil />, onSelect: () => onRename(c) },
+            {
+              key: 'pin',
+              label: c.is_pinned ? '取消置顶' : '置顶',
+              icon: c.is_pinned ? <PinOff /> : <Pin />,
+              onSelect: () => onTogglePin(c),
+            },
+            {
+              key: 'move',
+              label: '移动到项目 / 分类',
+              icon: <Folder />,
+              onSelect: () => onMove(c),
+            },
+            { key: 'sep', type: 'separator' },
+            {
+              key: 'delete',
+              label: '永久删除',
+              icon: <Trash2 />,
+              tone: 'danger',
+              onSelect: () => onDelete(c),
+            },
+          ]}
+        />
+      </div>
+    </div>
+  )
+}
+
+interface ProjectConversationTreeProps {
+  project: ChatProject
+  ready: boolean
+  expanded: boolean
+  previewRows: Conversation[]
+  pathname: string
+  draggingId: number | null
+  onOpenConversation: (id: number) => void
+  onOpenWorkspace: (project: ChatProject) => void
+  onDragStart: (conversation: Conversation, event: DragEvent) => void
+  onDragEnd: () => void
+  onRename: (conversation: Conversation) => void
+  onTogglePin: (conversation: Conversation) => void
+  onMove: (conversation: Conversation) => void
+  onDelete: (conversation: Conversation) => void
+  onLayoutChange?: () => void
+}
+
+function ProjectConversationTree({
+  project,
+  ready,
+  expanded,
+  previewRows,
+  pathname,
+  draggingId,
+  onOpenConversation,
+  onOpenWorkspace,
+  onDragStart,
+  onDragEnd,
+  onRename,
+  onTogglePin,
+  onMove,
+  onDelete,
+  onLayoutChange,
+}: ProjectConversationTreeProps) {
+  useLocaleStore(st => st.locale)
+  const [showAll, setShowAll] = useState(false)
+  const convs = useQuery({
+    queryKey: ['conversations', 'sidebar', 'project', project.id],
+    queryFn: () => listConversations({ archived: false, project_id: project.id, limit: PROJECT_FETCH_LIMIT }),
+    enabled: ready && expanded,
+    placeholderData: previewRows.length > 0 ? previewRows : undefined,
+    staleTime: 20_000,
+  })
+
+  const rows = useMemo(
+    () => (convs.data ?? []).filter(c => !c.is_archived && c.project_id === project.id),
+    [convs.data, project.id],
+  )
+
+  const activeBeyondLimit = useMemo(
+    () => rows.some((c, index) => index >= PROJECT_PREVIEW_LIMIT && pathname === getConversationPath(c.id)),
+    [rows, pathname],
+  )
+  const effectiveShowAll = showAll || activeBeyondLimit
+  const visibleRows = effectiveShowAll ? rows : rows.slice(0, PROJECT_PREVIEW_LIMIT)
+  const hiddenCount = rows.length - visibleRows.length
+
+  useEffect(() => {
+    onLayoutChange?.()
+  }, [rows.length, effectiveShowAll, convs.isPending, onLayoutChange])
+
+  return (
+    <div
+      className={s.chatProjectChildren}
+      style={{ '--proj-color': project.color } as CSSProperties}
+    >
+      {convs.isPending && ready && rows.length === 0 && project.conversation_count > 0 ? (
+        <div className={s.chatTreeSkeletons} aria-busy="true" aria-label="正在加载项目对话…">
+          <Skeleton width="82%" height={20} radius={6} />
+          <Skeleton width="66%" height={20} radius={6} />
+        </div>
+      ) : convs.isError ? (
+        <button type="button" className={s.chatTreeMoreBtn} onClick={() => void convs.refetch()}>
+          加载失败，点击重试
+        </button>
+      ) : rows.length === 0 ? (
+        <button
+          type="button"
+          className={s.chatTreeEmptyBtn}
+          onClick={() => onOpenWorkspace(project)}
+        >
+          <Plus aria-hidden="true" />
+          <span>在项目中新建对话</span>
+        </button>
+      ) : (
+        <>
+          {visibleRows.map(c => (
+            <ConversationRow
+              key={c.id}
+              conversation={c}
+              variant="project"
+              isActive={pathname === getConversationPath(c.id)}
+              isDragging={draggingId === c.id}
+              parentProject={project}
+              onOpen={onOpenConversation}
+              onDragStart={onDragStart}
+              onDragEnd={onDragEnd}
+              onRename={onRename}
+              onTogglePin={onTogglePin}
+              onMove={onMove}
+              onDelete={onDelete}
+            />
+          ))}
+          {hiddenCount > 0 && (
+            <button
+              type="button"
+              className={s.chatTreeMoreBtn}
+              onClick={() => setShowAll(true)}
+            >
+              {trf('展开其余 {0} 条对话', [hiddenCount])}
+            </button>
+          )}
+          {showAll && rows.length > PROJECT_PREVIEW_LIMIT && !activeBeyondLimit && (
+            <button
+              type="button"
+              className={s.chatTreeMoreBtn}
+              onClick={() => setShowAll(false)}
+            >
+              收起部分对话
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+interface ProjectFolderItemProps {
+  project: ChatProject
+  ready: boolean
+  isExpanded: boolean
+  isDropTarget: boolean
+  previewRows: Conversation[]
+  pathname: string
+  draggingId: number | null
+  dropProps: {
+    onDragOver: (event: DragEvent) => void
+    onDragLeave: (event: DragEvent) => void
+    onDrop: (event: DragEvent) => void
+  }
+  onToggleExpand: (id: number) => void
+  onOpenWorkspace: (project: ChatProject) => void
+  onEditProject: (project: ChatProject) => void
+  onDeleteProject: (project: ChatProject) => void
+  onOpenConversation: (id: number) => void
+  onDragStart: (conversation: Conversation, event: DragEvent) => void
+  onDragEnd: () => void
+  onRename: (conversation: Conversation) => void
+  onTogglePin: (conversation: Conversation) => void
+  onMove: (conversation: Conversation) => void
+  onDelete: (conversation: Conversation) => void
+  onLayoutChange?: () => void
+}
+
+function ProjectFolderItem({
+  project,
+  ready,
+  isExpanded,
+  isDropTarget,
+  previewRows,
+  pathname,
+  draggingId,
+  dropProps,
+  onToggleExpand,
+  onOpenWorkspace,
+  onEditProject,
+  onDeleteProject,
+  onOpenConversation,
+  onDragStart,
+  onDragEnd,
+  onRename,
+  onTogglePin,
+  onMove,
+  onDelete,
+  onLayoutChange,
+}: ProjectFolderItemProps) {
+  useLocaleStore(st => st.locale)
+  const treePresent = useAnimatedPresence(isExpanded, 260)
+
+  return (
+    <div
+      className={s.chatProjectGroup}
+      data-open={isExpanded || undefined}
+      data-drop={isDropTarget || undefined}
+      style={{ '--proj-color': project.color } as CSSProperties}
+      {...dropProps}
+    >
+      <div
+        className={s.chatProjectRow}
+        data-open={isExpanded || undefined}
+        data-drop={isDropTarget || undefined}
+      >
+        <button
+          type="button"
+          className={s.chatProjectButton}
+          aria-expanded={isExpanded}
+          title={project.name}
+          onClick={() => onToggleExpand(project.id)}
+        >
+          <span className={s.chatProjectIcon} aria-hidden="true">
+            {isExpanded ? <FolderOpen /> : <Folder />}
+          </span>
+          <span className={s.chatEllipsis}>{project.name}</span>
+          {project.conversation_count > 0 && (
+            <small className={s.chatProjectCount}>{project.conversation_count}</small>
+          )}
+        </button>
+        <div className={s.chatRowActions}>
+          <button
+            type="button"
+            className={s.chatRowActionBtn}
+            title={trf('进入项目工作区：{0}', [project.name])}
+            aria-label={trf('进入项目工作区：{0}', [project.name])}
+            onClick={() => onOpenWorkspace(project)}
+          >
+            <Plus />
+          </button>
+          <Menu
+            side="right"
+            align="start"
+            trigger={
+              <button type="button" className={s.chatRowMore} aria-label={trf('管理项目：{0}', [project.name])}>
+                <MoreHorizontal />
+              </button>
+            }
+            items={[
+              { key: 'open', label: '进入项目工作区', icon: <FolderOpen />, onSelect: () => onOpenWorkspace(project) },
+              { key: 'edit', label: '编辑项目', icon: <Pencil />, onSelect: () => onEditProject(project) },
+              {
+                key: 'delete',
+                label: '删除项目（保留对话）',
+                icon: <Trash2 />,
+                tone: 'danger',
+                onSelect: () => onDeleteProject(project),
+              },
+            ]}
+          />
+        </div>
+      </div>
+
+      <div
+        className={s.chatTreeCollapse}
+        data-open={isExpanded ? 'true' : 'false'}
+        aria-hidden={!isExpanded || undefined}
+        ref={node => {
+          if (node) (node as HTMLElement & { inert: boolean }).inert = !isExpanded
+        }}
+        onTransitionEnd={() => onLayoutChange?.()}
+      >
+        <div className={s.chatTreeCollapseInner}>
+          {treePresent && (
+            <ProjectConversationTree
+              project={project}
+              ready={ready}
+              expanded={isExpanded}
+              previewRows={previewRows}
+              pathname={pathname}
+              draggingId={draggingId}
+              onOpenConversation={onOpenConversation}
+              onOpenWorkspace={onOpenWorkspace}
+              onDragStart={onDragStart}
+              onDragEnd={onDragEnd}
+              onRename={onRename}
+              onTogglePin={onTogglePin}
+              onMove={onMove}
+              onDelete={onDelete}
+              onLayoutChange={onLayoutChange}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function SideThreadRow({
+  thread,
+  isActive,
+  onOpen,
+  onDelete,
+}: {
+  thread: SideThreadItem
+  isActive: boolean
+  onOpen: (thread: SideThreadItem) => void
+  onDelete: (thread: SideThreadItem) => void
+}) {
+  useLocaleStore(st => st.locale)
+  const titleText = thread.term || tr('临时提问')
+  const statusLabel =
+    thread.status === 'needs_review'
+      ? tr('待巩固')
+      : thread.status === 'resolved'
+        ? tr('已理清')
+        : tr('进行中')
+  const tooltip = thread.resolution_summary
+    ? `${titleText} · ${thread.resolution_summary}`
+    : `${titleText} · ${statusLabel}`
+
+  return (
+    <div
+      className={s.chatHistoryRow}
+      data-variant="side"
+      data-side-thread-nav="true"
+      data-active={isActive || undefined}
+    >
+      <button
+        type="button"
+        className={s.chatHistoryItem}
+        title={tooltip}
+        aria-current={isActive ? 'true' : undefined}
+        onClick={() => onOpen(thread)}
+      >
+        <MessageCircleQuestion className={s.chatSideIcon} aria-hidden="true" />
+        <span className={s.chatEllipsis}>{titleText}</span>
+        {(thread.status === 'needs_review' || thread.status === 'resolved') && (
+          <span
+            className={s.chatSideStatusDot}
+            data-status={thread.status}
+            aria-label={statusLabel}
+          />
+        )}
+      </button>
+      <div className={s.chatRowActions}>
+        <Menu
+          side="right"
+          align="start"
+          trigger={
+            <button type="button" className={s.chatRowMore} aria-label={trf('管理临时提问：{0}', [titleText])}>
+              <MoreHorizontal />
+            </button>
+          }
+          items={[
+            { key: 'open', label: '在临时小窗中打开', icon: <MessageCircleQuestion />, onSelect: () => onOpen(thread) },
+            { key: 'sep', type: 'separator' },
+            {
+              key: 'delete',
+              label: '删除记录',
+              icon: <Trash2 />,
+              tone: 'danger',
+              onSelect: () => onDelete(thread),
+            },
+          ]}
+        />
+      </div>
+    </div>
+  )
 }
 
 export function ChatSidebarSection({
-  ready, pathname, onGo,
+  ready,
+  pathname,
+  onGo,
+  onLayoutChange,
 }: {
   ready: boolean
   pathname: string
-  onGo: (path: string) => void
+  onGo: (to: string) => void
+  onLayoutChange?: () => void
 }) {
+  useLocaleStore(st => st.locale)
   const qc = useQueryClient()
-  const [scope, setScope] = useState<Scope>('all')
-  const [archived, setArchived] = useState(false)
+  const [pinnedOpen, setPinnedOpen] = useState(() => readBool(PINNED_OPEN_KEY, true))
+  const [projectsOpen, setProjectsOpen] = useState(() => readBool(PROJECTS_OPEN_KEY, true))
+  const [sideThreadsOpen, setSideThreadsOpen] = useState(() => readBool(SIDE_THREADS_OPEN_KEY, true))
+  const [showAllSideThreads, setShowAllSideThreads] = useState(false)
+  const [recentOpen, setRecentOpen] = useState(() => readBool(RECENT_OPEN_KEY, true))
+  const [recentLimit, setRecentLimit] = useState(RECENT_BATCH_SIZE)
+  const [expandedProjectIds, setExpandedProjectIds] = useState<number[]>(readExpandedProjects)
   const [showSearch, setShowSearch] = useState(false)
   const [search, setSearch] = useState('')
-  const [projectsOpen, setProjectsOpen] = useState(true)
   const [renaming, setRenaming] = useState<{ id: number; title: string } | null>(null)
   const [moving, setMoving] = useState<Conversation | null>(null)
   const [deleting, setDeleting] = useState<Conversation | null>(null)
-  const [projectDraft, setProjectDraft] = useState<ProjectDraft | null>(null)
+  const [deletingSideThread, setDeletingSideThread] = useState<SideThreadItem | null>(null)
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false)
+  const [editingProject, setEditingProject] = useState<ChatProject | null>(null)
   const [deletingProject, setDeletingProject] = useState<ChatProject | null>(null)
   const [saving, setSaving] = useState(false)
-  const [draggingId, setDraggingId] = useState<number | null>(null)
-  const [dropTarget, setDropTarget] = useState<Scope | null>(null)
+  const [dragging, setDragging] = useState<Conversation | null>(null)
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
+  const [historyEdge, setHistoryEdge] = useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false })
+  const companionOpen = useCompanion(st => st.open)
+  const companionMode = useCompanion(st => st.mode)
+  const activeSideThreadId = useCompanion(st => st.sideThreadId)
 
-  const projects = useQuery({ queryKey: qk.projects, queryFn: listProjects, enabled: ready, staleTime: 60_000 })
-  const conversations = useInfiniteQuery({
-    queryKey: ['conversations', 'sidebar', scope, archived, search.trim()],
-    queryFn: ({ pageParam }) => listConversations({
-      skip: pageParam,
-      limit: PAGE_SIZE,
-      archived,
-      search: search.trim() || undefined,
-      project_id: typeof scope === 'number' ? scope : undefined,
-      unfiled: scope === 'unfiled',
-    }),
-    initialPageParam: 0,
-    getNextPageParam: (lastPage, pages) => lastPage.length === PAGE_SIZE ? pages.length * PAGE_SIZE : undefined,
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const historyRef = useRef<HTMLDivElement | null>(null)
+  const lastLoadMoreAt = useRef(0)
+
+  const trimmedSearch = search.trim()
+  const isSearching = trimmedSearch.length > 0
+
+  const projects = useQuery({
+    queryKey: qk.projects,
+    queryFn: listProjects,
+    enabled: ready,
+    staleTime: 60_000,
+  })
+
+  const sideThreadsQuery = useQuery({
+    queryKey: ['side-threads', 'all'],
+    queryFn: () => listSideThreads({ limit: 50 }),
     enabled: ready,
     staleTime: 20_000,
   })
-  const rows = conversations.data?.pages.flat() ?? []
-  const activeProjects = (projects.data ?? []).filter(p => !p.is_archived)
 
-  const invalidate = async () => {
+  // Unified paginated feed across both project & standalone chats (SQL orders is_pinned DESC, updated_at DESC).
+  // Supplies 置顶, warm previews for projects, and 最近对话 (which intentionally includes recent project chats).
+  const recentQuery = useInfiniteQuery({
+    queryKey: qk.sidebarRecentConversations,
+    queryFn: ({ pageParam }) =>
+      listConversations({
+        skip: pageParam,
+        limit: API_PAGE_SIZE,
+        archived: false,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, pages) =>
+      lastPage.length === API_PAGE_SIZE ? pages.length * API_PAGE_SIZE : undefined,
+    enabled: ready && !isSearching,
+    staleTime: 20_000,
+  })
+
+  // Cross-project search when user types in the search well.
+  const searchQuery = useInfiniteQuery({
+    queryKey: ['conversations', 'sidebar', 'search', trimmedSearch],
+    queryFn: ({ pageParam }) =>
+      listConversations({
+        skip: pageParam,
+        limit: SEARCH_PAGE_SIZE,
+        archived: false,
+        search: trimmedSearch,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, pages) =>
+      lastPage.length === SEARCH_PAGE_SIZE ? pages.length * SEARCH_PAGE_SIZE : undefined,
+    enabled: ready && isSearching,
+    staleTime: 10_000,
+  })
+
+  const activeProjects = useMemo(
+    () => (projects.data ?? []).filter(p => !p.is_archived),
+    [projects.data],
+  )
+  const projectById = useMemo(
+    () => new Map(activeProjects.map(p => [p.id, p])),
+    [activeProjects],
+  )
+  const expandedSet = useMemo(() => new Set(expandedProjectIds), [expandedProjectIds])
+
+  const loadedConversations = useMemo(() => {
+    const seen = new Map<number, Conversation>()
+    for (const page of recentQuery.data?.pages ?? []) {
+      for (const c of page) {
+        if (!c.is_archived && !seen.has(c.id)) seen.set(c.id, c)
+      }
+    }
+    return Array.from(seen.values())
+  }, [recentQuery.data])
+
+  const pinnedRows = useMemo(
+    () => loadedConversations.filter(c => c.is_pinned),
+    [loadedConversations],
+  )
+
+  // Recent chats include BOTH standalone chats and project chats (newest first), excluding pinned ones shown above.
+  const allRecentRows = useMemo(
+    () => loadedConversations.filter(c => !c.is_pinned),
+    [loadedConversations],
+  )
+  const visibleRecentRows = useMemo(
+    () => allRecentRows.slice(0, recentLimit),
+    [allRecentRows, recentLimit],
+  )
+  const hasMoreRecent = allRecentRows.length > recentLimit || Boolean(recentQuery.hasNextPage)
+
+  const previewByProject = useMemo(() => {
+    const map = new Map<number, Conversation[]>()
+    for (const c of loadedConversations) {
+      if (c.project_id !== null) {
+        const list = map.get(c.project_id)
+        if (list) list.push(c)
+        else map.set(c.project_id, [c])
+      }
+    }
+    return map
+  }, [loadedConversations])
+
+  const searchRows = useMemo(
+    () => (searchQuery.data?.pages.flat() ?? []).filter(c => !c.is_archived),
+    [searchQuery.data],
+  )
+
+  const sideThreads = useMemo(
+    () => (sideThreadsQuery.data ?? []).filter(t => t.status !== 'dismissed'),
+    [sideThreadsQuery.data],
+  )
+  const visibleSideThreads = useMemo(
+    () => (showAllSideThreads ? sideThreads : sideThreads.slice(0, SIDE_THREAD_PREVIEW_LIMIT)),
+    [showAllSideThreads, sideThreads],
+  )
+  const hiddenSideThreadCount = sideThreads.length - visibleSideThreads.length
+
+  const matchedSideThreads = useMemo(() => {
+    if (!isSearching) return []
+    const needle = trimmedSearch.toLowerCase()
+    return sideThreads.filter(t =>
+      t.term.toLowerCase().includes(needle)
+      || (t.confusion_point ?? '').toLowerCase().includes(needle)
+      || (t.resolution_summary ?? '').toLowerCase().includes(needle),
+    )
+  }, [isSearching, sideThreads, trimmedSearch])
+
+  // Auto-fetch next API page if pinned items took up page 0 and fewer than recentLimit non-pinned chats are buffered.
+  useEffect(() => {
+    if (!ready || isSearching || !recentOpen) return
+    if (allRecentRows.length < recentLimit && recentQuery.hasNextPage && !recentQuery.isFetchingNextPage) {
+      void recentQuery.fetchNextPage()
+    }
+  }, [ready, isSearching, recentOpen, allRecentRows.length, recentLimit, recentQuery])
+
+  const togglePinnedOpen = useCallback(() => {
+    setPinnedOpen(prev => {
+      const next = !prev
+      writeBool(PINNED_OPEN_KEY, next)
+      return next
+    })
+  }, [])
+
+  const toggleProjectsOpen = useCallback(() => {
+    setProjectsOpen(prev => {
+      const next = !prev
+      writeBool(PROJECTS_OPEN_KEY, next)
+      return next
+    })
+  }, [])
+
+  const toggleSideThreadsOpen = useCallback(() => {
+    setSideThreadsOpen(prev => {
+      const next = !prev
+      writeBool(SIDE_THREADS_OPEN_KEY, next)
+      return next
+    })
+  }, [])
+
+  const toggleRecentOpen = useCallback(() => {
+    setRecentOpen(prev => {
+      const next = !prev
+      writeBool(RECENT_OPEN_KEY, next)
+      return next
+    })
+  }, [])
+
+  const toggleProject = useCallback((projectId: number) => {
+    setExpandedProjectIds(prev => {
+      const next = prev.includes(projectId) ? prev.filter(id => id !== projectId) : [...prev, projectId]
+      writeExpandedProjects(next)
+      return next
+    })
+  }, [])
+
+  const expandProject = useCallback((projectId: number) => {
+    setProjectsOpen(true)
+    writeBool(PROJECTS_OPEN_KEY, true)
+    setExpandedProjectIds(prev => {
+      if (prev.includes(projectId)) return prev
+      const next = [...prev, projectId]
+      writeExpandedProjects(next)
+      return next
+    })
+  }, [])
+
+  const loadMoreRecent = useCallback(() => {
+    if (!hasMoreRecent || recentQuery.isFetchingNextPage) return
+    const now = Date.now()
+    if (now - lastLoadMoreAt.current < 220) return
+    lastLoadMoreAt.current = now
+    setRecentLimit(prev => {
+      const next = prev + RECENT_BATCH_SIZE
+      if (allRecentRows.length < next && recentQuery.hasNextPage && !recentQuery.isFetchingNextPage) {
+        void recentQuery.fetchNextPage()
+      }
+      return next
+    })
+  }, [allRecentRows.length, hasMoreRecent, recentQuery])
+
+  const syncHistoryEdges = useCallback(() => {
+    const el = historyRef.current
+    if (!el) return
+    const top = el.scrollTop > 4
+    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight > 6
+    setHistoryEdge(prev => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }))
+  }, [])
+
+  const handleHistoryScroll = useCallback(() => {
+    syncHistoryEdges()
+    if (isSearching || !recentOpen) return
+    const el = historyRef.current
+    if (!el) return
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) {
+      loadMoreRecent()
+    }
+  }, [isSearching, loadMoreRecent, recentOpen, syncHistoryEdges])
+
+  const handleHistoryWheel = useCallback(
+    (event: WheelEvent<HTMLDivElement>) => {
+      if (isSearching || !recentOpen || event.deltaY <= 0 || !hasMoreRecent) return
+      const el = historyRef.current
+      if (!el) return
+      if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) {
+        loadMoreRecent()
+      }
+    },
+    [hasMoreRecent, isSearching, loadMoreRecent, recentOpen],
+  )
+
+  useLayoutEffect(() => {
+    syncHistoryEdges()
+  }, [visibleRecentRows.length, searchRows.length, isSearching, recentOpen, syncHistoryEdges])
+
+  useEffect(() => {
+    onLayoutChange?.()
+  }, [
+    showSearch,
+    isSearching,
+    pinnedOpen,
+    projectsOpen,
+    sideThreadsOpen,
+    showAllSideThreads,
+    recentOpen,
+    pinnedRows.length,
+    sideThreads.length,
+    visibleRecentRows.length,
+    searchRows.length,
+    activeProjects.length,
+    expandedProjectIds,
+    onLayoutChange,
+  ])
+
+  useEffect(() => {
+    if (!showSearch) return
+    const id = window.requestAnimationFrame(() => searchInputRef.current?.focus())
+    return () => window.cancelAnimationFrame(id)
+  }, [showSearch])
+
+  const invalidate = useCallback(async () => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ['conversations'] }),
       qc.invalidateQueries({ queryKey: qk.projects }),
     ])
-  }
+  }, [qc])
 
-  const modify = async (c: Pick<Conversation, 'id'>, data: Parameters<typeof updateConversation>[1], success: string) => {
-    try {
-      await updateConversation(c.id, data)
-      await invalidate()
-      if (data.is_archived === true && pathname === getConversationPath(c.id)) onGo('/')
-      toast.success(success)
-      return true
-    } catch (error) {
-      toast.error(message(error))
-      return false
-    }
-  }
+  const modify = useCallback(
+    async (c: Pick<Conversation, 'id'>, data: Parameters<typeof updateConversation>[1], success: string) => {
+      try {
+        await updateConversation(c.id, data)
+        await invalidate()
+        if (data.is_archived === true && pathname === getConversationPath(c.id)) onGo('/')
+        toast.success(success)
+        return true
+      } catch (error) {
+        toast.error(message(error))
+        return false
+      }
+    },
+    [invalidate, onGo, pathname],
+  )
 
   const saveTitle = async () => {
     if (!renaming || saving) return
@@ -107,256 +893,671 @@ export function ChatSidebarSection({
     if (!title) return
     setSaving(true)
     try {
-      if (await modify({ id: renaming.id }, { title }, '已重命名')) setRenaming(null)
+      if (await modify({ id: renaming.id }, { title }, tr('已重命名'))) setRenaming(null)
     } finally {
       setSaving(false)
     }
   }
 
-  const saveProject = async () => {
-    if (!projectDraft || saving || !projectDraft.name.trim()) return
-    setSaving(true)
-    try {
-      const data = {
-        name: projectDraft.name.trim(),
-        description: projectDraft.description.trim(),
-        default_instructions: projectDraft.default_instructions.trim(),
-        color: projectDraft.color,
-      }
-      const project = projectDraft.id === null
-        ? await createProject(data)
-        : await updateProject(projectDraft.id, data)
-      const additions = projectDraft.selectedMaterialIds.filter(id => !projectDraft.originalMaterialIds.includes(id))
-      const removals = projectDraft.originalMaterialIds.filter(id => !projectDraft.selectedMaterialIds.includes(id))
-      if (additions.length || removals.length) {
-        try {
-          await batchUpdateProjectMaterials(project.id, additions, removals)
-        } catch (error) {
-          // Project itself was saved. Keep dialog open so material associations
-          // can be retried instead of incorrectly claiming complete success.
-          setProjectDraft(prev => prev ? { ...prev, id: project.id } : null)
-          toast.error('项目基本信息已保存，但资料关联失败：' + message(error))
-          return
-        }
-      }
-      await invalidate()
-      setProjectDraft(null)
-      if (projectDraft.id === null) setScope(project.id)
-      toast.success(projectDraft.id === null ? '项目已创建' : '项目已更新')
-    } catch (error) {
-      toast.error(message(error))
-    } finally {
-      setSaving(false)
-    }
-  }
+  const openProjectModal = useCallback((project?: ChatProject) => {
+    setEditingProject(project ?? null)
+    setProjectDialogOpen(true)
+  }, [])
 
-  const openProject = (project?: ChatProject) => {
-    const id = project?.id ?? null
-    setProjectDraft({
-      id, name: project?.name ?? '', description: project?.description ?? '',
-      default_instructions: project?.default_instructions ?? '',
-      color: project?.color ?? PROJECT_COLORS[0],
-      materials: [], selectedMaterialIds: [], originalMaterialIds: [],
-      loadingMaterials: true, materialsError: null,
-    })
-    void Promise.all([listMaterials(500), id !== null ? getProject(id) : Promise.resolve(null)])
-      .then(([materials, detail]) => {
-        const ids = detail?.material_ids ?? []
-        setProjectDraft(prev => prev?.id === id ? {
-          ...prev, materials, selectedMaterialIds: [...ids], originalMaterialIds: [...ids], loadingMaterials: false,
-        } : prev)
-      })
-      .catch(error => setProjectDraft(prev => prev?.id === id ? {
-        ...prev, loadingMaterials: false, materialsError: message(error),
-      } : prev))
-  }
+  const openProjectWorkspace = useCallback(
+    (project: ChatProject) => {
+      expandProject(project.id)
+      onGo('/?project_id=' + project.id)
+    },
+    [expandProject, onGo],
+  )
 
-  const dropChat = (event: DragEvent, target: Scope) => {
-    if (draggingId == null || target === 'all') return
-    event.preventDefault()
-    setDraggingId(null)
+  const openConversation = useCallback(
+    (id: number) => {
+      onGo(getConversationPath(id))
+    },
+    [onGo],
+  )
+
+  const openSideThreadItem = useCallback(
+    (thread: SideThreadItem) => {
+      if (thread.conversation_id && pathname !== getConversationPath(thread.conversation_id)) {
+        onGo(getConversationPath(thread.conversation_id))
+      }
+      useCompanion.getState().openSideThread(thread.id)
+    },
+    [onGo, pathname],
+  )
+
+  const openNewSideThread = useCallback(() => {
+    useCompanion.getState().openSideThread(null)
+  }, [])
+
+  const handleDragStart = useCallback((conversation: Conversation, event: DragEvent) => {
+    setDragging(conversation)
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(conversation.id))
+  }, [])
+
+  const handleDragEnd = useCallback(() => {
+    setDragging(null)
     setDropTarget(null)
-    void modify({ id: draggingId }, { project_id: target === 'unfiled' ? null : target },
-      target === 'unfiled' ? '已移出项目' : '已移入项目')
-  }
-  const dropProps = (target: Scope) => ({
-    onDragOver: (event: DragEvent) => {
-      if (draggingId != null && target !== 'all') {
+  }, [])
+
+  const canDropOn = useCallback(
+    (target: DropTarget) => {
+      if (!dragging) return false
+      if (target === 'recent') return dragging.project_id !== null
+      return dragging.project_id !== target
+    },
+    [dragging],
+  )
+
+  const dropChat = useCallback(
+    (event: DragEvent, target: DropTarget) => {
+      if (!dragging || !canDropOn(target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      const movingId = dragging.id
+      setDragging(null)
+      setDropTarget(null)
+      if (typeof target === 'number') expandProject(target)
+      void modify(
+        { id: movingId },
+        { project_id: target === 'recent' ? null : target },
+        tr(target === 'recent' ? '已移出项目' : '已移入项目'),
+      )
+    },
+    [canDropOn, dragging, expandProject, modify],
+  )
+
+  const dropProps = useCallback(
+    (target: DropTarget) => ({
+      onDragOver: (event: DragEvent) => {
+        if (!canDropOn(target)) return
         event.preventDefault()
+        event.stopPropagation()
         event.dataTransfer.dropEffect = 'move'
         setDropTarget(target)
-      }
+      },
+      onDragLeave: (event: DragEvent) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDropTarget(prev => (prev === target ? null : prev))
+        }
+      },
+      onDrop: (event: DragEvent) => dropChat(event, target),
+    }),
+    [canDropOn, dropChat],
+  )
+
+  const handleRename = useCallback((c: Conversation) => {
+    setRenaming({ id: c.id, title: c.title || '' })
+  }, [])
+
+  const handleTogglePin = useCallback(
+    (c: Conversation) => {
+      void modify(c, { is_pinned: !c.is_pinned }, tr(c.is_pinned ? '已取消置顶' : '已置顶'))
     },
-    onDrop: (event: DragEvent) => dropChat(event, target),
-  })
+    [modify],
+  )
 
   const newChat = () => {
-    onGo('/?project_id=' + (typeof scope === 'number' ? scope : 'none'))
+    onGo('/?project_id=none')
   }
 
+  const draggingFromProject = dragging !== null && dragging.project_id !== null
+
   return (
-    <div className={s.chatSection} aria-label="聊天管理">
+    <div
+      className={s.chatSection}
+      aria-label="聊天管理"
+      data-dragging-any={dragging !== null || undefined}
+    >
       <div className={s.chatToolbar}>
-        <button type="button" className={s.chatViewButton} data-active={!archived || undefined} onClick={() => setArchived(false)}>对话</button>
-        <button type="button" className={s.chatViewButton} data-active={archived || undefined} onClick={() => setArchived(true)}>归档</button>
-        <button type="button" className={s.chatToolIcon} title="搜索聊天记录" aria-label="搜索聊天记录" onClick={() => setShowSearch(v => !v)}><Search /></button>
-        <button type="button" className={s.chatToolIcon} title="新对话" aria-label="新对话" onClick={newChat}><MessageSquarePlus /></button>
-      </div>
-      {showSearch && (
-        <div className={s.chatSearch}>
-          <Input size="sm" autoFocus placeholder="搜索标题或消息…" aria-label="搜索聊天记录内容" value={search} onChange={event => setSearch(event.target.value)} />
-          <button type="button" className={s.chatToolIcon} aria-label="清除搜索" onClick={() => setSearch('')}><X /></button>
+        <span className={s.chatToolbarLabel}>对话管理</span>
+        <div className={s.chatToolActions}>
+          <button
+            type="button"
+            className={s.chatToolIcon}
+            title="搜索聊天记录"
+            aria-label="搜索聊天记录"
+            data-active={showSearch || undefined}
+            onClick={() => setShowSearch(v => !v)}
+          >
+            <Search />
+          </button>
+          <button
+            type="button"
+            className={`${s.chatToolIcon} ${s.chatToolIconPrimary}`}
+            title="新对话"
+            aria-label="新对话"
+            onClick={newChat}
+          >
+            <MessageSquarePlus />
+          </button>
         </div>
-      )}
-      <div className={s.chatProjectsHead}>
-        <button type="button" className={s.chatProjectsToggle} aria-expanded={projectsOpen} onClick={() => setProjectsOpen(v => !v)}>
-          {projectsOpen ? <ChevronDown /> : <ChevronRight />} 项目
-        </button>
-        <button type="button" className={s.chatToolIcon} aria-label="新建项目" title="新建项目" onClick={() => openProject()}><FolderPlus /></button>
       </div>
-      {projectsOpen && (
-        <div className={s.chatProjects}>
-          <button type="button" className={s.chatProjectButton} data-active={scope === 'all' || undefined} onClick={() => setScope('all')}>
-            <span>全部对话</span>
-          </button>
-          <button type="button" className={s.chatProjectButton}
-            data-active={scope === 'unfiled' || undefined} data-drop={dropTarget === 'unfiled' || undefined}
-            onClick={() => setScope('unfiled')} {...dropProps('unfiled')}>
-            <span>未分类</span>
-          </button>
-          {activeProjects.map(project => (
-            <div className={s.chatProjectRow} key={project.id}
-              data-drop={dropTarget === project.id || undefined} {...dropProps(project.id)}>
-              <button type="button" className={s.chatProjectButton} data-active={scope === project.id || undefined} title={project.name}
-                onClick={() => setScope(project.id)}>
-                <Folder aria-hidden style={{ color: project.color }} />
-                <span className={s.chatEllipsis}>{project.name}</span>
-                <small>{project.conversation_count}</small>
-              </button>
-              <Menu side="right" align="start" trigger={
-                <button type="button" className={s.chatRowMore} aria-label={'管理项目：' + project.name}><MoreHorizontal /></button>
-              } items={[
-                { key: 'edit', label: '编辑项目', icon: <Pencil />, onSelect: () => openProject(project) },
-                { key: 'delete', label: '删除项目（保留对话）', icon: <Trash2 />, tone: 'danger', onSelect: () => setDeletingProject(project) },
-              ]} />
+
+      {/* Smooth collapsible inline search well */}
+      <div className={s.chatCollapse} data-open={showSearch ? 'true' : 'false'}>
+        <div className={s.chatCollapseInner}>
+          {showSearch && (
+            <div className={s.chatSearch}>
+              <div className={s.chatSearchWell}>
+                <Search className={s.chatSearchIcon} aria-hidden="true" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  className={s.chatSearchField}
+                  placeholder="搜索标题或消息…"
+                  aria-label="搜索聊天记录内容"
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Escape') {
+                      setSearch('')
+                      setShowSearch(false)
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className={s.chatSearchClear}
+                  aria-label="清除搜索"
+                  onClick={() => {
+                    setSearch('')
+                    setShowSearch(false)
+                  }}
+                >
+                  <X />
+                </button>
+              </div>
             </div>
-          ))}
+          )}
         </div>
+      </div>
+
+      {isSearching ? (
+        /* Search results across both projects and standalone recent chats */
+        <div className={s.chatBlock}>
+          <div className={s.chatGroupHead}>
+            <span>搜索结果</span>
+          </div>
+          <div
+            ref={historyRef}
+            className={s.chatHistory}
+            data-scroll-top={historyEdge.top || undefined}
+            data-scroll-bottom={historyEdge.bottom || undefined}
+            onScroll={syncHistoryEdges}
+          >
+            {searchQuery.isPending && ready ? (
+              <div className={s.chatSkeletons} aria-busy="true" aria-label="正在搜索…">
+                <Skeleton width="84%" height={22} radius={7} />
+                <Skeleton width="68%" height={22} radius={7} />
+              </div>
+            ) : searchQuery.isError ? (
+              <button type="button" className={s.chatLoadMore} onClick={() => void searchQuery.refetch()}>
+                加载失败，点击重试
+              </button>
+            ) : searchRows.length === 0 && matchedSideThreads.length === 0 ? (
+              <p className={s.chatEmpty}>没有匹配的对话</p>
+            ) : (
+              <>
+                {searchRows.map(c => (
+                  <ConversationRow
+                    key={c.id}
+                    conversation={c}
+                    variant="search"
+                    isActive={pathname === getConversationPath(c.id)}
+                    isDragging={dragging?.id === c.id}
+                    parentProject={c.project_id !== null ? projectById.get(c.project_id) ?? null : null}
+                    onOpen={openConversation}
+                    onDragStart={handleDragStart}
+                    onDragEnd={handleDragEnd}
+                    onRename={handleRename}
+                    onTogglePin={handleTogglePin}
+                    onMove={setMoving}
+                    onDelete={setDeleting}
+                  />
+                ))}
+                {matchedSideThreads.length > 0 && (
+                  <>
+                    <div className={s.chatGroupHead} style={{ marginTop: searchRows.length > 0 ? 8 : 0 }}>
+                      <span>临时提问</span>
+                    </div>
+                    {matchedSideThreads.map(thread => (
+                      <SideThreadRow
+                        key={`st-${thread.id}`}
+                        thread={thread}
+                        isActive={companionOpen && companionMode === 'side' && activeSideThreadId === thread.id}
+                        onOpen={openSideThreadItem}
+                        onDelete={setDeletingSideThread}
+                      />
+                    ))}
+                  </>
+                )}
+              </>
+            )}
+            {searchQuery.hasNextPage && (
+              <button
+                type="button"
+                className={s.chatLoadMore}
+                disabled={searchQuery.isFetchingNextPage}
+                onClick={() => void searchQuery.fetchNextPage()}
+              >
+                {searchQuery.isFetchingNextPage ? '加载中…' : '加载更多对话'}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Section 1: Pinned conversations (shown only when there are pinned chats; click row to collapse/expand) */}
+          {pinnedRows.length > 0 && (
+            <div className={s.chatBlock} aria-label="置顶对话">
+              <div className={s.chatGroupHeadRow}>
+                <button
+                  type="button"
+                  className={s.chatGroupToggle}
+                  aria-expanded={pinnedOpen}
+                  onClick={togglePinnedOpen}
+                >
+                  <span>置顶</span>
+                  <ChevronDown
+                    className={s.chatGroupChevron}
+                    data-open={pinnedOpen || undefined}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+              <div
+                className={s.chatTreeCollapse}
+                data-open={pinnedOpen ? 'true' : 'false'}
+                aria-hidden={!pinnedOpen || undefined}
+                ref={node => {
+                  if (node) (node as HTMLElement & { inert: boolean }).inert = !pinnedOpen
+                }}
+                onTransitionEnd={() => onLayoutChange?.()}
+              >
+                <div className={s.chatTreeCollapseInner}>
+                  <div className={s.chatPinnedList}>
+                    {pinnedRows.map(c => (
+                      <ConversationRow
+                        key={c.id}
+                        conversation={c}
+                        variant="pinned"
+                        isActive={pathname === getConversationPath(c.id)}
+                        isDragging={dragging?.id === c.id}
+                        parentProject={c.project_id !== null ? projectById.get(c.project_id) ?? null : null}
+                        onOpen={openConversation}
+                        onDragStart={handleDragStart}
+                        onDragEnd={handleDragEnd}
+                        onRename={handleRename}
+                        onTogglePin={handleTogglePin}
+                        onMove={setMoving}
+                        onDelete={setDeleting}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Section 2: Projects (click row to collapse/expand the whole section; click folder to expand project chats) */}
+          <div className={`${s.chatBlock} ${pinnedRows.length > 0 ? s.chatBlockDivider : ''}`} aria-label="项目">
+            <div className={s.chatGroupHeadRow}>
+              <button
+                type="button"
+                className={s.chatGroupToggle}
+                data-has-action="true"
+                aria-expanded={projectsOpen}
+                onClick={toggleProjectsOpen}
+              >
+                <span>项目</span>
+                <ChevronDown
+                  className={s.chatGroupChevron}
+                  data-open={projectsOpen || undefined}
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                type="button"
+                className={s.chatGroupActionBtn}
+                aria-label="新建项目"
+                title="新建项目"
+                onClick={() => openProjectModal()}
+              >
+                <FolderPlus />
+              </button>
+            </div>
+
+            <div
+              className={s.chatTreeCollapse}
+              data-open={projectsOpen ? 'true' : 'false'}
+              aria-hidden={!projectsOpen || undefined}
+              ref={node => {
+                if (node) (node as HTMLElement & { inert: boolean }).inert = !projectsOpen
+              }}
+              onTransitionEnd={() => onLayoutChange?.()}
+            >
+              <div className={s.chatTreeCollapseInner}>
+                <div className={s.chatProjects}>
+                  {activeProjects.length === 0 ? (
+                    <button
+                      type="button"
+                      className={s.chatProjectEmptyBtn}
+                      onClick={() => openProjectModal()}
+                    >
+                      <Plus size={13} aria-hidden="true" />
+                      <span>新建项目，按主题归类对话与资料</span>
+                    </button>
+                  ) : (
+                    activeProjects.map(project => (
+                      <ProjectFolderItem
+                        key={project.id}
+                        project={project}
+                        ready={ready}
+                        isExpanded={expandedSet.has(project.id)}
+                        isDropTarget={dropTarget === project.id}
+                        previewRows={previewByProject.get(project.id) ?? []}
+                        pathname={pathname}
+                        draggingId={dragging?.id ?? null}
+                        dropProps={dropProps(project.id)}
+                        onToggleExpand={toggleProject}
+                        onOpenWorkspace={openProjectWorkspace}
+                        onEditProject={openProjectModal}
+                        onDeleteProject={setDeletingProject}
+                        onOpenConversation={openConversation}
+                        onDragStart={handleDragStart}
+                        onDragEnd={handleDragEnd}
+                        onRename={handleRename}
+                        onTogglePin={handleTogglePin}
+                        onMove={setMoving}
+                        onDelete={setDeleting}
+                        onLayoutChange={onLayoutChange}
+                      />
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Section 3: Temporary side-thread clarifications (sibling to Projects & Recent) */}
+          <div className={`${s.chatBlock} ${s.chatBlockDivider}`} aria-label="临时提问" data-side-thread-nav="true">
+            <div className={s.chatGroupHeadRow}>
+              <button
+                type="button"
+                className={s.chatGroupToggle}
+                data-has-action="true"
+                aria-expanded={sideThreadsOpen}
+                onClick={toggleSideThreadsOpen}
+              >
+                <span>临时提问</span>
+                {sideThreads.length > 0 && (
+                  <small className={s.chatGroupCount}>{sideThreads.length}</small>
+                )}
+                <ChevronDown
+                  className={s.chatGroupChevron}
+                  data-open={sideThreadsOpen || undefined}
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                type="button"
+                className={s.chatGroupActionBtn}
+                aria-label="打开临时提问小窗"
+                title="打开临时提问小窗"
+                onClick={openNewSideThread}
+              >
+                <Plus />
+              </button>
+            </div>
+
+            <div
+              className={s.chatTreeCollapse}
+              data-open={sideThreadsOpen ? 'true' : 'false'}
+              aria-hidden={!sideThreadsOpen || undefined}
+              ref={node => {
+                if (node) (node as HTMLElement & { inert: boolean }).inert = !sideThreadsOpen
+              }}
+              onTransitionEnd={() => onLayoutChange?.()}
+            >
+              <div className={s.chatTreeCollapseInner}>
+                <div className={s.chatSideList}>
+                  {sideThreadsQuery.isPending && ready ? (
+                    <div className={s.chatSkeletons} aria-busy="true" aria-label="正在加载临时提问…">
+                      <Skeleton width="76%" height={20} radius={6} />
+                      <Skeleton width="62%" height={20} radius={6} />
+                    </div>
+                  ) : sideThreadsQuery.isError ? (
+                    <button type="button" className={s.chatTreeMoreBtn} onClick={() => void sideThreadsQuery.refetch()}>
+                      加载失败，点击重试
+                    </button>
+                  ) : sideThreads.length === 0 ? (
+                    <p className={s.chatEmpty}>暂无临时提问</p>
+                  ) : (
+                    <>
+                      {visibleSideThreads.map(thread => (
+                        <SideThreadRow
+                          key={thread.id}
+                          thread={thread}
+                          isActive={companionOpen && companionMode === 'side' && activeSideThreadId === thread.id}
+                          onOpen={openSideThreadItem}
+                          onDelete={setDeletingSideThread}
+                        />
+                      ))}
+                      {hiddenSideThreadCount > 0 && (
+                        <button
+                          type="button"
+                          className={s.chatTreeMoreBtn}
+                          onClick={() => setShowAllSideThreads(true)}
+                        >
+                          {trf('展开其余 {0} 条临时提问', [hiddenSideThreadCount])}
+                        </button>
+                      )}
+                      {showAllSideThreads && sideThreads.length > SIDE_THREAD_PREVIEW_LIMIT && (
+                        <button
+                          type="button"
+                          className={s.chatTreeMoreBtn}
+                          onClick={() => setShowAllSideThreads(false)}
+                        >
+                          收起部分临时提问
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Section 4: Recent conversations (includes project chats; 8 by default, +8 on wheel scroll; click row to collapse/expand) */}
+          <div
+            className={`${s.chatBlock} ${s.chatBlockDivider} ${s.chatRecentBlock}`}
+            aria-label="最近对话"
+            data-drop-ready={draggingFromProject || undefined}
+            data-drop={dropTarget === 'recent' || undefined}
+            {...dropProps('recent')}
+          >
+            <div className={s.chatGroupHeadRow}>
+              <button
+                type="button"
+                className={s.chatGroupToggle}
+                aria-expanded={recentOpen}
+                title="可将对话拖动到上方项目中归类"
+                onClick={toggleRecentOpen}
+              >
+                <span>最近对话</span>
+                {draggingFromProject && (
+                  <span className={s.chatDropHint}>
+                    {dropTarget === 'recent' ? '松开移出项目' : '拖到此处移出项目'}
+                  </span>
+                )}
+                <ChevronDown
+                  className={s.chatGroupChevron}
+                  data-open={recentOpen || undefined}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+
+            <div
+              className={s.chatTreeCollapse}
+              data-open={recentOpen ? 'true' : 'false'}
+              aria-hidden={!recentOpen || undefined}
+              ref={node => {
+                if (node) (node as HTMLElement & { inert: boolean }).inert = !recentOpen
+              }}
+              onTransitionEnd={() => onLayoutChange?.()}
+            >
+              <div className={s.chatTreeCollapseInner}>
+                <div
+                  ref={historyRef}
+                  className={s.chatHistory}
+                  data-scroll-top={historyEdge.top || undefined}
+                  data-scroll-bottom={historyEdge.bottom || undefined}
+                  onScroll={handleHistoryScroll}
+                  onWheel={handleHistoryWheel}
+                >
+                  {recentQuery.isPending && ready ? (
+                    <div className={s.chatSkeletons} aria-busy="true" aria-label="正在加载…">
+                      <Skeleton width="86%" height={22} radius={7} />
+                      <Skeleton width="70%" height={22} radius={7} />
+                      <Skeleton width="78%" height={22} radius={7} />
+                    </div>
+                  ) : recentQuery.isError ? (
+                    <button type="button" className={s.chatLoadMore} onClick={() => void recentQuery.refetch()}>
+                      加载失败，点击重试
+                    </button>
+                  ) : visibleRecentRows.length === 0 ? (
+                    <p className={s.chatEmpty}>暂无对话</p>
+                  ) : (
+                    visibleRecentRows.map(c => (
+                      <ConversationRow
+                        key={c.id}
+                        conversation={c}
+                        variant="recent"
+                        isActive={pathname === getConversationPath(c.id)}
+                        isDragging={dragging?.id === c.id}
+                        parentProject={c.project_id !== null ? projectById.get(c.project_id) ?? null : null}
+                        onOpen={openConversation}
+                        onDragStart={handleDragStart}
+                        onDragEnd={handleDragEnd}
+                        onRename={handleRename}
+                        onTogglePin={handleTogglePin}
+                        onMove={setMoving}
+                        onDelete={setDeleting}
+                      />
+                    ))
+                  )}
+                  {hasMoreRecent && (
+                    <button
+                      type="button"
+                      className={s.chatLoadMore}
+                      disabled={recentQuery.isFetchingNextPage}
+                      onClick={loadMoreRecent}
+                    >
+                      {recentQuery.isFetchingNextPage ? '加载中…' : '下滑加载更多'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
       )}
-      <div className={s.chatListHead}>
-        <span title="可以将聊天拖动到上方项目，也可使用右侧菜单操作">{archived ? '已归档对话' : '最近对话 · 可拖动归类'}</span>
-        {scope !== 'all' && <button type="button" onClick={() => setScope('all')} title="清除项目筛选">清除筛选</button>}
-      </div>
-      <div className={s.chatHistory}>
-        {conversations.isPending && ready ? <p className={s.chatEmpty}>正在加载…</p> : conversations.isError ? (
-          <button type="button" className={s.chatLoadMore} onClick={() => void conversations.refetch()}>加载失败，点击重试</button>
-        ) : rows.length === 0 ? (
-          <p className={s.chatEmpty}>{archived ? '暂无归档对话' : search.trim() ? '没有匹配的对话' : '暂无对话'}</p>
-        ) : rows.map(c => (
-          <div className={s.chatHistoryRow} key={c.id}
-            draggable={!archived} data-dragging={draggingId === c.id || undefined}
-            onDragStart={event => {
-              if (archived) return
-              setDraggingId(c.id)
-              event.dataTransfer.effectAllowed = 'move'
-              event.dataTransfer.setData('text/plain', String(c.id))
-            }}
-            onDragEnd={() => { setDraggingId(null); setDropTarget(null) }}
-            data-active={pathname === getConversationPath(c.id) || undefined}>
-            <button type="button" className={s.chatHistoryItem}
-              title={c.title + (c.project_id ? ' · ' + (activeProjects.find(p => p.id === c.project_id)?.name ?? '项目') : '')}
-              aria-current={pathname === getConversationPath(c.id) ? 'page' : undefined}
-              onClick={() => onGo(getConversationPath(c.id))}>
-              {c.is_pinned && !archived && <Pin className={s.chatPinned} aria-label="已置顶" />}
-              <span className={s.chatEllipsis}>{c.title || '新对话'}</span>
-            </button>
-            <Menu side="right" align="start" trigger={
-              <button type="button" className={s.chatRowMore} aria-label={'管理对话：' + (c.title || '新对话')}><MoreHorizontal /></button>
-            } items={[
-              { key: 'rename', label: '重命名', icon: <Pencil />, onSelect: () => setRenaming({ id: c.id, title: c.title || '' }) },
-              ...(archived ? [] : [
-                { key: 'pin', label: c.is_pinned ? '取消置顶' : '置顶', icon: c.is_pinned ? <PinOff /> : <Pin />, onSelect: () => void modify(c, { is_pinned: !c.is_pinned }, c.is_pinned ? '已取消置顶' : '已置顶') },
-                { key: 'move', label: '移动到项目 / 分类', icon: <Folder />, onSelect: () => setMoving(c) },
-              ]),
-              { key: 'archive', label: archived ? '恢复对话' : '归档对话', icon: archived ? <ArchiveRestore /> : <Archive />,
-                onSelect: () => void modify(c, { is_archived: !archived }, archived ? '对话已恢复' : '对话已归档') },
-              { key: 'separator', type: 'separator' },
-              { key: 'delete', label: '永久删除', icon: <Trash2 />, tone: 'danger', onSelect: () => setDeleting(c) },
-            ]} />
-          </div>
-        ))}
-        {conversations.hasNextPage && (
-          <button type="button" className={s.chatLoadMore} disabled={conversations.isFetchingNextPage} onClick={() => void conversations.fetchNextPage()}>
-            {conversations.isFetchingNextPage ? '加载中…' : '加载更多对话'}
-          </button>
-        )}
-      </div>
 
-      <Dialog open={!!renaming} onOpenChange={open => !open && setRenaming(null)} title="重命名对话"
-        footer={<><Button variant="secondary" onClick={() => setRenaming(null)}>取消</Button><Button disabled={!renaming?.title.trim() || saving} onClick={() => void saveTitle()}>保存</Button></>}>
-        <Input autoFocus maxLength={200} aria-label="新的对话标题" value={renaming?.title ?? ''} onChange={event => setRenaming(prev => prev ? { ...prev, title: event.target.value } : null)}
-          onKeyDown={event => { if (event.key === 'Enter') void saveTitle() }} />
+      <Dialog
+        open={!!renaming}
+        onOpenChange={open => !open && setRenaming(null)}
+        title={tr('重命名对话')}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRenaming(null)}>
+              {tr('取消')}
+            </Button>
+            <Button disabled={!renaming?.title.trim() || saving} onClick={() => void saveTitle()}>
+              {tr('保存')}
+            </Button>
+          </>
+        }
+      >
+        <Input
+          autoFocus
+          maxLength={200}
+          aria-label="新的对话标题"
+          value={renaming?.title ?? ''}
+          onChange={event => setRenaming(prev => (prev ? { ...prev, title: event.target.value } : null))}
+          onKeyDown={event => {
+            if (event.key === 'Enter') void saveTitle()
+          }}
+        />
       </Dialog>
 
-      <Dialog open={!!moving} onOpenChange={open => !open && setMoving(null)} title="移动到项目"
-        description={moving?.title || '为此对话选择项目'}>
+      <Dialog
+        open={!!moving}
+        onOpenChange={open => !open && setMoving(null)}
+        title={tr('移动到项目')}
+        description={moving?.title || tr('为此对话选择项目')}
+      >
         <div className={s.chatMoveOptions}>
-          <button type="button" onClick={async () => {
-            if (moving && await modify(moving, { project_id: null }, '已移出项目')) setMoving(null)
-          }}>未分类（移出项目）</button>
+          <button
+            type="button"
+            disabled={moving?.project_id === null}
+            onClick={async () => {
+              if (moving && (await modify(moving, { project_id: null }, tr('已移出项目')))) setMoving(null)
+            }}
+          >
+            未分类（移出项目）
+          </button>
           {activeProjects.map(project => (
-            <button key={project.id} type="button" disabled={moving?.project_id === project.id}
-              onClick={async () => { if (moving && await modify(moving, { project_id: project.id }, '已移动到项目')) setMoving(null) }}>
-              <Folder /> {project.name} {moving?.project_id === project.id ? '（当前）' : ''}
+            <button
+              key={project.id}
+              type="button"
+              disabled={moving?.project_id === project.id}
+              onClick={async () => {
+                if (moving && (await modify(moving, { project_id: project.id }, tr('已移动到项目')))) {
+                  expandProject(project.id)
+                  setMoving(null)
+                }
+              }}
+            >
+              <Folder style={{ color: project.color }} /> {project.name}{' '}
+              {moving?.project_id === project.id ? '（当前）' : ''}
             </button>
           ))}
-          {activeProjects.length === 0 && <p className={s.chatEmpty}>还没有项目，请先点击侧边栏「新建项目」。</p>}
+          {activeProjects.length === 0 && (
+            <p className={s.chatEmpty}>还没有项目，请先点击侧边栏「新建项目」。</p>
+          )}
         </div>
       </Dialog>
 
-      <Dialog open={!!projectDraft} onOpenChange={open => !open && setProjectDraft(null)}
-        title={projectDraft?.id === null ? '新建项目' : '编辑项目'}
-        footer={<><Button variant="secondary" onClick={() => setProjectDraft(null)}>取消</Button><Button disabled={!projectDraft?.name.trim() || saving || projectDraft?.loadingMaterials || !!projectDraft?.materialsError} onClick={() => void saveProject()}>{saving ? '保存中…' : '保存'}</Button></>}>
-        <div className={s.chatProjectForm}>
-          <label>项目名称 <Input maxLength={200} autoFocus placeholder="例如：Agent 学习" value={projectDraft?.name ?? ''}
-            onChange={event => setProjectDraft(prev => prev ? { ...prev, name: event.target.value } : null)}
-            onKeyDown={event => { if (event.key === 'Enter') void saveProject() }} /></label>
-          <label>项目描述（可选） <textarea maxLength={1000} rows={2} placeholder="这个项目主要讨论什么？" value={projectDraft?.description ?? ''}
-            onChange={event => setProjectDraft(prev => prev ? { ...prev, description: event.target.value } : null)} /></label>
-          <label>项目专属指令（可选） <textarea maxLength={2000} rows={3} placeholder="例如：回答尽量结合本项目资料" value={projectDraft?.default_instructions ?? ''}
-            onChange={event => setProjectDraft(prev => prev ? { ...prev, default_instructions: event.target.value } : null)} /></label>
-          <div className={s.chatProjectColors} role="group" aria-label="项目颜色">
-            <span>项目颜色</span>
-            <div>{PROJECT_COLORS.map(color => <button key={color} type="button"
-              className={s.chatProjectColor}
-              style={{ backgroundColor: color }}
-              aria-label={'选择颜色 ' + color} aria-pressed={projectDraft?.color === color}
-              onClick={() => setProjectDraft(prev => prev ? { ...prev, color } : null)} />)}</div>
-          </div>
-          <div className={s.chatProjectMaterialBox} aria-label="项目资料管理">
-            <strong>项目资料（可多选）</strong>
-            {projectDraft?.loadingMaterials ? <p>正在读取资料…</p> : projectDraft?.materialsError ?
-              <p role="alert">读取资料失败：{projectDraft.materialsError}。请关闭后重试。</p> :
-              projectDraft?.materials.length ? <div className={s.chatProjectMaterialList}>
-                {projectDraft.materials.map(m => <label key={m.id}>
-                  <input type="checkbox" checked={projectDraft.selectedMaterialIds.includes(m.id)}
-                    onChange={event => setProjectDraft(prev => prev ? {
-                      ...prev,
-                      selectedMaterialIds: event.target.checked
-                        ? [...prev.selectedMaterialIds, m.id]
-                        : prev.selectedMaterialIds.filter(id => id !== m.id),
-                    } : null)} />
-                  <span className={s.chatEllipsis} title={m.title}>{m.title}</span>
-                </label>)}
-              </div> : <p>暂无资料，可以先到资料库上传。</p>}
-            <small>已选择 {projectDraft?.selectedMaterialIds.length ?? 0} 份。资料仍留在原资料库，可同时关联多个项目。</small>
-          </div>
-          <p className={s.chatProjectHint}>删除项目只解除分类，不会删除项目内的聊天记录。</p>
-        </div>
-      </Dialog>
-      <Confirm open={!!deleting} onOpenChange={v => !v && setDeleting(null)} tone="danger" title="永久删除这段对话？"
-        description={'「' + (deleting?.title || '未命名对话') + '」的消息将永久删除，无法通过归档恢复。'}
-        confirmLabel="永久删除" onConfirm={async () => {
+      <ProjectDialog
+        open={projectDialogOpen}
+        project={editingProject}
+        onOpenChange={open => {
+          setProjectDialogOpen(open)
+          if (!open) setEditingProject(null)
+        }}
+        onSaved={(saved, isNew) => {
+          if (isNew) {
+            expandProject(saved.id)
+            onGo('/?project_id=' + saved.id)
+          }
+        }}
+      />
+
+      <Confirm
+        open={!!deleting}
+        onOpenChange={v => !v && setDeleting(null)}
+        tone="danger"
+        title={tr('永久删除这段对话？')}
+        description={trf('「{0}」的消息将永久删除，无法通过归档恢复。', [deleting?.title || tr('未命名对话')])}
+        confirmLabel={tr('永久删除')}
+        cancelLabel={tr('取消')}
+        onConfirm={async () => {
           if (!deleting) return
           try {
             await deleteConversation(deleting.id)
@@ -368,14 +1569,56 @@ export function ChatSidebarSection({
             toast.error(message(error))
             throw error
           }
-        }} />
-      <Confirm open={!!deletingProject} onOpenChange={v => !v && setDeletingProject(null)} tone="danger" title="删除这个项目？"
-        description={'仅删除「' + (deletingProject?.name || '') + '」这个分类。所有聊天记录会保留，自动归入「未分类」。'}
-        confirmLabel="删除项目" onConfirm={async () => {
+        }}
+      />
+
+      <Confirm
+        open={!!deletingSideThread}
+        onOpenChange={v => !v && setDeletingSideThread(null)}
+        tone="danger"
+        title={tr('删除这条临时提问记录？')}
+        description={trf('「{0}」的小窗问答与摘要将被永久删除。', [deletingSideThread?.term || tr('临时提问')])}
+        confirmLabel={tr('删除记录')}
+        cancelLabel={tr('取消')}
+        onConfirm={async () => {
+          if (!deletingSideThread) return
+          try {
+            const removedId = deletingSideThread.id
+            await deleteSideThread(removedId)
+            qc.setQueryData<SideThreadItem[]>(['side-threads', 'all'], prev =>
+              (prev ?? []).filter(item => item.id !== removedId),
+            )
+            await qc.invalidateQueries({ queryKey: ['side-threads'] })
+            if (useCompanion.getState().sideThreadId === removedId) {
+              useCompanion.getState().setSideThreadId(null)
+            }
+            toast.success('临时提问记录已删除')
+            setDeletingSideThread(null)
+          } catch (error) {
+            toast.error(message(error))
+            throw error
+          }
+        }}
+      />
+
+      <Confirm
+        open={!!deletingProject}
+        onOpenChange={v => !v && setDeletingProject(null)}
+        tone="danger"
+        title={tr('删除这个项目？')}
+        description={trf('仅删除「{0}」这个分类。所有聊天记录会保留，自动归入最近对话。', [deletingProject?.name || tr('未命名项目')])}
+        confirmLabel={tr('删除项目')}
+        cancelLabel={tr('取消')}
+        onConfirm={async () => {
           if (!deletingProject) return
           try {
-            await deleteProject(deletingProject.id)
-            if (scope === deletingProject.id) setScope('all')
+            const removedId = deletingProject.id
+            await deleteProject(removedId)
+            setExpandedProjectIds(prev => {
+              const next = prev.filter(id => id !== removedId)
+              writeExpandedProjects(next)
+              return next
+            })
             await invalidate()
             toast.success('项目已删除，聊天记录已保留')
             setDeletingProject(null)
@@ -383,7 +1626,8 @@ export function ChatSidebarSection({
             toast.error(message(error))
             throw error
           }
-        }} />
+        }}
+      />
     </div>
   )
 }

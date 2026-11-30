@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Badge, Button, Dialog, Field, Input, Notice, toast } from '../../../ui'
+import { Badge, Button, Confirm, Dialog, Field, Input, Notice, toast } from '../../../ui'
 import { useAuthStore } from '../../../stores/authStore'
 import { changePassword, changeEmail, sendVerificationEmail, cancelPendingEmail, getMe } from '../../../services/authApi'
 import { clearSavedLogin } from '../../../services/desktopAuth'
@@ -36,6 +36,7 @@ export function AccountSection() {
   const [deleteConfirmation, setDeleteConfirmation] = useState('')
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+  const [logoutAllOpen, setLogoutAllOpen] = useState(false)
 
   const exports = useQuery({
     queryKey: ['account', 'exports', user?.id],
@@ -252,14 +253,22 @@ export function AccountSection() {
       <Group title={tr('登录设备')}>
         <Rows>
           <Row label={tr('退出所有设备')} hint={tr('所有设备的登录状态都会失效，包括当前设备。')}>
-            <Button size="sm" variant="danger" onClick={() => {
-              if (window.confirm(tr('确定退出所有设备？所有设备的登录状态都会失效。'))) {
-                logout({ allDevices: true })
-              }
-            }}>{tr('退出所有设备')}</Button>
+            <Button size="sm" variant="danger" onClick={() => setLogoutAllOpen(true)}>{tr('退出所有设备')}</Button>
           </Row>
         </Rows>
       </Group>
+      <Confirm
+        open={logoutAllOpen}
+        onOpenChange={setLogoutAllOpen}
+        tone="danger"
+        title={tr('退出所有设备')}
+        description={tr('确定退出所有设备？所有设备的登录状态都会失效。')}
+        confirmLabel={tr('退出所有设备')}
+        cancelLabel={tr('取消')}
+        onConfirm={() => {
+          logout({ allDevices: true })
+        }}
+      />
       <Dialog open={deleteOpen} onOpenChange={v => !v && closeDelete()}
         title={tr('注销账号')}
         description={tr('将永久删除：账号、学习记录、对话、笔记、资料文件、记忆，以及已连接应用的授权。此操作无法撤销。')}

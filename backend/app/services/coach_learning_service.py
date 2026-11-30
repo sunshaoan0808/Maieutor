@@ -147,7 +147,10 @@ async def record_skill_feedback(
     if column:
         setattr(stats, column, int(getattr(stats, column) or 0) + 1)
 
-    if outcome in POSITIVE_OUTCOMES:
+    if outcome == "ignored_after_shown":
+        stats.last_negative_at = now
+        _apply_score(stats, -0.35, now)
+    elif outcome in POSITIVE_OUTCOMES:
         stats.last_positive_at = now
         _apply_score(stats, 1.0 if outcome != "completed" else 1.5, now)
     elif outcome in STARTED_OUTCOMES:

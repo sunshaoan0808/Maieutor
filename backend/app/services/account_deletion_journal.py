@@ -7,7 +7,6 @@ journal fails closed: it must never be ignored to resurrect an account.
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -15,6 +14,15 @@ import stat
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +48,29 @@ class DeletionJournalError(RuntimeError):
     """Journal unavailable or invalid; deletion and app startup must stop."""
 
 
+def lock_fd(fd: int, *, shared: bool = False) -> None:
+    """Cross-process lock; Windows readers also take an exclusive byte lock."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+    elif msvcrt is not None:
+        # Always lock the same byte, even for an empty file. Windows permits
+        # locking beyond EOF, so no sentinel may corrupt the JSONL journal.
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+    else:
+        raise DeletionJournalError("cross-process file locking unavailable")
+
+
+def unlock_fd(fd: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    elif msvcrt is not None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        raise DeletionJournalError("cross-process file locking unavailable")
+
+
 def journal_path() -> Path:
     return get_data_dir() / "account_deletions.jsonl"
 
@@ -49,7 +80,9 @@ def _parent_directory() -> Path:
 
 
 def _fsync_parent_directory() -> None:
-    fd = os.open(_parent_directory(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    if os.name == "nt":  # Windows cannot open/fsync directory handles this way.
+        return
+    fd = os.open(_parent_directory(), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
         os.fsync(fd)
     finally:
@@ -64,12 +97,12 @@ def _open_fd(*, create: bool):
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     if not create and not path.exists():
         return None
-    flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | (os.O_CREAT if create else 0)
     fd = os.open(path, flags, 0o600)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise DeletionJournalError("deletion journal is not a regular file")
-    if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
+    if os.name != "nt" and stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
         os.close(fd)
         raise DeletionJournalError("deletion journal must not be group/world readable")
     return fd
@@ -125,7 +158,7 @@ def append_stage(record: dict[str, Any]) -> None:
     blob = (json.dumps(item, ensure_ascii=True, separators=(",", ":")) + "\n").encode("utf-8")
     fd = _open_fd(create=True)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        lock_fd(fd)
         try:
             events = _read_locked(fd)
             prior = [e for e in events if e["deletion_id"] == item["deletion_id"]]
@@ -140,7 +173,7 @@ def append_stage(record: dict[str, Any]) -> None:
             os.write(fd, blob)
             os.fsync(fd)
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            unlock_fd(fd)
     finally:
         os.close(fd)
     _fsync_parent_directory()
@@ -151,11 +184,11 @@ def read_latest() -> dict[str, dict[str, Any]]:
     if fd is None:
         return {}
     try:
-        fcntl.flock(fd, fcntl.LOCK_SH)
+        lock_fd(fd, shared=True)
         try:
             records = _read_locked(fd)
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            unlock_fd(fd)
     finally:
         os.close(fd)
     latest: dict[str, dict[str, Any]] = {}

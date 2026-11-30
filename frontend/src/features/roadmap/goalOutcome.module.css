@@ -1,18 +1,19 @@
 .panel {
   display: grid;
-  gap: 16px;
-  border: 1px solid var(--mx-border, #dce3e8);
-  border-radius: 14px;
-  padding: clamp(14px, 2.3vw, 24px);
-  background: var(--mx-surface, #fff);
-  color: var(--mx-text, #243240);
+  gap: 14px;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-card, 14px);
+  padding: 0.9rem 1.15rem;
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  box-shadow: var(--mx-shadow-xs);
 }
 .head { display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap; }
-.head h3 { margin: 0 0 4px; font-size: 16px; font-weight: 700; }
-.head p { margin: 0; font-size: 12px; line-height: 1.65; color: var(--mx-text-2); }
-.settingsToggle { display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:7px 12px;white-space:nowrap;border:1px solid var(--mx-border,#dce3e8);border-radius:8px;background:var(--mx-surface,#fff);color:var(--mx-text);font:inherit;font-size:12px;font-weight:600;cursor:pointer; }
-.settingsToggle:hover { border-color:var(--mx-ink,#48677c); }
-.settingsToggle:focus-visible,.retests summary:focus-visible { outline:2px solid var(--mx-ink,#48677c);outline-offset:3px; }
+.head h3 { margin: 0 0 2px; font-size: 14.5px; font-weight: 650; }
+.head p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--mx-text-3); }
+.settingsToggle { display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:5px 11px;white-space:nowrap;border:1px solid var(--mx-hairline);border-radius:var(--mx-r-sm,8px);background:var(--mx-surface);color:var(--mx-text-2);font:inherit;font-size:12px;font-weight:550;cursor:pointer;transition:border-color 140ms ease,color 140ms ease,background 140ms ease; }
+.settingsToggle:hover { border-color:var(--mx-border-strong);color:var(--mx-text);background:var(--mx-hover); }
+.settingsToggle:focus-visible,.retests summary:focus-visible { outline:2px solid var(--mx-focus-color,var(--mx-live));outline-offset:3px; }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
 .field { display: grid; gap: 5px; font-size: 13px; font-weight: 600; min-width: 0; }
 .field select, .field input, .field textarea {

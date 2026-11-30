@@ -76,3 +76,41 @@ it('keeps an unsaved selection visible when saving fails',async()=>{
   expect(document.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('积极')
   expect(prefs.proactivity_level).toBe('medium')
 })
+
+it('saves companion orb name immediately via inline button, Enter, or blur',async()=>{
+  await render()
+  const input=document.querySelector<HTMLInputElement>('#coach-orb-name')!
+  const saveNameBtn=()=>Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(b=>b.textContent?.trim()==='保存名称')!
+  expect(saveNameBtn().disabled).toBe(true)
+
+  const setInputValue=(value:string)=>{
+    const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!
+    setter.call(input,value)
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+  }
+
+  await act(async()=>{setInputValue('墨先生')})
+  expect(saveNameBtn().disabled).toBe(false)
+
+  await act(async()=>{saveNameBtn().click()})
+  await act(async()=>{await new Promise(r=>setTimeout(r,15))})
+  expect(api.updateCoachPreferences).toHaveBeenCalledWith({orb_name:'墨先生'})
+  expect(saveNameBtn().disabled).toBe(true)
+
+  api.updateCoachPreferences.mockClear()
+  await act(async()=>{setInputValue('书斋灯')})
+  await act(async()=>{input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))})
+  await act(async()=>{await new Promise(r=>setTimeout(r,15))})
+  expect(api.updateCoachPreferences).toHaveBeenCalledTimes(1)
+  expect(api.updateCoachPreferences).toHaveBeenCalledWith({orb_name:'书斋灯'})
+
+  api.updateCoachPreferences.mockClear()
+  await act(async()=>{
+    input.focus()
+    setInputValue('青玉')
+  })
+  await act(async()=>{input.blur()})
+  await act(async()=>{await new Promise(r=>setTimeout(r,15))})
+  expect(api.updateCoachPreferences).toHaveBeenCalledTimes(1)
+  expect(api.updateCoachPreferences).toHaveBeenCalledWith({orb_name:'青玉'})
+})

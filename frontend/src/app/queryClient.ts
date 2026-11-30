@@ -42,6 +42,7 @@ export const qk = {
   coachPreferences: ['coach', 'preferences'] as const,
   coachPersonas: ['coach', 'personas'] as const,
   conversations: (search = '', projectId?: number) => ['conversations', search, projectId ?? 'all'] as const,
+  sidebarRecentConversations: ['conversations', 'sidebar', 'recent'] as const,
   conversation: (id: number) => ['conversation', id] as const,
   projects: ['chat-projects'] as const,
   motivation: ['motivation', 'current'] as const,

@@ -65,6 +65,7 @@ import {
   type StatusFilter,
 } from './wrongModel'
 import s from './wrong.module.css'
+import { useRecallHotkeys } from '../../hooks/useRecallHotkeys'
 
 /*
  * The wrong-question list is fetched once in full (the API pages at 200) and
@@ -111,17 +112,12 @@ export function WrongQuestionsPage() {
   usePageChrome({ title: '错题本' })
 
   // "/" focuses search, like the rest of the app's lists.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement
-      if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && !t.isContentEditable) {
-        e.preventDefault()
-        searchRef.current?.focus()
-      }
+  useRecallHotkeys(e => {
+    if (e.key === '/') {
+      e.preventDefault()
+      searchRef.current?.focus()
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  })
 
   const refresh = async () => {
     await qc.invalidateQueries({ queryKey: qk.wrongQuestions })
@@ -500,22 +496,34 @@ function Practice({
   const [graded, setGraded] = useState<{ quality: number; next: WrongQuestionItem } | null>(null)
   const [statusBusy, setStatusBusy] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const grading = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; grading.current = false }
+  }, [])
   const st = statusOf(item)
 
   useEffect(() => beginWrongQuestionReview(item.id), [item.id])
 
   const grade = async (quality: number) => {
+    if (grading.current || graded || !mounted.current) return
+    grading.current = true
     setSaving(true)
+    let recorded = false
     try {
       const next = await reviewWrongQuestion(item.id, quality, recallDifficulty(quality))
       if (!next) throw new Error('复习记录没有保存成功')
+      if (!mounted.current) return
+      recorded = true
       setGraded({ quality, next })
       onUpdated(next)
       onAfterGrade()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '保存失败，请重试')
+      if (mounted.current) toast.error(e instanceof Error ? e.message : '保存失败，请重试')
     } finally {
-      setSaving(false)
+      if (!recorded) grading.current = false
+      if (mounted.current) setSaving(false)
     }
   }
 
@@ -535,32 +543,18 @@ function Practice({
   }
 
   // Space reveals, 1–4 grade — only while focus is inside this card.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const root = rootRef.current
-      if (!root || !root.contains(document.activeElement)) return
-      const t = e.target as HTMLElement
-      if (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT') {
-        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !revealed) {
-          e.preventDefault()
-          setRevealed(true)
-        }
-        return
-      }
-      if (!revealed && e.key === ' ' && t.tagName !== 'BUTTON') {
+  useRecallHotkeys(e => {
+    if (!revealed && e.key === ' ') {
+      e.preventDefault()
+      setRevealed(true)
+    } else if (revealed && !saving && !graded) {
+      const g = gradeForKey(e.key)
+      if (g) {
         e.preventDefault()
-        setRevealed(true)
-      } else if (revealed && !saving && !graded) {
-        const g = gradeForKey(e.key)
-        if (g) {
-          e.preventDefault()
-          void grade(g.quality)
-        }
+        void grade(g.quality)
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
+  }, rootRef)
 
   const gradeInfo = graded ? RECALL_GRADES.find(g => g.quality === graded.quality) : undefined
   const nextDue = graded ? dueLabel(graded.next.next_review_at) : null
@@ -586,8 +580,7 @@ function Practice({
             </Button>
             <span className={s.spacer} />
             <span className={s.keyHint}>
-              <Kbd>Ctrl</Kbd>
-              <Kbd>Enter</Kbd> 对答案
+              <Kbd>空格</Kbd> 对答案
             </span>
           </div>
         </>
@@ -619,6 +612,7 @@ function Practice({
                 icon={<RotateCcw />}
                 onClick={() => {
                   beginWrongQuestionReview(item.id)
+                  grading.current = false
                   setGraded(null)
                   setRevealed(false)
                   setAttempt('')

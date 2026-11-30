@@ -18,6 +18,7 @@ from app.services.knowledge_projection_service import (
     process_claimed_knowledge_projection,
 )
 from app.utils.error_safety import safe_exception_summary
+from app.services.worker_cleanup import stop_worker_tasks
 
 
 def default_knowledge_projection_worker_id() -> str:
@@ -96,7 +97,8 @@ class KnowledgeProjectionWorker:
                     projection_targets=self._projection_targets,
                 )
                 if row is None:
-                    await session.rollback()
+                    # The claim pass may have reaped an exhausted expired lease.
+                    await session.commit()
                     return None
                 identifier = int(row.id)
                 await session.commit()
@@ -157,10 +159,10 @@ class KnowledgeProjectionWorker:
             name=f"knowledge-projection:{self.worker_id}",
         )
 
-    async def stop(self) -> None:
+    async def stop(self, *, grace_seconds: float = 5.0, cancel_seconds: float = 2.0) -> None:
         self._stop_event.set()
-        if self._task is not None and self._task is not asyncio.current_task():
-            await self._task
+        await stop_worker_tasks(
+            [self._task], grace_seconds=grace_seconds, cancel_seconds=cancel_seconds)
         self._task = None
         self._running = False
 

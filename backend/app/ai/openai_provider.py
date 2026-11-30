@@ -106,6 +106,9 @@ class OpenAIProvider(AIProvider):
         """Close the extraction client's pinned transport."""
         await self.client.close()
 
+    async def aclose(self) -> None:
+        await self._close_resource(getattr(self, "client", None), "close", "aclose")
+
     def _uses_official_openai_api(self) -> bool:
         return not self.base_url or self.base_url == "https://api.openai.com/v1"
 
@@ -162,16 +165,9 @@ class OpenAIProvider(AIProvider):
         return response_model.model_validate_json(content)
 
     def _supports_image_input(self) -> bool:
-        model_name = (self.model or "").lower()
-        image_models = (
-            "gpt-4o",
-            "gpt-4.1",
-            "gpt-4-vision",
-            "gpt-4v",
-            "gpt-4o-mini",
-            "gpt-4.1-mini",
-        )
-        return any(token in model_name for token in image_models)
+        from app.ai.model_profile import model_supports_images
+
+        return model_supports_images(self.model)
 
     def _normalize_messages(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if self._supports_image_input():

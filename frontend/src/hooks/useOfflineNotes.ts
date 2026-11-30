@@ -1,7 +1,15 @@
+import { useMemo } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db as activeDb, type LocalNote } from '../db/studyDb'
 import { saveLocalOperation } from '../sync/enqueueOperation'
-import { syncEngine } from '../sync/SyncEngine'
+
+function compareNotesStable(a: LocalNote, b: LocalNote): number {
+  if (b._updatedAt !== a._updatedAt) return b._updatedAt > a._updatedAt ? 1 : -1
+  const sa = a._serverId ?? -1
+  const sb = b._serverId ?? -1
+  if (sb !== sa) return sb - sa
+  return a._localId.localeCompare(b._localId)
+}
 
 export interface OfflineNoteItem {
   _localId: string
@@ -52,20 +60,20 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
     [] as LocalNote[],
   )
 
-  let filtered = allNotes
-  if (params?.q) {
-    const lower = params.q.toLowerCase()
-    filtered = filtered.filter(
-      (n) => n.title.toLowerCase().includes(lower) || n.content.toLowerCase().includes(lower),
-    )
-  }
-  if (params?.tag) {
-    const tag = params.tag
-    filtered = filtered.filter((n) => safeParse<string[]>(n.tags, []).includes(tag))
-  }
-
-  filtered.sort((a, b) => (b._updatedAt > a._updatedAt ? 1 : -1))
-  const notes: OfflineNoteItem[] = filtered.map(toOfflineItem)
+  const notes: OfflineNoteItem[] = useMemo(() => {
+    let filtered = allNotes
+    if (params?.q) {
+      const lower = params.q.toLowerCase()
+      filtered = filtered.filter(
+        (n) => n.title.toLowerCase().includes(lower) || n.content.toLowerCase().includes(lower),
+      )
+    }
+    if (params?.tag) {
+      const tag = params.tag
+      filtered = filtered.filter((n) => safeParse<string[]>(n.tags, []).includes(tag))
+    }
+    return [...filtered].sort(compareNotesStable).map(toOfflineItem)
+  }, [allNotes, params?.q, params?.tag])
 
   const createNote = async (data: {
     title: string
@@ -97,7 +105,6 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
     }
     const saved = await saveLocalOperation<LocalNote>('notes', 'create', localId, record, db)
     if (!saved) throw new Error('Unable to save note locally')
-    void syncEngine.syncAll()
     return toOfflineItem(saved)
   }
 
@@ -115,13 +122,11 @@ export function useOfflineNotes(params?: { q?: string; tag?: string }) {
     if (data.links !== undefined) updates.links = JSON.stringify(data.links)
 
     const saved = await saveLocalOperation<LocalNote>('notes', 'update', localId, updates, db)
-    void syncEngine.syncAll()
     return saved ? toOfflineItem(saved) : null
   }
 
   const deleteNote = async (localId: string): Promise<boolean> => {
     const saved = await saveLocalOperation<LocalNote>('notes', 'delete', localId, {}, db)
-    void syncEngine.syncAll()
     return saved !== undefined
   }
 

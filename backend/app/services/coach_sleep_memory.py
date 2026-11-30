@@ -20,7 +20,7 @@ from app.services.coach_redline_service import guard_generated_copy
 from app.services.memory_declaration_service import record_automatic_memory_declaration
 from app.utils.utc import utc_now_db
 
-A_CATEGORIES = frozenset({"weakness", "progress"})
+A_CATEGORIES = frozenset({"weakness", "progress", "preference", "style", "habit"})
 SENSITIVE_CATEGORIES = frozenset({"health", "emotion", "family", "relationship", "finance", "politics", "religion", "medical", "mental_health", "sexuality"})
 SENSITIVE_PATTERN = re.compile(
     r"(病史|诊断|抑郁|焦虑症|情感关系|恋爱|分手|家人|父母|政治立场|宗教信仰|资产|收入|债务|银行卡|身份证|住址|家庭情况|health condition|medical history|religious belief|political view|bank account)",
@@ -141,7 +141,7 @@ async def apply_sleep_candidates(db: AsyncSession, *, user_id: int, local_date: 
     existing = (await db.scalars(select(UserMemory).where(UserMemory.user_id == user_id)
                 .order_by(UserMemory.id.desc()))).all()
     created, staged, suppressed = [], [], []
-    limits = {"A": 3, "B": 3}
+    limits = {"A": 4, "B": 2}
     for item in sorted(verified["candidates"], key=lambda c: (-len(c["evidence_refs"]), -len(c["reason"]))):
         fp = item["fingerprint"]
         if any(mem.source_type == "sleep_consolidation" and mem.source_id and

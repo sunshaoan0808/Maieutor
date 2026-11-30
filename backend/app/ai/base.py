@@ -1,12 +1,40 @@
 """AI 提供商基类"""
 from abc import ABC, abstractmethod
+import inspect
 from decimal import Decimal, InvalidOperation
 from typing import List, Dict, AsyncIterator, Optional, Any
 from app.ai.request_params import default_output_tokens
 
 
+async def close_provider_safely(provider) -> None:
+    """Best effort cleanup, including legacy test doubles without aclose."""
+    close = getattr(provider, "aclose", None)
+    if callable(close):
+        import anyio
+        try:
+            with anyio.move_on_after(5, shield=True):
+                result = close()
+                if inspect.isawaitable(result):
+                    await result
+        except Exception:
+            pass
+
+
 class AIProvider(ABC):
     """AI 提供商统一接口"""
+
+    async def aclose(self) -> None:
+        """Release provider resources; providers without owned pools need no work."""
+
+    @staticmethod
+    async def _close_resource(resource, *methods) -> None:
+        for method in methods:
+            close = getattr(resource, method, None)
+            if callable(close):
+                result = close()
+                if inspect.isawaitable(result):
+                    await result
+                return
 
     def __init__(
         self,
@@ -68,14 +96,15 @@ class AIProvider(ABC):
 
     async def _local_web_search_tool(self, query: str, *, limit: int = 5) -> str:
         import json
+        from app.services.search_settings_service import SEARCH_PROVIDERS
         from app.services.web_search import search_web
         cfg = self._web_search_settings
         if not cfg.get("coach_web_search_enabled", True):
             return json.dumps({"error": "当前用户已关闭教练联网搜索。"}, ensure_ascii=False)
         provider = cfg.get("provider") or "auto"
-        if provider not in {"auto", "tavily", "local_fallback"}:
+        if provider not in SEARCH_PROVIDERS:
             provider = "auto"
-        # Historical 'enabled' belongs to Tavily only; it cannot disable DDG/Bing.
+        # Historical 'enabled' belongs to paid Tavily, not keyless search.
         params = {
             **cfg,
             "enabled": bool(cfg.get("tavily_api_key")),

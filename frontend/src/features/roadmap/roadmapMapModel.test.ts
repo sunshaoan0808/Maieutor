@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RoadmapStage, RoadmapNode } from '../../services/learningRoadmapApi'
-import { connectedMapNodes, layoutRoadmap, pathBetween } from './roadmapMapModel'
+import { MAP_WIDTH, connectedMapNodes, layoutRoadmap, pathBetween, prerequisitePathBetween } from './roadmapMapModel'
 
 const node = (key: string, status: RoadmapNode['status'], requires: string[] = []) => ({
   key, title: key, status, status_label: status,
@@ -44,5 +44,16 @@ describe('actual draggable learning map layout', () => {
     copy[1].nodes[0].confirmed_prerequisites=['tool','tool','missing','checkpoint']
     const edges=layoutRoadmap(copy).edges.filter(e=>e.type==='prerequisite')
     expect(edges).toHaveLength(1)
+  })
+  it('centers all nodes and aligns SVG connector paths along a single column in compact mode', () => {
+    const compact = layoutRoadmap(stages, { compact: true })
+    const centerX = Math.round(MAP_WIDTH / 2)
+    expect(compact.points.every(p => p.x === centerX)).toBe(true)
+    const seqPath = pathBetween(compact.points[0], compact.points[1])
+    expect(seqPath).toContain(`M ${centerX} ${compact.points[0].y}`)
+    expect(seqPath).toContain(`, ${centerX} ${compact.points[1].y}`)
+    const prereqPath = prerequisitePathBetween(compact.points[0], compact.points[2])
+    expect(prereqPath).toMatch(new RegExp(`^M ${centerX} ${compact.points[0].y} C `))
+    expect(prereqPath).toMatch(new RegExp(`, ${centerX} ${compact.points[2].y}$`))
   })
 })

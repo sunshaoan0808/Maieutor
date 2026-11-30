@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { CoachOrbStyle } from '../../services/coachApi'
 
 /*
  * The coach orb: a small floating companion that speaks the coach's important
@@ -9,7 +10,51 @@ import { create } from 'zustand'
 const ENABLED_KEY = 'mx_orb_enabled'
 const POSITION_KEY = 'mx_orb_position'
 const SAID_KEY = (userId: number) => `mx_orb_said:${userId}`
+const APPEARANCE_KEY = (userId: number) => `mx_orb_appearance:${userId}`
 const MAX_SAID = 200
+const VALID_ORB_STYLES = new Set<CoachOrbStyle>([
+  'lantern', 'bearded_elder', 'seal', 'ember_jade', 'freeform',
+  'classic', 'aurora', 'amber', 'mint', 'obsidian',
+])
+
+export function normalizeOrbStyle(style: string | null | undefined): CoachOrbStyle {
+  if (!style || !VALID_ORB_STYLES.has(style as CoachOrbStyle)) return 'lantern'
+  if (style === 'classic') return 'lantern'
+  return style as CoachOrbStyle
+}
+
+export interface OrbAppearance {
+  orbName: string | null
+  orbAvatarUrl: string | null
+  orbStyle: CoachOrbStyle
+}
+
+const DEFAULT_APPEARANCE: OrbAppearance = {
+  orbName: null,
+  orbAvatarUrl: null,
+  orbStyle: 'lantern',
+}
+
+function parseAppearance(raw: string | null): OrbAppearance {
+  try {
+    const value = JSON.parse(raw || 'null') as Partial<OrbAppearance> | null
+    if (!value || typeof value !== 'object') return DEFAULT_APPEARANCE
+    const orbName = typeof value.orbName === 'string' && value.orbName.trim() ? value.orbName.trim().slice(0, 24) : null
+    const orbAvatarUrl = typeof value.orbAvatarUrl === 'string' && value.orbAvatarUrl.trim() ? value.orbAvatarUrl.trim() : null
+    const orbStyle = normalizeOrbStyle(value.orbStyle)
+    return { orbName, orbAvatarUrl, orbStyle }
+  } catch {
+    return DEFAULT_APPEARANCE
+  }
+}
+
+function readAppearance(userId: number): OrbAppearance {
+  try { return parseAppearance(localStorage.getItem(APPEARANCE_KEY(userId))) } catch { return DEFAULT_APPEARANCE }
+}
+
+function writeAppearance(userId: number, value: OrbAppearance) {
+  try { localStorage.setItem(APPEARANCE_KEY(userId), JSON.stringify(value)) } catch { /* memory only */ }
+}
 
 interface UtteranceContent {
   title: string
@@ -76,9 +121,13 @@ function readPosition(): OrbPosition {
   try { return parsePosition(localStorage.getItem(POSITION_KEY)) ?? DEFAULT_POSITION } catch { return DEFAULT_POSITION }
 }
 
+export type CompanionMode = 'quick' | 'side'
+
 interface CompanionState {
   enabled: boolean
   open: boolean
+  mode: CompanionMode
+  sideThreadId: number | null
   context: string | null
   speech: Utterance | null
   /** Important nudges that arrived while another bubble/chat was already active. */
@@ -88,10 +137,17 @@ interface CompanionState {
   /** Already accepted by the orb (the live presenter and bell feed can report the same nudge). */
   said: string[]
   position: OrbPosition
+  orbName: string | null
+  orbAvatarUrl: string | null
+  orbStyle: CoachOrbStyle
   setUser: (id: number | null) => void
   setEnabled: (v: boolean) => void
   setOpen: (v: boolean) => void
+  setMode: (mode: CompanionMode) => void
+  setSideThreadId: (id: number | null) => void
+  openSideThread: (threadId?: number | null) => void
   setContext: (v: string | null) => void
+  setAppearance: (patch: Partial<OrbAppearance>, ownerId?: number | null) => void
   /** Returns false when the orb is disabled or the prompt belongs to a different account. */
   say: (u: Utterance, ownerId?: number) => boolean
   /** Consume the current bubble; the next queued nudge is shown immediately when chat is closed. */
@@ -104,16 +160,29 @@ interface CompanionState {
 export const useCompanion = create<CompanionState>((set, get) => ({
   enabled: readEnabled(),
   open: false,
+  mode: 'quick',
+  sideThreadId: null,
   context: null,
   speech: null,
   queue: [],
   userId: null,
   said: [],
   position: readPosition(),
+  ...DEFAULT_APPEARANCE,
   // Pages own the context, so switching accounts leaves it alone; presentation state must never cross accounts.
   setUser: id => {
     if (get().userId === id) return
-    set({ userId: id, said: id === null ? [] : readSaid(id), speech: null, queue: [], open: false })
+    const appearance = id === null ? DEFAULT_APPEARANCE : readAppearance(id)
+    set({
+      userId: id,
+      said: id === null ? [] : readSaid(id),
+      speech: null,
+      queue: [],
+      open: false,
+      mode: 'quick',
+      sideThreadId: null,
+      ...appearance,
+    })
   },
   setEnabled: v => {
     try { localStorage.setItem(ENABLED_KEY, String(v)) } catch { /* session only */ }
@@ -133,7 +202,35 @@ export const useCompanion = create<CompanionState>((set, get) => ({
     const [next, ...queue] = state.queue
     set({ open: false, speech: next, queue })
   },
+  setMode: mode => set({ mode }),
+  setSideThreadId: sideThreadId => set({ sideThreadId }),
+  openSideThread: threadId =>
+    set(state => ({
+      open: true,
+      mode: 'side',
+      sideThreadId: threadId !== undefined ? threadId : state.sideThreadId,
+      speech: null,
+    })),
   setContext: v => set({ context: v }),
+  setAppearance: (patch, ownerId) => {
+    const state = get()
+    const targetUser = ownerId !== undefined ? ownerId : state.userId
+    const next: OrbAppearance = {
+      orbName: patch.orbName !== undefined
+        ? (typeof patch.orbName === 'string' && patch.orbName.trim() ? patch.orbName.trim().slice(0, 24) : null)
+        : state.orbName,
+      orbAvatarUrl: patch.orbAvatarUrl !== undefined
+        ? (typeof patch.orbAvatarUrl === 'string' && patch.orbAvatarUrl.trim() ? patch.orbAvatarUrl.trim() : null)
+        : state.orbAvatarUrl,
+      orbStyle: patch.orbStyle !== undefined
+        ? normalizeOrbStyle(patch.orbStyle)
+        : state.orbStyle,
+    }
+    if (targetUser !== null) writeAppearance(targetUser, next)
+    if (ownerId === undefined || ownerId === state.userId) {
+      set(next)
+    }
+  },
   say: (u, ownerId) => {
     const { enabled, open, speech, queue, said, userId } = get()
     if (!enabled || (ownerId !== undefined && userId !== ownerId)) return false
@@ -161,7 +258,7 @@ export const useCompanion = create<CompanionState>((set, get) => ({
     set({ position: p })
   },
   // The current bubble is consumed by this explicit action. Other queued nudges wait until chat closes.
-  askAbout: topic => set({ open: true, speech: null, context: topic }),
+  askAbout: topic => set({ open: true, mode: 'quick', speech: null, context: topic }),
 }))
 
 /** Keep simple device-level orb preferences in sync across tabs. */
@@ -174,6 +271,10 @@ export function syncCompanionAcrossTabs(): () => void {
     if (e.key === POSITION_KEY) {
       const position = parsePosition(e.newValue)
       if (position) useCompanion.setState({ position })
+    }
+    const uid = useCompanion.getState().userId
+    if (uid !== null && e.key === APPEARANCE_KEY(uid)) {
+      useCompanion.setState(parseAppearance(e.newValue))
     }
   }
   window.addEventListener('storage', onStorage)

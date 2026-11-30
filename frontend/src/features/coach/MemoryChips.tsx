@@ -3,8 +3,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '../../services/apiClient'
 import { reviewMemoryCandidate } from '../../services/memoryApi'
 import type { MemoryEvent } from '../../services/chatApi'
-import { toast } from '../../ui'
+import { Button, toast } from '../../ui'
 import { useLocaleStore } from '../../i18n'
+import s from './coach.module.css'
 
 /** A digest produces candidate chips; the user can undo or approve in place. */
 export function MemoryChips({ events }: { events: MemoryEvent[] }) {
@@ -34,20 +35,36 @@ export function MemoryChips({ events }: { events: MemoryEvent[] }) {
     }
   }
   return (
-    <div style={{ marginTop: 8, display: 'grid', gap: 6 }} aria-label={en ? 'Learning memories from this turn' : '本轮学习记忆'}>
-      {visible.map(event => (
-        <div key={event.id} style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
-          <span>{en ? (event.action === 'auto_remembered' ? 'Automatically remembered' : 'Memory awaiting confirmation') : (event.action === 'auto_remembered' ? '已自动记住' : '待确认记忆')}：{event.value}</span>
-          {event.action === 'auto_remembered' ? (
-            <button type="button" disabled={busy !== null} onClick={() => void decide(event, 'undo')}>{en ? 'Undo' : '撤销'}</button>
-          ) : (
-            <>
-              <button type="button" disabled={busy !== null} onClick={() => void decide(event, 'confirm')}>{en ? 'Confirm' : '确认'}</button>
-              <button type="button" disabled={busy !== null} onClick={() => void decide(event, 'ignore')}>{en ? 'Incorrect' : '不对'}</button>
-            </>
-          )}
-        </div>
-      ))}
+    <div className={s.memoryList} aria-label={en ? 'Learning memories from this turn' : '本轮学习记忆'}>
+      {visible.map(event => {
+        const auto = event.action === 'auto_remembered'
+        return (
+          <div key={event.id} className={s.memoryItem} data-kind={auto ? 'auto' : 'pending'}>
+            <span className={s.memoryTag}>
+              {en
+                ? (auto ? 'Remembered' : 'Pending memory')
+                : (auto ? '已自动记住' : '待确认记忆')}
+            </span>
+            <span className={s.memoryText}>{event.value}</span>
+            <span className={s.memoryActions}>
+              {auto ? (
+                <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void decide(event, 'undo')}>
+                  {en ? 'Undo' : '撤销'}
+                </Button>
+              ) : (
+                <>
+                  <Button size="sm" variant="soft" disabled={busy !== null} onClick={() => void decide(event, 'confirm')}>
+                    {en ? 'Confirm' : '确认'}
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void decide(event, 'ignore')}>
+                    {en ? 'Incorrect' : '不对'}
+                  </Button>
+                </>
+              )}
+            </span>
+          </div>
+        )
+      })}
     </div>
   )
 }

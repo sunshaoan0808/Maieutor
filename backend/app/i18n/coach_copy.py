@@ -71,16 +71,34 @@ def localize_coach_result(skill_id: str, result: Any, locale: str) -> tuple[str,
         recommendation = (result.explainability or {}).get("learning_recommendation") or {}
         name = str(recommendation.get("concept_name") or "this concept")
         category = str(recommendation.get("task_type") or "")
+        if category in {"knowledge_bridge", "stuck_micro_probe", "momentum_spark"}:
+            action["label"] = {
+                "knowledge_bridge": "Connect the ideas",
+                "stuck_micro_probe": "Try a tiny question",
+                "momentum_spark": "Explore another angle",
+            }[category]
         title = {
             "review_due": f"Time to review {name}",
             "prerequisite_gap": f"Strengthen {name} first",
             "targeted_practice": f"Fix common mistakes in {name}",
+            "knowledge_bridge": f"Connect an idea with {name}",
+            "stuck_micro_probe": f"Try a tiny question about {name}",
+            "momentum_spark": f"Take {name} one step further",
             "retrieval_practice": f"Check your understanding of {name}",
         }.get(category, f"Prioritize {name}")
         # The recommendation producer already generates English if the account
         # uses en-US. If legacy queued copy is Chinese, use a faithful generic
         # description rather than allowing mixed-language system wording.
         body = str(result.body or "")
+        if category == "knowledge_bridge":
+            linked = str(recommendation.get("linked_concept_name") or "an earlier idea")
+            body = f"{name} has a confirmed connection with {linked}. Where do they agree, and where do they differ?"
+        elif category == "stuck_micro_probe":
+            gap = str(recommendation.get("gap_excerpt") or "a specific gap")[:100]
+            body = f"Feedback on {name} mentioned: {gap}. What changes if you adjust just one boundary condition?"
+        elif category == "momentum_spark":
+            score = recommendation.get("score_achieved")
+            body = f"You recently scored {score} on {name}. Would the idea still work in a different setting?"
         # Chinese concept names are user-authored evidence and must not cause
         # an already-English explanation to be replaced with a generic one.
         legacy_phrases = ('的复习已到期', '遗忘风险已达到', '掌握度仅', '过去 7 天内', '用 3 到 5 分钟')

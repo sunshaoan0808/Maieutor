@@ -236,8 +236,12 @@ def _score_freshness(published_date: str | None) -> float:
 
 def _provider_bonus(provider: str) -> float:
     provider = (provider or "").lower()
-    if provider == "tavily":
+    if provider in {"tavily", "exa", "parallel"}:
         return 0.03
+    if provider in {"firecrawl", "tinyfish"}:
+        return 0.025
+    if provider == "ddgs":
+        return 0.02
     if provider in {"duckduckgo", "provider_hosted"}:
         return 0.01
     return 0.0

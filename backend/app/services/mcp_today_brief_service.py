@@ -52,13 +52,29 @@ def build_today_card(state: dict, next_step: dict | None = None) -> dict:
 
 
 async def get_today_brief(db, user_id: int) -> dict:
-    state = await get_mcp_learning_state(db, user_id)
-    evaluation = await db.scalar(select(OutputEvaluation).where(
-        OutputEvaluation.user_id == user_id,
-    ).order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc()).limit(1))
-    next_step = (evaluation.assessment_meta or {}).get("next_step") if evaluation and isinstance(evaluation.assessment_meta, dict) else None
-    return {**build_today_card(state, next_step if isinstance(next_step, dict) else None),
-            "generated_at": state["generated_at"], "time_zone": state["time_zone"]}
+    from app.services.learning_focus_service import resolve_learning_focus
+    from app.services.behavior_evidence_service import resolve_analysis_time_zone
+    with db.no_autoflush:
+        focus = await resolve_learning_focus(db, user_id)
+        zone, _ = await resolve_analysis_time_zone(db, user_id)
+    primary = focus["primary_focus"]
+    lines = []
+    refs = []
+    if primary["kind"] != "clarify_goal":
+        lines.append(f"当前学习焦点：{primary['title']}\n{primary['reason']}\n{primary['route']}")
+        refs.append(primary["commitment_id"] or f"goal:{primary['goal_id']}")
+    if focus["due_reviews_count"]:
+        lines.append(f"今天待复习：{focus['due_reviews_count']} 项")
+        refs.append("review_schedule:due")
+    if focus["starter_hooks"]:
+        hook = focus["starter_hooks"][0]
+        extra = f"{hook['badge']}：{hook['prompt_question']}"
+        if len("\n".join([*lines, extra])) <= MAX_CARD_CHARS:
+            lines.append(extra)
+    card = "\n".join(lines)[:MAX_CARD_CHARS]
+    return {"card": card, "has_evidence": bool(card), "source_refs": refs,
+            "due_count": focus["due_reviews_count"], "generated_at": focus["generated_at"],
+            "time_zone": zone, "primary_focus": primary, "friction_state": focus["friction"]["state"]}
 
 
 async def get_due_reviews(db, user_id: int) -> dict:

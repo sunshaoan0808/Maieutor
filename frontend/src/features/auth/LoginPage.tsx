@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, Lock, Mail, UserRound } from 'lucide-react'
 import { Button, Checkbox, Field, Input, Notice, Segmented, Wordmark, toast } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
@@ -28,6 +28,7 @@ function PasswordInput({
   invalid?: boolean
   placeholder?: string
 }) {
+  useLocaleStore(st => st.locale)
   const [shown, setShown] = useState(false)
   return (
     <Input
@@ -42,7 +43,7 @@ function PasswordInput({
       size="lg"
       prefix={<Lock />}
       suffix={
-        <button type="button" className={s.peek} onClick={() => setShown(v => !v)} aria-label={shown ? '隐藏密码' : '显示密码'}>
+        <button type="button" className={s.peek} onClick={() => setShown(v => !v)} aria-label={shown ? tr('隐藏密码') : tr('显示密码')}>
           {shown ? <EyeOff /> : <Eye />}
         </button>
       }
@@ -79,6 +80,7 @@ export function LoginPage() {
   const [recoverError, setRecoverError] = useState('')
   const locale = useLocaleStore(st => st.locale)
   const toggleLocale = useLocaleStore(st => st.toggleLocale)
+  const localeSyncFailed = useLocaleStore(st => st.localeSyncFailed)
 
   const from = (location.state as { from?: string } | null)?.from ?? new URLSearchParams(location.search).get('next')
   const destination = from && from.startsWith('/') && !from.startsWith('//') && !from.startsWith('/\\') ? from : '/today'
@@ -112,7 +114,7 @@ export function LoginPage() {
         await login(saved.username, saved.password)
         toast.success('已自动登录')
       } catch (e) {
-        setFormError(e instanceof Error ? e.message : '自动登录失败，请重新登录')
+        setFormError(e instanceof Error ? e.message : tr('自动登录失败，请重新登录'))
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -148,7 +150,7 @@ export function LoginPage() {
         try {
           await register(username.trim(), email.trim(), password, invite.trim())
         } catch (err) {
-          setFormError(err instanceof Error ? err.message : '注册失败')
+          setFormError(err instanceof Error ? err.message : tr('注册失败'))
           return
         }
         try {
@@ -165,7 +167,7 @@ export function LoginPage() {
         autoLogin: desktop && remember && autoLogin,
       })
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : '登录失败')
+      setFormError(err instanceof Error ? err.message : tr('登录失败'))
     } finally {
       setLoading(false)
     }
@@ -192,7 +194,7 @@ export function LoginPage() {
       setAutoLogin(false)
       toast.success('已清除保存的登录信息')
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '清除失败')
+      toast.error(e instanceof Error ? e.message : tr('清除失败'))
     }
   }
 
@@ -235,21 +237,21 @@ export function LoginPage() {
           </p>
           <ol className={s.principles}>
             <li className={s.principle}>
-              <span className={s.principleIdx}>一</span>
+              <span className={s.principleIdx}>{locale === 'en-US' ? '01' : '一'}</span>
               <span>
                 <span className={s.principleTitle}>先做最关键的一件事</span>
                 <span className={s.principleBody}>每天只给一个清楚的下一步，而不是一堆待办。</span>
               </span>
             </li>
             <li className={s.principle}>
-              <span className={s.principleIdx}>二</span>
+              <span className={s.principleIdx}>{locale === 'en-US' ? '02' : '二'}</span>
               <span>
                 <span className={s.principleTitle}>依据写在建议旁边</span>
                 <span className={s.principleBody}>错题、笔记、复习记录，点开编号就能看到原文。</span>
               </span>
             </li>
             <li className={s.principle}>
-              <span className={s.principleIdx}>三</span>
+              <span className={s.principleIdx}>{locale === 'en-US' ? '03' : '三'}</span>
               <span>
                 <span className={s.principleTitle}>你确认之前，什么都不写入</span>
                 <span className={s.principleBody}>教练只起草任务、笔记和记忆，由你决定是否保留。</span>
@@ -270,8 +272,9 @@ export function LoginPage() {
             <Wordmark tile={26} />
             <p>不替你学，教你会学</p>
           </div>
-          <h1 className={s.cardTitle}>{mode === 'recover' ? '找回密码' : mode === 'login' ? '欢迎回来' : '开始一段学习'}</h1>
-          <p className={s.cardLead}>{mode === 'recover' ? tr(publicConfig.data?.email_enabled ? '填写用户名或邮箱，我们会发送一次性重置链接。' : '联系站点管理员获取一次性重置密码链接。') : mode === 'login' ? '登录后继续你的学习闭环。' : '创建账号，数据只属于你。'}</p>
+          {localeSyncFailed && <Notice tone="warning" role="status">{tr('界面语言已切换，但账号语言偏好同步失败。请稍后重新切换以重试。')}</Notice>}
+          <h1 className={s.cardTitle}>{mode === 'recover' ? tr('找回密码') : mode === 'login' ? tr('欢迎回来') : tr('开始一段学习')}</h1>
+          <p className={s.cardLead}>{mode === 'recover' ? tr(publicConfig.data?.email_enabled ? '填写用户名或邮箱，我们会发送一次性重置链接。' : '联系站点管理员获取一次性重置密码链接。') : tr(mode === 'login' ? '登录后继续你的学习闭环。' : '创建账号，数据只属于你。')}</p>
 
           {new URLSearchParams(location.search).get('deleted') === 'pending' && (
             <>
@@ -326,7 +329,7 @@ export function LoginPage() {
               <Button variant="secondary" block onClick={() => switchMode('login')}>{tr('返回登录')}</Button>
             </section>
           ) : <form className={s.form} onSubmit={submit} noValidate>
-            <Field label={tr(mode === 'login' ? '用户名或邮箱' : '用户名')} htmlFor={`${mode}-username`} error={errors.username}>
+            <Field label={tr(mode === 'login' ? '用户名或邮箱' : '用户名')} htmlFor={`${mode}-username`} error={errors.username && tr(errors.username)}>
               <Input
                 id={`${mode}-username`}
                 name="username"
@@ -340,7 +343,7 @@ export function LoginPage() {
               />
             </Field>
             {mode === 'register' && (
-              <Field label="邮箱" htmlFor="register-email" error={errors.email}>
+              <Field label={tr('邮箱')} htmlFor="register-email" error={errors.email && tr(errors.email)}>
                 <Input
                   id="register-email"
                   name="email"
@@ -355,16 +358,16 @@ export function LoginPage() {
               </Field>
             )}
             {mode === 'register' && registrationMode === 'invite' && !firstUser && (
-              <Field label={tr('邀请码')} htmlFor="register-invite" error={errors.invite} hint={tr('向站点管理员索取。')}>
+              <Field label={tr('邀请码')} htmlFor="register-invite" error={errors.invite && tr(errors.invite)} hint={tr('向站点管理员索取。')}>
                 <Input id="register-invite" name="invite" autoComplete="off" value={invite}
                   invalid={!!errors.invite} onChange={e => setInvite(e.target.value)} size="lg" />
               </Field>
             )}
             <Field
-              label="密码"
+              label={tr('密码')}
               htmlFor={`${mode}-password`}
-              error={errors.password}
-              hint={mode === 'register' ? '至少 12 位，不要包含用户名。' : undefined}
+              error={errors.password && tr(errors.password)}
+              hint={mode === 'register' ? tr('至少 12 位，不要包含用户名。') : undefined}
             >
               <PasswordInput
                 id={`${mode}-password`}
@@ -402,22 +405,24 @@ export function LoginPage() {
             )}
 
             <Button type="submit" variant="primary" size="lg" block loading={loading} className={s.submit}>
-              {mode === 'login' ? '登录' : '创建账号'}
+              {mode === 'login' ? tr('登录') : tr('创建账号')}
             </Button>
           </form>}
 
           {mode !== 'recover' && <p className={s.foot}>
             {mode === 'login' ? (
               <>
-                {canRegister ? <>还没有账号？ <button type="button" onClick={() => switchMode('register')}>注册一个</button></> : '这个站点暂未开放注册。'}
+                {canRegister ? <>{tr('还没有账号？')} <button type="button" onClick={() => switchMode('register')}>{tr('注册一个')}</button></> : tr('这个站点暂未开放注册。')}
               </>
             ) : (
               <>
-                已经有账号了？ <button type="button" onClick={() => switchMode('login')}>直接登录</button>
+                {tr('已经有账号了？')} <button type="button" onClick={() => switchMode('login')}>{tr('直接登录')}</button>
               </>
             )}
           </p>}
           <p className={s.foot}>
+            <Link to="/welcome">{tr('项目介绍')}</Link>
+            {' · '}
             <a href="/privacy">隐私说明</a>
             {sourceCodeUrl && <> · <a href={sourceCodeUrl} target="_blank" rel="noopener noreferrer">源代码</a></>}
           </p>

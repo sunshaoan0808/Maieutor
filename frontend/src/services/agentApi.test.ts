@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SESSION_INVALIDATED_EVENT, setApiSessionUser } from './sessionScope'
 
 import {
   confirmAgentMemoryCandidate,
@@ -181,5 +182,60 @@ describe('agentApi memory endpoints', () => {
       '/api/agent/jobs/job-2/events',
       expect.objectContaining({ credentials: 'same-origin' }),
     )
+  })
+
+  afterEach(() => {
+    setApiSessionUser(null)
+    vi.unstubAllGlobals()
+  })
+
+  it('attaches session headers and aborts streamAgentJobEvents when the account switches', async () => {
+    setApiSessionUser(77)
+    let resolveFetch!: (res: Response) => void
+    const fetchMock = vi.fn((_url: string, _options?: RequestInit) =>
+      new Promise<Response>((resolve) => { resolveFetch = resolve }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const onSnapshot = vi.fn()
+    const onError = vi.fn()
+    const pending = streamAgentJobEvents('job-77', { onSnapshot, onError })
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const headers = fetchMock.mock.calls[0][1]?.headers as Record<string, string>
+    expect(headers['X-Mnemox-User-Id']).toBe('77')
+    expect(headers['X-Mnemox-Locale']).toBeTruthy()
+    expect(headers['X-Mnemox-Time-Zone']).toBeTruthy()
+
+    setApiSessionUser(88)
+    resolveFetch(new Response('data: {"type":"snapshot","job":{"id":"job-77"}}\n\n', { status: 200 }))
+    const outcome = await pending
+
+    expect(outcome).toBe('aborted')
+    expect(onSnapshot).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('invalidates the session on 401 and SESSION_USER_MISMATCH in streamAgentJobEvents', async () => {
+    const invalidated = vi.fn()
+    window.addEventListener(SESSION_INVALIDATED_EVENT, invalidated)
+    try {
+      setApiSessionUser(77)
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('{"detail":"expired"}', { status: 401 })))
+      const onError = vi.fn()
+      expect(await streamAgentJobEvents('job-1', { onError })).toBe('error')
+      expect(onError).toHaveBeenCalledWith('http_401')
+      expect(invalidated).toHaveBeenCalledTimes(1)
+
+      setApiSessionUser(77)
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(
+        JSON.stringify({ detail: { code: 'SESSION_USER_MISMATCH', message: 'mismatch' } }),
+        { status: 409 },
+      )))
+      expect(await streamAgentJobEvents('job-2', { onError })).toBe('aborted')
+      expect(invalidated).toHaveBeenCalledTimes(2)
+    } finally {
+      window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidated)
+    }
   })
 })

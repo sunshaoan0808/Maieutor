@@ -1,19 +1,29 @@
 import { useMemo, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpRight, Check, Focus, Globe2, MessageSquareText, Plus, X } from 'lucide-react'
-import { Badge, Button, IconButton, MasteryPips, Segmented, Tooltip, toast } from '../../ui'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Check, ChevronDown, Focus, GitMerge, Globe2, MessageSquareText, Pencil, Plus, RefreshCw, SlidersHorizontal, Tags, Timer, Trash2, Undo2, X } from 'lucide-react'
+import { Badge, Button, Confirm, IconButton, MasteryPips, Segmented, Tooltip, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { createConceptEdge, reviewConceptEdge, type EdgeType, type GraphEdge, type GraphNode } from '../../services/graphApi'
-import { reviewConcept } from '../../services/learnerModelApi'
+import {
+  applyConceptOverride,
+  clearConceptOverride,
+  deleteConcept,
+  getConceptDetail,
+  getConceptEvidence,
+  getConceptState,
+  recomputeConceptState,
+  reviewConcept,
+} from '../../services/learnerModelApi'
 import { qk } from '../../app/queryClient'
-import { LEVEL_LABEL, pct, riskLabel } from '../mastery/masteryModel'
+import { shortDate } from '../../lib/dates'
+import { CATEGORY_META, LEVEL_LABEL, evidenceTypeLabel, pct, riskLabel } from '../mastery/masteryModel'
+import { IdentityDialog, OverrideDialog } from '../mastery/ConceptDetail'
 import { ConceptPicker } from '../knowledgeLab/ConceptPicker'
 import {
   RELATION_CHOICES,
   canConfirmEdge,
   coachRoute,
-  evidenceRoute,
   linkSummary,
   nodeLevel,
   relationRequest,
@@ -35,7 +45,7 @@ function useGraphInvalidation() {
   const qc = useQueryClient()
   return () => {
     void qc.invalidateQueries({ queryKey: GRAPH_QUERY_ROOT })
-    void qc.invalidateQueries({ queryKey: ['learner', 'concepts'] })
+    void qc.invalidateQueries({ queryKey: ['learner'] })
     void qc.invalidateQueries({ queryKey: qk.masteryMap })
   }
 }
@@ -223,6 +233,45 @@ export function GraphInspector({
   const navigate = useNavigate()
   const invalidate = useGraphInvalidation()
   const [adding, setAdding] = useState(false)
+  const [evidenceOpen, setEvidenceOpen] = useState(false)
+  const [manageOpen, setManageOpen] = useState(false)
+  const [identity, setIdentity] = useState<'rename' | 'alias' | 'merge' | null>(null)
+  const [overrideOpen, setOverrideOpen] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const [manageBusy, setManageBusy] = useState(false)
+  const evidenceQ = useQuery({
+    queryKey: ['learner', 'concept-evidence-preview', node.id],
+    queryFn: () => getConceptEvidence(node.id, { limit: 6 }),
+    enabled: evidenceOpen,
+    staleTime: 30_000,
+  })
+  const stateQ = useQuery({
+    queryKey: ['learner', 'state', node.id],
+    queryFn: () => getConceptState(node.id),
+    enabled: manageOpen || overrideOpen,
+    retry: false,
+    staleTime: 30_000,
+  })
+  const detailQ = useQuery({
+    queryKey: ['learner', 'concept', node.id],
+    queryFn: () => getConceptDetail(node.id),
+    enabled: manageOpen,
+    retry: false,
+    staleTime: 30_000,
+  })
+  const hasManualOverride = Boolean(stateQ.data?.manual_override?.active || node.mastery_source === 'manual_override')
+  const runManageAction = async (fn: () => Promise<unknown>, ok: string, fail: string) => {
+    setManageBusy(true)
+    try {
+      await fn()
+      toast.success(ok)
+      invalidate()
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, fail))
+    } finally {
+      setManageBusy(false)
+    }
+  }
   const byId = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes])
   const rel = useMemo(() => relationsOf(node.id, nodes, edges), [node.id, nodes, edges])
   const level = nodeLevel(node)
@@ -316,6 +365,101 @@ export function GraphInspector({
             添加关系
           </Button>
         )}
+
+        <details
+          className={s.evidenceBox}
+          open={evidenceOpen}
+          onToggle={e => setEvidenceOpen(e.currentTarget.open)}
+        >
+          <summary>
+            <span>近期学习证据与依据</span>
+            <ChevronDown size={14} aria-hidden />
+          </summary>
+          <div className={s.evidenceContent}>
+            {evidenceQ.isLoading ? (
+              <p className={s.evidenceHint}>正在读取学习记录…</p>
+            ) : evidenceQ.isError ? (
+              <p className={s.evidenceHint}>暂时无法读取证据记录。</p>
+            ) : (evidenceQ.data?.items ?? []).length === 0 ? (
+              <p className={s.evidenceHint}>还没有这个概念的练习或回忆证据，点下方「问教练」或「去专注」开始积累。</p>
+            ) : (
+              <ul className={s.evidenceList}>
+                {(evidenceQ.data?.items ?? []).map(item => (
+                  <li key={item.id} className={s.evidenceItem}>
+                    <div className={s.evidenceTop}>
+                      <strong>{evidenceTypeLabel(item.evidence_type)}</strong>
+                      <span>{CATEGORY_META[item.evidence_category]?.label ?? item.evidence_category}</span>
+                      <b>{pct(item.score)}</b>
+                    </div>
+                    <small>
+                      {item.observed_at ? shortDate(item.observed_at) : '近期'} · {item.source_type}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </details>
+
+        <details
+          className={s.evidenceBox}
+          open={manageOpen}
+          onToggle={e => setManageOpen(e.currentTarget.open)}
+        >
+          <summary>
+            <span>概念管理</span>
+            <ChevronDown size={14} aria-hidden />
+          </summary>
+          <div className={s.evidenceContent}>
+            {detailQ.data && detailQ.data.aliases.length > 0 && (
+              <p className={s.evidenceHint} style={{ marginBottom: '0.45rem' }}>
+                别名：{detailQ.data.aliases.map(a => a.alias).join('、')}
+              </p>
+            )}
+            {hasManualOverride && (
+              <p className={s.evidenceHint} style={{ marginBottom: '0.45rem' }}>
+                当前为手动修正的掌握度{stateQ.data?.manual_override?.reason ? `（${stateQ.data.manual_override.reason}）` : ''}。
+              </p>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+              <Button size="sm" variant="secondary" icon={<Pencil />} disabled={manageBusy} onClick={() => setIdentity('rename')}>
+                改名
+              </Button>
+              <Button size="sm" variant="secondary" icon={<Tags />} disabled={manageBusy} onClick={() => setIdentity('alias')}>
+                添加别名
+              </Button>
+              <Button size="sm" variant="secondary" icon={<GitMerge />} disabled={manageBusy} onClick={() => setIdentity('merge')}>
+                合并重复概念
+              </Button>
+              <Button size="sm" variant="secondary" icon={<SlidersHorizontal />} disabled={manageBusy} onClick={() => setOverrideOpen(true)}>
+                手动修正掌握度
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<RefreshCw />}
+                loading={manageBusy}
+                onClick={() => void runManageAction(() => recomputeConceptState(node.id), '已重新计算', '重新计算失败')}
+              >
+                重新计算
+              </Button>
+              {hasManualOverride && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<Undo2 />}
+                  disabled={manageBusy}
+                  onClick={() => void runManageAction(() => clearConceptOverride(node.id, '在知识星图撤销手动修正'), '已恢复根据学习记录估计', '撤销失败')}
+                >
+                  恢复自动估计
+                </Button>
+              )}
+              <Button size="sm" variant="danger" icon={<Trash2 />} disabled={manageBusy} onClick={() => setRemoving(true)}>
+                删除概念
+              </Button>
+            </div>
+          </div>
+        </details>
       </div>
 
       <footer className={s.inspFoot}>
@@ -325,10 +469,54 @@ export function GraphInspector({
         <Button size="sm" variant="secondary" icon={<MessageSquareText />} onClick={() => navigate(coachRoute(node, rel))}>
           问教练
         </Button>
-        <Button size="sm" variant="ghost" iconRight={<ArrowUpRight />} onClick={() => navigate(evidenceRoute(node.id))}>
-          看依据
+        <Button
+          size="sm"
+          variant="primary"
+          icon={<Timer />}
+          onClick={() => navigate(`/pomodoro?focus_title=${encodeURIComponent(node.name)}&quick=25`)}
+        >
+          去专注
         </Button>
       </footer>
+
+      <OverrideDialog
+        open={overrideOpen}
+        onOpenChange={setOverrideOpen}
+        name={node.name}
+        state={stateQ.data}
+        initialMastery={node.mastery}
+        onApply={async body => {
+          await applyConceptOverride(node.id, body)
+          toast.success('已按你的判断修正', { description: '学习记录仍然保留，随时可以恢复自动估计。' })
+          invalidate()
+        }}
+      />
+      <IdentityDialog
+        mode={identity}
+        onOpenChange={v => !v && setIdentity(null)}
+        concept={node}
+        concepts={candidates.length > 0 ? candidates : nodes}
+        onDone={invalidate}
+      />
+      <Confirm
+        open={removing}
+        onOpenChange={setRemoving}
+        tone="danger"
+        title={`删除概念「${node.name}」？`}
+        description="它的关系、别名和学习状态都会清除（保留删除记录）。如果只是名字不对，可以改名或并入另一个概念。"
+        confirmLabel="删除概念"
+        onConfirm={async () => {
+          try {
+            await deleteConcept(node.id)
+            toast.success('概念已删除')
+            onClose()
+            invalidate()
+          } catch (error) {
+            toast.error(getApiErrorMessage(error, '删除失败'))
+            throw error
+          }
+        }}
+      />
     </article>
   )
 }

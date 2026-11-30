@@ -123,8 +123,47 @@ export function materialFileUrl(materialId: number): string {
   return `/api/materials/${materialId}/file`
 }
 
+export function materialAssetUrl(materialId: number, rawSrc: string): string {
+  const trimmed = (rawSrc || '').trim()
+  if (!trimmed) return ''
+  if (/^(https?:|data:|blob:|\/api\/)/i.test(trimmed)) return trimmed
+  const withoutQuery = trimmed.split(/[?#]/)[0]
+  const clean = withoutQuery
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(seg => seg && seg !== '.' && seg !== '..')
+    .map(seg => encodeURIComponent(decodeURIComponent(seg)))
+    .join('/')
+  if (!clean) return trimmed
+  return `/api/materials/${materialId}/assets/${clean}`
+}
+
+export async function uploadMaterialAsset(
+  materialId: number,
+  file: File,
+  relativePath: string,
+): Promise<{ ok: boolean; path: string }> {
+  const formData = new FormData()
+  formData.append('relative_path', relativePath)
+  formData.append('file', file)
+  return apiFetch<{ ok: boolean; path: string }>(`/api/materials/${materialId}/assets`, {
+    method: 'POST',
+    body: formData,
+  })
+}
+
 export async function getMaterial(materialId: number): Promise<MaterialItem> {
   return apiFetch<MaterialItem>(`/api/materials/${materialId}`)
+}
+
+export async function updateMaterial(
+  materialId: number,
+  data: { title?: string; content?: string },
+): Promise<MaterialItem> {
+  return apiFetch<MaterialItem>(`/api/materials/${materialId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  })
 }
 
 export async function deleteMaterial(materialId: number): Promise<void> {

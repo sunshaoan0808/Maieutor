@@ -39,16 +39,21 @@ def test_unknown_limit_never_inferred_from_requested_number():
     assert classify_capability_error(upstream_error('max_tokens 128000 is invalid')) == {}
 
 
-@pytest.mark.parametrize('model,expected_max', [
-    ('deepseek-chat', 8192), ('gpt-4o-2024-08-06', 16384),
-    ('gpt-4.1-mini', 32768), ('claude-sonnet-4-20250514', 64000),
-    ('claude-3-7-sonnet-20250219', 64000),
-    ('gemini-2.5-pro', 65536), ('qwen-max', 8192),
-    ('kimi-k2', 16384), ('glm-4.5', 8192), ('grok-4', 16384),
+@pytest.mark.parametrize('model,expected_context,expected_max', [
+    ('deepseek-chat', 131_072, 8192), ('deepseek-v4.1-flash', 1_048_576, 393_216),
+    ('gpt-4o-2024-08-06', 500_000, 128_000), ('gpt-4.1-mini', 500_000, 128_000),
+    ('gpt-5', 500_000, 128_000), ('claude-sonnet-4-20250514', 200_000, 64000),
+    ('claude-3-7-sonnet-20250219', 200_000, 64000),
+    ('gemini-2.5-pro', 1_048_576, 65536), ('gemini-3.5-flash', 1_048_576, 65536),
+    ('qwen-max', 128_000, 8192), ('qwen4-max', 1_000_000, 131_072),
+    ('kimi-k2', 131_072, 32_768), ('kimi-k3', 1_000_000, 128_000),
+    ('glm-4.5', 131_072, 98_304), ('glm-5.2', 1_048_576, 131_072),
+    ('grok-4', 256_000, 65_536), ('grok-4.7', 500_000, 128_000),
 ])
-def test_common_model_catalog_reserves_realistic_output_limits(model, expected_max):
+def test_common_model_catalog_reserves_realistic_output_limits(model, expected_context, expected_max):
     entry = lookup_model(model)
     assert entry is not None
+    assert entry.context_window == expected_context
     assert entry.max_output == expected_max
 
 

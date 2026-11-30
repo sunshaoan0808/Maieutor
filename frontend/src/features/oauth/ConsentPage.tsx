@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Check, ShieldAlert } from 'lucide-react'
@@ -6,9 +6,12 @@ import { Button, Notice, Segmented, Spinner, Wordmark, toast } from '../../ui'
 import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { decideConsent, getConsentRequest, leaveFor, safeRedirectTarget } from '../../services/oauthApi'
 import { useAuthStore } from '../../stores/authStore'
+import { parseServerTime } from '../../lib/dates'
 import { lifetimeLabel, scopeText } from './oauthText'
 import { trf } from '../../i18n'
 import s from './consent.module.css'
+
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 /**
  * OAuth consent: an MCP client such as ChatGPT asks to connect to this Mnemox account.
@@ -22,6 +25,8 @@ export function ConsentPage() {
   const [lifetime, setLifetime] = useState<string | null>(null)
   const [deciding, setDeciding] = useState<'allow' | 'deny' | null>(null)
   const [leavingTo, setLeavingTo] = useState<string | null>(null)
+  const [expired, setExpired] = useState(false)
+  const decidingRef = useRef(false)
 
   const request = useQuery({
     queryKey: ['oauth', 'consent', requestId],
@@ -32,10 +37,63 @@ export function ConsentPage() {
     refetchOnWindowFocus: false,
   })
 
-  const gone = requestId === '' || (request.error instanceof ApiRequestError && request.error.status === 404)
+  const refetchRef = useRef(request.refetch)
+  useEffect(() => {
+    refetchRef.current = request.refetch
+  }, [request.refetch])
+
+  useEffect(() => {
+    const expiresAt = request.data?.expires_at
+    if (!expiresAt) {
+      setExpired(false)
+      return
+    }
+    const expiresMs = parseServerTime(expiresAt)?.getTime()
+    if (expiresMs === undefined) {
+      setExpired(false)
+      return
+    }
+    let timer: number | null = null
+    const schedule = () => {
+      const remaining = expiresMs - Date.now()
+      if (remaining <= 0) {
+        setExpired(true)
+        return
+      }
+      setExpired(false)
+      timer = window.setTimeout(() => {
+        if (Date.now() >= expiresMs) setExpired(true)
+        else schedule()
+      }, Math.min(remaining, MAX_TIMEOUT_MS))
+    }
+    schedule()
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [request.data?.expires_at, request.dataUpdatedAt])
+
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      decidingRef.current = false
+      setDeciding(null)
+      setLeavingTo(null)
+      if (requestId) {
+        void refetchRef.current()
+      }
+    }
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
+  }, [requestId])
+
+  const gone =
+    requestId === '' ||
+    (request.error instanceof ApiRequestError && request.error.status === 404) ||
+    (!leavingTo && expired)
 
   const decide = async (approve: boolean) => {
-    if (!request.data) return
+    if (!request.data || decidingRef.current || expired) return
+    decidingRef.current = true
     setDeciding(approve ? 'allow' : 'deny')
     try {
       const days = Number(lifetime ?? request.data.default_lifetime_days)
@@ -43,12 +101,14 @@ export function ConsentPage() {
       const target = safeRedirectTarget(redirect_to)
       if (!target) {
         toast.error('授权结果的跳转地址无效')
+        decidingRef.current = false
         setDeciding(null)
         return
       }
       setLeavingTo(request.data.redirect_host ?? request.data.client.name)
       leaveFor(target)
     } catch (error) {
+      decidingRef.current = false
       setDeciding(null)
       if (error instanceof ApiRequestError && error.status === 404) {
         void request.refetch()

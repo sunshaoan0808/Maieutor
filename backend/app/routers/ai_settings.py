@@ -4,8 +4,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete
 from urllib.parse import urlsplit
 from sqlalchemy.exc import IntegrityError
-from pydantic import BaseModel, field_validator
-from typing import Optional, List
+from pydantic import BaseModel, Field, field_validator
+from typing import Dict, Optional, List
 import re
 import json
 import httpx
@@ -19,7 +19,7 @@ from app.config import settings
 from app.auth import get_current_user
 from app.models.user import User
 from app.utils.ai_errors import classify_ai_failure, format_ai_provider_error
-from app.utils.secret_crypto import encrypt_secret
+from app.utils.secret_crypto import decrypt_secret, encrypt_secret
 from app.utils.provider_credentials import user_provider_key
 from app.utils.outbound_url import validate_ai_provider_url
 from app.utils.outbound_transport import create_ai_http_client
@@ -54,6 +54,11 @@ def _validated_price_per_million(value: Optional[float]) -> Optional[float]:
         raise ValueError("Token 单价必须是 0 到 1000000 之间的有限数值")
     return round(price, 6)
 
+class ModelLimitSummary(BaseModel):
+    max_context_tokens: Optional[int] = None
+    max_output_tokens: Optional[int] = None
+
+
 class ProviderOut(BaseModel):
     provider_name: str
     display_name: str
@@ -63,6 +68,7 @@ class ProviderOut(BaseModel):
     base_url: str
     model: str
     available_models: List[str] = []
+    model_limits: Dict[str, ModelLimitSummary] = Field(default_factory=dict)
     max_context_tokens: Optional[int] = None
     max_output_tokens: Optional[int] = None
     input_price_per_million: Optional[float] = None
@@ -175,6 +181,7 @@ class SearchSettingsOut(BaseModel):
     default_mode: str
     provider: str
     tavily_api_key_masked: str = ""
+    provider_api_keys_masked: dict[str, List[str]] = {}
     tavily_search_depth: str
     tavily_max_results: int
     tavily_chunks_per_source: int
@@ -191,6 +198,7 @@ class SearchSettingsUpdate(BaseModel):
     default_mode: Optional[str] = None
     provider: Optional[str] = None
     tavily_api_key: Optional[str] = None
+    provider_api_keys: Optional[dict[str, Optional[str | List[str]]]] = None
     tavily_search_depth: Optional[str] = None
     tavily_max_results: Optional[int] = None
     tavily_chunks_per_source: Optional[int] = None
@@ -224,6 +232,8 @@ class SearchSettingsUpdate(BaseModel):
 class SearchTestRequest(BaseModel):
     query: Optional[str] = "Maieutor connectivity test"
     tavily_api_key: Optional[str] = None
+    provider_api_keys: Optional[dict[str, Optional[str | List[str]]]] = None
+    provider: Optional[str] = None
 
 
 class SearchTestResult(BaseModel):
@@ -380,7 +390,11 @@ async def _make_active(db: AsyncSession, row: AIProviderSetting) -> None:
     row.is_active = True
 
 
-def _to_out(row: AIProviderSetting) -> ProviderOut:
+def _to_out(
+    row: AIProviderSetting,
+    *,
+    model_limits: Optional[Dict[str, ModelLimitSummary]] = None,
+) -> ProviderOut:
     api_key, base_url, model = _get_effective_values(row)
     available_models = _parse_available_models(row.available_models, model)
     return ProviderOut(
@@ -397,6 +411,7 @@ def _to_out(row: AIProviderSetting) -> ProviderOut:
         base_url=base_url or "",
         model=model or "",
         available_models=available_models,
+        model_limits=model_limits or {},
         max_context_tokens=row.max_context_tokens,
         max_output_tokens=row.max_output_tokens,
         input_price_per_million=row.input_price_per_million,
@@ -406,9 +421,30 @@ def _to_out(row: AIProviderSetting) -> ProviderOut:
     )
 
 
+async def _load_provider_model_limits(
+    db: AsyncSession,
+    user_id: int,
+    provider_name: Optional[str] = None,
+) -> Dict[str, Dict[str, ModelLimitSummary]]:
+    query = select(AIModelPreference).where(AIModelPreference.user_id == user_id)
+    if provider_name is not None:
+        query = query.where(AIModelPreference.provider_name == provider_name)
+    pref_rows = (await db.scalars(query)).all()
+    grouped: Dict[str, Dict[str, ModelLimitSummary]] = {}
+    for pref in pref_rows:
+        if pref.max_context_tokens is None and pref.max_output_tokens is None:
+            continue
+        grouped.setdefault(pref.provider_name, {})[pref.model] = ModelLimitSummary(
+            max_context_tokens=pref.max_context_tokens,
+            max_output_tokens=pref.max_output_tokens,
+        )
+    return grouped
+
+
 def _search_settings_to_out(row: AISearchSettings | None) -> SearchSettingsOut:
     data = search_settings_to_dict(row)
     data.pop("tavily_api_key", None)
+    data.pop("provider_api_keys", None)
     return SearchSettingsOut(**data)
 
 
@@ -641,7 +677,8 @@ async def list_providers(
         .order_by(AIProviderSetting.id)
     )
     rows = result.scalars().all()
-    return [_to_out(r) for r in rows]
+    limits_by_provider = await _load_provider_model_limits(db, current_user.id)
+    return [_to_out(r, model_limits=limits_by_provider.get(r.provider_name)) for r in rows]
 
 
 @router.get("/search", response_model=SearchSettingsOut)
@@ -662,9 +699,12 @@ async def put_web_search_settings(
     patch = body.model_dump(exclude_unset=True)
     if "tavily_api_key" in patch and patch["tavily_api_key"] is None:
         patch.pop("tavily_api_key")
+    if "provider_api_keys" in patch and patch["provider_api_keys"] is None:
+        patch.pop("provider_api_keys")
     row_data = await update_search_settings(db, current_user.id, patch)
     await db.commit()
     row_data.pop("tavily_api_key", None)
+    row_data.pop("provider_api_keys", None)
     return SearchSettingsOut(**row_data)
 
 
@@ -674,12 +714,32 @@ async def test_web_search_settings(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    from app.services.search_settings_service import SEARCH_KEY_PROVIDERS, parse_api_key_list
+
     row = await get_or_create_search_settings(db, current_user.id)
     data = search_settings_to_dict(row)
+    merged_keys = {pid: list(keys) for pid, keys in (data.get("provider_api_keys") or {}).items()}
     if body and body.tavily_api_key is not None:
-        data["tavily_api_key"] = body.tavily_api_key
-    data["enabled"] = True
-    data["provider"] = "tavily" if data.get("tavily_api_key") else "local_fallback"
+        parsed_tavily = parse_api_key_list(body.tavily_api_key)
+        if parsed_tavily:
+            merged_keys["tavily"] = parsed_tavily
+        else:
+            merged_keys.pop("tavily", None)
+    if body and isinstance(body.provider_api_keys, dict):
+        for pid, raw_val in body.provider_api_keys.items():
+            if pid not in SEARCH_KEY_PROVIDERS or raw_val is None:
+                continue
+            parsed = parse_api_key_list(raw_val)
+            if parsed:
+                merged_keys[pid] = parsed
+            else:
+                merged_keys.pop(pid, None)
+    data["provider_api_keys"] = merged_keys
+    data["tavily_api_key"] = "\n".join(merged_keys.get("tavily", []))
+    if body and body.provider is not None:
+        data["provider"] = body.provider
+    data["enabled"] = bool(merged_keys.get("tavily"))
+    data["fallback_enabled"] = True
     normalized = normalize_search_settings(data)
     try:
         results = await search_web(
@@ -700,6 +760,188 @@ async def test_web_search_settings(
             message=f"搜索连接失败：{format_ai_provider_error(exc)}",
             provider=normalized["provider"],
             result_count=0,
+        )
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else None)
+    return (scheme, host, port)
+
+
+class ToolRouterOut(BaseModel):
+    enabled: bool = False
+    base_url: Optional[str] = None
+    api_key_masked: str = ""
+    has_api_key: bool = False
+    model: Optional[str] = None
+    protocol: str = "systemone"
+    retries: int = 2
+    provider_name: Optional[str] = None
+
+
+class ToolRouterUpdate(BaseModel):
+    enabled: bool
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    model: Optional[str] = None
+    provider_name: Optional[str] = None
+
+
+class ToolRouterTestRequest(BaseModel):
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    model: Optional[str] = None
+
+
+def _tool_router_out(row: Optional[AIToolRouterSetting]) -> ToolRouterOut:
+    raw_key = decrypt_secret(row.api_key) if row and row.api_key else ""
+    return ToolRouterOut(
+        enabled=bool(row and row.enabled),
+        base_url=(row.base_url or None) if row else None,
+        api_key_masked=mask_key(raw_key),
+        has_api_key=bool(raw_key),
+        model=(row.model or None) if row else None,
+        protocol="systemone",
+        retries=2,
+        provider_name=(row.provider_name or None) if row else None,
+    )
+
+
+# Registered before `/{provider_name}` so `PUT /tool-router` is never shadowed.
+@router.get('/tool-router', response_model=ToolRouterOut)
+async def get_tool_router(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    row = await db.scalar(select(AIToolRouterSetting).where(AIToolRouterSetting.user_id == current_user.id))
+    return _tool_router_out(row)
+
+
+@router.put('/tool-router', response_model=ToolRouterOut)
+async def update_tool_router(
+    body: ToolRouterUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    base_url = (body.base_url or '').strip() or None
+    new_key = (body.api_key or '').strip()
+    provider_name = (body.provider_name or '').strip().lower() or None
+    model = (body.model or '').strip() or None
+    if model and len(model) > 255:
+        raise HTTPException(status_code=422, detail='JEV 模型 ID 长度不能超过 255 个字符')
+
+    row = await db.scalar(select(AIToolRouterSetting).where(
+        AIToolRouterSetting.user_id == current_user.id).with_for_update())
+
+    legacy_provider_mode = bool(provider_name and base_url is None and not new_key)
+    if legacy_provider_mode:
+        if body.enabled:
+            if not model:
+                raise HTTPException(status_code=422, detail='启用 JEV 路由前请填写 JEV 模型 ID')
+            provider = await db.scalar(select(AIProviderSetting).where(
+                AIProviderSetting.user_id == current_user.id,
+                AIProviderSetting.provider_name == provider_name,
+            ))
+            if not provider or not provider.enabled or not user_provider_key(provider):
+                raise HTTPException(status_code=400, detail='JEV 路由连接不可用，请先启用并配置 API Key')
+        if row is None:
+            row = AIToolRouterSetting(user_id=current_user.id)
+            db.add(row)
+        row.enabled = body.enabled
+        row.provider_name = provider_name
+        row.model = model
+        await db.commit()
+        return _tool_router_out(row)
+
+    existing_key = decrypt_secret(row.api_key) if row and row.api_key else ""
+    existing_url = (row.base_url or "").strip() if row else ""
+    validated_url: Optional[str] = None
+    if base_url:
+        try:
+            validated_url = await validate_ai_provider_url(base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc) or 'Base URL 不合法')
+
+    origin_changed = bool(
+        validated_url and existing_url and _url_origin(validated_url) != _url_origin(existing_url)
+    )
+    if origin_changed and existing_key and not new_key:
+        if body.enabled:
+            raise HTTPException(status_code=400, detail='服务地址已更换，请输入该地址对应的 API Key')
+        existing_key = ""
+
+    effective_key = new_key or existing_key
+    if body.enabled:
+        if not validated_url or not effective_key or not model:
+            raise HTTPException(status_code=422, detail='启用 JEV 路由前请填写 Base URL、API Key 和 JEV 模型 ID')
+
+    if row is None:
+        row = AIToolRouterSetting(user_id=current_user.id)
+        db.add(row)
+    row.enabled = body.enabled
+    row.base_url = validated_url
+    if new_key:
+        row.api_key = encrypt_secret(new_key)
+    elif origin_changed:
+        row.api_key = None
+    row.model = model
+    row.provider_name = None
+    await db.commit()
+    return _tool_router_out(row)
+
+
+@router.post('/tool-router/test', response_model=TestResult)
+async def test_tool_router(
+    body: Optional[ToolRouterTestRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """测试 JEV System One / Decisions API 连通性与返回协议。"""
+    from app.services.ai_tool_router import DEFAULT_JEV_MODEL, test_jev_connection
+
+    row = await db.scalar(select(AIToolRouterSetting).where(AIToolRouterSetting.user_id == current_user.id))
+    existing_url = (row.base_url or "").strip() if row else ""
+    existing_key = decrypt_secret(row.api_key) if row and row.api_key else ""
+
+    base_url = ((body.base_url if body else None) or existing_url).strip()
+    new_key = ((body.api_key if body else None) or "").strip()
+    model = ((body.model if body else None) or (row.model if row else None) or DEFAULT_JEV_MODEL).strip()
+
+    if not base_url:
+        return TestResult(success=False, message='请先填写 JEV Base URL', model=model)
+    try:
+        validated_url = await validate_ai_provider_url(base_url)
+    except ValueError as exc:
+        return TestResult(success=False, message=str(exc) or 'Base URL 不合法', model=model)
+
+    if existing_url and existing_key and _url_origin(validated_url) != _url_origin(existing_url) and not new_key:
+        return TestResult(success=False, message='服务地址已更换，请输入该地址对应的 API Key', model=model)
+
+    effective_key = new_key or existing_key
+    if not effective_key:
+        return TestResult(success=False, message='请先输入 JEV API Key', model=model)
+
+    try:
+        ok, message, resolved_model = await test_jev_connection(
+            base_url=validated_url,
+            api_key=effective_key,
+            model=model,
+        )
+        return TestResult(success=ok, message=message, model=resolved_model)
+    except Exception as exc:
+        failure = classify_ai_failure(exc, capability='jev_router')
+        return TestResult(
+            success=False,
+            message=format_ai_provider_error(exc),
+            model=model,
+            code=failure.code,
+            action=failure.action,
+            retryable=failure.retryable,
+            upstream_status=failure.upstream_status,
+            upstream_code=failure.upstream_code,
         )
 
 
@@ -1011,9 +1253,14 @@ async def update_provider(
             raise HTTPException(status_code=400, detail="请先启用连接并配置 API Key 和模型")
         await _make_active(db, row)
 
+    if row.enabled and user_provider_key(row) and (row.model or "").strip():
+        from app.services.ai_issue_service import recover_user_issues
+        await recover_user_issues(db, current_user.id, provider_name=row.provider_name)
+
     await db.commit()
     await db.refresh(row)
-    return _to_out(row)
+    limits_by_provider = await _load_provider_model_limits(db, current_user.id, row.provider_name)
+    return _to_out(row, model_limits=limits_by_provider.get(row.provider_name))
 
 
 @router.post("/{provider_name}/models/search", response_model=ModelSearchResult)
@@ -1122,7 +1369,7 @@ async def delete_provider(
             AIToolRouterSetting.user_id == current_user.id,
             AIToolRouterSetting.provider_name == provider_name,
         ))
-        if jev:
+        if jev and not (jev.base_url and jev.api_key):
             jev.enabled = False
             jev.provider_name = None
             jev.model = None
@@ -1154,9 +1401,13 @@ async def set_active_provider(
         raise HTTPException(status_code=404, detail="提供商不存在")
 
     await _make_active(db, target)
+    if target.enabled and user_provider_key(target) and (target.model or "").strip():
+        from app.services.ai_issue_service import recover_user_issues
+        await recover_user_issues(db, current_user.id)
     await db.commit()
     await db.refresh(target)
-    return _to_out(target)
+    limits_by_provider = await _load_provider_model_limits(db, current_user.id, target.provider_name)
+    return _to_out(target, model_limits=limits_by_provider.get(target.provider_name))
 
 
 @router.post("/test/{provider_name}", response_model=TestResult)
@@ -1324,59 +1575,6 @@ async def update_model_limits(
     return await _model_limit_output(db, provider, preference, model)
 
 
-class ToolRouterOut(BaseModel):
-    enabled: bool = False
-    provider_name: Optional[str] = None
-    model: Optional[str] = None
-    retries: int = 2
-
-
-class ToolRouterUpdate(BaseModel):
-    enabled: bool
-    provider_name: Optional[str] = None
-    model: Optional[str] = None
-
-
-@router.get('/tool-router', response_model=ToolRouterOut)
-async def get_tool_router(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    row = await db.scalar(select(AIToolRouterSetting).where(AIToolRouterSetting.user_id == current_user.id))
-    return ToolRouterOut(enabled=bool(row and row.enabled),
-                         provider_name=row.provider_name if row else None,
-                         model=row.model if row else None)
-
-
-@router.put('/tool-router', response_model=ToolRouterOut)
-async def update_tool_router(
-    body: ToolRouterUpdate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    provider_name = (body.provider_name or '').strip().lower() or None
-    model = (body.model or '').strip() or None
-    if body.enabled:
-        if not provider_name or not model or len(model) > 255:
-            raise HTTPException(status_code=422, detail='启用 JEV 路由前请选择连接与模型')
-        provider = await db.scalar(select(AIProviderSetting).where(
-            AIProviderSetting.user_id == current_user.id,
-            AIProviderSetting.provider_name == provider_name,
-        ))
-        if not provider or not provider.enabled or not user_provider_key(provider):
-            raise HTTPException(status_code=400, detail='JEV 路由连接不可用，请先启用并配置 API Key')
-    row = await db.scalar(select(AIToolRouterSetting).where(
-        AIToolRouterSetting.user_id == current_user.id).with_for_update())
-    if row is None:
-        row = AIToolRouterSetting(user_id=current_user.id)
-        db.add(row)
-    row.enabled = body.enabled
-    row.provider_name = provider_name
-    row.model = model
-    await db.commit()
-    return ToolRouterOut(enabled=row.enabled, provider_name=row.provider_name, model=row.model)
-
-
 @router.get("/routing", response_model=List[RoutingOut])
 async def list_routing(
     db: AsyncSession = Depends(get_db),
@@ -1441,6 +1639,9 @@ async def update_routing(
     else:
         row.provider_name = provider_name
         row.model = model
+
+    from app.services.ai_issue_service import recover_user_issues
+    await recover_user_issues(db, current_user.id, operation=scenario)
 
     await db.commit()
     await db.refresh(row)

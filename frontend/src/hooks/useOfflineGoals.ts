@@ -1,7 +1,15 @@
+import { useMemo } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db as activeDb, type LocalGoal } from '../db/studyDb'
 import { saveLocalOperation } from '../sync/enqueueOperation'
-import { syncEngine } from '../sync/SyncEngine'
+
+function compareGoalsStable(a: LocalGoal, b: LocalGoal): number {
+  if (b._updatedAt !== a._updatedAt) return b._updatedAt > a._updatedAt ? 1 : -1
+  const sa = a._serverId ?? -1
+  const sb = b._serverId ?? -1
+  if (sb !== sa) return sb - sa
+  return a._localId.localeCompare(b._localId)
+}
 
 export interface OfflineGoalItem {
   _localId: string
@@ -43,13 +51,13 @@ export function useOfflineGoals(statusFilter?: string) {
     [] as LocalGoal[],
   )
 
-  let filtered = allGoals
-  if (statusFilter && statusFilter !== 'all') {
-    filtered = filtered.filter((g) => g.status === statusFilter)
-  }
-
-  filtered.sort((a, b) => (b._updatedAt > a._updatedAt ? 1 : -1))
-  const goals: OfflineGoalItem[] = filtered.map(toOfflineItem)
+  const goals: OfflineGoalItem[] = useMemo(() => {
+    let filtered = allGoals
+    if (statusFilter && statusFilter !== 'all') {
+      filtered = filtered.filter((g) => g.status === statusFilter)
+    }
+    return [...filtered].sort(compareGoalsStable).map(toOfflineItem)
+  }, [allGoals, statusFilter])
 
   const createGoal = async (data: {
     title: string
@@ -79,7 +87,6 @@ export function useOfflineGoals(statusFilter?: string) {
     }
     const saved = await saveLocalOperation<LocalGoal>('goals', 'create', localId, record, db)
     if (!saved) throw new Error('Unable to save goal locally')
-    void syncEngine.syncAll()
     return toOfflineItem(saved)
   }
 
@@ -95,13 +102,11 @@ export function useOfflineGoals(statusFilter?: string) {
     if (data.status !== undefined) updates.status = data.status
 
     const saved = await saveLocalOperation<LocalGoal>('goals', 'update', localId, updates, db)
-    void syncEngine.syncAll()
     return saved ? toOfflineItem(saved) : null
   }
 
   const deleteGoal = async (localId: string): Promise<void> => {
     await saveLocalOperation<LocalGoal>('goals', 'delete', localId, {}, db)
-    void syncEngine.syncAll()
   }
 
   return { goals, createGoal, updateGoal, deleteGoal }

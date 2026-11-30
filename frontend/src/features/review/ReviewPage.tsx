@@ -39,9 +39,10 @@ import { nextReviewLabel, reviewSummary } from './reviewFeedback'
 import { ConceptProgress } from '../../ui/ConceptProgress'
 import type { ChapterProgressSnapshot } from '../../services/learningApi'
 import { tr, trf } from '../../i18n'
+import { useRecallHotkeys } from '../../hooks/useRecallHotkeys'
 
 interface SessionResult {
-  quality: number; title: string; next?: string | null; before?: string | null; after?: string | null
+  quality: number; title: string; score?: number; feedback?: string; next?: string | null; before?: string | null; after?: string | null
   key?: number; chapterTitle?: string; progressBefore?: ChapterProgressSnapshot | null; progressAfter?: ChapterProgressSnapshot | null
 }
 
@@ -118,8 +119,6 @@ export function ReviewPage() {
     )
   }
 
-  const due = list.filter(t => (when(t.next_review_at ?? t.scheduled_date)?.getTime() ?? 0) <= Date.now() + 86_400_000)
-
   return (
     <Page width="reading">
       <PageHeader
@@ -128,8 +127,8 @@ export function ReviewPage() {
         lead="先别看答案。用自己的话把记得的说出来，再对照答案给自己打分，间隔会据此调整。"
         actions={
           list.length > 0 && (
-            <Button variant="primary" icon={<BookOpen />} onClick={() => setSession(scope === 'due' ? list : due.length ? due : list)}>
-              开始复习 {scope === 'due' ? list.length : due.length || list.length} 项
+            <Button variant="primary" icon={<BookOpen />} onClick={() => setSession(list)}>
+              开始复习 {list.length} 项
             </Button>
           )
         }
@@ -284,12 +283,14 @@ function ReviewSession({
   const current = queue[index]
   const finished = index >= queue.length
 
-  const advance = (quality?: number, saved?: ReviewTaskItem | null) => {
+  const advance = (quality?: number, saved?: ReviewTaskItem | null, chapter?: ReviewResult) => {
     if (quality !== undefined) setResults(r => [...r, {
       quality, title: current.content, next: saved?.next_review_at ?? saved?.scheduled_date,
       before: saved?.mastery_status_before, after: saved?.mastery_status_after,
       key: current.task_id, chapterTitle: current.chapter_title,
       progressBefore: saved?.progress_before, progressAfter: saved?.progress_after,
+      score: chapter?.score, feedback: chapter?.feedback,
+      ...(chapter ? { next: chapter.next_review_date } : {}),
     }])
     setIndex(i => i + 1)
   }
@@ -308,7 +309,7 @@ function ReviewSession({
               ? reviewSummary(results.map(r => r.quality))
               : '复习结果已经记录，下一次复习时间已按你的表现调整。'}
           </p>
-          <ul data-feedback="change">{results.map((r, i) => <li key={i}>{r.title.slice(0, 80)} · {r.quality}/5 · {nextReviewLabel(r.next)}{r.before && r.after && r.before !== r.after ? ` · ${tr(MASTERY[r.before]?.label ?? r.before)} → ${tr(MASTERY[r.after]?.label ?? r.after)}` : null}</li>)}</ul>
+          <ul className={s.feedbackList} data-feedback="change">{results.map((r, i) => <li key={i}>{r.title.slice(0, 80)} · {r.quality}/5{r.score !== undefined ? ` · ${r.score}分` : ''} · {nextReviewLabel(r.next)}{r.before && r.after && r.before !== r.after ? ` · ${tr(MASTERY[r.before]?.label ?? r.before)} → ${tr(MASTERY[r.after]?.label ?? r.after)}` : null}{r.feedback && <p>{r.feedback}</p>}</li>)}</ul>
           {chapterChanges(results).map(change => <ConceptProgress key={change.key} className={s.doneProgress}
             title={change.title} before={change.before} after={change.after} playKey={change.key} />)}
           <Button data-feedback="next" variant="primary" onClick={onExit}>
@@ -331,7 +332,7 @@ function ReviewSession({
         </span>
       </div>
       {current.item_type === 'chapter' ? (
-        <ChapterReview key={current.task_id} task={current} coachAttemptId={coachAttemptId} onDone={() => advance()} />
+        <ChapterReview key={current.task_id} task={current} coachAttemptId={coachAttemptId} onDone={result => advance(result?.quality, null, result)} />
       ) : (
         <QuestionReview
           key={current.task_id}
@@ -387,30 +388,21 @@ function QuestionReview({
       timer.current = setTimeout(() => finish(value), 1200)
     } catch (e) {
       grading.current = false
-      toast.error(e instanceof Error ? e.message : '保存失败，请重试')
+      if (mounted.current) toast.error(e instanceof Error ? e.message : '保存失败，请重试')
     } finally {
-      setSaving(false)
+      if (mounted.current) setSaving(false)
     }
   }
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement
-      if (feedback && gradeForKey(e.key)) { e.preventDefault(); finish(feedback); return }
-      if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') {
-        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !revealed) setRevealed(true)
-        return
-      }
-      if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
-        e.preventDefault()
-        setRevealed(true)
-      } else if (revealed && !saving) {
-        const g = gradeForKey(e.key)
-        if (g) void grade(g.quality)
-      }
+  useRecallHotkeys(e => {
+    if (feedback && gradeForKey(e.key)) { e.preventDefault(); finish(feedback); return }
+    if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
+      e.preventDefault()
+      setRevealed(true)
+    } else if (revealed && !saving) {
+      const g = gradeForKey(e.key)
+      if (g) { e.preventDefault(); void grade(g.quality) }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
   })
 
   return (
@@ -453,7 +445,7 @@ function QuestionReview({
         <>
           {attempt.trim() && <div className={recallStyles.reveal}><p className={recallStyles.answerLabel}>你的回答</p><p className={recallStyles.answer}>{attempt}</p></div>}
           <AnswerReveal answer={wrong?.answer} explanation={wrong?.explanation} />
-          {feedback ? <div role="status"><p data-feedback="result">✓ 记下了</p><p data-feedback="change">{trf('记下了 · 下次：{0}', [nextReviewLabel(feedback.saved?.next_review_at ?? feedback.saved?.scheduled_date)])}</p><Button data-feedback="next" onClick={() => finish(feedback)}>继续</Button></div> : <RecallGrades disabled={saving} onGrade={q => void grade(q)} />}
+          {feedback ? <div className={s.feedback} role="status"><p data-feedback="result">✓ 记下了</p><p data-feedback="change">{trf('记下了 · 下次：{0}', [nextReviewLabel(feedback.saved?.next_review_at ?? feedback.saved?.scheduled_date)])}</p><Button data-feedback="next" onClick={() => finish(feedback)}>继续</Button></div> : <RecallGrades disabled={saving} onGrade={q => void grade(q)} />}
         </>
       )}
     </article>
@@ -469,7 +461,7 @@ function ChapterReview({
 }: {
   task: ReviewTaskItem
   coachAttemptId: string | null
-  onDone: () => void
+  onDone: (result?: ReviewResult) => void
 }) {
   const [step, setStep] = useState<ChapterStep>('loading')
   const [content, setContent] = useState<ReviewContent | null>(null)
@@ -518,7 +510,7 @@ function ChapterReview({
   if (error) {
     return (
       <div className={s.card}>
-        <Notice tone="danger" title="这次章节复习没能生成" actions={<Button size="sm" onClick={onDone}>跳过</Button>}>
+        <Notice tone="danger" title="这次章节复习没能生成" actions={<Button size="sm" onClick={() => onDone()}>跳过</Button>}>
           {error}。可能是还没有配置 AI 模型，或者资料内容不足以出题。
         </Notice>
       </div>
@@ -622,7 +614,7 @@ function ChapterReview({
           <p>{'本次复习已记录；章节掌握情况需要结合后续练习和复习验证。'}</p>
           <div className={s.actions} data-feedback="next">
             <span className={s.spacer} />
-            <Button variant="primary" onClick={onDone}>
+            <Button variant="primary" onClick={() => onDone(result)}>
               继续
             </Button>
           </div>

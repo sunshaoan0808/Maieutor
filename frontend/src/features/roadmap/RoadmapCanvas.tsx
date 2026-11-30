@@ -40,6 +40,17 @@ export function RoadmapCanvas({
   const [aiInstruction, setAiInstruction] = useState('')
   const [aiNote, setAiNote] = useState<string | null>(null)
 
+  const openEdit = (next: Editor | null) => {
+    setEdit(next)
+    setAiInstruction('')
+    setAiNote(null)
+    setError(null)
+  }
+
+  useEffect(() => {
+    if (initialImport) setSource(initialImport)
+  }, [initialImport])
+
   useEffect(() => {
     if (!initialDraftId) return
     let alive = true
@@ -67,7 +78,7 @@ export function RoadmapCanvas({
         : await createRoadmapDraft({ goal_id: goalId, use_ai_summary: false })
       setDraft(result)
       setPending(null)
-      setEdit(null)
+      openEdit(null)
       onDraft(result.id)
     } catch (err) {
       setError(getApiErrorMessage(err, '生成草案失败，请检查输入格式'))
@@ -83,7 +94,7 @@ export function RoadmapCanvas({
     try {
       const result = await editRoadmapCanvas(draft.id, draft.revision, op)
       setDraft(result)
-      setEdit(null)
+      openEdit(null)
     } catch (err) {
       setError(getApiErrorMessage(err, '编辑失败，请检查节点关联或刷新草案'))
     } finally {
@@ -182,7 +193,7 @@ export function RoadmapCanvas({
       {edit.kind === 'new_stage' && <label>首个知识节点<input maxLength={200} value={edit.firstNode}
         onChange={event => setEdit(prev => prev?.kind === 'new_stage' ? { ...prev, firstNode: event.target.value } : prev)} /></label>}
       <div className={s.editorActions}>
-        <Button size="sm" variant="secondary" onClick={() => setEdit(null)}>取消</Button>
+        <Button size="sm" variant="secondary" onClick={() => openEdit(null)}>取消</Button>
         <Button size="sm" disabled={loading || !edit.title.trim() || (edit.kind === 'new_stage' && !edit.firstNode.trim())}
           onClick={saveEdit}><Save size={14} /> 保存该卡片</Button>
       </div>
@@ -242,14 +253,14 @@ export function RoadmapCanvas({
                 <div><span className={s.stageNo}>STAGE {String(i + 1).padStart(2, '0')}</span>
                   <h3>{stage.title}</h3><p>{stage.objective}</p></div>
                 <div className={s.inlineActions}>
-                  <button aria-label={'编辑阶段：' + stage.title} disabled={loading} onClick={() => setEdit({
+                  <button type="button" aria-label={'编辑阶段：' + stage.title} disabled={loading} onClick={() => openEdit({
                     kind: 'stage', stage, title: stage.title, objective: stage.objective, exit: stage.exit_criteria,
                   })}>编辑</button>
-                  <button title="上移阶段" disabled={loading || i === 0}
+                  <button type="button" title="上移阶段" disabled={loading || i === 0}
                     onClick={() => void apply({ action: 'stage_move', stage_key: stage.key, index: i - 1 })}><ArrowUp size={15}/></button>
-                  <button title="下移阶段" disabled={loading || i === draft.route.stages.length - 1}
+                  <button type="button" title="下移阶段" disabled={loading || i === draft.route.stages.length - 1}
                     onClick={() => void apply({ action: 'stage_move', stage_key: stage.key, index: i + 1 })}><ArrowDown size={15}/></button>
-                  <button title="移除阶段" disabled={loading || draft.route.stages.length === 1}
+                  <button type="button" title="移除阶段" disabled={loading || draft.route.stages.length === 1}
                     onClick={() => setRemove({ action: 'stage_remove', stage_key: stage.key })}><Trash2 size={15}/></button>
                 </div>
               </div>
@@ -262,14 +273,14 @@ export function RoadmapCanvas({
                         <strong>{node.title}</strong>
                         <small>{node.status_label}{node.review_due ? ' · 复习到期' : ''} · {node.required ? '必修' : '选修'}</small></div>
                       <div className={s.inlineActions}>
-                        <button aria-label={'编辑节点：' + node.title} disabled={loading}
-                          onClick={() => setEdit({ kind: 'node', node, title: node.title,
+                        <button type="button" aria-label={'编辑节点：' + node.title} disabled={loading}
+                          onClick={() => openEdit({ kind: 'node', node, title: node.title,
                             why: node.why, criteria: node.assessment_criteria, required: node.required })}>编辑</button>
-                        <button title="上移节点" disabled={loading || j === 0}
+                        <button type="button" title="上移节点" disabled={loading || j === 0}
                           onClick={() => void apply({ action: 'node_move', node_key: node.key, target_stage_key: stage.key, index: j - 1 })}><ArrowUp size={14}/></button>
-                        <button title="下移节点" disabled={loading || j === stage.nodes.length - 1}
+                        <button type="button" title="下移节点" disabled={loading || j === stage.nodes.length - 1}
                           onClick={() => void apply({ action: 'node_move', node_key: node.key, target_stage_key: stage.key, index: j + 1 })}><ArrowDown size={14}/></button>
-                        <button title="删除节点" disabled={loading || stage.nodes.length === 1}
+                        <button type="button" title="删除节点" disabled={loading || stage.nodes.length === 1}
                           onClick={() => setRemove({ action: 'node_remove', node_key: node.key })}><Trash2 size={14}/></button>
                       </div>
                     </div>
@@ -280,7 +291,7 @@ export function RoadmapCanvas({
                 ))}
                 {edit?.kind === 'new_node' && edit.stageKey === stage.key && editor}
                 <button type="button" className={s.addCard} disabled={loading}
-                  onClick={() => setEdit({ kind: 'new_node', stageKey: stage.key, title: '' })}>
+                  onClick={() => openEdit({ kind: 'new_node', stageKey: stage.key, title: '' })}>
                   <Plus size={15}/> 新增知识节点
                 </button>
               </div>
@@ -289,7 +300,7 @@ export function RoadmapCanvas({
           ))}
         </div>
         {edit?.kind === 'new_stage' && editor}
-        <Button size="sm" variant="secondary" disabled={loading} onClick={() => setEdit({
+        <Button size="sm" variant="secondary" disabled={loading} onClick={() => openEdit({
           kind: 'new_stage', title: '', firstNode: '',
         })}><Plus size={15}/> 新增阶段</Button>
         {draft?.diff?.direction_changed && <label className={s.check}>

@@ -322,3 +322,19 @@
     display: none;
   }
 }
+
+/* Editorial preview finish */
+.feedbackList {
+  align-self: stretch;
+  margin: 1rem 0;
+  padding-inline-start: 1.5rem;
+  text-align: start;
+  color: var(--mx-text-2);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.feedbackList li + li { margin-top: .625rem; }
+.feedbackList p { margin: .375rem 0 0; }
+.feedback { display: grid; gap: .75rem; margin-top: 1rem; line-height: 1.7; }
+.feedback p { margin: 0; }
+.list,.card { border-color:var(--mx-hairline); background:var(--mx-surface); box-shadow:inset 0 1px 0 var(--mx-sheen),0 0 0 1px var(--mx-hairline),var(--mx-shadow-xs); }

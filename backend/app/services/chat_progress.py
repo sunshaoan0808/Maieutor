@@ -1,7 +1,6 @@
 """Short independent transactions for resumable reading of streamed replies."""
 import hashlib
 import json
-from datetime import datetime, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -10,6 +9,7 @@ from app.services.chat_titles import is_placeholder_title
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.session import StudySession, Conversation
 from app.utils.mutation_lock import lock_user_mutation
+from app.utils.utc import utc_now_db
 
 
 def chat_request_hash(body) -> str:
@@ -18,8 +18,30 @@ def chat_request_hash(body) -> str:
                                      ensure_ascii=False).encode()).hexdigest()
 
 
+def _merge_consulted_diagnostics(raw_json: str | None, consulted: dict | None) -> str | None:
+    if not isinstance(consulted, dict):
+        return None
+    normalized = {
+        "materials": list(consulted.get("materials") or []),
+        "notes": list(consulted.get("notes") or []),
+        "memories": list(consulted.get("memories") or []),
+        "web": list(consulted.get("web") or []),
+    }
+    if not any(normalized.values()):
+        return None
+    try:
+        base = json.loads(raw_json or "{}")
+        if not isinstance(base, dict):
+            base = {}
+    except (ValueError, TypeError):
+        base = {}
+    base["consulted"] = normalized
+    return json.dumps(base, ensure_ascii=False)
+
+
 async def save_chat_progress(*, body, user_id: int, content=None, status="streaming", sessionmaker=None,
-                             request_hash: str | None = None, context_diagnostics=None):
+                             request_hash: str | None = None, context_diagnostics=None, timeline=None,
+                             consulted=None):
     if not (body.conversation_id or body.study_session_id):
         return None
     if sessionmaker is None:
@@ -54,7 +76,7 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
         existed = turn is not None
         if turn and (turn.user_id != user_id or turn.request_hash != digest):
             raise HTTPException(409, "本次消息标识已用于其他请求")
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = utc_now_db()
         if not turn:
             if body.conversation_id:
                 from app.services.memory_recall_service import reinforce_previous_recall
@@ -74,6 +96,10 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             await db.flush()
         if context_diagnostics is not None and turn.status == "streaming" and not existed:
             turn.context_diagnostics = json.dumps(context_diagnostics, ensure_ascii=False)
+        if consulted is not None and turn.status == "streaming":
+            merged_diag = _merge_consulted_diagnostics(turn.context_diagnostics, consulted)
+            if merged_diag is not None:
+                turn.context_diagnostics = merged_diag
         reply = ""
         for model, parent, parent_id in parents:
             message = await db.scalar(select(model).where(
@@ -85,6 +111,8 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
                 message.content = content
                 message.status = status
             reply = message.content
+        if timeline is not None and turn.status == "streaming":
+            turn.timeline = json.dumps(timeline, ensure_ascii=False)
         if content is not None and turn.status == "streaming":
             turn.status, turn.updated_at = status, now
         # Intermediate checkpoints only touch the reply; the conversation row is

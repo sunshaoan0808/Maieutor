@@ -132,6 +132,96 @@ class RAGSettingsPersistenceTests(unittest.TestCase):
                 self.assertEqual(loaded["api_key"], "sk-rag-secret")
                 self.assertEqual(loaded["model"], "bge-m3")
 
+    def test_auto_vectorize_defaults_true_and_persists_false(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "rag_settings.json"
+            with patch("app.ai.rag_service._get_rag_settings_path", return_value=path):
+                rag = RAGService()
+                self.assertTrue(rag.is_auto_vectorize_enabled())
+
+                save_rag_settings({
+                    "api_key": "sk-rag-secret",
+                    "base_url": "https://example.test/v1",
+                    "model": "bge-m3",
+                    "auto_vectorize": False,
+                })
+                self.assertFalse(rag.is_auto_vectorize_enabled())
+
+
+class AutoVectorizeBehaviorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_toggling_auto_vectorize_preserves_existing_collection(self):
+        class FakeCollection:
+            def count(self):
+                return 5
+
+        class FakeChromaClient:
+            def __init__(self):
+                self.deleted = False
+                self.collection = FakeCollection()
+
+            def delete_collection(self, _name):
+                self.deleted = True
+
+            def get_or_create_collection(self, **_kwargs):
+                return self.collection
+
+        rag = RAGService()
+        chroma = FakeChromaClient()
+        rag._initialized = True
+        rag._chroma_client = chroma
+        rag._collection = chroma.collection
+        rag._current_api_key = "sk-rag-secret"
+        rag._current_base_url = "https://example.test/v1"
+        rag._current_model = "bge-m3"
+        rag._chunk_size = 512
+        rag._chunk_overlap = 64
+
+        with patch("app.ai.rag_service.validate_ai_provider_url", return_value="https://example.test/v1"):
+            await rag.reinitialize(
+                api_key="sk-rag-secret",
+                base_url="https://example.test/v1",
+                model="bge-m3",
+                auto_vectorize=False,
+                chunk_size=512,
+                chunk_overlap=64,
+            )
+
+        self.assertFalse(rag.is_auto_vectorize_enabled())
+        self.assertFalse(chroma.deleted)
+        status = await rag.get_status(user_id=1)
+        self.assertFalse(status["auto_vectorize"])
+        self.assertEqual(status["total_chunks"], 5)
+
+    async def test_material_service_skips_background_embedding_when_auto_vectorize_disabled(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from app.services.material_service import MaterialService
+
+        rag = RAGService()
+        rag._initialized = True
+        rag._auto_vectorize = False
+
+        service = MaterialService.__new__(MaterialService)
+        service.db = SimpleNamespace(bind=None)
+        service.rag = rag
+        service.projections = SimpleNamespace(
+            ingest=AsyncMock(return_value={"status": "degraded", "last_error": "已关闭自动向量化；SQL 关键词检索仍然可用。"})
+        )
+        service._embedding_available = AsyncMock(return_value=True)
+
+        mat = SimpleNamespace(id=42, user_id=7)
+        with patch("app.services.material_service.material_projection_runner.submit") as submit:
+            result = await service._ingest_new_material(mat, user_id=7, sync_vectors=True)
+
+        submit.assert_not_called()
+        service.projections.ingest.assert_awaited_once_with(
+            mat,
+            user_id=7,
+            operation="ingest",
+            sync_vectors=False,
+        )
+        self.assertEqual(result["status"], "degraded")
+
 
 class OpenAICompatibleEmbeddingTests(unittest.TestCase):
     def test_extracts_embeddings_from_standard_openai_payload(self):

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useOfflineNotes, type OfflineNoteItem } from '../../hooks/useOfflineNotes'
 
 /*
@@ -47,15 +47,64 @@ export function excerpt(content: string): string {
 
 export function useNotesEditor() {
   const { notes, createNote, updateNote, deleteNote } = useOfflineNotes()
-  const [query, setQuery] = useState('')
-  const [folder, setFolder] = useState<FolderKey>('all')
+  const [query, setQueryState] = useState('')
+  const [folder, setFolderState] = useState<FolderKey>('all')
   const [activeId, setActiveId] = useState<string | null>(null)
+  const [pendingNote, setPendingNote] = useState<OfflineNoteItem | null>(null)
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [tags, setTags] = useState<string[]>([])
   const [status, setStatus] = useState<DraftStatus>('clean')
   const [savedAt, setSavedAt] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const settledDraftSigRef = useRef<string | null>(null)
+  const draftTimerRef = useRef<number | null>(null)
+  const latestDraftRef = useRef<{
+    localId: string
+    title: string
+    content: string
+    tags: string[]
+    sig: string
+  } | null>(null)
+  const pendingSelectIdRef = useRef<string | null>(null)
+  const savingRef = useRef(false)
+
+  const clearDraftTimer = useCallback(() => {
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current)
+      draftTimerRef.current = null
+    }
+  }, [])
+
+  const flushDraft = useCallback(() => {
+    clearDraftTimer()
+    const snap = latestDraftRef.current
+    if (!snap) return
+    latestDraftRef.current = null
+    if (settledDraftSigRef.current === snap.sig) return
+    try {
+      const at = new Date().toISOString()
+      localStorage.setItem(
+        draftKey(snap.localId),
+        JSON.stringify({ title: snap.title, content: snap.content, tags: snap.tags, savedAt: at }),
+      )
+      settledDraftSigRef.current = snap.sig
+    } catch {
+      // Ignore storage quota or private browsing errors.
+    }
+  }, [clearDraftTimer])
+
+  const setQuery = useCallback((next: string) => {
+    pendingSelectIdRef.current = null
+    setPendingNote(null)
+    setQueryState(next)
+  }, [])
+
+  const setFolder = useCallback((next: FolderKey) => {
+    pendingSelectIdRef.current = null
+    setPendingNote(null)
+    setFolderState(next)
+  }, [])
 
   const tagStats = useMemo(() => {
     const counts = new Map<string, number>()
@@ -77,10 +126,19 @@ export function useNotesEditor() {
     })
   }, [folder, notes, query])
 
-  const active = useMemo(() => notes.find(n => n._localId === activeId) ?? null, [activeId, notes])
+  const active = useMemo(
+    () => notes.find(n => n._localId === activeId) ?? (pendingNote && pendingNote._localId === activeId ? pendingNote : null),
+    [activeId, notes, pendingNote],
+  )
 
-  const load = useCallback((note: OfflineNoteItem | null) => {
+  const load = useCallback((note: OfflineNoteItem | null, opts?: { preservePending?: boolean }) => {
+    flushDraft()
+    if (!opts?.preservePending) {
+      pendingSelectIdRef.current = null
+      setPendingNote(null)
+    }
     if (!note) {
+      settledDraftSigRef.current = null
       setActiveId(null)
       setTitle('')
       setContent('')
@@ -91,95 +149,183 @@ export function useNotesEditor() {
     }
     setActiveId(note._localId)
     const d = readDraft(note._localId)
-    if (d) {
+    const noteTitle = note.title || ''
+    const noteContent = note.content || ''
+    const noteTags = note.tags || []
+    const isRealDraft = Boolean(
+      d && (
+        d.title !== noteTitle
+        || d.content !== noteContent
+        || JSON.stringify(d.tags) !== JSON.stringify(noteTags)
+      ),
+    )
+    if (d && isRealDraft) {
+      settledDraftSigRef.current = JSON.stringify([note._localId, d.title, d.content, d.tags])
       setTitle(d.title)
       setContent(d.content)
       setTags(d.tags)
       setSavedAt(d.savedAt ?? null)
       setStatus('restored')
     } else {
-      setTitle(note.title || '')
-      setContent(note.content || '')
-      setTags(note.tags || [])
+      if (d) localStorage.removeItem(draftKey(note._localId))
+      settledDraftSigRef.current = null
+      setTitle(noteTitle)
+      setContent(noteContent)
+      setTags(noteTags)
       setSavedAt(null)
       setStatus('clean')
     }
-  }, [])
+  }, [flushDraft])
 
-  // Keep a valid selection as filters change.
+  const open = useCallback((note: OfflineNoteItem | null) => {
+    load(note)
+  }, [load])
+
+  const openCreated = useCallback((created: OfflineNoteItem) => {
+    if (query.trim()) setQueryState('')
+    const t = created.tags || []
+    if (
+      folder === 'pending'
+      || (folder === 'untagged' && t.length > 0)
+      || (folder.startsWith('tag:') && !t.includes(folder.slice(4)))
+    ) {
+      setFolderState('all')
+    }
+    pendingSelectIdRef.current = created._localId
+    setPendingNote(created)
+    load(created, { preservePending: true })
+  }, [folder, load, query])
+
+  // Keep a valid selection as filters change, while protecting newly created
+  // notes until useLiveQuery catches up.
   useEffect(() => {
+    const pendingId = pendingSelectIdRef.current
+    if (pendingId && activeId === pendingId) {
+      if (visible.some(n => n._localId === pendingId)) {
+        pendingSelectIdRef.current = null
+        setPendingNote(null)
+      }
+      return
+    }
     if (visible.length === 0) {
       if (activeId) load(null)
       return
     }
     if (!activeId || !visible.some(n => n._localId === activeId)) load(visible[0])
-  }, [visible.length, folder, query])
+  }, [visible, activeId, folder, query, load])
 
   // Pull in remote changes while the editor is clean.
+  const activeTagsKey = JSON.stringify(active?.tags || [])
+  const tagsKey = JSON.stringify(tags)
   useEffect(() => {
     if (!active || status !== 'clean') return
     if (active.title !== title) setTitle(active.title || '')
     if (active.content !== content) setContent(active.content || '')
-    if (JSON.stringify(active.tags || []) !== JSON.stringify(tags)) setTags(active.tags || [])
-  }, [active?.updated_at, active?._syncStatus])
+    if (activeTagsKey !== tagsKey) setTags(active.tags || [])
+  }, [active?._localId, active?.updated_at, active?._syncStatus, active?.title, active?.content, activeTagsKey])
 
-  // Local draft autosave.
+  // Local draft autosave: keyed on primitive values so background sync refreshes never re-dirty a saved draft.
+  const activeLocalId = active?._localId ?? null
+  const activeTitle = active?.title || ''
+  const activeContent = active?.content || ''
   useEffect(() => {
-    if (!active) return
-    const dirty =
-      title !== (active.title || '') || content !== (active.content || '') || JSON.stringify(tags) !== JSON.stringify(active.tags || [])
-    if (!dirty) {
-      setStatus(prev => (prev === 'restored' ? prev : 'clean'))
+    if (!activeLocalId) {
+      clearDraftTimer()
+      latestDraftRef.current = null
       return
     }
+    const dirty = title !== activeTitle || content !== activeContent || tagsKey !== activeTagsKey
+    if (!dirty) {
+      clearDraftTimer()
+      latestDraftRef.current = null
+      settledDraftSigRef.current = null
+      localStorage.removeItem(draftKey(activeLocalId))
+      setStatus('clean')
+      return
+    }
+    const sig = JSON.stringify([activeLocalId, title, content, tags])
+    if (settledDraftSigRef.current === sig) {
+      latestDraftRef.current = null
+      return
+    }
+    latestDraftRef.current = { localId: activeLocalId, title, content, tags, sig }
     setStatus('dirty')
-    const t = window.setTimeout(() => {
+    clearDraftTimer()
+    draftTimerRef.current = window.setTimeout(() => {
+      draftTimerRef.current = null
       const at = new Date().toISOString()
-      localStorage.setItem(draftKey(active._localId), JSON.stringify({ title, content, tags, savedAt: at }))
+      settledDraftSigRef.current = sig
+      latestDraftRef.current = null
+      localStorage.setItem(draftKey(activeLocalId), JSON.stringify({ title, content, tags, savedAt: at }))
       setSavedAt(at)
       setStatus('saved')
     }, 700)
-    return () => window.clearTimeout(t)
-  }, [active, title, content, tags])
+    return () => {
+      clearDraftTimer()
+    }
+  }, [activeLocalId, activeTitle, activeContent, activeTagsKey, title, content, tags, tagsKey, clearDraftTimer])
+
+  // Flush any pending debounced draft synchronously on tab close or route unmount.
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      flushDraft()
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      flushDraft()
+    }
+  }, [flushDraft])
 
   const save = useCallback(async () => {
-    if (!active) return null
+    if (!active || savingRef.current) return null
+    savingRef.current = true
     setSaving(true)
     try {
       const saved = await updateNote(active._localId, { title: title.trim() || '未命名笔记', content, tags: tags.slice(0, 12) })
       if (saved) {
+        clearDraftTimer()
+        latestDraftRef.current = null
+        settledDraftSigRef.current = null
         localStorage.removeItem(draftKey(active._localId))
         setStatus('clean')
         setSavedAt(null)
       }
       return saved
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
-  }, [active, content, tags, title, updateNote])
+  }, [active, clearDraftTimer, content, tags, title, updateNote])
 
   const create = useCallback(async () => {
     const tag = folder.startsWith('tag:') ? folder.slice(4) : ''
     const created = await createNote({ title: '新笔记', content: '', note_type: 'general', tags: tag ? [tag] : [] })
-    load(created)
+    openCreated(created)
     return created
-  }, [createNote, folder, load])
+  }, [createNote, folder, openCreated])
 
   const discardDraft = useCallback(() => {
     if (!active) return
+    clearDraftTimer()
+    latestDraftRef.current = null
+    settledDraftSigRef.current = null
     localStorage.removeItem(draftKey(active._localId))
     load(active)
-  }, [active, load])
+  }, [active, clearDraftTimer, load])
 
   const remove = useCallback(async () => {
     if (!active) return false
     const ok = await deleteNote(active._localId)
     if (ok) {
+      clearDraftTimer()
+      latestDraftRef.current = null
+      settledDraftSigRef.current = null
       localStorage.removeItem(draftKey(active._localId))
       load(null)
     }
     return ok
-  }, [active, deleteNote, load])
+  }, [active, clearDraftTimer, deleteNote, load])
 
   return {
     notes,
@@ -190,7 +336,9 @@ export function useNotesEditor() {
     folder,
     setFolder,
     active,
-    open: load,
+    open,
+    openCreated,
+    flushDraft,
     title,
     setTitle,
     content,

@@ -12,7 +12,12 @@ import { QuickChat, quickChatTitle } from './QuickChat'
 const chat = vi.hoisted(() => ({
   calls: [] as Array<{ id: number | null; options: ChatControllerOptions }>,
   send: vi.fn(async () => true),
-  state: { messages: [] as Array<{ role: 'user' | 'assistant'; content: string }>, busy: false },
+  state: {
+    messages: [] as Array<any>,
+    busy: false,
+    streaming: '',
+    turn: undefined as any,
+  },
 }))
 const conversations = vi.hoisted(() => ({
   listConversations: vi.fn(async () => [] as any[]),
@@ -23,7 +28,7 @@ vi.mock('../coach/useChatController', () => ({
   useChatController: (id: number | null, options: ChatControllerOptions) => {
     chat.calls.push({ id, options })
     return {
-      ...chat.state, streaming: '', loadingConversation: false, turn: undefined,
+      ...chat.state, loadingConversation: false,
       send: chat.send, sendDraft: chat.send, stop: vi.fn(), writeDraft: null, setWriteDraft: vi.fn(), writeBusy: false,
       confirmWrite: vi.fn(), cancelWrite: vi.fn(),
     }
@@ -63,7 +68,7 @@ beforeEach(() => {
   localStorage.clear()
   chat.calls = []
   chat.send.mockClear()
-  chat.state = { messages: [], busy: false }
+  chat.state = { messages: [], busy: false, streaming: '', turn: undefined }
   conversations.listConversations.mockReset()
   conversations.listConversations.mockResolvedValue([])
   onClose.mockClear()
@@ -158,4 +163,101 @@ it('closes on Escape', async () => {
     host.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   })
   expect(onClose).toHaveBeenCalled()
+})
+
+it('does not yank scrollTop back to bottom during streaming when the user scrolled up', async () => {
+  chat.state = {
+    messages: [{ id: 1, role: 'user', content: '解释一下事件循环' }],
+    busy: true,
+    streaming: '第一段内容',
+    turn: { memories: [], notes: [], web: [], materials: [], process: [], drafts: [] },
+  }
+  await render()
+  const panelBody = host.querySelector<HTMLDivElement>('[aria-live="polite"]')!
+  Object.defineProperty(panelBody, 'scrollHeight', { value: 1000, configurable: true })
+  Object.defineProperty(panelBody, 'clientHeight', { value: 300, configurable: true })
+  panelBody.scrollTop = 120
+  await act(async () => {
+    panelBody.dispatchEvent(new Event('scroll'))
+  })
+
+  chat.state = { ...chat.state, streaming: '第一段内容\n第二段新 token 到达' }
+  await render()
+  expect(panelBody.scrollTop).toBe(120)
+
+  // Scrolling back near bottom re-enables auto-scroll
+  panelBody.scrollTop = 650
+  await act(async () => {
+    panelBody.dispatchEvent(new Event('scroll'))
+  })
+  chat.state = { ...chat.state, streaming: '第一段内容\n第二段新 token 到达\n第三段' }
+  await render()
+  expect(panelBody.scrollTop).toBe(1000)
+})
+
+it('forwards historical drafts, streaming drafts, and turn context to CoachTurn', async () => {
+  chat.state = {
+    messages: [
+      {
+        id: 10,
+        role: 'assistant',
+        content: '这是历史回复',
+        drafts: [
+          {
+            id: 101,
+            conversation_id: 5,
+            tool_call_id: 'tc-hist-1',
+            intent: 'create_note',
+            status: 'pending',
+            payload: { title: '历史笔记草案', content: '来自第一轮对话' },
+          },
+        ],
+      },
+      {
+        id: 11,
+        role: 'assistant',
+        content: '这是最新回复',
+        process: [{ id: 'p1', label: '检索资料', status: 'done' }],
+      },
+    ],
+    busy: false,
+    streaming: '',
+    turn: {
+      memories: [{ id: 1, value: '偏好先看例子', type: 'preference' }],
+      notes: [{ id: 2, title: '事件循环笔记', excerpt: '宏任务与微任务' }],
+      web: [],
+      materials: [],
+      process: [],
+      drafts: [],
+    },
+  }
+  await render()
+  expect(host.textContent).toContain('历史笔记草案')
+  expect(host.textContent).toContain('事件循环笔记')
+  expect(host.textContent).toContain('偏好先看例子')
+
+  chat.state = {
+    ...chat.state,
+    busy: true,
+    streaming: '正在生成中…',
+    turn: {
+      memories: [],
+      notes: [],
+      web: [],
+      materials: [],
+      process: [],
+      drafts: [
+        {
+          id: 102,
+          conversation_id: 5,
+          tool_call_id: 'tc-stream-1',
+          intent: 'create_note',
+          status: 'pending',
+          payload: { title: '流式笔记草案', content: '流式内容' },
+        },
+      ],
+    },
+  }
+  await render()
+  expect(host.textContent).toContain('流式笔记草案')
 })

@@ -13,6 +13,8 @@ interface PdfViewerProps {
   onPageChange?: (page: number, total: number) => void
   onFallbackText?: () => void
   onSelection?: (text: string, page: number) => void
+  /** Let the material reader own vertical scrolling; side panels keep an internal stage. */
+  embedded?: boolean
 }
 
 type PdfModule = typeof import('pdfjs-dist')
@@ -32,7 +34,7 @@ async function loadPdfjs(): Promise<PdfModule> {
   return pdfjsPromise
 }
 
-export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection }: PdfViewerProps) {
+export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, embedded = false }: PdfViewerProps) {
   const [doc, setDoc] = useState<PdfDocumentProxy | null>(null)
   const [numPages, setNumPages] = useState(0)
   const [page, setPage] = useState(1)
@@ -41,14 +43,18 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   const [loading, setLoading] = useState(true)
   const [rendering, setRendering] = useState(false)
   const [error, setError] = useState('')
+  const [stageWidth, setStageWidth] = useState(0)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const textLayerRef = useRef<HTMLDivElement | null>(null)
+  const docMaterialRef = useRef<number | null>(null)
+  const renderSettledRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
     let active = true
     let loadedDoc: PdfDocumentProxy | null = null
+    let loadingTask: ReturnType<PdfModule['getDocument']> | null = null
     const session = captureApiSession()
     const abort = new AbortController()
     const onSessionAbort = () => abort.abort()
@@ -60,6 +66,9 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     setPage(1)
     setPageInput('1')
     setNumPages(0)
+    setScale(1.1)
+    setStageWidth(0)
+    setRendering(false)
 
     const headers: Record<string, string> = {}
     if (session.userId !== null) headers['X-Mnemox-User-Id'] = String(session.userId)
@@ -73,13 +82,15 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
         if (!res.ok) throw new Error(res.status === 404 ? tr('未找到 PDF 原件文件') : tr('加载 PDF 原件失败'))
         const buf = await res.arrayBuffer()
         const pdfjs = await loadPdfjs()
-        const task = pdfjs.getDocument({ data: new Uint8Array(buf) })
-        const pdfDoc = await task.promise
+        if (!active || abort.signal.aborted) return
+        loadingTask = pdfjs.getDocument({ data: new Uint8Array(buf) })
+        const pdfDoc = await loadingTask.promise
         if (!active) {
           void pdfDoc.destroy()
           return
         }
         loadedDoc = pdfDoc
+        docMaterialRef.current = materialId
         setDoc(pdfDoc)
         setNumPages(pdfDoc.numPages)
         const initial = targetPage && targetPage >= 1
@@ -101,7 +112,9 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
       active = false
       session.signal.removeEventListener('abort', onSessionAbort)
       abort.abort()
+      docMaterialRef.current = null
       if (loadedDoc) void loadedDoc.destroy()
+      else if (loadingTask) void loadingTask.destroy()
     }
   }, [materialId])
 
@@ -113,7 +126,28 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   }, [doc, targetPage, targetPageKey])
 
   useEffect(() => {
-    if (!doc || !canvasRef.current || !textLayerRef.current) return
+    const stage = stageRef.current
+    if (!stage) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const measure = () => {
+      if (active) setStageWidth(stage.clientWidth)
+    }
+    measure()
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer)
+      timer = setTimeout(measure, 100)
+    })
+    observer.observe(stage)
+    return () => {
+      active = false
+      clearTimeout(timer)
+      observer.disconnect()
+    }
+  }, [loading, error, materialId])
+
+  useEffect(() => {
+    if (!doc || docMaterialRef.current !== materialId || stageWidth <= 28 || !canvasRef.current || !textLayerRef.current) return
     let cancelled = false
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null
     let textLayerCancel: (() => void) | null = null
@@ -121,15 +155,18 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     setRendering(true)
     onPageChange?.(page, doc.numPages)
 
-    void doc.getPage(page).then(async pdfPage => {
+    const previousRender = renderSettledRef.current
+    const work = doc.getPage(page).then(async pdfPage => {
+      // Cancellation is asynchronous in pdf.js. Do not reuse the canvas until
+      // the preceding render has actually settled.
+      await previousRender
       if (cancelled || !canvasRef.current || !textLayerRef.current) return
       const pdfjs = await loadPdfjs()
       if (cancelled || !canvasRef.current || !textLayerRef.current) return
 
       const baseViewport = pdfPage.getViewport({ scale: 1 })
-      const stageWidth = stageRef.current ? Math.max(260, stageRef.current.clientWidth - 28) : 520
-      const fitScale = stageWidth / baseViewport.width
-      const effectiveScale = Math.max(0.5, Math.min(3, fitScale * scale))
+      const fitScale = (stageWidth - 28) / baseViewport.width
+      const effectiveScale = Math.min(3, fitScale * scale)
       const viewport = pdfPage.getViewport({ scale: effectiveScale })
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -167,13 +204,14 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     }).finally(() => {
       if (!cancelled) setRendering(false)
     })
+    renderSettledRef.current = work
 
     return () => {
       cancelled = true
       try { renderTask?.cancel() } catch { /* ignore */ }
       try { textLayerCancel?.() } catch { /* ignore */ }
     }
-  }, [doc, page, scale])
+  }, [doc, page, scale, stageWidth, materialId])
 
   const goTo = (nextPage: number) => {
     if (!numPages) return
@@ -210,7 +248,7 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   }
 
   return (
-    <div className={s.wrap}>
+    <div className={s.wrap} data-embedded={embedded || undefined}>
       <div className={s.bar}>
         <div className={s.group}>
           <button

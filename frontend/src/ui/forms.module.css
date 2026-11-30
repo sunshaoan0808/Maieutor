@@ -52,11 +52,11 @@
   min-width: 0;
   height: var(--ctl-h);
   padding: 0 0.6875rem;
-  border: 1px solid var(--mx-border);
+  border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-control);
-  background: var(--mx-raised);
+  background: var(--mx-surface);
   color: var(--mx-text);
-  box-shadow: var(--mx-shadow-xs);
+  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-xs);
   transition:
     border-color var(--mx-t-fast) var(--mx-ease),
     box-shadow var(--mx-t-fast) var(--mx-ease),
@@ -66,14 +66,17 @@
   border-color: var(--mx-border-strong);
 }
 .control:focus-within {
-  border-color: var(--mx-ink-line);
-  box-shadow: 0 0 0 3px var(--mx-ink-soft);
+  border-color: var(--mx-focus-color);
+  background: var(--mx-raised);
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-sm);
 }
 .control[data-invalid='true'] {
   border-color: var(--mx-danger);
 }
 .control[data-invalid='true']:focus-within {
-  box-shadow: 0 0 0 3px var(--mx-danger-soft);
+  outline-color: var(--mx-danger);
 }
 .control[data-disabled='true'] {
   background: var(--mx-sunken);
@@ -142,15 +145,15 @@
   width: 100%;
   min-height: 5.5rem;
   padding: 0.5625rem 0.6875rem;
-  border: 1px solid var(--mx-border);
+  border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-control);
   outline: 0;
   resize: vertical;
-  background: var(--mx-raised);
+  background: var(--mx-surface);
   color: var(--mx-text);
   font-size: var(--mx-type-ui);
   line-height: 1.65;
-  box-shadow: var(--mx-shadow-xs);
+  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-xs);
   transition:
     border-color var(--mx-t-fast) var(--mx-ease),
     box-shadow var(--mx-t-fast) var(--mx-ease);
@@ -159,11 +162,17 @@
   border-color: var(--mx-border-strong);
 }
 .textarea:focus {
-  border-color: var(--mx-ink-line);
-  box-shadow: 0 0 0 3px var(--mx-ink-soft);
+  border-color: var(--mx-focus-color);
+  background: var(--mx-raised);
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-sm);
 }
 .textarea[data-invalid='true'] {
   border-color: var(--mx-danger);
+}
+.textarea[data-invalid='true']:focus {
+  outline-color: var(--mx-danger);
 }
 .textarea[data-reading='true'] {
   font-family: var(--mx-font-serif);
@@ -459,6 +468,12 @@
   padding: 0 0.5625rem;
   font-size: var(--mx-type-caption);
 }
+@media (max-width: 640px) {
+  .segmented[data-size='sm'] .segment {
+    height: 1.875rem;
+    padding: 0 0.625rem;
+  }
+}
 .segmentThumb {
   position: absolute;
   top: 3px;
@@ -515,3 +530,17 @@
   outline: 2px solid var(--mx-focus-color);
   outline-offset: 2px;
 }
+
+/* Editorial glass deployment adaptation */
+
+.input,.textarea { caret-color:var(--mx-live); }
+.selectContent { border:0; border-radius:16px; background:var(--mx-glass); backdrop-filter:var(--mx-glass-blur); -webkit-backdrop-filter:var(--mx-glass-blur); box-shadow:inset 0 1px 0 var(--mx-glass-rim),var(--mx-glass-shadow); }
+.switch { width:38px; height:22px; border-radius:11px; border:0; background:var(--mx-surface-3); }
+.switch[data-state='checked'] { background:var(--mx-ink); }
+.switchThumb { width:18px; height:18px; transform:translateX(2px); background:var(--mx-switch-thumb); transition:transform var(--mx-t-spring-pop) var(--mx-spring-pop); }
+.switch[data-state='checked'] .switchThumb { transform:translateX(18px); background:var(--mx-on-ink); }
+.segmented { border-radius:11px; background:var(--mx-surface-2); }
+.segment,.segmentThumb { border-radius:8px; }
+.segmentThumb { background:var(--mx-surface); box-shadow:0 0 0 1px var(--mx-hairline),inset 0 1px 0 var(--mx-sheen),var(--mx-shadow-xs); transition:transform var(--mx-t-spring-snap) var(--mx-spring-snap),width var(--mx-t-spring-snap) var(--mx-spring-snap); }
+.sliderTrack { height:6px; background:var(--mx-surface-3); }
+.sliderThumb { width:24px; height:16px; border-radius:8px; background:var(--mx-raised); box-shadow:0 0 0 .5px var(--mx-border),0 2px 6px rgba(23,22,20,.16); }

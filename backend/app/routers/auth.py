@@ -50,6 +50,7 @@ router = APIRouter()
 
 _USERNAME_RE = re.compile(r'^[\w\u4e00-\u9fff]+$')
 _failed_logins: dict[str, deque[float]] = defaultdict(deque)
+MAX_FAILED_LOGIN_BUCKETS = 10_000
 
 
 def _login_key(username: str) -> str:
@@ -57,7 +58,7 @@ def _login_key(username: str) -> str:
 
 
 def _prune_login_attempts(key: str, now: float) -> deque[float]:
-    attempts = _failed_logins[key]
+    attempts = _failed_logins.get(key, deque())
     while attempts and now - attempts[0] >= settings.AUTH_ACCOUNT_WINDOW_SECONDS:
         attempts.popleft()
     if not attempts:
@@ -86,6 +87,11 @@ def _record_failed_login(username: str) -> None:
     now = time.monotonic()
     attempts = _prune_login_attempts(key, now)
     if key not in _failed_logins:
+        for old_key in list(_failed_logins):
+            _prune_login_attempts(old_key, now)
+        if len(_failed_logins) >= MAX_FAILED_LOGIN_BUCKETS:
+            oldest = min(_failed_logins, key=lambda k: _failed_logins[k][-1])
+            _failed_logins.pop(oldest, None)
         _failed_logins[key] = attempts
     attempts.append(now)
 
@@ -241,11 +247,23 @@ async def login(response: Response, form: OAuth2PasswordRequestForm = Depends(),
         select(User).where(
             func.lower(User.email) == form.username.strip().lower()
             if "@" in form.username else User.username_key == username_key(form.username)
-        ).with_for_update()
+        )
     )
     user = result.scalar_one_or_none()
     _ensure_login_not_throttled(form.username, user)
-    password_matches = user and await run_in_threadpool(verify_password, form.password, user.hashed_password)
+    user_id = int(user.id) if user else None
+    password_hash = user.hashed_password if user else None
+    # Release the read transaction/connection before the expensive bcrypt call.
+    await db.rollback()
+    password_matches = bool(password_hash) and await run_in_threadpool(
+        verify_password, form.password, password_hash)
+    user = None
+    if user_id is not None:
+        user = await db.scalar(select(User).where(User.id == user_id)
+                               .with_for_update().execution_options(populate_existing=True))
+    _ensure_login_not_throttled(form.username, user)
+    # A concurrent password change must invalidate the earlier verification.
+    password_matches = password_matches and user is not None and user.hashed_password == password_hash
     if not password_matches or not user.is_active:
         # Do not issue even a short-lived token to a disabled user, and never
         # reveal whether a matched credential belongs to a disabled account.

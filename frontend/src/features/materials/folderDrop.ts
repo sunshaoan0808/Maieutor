@@ -12,7 +12,8 @@ interface EntryLike {
   createReader?: () => { readEntries: (cb: (entries: EntryLike[]) => void, err?: (e: unknown) => void) => void }
 }
 
-const MAX_DROPPED_FILES = 100
+const MAX_DROPPED_FILES = 300
+export const FOLDER_SEP = ' / '
 
 export function isIgnoredPath(pathOrName: string): boolean {
   const parts = pathOrName.replace(/\\/g, '/').split('/').filter(Boolean)
@@ -20,15 +21,149 @@ export function isIgnoredPath(pathOrName: string): boolean {
   return parts.some(p => p === '__MACOSX' || p === '.DS_Store' || p.startsWith('._') || p.startsWith('.'))
 }
 
-export function formatUploadTitle(file: File, relativePath?: string): string {
-  const rel = (relativePath || (file as File & { webkitRelativePath?: string }).webkitRelativePath || '').replace(/\\/g, '/').trim()
-  if (!rel || !rel.includes('/')) return file.name
-  const parts = rel.split('/').filter(Boolean)
-  if (parts.length <= 1) return file.name
-  return parts.slice(-2).join(' / ').slice(0, 200)
+export function normalizeFolderPath(raw: string): string {
+  return raw
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(part => part.trim())
+    .filter(Boolean)
+    .join(FOLDER_SEP)
 }
 
-function readAllDirectoryEntries(reader: NonNullable<EntryLike['createReader']> extends () => infer R ? R : never): Promise<EntryLike[]> {
+export function parseMaterialPath(title: string): { folder: string; name: string; segments: string[] } {
+  const clean = (title || '').trim()
+  if (!clean || /^https?:\/\//i.test(clean)) {
+    return { folder: '', name: clean, segments: [] }
+  }
+  const parts = clean
+    .split(/\s+\/\s+/)
+    .map(part => part.trim())
+    .filter(Boolean)
+  if (parts.length <= 1) {
+    return { folder: '', name: clean, segments: [] }
+  }
+  const segments = parts.slice(0, -1)
+  return {
+    folder: segments.join(FOLDER_SEP),
+    name: parts[parts.length - 1],
+    segments,
+  }
+}
+
+export function buildMaterialTitle(folder: string, fileName: string): string {
+  const cleanName = fileName.trim()
+  const cleanFolder = normalizeFolderPath(folder)
+  if (!cleanFolder) return cleanName.slice(0, 200)
+  const full = `${cleanFolder}${FOLDER_SEP}${cleanName}`
+  if (full.length <= 200) return full
+  const segments = cleanFolder.split(FOLDER_SEP)
+  const compact = `${segments[segments.length - 1]}${FOLDER_SEP}${cleanName}`
+  return compact.slice(0, 200)
+}
+
+export function formatUploadTitle(file: File, relativePath?: string, baseFolder?: string): string {
+  const rel = (relativePath || (file as File & { webkitRelativePath?: string }).webkitRelativePath || '')
+    .replace(/\\/g, '/')
+    .trim()
+  const relParts = rel
+    .split('/')
+    .map(p => p.trim())
+    .filter(Boolean)
+  const baseParts = baseFolder ? normalizeFolderPath(baseFolder).split(FOLDER_SEP).filter(Boolean) : []
+  const fileName = relParts.length > 0 ? relParts[relParts.length - 1] : file.name
+  const dirParts = [...baseParts, ...(relParts.length > 1 ? relParts.slice(0, -1) : [])]
+  if (dirParts.length === 0) return fileName.slice(0, 200)
+  return buildMaterialTitle(dirParts.join(FOLDER_SEP), fileName)
+}
+
+export interface FolderEntry {
+  name: string
+  path: string
+  count: number
+  isCustom: boolean
+}
+
+export interface FolderBreadcrumb {
+  label: string
+  path: string
+}
+
+export function buildFolderListing<T extends { title: string }>(
+  materials: T[],
+  currentFolder: string,
+  customFolders: string[] = [],
+): {
+  breadcrumbs: FolderBreadcrumb[]
+  subfolders: FolderEntry[]
+  files: T[]
+  allFolders: string[]
+} {
+  const cur = normalizeFolderPath(currentFolder)
+  const curSegs = cur ? cur.split(FOLDER_SEP) : []
+
+  const breadcrumbs: FolderBreadcrumb[] = [{ label: '全部资料', path: '' }]
+  curSegs.forEach((seg, idx) => {
+    breadcrumbs.push({
+      label: seg,
+      path: curSegs.slice(0, idx + 1).join(FOLDER_SEP),
+    })
+  })
+
+  const folderCounts = new Map<string, number>()
+  const allFolderSet = new Set<string>()
+  const files: T[] = []
+
+  const registerFolderAncestors = (folderPath: string) => {
+    if (!folderPath) return
+    const segs = folderPath.split(FOLDER_SEP)
+    for (let i = 1; i <= segs.length; i++) {
+      allFolderSet.add(segs.slice(0, i).join(FOLDER_SEP))
+    }
+  }
+
+  for (const cf of customFolders) {
+    registerFolderAncestors(normalizeFolderPath(cf))
+  }
+
+  for (const m of materials) {
+    const parsed = parseMaterialPath(m.title)
+    if (parsed.folder) registerFolderAncestors(parsed.folder)
+    if (parsed.folder === cur) {
+      files.push(m)
+      continue
+    }
+    if (
+      parsed.segments.length > curSegs.length &&
+      curSegs.every((seg, idx) => parsed.segments[idx] === seg)
+    ) {
+      const childPath = parsed.segments.slice(0, curSegs.length + 1).join(FOLDER_SEP)
+      folderCounts.set(childPath, (folderCounts.get(childPath) ?? 0) + 1)
+    }
+  }
+
+  const directChildren = new Map<string, FolderEntry>()
+  for (const path of allFolderSet) {
+    const segs = path.split(FOLDER_SEP)
+    if (segs.length !== curSegs.length + 1) continue
+    if (!curSegs.every((seg, idx) => segs[idx] === seg)) continue
+    const count = folderCounts.get(path) ?? 0
+    directChildren.set(path, {
+      name: segs[segs.length - 1],
+      path,
+      count,
+      isCustom: count === 0,
+    })
+  }
+
+  const subfolders = [...directChildren.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
+  const allFolders = [...allFolderSet].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'))
+
+  return { breadcrumbs, subfolders, files, allFolders }
+}
+
+function readAllDirectoryEntries(
+  reader: NonNullable<EntryLike['createReader']> extends () => infer R ? R : never,
+): Promise<EntryLike[]> {
   return new Promise(resolve => {
     const out: EntryLike[] = []
     const step = () => {
@@ -36,10 +171,10 @@ function readAllDirectoryEntries(reader: NonNullable<EntryLike['createReader']> 
         batch => {
           if (!batch || batch.length === 0) {
             resolve(out)
-          } else {
-            out.push(...batch)
-            step()
+            return
           }
+          out.push(...batch)
+          step()
         },
         () => resolve(out),
       )

@@ -4,6 +4,8 @@
    ========================================================================== */
 
 .reveal {
+  min-width: 0;
+  max-width: 100%;
   margin-top: 1.5rem;
   padding-top: 1.25rem;
   border-top: 1px dashed var(--mx-border-strong);
@@ -39,19 +41,38 @@
   font-size: var(--mx-type-meta);
   line-height: 1.7;
 }
+.answerProse {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--mx-text);
+}
+.answerProse > div {
+  font-size: var(--mx-type-read);
+  line-height: 1.8;
+}
 .explain {
+  min-width: 0;
+  max-width: 100%;
   margin: 0.875rem 0 0;
   padding: 0.75rem 0.875rem;
   border-radius: 10px;
   background: var(--mx-canvas);
   color: var(--mx-text-2);
+}
+.explainLabel {
+  margin: 0 0 0.25rem;
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+  font-weight: 650;
+}
+.explainProse {
+  min-width: 0;
+  max-width: 100%;
+}
+.explainProse > div {
+  color: var(--mx-text-2);
   font-size: var(--mx-type-meta);
   line-height: 1.7;
-  white-space: pre-wrap;
-}
-.explain strong {
-  margin-right: 0.375rem;
-  color: var(--mx-text);
 }
 
 /* Grades: four labelled choices; colour carries meaning, keys 1–4. */

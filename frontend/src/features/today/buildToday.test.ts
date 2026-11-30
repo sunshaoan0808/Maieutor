@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { buildToday, prioritizeDailyTasks, shouldOfferFocusTimer } from './useTodayData'
+import { buildToday, prioritizeDailyTasks, resolveMaxRoadmapParam, shouldOfferFocusTimer } from './useTodayData'
 import type { AgentAction } from '../../services/agentApi'
 import type { GoalTaskItem } from '../../services/goalApi'
 import type { ReviewTaskItem } from '../../services/reviewApi'
@@ -94,4 +94,12 @@ it('never follows an external route from the server', () => {
   const unsafe = { ...drill, route: '//evil.example/x' } as unknown as AgentAction
   const result = buildToday(dash({ today_mission: undefined }), ctx(), [unsafe], [], [], [])
   expect(result.candidates[0].route).toBe('/wrong-questions')
+})
+
+it('maps daily task limit presets cleanly so default uses backend frontier cap', () => {
+  expect(resolveMaxRoadmapParam('auto')).toBeUndefined()
+  expect(resolveMaxRoadmapParam('3')).toBe(3)
+  expect(resolveMaxRoadmapParam('4')).toBe(4)
+  expect(resolveMaxRoadmapParam('5')).toBe(5)
+  expect(resolveMaxRoadmapParam('all')).toBe(50)
 })

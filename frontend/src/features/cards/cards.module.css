@@ -110,14 +110,26 @@
 
 /* ---------------- Session ---------------- */
 .session {
-  max-width: 40rem;
+  max-width: 44rem;
   margin: 0 auto;
+  padding-bottom: 1.5rem;
+}
+.liveStatus {
+  max-width: 28rem;
+  margin: 0 auto 0.75rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  line-height: 1.6;
+  text-align: center;
+}
+.liveStatus:empty {
+  margin: 0;
 }
 .progressRow {
   display: flex;
   align-items: center;
   gap: 0.875rem;
-  margin-bottom: 1.5rem;
+  margin-bottom: 1.25rem;
 }
 .progressBar {
   flex: 1;
@@ -129,128 +141,148 @@
   font-variant-numeric: tabular-nums;
 }
 
-.stage {
-  perspective: 1400px;
-}
 .card {
   position: relative;
-  min-height: 19rem;
-  transform-style: preserve-3d;
-  transition: transform 620ms var(--mx-ease-expo);
-  cursor: pointer;
-}
-.card[data-flipped='true'] {
-  transform: rotateY(180deg);
-  cursor: default;
-}
-.card:focus-visible {
-  outline: none;
-}
-.card:focus-visible .face {
-  border-color: var(--mx-ink-line);
-  box-shadow:
-    var(--mx-shadow-lg),
-    0 0 0 3px var(--mx-ink-soft);
-}
-.face {
-  position: absolute;
-  inset: 0;
   display: flex;
   flex-direction: column;
-  padding: 1.5rem 1.75rem 1.375rem;
-  overflow: auto;
-  border: 1px solid var(--mx-border);
+  min-width: 0;
+  padding: 1.5rem 1.75rem 1.625rem;
+  border: 1px solid var(--mx-hairline);
   border-radius: 16px;
   background: var(--mx-raised);
-  box-shadow: var(--mx-shadow-lg);
-  transition:
-    border-color var(--mx-t-base) var(--mx-ease),
-    box-shadow var(--mx-t-base) var(--mx-ease);
-  backface-visibility: hidden;
+  box-shadow:
+    inset 0 1px 0 var(--mx-sheen),
+    0 0 0 1px var(--mx-hairline),
+    var(--mx-shadow-md);
 }
-.face::before {
-  /* the red margin rule of an index card, drawn in ink instead */
-  content: '';
-  position: absolute;
-  top: 3.75rem;
-  right: 1.75rem;
-  left: 1.75rem;
-  height: 1px;
-  background: var(--mx-ink-line);
-}
-.back {
-  transform: rotateY(180deg);
-}
-.faceTop {
+.cardTop {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   min-height: 1.75rem;
-  margin-bottom: 1.5rem;
+  margin-bottom: 1.25rem;
+  padding-bottom: 0.875rem;
+  border-bottom: 1px solid var(--mx-ink-line);
   color: var(--mx-text-3);
   font-size: var(--mx-type-caption);
+  outline: none;
 }
-.faceTop > :last-child {
+.cardTop:focus-visible {
+  border-radius: 6px;
+  box-shadow: 0 0 0 2px var(--mx-ink-soft);
+}
+.cardSource {
   margin-left: auto;
 }
-.faceBody {
-  display: grid;
-  flex: 1;
-  place-items: center;
-  padding: 0.5rem 0;
+.questionSection {
+  min-width: 0;
+  max-width: 100%;
 }
-.front {
-  max-width: 30rem;
-  margin: 0;
+.frontProse {
+  min-width: 0;
+  max-width: 100%;
   color: var(--mx-text);
+}
+.frontProse > div {
   font-family: var(--mx-font-serif);
-  font-size: 1.5rem;
-  font-weight: 620;
-  line-height: 1.55;
-  text-align: center;
-  text-wrap: balance;
-  white-space: pre-wrap;
+  font-size: 1.1875rem;
+  line-height: 1.7;
 }
-.answerFront {
-  margin: 0 0 0.75rem;
-  color: var(--mx-text-3);
-  font-size: var(--mx-type-meta);
-  text-align: center;
-}
-.answer {
-  max-width: 32rem;
-  margin: 0;
-  color: var(--mx-text);
-  font-family: var(--mx-font-serif);
-  font-size: var(--mx-type-title);
-  line-height: 1.8;
-  text-align: center;
-  white-space: pre-wrap;
-}
-.note {
-  margin: 1rem auto 0;
-  max-width: 30rem;
-  color: var(--mx-text-2);
-  font-size: var(--mx-type-meta);
-  line-height: 1.65;
-  text-align: center;
-}
-.faceHint {
+.cardHint {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 0.375rem;
-  margin-top: 1rem;
+  margin: 1.25rem 0 0;
   color: var(--mx-text-3);
   font-size: var(--mx-type-caption);
 }
 
+.answerSection {
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--mx-hairline);
+  animation: answerIn var(--mx-t-base) var(--mx-ease-expo);
+}
+@keyframes answerIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.answerHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.answerTitle {
+  margin: 0;
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-caption);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+.answerMeta {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+.answerProse {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--mx-text);
+}
+.answerProse > div {
+  font-size: var(--mx-type-read);
+  line-height: 1.8;
+}
+.cardNote {
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px dashed var(--mx-hairline);
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.toggleRow {
+  display: flex;
+  justify-content: center;
+  margin-top: 1.125rem;
+}
+.toggleRow[data-expanded='true'] {
+  justify-content: flex-end;
+  margin-top: 0.625rem;
+  margin-bottom: 0.75rem;
+}
+.toggleBtn {
+  width: 100%;
+  max-width: 20rem;
+}
+.toggleBtnCollapsed {
+  color: var(--mx-text-3);
+}
+
+.gradeDock {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--mx-z-sticky);
+  margin-top: 0.5rem;
+  padding: 0.625rem 0 calc(0.75rem + var(--mx-sab));
+  border-top: 1px solid var(--mx-hairline);
+  background: color-mix(in srgb, var(--mx-canvas) 92%, transparent);
+  backdrop-filter: blur(10px);
+  animation: gradesIn var(--mx-t-base) var(--mx-ease) both;
+}
 .grades {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.5rem;
-  margin-top: 1.25rem;
-  animation: gradesIn var(--mx-t-slow) var(--mx-ease) 280ms both;
 }
 @keyframes gradesIn {
   from {
@@ -263,7 +295,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 0.125rem;
-  padding: 0.625rem 0.75rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid var(--mx-border);
   border-radius: 10px;
   background: var(--mx-raised);
@@ -312,11 +344,6 @@
 .grade[data-g='easy'] {
   --grade-color: var(--mx-success);
   --grade-soft: var(--mx-success-soft);
-}
-.flipRow {
-  display: flex;
-  justify-content: center;
-  margin-top: 1.25rem;
 }
 
 /* A graded card slides off the desk before the next one arrives. */
@@ -548,6 +575,12 @@
 }
 
 /* ---------------- Responsive ---------------- */
+@media (max-width: 1220px) {
+  .gradeDock {
+    padding-right: 4.25rem;
+  }
+}
+
 @media (max-width: 820px) {
   .page {
     padding: 0.75rem 1rem 6rem;
@@ -566,13 +599,16 @@
     grid-column: 1 / -1;
   }
   .card {
-    min-height: 17rem;
+    padding: 1.25rem 1.125rem 1.375rem;
   }
-  .face {
-    padding: 1.25rem 1.125rem 1.125rem;
+  .frontProse > div {
+    font-size: 1.0625rem;
   }
-  .front {
-    font-size: 1.25rem;
+  .toggleBtn {
+    max-width: none;
+  }
+  .gradeDock {
+    padding-right: 4.5rem;
   }
   .grades {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -593,26 +629,10 @@
   }
 }
 
-/* Reduced motion: no 3D turn, a crossfade between faces instead. */
+/* Reduced motion: disable reveal and entrance animations. */
 @media (prefers-reduced-motion: reduce) {
-  .card,
-  .card[data-flipped='true'] {
-    transform: none;
-    transition: none;
-  }
-  .face {
-    transition: opacity 1ms;
-  }
-  .back {
-    transform: none;
-    opacity: 0;
-  }
-  .card[data-flipped='true'] .back {
-    opacity: 1;
-  }
-  .card[data-flipped='true'] .face:not(.back) {
-    opacity: 0;
-  }
+  .answerSection,
+  .gradeDock,
   .grades,
   .leave,
   .enter,
@@ -703,3 +723,16 @@
   gap: 0.35rem;
   flex: none;
 }
+
+/* Editorial preview finish */
+.today { border-color:var(--mx-hairline); background:var(--mx-surface); box-shadow:inset 0 1px 0 var(--mx-sheen),0 0 0 1px var(--mx-hairline),var(--mx-shadow-xs); }
+.feedbackList {
+  align-self: stretch;
+  margin: 1rem 0;
+  padding-inline-start: 1.5rem;
+  text-align: start;
+  color: var(--mx-text-2);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.feedbackList li + li { margin-top: .625rem; }

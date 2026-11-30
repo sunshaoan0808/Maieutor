@@ -143,12 +143,6 @@ export function SystemSection() {
       <Group title="隐私与数据">
         <Rows>
           <Row label="隐私说明" hint="了解账号、学习数据及外部 AI 供应商的数据处理。"><a href="/privacy" target="_blank" rel="noopener noreferrer">查看隐私说明</a></Row>
-          {sourceCodeUrl && (
-            <Row label="源代码" hint="以 MIT 许可证开源。">
-              <a href={sourceCodeUrl} target="_blank" rel="noopener noreferrer">查看源代码（MIT）</a>
-            </Row>
-          )}
-
         </Rows>
       </Group>
       <Group title="自动检查与通知">

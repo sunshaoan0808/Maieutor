@@ -36,24 +36,27 @@ async function render() {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
 }
 
-it('first view expands evidence and pending memory, with user/date local key', async () => {
+it('starts collapsed as a single-line memory audit strip and expands to allow undo', async () => {
   await render()
-  expect(element.textContent).toContain('今天完成两次复习')
+  expect(element.textContent).toContain('昨晚记住了 1 条')
+  expect(element.textContent).toContain('1 条待确认')
+  expect(element.textContent).not.toContain('今天完成两次复习')
+  const toggle = element.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!
+  expect(toggle).not.toBeNull()
+  await act(async () => { toggle.click(); await new Promise(resolve => setTimeout(resolve, 0)) })
   expect(element.textContent).toContain('复习内容已经掌握')
-  expect(localStorage.getItem('mnemox_journal_expanded:777:2026-11-12')).toBe('seen')
-  expect(element.querySelector('[aria-expanded="true"]')).not.toBeNull()
+  const undoBtn = element.querySelector<HTMLButtonElement>('[aria-label="不记这条"]')!
+  await act(async () => { undoBtn.click(); await new Promise(resolve => setTimeout(resolve, 0)) })
+  expect(api.undoSleepMemory).toHaveBeenCalledWith(9)
 })
 
-it('does not display when no yesterday journal exists', async () => {
+it('does not display when no yesterday journal exists or when no memory changed', async () => {
   api.getYesterdayJournal.mockResolvedValue(null)
   await render()
   expect(element.textContent).toBe('')
-})
 
-it('undoes auto memory but leaves the journal visible', async () => {
+  qc.clear()
+  api.getYesterdayJournal.mockResolvedValue({ ...journal, remembered: [], pending_count: 0 })
   await render()
-  const button = element.querySelector<HTMLButtonElement>('[aria-label="不记这条"]')!
-  await act(async () => { button.click(); await new Promise(resolve => setTimeout(resolve, 0)) })
-  expect(api.undoSleepMemory).toHaveBeenCalledWith(9)
-  expect(element.textContent).toContain('今天完成两次复习')
+  expect(element.textContent).toBe('')
 })

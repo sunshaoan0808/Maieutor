@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 import app.models  # noqa: F401
 from app.database import Base
+from app.models.adaptive_schedule import LearningAvailability
 from app.models.goal import Goal, Task
 from app.models.user import User
 from app.routers.goals import list_daily_tasks
@@ -106,5 +107,78 @@ async def test_no_active_route_has_no_automatic_legacy_backlog(tmp_path):
             got = await list_daily_tasks(day=date(2026,11,16), db=db, current_user=user)
             assert [x["id"] for x in got] == [2]
             assert got[0]["is_carryover"] is False
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_missed_days_stay_at_current_frontier_instead_of_piling_up(tmp_path):
+    engine = create_async_engine("sqlite+aiosqlite:///" + str(tmp_path / "frontier.db"))
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with sessions() as db:
+            user = User(id=1, username="frontier_user", email="frontier@invalid.test", hashed_password="x")
+            db.add_all([user, Goal(id=2, user_id=1, title="AI 应用开发课程 V2", status="active")])
+            await db.commit()
+
+        with patch("scripts.activate_learning_route_v2.async_session_maker", sessions):
+            activation = await execute(DATA, user_id=1, goal_id=2, apply=True)
+        version_id = activation["active_id"]
+
+        async with sessions() as db:
+            user = await db.get(User, 1)
+
+            start = date(2026, 11, 16)
+            today = date(2026, 11, 26)
+            # Simulate 14 unfinished roadmap tasks spanning 7 missed days (2/day) + today
+            for idx in range(14):
+                planned = start + timedelta(days=idx // 2)
+                db.add(Task(
+                    id=200 + idx,
+                    goal_id=2,
+                    title=f"A{idx + 1:02d} 路线任务",
+                    status="pending",
+                    planned_date=planned,
+                    estimated_minutes=60,
+                    planner_origin="roadmap",
+                    roadmap_version_id=version_id,
+                    roadmap_node_key=f"v2_A{idx + 1:02d}",
+                ))
+            # User-created manual task on today should never be dropped by roadmap cap
+            db.add(Task(
+                id=300,
+                goal_id=2,
+                title="用户手动安排的今日任务",
+                status="pending",
+                planned_date=today,
+                planner_origin=None,
+            ))
+            await db.commit()
+
+            # Default behavior: capped at 4 frontier roadmap tasks + 1 manual task (no 14-item pileup)
+            default_list = await list_daily_tasks(day=today, db=db, current_user=user)
+            roadmap_ids = [t["id"] for t in default_list if t["planner_origin"] == "roadmap"]
+            assert roadmap_ids == [200, 201, 202, 203]
+            assert 300 in [t["id"] for t in default_list]
+            # Even 10 more days later without studying, stays frozen at the same frontier
+            later_list = await list_daily_tasks(day=today + timedelta(days=10), db=db, current_user=user)
+            assert [t["id"] for t in later_list if t["planner_origin"] == "roadmap"] == [200, 201, 202, 203]
+
+            # Explicit user override via max_roadmap works (both smaller and larger)
+            compact_list = await list_daily_tasks(day=today, max_roadmap=3, db=db, current_user=user)
+            assert [t["id"] for t in compact_list if t["planner_origin"] == "roadmap"] == [200, 201, 202]
+            expanded_list = await list_daily_tasks(day=today, max_roadmap=6, db=db, current_user=user)
+            assert [t["id"] for t in expanded_list if t["planner_origin"] == "roadmap"] == [200, 201, 202, 203, 204, 205]
+
+            # Custom LearningAvailability budget (300 min / 60 min = 5 tasks) is respected automatically
+            db.add(LearningAvailability(
+                user_id=1, goal_id=2, time_zone="Asia/Shanghai",
+                default_minutes=300, weekday_minutes={}, planning_mode="adaptive",
+            ))
+            await db.commit()
+            budget_list = await list_daily_tasks(day=today, db=db, current_user=user)
+            assert [t["id"] for t in budget_list if t["planner_origin"] == "roadmap"] == [200, 201, 202, 203, 204]
     finally:
         await engine.dispose()

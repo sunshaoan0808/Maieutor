@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { Cloud, Laptop } from 'lucide-react'
+import { ChevronDown, ChevronUp, Cloud, Copy, Laptop } from 'lucide-react'
 import { Badge, Button, Dialog, Empty, Notice, toast } from '../../ui'
 import { db as activeDb, type ModuleName } from '../../db/studyDb'
 import { syncEngine } from '../../sync/SyncEngine'
@@ -21,7 +21,54 @@ interface ConflictEntry {
   server: Record<string, unknown> | null
 }
 
+interface NoteDiffSummary {
+  localChars: number
+  serverChars: number
+  charDelta: number
+  hasBodyDiff: boolean
+  firstDiffLine: number
+  localExcerpt: string[]
+  serverExcerpt: string[]
+  localExtraLines: number
+  serverExtraLines: number
+}
+
+const MAX_DIFF_LINES = 6
+
 const asText = (v: unknown, fallback = '') => (typeof v === 'string' && v.trim() ? v.trim() : fallback)
+const asRawText = (v: unknown) => (typeof v === 'string' ? v : '')
+
+function buildNoteDiff(localText: string, serverText: string): NoteDiffSummary {
+  const localLines = localText ? localText.split(/\r?\n/) : []
+  const serverLines = serverText ? serverText.split(/\r?\n/) : []
+  let prefix = 0
+  const minLen = Math.min(localLines.length, serverLines.length)
+  while (prefix < minLen && localLines[prefix] === serverLines[prefix]) {
+    prefix += 1
+  }
+  let suffix = 0
+  while (
+    suffix < localLines.length - prefix &&
+    suffix < serverLines.length - prefix &&
+    localLines[localLines.length - 1 - suffix] === serverLines[serverLines.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  const localChanged = localLines.slice(prefix, localLines.length - suffix)
+  const serverChanged = serverLines.slice(prefix, serverLines.length - suffix)
+  const hasBodyDiff = localText !== serverText
+  return {
+    localChars: localText.length,
+    serverChars: serverText.length,
+    charDelta: localText.length - serverText.length,
+    hasBodyDiff,
+    firstDiffLine: prefix + 1,
+    localExcerpt: localChanged.slice(0, MAX_DIFF_LINES),
+    serverExcerpt: serverChanged.slice(0, MAX_DIFF_LINES),
+    localExtraLines: Math.max(0, localChanged.length - MAX_DIFF_LINES),
+    serverExtraLines: Math.max(0, serverChanged.length - MAX_DIFF_LINES),
+  }
+}
 
 const MODULE_META: Record<ModuleName, { label: string; title: (item: SyncConflict) => string }> = {
   notes: { label: '笔记', title: i => asText(i.title, '未命名笔记') },
@@ -71,6 +118,30 @@ export function ConflictDialog() {
       return rows.flat()
     }, [db]) ?? []
   const [busy, setBusy] = useState<string | null>(null)
+  const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({})
+
+  const toggleNotePreview = (key: string) => {
+    setExpandedNotes(prev => ({ ...prev, [key]: !prev[key] }))
+  }
+
+  const copyLocalBackup = (item: SyncConflict) => {
+    const title = asText(item.title)
+    const content = asRawText(item.content)
+    const backup = title && content ? `# ${title}\n\n${content}` : content || title
+    if (!backup) {
+      toast.warning('本机暂无可复制的笔记内容')
+      return
+    }
+    const writeText = navigator.clipboard?.writeText
+    if (!writeText) {
+      toast.error('复制失败，请展开全文手动复制')
+      return
+    }
+    void writeText
+      .call(navigator.clipboard, backup)
+      .then(() => toast.success('已复制本机笔记备份'))
+      .catch(() => toast.error('复制失败，请展开全文手动复制'))
+  }
 
   const resolve = async (module: ModuleName, localId: string, strategy: 'keep_local' | 'use_server') => {
     const key = `${module}:${localId}:${strategy}`
@@ -105,6 +176,11 @@ export function ConflictDialog() {
               const meta = MODULE_META[module]
               const key = `${module}:${item._localId}`
               const localDelete = item._conflictOpType === 'delete'
+              const isNote = module === 'notes'
+              const localNoteContent = isNote ? asRawText(item.content) : ''
+              const serverNoteContent = isNote && server && !server.__deleted ? asRawText(server.content) : ''
+              const noteDiff = isNote ? buildNoteDiff(localNoteContent, serverNoteContent) : null
+              const noteExpanded = Boolean(expandedNotes[key])
               return (
                 <li key={key} className={s.item}>
                   <div className={s.head}>
@@ -134,6 +210,92 @@ export function ConflictDialog() {
                       </p>
                     </div>
                   </div>
+                  {isNote && noteDiff && (
+                    <div className={s.noteTools}>
+                      <span className={s.noteMeta}>
+                        {`本机 ${noteDiff.localChars} 字 / 云端 ${server && !server.__deleted ? noteDiff.serverChars : 0} 字`}
+                        {server && !server.__deleted
+                          ? noteDiff.hasBodyDiff
+                            ? ` · 第 ${noteDiff.firstDiffLine} 行起有差异`
+                            : ' · 正文一致'
+                          : ''}
+                      </span>
+                      <div className={s.noteToolButtons}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={noteExpanded ? <ChevronUp /> : <ChevronDown />}
+                          aria-expanded={noteExpanded}
+                          onClick={() => toggleNotePreview(key)}
+                        >
+                          {noteExpanded ? '收起全文对比' : '展开全文对比'}
+                        </Button>
+                        {!localDelete && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon={<Copy />}
+                            onClick={() => copyLocalBackup(item)}
+                          >
+                            复制本机内容备份
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {isNote && noteDiff && noteExpanded && (
+                    <div className={s.fullPanel}>
+                      {!localDelete && server && !server.__deleted && noteDiff.hasBodyDiff && (
+                        <div className={s.diffBox}>
+                          <span className={s.diffTitle}>
+                            {`差异片段（第 ${noteDiff.firstDiffLine} 行起${
+                              noteDiff.charDelta === 0
+                                ? ''
+                                : noteDiff.charDelta > 0
+                                  ? `，本机多 ${noteDiff.charDelta} 字`
+                                  : `，云端多 ${Math.abs(noteDiff.charDelta)} 字`
+                            }）`}
+                          </span>
+                          <div className={s.diffCols}>
+                            <div className={s.diffCol} data-side="local">
+                              <span className={s.diffColLabel}>本机差异片段</span>
+                              <pre className={s.diffPre}>
+                                {noteDiff.localExcerpt.length > 0 ? noteDiff.localExcerpt.join('\n') : '（此处已删去）'}
+                                {noteDiff.localExtraLines > 0 ? `\n… 另有 ${noteDiff.localExtraLines} 行差异` : ''}
+                              </pre>
+                            </div>
+                            <div className={s.diffCol} data-side="server">
+                              <span className={s.diffColLabel}>云端差异片段</span>
+                              <pre className={s.diffPre}>
+                                {noteDiff.serverExcerpt.length > 0 ? noteDiff.serverExcerpt.join('\n') : '（此处无内容）'}
+                                {noteDiff.serverExtraLines > 0 ? `\n… 另有 ${noteDiff.serverExtraLines} 行差异` : ''}
+                              </pre>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      <div className={s.fullCompare}>
+                        <div className={s.fullSide}>
+                          <span className={s.fullSideLabel}>{`本机全文（${noteDiff.localChars} 字）`}</span>
+                          <pre className={s.fullBody}>
+                            {localDelete ? '本机操作：删除这条记录' : localNoteContent || '（正文为空）'}
+                          </pre>
+                        </div>
+                        <div className={s.fullSide}>
+                          <span className={s.fullSideLabel}>
+                            {`云端全文（${server && !server.__deleted ? noteDiff.serverChars : 0} 字）`}
+                          </span>
+                          <pre className={s.fullBody}>
+                            {server?.__deleted
+                              ? '云端已删除这条记录'
+                              : server
+                                ? serverNoteContent || '（正文为空）'
+                                : '云端全文暂不可用，请先重试同步再处理。'}
+                          </pre>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   <div className={s.actions}>
                     <Button
                       variant="primary"

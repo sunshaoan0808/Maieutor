@@ -197,7 +197,7 @@
   background: var(--mx-hover);
 }
 .entry[data-state='staged'] {
-  background: oklch(from var(--mx-evidence-soft) l c h / 0.6);
+  background: color-mix(in srgb, var(--mx-evidence-soft) 60%, transparent);
 }
 .entry[data-state='ignored'],
 .entry[data-state='expired'],

@@ -173,7 +173,7 @@ async def write_zip(db, user_id: int, destination: Path) -> tuple[int, dict]:
         "format_version": 1, "app_version": settings.APP_VERSION,
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "user_id": int(user_id), "username": user.username,
-        "tables": {}, "files": {"materials": 0, "images": 0},
+        "tables": {}, "files": {"materials": 0, "images": 0, "material_assets": 0},
     }
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
         archive.writestr("README.txt", (
@@ -209,6 +209,21 @@ async def write_zip(db, user_id: int, destination: Path) -> tuple[int, dict]:
             zip_disk_file(archive, source,
                           f"files/materials/{item_id}-{safe_filename(source.name)}", budget)
             manifest["files"]["materials"] += 1
+        material_ids = await db.stream_scalars(select(Material.id).where(Material.user_id == user_id))
+        async for item_id in material_ids:
+            assets = get_uploads_dir() / "material_assets" / str(int(item_id))
+            if assets.parent.is_symlink() or assets.is_symlink():
+                raise OwnershipError("linked material assets directory")
+            for source in assets.rglob("*"):
+                budget(0)
+                if source.is_symlink():
+                    raise OwnershipError("linked material asset")
+                if source.is_file():
+                    source = safe_upload_path(source)
+                    relative = source.relative_to(assets.resolve()).as_posix()
+                    zip_disk_file(archive, source,
+                                  f"files/material_assets/{item_id}/{relative}", budget)
+                    manifest["files"]["material_assets"] += 1
         images_dir = get_user_images_dir(user_id)
         if images_dir.exists():
             if images_dir.is_symlink():

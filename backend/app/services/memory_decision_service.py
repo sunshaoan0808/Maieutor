@@ -11,7 +11,6 @@ import json
 import math
 from time import perf_counter
 
-import httpx
 
 from app.config import settings
 
@@ -73,8 +72,8 @@ async def decide_memory_candidates(query, items, *, client=None):
         else:
             from app.utils.outbound_url import validate_ai_provider_url
             base = await validate_ai_provider_url(settings.TYPESAFE_BASE_URL)
-            async with httpx.AsyncClient(timeout=settings.MEMORY_DECISION_TIMEOUT_SECONDS,
-                                         follow_redirects=False) as transport:
+            from app.utils.outbound_transport import create_ai_http_client
+            async with create_ai_http_client(timeout=settings.MEMORY_DECISION_TIMEOUT_SECONDS) as transport:
                 response = await transport.post(base.rstrip("/") + "/systemone",
                     headers={"Authorization": f"Bearer {settings.TYPESAFE_API_KEY}"}, json=body)
         response.raise_for_status()

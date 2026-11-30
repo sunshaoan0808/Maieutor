@@ -9,16 +9,18 @@ from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.orm import aliased
 
 from app.models.ai_issue import AIIssue
-from app.models.chat import ChatConversation, ChatMessage
+from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.memory import ConversationSummary
+from app.models.external_chat import ExternalChatSession, ExternalChatSettings
 from app.services.ai_issue_service import DIGEST_OPERATION, INTERRUPTED, record_failure, resolve_issue, retry_limit
 from app.utils.ai_errors import classify_ai_failure
 from app.utils.utc import utc_now_db
+from app.services.agent_job_recovery_service import STALE_STREAM_SECONDS, active_streaming_message
 
 logger = logging.getLogger(__name__)
 
 _IDLOCK_NAMESPACE = 620312
-_TIMEOUT = 75
+_TIMEOUT = 90
 _LEASE = timedelta(minutes=3)
 
 
@@ -35,8 +37,14 @@ def _eligible_jobs(now: datetime, *, idle: bool, retry_only: bool = False):
         ChatMessage.id > func.coalesce(summary.correlate(ChatConversation), 0),
     ))
     streaming = exists(select(ChatMessage.id).where(
-        ChatMessage.conversation_id == ChatConversation.id, ChatMessage.status == "streaming",
+        ChatMessage.conversation_id == ChatConversation.id,
+        active_streaming_message(now - timedelta(seconds=STALE_STREAM_SECONDS)),
     ))
+    streaming = or_(streaming, exists(select(ChatTurn.id).where(
+        ChatTurn.conversation_id == ChatConversation.id,
+        ChatTurn.user_id == ChatConversation.user_id,
+        ChatTurn.status == 'streaming',
+        ChatTurn.updated_at >= now - timedelta(seconds=STALE_STREAM_SECONDS))))
     lane = aliased(AIIssue)
     owner_blocked = exists(select(lane.id).where(
         lane.user_id == ChatConversation.user_id, lane.operation == DIGEST_OPERATION,
@@ -52,11 +60,18 @@ def _eligible_jobs(now: datetime, *, idle: bool, retry_only: bool = False):
         allowed = retry_due if retry_only else or_(initial, retry_due)
     else:
         allowed = initial
+    mcp_owned = exists(select(ExternalChatSession.id).join(
+        ExternalChatSettings, ExternalChatSettings.user_id == ExternalChatSession.user_id,
+    ).where(
+        ExternalChatSession.conversation_id == ChatConversation.id,
+        ExternalChatSession.user_id == ChatConversation.user_id,
+        ExternalChatSettings.memory_source == "mcp",
+    ))
     return select(ChatConversation.id, ChatConversation.user_id).outerjoin(AIIssue, and_(
         AIIssue.user_id == ChatConversation.user_id,
         AIIssue.operation == DIGEST_OPERATION,
         AIIssue.conversation_id == ChatConversation.id,
-    )).where(~streaming, ~owner_blocked, allowed)
+    )).where(~streaming, ~owner_blocked, ~mcp_owned, allowed)
 
 
 async def idle_digest_candidates(db, *, now: datetime | None = None, limit: int = 8, retry_only: bool = False):

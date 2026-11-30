@@ -3,6 +3,9 @@ import hashlib
 import json
 import logging
 import time
+from functools import wraps
+from fastapi import HTTPException
+from app.services.roadmap_version_service import RoadmapVersionConflict
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import date
@@ -55,6 +58,26 @@ if not audit_log.handlers:
     _handler = logging.StreamHandler()
     _handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
     audit_log.addHandler(_handler)
+
+
+def _write_tool_errors(fn):
+    """Expose stable business failures, never internal exception text or keys."""
+    @wraps(fn)
+    async def wrapped(*args, **kwargs):
+        try:
+            return await fn(*args, **kwargs)
+        except RoadmapVersionConflict as exc:
+            raise ToolError("Roadmap changed; reload it before retrying the import.") from exc
+        except HTTPException as exc:
+            messages = {
+                400: "Invalid import request; check the supplied fields.",
+                403: "This import is not permitted.",
+                404: "The requested learning resource was not found.",
+                409: "The resource changed; reload it before retrying.",
+                422: "Invalid import data; check the supplied fields.",
+            }
+            raise ToolError(messages.get(exc.status_code, "Import could not be completed; please retry later.")) from exc
+    return wrapped
 
 INSTRUCTIONS = (
     "Maieutor (叩问, also called 启问 or Mnemox) is the user's learning memory. CHAT SYNC RULE: when this app is connected and the learner requests its study records or handoff, use its tools. "
@@ -396,6 +419,7 @@ def create_mcp_bridge(config, session_factory):
             sync = await get_sync_state(db, user_id=user_id, external_session_id=session_id)
             return {"conversation_sync": sync, **cards}
 
+    @_write_tool_errors
     async def create_anki_cards(cards: AnkiImportBatch, ctx: Context) -> dict:
         if denied := missing_scope(ctx, SCOPE_WRITE, urls):
             return denied
@@ -406,6 +430,7 @@ def create_mcp_bridge(config, session_factory):
                 sync = await get_sync_state(db, user_id=user_id, external_session_id=session_id)
         return {"conversation_sync": sync, **result}
 
+    @_write_tool_errors
     async def create_wrong_questions(questions: WrongQuestionImportBatch, ctx: Context) -> dict:
         if denied := missing_scope(ctx, SCOPE_WRITE, urls):
             return denied
@@ -425,6 +450,7 @@ def create_mcp_bridge(config, session_factory):
             sync = await get_sync_state(db, user_id=user_id, external_session_id=session_id)
             return {"conversation_sync": sync, **result}
 
+    @_write_tool_errors
     async def import_learning_roadmap(
         goal_id: int, outline: str, ctx: Context,
         direction_key: str = "auto", replace_pending: bool = False,

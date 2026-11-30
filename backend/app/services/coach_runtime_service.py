@@ -138,9 +138,11 @@ async def evaluate_coach_event(
         event["payload"] = payload
         context = await proactive_policy_context(db, user_id, now, time_zone=active_preferences.get("time_zone") or "UTC")
         _, day_start, day_end = local_day_utc_bounds(now, time_zone=active_preferences.get("time_zone"))
-        context["today_proactive_count"] = sum(1 for n in context["recent_nudges"] if n["proactive"] and
+        context["today_proactive_count"] = sum(1 for n in context["recent_nudges"] if n["proactive"] and n.get("channel") != "silent_prep" and
             day_start <= to_db_utc(datetime.fromisoformat(n["created_at"].replace("Z", "+00:00"))) < day_end)
         active_snapshot["coach"] = {**(active_snapshot.get("coach") or {}), **context}
+    if p2_judgement and p2_judgement.get("decision") == "prepare_silently":
+        event["payload"] = {**(event.get("payload") or {}), "delivery_mode": "silent_prep"}
     policy = evaluate_coach_policy(
         event,
         active_snapshot,
@@ -158,6 +160,11 @@ async def evaluate_coach_event(
 
     if event["_automated"]:
         policy["proactive"] = {"source": "automatic", "origin": str(event.get("source") or "unknown"), "concept_id": (event.get("payload") or {}).get("concept_id"),
+            "candidate_kind": (event.get("payload") or {}).get("candidate_kind"),
+            "commitment_id": (event.get("payload") or {}).get("commitment_id"),
+            "goal_id": (event.get("payload") or {}).get("goal_id"),
+            "task_id": (event.get("payload") or {}).get("task_id"),
+            "delivery_mode": "silent_prep" if policy.get("channel") == "silent_prep" else "suggest",
             "window_key": (event.get("payload") or {}).get("window_key"), "now": active_snapshot["generated_at"],
             "recent_nudges": (active_snapshot.get("coach") or {}).get("recent_nudges") or []}
     # The context provider may evolve to perform semantic retrieval; skip it
@@ -185,6 +192,28 @@ async def evaluate_coach_event(
                 safe_exception_summary(exc),
             )
 
+    if skill_id in ("low_motivation", "comeback", "review_debt"):
+        try:
+            from app.services.coach_persona_quote_service import retrieve_persona_quote_for_turn
+            from app.services.coach_persona_service import resolve_coach_persona
+
+            active_persona = await resolve_coach_persona(db, user_id)
+            active_persona_id = active_persona.id if hasattr(active_persona, "id") else active_persona.get("id")
+            ev_type = str(event.get("event_type") or "")
+            mapped_scene = (
+                "frustration" if "frustration" in ev_type
+                else "comeback" if ("inactive" in ev_type or skill_id == "comeback")
+                else "low_motivation"
+            )
+            persona_quote = await retrieve_persona_quote_for_turn(
+                db, user_id, active_persona_id, scene_hint=mapped_scene,
+                mark_used=True, strict_cooldown=True,
+            )
+            if persona_quote:
+                active_snapshot["persona_quote"] = persona_quote
+        except Exception:
+            pass
+
     generated = await skill.generate(
         CoachSkillContext(
             user_id=user_id,
@@ -200,16 +229,18 @@ async def evaluate_coach_event(
     if p2_judgement and active_preferences.get("ai_judgement_enabled", False):
         from dataclasses import replace
         decision = str(p2_judgement.get("decision") or "")
-        if decision in {"suggest", "propose_plan"}:
+        if decision in {"prepare_silently", "suggest", "propose_plan"}:
             if decision != "propose_plan" or (generated.draft is not None and generated.requires_confirmation):
                 proof = {
                     "message": p2_judgement["message"],
                     "evidence_ids": list(p2_judgement["evidence_ids"]),
                     "decision": decision,
                     "locale": p2_judgement.get("locale", "zh-CN"),
+                    **{k: p2_judgement[k] for k in ("title", "starter_prompt", "action_label", "concept_name") if k in p2_judgement},
                 }
                 generated = replace(generated, explainability={
                     **(generated.explainability or {}), "p2_verified_copy": proof,
+                    "sources": p2_judgement.get("source_items") or (generated.explainability or {}).get("sources") or [],
                 })
     nudge = await create_coach_nudge(
         db,
@@ -428,6 +459,17 @@ async def run_proactive_learning_cycle(
     window = schedule["current"]
     if not window:
         return {"status": "skipped", "reason": "outside_routine_window", "nudge": None, "scenario": "proactive_learning_v1"}
+    if preferences.get("ai_judgement_enabled") and p2_prepared is None:
+        from app.models.agent import AgentJob
+        from app.services.coach_time_service import local_day_utc_bounds
+        local_day, _, _ = local_day_utc_bounds(current, time_zone=preferences.get("time_zone") or "UTC")
+        failed = await db.scalar(select(AgentJob.id).where(
+            AgentJob.user_id == user_id, AgentJob.agent == "proactive_ai", AgentJob.status == "failed",
+            AgentJob.run_key == f"coach-p2:{local_day}:{window['id']}",
+        ))
+        if failed:
+            return {"status": "skipped", "reason": "ai_judgement_failed", "nudge": None,
+                    "scenario": "proactive_learning_v1"}
     recommendations = await list_learning_recommendations(db, user_id, limit=20, as_of=current)
     candidate = _select_proactive_learning_candidate(recommendations)
     from app.services.coach_proactive_judgement import rule_candidates, additional_rule_candidates
@@ -448,7 +490,9 @@ async def run_proactive_learning_cycle(
             set(map(str, matched["evidence_ids"]))
         ):
             chosen_rule = matched
-            selected_copy = {**output, "locale": p2_prepared.get("locale", "zh-CN")}
+            selected_copy = {**output, "locale": p2_prepared.get("locale", "zh-CN"),
+                             "source_items": matched.get("source_items") or [],
+                             "concept_name": matched["payload"].get("concept_name")}
     if chosen_rule and chosen_rule["kind"] == "recommendation":
         candidate = next((item for item in recommendations.get("items") or [] if
             f"recommendation:{item.get('task_type')}:{item.get('concept_id')}" == chosen_rule["candidate_id"]), candidate)
@@ -464,7 +508,8 @@ async def run_proactive_learning_cycle(
             extra = extras[0] if extras else None
     if extra is not None:
         payload = {**extra["payload"], "origin": "server_scheduler", "scenario": "proactive_learning_v1",
-                   "candidate_id": extra["candidate_id"], "evidence_ids": extra["evidence_ids"],
+                   "source_items": extra.get("source_items") or [],
+                   "candidate_id": extra["candidate_id"], "candidate_kind": extra["kind"], "evidence_ids": extra["evidence_ids"],
                    "window_key": window["id"], "evening_window": "evening" in window["kinds"]}
         event = await record_coach_event(db, user_id, extra["event_type"], "agent_runtime", payload,
             severity="info", dedupe_key=f"agent-runtime:p2-rule:{window['id']}:{extra['candidate_id']}",
@@ -497,6 +542,7 @@ async def run_proactive_learning_cycle(
                 "scenario": "review_debt_rescue_v1",
                 "window_key": window["id"],
                 "evening_window": "evening" in window["kinds"],
+                "candidate_kind": "review_debt",
             },
             severity="warning" if due_review_count >= 10 else "info",
             dedupe_key=f"agent-runtime:review-debt:{window['id']}",
@@ -525,8 +571,9 @@ async def run_proactive_learning_cycle(
         }
 
     payload = _proactive_candidate_payload(candidate, recommendations.get("model_version"))
-    payload.update(window_key=window["id"], evening_window="evening" in window["kinds"])
     task_type = str(payload.get("task_type") or "unknown")
+    payload["candidate_kind"] = f"recommendation:{task_type}" if task_type != "unknown" else "recommendation"
+    payload.update(window_key=window["id"], evening_window="evening" in window["kinds"])
     concept_id = int(payload.get("concept_id") or 0)
     blocked_id = int(payload.get("blocked_concept_id") or 0)
     score = float(payload.get("score") or 0.0)

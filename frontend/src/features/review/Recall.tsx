@@ -1,4 +1,5 @@
 import { Kbd } from '../../ui'
+import { Prose } from '../../ui/Prose'
 import s from './recall.module.css'
 
 /*
@@ -59,21 +60,27 @@ export function RecallGrades({
 }
 
 export function AnswerReveal({ answer, explanation }: { answer?: string | null; explanation?: string | null }) {
+  const hasAnswer = Boolean(answer?.trim())
+  const hasExplanation = Boolean(explanation?.trim())
   return (
     <div className={s.reveal}>
       <p className={s.answerLabel}>参考答案</p>
-      {answer ? (
-        <p className={s.answer}>{answer}</p>
+      {hasAnswer ? (
+        <div className={s.answerProse}>
+          <Prose>{answer!}</Prose>
+        </div>
       ) : (
         <p className={s.answer} data-empty="true">
           这道题没有记录标准答案。请对照资料或笔记判断自己答得怎么样。
         </p>
       )}
-      {explanation && (
-        <p className={s.explain}>
-          <strong>为什么</strong>
-          {explanation}
-        </p>
+      {hasExplanation && (
+        <div className={s.explain}>
+          <p className={s.explainLabel}>为什么</p>
+          <div className={s.explainProse}>
+            <Prose>{explanation!}</Prose>
+          </div>
+        </div>
       )}
     </div>
   )

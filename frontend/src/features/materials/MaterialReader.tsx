@@ -24,7 +24,7 @@ import {
 import { Button, Checkbox, Confirm, Dialog, Empty, IconButton, MasteryPips, Menu, Notice, Skeleton, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
-import type { MaterialChapter, MaterialItem } from '../../services/materialApi'
+import { materialAssetUrl, type MaterialChapter, type MaterialItem } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import type { ChapterProgressSnapshot, LearningAnalysisResponse } from '../../services/learningApi'
@@ -34,12 +34,55 @@ import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import { StudyBar } from './StudyBar'
 import { getLocale } from '../../i18n'
 import { shortDate } from '../../lib/dates'
-import { KIND_META, displayTitle, formatCount, headingId, kindOf, outlineOf, readinessOf, readingMinutes, stripLeadingTitle, textLength } from './materialModel'
+import { KIND_META, displayTitle, formatCount, headingId, kindOf, outlineOf, readinessOf, readingMinutes, stripLeadingTitle, textLength, type OutlineEntry } from './materialModel'
 import { useMaterialDetail } from './useMaterials'
 import s from './materials.module.css'
 
 /** Longest text rendered at once; beyond this the reader offers to show more. */
 const RENDER_CHUNK = 60_000
+
+function normalizeMatchText(value: string): string {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+}
+
+function scrollToOutlineEntry(
+  root: HTMLElement | null,
+  entry: OutlineEntry,
+  totalLength: number,
+  behavior: ScrollBehavior = 'smooth',
+): boolean {
+  if (!root) return false
+  if (entry.headingIndex !== null) {
+    const headings = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')
+    const target = headings[entry.headingIndex]
+    if (target) {
+      target.scrollIntoView?.({ block: 'start', behavior })
+      return true
+    }
+  } else {
+    const expected = normalizeMatchText(entry.text)
+    if (expected) {
+      const blocks = root.querySelectorAll<HTMLElement>('article p, article li, article h1, article h2, article h3, article h4')
+      for (const el of blocks) {
+        const candidate = normalizeMatchText(el.textContent ?? '')
+        if (candidate === expected || candidate.startsWith(expected)) {
+          el.scrollIntoView?.({ block: 'start', behavior })
+          return true
+        }
+      }
+    }
+  }
+  if (totalLength > 0 && entry.offset >= 0) {
+    const top = (entry.offset / totalLength) * root.scrollHeight
+    if (typeof root.scrollTo === 'function') {
+      root.scrollTo({ top, behavior })
+    } else {
+      root.scrollTop = top
+    }
+    return true
+  }
+  return false
+}
 
 interface ReaderProps {
   material: MaterialItem
@@ -72,8 +115,10 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
   const [studyResult, setStudyResult] = useState<LearningAnalysisResponse | null>(null)
   const [alreadyPlanned, setAlreadyPlanned] = useState(false)
   const [retrying, setRetrying] = useState(false)
-  const [pdfViewMode, setPdfViewMode] = useState<'text' | 'pdf'>('text')
+  const [pdfChoice, setPdfChoice] = useState<{ materialId: number; mode: 'text' | 'pdf' } | null>(null)
   const [limit, setLimit] = useState(RENDER_CHUNK)
+  const [pendingJump, setPendingJump] = useState<{ entry: OutlineEntry; nonce: number } | null>(null)
+  const jumpNonceRef = useRef(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   const quiz = () => {
@@ -94,20 +139,48 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
   const title = displayTitle(material.title)
   const raw = detail.data?.content ?? ''
   // The page title already names the material; skip a first heading that repeats it.
-  const content = useMemo(() => (kind === 'md' ? stripLeadingTitle(raw, material.title) : raw), [kind, raw, material.title])
+  const isMarkdown = kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub'
+  const content = useMemo(() => (isMarkdown ? stripLeadingTitle(raw, material.title) : raw), [isMarkdown, raw, material.title])
   const ready = readinessOf(detail.data ?? material, semanticAvailable)
-  const isMarkdown = kind === 'md'
   const outline = useMemo(() => (isMarkdown ? outlineOf(content) : []), [content, isMarkdown])
   const shown = content.length > limit ? content.slice(0, limit) : content
+  // No extraction is not a failure to read the original (e.g. scanned PDFs).
+  // Scope explicit choices to their source so a new material never inherits them.
+  const pdfViewMode = pdfChoice?.materialId === material.id
+    ? pdfChoice.mode
+    : content.trim() ? 'text' : 'pdf'
+  const setPdfViewMode = (mode: 'text' | 'pdf') => setPdfChoice({ materialId: material.id, mode })
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
   const myProjects = (material.project_ids ?? []).map(id => projectById.get(id)).filter((p): p is ChatProject => Boolean(p))
 
   useEffect(() => {
     setLimit(RENDER_CHUNK)
+    setPendingJump(null)
     setReadingChapterId(null)
     setQuizChapterId(null)
-    scrollRef.current?.scrollTo({ top: 0 })
+    setPdfChoice(null)
+    scrollRef.current?.scrollTo?.({ top: 0 })
   }, [material.id])
+
+  const handleOutlineJump = (entry: OutlineEntry) => {
+    if (content.length > limit && entry.offset >= limit - 180) {
+      setLimit(Math.min(content.length, entry.offset + RENDER_CHUNK))
+      setPendingJump({ entry, nonce: ++jumpNonceRef.current })
+      return
+    }
+    scrollToOutlineEntry(scrollRef.current, entry, content.length, 'smooth')
+  }
+
+  useEffect(() => {
+    if (!pendingJump) return
+    if (content.length > limit && pendingJump.entry.offset >= limit - 180) return
+    const target = pendingJump.entry
+    const frame = requestAnimationFrame(() => {
+      scrollToOutlineEntry(scrollRef.current, target, content.length, 'smooth')
+      setPendingJump(current => (current?.nonce === pendingJump.nonce ? null : current))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pendingJump, limit, content.length])
 
   // URL-bound chapter navigation is stable across reloads, not only on clicks
   // within the outline. Large sources reveal the relevant text chunk first.
@@ -115,14 +188,12 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
     if (!validLinkedChapter || !chapters.data || !content) return
     const chapter = chapters.data.find(item => item.id === linkedChapterId)
     if (!chapter) return
-    const normalized = (value: string) => value.toLocaleLowerCase()
-      .replace(/[^\p{L}\p{N}]/gu, '')
-    const expected = normalized(chapter.title)
-    const index = outline.findIndex(entry => {
-      const heading = normalized(entry.text)
+    const expected = normalizeMatchText(chapter.title)
+    const entry = outline.find(item => {
+      const heading = normalizeMatchText(item.text)
       return expected.length >= 3 && (heading.includes(expected) || expected.includes(heading))
     })
-    const sourcePosition = content.toLocaleLowerCase().indexOf(chapter.title.toLocaleLowerCase())
+    const sourcePosition = entry ? entry.offset : content.toLocaleLowerCase().indexOf(chapter.title.toLocaleLowerCase())
     if (sourcePosition >= limit - 180 && sourcePosition >= 0 && content.length > limit) {
       setLimit(Math.min(content.length, sourcePosition + RENDER_CHUNK))
       return
@@ -130,9 +201,8 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
     const frame = requestAnimationFrame(() => {
       const root = scrollRef.current
       if (!root) return
-      const headings = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')
-      if (index >= 0 && headings[index]) {
-        headings[index].scrollIntoView({ block: 'start' })
+      if (entry) {
+        scrollToOutlineEntry(root, entry, content.length, 'auto')
       } else if (sourcePosition >= 0 && content.length > 0) {
         // Plain text / extracted PDF cannot expose semantic heading DOM IDs.
         root.scrollTop = (sourcePosition / content.length) * root.scrollHeight
@@ -232,7 +302,7 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
             size="sm"
             variant="ghost"
             icon={<FileText />}
-            onClick={() => setPdfViewMode(v => (v === 'pdf' ? 'text' : 'pdf'))}
+            onClick={() => setPdfViewMode(pdfViewMode === 'pdf' ? 'text' : 'pdf')}
           >
             {pdfViewMode === 'pdf' ? '提取文本' : '原件 PDF'}
           </Button>
@@ -277,7 +347,7 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
                   </span>
                 )}
               </div>
-              <h1 className={s.title}>{title}</h1>
+              <h1 className={s.title} title={title}>{title}</h1>
 
               <div className={s.status} data-tone={ready.tone} role="status">
                 <StatusIcon tone={ready.tone} />
@@ -337,9 +407,11 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
             </header>
 
             {kind === 'pdf' && pdfViewMode === 'pdf' ? (
-              <div style={{ height: '72vh', minHeight: 460, border: '1px solid var(--mx-border)', borderRadius: 10, overflow: 'hidden' }}>
+              <div className={s.pdfOriginal}>
                 <PdfCanvasViewer
+                  key={material.id}
                   materialId={material.id}
+                  embedded
                   onFallbackText={() => setPdfViewMode('text')}
                 />
               </div>
@@ -361,10 +433,10 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
                 body={material.content_status === 'failed' ? '上传时没能从文件里读出文字，可能是扫描件或图片。' : '文件里没有找到正文。'}
               />
             ) : (
-              <MaterialText content={shown} markdown={isMarkdown} outlineCount={outline.length} />
+              <MaterialText materialId={material.id} content={shown} markdown={isMarkdown} outlineCount={outline.length} />
             )}
 
-            {content.length > limit && (
+            {!(kind === 'pdf' && pdfViewMode === 'pdf') && content.length > limit && (
               <div className={s.truncated}>
                 <p>
                   还有约 {formatCount(textLength(content.slice(limit)))} 字没有显示。
@@ -376,7 +448,15 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
             )}
           </article>
 
-          {outline.length >= 2 && <Outline items={outline} scrollRoot={scrollRef} chapters={chapters.data} onReadingChapterChange={setReadingChapterId} />}
+          {outline.length >= 2 && (
+            <Outline
+              items={outline}
+              scrollRoot={scrollRef}
+              chapters={chapters.data}
+              onJump={handleOutlineJump}
+              onReadingChapterChange={setReadingChapterId}
+            />
+          )}
         </div>
       </div>
 
@@ -441,7 +521,17 @@ function StatusIcon({ tone }: { tone: string }) {
    Text — markdown gets headings with ids for the outline; everything else
    reads as plain serif text.
    ========================================================================== */
-function MaterialText({ content, markdown, outlineCount }: { content: string; markdown: boolean; outlineCount: number }) {
+function MaterialText({
+  materialId,
+  content,
+  markdown,
+  outlineCount,
+}: {
+  materialId: number
+  content: string
+  markdown: boolean
+  outlineCount: number
+}) {
   const ref = useRef<HTMLDivElement | null>(null)
 
   // Give rendered headings the same ids the outline computes.
@@ -456,7 +546,7 @@ function MaterialText({ content, markdown, outlineCount }: { content: string; ma
   if (!markdown) return <p className={s.plain}>{content}</p>
   return (
     <div ref={ref} className={s.text}>
-      <Prose>{content}</Prose>
+      <Prose resolveImageSrc={src => materialAssetUrl(materialId, src)}>{content}</Prose>
     </div>
   )
 }
@@ -468,15 +558,25 @@ function Outline({
   items,
   scrollRoot,
   chapters,
+  onJump,
   onReadingChapterChange,
 }: {
   items: ReturnType<typeof outlineOf>
   scrollRoot: React.RefObject<HTMLDivElement | null>
   chapters?: MaterialChapter[]
+  onJump: (entry: OutlineEntry) => void
   onReadingChapterChange?: (id: number | null) => void
 }) {
   const [active, setActive] = useState(0)
   const minLevel = Math.min(...items.map(i => i.level))
+  const headingToOutlineIndex = useMemo(() => {
+    const map = new Map<number, number>()
+    items.forEach((item, idx) => {
+      if (item.headingIndex !== null) map.set(item.headingIndex, idx)
+    })
+    return map
+  }, [items])
+
   useEffect(() => {
     const title = items[active]?.text.trim()
     const matches = (chapters ?? []).filter(ch => ch.title.trim() === title)
@@ -488,22 +588,28 @@ function Outline({
     if (!root) return
     const onScroll = () => {
       const hs = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')
-      let current = 0
+      let currentHeading = -1
       const top = root.getBoundingClientRect().top + 80
       hs.forEach((h, i) => {
-        if (h.getBoundingClientRect().top <= top) current = i
+        if (h.getBoundingClientRect().top <= top) currentHeading = i
       })
-      setActive(current)
+      if (currentHeading >= 0) {
+        const mapped = headingToOutlineIndex.get(currentHeading)
+        if (mapped !== undefined) setActive(mapped)
+      } else {
+        setActive(0)
+      }
     }
     root.addEventListener('scroll', onScroll, { passive: true })
     onScroll()
     return () => root.removeEventListener('scroll', onScroll)
-  }, [scrollRoot, items])
+  }, [scrollRoot, items, headingToOutlineIndex])
 
   const jump = (i: number) => {
-    const root = scrollRoot.current
-    const target = root?.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')[i]
-    target?.scrollIntoView({ block: 'start' })
+    const entry = items[i]
+    if (!entry) return
+    setActive(i)
+    onJump(entry)
   }
 
   const withMastery = chapters ?? []

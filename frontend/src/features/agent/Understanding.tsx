@@ -54,16 +54,23 @@ function ProfileItem({ item, onOperate }: { item: AgentPersonalizationItem; onOp
 export function Personalization({
   data,
   runtimeLogs,
+  runtimeLogsLoading = false,
+  runtimeLogsLoaded = true,
   loading,
+  onHistoryToggle,
   onOperate,
 }: {
   data: AgentPersonalization | undefined
   runtimeLogs: AgentProfileControlLog[] | undefined
+  runtimeLogsLoading?: boolean
+  runtimeLogsLoaded?: boolean
   loading: boolean
+  onHistoryToggle?: (open: boolean) => void
   onOperate: (item: AgentPersonalizationItem, op: ProfileOperation) => Promise<void>
 }) {
   const [pending, setPending] = useState<{ item: AgentPersonalizationItem; op: ProfileOperation } | null>(null)
   const stats = data?.feedback_stats
+  const hasLogsData = data?.profile_control_logs !== undefined || runtimeLogs !== undefined
   const logs = data?.profile_control_logs ?? runtimeLogs ?? []
 
   const list = (items: AgentPersonalizationItem[] | undefined, empty: string) =>
@@ -141,12 +148,18 @@ export function Personalization({
             )}
           </details>
 
-          <details className={s.disclosure}>
+          <details className={s.disclosure} onToggle={e => onHistoryToggle?.(e.currentTarget.open)}>
             <summary>
               <ChevronDown aria-hidden />
-              画像修正记录 · {logs.length}
+              {hasLogsData ? <>画像修正记录 · {logs.length}</> : '画像修正记录'}
             </summary>
-            {logs.length === 0 ? (
+            {runtimeLogsLoading ? (
+              <p className={s.meta} role="status" aria-live="polite">
+                正在加载画像修正记录…
+              </p>
+            ) : !hasLogsData && !runtimeLogsLoaded ? (
+              <p className={s.meta}>展开后加载画像修正记录。</p>
+            ) : logs.length === 0 ? (
               <p className={s.meta}>暂无画像修正记录。你标记“不准确 / 不再使用 / 锁定”后会显示在这里。</p>
             ) : (
               <ul className={s.logList}>
@@ -187,6 +200,9 @@ export function Personalization({
 export function MemoryReview({
   candidates,
   coreProfile,
+  open,
+  onToggle,
+  loaded,
   loading,
   busy,
   onRun,
@@ -195,6 +211,9 @@ export function MemoryReview({
 }: {
   candidates: AgentMemoryCandidate[]
   coreProfile: AgentCoreProfile | null | undefined
+  open: boolean
+  onToggle: (open: boolean) => void
+  loaded: boolean
   loading: boolean
   busy: number | 'run' | null
   onRun: () => void
@@ -208,87 +227,105 @@ export function MemoryReview({
     <section className={s.panel} aria-labelledby="agent-memory">
       <div className={s.panelHead}>
         <h2 id="agent-memory" className={s.panelTitle}>
-          长期记忆审核
+          <button
+            type="button"
+            className={s.panelToggle}
+            aria-expanded={open}
+            aria-controls="agent-memory-body"
+            onClick={() => onToggle(!open)}
+          >
+            <ChevronDown aria-hidden className={s.panelChevron} data-open={open ? 'true' : undefined} />
+            长期记忆审核
+          </button>
         </h2>
-        <Badge tone={candidates.length ? 'warning' : 'success'}>待确认 {candidates.length}</Badge>
-        <Button size="sm" variant="ghost" icon={<RefreshCw />} loading={busy === 'run'} onClick={onRun} className={s.pushEnd}>
-          运行学习
-        </Button>
+        {loaded && <Badge tone={candidates.length ? 'warning' : 'success'}>待确认 {candidates.length}</Badge>}
+        {open && (
+          <Button size="sm" variant="ghost" icon={<RefreshCw />} loading={busy === 'run'} onClick={onRun} className={s.pushEnd}>
+            运行学习
+          </Button>
+        )}
       </div>
-      {loading ? (
-        <div className={s.panelBody}>
-          <Skeleton height={96} radius={8} />
-        </div>
+      {!open ? (
+        <p className={s.panelLead}>展开后加载核心画像与待确认的长期记忆。</p>
       ) : (
-        <div className={s.panelBody}>
-          <div className={s.core}>
-            <div>
-              <p className={s.colTitle}>核心画像</p>
-              <p className={s.meta}>{coreProfile ? `更新于 ${formatStamp(coreProfile.updated_at)}` : '暂无核心画像'}</p>
-              <p className={s.meta}>只汇总高置信的长期信号，不包含原始笔记正文或敏感材料。</p>
+        <div id="agent-memory-body">
+          {loading ? (
+            <div className={s.panelBody} role="status" aria-live="polite">
+              <p className={s.meta}>正在加载长期记忆…</p>
+              <Skeleton height={96} radius={8} />
             </div>
-            {lines.length > 0 ? (
-              <div className={s.chips}>
-                {lines.slice(0, 8).map(line => (
-                  <span key={line} className={s.coreLine}>
-                    {line}
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <p className={s.meta}>继续学习、反馈和整理笔记后会生成核心画像。</p>
-            )}
-          </div>
-
-          {candidates.length === 0 ? (
-            <Empty align="start" icon={<Check />} title="没有待确认的记忆" body="低风险的聚合记忆会自动提交；敏感或主观推断会在这里等你确认。" />
           ) : (
-            <ul className={s.rows}>
-              {candidates.map(c => {
-                const evidence = parseEvidence(c.evidence)
-                const isBusy = busy === c.id
-                return (
-                  <li key={c.id} className={s.row}>
-                    <p className={s.rowTitle}>{c.memory_value}</p>
-                    <div className={s.chips}>
-                      <Badge tone="ink">{c.category || 'memory'}</Badge>
-                      {c.memory_type && <Badge variant="outline">{c.memory_type}</Badge>}
-                      <span className={s.meta}>置信度 {percent(c.confidence)}</span>
-                      {c.source_type && (
-                        <span className={s.meta}>
-                          来源 {c.source_type}
-                          {c.source_id ? ` #${c.source_id}` : ''}
-                        </span>
-                      )}
-                      {c.expires_at && <span className={s.meta}>有效期至 {formatStamp(c.expires_at)}</span>}
-                    </div>
-                    {evidence.length > 0 && (
-                      <div className={s.chips}>
-                        {evidence.slice(0, 4).map(e => (
-                          <span key={e} className={s.evidenceChip}>
-                            {e}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <div className={s.rowActions}>
-                      <Button size="sm" variant="primary" icon={<Check />} loading={isBusy} disabled={busy !== null && !isBusy} onClick={() => onConfirm(c, false)}>
-                        确认
-                      </Button>
-                      <Button size="sm" icon={<Lock />} disabled={busy !== null} onClick={() => onConfirm(c, true)}>
-                        确认并锁定
-                      </Button>
-                      <Button size="sm" variant="ghost" icon={<Ban />} disabled={busy !== null} onClick={() => setPending({ c, reason: 'inaccurate' })}>
-                        不准确
-                      </Button>
-                      <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setPending({ c, reason: 'ignored' })}>
-                        忽略
-                      </Button>
-                    </div>
-                  </li>
-                )
-              })}
-            </ul>
+            <div className={s.panelBody}>
+              <div className={s.core}>
+                <div>
+                  <p className={s.colTitle}>核心画像</p>
+                  <p className={s.meta}>{coreProfile ? `更新于 ${formatStamp(coreProfile.updated_at)}` : '暂无核心画像'}</p>
+                  <p className={s.meta}>只汇总高置信的长期信号，不包含原始笔记正文或敏感材料。</p>
+                </div>
+                {lines.length > 0 ? (
+                  <div className={s.chips}>
+                    {lines.slice(0, 8).map(line => (
+                      <span key={line} className={s.coreLine}>
+                        {line}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className={s.meta}>继续学习、反馈和整理笔记后会生成核心画像。</p>
+                )}
+              </div>
+
+              {candidates.length === 0 ? (
+                <Empty align="start" icon={<Check />} title="没有待确认的记忆" body="低风险的聚合记忆会自动提交；敏感或主观推断会在这里等你确认。" />
+              ) : (
+                <ul className={s.rows}>
+                  {candidates.map(c => {
+                    const evidence = parseEvidence(c.evidence)
+                    const isBusy = busy === c.id
+                    return (
+                      <li key={c.id} className={s.row}>
+                        <p className={s.rowTitle}>{c.memory_value}</p>
+                        <div className={s.chips}>
+                          <Badge tone="ink">{c.category || 'memory'}</Badge>
+                          {c.memory_type && <Badge variant="outline">{c.memory_type}</Badge>}
+                          <span className={s.meta}>置信度 {percent(c.confidence)}</span>
+                          {c.source_type && (
+                            <span className={s.meta}>
+                              来源 {c.source_type}
+                              {c.source_id ? ` #${c.source_id}` : ''}
+                            </span>
+                          )}
+                          {c.expires_at && <span className={s.meta}>有效期至 {formatStamp(c.expires_at)}</span>}
+                        </div>
+                        {evidence.length > 0 && (
+                          <div className={s.chips}>
+                            {evidence.slice(0, 4).map(e => (
+                              <span key={e} className={s.evidenceChip}>
+                                {e}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className={s.rowActions}>
+                          <Button size="sm" variant="primary" icon={<Check />} loading={isBusy} disabled={busy !== null && !isBusy} onClick={() => onConfirm(c, false)}>
+                            确认
+                          </Button>
+                          <Button size="sm" icon={<Lock />} disabled={busy !== null} onClick={() => onConfirm(c, true)}>
+                            确认并锁定
+                          </Button>
+                          <Button size="sm" variant="ghost" icon={<Ban />} disabled={busy !== null} onClick={() => setPending({ c, reason: 'inaccurate' })}>
+                            不准确
+                          </Button>
+                          <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setPending({ c, reason: 'ignored' })}>
+                            忽略
+                          </Button>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
           )}
         </div>
       )}

@@ -176,4 +176,15 @@ describe('memoryApi metadata fields', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/memory/expire', expect.objectContaining({ method: 'POST' }))
     expect(result).toEqual({ expired_count: 1, memory_ids: [4] })
   })
+
+  it('propagates server errors from React Query memory readers instead of swallowing them into empty lists', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ detail: '记忆服务不可用' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    })))
+
+    await expect(listMemories()).rejects.toMatchObject({ status: 500, message: '记忆服务不可用' })
+    await expect(listMemoryDeclarations(1)).rejects.toMatchObject({ status: 500, message: '记忆服务不可用' })
+    await expect(listMemoryConflicts()).rejects.toMatchObject({ status: 500, message: '记忆服务不可用' })
+  })
 })

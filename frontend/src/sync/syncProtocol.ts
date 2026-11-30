@@ -1,6 +1,43 @@
 import { db as activeDb, type QueuedOperation, type SyncMeta } from '../db/studyDb'
+import { captureApiSession } from '../services/sessionScope'
 import { deleteLocalGoalChildren } from './enqueueOperation'
 import { epochIso } from '../lib/dates'
+
+export interface SyncCapabilities {
+  protocol_version: number
+  review_attempts?: boolean
+}
+
+let cachedCapabilities: { signal: AbortSignal; promise: Promise<SyncCapabilities> } | null = null
+
+export function clearSyncCapabilitiesCache(): void {
+  cachedCapabilities = null
+}
+
+export async function getSyncCapabilities(
+  fetch: <T = any>(url: string, options?: RequestInit) => Promise<T>,
+  signal: AbortSignal = captureApiSession().signal,
+): Promise<SyncCapabilities> {
+  if (cachedCapabilities && cachedCapabilities.signal === signal && !signal.aborted) {
+    return cachedCapabilities.promise
+  }
+  const request = (async (): Promise<SyncCapabilities> => {
+    try {
+      return await fetch<SyncCapabilities>('/api/sync/capabilities')
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) {
+        return { protocol_version: 0 }
+      }
+      throw error
+    }
+  })()
+  const entry = { signal, promise: request }
+  cachedCapabilities = entry
+  request.catch(() => {
+    if (cachedCapabilities === entry) cachedCapabilities = null
+  })
+  return request
+}
 
 export interface ServerEntity {
   id: number

@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import html
+import logging
 import os
 import tempfile
 import uuid
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 
@@ -18,9 +20,18 @@ from app.auth import get_current_user
 from app.models.user import User
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "bmp"}
 MAX_SIZE = settings.IMAGE_UPLOAD_MAX_MB * 1024 * 1024
+MAX_BATCH_IMAGES = 20
+
+
+@dataclass
+class _BatchUploadState:
+    # The whole batch shares one image allowance, not one allowance per file.
+    total: int = 0
+    created_paths: list[Path] = field(default_factory=list)
 
 
 def _validate_image_extension(file: UploadFile) -> str:
@@ -95,7 +106,13 @@ def _validate_image_path(path: Path) -> None:
         raise HTTPException(status_code=400, detail="文件内容不是可用图片") from exc
 
 
-async def _save_image(file: UploadFile, user_id: int, max_size: int = MAX_SIZE) -> dict:
+async def _save_image(
+    file: UploadFile,
+    user_id: int,
+    max_size: int = MAX_SIZE,
+    *,
+    batch: _BatchUploadState | None = None,
+) -> dict:
     ext = _validate_image_extension(file)
     content_type = (file.content_type or "").lower()
     if content_type and not content_type.startswith("image/"):
@@ -116,6 +133,10 @@ async def _save_image(file: UploadFile, user_id: int, max_size: int = MAX_SIZE) 
                 if not chunk:
                     break
                 total += len(chunk)
+                if batch is not None:
+                    batch.total += len(chunk)
+                    if MAX_SIZE > 0 and batch.total > MAX_SIZE:
+                        raise HTTPException(status_code=400, detail=f"批量图片总大小不能超过 {settings.IMAGE_UPLOAD_MAX_MB} MB")
                 if max_size > 0 and total > max_size:
                     raise HTTPException(status_code=400, detail=f"图片大小不能超过 {settings.IMAGE_UPLOAD_MAX_MB} MB")
                 if len(signature) < 16:
@@ -132,7 +153,11 @@ async def _save_image(file: UploadFile, user_id: int, max_size: int = MAX_SIZE) 
         await asyncio.to_thread(_validate_image_path, temp_path)
         filename = f"{uuid.uuid4().hex}.{ext}"
         dest = dest_dir / filename
-        await asyncio.to_thread(os.replace, temp_path, dest)
+        # Metadata-only rename and bookkeeping must not be separated by an
+        # await: cancellation must not leave an untracked published file.
+        os.replace(temp_path, dest)
+        if batch is not None:
+            batch.created_paths.append(dest)
         temp_path = None
     finally:
         if temp_path is not None:
@@ -180,8 +205,23 @@ async def upload_images_batch(
     current_user: User = Depends(get_current_user),
 ):
     """批量上传图片。"""
+    if not files or len(files) > MAX_BATCH_IMAGES:
+        raise HTTPException(status_code=400, detail=f"每批图片数量必须为 1 到 {MAX_BATCH_IMAGES} 张")
     results = []
     user_id = int(current_user.id)
-    for f in files:
-        results.append(await _save_image(f, user_id))
+    batch = _BatchUploadState()
+    try:
+        for f in files:
+            results.append(await _save_image(f, user_id, batch=batch))
+    except BaseException:
+        # Include cancellation and I/O errors, not just validation failures.
+        # Only paths published by this request are eligible for compensation.
+        for path in batch.created_paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                # Attempt every compensation, and leave a precise operational
+                # trail if the filesystem itself refuses deletion.
+                logger.exception("Failed to compensate image batch file: %s", path)
+        raise
     return results

@@ -1,22 +1,168 @@
-import { memo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { useShell } from '../../app/shell/shellStore'
-import { tr } from '../../i18n'
+import { tr, trf } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
-import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, MessageCircleQuestion, NotebookPen, Pencil, RefreshCw, X } from 'lucide-react'
-import { Badge, BrandMark, Button, IconButton, Textarea, toast } from '../../ui'
+import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, Loader2, MessageCircleQuestion, MoreHorizontal, NotebookPen, Pencil, RefreshCw, X } from 'lucide-react'
+import { BrandMark, Button, IconButton, Textarea, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import type { ChatMessage } from '../../services/chatApi'
 import type { TurnContext } from './useChatController'
 import s from './coach.module.css'
-import { TurnProcess } from './TurnProcess'
+import timelineStyles from './executionTimeline.module.css'
+import { ThinkingStep, TurnProcess } from './TurnProcess'
 import { MemoryChips } from './MemoryChips'
 import { QuestionSetCard, readQuestionSets } from './QuestionSetCard'
 import { ActionDraftCards } from './ActionDraftCards'
 import { PracticeFeedback, type CoachPracticeFeedback } from './PracticeFeedback'
+import type { SelectionTarget } from './SelectionPopover'
 import type { MemoryEvent, ChatActionDraft } from '../../services/chatApi'
+
+export interface CoachSelectionTarget extends SelectionTarget {
+  turnIndex?: number
+}
+
+function closestCoachProseBody(node: Node | null, root: HTMLElement): HTMLElement | null {
+  const el = node instanceof HTMLElement ? node : node?.parentElement ?? null
+  const found = el?.closest<HTMLElement>('[data-coach-prose-body="true"]') ?? null
+  return found && root.contains(found) ? found : null
+}
+
+/**
+ * Single-instance document selection listener scoped to a coach message list container.
+ * Avoids O(N) per-turn global listeners and computes viewport-fixed coordinates for the
+ * portaled SelectionPopover.
+ */
+export function useCoachTurnSelection(
+  containerRef: RefObject<HTMLElement | null>,
+  enabled: boolean,
+): { target: CoachSelectionTarget | null; dismiss: () => void } {
+  const [target, setTarget] = useState<CoachSelectionTarget | null>(null)
+  const dismiss = useCallback(() => setTarget(null), [])
+
+  useEffect(() => {
+    if (!enabled) {
+      setTarget(null)
+      return
+    }
+    let raf = 0
+    const evaluate = () => {
+      const container = containerRef.current
+      if (!container) return
+      const sel = window.getSelection()
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setTarget(null)
+        return
+      }
+      const rawRange = sel.getRangeAt(0)
+      const startBody = closestCoachProseBody(rawRange.startContainer, container)
+      const endBody = closestCoachProseBody(rawRange.endContainer, container)
+      const body = startBody ?? endBody
+      if (!body) {
+        setTarget(null)
+        return
+      }
+      const startIn = body.contains(rawRange.startContainer)
+      const endIn = body.contains(rawRange.endContainer)
+      let targetRange = rawRange
+      if (!startIn || !endIn) {
+        const clamped = rawRange.cloneRange()
+        if (!startIn && body.firstChild) clamped.setStartBefore(body.firstChild)
+        if (!endIn && body.lastChild) clamped.setEndAfter(body.lastChild)
+        targetRange = clamped
+      }
+      const raw = targetRange.toString().replace(/\s+/g, ' ').trim()
+      if (raw.length < 2 || raw.length > 1500) {
+        setTarget(null)
+        return
+      }
+      let rangeRect = targetRange.getBoundingClientRect()
+      if (rangeRect.width === 0 && rangeRect.height === 0) {
+        const rects = targetRange.getClientRects()
+        if (!rects.length) return
+        rangeRect = rects[0]
+      }
+
+      const scroller = container.closest('[class*="scroller"]')
+      const minVisibleTop = scroller ? Math.max(8, scroller.getBoundingClientRect().top + 10) : 64
+      const capsuleHeight = 44
+      const gap = 10
+      const canPlaceAbove = rangeRect.top - minVisibleTop >= capsuleHeight + gap
+      const placement: 'top' | 'bottom' = canPlaceAbove ? 'top' : 'bottom'
+      const top = canPlaceAbove
+        ? rangeRect.top - capsuleHeight - gap
+        : rangeRect.bottom + gap
+      const left = rangeRect.left + rangeRect.width / 2
+      const term = raw.length <= 36 ? raw : `${raw.slice(0, 36)}…`
+      const rawIndex = body.dataset.turnIndex
+      const parsedIndex = rawIndex !== undefined ? Number(rawIndex) : NaN
+      const turnIndex = Number.isInteger(parsedIndex) ? parsedIndex : undefined
+      setTarget({ text: raw, term, top, left, placement, turnIndex })
+    }
+
+    const schedule = (event: Event) => {
+      const node = event.target as HTMLElement | null
+      if (node?.closest?.('[data-side-pick-popover]')) return
+      if (event.type === 'keyup') {
+        const key = (event as KeyboardEvent).key
+        if (key === 'Escape') return
+        if (node && ['INPUT', 'TEXTAREA'].includes(node.tagName)) return
+      }
+      window.cancelAnimationFrame(raf)
+      raf = window.requestAnimationFrame(evaluate)
+    }
+
+    document.addEventListener('mouseup', schedule)
+    document.addEventListener('touchend', schedule)
+    document.addEventListener('keyup', schedule)
+    return () => {
+      window.cancelAnimationFrame(raf)
+      document.removeEventListener('mouseup', schedule)
+      document.removeEventListener('touchend', schedule)
+      document.removeEventListener('keyup', schedule)
+    }
+  }, [containerRef, enabled])
+
+  return { target, dismiss }
+}
 
 function imageSrc(img: string) {
   return img.startsWith('data:') ? img : `data:image/png;base64,${img}`
+}
+
+interface UserSegment {
+  kind: 'quote' | 'text'
+  text: string
+}
+
+/** Parse leading `> ` Markdown quote blocks paired with user follow-up comments. */
+function parseUserSegments(content: string): UserSegment[] | null {
+  if (!content.includes('> ')) return null
+  const lines = content.split('\n')
+  const segments: UserSegment[] = []
+  let hasQuote = false
+  let i = 0
+  while (i < lines.length) {
+    if (lines[i].startsWith('> ') || lines[i] === '>') {
+      hasQuote = true
+      const quoted: string[] = []
+      while (i < lines.length && (lines[i].startsWith('> ') || lines[i] === '>')) {
+        quoted.push(lines[i].startsWith('> ') ? lines[i].slice(2) : '')
+        i += 1
+      }
+      const text = quoted.join('\n').trim()
+      if (text) segments.push({ kind: 'quote', text })
+      while (i < lines.length && lines[i].trim() === '') i += 1
+    } else {
+      const plain: string[] = []
+      while (i < lines.length && !lines[i].startsWith('> ') && lines[i] !== '>') {
+        plain.push(lines[i])
+        i += 1
+      }
+      const text = plain.join('\n').trim()
+      if (text) segments.push({ kind: 'text', text })
+    }
+  }
+  return hasQuote && segments.length > 0 ? segments : null
 }
 
 export const UserTurn = memo(function UserTurn({
@@ -30,6 +176,7 @@ export const UserTurn = memo(function UserTurn({
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(message.content)
+  const segments = useMemo(() => parseUserSegments(message.content), [message.content])
   const submit = () => {
     const next = draft.trim()
     setEditing(false)
@@ -76,7 +223,23 @@ export const UserTurn = memo(function UserTurn({
             ))}
           </div>
         )}
-        {message.content}
+        {segments ? (
+          <div className={s.userSegments}>
+            {segments.map((seg, idx) =>
+              seg.kind === 'quote' ? (
+                <blockquote key={idx} className={s.userQuoteBlock}>
+                  {seg.text}
+                </blockquote>
+              ) : (
+                <p key={idx} className={s.userCommentBlock}>
+                  {seg.text}
+                </p>
+              ),
+            )}
+          </div>
+        ) : (
+          message.content
+        )}
         {onEdit && !disabled && (
           <span className={s.userTools}>
             <IconButton
@@ -102,12 +265,15 @@ export const CoachTurn = memo(function CoachTurn({
   status,
   runId,
   conversationId,
+  turnIndex,
   last,
   context,
   memoryEvents,
   practiceFeedback,
   drafts,
   failure,
+  failureProvider,
+  failureModel,
   onRegenerate,
   onBranch,
   onQuote,
@@ -123,8 +289,11 @@ export const CoachTurn = memo(function CoachTurn({
   streaming?: boolean
   status?: ChatMessage['status']
   failure?: string
+  failureProvider?: string
+  failureModel?: string
   runId?: string
   conversationId?: number | null
+  turnIndex?: number
   last?: boolean
   context?: TurnContext
   memoryEvents?: MemoryEvent[]
@@ -133,6 +302,8 @@ export const CoachTurn = memo(function CoachTurn({
   onRegenerate?: () => void
   onBranch?: () => void
   onQuote?: () => void
+  onComment?: (term: string, sourceExcerpt: string) => void
+  onAddToNote?: (selectedText: string) => void
   onSideAsk?: (term: string, sourceExcerpt: string) => void
   onOpenMaterial?: (materialId: number, page?: number) => void
   onImportRoadmap?: () => void
@@ -142,30 +313,32 @@ export const CoachTurn = memo(function CoachTurn({
   questionSets?: { userId: number; messageId: number; blocks: unknown; onAppend: (text: string, source: string) => boolean }
 }) {
   const [copied, setCopied] = useState(false)
-  const [pickedTerm, setPickedTerm] = useState('')
-  const proseWrapRef = useRef<HTMLDivElement | null>(null)
-
-  const handleProseMouseUp = () => {
-    if (!onSideAsk || streaming || !proseWrapRef.current) return
-    const sel = window.getSelection()
-    if (!sel || sel.isCollapsed) return
-    if (!sel.anchorNode || !proseWrapRef.current.contains(sel.anchorNode)) return
-    const picked = sel.toString().replace(/\s+/g, ' ').trim()
-    if (picked.length >= 2 && picked.length <= 80) {
-      setPickedTerm(picked)
-    }
-  }
   const draftPreviewPath = content.match(/\/roadmap\?goal_id=\d+&draft=\d+/)?.[0] ?? null
   const needsAI = status === 'needs_ai'
   const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
   const incomplete = !streaming && !needsAI && (status === 'interrupted' || status === 'streaming')
+  const timeline = context?.timeline?.length ? context.timeline : null
+  const hasInterleavedTimeline = Boolean(timeline && timeline.some(item => item.type === 'tools' || item.type === 'thinking'))
+  const lastToolsIdx = timeline ? timeline.map(item => item.type).lastIndexOf('tools') : -1
+  const lastTimelineItem = timeline ? timeline[timeline.length - 1] : null
+  const waitingAfterTools = Boolean(
+    streaming
+    && lastTimelineItem?.type === 'tools'
+    && lastTimelineItem.steps.length > 0
+    && lastTimelineItem.steps.every(step => step.status && !['running', 'started'].includes(step.status)),
+  )
+  const hasLegacyProcess = Boolean(
+    !hasInterleavedTimeline
+    && context
+    && ((context.process?.length ?? 0) > 0 || !!context.stopReason || !!context.execution?.needsConfirmation
+      || (!!streaming && context.execution?.phase === 'tool_execution')),
+  )
   return (
     <div className={s.turnCoach} data-last={last || undefined}>
       <span className={s.seal} aria-hidden>
         <BrandMark size={15} />
       </span>
       <div className={s.coachBody}>
-        <Badge>AI</Badge>
         {needsAI ? (
           <div role="alert" style={{ display: 'grid', gap: 8, padding: 12 }}>
             <strong>需要先连接 AI</strong>
@@ -178,57 +351,113 @@ export const CoachTurn = memo(function CoachTurn({
               block={block} userId={questionSets.userId} conversationId={conversationId}
               messageId={questionSets.messageId} onAppend={questionSets.onAppend} />
           ))
-        ) : content ? (
-          <div ref={proseWrapRef} onMouseUp={handleProseMouseUp}>
-            <Prose streaming={streaming}>{content}</Prose>
-            {pickedTerm && onSideAsk && !streaming && (
-              <div className={s.sidePickBar} role="region" aria-label={tr('划词临时追问')}>
-                <span className={s.sidePickText}>{pickedTerm}</span>
-                <button
-                  type="button"
-                  className={s.sidePickBtn}
-                  onClick={() => {
-                    onSideAsk(pickedTerm, content.slice(0, 900))
-                    setPickedTerm('')
-                  }}
-                >
-                  <MessageCircleQuestion size={13} aria-hidden />
-                  <span>{tr('临时小窗追问')}</span>
-                </button>
-                <button
-                  type="button"
-                  className={s.sidePickDismiss}
-                  aria-label={tr('取消划词')}
-                  onClick={() => setPickedTerm('')}
-                >
-                  <X size={12} aria-hidden />
-                </button>
-              </div>
-            )}
+        ) : hasInterleavedTimeline && timeline ? (
+          <div className={s.proseWrap}>
+            <div data-coach-prose-body={!streaming ? 'true' : undefined} data-turn-index={turnIndex}>
+              {timeline.map((item, idx) => {
+                const prev = idx > 0 ? timeline[idx - 1] : null
+                if (item.type === 'thinking') {
+                  return (
+                    <ThinkingStep
+                      key={item.id}
+                      text={item.text}
+                      active={!!streaming && item.status === 'running'}
+                    />
+                  )
+                }
+                if (item.type === 'tools') {
+                  const isLastTools = idx === lastToolsIdx
+                  return (
+                    <TurnProcess
+                      key={item.id}
+                      compact
+                      steps={item.steps}
+                      stopReason={isLastTools ? context?.stopReason : undefined}
+                      active={!!streaming}
+                      execution={isLastTools ? context?.execution : undefined}
+                      status={status}
+                      runId={isLastTools ? runId : undefined}
+                      conversationId={isLastTools ? conversationId : undefined}
+                      onResumed={isLastTools ? onResumed : undefined}
+                    />
+                  )
+                }
+                return (
+                  <div key={item.id}>
+                    {prev && (prev.type === 'tools' || prev.type === 'thinking') && (
+                      <div className={timelineStyles.segmentDivider} aria-hidden />
+                    )}
+                    <Prose streaming={!!streaming && idx === timeline.length - 1}>{item.text}</Prose>
+                  </div>
+                )
+              })}
+              {waitingAfterTools && (
+                <span className={s.thinking} role="status">
+                  <Loader2 size={14} className={s.spinIcon} aria-hidden />
+                  正在整理回复…
+                </span>
+              )}
+            </div>
           </div>
-        ) : incomplete ? <p>这次回复未能生成正文。</p> : (
-          <span className={s.thinking} role="status">
-            <span className={s.thinkingDots} aria-hidden>
-              <i />
-              <i />
-              <i />
-            </span>
-            正在查阅你的学习记录…
-          </span>
+        ) : (
+          <>
+            {hasLegacyProcess && context && (
+              <TurnProcess
+                steps={context.process || []}
+                stopReason={context.stopReason}
+                active={!!streaming}
+                execution={context.execution}
+                status={status}
+                runId={runId}
+                conversationId={conversationId}
+                onResumed={onResumed}
+              />
+            )}
+            {content ? (
+              <div className={s.proseWrap}>
+                <div data-coach-prose-body={!streaming ? 'true' : undefined} data-turn-index={turnIndex}>
+                  <Prose streaming={streaming}>{content}</Prose>
+                </div>
+              </div>
+            ) : incomplete ? <p>这次回复未能生成正文。</p> : !hasLegacyProcess ? (
+              <span className={s.thinking} role="status">
+                <Loader2 size={14} className={s.spinIcon} aria-hidden />
+                正在思考…
+              </span>
+            ) : null}
+          </>
         )}
         {incomplete && failure && (
           <div className={s.failure}>
             <p role="alert">{failure}</p>
             <div className={s.failureActions}>
-              <Button size="sm" variant="soft" onClick={() => useShell.getState().openSettings('ai')}>{tr('检查模型设置')}</Button>
+              <Button size="sm" variant="soft" onClick={() => useShell.getState().openAISettings({
+                providerName: failureProvider ?? null,
+                model: failureModel ?? null,
+                scenario: 'chat_main',
+                title: tr('教练对话'),
+              })}>{tr('检查模型设置')}</Button>
               {onRegenerate && <Button size="sm" variant="ghost" onClick={onRegenerate}>{tr('重新尝试')}</Button>}
             </div>
           </div>
         )}
         {incomplete && (!failure || content) && <p className={s.incomplete} role="status">未完成的回复 · 已保留收到的内容，可以重新生成。</p>}
-        {context && <TurnProcess steps={context.process || []} stopReason={context.stopReason}
-          active={!!streaming} execution={context.execution} status={status}
-          runId={runId} conversationId={conversationId} onResumed={onResumed} />}
+        {streaming && !!(context?.pendingSteers?.length || context?.appliedSteers?.length) && (
+          <div className={s.steerNotices} role="status" aria-live="polite">
+            {context?.pendingSteers?.map((msg, idx) => (
+              <div key={`pending-${idx}`} className={s.steerNotice} data-state="pending">
+                <span>已插队纠偏，等待当前步骤完成：</span>
+                <strong>{msg}</strong>
+              </div>
+            ))}
+            {context?.appliedSteers?.map((msg, idx) => (
+              <div key={`applied-${idx}`} className={s.steerNotice} data-state="applied">
+                <span>已实时接入纠偏：</span>
+                <strong>{msg}</strong>
+              </div>
+            ))}
+          </div>
+        )}
         {context && !streaming && <Consulted context={context} content={content} onOpenMaterial={onOpenMaterial} />}
         {!streaming && !!practiceFeedback?.length && <PracticeFeedback records={practiceFeedback} />}
         {!streaming && !!memoryEvents?.length && <MemoryChips events={memoryEvents} />}
@@ -306,6 +535,8 @@ function extractCitedPages(content: string): number[] {
   return pages
 }
 
+const CONSULTED_PREVIEW_LIMIT = 3
+
 function Consulted({
   context,
   content,
@@ -316,57 +547,96 @@ function Consulted({
   onOpenMaterial?: (materialId: number, page?: number) => void
 }) {
   const navigate = useNavigate()
-  const total = context.memories.length + context.notes.length + context.web.length + context.materials.length
-  if (total === 0 && !context.notice) return null
+  const [expanded, setExpanded] = useState(false)
   const replyPages = content ? extractCitedPages(content) : []
-  return (
-    <div className={s.consulted}>
-      <span className={s.consultedLabel}>参考了</span>
-      {context.materials.map(m => {
-        const mergedPages = Array.from(new Set([...(m.pages ?? []), ...(context.materials.length === 1 ? replyPages : [])])).slice(0, 5)
-        return (
-          <span key={`m${m.id}`} className={s.srcGroup}>
+
+  const items: Array<{ key: string; node: ReactNode }> = []
+  for (const m of context.materials) {
+    const mergedPages = Array.from(new Set([...(m.pages ?? []), ...(context.materials.length === 1 ? replyPages : [])])).slice(0, 5)
+    items.push({
+      key: `m${m.id}`,
+      node: (
+        <span key={`m${m.id}`} className={s.srcGroup}>
+          <button
+            type="button"
+            className={s.srcChip}
+            onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, mergedPages[0]) : navigate(`/materials?id=${m.id}`))}
+            title={m.title}
+          >
+            <Library aria-hidden />
+            <span>{m.title}</span>
+          </button>
+          {mergedPages.map(page => (
             <button
+              key={`m${m.id}-p${page}`}
               type="button"
-              className={s.srcChip}
-              onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, mergedPages[0]) : navigate(`/materials?id=${m.id}`))}
-              title={m.title}
+              className={s.pageChip}
+              title={tr('打开右侧精读定位到该页')}
+              onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, page) : navigate(`/?material_id=${m.id}&reader=1`))}
             >
-              <Library aria-hidden />
-              <span>{m.title}</span>
+              P.{page}
             </button>
-            {mergedPages.map(page => (
-              <button
-                key={`m${m.id}-p${page}`}
-                type="button"
-                className={s.pageChip}
-                title={tr('打开右侧精读定位到该页')}
-                onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, page) : navigate(`/?material_id=${m.id}&reader=1`))}
-              >
-                P.{page}
-              </button>
-            ))}
-          </span>
-        )
-      })}
-      {context.notes.slice(0, 4).map(n => (
+          ))}
+        </span>
+      ),
+    })
+  }
+  for (const n of context.notes.slice(0, 4)) {
+    items.push({
+      key: `n${n.id}`,
+      node: (
         <button key={`n${n.id}`} type="button" className={s.srcChip} onClick={() => navigate('/notes')} title={n.excerpt}>
           <FileText aria-hidden />
           <span>{n.title}</span>
         </button>
-      ))}
-      {context.memories.slice(0, 3).map(m => (
+      ),
+    })
+  }
+  for (const m of context.memories.slice(0, 3)) {
+    items.push({
+      key: `r${m.id}`,
+      node: (
         <button key={`r${m.id}`} type="button" className={s.srcChip} data-kind="memory" onClick={() => navigate('/memory')} title={m.value}>
           <Brain aria-hidden />
           <span>{m.value}</span>
         </button>
-      ))}
-      {context.web.slice(0, 4).map(w => (
+      ),
+    })
+  }
+  for (const w of context.web.slice(0, 4)) {
+    items.push({
+      key: `w:${w.url}`,
+      node: (
         <a key={w.url} className={s.srcChip} href={w.url} target="_blank" rel="noreferrer noopener" title={w.snippet || w.title}>
           <Globe aria-hidden />
           <span>{w.source_domain || w.title}</span>
         </a>
-      ))}
+      ),
+    })
+  }
+
+  if (items.length === 0 && !context.notice) return null
+
+  const hasOverflow = items.length > CONSULTED_PREVIEW_LIMIT
+  const visibleItems = expanded || !hasOverflow ? items : items.slice(0, CONSULTED_PREVIEW_LIMIT)
+  const hiddenCount = items.length - CONSULTED_PREVIEW_LIMIT
+
+  return (
+    <div className={s.consulted}>
+      <span className={s.consultedLabel}>参考了</span>
+      {visibleItems.map(item => item.node)}
+      {hasOverflow && (
+        <button
+          type="button"
+          className={s.srcMoreBtn}
+          aria-expanded={expanded}
+          aria-label={expanded ? tr('收起部分参考') : trf('展开其余 {0} 项参考', [hiddenCount])}
+          title={expanded ? tr('收起部分参考') : trf('展开其余 {0} 项参考', [hiddenCount])}
+          onClick={() => setExpanded(v => !v)}
+        >
+          {expanded ? <span>{tr('收起')}</span> : <MoreHorizontal aria-hidden />}
+        </button>
+      )}
       {context.notice && <span>{context.notice}</span>}
     </div>
   )

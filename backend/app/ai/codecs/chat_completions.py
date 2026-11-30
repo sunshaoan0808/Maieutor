@@ -6,6 +6,8 @@ from app.ai.protocols import CHAT_COMPLETIONS
 from app.ai.model_profile import ModelProfile, compute_budget
 from app.ai.request_params import request_parameters
 from .base import AssistantTurn, NormalizedEvent, ToolCallAssembler, same_wire, tool_choice_value
+from .messages import multimodal_messages
+from app.utils.async_cleanup import close_stream
 
 
 class ChatCompletionsCodec:
@@ -19,7 +21,7 @@ class ChatCompletionsCodec:
         budget = compute_budget(profile, input_tokens=input_tokens, tool_tokens=tool_tokens)
         if budget.output_limit <= 0:
             raise ValueError('No output tokens fit in the model context')
-        body = {'model': model, 'messages': messages, 'stream': True,
+        body = {'model': model, 'messages': multimodal_messages(messages, profile, self.protocol), 'stream': True,
                 **request_parameters(self.protocol, model, temperature, budget.output_limit, base_url=base_url)}
         if tools:
             body['tools'] = tools
@@ -70,7 +72,10 @@ class ChatCompletionsCodec:
         """Normalize actual OpenAI SDK Chat Completions streaming chunks."""
         assembler = ToolCallAssembler()
         stream = await client.chat.completions.create(**body)
-        async for chunk in stream:
-            data = chunk.model_dump(exclude_none=True) if hasattr(chunk, 'model_dump') else chunk
-            for event in assembler.accept(self.parse_event(data)):
-                yield event
+        try:
+            async for chunk in stream:
+                data = chunk.model_dump(exclude_none=True) if hasattr(chunk, 'model_dump') else chunk
+                for event in assembler.accept(self.parse_event(data)):
+                    yield event
+        finally:
+            await close_stream(stream)

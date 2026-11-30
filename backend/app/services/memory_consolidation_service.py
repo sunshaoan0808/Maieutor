@@ -2,7 +2,7 @@
 import json
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.config import settings
 from app.models.agent import AgentJob
@@ -15,6 +15,7 @@ from app.services.experience_service import fingerprint, public_experience, refr
 from app.services.hypothesis_service import PROMPT_VERSION
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import utc_now_db
+from app.services.agent_job_recovery_service import STALE_STREAM_SECONDS, active_streaming_message
 
 
 def discovery_window(live):
@@ -46,10 +47,13 @@ async def is_idle(db, user_id, *, now=None):
                                                    StudySession.ended_at.is_(None)).limit(1)):
         return False
     if await db.scalar(select(ChatTurn.id).where(ChatTurn.user_id == user_id,
+        or_(ChatTurn.status != 'streaming',
+            ChatTurn.updated_at >= now - timedelta(seconds=STALE_STREAM_SECONDS)),
         ChatTurn.status.notin_(['completed', 'interrupted', 'failed', 'cancelled'])).limit(1)):
         return False
     if await db.scalar(select(ChatMessage.id).join(ChatConversation).where(
-        ChatConversation.user_id == user_id, ChatMessage.status == 'streaming').limit(1)):
+        ChatConversation.user_id == user_id,
+        active_streaming_message(now - timedelta(seconds=STALE_STREAM_SECONDS))).limit(1)):
         return False
     cutoff = now - timedelta(seconds=settings.MEMORY_CONSOLIDATION_IDLE_SECONDS)
     for model, column in ((ChatConversation, ChatConversation.updated_at),

@@ -301,13 +301,14 @@ it('writes tasks only after explicit plan confirmation and separately opts into 
   expect(onTasksChanged).toHaveBeenCalledTimes(1)
 })
 
-it('renders the budget modal with separate accessible date, minute, note and action rows', async () => {
+it('renders budget settings as an inline sub-view without a nested dialog and supports returning', async () => {
   await render()
   await click('设置学习时间')
-  const dialog = document.body.querySelector('[role="dialog"]')
-  expect(dialog).toBeTruthy()
-  const override = dialog!.querySelector('section[aria-label="临时覆盖某一天"]')!
-  const manual = dialog!.querySelector('section[aria-label="补记没有开计时器的实际学习时间"]')!
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+  const subview = document.body.querySelector('section[aria-label="学习时间与临时覆盖"]')
+  expect(subview).toBeTruthy()
+  const override = subview!.querySelector('section[aria-label="临时覆盖某一天"]')!
+  const manual = subview!.querySelector('section[aria-label="补记没有开计时器的实际学习时间"]')!
   expect(override).toBeTruthy()
   expect(manual).toBeTruthy()
   expect(override.querySelectorAll('input[type="date"]')).toHaveLength(1)
@@ -318,10 +319,52 @@ it('renders the budget modal with separate accessible date, minute, note and act
   expect(override.querySelector('label')?.textContent).toContain('日期')
   expect(manual.querySelectorAll('label')).toHaveLength(3)
   expect(override.querySelectorAll('span')).toBeTruthy()
-  expect(dialog!.textContent).toContain('覆盖当天')
-  expect(dialog!.textContent).toContain('补记实际时间')
+  expect(subview!.textContent).toContain('覆盖当天')
+  expect(subview!.textContent).toContain('补记实际时间')
   expect(api.setOverride).not.toHaveBeenCalled()
   expect(api.addManual).not.toHaveBeenCalled()
+
+  await click('返回执行节奏')
+  expect(document.body.querySelector('section[aria-label="自适应执行计划"]')).toBeTruthy()
+  expect(document.body.querySelector('section[aria-label="学习时间与临时覆盖"]')).toBeNull()
+})
+
+it('ignores stale refresh responses when switching goals mid-flight', async () => {
+  let resolveGoal7Avail!: (v: LearningAvailability) => void
+  let resolveGoal7Plan!: (v: AdaptivePlan) => void
+  api.getAvailability.mockImplementation((goalId: number) => {
+    if (goalId === 7) return new Promise<LearningAvailability>(resolve => { resolveGoal7Avail = resolve })
+    return Promise.resolve({ ...availability(), goal_id: 8, default_minutes: 90 })
+  })
+  api.getPlan.mockImplementation((goalId: number) => {
+    if (goalId === 7) return new Promise<AdaptivePlan>(resolve => { resolveGoal7Plan = resolve })
+    const p8 = plan(45)
+    p8.goal = { id: 8, title: '目标 B', deadline: null }
+    p8.next_action = { ...p8.next_action!, title: '目标 B 的任务' }
+    p8.today.budget_minutes = 90
+    return Promise.resolve(p8)
+  })
+
+  await render(roadmap(true))
+  const goal8Roadmap: LearningRoadmap = {
+    ...roadmap(true),
+    goal: { id: 8, title: '目标 B' },
+    active_version: { ...roadmap(true).active_version!, id: 4 },
+  }
+  await render(goal8Roadmap)
+  expect(host.textContent).toContain('目标 B 的任务')
+
+  // Stale goal 7 resolves late: must not overwrite goal 8
+  await act(async () => {
+    resolveGoal7Avail(availability())
+    const p7 = plan(15)
+    p7.next_action = { ...p7.next_action!, title: '过期的目标 A 任务' }
+    resolveGoal7Plan(p7)
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(host.textContent).toContain('目标 B 的任务')
+  expect(host.textContent).not.toContain('过期的目标 A 任务')
 })
 
 it('explains the missed-day task carryover before users confirm date changes', async () => {

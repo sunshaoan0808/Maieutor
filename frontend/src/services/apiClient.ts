@@ -34,7 +34,20 @@ export class ApiRequestError extends Error {
   }
 }
 
-function parseErrorBody(errorText: string): { message?: string; code?: string; detail?: unknown } {
+const HTML_ERROR_BODY = /^\s*<(?:!doctype|html|head|body|title|h1|center|div|p)\b/i
+
+function summarizeHtmlError(errorText: string, status?: number): string {
+  const title = errorText.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim()
+  const code = status ?? Number(title?.match(/\b(50[0-9]|4\d{2})\b/)?.[1] || 0)
+  if (code === 502) return '网关响应异常，请稍后重试'
+  if (code === 503) return '服务暂时不可用，请稍后重试'
+  if (code === 504) return '服务响应超时，请稍后重试'
+  if (code >= 500) return '服务器暂时不可用，请稍后重试'
+  if (title) return title.slice(0, 120)
+  return status ? `HTTP ${status}` : '请求失败，请稍后重试'
+}
+
+function parseErrorBody(errorText: string, status?: number): { message?: string; code?: string; detail?: unknown } {
   if (!errorText) return {}
 
   try {
@@ -58,6 +71,9 @@ function parseErrorBody(errorText: string): { message?: string; code?: string; d
     }
     return { detail: parsed }
   } catch {
+    if (HTML_ERROR_BODY.test(errorText)) {
+      return { message: summarizeHtmlError(errorText, status) }
+    }
     return { message: errorText }
   }
 }
@@ -190,13 +206,14 @@ export async function apiFetch<T = any>(
     path => window.location.pathname === path
   )
   const errorText = res.ok ? '' : await res.text()
-  const parsed = parseErrorBody(errorText)
+  const parsed = parseErrorBody(errorText, res.status)
   session.assertActive()
   // A first-time guest (or a deliberate /me probe) has never had a known
   // authenticated identity in this tab. Use AuthGate's client-side navigate;
   // never flash 'session expired' or cause a full-page reload.
   if (res.status === 401 && authRedirect && session.userId !== null && !publicRoute
     && !(providerErrors && isProviderUnauthorized(parsed.detail))) {
+    invalidateApiSession()
     if (!_redirecting) {
       _redirecting = true
       clearToken()

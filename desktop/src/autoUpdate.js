@@ -152,8 +152,9 @@ function shouldAutoCheckForUpdates(enabled, lastCheckedAt, intervalMinutes, now 
   return now - lastCheckedAt >= intervalMs
 }
 
-function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall = () => {} }) {
-  const { autoUpdater } = require('electron-updater')
+function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall = () => {}, onInstallError = () => {}, updater }) {
+  const autoUpdater = updater || require('electron-updater').autoUpdater
+  let installPromise = null
   let state = {
     ...buildInitialUpdateState(),
     currentVersion: app.getVersion(),
@@ -163,6 +164,32 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
     state = reduceUpdateState(state, { type, payload })
     onStateChange(state)
     return state
+  }
+
+  function install() {
+    if (installPromise) return installPromise
+    installPromise = Promise.resolve().then(async () => {
+      let stopped = false
+      try {
+        const result = await beforeInstall()
+        if (result === false || result?.ok === false) throw new Error('本地服务未能停止，已中止更新安装')
+        stopped = true
+        await autoUpdater.quitAndInstall(false, true)
+        return { ok: true }
+      } catch (error) {
+        const message = stopped
+          ? '更新未能启动，本地服务已停止，请退出后重新打开应用'
+          : '本地服务未能停止，已中止更新安装'
+        emit('error', { message, error: String(error) })
+        if (stopped) {
+          try { await onInstallError({ message, error }) } catch (promptError) {
+            console.error('[desktop] failed to display update error', promptError)
+          }
+        }
+        return { ok: false, error: String(error) }
+      }
+    })
+    return installPromise
   }
 
   autoUpdater.autoDownload = false
@@ -185,11 +212,12 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
   autoUpdater.on('download-progress', (progress) =>
     emit('download-progress', progress || {}),
   )
-  autoUpdater.on('update-downloaded', (info) =>
+  autoUpdater.on('update-downloaded', (info) => {
     emit('update-downloaded', {
       version: info?.version || null,
-    }),
-  )
+    })
+    void install()
+  })
   autoUpdater.on('error', (error) =>
     emit('error', summarizeUpdateError(error)),
   )
@@ -205,15 +233,11 @@ function createAutoUpdateManager({ app, onStateChange = () => {}, beforeInstall 
     },
     async downloadUpdate() {
       await autoUpdater.downloadUpdate()
-      if (state.phase === 'downloaded') {
-        await beforeInstall()
-        autoUpdater.quitAndInstall(false, true)
-      }
+      if (installPromise) await installPromise
       return state
     },
-    async quitAndInstall() {
-      autoUpdater.quitAndInstall(false, true)
-    },
+    install,
+    quitAndInstall: install,
   }
 }
 

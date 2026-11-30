@@ -1,0 +1,251 @@
+"""Isolated lifecycle regressions: no live providers or application database."""
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.ai.codecs import ChatCompletionsCodec
+from app.ai.codecs.base import NormalizedEvent
+from app.ai.model_profile import resolve_profile
+from app.ai.turn_runtime import run_turn
+from app.services.chat_stream_pump import TurnTimelineRecorder, pump_durable_chunks
+from app.services.tool_registry import COACH_READ_TOOLS
+from app.utils.async_cleanup import cancel_and_drain, close_stream
+
+
+def pump(stream, *, save=None, collected=None, timeline=None):
+    return pump_durable_chunks(
+        stream, body=None, user_id=1, request_hash="test",
+        collected_reply=collected if collected is not None else [],
+        timeline_recorder=timeline if timeline is not None else TurnTimelineRecorder(),
+        save_progress_fn=save or AsyncMock(), flush_interval=0, flush_max_chars=1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_disconnect_cancels_pending_anext_and_runs_stream_finally():
+    entered, closed = asyncio.Event(), asyncio.Event()
+    advancing = []
+
+    async def source():
+        try:
+            advancing.append(asyncio.current_task())
+            entered.set()
+            await asyncio.Event().wait()
+            yield "never"
+        finally:
+            closed.set()
+
+    iterator = pump(source())
+    consumer = asyncio.create_task(anext(iterator))
+    await entered.wait()
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+    assert closed.is_set()
+    assert all(task.done() for task in advancing)
+
+
+@pytest.mark.asyncio
+async def test_generator_close_closes_suspended_upstream():
+    closed = asyncio.Event()
+
+    async def source():
+        try:
+            yield "one"
+            yield "two"
+        finally:
+            closed.set()
+
+    iterator = pump(source())
+    assert await anext(iterator) == "one"
+    await iterator.aclose()
+    assert closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_tool_separator_identical_in_sse_checkpoint_and_timeline():
+    async def source():
+        yield "before"
+        yield {"type": "tool_call_started", "call_id": "call"}
+        yield {"type": "tool_call_finished", "call_id": "call"}
+        yield "after"
+
+    collected, checkpoints = [], []
+    timeline = TurnTimelineRecorder()
+
+    async def save(**kwargs):
+        checkpoints.append(kwargs["content"])
+
+    events = [event async for event in pump(
+        source(), save=save, collected=collected, timeline=timeline)]
+    text = "".join(event for event in events if isinstance(event, str))
+    assert text == checkpoints[-1] == "".join(collected) == "before\n\nafter"
+    assert "".join(item["text"] for item in timeline.items if item["type"] == "text") == text
+    assert [item["type"] for item in timeline.items] == ["text", "tools", "text"]
+
+
+@pytest.mark.asyncio
+async def test_cleanup_error_preserves_persistence_exception():
+    original = ValueError("checkpoint failed")
+
+    class Source:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return "text"
+
+        async def aclose(self):
+            raise RuntimeError("close failed")
+
+    iterator = pump(Source(), save=AsyncMock(side_effect=original))
+    with pytest.raises(ValueError) as raised:
+        await anext(iterator)
+    assert raised.value is original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_mode", ["cancel", "close"])
+async def test_tool_batch_and_deduplicated_reads_are_joined(exit_mode):
+    active = set()
+    entered, finalized = asyncio.Event(), asyncio.Event()
+
+    async def transport(provider, codec, body):
+        for call_id, query in [("a", "same"), ("b", "same"), ("c", "different")]:
+            yield NormalizedEvent("ToolCallDone", {
+                "id": call_id, "name": "search_notes", "arguments": {"query": query}})
+
+    async def execute(name, args):
+        active.add(asyncio.current_task())
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            active.remove(asyncio.current_task())
+            finalized.set()
+
+    provider = SimpleNamespace(
+        codec=ChatCompletionsCodec(), model="fake",
+        model_profile=resolve_profile("", "fake"))
+    iterator = run_turn(
+        provider=provider, messages=[{"role": "user", "content": "test"}],
+        system_prompt="", user_id=1, execute=execute,
+        enabled_tools={"search_notes": COACH_READ_TOOLS["search_notes"]},
+        heartbeat_interval=0.01, stream_transport=transport)
+    # All started events precede task creation.
+    for _ in range(3):
+        assert (await anext(iterator))["type"] == "tool_call_started"
+    before = asyncio.all_tasks()
+    pending = asyncio.create_task(anext(iterator))
+    await entered.wait()
+    if exit_mode == "cancel":
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    else:
+        assert (await pending)["type"] == "heartbeat"
+        await iterator.aclose()
+    assert finalized.is_set()
+    assert not active
+    assert not (asyncio.all_tasks() - before - {asyncio.current_task()})
+
+
+@pytest.mark.asyncio
+async def test_turn_closes_transport_when_closed_during_text_yield():
+    closed = asyncio.Event()
+
+    async def transport(*args):
+        try:
+            yield NormalizedEvent("TextDelta", {"text": "text"})
+        finally:
+            closed.set()
+
+    iterator = run_turn(
+        provider=SimpleNamespace(codec=ChatCompletionsCodec(), model="fake",
+                                 model_profile=resolve_profile("", "fake")),
+        messages=[], system_prompt="", user_id=1, execute=AsyncMock(),
+        enabled_tools={}, stream_transport=transport)
+    assert await anext(iterator) == "text"
+    await iterator.aclose()
+    assert closed.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["done", "close", "error", "cancel"])
+async def test_chat_codec_closes_sdk_stream(mode):
+    entered = asyncio.Event()
+
+    class SDKStream:
+        close = AsyncMock()
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if mode == "error":
+                raise ValueError("provider failed")
+            if mode == "cancel":
+                entered.set()
+                await asyncio.Event().wait()
+            if mode == "done":
+                raise StopAsyncIteration
+            return {"choices": [{"delta": {"content": "text"}}]}
+
+    sdk_stream = SDKStream()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+        create=AsyncMock(return_value=sdk_stream))))
+    iterator = ChatCompletionsCodec().stream(client, {})
+    if mode == "done":
+        assert [event async for event in iterator] == []
+    elif mode == "error":
+        with pytest.raises(ValueError, match="provider failed"):
+            await anext(iterator)
+    elif mode == "close":
+        await anext(iterator)
+        await iterator.aclose()
+    else:
+        task = asyncio.create_task(anext(iterator))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    sdk_stream.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_timeout_does_not_close_running_iterator():
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def resistant():
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+
+    task = asyncio.create_task(resistant())
+    await entered.wait()
+    try:
+        assert not await cancel_and_drain([task], timeout=0.01)
+        assert not task.done()
+    finally:
+        release.set()
+        await task
+
+
+@pytest.mark.asyncio
+async def test_external_cancellation_during_close_is_not_swallowed():
+    entered = asyncio.Event()
+
+    class Stream:
+        async def aclose(self):
+            entered.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(close_stream(Stream()))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

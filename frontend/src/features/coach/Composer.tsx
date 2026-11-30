@@ -1,7 +1,23 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, AtSign, Check, ChevronDown, Cpu, ImagePlus, Square, X } from 'lucide-react'
+import {
+  ArrowUp,
+  AtSign,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CornerDownRight,
+  Globe,
+  ImagePlus,
+  ListPlus,
+  MessageSquareQuote,
+  Pencil,
+  Play,
+  Square,
+  X,
+} from 'lucide-react'
 import { IconButton, Popover, PopoverClose, toast } from '../../ui'
+import { tr } from '../../i18n'
 import { getAllProviders, AI_PROVIDERS_UPDATED_EVENT } from '../../services/aiSettingsApi'
 import { getChatSkills } from '../../services/chatSkillsApi'
 import { getProviderModels, getSelectableChatProviders, parseChatModelOverride } from './chatModelOptions'
@@ -23,6 +39,7 @@ const CHAT_SKILLS = [
 ] as const
 
 const MODEL_KEY = 'chat_model_override'
+const WEB_SEARCH_KEY = 'coach_turn_web_search'
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 // Formats every supported model provider accepts; the server checks the bytes too.
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
@@ -34,6 +51,18 @@ export interface ComposerSubmit {
   model?: string
   webSearch: boolean
   skillId?: string
+}
+
+export interface ComposerQueueItem {
+  id: string
+  text: string
+  images?: string[]
+}
+
+export interface ComposerReplyQuote {
+  id: string
+  excerpt: string
+  comment: string
 }
 
 export interface ComposerHandle {
@@ -49,15 +78,62 @@ export const Composer = forwardRef<
     streaming: boolean
     onSubmit: (v: ComposerSubmit) => Promise<boolean> | boolean
     onStop: () => void
+    queue?: ComposerQueueItem[]
+    queuePaused?: boolean
+    onEnqueue?: (v: ComposerSubmit) => boolean
+    onSteer?: (v: ComposerSubmit) => Promise<boolean> | boolean
+    onSteerQueued?: (id: string) => void
+    onPromoteQueued?: (id: string) => void
+    onRemoveQueued?: (id: string) => void
+    onResumeQueue?: () => void
+    onClearQueue?: () => void
+    quotes?: ComposerReplyQuote[]
+    focusQuote?: { id: string; nonce: number } | null
+    onUpdateQuoteComment?: (id: string, comment: string) => void
+    onRemoveQuote?: (id: string) => void
+    onClearQuotes?: () => void
     context?: { label: string; onRemove: () => void; removeLabel?: string } | null
     placeholder?: string
     onImportRoadmap?: (text: string) => void
     conversationId?: number | null
     userId?: number
     compact?: boolean
+    onDraftChange?: (hasText: boolean) => void
   }
->(function Composer({ busy, streaming, onSubmit, onStop, context, placeholder, onImportRoadmap, conversationId, userId, compact }, ref) {
+>(function Composer(
+  {
+    busy,
+    streaming,
+    onSubmit,
+    onStop,
+    queue = [],
+    queuePaused = false,
+    onEnqueue,
+    onSteer,
+    onSteerQueued,
+    onPromoteQueued,
+    onRemoveQueued,
+    onResumeQueue,
+    onClearQueue,
+    quotes = [],
+    focusQuote = null,
+    onUpdateQuoteComment,
+    onRemoveQuote,
+    onClearQuotes,
+    context,
+    placeholder,
+    onImportRoadmap,
+    conversationId,
+    userId,
+    compact,
+    onDraftChange,
+  },
+  ref,
+) {
   const [text, setText] = useState('')
+  useEffect(() => {
+    onDraftChange?.(text.trim().length > 0)
+  }, [text, onDraftChange])
   const [activeSkillId, setActiveSkillId] = useState<string | null>(null)
   const lastConversationId = useRef(conversationId)
   const requestEpoch = useRef(0)
@@ -82,7 +158,18 @@ export const Composer = forwardRef<
   const pickerOpen = matches.length > 0 && !pickerClosed
   const highlighted = Math.min(activeIndex, matches.length - 1)
   const [model, setModel] = useState(() => localStorage.getItem(MODEL_KEY) || '__route__')
+  const [webSearch, setWebSearch] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(WEB_SEARCH_KEY)
+      if (saved === '0') return false
+      if (saved === '1') return true
+    } catch {
+      // Ignore storage access errors.
+    }
+    return true
+  })
   const areaRef = useRef<HTMLTextAreaElement | null>(null)
+  const quoteInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map())
   const fileRef = useRef<HTMLInputElement | null>(null)
   const openSettings = useShell(st => st.openSettings)
   const providers = useQuery({ queryKey: qk.providers, queryFn: getAllProviders, staleTime: 60_000 })
@@ -90,7 +177,7 @@ export const Composer = forwardRef<
   useLayoutEffect(() => {
     const previous = lastConversationId.current
     lastConversationId.current = conversationId
-    if (previous === conversationId || (previous == null && pending.current && conversationId != null)) return
+    if (previous === conversationId || (previous == null && (pending.current || busy) && conversationId != null)) return
     requestEpoch.current += 1
     pending.current = false
     appended.current.clear()
@@ -100,11 +187,23 @@ export const Composer = forwardRef<
     setActiveSkillId(null)
     setActiveIndex(0)
     setPickerClosed(false)
-  }, [conversationId])
+  }, [busy, conversationId])
 
   useEffect(() => {
     if (compact) areaRef.current?.focus()
   }, [compact])
+
+  useEffect(() => {
+    if (!focusQuote) return
+    const id = window.requestAnimationFrame(() => {
+      const el = quoteInputRefs.current.get(focusQuote.id)
+      if (!el) return
+      el.focus()
+      el.scrollIntoView?.({ block: 'nearest' })
+      el.setSelectionRange(el.value.length, el.value.length)
+    })
+    return () => window.cancelAnimationFrame(id)
+  }, [focusQuote])
 
   useImperativeHandle(ref, () => ({
     fill: v => {
@@ -189,28 +288,75 @@ export const Composer = forwardRef<
     areaRef.current?.focus()
   }
 
-  const submit = async () => {
-    if (busy || pending.current) return
+  const hasDraft = Boolean(text.trim() || activeSkillId || quotes.length > 0)
+  const canQueueOrSteer = streaming && Boolean(onEnqueue || onSteer)
+
+  const clearDraft = (sentText: string, sentImages: string[]) => {
+    setText(current => (current === sentText ? '' : current))
+    setImages(current => (current === sentImages ? [] : current.filter(image => !sentImages.includes(image))))
+    appended.current.clear()
+    lastAppend.current = null
+  }
+
+  const buildPayload = () => {
+    const value = text.trim()
+    if (!value && !activeSkillId && quotes.length === 0) return null
+    const explicit = availableSkills.find(skill => value === skill.command || value.startsWith(skill.command + ' '))
+    const skillId = explicit?.id || activeSkillId
+    const cleaned = explicit ? value.slice(explicit.command.length).trim() : value
+    const outgoing = cleaned || (skillId ? (skillId === 'roadmap' ? '我想规划一条学习路线，请先了解我的目标和基础。' : '请帮我开始规划。') : '')
+    return {
+      explicit,
+      sentText: text,
+      sentImages: images,
+      payload: { text: outgoing, images, providerName, model: modelName, webSearch, skillId: skillId ?? undefined } as ComposerSubmit,
+    }
+  }
+
+  const submit = async (mode: 'send' | 'queue' | 'steer' = 'send') => {
     if (pickerOpen) {
       selectSkill(matches[highlighted].id)
       return
     }
-    const value = text.trim()
-    if (!value && !activeSkillId) return
-    const explicit = availableSkills.find(skill => value === skill.command || value.startsWith(skill.command + ' '))
-    const skillId = explicit?.id || activeSkillId
-    const cleaned = explicit ? value.slice(explicit.command.length).trim() : value
-    const outgoing = cleaned || (skillId === 'roadmap' ? '我想规划一条学习路线，请先了解我的目标和基础。' : '请帮我开始规划。')
+    const built = buildPayload()
+    if (!built) return
+
+    if (mode === 'queue') {
+      if (!onEnqueue) return
+      const ok = onEnqueue(built.payload)
+      if (ok) {
+        if (built.explicit) setActiveSkillId(built.explicit.id)
+        clearDraft(built.sentText, built.sentImages)
+      }
+      return
+    }
+
+    if (mode === 'steer') {
+      if (!onSteer || pending.current) return
+      const epoch = requestEpoch.current
+      pending.current = true
+      try {
+        const ok = await onSteer(built.payload)
+        if (ok && epoch === requestEpoch.current) {
+          if (built.explicit) setActiveSkillId(built.explicit.id)
+          clearDraft(built.sentText, built.sentImages)
+        }
+      } catch {
+        toast.error('插队发送失败，请重试')
+      } finally {
+        if (epoch === requestEpoch.current) pending.current = false
+      }
+      return
+    }
+
+    if (busy || pending.current) return
     const epoch = requestEpoch.current
     pending.current = true
     try {
-      const ok = await onSubmit({ text: outgoing, images, providerName, model: modelName, webSearch: true, skillId: skillId ?? undefined })
+      const ok = await onSubmit(built.payload)
       if (ok && epoch === requestEpoch.current) {
-        if (explicit) setActiveSkillId(explicit.id)
-        setText(current => current === text ? '' : current)
-        setImages(current => current === images ? [] : current.filter(image => !images.includes(image)))
-        appended.current.clear()
-        lastAppend.current = null
+        if (built.explicit) setActiveSkillId(built.explicit.id)
+        clearDraft(built.sentText, built.sentImages)
       }
     } catch {
       toast.error('发送失败，请重试')
@@ -219,8 +365,108 @@ export const Composer = forwardRef<
     }
   }
 
+  const editQueuedItem = (item: ComposerQueueItem) => {
+    setText(item.text)
+    if (item.images?.length) setImages(item.images)
+    onRemoveQueued?.(item.id)
+    requestAnimationFrame(() => {
+      areaRef.current?.focus()
+      areaRef.current?.setSelectionRange(item.text.length, item.text.length)
+    })
+  }
+
+  const effectivePlaceholder = canQueueOrSteer
+    ? (compact ? '继续输入：Enter 排队，Ctrl+Enter 插队…' : '继续输入：Enter 加入队列，Ctrl+Enter 立即插队纠偏…')
+    : quotes.length > 1
+      ? '补充整体总结或统一提问（选填，按 Enter 直接发送）…'
+      : quotes.length === 1
+        ? '也可以在这里补充整体问题（选填）…'
+        : (placeholder ?? '问教练，或让它帮你记笔记、排计划…')
+
   return (
     <div className={s.dock} data-compact={compact || undefined}>
+      {queue.length > 0 && (
+        <div className={s.queueTray} role="region" aria-label="待发送队列">
+          <div className={s.queueHead}>
+            <span className={s.queueHeadLabel}>
+              <ListPlus aria-hidden />
+              <span>待发送队列 · {queue.length}</span>
+              {queuePaused && <span className={s.queuePausedTag}>已暂停</span>}
+            </span>
+            <div className={s.queueHeadActions}>
+              {queuePaused && !streaming && onResumeQueue && (
+                <button type="button" className={s.queueResumeBtn} onClick={onResumeQueue}>
+                  <Play aria-hidden />
+                  <span>继续发送</span>
+                </button>
+              )}
+              {onClearQueue && (
+                <button type="button" className={s.queueClearBtn} onClick={onClearQueue}>
+                  清空
+                </button>
+              )}
+            </div>
+          </div>
+          <ol className={s.queueList}>
+            {queue.map((item, idx) => (
+              <li key={item.id} className={s.queueItem}>
+                <span className={s.queueIndex} aria-hidden>{idx + 1}</span>
+                <span className={s.queueText} title={item.text}>
+                  {item.text}
+                </span>
+                {item.images && item.images.length > 0 && (
+                  <span className={s.queueImgBadge}>{item.images.length} 图</span>
+                )}
+                <span className={s.queueItemActions}>
+                  {onSteerQueued && (
+                    <button
+                      type="button"
+                      className={`${s.queueActionBtn} ${s.queueSteerAction}`}
+                      title={streaming ? '立即插队发送' : '立即发送'}
+                      aria-label={(streaming ? '立即插队发送：' : '立即发送：') + item.text}
+                      onClick={() => onSteerQueued(item.id)}
+                    >
+                      <CornerDownRight aria-hidden />
+                      <span>{streaming ? '插队' : '发送'}</span>
+                    </button>
+                  )}
+                  {idx > 0 && onPromoteQueued && (
+                    <button
+                      type="button"
+                      className={s.queueActionBtn}
+                      title="移到队首"
+                      aria-label={'移到队首：' + item.text}
+                      onClick={() => onPromoteQueued(item.id)}
+                    >
+                      <ArrowUp aria-hidden />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={s.queueActionBtn}
+                    title="放回输入框编辑"
+                    aria-label={'编辑排队消息：' + item.text}
+                    onClick={() => editQueuedItem(item)}
+                  >
+                    <Pencil aria-hidden />
+                  </button>
+                  {onRemoveQueued && (
+                    <button
+                      type="button"
+                      className={s.queueActionBtn}
+                      title="移出队列"
+                      aria-label={'移出队列：' + item.text}
+                      onClick={() => onRemoveQueued(item.id)}
+                    >
+                      <X aria-hidden />
+                    </button>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
       {pickerOpen && <div id={id + '-skills'} className={s.skillPicker} role="group" aria-label="选择聊天 Skill">
         {matches.map((skill, index) => <button
           type="button"
@@ -255,6 +501,89 @@ export const Composer = forwardRef<
           addFiles(e.dataTransfer.files)
         }}
       >
+        {quotes.length > 0 && (
+          <div className={s.quoteStack} role="region" aria-label="引用回复">
+            {quotes.length > 1 && (
+              <div className={s.quoteStackHead}>
+                <span className={s.quoteStackTitle}>
+                  <MessageSquareQuote aria-hidden="true" />
+                  <span>已引用 {quotes.length} 段 · 可逐段补充说明</span>
+                </span>
+                {onClearQuotes && (
+                  <button type="button" className={s.quoteClearAllBtn} onClick={onClearQuotes}>
+                    全部清除
+                  </button>
+                )}
+              </div>
+            )}
+            <div className={s.quoteCards}>
+              {quotes.map((item, idx) => (
+                <div key={item.id} className={s.quoteCard} data-multi={quotes.length > 1 || undefined}>
+                  <div className={s.quoteCardHead}>
+                    {quotes.length > 1 ? (
+                      <span className={s.quoteCardNum} aria-hidden="true">
+                        {idx + 1}
+                      </span>
+                    ) : (
+                      <MessageSquareQuote className={s.quoteCardIcon} aria-hidden="true" />
+                    )}
+                    <p className={s.quoteCardExcerpt} title={item.excerpt}>
+                      {item.excerpt}
+                    </p>
+                    {onRemoveQuote && (
+                      <button
+                        type="button"
+                        className={s.replyQuoteDismiss}
+                        aria-label={`移除引用 ${idx + 1}`}
+                        onClick={() => onRemoveQuote(item.id)}
+                      >
+                        <X aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  {onUpdateQuoteComment && (
+                    <textarea
+                      ref={node => {
+                        if (node) quoteInputRefs.current.set(item.id, node)
+                        else quoteInputRefs.current.delete(item.id)
+                      }}
+                      rows={1}
+                      className={s.quoteCardInput}
+                      aria-label={`针对引用 ${idx + 1} 的补充说明`}
+                      placeholder="针对这段补充说明（选填）…"
+                      value={item.comment}
+                      onChange={e => {
+                        onUpdateQuoteComment(item.id, e.target.value)
+                        e.target.style.height = 'auto'
+                        if (e.target.value) {
+                          e.target.style.height = `${Math.min(e.target.scrollHeight, 96)}px`
+                        }
+                      }}
+                      onKeyDown={e => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                          e.stopPropagation()
+                          return
+                        }
+                        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                          if (streaming && onSteer) {
+                            e.preventDefault()
+                            void submit('steer')
+                          }
+                          return
+                        }
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault()
+                          if (streaming && onEnqueue) void submit('queue')
+                          else void submit('send')
+                        }
+                      }}
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {(context || images.length > 0) && (
           <div className={s.ctxRow}>
             {context && (
@@ -284,7 +613,7 @@ export const Composer = forwardRef<
           rows={1}
           value={text}
           aria-label="问教练"
-          placeholder={placeholder ?? '问教练，或让它帮你记笔记、排计划…'}
+          placeholder={effectivePlaceholder}
           onChange={e => {
             setText(e.target.value)
             setActiveIndex(0)
@@ -316,9 +645,20 @@ export const Composer = forwardRef<
               else setActiveIndex((highlighted + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length)
               return
             }
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+              if (streaming && onSteer && hasDraft) {
+                e.preventDefault()
+                void submit('steer')
+              }
+              return
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
-              void submit()
+              if (streaming && onEnqueue) {
+                void submit('queue')
+              } else {
+                void submit('send')
+              }
             }
           }}
         />
@@ -337,23 +677,47 @@ export const Composer = forwardRef<
           <IconButton label="添加图片" size="sm" onClick={() => fileRef.current?.click()}>
             <ImagePlus />
           </IconButton>
+          <button
+            type="button"
+            className={s.pill}
+            aria-pressed={webSearch}
+            aria-label={webSearch ? tr('关闭本轮联网搜索') : tr('开启本轮联网搜索')}
+            title={webSearch ? tr('本轮允许联网搜索（点击切换为仅查本地资料）') : tr('本轮仅查本地资料（点击开启联网搜索）')}
+            onClick={() => {
+              setWebSearch(prev => {
+                const next = !prev
+                try { localStorage.setItem(WEB_SEARCH_KEY, next ? '1' : '0') } catch { /* ignore */ }
+                return next
+              })
+            }}
+          >
+            <Globe size={13} aria-hidden="true" />
+            <span>{webSearch ? tr('联网') : tr('仅本地')}</span>
+          </button>
           <span className={s.barSpacer} />
           <Popover
             align="end"
-            side="top"
-            width={260}
+            side={compact ? 'top' : 'bottom'}
+            sideOffset={10}
+            width={310}
+            className={s.editorialModelPopover}
             trigger={
               <button type="button" className={s.pill} aria-label={`聊天模型：${modelLabel}`}>
-                <Cpu aria-hidden />
                 <span>{modelLabel}</span>
                 <ChevronDown aria-hidden />
               </button>
             }
           >
-            <div className={s.modelList} role="radiogroup" aria-label="聊天模型">
+            <div className={s.editorialModelHead}>
+              <span>模型</span>
+              <PopoverClose asChild>
+                <button type="button" className={s.editorialModelManage} onClick={() => openSettings('ai')}>模型中心<ChevronRight aria-hidden /></button>
+              </PopoverClose>
+            </div>
+            <div className={`${s.modelList} ${s.editorialModelList}`} role="radiogroup" aria-label="聊天模型">
               <PopoverClose asChild>
                 <button type="button" role="radio" aria-checked={model === '__route__'} className={s.modelItem} onClick={() => setModel('__route__')}>
-                  自动选择（按场景路由）
+                  <span className={s.editorialModelText}><span>自动选择模型</span><small>按学习场景智能路由</small></span>
                   {model === '__route__' && <Check aria-hidden />}
                 </button>
               </PopoverClose>
@@ -365,7 +729,7 @@ export const Composer = forwardRef<
                     return (
                       <PopoverClose asChild key={v}>
                         <button type="button" role="radio" aria-checked={model === v} className={s.modelItem} onClick={() => setModel(v)}>
-                          {m}
+                          <span className={s.editorialModelText}><span>{m}</span><small>{g.label}</small></span>
                           {model === v && <Check aria-hidden />}
                         </button>
                       </PopoverClose>
@@ -386,11 +750,37 @@ export const Composer = forwardRef<
             </div>
           </Popover>
           {streaming ? (
-            <button type="button" className={s.send} data-stop onClick={onStop} aria-label="停止生成">
-              <Square />
-            </button>
+            <div className={s.busyControls}>
+              {hasDraft && onSteer && (
+                <button
+                  type="button"
+                  className={s.composerSteerBtn}
+                  title="立即插队纠偏（Ctrl+Enter）"
+                  aria-label="插队发送"
+                  onClick={() => void submit('steer')}
+                >
+                  <CornerDownRight aria-hidden />
+                  <span>插队</span>
+                </button>
+              )}
+              {hasDraft && onEnqueue && (
+                <button
+                  type="button"
+                  className={s.composerQueueBtn}
+                  title="加入发送队列（Enter）"
+                  aria-label="加入发送队列"
+                  onClick={() => void submit('queue')}
+                >
+                  <ListPlus aria-hidden />
+                  <span>排队</span>
+                </button>
+              )}
+              <button type="button" className={s.send} data-stop="true" onClick={onStop} aria-label="停止生成">
+                <Square />
+              </button>
+            </div>
           ) : (
-            <button type="button" className={s.send} disabled={(!text.trim() && !activeSkillId) || busy} onClick={() => void submit()} aria-label="发送">
+            <button type="button" className={s.send} disabled={!hasDraft || busy} onClick={() => void submit('send')} aria-label="发送">
               <ArrowUp />
             </button>
           )}

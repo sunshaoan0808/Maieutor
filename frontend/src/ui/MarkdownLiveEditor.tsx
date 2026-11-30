@@ -1,11 +1,23 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import ToastUIEditor from '@toast-ui/editor'
 import { toEditorMarkdown, fromEditorMarkdown, taskMarkerRule, taskMarkerDOM } from '../lib/editorTaskMarkers'
+import { toast } from './toast'
 import '@toast-ui/editor/dist/toastui-editor.css'
 import './MarkdownLiveEditor.css'
-import 'highlight.js/styles/github-dark.css'
 import 'katex/dist/katex.min.css'
 import './markdownEditor.css'
+
+const UPLOAD_PLACEHOLDER_BASE = '![上传中…](uploading)'
+
+function buildPlaceholderRegex(placeholder: string): RegExp {
+  const pattern = Array.from(placeholder)
+    .map(ch => {
+      const escaped = ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return /^[!\[\]()\-_#*`~]$/.test(ch) ? `\\\\?${escaped}` : escaped
+    })
+    .join('')
+  return new RegExp(pattern)
+}
 
 type ImageHookCallback = (url: string, text?: string) => void
 
@@ -66,7 +78,11 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
   ) {
     const mountRef = useRef<HTMLDivElement | null>(null)
     const editorRef = useRef<ToastEditorInstance | null>(null)
+    const unmountedRef = useRef(false)
+    const uploadSeqRef = useRef(0)
     const syncingRef = useRef(false)
+    const lastPropValueRef = useRef(value || '')
+    const lastNormalizedRef = useRef('')
     const onChangeRef = useRef(onChange)
     const onUploadImageRef = useRef(onUploadImage)
 
@@ -79,6 +95,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     }, [onUploadImage])
 
     useEffect(() => {
+      unmountedRef.current = false
       if (!mountRef.current || editorRef.current) return
 
       const options = {
@@ -103,6 +120,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       }
 
       const editor = new ToastUIEditor(options as any) as ToastEditorInstance
+      lastPropValueRef.current = value || ''
+      lastNormalizedRef.current = fromEditorMarkdown(editor.getMarkdown())
       const tryConvertTaskShortcut = () => {
         const [from, to] = editor.getSelection()
         if (from !== to) return false
@@ -124,19 +143,32 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       }
 
       editor.on('change', () => {
-        if (syncingRef.current) return
+        if (syncingRef.current || unmountedRef.current || editorRef.current !== editor) return
         if (tryConvertTaskShortcut()) return
-        onChangeRef.current(fromEditorMarkdown(editor.getMarkdown()))
+        const nextMd = fromEditorMarkdown(editor.getMarkdown())
+        if (nextMd === lastNormalizedRef.current) return
+        lastNormalizedRef.current = nextMd
+        lastPropValueRef.current = nextMd
+        onChangeRef.current(nextMd)
       })
+      let keyupTimer: number | null = null
       editor.on('keyup', (_editorType: string, ev: KeyboardEvent) => {
         if (![']', ' ', 'Enter'].includes(ev.key)) return
-        window.setTimeout(() => {
+        if (keyupTimer !== null) window.clearTimeout(keyupTimer)
+        keyupTimer = window.setTimeout(() => {
+          keyupTimer = null
+          if (unmountedRef.current || editorRef.current !== editor) return
           tryConvertTaskShortcut()
         }, 0)
       })
 
       editorRef.current = editor
       return () => {
+        unmountedRef.current = true
+        if (keyupTimer !== null) {
+          window.clearTimeout(keyupTimer)
+          keyupTimer = null
+        }
         editor.destroy()
         editorRef.current = null
       }
@@ -148,6 +180,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
 
       editor.removeHook('addImageBlobHook')
       editor.addHook('addImageBlobHook', (blob: Blob | File, callback: ImageHookCallback) => {
+        if (unmountedRef.current || editorRef.current !== editor) return
         const source = blob instanceof File
           ? blob
           : new File([blob], `image-${Date.now()}.png`, { type: blob.type || 'image/png' })
@@ -155,6 +188,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         if (!onUploadImageRef.current) {
           const reader = new FileReader()
           reader.onload = () => {
+            if (unmountedRef.current || editorRef.current !== editor) return
             if (typeof reader.result === 'string') {
               callback(reader.result, source.name || 'image')
             }
@@ -163,20 +197,66 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
           return
         }
 
+        const currentBeforeInsert = fromEditorMarkdown(editor.getMarkdown())
+        const placeholderText = buildPlaceholderRegex(UPLOAD_PLACEHOLDER_BASE).test(currentBeforeInsert)
+          ? `![上传中…](uploading-${++uploadSeqRef.current})`
+          : UPLOAD_PLACEHOLDER_BASE
+        const placeholderRe = buildPlaceholderRegex(placeholderText)
+
+        syncingRef.current = true
+        try {
+          editor.insertText(placeholderText)
+          lastNormalizedRef.current = fromEditorMarkdown(editor.getMarkdown())
+        } finally {
+          syncingRef.current = false
+        }
+
+        const applyEditorMarkdown = (nextMd: string, notifyIfUnchanged = false) => {
+          if (unmountedRef.current || editorRef.current !== editor) return
+          syncingRef.current = true
+          try {
+            editor.setMarkdown(toEditorMarkdown(nextMd), false)
+            const normalized = fromEditorMarkdown(editor.getMarkdown())
+            const changed = normalized !== lastPropValueRef.current
+            lastNormalizedRef.current = normalized
+            lastPropValueRef.current = normalized
+            if (changed || notifyIfUnchanged) {
+              onChangeRef.current(normalized)
+            }
+          } finally {
+            syncingRef.current = false
+          }
+        }
+
+        const revertPlaceholder = () => {
+          if (unmountedRef.current || editorRef.current !== editor) return
+          const currentMd = fromEditorMarkdown(editor.getMarkdown())
+          const restoredMd = currentMd.replace(placeholderRe, '')
+          applyEditorMarkdown(restoredMd, false)
+        }
+
         void (async () => {
           try {
             const result = await onUploadImageRef.current?.(source)
-            if (!result) return
-            if (result.url) {
-              callback(result.url, result.alt || source.name || 'image')
+            if (unmountedRef.current || editorRef.current !== editor) return
+            if (!result || (!result.markdown && !result.url)) {
+              revertPlaceholder()
+              toast.error('图片上传失败')
               return
             }
-            if (result.markdown && editorRef.current) {
-              const text = result.markdown.endsWith('\n') ? result.markdown : `${result.markdown}\n`
-              editorRef.current.insertText(text)
-            }
+            const alt = (result.alt || source.name || 'image').replace(/[\[\]]/g, '')
+            const imageMarkdown = result.markdown?.trim() || `![${alt}](${result.url})`
+            const currentMd = fromEditorMarkdown(editor.getMarkdown())
+            const nextMd = placeholderRe.test(currentMd)
+              ? currentMd.replace(placeholderRe, () => imageMarkdown)
+              : currentMd
+                ? `${currentMd}\n${imageMarkdown}`
+                : imageMarkdown
+            applyEditorMarkdown(nextMd, true)
           } catch {
-            // Parent is responsible for reporting upload errors.
+            if (unmountedRef.current || editorRef.current !== editor) return
+            revertPlaceholder()
+            toast.error('图片上传失败')
           }
         })()
       })
@@ -185,10 +265,13 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     useEffect(() => {
       const editor = editorRef.current
       if (!editor) return
-      if (fromEditorMarkdown(editor.getMarkdown()) === value) return
+      const nextVal = value || ''
+      if (nextVal === lastPropValueRef.current || fromEditorMarkdown(editor.getMarkdown()) === nextVal) return
       syncingRef.current = true
       // Keep the cursor (and the page scroll) where it is when syncing from outside.
-      editor.setMarkdown(toEditorMarkdown(value || ''), false)
+      editor.setMarkdown(toEditorMarkdown(nextVal), false)
+      lastPropValueRef.current = nextVal
+      lastNormalizedRef.current = fromEditorMarkdown(editor.getMarkdown())
       syncingRef.current = false
     }, [value])
 

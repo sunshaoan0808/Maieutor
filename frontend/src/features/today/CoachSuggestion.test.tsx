@@ -39,6 +39,36 @@ describe('Today proactive coach suggestion', () => {
     expect(todayCoachSuggestion([nudge({ created_at: tomorrow.toISOString() })], today, NOW)).toBeNull()
   })
 
+  it('excludes silent_prep nudges so today stays focused on L3/L4', () => {
+    const silentByChannel = nudge({ id: 'cn_silent_1', channel: 'silent_prep' })
+    const silentByMode = nudge({
+      id: 'cn_silent_2',
+      explainability: { delivery_mode: 'silent_prep', proactive: { window_key: 'midday' } },
+    })
+    const active = nudge({ id: 'cn_real' })
+    expect(todayCoachSuggestion([silentByChannel, silentByMode], today, NOW)).toBeNull()
+    expect(todayCoachSuggestion([silentByChannel, silentByMode, active], today, NOW)?.id).toBe('cn_real')
+  })
+
+  it('preserves full Chinese starter_prompt over truncated route column', async () => {
+    const { coachNudgeRoute } = await import('../../app/coachRoutes')
+    const longStarter = '我想接着聊聊：为什么 InnoDB 二级索引只存主键而不是整行数据？结合我上周卡住的 B+ 树节点分裂帮我完整理一遍。'
+    const resolved = coachNudgeRoute(nudge({
+      route: '/?ask=%E6%88%91%E6%83%B3%E6%8E%A5%E7%9D%80',
+      suggested_action: {
+        type: 'open_coach_prompt',
+        starter_prompt: longStarter,
+        context: 'InnoDB 二级索引',
+        route: '/?ask=%E6%88%91%E6%83%B3%E6%8E%A5%E7%9D%80',
+      },
+    }))
+    expect(resolved).not.toBeNull()
+    const parsed = new URL(resolved!, 'http://localhost')
+    expect(parsed.pathname).toBe('/')
+    expect(parsed.searchParams.get('ask')).toBe(longStarter)
+    expect(parsed.searchParams.get('context')).toBe('InnoDB 二级索引')
+  })
+
   it('fails closed on invalid server timestamps', () => {
     expect(todayCoachSuggestion([nudge({ created_at: 'not-a-date' })], today, NOW)).toBeNull()
     expect(todayCoachSuggestion([nudge({ expires_at: 'not-a-date' })], today, NOW)).toBeNull()

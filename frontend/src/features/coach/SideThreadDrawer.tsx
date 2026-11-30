@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Check, Layers, MessageCircleQuestion, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowUp, Check, Layers, MessageCircleQuestion, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { tr } from '../../i18n'
 import {
   askSideThread,
@@ -23,6 +23,8 @@ interface SideThreadDrawerProps {
   onDeleted: (threadId: number) => void
   onClose: () => void
   onAnkiCreated?: () => void
+  embedded?: boolean
+  onCreateQuick?: (term: string) => Promise<void>
 }
 
 const QUICK_PROMPTS = [
@@ -40,8 +42,13 @@ export function SideThreadDrawer({
   onDeleted,
   onClose,
   onAnkiCreated,
+  embedded = false,
+  onCreateQuick,
 }: SideThreadDrawerProps) {
   const [question, setQuestion] = useState('')
+  const [newTerm, setNewTerm] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [creatingNew, setCreatingNew] = useState(false)
   const [preferFast, setPreferFast] = useState(true)
   const [sending, setSending] = useState(false)
   const [settling, setSettling] = useState(false)
@@ -137,34 +144,65 @@ export function SideThreadDrawer({
     }
   }
 
+  const submitQuickCreate = async () => {
+    const clean = newTerm.trim()
+    if (!clean || !onCreateQuick || creating) return
+    setCreating(true)
+    try {
+      await onCreateQuick(clean)
+      setNewTerm('')
+      setCreatingNew(false)
+      setShowList(false)
+    } finally {
+      setCreating(false)
+    }
+  }
+
   return (
-    <section className={s.drawer} aria-label={tr('临时概念追问小窗')}>
+    <section className={embedded ? s.embedded : s.drawer} aria-label={tr('临时概念追问小窗')}>
       <header className={s.head}>
         <div className={s.headLeft}>
-          <MessageCircleQuestion size={16} className={s.headIcon} aria-hidden />
+          <MessageCircleQuestion size={15} className={s.headIcon} aria-hidden />
           <div className={s.headTitles}>
-            <strong>{active ? active.term : tr('临时追问小窗')}</strong>
+            <strong>{creatingNew ? tr('发起新追问') : active ? active.term : tr('临时追问')}</strong>
             <span>{tr('独立分支 · 不占用主线聊天记录')}</span>
           </div>
         </div>
         <div className={s.headActions}>
+          {onCreateQuick && active && !creatingNew && (
+            <button
+              type="button"
+              className={s.listToggle}
+              onClick={() => {
+                setCreatingNew(true)
+                setShowList(false)
+              }}
+            >
+              <Plus size={12} aria-hidden /> {tr('新追问')}
+            </button>
+          )}
           {threads.length > 1 && (
             <button
               type="button"
               className={s.listToggle}
-              onClick={() => setShowList(v => !v)}
+              onClick={() => {
+                setCreatingNew(false)
+                setShowList(v => !v)
+              }}
             >
               {showList ? tr('返回小窗') : `${tr('记录')} (${threads.length})`}
             </button>
           )}
-          {active && (
+          {active && !creatingNew && (
             <IconButton label={tr('删除临时追问')} size="sm" onClick={() => void handleDelete()}>
               <Trash2 size={14} />
             </IconButton>
           )}
-          <IconButton label={tr('关闭临时追问')} size="sm" onClick={onClose}>
-            <X size={15} />
-          </IconButton>
+          {!embedded && (
+            <IconButton label={tr('关闭临时追问')} size="sm" onClick={onClose}>
+              <X size={15} />
+            </IconButton>
+          )}
         </div>
       </header>
 
@@ -178,6 +216,7 @@ export function SideThreadDrawer({
               onClick={() => {
                 onSelect(item)
                 setShowList(false)
+                setCreatingNew(false)
               }}
             >
               <div className={s.listRowTop}>
@@ -190,8 +229,42 @@ export function SideThreadDrawer({
             </button>
           ))}
         </div>
-      ) : !active ? (
-        <div className={s.empty}>{tr('在对话或右侧原文中选中不懂的名词，就能开一个临时小窗单独追问。')}</div>
+      ) : !active || creatingNew ? (
+        <div className={s.empty}>
+          <p>{tr('选中对话/原文里的名词，或直接输入想临时弄懂的概念，不会打断主线聊天。')}</p>
+          {onCreateQuick && (
+            <form
+              className={s.quickCreateForm}
+              onSubmit={e => {
+                e.preventDefault()
+                void submitQuickCreate()
+              }}
+            >
+              <input
+                type="text"
+                className={s.input}
+                placeholder={tr('输入想临时追问的概念或问题…')}
+                value={newTerm}
+                disabled={creating}
+                autoFocus
+                onChange={e => setNewTerm(e.target.value)}
+              />
+              <button
+                type="submit"
+                className={s.sendBtn}
+                disabled={creating || !newTerm.trim()}
+                aria-label={tr('开始临时追问')}
+              >
+                <ArrowUp size={15} aria-hidden />
+              </button>
+            </form>
+          )}
+          {creatingNew && active && (
+            <Button size="sm" variant="ghost" onClick={() => setCreatingNew(false)}>
+              {tr('返回当前追问')}
+            </Button>
+          )}
+        </div>
       ) : (
         <>
           {active.source_excerpt && (

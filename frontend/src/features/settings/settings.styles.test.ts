@@ -1,0 +1,24 @@
+import { expect, it } from 'vitest'
+
+// Source contracts only; these do not replace browser layout/visual verification.
+const fsModule = 'node:fs'
+const { readFileSync } = await import(/* @vite-ignore */ fsModule) as {
+  readFileSync(path: string, encoding: 'utf8'): string
+}
+const css = readFileSync('src/features/settings/settings.module.css', 'utf8')
+const dialog = readFileSync('src/features/settings/SettingsDialog.tsx', 'utf8')
+const system = readFileSync('src/features/settings/sections/SystemSection.tsx', 'utf8')
+
+it('keeps two dialog width bands and container-local fallbacks without replacing settings navigation', () => {
+  expect(css).toMatch(/\.dialog\s*\{[^}]*width:min\(560px,calc\(100vw - 24px\)\)/)
+  expect(css).toMatch(/\.dialog\[data-layout='wide'\]\s*\{\s*width:min\(960px,calc\(100vw - 24px\)\)/)
+  expect(dialog).toContain("['ai', 'prompts', 'skills', 'connections']")
+  expect(css).toContain('container:settings-content / inline-size')
+  expect(css).toContain('@container settings-content (max-width: 640px)')
+  expect(css).toContain('@container settings-content (max-width: 400px)')
+  expect(dialog).toContain('返回设置')
+})
+
+it('shows only one source-code row in system settings', () => {
+  expect(system.match(/<Row label="源代码"/g)).toHaveLength(1)
+})

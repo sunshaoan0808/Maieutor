@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { Bot, Ellipsis } from 'lucide-react'
@@ -7,19 +7,21 @@ import { tr } from '../../i18n'
 import { localDay, parseServerTime, toLocalDay } from '../../lib/dates'
 import { useAuthStore } from '../../stores/authStore'
 import { useShell } from '../../app/shell/shellStore'
-import { routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
+import { coachNudgeRoute, routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
 import {
-  listCoachNudges, recordCoachNudgeFeedback, startCoachNudgeAction,
+  isSilentPrepNudge, listCoachNudges, markCoachNudgeShown,
+  recordCoachNudgeFeedback, startCoachNudgeAction,
   getCoachNudgeDraft, confirmCoachNudgeDraft, getCoachPersonas,
   type CoachFeedbackOutcome, type CoachNudge,
 } from '../../services/coachApi'
 import s from './coachSuggestion.module.css'
 
-/** Only unhandled proactive suggestions from the user's current local day. */
+/** Only unhandled user-facing proactive suggestions from the user's current local day. */
 export function todayCoachSuggestion(rows: CoachNudge[] | null, today = localDay(), now = new Date()): CoachNudge | null {
   return (rows ?? []).find(item => {
     if (item.status !== 'pending' && item.status !== 'shown') return false
-    const proactive = (item.explainability as { proactive?: unknown } | null)?.proactive
+    if (isSilentPrepNudge(item)) return false
+    const proactive = item.explainability?.proactive
     if (!proactive || !item.created_at) return false
     if (toLocalDay(item.created_at) !== today) return false
     const expires = parseServerTime(item.expires_at)
@@ -32,9 +34,10 @@ function evidenceLabel(value: string | number): string {
   const names: Record<string, string> = {
     goal: '目标', task: '任务', evaluation: '评估记录', chapter_quiz: '章节小测', concept: '知识点',
     review_due_count: '到期复习', hypothesis: '学习经验', activity: '学习活动', event: '学习事件',
+    memory: '学习记忆',
   }
-  return kind === 'review_due_count' ? `${tr('到期复习')} ${id}`
-    : names[kind] ? `${tr(names[kind])} · ${id}` : tr('学习依据')
+  if (kind === 'review_due_count') return `${tr('到期复习')} ${id}`
+  return names[kind] ? tr(names[kind]) : tr('学习依据')
 }
 
 const RESPONSES: Record<'later' | 'irrelevant' | 'too_disruptive', string> = {
@@ -66,6 +69,14 @@ export function CoachSuggestion() {
     staleTime: 60_000,
   })
   const persona = personas.data?.find(item => item.active)?.name
+  const reportedShown = useRef(new Set<string>())
+  useEffect(() => {
+    if (!nudge || nudge.status !== 'pending' || handled || reportedShown.current.has(nudge.id)) return
+    reportedShown.current.add(nudge.id)
+    void markCoachNudgeShown(nudge.id).then(updated => {
+      if (!updated) reportedShown.current.delete(nudge.id)
+    })
+  }, [nudge?.id, nudge?.status, handled])
   useEffect(() => {
     if (!handled) return
     const id = window.setTimeout(() => setHandled(null), 3000)
@@ -116,7 +127,7 @@ export function CoachSuggestion() {
     }
     setHandled({ id: nudge.id, message: '已开始，完成后会记录你的学习进展' })
     invalidate()
-    const route = safeInternalRoute(started.nudge?.route ?? nudge.route ?? nudge.suggested_action?.route)
+    const route = coachNudgeRoute(nudge, started.nudge?.route)
     if (route) navigate(routeWithCoachAttempt(route, started.attempt, nudge.id))
   }
 
@@ -169,7 +180,11 @@ export function CoachSuggestion() {
       </div>}
       <div className={s.actions}>
         <Button size="sm" onClick={() => void start()} loading={busy}>
-          {tr(nudge.requires_confirmation && nudge.draft ? '查看调整方案' : (nudge.suggested_action?.label || '去练习'))}
+          {tr(
+            nudge.requires_confirmation && nudge.draft
+              ? '查看调整方案'
+              : (nudge.suggested_action?.label || (nudge.suggested_action?.type === 'open_coach_prompt' ? '直接答一句' : '去练习')),
+          )}
         </Button>
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => void feedback('later')}>{tr('稍后')}</Button>
         <div className={s.menuWrap}>

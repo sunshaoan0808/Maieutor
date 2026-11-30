@@ -1,0 +1,827 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Maieutor</title>
+<style>
+  :root {
+    --mx-canvas: #F4F1EA;
+    --mx-surface: #FBFAF6;
+    --mx-text: #171614;
+    --mx-text-2: #48453F;
+    --mx-text-3: #6F6B63;
+    --mx-ink: #171614;
+    --mx-on-ink: #F4F1EA;
+    --mx-live: #C8412B;
+    --mx-sage: #3D7A4A;
+    --mx-hairline: rgba(23, 22, 20, 0.1);
+    --mx-border: rgba(23, 22, 20, 0.15);
+    --mx-tile-bg: linear-gradient(168deg, #2d2b27 0%, #191816 56%, #0f0e0d 100%);
+    --mx-tile-fg: #F4F1EA;
+    --mx-font-serif: 'Noto Serif SC Variable', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', Georgia, serif;
+    --mx-font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+    --mx-font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  }
+
+  :root[data-theme='dark'] {
+    --mx-canvas: #131210;
+    --mx-surface: #1C1A17;
+    --mx-text: #EEEAE2;
+    --mx-text-2: #BDB7AC;
+    --mx-text-3: #8D887E;
+    --mx-ink: #EEEAE2;
+    --mx-on-ink: #131210;
+    --mx-live: #E4553A;
+    --mx-sage: #79B887;
+    --mx-hairline: rgba(238, 234, 226, 0.1);
+    --mx-border: rgba(238, 234, 226, 0.16);
+    --mx-tile-bg: linear-gradient(168deg, #faf7f0 0%, #ede8de 62%, #dfd9cc 100%);
+    --mx-tile-fg: #161513;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: transparent;
+    font-family: var(--mx-font-sans);
+    color: var(--mx-text);
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .cover-sheet {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    background: var(--mx-canvas);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 720ms ease;
+  }
+  .cover-sheet.faded {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .grain {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0.048;
+    mix-blend-mode: multiply;
+  }
+  :root[data-theme='dark'] .grain {
+    opacity: 0.045;
+    mix-blend-mode: overlay;
+  }
+
+  /* First-run full-screen folio layout */
+  .folio {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: clamp(24px, 3.6vh, 42px) clamp(24px, 4vw, 56px);
+    opacity: 0;
+    transform: scale(0.994);
+    transition: opacity 480ms ease, transform 600ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .folio.show {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .folio.melting {
+    opacity: 0;
+    transform: scale(1.018);
+    transition: opacity 620ms ease, transform 780ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .folio-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--mx-font-mono);
+    font-size: clamp(0.6875rem, 0.85vw, 0.78rem);
+    letter-spacing: 0.16em;
+    color: var(--mx-text-3);
+  }
+
+  .seal-tile {
+    width: clamp(38px, 3.1vw, 44px);
+    height: clamp(38px, 3.1vw, 44px);
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    background: var(--mx-tile-bg);
+    color: var(--mx-tile-fg);
+    box-shadow: 0 6px 16px -4px rgba(23, 22, 20, 0.32);
+    opacity: 0;
+    transform: scale(0.88);
+    transition: opacity 480ms ease, transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .seal-tile.show {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .folio-mid {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .ink-canvas {
+    width: min(780px, 88vw);
+    height: clamp(120px, 24vh, 210px);
+    display: block;
+  }
+
+  .folio-rule {
+    width: clamp(128px, 11vw, 176px);
+    height: 1px;
+    background: var(--mx-border);
+    margin: clamp(8px, 1.4vh, 14px) 0 clamp(14px, 2.2vh, 22px);
+    transform: scaleX(0);
+    transition: transform 640ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .folio-rule.show {
+    transform: scaleX(1);
+  }
+
+  .folio-welcome {
+    font-family: var(--mx-font-serif);
+    font-size: clamp(1.125rem, 1.85vw, 1.5rem);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    margin: 0;
+    color: var(--mx-text);
+    opacity: 0;
+    transform: translateY(7px);
+    transition: opacity 660ms ease, transform 660ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .folio-welcome.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .folio-sub {
+    margin: clamp(8px, 1.2vh, 12px) 0 0;
+    font-size: clamp(0.8125rem, 1.05vw, 0.95rem);
+    color: var(--mx-text-3);
+    letter-spacing: 0.04em;
+    opacity: 0;
+    transform: translateY(5px);
+    transition: opacity 600ms ease 100ms, transform 600ms cubic-bezier(0.22, 1, 0.36, 1) 100ms;
+  }
+  .folio-sub.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .folio-bot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: clamp(14px, 2vh, 22px);
+    border-top: 1px solid var(--mx-hairline);
+  }
+
+  .eng {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mx-font-mono);
+    font-size: clamp(0.75rem, 0.9vw, 0.82rem);
+    color: var(--mx-text-3);
+  }
+  .eng-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--mx-live);
+    transition: background 320ms ease;
+  }
+  .eng-dot.ready {
+    background: var(--mx-sage);
+  }
+
+  .cta {
+    border: 0;
+    background: var(--mx-ink);
+    color: var(--mx-on-ink);
+    padding: clamp(9px, 1.1vh, 12px) clamp(20px, 1.8vw, 26px);
+    border-radius: 9px;
+    font-size: clamp(0.84rem, 0.95vw, 0.92rem);
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    opacity: 0;
+    transform: translateY(4px);
+    pointer-events: none;
+    transition: opacity 480ms ease, transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .cta.show {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+  .cta:disabled {
+    opacity: 0.56;
+    cursor: wait;
+  }
+  .cta:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+
+  /* Daily quick launch mode */
+  .daily-wrap {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    opacity: 0;
+    transform: translateY(6px);
+    transition: opacity 320ms ease, transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .daily-wrap.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .daily-tile {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    background: var(--mx-tile-bg);
+    color: var(--mx-tile-fg);
+    box-shadow: 0 8px 22px -6px rgba(23, 22, 20, 0.34);
+    animation: breathe 1.8s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.045); }
+  }
+
+  /* Full-screen Dawn Warm Wash transition canvas */
+  .wash-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .daily-tile { animation: none; }
+    .folio, .seal-tile, .folio-rule, .folio-welcome, .folio-sub, .cta {
+      transition-duration: 180ms;
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="cover-sheet" id="coverSheet">
+    <svg class="grain" aria-hidden="true">
+      <filter id="maieutorGrain">
+        <feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="3" stitchTiles="stitch" />
+      </filter>
+      <rect width="100%" height="100%" filter="url(#maieutorGrain)" />
+    </svg>
+    <div id="mount" style="position:relative;z-index:2;width:100%;height:100%;display:flex;align-items:center;justify-content:center;"></div>
+  </div>
+  <canvas class="wash-canvas" id="washCanvas" aria-hidden="true"></canvas>
+
+<script>
+(() => {
+  const coverSheet = document.getElementById('coverSheet')
+  const mount = document.getElementById('mount')
+  const washCanvas = document.getElementById('washCanvas')
+  const bridge = window.maieutorSplash
+
+  const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+
+  const BRAND_SVG = `
+    <svg viewBox="0 0 20 20" width="21" height="21" fill="none">
+      <path d="M3.4 15.75V7.9C3.4 6.65 4.55 5.97 5.65 6.5C7.15 7.22 8.85 8.2 10 9.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M16.6 15.75V7.9C16.6 6.65 15.45 5.97 14.35 6.5C12.85 7.22 11.15 8.2 10 9.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M10 9.8V16.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      <circle cx="10" cy="4.75" r="1.45" fill="var(--mx-live)" />
+    </svg>
+  `
+
+  function clamp(v, a = 0, b = 1) { return Math.max(a, Math.min(b, v)) }
+  function smoothstep(e0, e1, x) { const t = clamp((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t) }
+  function easeOutCubic(t) { return 1 - Math.pow(1 - clamp(t), 3) }
+  function easeOutExpo(t) { return t >= 1 ? 1 : 1 - Math.pow(2, -10 * clamp(t)) }
+  function easeInOutSine(t) { return -(Math.cos(Math.PI * clamp(t)) - 1) / 2 }
+
+  function sampleSegments(segments, stepPx = 1.3) {
+    const pts = []
+    let totalLen = 0
+    for (const seg of segments) {
+      const [p0, p1, p2, p3] = seg
+      const approx =
+        Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) +
+        Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) +
+        Math.hypot(p3[0] - p2[0], p3[1] - p2[1])
+      const steps = Math.max(10, Math.ceil(approx / stepPx))
+      for (let i = 0; i <= steps; i++) {
+        if (i === 0 && pts.length > 0 && seg.connected !== false) continue
+        const u = i / steps
+        const mu = 1 - u
+        const x = mu * mu * mu * p0[0] + 3 * mu * mu * u * p1[0] + 3 * mu * u * u * p2[0] + u * u * u * p3[0]
+        const y = mu * mu * mu * p0[1] + 3 * mu * mu * u * p1[1] + 3 * mu * u * u * p2[1] + u * u * u * p3[1]
+        const dx = 3 * mu * mu * (p1[0] - p0[0]) + 6 * mu * u * (p2[0] - p1[0]) + 3 * u * u * (p3[0] - p2[0])
+        const dy = 3 * mu * mu * (p1[1] - p0[1]) + 6 * mu * u * (p2[1] - p1[1]) + 3 * u * u * (p3[1] - p2[1])
+        const mag = Math.hypot(dx, dy) || 1
+        const ny = dy / mag
+        if (pts.length > 0) {
+          const prev = pts[pts.length - 1]
+          totalLen += seg.connected === false && i === 0 ? 0 : Math.hypot(x - prev.x, y - prev.y)
+        }
+        pts.push({ x, y, ny, s: totalLen, breakBefore: seg.connected === false && i === 0, w: seg.weight || 1 })
+      }
+    }
+    for (let i = 0; i < pts.length; i++) {
+      pts[i].p = (0.36 + 0.64 * clamp((pts[i].ny + 0.35) / 1.35, 0, 1)) * pts[i].w
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      const cp = pts.map((p) => p.p)
+      for (let i = 1; i < pts.length - 1; i++) {
+        if (pts[i].breakBefore || pts[i + 1].breakBefore) continue
+        pts[i].p = (cp[i - 1] + cp[i] * 2 + cp[i + 1]) / 4
+      }
+    }
+    return { pts, totalLen }
+  }
+
+  function buildMaieutorPath() {
+    const S = (p0, p1, p2, p3, connected = true, weight = 1) => {
+      const a = [p0, p1, p2, p3]
+      a.connected = connected
+      a.weight = weight
+      return a
+    }
+    return sampleSegments([
+      // m
+      S([24, 88], [35, 68], [48, 65], [50, 74], false),
+      S([50, 74], [48, 90], [43, 106], [40, 118]),
+      S([40, 118], [46, 94], [58, 66], [72, 66]),
+      S([72, 66], [81, 66], [79, 89], [72, 118]),
+      S([72, 118], [78, 94], [91, 66], [105, 66]),
+      S([105, 66], [114, 66], [112, 90], [106, 111]),
+      S([106, 111], [104, 120], [114, 122], [129, 108]),
+      // a
+      S([129, 108], [142, 94], [156, 68], [174, 66]),
+      S([174, 66], [156, 67], [142, 86], [143, 105]),
+      S([143, 105], [144, 119], [158, 122], [171, 110]),
+      S([171, 110], [179, 98], [184, 80], [186, 68]),
+      S([186, 68], [183, 86], [179, 104], [178, 113]),
+      S([178, 113], [178, 120], [188, 122], [202, 108]),
+      // i
+      S([202, 108], [212, 96], [219, 78], [222, 67]),
+      S([222, 67], [219, 86], [214, 104], [213, 113]),
+      S([213, 113], [213, 120], [223, 122], [239, 107]),
+      // e
+      S([239, 107], [259, 96], [276, 84], [276, 71]),
+      S([276, 71], [276, 62], [263, 62], [253, 71]),
+      S([253, 71], [242, 82], [241, 105], [251, 116]),
+      S([251, 116], [261, 122], [279, 118], [293, 105]),
+      // u
+      S([293, 105], [303, 92], [309, 76], [312, 67]),
+      S([312, 67], [308, 88], [304, 105], [306, 114]),
+      S([306, 114], [309, 121], [323, 121], [335, 106]),
+      S([335, 106], [343, 92], [348, 76], [350, 67]),
+      S([350, 67], [347, 86], [342, 104], [341, 113]),
+      S([341, 113], [341, 120], [351, 122], [367, 106]),
+      // t
+      S([367, 106], [382, 88], [395, 58], [402, 38]),
+      S([402, 38], [397, 66], [390, 96], [388, 112]),
+      S([388, 112], [387, 120], [397, 122], [415, 108]),
+      // o
+      S([415, 108], [427, 94], [439, 68], [457, 66]),
+      S([457, 66], [441, 68], [431, 88], [433, 106]),
+      S([433, 106], [435, 119], [450, 122], [464, 114]),
+      S([464, 114], [477, 104], [481, 83], [472, 70]),
+      S([472, 70], [466, 63], [455, 65], [460, 76]),
+      S([460, 76], [467, 85], [485, 84], [501, 74]),
+      // r
+      S([501, 74], [511, 66], [518, 63], [522, 68]),
+      S([522, 68], [527, 73], [536, 72], [542, 68]),
+      S([542, 68], [537, 86], [531, 104], [530, 113]),
+      S([530, 113], [530, 120], [541, 122], [559, 111]),
+      S([559, 111], [565, 107], [570, 103], [574, 99]),
+      // dot the i & cross the t
+      S([226, 46], [225.5, 47.5], [225, 48.5], [224.5, 50], false, 0.9),
+      S([380, 61], [395, 58], [410, 56], [424, 54], false, 0.72),
+    ])
+  }
+
+  function drawBrandCenter(ctx, w, h, alpha, scaleFactor, isDark) {
+    if (alpha <= 0.01) return
+    ctx.save()
+    ctx.globalAlpha = alpha
+    ctx.translate(w / 2, h / 2)
+    ctx.scale(scaleFactor * 2.1, scaleFactor * 2.1)
+    ctx.translate(-10, -10)
+    ctx.strokeStyle = isDark ? '#F4F1EA' : '#171614'
+    ctx.lineWidth = 1.85
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+
+    ctx.beginPath()
+    ctx.moveTo(3.4, 15.75)
+    ctx.lineTo(3.4, 7.9)
+    ctx.bezierCurveTo(3.4, 6.65, 4.55, 5.97, 5.65, 6.5)
+    ctx.bezierCurveTo(7.15, 7.22, 8.85, 8.2, 10, 9.8)
+    ctx.stroke()
+
+    ctx.beginPath()
+    ctx.moveTo(16.6, 15.75)
+    ctx.lineTo(16.6, 7.9)
+    ctx.bezierCurveTo(16.6, 6.65, 15.45, 5.97, 14.35, 6.5)
+    ctx.bezierCurveTo(12.85, 7.22, 11.15, 8.2, 10, 9.8)
+    ctx.stroke()
+
+    ctx.beginPath()
+    ctx.moveTo(10, 9.8)
+    ctx.lineTo(10, 16.2)
+    ctx.stroke()
+
+    ctx.fillStyle = isDark ? '#E4553A' : '#C8412B'
+    ctx.beginPath()
+    ctx.arc(10, 4.75, 1.35, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.restore()
+  }
+
+  let entering = false
+  let finished = false
+  function finishOnce() {
+    if (finished) return
+    finished = true
+    bridge?.notifyEntered?.().catch(() => {})
+  }
+
+  function runDawnWash(originX, originY, folioEl) {
+    if (entering) return
+    entering = true
+
+    if (reducedMotion) {
+      coverSheet.classList.add('faded')
+      setTimeout(finishOnce, 320)
+      return
+    }
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const w = window.innerWidth
+    const h = window.innerHeight
+    washCanvas.width = Math.round(w * dpr)
+    washCanvas.height = Math.round(h * dpr)
+    const ctx = washCanvas.getContext('2d')
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+    const isDark = document.documentElement.dataset.theme === 'dark'
+    const maxR = Math.hypot(Math.max(originX, w - originX), Math.max(originY, h - originY)) * 1.28
+
+    if (folioEl) folioEl.classList.add('melting')
+
+    const t0 = performance.now()
+    const totalDur = 1850
+
+    function frame(now) {
+      const elapsed = now - t0
+      const expandP = easeOutCubic(elapsed / 780)
+
+      if (elapsed >= 580 && !coverSheet.classList.contains('faded')) {
+        coverSheet.classList.add('faded')
+      }
+
+      const fadeOutP = easeInOutSine((elapsed - 760) / (totalDur - 760))
+      const masterAlpha = 1 - fadeOutP
+
+      ctx.clearRect(0, 0, w, h)
+
+      if (masterAlpha > 0.004) {
+        ctx.save()
+        ctx.globalAlpha = masterAlpha
+
+        const r = Math.max(12, expandP * maxR)
+        const grad = ctx.createRadialGradient(originX, originY, r * 0.04, originX, originY, r)
+        if (!isDark) {
+          grad.addColorStop(0, '#F7EFE2')
+          grad.addColorStop(0.38, '#F2DFC4')
+          grad.addColorStop(0.72, '#EBCAB8')
+          grad.addColorStop(0.92, 'rgba(244, 237, 224, 0.92)')
+          grad.addColorStop(1, 'rgba(244, 241, 234, 0)')
+        } else {
+          grad.addColorStop(0, '#362920')
+          grad.addColorStop(0.42, '#2A1D19')
+          grad.addColorStop(0.76, '#1E1A16')
+          grad.addColorStop(1, 'rgba(19, 18, 16, 0)')
+        }
+        ctx.fillStyle = grad
+        ctx.fillRect(0, 0, w, h)
+
+        const blanket = smoothstep(0.45, 0.95, expandP)
+        if (blanket > 0) {
+          const bg = ctx.createLinearGradient(0, 0, w, h)
+          if (!isDark) {
+            bg.addColorStop(0, `rgba(248, 240, 225, ${0.93 * blanket})`)
+            bg.addColorStop(0.55, `rgba(242, 224, 200, ${0.89 * blanket})`)
+            bg.addColorStop(1, `rgba(235, 210, 196, ${0.87 * blanket})`)
+          } else {
+            bg.addColorStop(0, `rgba(42, 31, 24, ${0.96 * blanket})`)
+            bg.addColorStop(0.55, `rgba(30, 23, 20, ${0.95 * blanket})`)
+            bg.addColorStop(1, `rgba(21, 19, 17, ${0.95 * blanket})`)
+          }
+          ctx.fillStyle = bg
+          ctx.fillRect(0, 0, w, h)
+        }
+
+        const crestIn = smoothstep(420, 760, elapsed)
+        const crestOut = 1 - smoothstep(920, 1450, elapsed)
+        drawBrandCenter(ctx, w, h, crestIn * crestOut * 0.72, 0.96 + 0.06 * crestIn, isDark)
+        ctx.restore()
+      }
+
+      if (elapsed < totalDur) {
+        requestAnimationFrame(frame)
+      } else {
+        ctx.clearRect(0, 0, w, h)
+        finishOnce()
+      }
+    }
+
+    requestAnimationFrame(frame)
+  }
+
+  function renderFirstRun(initialReady) {
+    mount.innerHTML = `
+      <div class="folio" id="folio">
+        <div class="folio-top">
+          <span>MAIEUTOR</span>
+          <div class="seal-tile" id="sealTile">${BRAND_SVG}</div>
+          <span>启问 · 循证学习舱</span>
+        </div>
+
+        <div class="folio-mid">
+          <canvas class="ink-canvas" id="inkCanvas" aria-label="maieutor"></canvas>
+          <div class="folio-rule" id="fRule"></div>
+          <p class="folio-welcome" id="fWel">欢迎来到你的沉静学习舱</p>
+          <p class="folio-sub" id="fSub">启问 Maieutor · 让每一份资料与思考，都有迹可循</p>
+        </div>
+
+        <div class="folio-bot">
+          <div class="eng" aria-live="polite">
+            <span class="eng-dot" id="engDot"></span>
+            <span id="engTxt">正在唤醒本地学习引擎…</span>
+          </div>
+          <button class="cta" id="ctaBtn" type="button" disabled>翻开第一页 →</button>
+        </div>
+      </div>
+    `
+
+    const folio = document.getElementById('folio')
+    const sealTile = document.getElementById('sealTile')
+    const inkCanvas = document.getElementById('inkCanvas')
+    const fRule = document.getElementById('fRule')
+    const fWel = document.getElementById('fWel')
+    const fSub = document.getElementById('fSub')
+    const engDot = document.getElementById('engDot')
+    const engTxt = document.getElementById('engTxt')
+    const ctaBtn = document.getElementById('ctaBtn')
+
+    let isReady = Boolean(initialReady)
+    let animSettled = reducedMotion
+
+    function syncReadyUi() {
+      if (isReady) {
+        engDot.classList.add('ready')
+        engTxt.textContent = '本地学习引擎已就绪'
+        ctaBtn.disabled = false
+        ctaBtn.textContent = '翻开第一页 →'
+      } else {
+        ctaBtn.disabled = true
+        ctaBtn.textContent = animSettled ? '正在连接引擎…' : '翻开第一页 →'
+      }
+    }
+
+    syncReadyUi()
+
+    setTimeout(() => folio.classList.add('show'), 24)
+    setTimeout(() => sealTile.classList.add('show'), 120)
+
+    const { pts, totalLen } = buildMaieutorPath()
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+
+    function drawStroke(raw) {
+      const rect = inkCanvas.getBoundingClientRect()
+      const cw = Math.max(300, Math.round(rect.width))
+      const ch = Math.max(120, Math.round(rect.height))
+      if (inkCanvas.width !== Math.round(cw * dpr) || inkCanvas.height !== Math.round(ch * dpr)) {
+        inkCanvas.width = Math.round(cw * dpr)
+        inkCanvas.height = Math.round(ch * dpr)
+      }
+      const ctx = inkCanvas.getContext('2d')
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+
+      const styles = getComputedStyle(document.documentElement)
+      const inkColor = styles.getPropertyValue('--mx-ink').trim() || '#171614'
+      const liveColor = styles.getPropertyValue('--mx-live').trim() || '#C8412B'
+
+      const drawP = raw < 0.5 ? 2 * raw * raw : 1 - Math.pow(-2 * raw + 2, 2.3) / 2
+      const drawnLen = drawP * totalLen
+
+      ctx.clearRect(0, 0, cw, ch)
+      const scale = Math.min((cw * 0.94) / 604, (ch * 0.94) / 140)
+      const ox = (cw - 604 * scale) / 2
+      const oy = (ch - 140 * scale) / 2 - 12 * scale
+
+      ctx.save()
+      ctx.translate(ox, oy)
+      ctx.scale(scale, scale)
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+
+      const baseNib = 9.8
+      for (let i = 1; i < pts.length; i++) {
+        const prev = pts[i - 1]
+        const cur = pts[i]
+        if (cur.s > drawnLen) break
+        if (cur.breakBefore) continue
+        const tipFade = clamp((drawnLen - cur.s) / 14, 0.2, 1)
+        const startTaper = clamp(cur.s / 24, 0.3, 1)
+        const endTaper = clamp((totalLen - cur.s) / 16, 0.42, 1)
+        ctx.beginPath()
+        ctx.moveTo(prev.x, prev.y)
+        ctx.lineTo(cur.x, cur.y)
+        ctx.strokeStyle = inkColor
+        ctx.lineWidth = baseNib * cur.p * startTaper * endTaper * (0.45 + 0.55 * tipFade)
+        ctx.stroke()
+      }
+
+      const sealP = smoothstep(0.92, 1.0, raw)
+      if (sealP > 0) {
+        const sc = easeOutExpo(sealP)
+        ctx.save()
+        ctx.translate(585, 111)
+        ctx.scale(sc, sc)
+        ctx.fillStyle = liveColor
+        ctx.beginPath()
+        ctx.arc(0, 0, 5.2, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.restore()
+      }
+      ctx.restore()
+    }
+
+    if (reducedMotion) {
+      drawStroke(1)
+      fRule.classList.add('show')
+      fWel.classList.add('show')
+      fSub.classList.add('show')
+      ctaBtn.classList.add('show')
+      syncReadyUi()
+    } else {
+      const t0 = performance.now()
+      const dur = 3000
+      function tick(now) {
+        const raw = clamp((now - t0 - 180) / dur)
+        drawStroke(raw)
+        if (raw < 1) {
+          requestAnimationFrame(tick)
+        } else {
+          animSettled = true
+          syncReadyUi()
+        }
+      }
+      requestAnimationFrame(tick)
+      setTimeout(() => fRule.classList.add('show'), 2650)
+      setTimeout(() => {
+        fWel.classList.add('show')
+        fSub.classList.add('show')
+      }, 2800)
+      setTimeout(() => {
+        ctaBtn.classList.add('show')
+        syncReadyUi()
+      }, 3050)
+    }
+
+    window.addEventListener('resize', () => {
+      if (animSettled) drawStroke(1)
+    })
+
+    function triggerEnter() {
+      if (!isReady || entering) return
+      const rect = ctaBtn.getBoundingClientRect()
+      const cx = rect.width ? rect.left + rect.width / 2 : window.innerWidth * 0.78
+      const cy = rect.height ? rect.top + rect.height / 2 : window.innerHeight * 0.84
+      runDawnWash(cx, cy, folio)
+    }
+
+    ctaBtn.addEventListener('click', triggerEnter)
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') {
+        if (isReady) triggerEnter()
+      }
+    })
+
+    bridge?.onBootReady?.(() => {
+      isReady = true
+      syncReadyUi()
+    })
+    bridge?.onBootError?.((msg) => {
+      engTxt.textContent = String(msg || '启动遇到问题')
+    })
+  }
+
+  function renderDailyLaunch(initialReady) {
+    mount.innerHTML = `
+      <div class="daily-wrap" id="dailyWrap">
+        <div class="daily-tile">${BRAND_SVG}</div>
+        <div class="eng" aria-live="polite">
+          <span class="eng-dot" id="dDot"></span>
+          <span id="dTxt">正在唤醒 Maieutor…</span>
+        </div>
+      </div>
+    `
+    const dailyWrap = document.getElementById('dailyWrap')
+    const dDot = document.getElementById('dDot')
+    const dTxt = document.getElementById('dTxt')
+    setTimeout(() => dailyWrap.classList.add('show'), 20)
+
+    const mountedAt = performance.now()
+    let left = false
+    function leaveSmoothly() {
+      if (left) return
+      left = true
+      dDot.classList.add('ready')
+      dTxt.textContent = '已就绪'
+      const waitMs = Math.max(0, 420 - (performance.now() - mountedAt))
+      setTimeout(() => {
+        coverSheet.classList.add('faded')
+        setTimeout(finishOnce, reducedMotion ? 160 : 520)
+      }, waitMs)
+    }
+
+    if (initialReady) {
+      leaveSmoothly()
+    } else {
+      bridge?.onBootReady?.(leaveSmoothly)
+      bridge?.onBootError?.((msg) => {
+        dTxt.textContent = String(msg || '启动遇到问题')
+      })
+    }
+  }
+
+  async function boot() {
+    let ctx = { isFirstRun: true, theme: 'light', ready: false }
+    try {
+      if (bridge?.getBootContext) {
+        const fetched = await bridge.getBootContext()
+        if (fetched && typeof fetched === 'object') ctx = fetched
+      }
+    } catch {
+      // Fall back to default warm first-run context.
+    }
+
+    if (ctx.theme === 'dark') {
+      document.documentElement.dataset.theme = 'dark'
+    } else {
+      document.documentElement.dataset.theme = 'light'
+    }
+
+    if (ctx.isFirstRun) {
+      renderFirstRun(ctx.ready)
+    } else {
+      renderDailyLaunch(ctx.ready)
+    }
+  }
+
+  void boot()
+})()
+</script>
+</body>
+</html>

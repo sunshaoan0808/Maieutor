@@ -1,7 +1,10 @@
-import { useEffect, type ReactNode } from 'react'
+import { Suspense, lazy, useEffect, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuthStore } from '../stores/authStore'
+import { getDesktopBridge } from '../services/desktopBridge'
 import { Spinner, Wordmark } from '../ui'
+
+const LandingPage = lazy(() => import('../features/landing/LandingPage').then(m => ({ default: m.LandingPage })))
 
 /** Guards the authenticated app; restores the cookie session on first load. */
 export function AuthGate({ children }: { children: ReactNode }) {
@@ -28,6 +31,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
 
   if (!isAuthenticated) {
+    if (location.pathname === '/' && !getDesktopBridge()) {
+      return (
+        <Suspense fallback={null}>
+          <LandingPage />
+        </Suspense>
+      )
+    }
     const from = `${location.pathname}${location.search}`
     return <Navigate to="/login" replace state={from !== '/' ? { from } : undefined} />
   }

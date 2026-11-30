@@ -112,8 +112,18 @@ const TIMELINE: Record<string, string> = {
 }
 export const timelineLabel = (eventType: string) => TIMELINE[eventType] ?? eventType
 
-export const SOURCE_KIND: Record<string, string> = { note: '笔记', wrong_question: '错题', review: '复习' }
-export const sourceKind = (type?: string) => SOURCE_KIND[type ?? ''] ?? '记忆'
+export const SOURCE_KIND: Record<string, string> = {
+  note: '笔记',
+  wrong_question: '错题',
+  review: '复习',
+  concept: '知识点',
+  goal: '目标',
+  evaluation: '评估',
+  chapter_quiz: '小测',
+  memory: '记忆',
+  hypothesis: '经验',
+}
+export const sourceKind = (type?: string) => SOURCE_KIND[type ?? ''] ?? '依据'
 
 /* ---------------- Kernel jobs ---------------- */
 

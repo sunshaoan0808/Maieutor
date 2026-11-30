@@ -12,6 +12,9 @@ const coach = vi.hoisted(() => ({
   getCoachPreferences: vi.fn(async () => ({ enabled: true, proactive_enabled: false, desktop_notifications_enabled: false })),
   markCoachNudgeShown: vi.fn(async () => null),
   evaluateCoach: vi.fn(), recordCoachNudgeFeedback: vi.fn(), startCoachNudgeAction: vi.fn(),
+  isSilentPrepNudge: (nudge: CoachNudge | null | undefined) => Boolean(
+    nudge && (nudge.channel === 'silent_prep' || nudge.explainability?.delivery_mode === 'silent_prep'),
+  ),
 }))
 const intervention = vi.hoisted(() => ({ getDailyIntervention: vi.fn() }))
 const auth = vi.hoisted(() => ({ user: { id: 1, created_at: '2026-01-01 08:00:00' } as { id: number; created_at: string } | null }))
@@ -117,6 +120,15 @@ it('keeps even an important nudge quiet during a new account’s first week', as
   await act(async () => present(nudge('high', 'cn_new')))
   expect(info).not.toHaveBeenCalled()
   expect(coach.markCoachNudgeShown).not.toHaveBeenCalled()
+})
+
+it('ignores silent_prep nudges completely even at high priority', async () => {
+  const refresh = vi.spyOn(client, 'invalidateQueries')
+  await mount(<Coach />)
+  await act(async () => present({ ...nudge('high', 'cn_silent'), channel: 'silent_prep' }))
+  expect(useCompanion.getState().speech).toBeNull()
+  expect(coach.markCoachNudgeShown).not.toHaveBeenCalled()
+  expect(refresh).not.toHaveBeenCalledWith({ queryKey: ['notifications'] })
 })
 
 it('browser focus and old reminder settings never schedule extra proactive cycles', async () => {

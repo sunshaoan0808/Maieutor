@@ -36,9 +36,9 @@ import {
 } from '../../services/agentApi'
 import {
   getCoachNudgeReplay,
+  isSilentPrepNudge,
   listCoachNudges,
   markCoachNudgeShown,
-  markPendingCoachNudgesShown,
   recordCoachNudgeFeedback,
   startCoachNudgeAction,
   updateCoachPreferences,
@@ -51,7 +51,7 @@ import { getCoachExperimentReport, getNorthStarMetrics } from '../../services/an
 import { syncEngine } from '../../sync/SyncEngine'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
-import { routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
+import { coachNudgeRoute, routeWithCoachAttempt } from '../../app/coachRoutes'
 import { AssociationRecall, DraftDialog, GoalPanel, NextActions } from './Actions'
 import { CoachNudges, ReplayDialog } from './CoachNudges'
 import { BehaviourMetrics, ProactiveChecks, WeeklyReport } from './Insights'
@@ -94,33 +94,50 @@ export function AgentPage() {
   const tz = localTimeZone()
   const [useLlm, setUseLlm] = useState(false)
   const [showDebug, setShowDebug] = useState(false)
+  const [profileHistoryOpen, setProfileHistoryOpen] = useState(false)
+  const [memoryOpen, setMemoryOpen] = useState(false)
+  const [metricsOpen, setMetricsOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [activeJob, setActiveJob] = useState<string | null>(null)
 
   usePageChrome({ title: '教练工作台' })
 
+  const runtimeEnabled = showDebug || profileHistoryOpen || Boolean(activeJob)
+
+  // Eager queries (4): brief, goal context, nudges, proactive checks.
   const brief = useQuery({ queryKey: qk.brief(useLlm), queryFn: () => getAgentBrief(useLlm), placeholderData: prev => prev })
   const goal = useQuery({ queryKey: qk.goalContext(), queryFn: () => getAgentGoalContext() })
-  const runtime = useQuery({ queryKey: agentKey.runtime, queryFn: getAgentStatus })
   const proactive = useQuery({ queryKey: agentKey.proactive, queryFn: getAgentProactiveRuntimeStatus })
   const nudges = useQuery({ queryKey: agentKey.nudges, queryFn: () => listCoachNudges(undefined, 8) })
-  const candidates = useQuery({ queryKey: qk.memoryCandidates, queryFn: listAgentMemoryCandidates })
-  const core = useQuery({ queryKey: qk.coreProfile, queryFn: getAgentCoreProfile })
-  const north = useQuery({ queryKey: agentKey.north(tz), queryFn: () => getNorthStarMetrics(28, tz), staleTime: 5 * 60_000 })
-  const experiment = useQuery({ queryKey: agentKey.experiment, queryFn: () => getCoachExperimentReport(28), staleTime: 5 * 60_000 })
+
+  // Lazy queries (5): only fetched once their real disclosure/panel opens (or active kernel job exists).
+  const runtime = useQuery({ queryKey: agentKey.runtime, queryFn: getAgentStatus, enabled: runtimeEnabled })
+  const candidates = useQuery({ queryKey: qk.memoryCandidates, queryFn: listAgentMemoryCandidates, enabled: memoryOpen })
+  const core = useQuery({ queryKey: qk.coreProfile, queryFn: getAgentCoreProfile, enabled: memoryOpen })
+  const north = useQuery({ queryKey: agentKey.north(tz), queryFn: () => getNorthStarMetrics(28, tz), staleTime: 5 * 60_000, enabled: metricsOpen })
+  const experiment = useQuery({ queryKey: agentKey.experiment, queryFn: () => getCoachExperimentReport(28), staleTime: 5 * 60_000, enabled: metricsOpen })
   // The weekly review is generated on request; a cached copy (e.g. from the report page) shows at once.
   const weekly = useQuery({ queryKey: agentKey.weekly(tz), queryFn: () => getWeeklyLearningReport(tz), enabled: false })
 
   const refreshAll = useCallback(async () => {
     setRefreshing(true)
-    await Promise.all(
-      [['agent', 'brief'], ['agent', 'goal-context'], agentKey.runtime, agentKey.proactive, agentKey.nudges, qk.memoryCandidates, qk.coreProfile, agentKey.north(tz), agentKey.experiment].map(
-        queryKey => qc.invalidateQueries({ queryKey }),
-      ),
-    )
+    const activeKeys: ReadonlyArray<readonly unknown[]> = [
+      ['agent', 'brief'],
+      ['agent', 'goal-context'],
+      agentKey.proactive,
+      agentKey.nudges,
+      ...(runtimeEnabled ? [agentKey.runtime] : []),
+      ...(memoryOpen ? [qk.memoryCandidates, qk.coreProfile] : []),
+      ...(metricsOpen ? [agentKey.north(tz), agentKey.experiment] : []),
+    ]
+    await Promise.all(activeKeys.map(queryKey => qc.invalidateQueries({ queryKey, refetchType: 'active' })))
     setRefreshing(false)
-  }, [qc, tz])
+  }, [memoryOpen, metricsOpen, qc, runtimeEnabled, tz])
 
-  const refreshRuntime = useCallback(() => qc.invalidateQueries({ queryKey: agentKey.runtime }), [qc])
+  const refreshRuntime = useCallback(
+    () => qc.invalidateQueries({ queryKey: agentKey.runtime, refetchType: runtimeEnabled ? 'active' : 'none' }),
+    [qc, runtimeEnabled],
+  )
 
   /** A task may have been written: pull it into the offline store and today's lists. */
   const tasksWritten = useCallback(() => {
@@ -136,18 +153,28 @@ export function AgentPage() {
     [qc],
   )
 
-  // Pending suggestions count as shown once this panel renders them.
-  const markedShown = useRef(new Set<string>())
-  useEffect(() => {
-    const pending = (nudges.data ?? []).filter(n => n.status === 'pending' && !markedShown.current.has(n.id))
-    if (pending.length === 0) return
-    pending.forEach(n => markedShown.current.add(n.id))
-    void markPendingCoachNudgesShown(pending).then(shown => {
-      const byId = new Map(shown.map(n => [n.id, n]))
-      pending.forEach(n => !byId.has(n.id) && markedShown.current.delete(n.id))
-      if (byId.size > 0) patchNudges(list => list.map(n => (byId.has(n.id) ? { ...n, ...byId.get(n.id) } : n)))
-    })
-  }, [nudges.data, patchNudges])
+  // Mark a pending user-facing suggestion as shown only when its row is actually visible in a foreground tab.
+  const shownInFlight = useRef(new Set<string>())
+  const shownDone = useRef(new Set<string>())
+  const markNudgeVisible = useCallback(
+    async (nudge: CoachNudge) => {
+      if (nudge.status !== 'pending' || isSilentPrepNudge(nudge)) return
+      const id = nudge.id
+      if (!id || shownInFlight.current.has(id) || shownDone.current.has(id)) return
+      shownInFlight.current.add(id)
+      try {
+        const shown = await markCoachNudgeShown(id)
+        if (!shown) return
+        shownDone.current.add(id)
+        patchNudges(list => list.map(n => (n.id === shown.id && n.status === 'pending' ? { ...n, ...shown } : n)))
+      } catch {
+        // Exposure tracking is best-effort and must never block learner actions.
+      } finally {
+        shownInFlight.current.delete(id)
+      }
+    },
+    [patchNudges],
+  )
 
   const [association, setAssociation] = useState<AssociationRecallResponse | null>(null)
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
@@ -198,7 +225,7 @@ export function AgentPage() {
     setAssociationStatus(nudge.id, active.status)
     toast.success(started.idempotent ? '继续这条 Coach 行动' : '已开始行动；完成后会自动关联真实学习行为')
     if (active.skill_id === 'association_recall' && restoreAssociation(active)) return
-    const route = safeInternalRoute(active.route || active.suggested_action?.route)
+    const route = coachNudgeRoute(active)
     if (route) navigate(routeWithCoachAttempt(route, started.attempt, nudge.id))
   }
 
@@ -241,8 +268,13 @@ export function AgentPage() {
           const shown = await markCoachNudgeShown(nudge.id)
           if (!shown) assocShown.current.delete(nudge.id)
           else {
-            patchNudges(list => list.map(n => (n.id === shown.id ? { ...n, ...shown } : n)))
-            setAssociationStatus(shown.id, shown.status)
+            shownDone.current.add(shown.id)
+            patchNudges(list => list.map(n => (n.id === shown.id && n.status === 'pending' ? { ...n, ...shown } : n)))
+            setAssociation(cur =>
+              cur?.nudge?.id === shown.id && cur.nudge.status === 'pending'
+                ? { ...cur, nudge: { ...cur.nudge, status: shown.status } }
+                : cur,
+            )
           }
         }
       }
@@ -452,7 +484,6 @@ export function AgentPage() {
 
   /* ---------------- Runtime / kernel ---------------- */
 
-  const [activeJob, setActiveJob] = useState<string | null>(null)
   const [agentLoading, setAgentLoading] = useState<string | null>(null)
   const [kernelLoading, setKernelLoading] = useState<string | null>(null)
   const [kernelActionLoading, setKernelActionLoading] = useState<string | null>(null)
@@ -677,6 +708,7 @@ export function AgentPage() {
             onFeedback={nudgeFeedback}
             onStart={startNudge}
             onReplay={n => void showReplay(n)}
+            onVisible={markNudgeVisible}
           />
           <AssociationRecall
             text={assocText}
@@ -690,11 +722,22 @@ export function AgentPage() {
             onNavigate={navigate}
           />
           <WeeklyReport report={weekly.data} loading={weeklyLoading} onGenerate={() => void generateWeekly()} onNavigate={navigate} />
-          <Personalization data={personalization} runtimeLogs={runtime.data?.profile_control_logs} loading={brief.isLoading} onOperate={operateProfile} />
+          <Personalization
+            data={personalization}
+            runtimeLogs={runtime.data?.profile_control_logs}
+            runtimeLogsLoading={personalization?.profile_control_logs === undefined && profileHistoryOpen && (runtime.isPending || (runtime.isFetching && !runtime.data))}
+            runtimeLogsLoaded={personalization?.profile_control_logs !== undefined || runtime.isFetched}
+            loading={brief.isLoading}
+            onHistoryToggle={setProfileHistoryOpen}
+            onOperate={operateProfile}
+          />
           <MemoryReview
             candidates={candidates.data ?? []}
             coreProfile={core.data}
-            loading={candidates.isLoading || core.isLoading}
+            open={memoryOpen}
+            onToggle={setMemoryOpen}
+            loaded={candidates.isFetched && core.isFetched}
+            loading={memoryOpen && (candidates.isPending || core.isPending)}
             busy={memoryBusy}
             onRun={() => void runMemory()}
             onConfirm={(c, lock) => void confirmMemory(c, lock)}
@@ -727,10 +770,12 @@ export function AgentPage() {
           <BehaviourMetrics
             report={north.data}
             experiment={experiment.data}
-            loading={north.isLoading}
+            open={metricsOpen}
+            onToggle={setMetricsOpen}
+            loading={metricsOpen && (north.isPending || experiment.isPending)}
             onRefresh={() => {
-              void qc.invalidateQueries({ queryKey: agentKey.north(tz) })
-              void qc.invalidateQueries({ queryKey: agentKey.experiment })
+              void qc.invalidateQueries({ queryKey: agentKey.north(tz), refetchType: 'active' })
+              void qc.invalidateQueries({ queryKey: agentKey.experiment, refetchType: 'active' })
             }}
           />
         </aside>
@@ -740,7 +785,7 @@ export function AgentPage() {
         <AgentRuntime
           context={b?.context}
           runtime={runtime.data}
-          loading={runtime.isLoading}
+          loading={runtime.isPending || (runtime.isFetching && !runtime.data)}
           agentLoading={agentLoading}
           kernelLoading={kernelLoading}
           activeKernelJobId={activeJob}

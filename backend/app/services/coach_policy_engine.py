@@ -13,7 +13,7 @@ from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
 
 
 DEFAULT_ALLOWED_CHANNELS = ["chat_inline", "in_app_nudge", "agent_panel"]
-SUPPORTED_CHANNELS = [*DEFAULT_ALLOWED_CHANNELS, "desktop_notification"]
+SUPPORTED_CHANNELS = [*DEFAULT_ALLOWED_CHANNELS, "desktop_notification", "silent_prep"]
 NEGATIVE_OUTCOMES = {"dismissed", "too_disruptive", "too_hard", "too_easy", "irrelevant", "not_my_style", "abandoned", "later", "snoozed"}
 
 
@@ -257,8 +257,14 @@ def evaluate_coach_policy(
             "requires_confirmation": False,
         }
 
+    coach_state = snapshot.get("coach") or {}
+    is_proactive = bool(event.get("_automated", str(event.get("source") or "") != "chat"))
+    cid = (event.get("payload") or {}).get("commitment_id")
+    commitment_exhausted = bool(is_proactive and cid and (
+        int((coach_state.get("commitment_push_counts") or {}).get(cid, 0)) >= 2
+        or cid in (coach_state.get("commitment_push_stopped") or [])))
     snoozed_until = _snoozed_until(skill_id, recent_feedback, now)
-    if snoozed_until and str(event.get("severity") or "") != "critical":
+    if snoozed_until and not commitment_exhausted and str(event.get("severity") or "") != "critical":
         return {
             "should_intervene": False,
             "intervention_type": "nudge",
@@ -272,6 +278,10 @@ def evaluate_coach_policy(
         }
 
     channel = _select_channel(event, prefs, skill_id)
+    if commitment_exhausted:
+        channel = "silent_prep"
+    if (event.get("payload") or {}).get("delivery_mode") == "silent_prep" and event.get("_automated"):
+        channel = "silent_prep"
     is_reactive_chat = is_chat_event and channel == "chat_inline"
     if channel == "desktop_notification":
         if not prefs.get("desktop_notifications_enabled"):
@@ -304,10 +314,15 @@ def evaluate_coach_policy(
     if channel == "agent_panel":
         priority = "low" if priority == "medium" else priority
 
-    coach_state = snapshot.get("coach") or {}
+    downgraded = commitment_exhausted
+    if is_proactive and channel != "silent_prep" and skill_id != "planning_rescue" and severity != "critical":
+        kind = (event.get("payload") or {}).get("candidate_kind")
+        counts = coach_state.get("ignored_after_shown_by_kind" if kind else "ignored_after_shown_by_skill") or {}
+        if int(counts.get(kind or skill_id) or 0) >= 2:
+            channel, downgraded = "silent_prep", True
     last_nudge_at = _parse_iso_datetime(coach_state.get("last_nudge_at"))
     min_minutes = max(0, int(prefs.get("min_minutes_between_nudges") if prefs.get("min_minutes_between_nudges") is not None else 60))
-    if last_nudge_at and min_minutes > 0 and not is_reactive_chat:
+    if last_nudge_at and min_minutes > 0 and not is_reactive_chat and channel != "silent_prep":
         cooldown_until = last_nudge_at + timedelta(minutes=min_minutes)
         if now < cooldown_until and severity not in {"critical"}:
             return {
@@ -322,7 +337,6 @@ def evaluate_coach_policy(
                 "requires_confirmation": False,
             }
 
-    is_proactive = bool(event.get("_automated", str(event.get("source") or "") != "chat"))
     if is_proactive:
         from app.services.coach_proactivity_service import nudge_cap
         payload = event.get("payload") or {}
@@ -337,11 +351,11 @@ def evaluate_coach_policy(
             stamp = _parse_iso_datetime(item.get("created_at"))
             if stamp and stamp <= now < stamp + timedelta(days=3) and item.get("skill_id") == skill_id and str(item.get("concept_id")) == str(concept):
                 reason, until = reason or "skill_concept_cooldown", until or stamp + timedelta(days=3)
-            if payload.get("window_key") and item.get("window_key") == payload["window_key"]:
+            if channel != "silent_prep" and item.get("channel") != "silent_prep" and payload.get("window_key") and item.get("window_key") == payload["window_key"]:
                 reason = reason or "window_cap_reached"
         if coach_state.get("recent_f11") and payload.get("evening_window") and (skill_id == "review_debt_rescue" or payload.get("task_type") == "review_due"):
             reason = reason or "recent_review_reminder"
-        if int(coach_state.get("today_proactive_count", coach_state.get("today_nudge_count")) or 0) >= nudge_cap(prefs):
+        if channel != "silent_prep" and int(coach_state.get("today_proactive_count", coach_state.get("today_nudge_count")) or 0) >= nudge_cap(prefs):
             reason = "daily_cap_reached"
         if reason:
             return {"should_intervene": False, "intervention_type": "nudge", "priority": priority,
@@ -403,6 +417,10 @@ def evaluate_coach_policy(
         }
 
     evidence = [match_reason]
+    if downgraded:
+        evidence.append("auto_downgraded_to_silent_prep")
+    if commitment_exhausted:
+        evidence.append("commitment_push_exhausted")
     if skill_id == "review_debt_rescue":
         evidence.append(f"due_review_count={int((snapshot.get('review') or {}).get('due_review_count') or 0)}")
     if skill_id == "learning_priority":

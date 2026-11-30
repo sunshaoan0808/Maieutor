@@ -1,8 +1,10 @@
-import { Suspense, lazy, type ReactNode } from 'react'
+import { Suspense, lazy, useCallback, useRef, useState, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
-import { Bell, Bot, Cpu, Link2, Palette, Quote, ScrollText, WandSparkles, ServerCog, UserRound, ShieldCheck, X } from 'lucide-react'
-import { IconButton, Skeleton } from '../../ui'
+import { Bell, ChevronLeft, ChevronRight, Cpu, Link2, Palette, Quote, ScrollText, WandSparkles, ServerCog, UserRound, ShieldCheck, X } from 'lucide-react'
+import { Confirm, IconButton, Segmented, Skeleton } from '../../ui'
+import { useThemeStore, type ThemeMode } from '../../stores/themeStore'
 import { useAuthStore } from '../../stores/authStore'
+import { tr, useLocaleStore } from '../../i18n'
 import { useShell, type SettingsSection } from '../../app/shell/shellStore'
 import overlay from '../../ui/overlays.module.css'
 import s from './settings.module.css'
@@ -19,33 +21,44 @@ const AdminSection = lazy(() => import('./sections/AdminSection').then(m => ({ d
 const ConnectionsSection = lazy(() => import('./sections/ConnectionsSection').then(m => ({ default: m.ConnectionsSection })))
 
 const SECTIONS: Array<{ key: SettingsSection; label: string; icon: ReactNode; title: string; desc: string }> = [
-  { key: 'account', label: '账号', icon: <UserRound />, title: '账号', desc: '登录信息、密码，以及你的数据。' },
-  { key: 'appearance', label: '外观', icon: <Palette />, title: '外观', desc: '主题与背景。浅色适合白天，深色适合夜里长时间学习。' },
-  { key: 'ai', label: 'AI 模型', icon: <Cpu />, title: 'AI 模型', desc: '连接模型服务，选择日常对话和学习任务使用的主用模型。' },
-  { key: 'coach', label: '教练与提醒', icon: <Bell />, title: '教练与提醒', desc: '教练怎么说话、什么时候主动找你、多频繁。' },
-  { key: 'prompts', label: '提示词', icon: <ScrollText />, title: '提示词', desc: '每种学习场景都有独立的提示词。自定义之后会优先使用你的版本。' },
-  { key: 'skills', label: '聊天技能', icon: <WandSparkles />, title: 'Skill 管理', desc: '通过 / 指令选择内置或自定义工作流。自定义指令无法执行任意代码，也不能绕过写入确认。' },
-  { key: 'motivation', label: '激励语录', icon: <Quote />, title: '激励语录', desc: '「今天」页面和专注页面展示的那一句话。' },
-  { key: 'connections', label: '已连接应用', icon: <Link2 />, title: '已连接的应用', desc: 'ChatGPT 等应用经你授权后，可以读取学习数据、同步聊天。断开后对方立即失去访问。' },
-  { key: 'admin', label: '用户管理', icon: <ShieldCheck />, title: '用户管理', desc: '这个站点的注册方式和用户。只有管理员能看到。' },
-  { key: 'system', label: '系统与更新', icon: <ServerCog />, title: '系统与更新', desc: '版本、更新检查和通知。' },
+  { key: 'account', get label() { return tr('账号') }, icon: <UserRound />, get title() { return tr('账号') }, get desc() { return tr('登录信息、密码，以及你的数据。') } },
+  { key: 'appearance', get label() { return tr('外观') }, icon: <Palette />, get title() { return tr('外观') }, get desc() { return tr('主题与背景。浅色适合白天，深色适合夜里长时间学习。') } },
+  { key: 'ai', get label() { return tr('AI 模型') }, icon: <Cpu />, get title() { return tr('AI 模型') }, get desc() { return tr('连接模型服务，选择日常对话和学习任务使用的主用模型。') } },
+  { key: 'coach', get label() { return tr('教练与提醒') }, icon: <Bell />, get title() { return tr('教练与提醒') }, get desc() { return tr('教练怎么说话、什么时候主动找你、多频繁。') } },
+  { key: 'prompts', get label() { return tr('提示词') }, icon: <ScrollText />, get title() { return tr('提示词') }, get desc() { return tr('每种学习场景都有独立的提示词。自定义之后会优先使用你的版本。') } },
+  { key: 'skills', get label() { return tr('聊天技能') }, icon: <WandSparkles />, get title() { return tr('Skill 管理') }, get desc() { return tr('通过 / 指令选择内置或自定义工作流。自定义指令无法执行任意代码，也不能绕过写入确认。') } },
+  { key: 'motivation', get label() { return tr('激励语录') }, icon: <Quote />, get title() { return tr('激励语录') }, get desc() { return tr('「今天」页面和专注页面展示的那一句话。') } },
+  { key: 'connections', get label() { return tr('已连接应用') }, icon: <Link2 />, get title() { return tr('已连接的应用') }, get desc() { return tr('ChatGPT 等应用经你授权后，可以读取学习数据、同步聊天。断开后对方立即失去访问。') } },
+  { key: 'admin', get label() { return tr('用户管理') }, icon: <ShieldCheck />, get title() { return tr('用户管理') }, get desc() { return tr('这个站点的注册方式和用户。只有管理员能看到。') } },
+  { key: 'system', get label() { return tr('系统与更新') }, icon: <ServerCog />, get title() { return tr('系统与更新') }, get desc() { return tr('版本、更新检查和通知。') } },
 ]
 
 export function SettingsDialog() {
+  useLocaleStore(st => st.locale)
   const open = useShell(st => st.settingsOpen)
   const section = useShell(st => st.settingsSection)
   const close = useShell(st => st.closeSettings)
   const arg = useShell(st => st.settingsArg)
   const isAdmin = useAuthStore(st => Boolean(st.user?.is_admin))
   const sections = SECTIONS.filter(x => x.key !== 'admin' || isAdmin)
-  const go = (k: SettingsSection) => useShell.setState(state => ({ settingsSection: k, settingsArg: state.settingsSection === k ? state.settingsArg : null }))
+  const dirty = useRef(false)
+  const registerDirty = useCallback((value: boolean) => { dirty.current = value }, [])
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null)
+  const leave = (work: () => void) => {
+    if (dirty.current) setPendingLeave(() => work)
+    else work()
+  }
+  const go = (k: SettingsSection) => leave(() => useShell.setState(state => ({ settingsSection: k, settingsArg: state.settingsSection === k ? state.settingsArg : null })))
+  const isHome = section === 'home'
+  const { mode, setMode } = useThemeStore()
   const current = sections.find(x => x.key === section) ?? sections[0]
 
   return (
-    <RDialog.Root open={open} onOpenChange={v => !v && close()}>
+    <RDialog.Root open={open} onOpenChange={v => !v && leave(close)}>
       <RDialog.Portal>
         <RDialog.Overlay className={overlay.overlay} />
-        <RDialog.Content className={s.dialog} data-section={current.key} aria-describedby={undefined}
+        <RDialog.Content className={s.dialog} data-mx-glass="1" data-section={isHome ? 'home' : current.key}
+          data-layout={['ai', 'prompts', 'skills', 'connections'].includes(current.key) && !isHome ? 'wide' : 'compact'} aria-describedby={undefined}
           onCloseAutoFocus={event => {
             if (section !== 'ai' || arg !== 'issues') return
             const indicator = document.getElementById('ai-issue-indicator')
@@ -54,27 +67,28 @@ export function SettingsDialog() {
               indicator.focus()
             }
           }}>
-          <nav className={s.nav} role="tablist" aria-label="设置分区" aria-orientation="vertical">
-            <RDialog.Title className={s.navTitle}>设置</RDialog.Title>
-            {sections.map(x => (
-              <button
-                key={x.key}
-                type="button"
-                role="tab"
-                aria-selected={x.key === current.key}
-                className={s.navItem}
-                onClick={() => go(x.key)}
-              >
-                {x.icon}
-                {x.label}
-              </button>
-            ))}
-            <p className={s.navFoot}>
-              <Bot size={12} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} aria-hidden />
-              所有设置只作用于当前账号。
-            </p>
-          </nav>
-          <section className={s.body} role="tabpanel" aria-label={current.title}>
+          <span className={s.glassGrip} aria-hidden />
+          <header className={s.glassHead}>
+            {!isHome && <button type="button" className={s.glassBack} onClick={() => go('home')} aria-label="返回设置"><ChevronLeft /><span>设置</span></button>}
+            <RDialog.Title className={s.glassTitle}>{isHome ? '设置' : current.title}</RDialog.Title>
+            <RDialog.Close asChild><IconButton label="关闭设置" size="sm" noTooltip><X /></IconButton></RDialog.Close>
+          </header>
+          <section className={s.body} aria-label={isHome ? '设置主菜单' : current.title}>
+            {isHome ? (
+              <div className={s.glassHome}>
+                <div className={s.glassGroup}>
+                  <h3>外观</h3>
+                  <div className={s.glassGroupBody}>
+                    <div className={s.glassRow}><Palette aria-hidden /><span className={s.glassRowText}><strong>主题模式</strong><small>浅色纸面、深色夜读或跟随系统</small></span><Segmented<ThemeMode> size="sm" ariaLabel="主题模式" value={mode} onChange={v => setMode(v, { animate: true })} options={[{ value: 'warm', label: '浅色' }, { value: 'dark', label: '深色' }, { value: 'system', label: '自动' }]} /></div>
+                    {sections.filter(x => x.key === 'appearance').map(x => <button type="button" key={x.key} className={s.glassRow} onClick={() => go(x.key)}>{x.icon}<span className={s.glassRowText}><strong>主题预览与背景图</strong><small>自定义工作区背景与透明度</small></span><ChevronRight aria-hidden /></button>)}
+                  </div>
+                </div>
+                {[{ title: '学习与智能', keys: ['ai', 'coach', 'prompts', 'skills', 'motivation'] }, { title: '账号与系统', keys: ['account', 'connections', 'admin', 'system'] }].map(group => (
+                  <div className={s.glassGroup} key={group.title}><h3>{group.title}</h3><div className={s.glassGroupBody}>{sections.filter(x => group.keys.includes(x.key)).map(x => <button type="button" className={s.glassRow} key={x.key} onClick={() => go(x.key)}>{x.icon}<span className={s.glassRowText}><strong>{x.label}</strong><small>{x.desc}</small></span><ChevronRight aria-hidden /></button>)}</div></div>
+                ))}
+                <p className={s.glassFoot}>所有设置只作用于当前账号。</p>
+              </div>
+            ) : <>
             <div className={s.bodyHead}>
               <div className={s.bodyHeadText}>
                 <h2 className={s.bodyTitle}>{current.title}</h2>
@@ -101,14 +115,22 @@ export function SettingsDialog() {
                 {current.key === 'appearance' && <AppearanceSection />}
                 {current.key === 'ai' && <AISection focusIssues={arg === 'issues'} />}
                 {current.key === 'coach' && <CoachSection />}
-                {current.key === 'prompts' && <PromptsSection initialKey={arg ?? undefined} />}
+                {current.key === 'prompts' && <PromptsSection initialKey={arg ?? undefined} onDirtyChange={registerDirty} />}
                 {current.key === 'skills' && <SkillsSection />}
                 {current.key === 'motivation' && <MotivationSection />}
                 {current.key === 'connections' && <ConnectionsSection />}
                 {current.key === 'system' && <SystemSection />}
               </Suspense>
             </div>
+            </>}
           </section>
+          <Confirm open={pendingLeave !== null} onOpenChange={v => !v && setPendingLeave(null)}
+            title="放弃未保存的修改？" description="离开提示词设置会丢掉当前编辑的内容。"
+            confirmLabel="放弃并离开" onConfirm={() => {
+              dirty.current = false
+              pendingLeave?.()
+              setPendingLeave(null)
+            }} />
         </RDialog.Content>
       </RDialog.Portal>
     </RDialog.Root>

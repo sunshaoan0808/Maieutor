@@ -16,6 +16,7 @@ from app.models.memory import ConversationSummary
 from app.services.context_builder import estimate_tokens
 from app.services.conversation_digest import DIGEST_MAX_CHARS
 from app.utils.prompt_safety import wrap_untrusted_context
+from app.utils.mutation_lock import lock_user_mutation
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +42,14 @@ async def load_coach_history(db: AsyncSession, user_id: int, conversation_id: in
         raise HTTPException(status_code=404, detail='对话不存在')
     # Covered originals remain in SQL, but are not loaded again on every turn.
     # Unsummarized messages are never silently dropped.
-    covered = await db.scalar(select(ConversationSummary.covers_until_message_id).where(
+    stored = await db.scalar(select(ConversationSummary).where(
         ConversationSummary.conversation_id == conversation_id,
         ConversationSummary.user_id == user_id,
         ConversationSummary.summary.is_not(None), ConversationSummary.summary != ''))
+    # Either producer can own the cumulative summary; both watermarks are
+    # monotonic, and all replacements are fenced against the whole snapshot.
+    covered = max(stored.covers_until_message_id or 0,
+                  stored.digest_until_message_id or 0) if stored else 0
     stmt = select(ChatMessage).where(
         ChatMessage.conversation_id == conversation_id,
         ChatMessage.id > (covered or 0),
@@ -181,7 +186,7 @@ class CoachContextPlan:
 def plan_context_budget(provider, system_prompt: str, current: dict, *,
                         tool_declarations: list[dict] | None = None,
                         system_tokens_floor: int = 0) -> CoachContextPlan:
-    """Single budget for request preparation, 70% idle, and tool runtime."""
+    """Fixed = system + current + tools + pure safety guard + 32 response tokens."""
     from app.ai.model_profile import compute_budget, resolve_profile
     profile = getattr(provider, 'model_profile', None) or resolve_profile(
         getattr(provider, 'base_url', ''), getattr(provider, 'model', 'unknown'),
@@ -249,8 +254,9 @@ async def prepare_context_window(db: AsyncSession, user_id: int, conversation_id
         summary = await db.scalar(select(ConversationSummary).where(
             ConversationSummary.user_id == user_id,
             ConversationSummary.conversation_id == conversation_id))
-        if summary and summary.covers_until_message_id:
-            covers = summary.covers_until_message_id
+        if summary and summary.summary:
+            covers = max(summary.covers_until_message_id or 0,
+                         summary.digest_until_message_id or 0)
     pending = [m for m in history if m.id > covers]
     existing = (summary.summary or '') if summary and covers else ''
 
@@ -302,7 +308,8 @@ async def prepare_context_window(db: AsyncSession, user_id: int, conversation_id
         ChatConversation.id == conversation_id, ChatConversation.user_id == user_id))
     if owner is None:
         raise HTTPException(status_code=404, detail='对话不存在')
-    snapshot = (summary.id, summary.covers_until_message_id, summary.summary) if summary else None
+    snapshot = (summary.id, summary.covers_until_message_id,
+                summary.digest_until_message_id, summary.summary) if summary else None
     zone, origin = await resolve_analysis_time_zone(db, user_id)
     locale = await user_locale(db, user_id)
     time_line = current_time_line(zone, unknown_time_zone=(origin != 'coach_preference'))
@@ -322,6 +329,7 @@ async def prepare_context_window(db: AsyncSession, user_id: int, conversation_id
 
     # Serialize only the short write phase on the owner conversation. SQLite
     # ignores FOR UPDATE, so acquire its write reservation before re-reading.
+    await lock_user_mutation(db, user_id)
     owner_stmt = select(ChatConversation.id).where(
         ChatConversation.id == conversation_id, ChatConversation.user_id == user_id)
     if db.get_bind().dialect.name == 'sqlite':
@@ -336,7 +344,8 @@ async def prepare_context_window(db: AsyncSession, user_id: int, conversation_id
         ConversationSummary.user_id == user_id,
         ConversationSummary.conversation_id == conversation_id
     ).execution_options(populate_existing=True))
-    actual = (summary.id, summary.covers_until_message_id, summary.summary) if summary else None
+    actual = (summary.id, summary.covers_until_message_id,
+              summary.digest_until_message_id, summary.summary) if summary else None
     if actual != snapshot:
         # Another digest won the race. Its durable coverage must not regress.
         await db.rollback()

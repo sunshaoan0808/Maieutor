@@ -1,11 +1,15 @@
 import { act } from 'react'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useLocaleStore } from '../../i18n'
 import { TurnProcess } from './TurnProcess'
 import { MemoryChips } from './MemoryChips'
 import { ActionDraftCards } from './ActionDraftCards'
+import { reviewMemoryCandidate } from '../../services/memoryApi'
+import { toast } from '../../ui'
+
+vi.mock('../../services/memoryApi', () => ({ reviewMemoryCandidate: vi.fn() }))
 
 let root: Root
 let host: HTMLDivElement
@@ -23,6 +27,8 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   client.clear()
+  vi.restoreAllMocks()
+  vi.clearAllMocks()
   useLocaleStore.getState().setLocale('zh-CN')
 })
 
@@ -39,8 +45,13 @@ it('shows user-facing tool progress and limit reasons in English', async () => {
   expect(host.textContent).not.toContain('正在查笔记')
 })
 
-it('shows confirmation and dismissal in English without translating user memory text', async () => {
+it.each([
+  ['Confirm', 'confirm', 'Memory confirmed'],
+  ['Incorrect', 'ignore', 'Memory ignored'],
+] as const)('handles %s in English without translating user memory text', async (label, choice, feedback) => {
   act(() => useLocaleStore.getState().setLocale('en-US'))
+  vi.mocked(reviewMemoryCandidate).mockResolvedValue({ id: 2 } as any)
+  const success = vi.spyOn(toast, 'success').mockReturnValue('memory-feedback')
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
@@ -51,10 +62,15 @@ it('shows confirmation and dismissal in English without translating user memory 
       </QueryClientProvider>,
     )
   })
-  expect(host.textContent).toContain('Memory awaiting confirmation')
-  expect(host.textContent).toContain('Confirm')
-  expect(host.textContent).toContain('Incorrect')
-  expect(host.textContent).toContain('我喜欢举例')
+  expect(host.querySelector('[aria-label="Learning memories from this turn"]')).not.toBeNull()
+  const buttons = [...host.querySelectorAll('button')]
+  expect(buttons.map(button => button.textContent)).toEqual(['Confirm', 'Incorrect'])
+  expect(host.querySelector('[data-kind="pending"]')?.textContent).toContain('我喜欢举例')
+  expect(host.textContent).not.toMatch(/待确认记忆|确认|不对/)
+  await act(async () => buttons.find(button => button.textContent === label)!.click())
+  expect(reviewMemoryCandidate).toHaveBeenCalledExactlyOnceWith(2, choice)
+  expect(success).toHaveBeenCalledWith(feedback)
+  expect(host.textContent).not.toContain('我喜欢举例')
 })
 
 it('shows draft review actions in English and Chinese when switching locale', async () => {

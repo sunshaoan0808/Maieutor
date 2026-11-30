@@ -95,6 +95,12 @@ class CoachPreferencePatch(BaseModel):
     min_minutes_between_nudges: int | None = None
     allowed_channels: list[str] | None = None
     disabled_skill_ids: list[str] | None = None
+    orb_name: str | None = Field(None, max_length=40)
+    orb_avatar_url: str | None = Field(None, max_length=500)
+    orb_style: Literal[
+        "lantern", "bearded_elder", "seal", "ember_jade", "freeform",
+        "classic", "aurora", "amber", "mint", "obsidian",
+    ] | None = None
 
     @field_validator("review_reminder_time")
     @classmethod
@@ -248,26 +254,33 @@ async def get_next_coach_action(
     current_user: User = Depends(get_current_user),
 ):
     """Project one existing, account-owned next step for a manual Coach request."""
+    from app.services.learning_focus_service import resolve_learning_focus
     try:
-        context = await build_learning_session_context(
-            db, current_user.id, goal_id=goal_id, task_id=task_id, include_preferences=False,
-        )
+        focus = await resolve_learning_focus(db, current_user.id, goal_id=goal_id, task_id=task_id)
     except LearningScopeNotFound as exc:
         raise HTTPException(404, "学习目标或任务不存在") from exc
 
-    step = context["recommended_next_step"]
-    goal = context["goal_summary"]
-    kind = step["kind"]
-    if kind in {"clarify_goal", "choose_goal"} and context["due_reviews"]["count"]:
-        kind = "review_due"
-    reason, label = _NEXT_ACTION_COPY.get(kind, _NEXT_ACTION_COPY["choose_practice"])
-    if kind == "continue_task":
-        prefix = "从之前未完成的任务继续" if step.get("overdue") else "继续当前任务"
-        reason = f"{prefix}「{context['active_task']['title']}」。"
-    route = f"/roadmap?view=goal:{goal['id']}" if goal else "/goals"
-    if kind == "review_due":
-        route = "/review"
-    return {"kind": kind, "reason": reason, "label": label, "route": route}
+    primary = focus["primary_focus"]
+    result = {key: primary[key] for key in ("kind", "reason", "label", "route")}
+    # Keep the legacy inspector's failed-assessment destination. The new focus
+    # API (and MCP) expose the exact first-party practice deep link.
+    if primary["kind"] == "review_failed_retest" and primary["goal_id"]:
+        result["route"] = f"/roadmap?view=goal:{primary['goal_id']}"
+    return result
+
+
+@router.get("/focus")
+async def get_learning_focus(
+    goal_id: int | None = Query(None, gt=0),
+    task_id: int | None = Query(None, gt=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.learning_focus_service import resolve_learning_focus
+    try:
+        return await resolve_learning_focus(db, current_user.id, goal_id=goal_id, task_id=task_id)
+    except LearningScopeNotFound as exc:
+        raise HTTPException(404, "学习目标或任务不存在") from exc
 
 
 @router.get("/nudges")

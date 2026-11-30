@@ -16,6 +16,7 @@ class _FakeScalarResult:
 class _FakeDb:
     def __init__(self, persisted_history=None):
         self.rollback = AsyncMock()
+        self.dirty = set()
         # The server, not the browser, supplies model history after S3.
         self.persisted_history = persisted_history or []
 
@@ -146,13 +147,44 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=_FakeProvider())),
         ):
             response = await chat_send(body, db=db, current_user=current_user)
 
         self.assertEqual(response.media_type, "text/event-stream")
         db.rollback.assert_awaited_once()
+
+    async def test_memory_indicators_use_final_context_without_second_recall(self):
+        memory = {"id": 7, "key": "subject", "value": "math", "category": "preference",
+                  "source": "memory:7", "locked": True, "review_status": "confirmed"}
+
+        async def resolve(**kwargs):
+            builder = kwargs["context_builder"]
+            builder.add("memory:7", "memory", memory, priority=97)
+            builder.add("memory:8", "memory", {"id": 8, "value": "大" * 5000})
+            builder.add("goal:7", "memory", {"id": 7, "value": "not a stored memory"})
+            builder.add("memory:coverage", "state", {"needs_review": True})
+            return "", [], []
+
+        provider = _FakeProvider()
+        with (
+            patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(side_effect=resolve)),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock()) as recall,
+            patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
+            patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
+            patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
+        ):
+            response = await chat_send(ChatRequest(message="hello", conversation_id=1, web_search_enabled=False),
+                db=_FakeDb(), current_user=User(id=1, username="u", email="u@example.test", hashed_password="x"))
+            chunks = [chunk async for chunk in response.body_iterator]
+        recall.assert_not_awaited()
+        events = [json.loads(line[6:]) for chunk in chunks for line in chunk.splitlines()
+                  if line.startswith("data: ") and line[6:] != "[DONE]"]
+        indicators = [event for event in events if event.get("type") == "memory_indicators"]
+        self.assertEqual(indicators, [{"type": "memory_indicators", "memories": [memory]}])
+        self.assertIn("memory:7", provider.system_prompt)
+        self.assertNotIn("memory:8", provider.system_prompt)
 
     async def test_chat_send_uses_normal_stream_when_web_search_disabled(self):
         db = _FakeDb()
@@ -163,7 +195,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("app.routers.chat.get_search_settings_dict", AsyncMock(return_value={"coach_web_search_enabled": False})),
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
             patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
@@ -190,7 +222,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
         body = ChatRequest(message="current question", conversation_id=1)
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
         ):
             with self.assertRaises(HTTPException) as error:
@@ -205,7 +237,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
             patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
@@ -278,7 +310,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
             patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
@@ -298,7 +330,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
             patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
@@ -318,7 +350,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()) as persist_mock,
             patch("app.routers.chat.search_web", AsyncMock(return_value=[
                 type("Result", (), {"title": "Result A", "url": "https://example.com/a", "snippet": "summary"})()
@@ -348,7 +380,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()) as persist_mock,
             patch("app.routers.chat.search_web", AsyncMock(return_value=[
                 type("Result", (), {"title": "Result A", "url": "https://example.com/a", "snippet": "summary"})()
@@ -382,7 +414,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()) as persist_mock,
             patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
             patch(
@@ -409,7 +441,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()) as persist_mock,
             patch("app.routers.chat.search_web", AsyncMock(return_value=[
                 type("Result", (), {"title": "Result A", "url": "https://example.com/a", "snippet": "summary"})()
@@ -434,7 +466,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()) as persist_mock,
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=_BrokenProvider())),
         ):
@@ -472,7 +504,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("base prompt", [], []))),
             patch("app.routers.chat.search_note_context", AsyncMock(return_value=[hit])),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
             patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
@@ -534,7 +566,7 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("base prompt", [], []))),
             patch("app.routers.chat.search_note_context", AsyncMock(side_effect=error)),
-            patch("app.routers.chat.get_relevant_memories", AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
             patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
             patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
@@ -570,6 +602,89 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("构建同步对话笔记上下文失败", output)
         for value in private_values:
             self.assertNotIn(value, output)
+
+    async def test_chat_send_web_search_false_disables_search_tools_even_when_user_setting_enabled(self):
+        from app.ai.codecs import ChatCompletionsCodec
+        from app.ai.protocols import CHAT_COMPLETIONS
+
+        class _ToolProvider(_FakeProvider):
+            codec = ChatCompletionsCodec()
+            api_protocol = CHAT_COMPLETIONS
+            base_url = "https://api.openai.com/v1"
+            model = "gpt-4o"
+
+            def supports_tool_calling(self):
+                return True
+
+        captured = {}
+
+        async def fake_run_turn(**kwargs):
+            captured["enabled_tools"] = dict(kwargs["enabled_tools"])
+            yield "ok"
+
+        db = _FakeDb()
+        provider = _ToolProvider()
+        current_user = User(id=1, username="u", email="u@example.com", hashed_password="x")
+        body = ChatRequest(message="hello", conversation_id=1, history=[], web_search_enabled=False)
+
+        with (
+            patch("app.routers.chat.get_search_settings_dict", AsyncMock(return_value={"coach_web_search_enabled": True})),
+            patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
+            patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
+            patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
+            patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
+            patch("app.ai.turn_runtime.run_turn", side_effect=fake_run_turn),
+        ):
+            response = await chat_send(body, db=db, current_user=current_user)
+            chunks = [chunk async for chunk in response.body_iterator]
+
+        self.assertTrue(any("ok" in chunk for chunk in chunks))
+        self.assertIn("enabled_tools", captured)
+        self.assertNotIn("web_search", captured["enabled_tools"])
+        self.assertNotIn("fetch_url", captured["enabled_tools"])
+
+    async def test_chat_send_web_search_none_inherits_user_setting(self):
+        from app.ai.codecs import ChatCompletionsCodec
+        from app.ai.protocols import CHAT_COMPLETIONS
+
+        class _ToolProvider(_FakeProvider):
+            codec = ChatCompletionsCodec()
+            api_protocol = CHAT_COMPLETIONS
+            base_url = "https://api.openai.com/v1"
+            model = "gpt-4o"
+
+            def supports_tool_calling(self):
+                return True
+
+        captured = {}
+
+        async def fake_run_turn(**kwargs):
+            captured["enabled_tools"] = dict(kwargs["enabled_tools"])
+            yield "ok"
+
+        db = _FakeDb()
+        provider = _ToolProvider()
+        current_user = User(id=1, username="u", email="u@example.com", hashed_password="x")
+        body = ChatRequest(message="hello", conversation_id=1, history=[])
+        self.assertIsNone(body.web_search_enabled)
+
+        with (
+            patch("app.routers.chat.get_search_settings_dict", AsyncMock(return_value={"coach_web_search_enabled": True})),
+            patch("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
+            patch("app.services.memory_service.get_relevant_memories", AsyncMock(side_effect=AssertionError("duplicate recall"))),
+            patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
+            patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
+            patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
+            patch("app.ai.turn_runtime.run_turn", side_effect=fake_run_turn),
+        ):
+            response = await chat_send(body, db=db, current_user=current_user)
+            chunks = [chunk async for chunk in response.body_iterator]
+
+        self.assertTrue(any("ok" in chunk for chunk in chunks))
+        self.assertIn("enabled_tools", captured)
+        self.assertIn("web_search", captured["enabled_tools"])
+        self.assertIn("fetch_url", captured["enabled_tools"])
 
 
 if __name__ == "__main__":

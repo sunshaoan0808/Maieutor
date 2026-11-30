@@ -263,7 +263,7 @@ class DynamicUnderstandingTests(unittest.IsolatedAsyncioTestCase):
             job = await db.scalar(select(AgentJob).where(AgentJob.task == 'analyze'))
             self.assertEqual((job.status, job.result['error']), ('failed', 'understanding_ai_configuration_required'))
         (bell,) = await self.bell()
-        self.assertEqual((bell.title, bell.body), ('阶段性分析没有完成', '请在 AI 设置中配置 Coach 提供商和密钥，再重试。'))
+        self.assertEqual((bell.title, bell.body), ('阶段性分析没有完成', '请在 AI 设置中配置「主对话」场景使用的连接、模型和 API Key，再重试。'))
 
     async def bell(self):
         async with self.factory() as db:

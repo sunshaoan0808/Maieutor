@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MoreHorizontal } from 'lucide-react'
-import { Badge, Button, Dialog, Field, Input, Menu, Notice, Segmented, toast } from '../../../ui'
+import { Badge, Button, Confirm, Dialog, Field, Input, Menu, Notice, Segmented, toast } from '../../../ui'
 import { adminApi, type AdminUser, type RegistrationMode } from '../../../services/adminApi'
 import { getApiErrorMessage } from '../../../services/apiClient'
 import { useAuthStore } from '../../../stores/authStore'
@@ -47,6 +47,13 @@ export function AdminSection() {
   const [adminPassword, setAdminPassword] = useState('')
   const [deleting, setDeleting] = useState(false)
   const [deletionError, setDeletionError] = useState('')
+  const [pendingUserChange, setPendingUserChange] = useState<{
+    user: AdminUser
+    body: { is_admin?: boolean; is_active?: boolean }
+    verb: string
+    danger: boolean
+  } | null>(null)
+  const [revokeInviteId, setRevokeInviteId] = useState<number | null>(null)
 
   const closeDelete = () => {
     setDeleteTarget(null)
@@ -129,15 +136,35 @@ export function AdminSection() {
     } catch (error) { failure(error) }
   }
 
-  const setUser = async (user: AdminUser, body: { is_admin?: boolean; is_active?: boolean }) => {
+  const requestUserChange = (user: AdminUser, body: { is_admin?: boolean; is_active?: boolean }) => {
     const verb = body.is_active === false ? '停用' : body.is_active === true ? '恢复' :
       body.is_admin === true ? '设为管理员' : '取消管理员'
-    if (!window.confirm(trf('确定对 {0} 执行「{1}」操作？', [user.username, tr(verb)]))) return
+    const danger = body.is_active === false || body.is_admin === false
+    setPendingUserChange({ user, body, verb, danger })
+  }
+
+  const confirmUserChange = async () => {
+    if (!pendingUserChange) return
     try {
-      await adminApi.changeUser(user.id, body)
+      await adminApi.changeUser(pendingUserChange.user.id, pendingUserChange.body)
       toast.success(tr('已保存'))
       refresh()
-    } catch (error) { failure(error) }
+    } catch (error) {
+      failure(error)
+      throw error
+    }
+  }
+
+  const confirmRevokeInvite = async () => {
+    if (revokeInviteId === null) return
+    try {
+      await adminApi.revokeInvite(revokeInviteId)
+      toast.success(tr('已撤销'))
+      refresh()
+    } catch (error) {
+      failure(error)
+      throw error
+    }
   }
 
   return (
@@ -189,10 +216,7 @@ export function AdminSection() {
             <Row key={invite.id} label={<span>{invite.note || tr('邀请码')} ····{invite.code_hint}</span>}
               hint={`${invite.used_count}/${invite.max_uses} · ${tr('到期时间')} ${formatStamp(invite.expires_at)}`}>
               <Badge>{tr(INVITE_STATES[invite.status] || invite.status)}</Badge>
-              {invite.status === 'active' && <Button size="sm" variant="ghost" onClick={() => {
-                if (!window.confirm(tr('撤销后这个邀请码就不能再用了。'))) return
-                void adminApi.revokeInvite(invite.id).then(() => { toast.success(tr('已撤销')); refresh() }).catch(failure)
-              }}>{tr('撤销')}</Button>}
+              {invite.status === 'active' && <Button size="sm" variant="ghost" onClick={() => setRevokeInviteId(invite.id)}>{tr('撤销')}</Button>}
             </Row>
           ))}
           {invites.isError && <Notice tone="danger">{tr('无法加载邀请码')}</Notice>}
@@ -214,9 +238,9 @@ export function AdminSection() {
               <Menu trigger={<Button size="sm" aria-label={tr('用户操作')} icon={<MoreHorizontal />}>{tr('操作')}</Button>} items={[
                 { key: 'reset', label: tr('生成重置密码链接'), onSelect: () => void reset(user) },
                 { key: 'admin', label: tr(user.is_admin ? '取消管理员' : '设为管理员'), disabled: user.id === currentUserId && user.is_admin,
-                  onSelect: () => void setUser(user, { is_admin: !user.is_admin }) },
+                  onSelect: () => requestUserChange(user, { is_admin: !user.is_admin }) },
                 { key: 'active', label: tr(user.is_active ? '停用账号' : '恢复账号'), disabled: user.id === currentUserId,
-                  onSelect: () => void setUser(user, { is_active: !user.is_active }) },
+                  onSelect: () => requestUserChange(user, { is_active: !user.is_active }) },
                 { key: 'delete', label: tr('删除账号'), disabled: user.id === currentUserId,
                   onSelect: () => { setDeleteTarget(user); setAdminPassword(''); setDeletionError('') } },
               ]} />
@@ -238,6 +262,30 @@ export function AdminSection() {
           {events.isError && <Notice tone="danger">{tr('无法加载最近操作')}</Notice>}
         </Rows>
       </Group>
+
+      <Confirm
+        open={pendingUserChange !== null}
+        onOpenChange={value => !value && setPendingUserChange(null)}
+        tone={pendingUserChange?.danger ? 'danger' : 'default'}
+        title={pendingUserChange ? tr(pendingUserChange.verb) : ''}
+        description={pendingUserChange
+          ? trf('确定对 {0} 执行「{1}」操作？', [pendingUserChange.user.username, tr(pendingUserChange.verb)])
+          : undefined}
+        confirmLabel={pendingUserChange ? tr(pendingUserChange.verb) : tr('确认')}
+        cancelLabel={tr('取消')}
+        onConfirm={confirmUserChange}
+      />
+
+      <Confirm
+        open={revokeInviteId !== null}
+        onOpenChange={value => !value && setRevokeInviteId(null)}
+        tone="danger"
+        title={tr('撤销邀请码')}
+        description={tr('撤销后这个邀请码就不能再用了。')}
+        confirmLabel={tr('撤销')}
+        cancelLabel={tr('取消')}
+        onConfirm={confirmRevokeInvite}
+      />
 
       <Dialog open={deleteTarget !== null} onOpenChange={value => !value && closeDelete()}
         title={tr('删除账号')}

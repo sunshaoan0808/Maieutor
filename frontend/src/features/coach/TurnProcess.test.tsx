@@ -127,3 +127,34 @@ it('does not show tool progress or fabricate steps when no tools were actually u
   }} />))
   expect(host.textContent).toBe('')
 })
+
+it('renders web_search sources with provider/domain metadata badge and snippet tooltip', async () => {
+  await act(async () => root.render(
+    <TurnProcess
+      active
+      steps={[
+        {
+          call_id: 'ws1',
+          tool: 'web_search',
+          label: '联网搜索',
+          status: 'ok',
+          sources: [
+            {
+              title: 'Python 3.13 Release Notes',
+              url: 'https://docs.python.org/3.13/whatsnew/',
+              snippet: 'Summary of new features in Python 3.13.',
+              source_provider: 'exa',
+              source_domain: 'docs.python.org',
+            },
+          ],
+        },
+      ]}
+    />,
+  ))
+
+  const link = host.querySelector<HTMLAnchorElement>('a[href="https://docs.python.org/3.13/whatsnew/"]')
+  expect(link).toBeTruthy()
+  expect(link?.getAttribute('title')).toBe('Summary of new features in Python 3.13.')
+  expect(link?.textContent).toContain('Python 3.13 Release Notes')
+  expect(link?.textContent).toContain('docs.python.org · exa')
+})

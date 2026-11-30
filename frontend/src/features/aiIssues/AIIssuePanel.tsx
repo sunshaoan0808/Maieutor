@@ -12,6 +12,7 @@ interface AIIssuePanelProps {
   autoFocus?: boolean
   checkingDisabled?: boolean
   onCheckSettings: (providerName: string | null) => void
+  onInspectIssue?: (issue: AIIssue) => void
 }
 
 const operations: Record<string, string> = {
@@ -35,7 +36,7 @@ function safeLabel(value: string | null) {
   return tr(label)
 }
 
-export function AIIssuePanel({ autoFocus, checkingDisabled, onCheckSettings }: AIIssuePanelProps) {
+export function AIIssuePanel({ autoFocus, checkingDisabled, onCheckSettings, onInspectIssue }: AIIssuePanelProps) {
   const headingId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const client = useQueryClient()
@@ -111,10 +112,14 @@ export function AIIssuePanel({ autoFocus, checkingDisabled, onCheckSettings }: A
         const { cause, instruction } = modelFailure(issue.code, issue.message, issue.upstream_status)
         const next = parseServerTime(issue.next_retry_at)
         const providedInstruction = safeLabel(issue.action)
+        // Never keep the exhausted-retries text once a manual retry is queued.
+        const staleExhausted = retrying && Boolean(providedInstruction) && /自动重试次数已用完|automatic retries exhausted/i.test(providedInstruction)
         // The localized guidance is available even from older servers that
         // return issue instructions in Chinese for all accounts.
-        const guidance = providedInstruction && !(localeTag() === 'en-US' && /[\u3400-\u9fff]/.test(providedInstruction))
-          ? providedInstruction : instruction
+        const guidance = staleExhausted
+          ? tr('已重新加入重试队列，系统将很快自动执行。')
+          : providedInstruction && !(localeTag() === 'en-US' && /[\u3400-\u9fff]/.test(providedInstruction))
+            ? providedInstruction : instruction
         const activeAction = pending?.id === issue.id ? pending.action : null
 
         return (
@@ -133,7 +138,10 @@ export function AIIssuePanel({ autoFocus, checkingDisabled, onCheckSettings }: A
             </p>
             <p>{guidance}</p>
             <div className={s.actions}>
-              <Button size="sm" variant="soft" disabled={checkingDisabled} onClick={() => onCheckSettings(issue.provider_name)}>
+              <Button size="sm" variant="soft" disabled={checkingDisabled} onClick={() => {
+                if (onInspectIssue) onInspectIssue(issue)
+                else onCheckSettings(issue.provider_name)
+              }}>
                 {tr('检查模型设置')}
               </Button>
               <Button size="sm" variant="secondary" disabled={retrying || pending !== null}

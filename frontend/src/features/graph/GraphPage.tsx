@@ -8,7 +8,7 @@ import { getConceptGraph, type GraphEdge, type GraphNode } from '../../services/
 import { usePageChrome } from '../../app/shell/shellStore'
 import { useIsCompact, usePrefersReducedMotion } from '../../app/useMediaQuery'
 import { LEVEL_LABEL, pct } from '../mastery/masteryModel'
-import { GraphCanvas, type GraphCanvasHandle, type Insets } from './GraphCanvas'
+import { GraphCanvas, type GraphCanvasHandle, type GraphFocusFilter, type Insets } from './GraphCanvas'
 import { GRAPH_QUERY_ROOT, GraphInspector } from './GraphInspector'
 import {
   ALL_EDGE_GROUPS,
@@ -279,6 +279,10 @@ function Legend({
           <i className={s.keyPending} aria-hidden />
           待确认
         </span>
+        <span className={s.legendItem}>
+          <i className={s.keyNebula} aria-hidden />
+          资料星云
+        </span>
       </span>
     </div>
   )
@@ -291,6 +295,8 @@ export function GraphPage() {
   const mode: Mode = params.get('mode') === 'local' && selectedId !== null ? 'local' : 'global'
   const depth = Math.max(1, Math.min(3, Number(params.get('depth')) || 2))
   const materialId = Number(params.get('material')) || null
+  const focusParam = params.get('focus')
+  const focusFilter: GraphFocusFilter = focusParam === 'weak' || focusParam === 'pending' ? focusParam : 'all'
   const focusId = mode === 'local' ? selectedId : null
 
   const [prefs, setPrefsState] = useState<GraphPrefs>(() => parsePrefs(readStored(PREFS_KEY)))
@@ -302,11 +308,13 @@ export function GraphPage() {
   const [highlightEdge, setHighlightEdge] = useState<number | null>(null)
   const reduced = usePrefersReducedMotion()
   const compact = useIsCompact()
+  const [mapHeight, setMapHeight] = useState(0)
+  const mapRef = useRef<HTMLDivElement>(null)
   const canvas = useRef<GraphCanvasHandle>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const pendingFocus = useRef<number | null>(null)
 
-  usePageChrome({ title: '知识图谱', bare: true })
+  usePageChrome({ title: '知识星图', bare: true })
 
   const globalQ = useQuery({
     queryKey: [...GRAPH_QUERY_ROOT, 'global'],
@@ -339,6 +347,14 @@ export function GraphPage() {
     [data, prefs.filters, keep, materialId, serverMaterial],
   )
   const summary = useMemo(() => graphSummary(globalQ.data?.nodes ?? [], globalQ.data?.edges ?? []), [globalQ.data])
+  const weakCount = useMemo(
+    () => visible.nodes.filter(n => n.has_evidence && n.mastery < 55).length,
+    [visible.nodes],
+  )
+  const pendingVisibleCount = useMemo(
+    () => visible.nodes.filter(n => n.review_status === 'pending').length,
+    [visible.nodes],
+  )
   const slots = useMemo(() => materialSlots(globalQ.data?.materials ?? []), [globalQ.data])
   const selected = (selectedId !== null ? (data?.nodes.find(n => n.id === selectedId) ?? allNodes.find(n => n.id === selectedId)) : undefined) ?? null
   const panelOpen = selected !== null
@@ -402,8 +418,8 @@ export function GraphPage() {
   }, [selectedId, params])
 
   const insets: Insets = useMemo(
-    () => ({ top: compact ? 108 : 68, right: panelOpen && !compact ? 392 : 16, bottom: compact && panelOpen ? Math.round(window.innerHeight * 0.5) : 60, left: 16 }),
-    [compact, panelOpen],
+    () => ({ top: 16, right: panelOpen && !compact ? 392 : 16, bottom: compact && panelOpen ? Math.round(mapHeight * 0.5) + 16 : 100, left: 16 }),
+    [compact, panelOpen, mapHeight],
   )
 
   const stage = (() => {
@@ -443,173 +459,213 @@ export function GraphPage() {
 
   const showCanvas = !stage
   const filteredEmpty = showCanvas && visible.nodes.length === 0
+  useEffect(() => {
+    if (!showCanvas || !mapRef.current) return
+    const observer = new ResizeObserver(entries => setMapHeight(entries[0].contentRect.height))
+    observer.observe(mapRef.current)
+    return () => observer.disconnect()
+  }, [showCanvas])
 
   return (
     <div className={s.stage} data-panel={panelOpen || undefined}>
-      {showCanvas && (
-        <GraphCanvas
-          ref={canvas}
-          nodes={visible.nodes}
-          edges={visible.edges}
-          colorMode={prefs.colorMode}
-          slots={slots}
-          selectedId={selectedId}
-          focusId={focusId}
-          insets={insets}
-          reducedMotion={reduced}
-          busy={busy}
-          onSelect={select}
-          onEdgeSelect={e => {
-            setParam({ concept: String(e.to) })
-            setHighlightEdge(e.id)
-          }}
-          ariaLabel={`知识图谱：${visible.nodes.length} 个知识点，${visible.edges.length} 条关系`}
-        />
-      )}
       {stage}
 
       {showCanvas && (
         <>
-          <div className={s.topLeft}>
-            <SearchBox
-              nodes={allNodes}
-              inputRef={searchRef}
-              onPick={n => {
-                pendingFocus.current = n.id
-                select(n.id)
-                if (visible.nodes.some(v => v.id === n.id)) {
-                  pendingFocus.current = null
-                  canvas.current?.focusNode(n.id)
-                }
-              }}
-            />
-            <p className={s.summary}>
-              <b>{summary.concepts}</b> 个知识点 · <b>{summary.relations}</b> 条关系
-              {summary.pendingConcepts + summary.pendingRelations > 0 && (
-                <>
-                  {' '}
-                  · <span className={s.summaryPending}>{summary.pendingConcepts + summary.pendingRelations} 项待确认</span>
-                </>
-              )}
-              {globalQ.data?.truncated && <span className={s.summaryNote}>只显示连接最多的 {globalQ.data.nodes.length} 个</span>}
-            </p>
-          </div>
+          <div className={s.topArea}>
+            <div className={s.topLeft}>
+              <SearchBox
+                nodes={allNodes}
+                inputRef={searchRef}
+                onPick={n => {
+                  pendingFocus.current = n.id
+                  select(n.id)
+                  if (visible.nodes.some(v => v.id === n.id)) {
+                    pendingFocus.current = null
+                    canvas.current?.focusNode(n.id)
+                  }
+                }}
+              />
+              <p className={s.summary}>
+                <b>{summary.concepts}</b> 个知识点 · <b>{summary.relations}</b> 条关系
+                {summary.pendingConcepts + summary.pendingRelations > 0 && (
+                  <>
+                    {' '}
+                    · <span className={s.summaryPending}>{summary.pendingConcepts + summary.pendingRelations} 项待确认</span>
+                  </>
+                )}
+                {globalQ.data?.truncated && <span className={s.summaryNote}>只显示连接最多的 {globalQ.data.nodes.length} 个</span>}
+              </p>
+              <div className={s.focusChips} role="group" aria-label="星图聚光筛选">
+                <button
+                  type="button"
+                  className={s.focusChip}
+                  aria-pressed={focusFilter === 'all'}
+                  onClick={() => setParam({ focus: null })}
+                >
+                  全部星图
+                </button>
+                <button
+                  type="button"
+                  className={s.focusChip}
+                  data-tone="weak"
+                  aria-pressed={focusFilter === 'weak'}
+                  disabled={weakCount === 0 && focusFilter !== 'weak'}
+                  onClick={() => setParam({ focus: focusFilter === 'weak' ? null : 'weak' })}
+                >
+                  薄弱{weakCount > 0 ? ` ${weakCount}` : ''}
+                </button>
+                <button
+                  type="button"
+                  className={s.focusChip}
+                  data-tone="pending"
+                  aria-pressed={focusFilter === 'pending'}
+                  disabled={pendingVisibleCount === 0 && focusFilter !== 'pending'}
+                  onClick={() => setParam({ focus: focusFilter === 'pending' ? null : 'pending' })}
+                >
+                  待确认{pendingVisibleCount > 0 ? ` ${pendingVisibleCount}` : ''}
+                </button>
+              </div>
+            </div>
 
-          <div className={s.topRight}>
-            <Segmented
-              size="sm"
-              ariaLabel="视图"
-              value={mode}
-              onChange={v => (v !== mode ? toggleLocal() : undefined)}
-              options={[
-                { value: 'global', label: '全局' },
-                { value: 'local', label: '局部' },
-              ]}
-            />
-            {mode === 'local' && (
+            <div className={s.topRight}>
               <Segmented
                 size="sm"
-                ariaLabel="局部图谱的层数"
-                value={String(depth) as '1' | '2' | '3'}
-                onChange={v => setParam({ depth: v })}
+                ariaLabel="视图"
+                value={mode}
+                onChange={v => (v !== mode ? toggleLocal() : undefined)}
                 options={[
-                  { value: '1', label: '1 层' },
-                  { value: '2', label: '2 层' },
-                  { value: '3', label: '3 层' },
+                  { value: 'global', label: '全局' },
+                  { value: 'local', label: '局部' },
                 ]}
               />
+              {mode === 'local' && (
+                <Segmented
+                  size="sm"
+                  ariaLabel="局部图谱的层数"
+                  value={String(depth) as '1' | '2' | '3'}
+                  onChange={v => setParam({ depth: v })}
+                  options={[
+                    { value: '1', label: '1 层' },
+                    { value: '2', label: '2 层' },
+                    { value: '3', label: '3 层' },
+                  ]}
+                />
+              )}
+              <Segmented
+                size="sm"
+                ariaLabel="节点颜色"
+                value={prefs.colorMode}
+                onChange={v => setPrefs({ ...prefs, colorMode: v })}
+                options={[
+                  { value: 'mastery', label: '掌握度', icon: <Sparkles /> },
+                  { value: 'material', label: '资料', icon: <Palette /> },
+                ]}
+              />
+              <FilterMenu
+                prefs={prefs}
+                setPrefs={setPrefs}
+                materials={globalQ.data?.materials ?? []}
+                materialId={materialId}
+                setMaterial={id => setParam({ material: id === null ? null : String(id) })}
+              />
+            </div>
+
+            {isSparse(summary) && !sparseDismissed && !panelOpen && (
+              <div className={s.hint} role="status">
+                <p>
+                  有 <b>{summary.orphans}</b> 个知识点还没和别的连起来。点开一个，给它加上“需要先会”或“相关”，图谱和教练都会更懂你的知识结构。
+                </p>
+                <IconButton
+                  label="知道了"
+                  size="sm"
+                  onClick={() => {
+                    setSparseDismissed(true)
+                    writeStored(SPARSE_KEY, '1')
+                  }}
+                >
+                  <X />
+                </IconButton>
+              </div>
             )}
-            <Segmented
-              size="sm"
-              ariaLabel="节点颜色"
-              value={prefs.colorMode}
-              onChange={v => setPrefs({ ...prefs, colorMode: v })}
-              options={[
-                { value: 'mastery', label: '掌握度', icon: <Sparkles /> },
-                { value: 'material', label: '资料', icon: <Palette /> },
-              ]}
-            />
-            <FilterMenu
-              prefs={prefs}
-              setPrefs={setPrefs}
-              materials={globalQ.data?.materials ?? []}
-              materialId={materialId}
-              setMaterial={id => setParam({ material: id === null ? null : String(id) })}
-            />
           </div>
 
-          {isSparse(summary) && !sparseDismissed && !panelOpen && (
-            <div className={s.hint} role="status">
-              <p>
-                有 <b>{summary.orphans}</b> 个知识点还没和别的连起来。点开一个，给它加上“需要先会”或“相关”，图谱和教练都会更懂你的知识结构。
-              </p>
-              <IconButton
-                label="知道了"
-                size="sm"
-                onClick={() => {
-                  setSparseDismissed(true)
-                  writeStored(SPARSE_KEY, '1')
-                }}
-              >
-                <X />
+          <div ref={mapRef} className={s.mapArea}>
+            <GraphCanvas
+              ref={canvas}
+              nodes={visible.nodes}
+              edges={visible.edges}
+              materials={globalQ.data?.materials ?? []}
+              colorMode={prefs.colorMode}
+              focusFilter={focusFilter}
+              slots={slots}
+              selectedId={selectedId}
+              focusId={focusId}
+              insets={insets}
+              reducedMotion={reduced}
+              busy={busy}
+              onSelect={select}
+              onEdgeSelect={e => {
+                setParam({ concept: String(e.to) })
+                setHighlightEdge(e.id)
+              }}
+              ariaLabel={`知识星图：${visible.nodes.length} 个知识点，${visible.edges.length} 条关系`}
+            />
+            {filteredEmpty && (
+              <div className={s.center}>
+                <Empty
+                  icon={<SlidersHorizontal />}
+                  title="没有符合筛选条件的知识点"
+                  actions={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setPrefs({ ...prefs, filters: DEFAULT_FILTERS })
+                        setParam({ material: null })
+                      }}
+                    >
+                      恢复默认筛选
+                    </Button>
+                  }
+                />
+              </div>
+            )}
+
+            <Legend colorMode={prefs.colorMode} materials={globalQ.data?.materials ?? []} slots={slots} />
+
+            <div className={s.zoom} role="group" aria-label="视图控制">
+              <IconButton label="放大" size="sm" tooltipSide="left" onClick={() => canvas.current?.zoomBy(1.35)}>
+                <ZoomIn />
+              </IconButton>
+              <IconButton label="缩小" size="sm" tooltipSide="left" onClick={() => canvas.current?.zoomBy(1 / 1.35)}>
+                <ZoomOut />
+              </IconButton>
+              <IconButton label="适应窗口" size="sm" tooltipSide="left" onClick={() => canvas.current?.fit()}>
+                <Maximize />
+              </IconButton>
+              <IconButton label="重新布局" size="sm" tooltipSide="left" onClick={() => canvas.current?.relayout()}>
+                <Shuffle />
               </IconButton>
             </div>
-          )}
 
-          {filteredEmpty && (
-            <div className={s.center}>
-              <Empty
-                icon={<SlidersHorizontal />}
-                title="没有符合筛选条件的知识点"
-                actions={
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setPrefs({ ...prefs, filters: DEFAULT_FILTERS })
-                      setParam({ material: null })
-                    }}
-                  >
-                    恢复默认筛选
-                  </Button>
-                }
-              />
-            </div>
-          )}
-
-          <Legend colorMode={prefs.colorMode} materials={globalQ.data?.materials ?? []} slots={slots} />
-
-          <div className={s.zoom} role="group" aria-label="视图控制">
-            <IconButton label="放大" size="sm" tooltipSide="left" onClick={() => canvas.current?.zoomBy(1.35)}>
-              <ZoomIn />
-            </IconButton>
-            <IconButton label="缩小" size="sm" tooltipSide="left" onClick={() => canvas.current?.zoomBy(1 / 1.35)}>
-              <ZoomOut />
-            </IconButton>
-            <IconButton label="适应窗口" size="sm" tooltipSide="left" onClick={() => canvas.current?.fit()}>
-              <Maximize />
-            </IconButton>
-            <IconButton label="重新布局" size="sm" tooltipSide="left" onClick={() => canvas.current?.relayout()}>
-              <Shuffle />
-            </IconButton>
+            {selected && data && (
+              <div className={s.panel}>
+                <GraphInspector
+                  key={selected.id}
+                  node={selected}
+                  nodes={data.nodes}
+                  edges={data.edges}
+                  candidates={allNodes}
+                  mode={mode}
+                  highlightEdgeId={highlightEdge}
+                  onSelect={id => select(id)}
+                  onClose={() => select(null)}
+                  onToggleLocal={toggleLocal}
+                />
+              </div>
+            )}
           </div>
-
-          {selected && data && (
-            <div className={s.panel}>
-              <GraphInspector
-                key={selected.id}
-                node={selected}
-                nodes={data.nodes}
-                edges={data.edges}
-                candidates={allNodes}
-                mode={mode}
-                highlightEdgeId={highlightEdge}
-                onSelect={id => select(id)}
-                onClose={() => select(null)}
-                onToggleLocal={toggleLocal}
-              />
-            </div>
-          )}
         </>
       )}
     </div>

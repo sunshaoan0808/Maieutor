@@ -1,39 +1,79 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowRight, BookOpenCheck, Copy, Info, Lightbulb, RefreshCw, Sparkles, Table2 } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Clock, Copy, Flame, Info, RefreshCw, Sparkles, Table2, TrendingUp, Zap } from 'lucide-react'
 import { Badge, Button, Empty, IconButton, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { getEdaReport, getNorthStarMetrics, type EDAReport, type NorthStarMetricsReport } from '../../services/analyticsApi'
 import { generateDailyIntervention, getDailyIntervention } from '../../services/interventionApi'
-import { getWeeklyLearningReport } from '../../services/agentApi'
-import { getProfile } from '../../services/profileApi'
+import { getProfile, type UserProfile } from '../../services/profileApi'
+import { getUnderstanding, reviewUnderstanding, type Hypothesis } from '../../services/understandingApi'
+import { captureApiSession } from '../../services/sessionScope'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
-import { safeInternalRoute } from '../../app/coachRoutes'
 import { DataTable, HeatScale, HeatmapChart, LengthChart, OutcomeChart, TrendChart, type DayPoint } from './Charts'
 import { UnderstandingSection } from './UnderstandingSection'
 import { ProfileSection } from './ProfileSection'
-import { RISK_META, formatMinutes, heatGrid, outcomesOf, reportTarget, shortMD, timeCaption, trendCaption, type Period } from './reportModel'
+import {
+  RISK_META,
+  formatMinutes,
+  heatGrid,
+  outcomesOf,
+  reportTarget,
+  shortMD,
+  synthesizeCoachReport,
+  timeCaption,
+  trendCaption,
+  windowHours,
+  type CoachFinding,
+  type Period,
+} from './reportModel'
 import s from './report.module.css'
 
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-const PERIODS: Period[] = [7, 30, 90]
+const PERIODS: Period[] = [7, 30]
+const FINDING_ICON: Record<CoachFinding['key'], typeof Clock> = {
+  window: Clock,
+  efficiency: Zap,
+  rhythm: Flame,
+  shift: TrendingUp,
+}
+
+export function deriveBestHours(
+  report: Pick<EDAReport, 'summary' | 'profile'> | null | undefined,
+  profile: Pick<UserProfile, 'optimal_hours'> | null | undefined,
+): Set<number> {
+  const fromReportWindow = windowHours(report?.summary?.best_study_window ?? report?.profile?.best_study_window)
+  if (fromReportWindow.size > 0) return fromReportWindow
+  const fromProfile = windowHours(profile?.optimal_hours)
+  if (fromProfile.size > 0) return fromProfile
+  const peakHour = report?.summary?.peak_hour
+  if (typeof peakHour === 'number' && Number.isInteger(peakHour) && peakHour >= 0 && peakHour < 24) {
+    return new Set([peakHour])
+  }
+  return new Set<number>()
+}
 
 export function ReportPage() {
-  const navigate = useNavigate()
   const location = useLocation()
   const [params, setParams] = useSearchParams()
   const qc = useQueryClient()
+  const scopeId = captureApiSession().userId
   const period = (PERIODS.find(p => String(p) === params.get('days')) ?? 30) as Period
   const [tables, setTables] = useState(false)
   const target = reportTarget(location.search, location.hash)
+  const [detailsOpen, setDetailsOpen] = useState(() => Boolean(target))
+
+  useEffect(() => {
+    if (target) setDetailsOpen(true)
+  }, [target])
 
   const eda = useQuery({ queryKey: ['analytics', 'eda', period], queryFn: () => getEdaReport(period), placeholderData: prev => prev, staleTime: 60_000 })
   const north = useQuery({ queryKey: ['analytics', 'north-star', TZ], queryFn: () => getNorthStarMetrics(28, TZ), staleTime: 5 * 60_000 })
-  const weekly = useQuery({ queryKey: ['agent', 'weekly-report', TZ], queryFn: () => getWeeklyLearningReport(TZ), staleTime: 5 * 60_000 })
   const today = useQuery({ queryKey: qk.intervention, queryFn: () => getDailyIntervention(0), staleTime: 5 * 60_000 })
   const profile = useQuery({ queryKey: qk.profile, queryFn: getProfile, staleTime: 5 * 60_000 })
+  const understanding = useQuery({ queryKey: ['understanding', scopeId], queryFn: getUnderstanding, staleTime: 60_000 })
   const [generating, setGenerating] = useState(false)
+  const [reviewingId, setReviewingId] = useState<string | null>(null)
 
   usePageChrome({
     title: '学习报告',
@@ -46,7 +86,7 @@ export function ReportPage() {
 
   // Scroll only once every section above a deep-link target has its final
   // height, otherwise late data pushes the target back out of view.
-  const settled = [eda, north, weekly, today, profile].every(q => !q.isLoading)
+  const settled = [eda, north, today, profile].every(q => !q.isLoading)
   const flash = useScrollToTarget(target, settled)
   const setPeriod = (p: Period) => {
     const next = new URLSearchParams(params)
@@ -67,7 +107,7 @@ export function ReportPage() {
     [report],
   )
   const grid = useMemo(() => (report ? heatGrid(report) : null), [report])
-  const bestHours = useMemo(() => new Set<number>(), [])
+  const bestHours = useMemo(() => deriveBestHours(report, profile.data), [report, profile.data])
   const outcomes = useMemo(() => (report ? outcomesOf(report.summary) : []), [report])
   const lengths = (report?.charts?.duration_bucket_distribution ?? []).map(b => ({
     label: b.bucket.replace('<20m', '20 分钟内').replace('20-29m', '20–29 分钟').replace('30-44m', '30–44 分钟').replace('45m+', '45 分钟以上'),
@@ -98,12 +138,31 @@ export function ReportPage() {
     }
   }
 
+  const periodLabel = period === 7 ? '本周教练分析' : '本月教练分析'
+  const synthesis = useMemo(() => (report ? synthesizeCoachReport(report, period) : null), [report, period])
+  const activeHypotheses = useMemo(
+    () => (understanding.data?.hypotheses ?? []).filter(h => h.review_status !== 'ignored' && h.status !== 'withdrawn' && h.status !== 'superseded').slice(0, 3),
+    [understanding.data],
+  )
+  const quickFeedback = async (h: Hypothesis, action: 'ignore') => {
+    setReviewingId(h.id)
+    try {
+      await reviewUnderstanding(h, action, null)
+      await understanding.refetch()
+      toast.info('已记录反馈，教练会在后续学习中调整判断')
+    } catch {
+      toast.error('反馈提交失败，请稍后重试')
+    } finally {
+      setReviewingId(null)
+    }
+  }
+
   return (
     <div className={s.page}>
       <header className={s.head}>
         <div>
           <h1 className={s.title}>学习报告</h1>
-          <p className={s.lead}>{weekly.data?.headline ?? '从你的专注、复习和任务记录里看学习节奏。数字都来自真实记录，不做推测。'}</p>
+          <p className={s.lead}>教练根据近期记录持续提炼你的高效时段、专注节律与动态变化，让建议越来越贴合你。</p>
         </div>
         {report && (
           <span className={s.range}>
@@ -115,12 +174,11 @@ export function ReportPage() {
       <div className={s.filters}>
         <Segmented
           ariaLabel="时间范围"
-          value={String(period) as '7' | '30' | '90'}
+          value={String(period) as '7' | '30'}
           onChange={v => setPeriod(Number(v) as Period)}
           options={[
-            { value: '7', label: '近 7 天' },
-            { value: '30', label: '近 30 天' },
-            { value: '90', label: '近 90 天' },
+            { value: '7', label: '周报（7 天）' },
+            { value: '30', label: '月报（30 天）' },
           ]}
         />
         {report?.markdown && (
@@ -133,160 +191,174 @@ export function ReportPage() {
       {eda.isLoading ? (
         <div className={s.skel} aria-busy="true" aria-label="正在生成报告">
           <Skeleton height={96} radius={12} />
-          <Skeleton height={280} radius={12} />
+          <Skeleton height={220} radius={12} />
         </div>
-      ) : !report ? (
+      ) : !report || !synthesis ? (
         <Notice tone="danger" title="报告没能生成" actions={<Button size="sm" onClick={() => void eda.refetch()}>重试</Button>}>
           暂时连不上服务器，请稍后重试。
         </Notice>
       ) : (
         <div className={s.results} data-refetching={(eda.isFetching && !eda.isLoading) || undefined} aria-busy={(eda.isFetching && !eda.isLoading) || undefined}>
-          <StatRow report={report} />
+          {/* Coach Behavioral Synthesis Card — concise evolving conclusions, NOT raw timer counters */}
+          <article className={s.conclusionCard}>
+            <div className={s.conclusionHead}>
+              <span className={s.conclusionKicker}><Sparkles size={14} aria-hidden /> {periodLabel}</span>
+              <span className={s.evolvingTag}>随记录持续演进</span>
+            </div>
+            <h2 className={s.conclusionHeadline}>{synthesis.headline}</h2>
 
-          <Figure
-            title="每天学了多久"
-            caption={trendCaption(report)}
-            empty={days.every(d => d.minutes == null) ? '这段时间还没有可用的实际时长记录。缺失时长不会记为零。' : null}
-          >
-            {tables ? (
-              <DataTable
-                caption="每日学习分钟"
-                head={['日期', '学习分钟', '7 日平均', '番茄钟']}
-                rows={days.map(d => [d.date, d.minutes == null ? '未知' : Math.round(d.minutes), d.mean == null ? '未知' : Math.round(d.mean), d.sessions])}
-              />
-            ) : (
-              <TrendChart points={days} label={`近 ${period} 天每日学习分钟与 7 日平均`} />
-            )}
-          </Figure>
-
-          <div className={s.grid2}>
-            {grid && (
-              <Figure
-                title="什么时候学"
-                caption={timeCaption(grid)}
-                empty={grid.max === 0 ? '还没有足够的记录。' : null}
-                foot={!tables && grid.max > 0 ? <HeatScale showWindow={bestHours.size > 0} /> : null}
-              >
-                {tables ? (
-                  <DataTable
-                    caption="各时段学习分钟"
-                    head={['星期', '记录时长最多的时段', '当天合计']}
-                    rows={grid.weekdays.map((wd, d) => {
-                      const row = grid.cells[d]
-                      const peak = row.indexOf(Math.max(...row.map(v => v ?? 0)))
-                      return [wd, grid.dayTotals[d] > 0 ? `${peak}:00` : '—', row.some(v => v != null) ? formatMinutes(grid.dayTotals[d]) : '未知']
-                    })}
-                  />
-                ) : (
-                  <HeatmapChart grid={grid} bestHours={bestHours} />
-                )}
-              </Figure>
+            {synthesis.findings.length > 0 && (
+              <div className={s.findingsGrid} aria-label="核心规律结论">
+                {synthesis.findings.map(f => {
+                  const Icon = FINDING_ICON[f.key]
+                  return (
+                    <div key={f.key} className={s.findingCard} data-tone={f.tone}>
+                      <span className={s.findingLabel}><Icon size={13} aria-hidden /> {f.label}</span>
+                      <strong className={s.findingValue}>{f.value}</strong>
+                      <span className={s.findingNote}>{f.note}</span>
+                    </div>
+                  )
+                })}
+              </div>
             )}
 
-            <Figure
-              title="专注是怎么结束的"
-              caption={outcomes.length ? `${report.summary.pomodoro_count} 次专注里，${outcomes[0].key === 'completed' ? `${outcomes[0].count} 次完整完成` : '还没有完整完成的'}。` : undefined}
-              empty={outcomes.length === 0 ? '还没有专注记录。' : null}
-            >
-              <OutcomeChart outcomes={outcomes} />
-              {lengths.some(l => l.count > 0) && (
-                <div style={{ marginTop: '1.5rem' }}>
-                  <p className={s.figCaption} style={{ margin: '0 0 0.625rem' }}>
-                    每次专注的时长
-                  </p>
-                  {tables ? (
-                    <DataTable caption="专注时长分布" head={['时长', '次数']} rows={lengths.map(l => [l.label, l.count])} />
-                  ) : (
-                    <LengthChart buckets={lengths} />
-                  )}
-                </div>
-              )}
-            </Figure>
-          </div>
-
-          <div className={s.grid2}>
-            <Figure title="教练的观察">
-              {(report.insights ?? []).length === 0 ? (
-                <p className={s.figCaption}>暂时没有需要特别留意的地方。</p>
-              ) : (
-                <ul className={s.insights}>
-                  {report.insights.map((it, i) => (
-                    <li key={i} className={s.insight} data-severity={it.severity}>
-                      {it.severity === 'high' ? <AlertTriangle aria-hidden /> : it.severity === 'medium' ? <Lightbulb aria-hidden /> : <Info aria-hidden />}
-                      <div>
-                        <p className={s.insightTitle}>{it.title}</p>
-                        <p className={s.insightBody}>{it.detail}</p>
+            {activeHypotheses.length > 0 && (
+              <div className={s.conclusionSection}>
+                <h3 className={s.conclusionSectionTitle}>教练持续观察中的规律（会随你的新记录自动修正）</h3>
+                <ul className={s.hypoList}>
+                  {activeHypotheses.map(h => (
+                    <li key={h.id} className={s.hypoRow}>
+                      <div className={s.hypoCopy}>
+                        <strong>{h.statement}</strong>
+                        {h.details?.context && <span>{h.details.context}</span>}
                       </div>
+                      <button
+                        type="button"
+                        className={s.hypoDismiss}
+                        disabled={reviewingId === h.id}
+                        onClick={() => void quickFeedback(h, 'ignore')}
+                      >
+                        不太准
+                      </button>
                     </li>
                   ))}
                 </ul>
-              )}
-            </Figure>
-            <Figure title="可以试试">
-              {(report.recommendations ?? []).length === 0 ? (
-                <p className={s.figCaption}>保持现在的节奏就好。</p>
-              ) : (
-                <ol className={s.actions}>
-                  {report.recommendations.slice(0, 5).map((r, i) => (
-                    <li key={i}>{r}</li>
+              </div>
+            )}
+
+            {synthesis.tips.length > 0 && (
+              <div className={s.conclusionSection}>
+                <h3 className={s.conclusionSectionTitle}>{period === 7 ? '下周节奏微调' : '下月个性化建议'}</h3>
+                <ul className={s.tipList}>
+                  {synthesis.tips.map((tip, i) => (
+                    <li key={i}>{tip}</li>
                   ))}
-                </ol>
-              )}
-            </Figure>
-          </div>
+                </ul>
+              </div>
+            )}
+          </article>
+
+          {/* All fine-grained raw charts & AI diagnostics collapsed by default */}
+          <details
+            className={s.deepAnalytics}
+            open={detailsOpen}
+            onToggle={e => setDetailsOpen(e.currentTarget.open)}
+          >
+            <summary className={s.deepSummary}>
+              <span>展开底层分析图表与原始数据</span>
+              <ChevronDown size={16} aria-hidden />
+            </summary>
+
+            <div className={s.deepBody}>
+              <StatRow report={report} />
+
+              <Figure
+                title="每天学了多久"
+                caption={trendCaption(report)}
+                empty={days.every(d => d.minutes == null) ? '这段时间还没有可用的实际时长记录。缺失时长不会记为零。' : null}
+              >
+                {tables ? (
+                  <DataTable
+                    caption="每日学习分钟"
+                    head={['日期', '学习分钟', '7 日平均', '番茄钟']}
+                    rows={days.map(d => [d.date, d.minutes == null ? '未知' : Math.round(d.minutes), d.mean == null ? '未知' : Math.round(d.mean), d.sessions])}
+                  />
+                ) : (
+                  <TrendChart points={days} label={`近 ${period} 天每日学习分钟与 7 日平均`} />
+                )}
+              </Figure>
+
+              <div className={s.grid2}>
+                {grid && (
+                  <Figure
+                    title="什么时候学"
+                    caption={timeCaption(grid)}
+                    empty={grid.max === 0 ? '还没有足够的记录。' : null}
+                    foot={!tables && grid.max > 0 ? <HeatScale showWindow={bestHours.size > 0} /> : null}
+                  >
+                    {tables ? (
+                      <DataTable
+                        caption="各时段学习分钟"
+                        head={['星期', '记录时长最多的时段', '当天合计']}
+                        rows={grid.weekdays.map((wd, d) => {
+                          const row = grid.cells[d]
+                          const peak = row.indexOf(Math.max(...row.map(v => v ?? 0)))
+                          return [wd, grid.dayTotals[d] > 0 ? `${peak}:00` : '—', row.some(v => v != null) ? formatMinutes(grid.dayTotals[d]) : '未知']
+                        })}
+                      />
+                    ) : (
+                      <HeatmapChart grid={grid} bestHours={bestHours} />
+                    )}
+                  </Figure>
+                )}
+
+                <Figure
+                  title="专注是怎么结束的"
+                  caption={outcomes.length ? `${report.summary.pomodoro_count} 次专注里，${outcomes[0].key === 'completed' ? `${outcomes[0].count} 次完整完成` : '还没有完整完成的'}。` : undefined}
+                  empty={outcomes.length === 0 ? '还没有专注记录。' : null}
+                >
+                  <OutcomeChart outcomes={outcomes} />
+                  {lengths.some(l => l.count > 0) && (
+                    <div style={{ marginTop: '1.5rem' }}>
+                      <p className={s.figCaption} style={{ margin: '0 0 0.625rem' }}>
+                        每次专注的时长
+                      </p>
+                      {tables ? (
+                        <DataTable caption="专注时长分布" head={['时长', '次数']} rows={lengths.map(l => [l.label, l.count])} />
+                      ) : (
+                        <LengthChart buckets={lengths} />
+                      )}
+                    </div>
+                  )}
+                </Figure>
+              </div>
+
+              <ProfileSection profile={profile.data} loading={profile.isLoading} flash={flash === 'report-profile'} />
+              <UnderstandingSection />
+              <Behaviour report={north.data} loading={north.isLoading} />
+
+              <Figure
+                id="report-today"
+                title="今天的状态检查"
+                className={flash === 'report-today' ? s.flash : undefined}
+                tools={
+                  <Button size="sm" variant="ghost" icon={<RefreshCw />} loading={generating} onClick={() => void regenerate()}>
+                    重新检查
+                  </Button>
+                }
+              >
+                {today.isLoading ? (
+                  <Skeleton height={80} />
+                ) : !today.data ? (
+                  <Empty align="start" icon={<Sparkles />} title="今天还没有检查" body="教练会根据今天的专注、任务和复习情况给出提醒。" />
+                ) : (
+                  <TodayCheck report={today.data} />
+                )}
+              </Figure>
+            </div>
+          </details>
         </div>
       )}
-
-      <ProfileSection profile={profile.data} loading={profile.isLoading} flash={flash === 'report-profile'} />
-      <UnderstandingSection />
-
-      {weekly.data && (weekly.data.next_steps ?? []).length > 0 && (
-        <Figure title="下周先做什么" caption="从你本周的记录里挑出的最多三件事，不会自动改动计划。" style={{ marginTop: '1.5rem' }}>
-          <ul className={s.insights}>
-            {weekly.data.next_steps.map((st, i) => {
-              const route = safeInternalRoute(st.route)
-              return (
-                <li key={i} className={s.insight} style={{ gridTemplateColumns: '1.125rem minmax(0,1fr) auto', alignItems: 'center' }}>
-                  <BookOpenCheck aria-hidden />
-                  <div>
-                    <p className={s.insightTitle}>{st.title}</p>
-                    <p className={s.insightBody}>
-                      约 {st.estimated_minutes} 分钟 · {st.reason}
-                    </p>
-                  </div>
-                  {route && (
-                    <IconButton label={`去做：${st.title}`} onClick={() => navigate(route)}>
-                      <ArrowRight />
-                    </IconButton>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        </Figure>
-      )}
-
-      <Behaviour report={north.data} loading={north.isLoading} />
-
-      <Figure
-        id="report-today"
-        title="今天的状态检查"
-        className={flash === 'report-today' ? s.flash : undefined}
-        style={{ marginTop: '1.5rem' }}
-        tools={
-          <Button size="sm" variant="ghost" icon={<RefreshCw />} loading={generating} onClick={() => void regenerate()}>
-            重新检查
-          </Button>
-        }
-      >
-        {today.isLoading ? (
-          <Skeleton height={80} />
-        ) : !today.data ? (
-          <Empty align="start" icon={<Sparkles />} title="今天还没有检查" body="教练会根据今天的专注、任务和复习情况给出提醒。" />
-        ) : (
-          <TodayCheck report={today.data} />
-        )}
-      </Figure>
     </div>
   )
 }

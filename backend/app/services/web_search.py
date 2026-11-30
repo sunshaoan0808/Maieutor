@@ -32,6 +32,7 @@ class SearchProviderSettings:
     enabled: bool = False
     provider: str = "auto"
     tavily_api_key: str = ""
+    provider_api_keys: dict[str, list[str]] = field(default_factory=dict)
     tavily_search_depth: str = "advanced"
     tavily_max_results: int = 8
     tavily_chunks_per_source: int = 3
@@ -257,12 +258,101 @@ def _coerce_results(results: Iterable[WebSearchResult | dict]) -> list[WebSearch
     return coerced
 
 
+async def _search_keyless_single(
+    provider_id: str,
+    query: str,
+    *,
+    limit: int,
+    timeout: float,
+    api_key: str = "",
+    api_keys: list[str] | None = None,
+) -> list[WebSearchResult]:
+    from app.services.web_search_providers import search_single_keyless_provider
+
+    kwargs: dict = {"limit": limit, "timeout": timeout, "api_key": api_key}
+    if api_keys:
+        kwargs["api_keys"] = api_keys
+    return _coerce_results(await search_single_keyless_provider(provider_id, query, **kwargs))
+
+
+async def _search_keyless_pool(
+    query: str,
+    *,
+    limit: int,
+    timeout: float,
+    session_key: str | None = None,
+    preferred_provider: str | None = None,
+    exclude: set[str] | None = None,
+    tavily_api_key: str = "",
+    provider_api_keys: dict[str, list[str]] | None = None,
+    providers: tuple[str, ...] | list[str] | None = None,
+) -> list[WebSearchResult]:
+    from app.services.web_search_providers import search_keyless_pool
+
+    kwargs: dict = {
+        "limit": limit,
+        "timeout": timeout,
+        "session_key": session_key,
+        "preferred_provider": preferred_provider,
+        "exclude": exclude,
+        "tavily_api_key": tavily_api_key,
+        "providers": providers,
+    }
+    if provider_api_keys:
+        kwargs["provider_api_keys"] = provider_api_keys
+    return _coerce_results(await search_keyless_pool(query, **kwargs))
+
+
+def _resolve_tavily_keys(settings: SearchProviderSettings) -> list[str]:
+    from app.services.web_search_providers import split_api_keys
+
+    from_map = split_api_keys((settings.provider_api_keys or {}).get("tavily"))
+    if from_map:
+        return from_map
+    return split_api_keys(settings.tavily_api_key)
+
+
+def _resolve_provider_keys_map(settings: SearchProviderSettings) -> dict[str, list[str]]:
+    from app.services.web_search_providers import split_api_keys
+
+    resolved: dict[str, list[str]] = {}
+    for pid, raw_keys in (settings.provider_api_keys or {}).items():
+        keys = split_api_keys(raw_keys)
+        if keys:
+            resolved[pid] = keys
+    if "tavily" not in resolved:
+        legacy_tavily = split_api_keys(settings.tavily_api_key)
+        if legacy_tavily:
+            resolved["tavily"] = legacy_tavily
+    return resolved
+
+
+def _tavily_key_cooldown_seconds(exc: Exception) -> float:
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        code = exc.response.status_code
+        body_lower = (exc.response.text or "").lower()
+        if code in (402, 432, 433) or any(m in body_lower for m in ("quota", "usage limit", "credit", "exceeded", "insufficient")):
+            return 3600.0
+        if code == 429:
+            return 60.0
+        if code in (401, 403):
+            return 1800.0
+    return 30.0
+
+
 async def _search_tavily(query: str, *, settings: SearchProviderSettings, limit: int) -> list[WebSearchResult]:
+    from app.services.web_search_providers import default_keyless_pool
+
     clean_query = " ".join((query or "").split())
-    if not clean_query or not settings.tavily_api_key:
+    keys = _resolve_tavily_keys(settings)
+    if not clean_query or not keys:
         return []
 
-    max_results = max(1, min(int(settings.tavily_max_results or limit or 8), 10))
+    active_keys = default_keyless_pool.ordered_active_keys("tavily", keys)
+    if not active_keys:
+        raise httpx.HTTPError("All configured Tavily API keys are currently cooling down")
+
+    max_results = max(1, min(int(limit or settings.tavily_max_results or 5), 10))
     payload = {
         "query": clean_query,
         "search_depth": settings.tavily_search_depth if settings.tavily_search_depth in {"basic", "advanced"} else "advanced",
@@ -271,14 +361,29 @@ async def _search_tavily(query: str, *, settings: SearchProviderSettings, limit:
         "include_answer": bool(settings.tavily_include_answer),
         "include_raw_content": bool(settings.tavily_include_raw_content),
     }
-    headers = {
-        "Authorization": f"Bearer {settings.tavily_api_key}",
-        "Content-Type": "application/json",
-    }
+
+    last_error: Exception | None = None
+    data: dict | None = None
     async with httpx.AsyncClient(timeout=settings.timeout_seconds or 12.0, follow_redirects=True) as client:
-        response = await client.post("https://api.tavily.com/search", json=payload, headers=headers)
-        response.raise_for_status()
-        data = response.json()
+        for key in active_keys:
+            headers = {
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            }
+            try:
+                response = await client.post("https://api.tavily.com/search", json=payload, headers=headers)
+                response.raise_for_status()
+                data = response.json()
+                break
+            except Exception as exc:
+                last_error = exc
+                default_keyless_pool.mark_key_cooldown("tavily", key, _tavily_key_cooldown_seconds(exc))
+                continue
+
+    if data is None:
+        if last_error is not None:
+            raise last_error
+        return []
 
     results: list[WebSearchResult] = []
     for item in data.get("results") or []:
@@ -344,36 +449,103 @@ async def search_web(
     limit: int = 5,
     timeout: float = 8.0,
     settings: SearchProviderSettings | dict | None = None,
+    session_key: str | None = None,
 ) -> list[WebSearchResult]:
-    """Search using Tavily when configured, with DuckDuckGo/Bing as final fallback."""
+    """Search a selected provider or keyless pool, with public web as final fallback."""
     if isinstance(settings, dict):
         allowed = SearchProviderSettings.__dataclass_fields__
         settings = SearchProviderSettings(**{key: value for key, value in settings.items() if key in allowed})
 
     effective = settings or SearchProviderSettings(timeout_seconds=timeout, fallback_enabled=True)
-    provider = (effective.provider or "auto").strip()
-    should_try_tavily = (
-        bool(effective.enabled)
-        and bool(effective.tavily_api_key)
-        and provider in {"auto", "tavily"}
+    eff_timeout = effective.timeout_seconds or timeout
+    fetch_limit = max(1, min(int(limit or 5), 10))
+    provider = (effective.provider or "auto").strip().lower()
+
+    if provider == "local_fallback":
+        results = await _search_local_public_web(query, limit=limit, timeout=eff_timeout)
+        return enhance_search_results(results, limit=limit)
+
+    from app.services.web_search_providers import (
+        KEYLESS_PROVIDER_IDS,
+        STRUCTURED_KEYLESS_PROVIDER_IDS,
     )
 
-    if should_try_tavily:
-        try:
-            results = _coerce_results(await _search_tavily(query, settings=effective, limit=limit))
-            if results:
-                return enhance_search_results(results, limit=limit)
-            if provider == "tavily" and not effective.fallback_enabled:
-                return []
-        except Exception:
-            if provider == "tavily" and not effective.fallback_enabled:
-                raise
+    ddgs_already_tried = False
+    pool_providers: tuple[str, ...] = KEYLESS_PROVIDER_IDS
+    provider_keys_map = _resolve_provider_keys_map(effective)
+    tavily_keys = provider_keys_map.get("tavily", [])
 
-    if effective.fallback_enabled or provider in {"auto", "local_fallback"} or not should_try_tavily:
+    if provider in {"exa", "firecrawl", "parallel", "tinyfish", "tavily", "ddgs"}:
+        results = []
+        try:
+            if provider == "tavily" and tavily_keys:
+                results = await _search_tavily(query, settings=effective, limit=limit)
+            else:
+                if provider == "ddgs":
+                    ddgs_already_tried = True
+                single_kwargs: dict = {"limit": fetch_limit, "timeout": eff_timeout}
+                if provider_keys_map.get(provider):
+                    single_kwargs["api_keys"] = provider_keys_map[provider]
+                results = await _search_keyless_single(provider, query, **single_kwargs)
+            results = _coerce_results(results)
+        except Exception:
+            if not effective.fallback_enabled:
+                raise
+        if results:
+            return enhance_search_results(results, limit=limit)
+        if not effective.fallback_enabled:
+            return []
+        exclude = {provider}
+    else:
+        provider = provider if provider in {"auto", "random"} else "auto"
+        paid_tavily_tried = False
+        if provider == "auto" and effective.enabled and tavily_keys:
+            paid_tavily_tried = True
+            try:
+                results = _coerce_results(await _search_tavily(query, settings=effective, limit=limit))
+                if results:
+                    return enhance_search_results(results, limit=limit)
+            except Exception:
+                pass
+        exclude = {"tavily"} if paid_tavily_tried else None
+        pool_providers = STRUCTURED_KEYLESS_PROVIDER_IDS if provider == "auto" else KEYLESS_PROVIDER_IDS
+        if provider == "random":
+            ddgs_already_tried = True
+
+    try:
+        pool_kwargs: dict = {
+            "limit": fetch_limit,
+            "timeout": eff_timeout,
+            "session_key": session_key,
+            "exclude": exclude,
+        }
+        if provider_keys_map:
+            pool_kwargs["provider_api_keys"] = provider_keys_map
+        if pool_providers != KEYLESS_PROVIDER_IDS:
+            pool_kwargs["providers"] = pool_providers
+        results = _coerce_results(await _search_keyless_pool(query, **pool_kwargs))
+    except Exception:
+        if not effective.fallback_enabled:
+            raise
+        results = []
+    if results:
+        return enhance_search_results(results, limit=limit)
+
+    if effective.fallback_enabled and not ddgs_already_tried and pool_providers != KEYLESS_PROVIDER_IDS:
+        try:
+            results = _coerce_results(await _search_keyless_single(
+                "ddgs", query, limit=fetch_limit, timeout=eff_timeout,
+            ))
+        except Exception:
+            results = []
+        if results:
+            return enhance_search_results(results, limit=limit)
+
+    if effective.fallback_enabled:
         results = await _search_local_public_web(
             query,
             limit=limit,
-            timeout=effective.timeout_seconds or timeout,
+            timeout=eff_timeout,
         )
         return enhance_search_results(results, limit=limit)
 

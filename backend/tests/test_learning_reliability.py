@@ -95,7 +95,7 @@ class LearningReliabilityTests(unittest.IsolatedAsyncioTestCase):
             patch("app.routers.chat.get_relevant_memories", new=AsyncMock(return_value=[])),
             patch("app.routers.chat.AIProviderFactory.create_provider", new=AsyncMock(return_value=provider)),
             patch("app.routers.chat.get_search_settings_dict", new=AsyncMock(return_value={})),
-            patch("app.routers.chat._build_external_web_search_prompt", new=search),
+            patch("app.services.web_search.search_web", new=search),
             patch("app.routers.chat.detect_progress_feedback", new=AsyncMock(return_value=None)),
             patch("app.routers.chat._persist_streamed_chat_turn", new=AsyncMock()),
         ):

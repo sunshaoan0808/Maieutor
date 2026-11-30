@@ -311,6 +311,11 @@
   color: var(--mx-evidence);
   font-size: var(--mx-type-caption);
 }
+.uploadRowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+}
 
 /* Content search hits */
 .hits {
@@ -374,6 +379,358 @@
   line-height: 1.6;
 }
 
+/* ---------------- Folder hierarchy in Materials shelf ---------------- */
+.breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.15rem;
+  padding: 0.25rem 0.4rem 0.45rem;
+  margin-bottom: 0.3rem;
+  border-bottom: 1px solid var(--mx-hairline);
+}
+.crumbItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  color: var(--mx-text-3);
+}
+.crumbBtn {
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  padding: 0.14rem 0.38rem;
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.crumbBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+.crumbBtn[data-active] {
+  color: var(--mx-text);
+  font-weight: 600;
+}
+.crumbBtn[data-drop] {
+  outline: 1.5px dashed var(--mx-ink);
+  background: var(--mx-selected);
+}
+
+.folderList {
+  list-style: none;
+  margin: 0 0 0.45rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.folderRow {
+  display: flex;
+  align-items: center;
+  border-radius: var(--mx-r-control);
+  transition: background 120ms ease;
+}
+.folderRow[data-drop] {
+  outline: 2px dashed var(--mx-ink);
+  outline-offset: -2px;
+  background: var(--mx-selected);
+}
+.folderBtn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.52rem 0.65rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.folderBtn:hover {
+  border-color: var(--mx-border-strong);
+  background: var(--mx-raised);
+}
+.folderIcon {
+  flex: none;
+  color: var(--mx-warning);
+}
+.folderName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.83rem;
+  font-weight: 560;
+}
+.folderCount {
+  flex: none;
+  font-size: 0.72rem;
+  color: var(--mx-text-3);
+  font-variant-numeric: tabular-nums;
+}
+.folderChevron {
+  flex: none;
+  color: var(--mx-text-4);
+}
+.folderRemoveBtn {
+  margin-left: 0.25rem;
+  width: 1.65rem;
+  height: 1.65rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text-3);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+.folderRemoveBtn:hover {
+  background: var(--mx-hover);
+  color: var(--mx-danger);
+}
+.fileItemRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.fileItemRow[data-dragging] {
+  opacity: 0.45;
+}
+.fileItemRow > .book {
+  flex: 1;
+  min-width: 0;
+}
+.fileRowActions {
+  position: absolute;
+  right: 0.35rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.fileItemRow:hover .fileRowActions,
+.fileRowActions:focus-within {
+  opacity: 1;
+}
+.fileRowActionBtn {
+  width: 1.65rem;
+  height: 1.65rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-surface);
+  color: var(--mx-text-3);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+.fileRowActionBtn:hover {
+  color: var(--mx-text);
+  border-color: var(--mx-border-strong);
+}
+.fileRowActionDanger:hover {
+  color: var(--mx-danger);
+  border-color: color-mix(in srgb, var(--mx-danger) 40%, var(--mx-border));
+}
+
+/* Bottom-right unified batch upload progress dock */
+.uploadProgressDock {
+  position: fixed;
+  right: 5.5rem;
+  bottom: 1.25rem;
+  z-index: 48;
+  width: min(21rem, calc(100vw - 2rem));
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--mx-border-strong);
+  border-radius: var(--mx-r-card);
+  background: var(--mx-glass-strong, var(--mx-surface));
+  backdrop-filter: var(--mx-glass-blur, blur(20px));
+  -webkit-backdrop-filter: var(--mx-glass-blur, blur(20px));
+  box-shadow: var(--mx-shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.uploadProgressHead {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8125rem;
+  color: var(--mx-text);
+}
+.uploadProgressHead strong {
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+}
+.uploadSpinner {
+  flex: none;
+  color: var(--mx-ink);
+  animation: mx-upload-spin 0.9s linear infinite;
+}
+@keyframes mx-upload-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.uploadDoneIcon {
+  flex: none;
+  color: var(--mx-success);
+}
+.uploadProgressClose {
+  border: 0;
+  padding: 0.15rem;
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text-3);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+.uploadProgressClose:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+.uploadProgressTrack {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--mx-hairline);
+  overflow: hidden;
+}
+.uploadProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--mx-ink);
+  transition: width 180ms ease;
+}
+.uploadProgressMeta {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--mx-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uploadFailedList {
+  margin: 0.15rem 0 0;
+  padding: 0.4rem 0 0;
+  list-style: none;
+  border-top: 1px solid var(--mx-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 9rem;
+  overflow-y: auto;
+}
+.uploadFailedRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4rem;
+}
+.uploadFailedInfo {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.uploadFailedName {
+  font-size: 0.74rem;
+  font-weight: 560;
+  color: var(--mx-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uploadFailedError {
+  font-size: 0.7rem;
+  line-height: 1.35;
+  color: var(--mx-danger);
+  overflow-wrap: anywhere;
+}
+.uploadProgressActions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 0.25rem;
+}
+@media (max-width: 720px) {
+  .uploadProgressDock {
+    right: 1rem;
+    bottom: 5rem;
+  }
+}
+.folderEmpty {
+  padding: 1.4rem 0.75rem;
+  text-align: center;
+  color: var(--mx-text-3);
+  font-size: 0.8rem;
+}
+.folderEmpty p {
+  margin: 0 0 0.7rem;
+}
+.folderEmptyActions {
+  display: flex;
+  justify-content: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.moveDialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.moveFolderList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-height: 16rem;
+  overflow-y: auto;
+}
+.moveFolderOption {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.52rem 0.7rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-size: 0.82rem;
+  text-align: left;
+  cursor: pointer;
+}
+.moveFolderOption:hover:not(:disabled) {
+  background: var(--mx-hover);
+  border-color: var(--mx-border-strong);
+}
+.moveFolderOption:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.moveNewRow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--mx-hairline);
+}
+.moveNewRow > div {
+  flex: 1;
+  min-width: 0;
+}
+
 /* Drop target over the whole shelf */
 .drop {
   position: absolute;
@@ -383,7 +740,7 @@
   place-items: center;
   border: 1.5px dashed var(--mx-evidence);
   border-radius: 14px;
-  background: oklch(from var(--mx-evidence-soft) l c h / 0.92);
+  background: color-mix(in srgb, var(--mx-evidence-soft) 92%, transparent);
   color: var(--mx-evidence);
   font-size: var(--mx-type-ui);
   font-weight: 600;
@@ -416,6 +773,7 @@
 }
 .readerBar {
   display: flex;
+  flex-wrap: wrap;
   flex: none;
   align-items: center;
   gap: 0.375rem;
@@ -440,6 +798,15 @@
 }
 .readerBody[data-no-outline='true'] {
   grid-template-columns: minmax(0, 44rem);
+}
+.readerBody > article {
+  min-width: 0;
+}
+.pdfOriginal {
+  min-width: 0;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  overflow: hidden;
 }
 
 .head {
@@ -481,6 +848,10 @@
   font-weight: 650;
   line-height: 1.3;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
 }
 
 /* Readiness statement: what the coach can do with this source. */
@@ -497,15 +868,15 @@
   line-height: 1.6;
 }
 .status[data-tone='danger'] {
-  border-color: oklch(from var(--mx-danger) l c h / 0.35);
+  border-color: color-mix(in srgb, var(--mx-danger) 35%, transparent);
   background: var(--mx-danger-soft);
 }
 .status[data-tone='warning'] {
-  border-color: oklch(from var(--mx-warning) l c h / 0.35);
+  border-color: color-mix(in srgb, var(--mx-warning) 35%, transparent);
   background: var(--mx-warning-soft);
 }
 .status[data-tone='success'] {
-  border-color: oklch(from var(--mx-success) l c h / 0.3);
+  border-color: color-mix(in srgb, var(--mx-success) 30%, transparent);
   background: var(--mx-success-soft);
 }
 .statusIcon {

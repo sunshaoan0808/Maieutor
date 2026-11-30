@@ -8,17 +8,17 @@ from sqlalchemy import func, select
 from app.agents.base import AgentRunContext, AgentResult, BaseAgent
 from app.models.goal import Goal, Task
 from app.models.question import ReviewSchedule, WrongQuestion
-from app.utils.utc import utc_today
+from app.services.user_today import user_today
 
 
 class StudyPlanAgent(BaseAgent):
     name = "study_plan"
     display_name = "StudyPlanAgent"
-    description = "根据目标、任务、错题和复习状态生成或调整每日计划"
+    description = "根据目标、任务、错题和复习状态建议每日计划，确认前不写入任务"
 
     async def run(self, ctx: AgentRunContext) -> AgentResult:
-        today = utc_today()
         db = ctx.db
+        today = await user_today(db, ctx.user_id)
         goals_result = await db.execute(
             select(Goal)
             .where(Goal.user_id == ctx.user_id, Goal.status == "active")
@@ -49,6 +49,7 @@ class StudyPlanAgent(BaseAgent):
         )) or 0)
         actions: list[dict[str, Any]] = []
         created_task: dict[str, Any] | None = None
+        proposed_task: dict[str, Any] | None = None
         if not goals:
             actions.append({"type": "navigate", "route": "/goals", "title": "先创建一个学习目标"})
             summary = "未发现活跃目标，建议先创建目标。"
@@ -57,29 +58,28 @@ class StudyPlanAgent(BaseAgent):
             summary = f"今天已有 {len(today_tasks)} 个任务，建议直接进入专注执行。"
         else:
             goal = goals[0]
-            description = "StudyPlanAgent 自动生成：用 25 分钟完成一个可交付的小切片，并记录卡点。"
+            description = "StudyPlanAgent 建议：用 25 分钟完成一个可交付的小切片，并记录卡点。"
             if weak_points:
                 description += f" 优先关注薄弱点：{weak_points[0]['name']}。"
             if due_review_count:
                 description += f" 今日另有 {due_review_count} 条到期复习，建议任务后清理。"
-            task = Task(
-                goal_id=goal.id,
-                title=f"完成《{goal.title}》的今日最小行动"[:200],
-                description=description,
-                task_type="learn",
-                planned_date=today,
-                status="pending",
-            )
-            db.add(task)
-            await db.flush()
-            created_task = {"id": task.id, "goal_id": task.goal_id, "title": task.title, "planned_date": today.isoformat(), "route": "/plans"}
-            actions.append({"type": "create_task", "task": created_task})
-            summary = "已为当前目标生成今日最小行动任务。"
+            proposed_task = {
+                "goal_id": goal.id,
+                "title": f"完成《{goal.title}》的今日最小行动"[:200],
+                "description": description,
+                "task_type": "learn",
+                "planned_date": today.isoformat(),
+                "status": "pending",
+                "route": "/plans",
+            }
+            actions.append({"type": "propose_task", "task": proposed_task, "requires_confirmation": True})
+            summary = "已生成今日最小行动建议，确认前不会创建任务。"
         return AgentResult(
             agent=self.name,
             task=ctx.task,
             status="completed",
             summary=summary,
             actions=actions,
-            data={"active_goal_count": len(goals), "today_task_count": len(today_tasks), "weak_points": weak_points, "due_review_count": due_review_count, "created_task": created_task},
+            # Keep the legacy key honest: no persisted task exists until confirmation.
+            data={"active_goal_count": len(goals), "today_task_count": len(today_tasks), "weak_points": weak_points, "due_review_count": due_review_count, "created_task": created_task, "proposed_task": proposed_task},
         )

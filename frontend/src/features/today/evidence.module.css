@@ -203,3 +203,6 @@
   height: 0.8125rem;
   flex: none;
 }
+
+/* Editorial preview finish */
+.src,.memo { border-color:var(--mx-hairline); background:var(--mx-surface); box-shadow:inset 0 1px 0 var(--mx-sheen),0 0 0 1px var(--mx-hairline),var(--mx-shadow-xs); }

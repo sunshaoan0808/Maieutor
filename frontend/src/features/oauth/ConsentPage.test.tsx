@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider, toast } from '../../ui'
 import { ApiRequestError } from '../../services/apiClient'
+import { safeRedirectTarget } from '../../services/oauthApi'
 import { useAuthStore } from '../../stores/authStore'
 import { ConsentPage } from './ConsentPage'
 
@@ -19,7 +20,7 @@ const REQUEST = {
   redirect_host: 'chatgpt.com',
   scopes: [{ scope: 'mnemox.read', description: 'server text' }, { scope: 'mnemox.sync', description: 'server text' }],
   account: { id: 7, username: 'alice' },
-  expires_at: '2026-10-04T08:00:00Z',
+  expires_at: '2099-10-04T08:00:00Z',
   lifetime_days_options: [7, 30, 90],
   default_lifetime_days: 30,
 }
@@ -43,6 +44,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   act(() => root.unmount())
   host.remove()
   client.clear()
@@ -152,4 +154,80 @@ it('switching accounts logs out instead of approving for the wrong person', asyn
   await act(async () => button('换个账号')!.click())
   expect(logout).toHaveBeenCalled()
   expect(api.decideConsent).not.toHaveBeenCalled()
+})
+
+it('accepts IPv6 loopback http://[::1] redirect targets while rejecting non-local http', () => {
+  expect(safeRedirectTarget('http://[::1]:8765/callback?code=1')).toBe('http://[::1]:8765/callback?code=1')
+  expect(safeRedirectTarget('http://[::1]/cb')).toBe('http://[::1]/cb')
+  expect(safeRedirectTarget('http://[::2]/cb')).toBeNull()
+  expect(safeRedirectTarget('http://example.com/cb')).toBeNull()
+})
+
+it('automatically switches to expired state when expires_at elapses', async () => {
+  vi.useFakeTimers()
+  const now = new Date('2026-11-29T10:00:00Z')
+  vi.setSystemTime(now)
+  api.getConsentRequest.mockResolvedValue({
+    ...REQUEST,
+    expires_at: new Date(now.getTime() + 5000).toISOString(),
+  })
+  await act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <MemoryRouter initialEntries={['/oauth/consent?request=req-1']}>
+          <Routes>
+            <Route path="/oauth/consent" element={<ConsentPage />} />
+          </Routes>
+        </MemoryRouter>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  ))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10)
+  })
+  expect(button('允许连接')).toBeDefined()
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5100)
+  })
+  expect(host.textContent).toContain('这个授权请求已经失效')
+  expect(button('允许连接')).toBeUndefined()
+})
+
+it('guards decide() against rapid double invocation with a re-entrancy ref lock', async () => {
+  let resolveDecision!: (v: { redirect_to: string }) => void
+  api.getConsentRequest.mockResolvedValue(REQUEST)
+  api.decideConsent.mockImplementation(() => new Promise(resolve => { resolveDecision = resolve }))
+  await render()
+  const allowBtn = button('允许连接')!
+  const denyBtn = button('拒绝')!
+  await act(async () => {
+    allowBtn.click()
+    denyBtn.click()
+  })
+  expect(api.decideConsent).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    resolveDecision({ redirect_to: BACK_TO_CHATGPT })
+    await Promise.resolve()
+  })
+})
+
+it('resets leaving state and refetches when restored from BFCache via pageshow', async () => {
+  api.getConsentRequest
+    .mockResolvedValueOnce(REQUEST)
+    .mockRejectedValueOnce(new ApiRequestError('gone', { status: 404 }))
+  api.decideConsent.mockResolvedValue({ redirect_to: BACK_TO_CHATGPT })
+  await render()
+  await act(async () => button('允许连接')!.click())
+  await settle()
+  expect(host.textContent).toContain('正在回到 chatgpt.com…')
+
+  const event = new Event('pageshow') as PageTransitionEvent
+  Object.defineProperty(event, 'persisted', { value: true })
+  await act(async () => {
+    window.dispatchEvent(event)
+  })
+  await settle()
+  expect(api.getConsentRequest).toHaveBeenCalledTimes(2)
+  expect(host.textContent).toContain('这个授权请求已经失效')
 })

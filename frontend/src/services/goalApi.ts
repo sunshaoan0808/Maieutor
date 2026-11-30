@@ -96,8 +96,10 @@ export async function deleteGoalTask(taskId: number): Promise<boolean> {
   return true
 }
 
-export async function listDailyTasks(day: string): Promise<GoalTaskItem[]> {
-  return await apiFetch<GoalTaskItem[]>(`/api/goals/tasks/daily?day=${encodeURIComponent(day)}`)
+export async function listDailyTasks(day: string, maxRoadmap?: number): Promise<GoalTaskItem[]> {
+  const qs = new URLSearchParams({ day })
+  if (maxRoadmap != null) qs.set('max_roadmap', String(maxRoadmap))
+  return await apiFetch<GoalTaskItem[]>(`/api/goals/tasks/daily?${qs.toString()}`)
 }
 
 export interface GoalPlanGenerationResult {

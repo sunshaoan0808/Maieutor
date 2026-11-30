@@ -33,7 +33,7 @@
   transform: translateY(0.5px) scale(0.985);
 }
 .btn:disabled,
-.btn[aria-disabled='true'] {
+.btn[aria-disabled='true']:not([aria-busy='true']) {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -91,10 +91,15 @@
     inset 0 1px 0 oklch(1 0 0 / 0.14),
     0 1px 2px oklch(0.3 0.08 258 / 0.22);
 }
-.primary:hover:not(:disabled) {
+:global([data-mx-theme='dark']) .primary {
+  box-shadow:
+    inset 0 1px 0 oklch(1 0 0 / 0.16),
+    0 1px 2px oklch(0 0 0 / 0.36);
+}
+.primary:hover:not(:disabled):not([aria-busy='true']) {
   background: var(--mx-ink-hover);
 }
-.primary:active:not(:disabled) {
+.primary:active:not(:disabled):not([aria-busy='true']) {
   background: var(--mx-ink-press);
 }
 
@@ -104,10 +109,10 @@
   color: var(--mx-text);
   box-shadow: var(--mx-shadow-xs);
 }
-.secondary:hover:not(:disabled) {
+.secondary:hover:not(:disabled):not([aria-busy='true']) {
   border-color: var(--mx-border-strong);
 }
-.secondary:active:not(:disabled) {
+.secondary:active:not(:disabled):not([aria-busy='true']) {
   background: var(--mx-sunken);
 }
 
@@ -115,11 +120,11 @@
   background: transparent;
   color: var(--mx-text-2);
 }
-.ghost:hover:not(:disabled) {
+.ghost:hover:not(:disabled):not([aria-busy='true']) {
   background: var(--mx-hover);
   color: var(--mx-text);
 }
-.ghost:active:not(:disabled) {
+.ghost:active:not(:disabled):not([aria-busy='true']) {
   background: var(--mx-press);
 }
 
@@ -127,7 +132,7 @@
   background: var(--mx-ink-soft);
   color: var(--mx-ink-text);
 }
-.soft:hover:not(:disabled) {
+.soft:hover:not(:disabled):not([aria-busy='true']) {
   box-shadow: inset 0 0 0 1px var(--mx-ink-line);
 }
 
@@ -136,7 +141,7 @@
   background: var(--mx-evidence-soft);
   color: var(--mx-evidence);
 }
-.evidence:hover:not(:disabled) {
+.evidence:hover:not(:disabled):not([aria-busy='true']) {
   border-color: var(--mx-evidence);
 }
 
@@ -144,15 +149,15 @@
   background: transparent;
   color: var(--mx-danger);
 }
-.danger:hover:not(:disabled) {
+.danger:hover:not(:disabled):not([aria-busy='true']) {
   background: var(--mx-danger-soft);
 }
 .dangerSolid {
   background: var(--mx-danger);
-  color: oklch(0.99 0.004 27);
+  color: var(--mx-on-danger);
 }
-.dangerSolid:hover:not(:disabled) {
-  background: oklch(from var(--mx-danger) calc(l - 0.04) c h);
+.dangerSolid:hover:not(:disabled):not([aria-busy='true']) {
+  background: var(--mx-danger-hover);
 }
 
 /* ---------- IconButton ---------- */
@@ -205,6 +210,9 @@
   width: 1.625rem;
   height: 1.625rem;
   border-radius: 6px;
+}
+.iconBtnSm::after {
+  inset: -6px;
 }
 .iconBtnSm svg {
   width: 0.875rem;
@@ -366,6 +374,7 @@ button.chip:hover {
 
 /* ---------- Citation mark ---------- */
 .cite {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -387,6 +396,11 @@ button.chip:hover {
     background-color var(--mx-t-fast) var(--mx-ease),
     border-color var(--mx-t-fast) var(--mx-ease),
     transform var(--mx-t-fast) var(--mx-ease);
+}
+.cite::after {
+  content: '';
+  position: absolute;
+  inset: -6px -4px;
 }
 .cite:hover,
 .cite[data-active='true'] {
@@ -418,7 +432,7 @@ button.chip:hover {
   transform: rotate(-90deg);
 }
 .ringTrack {
-  stroke: var(--mx-hairline);
+  stroke: var(--mx-border);
 }
 .ringValue {
   stroke: currentColor;
@@ -464,7 +478,7 @@ button.chip:hover {
   background: linear-gradient(
     90deg,
     var(--mx-sunken) 0%,
-    oklch(from var(--mx-sunken) calc(l + 0.018) c h) 45%,
+    color-mix(in srgb, var(--mx-surface) 60%, var(--mx-sunken)) 45%,
     var(--mx-sunken) 90%
   );
   background-size: 220% 100%;
@@ -493,3 +507,12 @@ button.chip:hover {
   height: 1.125rem;
   align-self: center;
 }
+
+/* Editorial glass deployment adaptation */
+
+.btn { border-radius:999px; transition:background-color 140ms var(--mx-ease),color 140ms var(--mx-ease),transform 90ms var(--mx-ease),box-shadow 140ms var(--mx-ease); }
+.primary { background:var(--mx-ink); color:var(--mx-on-ink); box-shadow:none; }
+:global([data-mx-theme='dark']) .primary { box-shadow:none; }
+.secondary { background:var(--mx-surface-2); border-color:var(--mx-hairline); box-shadow:inset 0 1px 0 var(--mx-sheen); }
+.badge,.chip { border-radius:999px; }
+.iconBtn:active:not(:disabled) { transform:scale(.94); }

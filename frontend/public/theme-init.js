@@ -11,6 +11,6 @@
     root.setAttribute('data-mx-theme', dark ? 'dark' : 'light')
     root.setAttribute('data-theme', dark ? 'dark' : 'warm')
     root.style.colorScheme = dark ? 'dark' : 'light'
-    root.style.background = dark ? '#101318' : '#f6f7fa'
+    root.style.background = dark ? '#131210' : '#F4F1EA'
   } catch (e) {}
 })()

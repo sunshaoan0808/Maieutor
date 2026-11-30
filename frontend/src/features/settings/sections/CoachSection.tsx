@@ -1,17 +1,30 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { ImagePlus, Trash2 } from 'lucide-react'
 import { CoachPersonaSelector } from '../../coach/CoachPersona'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Checkbox, Field, Input, Notice, Segmented, Select, Skeleton, SwitchField, toast } from '../../../ui'
-import { getCoachPreferences, updateCoachPreferences, type CoachPreferences } from '../../../services/coachApi'
+import { getCoachPreferences, updateCoachPreferences, type CoachOrbStyle, type CoachPreferences } from '../../../services/coachApi'
+import { uploadImageStrict } from '../../../services/imageApi'
+import { getApiErrorMessage } from '../../../services/apiClient'
 import { getAllProviders } from '../../../services/aiSettingsApi'
 import { invalidateZoneQueries } from '../../../services/browserTimeZone'
 import { isDesktopCoachNotificationAvailable } from '../../../services/desktopCoach'
 import { qk } from '../../../app/queryClient'
 import { Group, Row, Rows, settingsStyles as s } from '../SettingsDialog'
-import { useCompanion } from '../../companion/companionStore'
+import { normalizeOrbStyle, useCompanion } from '../../companion/companionStore'
+import { CompanionArtwork } from '../../companion/CompanionArtwork'
 import { useShell } from '../../../app/shell/shellStore'
+import { useAuthStore } from '../../../stores/authStore'
 import { tr, trf } from '../../../i18n'
 import { parseServerTime } from '../../../lib/dates'
+
+const ORB_STYLES: Array<{ value: CoachOrbStyle; label: string; hint: string }> = [
+  { value: 'lantern', label: '书斋提灯', hint: '悬空宣纸风灯' },
+  { value: 'bearded_elder', label: '大胡子前辈', hint: '无框国风立绘' },
+  { value: 'seal', label: '东方方印', hint: '圆角刻字石章' },
+  { value: 'ember_jade', label: '墨玉凝珠', hint: '逆流星火圆珠' },
+  { value: 'freeform', label: '透明立绘框', hint: '无框贴纸（传透明图）' },
+]
 
 const CHANNELS = [
   { value: 'chat_inline', label: '对话里' },
@@ -26,29 +39,147 @@ function deviceZone(): string {
 
 export function CoachSection() {
   const qc = useQueryClient()
+  const userId = useAuthStore(st => st.user?.id ?? null)
   const orbEnabled = useCompanion(st => st.enabled)
   const setOrbEnabled = useCompanion(st => st.setEnabled)
+  const setOrbAppearance = useCompanion(st => st.setAppearance)
   const q = useQuery({ queryKey: qk.coachPreferences, queryFn: getCoachPreferences })
   const providers = useQuery({ queryKey: qk.providers, queryFn: getAllProviders })
   const [draft, setDraft] = useState<Partial<CoachPreferences>>({})
   const [saving, setSaving] = useState(false)
+  const [orbUploading, setOrbUploading] = useState(false)
+  const [orbStyleSaving, setOrbStyleSaving] = useState(false)
+  const [orbNameSaving, setOrbNameSaving] = useState(false)
   const [more, setMore] = useState(false)
+  const orbFileRef = useRef<HTMLInputElement | null>(null)
+  const savingOrbNameRef = useRef(false)
   const desktop = isDesktopCoachNotificationAvailable()
   if (q.isLoading) return <Skeleton height={320} radius={12} />
   if (!q.data) return <Notice tone="danger">没能读取教练设置，请确认本地服务已启动。</Notice>
   const p: CoachPreferences = { ...q.data, ...draft }
+  const orbStyle: CoachOrbStyle = normalizeOrbStyle(p.orb_style)
+  const orbAvatarUrl = p.orb_avatar_url ?? null
+  const savedOrbName = q.data.orb_name ?? ''
+  const orbNameValue = p.orb_name ?? ''
+  const orbNameDirty = 'orb_name' in draft && orbNameValue.trim() !== savedOrbName.trim()
+  const orbDisplayName = orbNameValue.trim() || '教练'
   const level = p.proactivity_level ?? (p.proactive_enabled ? 'medium' : 'quiet')
   const ceiling = CAPS[level]
   const set = (patch: Partial<CoachPreferences>) => setDraft(d => ({ ...d, ...patch }))
   const hasAI = (providers.data ?? []).some(item => item.enabled && !!item.model && !!item.api_key_masked && !item.requires_key_confirmation)
   const zones = Array.from(new Set([deviceZone(), 'Asia/Shanghai', 'UTC', 'Asia/Tokyo', 'Europe/London', 'America/New_York', 'America/Los_Angeles']))
   const nextTime = q.data.next_window_at ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: p.time_zone }).format(parseServerTime(q.data.next_window_at)!) : '—'
+
+  const mergePreferencesCache = (updated: CoachPreferences) => {
+    qc.setQueryData<CoachPreferences | undefined>(qk.coachPreferences, previous => ({
+      ...previous,
+      ...updated,
+      today_nudges_sent: previous?.today_nudges_sent,
+      today_nudge_cap: previous?.today_nudge_cap,
+      ai_model_call_cap: previous?.ai_model_call_cap,
+      next_window_at: previous?.next_window_at,
+      windows: previous?.windows,
+      study_window_time: previous?.study_window_time,
+      study_window_default: previous?.study_window_default,
+      dependency_notice_due: previous?.dependency_notice_due,
+    }))
+    setOrbAppearance({
+      orbName: updated.orb_name ?? null,
+      orbAvatarUrl: updated.orb_avatar_url ?? null,
+      orbStyle: normalizeOrbStyle(updated.orb_style),
+    }, userId)
+  }
+
+  const updateOrbImmediately = async (patch: Pick<Partial<CoachPreferences>, 'orb_avatar_url' | 'orb_style'>, successMsg: string) => {
+    setOrbStyleSaving(true)
+    try {
+      const updated = await updateCoachPreferences(patch)
+      if (!updated) throw new Error('保存教练球外观失败')
+      mergePreferencesCache(updated)
+      setDraft(prev => {
+        const next = { ...prev }
+        if ('orb_avatar_url' in patch) delete next.orb_avatar_url
+        if ('orb_style' in patch) delete next.orb_style
+        return next
+      })
+      toast.success(successMsg)
+    } catch (e) {
+      toast.error(getApiErrorMessage(e, '保存教练球外观失败'))
+    } finally {
+      setOrbStyleSaving(false)
+    }
+  }
+
+  const saveOrbName = async () => {
+    if (savingOrbNameRef.current) return
+    const rawValue = orbNameValue
+    const trimmed = rawValue.trim()
+    if (trimmed === savedOrbName.trim()) {
+      if ('orb_name' in draft) {
+        setDraft(prev => {
+          const next = { ...prev }
+          delete next.orb_name
+          return next
+        })
+      }
+      return
+    }
+    savingOrbNameRef.current = true
+    setOrbNameSaving(true)
+    try {
+      const updated = await updateCoachPreferences({ orb_name: trimmed })
+      if (!updated) throw new Error('保存伙伴名称失败')
+      mergePreferencesCache(updated)
+      setDraft(prev => {
+        if (prev.orb_name !== rawValue) return prev
+        const next = { ...prev }
+        delete next.orb_name
+        return next
+      })
+      toast.success(tr('伙伴名称已保存'))
+    } catch (e) {
+      toast.error(getApiErrorMessage(e, '保存伙伴名称失败'))
+    } finally {
+      savingOrbNameRef.current = false
+      setOrbNameSaving(false)
+    }
+  }
+
+  const uploadOrbAvatar = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      toast.warning('请选择图片文件')
+      return
+    }
+    setOrbUploading(true)
+    try {
+      const res = await uploadImageStrict(file)
+      const updated = await updateCoachPreferences({ orb_avatar_url: res.raw_url })
+      if (!updated) throw new Error('教练球头像保存失败')
+      mergePreferencesCache(updated)
+      setDraft(prev => {
+        const next = { ...prev }
+        delete next.orb_avatar_url
+        return next
+      })
+      toast.success('教练球头像已更新')
+    } catch (e) {
+      toast.error(getApiErrorMessage(e, '教练球头像上传失败'))
+    } finally {
+      setOrbUploading(false)
+    }
+  }
+
   const save = async () => {
     setSaving(true)
     try {
       if (Object.keys(draft).length > 0) {
         const next = await updateCoachPreferences(draft)
         if (!next) throw new Error('教练设置保存失败')
+        setOrbAppearance({
+          orbName: next.orb_name ?? null,
+          orbAvatarUrl: next.orb_avatar_url ?? null,
+          orbStyle: normalizeOrbStyle(next.orb_style),
+        }, userId)
       }
       localStorage.setItem('coach_preferences_updated', String(Date.now()))
       window.dispatchEvent(new StorageEvent('storage', { key: 'coach_preferences_updated' }))
@@ -105,8 +236,122 @@ export function CoachSection() {
         onCheckedChange={v => set({sleep_consolidation_enabled:v})} /></div></Rows>
       {!hasAI && <Button variant="ghost" size="sm" onClick={() => useShell.getState().openSettings('ai')}>去配置模型</Button>}
     </Group>
-    <Group title="教练悬浮球" desc="页面角落那个会眨眼的小球。重要的提醒由它来说，点它可以随时提问。">
-      <Rows><div className={s.row}><SwitchField label="显示教练悬浮球" description="可以拖到屏幕任意一边。关闭后，可在通知铃铛里查看学习提醒。" checked={orbEnabled} onCheckedChange={setOrbEnabled} /></div></Rows>
+    <Group title="教练伙伴外观" desc="页面角落的陪学伙伴，不限于球形。支持书斋提灯、大胡子前辈无框立绘、刻字方印，或上传你自己的透明立绘/头像。">
+      <Rows>
+        <div className={s.row}>
+          <SwitchField label="显示教练伙伴" description="可以拖到屏幕任意一边，提醒气泡始终在侧面不遮挡本体。关闭后可在通知铃铛查看提醒。" checked={orbEnabled} onCheckedChange={setOrbEnabled} />
+        </div>
+        <div className={s.orbPreviewStage}>
+          <CompanionArtwork
+            style={orbStyle}
+            avatarUrl={orbAvatarUrl}
+            displayName={orbDisplayName}
+            size="preview"
+          />
+          <div className={s.orbPreviewMeta}>
+            <strong>{orbDisplayName}</strong>
+            <span>
+              {orbAvatarUrl
+                ? orbStyle === 'freeform'
+                  ? '已启用透明自由轮廓，直接站立在页面角落'
+                  : orbStyle === 'seal'
+                    ? '已装裱为东方圆角方印，保留呼吸与思考动效'
+                    : '已装裱为墨玉金丝圆章，保留呼吸与思考动效'
+                : '提醒气泡会自动停在伙伴左侧，绝不遮挡形象'}
+            </span>
+          </div>
+        </div>
+        <Row label="伙伴名称" hint="将显示在悬停铭牌、侧边气泡和随手问标题里（最多 24 字），失焦或按回车立即保存。">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ width: 180 }}>
+              <Input
+                id="coach-orb-name"
+                aria-label="教练球名称"
+                maxLength={24}
+                placeholder="教练"
+                value={orbNameValue}
+                disabled={orbNameSaving}
+                onChange={e => set({ orb_name: e.target.value })}
+                onBlur={() => {
+                  if (orbNameDirty) void saveOrbName()
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    if (orbNameDirty) void saveOrbName()
+                  }
+                }}
+              />
+            </div>
+            <Button
+              size="sm"
+              loading={orbNameSaving}
+              disabled={!orbNameDirty || orbNameSaving}
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => void saveOrbName()}
+            >
+              {tr('保存名称')}
+            </Button>
+          </div>
+        </Row>
+        <Row label="自定义立绘 / 头像" hint="支持 PNG（透明底可直接选「透明立绘框」无边框站立）、JPG、WebP、GIF 动图。">
+          <input
+            ref={orbFileRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={e => {
+              const f = e.target.files?.[0]
+              if (f) void uploadOrbAvatar(f)
+              e.target.value = ''
+            }}
+          />
+          <Button size="sm" icon={<ImagePlus />} loading={orbUploading} disabled={orbStyleSaving} onClick={() => orbFileRef.current?.click()}>
+            {orbAvatarUrl ? '更换图片' : '上传图片'}
+          </Button>
+          {orbAvatarUrl && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Trash2 />}
+              disabled={orbUploading || orbStyleSaving}
+              onClick={() => void updateOrbImmediately({ orb_avatar_url: '' }, '已恢复默认形象')}
+            >
+              恢复默认
+            </Button>
+          )}
+        </Row>
+        <div className={s.row} style={{ flexDirection: 'column', alignItems: 'stretch', gap: '0.5rem' }}>
+          <div className={s.rowText}>
+            <span className={s.rowLabel}>形态与装裱样式</span>
+            <span className={s.rowHint}>可自由切换提灯、无框立绘、方印或圆珠；上传图片后也可选择无框透明贴纸或方印装裱。</span>
+          </div>
+          <div className={s.orbSwatches} role="radiogroup" aria-label="教练伙伴形态">
+            {ORB_STYLES.map(item => (
+              <button
+                key={item.value}
+                type="button"
+                role="radio"
+                aria-checked={orbStyle === item.value}
+                disabled={orbStyleSaving}
+                className={s.orbStyleCard}
+                onClick={() => {
+                  if (orbStyle === item.value) return
+                  void updateOrbImmediately({ orb_style: item.value }, `已切换为「${item.label}」`)
+                }}
+              >
+                <span className={s.orbStyleMini}>
+                  <CompanionArtwork style={item.value} displayName={orbDisplayName} size="mini" />
+                </span>
+                <span className={s.orbStyleText}>
+                  <strong>{item.label}</strong>
+                  <small>{item.hint}</small>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </Rows>
     </Group>
     <Button variant="ghost" aria-expanded={more} onClick={() => setMore(v => !v)}>更多设置</Button>
     {more && <Group title="更多设置"><Rows>

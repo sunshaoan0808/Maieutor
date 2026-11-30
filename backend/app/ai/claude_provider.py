@@ -52,6 +52,10 @@ class ClaudeProvider(AIProvider):
     def _http_client(self) -> httpx.AsyncClient:
         return create_claude_http_client(timeout=300.0 if is_thinking_model(self.model) else 120.0)
 
+    async def aclose(self) -> None:
+        # Every HTTP call owns an async-with client; there is no retained pool.
+        await super().aclose()
+
     def _supports_image_input(self) -> bool:
         model_name = (self.model or "").lower()
         return "claude" in model_name or "vision" in model_name

@@ -18,41 +18,24 @@ const stages: RoadmapStage[] = [
 let host: HTMLDivElement
 let root: Root
 let onSelect: (nodeKey: string, stageKey: string) => void
-let oldWidth: PropertyDescriptor | undefined
-let oldHeight: PropertyDescriptor | undefined
-let oldObserver: typeof globalThis.ResizeObserver
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  host=document.createElement('div')
+  host = document.createElement('div')
   document.body.appendChild(host)
-  root=createRoot(host)
-  onSelect=vi.fn()
-  oldWidth=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'clientWidth')
-  oldHeight=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'clientHeight')
-  oldObserver=globalThis.ResizeObserver
-  Object.defineProperty(HTMLElement.prototype,'clientWidth',{configurable:true,get:()=>720})
-  Object.defineProperty(HTMLElement.prototype,'clientHeight',{configurable:true,get:()=>590})
-  class Observer {
-    callback: ResizeObserverCallback
-    constructor(cb: ResizeObserverCallback){this.callback=cb}
-    observe(){this.callback([{contentRect:{width:720,height:590}} as ResizeObserverEntry],this as unknown as ResizeObserver)}
-    disconnect(){}
-    unobserve(){}
-  }
-  globalThis.ResizeObserver=Observer as unknown as typeof ResizeObserver
+  root = createRoot(host)
+  onSelect = vi.fn()
 })
-afterEach(async()=>{
-  await act(async()=>root.unmount())
+afterEach(async () => {
+  await act(async () => root.unmount())
   host.remove()
-  if(oldWidth)Object.defineProperty(HTMLElement.prototype,'clientWidth',oldWidth)
-  if(oldHeight)Object.defineProperty(HTMLElement.prototype,'clientHeight',oldHeight)
-  globalThis.ResizeObserver=oldObserver
+  vi.unstubAllGlobals()
 })
-async function render(){
-  await act(async()=>root.render(<RoadmapMap stages={stages} selectedKey="Schema" currentKey="Schema" onSelect={onSelect}/>))
+async function render() {
+  await act(async () => root.render(<RoadmapMap stages={stages} selectedKey="Schema" currentKey="Schema" onSelect={onSelect} />))
 }
-it('renders every node on the map without expanding stages; shows progress and due status',async()=>{
+
+it('renders every node on the fixed-scale vertical map without accordions; shows progress and due status', async () => {
   await render()
   expect(host.querySelectorAll('button[aria-label*="节点，"]')).toHaveLength(3)
   expect(host.querySelectorAll('[aria-expanded]')).toHaveLength(0)
@@ -61,25 +44,67 @@ it('renders every node on the map without expanding stages; shows progress and d
   expect(host.querySelector('button[data-due="true"]')?.textContent).toContain('Checkpoint')
   expect(host.querySelectorAll('path[class*="prerequisite"]')).toHaveLength(1)
   expect(host.textContent).toContain('建议学习顺序')
+  expect(host.textContent).toContain('已完成路径')
 })
-it('supports selecting next/previous nodes and zoom without rewriting any roadmap',async()=>{
+
+it('uses vertical scroll and keyboard navigation without zoom or redundant prev/next buttons', async () => {
   await render()
-  const next=host.querySelector<HTMLButtonElement>('button[aria-label="下一个节点"]')!
-  await act(async()=>next.click())
-  expect(onSelect).toHaveBeenCalledWith('Checkpoint','stage-2')
-  const world=host.querySelector<HTMLElement>('div[style*="scale"]')!
-  const before=world.style.transform
-  await act(async()=>host.querySelector<HTMLButtonElement>('button[aria-label="放大地图"]')!.click())
-  expect(world.style.transform).not.toBe(before)
-  expect(onSelect).toHaveBeenCalledTimes(1)
+  expect(host.querySelector('button[aria-label="放大地图"]')).toBeNull()
+  expect(host.querySelector('button[aria-label="下一个节点"]')).toBeNull()
+  const viewport = host.querySelector<HTMLElement>('[role="region"]')!
+  await act(async () => {
+    viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+  expect(onSelect).toHaveBeenCalledWith('Checkpoint', 'stage-2')
 })
-it('wheel zoom prevents page scrolling and updates map scale',async()=>{
+
+it('renders a calm academic progress ribbon with stage jump pills and route summary', async () => {
   await render()
-  const viewport=host.querySelector<HTMLElement>('[role="region"]')!
-  const world=host.querySelector<HTMLElement>('div[style*="scale"]')!
-  const before=world.style.transform
-  const event=new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:-120,clientX:250,clientY:200})
-  await act(async()=>{viewport.dispatchEvent(event)})
-  expect(event.defaultPrevented).toBe(true)
-  expect(world.style.transform).not.toBe(before)
+  expect(host.querySelector('[aria-label="路线进度与阶段导航"]')).toBeTruthy()
+  expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('33')
+  expect(host.querySelector('nav[aria-label="阶段快速跳转"]')).toBeTruthy()
+  expect(host.textContent).toContain('五维证据环')
+  expect(host.textContent).toContain('已验证 1/2 节点 · 阶段进行中')
+  expect(host.textContent).toContain('已验证 1 / 3 个节点，其余 2 个待推进')
+  expect(host.textContent).not.toMatch(/通关|初探门径|渐入佳境|融会贯通|圆满收官/)
+  const stage2Pill = host.querySelector<HTMLButtonElement>('button[title*="Agent 工程"]')!
+  expect(stage2Pill).toBeTruthy()
+  await act(async () => stage2Pill.click())
+  expect(onSelect).toHaveBeenCalledWith('Checkpoint', 'stage-2')
+})
+
+it('aligns nodes and SVG connector paths to a single centered column on narrow viewports (<=700px)', async () => {
+  const listeners = new Set<(event: MediaQueryListEvent) => void>()
+  let matches = true
+  vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+    matches: query === '(max-width: 700px)' ? matches : false,
+    media: query,
+    onchange: null,
+    addEventListener: (_: string, cb: (event: MediaQueryListEvent) => void) => listeners.add(cb),
+    removeEventListener: (_: string, cb: (event: MediaQueryListEvent) => void) => listeners.delete(cb),
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => true,
+  })))
+
+  await render()
+  const nodes = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label*="节点，"]')]
+  expect(nodes).toHaveLength(3)
+  for (const btn of nodes) {
+    expect(btn.style.left).toBe('50%')
+  }
+  const sequencePaths = [...host.querySelectorAll<SVGPathElement>('path[class*="sequence"]')]
+  expect(sequencePaths).toHaveLength(2)
+  for (const path of sequencePaths) {
+    const d = path.getAttribute('d') ?? ''
+    expect(d).toMatch(/^M 350 \d+ C 350 [\d.]+, 350 [\d.]+, 350 \d+$/)
+  }
+
+  // Switching back to desktop width restores staggered serpentine coordinates
+  matches = false
+  await act(async () => {
+    for (const cb of listeners) cb({ matches: false } as MediaQueryListEvent)
+  })
+  const desktopLefts = new Set(nodes.map(btn => btn.style.left))
+  expect(desktopLefts.size).toBeGreaterThan(1)
 })

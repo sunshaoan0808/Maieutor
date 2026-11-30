@@ -127,21 +127,61 @@ def concept_id_for(nudge, event=None):
 
 
 async def proactive_policy_context(db, user_id: int, now: datetime, *, time_zone: str = "UTC") -> dict:
+    # Lifetime, not the sliding window below: a commitment never gets a new
+    # Push budget just because its previous reminders aged out.
+    history_rows = (await db.execute(select(
+        CoachNudge.id, CoachNudge.channel, CoachNudge.explainability,
+    ).where(
+        CoachNudge.user_id == user_id, CoachNudge.created_at <= now,
+    ).order_by(CoachNudge.created_at.desc()).limit(500))).all()
+    commitment_counts, commitment_stopped, commitment_by_nudge = {}, set(), {}
+    for nudge_id, channel, explainability in history_rows:
+        meta = (explainability or {}).get("proactive") or {}
+        cid = meta.get("commitment_id")
+        if not cid:
+            continue
+        commitment_by_nudge[nudge_id] = cid
+        if channel != "silent_prep":
+            commitment_counts[cid] = commitment_counts.get(cid, 0) + 1
+    if commitment_by_nudge:
+        lifetime_feedback = await db.scalars(select(LearningEvent.event_data).where(
+            LearningEvent.user_id == user_id, LearningEvent.source == "coach",
+            LearningEvent.timestamp <= now).order_by(LearningEvent.timestamp.desc()).limit(500))
+        for raw_data in lifetime_feedback:
+            data = raw_data or {}
+            cid = commitment_by_nudge.get(data.get("nudge_id"))
+            if cid and data.get("outcome") in {"later", "too_disruptive"}:
+                commitment_stopped.add(cid)
     rows = (await db.execute(select(CoachNudge, CoachEvent).outerjoin(CoachEvent,
         (CoachEvent.id == CoachNudge.event_id) & (CoachEvent.user_id == user_id)).where(
             CoachNudge.user_id == user_id, CoachNudge.created_at >= now - timedelta(days=14),
             CoachNudge.created_at <= now))).all()
-    nudges = [{"skill_id": n.skill_id, "concept_id": concept_id_for(n, e), "body": n.body,
+    nudges = [{"skill_id": n.skill_id, "channel": n.channel, "concept_id": concept_id_for(n, e), "body": n.body,
                "created_at": to_utc_iso(n.created_at),
                "window_key": ((n.explainability or {}).get("proactive") or {}).get("window_key"),
                "proactive": bool(((n.explainability or {}).get("proactive") or {}).get("source") in {"agent_runtime", "automatic"}
                                   or (e and e.source != "chat") or (not e and n.channel != "chat_inline"))} for n, e in rows]
     feedback = []
+    ignored_skill, ignored_kind = {}, {}
     events = (await db.scalars(select(LearningEvent).where(LearningEvent.user_id == user_id,
         LearningEvent.source == "coach", LearningEvent.timestamp >= now - timedelta(days=14),
         LearningEvent.timestamp <= now))).all()
     for event in events:
         data = event.event_data or {}
+        from app.services.learning_event_service import CanonicalEventType
+        if (event.event_type == CanonicalEventType.COACH_NUDGE_EXPIRED and
+                event.timestamp >= now - timedelta(days=7) and data.get("outcome") == "ignored_after_shown"):
+            skill = data.get("skill_id")
+            kind = data.get("candidate_kind")
+            nudge = await db.scalar(select(CoachNudge).where(CoachNudge.user_id == user_id,
+                CoachNudge.id == data.get("nudge_id")))
+            if nudge:
+                skill = skill or nudge.skill_id
+                kind = kind or ((nudge.explainability or {}).get("proactive") or {}).get("candidate_kind")
+            if skill:
+                ignored_skill[skill] = ignored_skill.get(skill, 0) + 1
+            if kind:
+                ignored_kind[kind] = ignored_kind.get(kind, 0) + 1
         if data.get("outcome") != "irrelevant" or not data.get("nudge_id"):
             continue
         nudge = await db.scalar(select(CoachNudge).where(CoachNudge.user_id == user_id,
@@ -154,7 +194,14 @@ async def proactive_policy_context(db, user_id: int, now: datetime, *, time_zone
         UserNotification.user_id == user_id, UserNotification.kind == "review",
         UserNotification.dedupe_key.like("review_reminder:%"), UserNotification.created_at <= now,
         UserNotification.created_at > now - timedelta(minutes=60)).order_by(UserNotification.created_at.desc()).limit(1))
-    return {"recent_nudges": nudges, "irrelevant_feedback": feedback, "recent_f11": bool(last_review)}
+    _, day_start, day_end = local_day_utc_bounds(now, time_zone=time_zone)
+    count = sum(1 for n, e in rows if n.channel != "silent_prep" and day_start <= n.created_at < day_end
+        and (((n.explainability or {}).get("proactive") or {}).get("source") in {"agent_runtime", "automatic"}
+             or (e and e.source != "chat") or (not e and n.channel != "chat_inline")))
+    return {"recent_nudges": nudges, "irrelevant_feedback": feedback, "recent_f11": bool(last_review),
+            "commitment_push_counts": commitment_counts, "commitment_push_stopped": sorted(commitment_stopped),
+            "today_proactive_count": count,
+            "ignored_after_shown_by_skill": ignored_skill, "ignored_after_shown_by_kind": ignored_kind}
 
 
 def normalized_bigrams(text: str) -> set[str]:
@@ -173,7 +220,7 @@ async def preference_status(db, user_id: int, prefs: dict, now: datetime | None 
     schedule = await schedule_context(db, user_id, prefs, current)
     _, start, end = local_day_utc_bounds(current, time_zone=prefs.get("time_zone"))
     context = await proactive_policy_context(db, user_id, current, time_zone=prefs.get("time_zone") or "UTC")
-    count = sum(1 for n in context["recent_nudges"] if n["proactive"] and
+    count = sum(1 for n in context["recent_nudges"] if n["proactive"] and n["channel"] != "silent_prep" and
                 start <= to_db_utc(datetime.fromisoformat(n["created_at"].replace("Z", "+00:00"))) < end)
     return {"today_nudges_sent": count, "today_nudge_cap": nudge_cap(prefs),
             "ai_model_call_cap": MODEL_CAPS[proactivity_level(prefs)] if prefs.get("ai_judgement_enabled", True) else 0,

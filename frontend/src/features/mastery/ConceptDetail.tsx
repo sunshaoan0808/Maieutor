@@ -156,6 +156,7 @@ export function ConceptDetail({
       next.delete('coach_nudge')
       next.delete('practice')
       next.delete('coach_concept')
+      next.set('practice_done', '1')
       setParams(next, { replace: true })
     } catch (error) {
       toast.error(getApiErrorMessage(error, '记录练习失败'))
@@ -476,17 +477,19 @@ export function ConceptDetail({
 /* ============================================================================
    Manual override — the learner's judgement, recorded as evidence
    ========================================================================== */
-function OverrideDialog({
+export function OverrideDialog({
   open,
   onOpenChange,
   name,
   state,
+  initialMastery,
   onApply,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   name: string
-  state: ConceptState | undefined
+  state?: ConceptState
+  initialMastery?: number
   onApply: (body: { mastery_estimate: number; confidence?: number; forgetting_risk?: number; reason: string }) => Promise<void>
 }) {
   const [mastery, setMastery] = useState(50)
@@ -494,9 +497,9 @@ function OverrideDialog({
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     if (!open) return
-    setMastery(pct(state?.mastery_estimate))
+    setMastery(pct(state?.mastery_estimate ?? initialMastery))
     setReason('')
-  }, [open, state])
+  }, [open, state, initialMastery])
 
   const lvl = levelOf(mastery)
   return (
@@ -551,7 +554,13 @@ function OverrideDialog({
 /* ============================================================================
    Identity — rename / alias / merge
    ========================================================================== */
-function IdentityDialog({
+export interface ConceptIdentityOption {
+  id: number
+  name: string
+  review_status: 'pending' | 'confirmed' | 'rejected'
+}
+
+export function IdentityDialog({
   mode,
   onOpenChange,
   concept,
@@ -560,8 +569,8 @@ function IdentityDialog({
 }: {
   mode: 'rename' | 'alias' | 'merge' | null
   onOpenChange: (v: boolean) => void
-  concept: ConceptSummary
-  concepts: ConceptSummary[]
+  concept: ConceptIdentityOption
+  concepts: ConceptIdentityOption[]
   onDone: () => void
 }) {
   const [value, setValue] = useState('')

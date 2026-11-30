@@ -146,10 +146,14 @@ async def generate_side_reply(
             wire_messages.append({"role": role, "content": content})
     wire_messages.append({"role": "user", "content": question})
 
-    reply = await asyncio.wait_for(
-        provider.chat(messages=wire_messages, system_prompt=system_prompt, temperature=0.4),
-        timeout=SIDE_REPLY_TIMEOUT,
-    )
+    from app.ai.base import close_provider_safely
+    try:
+        reply = await asyncio.wait_for(
+            provider.chat(messages=wire_messages, system_prompt=system_prompt, temperature=0.4),
+            timeout=SIDE_REPLY_TIMEOUT,
+        )
+    finally:
+        await close_provider_safely(provider)
     text = str(reply or "").strip()
     if not text:
         raise ValueError("模型返回空响应，请稍后重试")
@@ -231,6 +235,9 @@ async def distill_side_thread(
                     model_used = label or "fast_model"
             except Exception as exc:
                 log.info("Side-thread fast distillation fell back to rules: %s", type(exc).__name__)
+            finally:
+                from app.ai.base import close_provider_safely
+                await close_provider_safely(provider)
 
     fallback = _rules_fallback_distill(thread)
     data = parsed or fallback
