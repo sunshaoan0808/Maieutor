@@ -19,11 +19,11 @@
   },
   "build": {
     "appId": "app.mnemox.desktop",
-    "productName": "Mnemox",
+    "productName": "Maieutor",
     "directories": {
       "output": "../release/desktop"
     },
-    "artifactName": "${productName}-Setup-${version}.${ext}",
+    "artifactName": "Maieutor-Setup-${version}.${ext}",
     "files": [
       "src/**/*",
       "package.json"
@@ -64,7 +64,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Mnemox"
+      "shortcutName": "Maieutor"
     }
   }
 }

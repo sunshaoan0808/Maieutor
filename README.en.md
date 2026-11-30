@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#architecture--tech-stack)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#architecture--tech-stack)
 
-[Live Demo](https://maieutor.com) · [Features & Screenshots](#features--screenshots) · [Architecture](#architecture--tech-stack) · [Self-Host](#self-host-in-5-minutes) · [Docs](docs/README.md)
+[Live Demo](https://maieutor.com) · [Windows Desktop (.exe)](https://github.com/wlohf/Maieutor/releases/latest) · [Features & Screenshots](#features--screenshots) · [Architecture](#architecture--tech-stack) · [Self-Host](#self-host-in-5-minutes) · [Docs](docs/README.md)
 
 <br />
 
@@ -203,7 +203,11 @@ Maieutor/
 
 ## Self-Host in 5 Minutes
 
-### Option 1: Prebuilt Docker Images (Recommended, no local build)
+### Option 1: Windows Desktop Installer (Zero Setup)
+
+Download the latest **`Maieutor-Setup-x.y.z.exe`** from [GitHub Releases](https://github.com/wlohf/Maieutor/releases/latest) and run it locally with bundled SQLite and backend (no Python, Node.js, or Docker required).
+
+### Option 2: Prebuilt Docker Images (Recommended, no local build)
 
 ```bash
 git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
@@ -211,7 +215,7 @@ cp .env.example .env && nano .env
 docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d
 ```
 
-### Option 2: Build from Source
+### Option 3: Build from Source
 
 ```bash
 git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
@@ -223,7 +227,7 @@ Replace **`DB_PASSWORD`** with a strong random password and **`SECRET_KEY`** wit
 
 Open [http://localhost](http://localhost) and create your account (the first user on a fresh installation automatically becomes an administrator).
 
-### Option 3: Local Development Setup
+### Option 4: Local Development Setup
 
 ```bash
 # 1. Start backend (uses local SQLite with automatic migrations by default)

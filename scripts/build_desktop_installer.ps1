@@ -98,14 +98,20 @@ if (-not $SkipBackendExe) {
         "--collect-submodules alembic",
         "--add-data `"$BackendDir\alembic;alembic`"",
         "--add-data `"$BackendDir\alembic.ini;.`"",
+        "--add-data `"$BackendDir\app\data;app\data`"",
         "--collect-submodules uvicorn",
         "--collect-submodules fastapi",
         "--collect-submodules sqlalchemy",
-        "--collect-submodules jose",
+        "--collect-submodules jwt",
         "--collect-submodules multipart",
+        "--collect-submodules mcp",
         "--hidden-import aiosqlite",
         "--hidden-import bcrypt",
         "--hidden-import cryptography",
+        "--hidden-import fsrs",
+        "--hidden-import pypdf",
+        "--hidden-import docx",
+        "--hidden-import email_validator",
         "`"$BackendDir\desktop_main.py`""
     ) -join " "
 
@@ -140,12 +146,19 @@ $stalePatterns = @(
     "Mnemox Setup *.exe",
     "Mnemox Setup *.exe.blockmap",
     "Mnemox-Setup-*.exe",
-    "Mnemox-Setup-*.exe.blockmap"
+    "Mnemox-Setup-*.exe.blockmap",
+    "Maieutor Setup *.exe",
+    "Maieutor Setup *.exe.blockmap",
+    "Maieutor-Setup-*.exe",
+    "Maieutor-Setup-*.exe.blockmap"
 )
 foreach ($pattern in $stalePatterns) {
     Get-ChildItem -Path $ReleaseDesktopDir -Filter $pattern -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 $builderEnv = @{}
+if (-not $env:CSC_LINK) {
+    $builderEnv["CSC_IDENTITY_AUTO_DISCOVERY"] = "false"
+}
 if ($ElectronMirror) {
     $builderEnv["ELECTRON_MIRROR"] = $ElectronMirror
     $builderEnv["npm_config_electron_mirror"] = $ElectronMirror

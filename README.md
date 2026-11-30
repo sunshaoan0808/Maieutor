@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#系统架构与技术栈)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#系统架构与技术栈)
 
-[在线体验](https://maieutor.com) · [核心功能](#核心功能与界面预览) · [系统架构](#系统架构与技术栈) · [5 分钟部署](#5-分钟自己部署) · [文档导航](docs/README.md)
+[在线体验](https://maieutor.com) · [Windows 桌面版下载](https://github.com/wlohf/Maieutor/releases/latest) · [核心功能](#核心功能与界面预览) · [系统架构](#系统架构与技术栈) · [5 分钟部署](#5-分钟自己部署) · [文档导航](docs/README.md)
 
 <br />
 
@@ -203,7 +203,11 @@ Maieutor/
 
 ## 5 分钟自己部署
 
-### 方式一：预构建 Docker 镜像（推荐，免本地编译）
+### 方式一：Windows 桌面版（开箱即用，免配置环境）
+
+前往 [GitHub Releases](https://github.com/wlohf/Maieutor/releases/latest) 下载最新的 **`Maieutor-Setup-x.y.z.exe`** 安装包，双击即可在本地运行（内置 SQLite 与后端服务，无需安装 Python / Node.js / Docker）。
+
+### 方式二：预构建 Docker 镜像（推荐，免本地编译）
 
 准备 Docker 与 Docker Compose，克隆仓库并拉取 GHCR 预构建镜像即可启动：
 
@@ -213,7 +217,7 @@ cp .env.example .env && nano .env
 docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d
 ```
 
-### 方式二：拉源码本地构建
+### 方式三：拉源码本地构建
 
 ```bash
 git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
@@ -225,7 +229,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 
 启动完成后访问 [http://localhost](http://localhost) 注册账号（全新安装的首位注册用户自动成为管理员）。
 
-### 方式三：本地开发环境运行
+### 方式四：本地开发环境运行
 
 ```bash
 # 1. 启动后端（默认使用本地 SQLite，自动执行迁移）
