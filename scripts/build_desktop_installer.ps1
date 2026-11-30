@@ -122,7 +122,11 @@ if (-not $SkipBackendExe) {
         throw "PyInstaller did not create mnemox-backend.exe"
     }
 
-    Copy-Item -Recurse -Force $BuiltBackend (Join-Path $BackendBuildDir "mnemox-backend")
+    $TargetBackend = Join-Path $BackendBuildDir "mnemox-backend"
+    if (Test-Path $TargetBackend) {
+        Remove-Item -Recurse -Force $TargetBackend
+    }
+    Move-Item -Force $BuiltBackend $TargetBackend
 }
 
 Write-Host "[3/5] Installing desktop dependencies..."
@@ -155,7 +159,9 @@ $stalePatterns = @(
 foreach ($pattern in $stalePatterns) {
     Get-ChildItem -Path $ReleaseDesktopDir -Filter $pattern -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
-$builderEnv = @{}
+$builderEnv = @{
+    "EP_PRE_RELEASE" = "false"
+}
 if (-not $env:CSC_LINK) {
     $builderEnv["CSC_IDENTITY_AUTO_DISCOVERY"] = "false"
 }
@@ -166,6 +172,6 @@ if ($ElectronMirror) {
 if ($ElectronBuilderBinariesMirror) {
     $builderEnv["ELECTRON_BUILDER_BINARIES_MIRROR"] = $ElectronBuilderBinariesMirror
 }
-Run-CmdWithEnv "npm run dist" $DesktopDir $builderEnv
+Run-CmdWithEnv "npx electron-builder --win nsis --x64 --publish never" $DesktopDir $builderEnv
 
 Write-Host "[OK] Desktop installer output: $(Join-Path $Root 'release\desktop')"

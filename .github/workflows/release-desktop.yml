@@ -71,9 +71,82 @@ jobs:
           npm ci --prefix frontend
           npm ci --prefix desktop
 
-      - name: Build frontend, PyInstaller backend, and Windows NSIS installer
+      - name: Build frontend
         shell: pwsh
-        run: ./scripts/build_desktop_installer.ps1 -Python "python" -ElectronMirror "" -ElectronBuilderBinariesMirror ""
+        run: npm run build --prefix frontend
+
+      - name: Run desktop unit tests
+        shell: pwsh
+        run: npm test --prefix desktop
+
+      - name: Build PyInstaller backend
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Root = (Get-Location).Path
+          $BackendDir = Join-Path $Root "backend"
+          $BackendBuildDir = Join-Path $Root "desktop-build\backend"
+          if (Test-Path $BackendBuildDir) { Remove-Item -Recurse -Force $BackendBuildDir }
+          New-Item -ItemType Directory -Force -Path $BackendBuildDir | Out-Null
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pyinstaller
+          $DistPath = Join-Path $BackendBuildDir "dist"
+          $WorkPath = Join-Path $BackendBuildDir "work"
+          $SpecPath = Join-Path $BackendBuildDir "spec"
+          New-Item -ItemType Directory -Force -Path $SpecPath | Out-Null
+          Push-Location $BackendDir
+          try {
+            python -m PyInstaller `
+              --noconfirm --clean --onedir `
+              --name mnemox-backend `
+              --distpath "$DistPath" `
+              --workpath "$WorkPath" `
+              --specpath "$SpecPath" `
+              --collect-all app `
+              --collect-submodules app `
+              --collect-submodules schema_repairs `
+              --collect-submodules alembic `
+              --add-data "$BackendDir\alembic;alembic" `
+              --add-data "$BackendDir\alembic.ini;." `
+              --add-data "$BackendDir\app\data;app\data" `
+              --collect-submodules uvicorn `
+              --collect-submodules fastapi `
+              --collect-submodules sqlalchemy `
+              --collect-submodules jwt `
+              --collect-submodules multipart `
+              --collect-submodules mcp `
+              --hidden-import aiosqlite `
+              --hidden-import bcrypt `
+              --hidden-import cryptography `
+              --hidden-import fsrs `
+              --hidden-import pypdf `
+              --hidden-import docx `
+              --hidden-import email_validator `
+              "$BackendDir\desktop_main.py"
+            if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+          $BuiltBackend = Join-Path $DistPath "mnemox-backend"
+          if (-not (Test-Path (Join-Path $BuiltBackend "mnemox-backend.exe"))) {
+            throw "PyInstaller did not create mnemox-backend.exe"
+          }
+          Move-Item -Force $BuiltBackend (Join-Path $BackendBuildDir "mnemox-backend")
+
+      - name: Build Windows NSIS installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:CSC_LINK) {
+            $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+          }
+          Push-Location desktop
+          try {
+            npx electron-builder --win nsis --x64 --publish never
+            if ($LASTEXITCODE -ne 0) { throw "electron-builder failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
 
       - name: Verify electron-builder artifacts and SHA-512
         shell: pwsh
