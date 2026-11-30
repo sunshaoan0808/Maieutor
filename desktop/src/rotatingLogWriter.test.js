@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
+const os = require('node:os')
 const path = require('node:path')
 const { once } = require('node:events')
 const { PassThrough } = require('node:stream')
@@ -9,7 +10,7 @@ const { createBackendLifecycle } = require('./backendLifecycle')
 const { EventEmitter } = require('node:events')
 
 async function location(t) {
-  const dir = await fs.mkdtemp('/tmp/opencode/mnemox-logs-')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mnemox-logs-'))
   t.after(() => fs.rm(dir, { recursive: true, force: true }))
   return { dir, logPath: path.join(dir, 'backend.log'), backup: path.join(dir, 'backend.1.log') }
 }
