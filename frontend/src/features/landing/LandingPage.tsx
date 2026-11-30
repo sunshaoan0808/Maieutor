@@ -426,9 +426,9 @@ export function LandingPage() {
 
       <footer className={s.footer}>
         <div className={`${s.container} ${s.footerInner}`}>
-          <span>{tr('启问 Maieutor · www.maieutor.com · MIT 开源许可证')}</span>
+          <span>{tr('启问 Maieutor · maieutor.com · MIT 开源许可证')}</span>
           <div className={s.footerLinks}>
-            <a href="https://www.maieutor.com">{tr('官网')}</a>
+            <a href="https://maieutor.com">{tr('官网')}</a>
             <Link to="/privacy">{tr('隐私说明')}</Link>
             <Link to="/login">{tr('登录')}</Link>
             <a href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub</a>

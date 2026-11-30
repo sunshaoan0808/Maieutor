@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#architecture--tech-stack)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#architecture--tech-stack)
 
-[Live Demo](https://www.maieutor.com) · [Features & Screenshots](#features--screenshots) · [Architecture](#architecture--tech-stack) · [Self-Host](#self-host-in-5-minutes) · [Docs](docs/README.md)
+[Live Demo](https://maieutor.com) · [Features & Screenshots](#features--screenshots) · [Architecture](#architecture--tech-stack) · [Self-Host](#self-host-in-5-minutes) · [Docs](docs/README.md)
 
 <br />
 

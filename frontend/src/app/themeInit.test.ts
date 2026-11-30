@@ -55,7 +55,7 @@ describe('theme-init.js', () => {
     expect(root.getAttribute('data-theme')).toBe('warm')
     expect(root.style.colorScheme).toBe('light')
     expect(root.lang).toBe('zh-CN')
-    expect(document.title).toBe('启问 · AI 学习教练')
+    expect(document.title).toBe('启问 Maieutor · AI 学习教练')
   })
 
   it('applies the saved dark theme and English locale', () => {

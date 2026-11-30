@@ -15,7 +15,7 @@
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#系统架构与技术栈)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#系统架构与技术栈)
 
-[在线体验](https://www.maieutor.com) · [核心功能](#核心功能与界面预览) · [系统架构](#系统架构与技术栈) · [5 分钟部署](#5-分钟自己部署) · [文档导航](docs/README.md)
+[在线体验](https://maieutor.com) · [核心功能](#核心功能与界面预览) · [系统架构](#系统架构与技术栈) · [5 分钟部署](#5-分钟自己部署) · [文档导航](docs/README.md)
 
 <br />
 
