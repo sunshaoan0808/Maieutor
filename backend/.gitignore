@@ -16,6 +16,7 @@ data/
 !app/data/
 app/data/*
 !app/data/coach_persona_presets.json
+!app/data/coach_persona_templates.json
 !app/data/coach_redline_rules.json
 uploads/
 # Secrets and runtime data
