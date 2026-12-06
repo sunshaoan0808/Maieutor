@@ -1,4 +1,4 @@
-<div align="center">
+<img width="934" height="170" alt="image" src="https://github.com/user-attachments/assets/99396a08-8b1e-4cc8-962a-eb5cde284d3b" /><div align="center">
 
 [English](README.en.md) · **中文**
 
@@ -292,6 +292,9 @@ cd frontend && npm install && npm run dev
 
 - [文档总导航](docs/README.md) · [技术基线](docs/technical.md) · [部署指南](docs/deployment.md) · [安全说明](docs/security.md) · [贡献指南](CONTRIBUTING.md)
 - Windows 本地一键启动请查看 [启动指南](启动指南.md)。
+
+## 社区支持
+[LINUX DO](https://linux.do/)：交流使用经验、反馈问题与建议。
 
 ## 许可证
 
