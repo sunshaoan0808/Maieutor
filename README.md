@@ -1,4 +1,4 @@
-<img width="934" height="170" alt="image" src="https://github.com/user-attachments/assets/99396a08-8b1e-4cc8-962a-eb5cde284d3b" /><div align="center">
+
 
 [English](README.en.md) · **中文**
 
