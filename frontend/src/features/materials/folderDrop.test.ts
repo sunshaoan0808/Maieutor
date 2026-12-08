@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildFolderListing,
+  buildMaterialTree,
   buildMaterialTitle,
   formatUploadTitle,
   isIgnoredPath,
@@ -48,5 +49,28 @@ describe('folderDrop helpers', () => {
       segments: ['nanoagent', 'tools'],
     })
     expect(buildMaterialTitle('Agent 学习', 'search.py')).toBe('Agent 学习 / search.py')
+  })
+
+  it('builds a recursive Obsidian-style tree with nested counts and custom empty folders', () => {
+    const materials = [
+      { id: 1, title: '顶层笔记.md' },
+      { id: 2, title: 'Projects / 中转站 / 金钱计算.md' },
+      { id: 3, title: 'Projects / 中转站 / codex配置文件.md' },
+      { id: 4, title: 'Projects / 成功日记 / Day1.md' },
+      { id: 5, title: 'VPS学习 / 笔记.md' },
+    ]
+    const tree = buildMaterialTree(materials, ['pdf'])
+    expect(tree.files.map(m => m.id)).toEqual([1])
+    expect(tree.folders.map(f => [f.name, f.totalCount, f.isCustom])).toEqual([
+      ['pdf', 0, true],
+      ['Projects', 3, false],
+      ['VPS学习', 1, false],
+    ])
+    const projects = tree.folders.find(f => f.name === 'Projects')!
+    expect(projects.children.map(c => [c.name, c.totalCount])).toEqual([
+      ['成功日记', 1],
+      ['中转站', 2],
+    ])
+    expect(projects.children[1].files.map(f => f.id)).toEqual([2, 3])
   })
 })

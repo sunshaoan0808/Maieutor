@@ -13,9 +13,14 @@ const mocks = vi.hoisted(() => ({
   markCoachNudgeShown: vi.fn(),
   getCoachPersonas: vi.fn(),
   listGoals: vi.fn(),
+  updateGoalTask: vi.fn(),
   latestHandoff: vi.fn(),
   getHandoffDraft: vi.fn(),
-  getDayProgress: vi.fn(),
+  getPlan: vi.fn(),
+  savePlan: vi.fn(),
+  getDailyStats: vi.fn(),
+  listProjects: vi.fn(),
+  getLearningRoadmap: vi.fn(),
   useTodayData: vi.fn(),
 }))
 
@@ -33,7 +38,7 @@ vi.mock('../../services/coachApi', () => ({
 
 vi.mock('../../services/goalApi', () => ({
   listGoals: mocks.listGoals,
-  updateGoalTask: vi.fn(),
+  updateGoalTask: mocks.updateGoalTask,
 }))
 
 vi.mock('../../services/learningHandoffApi', () => ({
@@ -42,17 +47,25 @@ vi.mock('../../services/learningHandoffApi', () => ({
   saveHandoff: vi.fn(),
 }))
 
-vi.mock('../../services/dailyFeedbackApi', () => ({
-  dayProgressKey: ['day-progress'],
-  getDayProgress: mocks.getDayProgress,
-  snoozeReviewReminder: vi.fn(),
+vi.mock('../../services/planApi', () => ({
+  getPlan: mocks.getPlan,
+  savePlan: mocks.savePlan,
 }))
 
-vi.mock('./JournalStrip', () => ({
-  JournalStrip: () => null,
+vi.mock('../../services/pomodoroApi', () => ({
+  getDailyStats: mocks.getDailyStats,
+}))
+
+vi.mock('../../services/conversationApi', () => ({
+  listProjects: mocks.listProjects,
+}))
+
+vi.mock('../../services/learningRoadmapApi', () => ({
+  getLearningRoadmap: mocks.getLearningRoadmap,
 }))
 
 vi.mock('./useTodayData', () => ({
+  prioritizeDailyTasks: <T,>(items: T[]) => items,
   shouldOfferFocusTimer: () => false,
   useTodayData: mocks.useTodayData,
 }))
@@ -73,7 +86,9 @@ vi.mock('../companion/companionStore', () => ({
     selector({ setContext: () => {} }),
 }))
 
-function buildTodayData(draftCards: Array<{ id: string; actionId: string; kind: '任务'; title: string; body: string; cites: number[]; response: unknown }> = []) {
+function buildTodayData(
+  draftCards: Array<{ id: string; actionId: string; kind: '任务'; title: string; body: string; cites: number[]; response: unknown }> = [],
+) {
   return {
     today: '2026-11-29',
     dashboard: { data: { today_study_minutes: 15, due_review_count: 1 }, isLoading: false, isError: false },
@@ -82,7 +97,7 @@ function buildTodayData(draftCards: Array<{ id: string; actionId: string; kind: 
     tasks: { data: [], isLoading: false, isError: false },
     reviews: { data: [], isLoading: false, isError: false },
     week: { data: [], isLoading: false, isError: false },
-    quote: { data: null },
+    quote: { data: { content: '不要因为走得太慢而停下脚步。', author: '佚名', source_type: 'preset' } },
     candidates: { data: [] },
     sources: [],
     plan: {
@@ -122,6 +137,12 @@ async function settle() {
   }
 }
 
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  setter?.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.clearAllMocks()
@@ -133,10 +154,27 @@ beforeEach(() => {
   mocks.listCoachNudges.mockResolvedValue([])
   mocks.markCoachNudgeShown.mockResolvedValue({ id: 'cn_1', status: 'shown' })
   mocks.getCoachPersonas.mockResolvedValue([{ id: 'p1', name: '严格导师', active: true }])
-  mocks.listGoals.mockResolvedValue([{ id: 1, title: '数据库内核' }])
+  mocks.listGoals.mockResolvedValue([{ id: 1, title: '数据库内核', status: 'active' }])
+  mocks.updateGoalTask.mockResolvedValue({ id: 1, status: 'completed' })
   mocks.latestHandoff.mockResolvedValue({ handoff: null })
   mocks.getHandoffDraft.mockResolvedValue(null)
-  mocks.getDayProgress.mockResolvedValue({ has_activity: false, tasks_done: 0, tasks_total: 0, due_reviews: 0, tomorrow_reviews: 0 })
+  mocks.getPlan.mockResolvedValue({ date: '2026-11-29', content: '', version: 0 })
+  mocks.savePlan.mockImplementation(async (date: string, content: string, version?: number) => ({
+    date,
+    content,
+    version: (version ?? 0) + 1,
+  }))
+  mocks.getDailyStats.mockResolvedValue([
+    { date: '2026-11-29', count: 2, completed_count: 2, total_minutes: 55 },
+    { date: '2026-11-28', count: 1, completed_count: 1, total_minutes: 25 },
+  ])
+  mocks.listProjects.mockResolvedValue([
+    { id: 10, name: 'LLM Agent 实战', color: '#4A7C59', is_archived: false, conversation_count: 3, material_ids: [1, 2] },
+  ])
+  mocks.getLearningRoadmap.mockResolvedValue({
+    goal: { id: 1, title: '数据库内核' },
+    summary: { required_total: 10, mastered: 4 },
+  })
   mocks.useTodayData.mockReturnValue(buildTodayData())
 })
 
@@ -146,7 +184,7 @@ afterEach(async () => {
   qc.clear()
 })
 
-describe('TodayPage handoff & coach suggestion integration', () => {
+describe('TodayPage redesigned cockpit', () => {
   it('mounts restrained LearningHandoff controls and opens the read dialog on demand', async () => {
     await act(async () => {
       root.render(
@@ -163,7 +201,6 @@ describe('TodayPage handoff & coach suggestion integration', () => {
 
     expect(host.textContent).toContain('查看上次交接')
     expect(host.textContent).toContain('结束今日学习')
-    // No permanent handoff form/dialog before user clicks
     expect(document.querySelector('[role="dialog"]')).toBeNull()
 
     const readBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('查看上次交接'))!
@@ -174,7 +211,7 @@ describe('TodayPage handoff & coach suggestion integration', () => {
     expect(mocks.listGoals).toHaveBeenCalledWith('active')
   })
 
-  it('mounts CoachSuggestion and folds legacy Drafts into a compact disclosure instead of stacking two proposal sections', async () => {
+  it('mounts CoachSuggestion and folds legacy Drafts into a compact disclosure', async () => {
     const now = new Date()
     const activeNudge: CoachNudge = {
       id: 'cn_today_1',
@@ -219,36 +256,15 @@ describe('TodayPage handoff & coach suggestion integration', () => {
     await settle()
 
     expect(host.textContent).toContain('先做两道聚簇索引检索题巩固记忆')
-    // Legacy Drafts section title is NOT stacked directly; instead collapsed cleanly inside <details>
     expect(host.textContent).not.toContain('待你确认')
     expect(host.textContent).toContain('还有 1 条待确认学习草案')
   })
 
-  it('places OneThing above DayProgressCard, avoids duplicate stats in Greeting, and unifies the goal/route pill', async () => {
+  it('places the motivational quote at top without greeting, renders heatmap + project progress, and keeps one header button', async () => {
     function RouteProbe() {
       const loc = useLocation()
       return <output data-testid="route">{loc.pathname}</output>
     }
-
-    mocks.getDayProgress.mockResolvedValue({
-      day: '2026-11-29',
-      time_zone: 'Asia/Shanghai',
-      focus_minutes: 25,
-      pomodoros: 1,
-      reviews: { done: 1, items: 1, remembered: 1 },
-      evaluations: [],
-      quizzes: [],
-      mastery_changes: [],
-      tasks_done: 1,
-      tasks_total: 3,
-      has_activity: true,
-      due_reviews: 1,
-      tomorrow_reviews: 2,
-      goal_changes: [],
-      streak: 1,
-      tomorrow_task: null,
-      completion_ready: false,
-    })
 
     await act(async () => {
       root.render(
@@ -264,37 +280,43 @@ describe('TodayPage handoff & coach suggestion integration', () => {
     })
     await settle()
 
-    // OneThing appears before DayProgressCard in DOM order
-    const oneThingHeading = host.querySelector('#next-title')!
-    const progressSection = host.querySelector('section[aria-label="今天的进展"]')!
-    expect(oneThingHeading).not.toBeNull()
-    expect(progressSection).not.toBeNull()
-    expect(Boolean(oneThingHeading.compareDocumentPosition(progressSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
-
-    // Greeting does not duplicate focus minutes or task completion counts shown by DayProgressCard
     const header = host.querySelector('header')!
-    expect(header.textContent).not.toContain('今日专注')
-    expect(header.textContent).not.toContain('今天完成')
-    expect(progressSection.textContent).toContain('专注 25 分钟')
-    expect(progressSection.textContent).toContain('完成 1 / 3 件任务')
-    expect(progressSection.textContent).not.toContain('继续下面的下一件事')
+    expect(header.textContent).not.toMatch(/早上好|中午好|下午好|晚上好|夜深了/)
+    expect(header.textContent).toContain('不要因为走得太慢而停下脚步')
+    expect(header.querySelectorAll('button')).toHaveLength(1)
 
-    // Unified goal pill includes inline route action without separate square roadmap button
-    expect(header.textContent).not.toContain('学习路线 · 查看下一步')
+    // No noisy task limit dropdown
+    expect(host.querySelector('select[aria-label="今日路线任务上限"]')).toBeNull()
+
+    // Heatmap intensity reflects daily minutes
+    const todayCell = host.querySelector('[data-day="2026-11-29"]')
+    const prevCell = host.querySelector('[data-day="2026-11-28"]')
+    expect(todayCell?.getAttribute('data-level')).toBe('3')
+    expect(prevCell?.getAttribute('data-level')).toBe('2')
+
+    // Project progress lists active goal & project cleanly
+    const projectSection = host.querySelector('section[aria-label="项目进度"]')!
+    expect(projectSection.textContent).toContain('数据库内核')
+    expect(projectSection.textContent).toContain('4/10')
+    expect(projectSection.textContent).toContain('LLM Agent 实战')
+    expect(projectSection.textContent).toContain('2 资料 · 3 对话')
+
+    // Single header roadmap button navigates to /roadmap
     const routeBtn = header.querySelector<HTMLButtonElement>('button[aria-label="查看学习路线"]')!
-    expect(routeBtn).not.toBeNull()
     await act(async () => { routeBtn.click() })
     expect(host.querySelector('[data-testid="route"]')?.textContent).toBe('/roadmap')
   })
 
-  it('shows a single lightweight roadmap pill when there is no active goal', async () => {
-    const noGoalData = buildTodayData()
-    noGoalData.ctx.data = { active_goal: null as never }
-    mocks.useTodayData.mockReturnValue(noGoalData)
+  it('adds and toggles inline today tasks and syncs directly with calendar plans', async () => {
+    mocks.getPlan.mockResolvedValue({
+      date: '2026-11-29',
+      content: '- [ ] 精读上下文工程第2章\n',
+      version: 2,
+    })
 
     await act(async () => {
       root.render(
-        <MemoryRouter initialEntries={['/today']}>
+        <MemoryRouter>
           <QueryClientProvider client={qc}>
             <TooltipProvider>
               <TodayPage />
@@ -305,9 +327,31 @@ describe('TodayPage handoff & coach suggestion integration', () => {
     })
     await settle()
 
-    const header = host.querySelector('header')!
-    expect(header.textContent).toContain('查看学习路线')
-    expect(header.textContent).not.toContain('学习路线 · 查看下一步')
-    expect(header.querySelectorAll('button')).toHaveLength(1)
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="新增今日任务"]')!
+    const form = input.closest('form')!
+    await act(async () => {
+      setInputValue(input, '整理 B+ 树笔记')
+    })
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await settle()
+
+    expect(mocks.savePlan).toHaveBeenCalledWith(
+      '2026-11-29',
+      '- [ ] 精读上下文工程第2章\n\n- [ ] 整理 B+ 树笔记\n',
+      2,
+    )
+
+    // Toggle existing task -> marks [x] in daily plan
+    const toggleBtn = host.querySelector<HTMLButtonElement>('button[aria-label="标记完成：精读上下文工程第2章"]')!
+    await act(async () => { toggleBtn.click() })
+    await settle()
+
+    expect(mocks.savePlan).toHaveBeenLastCalledWith(
+      '2026-11-29',
+      '- [x] 精读上下文工程第2章\n\n- [ ] 整理 B+ 树笔记\n',
+      3,
+    )
   })
 })

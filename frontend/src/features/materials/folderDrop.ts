@@ -161,6 +161,98 @@ export function buildFolderListing<T extends { title: string }>(
   return { breadcrumbs, subfolders, files, allFolders }
 }
 
+export interface MaterialTreeNode<T> {
+  name: string
+  path: string
+  totalCount: number
+  isCustom: boolean
+  children: MaterialTreeNode<T>[]
+  files: T[]
+}
+
+export interface MaterialTreeResult<T> {
+  folders: MaterialTreeNode<T>[]
+  files: T[]
+  allFolders: string[]
+}
+
+interface MutableTreeNode<T> {
+  name: string
+  path: string
+  childrenMap: Map<string, MutableTreeNode<T>>
+  files: T[]
+}
+
+/**
+ * Build a recursive Obsidian-style folder tree from flat material titles ("Folder / Sub / file.md")
+ * while keeping the incoming material order for leaf files.
+ */
+export function buildMaterialTree<T extends { id: number; title: string }>(
+  materials: T[],
+  customFolders: string[] = [],
+): MaterialTreeResult<T> {
+  const rootChildren = new Map<string, MutableTreeNode<T>>()
+  const rootFiles: T[] = []
+  const customSet = new Set<string>()
+  const allFolderSet = new Set<string>()
+
+  const ensureFolder = (segments: string[]): MutableTreeNode<T> => {
+    let siblings = rootChildren
+    let currentPath = ''
+    let node!: MutableTreeNode<T>
+    for (const seg of segments) {
+      currentPath = currentPath ? `${currentPath}${FOLDER_SEP}${seg}` : seg
+      allFolderSet.add(currentPath)
+      let existing = siblings.get(seg)
+      if (!existing) {
+        existing = { name: seg, path: currentPath, childrenMap: new Map(), files: [] }
+        siblings.set(seg, existing)
+      }
+      node = existing
+      siblings = existing.childrenMap
+    }
+    return node
+  }
+
+  for (const cf of customFolders) {
+    const normalized = normalizeFolderPath(cf)
+    if (!normalized) continue
+    customSet.add(normalized)
+    ensureFolder(normalized.split(FOLDER_SEP))
+  }
+
+  for (const m of materials) {
+    const parsed = parseMaterialPath(m.title)
+    if (parsed.segments.length === 0) {
+      rootFiles.push(m)
+      continue
+    }
+    const target = ensureFolder(parsed.segments)
+    target.files.push(m)
+  }
+
+  const finalize = (map: Map<string, MutableTreeNode<T>>): MaterialTreeNode<T>[] =>
+    [...map.values()]
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+      .map(raw => {
+        const children = finalize(raw.childrenMap)
+        const totalCount =
+          raw.files.length + children.reduce((acc, child) => acc + child.totalCount, 0)
+        return {
+          name: raw.name,
+          path: raw.path,
+          totalCount,
+          isCustom: totalCount === 0 && customSet.has(raw.path),
+          children,
+          files: raw.files,
+        }
+      })
+
+  const folders = finalize(rootChildren)
+  const allFolders = [...allFolderSet].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+  return { folders, files: rootFiles, allFolders }
+}
+
 function readAllDirectoryEntries(
   reader: NonNullable<EntryLike['createReader']> extends () => infer R ? R : never,
 ): Promise<EntryLike[]> {

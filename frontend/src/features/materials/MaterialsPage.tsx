@@ -22,11 +22,12 @@ import {
 } from './materialModel'
 import {
   FOLDER_SEP,
-  buildFolderListing,
+  buildMaterialTree,
   extractDroppedFilesWithMeta,
   normalizeFolderPath,
   parseMaterialPath,
   type CollectedUploadFile,
+  type MaterialTreeNode,
 } from './folderDrop'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
 import { useMaterialUploadStore } from './materialUploadStore'
@@ -53,7 +54,7 @@ export function MaterialsPage() {
   const [urlTitle, setUrlTitle] = useState('')
   const userId = useAuthStore(st => st.user?.id)
   const customFolderKey = `mx.materials.folders.${userId ?? 'anon'}`
-  const [currentFolder, setCurrentFolder] = useState('')
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set())
   const [customFolders, setCustomFolders] = useState<string[]>(() => {
     try {
       const raw = window.localStorage.getItem(`mx.materials.folders.${useAuthStore.getState().user?.id ?? 'anon'}`)
@@ -198,7 +199,7 @@ export function MaterialsPage() {
     options?: { truncatedCount?: number },
   ) => {
     if (!files || files.length === 0) return
-    const landed = await lib.upload(Array.from(files), true, currentFolder, options)
+    const landed = await lib.upload(Array.from(files), true, '', options)
     if (mountedRef.current && landed.length > 0) select(landed[0])
   }
 
@@ -212,20 +213,46 @@ export function MaterialsPage() {
     if (mountedRef.current && landed.length > 0) select(landed[0])
   }
 
+  const toggleFolder = (path: string) => {
+    setExpandedFolders(prev => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+
+  const expandFolderAncestors = (path: string) => {
+    const segs = normalizeFolderPath(path).split(FOLDER_SEP).filter(Boolean)
+    if (segs.length === 0) return
+    setExpandedFolders(prev => {
+      const next = new Set(prev)
+      for (let i = 1; i <= segs.length; i++) {
+        next.add(segs.slice(0, i).join(FOLDER_SEP))
+      }
+      return next
+    })
+  }
+
   const createFolder = () => {
-    const clean = normalizeFolderPath(newFolderName)
-    if (!clean) return
-    const fullPath = currentFolder ? `${currentFolder}${FOLDER_SEP}${clean}` : clean
+    const fullPath = normalizeFolderPath(newFolderName)
+    if (!fullPath) return
     saveCustomFolders([...customFolders, fullPath])
+    expandFolderAncestors(fullPath)
     setNewFolderName('')
     setNewFolderOpen(false)
-    setCurrentFolder(fullPath)
-    toast.success(`已新建文件夹「${clean}」`)
+    toast.success(`已新建文件夹「${fullPath}」`)
   }
 
   const removeCustomFolder = (path: string) => {
     saveCustomFolders(customFolders.filter(f => f !== path && !f.startsWith(`${path}${FOLDER_SEP}`)))
-    if (currentFolder === path) setCurrentFolder('')
+    setExpandedFolders(prev => {
+      const next = new Set(prev)
+      for (const item of next) {
+        if (item === path || item.startsWith(`${path}${FOLDER_SEP}`)) next.delete(item)
+      }
+      return next
+    })
   }
 
   const handleDropMaterialToFolder = async (materialId: number, targetFolder: string) => {
@@ -233,6 +260,7 @@ export function MaterialsPage() {
     if (!item) return
     try {
       await lib.moveToFolder(item, targetFolder)
+      if (targetFolder) expandFolderAncestors(targetFolder)
     } catch (error) {
       toast.error(getApiErrorMessage(error, '移动资料失败'))
     }
@@ -258,12 +286,12 @@ export function MaterialsPage() {
   }
 
   const filtered = query.trim().length > 0 || kind !== 'all' || project !== 'all'
-  const folderView = useMemo(
-    () => buildFolderListing(shown, currentFolder, customFolders),
-    [shown, currentFolder, customFolders],
+  const folderTree = useMemo(
+    () => buildMaterialTree(shown, customFolders),
+    [shown, customFolders],
   )
   const useHierarchy = mode === 'title' && !filtered
-  const visibleFiles = useHierarchy ? folderView.files : shown
+  const visibleFiles = shown
 
   return (
     <div
@@ -483,172 +511,167 @@ export function MaterialsPage() {
                 </>
               }
             />
-          ) : (
-            <>
-              {useHierarchy && currentFolder && (
-                <nav className={s.breadcrumbs} aria-label="文件夹路径">
-                  {folderView.breadcrumbs.map((crumb, idx) => {
-                    const isLast = idx === folderView.breadcrumbs.length - 1
-                    return (
-                      <span key={crumb.path || '__root__'} className={s.crumbItem}>
-                        {idx > 0 && <ChevronRight size={12} aria-hidden="true" />}
-                        <button
-                          type="button"
-                          className={s.crumbBtn}
-                          data-active={isLast || undefined}
-                          data-drop={dropFolderPath === crumb.path || undefined}
-                          onClick={() => setCurrentFolder(crumb.path)}
-                          onDragOver={e => {
-                            if (draggingMaterialId == null) return
-                            e.preventDefault()
-                            setDropFolderPath(crumb.path)
-                          }}
-                          onDragLeave={() => setDropFolderPath(null)}
-                          onDrop={e => {
-                            if (draggingMaterialId == null) return
-                            e.preventDefault()
-                            e.stopPropagation()
-                            const id = draggingMaterialId
-                            setDraggingMaterialId(null)
-                            setDropFolderPath(null)
-                            void handleDropMaterialToFolder(id, crumb.path)
-                          }}
-                        >
-                          {crumb.label}
-                        </button>
-                      </span>
-                    )
-                  })}
-                </nav>
+          ) : useHierarchy ? (
+            <div className={s.treeWrap}>
+              {draggingMaterialId != null && (
+                <div
+                  className={s.treeRootDrop}
+                  data-drop={dropFolderPath === '' || undefined}
+                  onDragOver={e => {
+                    e.preventDefault()
+                    setDropFolderPath('')
+                  }}
+                  onDragLeave={() => setDropFolderPath(null)}
+                  onDrop={e => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    const id = draggingMaterialId
+                    setDraggingMaterialId(null)
+                    setDropFolderPath(null)
+                    if (id != null) void handleDropMaterialToFolder(id, '')
+                  }}
+                >
+                  拖到这里移出文件夹（放到根目录）
+                </div>
               )}
 
-              {useHierarchy && folderView.subfolders.length > 0 && (
-                <ul className={s.folderList} aria-label="文件夹列表">
-                  {folderView.subfolders.map(folder => (
-                    <li
-                      key={folder.path}
-                      className={s.folderRow}
-                      data-drop={dropFolderPath === folder.path || undefined}
-                      onDragOver={e => {
-                        if (draggingMaterialId == null) return
-                        e.preventDefault()
-                        setDropFolderPath(folder.path)
-                      }}
-                      onDragLeave={() => setDropFolderPath(null)}
-                      onDrop={e => {
-                        if (draggingMaterialId == null) return
-                        e.preventDefault()
-                        e.stopPropagation()
-                        const id = draggingMaterialId
-                        setDraggingMaterialId(null)
-                        setDropFolderPath(null)
-                        void handleDropMaterialToFolder(id, folder.path)
-                      }}
-                    >
+              <ul className={s.treeRoot} aria-label="资料目录树">
+                {folderTree.folders.map(node => (
+                  <MaterialTreeBranch
+                    key={node.path}
+                    node={node}
+                    expandedFolders={expandedFolders}
+                    onToggleFolder={toggleFolder}
+                    selectedId={selected?.id ?? null}
+                    semantic={semantic}
+                    bulkMode={bulkMode}
+                    bulkSelected={bulkSelected}
+                    draggingMaterialId={draggingMaterialId}
+                    dropFolderPath={dropFolderPath}
+                    onOpen={select}
+                    onToggleBulk={toggleBulkSelected}
+                    onRemoveCustomFolder={removeCustomFolder}
+                    onMoveMaterial={m => {
+                      setMovingMaterials([m])
+                      setMoveCustomFolder('')
+                    }}
+                    onDeleteMaterial={setDeletingMaterial}
+                    onDragStartMaterial={setDraggingMaterialId}
+                    onDragEndMaterial={() => {
+                      setDraggingMaterialId(null)
+                      setDropFolderPath(null)
+                    }}
+                    onDragOverFolder={(e, folderPath) => {
+                      if (draggingMaterialId == null) return
+                      e.preventDefault()
+                      setDropFolderPath(folderPath)
+                    }}
+                    onDragLeaveFolder={() => setDropFolderPath(null)}
+                    onDropOnFolder={(e, folderPath) => {
+                      if (draggingMaterialId == null) return
+                      e.preventDefault()
+                      e.stopPropagation()
+                      const id = draggingMaterialId
+                      setDraggingMaterialId(null)
+                      setDropFolderPath(null)
+                      void handleDropMaterialToFolder(id, folderPath)
+                    }}
+                  />
+                ))}
+                {folderTree.files.map(m => (
+                  <TreeFileRow
+                    key={m.id}
+                    material={m}
+                    semantic={semantic}
+                    current={m.id === selected?.id}
+                    bulkMode={bulkMode}
+                    bulkChecked={bulkSelected.includes(m.id)}
+                    dragging={draggingMaterialId === m.id}
+                    onOpen={() => select(m.id)}
+                    onToggleBulk={checked => toggleBulkSelected(m.id, checked)}
+                    onMove={() => {
+                      setMovingMaterials([m])
+                      setMoveCustomFolder('')
+                    }}
+                    onDelete={() => setDeletingMaterial(m)}
+                    onDragStart={e => {
+                      if (bulkMode) return
+                      setDraggingMaterialId(m.id)
+                      e.dataTransfer.effectAllowed = 'move'
+                      e.dataTransfer.setData('text/plain', String(m.id))
+                    }}
+                    onDragEnd={() => {
+                      setDraggingMaterialId(null)
+                      setDropFolderPath(null)
+                    }}
+                  />
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <ul className={s.shelfList}>
+              {visibleFiles.map(m => (
+                <li
+                  key={m.id}
+                  className={bulkMode ? s.bulkItem : s.fileItemRow}
+                  draggable={!bulkMode}
+                  data-dragging={draggingMaterialId === m.id || undefined}
+                  onDragStart={e => {
+                    if (bulkMode) return
+                    setDraggingMaterialId(m.id)
+                    e.dataTransfer.effectAllowed = 'move'
+                    e.dataTransfer.setData('text/plain', String(m.id))
+                  }}
+                  onDragEnd={() => {
+                    setDraggingMaterialId(null)
+                    setDropFolderPath(null)
+                  }}
+                >
+                  {bulkMode && (
+                    <label className={s.bulkPick} title={'选择 ' + displayTitle(m.title)}>
+                      <input
+                        type="checkbox"
+                        aria-label={'选择资料：' + displayTitle(m.title)}
+                        checked={bulkSelected.includes(m.id)}
+                        onChange={event => toggleBulkSelected(m.id, event.target.checked)}
+                      />
+                    </label>
+                  )}
+                  <Book
+                    material={m}
+                    label={displayTitle(m.title)}
+                    semantic={semantic}
+                    current={m.id === selected?.id}
+                    onOpen={() => select(m.id)}
+                  />
+                  {!bulkMode && (
+                    <span className={s.fileRowActions}>
                       <button
                         type="button"
-                        className={s.folderBtn}
-                        onClick={() => setCurrentFolder(folder.path)}
+                        className={s.fileRowActionBtn}
+                        aria-label={'移动资料到文件夹：' + displayTitle(m.title)}
+                        title="移动到文件夹"
+                        onClick={() => {
+                          setMovingMaterials([m])
+                          setMoveCustomFolder('')
+                        }}
                       >
-                        <Folder size={15} className={s.folderIcon} aria-hidden="true" />
-                        <span className={s.folderName}>{folder.name}</span>
-                        <span className={s.folderCount}>{folder.count} 份</span>
-                        <ChevronRight size={14} className={s.folderChevron} aria-hidden="true" />
+                        <FolderInput size={14} />
                       </button>
-                      {folder.isCustom && (
-                        <button
-                          type="button"
-                          className={s.folderRemoveBtn}
-                          aria-label={'删除空文件夹 ' + folder.name}
-                          title="删除空文件夹"
-                          onClick={() => removeCustomFolder(folder.path)}
-                        >
-                          <X size={13} />
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              {visibleFiles.length > 0 ? (
-                <ul className={s.shelfList}>
-                  {visibleFiles.map(m => (
-                    <li
-                      key={m.id}
-                      className={bulkMode ? s.bulkItem : s.fileItemRow}
-                      draggable={!bulkMode}
-                      data-dragging={draggingMaterialId === m.id || undefined}
-                      onDragStart={e => {
-                        if (bulkMode) return
-                        setDraggingMaterialId(m.id)
-                        e.dataTransfer.effectAllowed = 'move'
-                        e.dataTransfer.setData('text/plain', String(m.id))
-                      }}
-                      onDragEnd={() => {
-                        setDraggingMaterialId(null)
-                        setDropFolderPath(null)
-                      }}
-                    >
-                      {bulkMode && (
-                        <label className={s.bulkPick} title={'选择 ' + displayTitle(m.title)}>
-                          <input
-                            type="checkbox"
-                            aria-label={'选择资料：' + displayTitle(m.title)}
-                            checked={bulkSelected.includes(m.id)}
-                            onChange={event => toggleBulkSelected(m.id, event.target.checked)}
-                          />
-                        </label>
-                      )}
-                      <Book
-                        material={m}
-                        label={useHierarchy ? parseMaterialPath(m.title).name : displayTitle(m.title)}
-                        semantic={semantic}
-                        current={m.id === selected?.id}
-                        onOpen={() => select(m.id)}
-                      />
-                      {!bulkMode && (
-                        <span className={s.fileRowActions}>
-                          <button
-                            type="button"
-                            className={s.fileRowActionBtn}
-                            aria-label={'移动资料到文件夹：' + displayTitle(m.title)}
-                            title="移动到文件夹"
-                            onClick={() => {
-                              setMovingMaterials([m])
-                              setMoveCustomFolder('')
-                            }}
-                          >
-                            <FolderInput size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className={`${s.fileRowActionBtn} ${s.fileRowActionDanger}`}
-                            aria-label={'删除资料：' + displayTitle(m.title)}
-                            title="删除资料"
-                            onClick={() => setDeletingMaterial(m)}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              ) : useHierarchy && folderView.subfolders.length === 0 ? (
-                <div className={s.folderEmpty}>
-                  <p>当前文件夹暂无资料。</p>
-                  <div className={s.folderEmptyActions}>
-                    <Button size="sm" variant="secondary" icon={<Upload size={13} />} onClick={() => fileRef.current?.click()}>
-                      上传到这里
-                    </Button>
-                    <Button size="sm" variant="ghost" icon={<FolderPlus size={13} />} onClick={() => setNewFolderOpen(true)}>
-                      新建子文件夹
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-            </>
+                      <button
+                        type="button"
+                        className={`${s.fileRowActionBtn} ${s.fileRowActionDanger}`}
+                        aria-label={'删除资料：' + displayTitle(m.title)}
+                        title="删除资料"
+                        onClick={() => setDeletingMaterial(m)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
           )}
           {items.length >= MATERIAL_LIMIT && mode === 'title' && <p className={s.shelfNote}>只显示最近加入的 {MATERIAL_LIMIT} 份资料。</p>}
           {items.length > 0 && mode === 'title' && <p className={s.shelfNote}>支持拖入 PDF、Word（.docx）、PPT、EPUB、Markdown、TXT、图片（PNG/JPG/GIF/WebP/SVG）、代码文件或 ZIP 压缩包。图片可直接预览，也可被 Markdown 相对路径链接引用。</p>}
@@ -658,9 +681,7 @@ export function MaterialsPage() {
           <div className={s.drop} aria-hidden>
             <span>
               <FileUp />
-              {currentFolder
-                ? `松开即可上传到「${currentFolder}」`
-                : '松开即可上传文件、文件夹或 ZIP（自动保留目录层级）'}
+              松开即可上传文件、文件夹或 ZIP（自动保留目录层级）
             </span>
           </div>
         )}
@@ -712,7 +733,7 @@ export function MaterialsPage() {
           setNewFolderOpen(open)
           if (!open) setNewFolderName('')
         }}
-        title={currentFolder ? `在「${currentFolder}」中新建子文件夹` : '新建资料文件夹'}
+        title="新建资料文件夹"
         description="例如：Agent 学习、RAG 论文、Python 源码。可用 / 创建多级路径。"
         footer={
           <>
@@ -775,7 +796,7 @@ export function MaterialsPage() {
               <Library size={14} aria-hidden="true" />
               <span>资料库根目录（未分类）</span>
             </button>
-            {folderView.allFolders.map(folderPath => (
+            {folderTree.allFolders.map(folderPath => (
               <button
                 key={folderPath}
                 type="button"
@@ -1031,6 +1052,230 @@ function UploadProgressDock({
         </>
       )}
     </aside>
+  )
+}
+
+function MaterialTreeBranch({
+  node,
+  expandedFolders,
+  onToggleFolder,
+  selectedId,
+  semantic,
+  bulkMode,
+  bulkSelected,
+  draggingMaterialId,
+  dropFolderPath,
+  onOpen,
+  onToggleBulk,
+  onRemoveCustomFolder,
+  onMoveMaterial,
+  onDeleteMaterial,
+  onDragStartMaterial,
+  onDragEndMaterial,
+  onDragOverFolder,
+  onDragLeaveFolder,
+  onDropOnFolder,
+}: {
+  node: MaterialTreeNode<MaterialItem>
+  expandedFolders: Set<string>
+  onToggleFolder: (path: string) => void
+  selectedId: number | null
+  semantic: boolean
+  bulkMode: boolean
+  bulkSelected: number[]
+  draggingMaterialId: number | null
+  dropFolderPath: string | null
+  onOpen: (id: number) => void
+  onToggleBulk: (id: number, checked: boolean) => void
+  onRemoveCustomFolder: (path: string) => void
+  onMoveMaterial: (m: MaterialItem) => void
+  onDeleteMaterial: (m: MaterialItem) => void
+  onDragStartMaterial: (id: number) => void
+  onDragEndMaterial: () => void
+  onDragOverFolder: (e: DragEvent, folderPath: string) => void
+  onDragLeaveFolder: () => void
+  onDropOnFolder: (e: DragEvent, folderPath: string) => void
+}) {
+  const expanded = expandedFolders.has(node.path)
+  return (
+    <li className={s.treeBranch}>
+      <div
+        className={s.treeFolderRow}
+        data-drop={dropFolderPath === node.path || undefined}
+        onDragOver={e => onDragOverFolder(e, node.path)}
+        onDragLeave={onDragLeaveFolder}
+        onDrop={e => onDropOnFolder(e, node.path)}
+      >
+        <button
+          type="button"
+          className={s.treeFolderBtn}
+          aria-expanded={expanded}
+          onClick={() => onToggleFolder(node.path)}
+        >
+          <ChevronRight
+            size={14}
+            className={s.treeChevron}
+            data-expanded={expanded || undefined}
+            aria-hidden="true"
+          />
+          <span className={s.treeFolderName}>{node.name}</span>
+          <span className={s.treeCount}>{node.totalCount}</span>
+        </button>
+        {node.isCustom && (
+          <button
+            type="button"
+            className={s.treeFolderRemoveBtn}
+            aria-label={'删除空文件夹 ' + node.name}
+            title="删除空文件夹"
+            onClick={() => onRemoveCustomFolder(node.path)}
+          >
+            <X size={12} />
+          </button>
+        )}
+      </div>
+
+      {expanded && (
+        <ul className={s.treeChildren}>
+          {node.children.map(child => (
+            <MaterialTreeBranch
+              key={child.path}
+              node={child}
+              expandedFolders={expandedFolders}
+              onToggleFolder={onToggleFolder}
+              selectedId={selectedId}
+              semantic={semantic}
+              bulkMode={bulkMode}
+              bulkSelected={bulkSelected}
+              draggingMaterialId={draggingMaterialId}
+              dropFolderPath={dropFolderPath}
+              onOpen={onOpen}
+              onToggleBulk={onToggleBulk}
+              onRemoveCustomFolder={onRemoveCustomFolder}
+              onMoveMaterial={onMoveMaterial}
+              onDeleteMaterial={onDeleteMaterial}
+              onDragStartMaterial={onDragStartMaterial}
+              onDragEndMaterial={onDragEndMaterial}
+              onDragOverFolder={onDragOverFolder}
+              onDragLeaveFolder={onDragLeaveFolder}
+              onDropOnFolder={onDropOnFolder}
+            />
+          ))}
+          {node.files.map(m => (
+            <TreeFileRow
+              key={m.id}
+              material={m}
+              semantic={semantic}
+              current={m.id === selectedId}
+              bulkMode={bulkMode}
+              bulkChecked={bulkSelected.includes(m.id)}
+              dragging={draggingMaterialId === m.id}
+              onOpen={() => onOpen(m.id)}
+              onToggleBulk={checked => onToggleBulk(m.id, checked)}
+              onMove={() => onMoveMaterial(m)}
+              onDelete={() => onDeleteMaterial(m)}
+              onDragStart={e => {
+                if (bulkMode) return
+                onDragStartMaterial(m.id)
+                e.dataTransfer.effectAllowed = 'move'
+                e.dataTransfer.setData('text/plain', String(m.id))
+              }}
+              onDragEnd={onDragEndMaterial}
+            />
+          ))}
+          {node.children.length === 0 && node.files.length === 0 && (
+            <li className={s.treeEmptyHint}>空文件夹</li>
+          )}
+        </ul>
+      )}
+    </li>
+  )
+}
+
+function TreeFileRow({
+  material,
+  semantic,
+  current,
+  bulkMode,
+  bulkChecked,
+  dragging,
+  onOpen,
+  onToggleBulk,
+  onMove,
+  onDelete,
+  onDragStart,
+  onDragEnd,
+}: {
+  material: MaterialItem
+  semantic: boolean
+  current: boolean
+  bulkMode: boolean
+  bulkChecked: boolean
+  dragging: boolean
+  onOpen: () => void
+  onToggleBulk: (checked: boolean) => void
+  onMove: () => void
+  onDelete: () => void
+  onDragStart: (e: DragEvent<HTMLLIElement>) => void
+  onDragEnd: () => void
+}) {
+  const kind = kindOf(material)
+  const ready = readinessOf(material, semantic)
+  const fileName = displayTitle(parseMaterialPath(material.title).name)
+  const extBadge = kind === 'md' ? '' : KIND_META[kind].short
+  return (
+    <li
+      className={s.treeFileRow}
+      draggable={!bulkMode}
+      data-dragging={dragging || undefined}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+    >
+      {bulkMode && (
+        <label className={s.treeBulkPick} title={'选择 ' + fileName}>
+          <input
+            type="checkbox"
+            aria-label={'选择资料：' + fileName}
+            checked={bulkChecked}
+            onChange={e => onToggleBulk(e.target.checked)}
+          />
+        </label>
+      )}
+      <button
+        type="button"
+        className={s.treeFileBtn}
+        aria-current={current || undefined}
+        title={fileName}
+        onClick={onOpen}
+      >
+        {(ready.key === 'indexing' || ready.key === 'failed') && (
+          <i className={s.treeStatusDot} data-tone={ready.tone} aria-label={ready.label} />
+        )}
+        <span className={s.treeFileTitle}>{fileName}</span>
+        {extBadge && <span className={s.treeFileExt}>{extBadge}</span>}
+      </button>
+      {!bulkMode && (
+        <span className={s.treeFileActions}>
+          <button
+            type="button"
+            className={s.treeFileActionBtn}
+            aria-label={'移动资料到文件夹：' + fileName}
+            title="移动到文件夹"
+            onClick={onMove}
+          >
+            <FolderInput size={13} />
+          </button>
+          <button
+            type="button"
+            className={`${s.treeFileActionBtn} ${s.treeFileActionDanger}`}
+            aria-label={'删除资料：' + fileName}
+            title="删除资料"
+            onClick={onDelete}
+          >
+            <Trash2 size={13} />
+          </button>
+        </span>
+      )}
+    </li>
   )
 }
 
