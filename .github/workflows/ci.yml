@@ -278,11 +278,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --require-hashes -r requirements-dev.lock
 
-      - name: Install PostgreSQL client tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends postgresql-client-16
-          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      - name: Verify matching PostgreSQL client tools
+        run: docker exec "$POSTGRES_CLIENT_CONTAINER" pg_dump --version
+        env:
+          POSTGRES_CLIENT_CONTAINER: ${{ job.services.postgres.id }}
 
       - name: Migrate fresh PostgreSQL database
         run: python run_migrations.py
@@ -298,6 +297,7 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: postgres
           POSTGRES_REHEARSAL_URL_PREFIX: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432
+          POSTGRES_CLIENT_CONTAINER: ${{ job.services.postgres.id }}
 
       - name: Reject schema drift
         run: python -m alembic check

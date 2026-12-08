@@ -10,6 +10,24 @@ url_prefix="${POSTGRES_REHEARSAL_URL_PREFIX:-}"
 source_db="mnemox_ci_upgrade_source"
 restore_db="mnemox_ci_upgrade_restore"
 
+# CI uses the tools from its PostgreSQL service image, not whatever newer
+# client Ubuntu happens to provide. Local rehearsals can still use PATH tools.
+run_pg_client() {
+  if [[ -n "${POSTGRES_CLIENT_CONTAINER:-}" ]]; then
+    docker exec -i \
+      --env PGHOST=127.0.0.1 --env PGPORT=5432 \
+      --env PGUSER --env PGPASSWORD \
+      "$POSTGRES_CLIENT_CONTAINER" "$@"
+  else
+    command "$@"
+  fi
+}
+psql() { run_pg_client psql "$@"; }
+createdb() { run_pg_client createdb "$@"; }
+dropdb() { run_pg_client dropdb "$@"; }
+pg_dump() { run_pg_client pg_dump "$@"; }
+pg_restore() { run_pg_client pg_restore "$@"; }
+
 if [[ "$url_prefix" != postgresql+asyncpg://* ]]; then
   echo "POSTGRES_REHEARSAL_URL_PREFIX must be a postgresql+asyncpg URL without a database name" >&2
   exit 64
@@ -67,12 +85,12 @@ VALUES (
 SQL
 
 pg_dump --format=custom --no-owner --no-privileges \
-  --dbname="$source_db" --file="$dump_file"
-pg_restore --list "$dump_file" >/dev/null
+  --dbname="$source_db" > "$dump_file"
+pg_restore --list < "$dump_file" >/dev/null
 
 createdb --template=template0 --encoding=UTF8 "$restore_db"
 pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
-  --dbname="$restore_db" "$dump_file"
+  --dbname="$restore_db" < "$dump_file"
 
 (
   cd "$repo_root/backend"
