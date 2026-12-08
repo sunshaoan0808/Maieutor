@@ -283,7 +283,6 @@ function ModelLimitSubpanel({ providerName, modelId, initialValues, busy, onSave
         if (live) setLoading(false)
       })
     return () => { live = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [providerName, modelId])
 
   const defaultContext = serverLimits?.detected_context_tokens ?? preset.contextWindow

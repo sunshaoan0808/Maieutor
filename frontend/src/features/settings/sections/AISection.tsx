@@ -174,7 +174,6 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
     if (settingsFocus.scenario && routing.isPending) return
     inspectTargetModel(settingsFocus)
     clearSettingsFocus()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingsFocus?.nonce, providers.data, routing.data, routing.isPending])
 
   function saved(provider: AIProvider) {
