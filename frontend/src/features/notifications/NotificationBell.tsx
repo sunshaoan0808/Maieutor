@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Bell, CheckCheck, RefreshCw } from 'lucide-react'
+import { Bell, CheckCheck, RefreshCw, TriangleAlert } from 'lucide-react'
 import { Button, Dialog, IconButton, Spinner } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { useShell } from '../../app/shell/shellStore'
 import { routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
-import { tr } from '../../i18n'
+import { tr, trf } from '../../i18n'
+import { aiIssuesKeyPrefix, useAIIssues } from '../aiIssues/useAIIssues'
 import { formatStamp } from '../../lib/dates'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { startCoachNudgeAction } from '../../services/coachApi'
@@ -164,20 +165,35 @@ function AccountNotificationBell({ userId, ready }: { userId: number; ready: boo
     if (item.read) void follow(item)
     else void performRead({ type: 'one', item, open: true })
   }
-  const refresh = () => { void qc.invalidateQueries({ queryKey: accountKey }) }
+  const aiIssues = useAIIssues({ enabled: ready && active, poll: true })
+  const activeIssues = ready ? aiIssues.items : []
+  const issueCount = activeIssues.length
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: accountKey })
+    void qc.invalidateQueries({ queryKey: aiIssuesKeyPrefix(userId) })
+  }
   // Whichever answer is newer wins, so opening the panel corrects a stale badge right away.
   const count = (list.data && list.dataUpdatedAt >= unread.dataUpdatedAt ? list.data.unread_count : unread.data) ?? 0
   const currentItems = (list.data?.items ?? []).filter(item => !unreadOnly || !item.read)
+  const badgeCount = count > 0 ? count : issueCount
+  const bellLabel =
+    count > 0 && issueCount > 0
+      ? `通知（${count} 条未读，${issueCount} 项模型问题）`
+      : count > 0
+        ? `通知（${count} 条未读）`
+        : issueCount > 0
+          ? `通知（${issueCount} 项模型问题）`
+          : '通知'
   if (!active) return null
 
   return <>
     <span className={s.bellWrap}>
       <IconButton
-        label={count ? `通知（${count} 条未读）` : '通知'} disabled={!ready}
+        label={bellLabel} disabled={!ready}
         active={open} onClick={openPanel} aria-haspopup="dialog"
       ><Bell /></IconButton>
-      {count > 0 && <span className={s.badge} aria-hidden>{count > 99 ? '99+' : count}</span>}
-      {unread.isError && !count && <span className={s.unavailable} aria-hidden>!</span>}
+      {badgeCount > 0 && <span className={s.badge} aria-hidden>{badgeCount > 99 ? '99+' : badgeCount}</span>}
+      {unread.isError && !badgeCount && <span className={s.unavailable} aria-hidden>!</span>}
     </span>
     <Dialog open={open} onOpenChange={setOpen} title="通知" description="启问主动发给你的提醒都在这里，保留最近 30 天。" width={40}>
       <div className={s.toolbar}>
@@ -193,6 +209,29 @@ function AccountNotificationBell({ userId, ready }: { userId: number; ready: boo
           <IconButton label="刷新通知" size="sm" disabled={pending !== null || list.isFetching} onClick={refresh}><RefreshCw /></IconButton>
         </div>
       </div>
+      {activeIssues.length > 0 && (
+        <div className={s.issueBanner} role="status">
+          <div className={s.issueBannerHead}>
+            <TriangleAlert size={16} aria-hidden />
+            <strong>{trf('模型异常提醒（{0} 项）', [activeIssues.length])}</strong>
+          </div>
+          <p className={s.issueBannerBody}>
+            {activeIssues.slice(0, 2).map(issue => tr(issue.title)).join('、') || tr('在模型设置中查看原因和恢复步骤。')}
+          </p>
+          <div className={s.issueBannerActions}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setOpen(false)
+                useShell.getState().openSettings('ai', 'issues')
+              }}
+            >
+              查看模型设置
+            </Button>
+          </div>
+        </div>
+      )}
       {failure && <div className={s.error} role="alert">
         <span>{failure.message}</span>
         <Button size="sm" disabled={pending !== null} onClick={() => void performRead(failure.intent)}>重试</Button>
@@ -202,7 +241,7 @@ function AccountNotificationBell({ userId, ready }: { userId: number; ready: boo
         <Button size="sm" disabled={list.isFetching} onClick={() => void list.refetch()}>重试</Button>
       </div>}
       {list.isPending && <div className={s.empty} role="status"><Spinner /> 正在加载通知…</div>}
-      {list.isSuccess && currentItems.length === 0 && <p className={s.empty}>{unreadOnly ? '没有未读通知' : '最近 30 天暂无通知'}</p>}
+      {list.isSuccess && currentItems.length === 0 && activeIssues.length === 0 && <p className={s.empty}>{unreadOnly ? '没有未读通知' : '最近 30 天暂无通知'}</p>}
       <ul className={s.list} aria-label="通知列表" aria-busy={list.isFetching || pending !== null}>
         {currentItems.map(item => <li key={item.id} className={s.item} data-unread={!item.read || undefined}>
           <div className={s.meta}>

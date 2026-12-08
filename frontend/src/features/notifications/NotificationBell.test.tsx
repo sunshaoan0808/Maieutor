@@ -16,9 +16,11 @@ const api = vi.hoisted(() => ({
   markAllNotificationsRead: vi.fn(),
 }))
 const coach = vi.hoisted(() => ({ startCoachNudgeAction: vi.fn() }))
-const auth = vi.hoisted(() => ({ user: { id: 101 } as { id: number } | null }))
+const aiIssues = vi.hoisted(() => ({ listAIIssues: vi.fn() }))
+const auth = vi.hoisted(() => ({ isAuthenticated: false, user: { id: 101 } as { id: number } | null }))
 vi.mock('../../services/notificationApi', () => api)
 vi.mock('../../services/coachApi', () => coach)
+vi.mock('../../services/aiIssuesApi', () => aiIssues)
 vi.mock('../../stores/authStore', () => ({
   useAuthStore: (selector: (state: typeof auth) => unknown) => selector(auth),
 }))
@@ -100,12 +102,14 @@ async function switchAccount(id: number | null) {
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  auth.isAuthenticated = false
   auth.user = { id: 101 }
   setApiSessionUser(101)
   useShell.setState({ settingsOpen: false, onboardingOpen: false, commandOpen: false, conflictsOpen: false, mobileNavOpen: false })
   rows = [makeItem(1)]
   Object.values(api).forEach(fn => fn.mockReset())
   coach.startCoachNudgeAction.mockReset()
+  aiIssues.listAIIssues.mockReset().mockResolvedValue({ items: [], retry_limit: 3 })
   api.listNotifications.mockImplementation(async (options: NotificationListOptions) => response(options))
   api.getNotificationUnreadCount.mockImplementation(async () => unreadCount())
   api.markNotificationRead.mockImplementation(async (id: number) => {
@@ -311,4 +315,40 @@ it('uses a fresher list response for the unread badge before the next background
   await openBell()
   expect(bellLabel()).toContain('1')
   expect(button('全部已读').disabled).toBe(false)
+})
+
+it('shows active model alerts on the notification bell badge and opens AI issue settings from the dialog', async () => {
+  auth.isAuthenticated = true
+  rows = []
+  aiIssues.listAIIssues.mockResolvedValue({
+    items: [
+      {
+        id: 12,
+        operation: 'material_embedding',
+        title: '资料索引异常',
+        code: 'quota_exceeded',
+        message: 'quota exceeded',
+        action: 'Check API settings',
+        status: 'paused',
+        attempts: 3,
+        max_attempts: 3,
+        retryable: false,
+        next_retry_at: null,
+        upstream_status: 429,
+        provider_name: 'openai',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    retry_limit: 3,
+  })
+  await render()
+  expect(bellLabel()).toBe('通知（1 项模型问题）')
+  await openBell()
+  expect(dialog().textContent).toContain('模型异常提醒')
+  expect(dialog().textContent).toContain('资料索引异常')
+  await click('查看模型设置')
+  expect(useShell.getState().settingsOpen).toBe(true)
+  expect(useShell.getState().settingsSection).toBe('ai')
+  expect(useShell.getState().settingsArg).toBe('issues')
 })

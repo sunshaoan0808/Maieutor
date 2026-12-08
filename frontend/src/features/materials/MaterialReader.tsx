@@ -556,6 +556,30 @@ export const MaterialReader = memo(function MaterialReader({
   }
 
   const menu = [
+    ...(kind !== 'image'
+      ? [
+          {
+            key: 'ask-coach',
+            label: '问教练',
+            icon: <MessageSquareText />,
+            onSelect: () => ask('请先帮我梳理这份资料的主线：它在解决什么问题、核心概念有哪些、我应该按什么顺序读？'),
+          },
+          {
+            key: 'quiz',
+            label: '出题考我',
+            icon: <BookOpenText />,
+            disabled: chapters.isLoading,
+            onSelect: quiz,
+          },
+          {
+            key: 'plan',
+            label: '排学习计划',
+            icon: <CalendarDays />,
+            onSelect: discussPlan,
+          },
+          { key: 'sep-learn', type: 'separator' as const },
+        ]
+      : []),
     { key: 'projects', label: '归入项目…', icon: <FolderKanban />, onSelect: () => setProjectsOpen(true) },
     { key: 'note', label: '写一篇读书笔记', icon: <NotebookPen />, onSelect: () => navigate('/notes?new=1') },
     ...(ready.canRetry
@@ -621,17 +645,6 @@ export const MaterialReader = memo(function MaterialReader({
             {pdfViewMode === 'pdf' ? '提取文本' : '原件 PDF'}
           </Button>
         )}
-        <Button
-          size="sm"
-          variant="ghost"
-          icon={<BookOpenText />}
-          onClick={() => navigate(`/?material_id=${material.id}&reader=1`)}
-        >
-          对话精读
-        </Button>
-        <Button size="sm" variant="ghost" icon={<MessageSquareText />} onClick={() => ask('请先帮我梳理这份资料的主线：它在解决什么问题、核心概念有哪些、我应该按什么顺序读？')}>
-          问教练
-        </Button>
         <Menu
           items={menu}
           trigger={
@@ -724,29 +737,32 @@ export const MaterialReader = memo(function MaterialReader({
                 )}
               </div>
 
-              <div className={s.actions}>
-                {kind === 'image' ? (
-                  <Button
-                    variant="primary"
-                    icon={<MessageSquareText />}
-                    onClick={() => ask(`请查看图片《${title}》，先讲清整体结构，再按模块拆开详细解释这张图里的关键信息。`)}
-                  >
-                    让教练看图精讲
-                  </Button>
-                ) : (
-                  <>
-                    <Button variant="primary" icon={<GraduationCap />} loading={learning} onClick={() => void learn()}>
-                      {alreadyPlanned ? '继续学习' : savedProposalId ? '查看学习方案' : '开始学这份资料'}
+              {!editing && (
+                <div className={s.actions}>
+                  {kind === 'image' ? (
+                    <Button
+                      variant="primary"
+                      icon={<MessageSquareText />}
+                      onClick={() => ask(`请查看图片《${title}》，先讲清整体结构，再按模块拆开详细解释这张图里的关键信息。`)}
+                    >
+                      让教练看图精讲
                     </Button>
-                    <Button variant="secondary" icon={<CalendarDays />} onClick={discussPlan}>
-                      排学习计划
-                    </Button>
-                    <Button variant="ghost" icon={<BookOpenText />} disabled={chapters.isLoading} onClick={quiz}>
-                      出题考我
-                    </Button>
-                  </>
-                )}
-              </div>
+                  ) : (
+                    <>
+                      <Button variant="primary" icon={<GraduationCap />} loading={learning} onClick={() => void learn()}>
+                        {alreadyPlanned ? '继续学习' : savedProposalId ? '查看学习方案' : '开始学这份资料'}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        icon={<BookOpenText />}
+                        onClick={() => navigate(`/?material_id=${material.id}&reader=1`)}
+                      >
+                        对话精读
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
 
               {(myProjects.length > 0 || projects.length > 0) && (
                 <div className={s.projects}>

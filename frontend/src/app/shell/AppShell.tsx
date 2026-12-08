@@ -15,7 +15,6 @@ import { Sidebar } from './Sidebar'
 import { CommandPalette } from './CommandPalette'
 import { BackendWaiting } from './BackendWaiting'
 import { useCoachNudges, useOnboardingAutoShow } from './globalBehaviours'
-import { AIIssueIndicator } from '../../features/aiIssues/AIIssueIndicator'
 import { NotificationBell } from '../../features/notifications/NotificationBell'
 import { CoachOrb } from '../../features/companion/CoachOrb'
 import { DayCompletionFeedback } from '../../features/today/DayCompletionFeedback'
@@ -131,7 +130,6 @@ function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boo
       <div className={s.topbarEnd}>
         <OfflinePill showOffline={showOffline} />
         <NotificationBell ready={ready} />
-        <AIIssueIndicator ready={ready} />
         {chrome.actions && <div className={s.topbarSlot}>{chrome.actions}</div>}
         <Button
           size="sm"

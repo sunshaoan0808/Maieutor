@@ -158,16 +158,6 @@ export function MaterialsPage() {
   usePageChrome({
     title: '资料库',
     bare: true,
-    actions: (
-      <>
-        <Button size="sm" variant="ghost" icon={<FolderUp />} onClick={() => folderRef.current?.click()}>
-          上传文件夹
-        </Button>
-        <Button size="sm" variant="secondary" icon={<Upload />} onClick={() => fileRef.current?.click()}>
-          上传资料
-        </Button>
-      </>
-    ),
   })
 
   const submitUrlImport = async () => {
@@ -511,6 +501,29 @@ export function MaterialsPage() {
             <IconButton label="新建文件夹" size="sm" onClick={() => openNewFolderDialog('')}>
               <FolderPlus />
             </IconButton>
+            <Menu
+              side="bottom"
+              align="start"
+              trigger={
+                <IconButton label="上传资料" size="sm">
+                  <Upload />
+                </IconButton>
+              }
+              items={[
+                {
+                  key: 'upload-files',
+                  label: '上传资料',
+                  icon: <FileUp />,
+                  onSelect: () => fileRef.current?.click(),
+                },
+                {
+                  key: 'upload-folder',
+                  label: '上传文件夹',
+                  icon: <FolderUp />,
+                  onSelect: () => folderRef.current?.click(),
+                },
+              ]}
+            />
             <IconButton label="网址导入" size="sm" onClick={() => setUrlDialogOpen(true)}>
               <Link2 />
             </IconButton>

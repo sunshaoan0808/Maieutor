@@ -178,3 +178,14 @@ it('shows an empty-document prompt with start editing action for blank markdown 
 
   expect(host.querySelector('[data-testid="md-editor"]')).toBeTruthy()
 })
+
+it('streamlines visible material actions to core learning and close-read buttons', async () => {
+  await show(material(12, 'md', '# 第一节\n\n内容'))
+
+  const labels = [...host.querySelectorAll('button')].map(el => el.textContent?.trim() ?? '')
+  expect(labels).toContain('开始学这份资料')
+  expect(labels).toContain('对话精读')
+  expect(labels).not.toContain('问教练')
+  expect(labels).not.toContain('排学习计划')
+  expect(labels).not.toContain('出题考我')
+})

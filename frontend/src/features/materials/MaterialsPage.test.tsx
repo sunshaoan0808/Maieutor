@@ -120,23 +120,17 @@ afterEach(() => {
 })
 
 describe('MaterialsPage Obsidian-style tree and markdown workflow', () => {
-  it('omits top-right New Folder / Import URL chrome actions and kind/sort dropdown filters', async () => {
+  it('omits top-right chrome actions and places upload inside the directory tree toolbar without kind/sort filters', async () => {
     await renderPage([makeMaterial(1, 'Projects / 学习笔记')])
 
-    const chromeHost = document.createElement('div')
-    const chromeRoot = createRoot(chromeHost)
-    await act(async () => chromeRoot.render(useChrome.getState().actions))
-    expect(chromeHost.textContent).toContain('上传文件夹')
-    expect(chromeHost.textContent).toContain('上传资料')
-    expect(chromeHost.textContent).not.toContain('新建文件夹')
-    expect(chromeHost.textContent).not.toContain('网址导入')
-    await act(async () => chromeRoot.unmount())
+    expect(useChrome.getState().actions).toBeUndefined()
 
     expect(host.textContent).not.toContain('全部类型')
     expect(host.textContent).not.toContain('最近加入')
 
     expect(host.querySelector('button[aria-label="新建 Markdown 文档"]')).toBeTruthy()
     expect(host.querySelector('button[aria-label="新建文件夹"]')).toBeTruthy()
+    expect(host.querySelector('button[aria-label="上传资料"]')).toBeTruthy()
     expect(host.querySelector('button[aria-label="网址导入"]')).toBeTruthy()
     expect(host.querySelector('button[aria-label="批量操作"]')).toBeTruthy()
   })
