@@ -1,7 +1,17 @@
-import enUS from './en-US.json'
 import { create } from 'zustand'
 import type { ReactNode } from 'react'
 import { captureApiSession } from '../services/sessionScope'
+
+let enCatalog: Record<string, string> | null = null
+let enCatalogPromise: Promise<Record<string, string>> | null = null
+
+/** Register a preloaded English catalog (used by Vitest setup or lazy chunk loader). */
+export function registerEnCatalog(catalog: Record<string, string> | null): void {
+  enCatalog = catalog
+  if (!catalog) {
+    enCatalogPromise = null
+  }
+}
 
 export type Locale = 'zh-CN' | 'en-US'
 
@@ -59,19 +69,42 @@ applyLocale(initialLocale)
 
 interface LocaleState {
   locale: Locale
+  catalogVersion: number
   localeSyncFailed: boolean
   setLocale: (locale: Locale) => void
   toggleLocale: () => void
 }
 
+/** Lazily load the English translation bundle only when en-US is active or requested. */
+export async function ensureLocaleLoaded(locale: Locale = getLocale()): Promise<void> {
+  if (locale !== 'en-US' || enCatalog) return
+  if (!enCatalogPromise) {
+    enCatalogPromise = import('./en-US.json')
+      .then(mod => {
+        enCatalog = mod.default as Record<string, string>
+        useLocaleStore.setState(state => ({ catalogVersion: state.catalogVersion + 1 }))
+        return enCatalog
+      })
+      .catch(err => {
+        enCatalogPromise = null
+        throw err
+      })
+  }
+  await enCatalogPromise
+}
+
 export const useLocaleStore = create<LocaleState>((set, get) => ({
   locale: initialLocale,
+  catalogVersion: 0,
   localeSyncFailed: false,
   setLocale: locale => {
     ++localeRevision
     try { localStorage.setItem(STORAGE_KEY, locale) } catch { /* ignore */ }
     applyLocale(locale)
     set({ locale, localeSyncFailed: false })
+    if (locale === 'en-US' && !enCatalog) {
+      void ensureLocaleLoaded('en-US').catch(() => {})
+    }
   },
   toggleLocale: () => {
     const locale: Locale = get().locale === 'zh-CN' ? 'en-US' : 'zh-CN'
@@ -85,9 +118,9 @@ export function getLocale(): Locale {
 }
 
 export function tr(source: string): string {
-  if (getLocale() === 'zh-CN') return source
+  if (getLocale() === 'zh-CN' || !enCatalog) return source
   const normalized = source.replace(/\s+/g, ' ').trim()
-  return (enUS as Record<string, string>)[normalized] ?? source
+  return enCatalog[normalized] ?? source
 }
 
 export function trf(source: string, values: readonly unknown[]): string {

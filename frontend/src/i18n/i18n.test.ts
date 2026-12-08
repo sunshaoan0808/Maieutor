@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { formatStamp, shortDate } from '../lib/dates'
-import { tr, trf, useLocaleStore } from '.'
+import { tr, trf, useLocaleStore, ensureLocaleLoaded, registerEnCatalog } from '.'
 import { setApiSessionUser } from '../services/sessionScope'
 import { ALL_NAV, PAGE_DESTINATIONS, EXTRA_DESTINATIONS } from '../app/nav'
 import localeSource from './index.ts?raw'
@@ -82,6 +82,15 @@ describe('global locale', () => {
     resolveFirst({ ok: true })
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ locale: 'zh-CN' })
+  })
+
+  it('lazily loads en-US catalog on demand and notifies subscribers when ready', async () => {
+    registerEnCatalog(null)
+    const beforeVersion = useLocaleStore.getState().catalogVersion
+    useLocaleStore.getState().setLocale('en-US')
+    await ensureLocaleLoaded('en-US')
+    expect(useLocaleStore.getState().catalogVersion).toBeGreaterThan(beforeVersion)
+    expect(tr('今天')).toBe('Today')
   })
 
   it('ignores failed preference writes from an invalidated login session', async () => {

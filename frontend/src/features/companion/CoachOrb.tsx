@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { X } from 'lucide-react'
@@ -14,10 +14,11 @@ import { captureApiSession } from '../../services/sessionScope'
 import { refreshNotifications } from '../notifications/NotificationBell'
 import { syncCompanionAcrossTabs, useCompanion, type OrbPosition, type Utterance } from './companionStore'
 import { CompanionArtwork } from './CompanionArtwork'
-import { QuickChat } from './QuickChat'
-import { CoachSidePanel } from './CoachSidePanel'
 import { parseConversationRouteId } from '../../services/conversationRoute'
 import s from './companion.module.css'
+
+const QuickChat = lazy(() => import('./QuickChat').then(m => ({ default: m.QuickChat })))
+const CoachSidePanel = lazy(() => import('./CoachSidePanel').then(m => ({ default: m.CoachSidePanel })))
 
 const BUBBLE_MS = 15_000
 const DRAG_THRESHOLD = 5
@@ -385,23 +386,25 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
       )}
 
       {open && (
-        mode === 'side' || inCoach ? (
-          <CoachSidePanel
-            conversationId={routeConversationId}
-            style={panelStyle}
-            showQuickSwitch={!inCoach}
-            onSwitchToQuick={() => setMode('quick')}
-            onClose={() => setOpen(false)}
-          />
-        ) : (
-          <QuickChat
-            userId={userId}
-            style={panelStyle}
-            onBusy={onBusy}
-            onSwitchToSide={() => setMode('side')}
-            onClose={() => setOpen(false)}
-          />
-        )
+        <Suspense fallback={null}>
+          {mode === 'side' || inCoach ? (
+            <CoachSidePanel
+              conversationId={routeConversationId}
+              style={panelStyle}
+              showQuickSwitch={!inCoach}
+              onSwitchToQuick={() => setMode('quick')}
+              onClose={() => setOpen(false)}
+            />
+          ) : (
+            <QuickChat
+              userId={userId}
+              style={panelStyle}
+              onBusy={onBusy}
+              onSwitchToSide={() => setMode('side')}
+              onClose={() => setOpen(false)}
+            />
+          )}
+        </Suspense>
       )}
     </>
   )

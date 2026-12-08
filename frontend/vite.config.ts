@@ -15,23 +15,12 @@ const devAllowedHosts = (process.env.MNEMOX_DEV_ALLOWED_HOSTS || '')
   .map((host) => host.trim())
   .filter(Boolean)
 
-const vendorChunks: Record<string, string[]> = {
-  'vendor-react': ['react', 'react-dom', 'react-router-dom'],
-  'vendor-editor': ['@toast-ui/editor', '@toast-ui/toastmark', 'prosemirror-'],
-  'vendor-markdown': ['react-markdown', 'remark-gfm', 'remark-math', 'rehype-katex', 'rehype-highlight', 'katex'],
-  'vendor-offline': ['dexie', 'dexie-react-hooks', 'zustand'],
-}
-
-function isPackageImport(id: string, pkg: string) {
-  const normalized = id.replace(/\\/g, '/')
-  return normalized.includes(`/node_modules/${pkg}/`) || normalized.endsWith(`/node_modules/${pkg}`)
-}
-
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [uiI18nTransformPlugin(), react()],
   test: {
     environment: 'jsdom',
+    setupFiles: ['./src/i18n/testSetup.ts'],
   },
   resolve: {
     alias: {
@@ -40,15 +29,31 @@ export default defineConfig({
   },
   build: {
     chunkSizeWarningLimit: 1200,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          for (const [chunkName, packages] of Object.entries(vendorChunks)) {
-            if (packages.some((pkg) => isPackageImport(id, pkg))) {
-              return chunkName
-            }
-          }
-          return undefined
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](?:react|react-dom|react-router|react-router-dom|scheduler)(?:[\\/]|$)/,
+              priority: 40,
+            },
+            {
+              name: 'vendor-offline',
+              test: /[\\/]node_modules[\\/](?:dexie|dexie-react-hooks|zustand)(?:[\\/]|$)/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-markdown',
+              test: /[\\/]node_modules[\\/](?:react-markdown|remark-gfm|remark-math|rehype-katex|rehype-highlight|katex)(?:[\\/]|$)/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-editor',
+              test: /[\\/]node_modules[\\/](?:@toast-ui[\\/](?:editor|toastmark)|prosemirror-[^\\/]+)(?:[\\/]|$)/,
+              priority: 10,
+            },
+          ],
         },
       },
     },

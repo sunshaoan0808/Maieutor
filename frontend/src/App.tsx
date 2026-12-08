@@ -3,7 +3,6 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { QueryClientProvider } from '@tanstack/react-query'
 import { Spinner, Toaster, TooltipProvider, toast } from './ui'
 import { queryClient } from './app/queryClient'
-import { AppShell } from './app/shell/AppShell'
 import { useUpdateCheck } from './app/shell/globalBehaviours'
 import { useNewVersionPrompt } from './app/useNewVersionPrompt'
 import { setNotifySink } from './services/notify'
@@ -23,6 +22,7 @@ import { LoginPage } from './features/auth/LoginPage'
 import { FolioIntroHost } from './features/onboarding/FolioIntro'
 
 // Rebuilt screens (Mnemox UI kit)
+const AppShell = lazy(() => import('./app/shell/AppShell').then(m => ({ default: m.AppShell })))
 const TodayPage = lazy(() => import('./features/today/TodayPage').then(m => ({ default: m.TodayPage })))
 const ResetPasswordPage = lazy(() => import('./features/auth/ResetPasswordPage').then(m => ({ default: m.ResetPasswordPage })))
 const VerifyEmailPage = lazy(() => import('./features/auth/VerifyEmailPage').then(m => ({ default: m.VerifyEmailPage })))
@@ -113,6 +113,7 @@ function App() {
   // Subscribe at the root so in-place locale switches re-render every mounted
   // route without remounting or discarding unsaved drafts.
   useLocaleStore(st => st.locale)
+  useLocaleStore(st => st.catalogVersion)
   const isAuthenticated = useAuthStore(st => st.isAuthenticated)
   const userId = useAuthStore(st => st.user?.id)
   const refreshPomodoroRecords = usePomodoroStore(st => st.refreshRecordsFromBackend)

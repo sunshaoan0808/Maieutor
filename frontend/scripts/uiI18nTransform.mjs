@@ -1,4 +1,52 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+
+const __filename = fileURLToPath(import.meta.url)
+const CACHE_DIR = path.resolve(path.dirname(__filename), '../node_modules/.cache/mnemox-ui-i18n')
+const CACHE_VERSION = crypto
+  .createHash('sha256')
+  .update(fs.readFileSync(__filename))
+  .update(ts.version)
+  .digest('hex')
+  .slice(0, 16)
+const PRINTER = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed })
+const memoryCache = new Map()
+let cacheDirReady = false
+
+function readTransformCache(cacheKey) {
+  if (memoryCache.has(cacheKey)) return memoryCache.get(cacheKey)
+  const filePath = path.join(CACHE_DIR, `${cacheKey}.json`)
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    memoryCache.set(cacheKey, parsed)
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeTransformCache(cacheKey, entry) {
+  memoryCache.set(cacheKey, entry)
+  const filePath = path.join(CACHE_DIR, `${cacheKey}.json`)
+  const tmpPath = path.join(CACHE_DIR, `${cacheKey}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`)
+  try {
+    if (!cacheDirReady) {
+      fs.mkdirSync(CACHE_DIR, { recursive: true })
+      cacheDirReady = true
+    }
+    fs.writeFileSync(tmpPath, JSON.stringify(entry))
+    fs.renameSync(tmpPath, filePath)
+  } catch {
+    try {
+      fs.rmSync(tmpPath, { force: true })
+    } catch {
+      // Ignore cleanup errors on concurrent workers.
+    }
+  }
+}
 
 const CJK_RE = /[\u3400-\u9fff]/
 const DISPLAY_ATTRS = new Set([
@@ -132,6 +180,19 @@ export function uiI18nTransformPlugin() {
       if (!/\.(ts|tsx)$/.test(cleanId) || !cleanId.includes('/src/') || cleanId.includes('/src/i18n/')) return null
       if (!hasCjk(code)) return null
 
+      const cacheKey = crypto
+        .createHash('sha256')
+        .update(CACHE_VERSION)
+        .update('\0')
+        .update(cleanId)
+        .update('\0')
+        .update(code)
+        .digest('hex')
+      const cached = readTransformCache(cacheKey)
+      if (cached) {
+        return cached.changed ? { code: cached.code, map: null } : null
+      }
+
       const kind = cleanId.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
       const sf = ts.createSourceFile(cleanId, code, ts.ScriptTarget.Latest, true, kind)
       let usedT = false
@@ -238,7 +299,10 @@ export function uiI18nTransformPlugin() {
       const result = ts.transform(sf, [transformer])
       let transformed = result.transformed[0]
       result.dispose()
-      if (!usedT && !usedTf) return null
+      if (!usedT && !usedTf) {
+        writeTransformCache(cacheKey, { changed: false })
+        return null
+      }
 
       const imports = []
       if (usedT) imports.push(factory.createImportSpecifier(false, factory.createIdentifier('tr'), factory.createIdentifier('__mxT')))
@@ -249,8 +313,9 @@ export function uiI18nTransformPlugin() {
         factory.createStringLiteral('@/i18n'),
       )
       transformed = factory.updateSourceFile(transformed, [i18nImport, ...transformed.statements])
-      const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed })
-      return { code: printer.printFile(transformed), map: null }
+      const outputCode = PRINTER.printFile(transformed)
+      writeTransformCache(cacheKey, { changed: true, code: outputCode })
+      return { code: outputCode, map: null }
     },
   }
 }
