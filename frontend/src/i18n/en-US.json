@@ -5588,5 +5588,11 @@
   "专注任务名称": "Focus task name",
   "专注时长预设": "Focus duration presets",
   "专注页": "Focus page",
-  "专注中": "Focusing"
+  "专注中": "Focusing",
+  "今日学习交接": "Today's study handoff",
+  "记录今日断点，明天直接从这里续学": "Save where you stopped today so tomorrow picks up smoothly",
+  "近月活跃": "Active days",
+  "去资料库选一篇": "Pick a material to read",
+  "开启一段专注": "Start a focus session",
+  "{0} 项": "{0} items"
 }

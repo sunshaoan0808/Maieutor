@@ -3,15 +3,16 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
+  Bookmark,
   BookOpenCheck,
   Check,
-  Compass,
   Plus,
   RefreshCw,
   Target,
   X,
 } from 'lucide-react'
 import {
+  ActionStrip,
   Button,
   Cite,
   IconButton,
@@ -106,15 +107,10 @@ export function TodayPage() {
   })
   const hasCoachSuggestion = Boolean(todayCoachSuggestion(nudges.data ?? null))
 
-  const refreshAll = () => {
-    data.refetchAll()
-    void heatmap.refetch()
-    void todayPlan.refetch()
-    void activeGoals.refetch()
-    void chatProjects.refetch()
-    void roadmap.refetch()
-    void nudges.refetch()
-  }
+  const activeDaysCount = useMemo(
+    () => (heatmap.data ?? []).filter(d => (d?.total_minutes ?? 0) > 0).length,
+    [heatmap.data],
+  )
 
   const setAsideOpen = useShell(st => st.setAsideOpen)
   const openCite = (n: number) => {
@@ -139,11 +135,6 @@ export function TodayPage() {
     title: '今天',
     aside,
     asideLabel: '依据',
-    actions: (
-      <IconButton label="刷新今天的数据" onClick={refreshAll}>
-        <RefreshCw />
-      </IconButton>
-    ),
   })
 
   const pageRef = useRef<HTMLDivElement | null>(null)
@@ -158,7 +149,7 @@ export function TodayPage() {
   if (data.error) {
     return (
       <div className={s.page}>
-        <TopHeader data={data} />
+        <TopHeader data={data} activeDays={activeDaysCount} />
         <Notice
           tone="danger"
           title="今天的学习安排暂时没能加载"
@@ -176,7 +167,7 @@ export function TodayPage() {
 
   return (
     <div ref={pageRef} className={s.page}>
-      <TopHeader data={data} />
+      <TopHeader data={data} activeDays={activeDaysCount} />
       <TodayDataNotices data={data} />
 
       <div className={s.bentoGrid} data-reveal>
@@ -231,18 +222,24 @@ export function TodayPage() {
         </div>
       </div>
 
-      <div className={s.handoffBar} data-reveal>
-        <span className={s.handoffHint}>{tr('学习交接 · 记录今日断点，下次直接续学')}</span>
-        <LearningHandoff />
+      <div className={s.handoffWrap} data-reveal>
+        <ActionStrip
+          tone="ink"
+          icon={<Bookmark size={16} />}
+          title={tr('今日学习交接')}
+          detail={tr('记录今日断点，明天直接从这里续学')}
+          action={<LearningHandoff />}
+          className={s.handoffStrip}
+        />
       </div>
     </div>
   )
 }
 
 /* ============================================================================
-   Top Header — date + top motivational quote + single roadmap entry
+   Top Header — editorial serif date anchor + quiet quote + typographic metrics
    ========================================================================== */
-function TopHeader({ data }: { data: Data }) {
+function TopHeader({ data, activeDays }: { data: Data; activeDays: number }) {
   const navigate = useNavigate()
   const q = data.quote.data
   const studyMinutes = Math.round(data.dashboard.data?.today_study_minutes ?? 0)
@@ -251,23 +248,7 @@ function TopHeader({ data }: { data: Data }) {
   return (
     <header className={s.topBar}>
       <div className={s.topMain}>
-        <div className={s.date}>
-          <span>{formatFullDay(data.today)}</span>
-          {studyMinutes > 0 && (
-            <>
-              <i />
-              <span>{trf('今日专注 {0} 分钟', [studyMinutes])}</span>
-            </>
-          )}
-          {dueReviews > 0 && (
-            <>
-              <i />
-              <Link to="/review" className={s.topLink}>
-                {trf('待复习 {0} 项', [dueReviews])}
-              </Link>
-            </>
-          )}
-        </div>
+        <h1 className={s.topDateHeading}>{formatFullDay(data.today)}</h1>
         {q?.content && (
           <blockquote className={s.topQuote}>
             <MotivationQuoteContent quote={q} author />
@@ -275,16 +256,35 @@ function TopHeader({ data }: { data: Data }) {
         )}
       </div>
 
-      <button
-        type="button"
-        className={s.roadmapPill}
-        aria-label={tr('查看学习路线')}
-        onClick={() => navigate('/roadmap')}
-      >
-        <Compass aria-hidden />
-        <span>{tr('查看学习路线')}</span>
-        <ArrowRight aria-hidden />
-      </button>
+      <div className={s.topMetrics}>
+        {studyMinutes > 0 && (
+          <div className={s.metricItem}>
+            <span className={s.metricLabel}>{tr('今日专注')}</span>
+            <strong className={`${s.metricValue} mx-num`}>{trf('{0} 分钟', [studyMinutes])}</strong>
+          </div>
+        )}
+        {activeDays > 0 && (
+          <div className={s.metricItem}>
+            <span className={s.metricLabel}>{tr('近月活跃')}</span>
+            <strong className={`${s.metricValue} mx-num`}>{trf('{0} 天', [activeDays])}</strong>
+          </div>
+        )}
+        {dueReviews > 0 && (
+          <Link to="/review" className={`${s.metricItem} ${s.metricLink}`}>
+            <span className={s.metricLabel}>{tr('待复习')}</span>
+            <strong className={`${s.metricValue} ${s.metricEvidence} mx-num`}>{trf('{0} 项', [dueReviews])}</strong>
+          </Link>
+        )}
+        <Button
+          size="sm"
+          variant="editorial"
+          aria-label={tr('查看学习路线')}
+          iconRight={<ArrowRight size={13} />}
+          onClick={() => navigate('/roadmap')}
+        >
+          {tr('学习路线')}
+        </Button>
+      </div>
     </header>
   )
 }
@@ -402,7 +402,7 @@ function TodayTasksCard({
         }}
       />
 
-      <section className={s.bentoCard} aria-label={tr('今日任务')}>
+      <section className={`${s.bentoCard} ${s.tasksCard}`} aria-label={tr('今日任务')}>
         <div className={s.cardHead}>
           <div className={s.cardTitleWrap}>
             <h2 className={s.cardTitle}>{tr('今日任务')}</h2>
@@ -420,11 +420,13 @@ function TodayTasksCard({
 
         <form
           className={s.taskAddForm}
+          data-has-value={newTask.trim() ? 'true' : undefined}
           onSubmit={e => {
             e.preventDefault()
             void handleAddTask()
           }}
         >
+          <Plus size={15} className={s.taskAddIcon} aria-hidden />
           <input
             type="text"
             className={s.taskAddInput}
@@ -436,11 +438,11 @@ function TodayTasksCard({
           />
           <button
             type="submit"
-            className={s.taskAddBtn}
+            className={s.taskAddSubmit}
             disabled={savingPlan || !newTask.trim()}
             aria-label={tr('添加今日任务')}
           >
-            <Plus size={15} aria-hidden />
+            {tr('添加')}
           </button>
         </form>
 
@@ -451,15 +453,25 @@ function TodayTasksCard({
             ))}
           </div>
         ) : totalCount === 0 ? (
-          <p className={s.taskEmpty}>
-            {tr('今天还没有安排任务。在上方直接输入，即可同步到日历计划。')}
-          </p>
+          <div className={s.taskEmptyState}>
+            <p className={s.taskEmpty}>
+              {tr('今天还没有安排任务。在上方直接输入，即可同步到日历计划。')}
+            </p>
+            <div className={s.taskEmptyLinks}>
+              <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/materials')}>
+                {tr('去资料库选一篇')}
+              </Button>
+              <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/pomodoro')}>
+                {tr('开启一段专注')}
+              </Button>
+            </div>
+          </div>
         ) : (
           <ul className={s.taskList}>
             {goalTasks.map(task => {
               const done = task.status === 'completed'
               return (
-                <li key={`goal-${task.id}`} className={s.taskRow} data-done={done || undefined}>
+                <li key={`goal-${task.id}`} className={`${s.taskRow} ${s.taskRowInteractive}`} data-done={done || undefined}>
                   <button
                     type="button"
                     className={s.taskCheck}
@@ -469,19 +481,20 @@ function TodayTasksCard({
                   >
                     {done && <Check size={12} aria-hidden />}
                   </button>
-                  <span className={s.taskBody}>
-                    <span className={s.taskTitle}>{task.title}</span>
-                    {task.chapter_title && (
-                      <span className={s.taskSub}>{task.chapter_title}</span>
-                    )}
-                  </span>
-                  <IconButton
-                    label={trf('打开：{0}', [task.title])}
-                    size="sm"
+                  <button
+                    type="button"
+                    className={s.taskRowMainBtn}
+                    aria-label={trf('打开：{0}', [task.title])}
                     onClick={() => navigate(studyTaskRoute(task))}
                   >
-                    <ArrowRight />
-                  </IconButton>
+                    <span className={s.taskBody}>
+                      <span className={s.taskTitle}>{task.title}</span>
+                      {task.chapter_title && (
+                        <span className={s.taskSub}>{task.chapter_title}</span>
+                      )}
+                    </span>
+                    <ArrowRight size={14} className={s.taskRowArrow} aria-hidden />
+                  </button>
                 </li>
               )
             })}

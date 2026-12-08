@@ -1,4 +1,6 @@
 import { useMemo } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Tooltip } from '../../ui'
 import { getLocale, tr, trf } from '../../i18n'
 import { addDays as addPlainDays, formatMonthDay, localDay } from '../../lib/dates'
 import type { DailyStatsResponse } from '../../services/pomodoroApi'
@@ -29,6 +31,7 @@ export function StudyHeatmap({
   today?: string
   loading?: boolean
 }) {
+  const navigate = useNavigate()
   const { cells, activeDays, totalMinutes } = useMemo(() => {
     const minutesByDay = new Map<string, number>()
     for (const row of days) {
@@ -103,34 +106,39 @@ export function StudyHeatmap({
         </div>
       </div>
 
-      <div className={s.heatmapWeekdays} aria-hidden="true">
-        {weekdayLabels.map((w, idx) => (
-          <span key={idx}>{w}</span>
-        ))}
-      </div>
+      <div className={s.heatmapBody}>
+        <div className={s.heatmapWeekdays} aria-hidden="true">
+          {weekdayLabels.map((w, idx) => (
+            <span key={idx}>{w}</span>
+          ))}
+        </div>
 
-      <div className={s.heatmapGrid} role="grid" aria-label={tr('近 35 天每日学习强度')}>
-        {cells.map(cell => (
-          <div
-            key={cell.day}
-            role="gridcell"
-            className={s.heatmapCell}
-            data-day={cell.day}
-            data-level={cell.level}
-            data-today={cell.isToday || undefined}
-            data-future={cell.isFuture || undefined}
-            title={cell.label}
-            aria-label={cell.label}
-          />
-        ))}
-      </div>
+        <div className={s.heatmapGrid} role="grid" aria-label={tr('近 35 天每日学习强度')}>
+          {cells.map(cell => (
+            <Tooltip key={cell.day} label={cell.label} disabled={cell.isFuture}>
+              <button
+                type="button"
+                role="gridcell"
+                className={s.heatmapCell}
+                data-day={cell.day}
+                data-level={cell.level}
+                data-today={cell.isToday || undefined}
+                data-future={cell.isFuture || undefined}
+                disabled={cell.isFuture}
+                aria-label={cell.label}
+                onClick={() => navigate(`/plans?date=${cell.day}`)}
+              />
+            </Tooltip>
+          ))}
+        </div>
 
-      <div className={s.heatmapLegend} aria-hidden="true">
-        <span>{tr('少')}</span>
-        {([0, 1, 2, 3, 4] as const).map(lvl => (
-          <i key={lvl} className={s.heatmapLegendBox} data-level={lvl} />
-        ))}
-        <span>{tr('多')}</span>
+        <div className={s.heatmapLegend} aria-hidden="true">
+          <span>{tr('少')}</span>
+          {([0, 1, 2, 3, 4] as const).map(lvl => (
+            <i key={lvl} className={s.heatmapLegendBox} data-level={lvl} />
+          ))}
+          <span>{tr('多')}</span>
+        </div>
       </div>
     </section>
   )

@@ -116,7 +116,7 @@ export function LearningHandoff() {
   const selected = goalId ?? (goals.data?.length === 1 ? goals.data[0].id : null)
   function open(next: 'read' | 'edit') { setGoalId(null); setMode(next) }
   return <div className={s.entry}>
-    <Button size="sm" variant="ghost" onClick={() => open('read')}>{tr('查看上次交接')}</Button>
+    <Button size="sm" variant="editorial" onClick={() => open('read')}>{tr('查看上次交接')}</Button>
     <Button size="sm" variant="secondary" icon={<BookOpenCheck />} onClick={() => open('edit')}>{tr('结束今日学习')}</Button>
     <Dialog open={mode !== null} onOpenChange={v => { if (!v) setMode(null) }} width={35}
       title={tr(mode === 'edit' ? '结束今日学习' : '查看上次交接')}
@@ -126,10 +126,12 @@ export function LearningHandoff() {
           : !goals.data ? <p role="status">{tr('正在读取学习目标…')}</p>
           : goals.data.length === 0 ? <p>{tr('交接卡需要关联一个学习目标。')} <Link to="/goals">{tr('前往学习目标')}</Link></p>
           : <>
-            <label className={s.select}>{tr('交接目标')}<select value={selected ?? ''} onChange={e => setGoalId(Number(e.target.value) || null)}>
-              <option value="" disabled>{tr('选择要继续的目标')}</option>
-              {goals.data.map(goal => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
-            </select></label>
+            {goals.data.length > 1 && (
+              <label className={s.select}>{tr('交接目标')}<select value={selected ?? ''} onChange={e => setGoalId(Number(e.target.value) || null)}>
+                <option value="" disabled>{tr('选择要继续的目标')}</option>
+                {goals.data.map(goal => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
+              </select></label>
+            )}
             {selected && <GoalHandoff key={[mode, owner, selected].join('/')} mode={mode} goalId={selected} owner={owner} />}
           </>}
       </div>}
