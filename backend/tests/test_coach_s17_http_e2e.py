@@ -324,9 +324,15 @@ async def test_wrong_question_requires_user_evidence_and_confirmation(db_fixture
     sessions, owner, cid = db_fixture
     monkeypatch.setattr(settings, "KNOWLEDGE_V2_ENABLED", False)
     monkeypatch.setattr(database, "async_session_maker", sessions)
-    provider = provider_for(relay_port)
+    providers = []
+
+    async def create_provider(**kwargs):
+        provider = provider_for(relay_port)
+        providers.append(provider)
+        return provider
+
     from unittest.mock import AsyncMock
-    monkeypatch.setattr(chat_router.AIProviderFactory, "create_provider", AsyncMock(return_value=provider))
+    monkeypatch.setattr(chat_router.AIProviderFactory, "create_provider", AsyncMock(side_effect=create_provider))
 
     turn = str(uuid4())
     async with sessions() as db:
@@ -394,4 +400,5 @@ async def test_wrong_question_requires_user_evidence_and_confirmation(db_fixture
             assert await db.scalar(select(func.count(WrongQuestion.id))) == 1
     finally:
         STATE["wrong_payload"] = []
-        await provider.client.close()
+        for provider in providers:
+            await provider.client.close()

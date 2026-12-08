@@ -50,6 +50,16 @@ async_session_maker = async_sessionmaker(
 Base = declarative_base()
 
 
+def schema_object_applies_to_dialect(obj, dialect: str) -> bool:
+    """Keep schema comparison aligned with explicitly dialect-only DDL.
+
+    SQLAlchemy's ddl_if controls CREATE, not Alembic's metadata comparison.
+    Only tagged metadata objects are filtered; all other drift stays visible.
+    """
+    dialects = getattr(obj, "info", {}).get("ddl_dialects")
+    return not dialects or dialect in dialects
+
+
 async def get_db() -> AsyncSession:
     """获取数据库会话"""
     async with async_session_maker() as session:
@@ -312,10 +322,6 @@ async def _run_lightweight_migrations(conn):
         ("coach_preferences", "proactive_next_evaluate_at", "DATETIME"),
         ("coach_preferences", "proactive_failure_count", "INTEGER NOT NULL DEFAULT 0"),
         ("coach_preferences", "time_zone", "VARCHAR(64) NOT NULL DEFAULT 'UTC'"),
-        ("coach_preferences", "orb_name", "VARCHAR(40)"),
-        ("coach_preferences", "orb_avatar_url", "VARCHAR(500)"),
-        ("coach_preferences", "orb_style", "VARCHAR(24) NOT NULL DEFAULT 'classic'"),
-        ("chat_turns", "timeline", "TEXT"),
         ("ai_provider_settings", "available_models", "TEXT DEFAULT '[]'"),
         ("ai_provider_settings", "max_context_tokens", "INTEGER"),
         ("ai_provider_settings", "max_output_tokens", "INTEGER"),

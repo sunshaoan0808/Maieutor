@@ -349,7 +349,7 @@ class ProviderWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(count), 1)
 
 
-    async def test_claude_stream_400_reads_body_and_shows_real_reason(self):
+    async def test_claude_stream_400_reads_body_and_returns_safe_summary(self):
         def handler(request):
             return httpx.Response(400, json={"error": {"message": "model name is invalid"}})
         provider = ClaudeProvider(api_key="test", model="claude-opus-5")
@@ -357,7 +357,9 @@ class ProviderWireTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(httpx.HTTPStatusError) as context:
             async for _ in provider.chat_stream(self.messages):
                 self.fail("No content should have been yielded")
-        self.assertIn("model name is invalid", format_ai_provider_error(context.exception))
+        self.assertTrue(context.exception.response.is_stream_consumed)
+        self.assertEqual(context.exception.response.json(), {"error": {"message": "model name is invalid"}})
+        self.assertEqual(format_ai_provider_error(context.exception), "AI 服务请求失败。请检查供应商配置后重试。")
 
     async def test_unread_httpx_error_response_can_be_safely_formatted(self):
         request = httpx.Request("POST", "https://relay.example/v1/messages")

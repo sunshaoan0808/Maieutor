@@ -92,7 +92,7 @@ class LearningReliabilityTests(unittest.IsolatedAsyncioTestCase):
         uid = self.user.id
         with (
             patch("app.routers.chat._resolve_materials_and_build_prompt", new=AsyncMock(return_value=("", [], []))),
-            patch("app.routers.chat.get_relevant_memories", new=AsyncMock(return_value=[])),
+            patch("app.services.memory_service.get_relevant_memories", new=AsyncMock(side_effect=AssertionError("duplicate recall"))),
             patch("app.routers.chat.AIProviderFactory.create_provider", new=AsyncMock(return_value=provider)),
             patch("app.routers.chat.get_search_settings_dict", new=AsyncMock(return_value={})),
             patch("app.services.web_search.search_web", new=search),

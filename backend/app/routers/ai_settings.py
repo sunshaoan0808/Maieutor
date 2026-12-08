@@ -1,5 +1,5 @@
 """AI 提供商设置路由"""
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete
 from urllib.parse import urlsplit
@@ -31,6 +31,7 @@ from app.utils.provider_credentials import user_provider_key
 from app.utils.outbound_url import validate_ai_provider_url
 from app.utils.outbound_transport import create_ai_http_client
 from app.utils.demo_guard import ensure_not_locked_demo_account
+from app.i18n import request_locale, t
 from app.models.search_settings import AISearchSettings
 from app.services.search_settings_service import (
     get_or_create_search_settings,
@@ -996,7 +997,7 @@ async def test_tool_router(
         )
         return TestResult(success=ok, message=message, model=resolved_model)
     except Exception as exc:
-        failure = classify_ai_failure(exc, capability='jev_router')
+        failure = classify_ai_failure(exc)
         return TestResult(
             success=False,
             message=format_ai_provider_error(exc),
@@ -1270,6 +1271,7 @@ async def update_provider(
     body: ProviderUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """更新提供商设置（部分更新，仅非 None 字段）"""
     ensure_not_locked_demo_account(current_user, "修改 AI 模型配置")
@@ -1302,7 +1304,10 @@ async def update_provider(
     connection_changed = False
     if origin_changed and saved_key and not new_key:
         if body.make_active:
-            raise HTTPException(status_code=400, detail="服务地址已更换，请重新输入该地址对应的 API Key")
+            raise HTTPException(
+                status_code=400,
+                detail=t("服务地址已更换，请重新输入该地址对应的 API Key", request_locale(request)),
+            )
         row.api_key = ""
         row.credential_source = "user"
         connection_changed = True
@@ -1376,6 +1381,7 @@ async def search_provider_models(
     body: ModelSearchRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """使用当前或临时 API 配置查询供应商可用模型。"""
     ensure_not_locked_demo_account(current_user, "测试或查询模型连接")
@@ -1415,7 +1421,10 @@ async def search_provider_models(
         raise HTTPException(status_code=400, detail="搜索模型失败，请检查服务地址和密钥")
 
     if saved_key and not submitted_key and saved_base_url and _url_origin(base_url) != _url_origin(saved_base_url):
-        raise HTTPException(status_code=400, detail="服务地址已更换，请重新输入该地址对应的 API Key")
+        raise HTTPException(
+            status_code=400,
+            detail=t("服务地址已更换，请重新输入该地址对应的 API Key", request_locale(request)),
+        )
 
     saved_protocol = normalize_api_protocol(
         getattr(row, "api_protocol", None),
@@ -1571,6 +1580,7 @@ async def test_provider(
     body: Optional[ProviderConnectionRequest] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """测试提供商连通性"""
     ensure_not_locked_demo_account(current_user, "测试 AI 模型连接")
@@ -1626,7 +1636,7 @@ async def test_provider(
     if saved_key and not submitted_key and saved_base_url and _url_origin(base_url) != _url_origin(saved_base_url):
         return TestResult(
             success=False,
-            message="服务地址已更换，请重新输入该地址对应的 API Key",
+            message=t("服务地址已更换，请重新输入该地址对应的 API Key", request_locale(request)),
             capability="chat",
             provider_name=row.provider_name,
             model=model,

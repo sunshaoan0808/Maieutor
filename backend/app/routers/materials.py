@@ -32,6 +32,7 @@ from ..services.retrieval_router import RetrievalRouter
 from ..utils.ai_errors import format_ai_provider_error
 from ..utils.error_safety import redact_sensitive_text
 from app.utils.utc import to_utc_iso
+from app.i18n import request_locale, t
 
 
 from ..utils.file_extract import TEXT_LIKE_EXTENSIONS
@@ -335,7 +336,9 @@ def _save_upload_with_hash(upload_file: UploadFile, abs_file_path: Path, max_siz
     return hasher.hexdigest(), total
 
 
-def _validate_material_file_signature(file_path: Path, extension: str) -> None:
+def _validate_material_file_signature(
+    file_path: Path, extension: str, *, locale: str = "zh-CN",
+) -> None:
     """Reject disguised files and DOCX archive bombs before extracting text."""
     try:
         if extension == ".pdf":
@@ -383,7 +386,10 @@ def _validate_material_file_signature(file_path: Path, extension: str) -> None:
             if file_size <= 0 or file_size > MAX_IMAGE_ASSET_BYTES:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"图片为空或超过 {_format_size_limit(MAX_IMAGE_ASSET_BYTES)} 限制",
+                    detail=t(
+                        "图片为空或超过 {limit} 限制", locale,
+                        limit=_format_size_limit(MAX_IMAGE_ASSET_BYTES),
+                    ),
                 )
             _validate_material_asset(file_path.read_bytes(), extension)
         elif extension in TEXT_LIKE_EXTENSIONS:
@@ -934,14 +940,17 @@ async def upload_material(
         raise HTTPException(status_code=500, detail=f"文件保存失败: {redact_sensitive_text(e)}")
 
     try:
-        await asyncio.to_thread(_validate_material_file_signature, abs_file_path, file_extension)
+        await asyncio.to_thread(
+            _validate_material_file_signature, abs_file_path, file_extension,
+            locale=request_locale(request),
+        )
     except HTTPException:
         abs_file_path.unlink(missing_ok=True)
         raise
 
     if await request.is_disconnected():
         abs_file_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=499, detail="客户端已取消上传")
+        raise HTTPException(status_code=499, detail=t("客户端已取消上传", request_locale(request)))
 
     return await _ingest_saved_material(
         db,
@@ -1199,6 +1208,7 @@ async def upload_material_asset(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """为 Markdown 等资料上传伴随图片资源（用于渲染相对路径配图）。"""
     await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
@@ -1207,7 +1217,13 @@ async def upload_material_asset(
         raise HTTPException(status_code=400, detail="不支持的图片路径或格式")
     data = await file.read(MAX_IMAGE_ASSET_BYTES + 1)
     if not data or len(data) > MAX_IMAGE_ASSET_BYTES:
-        raise HTTPException(status_code=400, detail=f"图片为空或超过 {_format_size_limit(MAX_IMAGE_ASSET_BYTES)} 限制")
+        raise HTTPException(
+            status_code=400,
+            detail=t(
+                "图片为空或超过 {limit} 限制", request_locale(request),
+                limit=_format_size_limit(MAX_IMAGE_ASSET_BYTES),
+            ),
+        )
     await asyncio.to_thread(_validate_material_asset, data, safe_rel.suffix.lower())
     ensure_data_dirs()
     await asyncio.to_thread(_save_material_asset_bytes, material_id, safe_rel, data)

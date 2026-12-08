@@ -588,6 +588,7 @@ class ProjectionOutboxWorkerTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(main, "init_db", new=AsyncMock()),
+            patch("app.database.async_session_maker", self.sessions),
             patch.object(main, "close_db", new=close_database),
             patch.object(main, "ensure_data_dirs"),
             patch.object(main.settings, "OUTBOX_WORKER_ENABLED", True, create=True),
