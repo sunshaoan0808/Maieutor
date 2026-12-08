@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, Layers, MessageCircleQuestion, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { tr } from '../../i18n'
 import {
@@ -55,7 +55,7 @@ export function SideThreadDrawer({
   const [converting, setConverting] = useState(false)
   const [showList, setShowList] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
     if (open && active && !sending) {
@@ -67,6 +67,24 @@ export function SideThreadDrawer({
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [active?.messages.length, active?.resolution_summary, sending])
+
+  useLayoutEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const style = window.getComputedStyle(el)
+    const parsedLineHeight = parseFloat(style.lineHeight)
+    const lineHeight = Number.isFinite(parsedLineHeight) && parsedLineHeight > 0 ? parsedLineHeight : 20
+    const paddingY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+    const borderY = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+    const maxHeight = Math.ceil(lineHeight * 3 + paddingY + borderY)
+    if (el.scrollHeight > 0) {
+      el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`
+      el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden'
+    } else {
+      el.style.overflowY = 'hidden'
+    }
+  }, [question, active?.id, open])
 
   if (!open) return null
 
@@ -359,7 +377,7 @@ export function SideThreadDrawer({
               </label>
             </div>
 
-            {active.messages.length > 0 && (
+            {active.messages.length > 0 && active.status === 'open' && (
               <div className={s.settleBar}>
                 <Button
                   size="sm"
@@ -387,14 +405,20 @@ export function SideThreadDrawer({
                 void sendQuestion()
               }}
             >
-              <input
+              <textarea
                 ref={inputRef}
-                type="text"
-                className={s.input}
+                rows={1}
+                className={s.textarea}
                 placeholder={tr('继续追问这个概念，不影响主线…')}
                 value={question}
                 disabled={sending}
                 onChange={e => setQuestion(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    e.preventDefault()
+                    void sendQuestion()
+                  }
+                }}
               />
               <button
                 type="submit"

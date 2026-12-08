@@ -156,7 +156,7 @@ async def ask_side_thread(
     existing.append({"role": "user", "content": question, "created_at": stamp})
     existing.append({"role": "assistant", "content": reply_text, "created_at": stamp, "model": model_label})
     row.messages_json = existing
-    if row.status == "dismissed":
+    if row.status in ("dismissed", "resolved", "needs_review"):
         row.status = "open"
     row.updated_at = now
     await db.commit()

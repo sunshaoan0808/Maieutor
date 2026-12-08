@@ -89,6 +89,8 @@ it('settles side thread into summary and converts to an Anki card on click', asy
 
   await render()
   expect(host.textContent).toContain('KV Cache')
+  expect(host.textContent).toContain('懂了，整理沉淀')
+  expect(host.textContent).toContain('加入复习盲点')
   const reviewBtn = [...host.querySelectorAll<HTMLButtonElement>('button')]
     .find(b => b.textContent?.includes('加入复习盲点'))!
   await act(async () => { reviewBtn.click(); await new Promise(r => setTimeout(r, 20)) })
@@ -96,8 +98,114 @@ it('settles side thread into summary and converts to an Anki card on click', asy
 
   await render()
   expect(host.textContent).toContain('已沉淀摘要')
+  expect(host.textContent).not.toContain('懂了，整理沉淀')
+  expect(host.textContent).not.toContain('加入复习盲点')
   const ankiBtn = [...host.querySelectorAll<HTMLButtonElement>('button')]
     .find(b => b.textContent?.includes('一键制成记忆卡'))!
   await act(async () => { ankiBtn.click(); await new Promise(r => setTimeout(r, 20)) })
   expect(api.convertSideThreadToAnki).toHaveBeenCalledWith(9)
+})
+
+it('re-shows settle buttons when a follow-up question reopens a settled thread', async () => {
+  let current: SideThreadItem = {
+    ...baseThread,
+    status: 'resolved',
+    resolution_summary: '已理清 KV Cache 的核心作用',
+  }
+  const onUpdated = vi.fn((next: SideThreadItem) => { current = next })
+  api.askSideThread.mockReset().mockResolvedValue({
+    ...current,
+    status: 'open',
+    messages: [
+      ...current.messages,
+      { role: 'user', content: '那 GQA 怎么省显存？' },
+      { role: 'assistant', content: '多个 Query 头共享同一组 Key/Value 头。' },
+    ],
+  })
+
+  const render = async () => {
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <SideThreadDrawer
+            open
+            active={current}
+            threads={[current]}
+            onSelect={vi.fn()}
+            onUpdated={onUpdated}
+            onDeleted={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </TooltipProvider>,
+      )
+    })
+  }
+
+  await render()
+  expect(host.textContent).not.toContain('懂了，整理沉淀')
+
+  const textarea = host.querySelector<HTMLTextAreaElement>('textarea')!
+  expect(textarea).toBeTruthy()
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+  await act(async () => {
+    setter.call(textarea, '那 GQA 怎么省显存？')
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await new Promise(r => setTimeout(r, 20))
+  })
+
+  expect(api.askSideThread).toHaveBeenCalledWith(9, { question: '那 GQA 怎么省显存？', prefer_fast: true })
+  await render()
+  expect(host.textContent).toContain('懂了，整理沉淀')
+  expect(host.textContent).toContain('加入复习盲点')
+})
+
+it('uses an auto-growing textarea up to 3 lines and respects Enter / Shift+Enter / IME', async () => {
+  api.askSideThread.mockReset().mockResolvedValue(baseThread)
+
+  await act(async () => {
+    root.render(
+      <TooltipProvider>
+        <SideThreadDrawer
+          open
+          active={baseThread}
+          threads={[baseThread]}
+          onSelect={vi.fn()}
+          onUpdated={vi.fn()}
+          onDeleted={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+  })
+
+  const textarea = host.querySelector<HTMLTextAreaElement>('textarea')!
+  expect(textarea).toBeTruthy()
+  expect(textarea.getAttribute('rows')).toBe('1')
+  expect(host.querySelector('form input[type="text"]')).toBeNull()
+
+  const valueSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+  Object.defineProperty(textarea, 'scrollHeight', { configurable: true, get: () => 140 })
+
+  await act(async () => {
+    valueSetter.call(textarea, '第一行\n第二行\n第三行\n第四行')
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(textarea.style.overflowY).toBe('auto')
+  expect(parseFloat(textarea.style.height)).toBeGreaterThan(0)
+  expect(parseFloat(textarea.style.height)).toBeLessThan(140)
+
+  // Shift+Enter does not submit
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))
+  })
+  expect(api.askSideThread).not.toHaveBeenCalled()
+
+  // IME composing Enter does not submit
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
+  })
+  expect(api.askSideThread).not.toHaveBeenCalled()
 })

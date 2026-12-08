@@ -183,6 +183,22 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settled.json()["distill_model"], "rules_fallback")
         self.assertIn("FlashAttention", settled.json()["review_prompt"])
 
+    async def test_followup_question_reopens_settled_side_thread(self):
+        self.uid = self.u1_id
+        created = await self.client.post("/api/side-threads", json={"term": "RoPE"})
+        tid = created.json()["id"]
+        with patch("app.services.side_thread_service.resolve_fast_provider", new=AsyncMock(return_value=(None, None))):
+            settled = await self.client.post(f"/api/side-threads/{tid}/settle", json={"status": "resolved"})
+        self.assertEqual(settled.status_code, 200)
+        self.assertEqual(settled.json()["status"], "resolved")
+
+        reply_provider = FakeProvider(["RoPE 通过旋转矩阵把绝对位置编码转为相对位置依赖。"])
+        with patch("app.services.side_thread_service.AIProviderFactory.create_provider", new=AsyncMock(return_value=reply_provider)):
+            asked = await self.client.post(f"/api/side-threads/{tid}/messages", json={"question": "为什么能表达相对位置？"})
+        self.assertEqual(asked.status_code, 200, asked.text)
+        self.assertEqual(asked.json()["status"], "open")
+        self.assertEqual(len(asked.json()["messages"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

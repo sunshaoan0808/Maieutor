@@ -277,7 +277,7 @@
 
 .inputRow {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 0.4rem;
 }
 
@@ -293,8 +293,34 @@
   font-size: var(--mx-type-meta);
 }
 
+.textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  max-height: calc(1.5em * 3 + 0.9rem + 2px);
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--mx-border-strong);
+  border-radius: 18px;
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-meta);
+  line-height: 1.5;
+  outline: none;
+  resize: none;
+  overflow-y: hidden;
+  overflow-x: hidden;
+  word-break: break-word;
+  box-sizing: border-box;
+}
+
+.textarea:focus {
+  border-color: var(--mx-ink);
+}
+
 .sendBtn {
   flex: none;
+  flex-shrink: 0;
   width: 34px;
   height: 34px;
   border: 0;
