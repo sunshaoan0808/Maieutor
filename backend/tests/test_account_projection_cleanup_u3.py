@@ -32,9 +32,10 @@ class ChromaProjectionErasureTests(unittest.IsolatedAsyncioTestCase):
         root.mkdir()
         client = chromadb.PersistentClient(path=str(root))
         for name in (self.user_collection, self.knowledge_collection):
-            collection = client.get_or_create_collection(name)
+            collection = client.get_or_create_collection(name, embedding_function=None)
             collection.add(
                 ids=[f"{name}-a", f"{name}-b"],
+                embeddings=[[1.0, 0.0], [0.0, 1.0]],
                 documents=["A private text", "B private text"],
                 metadatas=[{"user_id": "101"}, {"user_id": "202"}],
             )
@@ -52,8 +53,11 @@ class ChromaProjectionErasureTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self.temp.name) / "chromadb"
         root.mkdir()
         client = chromadb.PersistentClient(path=str(root))
-        original = client.get_or_create_collection(self.user_collection)
-        original.add(ids=["A"], documents=["private"], metadatas=[{"user_id": "101"}])
+        original = client.get_or_create_collection(self.user_collection, embedding_function=None)
+        original.add(
+            ids=["A"], embeddings=[[1.0, 0.0]],
+            documents=["private"], metadatas=[{"user_id": "101"}],
+        )
         client.get_or_create_collection("unknown_custom_storage")
         with self.assertRaises(ProjectionCleanupError):
             await asyncio.to_thread(_clear_chroma_sync, 101)

@@ -106,7 +106,7 @@ class MaterialUploadProgressTests(unittest.IsolatedAsyncioTestCase):
     async def test_disconnected_uploads_remove_uningested_files(self) -> None:
         uploads = Path(self._tmp.name) / "cancel_uploads"
         uploads.mkdir()
-        request = SimpleNamespace(is_disconnected=AsyncMock(return_value=True))
+        request = SimpleNamespace(headers={}, is_disconnected=AsyncMock(return_value=True))
         user = SimpleNamespace(id=1)
         with (
             patch("app.routers.materials.ensure_data_dirs"),
@@ -128,7 +128,7 @@ class MaterialUploadProgressTests(unittest.IsolatedAsyncioTestCase):
             data.seek(0)
             result = await upload_material_archive(
                 request=request, file=UploadFile(data, filename="notes.zip"),
-                sync_to_rag=False, db=None, current_user=user,
+                sync_to_rag=False, base_folder="", db=None, current_user=user,
             )
             self.assertEqual(result.uploaded, [])
             self.assertEqual(list(uploads.iterdir()), [])

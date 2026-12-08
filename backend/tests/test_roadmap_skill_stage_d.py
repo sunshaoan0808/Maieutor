@@ -18,11 +18,7 @@ from app.services import roadmap_skill_tools
 from app.services.tool_registry import COACH_ROADMAP_TOOLS, coach_tools_for_skill
 from scripts.activate_learning_route_v2 import execute
 
-DATA = json.loads(
-    (Path(__file__).resolve().parents[2] /
-     "docs/learning/2026-11-15_ai-application-engineering-route-v2-structured.json")
-    .read_text(encoding="utf-8")
-)
+from roadmap_v2_fixture import DATA
 
 
 @pytest.mark.asyncio
