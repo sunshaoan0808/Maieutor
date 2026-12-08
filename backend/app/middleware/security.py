@@ -11,8 +11,7 @@ from collections import defaultdict, deque
 from typing import Deque
 
 from fastapi import Request
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -57,25 +56,51 @@ def _is_production() -> bool:
     return settings.ENVIRONMENT.lower() in {"prod", "production"} or bool(os.environ.get("DB_PASSWORD"))
 
 
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next) -> Response:
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; "
-            "frame-src 'self' blob:; form-action 'self'; object-src 'none'; script-src 'self'; "
-            "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
-            "font-src 'self' data:; connect-src 'self' https:; "
-            "worker-src 'self' blob:; manifest-src 'self'",
-        )
-        if _is_production():
-            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        return response
+_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+    (
+        b"content-security-policy",
+        b"default-src 'self'; base-uri 'self'; frame-ancestors 'none'; "
+        b"frame-src 'self' blob:; form-action 'self'; object-src 'none'; script-src 'self'; "
+        b"style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
+        b"font-src 'self' data:; connect-src 'self' https:; "
+        b"worker-src 'self' blob:; manifest-src 'self'",
+    ),
+)
+_HSTS_HEADER: tuple[bytes, bytes] = (
+    b"strict-transport-security",
+    b"max-age=31536000; includeSubDomains",
+)
+
+
+class SecurityHeadersMiddleware:
+    """Pure ASGI security-headers wrapper without BaseHTTPMiddleware buffering."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                raw_headers = list(message.get("headers", ()))
+                existing = {name.lower() for name, _ in raw_headers}
+                for name, value in _SECURITY_HEADERS:
+                    if name not in existing:
+                        raw_headers.append((name, value))
+                if _is_production() and _HSTS_HEADER[0] not in existing:
+                    raw_headers.append(_HSTS_HEADER)
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 class _RequestBodyTooLarge(HTTPException):
@@ -142,9 +167,11 @@ class RequestSizeLimitMiddleware:
             await JSONResponse(status_code=413, content={"detail": detail})(scope, receive, send)
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app):
-        super().__init__(app)
+class RateLimitMiddleware:
+    """Pure ASGI sliding-window rate limiter; avoids BaseHTTPMiddleware stream overhead."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
         self._hits: dict[str, Deque[float]] = defaultdict(deque)
         self._last_cleanup = 0.0
 
@@ -158,7 +185,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             if not window:
                 self._hits.pop(bucket, None)
 
-    async def dispatch(self, request: Request, call_next) -> Response:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
         enabled = settings.RATE_LIMIT_ENABLED or _is_production()
         if (
             not enabled
@@ -169,7 +201,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 and "access-control-request-method" in request.headers
             )
         ):
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
 
         now = time.monotonic()
         self._cleanup_expired_buckets(now)
@@ -196,14 +229,24 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         else:
             bucket, limit = f"{client}:api", settings.RATE_LIMIT_PER_MINUTE
         if bucket not in self._hits and len(self._hits) >= settings.RATE_LIMIT_MAX_BUCKETS:
-            return JSONResponse(status_code=429, content={"detail": "请求过于频繁，请稍后再试"}, headers={"Retry-After": "60"})
+            await JSONResponse(
+                status_code=429,
+                content={"detail": "请求过于频繁，请稍后再试"},
+                headers={"Retry-After": "60"},
+            )(scope, receive, send)
+            return
         window = self._hits[bucket]
         while window and now - window[0] > 60:
             window.popleft()
         if len(window) >= limit:
-            return JSONResponse(status_code=429, content={"detail": "请求过于频繁，请稍后再试"}, headers={"Retry-After": "60"})
+            await JSONResponse(
+                status_code=429,
+                content={"detail": "请求过于频繁，请稍后再试"},
+                headers={"Retry-After": "60"},
+            )(scope, receive, send)
+            return
         window.append(now)
-        return await call_next(request)
+        await self.app(scope, receive, send)
 
 
 def _normalized_ip(value: str | None) -> str | None:

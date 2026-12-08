@@ -28,12 +28,23 @@ def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
     finally:
         cursor.close()
 
+def _database_engine_kwargs() -> dict:
+    kwargs: dict = {
+        "echo": settings.DEBUG,
+        "future": True,
+        "connect_args": _database_connect_args(),
+    }
+    if not _is_sqlite_url(settings.DATABASE_URL):
+        # Prevent stale/idle-closed PostgreSQL connections in long-running deployments.
+        kwargs["pool_pre_ping"] = True
+        kwargs["pool_recycle"] = 1800
+    return kwargs
+
+
 # 创建异步引擎
 engine = create_async_engine(
     settings.DATABASE_URL,
-    echo=settings.DEBUG,
-    future=True,
-    connect_args=_database_connect_args(),
+    **_database_engine_kwargs(),
 )
 
 if _is_sqlite_url(settings.DATABASE_URL):
