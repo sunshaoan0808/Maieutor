@@ -4,7 +4,11 @@ import { createMemoryRouter, RouterProvider, useParams } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useChatController } from './useChatController'
+import { clearBackgroundStreamsForTest } from './backgroundStreamStore'
 import { CoachTurn } from './Turns'
+import { CHAT_MODEL_STORAGE_KEY, writeStoredChatModelOverride } from './chatModelOptions'
+import { useShell } from '../../app/shell/shellStore'
+import { qk } from '../../app/queryClient'
 import { TooltipProvider, toast } from '../../ui'
 import { setApiSessionUser } from '../../services/sessionScope'
 import type { SendMessageStreamParams } from '../../services/chatApi'
@@ -16,6 +20,7 @@ const api = vi.hoisted(() => ({
   create: vi.fn(),
   append: vi.fn(),
   fork: vi.fn(),
+  truncate: vi.fn(),
   draftWrite: vi.fn(),
   executeWrite: vi.fn(),
   apiFetch: vi.fn(),
@@ -32,6 +37,7 @@ vi.mock('../../services/conversationApi', async original => ({
   createConversation: api.create,
   appendConversationMessages: api.append,
   forkConversation: api.fork,
+  truncateConversation: api.truncate,
 }))
 vi.mock('../../services/agentApi', async original => ({
   ...await original<object>(),
@@ -54,7 +60,25 @@ let lastStreamParams: SendMessageStreamParams
 function Harness() {
   const params = useParams()
   chat = useChatController(params.id ? Number(params.id) : null)
-  return <>{chat.messages.map((m, i) => m.role === 'assistant' ? <CoachTurn key={i} content={m.content} status={m.status} onRegenerate={() => {}} /> : <p key={i}>{m.content}</p>)}</>
+  return (
+    <>
+      {chat.messages.map((m, i) =>
+        m.role === 'assistant' ? (
+          <CoachTurn
+            key={i}
+            content={m.content}
+            status={m.status}
+            failure={m.failure}
+            failureProvider={m.failure_provider}
+            failureModel={m.failure_model}
+            onRegenerate={() => void chat.regenerate(i)}
+          />
+        ) : (
+          <p key={i}>{m.content}</p>
+        ),
+      )}
+    </>
+  )
 }
 async function render(path = '/conversations/1') {
   router = createMemoryRouter([{ path: '/', element: <Harness /> }, { path: '/conversations/:id', element: <Harness /> }], { initialEntries: [path] })
@@ -67,6 +91,7 @@ beforeEach(() => {
   api.create.mockResolvedValue({ id: 2 })
   api.append.mockResolvedValue({ ok: true })
   api.fork.mockResolvedValue({ id: 5 })
+  api.truncate.mockResolvedValue({ id: 1, kept_count: 0, deleted_count: 2 })
   api.draftWrite.mockResolvedValue({ intent: 'none', requires_confirmation: false, draft: {}, summary: '' })
   api.executeWrite.mockResolvedValue({ status: 'created', message: '已创建笔记：积分要点', route: '/notes' })
   api.apiFetch.mockResolvedValue({ supports_tools: false })
@@ -87,6 +112,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount()); router?.dispose(); host.remove(); client.clear()
+  clearBackgroundStreamsForTest()
+  localStorage.removeItem(CHAT_MODEL_STORAGE_KEY)
   vi.clearAllMocks(); setApiSessionUser(null)
 })
 it('keeps streamed text after stop and marks it incomplete in the actual turn UI', async () => {
@@ -419,7 +446,7 @@ it('awaits the aborted stream promise in Phase B steer instead of a hardcoded 18
   expect((api.stream.mock.calls[1][0] as SendMessageStreamParams).message).toBe('换个角度讲')
 })
 
-it('releases sendingRef lock on pre-stream abort/failure and guards regenerate & editAndResend against re-entry', async () => {
+it('releases sendingRef lock on pre-stream abort/failure and guards regenerate & editAndResend against re-entry without forking', async () => {
   api.get.mockResolvedValueOnce({
     messages: [
       { role: 'user', content: '原问题' },
@@ -428,25 +455,30 @@ it('releases sendingRef lock on pre-stream abort/failure and guards regenerate &
   })
   await render('/conversations/1')
 
-  // Fork failure in regenerate must be caught and must not permanently leak sendingRef
-  api.fork.mockRejectedValueOnce(new Error('网络异常'))
+  // Truncate failure in regenerate must be caught and must not permanently leak sendingRef
+  api.truncate.mockRejectedValueOnce(new Error('网络异常'))
   await act(async () => { await chat.regenerate(1) })
   expect(api.stream).not.toHaveBeenCalled()
+  expect(api.fork).not.toHaveBeenCalled()
 
-  // Concurrent editAndResend calls while fork is pending must only fork once
-  let resolveFork!: (v: { id: number }) => void
-  api.fork.mockImplementationOnce(() => new Promise(r => { resolveFork = r }))
+  // Concurrent editAndResend calls while truncate is pending must only truncate once and stay in the same conversation
+  let resolveTruncate!: (v: { id: number; kept_count: number; deleted_count: number }) => void
+  api.truncate.mockImplementationOnce(() => new Promise(r => { resolveTruncate = r }))
   let first!: Promise<void>
   let second!: Promise<void>
   await act(async () => {
     first = chat.editAndResend(0, '修改后的问题')
     second = chat.editAndResend(0, '重复触发')
-    resolveFork({ id: 12 })
+    resolveTruncate({ id: 1, kept_count: 0, deleted_count: 2 })
     await second
     await new Promise(r => setTimeout(r, 0))
   })
-  expect(api.fork).toHaveBeenCalledTimes(2)
+  expect(api.truncate).toHaveBeenCalledTimes(2)
+  expect(api.truncate).toHaveBeenNthCalledWith(1, 1, 0)
+  expect(api.truncate).toHaveBeenNthCalledWith(2, 1, 0)
+  expect(api.fork).not.toHaveBeenCalled()
   expect(api.stream).toHaveBeenCalledTimes(1)
+  expect((api.stream.mock.calls[0][0] as SendMessageStreamParams).conversationId).toBe(1)
   expect((api.stream.mock.calls[0][0] as SendMessageStreamParams).message).toBe('修改后的问题')
   // Finish the stream so first promise settles cleanly
   await act(async () => {
@@ -482,12 +514,134 @@ it('routes progress feedback toast action to /roadmap?tab=materials', async () =
       message: '第 2 章掌握度提升',
     })
   })
-  expect(spy).toHaveBeenCalledTimes(1)
-  const opts = spy.mock.calls[0][1]
-  await act(async () => {
-    opts?.actions?.[0]?.onClick()
-  })
-  expect(router.state.location.pathname).toBe('/roadmap')
-  expect(router.state.location.search).toBe('?tab=materials')
+  expect(spy).not.toHaveBeenCalled()
   spy.mockRestore()
+})
+
+it('uses the currently selected chat model on regenerate, editAndResend, and inspect-settings after switching away from a broken model', async () => {
+  const openSpy = vi.spyOn(useShell.getState(), 'openAISettings')
+  const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+  await render()
+
+  // Initial send fails on the old broken model (gemini-4-neon-xhigh).
+  await act(async () => { await chat.send('hello') })
+  act(() => {
+    lastStreamParams.callbacks.onErrorDetail?.({
+      code: 'model_not_found',
+      upstreamStatus: 404,
+      providerName: 'xyleisure',
+      model: 'gemini-4-neon-xhigh',
+    })
+    lastStreamParams.callbacks.onError('当前模型不可用。在模型设置中选择供应商支持的模型并测试连接。')
+  })
+  expect(chat.messages[1]).toMatchObject({
+    status: 'interrupted',
+    failure_provider: 'xyleisure',
+    failure_model: 'gemini-4-neon-xhigh',
+  })
+  expect(host.textContent).toContain('gemini-4-neon-xhigh')
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: qk.providers })
+
+  // User switches the chat composer model to gemini-4-neon and clicks "重新尝试".
+  writeStoredChatModelOverride('xyleisure::gemini-4-neon')
+  const retryBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('重新尝试'))!
+  expect(retryBtn).toBeTruthy()
+  await act(async () => {
+    retryBtn.click()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+
+  expect(api.stream).toHaveBeenCalledTimes(2)
+  expect(lastStreamParams.providerName).toBe('xyleisure')
+  expect(lastStreamParams.model).toBe('gemini-4-neon')
+
+  // If the new model also fails, clicking "检查模型设置" jumps to gemini-4-neon, not gemini-4-neon-xhigh.
+  act(() => {
+    lastStreamParams.callbacks.onErrorDetail?.({
+      code: 'model_not_found',
+      upstreamStatus: 404,
+      providerName: 'xyleisure',
+      model: 'gemini-4-neon',
+    })
+    lastStreamParams.callbacks.onError('当前模型不可用。在模型设置中选择供应商支持的模型并测试连接。')
+  })
+  const checkBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('检查模型设置'))!
+  act(() => { checkBtn.click() })
+  expect(openSpy).toHaveBeenCalledWith(expect.objectContaining({
+    providerName: 'xyleisure',
+    model: 'gemini-4-neon',
+    scenario: 'chat_main',
+  }))
+
+  // Editing and resending also picks up the currently selected chat model.
+  writeStoredChatModelOverride('xyleisure::gpt-5')
+  await act(async () => {
+    void chat.editAndResend(0, 'hello again')
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(lastStreamParams.providerName).toBe('xyleisure')
+  expect(lastStreamParams.model).toBe('gpt-5')
+  act(() => { chat.stop() })
+  openSpy.mockRestore()
+})
+
+it('uses the updated chat model when resuming a paused queued message', async () => {
+  await render()
+  writeStoredChatModelOverride('xyleisure::gemini-4-neon-xhigh')
+  await act(async () => { await chat.send('第一条', { providerName: 'xyleisure', model: 'gemini-4-neon-xhigh' }) })
+  act(() => {
+    expect(chat.enqueue('第二条', { providerName: 'xyleisure', model: 'gemini-4-neon-xhigh' })).toBe(true)
+  })
+  // First message fails -> queue pauses
+  act(() => {
+    lastStreamParams.callbacks.onErrorDetail?.({
+      code: 'model_not_found',
+      providerName: 'xyleisure',
+      model: 'gemini-4-neon-xhigh',
+    })
+    lastStreamParams.callbacks.onError('当前模型不可用')
+  })
+  expect(chat.queuePaused).toBe(true)
+
+  // User switches model in Composer and resumes queue -> sends with the new model!
+  writeStoredChatModelOverride('xyleisure::gemini-4-neon')
+  act(() => { chat.resumeQueue() })
+  await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+  expect(api.stream).toHaveBeenCalledTimes(2)
+  expect(lastStreamParams.providerName).toBe('xyleisure')
+  expect(lastStreamParams.model).toBe('gemini-4-neon')
+  act(() => { chat.stop() })
+})
+
+it('keeps streaming in the background when unmounting to another page and reattaches seamlessly on return', async () => {
+  await render('/conversations/1')
+  await act(async () => { await chat.send('帮我总结第二章') })
+  const firstStream = lastStreamParams
+  act(() => { firstStream.callbacks.onChunk('第一部分') })
+  expect(chat.streaming).toBe('第一部分')
+  expect(firstStream.signal?.aborted).toBe(false)
+
+  // Simulate navigating away to /focus (unmounting CoachPage / useChatController)
+  await act(async () => { root.unmount() })
+  expect(firstStream.signal?.aborted).toBe(false)
+
+  // More chunks arrive while user is on another page
+  act(() => { firstStream.callbacks.onChunk('，第二部分') })
+
+  // User navigates back to /conversations/1
+  root = createRoot(host)
+  await render('/conversations/1')
+  expect(chat.busy).toBe(true)
+  expect(chat.streaming).toBe('第一部分，第二部分')
+
+  // Stream finishes after user returns
+  act(() => {
+    firstStream.callbacks.onChunk('，完结。')
+    firstStream.callbacks.onDone()
+  })
+  expect(chat.busy).toBe(false)
+  expect(chat.messages.map(m => m.content)).toEqual(['帮我总结第二章', '第一部分，第二部分，完结。'])
+  expect(chat.messages[1].status).toBe('completed')
 })

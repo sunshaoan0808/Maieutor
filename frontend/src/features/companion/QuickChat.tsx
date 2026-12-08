@@ -200,7 +200,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
                 conversationId={conversationId}
                 onResumed={chat.refreshConversation}
                 onConnectAI={() => useShell.getState().openSettings('ai')}
-                onRegenerate={m.failure && !chat.busy ? () => void chat.regenerate(i) : undefined}
+                onRegenerate={m.failure && !chat.busy ? () => void chat.regenerate(i, { excludeStudySession: detached }) : undefined}
                 drafts={m.drafts}
                 last={i === lastAssistant && !chat.busy}
                 context={
@@ -268,6 +268,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               excludeStudySession: detached,
               ...(v.images.length ? { images: v.images } : {}),
               ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
+              ...(v.reasoningEffort ? { reasoningEffort: v.reasoningEffort } : {}),
               ...(v.skillId ? { skillId: v.skillId } : {}),
               ...(v.webSearch === false ? { webSearch: false } : {}),
             })
@@ -279,6 +280,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               excludeStudySession: detached,
               ...(v.images.length ? { images: v.images } : {}),
               ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
+              ...(v.reasoningEffort ? { reasoningEffort: v.reasoningEffort } : {}),
               ...(v.skillId ? { skillId: v.skillId } : {}),
               ...(v.webSearch === false ? { webSearch: false } : {}),
             })
@@ -296,6 +298,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               excludeStudySession: detached,
               ...(v.images.length ? { images: v.images } : {}),
               ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
+              ...(v.reasoningEffort ? { reasoningEffort: v.reasoningEffort } : {}),
               ...(v.skillId ? { skillId: v.skillId } : {}),
               ...(v.webSearch === false ? { webSearch: false } : {}),
             })

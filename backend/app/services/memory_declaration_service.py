@@ -308,6 +308,7 @@ async def record_automatic_memory_declaration(
     created_by: str,
     model_version: str = AUTOMATIC_DECLARATION_VERSION,
     observed_at: datetime | None = None,
+    supersede_current: bool = False,
 ) -> MemoryDeclaration:
     """Append a source-safe declaration for an automatic memory projection.
 
@@ -335,6 +336,34 @@ async def record_automatic_memory_declaration(
     )
     prior = prior_result.scalar_one_or_none()
     current = await _current_fact_declaration(db, user_id=user_id, fact_key=fact_key)
+    if supersede_current and review_status == "confirmed":
+        # Only the grounded routine-progress policy opts in. Other automatic
+        # writers must continue staging conflicting facts.
+        projections = (await db.scalars(select(UserMemory).where(
+            UserMemory.user_id == user_id, UserMemory.memory_key == fact_key,
+            UserMemory.id != memory.id, UserMemory.status == "active",
+        ))).all()
+        if any(item.is_locked for item in projections):
+            supersede_current = False
+        else:
+            affected = {item.id for item in projections}
+            for item in projections:
+                item.status = item.review_status = SUPERSEDED_DECLARATION_STATUS
+                item.last_seen_at = now
+            declarations = (await db.scalars(select(MemoryDeclaration).where(
+                MemoryDeclaration.user_id == user_id,
+                MemoryDeclaration.fact_key == fact_key,
+                MemoryDeclaration.memory_id != memory.id,
+                MemoryDeclaration.review_status == "confirmed",
+                MemoryDeclaration.valid_to.is_(None),
+            ))).all()
+            for item in declarations:
+                item.review_status = SUPERSEDED_DECLARATION_STATUS
+                item.valid_to = now
+                item.resolution_reason = "routine_learning_progress"
+            await invalidate_derived_memory_profiles(db, user_id=user_id, memory_ids=affected)
+            prior = current or prior
+            current = None
     if current and current.memory_id != memory.id and _same_fact_value(current.value, memory.memory_value):
         # A concurrent writer may have created an equivalent projection before
         # this transaction acquired the fact lock. Keep the already-current
@@ -374,7 +403,7 @@ async def record_automatic_memory_declaration(
         if prior.review_status == "staged":
             prior.conflicts_with_id = conflict.id if conflict else None
         return prior
-    if prior:
+    if prior and prior.review_status in ACTIVE_DECLARATION_STATUSES:
         prior.review_status = SUPERSEDED_DECLARATION_STATUS
         prior.valid_to = now
         prior.resolution_reason = "newer_observation"

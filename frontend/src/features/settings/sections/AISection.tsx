@@ -174,7 +174,6 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
     if (settingsFocus.scenario && routing.isPending) return
     inspectTargetModel(settingsFocus)
     clearSettingsFocus()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingsFocus?.nonce, providers.data, routing.data, routing.isPending])
 
   function saved(provider: AIProvider) {
@@ -201,7 +200,7 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
     try {
       await updateRoutingSetting(scenario, providerName, model)
       await qc.invalidateQueries({ queryKey: routingKey })
-      notifyAIProvidersUpdated()
+      notifyAIProvidersUpdated(scenario === 'chat_main' ? { resetChatModel: true } : undefined)
       return true
     } catch (error) {
       toast.error(getApiErrorMessage(error, '保存失败'))
@@ -267,6 +266,10 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
         onClearInspect={() => setInspected(null)}
         onIssueRecovered={handleIssueRecovered}
         onModelTestPassed={handleModelTestPassed}
+        onAvailabilityChanged={() => {
+          void qc.invalidateQueries({ queryKey: qk.providers })
+          notifyAIProvidersUpdated()
+        }}
         scenarioRoute={inspected?.scenario ? routing.data?.find(r => r.scenario === inspected.scenario) : undefined}
         configuredProviders={configured}
         onReplaceScenarioModel={setRoute}
@@ -289,7 +292,14 @@ export function AISection({ focusIssues = false }: { focusIssues?: boolean }) {
                   <Select size="sm" ariaLabel={`${r.label}使用的模型`} disabled={(!r.provider_name && !r.model) || savingRoute !== null}
                     value={r.model ?? '__provider_default__'}
                     onValueChange={value => void setRoute(r.scenario, r.provider_name, value === '__provider_default__' ? null : value)}
-                    options={[{ value: '__provider_default__', label: r.provider_name ? tr('连接默认模型') : tr('跟随主用模型') }, ...models.map(m => ({ value: m, label: m }))]} />
+                    options={[
+                      { value: '__provider_default__', label: r.provider_name ? tr('连接默认模型') : tr('跟随主用模型') },
+                      ...models.map(m => ({
+                        value: m,
+                        label: m,
+                        ...(prov?.model_statuses?.[m]?.status === 'unavailable' ? { hint: tr('不可用') } : {}),
+                      })),
+                    ]} />
                 </div>
               )
             })}

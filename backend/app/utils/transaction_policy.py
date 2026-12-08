@@ -26,6 +26,34 @@ class TransactionOwner:
 
 
 TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
+    "app.services.chat_turn_persistence.enrich_streamed_chat_turn": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns the independent post-turn session; commits compaction, evidence-backed mistake proposals and learning-event checkpoints separately after the core message is durable.",
+    ),
+    "app.services.coach_persona_quote_service.execute_persona_quote_tool": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns a short isolated persona-tool session; commits only the authenticated user's bounded quote-bank save before returning its receipt.",
+    ),
+    "app.services.coach_tools.execute_coach_read_tool": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns an optional isolated web-search cache transaction; commits reusable search results without committing any caller-owned domain changes.",
+    ),
+    "app.services.model_availability_service.record_model_unavailable_isolated": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns a short independent session for the authenticated user's provider/model availability observation, keeping failures separate from the caller transaction.",
+    ),
+    "app.services.model_availability_service.clear_unavailable_model_isolated": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns a short independent recovery update only for that user's previously unavailable provider/model after a successful chat, without a hot-path insert.",
+    ),
+    "app.services.retrieval_projection_service.RetrievalProjectionService._ingest_locked._flush_progress": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns a separate short progress session during external indexing; commits only the matching indexing source version so stale callbacks cannot change newer projections.",
+    ),
+    "app.services.study_brief_prep_service.run_study_brief_prep_for_user": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns short per-user preparation sessions for leases, daily budgets and source-revalidated cache settlement; provider calls run outside lock-holding transactions.",
+    ),
     "app.services.coach_sleep_model.process_sleep_day": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns a short user-scoped reservation and final journal/memory transaction; it commits the checkpoint before any optional provider request and never holds a database lock across network I/O.",

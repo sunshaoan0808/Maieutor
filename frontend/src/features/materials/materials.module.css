@@ -103,21 +103,27 @@
 }
 .bulkEntry button:hover { background: var(--mx-hover); color: var(--mx-text); }
 .bulkBar {
-  display: flex; align-items: center; gap: 0.45rem;
-  flex-wrap: wrap; padding: 0.55rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.4rem;
+  padding: 0.55rem 0.85rem;
   border-top: 1px solid var(--mx-border);
   border-bottom: 1px solid var(--mx-border);
   background: var(--mx-surface);
 }
-.bulkBar > button:not([class]) {
-  border: 0; background: transparent; color: var(--mx-ink);
-  font-size: 0.73rem; cursor: pointer; padding: 0.2rem;
+.bulkRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
 }
 .bulkBar button:disabled { opacity: 0.45; cursor: not-allowed; }
 .bulkCount {
   display: inline-flex; align-items: center; gap: 0.35rem;
   font-size: 0.76rem; color: var(--mx-text-2);
   white-space: nowrap;
+  margin-right: 0.15rem;
 }
 .bulkItem { display: flex; align-items: center; min-width: 0; }
 .bulkItem > .book { flex: 1; min-width: 0; }
@@ -204,6 +210,10 @@
   --spine-bg: oklch(0.94 0.035 85);
   --spine-ink: oklch(0.45 0.09 70);
 }
+.spine[data-kind='image'] {
+  --spine-bg: oklch(0.93 0.035 165);
+  --spine-ink: oklch(0.42 0.09 165);
+}
 .spine[data-kind='txt'],
 .spine[data-kind='other'] {
   --spine-bg: oklch(0.93 0.008 262);
@@ -224,6 +234,10 @@
 :global([data-mx-theme='dark']) .spine[data-kind='md'] {
   --spine-bg: oklch(0.34 0.05 80);
   --spine-ink: oklch(0.87 0.07 85);
+}
+:global([data-mx-theme='dark']) .spine[data-kind='image'] {
+  --spine-bg: oklch(0.32 0.05 165);
+  --spine-ink: oklch(0.86 0.07 165);
 }
 
 .bookText {
@@ -588,6 +602,25 @@
   flex: none;
   color: var(--mx-success);
 }
+.uploadCancelledIcon {
+  flex: none;
+  color: var(--mx-warning);
+}
+.uploadProgressCancel {
+  border: 1px solid var(--mx-border);
+  padding: 0.12rem 0.45rem;
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text-2);
+  font-size: 0.72rem;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.uploadProgressCancel:hover {
+  background: var(--mx-hover);
+  color: var(--mx-danger);
+  border-color: color-mix(in srgb, var(--mx-danger) 40%, var(--mx-border));
+}
 .uploadProgressClose {
   border: 0;
   padding: 0.15rem;
@@ -623,6 +656,39 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.uploadSkippedList {
+  margin: 0.1rem 0 0;
+  padding: 0.35rem 0 0;
+  list-style: none;
+  border-top: 1px solid var(--mx-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.uploadSkippedRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.7rem;
+  line-height: 1.35;
+}
+.uploadSkippedName {
+  min-width: 0;
+  color: var(--mx-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uploadSkippedReason {
+  flex: none;
+  color: var(--mx-text-3);
+  white-space: nowrap;
+}
+.uploadSkippedMore {
+  font-size: 0.68rem;
+  color: var(--mx-text-3);
 }
 .uploadFailedList {
   margin: 0.15rem 0 0;
@@ -808,6 +874,23 @@
   border-radius: var(--mx-r-control);
   overflow: hidden;
 }
+.imageOriginalWrap {
+  display: flex;
+  justify-content: center;
+  padding: 1rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+}
+.imageOriginal {
+  display: block;
+  max-width: 100%;
+  max-height: 75vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--mx-r-xs);
+}
 
 .head {
   margin-bottom: 1.75rem;
@@ -895,6 +978,13 @@
 .status[data-tone='success'] .statusIcon {
   color: var(--mx-success);
 }
+.statusMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
 .statusText {
   flex: 1;
   min-width: 0;
@@ -904,6 +994,46 @@
   display: block;
   color: var(--mx-text);
   font-weight: 620;
+}
+.indexProgressTrack {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mx-hairline);
+  overflow: hidden;
+}
+.bookIndexTrack {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 2px;
+  margin-top: 0.3rem;
+  border-radius: 999px;
+  background: var(--mx-hairline);
+  overflow: hidden;
+}
+.indexProgressFill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--mx-ink);
+  transition: width 240ms ease;
+}
+.indexProgressIndeterminate {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  animation: mx-index-slide 1.25s ease-in-out infinite;
+}
+@keyframes mx-index-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
 }
 
 .actions {

@@ -20,16 +20,17 @@ import { getRagHealth } from '../../services/ragApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { toast } from '../../ui'
 import { qk } from '../../app/queryClient'
-import { checkArchiveUpload, checkUpload, displayTitle, isArchiveFile } from './materialModel'
-import { buildMaterialTitle, formatUploadTitle, isIgnoredPath, parseMaterialPath, type CollectedUploadFile } from './folderDrop'
+import { checkArchiveUpload, checkUpload, displayTitle, isArchiveFile, isImageFile, MAX_IMAGE_UPLOAD_MB, MAX_UPLOAD_MB } from './materialModel'
+import { buildMaterialTitle, formatUploadTitle, isIgnoredPath, MAX_DROPPED_FILES, parseMaterialPath, type CollectedUploadFile } from './folderDrop'
 import {
   useMaterialUploadStore,
   type FailedUploadItem,
+  type SkippedUploadItem,
   type UploadBatchProgress,
   type UploadJob,
 } from './materialUploadStore'
 
-export type { FailedUploadItem, UploadBatchProgress, UploadJob }
+export type { FailedUploadItem, SkippedUploadItem, UploadBatchProgress, UploadJob }
 
 /*
  * Server state for the materials library. The list is the whole shelf
@@ -131,7 +132,130 @@ export function useContentSearch(query: string, enabled: boolean) {
   })
 }
 
-export function useMaterialsLibrary() {
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  )
+}
+
+function isSystemJunkPath(pathOrName: string): boolean {
+  const parts = pathOrName.replace(/\\/g, '/').split('/').filter(Boolean)
+  return parts.some(p => p === '__MACOSX' || p === '.DS_Store' || p.startsWith('._'))
+}
+
+function shortSkipReason(file: Pick<File, 'name' | 'size'>): string {
+  if (file.size === 0) return '空文件'
+  const maxMb = isImageFile(file) ? MAX_IMAGE_UPLOAD_MB : MAX_UPLOAD_MB
+  if (file.size > maxMb * 1024 * 1024) return `超过 ${maxMb} MB 大小限制`
+  const lower = file.name.toLowerCase()
+  const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.')) : ''
+  if (ext === '.doc') return '旧版 .doc 请另存为 .docx'
+  if (ext) return `暂不支持 ${ext} 格式`
+  return '无扩展名或暂不支持该格式'
+}
+
+const ASSET_SUBDIR_NAMES = new Set([
+  'assets',
+  'asset',
+  'images',
+  'image',
+  'img',
+  'imgs',
+  'media',
+  'figures',
+  'figure',
+  'figs',
+  'fig',
+  'attachments',
+  'attachment',
+  'pics',
+  'pic',
+  'static',
+])
+
+const MD_IMG_REF_RE = /!\[[^\]]*\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))(?:\s+["'][^"']*["'])?\s*\)/g
+const WIKI_IMG_REF_RE = /!\[\[([^\]|\r\n]+)(?:\|[^\]\r\n]*)?\]\]/g
+const HTML_IMG_REF_RE = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi
+
+function normalizeRefPath(raw: string): string {
+  const withoutQuery = raw.trim().split(/[?#]/)[0].replace(/\\/g, '/')
+  let decoded = withoutQuery
+  try {
+    decoded = decodeURIComponent(withoutQuery)
+  } catch {
+    // Keep raw path when partially/invalidly percent-encoded.
+  }
+  const parts: string[] = []
+  for (const seg of decoded.split('/')) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') {
+      if (parts.length > 0) parts.pop()
+      continue
+    }
+    parts.push(seg)
+  }
+  return parts.join('/').toLowerCase()
+}
+
+export interface DocImageRefs {
+  paths: Set<string>
+  basenames: Set<string>
+}
+
+export function extractReferencedImageTargets(content: string): DocImageRefs {
+  const paths = new Set<string>()
+  const basenames = new Set<string>()
+  if (!content) return { paths, basenames }
+
+  const register = (raw: string | undefined) => {
+    if (!raw) return
+    const trimmed = raw.trim()
+    if (!trimmed || /^(https?:|data:|blob:|\/api\/)/i.test(trimmed)) return
+    const norm = normalizeRefPath(trimmed)
+    if (!norm) return
+    paths.add(norm)
+    const slash = norm.lastIndexOf('/')
+    basenames.add(slash >= 0 ? norm.slice(slash + 1) : norm)
+  }
+
+  for (const m of content.matchAll(MD_IMG_REF_RE)) {
+    register(m[1] || m[2])
+  }
+  for (const m of content.matchAll(WIKI_IMG_REF_RE)) {
+    register(m[1])
+  }
+  for (const m of content.matchAll(HTML_IMG_REF_RE)) {
+    register(m[1] || m[2] || m[3])
+  }
+  return { paths, basenames }
+}
+
+function isImageReferencedByDoc(docDir: string, refs: DocImageRefs, imgRel: string, imgName: string): boolean {
+  if (refs.paths.size === 0 && refs.basenames.size === 0) return false
+  const normImgRel = normalizeRefPath(imgRel)
+  const normName = normalizeRefPath(imgName)
+  const relFromDoc = docDir && imgRel.startsWith(`${docDir}/`) ? normalizeRefPath(imgRel.slice(docDir.length + 1)) : normImgRel
+  if (refs.paths.has(relFromDoc) || refs.paths.has(normImgRel)) return true
+  for (const refPath of refs.paths) {
+    if (normImgRel.endsWith(`/${refPath}`) || relFromDoc.endsWith(`/${refPath}`)) return true
+  }
+  return refs.basenames.has(normName)
+}
+
+function isLikelyCompanionAssetDir(imgDir: string, docDir: string): boolean {
+  if (!imgDir) return false
+  const normImgDir = imgDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  const normDocDir = docDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  const parts = normImgDir.split('/').filter(Boolean)
+  const lastSeg = (parts[parts.length - 1] ?? '').toLowerCase()
+  if (!ASSET_SUBDIR_NAMES.has(lastSeg)) return false
+  const parentOfAsset = parts.slice(0, -1).join('/')
+  return parentOfAsset === normDocDir
+}
+
+export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } = {}) {
+  const subscribeUploadBatch = options.subscribeUploadBatch !== false
   const qc = useQueryClient()
   const pollStateRef = useRef<IndexingPollState>(createIndexingPollState())
   const list = useQuery({
@@ -144,9 +268,11 @@ export function useMaterialsLibrary() {
   const projects = useQuery({ queryKey: qk.projects, queryFn: listProjects, staleTime: 60_000 })
   const rag = useQuery({ queryKey: ['rag', 'health'], queryFn: getRagHealth, staleTime: 60_000, retry: false })
   const uploads = useMaterialUploadStore(state => state.uploads)
-  const uploadBatch = useMaterialUploadStore(state => state.uploadBatch)
+  const uploadBatch = useMaterialUploadStore(state => (subscribeUploadBatch ? state.uploadBatch : null))
   const dismissUpload = useMaterialUploadStore(state => state.dismissUpload)
   const dismissUploadBatch = useMaterialUploadStore(state => state.dismissUploadBatch)
+  const cancelUploadBatch = useMaterialUploadStore(state => state.cancelActiveBatch)
+  const cancelUpload = useMaterialUploadStore(state => state.cancelUpload)
 
   const refresh = useCallback(async () => {
     resetIndexingPoll(pollStateRef.current)
@@ -160,34 +286,90 @@ export function useMaterialsLibrary() {
     [qc],
   )
 
+  const seedLandedMaterial = useCallback(
+    (item: MaterialItem) => {
+      if (item.content != null) {
+        qc.setQueryData<MaterialItem>(detailKey(item.id), prev => (prev ? { ...prev, ...item } : item))
+      }
+      qc.setQueryData<MaterialItem[]>(qk.materials, prev => {
+        const current = prev ?? []
+        const exists = current.some(m => m.id === item.id)
+        const summary: MaterialItem = {
+          ...item,
+          content: item.content != null ? item.content.slice(0, 200) : item.content,
+        }
+        if (exists) {
+          return current.map(m => (m.id === item.id ? { ...m, ...summary } : m))
+        }
+        return [summary, ...current].slice(0, MATERIAL_LIMIT)
+      })
+    },
+    [qc],
+  )
+
   /** Upload files, folder entries, or .zip archives; returns the ids of landed materials. */
   const upload = useCallback(
-    async (input: Array<File | CollectedUploadFile>, syncToRag = true, baseFolder = ''): Promise<number[]> => {
+    async (
+      input: Array<File | CollectedUploadFile>,
+      syncToRag = true,
+      baseFolder = '',
+      options: { truncatedCount?: number } = {},
+    ): Promise<number[]> => {
       const store = useMaterialUploadStore.getState()
-      const entries: CollectedUploadFile[] = input
-        .map(item => ('file' in item ? item : { file: item, relativePath: (item as File & { webkitRelativePath?: string }).webkitRelativePath || item.name }))
-        .filter(item => !isIgnoredPath(item.relativePath || item.file.name))
+      const rawEntries: CollectedUploadFile[] = input.map(item =>
+        'file' in item ? item : { file: item, relativePath: (item as File & { webkitRelativePath?: string }).webkitRelativePath || item.name },
+      )
+
+      const entries: CollectedUploadFile[] = []
+      const skippedItems: SkippedUploadItem[] = []
+      if (options.truncatedCount && options.truncatedCount > 0) {
+        skippedItems.push({
+          name: `超出单次拖拽上限 (${MAX_DROPPED_FILES})`,
+          reason: `另有 ${options.truncatedCount} 个文件未导入，请分批拖入`,
+        })
+      }
+      for (const item of rawEntries) {
+        const rel = item.relativePath || item.file.name
+        if (isIgnoredPath(rel)) {
+          if (!isSystemJunkPath(rel)) {
+            skippedItems.push({ name: item.file.name || rel, reason: '隐藏文件已自动跳过' })
+          }
+          continue
+        }
+        entries.push(item)
+      }
 
       const archives: CollectedUploadFile[] = []
       const accepted: CollectedUploadFile[] = []
       const companionImages: CollectedUploadFile[] = []
-      const rejectedReasons: string[] = []
-      const IMAGE_ASSET_RE = /\.(png|jpe?g|gif|webp|svg)$/i
+      const DOC_WITH_ASSETS_RE = /\.(md|markdown|html|htm)$/i
+      const hasDocWithAssetsInBatch = entries.some(entry => DOC_WITH_ASSETS_RE.test(entry.file.name))
 
       for (const entry of entries) {
         if (isArchiveFile(entry.file)) {
           const check = checkArchiveUpload(entry.file)
           if (check.ok) archives.push(entry)
-          else if (check.reason) rejectedReasons.push(check.reason)
+          else skippedItems.push({ name: entry.file.name, reason: shortSkipReason(entry.file) })
           continue
         }
-        if (IMAGE_ASSET_RE.test(entry.file.name) && entry.file.size > 0 && entry.file.size <= 15 * 1024 * 1024) {
-          companionImages.push(entry)
+        if (isImageFile(entry.file)) {
+          const check = checkUpload(entry.file)
+          if (!check.ok) {
+            skippedItems.push({ name: entry.file.name, reason: shortSkipReason(entry.file) })
+            continue
+          }
+          // Pair images with Markdown/HTML docs when uploaded together; otherwise upload
+          // them directly as image materials so standalone images & later MD links work.
+          if (hasDocWithAssetsInBatch) {
+            companionImages.push(entry)
+          } else {
+            accepted.push(entry)
+          }
           continue
         }
         const check = checkUpload(entry.file)
         if (check.ok) accepted.push(entry)
-        else if (check.reason) rejectedReasons.push(check.reason)
+        else skippedItems.push({ name: entry.file.name, reason: shortSkipReason(entry.file) })
       }
 
       const allQueue = [
@@ -196,36 +378,45 @@ export function useMaterialsLibrary() {
       ]
 
       if (allQueue.length === 0) {
-        if (rejectedReasons.length > 0) {
+        if (skippedItems.length > 0) {
           useMaterialUploadStore.getState().setUploadBatch({
             active: false,
-            total: rejectedReasons.length,
-            done: rejectedReasons.length,
+            total: skippedItems.length,
+            done: skippedItems.length,
             created: 0,
             duplicates: 0,
-            skipped: rejectedReasons.length,
+            skipped: skippedItems.length,
             failed: 0,
-            currentName: '仅支持文本、代码、PDF、Word、PPT、EPUB 或 ZIP 资料（图片等二进制文件已自动跳过）',
+            currentName: '仅支持文本、代码、PDF、Word、PPT、EPUB、图片或 ZIP 资料',
             failedItems: [],
+            skippedItems: skippedItems.slice(0, 50),
+            phase: 'done',
+            finishedAt: Date.now(),
           })
         }
         return []
       }
 
-      const useProgressDock = allQueue.length > 1 || archives.length > 0 || rejectedReasons.length > 0
+      const useProgressDock = allQueue.length > 1 || archives.length > 0 || skippedItems.length > 0 || companionImages.length > 0
+      const batchRun = useProgressDock ? store.beginBatchRun() : null
+      const singleController = !useProgressDock ? new AbortController() : null
+      const signal = batchRun ? batchRun.controller.signal : singleController!.signal
+
       if (!useProgressDock) {
-        useMaterialUploadStore.getState().addUploads(
-          allQueue.map(q => ({
-            id: q.id,
-            name: q.name,
+        const single = allQueue[0]
+        useMaterialUploadStore.getState().registerUploadController(single.id, singleController!)
+        useMaterialUploadStore.getState().addUploads([
+          {
+            id: single.id,
+            name: single.name,
             state: 'uploading' as const,
-            kind: q.kind,
-            file: q.entry.file,
-            relativePath: q.entry.relativePath,
+            kind: single.kind,
+            file: single.entry.file,
+            relativePath: single.entry.relativePath,
             baseFolder,
             syncToRag,
-          })),
-        )
+          },
+        ])
       } else {
         useMaterialUploadStore.getState().setUploadBatch({
           active: true,
@@ -233,27 +424,46 @@ export function useMaterialsLibrary() {
           done: 0,
           created: 0,
           duplicates: 0,
-          skipped: rejectedReasons.length,
+          skipped: skippedItems.length,
           failed: 0,
           currentName: allQueue[0]?.name ?? '',
           failedItems: [],
+          skippedItems: skippedItems.slice(0, 50),
+          cancelled: false,
+          phase: 'uploading',
+          finishedAt: null,
         })
       }
 
       const landed: number[] = []
-      const landedDocs: Array<{ id: number; dir: string }> = []
+      const landedDocs: Array<{ id: number; dir: string; content: string; refs: DocImageRefs }> = []
       const failedItems: FailedUploadItem[] = []
+      let batchTotal = allQueue.length
       let batchCreated = 0
       let batchDuplicates = 0
-      let batchSkipped = rejectedReasons.length
+      let batchSkipped = skippedItems.length
       let batchFailed = 0
       let batchDone = 0
+      let lastSyncAt = 0
+      let syncTimer: ReturnType<typeof setTimeout> | null = null
+      let pendingSync: {
+        active: boolean
+        currentName: string
+        phase: 'uploading' | 'assets' | 'done' | 'cancelled'
+        cancelled?: boolean
+      } | null = null
 
-      const syncBatch = (active: boolean, currentName: string) => {
-        if (!useProgressDock) return
+      const pushBatchState = (
+        active: boolean,
+        currentName: string,
+        phase: 'uploading' | 'assets' | 'done' | 'cancelled' = active ? 'uploading' : 'done',
+        cancelled = false,
+      ) => {
+        if (!useProgressDock || !batchRun) return
+        if (!useMaterialUploadStore.getState().isBatchRunCurrent(batchRun.runId)) return
         useMaterialUploadStore.getState().setUploadBatch({
           active,
-          total: allQueue.length,
+          total: batchTotal,
           done: batchDone,
           created: batchCreated,
           duplicates: batchDuplicates,
@@ -261,20 +471,75 @@ export function useMaterialsLibrary() {
           failed: batchFailed,
           currentName,
           failedItems: failedItems.slice(),
+          skippedItems: skippedItems.slice(0, 50),
+          cancelled,
+          phase,
+          finishedAt: active ? null : Date.now(),
         })
+      }
+
+      const syncBatch = (
+        active: boolean,
+        currentName: string,
+        optionsSync: { force?: boolean; phase?: 'uploading' | 'assets' | 'done' | 'cancelled'; cancelled?: boolean } = {},
+      ) => {
+        if (!useProgressDock || !batchRun) return
+        const phase = optionsSync.phase ?? (active ? 'uploading' : optionsSync.cancelled ? 'cancelled' : 'done')
+        const cancelled = Boolean(optionsSync.cancelled)
+        if (!active || optionsSync.force) {
+          if (syncTimer !== null) {
+            clearTimeout(syncTimer)
+            syncTimer = null
+          }
+          pendingSync = null
+          lastSyncAt = Date.now()
+          pushBatchState(active, currentName, phase, cancelled)
+          return
+        }
+        const now = Date.now()
+        if (now - lastSyncAt >= 100) {
+          if (syncTimer !== null) {
+            clearTimeout(syncTimer)
+            syncTimer = null
+          }
+          pendingSync = null
+          lastSyncAt = now
+          pushBatchState(active, currentName, phase, cancelled)
+          return
+        }
+        pendingSync = { active, currentName, phase, cancelled }
+        if (syncTimer === null) {
+          syncTimer = setTimeout(() => {
+            syncTimer = null
+            if (!pendingSync) return
+            const next = pendingSync
+            pendingSync = null
+            lastSyncAt = Date.now()
+            pushBatchState(next.active, next.currentName, next.phase, Boolean(next.cancelled))
+          }, 100)
+        }
       }
 
       const runQueue = async (concurrency: number) => {
         let cursor = 0
         const workers = Array.from({ length: Math.min(concurrency, allQueue.length) }, async () => {
-          while (cursor < allQueue.length) {
+          while (cursor < allQueue.length && !signal.aborted) {
             const item = allQueue[cursor++]
             syncBatch(true, item.name)
             try {
               if (item.kind === 'archive') {
-                const res = await uploadMaterialArchive(item.entry.file, { syncToRag })
+                const res = await uploadMaterialArchive(item.entry.file, { syncToRag, baseFolder, signal })
                 useMaterialUploadStore.getState().removeUpload(item.id)
-                for (const m of res.uploaded) landed.push(m.id)
+                for (const m of res.uploaded) {
+                  landed.push(m.id)
+                  seedLandedMaterial(m)
+                }
+                for (const sItem of res.skipped) {
+                  skippedItems.push({ name: sItem.filename, reason: sItem.reason })
+                }
+                for (const fItem of res.failed) {
+                  skippedItems.push({ name: fItem.filename, reason: fItem.reason })
+                }
                 const freshCount = res.uploaded.filter(m => !m.duplicate).length
                 const dupCount = res.uploaded.length - freshCount
                 const skipCount = res.skipped.length + res.failed.length
@@ -283,13 +548,21 @@ export function useMaterialsLibrary() {
                 batchSkipped += skipCount
               } else {
                 const title = formatUploadTitle(item.entry.file, item.entry.relativePath, baseFolder)
-                const r = await uploadMaterial(item.entry.file, { title, syncToRag })
+                const itemSyncToRag = isImageFile(item.entry.file) ? false : syncToRag
+                const r = await uploadMaterial(item.entry.file, { title, syncToRag: itemSyncToRag, signal })
                 landed.push(r.id)
+                seedLandedMaterial(r)
                 const rel = (item.entry.relativePath || item.entry.file.name).replace(/\\/g, '/')
                 const slash = rel.lastIndexOf('/')
                 const dir = slash >= 0 ? rel.slice(0, slash) : ''
                 if (/\.(md|markdown|html|htm)$/i.test(item.entry.file.name)) {
-                  landedDocs.push({ id: r.id, dir })
+                  const docContent = r.content ?? ''
+                  landedDocs.push({
+                    id: r.id,
+                    dir,
+                    content: docContent,
+                    refs: extractReferencedImageTargets(docContent),
+                  })
                 }
                 useMaterialUploadStore.getState().removeUpload(item.id)
                 if (useProgressDock) {
@@ -303,8 +576,15 @@ export function useMaterialsLibrary() {
                   toast.success('已加入资料库', { description: displayTitle(r.title) })
                 }
               }
+              batchDone += 1
+              syncBatch(true, item.name)
             } catch (error) {
+              if (signal.aborted || isAbortError(error)) {
+                useMaterialUploadStore.getState().removeUpload(item.id)
+                break
+              }
               batchFailed += 1
+              batchDone += 1
               const message = getApiErrorMessage(error, '上传失败，请稍后重试')
               if (!useProgressDock) {
                 useMaterialUploadStore.getState().markUploadFailed(item.id, message)
@@ -319,39 +599,157 @@ export function useMaterialsLibrary() {
                   baseFolder,
                   syncToRag,
                 })
+                syncBatch(true, item.name, { force: true })
               }
-            } finally {
-              batchDone += 1
-              syncBatch(true, item.name)
             }
           }
         })
         await Promise.all(workers)
       }
 
-      await runQueue(4)
-      if (companionImages.length > 0 && landedDocs.length > 0) {
+      // Limit concurrency to 2 to avoid saturating the browser's HTTP/1.1 pool
+      // and SQLite write lock so reading materials stays responsive during upload.
+      await runQueue(2)
+
+      if (!signal.aborted && companionImages.length > 0) {
+        const assetTasks: Array<{ docId: number; file: File; relFromDoc: string; relativePath: string }> = []
+        const standaloneImages: CollectedUploadFile[] = []
+
         for (const img of companionImages) {
           const imgRel = (img.relativePath || img.file.name).replace(/\\/g, '/').replace(/^\/+/, '')
-          const matched = landedDocs.filter(doc => !doc.dir || imgRel.startsWith(`${doc.dir}/`) || imgRel.split('/').length === 1)
-          const targets = matched.length > 0 ? matched : landedDocs.length === 1 ? landedDocs : []
-          for (const doc of targets) {
-            const relFromDoc = doc.dir && imgRel.startsWith(`${doc.dir}/`) ? imgRel.slice(doc.dir.length + 1) : imgRel
-            try {
-              await uploadMaterialAsset(doc.id, img.file, relFromDoc)
-            } catch {
-              // Non-fatal: keep text material usable even if one image fails.
+          const imgSlash = imgRel.lastIndexOf('/')
+          const imgDir = imgSlash >= 0 ? imgRel.slice(0, imgSlash) : ''
+          const imgName = img.file.name
+
+          let targets: typeof landedDocs = []
+          if (landedDocs.length > 0) {
+            // Priority 1: explicit Markdown / Wiki / HTML image reference match.
+            const referenced = landedDocs.filter(doc =>
+              isImageReferencedByDoc(doc.dir, doc.refs, imgRel, imgName),
+            )
+            if (referenced.length > 0) {
+              targets = referenced
+            } else {
+              // Priority 2: image sits inside a dedicated companion asset subfolder
+              // (e.g. `images/`, `assets/`) adjacent to <= 3 landed docs.
+              // Unreferenced standalone images alongside a doc are NOT swallowed.
+              const assetFolderDocs = landedDocs.filter(doc => isLikelyCompanionAssetDir(imgDir, doc.dir))
+              if (assetFolderDocs.length > 0 && assetFolderDocs.length <= 3) {
+                targets = assetFolderDocs
+              }
             }
           }
+
+          if (targets.length === 0) {
+            standaloneImages.push(img)
+            continue
+          }
+
+          for (const doc of targets) {
+            const relFromDoc = doc.dir && imgRel.startsWith(`${doc.dir}/`) ? imgRel.slice(doc.dir.length + 1) : imgRel
+            assetTasks.push({ docId: doc.id, file: img.file, relFromDoc, relativePath: img.relativePath })
+          }
+        }
+
+        const extraWork = assetTasks.length + standaloneImages.length
+        if (extraWork > 0) {
+          batchTotal += extraWork
+          syncBatch(true, `正在处理 ${extraWork} 张图片…`, { force: true, phase: 'assets' })
+        }
+
+        if (assetTasks.length > 0) {
+          let assetCursor = 0
+          let assetDone = 0
+          const assetWorkers = Array.from({ length: Math.min(2, assetTasks.length) }, async () => {
+            while (assetCursor < assetTasks.length && !signal.aborted) {
+              const task = assetTasks[assetCursor++]
+              syncBatch(true, `正在关联配图 (${assetDone + 1} / ${assetTasks.length})：${task.file.name}`, {
+                phase: 'assets',
+              })
+              try {
+                await uploadMaterialAsset(task.docId, task.file, task.relFromDoc, { signal })
+              } catch (error) {
+                if (signal.aborted || isAbortError(error)) break
+                batchFailed += 1
+                failedItems.push({
+                  id: store.allocId(),
+                  name: `配图：${task.relFromDoc}`,
+                  error: getApiErrorMessage(error, '配图关联失败，请重试'),
+                  kind: 'asset',
+                  file: task.file,
+                  relativePath: task.relativePath,
+                  baseFolder,
+                  syncToRag: false,
+                  docId: task.docId,
+                  relFromDoc: task.relFromDoc,
+                })
+                syncBatch(true, `配图失败：${task.file.name}`, { force: true, phase: 'assets' })
+              } finally {
+                assetDone += 1
+                batchDone += 1
+              }
+            }
+          })
+          await Promise.all(assetWorkers)
+        }
+
+        if (standaloneImages.length > 0 && !signal.aborted) {
+          let imgCursor = 0
+          const imgWorkers = Array.from({ length: Math.min(2, standaloneImages.length) }, async () => {
+            while (imgCursor < standaloneImages.length && !signal.aborted) {
+              const img = standaloneImages[imgCursor++]
+              const title = formatUploadTitle(img.file, img.relativePath, baseFolder)
+              syncBatch(true, `正在上传图片：${title}`, { phase: 'assets' })
+              try {
+                const r = await uploadMaterial(img.file, { title, syncToRag: false, signal })
+                landed.push(r.id)
+                seedLandedMaterial(r)
+                if (r.duplicate) batchDuplicates += 1
+                else batchCreated += 1
+              } catch (error) {
+                if (signal.aborted || isAbortError(error)) break
+                batchFailed += 1
+                failedItems.push({
+                  id: store.allocId(),
+                  name: title,
+                  error: getApiErrorMessage(error, '图片上传失败，请稍后重试'),
+                  kind: 'file',
+                  file: img.file,
+                  relativePath: img.relativePath,
+                  baseFolder,
+                  syncToRag: false,
+                })
+              } finally {
+                batchDone += 1
+                syncBatch(true, title, { phase: 'assets' })
+              }
+            }
+          })
+          await Promise.all(imgWorkers)
         }
       }
-      syncBatch(false, '')
-      resetIndexingPoll(pollStateRef.current)
-      await qc.invalidateQueries({ queryKey: qk.materials })
-      void qc.invalidateQueries({ queryKey: ['rag', 'health'] })
+
+      if (singleController) {
+        useMaterialUploadStore.getState().unregisterUploadController(allQueue[0].id)
+      }
+      if (batchRun) {
+        const wasCancelled = signal.aborted
+        syncBatch(false, wasCancelled ? '已取消剩余上传' : '', {
+          force: true,
+          phase: wasCancelled ? 'cancelled' : 'done',
+          cancelled: wasCancelled,
+        })
+        useMaterialUploadStore.getState().finishBatchRun(batchRun.runId)
+      }
+
+      if (landed.length > 0 || !signal.aborted) {
+        resetIndexingPoll(pollStateRef.current)
+        await qc.invalidateQueries({ queryKey: qk.materials })
+        void qc.invalidateQueries({ queryKey: ['rag', 'health'] })
+      }
       return landed
     },
-    [qc],
+    [qc, seedLandedMaterial],
   )
 
   const retryUpload = useCallback(
@@ -369,6 +767,16 @@ export function useMaterialsLibrary() {
       const batchItem = state.uploadBatch?.failedItems.find(item => item.id === id)
       if (batchItem) {
         state.removeBatchFailedItem(id)
+        if (batchItem.kind === 'asset' && batchItem.docId != null && batchItem.relFromDoc) {
+          try {
+            await uploadMaterialAsset(batchItem.docId, batchItem.file, batchItem.relFromDoc)
+            toast.success('配图已重新关联', { description: batchItem.file.name })
+            await qc.invalidateQueries({ queryKey: detailKey(batchItem.docId) })
+          } catch (error) {
+            toast.error(getApiErrorMessage(error, '配图重试失败'))
+          }
+          return []
+        }
         return upload(
           [{ file: batchItem.file, relativePath: batchItem.relativePath || batchItem.file.name }],
           batchItem.syncToRag,
@@ -377,7 +785,7 @@ export function useMaterialsLibrary() {
       }
       return []
     },
-    [upload],
+    [qc, upload],
   )
 
   const retryFailedBatch = useCallback(async (): Promise<number[]> => {
@@ -385,9 +793,25 @@ export function useMaterialsLibrary() {
     if (!batch || batch.active || batch.failedItems.length === 0) return []
     const items = batch.failedItems.slice()
     useMaterialUploadStore.getState().dismissUploadBatch()
-    const first = items[0]
+    const assetItems = items.filter(item => item.kind === 'asset' && item.docId != null && item.relFromDoc)
+    const fileItems = items.filter(item => item.kind !== 'asset')
+
+    let assetFailed = 0
+    for (const item of assetItems) {
+      try {
+        await uploadMaterialAsset(item.docId!, item.file, item.relFromDoc!)
+      } catch {
+        assetFailed += 1
+      }
+    }
+    if (assetItems.length > 0) {
+      if (assetFailed > 0) toast.warning(`配图重试完成，仍有 ${assetFailed} 张失败`)
+      else toast.success(`已重新关联 ${assetItems.length} 张配图`)
+    }
+    if (fileItems.length === 0) return []
+    const first = fileItems[0]
     return upload(
-      items.map(item => ({ file: item.file, relativePath: item.relativePath || item.file.name })),
+      fileItems.map(item => ({ file: item.file, relativePath: item.relativePath || item.file.name })),
       first.syncToRag,
       first.baseFolder,
     )
@@ -533,6 +957,8 @@ export function useMaterialsLibrary() {
     uploads,
     uploadBatch,
     dismissUploadBatch,
+    cancelUploadBatch,
+    cancelUpload,
     upload,
     retryUpload,
     retryFailedBatch,

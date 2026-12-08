@@ -110,7 +110,7 @@ async def get_agent_kernel_daily_budget(
     estimated_token_limit: int,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Aggregate shared daily model calls from Kernel and proactive judgements.
+    """Aggregate shared daily model calls from Kernel, judgements and briefs.
 
     A proactive reservation is counted immediately (including failure), so a
     concurrent Kernel start cannot grant a second budget against the same user.
@@ -130,7 +130,8 @@ async def get_agent_kernel_daily_budget(
             ((AgentJob.agent == "kernel") & (AgentJob.scenario == "agent_kernel_v1") &
              AgentJob.status.in_(("completed", "failed", "cancelled"))) |
             ((AgentJob.agent == "proactive_ai") & (AgentJob.scenario == "coach_proactive_judgement_v1") &
-             AgentJob.status.in_(("running", "completed", "failed"))),
+             AgentJob.status.in_(("running", "completed", "failed"))) |
+            ((AgentJob.agent == "study_brief_gen") & AgentJob.status.in_(("running", "completed", "failed"))),
             consumed_at >= day_start,
             consumed_at < day_end,
         )

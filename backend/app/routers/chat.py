@@ -9,9 +9,9 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, or_
 from pydantic import BaseModel, Field, PrivateAttr
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Literal
 
 from app.services.chat_skill_service import resolve_chat_skill_for_user, selected_skill_system_appendix
 from app.services.chat_progress import chat_request_hash, save_chat_progress
@@ -34,6 +34,7 @@ from app.database import get_db
 from app.i18n import language_instruction, request_locale, user_locale
 from app.ai.factory import AIProviderFactory
 from app.services.retrieval_router import RetrievalRouter
+from app.services.material_image_service import list_material_images, rewrite_material_image_links
 from app.models.material import Material
 from app.models.chat import (
     ChatConversation,
@@ -61,6 +62,11 @@ from app.config import settings
 from app.auth import get_current_user
 from app.models.user import User
 from app.utils.ai_errors import classify_ai_failure
+from app.services.model_availability_service import (
+    clear_unavailable_model_isolated,
+    record_model_unavailable_isolated,
+    should_mark_model_unavailable,
+)
 from app.utils.error_safety import safe_exception_summary
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import utc_now_db
@@ -68,10 +74,11 @@ from app.utils.utc import utc_now_db
 logger = logging.getLogger(__name__)
 
 _SQLITE_LOCK_RETRY_DELAYS = SQLITE_LOCK_RETRY_DELAYS
-# Streaming checkpoints: smooth token delivery (~120 ms / 128 chars) while
-# keeping durable checkpoints bounded under load.
-_PROGRESS_FLUSH_INTERVAL_SECONDS = 0.12
+# Commit before delivery, with a short latency window. Keep the checkpoint
+# size for burst coalescing; SSE frame size is independent of DB write size.
+_PROGRESS_FLUSH_INTERVAL_SECONDS = 0.035
 _PROGRESS_FLUSH_MAX_CHARS = 128
+_SSE_TEXT_MAX_CHARS = 32
 WEB_SEARCH_MODE_AUTO = "auto"
 WEB_SEARCH_MODE_PROVIDER_HOSTED = "provider_hosted"
 WEB_SEARCH_MODE_APP_SEARCH = "app_search"
@@ -265,8 +272,10 @@ async def _load_materials(ids: List[int], db: AsyncSession, user_id: int) -> Lis
     out = []
     for mid in ids:
         m = mat_map.get(mid)
-        if m and m.content:
-            out.append({"id": m.id, "title": m.title, "content": m.content})
+        if m and (m.content or m.content_status == "image" or
+                  (m.file_type or "").lower() in {"png", "jpg", "jpeg", "gif", "webp", "svg"}):
+            out.append({"id": m.id, "title": m.title, "content": m.content or "",
+                        "file_type": m.file_type, "content_status": m.content_status})
     return out
 
 
@@ -325,13 +334,21 @@ async def _build_system_prompt_with_rag(
             remaining -= len(excerpt)
             record_pages(mat["id"], excerpt)
             builder.add(f"material:{mat['id']}", "material", {"title": mat["title"],
-                "text": excerpt, "truncated": len(excerpt) < len(mat["content"]),
+                "text": rewrite_material_image_links(int(mat["id"]), excerpt),
+                "truncated": len(excerpt) < len(mat["content"]),
                 "retrieval_mode": "fallback_excerpt"}, priority=85, truncatable=True)
 
     # 小资料：全文注入，但明确标记为不可信资料上下文，防止资料内 prompt injection 越权。
     for i, mat in enumerate(small_materials):
         record_pages(mat["id"], mat["content"])
-        builder.add(f"material:{mat['id']}", "material", {"title": mat["title"], "text": mat["content"]},
+        text = rewrite_material_image_links(int(mat["id"]), mat["content"])
+        if not text and (mat.get("content_status") == "image" or
+                         (mat.get("file_type") or "").lower() in {"png", "jpg", "jpeg", "gif", "webp", "svg"}):
+            text = (f"资料标题：{mat['title']}\n类型：图片资料\n"
+                    f"原图链接：/api/materials/{mat['id']}/file\n"
+                    f"提示：可调用 inspect_material_image(material_id={mat['id']}) 查看图片内容，"
+                    "或直接用 Markdown 引用该链接讲解。")
+        builder.add(f"material:{mat['id']}", "material", {"title": mat["title"], "text": text},
             priority=85, truncatable=True)
 
     # 大资料：RAG 检索
@@ -350,7 +367,11 @@ async def _build_system_prompt_with_rag(
             chunks = [hit.to_material_chunk() for hit in material_hits]
             if chunks:
                 for index, chunk in enumerate(chunks):
+                    chunk = dict(chunk)
                     record_pages(chunk.get("material_id"), chunk.get("text"))
+                    if chunk.get("material_id") is not None:
+                        chunk["text"] = rewrite_material_image_links(
+                            int(chunk["material_id"]), chunk.get("text") or "")
                     source = chunk.get("chunk_id") or f"material:{chunk.get('material_id')}#chunk:{chunk.get('chunk_index', index)}"
                     builder.add(source, "material", chunk, version=chunk.get("source_version"), priority=85)
             else:
@@ -364,11 +385,41 @@ async def _build_system_prompt_with_rag(
         # RAG 未启用，回退
         add_fallback()
 
+    # A small bounded inventory also exposes PDF figures and companion images
+    # outside the retrieved excerpt. Discovery verifies files and ownership.
+    image_budget = 12
+    visible_material_text = "\n".join(
+        str(item.content.get("text", "")) for item in builder.items
+        if item.kind == "material" and isinstance(item.content, dict))
+    for mat in materials_data:
+        if image_budget <= 0:
+            break
+        if not mat["content"]:
+            continue
+        try:
+            images = (await list_material_images(
+                db, user_id=user_id, material_id=int(mat["id"]), include_dimensions=False))[:6]
+        except Exception as exc:
+            logger.debug("Optional material image inventory unavailable: %s", safe_exception_summary(exc))
+            continue
+        images = [item for item in images if item["url"] not in visible_material_text][:image_budget]
+        if images:
+            inventory = "可用原图清单：\n" + "\n".join(
+                f"- {item.get('alt') or item.get('filename') or '配图'} -> {item['url']} "
+                f"(material_id={mat['id']}, asset_path={item['asset_path']})"
+                for item in images)
+            builder.add(f"material:{mat['id']}:images", "material",
+                        {"title": mat["title"], "text": inventory}, priority=85, truncatable=True)
+            image_budget -= len(images)
+
     page_hint = ""
     if material_pages and any(material_pages.values()):
         page_hint = "\n资料片段中若包含 [第 N 页] 页码标记，引用具体内容时可用 [P.N] 标注出处页码，方便用户核对原文。"
 
-    return BASE_SYSTEM_PROMPT + page_hint + ("\n" + builder.build().render() if context_builder is None else "")
+    from app.services.material_image_prompt import MATERIAL_IMAGE_REFERENCE_RULE
+
+    return (BASE_SYSTEM_PROMPT + page_hint + "\n" + MATERIAL_IMAGE_REFERENCE_RULE
+            + ("\n" + builder.build().render() if context_builder is None else ""))
 
 
 async def _get_material_briefs(ids: List[int], db: AsyncSession, user_id: int) -> List[dict]:
@@ -617,7 +668,8 @@ async def _get_recent_material_ids(
     """获取最近上传的资料 ID（仅含有内容的资料）。"""
     query = (
         select(Material.id)
-        .where(Material.content.is_not(None), Material.user_id == user_id)
+        .where(or_(Material.content.is_not(None), Material.content_status == "image"),
+               Material.user_id == user_id)
     )
     if project_id is not None:
         query = query.join(
@@ -654,6 +706,7 @@ class ChatRequest(BaseModel):
     provider_name: Optional[str] = None
     model: Optional[str] = None
     web_search_enabled: Optional[bool] = None
+    reasoning_effort: Optional[Literal["low", "medium", "high", "xhigh", "max"]] = None
     web_search_mode: str = WEB_SEARCH_MODE_AUTO
     web_search_provider_name: Optional[str] = None
     steer_redirect: bool = False
@@ -753,7 +806,13 @@ async def _enrich_streamed_chat_turn(
     )
 
 
-def _chat_provider_error(exc: Exception, *, creating: bool = False) -> HTTPException:
+def _chat_provider_error(
+    exc: Exception,
+    *,
+    creating: bool = False,
+    provider_name: Optional[str] = None,
+    model: Optional[str] = None,
+) -> HTTPException:
     failure = classify_ai_failure(exc)
     detail = failure.metadata()
     if creating and failure.configuration:
@@ -761,6 +820,10 @@ def _chat_provider_error(exc: Exception, *, creating: bool = False) -> HTTPExcep
         status_code = 400
     else:
         status_code = 500
+    if provider_name:
+        detail["provider_name"] = provider_name
+    if model:
+        detail["model"] = model
     prefix = "无法创建 AI 提供商" if creating else "AI 回复失败"
     detail["message"] = f"{prefix}：{failure.message}"
     return HTTPException(status_code=status_code, detail=detail)
@@ -868,13 +931,14 @@ def _lower_chat_context_from_error(provider, messages: list[dict], system_prompt
 
 
 async def _stream_chat_with_context_retry(stream_method, provider, messages,
-                                          system_prompt, temperature):
+                                          system_prompt, temperature, reasoning_effort=None):
     current = messages
     for attempt in range(2):
         emitted = False
         try:
             async for part in stream_method(messages=current, system_prompt=system_prompt,
-                                            temperature=temperature):
+                                            temperature=temperature,
+                                            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                 emitted = True
                 yield part
             return
@@ -1072,6 +1136,7 @@ async def chat_send(
         messages.append({"role": "user", "content": body.message})
 
     # 获取当前激活的 AI 提供商
+    selected_provider_names: list[str] = []
     try:
         provider = await AIProviderFactory.create_provider(
             provider_name=body.provider_name,
@@ -1079,9 +1144,15 @@ async def chat_send(
             db=db,
             scenario="chat_main",
             user_id=user_id,
+            on_provider_selected=selected_provider_names.append,
         )
     except Exception as e:
-        raise _chat_provider_error(e, creating=True) from None
+        raise _chat_provider_error(
+            e,
+            creating=True,
+            provider_name=(selected_provider_names[0] if selected_provider_names else body.provider_name),
+            model=body.model,
+        ) from None
 
     # Compute *actual* tool declarations before history compaction; the stream
     # must use this exact capability snapshot, not re-decide the policy later.
@@ -1270,6 +1341,7 @@ async def chat_send(
                     records=runtime_records, on_tool_receipt=durable_tool_receipt,
                     on_phase_change=lambda phase: mark_turn_phase(turn_id_str, phase),
                     drain_steers=lambda: drain_turn_steers(turn_id_str),
+                    **({"reasoning_effort": body.reasoning_effort} if body.reasoning_effort is not None else {}),
                 )
             else:
                 auto_stream = getattr(provider, "chat_stream_auto_web_search", None)
@@ -1283,7 +1355,8 @@ async def chat_send(
                 else:
                     stream_method = provider.chat_stream
                 stream = _stream_chat_with_context_retry(
-                    stream_method, provider, messages, system_prompt, 0.7)
+                    stream_method, provider, messages, system_prompt, 0.7,
+                    **({"reasoning_effort": body.reasoning_effort} if body.reasoning_effort is not None else {}))
             await db.rollback()
             async for chunk in pump_durable_chunks(
                 stream,
@@ -1311,8 +1384,14 @@ async def chat_send(
                                 consulted_sources['web'].append(item)
                     yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
                 else:
-                    data = json.dumps({"content": chunk}, ensure_ascii=False)
-                    yield f"data: {data}\n\n"
+                    # The whole chunk is already durable. Smaller frames do not
+                    # require extra transactions or expose uncommitted text.
+                    for offset in range(0, len(chunk), _SSE_TEXT_MAX_CHARS):
+                        data = json.dumps(
+                            {"content": chunk[offset:offset + _SSE_TEXT_MAX_CHARS]},
+                            ensure_ascii=False,
+                        )
+                        yield f"data: {data}\n\n"
 
             # F3: persist a visible completion notice, including reasoning-only truncation.
             if getattr(provider, "last_response_truncated", False):
@@ -1368,17 +1447,36 @@ async def chat_send(
                 return
 
             finished = True
+            resolved_provider = getattr(provider, "provider_name", None) or (
+                selected_provider_names[0] if selected_provider_names else body.provider_name
+            )
+            resolved_model = getattr(provider, "model", None) or body.model
+            await clear_unavailable_model_isolated(user_id, resolved_provider, resolved_model)
             # 保存成功后再发送结束标记，避免前端误判为可恢复成功。
             yield "data: [DONE]\n\n"
         except Exception as e:
             failure = classify_ai_failure(e)
+            resolved_provider = getattr(provider, "provider_name", None) or (
+                selected_provider_names[0] if selected_provider_names else body.provider_name
+            )
+            resolved_model = getattr(provider, "model", None) or body.model
+            if should_mark_model_unavailable(failure.code, explicit_test=False):
+                await record_model_unavailable_isolated(
+                    user_id, resolved_provider, resolved_model, reason=failure.code,
+                )
             logger.warning(
                 "流式 AI 回复失败 conversation_id=%s user_id=%s code=%s status=%s",
                 body.conversation_id, user_id, failure.code, failure.upstream_status,
             )
-            error_data = json.dumps(
-                {"error": f"AI 回复失败：{failure.message}", **failure.metadata()}, ensure_ascii=False,
-            )
+            error_payload = {
+                "error": f"AI 回复失败：{failure.message}",
+                **failure.metadata(),
+            }
+            if resolved_provider:
+                error_payload["provider_name"] = resolved_provider
+            if resolved_model:
+                error_payload["model"] = resolved_model
+            error_data = json.dumps(error_payload, ensure_ascii=False)
             yield f"data: {error_data}\n\n"
             return
         finally:
@@ -1519,6 +1617,7 @@ async def chat_send_sync(
             '近期对话线索', recent, source='recent_conversations')
     messages.append({"role": "user", "content": body.message})
 
+    selected_provider_names: list[str] = []
     try:
         provider = await AIProviderFactory.create_provider(
             provider_name=body.provider_name,
@@ -1526,9 +1625,15 @@ async def chat_send_sync(
             db=db,
             scenario="chat_main",
             user_id=user_id,
+            on_provider_selected=selected_provider_names.append,
         )
     except Exception as e:
-        raise _chat_provider_error(e, creating=True) from None
+        raise _chat_provider_error(
+            e,
+            creating=True,
+            provider_name=(selected_provider_names[0] if selected_provider_names else body.provider_name),
+            model=body.model,
+        ) from None
 
     try:
         from app.services.coach_chat_store import plan_context_budget
@@ -1590,11 +1695,28 @@ async def chat_send_sync(
             seen_ids.add(item["id"])
             merged_detected.append(item)
 
+        resolved_provider = getattr(provider, "provider_name", None) or (
+            selected_provider_names[0] if selected_provider_names else body.provider_name
+        )
+        resolved_model = getattr(provider, "model", None) or body.model
+        if (reply or "").strip():
+            await clear_unavailable_model_isolated(user_id, resolved_provider, resolved_model)
         return ChatResponse(
             reply=reply,
             detected_materials=merged_detected if merged_detected else None,
         )
     except Exception as e:
-        raise _chat_provider_error(e) from None
+        failure = classify_ai_failure(e)
+        resolved_provider = getattr(provider, "provider_name", None) or (
+            selected_provider_names[0] if selected_provider_names else body.provider_name
+        )
+        resolved_model = getattr(provider, "model", None) or body.model
+        if should_mark_model_unavailable(failure.code, explicit_test=False):
+            await record_model_unavailable_isolated(
+                user_id, resolved_provider, resolved_model, reason=failure.code,
+            )
+        raise _chat_provider_error(
+            e, provider_name=resolved_provider, model=resolved_model,
+        ) from None
     finally:
         await close_provider_safely(provider)

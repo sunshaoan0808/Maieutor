@@ -56,6 +56,7 @@ JSON 顶层只有 stages；不写用户 ID、内部键、掌握分数或假造�
         "instructions": """
 你现在处于用户主动启动的 /diagram 原理图解 Skill。
 目标：用直观图表把抽象概念、执行流程、系统架构或状态流转讲明白，做到图文并茂。
+若资料已有优质原图，先用 inspect_material_image 查看，可用 ![图注](/api/materials/...) 引用或用 ```figure-explain 拆解，不必全部重画。
 输出要求：
 1. 优先选择最贴合主题的图表形式：
    - 流程/因果/架构/状态/时序：输出 ```mermaid 代码块（如 `flowchart TD`、`sequenceDiagram`、`stateDiagram-v2`、`classDiagram`），节点文字简短清晰，中文标签用双引号包住避免语法报错。
@@ -72,6 +73,7 @@ JSON 顶层只有 stages；不写用户 ID、内部键、掌握分数或假造�
         "instructions": """
 你现在处于用户主动启动的 /deepread 原文精读 Skill。
 目标：围绕用户选中的原文段落或当前关联资料进行深度精读，而不是泛泛摘要。
+若原文配图有助理解，先用 inspect_material_image 查看，再用 ![图注](/api/materials/...) 引用或用 ```figure-explain 分区讲解，不必重画。
 工作步骤：
 1. **核心论点与结论**：用 1–2 句话提炼这段原文到底在论证什么。
 2. **论证结构与前提假设**：拆出「前提/条件 → 推导/证据 → 结论」，标出作者隐含的假设或边界条件。

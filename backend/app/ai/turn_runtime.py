@@ -7,18 +7,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from copy import deepcopy
 from dataclasses import replace
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
+from pydantic import ValidationError
 
 from app.ai.codecs.base import AssistantTurn, NormalizedEvent, ToolCallAssembler
 from app.ai.protocols import CHAT_COMPLETIONS, MESSAGES, RESPONSES
 from app.services.context_builder import estimate_tokens
 from app.services.coach_chat_store import estimate_wire_messages
-from app.ai.model_profile import compute_budget
+from app.ai.model_profile import compute_budget, images_enabled
 from app.services.tool_registry import COACH_READ_TOOLS, ToolSpec, coach_tool_schema
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.async_cleanup import cancel_and_drain, close_stream
@@ -39,9 +41,75 @@ async def plan_runtime_route(db, *, user_id: int, user_message: str, tool_names:
 
 
 MAX_ROUNDS = 30
+logger = logging.getLogger(__name__)
 TOOL_STAGE_SECONDS = 300
 MAX_CONCURRENT_TOOLS = 4
 MAX_RESULT_CHARS = 8000
+TOOL_VISION_MARKER = '[工具原图视觉分析]'
+TOOL_VISION_RELEASED = '[此前已查看的原图已释放以节省上下文]'
+
+
+def _release_tool_vision(history: list[dict], *, keep_latest: int = 0) -> int:
+    """Release only our injected images, never user uploads or tool-result IDs."""
+    vision_messages = [
+        msg for msg in history if isinstance(msg.get('content'), list)
+        and any(isinstance(block, dict) and block.get('type') == 'text'
+                and str(block.get('text', '')).startswith(TOOL_VISION_MARKER)
+                for block in msg['content'])
+    ]
+    changed = 0
+    for msg in vision_messages[:max(0, len(vision_messages) - keep_latest)]:
+        blocks = []
+        for block in msg['content']:
+            if isinstance(block, dict) and block.get('type') == 'image_url':
+                blocks.append({'type': 'text', 'text': TOOL_VISION_RELEASED})
+                changed += 1
+            else:
+                blocks.append(block)
+        msg['content'] = blocks
+    return changed
+
+
+def _vision_attachments(value: Any) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    attachments = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        data_url = item.get('data_url')
+        if not (isinstance(data_url, str) and data_url.startswith('data:image/')
+                and ';base64,' in data_url):
+            continue
+        att = {'data_url': data_url,
+               'detail': item.get('detail') if item.get('detail') in ('auto', 'high', 'low') else 'auto'}
+        for key in ('label', 'url'):
+            if isinstance(item.get(key), str) and not item[key].startswith('data:'):
+                att[key] = item[key][:500]
+        attachments.append(att)
+        if len(attachments) == 4:
+            break
+    return attachments
+
+
+def _append_tool_vision(history: list[dict], protocol: str, responses: list[dict]) -> None:
+    attachments = [att for response in responses
+                   for att in response.get('vision_attachments', [])][:4]
+    if not attachments:
+        return
+    _release_tool_vision(history)
+    text = (TOOL_VISION_MARKER +
+            ' 以下为工具读取的资料原图，仅供视觉分析；回复引用时请使用标注的标准站内链接，不要输出 base64。\n' +
+            '\n'.join(f'- {att.get("label") or "资料图片"} -> {att.get("url") or "未提供站内链接"}'
+                      for att in attachments))
+    blocks = [{'type': 'text', 'text': text}] + [
+        {'type': 'image_url', 'image_url': {'url': att['data_url'], 'detail': att['detail']}}
+        for att in attachments]
+    if (protocol == MESSAGES and history and history[-1].get('role') == 'user'
+            and isinstance(history[-1].get('content'), list)):
+        history[-1] = {**history[-1], 'content': [*history[-1]['content'], *blocks]}
+    else:
+        history.append({'role': 'user', 'content': blocks})
 
 
 def compact_old_tool_results(history: list[dict], protocol: str,
@@ -63,7 +131,7 @@ def compact_old_tool_results(history: list[dict], protocol: str,
             for block_ix, block in enumerate(msg['content']):
                 if isinstance(block, dict) and block.get('type') == 'tool_result':
                     refs.append((idx, block_ix))
-    changed = 0
+    changed = _release_tool_vision(out, keep_latest=keep_latest)
     for idx, block_ix in refs[:max(0, len(refs) - keep_latest)]:
         field = 'output' if protocol == RESPONSES else 'content'
         target = out[idx] if block_ix is None else out[idx]['content'][block_ix]
@@ -266,6 +334,8 @@ def _digest_result(name: str, value: Any) -> str:
         'search_concepts': '概念', 'get_study_stats': '学习统计',
         'web_search': '网页', 'read_material': '资料内容',
         'fetch_url': '网页正文',
+        'list_material_images': '资料配图',
+        'inspect_material_image': '资料原图',
         'search_persona_quotes': '角色语录库',
         'save_persona_quote': '收藏角色语录',
     }
@@ -274,6 +344,12 @@ def _digest_result(name: str, value: Any) -> str:
         return f'{label}：返回完成'
     if value.get('error'):
         return f'{label}：查询失败'
+    if name == 'inspect_material_image':
+        title = ' '.join(str(value.get('title') or '').split())[:110]
+        return f'已读取原图《{title}》' if title else '已读取原图细节'
+    if name == 'list_material_images':
+        items = value.get('images') or value.get('results') or value.get('items') or []
+        return f'找到 {len(items) if isinstance(items, list) else 0} 张资料图片'
     if name == 'remember':
         return f'记忆：{value.get("status", "待确认")} · {str(value.get("value", ""))[:110]}'
     if name == 'save_persona_quote':
@@ -370,6 +446,7 @@ async def run_turn(
     on_tool_receipt: Callable[[dict], Awaitable[None]] | None = None,
     on_phase_change: Callable[[str], None] | None = None,
     drain_steers: Callable[[], list[str]] | None = None,
+    reasoning_effort: str | None = None,
 ) -> AsyncIterator[str | dict]:
     """Emit text chunks + typed UI events; no tool directly writes user records.
 
@@ -384,7 +461,7 @@ async def run_turn(
     max_rounds = min(MAX_ROUNDS, max(1, int(max_rounds)))
     tool_specs = dict(COACH_READ_TOOLS if enabled_tools is None else enabled_tools)
     history = _wire_messages(codec.protocol, messages, system_prompt)
-    cache: dict[str, tuple[str, str, list[dict]]] = {}
+    cache: dict[str, tuple[str, str, list[dict], list[dict]]] = {}
     inflight: dict[str, asyncio.Task] = {}
     owned_tasks: set[asyncio.Task] = set()
     failures: dict[str, int] = defaultdict(int)
@@ -393,26 +470,35 @@ async def run_turn(
     started = time.monotonic()
     stop_reason: str | None = None
     round_count = 0
+    disabled_call_hits = 0
+    consecutive_error_rounds = 0
     provider.last_response_truncated = False
 
     async def call_tool(call: dict, round_number: int, index: int, sem: asyncio.Semaphore) -> dict:
+        nonlocal disabled_call_hits
         name, call_id = call['name'], call['id']
         spec = tool_specs.get(name)
         begin = time.monotonic()
         status = 'ok'
+        attachments = []
         args = call.get('arguments')
+        error_code = None
         try:
-            if spec is None:
-                raise ValueError('unsupported_tool')
-            if call.get('arguments_parse_error'):
-                raise ValueError('invalid_tool_arguments_json')
             if name in failed:
-                raise ValueError('tool_disabled_after_repeated_errors')
+                disabled_call_hits += 1
+                error_code = 'tool_disabled_after_repeated_errors'
+                raise ValueError(error_code)
+            if spec is None:
+                error_code = 'unsupported_tool'
+                raise ValueError(error_code)
+            if call.get('arguments_parse_error'):
+                error_code = 'arguments_parse_error'
+                raise ValueError(error_code)
             validated = spec.validate(args, user_id=user_id)
             key = json.dumps([name, validated], ensure_ascii=False, sort_keys=True)
             read_only = spec.kind == 'read'
             if read_only and key in cache:
-                content, digest, cached_sources = cache[key]
+                content, digest, cached_sources, attachments = cache[key]
                 status = 'cached'
                 value = None
             else:
@@ -445,6 +531,9 @@ async def run_turn(
                     finally:
                         if read_only:
                             inflight.pop(key, None)
+                if isinstance(value, dict) and '_vision_attachments' in value:
+                    attachments = _vision_attachments(value['_vision_attachments'])
+                    value = {k: v for k, v in value.items() if k != '_vision_attachments'}
                 content = wrap_untrusted_context(
                     f'工具 {name} 的查询结果',
                     _truncate_result(value, min(spec.result_cap, 32000)),
@@ -452,17 +541,35 @@ async def run_turn(
                 digest = _digest_result(name, value)
                 cached_sources = _sources(value)
                 if read_only:
-                    cache[key] = (content, digest, cached_sources)
+                    cache[key] = (content, digest, cached_sources, attachments)
             if status == 'ok':
                 failures[name] = 0
         except Exception as exc:
             status = 'error'
+            attachments = []
             value = None
             # Return a safe error class, never secrets or raw upstream exceptions.
-            content = json.dumps({'error': type(exc).__name__,
-                                  'message': ('工具参数 JSON 不完整或无效，请重新生成完整 JSON'
-                                              if call.get('arguments_parse_error') else
-                                              '工具不可用或参数无效，请检查参数后重试')},
+            if error_code == 'tool_disabled_after_repeated_errors':
+                message = f'工具 {name} 已因连续失败在本次对话中停用，请勿再次调用该工具；请直接基于已有信息回答，或改用其他可用工具。'
+            elif error_code == 'unsupported_tool':
+                message = f'工具 {name} 当前不可用，请勿继续调用。'
+            elif error_code == 'arguments_parse_error':
+                message = f'工具 {name} 的参数 JSON 不完整或格式无效，请重新输出合法的 JSON 对象并包含必填参数。'
+            elif isinstance(exc, ValidationError):
+                # Never include input values or arbitrary extra-field keys.
+                fields = spec.arguments.model_fields if spec else {}
+                summaries = []
+                for error in exc.errors(include_url=False, include_context=False, include_input=False)[:4]:
+                    field = next((part for part in error['loc'] if part in fields), 'arguments')
+                    summaries.append(f"{field}: {error['type']}")
+                message = f'参数校验失败（{"；".join(summaries)}），请按工具定义修正参数后重试'
+            else:
+                message = '工具执行失败，请换一种方式查询或直接基于已有信息回答。'
+            if error_code == 'arguments_parse_error' or isinstance(exc, ValidationError):
+                logger.warning('tool_argument_error tool=%s round=%d error_type=%s',
+                               name if spec else 'unsupported_tool', round_number,
+                               error_code or 'ValidationError')
+            content = json.dumps({'error': error_code or type(exc).__name__, 'message': message},
                                  ensure_ascii=False)
             failures[name] += 1
             if failures[name] >= 3:
@@ -477,6 +584,7 @@ async def run_turn(
         if draft and draft.get('id'):
             record['draft_id'] = draft['id']
         return {'id': call_id, 'name': name, 'content': content, 'record': record,
+                'vision_attachments': attachments,
                 'draft': draft if status == 'ok' else None,
                 'memory_event': memory_event if status == 'ok' else None}
 
@@ -486,7 +594,7 @@ async def run_turn(
             on_phase_change('tool_loop')
         time_limit = time.monotonic() - started >= tool_stage_seconds
         exhausted = round_count > max_rounds
-        if time_limit or exhausted:
+        if (time_limit or exhausted) and not stop_reason:
             stop_reason = 'time_budget' if time_limit else 'max_rounds'
         available = {name: spec for name, spec in tool_specs.items() if name not in failed}
         # Keep historic tool declarations on Anthropic to allow valid replay even
@@ -525,7 +633,9 @@ async def run_turn(
         choice = 'none' if stop_reason or not available else 'auto'
         if stop_reason:
             yield {'type': 'loop_stopped', 'reason': stop_reason, 'rounds': round_count - 1}
-            prompt += '\n查询已达上限，请基于已有结果回答，并说明还缺什么。'
+            prompt += ('\n部分工具连续失败已停用，请直接基于已获取的资料与上下文给出清晰回答，并说明哪些部分未能读取。'
+                       if stop_reason == 'tool_failure_loop'
+                       else '\n查询已达上限，请基于已有结果回答，并说明还缺什么。')
         # If even a no-tool final answer cannot safely fit, surface a precise
         # recoverable error rather than sending an invalid oversized request.
         minimum_prompt = _estimate(history, prompt)
@@ -541,6 +651,8 @@ async def run_turn(
                       input_tokens=_estimate(history, prompt),
                       tool_tokens=_tool_tokens(declarations), temperature=0.7,
                       base_url=getattr(provider, 'base_url', '') or '')
+        if reasoning_effort is not None:
+            kwargs['reasoning_effort'] = reasoning_effort
         if codec.protocol == MESSAGES:
             kwargs['system_prompt'] = prompt
         body = codec.build_request(**kwargs)
@@ -732,7 +844,8 @@ async def run_turn(
             yield {'type': 'tool_call_started', 'call_id': call['id'], 'tool': call['name'],
                    'label': tool_specs.get(call['name'], ToolSpec(
                        call['name'], '', COACH_READ_TOOLS['web_search'].arguments)).label or call['name'],
-                   'preview': str(call_args.get('query') or call_args.get('url') or '')[:160],
+                   'preview': str(call_args.get('query') or call_args.get('url')
+                                  or call_args.get('asset_path') or call_args.get('material_id') or '')[:160],
                    'round': round_count}
         # Read-only tools can execute concurrently but use separate DB sessions
         # in the caller-supplied executor, never share an AsyncSession.
@@ -761,6 +874,12 @@ async def run_turn(
             await cancel_and_drain(owned_tasks)
             owned_tasks.clear()
             inflight.clear()
+        if all(response['record']['status'] == 'error' for response in responses):
+            consecutive_error_rounds += 1
+        else:
+            consecutive_error_rounds = 0
+        if disabled_call_hits >= 2 or consecutive_error_rounds >= 4:
+            stop_reason = 'tool_failure_loop'
         for response in responses:
             record = response.pop('record')
             draft = response.pop('draft', None)
@@ -780,6 +899,8 @@ async def run_turn(
             if memory_event and memory_event.get('status') in ('auto_remembered', 'needs_confirmation'):
                 yield {'type': 'memory_created', 'memory': memory_event}
         history.extend(codec.tool_results(responses))
+        if images_enabled(profile):
+            _append_tool_vision(history, codec.protocol, responses)
         pending_steers = drain_steers() if drain_steers is not None else []
         if pending_steers:
             combined_steer = _append_steer_message(history, codec.protocol, pending_steers)

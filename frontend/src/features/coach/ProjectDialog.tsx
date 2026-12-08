@@ -9,7 +9,9 @@ import {
   updateProject,
   type ChatProject,
 } from '../../services/conversationApi'
-import { listMaterials, uploadMaterial, type MaterialItem } from '../../services/materialApi'
+import { listMaterials, type MaterialItem } from '../../services/materialApi'
+import { extractDroppedFilesWithMeta, MAX_DROPPED_FILES, type CollectedUploadFile } from '../materials/folderDrop'
+import { uploadCollectedToLibrary } from '../materials/projectUploadHelper'
 import { qk } from '../../app/queryClient'
 import s from './projectWorkspace.module.css'
 
@@ -97,51 +99,56 @@ export function ProjectDialog({
     setSelectedIds(prev => (checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter(item => item !== id)))
   }
 
-  const handleUploadFiles = async (files: FileList | File[]) => {
-    const list = Array.from(files).filter(f => f && f.size > 0)
+  const handleUploadFiles = async (
+    files: FileList | Array<File | CollectedUploadFile>,
+    truncatedCount = 0,
+  ) => {
+    const list = Array.from(files)
     if (!list.length || uploading) return
     setUploading(true)
-    const added: MaterialItem[] = []
-    let failedCount = 0
-    for (const file of list) {
-      try {
-        const res = await uploadMaterial(file)
-        added.push(res)
-      } catch (error) {
-        failedCount += 1
-        toast.error(`上传「${file.name}」失败：${errorMessage(error)}`)
+    try {
+      const { uploaded: added, failed } = await uploadCollectedToLibrary(list, errorMessage)
+      for (const item of failed.slice(0, 3)) {
+        toast.error(`上传「${item.name}」失败：${item.error}`)
       }
+      if (failed.length > 3) {
+        toast.warning(`另有 ${failed.length - 3} 个文件上传失败`)
+      }
+      if (truncatedCount > 0) {
+        toast.warning(`单次最多拖入 ${MAX_DROPPED_FILES} 个文件，另有 ${truncatedCount} 个未导入`)
+      }
+      if (added.length > 0) {
+        setMaterials(prev => {
+          const seen = new Set(prev.map(m => m.id))
+          const fresh = added.filter(item => !seen.has(item.id))
+          return [...fresh, ...prev]
+        })
+        setSelectedIds(prev => {
+          const next = new Set(prev)
+          added.forEach(item => next.add(item.id))
+          return [...next]
+        })
+        void qc.invalidateQueries({ queryKey: qk.materials })
+        toast.success(
+          added.length === 1
+            ? `已上传「${added[0].title}」并自动勾选关联`
+            : `已上传 ${added.length} 份资料并自动勾选关联`,
+        )
+      } else if (failed.length === 0) {
+        toast.warning('未检测到可上传的非空文件')
+      }
+    } finally {
+      setUploading(false)
     }
-    if (added.length > 0) {
-      setMaterials(prev => {
-        const seen = new Set(prev.map(m => m.id))
-        const fresh = added.filter(item => !seen.has(item.id))
-        return [...fresh, ...prev]
-      })
-      setSelectedIds(prev => {
-        const next = new Set(prev)
-        added.forEach(item => next.add(item.id))
-        return [...next]
-      })
-      void qc.invalidateQueries({ queryKey: qk.materials })
-      toast.success(
-        added.length === 1
-          ? `已上传「${added[0].title}」并自动勾选关联`
-          : `已上传 ${added.length} 份资料并自动勾选关联`,
-      )
-    } else if (failedCount === 0) {
-      toast.warning('未检测到可上传的非空文件')
-    }
-    setUploading(false)
   }
 
   const onDropFiles = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault()
     event.stopPropagation()
     setDraggingFile(false)
-    if (event.dataTransfer.files?.length) {
-      void handleUploadFiles(event.dataTransfer.files)
-    }
+    void extractDroppedFilesWithMeta(event.dataTransfer).then(({ files, truncatedCount }) => {
+      if (files.length > 0) void handleUploadFiles(files, truncatedCount)
+    })
   }
 
   const save = async () => {
@@ -294,7 +301,7 @@ export function ProjectDialog({
               type="file"
               multiple
               className={s.hiddenInput}
-              accept=".pdf,.md,.markdown,.txt,.docx,.doc,.html,.htm,.csv,.json"
+              accept=".pdf,.md,.markdown,.txt,.docx,.pptx,.epub,.html,.htm,.csv,.json,.png,.jpg,.jpeg,.gif,.webp,.svg"
               onChange={e => {
                 if (e.target.files?.length) void handleUploadFiles(e.target.files)
                 e.target.value = ''

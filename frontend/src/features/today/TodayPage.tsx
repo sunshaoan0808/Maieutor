@@ -32,7 +32,7 @@ import {
 import { useAuthStore } from '../../stores/authStore'
 import { dayDiff, formatFullDay, localDay } from '../../lib/dates'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
-import { getLearningFocus, listCoachNudges, type LearningFocusView } from '../../services/coachApi'
+import { getLearningFocus, listCoachNudges, recordFrictionAction, type LearningFocusView } from '../../services/coachApi'
 import { executeAgentAction, recordAgentActionFeedback } from '../../services/agentApi'
 import { updateGoalTask } from '../../services/goalApi'
 import { usePageChrome, useShell } from '../../app/shell/shellStore'
@@ -335,9 +335,10 @@ function FrictionEscape({
   userId: number | undefined
 }) {
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const friction = focus?.friction
-  const commitmentId = friction?.commitment_id || focus?.primary_focus.commitment_id || 'current'
-  const optOutKey = `mx_friction_optout:${userId ?? 0}:${commitmentId}`
+  const commitmentId = friction?.commitment_id || focus?.primary_focus.commitment_id || ''
+  const optOutKey = `mx_friction_optout:${userId ?? 0}:${commitmentId || 'current'}`
   const [optedOut, setOptedOut] = useState(() => {
     try {
       return localStorage.getItem(optOutKey) === '1'
@@ -346,16 +347,36 @@ function FrictionEscape({
     }
   })
 
-  if (!friction || friction.state !== 'suspected' || !friction.allow_one_minute_escape || optedOut) {
+  if (
+    !friction
+    || (friction.state !== 'suspected' && friction.state !== 'confirmed')
+    || !friction.allow_one_minute_escape
+    || friction.opted_out
+    || optedOut
+  ) {
     return null
   }
 
-  const openProbe = (question: string, badge: string) => {
+  const goalId = focus?.primary_focus.goal_id ?? focus?.goal_summary?.id ?? null
+
+  const openProbe = (question: string, badge: string, mode: '1min' | 'alt') => {
+    if (commitmentId) {
+      void recordFrictionAction({
+        commitment_id: commitmentId,
+        action: 'escape_used',
+        goal_id: goalId,
+        mode,
+      }).then(res => {
+        if (res?.ok) void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
+      })
+    }
     const qs = new URLSearchParams({
       probe: question,
+      probe_hook_id: `friction:${mode}:${commitmentId || 'current'}`,
       probe_title: focus.primary_focus.title,
       probe_badge: badge,
       probe_role: 'check',
+      probe_commitment_id: commitmentId || 'current',
     })
     if (focus.primary_focus.evidence_label) qs.set('probe_evidence', focus.primary_focus.evidence_label)
     navigate(`/?${qs.toString()}`)
@@ -366,6 +387,15 @@ function FrictionEscape({
       localStorage.setItem(optOutKey, '1')
     } catch { /* ignore storage restrictions */ }
     setOptedOut(true)
+    if (commitmentId) {
+      void recordFrictionAction({
+        commitment_id: commitmentId,
+        action: 'opt_out',
+        goal_id: goalId,
+      }).then(res => {
+        if (res?.ok) void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
+      })
+    }
   }
 
   return (
@@ -378,7 +408,7 @@ function FrictionEscape({
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => openProbe(friction.one_minute_prompt!, '1 分钟破冰')}
+              onClick={() => openProbe(friction.one_minute_prompt!, '1 分钟破冰', '1min')}
             >
               {tr('缩到 1 分钟')}
             </Button>
@@ -387,7 +417,7 @@ function FrictionEscape({
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => openProbe(friction.alternate_prompt!, '换种练法')}
+              onClick={() => openProbe(friction.alternate_prompt!, '换种练法', 'alt')}
             >
               {tr('换种方式理解')}
             </Button>

@@ -16,6 +16,10 @@ EVENT_SCHEMA_VERSION = 1
 
 
 class CanonicalEventType:
+    COACH_FRICTION_ESCAPE_USED = "coach.friction.escape_used"
+    COACH_FRICTION_OPT_OUT = "coach.friction.opt_out"
+    COACH_FRICTION_CONFIRMED = "coach.friction.confirmed"
+    COACH_PROBE_ANSWERED = "coach.probe.answered"
     """Event names whose payloads are part of the metrics contract."""
 
     POMODORO_STARTED = "pomodoro.started"

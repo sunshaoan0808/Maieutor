@@ -3,8 +3,9 @@ import { useQuery } from '@tanstack/react-query'
 import { BookOpen, ExternalLink, FileText, GitBranch, MessageCircleQuestion, MessageSquareText, NotebookPen, Sparkles, X } from 'lucide-react'
 import { qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
-import { getMaterial, listMaterials, materialAssetUrl, type MaterialItem } from '../../services/materialApi'
+import { getMaterial, listMaterials, materialAssetUrl, materialFileUrl, type MaterialItem } from '../../services/materialApi'
 import { Button, Empty, IconButton, Skeleton } from '../../ui'
+import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from '../materials/PdfCanvasViewer'
 import { displayTitle, kindOf, outlineOf, stripLeadingTitle } from '../materials/materialModel'
@@ -69,13 +70,16 @@ export function SourceReaderPanel({
   const material = detail.data ?? currentSummary
   const kind = material ? kindOf(material) : 'other'
   const isPdf = kind === 'pdf'
+  const isImage = kind === 'image' || material?.content_status === 'image'
   const [pdfMode, setPdfMode] = useState<'pdf' | 'text'>('pdf')
+  const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
   const [selection, setSelection] = useState<{ text: string; page?: number } | null>(null)
   const [showOutline, setShowOutline] = useState(false)
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setPdfMode('pdf')
+    setImageLightboxOpen(false)
     setSelection(null)
     setShowOutline(false)
   }, [materialId])
@@ -118,7 +122,7 @@ export function SourceReaderPanel({
           role="separator"
           aria-orientation="vertical"
           aria-label={tr('拖动调整精读区宽度')}
-          onMouseDown={e => {
+          onPointerDown={e => {
             e.preventDefault()
             onResizeStart(e.clientX)
           }}
@@ -250,6 +254,23 @@ export function SourceReaderPanel({
               }
             />
           </div>
+        ) : isImage ? (
+          <div className={s.imagePreviewWrap}>
+            <img
+              src={materialFileUrl(material.id)}
+              alt={displayTitle(material.title)}
+              className={s.imagePreview}
+              title={tr('点击放大查看原图')}
+              onClick={() => setImageLightboxOpen(true)}
+            />
+            <ImageLightbox
+              open={imageLightboxOpen}
+              src={materialFileUrl(material.id)}
+              alt={displayTitle(material.title)}
+              caption={displayTitle(material.title)}
+              onClose={() => setImageLightboxOpen(false)}
+            />
+          </div>
         ) : isPdf && pdfMode === 'pdf' ? (
           <PdfCanvasViewer
             materialId={material.id}
@@ -274,7 +295,7 @@ export function SourceReaderPanel({
           </div>
         ) : (
           <div className={s.textScroll} ref={bodyRef} onMouseUp={captureTextSelection}>
-            {kind === 'md' || kind === 'pptx' || kind === 'epub' ? (
+            {kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub' ? (
               <Prose resolveImageSrc={material?.id ? src => materialAssetUrl(material.id, src) : undefined}>{textContent}</Prose>
             ) : (
               <div className={s.plainText}>{textContent}</div>

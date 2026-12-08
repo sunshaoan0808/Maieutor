@@ -42,6 +42,59 @@ from app.routers.coach_personas import router as persona_import_router
 router.include_router(persona_import_router)
 logger = logging.getLogger(__name__)
 
+class FrictionActionRequest(BaseModel):
+    commitment_id: str = Field(..., min_length=1, max_length=120)
+    action: Literal["escape_used", "opt_out", "confirm_obstacle"]
+    goal_id: int | None = Field(None, gt=0)
+    mode: Literal["1min", "alt"] | None = None
+    reason: str | None = None
+
+
+@router.post("/friction/action")
+async def friction_action(body: FrictionActionRequest,
+                          db: AsyncSession = Depends(get_db),
+                          current_user: User = Depends(get_current_user)):
+    from app.services.learning_friction_service import record_friction_action
+    try:
+        result = await record_friction_action(db, int(current_user.id), **body.model_dump())
+        await db.commit()
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/learning/calibration")
+async def learning_calibration(days: int = Query(30, ge=7, le=90),
+                               db: AsyncSession = Depends(get_db),
+                               current_user: User = Depends(get_current_user)):
+    from app.services.coach_learning_service import build_proactive_calibration_report
+    return await build_proactive_calibration_report(db, int(current_user.id), days=days)
+
+
+class OpeningProbeAnswerRequest(BaseModel):
+    hook_id: str = Field(..., min_length=1, max_length=120)
+    conversation_id: int
+    turn_id: str = Field(..., min_length=1, max_length=64)
+    user_answer: str = Field(..., min_length=1, max_length=20000)
+    role: str = "check"
+    concept_id: int | None = None
+    commitment_id: str | None = None
+    nudge_id: str | None = None
+    prompt_question: str | None = None
+
+
+@router.post("/probes/answer")
+async def answer_opening_probe(body: OpeningProbeAnswerRequest,
+                              db: AsyncSession = Depends(get_db),
+                              current_user: User = Depends(get_current_user)):
+    from app.services.coach_action_attempt_service import record_opening_probe_answer
+    try:
+        result = await record_opening_probe_answer(db, current_user.id, **body.model_dump())
+        await db.commit()
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 class CoachEventCreateRequest(BaseModel):
     event_type: str = Field(..., max_length=100)
     source: str = Field("frontend", max_length=50)

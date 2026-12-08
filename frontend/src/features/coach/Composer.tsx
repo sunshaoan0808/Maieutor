@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowUp,
@@ -16,11 +16,27 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import { IconButton, Popover, PopoverClose, toast } from '../../ui'
+import { IconButton, LiquidSlider, Popover, PopoverClose, toast } from '../../ui'
 import { tr } from '../../i18n'
-import { getAllProviders, AI_PROVIDERS_UPDATED_EVENT } from '../../services/aiSettingsApi'
+import { getAllProviders, AI_PROVIDERS_UPDATED_EVENT, type AIProvidersUpdatedDetail } from '../../services/aiSettingsApi'
 import { getChatSkills } from '../../services/chatSkillsApi'
-import { getProviderModels, getSelectableChatProviders, parseChatModelOverride } from './chatModelOptions'
+import {
+  CHAT_MODEL_CHANGE_EVENT,
+  CHAT_REASONING_EFFORT_CHANGE_EVENT,
+  CHAT_WEB_SEARCH_STORAGE_KEY,
+  REASONING_EFFORT_OPTIONS,
+  getProviderModels,
+  getSelectableChatProviders,
+  indexToReasoningEffort,
+  isModelUnavailable,
+  parseChatModelOverride,
+  readStoredChatModelOverride,
+  readStoredChatWebSearch,
+  readStoredReasoningEffortIndex,
+  writeStoredChatModelOverride,
+  writeStoredReasoningEffortIndex,
+  type ReasoningEffort,
+} from './chatModelOptions'
 import { qk } from '../../app/queryClient'
 import { useShell } from '../../app/shell/shellStore'
 import s from './coach.module.css'
@@ -38,8 +54,29 @@ const CHAT_SKILLS = [
   { id: 'quiz', command: '/quiz', name: '递进自测', description: '出 3 道递进检验题并独立作答纠错' },
 ] as const
 
-const MODEL_KEY = 'chat_model_override'
-const WEB_SEARCH_KEY = 'coach_turn_web_search'
+function composerDraftKey(userId: number | undefined, conversationId: number | null | undefined, compact?: boolean): string {
+  const scope = userId != null ? `u${userId}` : 'anon'
+  const conv = conversationId != null ? `c${conversationId}` : 'new'
+  return `mx_composer_draft:${scope}:${compact ? 'quick' : 'main'}:${conv}`
+}
+
+function readComposerDraft(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function writeComposerDraft(key: string, value: string): void {
+  try {
+    if (value) localStorage.setItem(key, value)
+    else localStorage.removeItem(key)
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 // Formats every supported model provider accepts; the server checks the bytes too.
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
@@ -49,6 +86,7 @@ export interface ComposerSubmit {
   images: string[]
   providerName?: string
   model?: string
+  reasoningEffort?: ReasoningEffort
   webSearch: boolean
   skillId?: string
 }
@@ -130,10 +168,12 @@ export const Composer = forwardRef<
   },
   ref,
 ) {
-  const [text, setText] = useState('')
+  const draftKey = composerDraftKey(userId, conversationId, compact)
+  const [text, setText] = useState(() => readComposerDraft(draftKey))
   useEffect(() => {
     onDraftChange?.(text.trim().length > 0)
-  }, [text, onDraftChange])
+    writeComposerDraft(draftKey, text)
+  }, [draftKey, text, onDraftChange])
   const [activeSkillId, setActiveSkillId] = useState<string | null>(null)
   const lastConversationId = useRef(conversationId)
   const requestEpoch = useRef(0)
@@ -157,17 +197,25 @@ export const Composer = forwardRef<
   const [dragging, setDragging] = useState(false)
   const pickerOpen = matches.length > 0 && !pickerClosed
   const highlighted = Math.min(activeIndex, matches.length - 1)
-  const [model, setModel] = useState(() => localStorage.getItem(MODEL_KEY) || '__route__')
-  const [webSearch, setWebSearch] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(WEB_SEARCH_KEY)
-      if (saved === '0') return false
-      if (saved === '1') return true
-    } catch {
-      // Ignore storage access errors.
-    }
-    return true
-  })
+  const [model, setModel] = useState(readStoredChatModelOverride)
+  const selectModel = useCallback((next: string) => {
+    setModel(next)
+    writeStoredChatModelOverride(next)
+  }, [])
+  const [effortIndex, setEffortIndex] = useState<number>(readStoredReasoningEffortIndex)
+  const [effortDragIntensity, setEffortDragIntensity] = useState<number | null>(null)
+  const selectEffortIndex = useCallback((next: number) => {
+    setEffortIndex(next)
+    writeStoredReasoningEffortIndex(next)
+  }, [])
+  const reasoningEffortOption = REASONING_EFFORT_OPTIONS[effortIndex] ?? REASONING_EFFORT_OPTIONS[1]
+  const reasoningEffort: ReasoningEffort = indexToReasoningEffort(effortIndex)
+  const effortVisualFrac =
+    effortDragIntensity !== null
+      ? effortDragIntensity
+      : effortIndex / Math.max(1, REASONING_EFFORT_OPTIONS.length - 1)
+  const effortHeat = Math.pow(Math.max(0, Math.min(1, effortVisualFrac)), 1.35)
+  const [webSearch, setWebSearch] = useState<boolean>(readStoredChatWebSearch)
   const areaRef = useRef<HTMLTextAreaElement | null>(null)
   const quoteInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map())
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -177,17 +225,22 @@ export const Composer = forwardRef<
   useLayoutEffect(() => {
     const previous = lastConversationId.current
     lastConversationId.current = conversationId
-    if (previous === conversationId || (previous == null && (pending.current || busy) && conversationId != null)) return
+    if (previous === conversationId) return
+    if (previous == null && (pending.current || busy) && conversationId != null) {
+      // New conversation just got its ID while sending: clear the temporary 'new' draft key.
+      writeComposerDraft(composerDraftKey(userId, null, compact), '')
+      return
+    }
     requestEpoch.current += 1
     pending.current = false
     appended.current.clear()
     lastAppend.current = null
-    setText('')
+    setText(readComposerDraft(composerDraftKey(userId, conversationId, compact)))
     setImages([])
     setActiveSkillId(null)
     setActiveIndex(0)
     setPickerClosed(false)
-  }, [busy, conversationId])
+  }, [busy, compact, conversationId, userId])
 
   useEffect(() => {
     if (compact) areaRef.current?.focus()
@@ -228,26 +281,43 @@ export const Composer = forwardRef<
     focus: () => areaRef.current?.focus(),
   }))
 
-  // Keep in sync with the AI settings drawer.
+  // Keep in sync with the AI settings drawer and other mounted composers.
   useEffect(() => {
-    const onUpdate = () => void providers.refetch()
+    const onUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<AIProvidersUpdatedDetail | undefined>).detail
+      if (detail?.resetChatModel) selectModel('__route__')
+      void providers.refetch()
+    }
+    const onModelChanged = (event: Event) => {
+      const next = (event as CustomEvent<{ value?: string } | undefined>).detail?.value
+      if (typeof next === 'string') setModel(prev => (prev === next ? prev : next))
+    }
+    const onEffortChanged = (event: Event) => {
+      const next = (event as CustomEvent<{ index?: number } | undefined>).detail?.index
+      if (typeof next === 'number') setEffortIndex(prev => (prev === next ? prev : next))
+    }
     window.addEventListener(AI_PROVIDERS_UPDATED_EVENT, onUpdate)
-    return () => window.removeEventListener(AI_PROVIDERS_UPDATED_EVENT, onUpdate)
-  }, [providers])
+    window.addEventListener(CHAT_MODEL_CHANGE_EVENT, onModelChanged)
+    window.addEventListener(CHAT_REASONING_EFFORT_CHANGE_EVENT, onEffortChanged)
+    return () => {
+      window.removeEventListener(AI_PROVIDERS_UPDATED_EVENT, onUpdate)
+      window.removeEventListener(CHAT_MODEL_CHANGE_EVENT, onModelChanged)
+      window.removeEventListener(CHAT_REASONING_EFFORT_CHANGE_EVENT, onEffortChanged)
+    }
+  }, [providers, selectModel])
 
   const groups = useMemo(
     () =>
       getSelectableChatProviders(providers.data ?? [])
-        .map(p => ({ name: p.provider_name, label: p.display_name, models: getProviderModels(p) }))
+        .map(p => ({ provider: p, name: p.provider_name, label: p.display_name, models: getProviderModels(p) }))
         .filter(g => g.models.length > 0),
     [providers.data],
   )
   const values = useMemo(() => new Set(['__route__', ...groups.flatMap(g => g.models.map(m => `${g.name}::${m}`))]), [groups])
 
   useEffect(() => {
-    if (providers.data && !values.has(model)) setModel('__route__')
-  }, [model, providers.data, values])
-  useEffect(() => localStorage.setItem(MODEL_KEY, model), [model])
+    if (providers.data && !values.has(model)) selectModel('__route__')
+  }, [model, providers.data, selectModel, values])
 
   // Auto-grow
   useEffect(() => {
@@ -259,6 +329,11 @@ export const Composer = forwardRef<
 
   const { providerName, model: modelName } = parseChatModelOverride(model)
   const modelLabel = model === '__route__' ? '自动选择模型' : modelName
+  const selectedProvider = useMemo(
+    () => (providerName ? groups.find(g => g.name === providerName)?.provider : undefined),
+    [groups, providerName],
+  )
+  const selectedUnavailable = Boolean(modelName && isModelUnavailable(selectedProvider, modelName))
 
   const addFiles = (files: FileList | File[]) => {
     for (const file of Array.from(files)) {
@@ -292,7 +367,11 @@ export const Composer = forwardRef<
   const canQueueOrSteer = streaming && Boolean(onEnqueue || onSteer)
 
   const clearDraft = (sentText: string, sentImages: string[]) => {
-    setText(current => (current === sentText ? '' : current))
+    setText(current => {
+      const next = current === sentText ? '' : current
+      writeComposerDraft(draftKey, next)
+      return next
+    })
     setImages(current => (current === sentImages ? [] : current.filter(image => !sentImages.includes(image))))
     appended.current.clear()
     lastAppend.current = null
@@ -309,7 +388,7 @@ export const Composer = forwardRef<
       explicit,
       sentText: text,
       sentImages: images,
-      payload: { text: outgoing, images, providerName, model: modelName, webSearch, skillId: skillId ?? undefined } as ComposerSubmit,
+      payload: { text: outgoing, images, providerName, model: modelName, reasoningEffort, webSearch, skillId: skillId ?? undefined } as ComposerSubmit,
     }
   }
 
@@ -686,7 +765,7 @@ export const Composer = forwardRef<
             onClick={() => {
               setWebSearch(prev => {
                 const next = !prev
-                try { localStorage.setItem(WEB_SEARCH_KEY, next ? '1' : '0') } catch { /* ignore */ }
+                try { localStorage.setItem(CHAT_WEB_SEARCH_STORAGE_KEY, next ? '1' : '0') } catch { /* ignore */ }
                 return next
               })
             }}
@@ -702,8 +781,15 @@ export const Composer = forwardRef<
             width={310}
             className={s.editorialModelPopover}
             trigger={
-              <button type="button" className={s.pill} aria-label={`聊天模型：${modelLabel}`}>
+              <button
+                type="button"
+                className={s.pill}
+                data-unavailable={selectedUnavailable || undefined}
+                aria-label={`聊天模型：${modelLabel} · ${tr('思考强度')}：${tr(reasoningEffortOption.label)}`}
+              >
                 <span>{modelLabel}</span>
+                <span className={s.editorialModelDot} aria-hidden>·</span>
+                <span className={s.editorialModelEffort}>{reasoningEffortOption.shortLabel}</span>
                 <ChevronDown aria-hidden />
               </button>
             }
@@ -716,7 +802,7 @@ export const Composer = forwardRef<
             </div>
             <div className={`${s.modelList} ${s.editorialModelList}`} role="radiogroup" aria-label="聊天模型">
               <PopoverClose asChild>
-                <button type="button" role="radio" aria-checked={model === '__route__'} className={s.modelItem} onClick={() => setModel('__route__')}>
+                <button type="button" role="radio" aria-checked={model === '__route__'} className={s.modelItem} onClick={() => selectModel('__route__')}>
                   <span className={s.editorialModelText}><span>自动选择模型</span><small>按学习场景智能路由</small></span>
                   {model === '__route__' && <Check aria-hidden />}
                 </button>
@@ -726,10 +812,21 @@ export const Composer = forwardRef<
                   <div className={s.modelGroup}>{g.label}</div>
                   {g.models.map(m => {
                     const v = `${g.name}::${m}`
+                    const unavailable = isModelUnavailable(g.provider, m)
                     return (
                       <PopoverClose asChild key={v}>
-                        <button type="button" role="radio" aria-checked={model === v} className={s.modelItem} onClick={() => setModel(v)}>
-                          <span className={s.editorialModelText}><span>{m}</span><small>{g.label}</small></span>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={model === v}
+                          className={s.modelItem}
+                          data-unavailable={unavailable || undefined}
+                          onClick={() => selectModel(v)}
+                        >
+                          <span className={s.editorialModelText}>
+                            <span>{m}</span>
+                            <small>{unavailable ? `${g.label} · ${tr('当前不可用')}` : g.label}</small>
+                          </span>
                           {model === v && <Check aria-hidden />}
                         </button>
                       </PopoverClose>
@@ -747,6 +844,25 @@ export const Composer = forwardRef<
                   </PopoverClose>
                 </p>
               )}
+            </div>
+            <div
+              className={s.editorialModelFoot}
+              data-heat-active={effortDragIntensity !== null || undefined}
+              data-heat-level={effortVisualFrac >= 0.92 ? 'max' : effortVisualFrac >= 0.65 ? 'xhigh' : effortVisualFrac >= 0.4 ? 'high' : 'calm'}
+              style={{ '--effort-heat': effortHeat.toFixed(3) } as CSSProperties}
+            >
+              <div className={s.editorialModelFootRow}>
+                <span>{tr('思考强度')}</span>
+                <span className={s.editorialModelEffortBadge}>{tr(reasoningEffortOption.label)}</span>
+              </div>
+              <LiquidSlider
+                ariaLabel={tr('思考强度')}
+                value={effortIndex}
+                stops={REASONING_EFFORT_OPTIONS.map(opt => ({ label: opt.shortLabel }))}
+                onValueChange={selectEffortIndex}
+                onDragIntensityChange={setEffortDragIntensity}
+                heatEffect
+              />
             </div>
           </Popover>
           {streaming ? (

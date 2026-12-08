@@ -1,4 +1,7 @@
 {
+  "服务地址已更换，请重新输入该地址对应的 API Key": "The service URL has changed. Re-enter the API key for this URL.",
+  "客户端已取消上传": "The client canceled the upload.",
+  "图片为空或超过 {limit} 限制": "The image is empty or exceeds the {limit} limit.",
   "新对话": "New chat",
   "未分类": "Uncategorized",
   "默认项目": "Default project",

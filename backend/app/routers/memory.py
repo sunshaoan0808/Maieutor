@@ -341,6 +341,9 @@ async def undo_auto_memory(memory_id: int, db: AsyncSession = Depends(get_db),
     await sync_memory_declaration_review_status(
         db, user_id=current_user.id, memory_id=memory_id, review_status='ignored',
         resolution_reason='user_undo_auto_memory')
+    from app.services.study_brief_prep_service import mark_study_brief_dirty
+    await mark_study_brief_dirty(db, current_user.id, reason="memory_revoked",
+                                invalidated_memory_ids={memory_id})
     await invalidate_derived_memory_profiles(db, user_id=current_user.id,
                                               memory_ids={memory_id})
     await db.commit()
@@ -432,6 +435,10 @@ async def update_memory(
             observed_at=now,
             correction_reason="user_restored_memory",
         )
+    if is_semantic_correction or row.status == "ignored":
+        from app.services.study_brief_prep_service import mark_study_brief_dirty
+        await mark_study_brief_dirty(db, current_user.id, reason="memory_revoked",
+                                    invalidated_memory_ids={memory_id})
     await expire_memory_facts(db, user_id=current_user.id, observed_at=now)
     await db.refresh(row)
     return _memory_response(row)

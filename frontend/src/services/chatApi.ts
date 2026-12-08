@@ -121,10 +121,13 @@ export async function continueExecutionFromCheckpoint(
   onDone: () => void,
   onError: (message: string) => void,
   onExecutionEvent?: (event: AgentExecutionEvent) => void,
+  selection?: { providerName?: string; model?: string },
 ): Promise<void> {
   return sendMessageStream({
     message: '',
     conversationId,
+    providerName: selection?.providerName,
+    model: selection?.model,
     resumeSourceTurnId: sourceTurnId,
     callbacks: {
       onChunk,
@@ -228,10 +231,18 @@ export interface WebSearchResult {
   merged_from_providers?: string[]
 }
 
+export interface ChatStreamErrorMeta {
+  code?: string
+  upstreamStatus?: number | null
+  providerName?: string
+  model?: string
+}
+
 export interface SendMessageStreamCallbacks {
   onChunk: (chunk: string) => void
   onDone: () => void
   onError: (error: string) => void
+  onErrorDetail?: (meta: ChatStreamErrorMeta) => void
   onMaterialsDetected?: (materials: DetectedMaterial[]) => void
   onMemoryIndicators?: (memories: MemoryIndicator[]) => void
   onNoteContextIndicators?: (notes: NoteContextIndicator[]) => void
@@ -258,6 +269,7 @@ export interface SendMessageStreamParams {
   skillId?: string
   providerName?: string
   model?: string
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   webSearchEnabled?: boolean
   webSearchMode?: WebSearchMode
   webSearchProviderName?: string
@@ -280,6 +292,7 @@ export async function sendMessageStream({
   skillId,
   providerName,
   model,
+  reasoningEffort,
   webSearchEnabled,
   webSearchMode,
   webSearchProviderName,
@@ -292,6 +305,7 @@ export async function sendMessageStream({
     onChunk,
     onDone,
     onError,
+    onErrorDetail,
     onMaterialsDetected,
     onMemoryIndicators,
     onNoteContextIndicators,
@@ -337,6 +351,9 @@ export async function sendMessageStream({
     if (model) {
       payload.model = model
     }
+    if (reasoningEffort) {
+      payload.reasoning_effort = reasoningEffort
+    }
     if (typeof webSearchEnabled === 'boolean') {
       payload.web_search_enabled = webSearchEnabled
     }
@@ -353,7 +370,13 @@ export async function sendMessageStream({
       : '/api/chat/send'
     if (resumeSourceTurnId && !conversationId) throw new Error('恢复执行需要原始对话')
     const requestBody = resumeSourceTurnId
-      ? { conversation_id: conversationId, confirm_new_model_call: true }
+      ? {
+          conversation_id: conversationId,
+          confirm_new_model_call: true,
+          ...(providerName ? { provider_name: providerName } : {}),
+          ...(model ? { model } : {}),
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+        }
       : payload
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -389,6 +412,14 @@ export async function sendMessageStream({
         return
       }
       const code = detail?.code === 'AI_PROVIDER_NOT_CONFIGURED' ? undefined : detail?.code
+      const resolvedProvider = typeof detail?.provider_name === 'string' ? detail.provider_name : providerName
+      const resolvedModel = typeof detail?.model === 'string' ? detail.model : model
+      onErrorDetail?.({
+        code: typeof detail?.code === 'string' ? detail.code : undefined,
+        upstreamStatus: typeof detail?.upstream_status === 'number' ? detail.upstream_status : null,
+        providerName: resolvedProvider,
+        model: resolvedModel,
+      })
       onError(modelFailureMessage(code, typeof detail === 'string' ? detail : detail?.message, detail?.upstream_status))
       return
     }
@@ -474,9 +505,23 @@ export async function sendMessageStream({
         if (parsed.error || parsed.type === 'error') {
           const detail = typeof parsed.error === 'object' ? parsed.error : parsed
           const message = typeof parsed.error === 'string' ? parsed.error : detail?.message
+          const code = detail?.code ?? parsed.code
+          const upstreamStatus = detail?.upstream_status ?? parsed.upstream_status
+          const resolvedProvider = typeof detail?.provider_name === 'string'
+            ? detail.provider_name
+            : (typeof parsed.provider_name === 'string' ? parsed.provider_name : providerName)
+          const resolvedModel = typeof detail?.model === 'string'
+            ? detail.model
+            : (typeof parsed.model === 'string' ? parsed.model : model)
           const onErrorMessage = typeof message === 'string' && message.startsWith('AI 回复已生成，但消息保存失败。')
             ? tr('AI 回复已生成，但消息保存失败。请重试，本次回复未确认持久化。')
-            : modelFailureMessage(detail?.code ?? parsed.code, message, detail?.upstream_status ?? parsed.upstream_status)
+            : modelFailureMessage(code, message, upstreamStatus)
+          onErrorDetail?.({
+            code: typeof code === 'string' ? code : undefined,
+            upstreamStatus: typeof upstreamStatus === 'number' ? upstreamStatus : null,
+            providerName: resolvedProvider,
+            model: resolvedModel,
+          })
           onError(onErrorMessage)
           return 'error'
         }

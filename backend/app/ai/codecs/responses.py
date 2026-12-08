@@ -15,13 +15,14 @@ class ResponsesCodec:
     def build_request(self, *, model: str, messages: list[dict], tools: list[dict],
                       profile: ModelProfile, tool_choice: str = 'auto', input_tokens: int = 0,
                       tool_tokens: int = 0, temperature: float | None = 0.7,
-                      supported_optional: set[str] | None = None, base_url: str = '') -> dict:
+                      supported_optional: set[str] | None = None, base_url: str = '',
+                      reasoning_effort: str | None = None) -> dict:
         choice = tool_choice_value(tool_choice)
         budget = compute_budget(profile, input_tokens=input_tokens, tool_tokens=tool_tokens)
         if budget.output_limit <= 0:
             raise ValueError('No output tokens fit in the model context')
         body = {'model': model, 'input': multimodal_messages(messages, profile, self.protocol), 'stream': True,
-                **request_parameters(self.protocol, model, temperature, budget.output_limit, base_url=base_url)}
+                **request_parameters(self.protocol, model, temperature, budget.output_limit, base_url=base_url, reasoning_effort=reasoning_effort)}
         optional = {'store', 'include'} if supported_optional is None else supported_optional
         if 'store' in optional:
             body['store'] = False
@@ -58,14 +59,20 @@ class ResponsesCodec:
         if kind == 'response.output_item.added':
             item = event.get('item') or {}
             if item.get('type') == 'function_call':
-                return [NormalizedEvent('ToolCallStart', {'id': item.get('call_id'), 'name': item.get('name'), 'index': event.get('output_index')})]
+                return [NormalizedEvent('ToolCallStart', {'id': item.get('call_id') or item.get('id'), 'name': item.get('name'), 'index': event.get('output_index'),
+                                                        **({'arguments': item['arguments']} if item.get('arguments') else {})})]
             # Reasoning is incomplete here; replay only output_item.done.
         if kind == 'response.function_call_arguments.delta':
             return [NormalizedEvent('ToolCallArgsDelta', {'index': event.get('output_index'), 'fragment': event.get('delta', '')})]
+        if kind == 'response.function_call_arguments.done' and event.get('arguments'):
+            return [NormalizedEvent('ToolCallArgsDone', {
+                'index': event.get('output_index'), 'id': event.get('call_id') or event.get('item_id'),
+                'arguments': event['arguments']})]
         if kind == 'response.output_item.done':
             item = event.get('item') or {}
             if item.get('type') == 'function_call':
-                return [NormalizedEvent('ToolCallDone', {'id': item.get('call_id'), 'name': item.get('name'), 'arguments': item.get('arguments', '{}'), 'index': event.get('output_index')})]
+                return [NormalizedEvent('ToolCallDone', {'id': item.get('call_id') or item.get('id'), 'name': item.get('name'), 'index': event.get('output_index'),
+                                                       **({'arguments': item['arguments']} if 'arguments' in item and item['arguments'] is not None else {})})]
             return [NormalizedEvent('Opaque', {'raw': item})] if item.get('type') == 'reasoning' else []
         if kind in ('response.completed', 'response.incomplete'):
             response = event.get('response') or {}
@@ -105,7 +112,7 @@ class ResponsesCodec:
                 if emitted:
                     raise
                 field = _unsupported_parameter(exc, options)
-                if field not in ('include', 'store') or field in removed:
+                if field not in ('include', 'store', 'reasoning') or field in removed:
                     raise
                 from app.utils.ai_errors import classify_ai_failure
                 failure = classify_ai_failure(exc)

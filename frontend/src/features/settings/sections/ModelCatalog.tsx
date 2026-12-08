@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ListFilter, Play, Plus, RefreshCw, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { tr, trf } from '../../../i18n'
-import { getModelLimits, type ModelLimits } from '../../../services/aiSettingsApi'
+import { getModelLimits, type ModelLimits, type ModelStatusSummary } from '../../../services/aiSettingsApi'
 import { getApiErrorMessage } from '../../../services/apiClient'
 import { Badge, Button, Checkbox, Field, IconButton, Input } from '../../../ui'
 import { formatDefaultSourceLabel, formatTokenLimit, lookupModelDefaults } from './modelDefaults'
@@ -26,6 +26,7 @@ interface ModelCatalogProps {
   highlightedModel?: string | null
   highlightNonce?: number
   modelTestStatus?: Record<string, 'passed' | 'failed'>
+  modelStatuses?: Record<string, ModelStatusSummary>
   modelLimits?: Record<string, ModelLimitValues>
   onSaveModelLimits?: (model: string, values: ModelLimitValues) => Promise<ModelLimits | null>
 }
@@ -44,6 +45,7 @@ export function ModelCatalog({
   highlightedModel,
   highlightNonce = 0,
   modelTestStatus,
+  modelStatuses,
   modelLimits,
   onSaveModelLimits,
 }: ModelCatalogProps) {
@@ -128,8 +130,19 @@ export function ModelCatalog({
               const effectiveOutput = saved?.max_output_tokens ?? preset.maxOutput
               const isExpanded = expandedModel === id
               const testStatus = modelTestStatus?.[id]
+              const persistedStatus = modelStatuses?.[id]
+              const isPersistedUnavailable = persistedStatus?.status === 'unavailable'
+              const missingFromCatalog = !isPersistedUnavailable && catalog !== null && catalog.length > 1 && !catalog.includes(id)
+              const isUnavailable = testStatus !== 'passed' && (
+                testStatus === 'failed' || isPersistedUnavailable || missingFromCatalog
+              )
+              const unavailableHint = missingFromCatalog || persistedStatus?.reason === 'upstream_missing'
+                ? tr('上游服务商当前未返回该模型，可能已下线或不再支持；可点击右侧测试重新验证')
+                : tr('该模型最近一次调用或测试不可用；可点击右侧测试重新验证')
               const isHighlighted = Boolean(highlightedModel && highlightedModel === id && testStatus !== 'passed')
-              const rowStatus = isHighlighted ? 'issue' : testStatus
+              const rowStatus = isHighlighted
+                ? 'issue'
+                : (testStatus ?? (isUnavailable ? 'unavailable' : undefined))
 
               return (
                 <li
@@ -138,6 +151,7 @@ export function ModelCatalog({
                   className={s.modelRow}
                   data-highlighted={isHighlighted || undefined}
                   data-status={rowStatus}
+                  data-unavailable={isUnavailable || undefined}
                   data-expanded={isExpanded || undefined}
                 >
                   <div className={s.modelRowHead}>
@@ -147,10 +161,13 @@ export function ModelCatalog({
                       onCheckedChange={checked => toggle(id, checked)}
                       label={
                         <span className={s.modelIdWrap}>
-                          <span className={s.modelId} title={id}>{id}</span>
+                          <span className={s.modelId} title={isUnavailable ? unavailableHint : id}>{id}</span>
                           {isHighlighted && <Badge tone="danger">{tr('当前异常')}</Badge>}
                           {!isHighlighted && testStatus === 'passed' && <Badge tone="success">{tr('测试正常')}</Badge>}
                           {!isHighlighted && testStatus === 'failed' && <Badge tone="danger">{tr('测试失败')}</Badge>}
+                          {!isHighlighted && !testStatus && isUnavailable && (
+                            <Badge tone="neutral" title={unavailableHint}>{tr('不可用')}</Badge>
+                          )}
                         </span>
                       }
                     />
@@ -266,7 +283,6 @@ function ModelLimitSubpanel({ providerName, modelId, initialValues, busy, onSave
         if (live) setLoading(false)
       })
     return () => { live = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [providerName, modelId])
 
   const defaultContext = serverLimits?.detected_context_tokens ?? preset.contextWindow

@@ -60,7 +60,15 @@ class _XhtmlToMarkdown(HTMLParser):
             return
         if self._skip:
             return
-        if t in ("h1", "h2", "h3", "h4"):
+        if t == "img":
+            attributes = dict(attrs)
+            src = (attributes.get("src") or "").strip()
+            if src and not re.match(r"(?i)^(?:data|javascript|vbscript)\s*:", src):
+                clean_alt = re.sub(r"[\r\n]+", " ", attributes.get("alt") or "")
+                clean_alt = clean_alt.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+                clean_src = re.sub(r"[\r\n]+", "", src).replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+                self._parts.append(f"\n\n![{clean_alt}]({clean_src})\n\n")
+        elif t in ("h1", "h2", "h3", "h4"):
             self._parts.append("\n\n" + "#" * int(t[1]) + " ")
         elif t in ("p", "div", "section", "article", "blockquote"):
             self._parts.append("\n\n")
@@ -86,6 +94,68 @@ class _XhtmlToMarkdown(HTMLParser):
         raw = re.sub(r"[ \t]+\n", "\n", raw)
         raw = re.sub(r"\n{3,}", "\n\n", raw)
         return raw.strip()
+
+
+def extract_pdf_embedded_images(
+    file_path: Path, assets_dir: Path, *, max_images: int = 40, min_dimension: int = 80,
+) -> list[dict]:
+    """Best-effort bounded PDF figure extraction; malformed figures are isolated."""
+    import hashlib
+    import io
+    import warnings
+    from PIL import Image
+
+    results: list[dict] = []
+    seen: set[str] = set()
+    if max_images <= 0:
+        return results
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(str(file_path))
+        directory = assets_dir / "pdf_images"
+        # Do not follow any pre-existing alias, including the extraction directory.
+        if assets_dir.is_symlink() or assets_dir.parent.is_symlink() or directory.is_symlink():
+            return results
+        for page_no in range(len(reader.pages)):
+            try:
+                page_images = reader.pages[page_no].images
+                for idx in range(len(page_images)):
+                    if len(results) >= max_images:
+                        return results
+                    try:
+                        raw = page_images[idx].data
+                        digest = hashlib.sha256(raw).hexdigest()
+                        if digest in seen:
+                            continue
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("error", Image.DecompressionBombWarning)
+                            with Image.open(io.BytesIO(raw)) as image:
+                                w, h = image.size
+                                if w < min_dimension or h < min_dimension:
+                                    continue
+                                from app.config import settings
+                                if w * h > settings.MAX_IMAGE_PIXELS:
+                                    continue
+                                image.load()
+                                ext = "jpg" if image.format == "JPEG" and image.mode in ("RGB", "L") else "png"
+                                directory.mkdir(parents=True, exist_ok=True)
+                                rel_path = f"pdf_images/p{page_no+1}_img{idx+1}.{ext}"
+                                target = assets_dir / rel_path
+                                if target.is_symlink():
+                                    continue
+                                if ext == "png" and image.mode not in ("RGB", "RGBA", "L", "LA", "P"):
+                                    image = image.convert("RGB")
+                                image.save(target, format="JPEG" if ext == "jpg" else "PNG")
+                        seen.add(digest)
+                        results.append({"page": page_no+1, "rel_path": rel_path, "width": w, "height": h,
+                                        "alt": f"第 {page_no+1} 页插图 {idx+1}"})
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return results
 
 
 def _extract_pptx(file_path: Path, max_chars: int) -> Optional[str]:
@@ -229,12 +299,20 @@ def _trim_text(value: str, max_chars: int) -> str:
 
 
 def _read_text_file(file_path: Path, max_chars: int) -> str:
+    with file_path.open("rb") as raw_source:
+        prefix = raw_source.read(4)
+    if prefix.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        with file_path.open("r", encoding="utf-32", errors="replace") as source:
+            return _trim_text(source.read(max_chars + 1), max_chars)
+    if prefix.startswith((b"\xff\xfe", b"\xfe\xff")):
+        with file_path.open("r", encoding="utf-16", errors="replace") as source:
+            return _trim_text(source.read(max_chars + 1), max_chars)
     try:
-        with file_path.open("r", encoding="utf-8") as source:
+        with file_path.open("r", encoding="utf-8-sig") as source:
             return _trim_text(source.read(max_chars + 1), max_chars)
     except UnicodeDecodeError:
-        # 兼容部分 Windows 文本
-        with file_path.open("r", encoding="gbk", errors="ignore") as source:
+        # 兼容部分 Windows 中文文本（GB18030 为 GBK/GB2312 超集）
+        with file_path.open("r", encoding="gb18030", errors="ignore") as source:
             return _trim_text(source.read(max_chars + 1), max_chars)
 
 

@@ -164,8 +164,8 @@ def estimate_wire_messages(messages: list[dict]) -> int:
     """
     def without_base64(value):
         if isinstance(value, dict):
-            if value.get('type') == 'image_url':
-                return {'type': 'image_url', 'image_url': '[image]'}
+            if value.get('type') in ('image_url', 'input_image', 'image'):
+                return '[image]'
             return {key: without_base64(part) for key, part in value.items()}
         if isinstance(value, list):
             return [without_base64(item) for item in value]

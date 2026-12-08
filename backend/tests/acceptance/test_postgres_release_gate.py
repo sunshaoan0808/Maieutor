@@ -43,6 +43,7 @@ from app.models.question import ReviewSchedule
 from app.models.user import User
 from app.services.agent_runtime_worker import AgentRuntimeWorker
 from app.services.coach_preference_service import update_coach_preferences
+from app.services.coach_proactivity_service import schedule_context
 from app.services.learning_event_service import record_learning_event
 from app.services.knowledge_source_service import (
     create_manual_claim,
@@ -69,6 +70,7 @@ from app.utils.operation_lock import (
     serialized_user_operation,
     stable_advisory_lock_key,
 )
+from app.utils.utc import to_db_utc
 
 
 DATABASE_URL = os.environ.get("POSTGRES_ACCEPTANCE_DATABASE_URL", "").strip()
@@ -792,7 +794,10 @@ class PostgresReleaseGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(row.stopped_at is not None for row in heartbeat_rows))
 
     async def test_two_agent_runtime_workers_do_not_duplicate_one_due_user(self) -> None:
-        now = datetime(2026, 9, 1, 12, 0, 0)
+        # Medium-mode midday windows start at 12:30 with <=20 minutes of
+        # deterministic jitter and end at 13:00. Both workers must see the same
+        # genuinely due opportunity, independent of the wall clock running CI.
+        now = datetime(2026, 9, 1, 12, 55, 0)
         suffix = f"{self.run_token}-agent-runtime"
         async with self.sessions() as session:
             user = User(
@@ -804,15 +809,23 @@ class PostgresReleaseGateTests(unittest.IsolatedAsyncioTestCase):
             session.add(user)
             await session.flush()
             user_id = int(user.id)
-            await update_coach_preferences(
-                session,
-                user_id,
-                {
-                    "proactive_enabled": True,
-                    "allowed_channels": ["agent_panel"],
-                    "time_zone": "UTC",
-                },
+            with patch(
+                "app.services.coach_preference_service.utc_now_db",
+                return_value=now.replace(minute=0),
+            ):
+                preferences = await update_coach_preferences(
+                    session,
+                    user_id,
+                    {
+                        "proactive_enabled": True,
+                        "allowed_channels": ["agent_panel"],
+                        "time_zone": "UTC",
+                    },
+                )
+            self.assertLessEqual(
+                to_db_utc(datetime.fromisoformat(preferences["proactive_next_evaluate_at"])), now,
             )
+            self.assertIsNotNone((await schedule_context(session, user_id, preferences, now))["current"])
             session.add_all(
                 [
                     ReviewSchedule(

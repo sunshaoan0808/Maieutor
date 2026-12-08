@@ -82,7 +82,7 @@ async def read_sse(resp):
         if payload == "[DONE]":
             events.append({"type": "DONE"}); continue
         obj = json.loads(payload)
-        if "content" in obj and "type" not in obj:
+        if "content" in obj and obj.get("type") in (None, "text_delta"):
             text.append(obj["content"])
         else:
             events.append(obj)

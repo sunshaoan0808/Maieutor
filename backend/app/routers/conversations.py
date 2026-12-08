@@ -6,7 +6,7 @@ import logging
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, or_, func
+from sqlalchemy import select, desc, or_, func, delete, update
 from pydantic import BaseModel, Field
 from typing import Any, Optional, List
 
@@ -123,6 +123,10 @@ class ConversationUpdate(BaseModel):
 class ConversationFork(BaseModel):
     title: Optional[str] = None
     up_to_index: Optional[int] = None
+
+
+class ConversationTruncate(BaseModel):
+    keep_count: int = Field(..., ge=0)
 
 
 class ConversationMessageCreate(BaseModel):
@@ -556,6 +560,61 @@ async def update_conversation(
         "created_at": to_utc_iso(conv.created_at) if conv.created_at else "",
         "updated_at": to_utc_iso(conv.updated_at) if conv.updated_at else "",
     }
+
+
+@router.post("/{conversation_id}/truncate")
+async def truncate_conversation(
+    conversation_id: int,
+    body: ConversationTruncate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """原地保留消息前缀，清除被截断轮次的展示数据和执行记录。"""
+    from app.utils.mutation_lock import lock_user_mutation
+
+    await lock_user_mutation(db, current_user.id)
+    conversation = await db.scalar(select(ChatConversation).where(
+        ChatConversation.id == conversation_id,
+        ChatConversation.user_id == current_user.id,
+    ))
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="对话不存在")
+
+    messages = (await db.scalars(select(ChatMessage).where(
+        ChatMessage.conversation_id == conversation_id,
+    ).order_by(ChatMessage.id.asc()))).all()
+    kept, to_delete = messages[:body.keep_count], messages[body.keep_count:]
+    if to_delete:
+        deleted_ids = [message.id for message in to_delete]
+        # In this schema turn identity lives on ChatMessage, not on ChatTurn.
+        turn_ids = {message.turn_id for message in to_delete if message.turn_id}
+        await db.execute(delete(ChatUIBlock).where(
+            ChatUIBlock.source_message_id.in_(deleted_ids)))
+        receipt_filter = ChatToolCall.message_id.in_(deleted_ids)
+        if turn_ids:
+            # Include receipts created before an assistant message was persisted.
+            receipt_filter = or_(receipt_filter, (
+                (ChatToolCall.conversation_id == conversation_id)
+                & ChatToolCall.turn_id.in_(turn_ids)))
+        await db.execute(delete(ChatToolCall).where(receipt_filter))
+        if turn_ids:
+            # Execution events and resume claims use ON DELETE CASCADE.
+            # Side threads only reference the conversation and remain intact.
+            await db.execute(delete(ChatTurn).where(
+                ChatTurn.conversation_id == conversation_id,
+                ChatTurn.id.in_(turn_ids)))
+            await db.execute(update(ChatMessage).where(
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.turn_id.in_(turn_ids),
+                ChatMessage.id.not_in(deleted_ids),
+            ).values(turn_id=None))
+        # Memory events and action drafts retain their audit history via
+        # ON DELETE SET NULL; UI blocks must be removed before their messages.
+        await db.execute(delete(ChatMessage).where(ChatMessage.id.in_(deleted_ids)))
+        conversation.summary = None
+        conversation.updated_at = utc_now_db()
+        await db.flush()
+    return {"id": conversation.id, "kept_count": len(kept), "deleted_count": len(to_delete)}
 
 
 @router.post("/{conversation_id}/fork")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -228,12 +229,23 @@ class OpenAICompatibleEmbedding:
     def get_text_embedding(self, text: str) -> List[float]:
         return self._request_embeddings([text])[0]
 
-    def get_text_embedding_batch(self, texts: Sequence[str]) -> List[List[float]]:
+    def get_text_embedding_batch(
+        self,
+        texts: Sequence[str],
+        *,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+    ) -> List[List[float]]:
         if not texts:
             return []
+        total = len(texts)
         embeddings: List[List[float]] = []
-        for start in range(0, len(texts), self.batch_size):
+        for start in range(0, total, self.batch_size):
             embeddings.extend(self._request_embeddings(texts[start:start + self.batch_size]))
+            if on_progress is not None:
+                try:
+                    on_progress(min(start + self.batch_size, total), total)
+                except Exception:
+                    pass
         return embeddings
 
 
@@ -758,6 +770,7 @@ class RAGService:
         content: str,
         file_type: Optional[str] = None,
         user_id: Optional[int] = None,
+        on_progress: Optional[Callable[[int, int], None]] = None,
     ) -> int:
         """将资料内容切片并嵌入 ChromaDB，返回 chunk 数量。
 
@@ -811,7 +824,21 @@ class RAGService:
             if not documents:
                 return 0
 
-            embeddings = embed_model.get_text_embedding_batch(documents)
+            embed_batch = embed_model.get_text_embedding_batch
+            try:
+                parameters = inspect.signature(embed_batch).parameters
+                accepts_progress = "on_progress" in parameters or any(
+                    param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values()
+                )
+            except (TypeError, ValueError):
+                accepts_progress = False
+            # Do not catch TypeError from inside a provider and repeat a potentially
+            # billable batch. Inspect support before the first call instead.
+            embeddings = (
+                embed_batch(documents, on_progress=on_progress)
+                if on_progress is not None and accepts_progress
+                else embed_batch(documents)
+            )
 
             ids = [f"mat{material_id}_chunk{i}" for i in range(len(documents))]
             metadatas = [
@@ -833,8 +860,14 @@ class RAGService:
             )
             return len(documents)
 
+        index_task = asyncio.create_task(asyncio.to_thread(_index))
         try:
-            count = await asyncio.to_thread(_index)
+            count = await asyncio.shield(index_task)
+        except asyncio.CancelledError:
+            # Keep the caller's mutation lock until the worker is done; otherwise
+            # a subsequent delete/reindex can be overwritten by this stale thread.
+            await asyncio.gather(index_task, return_exceptions=True)
+            raise
         except Exception as exc:
             if self._looks_like_dimension_mismatch(exc):
                 if user_rt is not None:

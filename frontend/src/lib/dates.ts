@@ -89,9 +89,14 @@ export function addDays(day: string, amount: number): string {
   return localDay(new Date(year, month - 1, date + amount))
 }
 
+/** Construct a Date from a known millisecond epoch, not a server date string. */
+export function epochDate(epochMilliseconds: number): Date {
+  return new Date(epochMilliseconds)
+}
+
 /** Serialize a known millisecond epoch into a UTC instant. */
 export function epochIso(epochMilliseconds: number): string {
-  return new Date(epochMilliseconds).toISOString()
+  return epochDate(epochMilliseconds).toISOString()
 }
 
 /** Backend datetimes without an explicit offset are UTC. */

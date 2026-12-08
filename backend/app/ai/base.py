@@ -222,7 +222,8 @@ class AIProvider(ABC):
         self,
         messages: List[Dict[str, str]],
         system_prompt: str = None,
-        temperature: float = 0.7
+        temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> str:
         """
         同步对话
@@ -242,7 +243,8 @@ class AIProvider(ABC):
         self,
         messages: List[Dict[str, str]],
         system_prompt: str = None,
-        temperature: float = 0.7
+        temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """
         流式对话

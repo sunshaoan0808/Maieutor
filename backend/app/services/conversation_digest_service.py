@@ -52,12 +52,50 @@ class DigestPayload(BaseModel):
 _SENSITIVE = ('健康', '疾病', '病史', '抑郁', '焦虑', '家庭', '家人', '父亲', '母亲',
               '工资', '薪资', '收入', '财务', '银行卡', '住址', '身份', '身份证',
               '宗教', '信仰', '政治', '身体', 'sex', 'health', 'family',
-              'medical', 'income', 'salary', 'political')
+              'medical', 'income', 'salary', 'political', '密码', '口令', '凭据',
+              '密钥', 'password', 'credential', 'api_key', 'api key', 'access_token')
 
 
 def _sensitive(value: str, key: str) -> bool:
     text = (value + ' ' + key).casefold()
     return any(term in text for term in _SENSITIVE)
+
+
+_PROGRESS_KEYS = frozenset({
+    'current_chapter', 'learning_progress', 'current_topic', 'current_learning_topic',
+    'study_progress', 'current_learning_progress',
+})
+_CHAPTER = re.compile(r'第[零〇一二三四五六七八九十百千万两\d]+[章节课]|chapter\s+\d+', re.I)
+_LEARNING_NOW = re.compile(r'(?:开始|正在|当前|继续|学到|学完|学习到).{0,12}(?:学|章|节|课)|(?:start|studying|learning|continue).{0,30}chapter', re.I)
+_NOT_PROGRESS = re.compile(r'不想|不要|不学|还没|尚未|如果|假如|也许|可能|打算|计划|以后|明年|长期|职业|转行|考研|if\b|might\b|plan to', re.I)
+
+
+def _stated_learning_progress(candidate: MemoryCandidate, rows: list) -> bool:
+    """Recognize grounded, changing study state, not a new long-term goal.
+
+    Chapter identifiers survive model paraphrases and parenthetical topic labels.
+    Neither a model's ``stated`` label nor a progress-looking key suffices alone.
+    """
+    if candidate.kind != 'stated' or candidate.category not in ('goal', 'preference'):
+        return False
+    value = candidate.value.strip()
+    if _NOT_PROGRESS.search(value):
+        return False
+    chapters = set(_CHAPTER.findall(value.casefold()))
+    if candidate.key.strip() not in _PROGRESS_KEYS and not (
+            candidate.category == 'goal' and chapters and _LEARNING_NOW.search(value)):
+        return False
+    core = re.sub(r'[（(].*?[）)]', '', value)
+    core = re.sub(r'\s+', '', core).replace('学习', '学')
+    for row in rows:
+        text = row.content or ''
+        if _NOT_PROGRESS.search(text) or not _LEARNING_NOW.search(text):
+            continue
+        if chapters and chapters <= set(_CHAPTER.findall(text.casefold())):
+            return True
+        if len(core) >= 4 and core in re.sub(r'\s+', '', text).replace('学习', '学'):
+            return True
+    return False
 
 
 def _parse_payload(response: str) -> DigestPayload:
@@ -92,11 +130,12 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
                                   user_rows: dict[int, ChatMessage], assistant_id: int,
                                   candidate: MemoryCandidate) -> str | None:
     from app.services.memory_service import RESERVED_MEMORY_KEYS
+    from app.services.memory_declaration_service import _lock_memory_fact
     key, value = candidate.key.strip(), candidate.value.strip()
     if not key or key in RESERVED_MEMORY_KEYS or not value:
         return None
     valid_rows = [user_rows.get(mid) for mid in set(candidate.evidence_message_ids)]
-    valid_rows = [row for row in valid_rows if row is not None]
+    valid_rows = [row for row in valid_rows if row is not None and row.role == 'user']
     if not valid_rows:
         return None
     evidence = candidate.evidence_text.strip()
@@ -105,7 +144,11 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         and any((value in row.content or (len(evidence) >= 4 and evidence in row.content))
                 for row in valid_rows)
     )
-    sensitive = candidate.sensitive or _sensitive(value, key)
+    progress = _stated_learning_progress(candidate, valid_rows)
+    explicitly_stated = explicitly_stated or progress
+    sensitive = (candidate.sensitive or _sensitive(value, key)
+                 or (progress and any(_sensitive(row.content or '', '') for row in valid_rows)))
+    await _lock_memory_fact(db, user_id=user_id, fact_key=key)
     others = (await db.scalars(select(UserMemory).where(
         UserMemory.user_id == user_id, UserMemory.memory_key == key)
         .order_by(UserMemory.id.desc()))).all()
@@ -117,12 +160,18 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
                    if item.review_status == 'confirmed' and item.status == 'active'), None)
     if active and active.memory_value.strip() == value:
         return None
-    conflicted = active is not None
+    progress_update = progress and all(
+        not item.is_locked and not _NOT_PROGRESS.search(item.memory_value)
+        and not _sensitive(item.memory_value, item.memory_key)
+        and (key in _PROGRESS_KEYS or _LEARNING_NOW.search(item.memory_value))
+        for item in others if item.status == 'active'
+    )
+    conflicted = active is not None and not progress_update
     # Routine learning habits and preferences are stored automatically so the coach
     # quietly adapts; only conflicts, sensitive facts, or inferred major direction
     # changes ask the user to confirm.
     is_major_direction = candidate.category == 'goal' and not explicitly_stated
-    auto = not sensitive and not conflicted and not is_major_direction
+    auto = explicitly_stated and not sensitive and not conflicted and not is_major_direction
     duplicate = next((item for item in others
                       if item.status == 'staged' and item.memory_value.strip() == value), None)
     if duplicate:
@@ -150,7 +199,8 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     await db.flush()
     await record_automatic_memory_declaration(
         db, memory=row, user_id=user_id, created_by='auto_policy' if auto else 'model',
-        model_version='conversation-digest-v1')
+        model_version='conversation-digest-v1',
+        supersede_current=auto and progress_update)
     action = 'auto_remembered' if auto and row.status == 'active' else 'needs_confirmation'
     db.add(ChatMemoryEvent(user_id=user_id, conversation_id=conversation_id,
                            message_id=assistant_id, memory_id=row.id, action=action))

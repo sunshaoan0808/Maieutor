@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MaterialItem } from '../../services/materialApi'
+import { materialAssetUrl, type MaterialItem } from '../../services/materialApi'
 
 const apiMocks = vi.hoisted(() => ({
   listMaterials: vi.fn(),
@@ -48,6 +48,7 @@ import {
   INDEXING_POLL_MAX_ATTEMPTS,
   INDEXING_POLL_MAX_DURATION_MS,
   createIndexingPollState,
+  extractReferencedImageTargets,
   nextIndexingPollDelay,
   resetIndexingPoll,
   useMaterialsLibrary,
@@ -239,6 +240,298 @@ describe('materialUploadStore persistence and retry', () => {
     expect(currentPath).toBe('/notes')
     expect(useMaterialUploadStore.getState().uploads).toHaveLength(0)
   })
+  it('supports cancelling an active batch upload via AbortSignal and skips remaining files', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const signals: AbortSignal[] = []
+    let resolveFirst!: (v: unknown) => void
+
+    apiMocks.uploadMaterial
+      .mockImplementationOnce((_file: File, opts?: { signal?: AbortSignal }) => {
+        if (opts?.signal) signals.push(opts.signal)
+        return new Promise(resolve => { resolveFirst = resolve })
+      })
+      .mockImplementation((_file: File, opts?: { signal?: AbortSignal }) => {
+        if (opts?.signal) signals.push(opts.signal)
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+        })
+      })
+
+    let latest!: ReturnType<typeof useMaterialsLibrary>
+    function Harness() {
+      latest = useMaterialsLibrary()
+      return <MaterialsPage />
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={['/materials']}>
+              <Harness />
+            </MemoryRouter>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+
+    const files = [
+      new File(['a'], 'a.md', { type: 'text/markdown' }),
+      new File(['b'], 'b.md', { type: 'text/markdown' }),
+      new File(['c'], 'c.md', { type: 'text/markdown' }),
+      new File(['d'], 'd.md', { type: 'text/markdown' }),
+    ]
+
+    let uploadPromise!: Promise<number[]>
+    await act(async () => {
+      uploadPromise = latest.upload(files)
+      await new Promise(r => setTimeout(r, 10))
+    })
+
+    // Concurrency is capped at 2, and the active dock exposes a cancel button.
+    expect(apiMocks.uploadMaterial).toHaveBeenCalledTimes(2)
+    const cancelBtn = host.querySelector<HTMLButtonElement>('button[aria-label="取消上传"]')
+    expect(cancelBtn).toBeTruthy()
+
+    // Let first file finish, then cancel remaining work.
+    await act(async () => {
+      resolveFirst({ id: 10, title: 'a.md', content: '# A', duplicate: false, content_status: 'extracted' })
+      await new Promise(r => setTimeout(r, 10))
+    })
+
+    await act(async () => {
+      cancelBtn!.click()
+      const landed = await uploadPromise
+      expect(landed).toEqual([10])
+    })
+
+    expect(signals.some(sig => sig.aborted)).toBe(true)
+    expect(apiMocks.uploadMaterial.mock.calls.length).toBeLessThan(4)
+    expect(useMaterialUploadStore.getState().uploadBatch?.cancelled).toBe(true)
+    expect(useMaterialUploadStore.getState().uploadBatch?.failed).toBe(0)
+    expect(host.textContent).toContain('已取消导入')
+  })
+
+  it('shows concise skipped reasons in the completion dock and auto-dismisses after 3s', async () => {
+    vi.useFakeTimers()
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      apiMocks.uploadMaterial.mockResolvedValue({
+        id: 21,
+        title: 'guide.txt',
+        content: 'hello world',
+        duplicate: false,
+        content_status: 'extracted',
+      })
+
+      let latest!: ReturnType<typeof useMaterialsLibrary>
+      function Harness() {
+        latest = useMaterialsLibrary()
+        return <MaterialsPage />
+      }
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <MemoryRouter initialEntries={['/materials']}>
+                <Harness />
+              </MemoryRouter>
+            </TooltipProvider>
+          </QueryClientProvider>,
+        )
+      })
+
+      const okFile = new File(['hello'], 'guide.txt', { type: 'text/plain' })
+      const legacyDoc = new File(['old'], 'legacy.doc', { type: 'application/msword' })
+
+      await act(async () => {
+        await latest.upload([okFile, legacyDoc])
+      })
+
+      const dock = host.querySelector('aside[aria-label="上传进度"]')
+      expect(dock).toBeTruthy()
+      expect(dock?.textContent).toContain('导入完成')
+      expect(dock?.textContent).toContain('legacy.doc')
+      expect(dock?.textContent).toContain('旧版 .doc 请另存为 .docx')
+
+      // Still visible before 3s, auto-dismissed at 3s.
+      await act(async () => {
+        vi.advanceTimersByTime(2500)
+      })
+      expect(host.querySelector('aside[aria-label="上传进度"]')).toBeTruthy()
+
+      await act(async () => {
+        vi.advanceTimersByTime(600)
+      })
+      expect(host.querySelector('aside[aria-label="上传进度"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('renders original text immediately while indexing and shows a live indexing progress bar', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const indexingMaterial: MaterialItem = {
+      id: 88,
+      title: '索引中资料.md',
+      file_type: 'md',
+      content: '这是索引过程中仍然可以直接阅读的完整原文。',
+      content_status: 'extracted',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      retrieval_projection: {
+        source_type: 'material',
+        source_id: 88,
+        backend: 'chroma',
+        status: 'indexing',
+        operation: 'ingest',
+        source_version: 1,
+        indexed_version: null,
+        chunk_count: 10,
+        vector_chunk_count: 4,
+        attempt_count: 1,
+      },
+    }
+    apiMocks.getMaterial.mockResolvedValue(indexingMaterial)
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={['/materials?id=88']}>
+              <MaterialReader
+                material={indexingMaterial}
+                projects={[]}
+                semanticAvailable
+                onBack={vi.fn()}
+                onRemove={vi.fn().mockResolvedValue(undefined)}
+                onRetryIndex={vi.fn().mockResolvedValue(undefined)}
+                onSetProjects={vi.fn().mockResolvedValue(undefined)}
+                onStartLearning={vi.fn().mockResolvedValue({} as any)}
+              />
+            </MemoryRouter>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => { await new Promise(r => setTimeout(r, 30)) })
+
+    // Original text is readable while indexing, and progress bar shows 40%.
+    expect(host.textContent).toContain('这是索引过程中仍然可以直接阅读的完整原文。')
+    expect(host.textContent).toContain('正在建立索引 40%')
+    const bar = host.querySelector('[role="progressbar"][aria-label="语义索引进度"]')
+    expect(bar).toBeTruthy()
+    expect(bar?.getAttribute('aria-valuenow')).toBe('40')
+
+    // Updating the shelf material's projection updates reader status immediately
+    // even while detail cache is still fresh.
+    const readyMaterial: MaterialItem = {
+      ...indexingMaterial,
+      retrieval_projection: {
+        ...indexingMaterial.retrieval_projection!,
+        status: 'ready',
+        indexed_version: 1,
+        vector_chunk_count: 10,
+      },
+    }
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={['/materials?id=88']}>
+              <MaterialReader
+                material={readyMaterial}
+                projects={[]}
+                semanticAvailable
+                onBack={vi.fn()}
+                onRemove={vi.fn().mockResolvedValue(undefined)}
+                onRetryIndex={vi.fn().mockResolvedValue(undefined)}
+                onSetProjects={vi.fn().mockResolvedValue(undefined)}
+                onStartLearning={vi.fn().mockResolvedValue({} as any)}
+              />
+            </MemoryRouter>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+
+    expect(host.textContent).toContain('已建立语义索引')
+    expect(host.querySelector('[role="progressbar"][aria-label="语义索引进度"]')).toBeNull()
+  })
+
+  it('uploads standalone images directly and previews image materials cleanly', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const imgFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'arch.png', { type: 'image/png' })
+    apiMocks.uploadMaterial.mockResolvedValue({
+      id: 301,
+      title: 'arch.png',
+      file_type: 'png',
+      content: null,
+      content_status: 'image',
+      duplicate: false,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    })
+
+    let latest!: ReturnType<typeof useMaterialsLibrary>
+    function Harness() {
+      latest = useMaterialsLibrary()
+      return <div />
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <Harness />
+        </QueryClientProvider>,
+      )
+    })
+
+    await act(async () => {
+      const landed = await latest.upload([imgFile])
+      expect(landed).toEqual([301])
+    })
+
+    expect(apiMocks.uploadMaterial).toHaveBeenCalledTimes(1)
+    expect(apiMocks.uploadMaterial.mock.calls[0][1]).toMatchObject({ title: 'arch.png', syncToRag: false })
+
+    // Previewing an image material renders <img> pointing to /api/materials/:id/file.
+    const imgMat: MaterialItem = {
+      id: 301,
+      title: 'arch.png',
+      file_type: 'png',
+      content: null,
+      content_status: 'image',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    }
+    apiMocks.getMaterial.mockResolvedValue(imgMat)
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={['/materials?id=301']}>
+              <MaterialReader
+                material={imgMat}
+                projects={[]}
+                semanticAvailable={false}
+                onBack={vi.fn()}
+                onRemove={vi.fn().mockResolvedValue(undefined)}
+                onRetryIndex={vi.fn().mockResolvedValue(undefined)}
+                onSetProjects={vi.fn().mockResolvedValue(undefined)}
+                onStartLearning={vi.fn().mockResolvedValue({} as any)}
+              />
+            </MemoryRouter>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+    const renderedImg = host.querySelector('img[src="/api/materials/301/file"]')
+    expect(renderedImg).toBeTruthy()
+    expect(host.textContent).not.toContain('这份资料没有可显示的文字')
+  })
 })
 
 describe('MaterialReader outline alignment and long-document jump', () => {
@@ -325,5 +618,89 @@ describe('MaterialReader outline alignment and long-document jump', () => {
     } finally {
       HTMLElement.prototype.scrollIntoView = origScrollIntoView
     }
+  })
+})
+
+describe('Companion image attribution, asset failure reporting & path normalization', () => {
+  it('normalizes internal parent segments in materialAssetUrl', () => {
+    expect(materialAssetUrl(9, 'a/b/../c.png')).toBe('/api/materials/9/assets/a/c.png')
+    expect(materialAssetUrl(9, '../images/fig 1.png?v=2')).toBe('/api/materials/9/assets/images/fig%201.png')
+    expect(materialAssetUrl(9, '/api/materials/9/file')).toBe('/api/materials/9/file')
+  })
+
+  it('matches exact referenced image filenames without substring false positives like 1.png vs 11.png', () => {
+    const refs = extractReferencedImageTargets('![图11](assets/11.png)\n![[diagram.svg|架构]]')
+    expect(refs.basenames.has('11.png')).toBe(true)
+    expect(refs.basenames.has('1.png')).toBe(false)
+    expect(refs.basenames.has('diagram.svg')).toBe(true)
+  })
+
+  it('keeps unreferenced standalone images visible in library and reports failed companion assets with retry', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const mdFile = new File(['# 架构\n![架构图](images/arch.png)'], 'notes.md', { type: 'text/markdown' })
+    const refImg = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'arch.png', { type: 'image/png' })
+    const unrelatedImg = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'poster.png', { type: 'image/png' })
+
+    apiMocks.uploadMaterial
+      .mockResolvedValueOnce({
+        id: 401,
+        title: 'course / notes.md',
+        file_type: 'md',
+        content: '# 架构\n![架构图](images/arch.png)',
+        content_status: 'extracted',
+        duplicate: false,
+      })
+      .mockResolvedValueOnce({
+        id: 402,
+        title: 'course / poster.png',
+        file_type: 'png',
+        content: null,
+        content_status: 'image',
+        duplicate: false,
+      })
+    apiMocks.uploadMaterialAsset
+      .mockRejectedValueOnce(new Error('图片格式校验失败'))
+      .mockResolvedValueOnce({ ok: true, path: 'images/arch.png' })
+
+    let latest!: ReturnType<typeof useMaterialsLibrary>
+    function Harness() {
+      latest = useMaterialsLibrary()
+      return <div />
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <Harness />
+        </QueryClientProvider>,
+      )
+    })
+
+    let landed: number[] = []
+    await act(async () => {
+      landed = await latest.upload([
+        { file: mdFile, relativePath: 'course/notes.md' },
+        { file: refImg, relativePath: 'course/images/arch.png' },
+        { file: unrelatedImg, relativePath: 'course/poster.png' },
+      ])
+    })
+
+    // Unrelated image is uploaded as standalone material (402), not swallowed by notes.md!
+    expect(landed).toEqual([401, 402])
+    expect(apiMocks.uploadMaterialAsset).toHaveBeenCalledTimes(1)
+    expect(apiMocks.uploadMaterialAsset).toHaveBeenCalledWith(401, refImg, 'images/arch.png', expect.any(Object))
+
+    // Failed companion asset is surfaced in failedItems with retry capability.
+    const batch = useMaterialUploadStore.getState().uploadBatch
+    expect(batch?.failed).toBe(1)
+    expect(batch?.failedItems).toHaveLength(1)
+    expect(batch?.failedItems[0].kind).toBe('asset')
+    expect(batch?.failedItems[0].docId).toBe(401)
+    expect(batch?.done).toBe(batch?.total)
+
+    await act(async () => {
+      await latest.retryUpload(batch!.failedItems[0].id)
+    })
+    expect(apiMocks.uploadMaterialAsset).toHaveBeenCalledTimes(2)
   })
 })

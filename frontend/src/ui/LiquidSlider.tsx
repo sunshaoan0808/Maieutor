@@ -15,6 +15,10 @@ export interface LiquidSliderProps {
   step?: number
   stops?: Array<{ label: string }>
   onValueChange: (v: number) => void
+  /** Called continuously during drag with the 0..1 visual intensity fraction, and with null on release. */
+  onDragIntensityChange?: (intensity: number | null) => void
+  /** Enable thermal intensity aura (glow + embers scaling with drag position from 0..1). */
+  heatEffect?: boolean
   ariaLabel?: string
   disabled?: boolean
   className?: string
@@ -30,6 +34,8 @@ export function LiquidSlider({
   step = 1,
   stops,
   onValueChange,
+  onDragIntensityChange,
+  heatEffect = false,
   ariaLabel,
   disabled,
   className,
@@ -76,6 +82,7 @@ export function LiquidSlider({
     setPressed(true)
     const frac = fractionFromClientX(e.clientX)
     setDragFraction(frac)
+    onDragIntensityChange?.(frac)
     const next = snapValue(frac)
     if (next !== value) onValueChange(next)
   }
@@ -84,6 +91,7 @@ export function LiquidSlider({
     if (!pressed || disabled) return
     const frac = fractionFromClientX(e.clientX)
     setDragFraction(frac)
+    onDragIntensityChange?.(frac)
     const next = snapValue(frac)
     if (next !== value) onValueChange(next)
   }
@@ -92,6 +100,7 @@ export function LiquidSlider({
     if (!pressed) return
     setPressed(false)
     setDragFraction(null)
+    onDragIntensityChange?.(null)
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -110,6 +119,25 @@ export function LiquidSlider({
   const knobLeft = `calc(${KNOB_HALF}px + (100% - ${KNOB_W}px) * ${visualFraction})`
   const fillWidth = `calc(${KNOB_HALF}px + (100% - ${KNOB_W}px) * ${visualFraction})`
 
+  // Smooth non-linear heat curve: quiet at low, warm at med/high, blazing at xhigh/max.
+  const heat = heatEffect ? Math.pow(visualFraction, 1.35) : 0
+  const heatLevel = !heatEffect
+    ? undefined
+    : visualFraction >= 0.92
+      ? 'max'
+      : visualFraction >= 0.65
+        ? 'xhigh'
+        : visualFraction >= 0.4
+          ? 'high'
+          : 'calm'
+
+  const wrapStyle = heatEffect
+    ? ({
+        '--ls-heat': heat.toFixed(3),
+        '--ls-frac': visualFraction.toFixed(3),
+      } as CSSProperties)
+    : undefined
+
   const knobStyle: CSSProperties = {
     left: knobLeft,
     transform: 'translate(-50%, -50%)',
@@ -122,7 +150,12 @@ export function LiquidSlider({
   }
 
   return (
-    <div className={cx(s.wrap, className)}>
+    <div
+      className={cx(s.wrap, className)}
+      data-heat={heatLevel}
+      data-dragging={pressed || undefined}
+      style={wrapStyle}
+    >
       {svgFilter}
       <div
         ref={trackRef}
@@ -156,6 +189,20 @@ export function LiquidSlider({
               />
             )
           })}
+        {heatEffect && (
+          <span
+            className={s.flameAura}
+            style={{ left: knobLeft }}
+            aria-hidden="true"
+          >
+            <span className={s.flameCore} />
+            <span className={s.flameTongueA} />
+            <span className={s.flameTongueB} />
+            <span className={s.flameSparkA} />
+            <span className={s.flameSparkB} />
+            <span className={s.flameSparkC} />
+          </span>
+        )}
         <span className={s.knob} data-pressed={pressed || undefined} style={knobStyle} />
       </div>
       {stops && stops.length > 0 && (

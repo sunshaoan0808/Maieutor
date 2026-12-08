@@ -78,6 +78,7 @@ interface ModelConnectionProps {
   onClearInspect?: () => void
   onIssueRecovered?: (issueId: number) => Promise<void> | void
   onModelTestPassed?: (providerName: string, model: string) => Promise<void> | void
+  onAvailabilityChanged?: () => void
   scenarioRoute?: AIRoutingItem
   configuredProviders?: AIProvider[]
   onReplaceScenarioModel?: (scenario: string, providerName: string | null, model: string | null) => Promise<boolean>
@@ -96,6 +97,7 @@ export function ModelConnection({
   onClearInspect,
   onIssueRecovered,
   onModelTestPassed,
+  onAvailabilityChanged,
   scenarioRoute,
   configuredProviders = [],
   onReplaceScenarioModel,
@@ -230,10 +232,12 @@ export function ModelConnection({
   function fetchModels() {
     void run('fetch', async () => {
       const config = connection()
+      const searchingSavedConfig = Boolean(provider && !key.trim() && protocol === initialProtocol && baseUrl.trim() === initialUrl)
       const result = await probe(signal => provider
         ? searchProviderModels(provider.provider_name, { ...config, model_hint: preferred || undefined }, signal)
         : probeProviderModels({ ...config, model: preferred || undefined }, signal))
       setCatalog([...new Set(result.models.map(id => id.trim()).filter(Boolean))])
+      if (searchingSavedConfig) onAvailabilityChanged?.()
     })
   }
   function preview(model: string) {
@@ -243,6 +247,7 @@ export function ModelConnection({
       setModelTestStatus(prev => ({ ...prev, [model]: result.success ? 'passed' : 'failed' }))
       const isInspected = Boolean(inspectTarget && model === (inspectTarget.model || preferred))
       const testingSavedConfig = Boolean(provider && !key.trim() && protocol === initialProtocol && baseUrl.trim() === initialUrl)
+      if (testingSavedConfig) onAvailabilityChanged?.()
       if (result.success && provider && testingSavedConfig && onModelTestPassed) {
         await onModelTestPassed(provider.provider_name, model)
       }
@@ -285,7 +290,9 @@ export function ModelConnection({
       if (verify) {
         const result = await check(preferred)
         setModelTestStatus(prev => ({ ...prev, [preferred]: result.success ? 'passed' : 'failed' }))
+        const testingSavedConfig = Boolean(provider && !key.trim() && protocol === initialProtocol && baseUrl.trim() === initialUrl)
         if (!result.success) {
+          if (testingSavedConfig) onAvailabilityChanged?.()
           setFeedback({ success: false, model: preferred, message: modelFailureMessage(result.code, result.message, result.upstream_status) })
           return
         }
@@ -427,7 +434,11 @@ export function ModelConnection({
                   onValueChange={setReplaceModel}
                   options={[
                     { value: '__provider_default__', label: replaceProvider === '__active__' ? tr('跟随主用模型') : tr('连接默认模型') },
-                    ...replaceModels.map(m => ({ value: m, label: m })),
+                    ...replaceModels.map(m => ({
+                      value: m,
+                      label: m,
+                      ...(replaceProvObj?.model_statuses?.[m]?.status === 'unavailable' ? { hint: tr('不可用') } : {}),
+                    })),
                   ]}
                 />
                 <Button
@@ -519,6 +530,7 @@ export function ModelConnection({
         highlightedModel={inspectedVerified ? null : inspectedModel}
         highlightNonce={inspectTarget?.nonce ?? 0}
         modelTestStatus={modelTestStatus}
+        modelStatuses={provider?.model_statuses}
         modelLimits={modelLimitsMap}
         onSaveModelLimits={saveModelLimits}
       />
@@ -529,7 +541,13 @@ export function ModelConnection({
         <div className={s.defaultLine}>
           <Field label={useAsPrimary ? '主用模型' : '连接默认模型'} htmlFor="ai-default-model">
             <Select id="ai-default-model" value={preferred} placeholder="先勾选可用模型" disabled={!selected.length || busy}
-              onValueChange={value => { setPreferred(value); setFeedback(null) }} options={selected.map(value => ({ value, label: value }))} />
+              onValueChange={value => { setPreferred(value); setFeedback(null) }}
+              options={selected.map(value => {
+                const unavailable = modelTestStatus[value] !== 'passed' && (
+                  modelTestStatus[value] === 'failed' || provider?.model_statuses?.[value]?.status === 'unavailable'
+                )
+                return { value, label: value, ...(unavailable ? { hint: tr('不可用') } : {}) }
+              })} />
           </Field>
           <div className={s.saveActions}>
             <Button variant="ghost" disabled={busy || !ready} loading={action === 'save'} onClick={() => save(false)}>仅保存</Button>

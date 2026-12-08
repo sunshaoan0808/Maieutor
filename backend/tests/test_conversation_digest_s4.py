@@ -118,3 +118,104 @@ async def test_digest_waits_for_four_turns_or_large_tokens(fixture, monkeypatch)
         await db.execute(delete(ChatMessage).where(ChatMessage.id > ids[1]))
         out = await run_conversation_digest(db, owner, cid)
         assert out['status'] == 'not_due'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('key', ['current_chapter', 'learning_progress', 'current_topic',
+                                  'chapter_two_learning'])
+@pytest.mark.parametrize('with_prior', [False, True])
+async def test_stated_chapter_paraphrase_is_silent_and_supersedes_progress(fixture, key, with_prior):
+    from app.models.memory import ChatMemoryEvent, MemoryDeclaration
+    from app.services.conversation_digest_service import MemoryCandidate, _apply_memory_candidate
+    from app.services.memory_declaration_service import record_automatic_memory_declaration
+    factory, uid, cid, ids = fixture
+    async with factory() as db:
+        old = None
+        if with_prior:
+            old = UserMemory(user_id=uid, memory_key=key, memory_value='正在学习第一章',
+                             category='goal', status='active', review_status='confirmed')
+            db.add(old)
+            await db.flush()
+            previous = await record_automatic_memory_declaration(
+                db, memory=old, user_id=uid, created_by='auto_policy')
+        user = await db.get(ChatMessage, ids[0])
+        user.content = '那我们开始学第二章吧'
+        candidate = MemoryCandidate(key=key, value='开始学习第二章（上下文工程）知识点',
+                                    category='goal', kind='stated',
+                                    evidence_message_ids=[user.id], evidence_text='')
+        action = await _apply_memory_candidate(db, user_id=uid, conversation_id=cid,
+            user_rows={user.id: user}, assistant_id=ids[0]+1, candidate=candidate)
+        assert action == 'auto_remembered'
+        await db.commit()
+        current = await db.scalar(select(UserMemory).where(
+            UserMemory.user_id == uid, UserMemory.memory_key == key,
+            UserMemory.status == 'active'))
+        assert current.memory_value == candidate.value
+        assert current.review_status == 'confirmed' and current.confirmed_by == 'auto'
+        if old:
+            assert old.status == old.review_status == 'superseded'
+            assert previous.review_status == 'superseded' and previous.valid_to is not None
+            declaration = await db.scalar(select(MemoryDeclaration).where(
+                MemoryDeclaration.memory_id == current.id))
+            assert declaration.supersedes_id == previous.id
+        assert (await db.scalars(select(ChatMemoryEvent.action).where(
+            ChatMemoryEvent.user_id == uid))).all() == ['auto_remembered']
+        assert await _apply_memory_candidate(db, user_id=uid, conversation_id=cid,
+            user_rows={user.id: user}, assistant_id=ids[0]+1, candidate=candidate) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['sensitive', 'credential', 'locked', 'long_goal',
+                                  'preference_conflict', 'inferred', 'different_chapter'])
+async def test_progress_exception_preserves_confirmation_boundaries(fixture, case):
+    from app.services.conversation_digest_service import MemoryCandidate, _apply_memory_candidate
+    factory, uid, cid, ids = fixture
+    async with factory() as db:
+        user = await db.get(ChatMessage, ids[0])
+        user.content = '那我们开始学第二章吧'
+        args = dict(key='current_chapter', value='开始学习第二章（上下文工程）知识点',
+                    category='goal', kind='stated', evidence_message_ids=[user.id])
+        if case == 'sensitive':
+            args['sensitive'] = True
+        elif case == 'credential':
+            args['value'] += '，密码是123456'
+        elif case in ('locked', 'long_goal', 'preference_conflict'):
+            if case == 'long_goal':
+                args.update(key='career_goal', value='长期目标是成为医生')
+                user.content = args['value']
+            elif case == 'preference_conflict':
+                args.update(key='explanation_style', value='喜欢详细解释', category='preference')
+                user.content = args['value']
+            old = UserMemory(user_id=uid, memory_key=args['key'], memory_value='原有事实',
+                             status='active', review_status='confirmed',
+                             is_locked=int(case == 'locked'))
+            db.add(old)
+            await db.flush()
+        elif case == 'inferred':
+            args['kind'] = 'inferred'
+        elif case == 'different_chapter':
+            user.content = '那我们开始学第一章吧'
+        action = await _apply_memory_candidate(db, user_id=uid, conversation_id=cid,
+            user_rows={user.id: user}, assistant_id=ids[0]+1, candidate=MemoryCandidate(**args))
+        assert action == 'needs_confirmation'
+        if case in ('locked', 'long_goal', 'preference_conflict'):
+            assert old.status == 'active'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('field', ['status', 'review_status'])
+@pytest.mark.parametrize('rejected', ['ignored', 'inaccurate'])
+async def test_rejected_progress_is_never_reproposed(fixture, field, rejected):
+    from app.services.conversation_digest_service import MemoryCandidate, _apply_memory_candidate
+    factory, uid, cid, ids = fixture
+    async with factory() as db:
+        old = UserMemory(user_id=uid, memory_key='current_chapter', memory_value='第一章',
+                         status='staged', review_status='staged')
+        setattr(old, field, rejected)
+        db.add(old)
+        user = await db.get(ChatMessage, ids[0])
+        user.content = '开始学第二章'
+        assert await _apply_memory_candidate(db, user_id=uid, conversation_id=cid,
+            user_rows={user.id: user}, assistant_id=ids[0]+1, candidate=MemoryCandidate(
+                key='current_chapter', value='开始学习第二章（上下文工程）知识点',
+                category='goal', kind='stated', evidence_message_ids=[user.id])) is None

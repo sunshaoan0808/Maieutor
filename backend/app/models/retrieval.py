@@ -4,6 +4,7 @@ from __future__ import annotations
 from sqlalchemy import (
     CheckConstraint,
     Column,
+    DDL,
     DateTime,
     ForeignKey,
     Index,
@@ -11,6 +12,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -90,6 +92,13 @@ class RetrievalProjectionChunk(Base):
         CheckConstraint("chunk_index >= 0", name="ck_retrieval_projection_chunk_index"),
         CheckConstraint("source_version >= 1", name="ck_retrieval_chunk_source_version"),
         Index("ix_retrieval_projection_chunks_user_source", "user_id", "source_type", "source_id"),
+        Index(
+            "ix_retrieval_projection_chunks_text_trgm",
+            "text",
+            postgresql_using="gin",
+            postgresql_ops={"text": "gin_trgm_ops"},
+            info={"ddl_dialects": ("postgresql",)},
+        ).ddl_if(dialect="postgresql"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -109,3 +118,12 @@ class RetrievalProjectionChunk(Base):
     created_at = Column(DateTime, nullable=False, server_default=func.now())
 
     projection = relationship("RetrievalProjection", back_populates="chunks")
+
+
+# Migration 85 installs this extension before its GIN index. Direct PostgreSQL
+# metadata.create_all() must honor the same prerequisite; SQLite emits neither.
+event.listen(
+    RetrievalProjectionChunk.__table__,
+    "before_create",
+    DDL("CREATE EXTENSION IF NOT EXISTS pg_trgm").execute_if(dialect="postgresql"),
+)

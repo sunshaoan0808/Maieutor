@@ -84,8 +84,12 @@ for (const file of files) {
         const isComposerId = value === 'mnemox-chat-input' && relative(file) === 'src/features/coach/Composer.tsx' && attribute && ts.isJsxAttribute(attribute) && attribute.name.getText(ast) === 'id'
         const isTaskMarker = relative(file) === 'src/lib/editorTaskMarkers.ts' && value.includes('mnemox-task:')
         const isServiceEvent = value === 'mnemox-ai-providers-updated' && relative(file) === 'src/services/aiSettingsApi.ts'
+        const isChatModelEvent = relative(file) === 'src/features/coach/chatModelOptions.ts'
+          && ['mnemox-chat-model-changed', 'mnemox-chat-reasoning-effort-changed'].includes(value)
+          && ts.isVariableDeclaration(node.parent)
+          && ['CHAT_MODEL_CHANGE_EVENT', 'CHAT_REASONING_EFFORT_CHANGE_EVENT'].includes(node.parent.name.getText(ast))
         const isSvgAttribute = value === 'dominant-baseline' && relative(file) === 'src/ui/RichVisualBlock.tsx'
-        if (!(isComposerId || isTaskMarker || isServiceEvent || isSvgAttribute)) fail(`${relative(file)}: review legacy-looking string ${JSON.stringify(value)}`)
+        if (!(isComposerId || isTaskMarker || isServiceEvent || isChatModelEvent || isSvgAttribute)) fail(`${relative(file)}: review legacy-looking string ${JSON.stringify(value)}`)
         else dynamicEvidence.push(`${relative(file)}: ${isComposerId ? 'ID, not CSS class' : 'non-class string'}`)
       }
       if ((ts.isImportDeclaration(node.parent) || ts.isExportDeclaration(node.parent)) && value.startsWith('.')) imports.push(value)

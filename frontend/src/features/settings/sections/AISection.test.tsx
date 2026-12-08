@@ -1021,3 +1021,67 @@ it('RagGroup toggles auto_vectorize independently and rolls back on failure', as
   await vi.waitFor(() => expect(ragSwitch!.getAttribute('aria-checked')).toBe('false'))
   qc.clear()
 })
+
+it('dims persisted unavailable models and upstream-removed models in ModelConnection, and restores brightness after passing test', async () => {
+  const relayProvider: AIProvider = {
+    ...provider(),
+    provider_name: 'xyleisure',
+    display_name: 'XY Relay',
+    api_protocol: 'chat_completions',
+    base_url: 'https://relay.example/v1',
+    api_key_masked: '••••5678',
+    model: 'gemini-4-neon-xhigh',
+    available_models: ['gemini-4-neon-xhigh', 'gemini-4-neon', 'legacy-dropped'],
+    model_statuses: {
+      'gemini-4-neon-xhigh': { status: 'unavailable', reason: 'model_not_found' },
+    },
+    is_active: true,
+  }
+  api.searchProviderModels.mockResolvedValue({
+    provider_name: 'xyleisure',
+    models: ['gemini-4-neon', 'gpt-5'],
+  })
+  api.testProvider.mockResolvedValue({ success: true, message: 'ok' })
+  const onAvailabilityChanged = vi.fn()
+
+  await act(async () => root.render(
+    <TooltipProvider>
+      <ModelConnection
+        provider={relayProvider}
+        primary={relayProvider}
+        locked={false}
+        onLock={vi.fn()}
+        onDeleted={vi.fn()}
+        onSaved={vi.fn()}
+        onAvailabilityChanged={onAvailabilityChanged}
+      />
+    </TooltipProvider>,
+  ))
+
+  const rows = () => [...host.querySelectorAll<HTMLLIElement>('ul[aria-label="模型列表"] > li')]
+  const findRow = (id: string) => rows().find(li => li.querySelector('span[title]')?.textContent === id)
+
+  // Persisted unavailable model is dimmed with neutral "不可用" badge; healthy model is not dimmed.
+  expect(findRow('gemini-4-neon-xhigh')?.dataset.unavailable).toBe('true')
+  expect(findRow('gemini-4-neon-xhigh')?.dataset.status).toBe('unavailable')
+  expect(findRow('gemini-4-neon-xhigh')?.textContent).toContain('不可用')
+  expect(findRow('gemini-4-neon')?.dataset.unavailable).toBeUndefined()
+
+  // Fetching upstream catalog that omits "legacy-dropped" dims it too and notifies availability refresh.
+  await clickButton('获取模型')
+  expect(findRow('legacy-dropped')?.dataset.unavailable).toBe('true')
+  expect(findRow('legacy-dropped')?.textContent).toContain('不可用')
+  expect(onAvailabilityChanged).toHaveBeenCalledTimes(1)
+
+  // Re-testing gemini-4-neon-xhigh and passing clears its dimmed unavailable state.
+  const testBtn = host.querySelector<HTMLButtonElement>('[aria-label="测试 gemini-4-neon-xhigh"]')!
+  await act(async () => {
+    testBtn.click()
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(findRow('gemini-4-neon-xhigh')?.dataset.unavailable).toBeUndefined()
+  expect(findRow('gemini-4-neon-xhigh')?.dataset.status).toBe('passed')
+  expect(findRow('gemini-4-neon-xhigh')?.textContent).toContain('测试正常')
+  expect(onAvailabilityChanged).toHaveBeenCalledTimes(2)
+})

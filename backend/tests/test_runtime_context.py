@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from pydantic import ValidationError
 
@@ -30,7 +30,8 @@ class RuntimeProjectionTests(unittest.TestCase):
 
     def test_registry_validates_limits_and_rejects_model_supplied_owner(self):
         tool = TOOL_REGISTRY["search_materials"]
-        for invalid in ({"limit": 100}, {"user_id": 2}, {"query": {"nested": "invalid"}}):
+        self.assertEqual(tool.validate({"limit": 100}, user_id=1)["limit"], 10)
+        for invalid in ({"limit": 0}, {"limit": True}, {"limit": "100"}, {"user_id": 2}, {"query": {"nested": "invalid"}}):
             with self.assertRaises(ValidationError):
                 tool.validate(invalid, user_id=1)
         self.assertEqual(tool.permission, "owner_read")
@@ -50,7 +51,9 @@ class ResumeContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execute.await_args.args[1], 1)
 
     async def test_invalid_tool_arguments_never_reach_dispatch(self):
+        db = MagicMock()
         with patch("app.agents.manager.agent_manager.call_chat_tool", AsyncMock()) as dispatch:
             with self.assertRaises(ValidationError):
-                await _execute_tool(object(), 1, "search_notes", {"user_id": 2})
+                await _execute_tool(db, 1, "search_notes", {"user_id": 2})
             dispatch.assert_not_awaited()
+            db.begin_nested.assert_called_once()

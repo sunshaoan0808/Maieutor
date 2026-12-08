@@ -222,7 +222,8 @@ class OpenAIProvider(AIProvider):
             return value.get(key, default)
         return getattr(value, key, default)
 
-    async def _responses_events(self, temperature: float, **kwargs) -> AsyncIterator[Any]:
+    async def _responses_events(self, temperature: float, reasoning_effort: str | None = None,
+                                **kwargs) -> AsyncIterator[Any]:
         """Open one Responses stream and retry only before its first event."""
         async def _events(params):
             # Use the raw SDK stream rather than the managed Response stream.
@@ -242,6 +243,7 @@ class OpenAIProvider(AIProvider):
 
         async for event in stream_with_parameter_retry(
             RESPONSES, self.model, self.base_url, temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
+            reasoning_effort=reasoning_effort,
         ):
             self._observe_response_event(event)
             yield event
@@ -565,6 +567,7 @@ class OpenAIProvider(AIProvider):
         instructions: Optional[str],
         temperature: float,
         tool_choice: Any,
+        reasoning_effort: str | None = None,
     ) -> tuple[str, List[Dict[str, Any]]]:
         function_calls: Dict[int, Dict[str, Any]] = {}
         content_parts: List[str] = []
@@ -573,6 +576,7 @@ class OpenAIProvider(AIProvider):
             temperature, model=self.model, input=cast(Any, input_items),
             instructions=self._responses_instructions(instructions),
             tools=cast(Any, [LOCAL_WEB_SEARCH_RESPONSE_TOOL]), tool_choice=tool_choice,
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         )) as stream:
             async for event in stream:
                 event_type = getattr(event, "type", None)
@@ -634,10 +638,12 @@ class OpenAIProvider(AIProvider):
         input_items: List[Dict[str, Any]],
         instructions: Optional[str],
         temperature: float,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         async with aclosing(self._responses_events(
             temperature, model=self.model, input=cast(Any, input_items),
             instructions=self._responses_instructions(instructions),
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         )) as stream:
             async for event in stream:
                 if getattr(event, "type", None) == "response.output_text.delta":
@@ -650,6 +656,7 @@ class OpenAIProvider(AIProvider):
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str],
         temperature: float,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         input_items = self._responses_input(messages)
         tool_choice: Any = "auto"  # The model chooses; never force by keywords.
@@ -658,6 +665,7 @@ class OpenAIProvider(AIProvider):
             instructions=self._responses_instructions(system_prompt),
             tools=[{"type": "web_search"}], tool_choice=tool_choice,
             include=["web_search_call.action.sources"],
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         )) as stream:
             async for event in stream:
                 if getattr(event, "type", None) == "response.output_text.delta":
@@ -719,6 +727,7 @@ class OpenAIProvider(AIProvider):
         conversation: List[Dict[str, Any]],
         temperature: float,
         tool_choice: Any,
+        reasoning_effort: str | None = None,
     ) -> tuple[str, List[Dict[str, Any]]]:
         async def _chunks(params):
             stream = await self.client.chat.completions.create(
@@ -733,6 +742,7 @@ class OpenAIProvider(AIProvider):
         tool_call_deltas: Dict[int, Dict[str, Any]] = {}
         async for chunk in stream_with_parameter_retry(
             CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
+            reasoning_effort=reasoning_effort,
         ):
             self._observe_chat_chunk(chunk)
             choices = self._get_attr_or_key(chunk, "choices", []) or []
@@ -751,6 +761,7 @@ class OpenAIProvider(AIProvider):
         self,
         conversation: List[Dict[str, Any]],
         temperature: float,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         async def _chunks(params):
             stream = await self.client.chat.completions.create(
@@ -761,6 +772,7 @@ class OpenAIProvider(AIProvider):
 
         async for chunk in stream_with_parameter_retry(
             CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
+            reasoning_effort=reasoning_effort,
         ):
             self._observe_chat_chunk(chunk)
             choices = self._get_attr_or_key(chunk, "choices", []) or []
@@ -775,7 +787,8 @@ class OpenAIProvider(AIProvider):
         self,
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
-        temperature: float = 0.7
+        temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> str:
         """同步对话"""
         self.clear_last_usage()
@@ -791,6 +804,7 @@ class OpenAIProvider(AIProvider):
             )
         response = await request_with_parameter_retry(
             CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
+            reasoning_effort=reasoning_effort,
         )
         self.last_response_truncated = self._chat_finish_is_length(response)
         usage = self._get_attr_or_key(response, "usage", {}) or {}
@@ -813,7 +827,8 @@ class OpenAIProvider(AIProvider):
         self,
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
-        temperature: float = 0.7
+        temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """流式对话"""
         # 如果有系统提示词，添加到消息列表开头
@@ -833,6 +848,7 @@ class OpenAIProvider(AIProvider):
 
         async for chunk in stream_with_parameter_retry(
             CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
+            reasoning_effort=reasoning_effort,
         ):
             self._observe_chat_chunk(chunk)
             choices = self._get_attr_or_key(chunk, "choices", []) or []
@@ -848,6 +864,7 @@ class OpenAIProvider(AIProvider):
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """Stream a response with web search.
 
@@ -860,6 +877,7 @@ class OpenAIProvider(AIProvider):
                 messages=messages,
                 system_prompt=system_prompt,
                 temperature=temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
             ):
                 yield chunk
             return
@@ -875,6 +893,7 @@ class OpenAIProvider(AIProvider):
                 messages=messages,
                 system_prompt=system_prompt,
                 temperature=temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
             ):
                 yield chunk
             return
@@ -890,6 +909,7 @@ class OpenAIProvider(AIProvider):
                 messages=messages,
                 system_prompt=system_prompt,
                 temperature=temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
             ):
                 yield chunk
             return
@@ -903,6 +923,7 @@ class OpenAIProvider(AIProvider):
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         effective_system_prompt = (system_prompt or "") + LOCAL_WEB_SEARCH_INSTRUCTION
         input_items = self._responses_input(messages)
@@ -917,6 +938,7 @@ class OpenAIProvider(AIProvider):
             instructions=effective_system_prompt,
             temperature=temperature,
             tool_choice=tool_choice,
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         )
 
         if not tool_calls:
@@ -953,6 +975,7 @@ class OpenAIProvider(AIProvider):
             input_items=followup_input,
             instructions=effective_system_prompt,
             temperature=temperature,
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         ):
             yield chunk
 
@@ -961,6 +984,7 @@ class OpenAIProvider(AIProvider):
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """Use OpenAI-compatible function calling to search locally."""
         effective_system_prompt = (system_prompt or "") + LOCAL_WEB_SEARCH_INSTRUCTION
@@ -980,6 +1004,7 @@ class OpenAIProvider(AIProvider):
                     conversation,
                     temperature,
                     tool_choice,
+                    **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
                 )
             except Exception as exc:
                 if self._looks_like_tool_unsupported_error(exc):
@@ -1015,7 +1040,10 @@ class OpenAIProvider(AIProvider):
                     }
                 )
 
-            async for chunk in self._stream_chat_completion_content(conversation, temperature):
+            async for chunk in self._stream_chat_completion_content(
+                conversation, temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
+            ):
                 yield chunk
             return
 
@@ -1025,11 +1053,15 @@ class OpenAIProvider(AIProvider):
                 "content": "请基于已经获得的搜索结果给出最终回答，不要继续调用工具。",
             }
         )
-        async for chunk in self._stream_chat_completion_content(conversation, temperature):
+        async for chunk in self._stream_chat_completion_content(
+            conversation, temperature,
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
+        ):
             yield chunk
     async def _auto_search_chat_completions(
         self, messages: List[Dict[str, Any]], system_prompt: Optional[str],
         temperature: float,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Any]:
         """AI decides tool calls; direct text streams without waiting for tool selection."""
         conversation = self._normalize_messages(messages)
@@ -1039,7 +1071,10 @@ class OpenAIProvider(AIProvider):
         self.last_response_truncated = False
         for round_index in range(4):
             if round_index == 3:
-                async for text in self._stream_chat_completion_content(conversation, temperature):
+                async for text in self._stream_chat_completion_content(
+                    conversation, temperature,
+                    **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
+                ):
                     yield text
                 return
             calls: Dict[int, Dict[str, Any]] = {}
@@ -1057,6 +1092,7 @@ class OpenAIProvider(AIProvider):
             async for chunk in stream_with_parameter_retry(
                 CHAT_COMPLETIONS, self.model, self.base_url,
                 temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
+                reasoning_effort=reasoning_effort,
             ):
                 self._observe_chat_chunk(chunk)
                 choices = self._get_attr_or_key(chunk, "choices", []) or []
@@ -1105,6 +1141,7 @@ class OpenAIProvider(AIProvider):
     async def _auto_search_responses(
         self, messages: List[Dict[str, Any]], system_prompt: Optional[str],
         temperature: float,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Any]:
         """Native Responses function tools, maximum three search rounds."""
         input_items = self._responses_input(messages)
@@ -1113,7 +1150,10 @@ class OpenAIProvider(AIProvider):
         self.last_response_truncated = False
         for round_index in range(4):
             if round_index == 3:
-                async for text in self._stream_responses_content(input_items, instructions, temperature):
+                async for text in self._stream_responses_content(
+                    input_items, instructions, temperature,
+                    **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
+                ):
                     yield text
                 return
             function_calls: Dict[int, Dict[str, Any]] = {}
@@ -1124,6 +1164,7 @@ class OpenAIProvider(AIProvider):
                 temperature, model=self.model, input=cast(Any, input_items),
                 instructions=instructions, tools=cast(Any, [LOCAL_WEB_SEARCH_RESPONSE_TOOL]),
                 tool_choice="auto",
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
             ):
                 event_type = self._get_attr_or_key(event, "type", "")
                 if event_type == "response.output_text.delta":

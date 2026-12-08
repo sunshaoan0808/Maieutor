@@ -73,3 +73,41 @@ it('renders selected markdown material and triggers quick deepread/mindmap actio
   await act(async () => mindmapBtn!.click())
   expect(onQuickSkill).toHaveBeenCalledWith('mindmap', expect.objectContaining({ id: 11 }))
 })
+
+it('renders standalone image materials directly in SourceReaderPanel without PDF empty fallback', async () => {
+  const imgMaterial = {
+    id: 22,
+    title: '系统架构图.png',
+    file_type: 'png',
+    content: null,
+    content_status: 'image',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  }
+  api.listMaterials.mockReset().mockResolvedValue([imgMaterial])
+  api.getMaterial.mockReset().mockResolvedValue(imgMaterial)
+
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <SourceReaderPanel
+            materialId={22}
+            onSelectMaterial={vi.fn()}
+            onClose={vi.fn()}
+            onOpenInLibrary={vi.fn()}
+            onAskSelection={vi.fn()}
+            onDeepReadSelection={vi.fn()}
+            onQuoteSelection={vi.fn()}
+            onQuickSkill={vi.fn()}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+  })
+  await act(async () => { await new Promise(r => setTimeout(r, 40)) })
+
+  const img = host.querySelector<HTMLImageElement>('img[src="/api/materials/22/file"]')
+  expect(img).toBeTruthy()
+  expect(host.textContent).not.toContain('没有可显示的文本内容')
+})
