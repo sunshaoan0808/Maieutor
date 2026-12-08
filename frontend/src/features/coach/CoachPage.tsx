@@ -27,7 +27,6 @@ import { ProjectDialog } from './ProjectDialog'
 import { ProjectWorkspace } from './ProjectWorkspace'
 import { AddQuestionSet } from './QuestionSetCard'
 import { SourceReaderPanel, type ReaderSelectionAction } from './SourceReaderPanel'
-import { CoachRoadmapMiniCard } from './CoachRoadmapMiniCard'
 import { createSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { useCompanion } from '../companion/companionStore'
 import { displayTitle } from '../materials/materialModel'
@@ -383,26 +382,22 @@ export function CoachPage() {
       ? chat.conversationTitle
       : null
 
+  const toggleReader = useCallback(() => {
+    if (readerOpen) setReaderOpen(false)
+    else openReaderWithMaterial()
+  }, [readerOpen, openReaderWithMaterial])
+
   usePageChrome({
     title: threadTitle ?? activeProject?.name ?? '教练对话',
     bare: true,
-    titleActions: (
-      <>
-        <CoachPersonaName />
-        <CoachRoadmapMiniCard userId={user?.id} />
-        <button
-          type="button"
-          className={s.readerToggleBtn}
-          data-active={readerOpen || undefined}
-          aria-pressed={readerOpen}
-          aria-label={readerOpen ? '关闭精读原文' : '打开精读原文'}
-          onClick={() => (readerOpen ? setReaderOpen(false) : openReaderWithMaterial())}
-        >
-          <BookOpen size={14} aria-hidden />
-          <span>{readerOpen ? tr('收起原文') : tr('对照原文')}</span>
-        </button>
-      </>
-    ),
+    titleActions: <CoachPersonaName />,
+    railAction: {
+      id: 'source-reader',
+      label: readerOpen ? tr('收起原文') : tr('对照原文'),
+      icon: <BookOpen />,
+      active: readerOpen,
+      onToggle: toggleReader,
+    },
   })
 
   // Stick to bottom while streaming unless the learner scrolled up.

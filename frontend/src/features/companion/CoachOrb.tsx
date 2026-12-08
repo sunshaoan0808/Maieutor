@@ -22,6 +22,7 @@ const CoachSidePanel = lazy(() => import('./CoachSidePanel').then(m => ({ defaul
 
 const BUBBLE_MS = 15_000
 const DRAG_THRESHOLD = 5
+const EDGE_SNAP_PX = 36
 
 function useViewport() {
   const read = () => ({ w: window.innerWidth, h: window.innerHeight })
@@ -45,17 +46,32 @@ function geometry(vp: { w: number; h: number }) {
 export function orbBox(position: OrbPosition, vp: { w: number; h: number }) {
   const g = geometry(vp)
   const top = g.margin + position.y * (g.maxTop - g.margin)
-  const left = position.side === 'left' ? g.margin : vp.w - g.size - g.margin
+  const left = position.x !== undefined
+    ? Math.round(position.x * Math.max(0, vp.w - g.size))
+    : position.side === 'left'
+      ? (g.narrow ? g.margin : 0)
+      : (g.narrow ? vp.w - g.size - g.margin : vp.w - g.size)
   return { ...g, top, left }
 }
 
-/** Snap a dropped orb to the nearer side, keeping its height. */
+/** Dock to a viewport edge when released within EDGE_SNAP_PX; otherwise float freely on desktop. */
 export function snapPosition(left: number, top: number, vp: { w: number; h: number }): OrbPosition {
   const g = geometry(vp)
-  const side = left + g.size / 2 < vp.w / 2 ? 'left' : 'right'
   const span = g.maxTop - g.margin
   const y = span > 0 ? Math.min(1, Math.max(0, (top - g.margin) / span)) : 1
-  return { side, y }
+  const side: 'left' | 'right' = left + g.size / 2 > vp.w / 2 ? 'right' : 'left'
+  if (g.narrow) {
+    return { side, y }
+  }
+  if (left <= EDGE_SNAP_PX) {
+    return { side: 'left', y }
+  }
+  if (left + g.size >= vp.w - EDGE_SNAP_PX) {
+    return { side: 'right', y }
+  }
+  const maxLeft = Math.max(1, vp.w - g.size)
+  const x = Math.min(1, Math.max(0, left / maxLeft))
+  return { side, x, y }
 }
 
 const onCoachPage = (pathname: string) => pathname === '/' || pathname.startsWith('/conversations')
@@ -236,7 +252,17 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const onBusy = useCallback((v: boolean) => setBusy(v), [])
   if (hidden) return null
 
-  const left = live?.left ?? box.left
+  const rightObstructed = !box.narrow && position.side === 'right' && (rightRailCount > 0 || asideOpen)
+  const peekingSide: 'left' | 'right' | undefined =
+    !open && !prompt && !box.narrow && !live && (position.x === undefined || rightObstructed)
+      ? position.side
+      : undefined
+  const effectiveLeft = peekingSide === 'right'
+    ? vp.w - box.size
+    : peekingSide === 'left'
+      ? 0
+      : box.left
+  const left = live?.left ?? effectiveLeft
   const top = live?.top ?? box.top
   const lower = top + box.size / 2 > vp.h / 2
   const sideGap = box.narrow ? 10 : 14
@@ -262,12 +288,15 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
       ...(lower ? { bottom: vp.h - top + 10 } : { top: top + box.size + 10 }),
     }
   const panelHeight = Math.min(544, vp.h - 32)
+  const panelWidth = Math.min(384, vp.w - 32)
   const panelStyle: CSSProperties = {
-    ...beside,
+    left: Math.min(
+      Math.max(16, position.side === 'right' ? left - sideGap - panelWidth : left + box.size + sideGap),
+      Math.max(16, vp.w - panelWidth - 16),
+    ),
     top: Math.min(Math.max(16, lower ? top + box.size - panelHeight : top), Math.max(16, vp.h - panelHeight - 16)),
   }
   const state = busy ? 'thinking' : prompt ? 'speaking' : 'idle'
-  const peeking = !open && !prompt && !box.narrow && position.side === 'right' && (rightRailCount > 0 || asideOpen)
   const displayName = orbName?.trim() || '教练'
   const showCustomAvatar = Boolean(orbAvatarUrl && !avatarFailed)
   const label = prompt
@@ -286,7 +315,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
           data-orb-style={orbStyle}
           data-custom-avatar={showCustomAvatar || undefined}
           data-side={position.side}
-          data-peeking={peeking ? 'true' : undefined}
+          data-peeking={peekingSide}
           style={{ left, top }}
           data-state={state}
           data-dragging={drag.current?.moved || undefined}

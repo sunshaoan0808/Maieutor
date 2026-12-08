@@ -76,13 +76,15 @@ function utteranceId(u: Utterance): string {
   return `day:${u.day}`
 }
 
-/** Which edge the orb sits on, and how far down (0 = top, 1 = bottom of the free space). */
+/** Position of the companion orb. When `x` is omitted, it docks half-hidden at `side` viewport edge. */
 export interface OrbPosition {
   side: 'left' | 'right'
   y: number
+  /** When set (0..1), companion floats freely at that x-ratio; when undefined, it docks half-hidden at `side` viewport edge. */
+  x?: number
 }
 
-const DEFAULT_POSITION: OrbPosition = { side: 'right', y: 1 }
+const DEFAULT_POSITION: OrbPosition = { side: 'right', y: 0.84 }
 
 function readEnabled(): boolean {
   try { return localStorage.getItem(ENABLED_KEY) !== 'false' } catch { return true }
@@ -110,7 +112,17 @@ function rememberSaid(userId: number | null, said: string[], nudgeId: string): s
 function parsePosition(raw: string | null): OrbPosition | null {
   try {
     const value = JSON.parse(raw || 'null') as Partial<OrbPosition> | null
-    if (value && (value.side === 'left' || value.side === 'right') && typeof value.y === 'number' && value.y >= 0 && value.y <= 1) {
+    if (
+      value &&
+      (value.side === 'left' || value.side === 'right') &&
+      typeof value.y === 'number' &&
+      Number.isFinite(value.y) &&
+      value.y >= 0 &&
+      value.y <= 1
+    ) {
+      if (typeof value.x === 'number' && Number.isFinite(value.x) && value.x >= 0 && value.x <= 1) {
+        return { side: value.side, y: value.y, x: value.x }
+      }
       return { side: value.side, y: value.y }
     }
   } catch { /* ignore a malformed value from an older build */ }

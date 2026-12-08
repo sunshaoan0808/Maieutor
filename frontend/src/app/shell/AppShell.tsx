@@ -11,6 +11,7 @@ import { useBackendReady } from '../useBackendReady'
 import { ErrorBoundary, clearChunkReloadGuard } from '../ErrorBoundary'
 import { useChrome, useShell } from './shellStore'
 import { Sidebar } from './Sidebar'
+import { RightUtilityRail } from './RightUtilityRail'
 import { CommandPalette } from './CommandPalette'
 import { BackendWaiting } from './BackendWaiting'
 import { useCoachNudges, useOnboardingAutoShow } from './globalBehaviours'
@@ -101,7 +102,7 @@ function OfflinePill({ showOffline }: { showOffline: boolean }) {
   )
 }
 
-function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boolean }) {
+function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOffline: boolean; showRail: boolean }) {
   const chrome = useChrome()
   const { sidebarCollapsed, setSidebarCollapsed, setMobileNav, asideOpen, toggleAside, immersive, setImmersive } = useShell()
   return (
@@ -134,10 +135,27 @@ function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boo
         >
           {immersive ? <Minimize2 /> : <Maximize2 />}
         </IconButton>
-        {chrome.aside && (
+        {!showRail && chrome.railAction && (
+          <IconButton
+            label={chrome.railAction.label}
+            active={chrome.railAction.active}
+            aria-pressed={chrome.railAction.active}
+            className={immersive ? undefined : s.mobileOnly}
+            onClick={chrome.railAction.onToggle}
+          >
+            {chrome.railAction.icon}
+          </IconButton>
+        )}
+        {!showRail && chrome.aside && (
           <>
-            <span className={s.vDivider} />
-            <IconButton label={chrome.asideLabel ?? '上下文面板'} kbd={['Ctrl', '.']} active={asideOpen} onClick={toggleAside}>
+            <span className={immersive ? s.vDivider : `${s.vDivider} ${s.mobileOnly}`} />
+            <IconButton
+              label={chrome.asideLabel ?? '上下文面板'}
+              kbd={['Ctrl', '.']}
+              active={asideOpen}
+              className={immersive ? undefined : s.mobileOnly}
+              onClick={toggleAside}
+            >
               <PanelRight />
             </IconButton>
           </>
@@ -169,7 +187,18 @@ export function AppShell() {
   const chrome = useChrome()
   const offlineSession = useAuthStore(st => st.offlineSession)
   const revalidateOfflineSession = useAuthStore(st => st.revalidateOfflineSession)
-  const { sidebarCollapsed, asideOpen, setAsideOpen, mobileNavOpen, setMobileNav, immersive, settingsOpen, onboardingOpen, conflictsOpen } = useShell()
+  const {
+    sidebarCollapsed,
+    asideOpen,
+    setAsideOpen,
+    mobileNavOpen,
+    setMobileNav,
+    immersive,
+    quickNotePinned,
+    settingsOpen,
+    onboardingOpen,
+    conflictsOpen,
+  } = useShell()
   const bgImage = useThemeStore(st => st.bgImage)
   const bgOpacity = useThemeStore(st => st.bgOpacity)
   const [mobile, setMobile] = useState(() => window.innerWidth <= 820)
@@ -224,6 +253,7 @@ export function AppShell() {
   }, [chrome.aside, asideOpen, setAsideOpen])
 
   const hasAside = Boolean(chrome.aside)
+  const showRightRail = !mobile && !immersive
   return (
     <RDialog.Root open={navOpen} onOpenChange={setMobileNav}>
     <div
@@ -231,6 +261,7 @@ export function AppShell() {
       className={s.shell}
       data-sidebar={!mobile && sidebarCollapsed ? 'collapsed' : undefined}
       data-evidence={hasAside && asideOpen ? 'open' : undefined}
+      data-quick-note={showRightRail && quickNotePinned ? 'pinned' : undefined}
       data-mobile-nav={mobileNavOpen ? 'open' : undefined}
       data-immersive={immersive || undefined}
     >
@@ -240,7 +271,7 @@ export function AppShell() {
       {(!mobile || navOpen) && <Sidebar ready={ready} inert={!mobile && immersive} mobile={mobile} />}
 
       <main className={s.main} id="mx-main" data-nav-background>
-        <ChromeTopbar ready={ready} showOffline={showOfflinePill} />
+        <ChromeTopbar ready={ready} showOffline={showOfflinePill} showRail={showRightRail} />
         <div className={s.scroll} data-bare={chrome.bare || undefined} id="mx-scroll">
           {ready || allowOfflineRoute ? (
             <ErrorBoundary key={routeKey(location.pathname)} scope="page">
@@ -264,6 +295,8 @@ export function AppShell() {
       <aside data-nav-background className={s.aside} aria-label={chrome.asideLabel ?? '上下文'} aria-hidden={!(hasAside && asideOpen)}>
         <div className={s.asideInner}>{chrome.aside}</div>
       </aside>
+
+      {showRightRail && <RightUtilityRail ready={ready} />}
 
       <div
         className={s.scrim}

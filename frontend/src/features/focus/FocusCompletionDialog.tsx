@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
 import { Button, Dialog, Notice, toast } from '../../ui'
 import { notifyTaskCompleted } from '../../services/dailyFeedbackApi'
 import { getLocale } from '../../i18n'
@@ -29,7 +28,6 @@ function evaluationTask(task: GoalTaskItem): OfflineGoalTaskItem {
 export function FocusCompletionDialog({ record }: { record: PomodoroRecord }) {
   const en = getLocale() === 'en-US'
   const qc = useQueryClient()
-  const navigate = useNavigate()
   const st = usePomodoroStore()
   const [evaluating, setEvaluating] = useState(false)
   const [evaluated, setEvaluated] = useState(false)
@@ -76,13 +74,6 @@ export function FocusCompletionDialog({ record }: { record: PomodoroRecord }) {
     prepareFocusSound()
     st.startTimer(record.taskName, record.plannedDuration ?? 25, task.data?.status === 'completed' ? undefined : record.taskId)
   }
-  const askCoach = () => {
-    const draft = en
-      ? `I just focused for ${record.duration} minutes on “${record.taskName}”. Use three questions to check what I learned.`
-      : `我刚专注了 ${record.duration} 分钟学「${record.taskName}」，用 3 个问题帮我检查一下。`
-    st.dismissCompletion()
-    navigate('/?' + new URLSearchParams({ draft }).toString())
-  }
   return <>
     <Dialog open={!evaluating} onOpenChange={open => { if (!open && !busy) st.dismissCompletion() }}
       title={en ? `${record.duration}-minute focus done` : `完成 ${record.duration} 分钟专注`} description={record.taskName} width={36}>
@@ -92,9 +83,8 @@ export function FocusCompletionDialog({ record }: { record: PomodoroRecord }) {
       <div data-feedback="next" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         {learning && task.data?.status !== 'completed' && <Button variant="primary" onClick={() => setEvaluating(true)}>{en ? 'Explain what you learned' : '讲讲学到了什么'}</Button>}
         {record.taskId && task.data?.status !== 'completed' && <Button loading={busy} disabled={!task.data} onClick={() => void markDone().catch(() => undefined)}>{en ? 'Mark task done' : '标记任务完成'}</Button>}
-        {!record.taskId && <Button variant="primary" onClick={askCoach}>{en ? 'Ask the coach to check what I learned' : '问教练：帮我检查一下刚学的'}</Button>}
-        <Button disabled={st.isRunning || st.isPaused} onClick={() => { st.dismissCompletion(); st.startBreakTimer(5) }}>{en ? 'Take a 5-minute break' : '休息 5 分钟'}</Button>
-        <Button disabled={st.isRunning || st.isPaused} onClick={keepFocusing}>{en ? 'Keep focusing' : '继续专注'}</Button>
+        <Button variant={!record.taskId ? 'primary' : 'secondary'} disabled={st.isRunning || st.isPaused} onClick={() => { st.dismissCompletion(); st.startBreakTimer(5) }}>{en ? 'Take a 5-minute break' : '休息 5 分钟'}</Button>
+        <Button variant="secondary" disabled={st.isRunning || st.isPaused} onClick={keepFocusing}>{en ? 'Keep focusing' : '继续专注'}</Button>
       </div>
     </Dialog>
     <EvalDialog open={evaluating} onOpenChange={open => {

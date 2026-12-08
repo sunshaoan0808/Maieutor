@@ -48,3 +48,23 @@ it('explicit completion finishes the original study session and adopts its task'
   expect(api.adopted).toHaveBeenCalledWith({ id: 42, status: 'completed' })
   expect(usePomodoroStore.getState().pendingCompletion).toBeNull()
 })
+it('free-form focus completion promotes break and keep focusing without a blind coach prompt', async () => {
+  const freeRecord: PomodoroRecord = {
+    id: 'focus-free-1',
+    taskId: undefined,
+    taskName: '自由专注',
+    duration: 25,
+    completed: true,
+    completedAt: new Date().toISOString(),
+    date: new Date().toISOString().slice(0, 10),
+  }
+  usePomodoroStore.setState({ ...usePomodoroStore.getInitialState(), records: [freeRecord], pendingCompletion: freeRecord })
+  await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider><FocusCompletionDialog record={freeRecord} /></TooltipProvider></MemoryRouter></QueryClientProvider>))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+
+  const actionTexts = Array.from(document.querySelectorAll('[data-feedback="next"] button')).map(b => b.textContent?.trim())
+  expect(actionTexts).toEqual(['休息 5 分钟', '继续专注'])
+  expect(actionTexts).not.toContain('问教练：帮我检查一下刚学的')
+  expect(actionTexts).not.toContain('讲讲学到了什么')
+  expect(actionTexts).not.toContain('标记任务完成')
+})

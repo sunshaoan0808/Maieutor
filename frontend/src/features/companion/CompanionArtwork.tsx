@@ -70,6 +70,7 @@ export function CompanionArtwork({
           src={withAuthQuery(avatarUrl)}
           alt=""
           draggable={false}
+          decoding="async"
           onError={onAvatarError}
         />
         {!isMini && state === 'thinking' && (

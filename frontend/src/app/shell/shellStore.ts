@@ -38,6 +38,8 @@ interface ShellState {
   coachChatPinned: boolean
   /** Count of active right-edge rails/sidebars occupying the viewport's right edge. */
   rightRailCount: number
+  /** True when the quick-note utility panel is pinned as a persistent docked right drawer. */
+  quickNotePinned: boolean
   toggleSidebar: () => void
   setSidebarCollapsed: (v: boolean) => void
   setMobileNav: (v: boolean) => void
@@ -53,6 +55,7 @@ interface ShellState {
   setConflictsOpen: (v: boolean) => void
   toggleCoachChatOpen: () => void
   setCoachChatOpen: (v: boolean) => void
+  setQuickNotePinned: (v: boolean) => void
   registerRightRail: () => () => void
 }
 
@@ -95,6 +98,7 @@ export const useShell = create<ShellState>(set => ({
   coachChatOpen: readBool(COACH_CHAT_OPEN_KEY, false),
   coachChatPinned: hasStoredKey(COACH_CHAT_OPEN_KEY),
   rightRailCount: 0,
+  quickNotePinned: false,
   toggleSidebar: () =>
     set(s => {
       writeBool(SIDEBAR_KEY, !s.sidebarCollapsed)
@@ -134,6 +138,7 @@ export const useShell = create<ShellState>(set => ({
     writeBool(COACH_CHAT_OPEN_KEY, v)
     set({ coachChatOpen: v, coachChatPinned: true })
   },
+  setQuickNotePinned: v => set({ quickNotePinned: v }),
   registerRightRail: () => {
     set(s => ({ rightRailCount: s.rightRailCount + 1 }))
     let released = false
@@ -159,12 +164,22 @@ export function useRightRailObstruction(active: boolean) {
    the chrome re-renders only the top bar / aside, never the page itself.
 --------------------------------------------------------------------------- */
 
+export interface RailAction {
+  id: string
+  label: string
+  icon: ReactNode
+  active: boolean
+  onToggle: () => void
+}
+
 export interface PageChrome {
   title?: ReactNode
   /** Actions visually owned by the page title/secondary navigation. */
   titleActions?: ReactNode
   /** Global page actions rendered at the far right of the shell top bar. */
   actions?: ReactNode
+  /** Page-contextual tool icon pinned to the top cluster of the desktop right utility rail. */
+  railAction?: RailAction
   aside?: ReactNode
   asideLabel?: string
   /** Page manages its own scrolling (chat, editors). */
@@ -185,8 +200,21 @@ export function resetShellSession(): void {
     settingsFocus: null,
     onboardingOpen: false,
     conflictsOpen: false,
+    quickNotePinned: false,
   })
   useChrome.setState({}, true)
+}
+
+function sameRailAction(a?: RailAction, b?: RailAction): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.id === b.id
+    && a.label === b.label
+    && a.active === b.active
+    && Object.is(a.icon, b.icon)
+    && Object.is(a.onToggle, b.onToggle)
+  )
 }
 
 function sameChrome(a: PageChrome, b: PageChrome): boolean {
@@ -194,6 +222,7 @@ function sameChrome(a: PageChrome, b: PageChrome): boolean {
     Object.is(a.title, b.title)
     && Object.is(a.titleActions, b.titleActions)
     && Object.is(a.actions, b.actions)
+    && sameRailAction(a.railAction, b.railAction)
     && Object.is(a.aside, b.aside)
     && Object.is(a.asideLabel, b.asideLabel)
     && Object.is(a.bare, b.bare)

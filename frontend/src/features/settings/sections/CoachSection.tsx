@@ -23,7 +23,7 @@ const ORB_STYLES: Array<{ value: CoachOrbStyle; label: string; hint: string }> =
   { value: 'bearded_elder', label: '大胡子前辈', hint: '无框国风立绘' },
   { value: 'seal', label: '东方方印', hint: '圆角刻字石章' },
   { value: 'ember_jade', label: '墨玉凝珠', hint: '逆流星火圆珠' },
-  { value: 'freeform', label: '透明立绘框', hint: '无框贴纸（传透明图）' },
+  { value: 'freeform', label: '透明立绘框', hint: '无框贴纸（SVG / 透明 PNG）' },
 ]
 
 const CHANNELS = [
@@ -146,22 +146,28 @@ export function CoachSection() {
   }
 
   const uploadOrbAvatar = async (file: File) => {
-    if (!file.type.startsWith('image/')) {
+    const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)
+    if (!file.type.startsWith('image/') && !isSvg) {
       toast.warning('请选择图片文件')
       return
     }
     setOrbUploading(true)
     try {
       const res = await uploadImageStrict(file)
-      const updated = await updateCoachPreferences({ orb_avatar_url: res.raw_url })
+      const patch: Pick<Partial<CoachPreferences>, 'orb_avatar_url' | 'orb_style'> = { orb_avatar_url: res.raw_url }
+      if (isSvg && orbStyle !== 'freeform') {
+        patch.orb_style = 'freeform'
+      }
+      const updated = await updateCoachPreferences(patch)
       if (!updated) throw new Error('教练球头像保存失败')
       mergePreferencesCache(updated)
       setDraft(prev => {
         const next = { ...prev }
         delete next.orb_avatar_url
+        if ('orb_style' in patch) delete next.orb_style
         return next
       })
-      toast.success('教练球头像已更新')
+      toast.success(isSvg ? '已上传 SVG 自由立绘' : '教练球头像已更新')
     } catch (e) {
       toast.error(getApiErrorMessage(e, '教练球头像上传失败'))
     } finally {
@@ -294,11 +300,11 @@ export function CoachSection() {
             </Button>
           </div>
         </Row>
-        <Row label="自定义立绘 / 头像" hint="支持 PNG（透明底可直接选「透明立绘框」无边框站立）、JPG、WebP、GIF 动图。">
+        <Row label="自定义立绘 / 头像" hint="支持 SVG / 透明 PNG（如人形、小狗、自由图形，上传 SVG 自动启用无框立绘）、JPG、WebP、GIF。">
           <input
             ref={orbFileRef}
             type="file"
-            accept="image/*"
+            accept="image/*,.svg"
             hidden
             onChange={e => {
               const f = e.target.files?.[0]

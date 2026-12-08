@@ -330,10 +330,15 @@ it('removes duplicate canvas readerEdgeTab, registers right-rail obstruction whe
 
   await renderPage('/')
 
-  // Duplicate vertical canvas edge tab is removed; roadmap mini-card moved out of thread canvas into topbar titleActions
+  // Duplicate vertical canvas edge tab is removed; source-reader action registers via chrome.railAction
   expect(host.querySelector('button[aria-label="打开精读原文"]')).toBeNull()
   expect(host.querySelector('aside[aria-label="学习进度"]')).toBeNull()
   expect(mocks.lastChrome?.titleActions).toBeTruthy()
+  expect(mocks.lastChrome?.railAction).toMatchObject({
+    id: 'source-reader',
+    label: '对照原文',
+    active: false,
+  })
   expect(mocks.useRightRailObstruction).toHaveBeenLastCalledWith(false)
   expect(mocks.lastComposerProps?.showFooterHint).toBe(true)
 
@@ -346,11 +351,16 @@ it('removes duplicate canvas readerEdgeTab, registers right-rail obstruction whe
   await act(async () => { detachBtn.click() })
   expect(host.querySelector('[role="status"]')).toBeNull()
 
-  // Opening reader registers right-rail obstruction for CoachOrb Edge-Peek
+  // Opening reader via railAction registers right-rail obstruction for CoachOrb Edge-Peek
   await act(async () => {
-    navigateFn('/?material_id=3&reader=1')
+    mocks.lastChrome?.railAction.onToggle()
   })
   await settle()
+  expect(mocks.lastChrome?.railAction).toMatchObject({
+    id: 'source-reader',
+    label: '收起原文',
+    active: true,
+  })
   expect(mocks.useRightRailObstruction).toHaveBeenLastCalledWith(true)
 
   // Once messages arrive, composer footer hint quietly hides

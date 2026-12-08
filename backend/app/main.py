@@ -832,7 +832,15 @@ async def get_uploaded_file(file_path: str, request: Request):
         # 与不存在同样返回 404，避免泄露他人文件是否存在
         raise HTTPException(status_code=404, detail="文件不存在")
 
-    return FileResponse(target, headers={"Cache-Control": "private, no-store"})
+    headers = {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    media_type = None
+    if target.suffix.lower() == ".svg":
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        media_type = "image/svg+xml"
+    return FileResponse(target, media_type=media_type, headers=headers)
 
 
 def _resolve_frontend_dist_dir():
