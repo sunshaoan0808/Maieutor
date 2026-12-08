@@ -17,6 +17,8 @@ permissions:
 jobs:
   repository-integrity:
     name: Repository integrity
+    outputs:
+      backend-needed: ${{ steps.backend-scope.outputs.needed }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -41,6 +43,10 @@ jobs:
             fi
           fi
           echo "DIFF_RANGE=$range" >> "$GITHUB_ENV"
+
+      - name: Detect backend-affecting changes
+        id: backend-scope
+        run: python3 scripts/ci_backend_tests.py scope "$DIFF_RANGE" "${{ github.event_name }}"
 
       - name: Reject unresolved conflict markers
         shell: bash
@@ -181,10 +187,16 @@ jobs:
       - name: Validate application version consistency
         run: python3 scripts/release_preflight.py
 
-  backend:
-    name: Backend / Python 3.11
+  backend-tests:
+    name: Backend shard ${{ matrix.shard }} / Python 3.11
+    needs: repository-integrity
+    if: needs.repository-integrity.outputs.backend-needed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     defaults:
       run:
         working-directory: backend
@@ -226,13 +238,36 @@ jobs:
           DATABASE_URL: sqlite+aiosqlite:////tmp/mnemox-learning-loop-ci-import.db
 
       - name: Run backend tests
-        run: python -m pytest -q
+        run: python ../scripts/ci_backend_tests.py run --shard ${{ matrix.shard }} --count 4
 
       - name: Audit backend English translations
         run: python scripts/i18n_audit.py
 
       - name: Enforce deterministic retrieval quality baseline
         run: python evaluate_retrieval.py --backend hybrid --min-recall-at-5 0.75 --summary-only
+
+  backend:
+    name: Backend / Python 3.11
+    needs: [repository-integrity, backend-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every backend shard when affected
+        env:
+          INTEGRITY_RESULT: ${{ needs.repository-integrity.result }}
+          BACKEND_NEEDED: ${{ needs.repository-integrity.outputs.backend-needed }}
+          SHARD_RESULT: ${{ needs.backend-tests.result }}
+        run: |
+          test "$INTEGRITY_RESULT" = success
+          if [[ "$BACKEND_NEEDED" == true ]]; then
+            test "$SHARD_RESULT" = success
+            echo "All four backend shards passed."
+          else
+            test "$BACKEND_NEEDED" = false
+            test "$SHARD_RESULT" = skipped
+            echo "No backend-affecting changes; backend full suite is not repeated."
+          fi
 
   postgres-acceptance:
     name: PostgreSQL 16 / migration and multi-worker acceptance
