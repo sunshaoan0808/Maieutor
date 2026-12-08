@@ -1,7 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Image as ImageIcon } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeHighlight from 'rehype-highlight'
@@ -400,6 +400,69 @@ const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkCjkStrong]
 const REHYPE_PLUGINS_FULL = [rehypeHighlight, rehypeKatex]
 const REHYPE_PLUGINS_STREAMING = [rehypeKatex]
 
+interface ProseContextValue {
+  streaming?: boolean
+  resolveImageSrc?: (src: string) => string
+  onOpenMaterial?: (materialId: number) => void
+}
+
+const ProseContext = createContext<ProseContextValue>({})
+
+function ProseLinkSlot({ href, children }: { href?: string; children?: ReactNode }) {
+  const { resolveImageSrc, onOpenMaterial } = useContext(ProseContext)
+  return (
+    <ProseLink
+      href={href}
+      resolveImageSrc={resolveImageSrc}
+      onOpenMaterial={onOpenMaterial}
+    >
+      {children}
+    </ProseLink>
+  )
+}
+
+function ProseImageSlot({ src, alt }: { src?: string; alt?: string }) {
+  const { resolveImageSrc, onOpenMaterial } = useContext(ProseContext)
+  return (
+    <ProseImage
+      src={src}
+      alt={alt}
+      resolveImageSrc={resolveImageSrc}
+      onOpenMaterial={onOpenMaterial}
+    />
+  )
+}
+
+function ProsePreSlot({ children }: { children?: ReactNode }) {
+  const { streaming, resolveImageSrc, onOpenMaterial } = useContext(ProseContext)
+  return (
+    <CodeBlock
+      streaming={streaming}
+      resolveImageSrc={resolveImageSrc}
+      onOpenMaterial={onOpenMaterial}
+    >
+      {children}
+    </CodeBlock>
+  )
+}
+
+function ProseTableSlot({ children, ...rest }: { children?: ReactNode }) {
+  return (
+    <div className={s.tableWrap}>
+      <table {...rest}>{children}</table>
+    </div>
+  )
+}
+
+// Stable module-level component map so streaming updates or parent callback churn never
+// change component identities and unmount/remount heavy children like MindmapCanvas.
+const PROSE_COMPONENTS: Components = {
+  a: ProseLinkSlot,
+  img: ProseImageSlot,
+  pre: ProsePreSlot,
+  table: ProseTableSlot,
+}
+
 export const Prose = memo(function Prose({
   children,
   streaming,
@@ -417,52 +480,22 @@ export const Prose = memo(function Prose({
     () => normalizeModelMarkdown(resolveImageSrc ? normalizeWikiImages(children) : children),
     [children, resolveImageSrc],
   )
-  const components = useMemo(
-    () => ({
-      a: (props: { href?: string; children?: ReactNode }) => (
-        <ProseLink
-          href={props.href}
-          resolveImageSrc={resolveImageSrc}
-          onOpenMaterial={onOpenMaterial}
-        >
-          {props.children}
-        </ProseLink>
-      ),
-      img: (props: { src?: string; alt?: string }) => (
-        <ProseImage
-          src={props.src}
-          alt={props.alt}
-          resolveImageSrc={resolveImageSrc}
-          onOpenMaterial={onOpenMaterial}
-        />
-      ),
-      pre: (props: { children?: ReactNode }) => (
-        <CodeBlock
-          streaming={streaming}
-          resolveImageSrc={resolveImageSrc}
-          onOpenMaterial={onOpenMaterial}
-        >
-          {props.children}
-        </CodeBlock>
-      ),
-      table: ({ children: tableChildren, ...rest }: { children?: ReactNode }) => (
-        <div className={s.tableWrap}>
-          <table {...rest}>{tableChildren}</table>
-        </div>
-      ),
-    }),
+  const proseCtx = useMemo(
+    () => ({ streaming, resolveImageSrc, onOpenMaterial }),
     [onOpenMaterial, resolveImageSrc, streaming],
   )
   return (
     <div className={cx(s.prose, className)}>
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={streaming ? REHYPE_PLUGINS_STREAMING : REHYPE_PLUGINS_FULL}
-        skipHtml
-        components={components}
-      >
-        {normalized}
-      </ReactMarkdown>
+      <ProseContext.Provider value={proseCtx}>
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={streaming ? REHYPE_PLUGINS_STREAMING : REHYPE_PLUGINS_FULL}
+          skipHtml
+          components={PROSE_COMPONENTS}
+        >
+          {normalized}
+        </ReactMarkdown>
+      </ProseContext.Provider>
       {streaming && <span className={s.caret} aria-hidden />}
     </div>
   )

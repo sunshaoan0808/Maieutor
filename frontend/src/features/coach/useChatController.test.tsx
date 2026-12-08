@@ -645,3 +645,49 @@ it('keeps streaming in the background when unmounting to another page and reatta
   expect(chat.messages.map(m => m.content)).toEqual(['帮我总结第二章', '第一部分，第二部分，完结。'])
   expect(chat.messages[1].status).toBe('completed')
 })
+
+it('flushes buffered smoother text before settling when stream completes early', async () => {
+  const callbacks: FrameRequestCallback[] = []
+  const origRaf = window.requestAnimationFrame
+  const origCaf = window.cancelAnimationFrame
+  const ownUaDesc = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+  Object.defineProperty(navigator, 'userAgent', {
+    configurable: true,
+    get: () => 'Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36',
+  })
+  window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+    callbacks.push(cb)
+    return callbacks.length
+  })
+  window.cancelAnimationFrame = vi.fn()
+
+  try {
+    await render('/conversations/1')
+    await act(async () => { await chat.send('hi') })
+
+    const fullReply = '你好，大侠。今天想聊哪部分的上下文工程？'
+    act(() => {
+      lastStreamParams.callbacks.onChunk(fullReply)
+    })
+    expect(callbacks.length).toBe(1)
+
+    // Drip only the first animation frame (partial text) and finish immediately before later frames run
+    act(() => {
+      callbacks.shift()!(16.67)
+    })
+    expect(chat.streaming.length).toBeGreaterThan(0)
+    expect(chat.streaming.length).toBeLessThan(fullReply.length)
+
+    act(() => {
+      lastStreamParams.callbacks.onDone()
+    })
+    expect(chat.busy).toBe(false)
+    expect(chat.messages.map(m => m.content)).toEqual(['hi', fullReply])
+    expect(chat.messages[1].status).toBe('completed')
+  } finally {
+    window.requestAnimationFrame = origRaf
+    window.cancelAnimationFrame = origCaf
+    if (ownUaDesc) Object.defineProperty(navigator, 'userAgent', ownUaDesc)
+    else delete (navigator as unknown as Record<string, unknown>).userAgent
+  }
+})

@@ -1,6 +1,6 @@
 import { apiFetch } from '../../services/apiClient'
 import type { CoachPracticeFeedback } from './PracticeFeedback'
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
@@ -200,11 +200,11 @@ export function CoachPage() {
   }, [projectId])
   useEffect(() => localStorage.setItem('mx_chat_reader_width_pct', String(readerWidthPct)), [readerWidthPct])
 
-  const openReaderWithMaterial = (matId?: number | null, page?: number | null) => {
+  const openReaderWithMaterial = useCallback((matId?: number | null, page?: number | null) => {
     if (matId && matId > 0) setReaderMaterialId(matId)
     if (page && page >= 1) setReaderPageTarget({ page, key: Date.now() })
     setReaderOpen(true)
-  }
+  }, [])
 
   const startResizeReader = (startX: number) => {
     const container = rootRef.current
@@ -717,7 +717,7 @@ export function CoachPage() {
                     onBranch={chat.busy ? undefined : () => void chat.branchAt(i)}
                     onQuote={() => beginQuote(m.content, chat.messages.slice(0, i).reverse().find(turn => turn.role === 'user')?.content)}
                     onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt)}
-                    onOpenMaterial={(matId, page) => openReaderWithMaterial(matId, page)}
+                    onOpenMaterial={openReaderWithMaterial}
                     onImportRoadmap={() => navigate('/roadmap', { state: { roadmapOutline: m.content } })}
                     onOpenRoadmapDraft={path => navigate(path)}
                     onConnectAI={() => setConnectAI(true)}

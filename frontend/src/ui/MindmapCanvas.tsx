@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -464,8 +465,13 @@ export const MindmapCanvas = forwardRef<
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{ pointerId: number; lastX: number; lastY: number; moved: boolean } | null>(null)
   const suppressNodeClick = useRef(false)
+  const lastSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
 
   const applyTransform = useCallback((next: { x: number; y: number; scale: number }) => {
+    const cur = transformRef.current
+    if (cur.x === next.x && cur.y === next.y && Math.abs(cur.scale - next.scale) < 1e-4) {
+      return
+    }
     transformRef.current = next
     setTransform(next)
   }, [])
@@ -473,6 +479,9 @@ export const MindmapCanvas = forwardRef<
   const fitView = useCallback(() => {
     const el = viewportRef.current
     if (!el) return
+    if (el.clientWidth > 0 && el.clientHeight > 0) {
+      lastSizeRef.current = { w: el.clientWidth, h: el.clientHeight }
+    }
     const vw = el.clientWidth || 720
     const vh = el.clientHeight || 440
     const pad = 20
@@ -509,14 +518,23 @@ export const MindmapCanvas = forwardRef<
     [fitView, zoomAt],
   )
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     fitView()
   }, [fitView, expanded])
 
   useEffect(() => {
     const el = viewportRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const obs = new ResizeObserver(() => fitView())
+    lastSizeRef.current = { w: el.clientWidth, h: el.clientHeight }
+    const obs = new ResizeObserver(() => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      if (w <= 0 || h <= 0) return
+      const prev = lastSizeRef.current
+      if (Math.abs(w - prev.w) < 2 && Math.abs(h - prev.h) < 2) return
+      lastSizeRef.current = { w, h }
+      fitView()
+    })
     obs.observe(el)
     return () => obs.disconnect()
   }, [fitView])

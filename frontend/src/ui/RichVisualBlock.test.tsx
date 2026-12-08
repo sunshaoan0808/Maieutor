@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'
 import { buildSandboxedHtml, classifyVisualBlock, RichVisualBlock, sanitizeSvg } from './RichVisualBlock'
 import { buildMindmapSvgString, layoutMindmap, parseMermaidMindmap } from './MindmapCanvas'
+import { Prose } from './Prose'
 
 describe('RichVisualBlock helpers', () => {
   it('classifies mermaid, mindmap, svg, visual-html, and visual vs plain html blocks', () => {
@@ -62,6 +63,49 @@ describe('RichVisualBlock helpers', () => {
     })
     const tabBtn = host.querySelector('button[role="tab"]')!
     expect(tabBtn.closest('[data-no-recall-hotkeys]')).not.toBeNull()
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  it('keeps embedded MindmapCanvas mounted across Prose callback prop and streaming changes', () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const md = [
+      '```mindmap',
+      'mindmap',
+      '  root((上下文工程))',
+      '    状态管理',
+      '      交接记录',
+      '```',
+      '',
+      '继续输出的流式段落…',
+    ].join('\n')
+
+    act(() => {
+      root.render(
+        <Prose streaming={false} onOpenMaterial={() => {}}>
+          {md}
+        </Prose>,
+      )
+    })
+
+    const svgBefore = host.querySelector('svg')
+    expect(svgBefore).not.toBeNull()
+
+    // Simulate CoachPage re-rendering every streaming token with fresh callback references
+    act(() => {
+      root.render(
+        <Prose streaming={false} onOpenMaterial={() => {}}>
+          {md}
+        </Prose>,
+      )
+    })
+
+    const svgAfter = host.querySelector('svg')
+    expect(svgAfter).toBe(svgBefore)
+
     act(() => root.unmount())
     host.remove()
   })

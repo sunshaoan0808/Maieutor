@@ -555,8 +555,9 @@ export function useChatController(conversationId: number | null, options: ChatCo
         textSmoother.reset()
         return
       }
-      settled = true
+      // Flush pending smoother text before setting `settled = true` so `applyChunk` still accepts the tail.
       textSmoother.flush()
+      settled = true
       const wasSoftSteer = bgEntry ? bgEntry.softSteerAbort : softSteerAbortRef.current
       if (bgEntry) bgEntry.softSteerAbort = false
       if (attached()) {
