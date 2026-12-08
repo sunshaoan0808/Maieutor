@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Protocol, Sequence
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.emrank_backup import is_retryable_embedding_error
 from app.ai.rag_service import RAGService, get_rag_service, load_rag_settings
 from app.config import settings
 from app.models.chat import ChatProject, ChatProjectMaterial
@@ -185,9 +186,30 @@ class ChromaMaterialRetrievalBackend:
             return []
 
         await self.rag.initialize()
-        if self.rag._embed_model is None:  # Legacy seam: isolated to this adapter.
-            return []
-        if self.rag.vector_incompatible:
+        get_runtime = getattr(self.rag, "get_retrieval_runtime", None)
+        runtime = await get_runtime(scope.user_id) if get_runtime is not None else None
+        # Test doubles and legacy callers may only expose the global runtime;
+        # production RAGService always supplies the scoped runtime above.
+        legacy_runtime = runtime is None and getattr(self.rag, "_embed_model", None) is not None
+        if legacy_runtime:
+            embed_model = self.rag._embed_model
+            collection = self.rag._collection
+            threshold = float(getattr(self.rag, "_similarity_threshold", settings.RAG_SIMILARITY_THRESHOLD))
+            backup_model = backup_collection = backup_dimension = None
+        else:
+            if runtime is None:
+                return []
+            embed_model = runtime.get("embed_model")
+            collection = runtime.get("collection")
+            threshold = float(runtime.get("similarity_threshold", settings.RAG_SIMILARITY_THRESHOLD))
+            backup_model = runtime.get("backup_embed_model")
+            backup_collection = runtime.get("backup_collection")
+            backup_dimension = runtime.get("backup_dimension")
+        if embed_model is None or collection is None or (
+            runtime is not None and bool(runtime.get("vector_incompatible"))
+        ) or (
+            runtime is None and getattr(self.rag, "vector_incompatible", False)
+        ):
             return []
 
         material_ids = await resolve_material_ids(self.db, scope)
@@ -195,17 +217,14 @@ class ChromaMaterialRetrievalBackend:
             return []
 
         where_filter = _where_for_chroma(scope.user_id, material_ids)
-        threshold = float(
-            getattr(self.rag, "_similarity_threshold", settings.RAG_SIMILARITY_THRESHOLD)
-        )
         # Indexes written before single-copy vectors hold the same chunk once per
         # project. Oversample before de-duplication so those copies do not crowd
         # distinct chunks out of the requested top-k window.
         requested = max(int(top_k) * 4, 1)
 
-        def _retrieve() -> List[MaterialChunkHit]:
-            query_embedding = self.rag._embed_model.get_text_embedding(query)
-            results = self.rag._collection.query(
+        def _retrieve(active_embed_model, active_collection) -> List[MaterialChunkHit]:
+            query_embedding = active_embed_model.get_text_embedding(query)
+            results = active_collection.query(
                 query_embeddings=[query_embedding],
                 n_results=requested,
                 where=where_filter,
@@ -248,7 +267,24 @@ class ChromaMaterialRetrievalBackend:
             return hits
 
         try:
-            hits = await asyncio.to_thread(_retrieve)
+            try:
+                hits = await asyncio.to_thread(_retrieve, embed_model, collection)
+            except Exception as primary_exc:
+                if not is_retryable_embedding_error(primary_exc):
+                    raise
+                if backup_model is None or backup_collection is None or backup_dimension is None:
+                    looks_like_mismatch = self.rag._looks_like_dimension_mismatch(primary_exc)
+                    if looks_like_mismatch:
+                        marker = getattr(self.rag, "mark_vector_incompatible", None)
+                        if marker is not None:
+                            marker(primary_exc, user_id=scope.user_id)
+                        else:
+                            setattr(self.rag, "_vector_incompatible", True)
+                    raise primary_exc
+                hits = await asyncio.to_thread(_retrieve, backup_model, backup_collection)
+                for hit in hits:
+                    hit.backend = "chroma-emrank"
+                    hit.backend_scores = {"chroma-emrank": hit.score}
             # Validate after external I/O against a fresh SQL transaction. Legacy
             # vectors without a current manifest are excluded until rebuilt.
             if not hits:
@@ -883,9 +919,22 @@ class MaterialIndexRebuilder:
 
     async def _delete_user_chunks(self, user_id: int) -> None:
         await self.rag.initialize()
+        get_runtime = getattr(self.rag, "get_retrieval_runtime", None)
+        runtime = await get_runtime(user_id) if get_runtime is not None else None
+        if runtime is None:
+            # Legacy/global RAG configuration has no per-user runtime.
+            collection = getattr(self.rag, "_collection", None)
+            if collection is not None:
+                await asyncio.to_thread(collection.delete, where={"user_id": str(user_id)})
+            return
 
         def _delete() -> None:
-            self.rag._collection.delete(where={"user_id": str(user_id)})
+            collection = runtime.get("collection")
+            if collection is not None:
+                collection.delete(where={"user_id": str(user_id)})
+            backup_collection = runtime.get("backup_collection")
+            if backup_collection is not None:
+                backup_collection.delete(where={"user_id": str(user_id)})
 
         await asyncio.to_thread(_delete)
 
