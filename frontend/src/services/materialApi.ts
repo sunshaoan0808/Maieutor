@@ -223,6 +223,21 @@ export async function getMaterial(materialId: number): Promise<MaterialItem> {
   return apiFetch<MaterialItem>(`/api/materials/${materialId}`)
 }
 
+export async function createMaterial(data: {
+  title: string
+  content?: string
+  file_type?: string
+}): Promise<MaterialItem> {
+  return apiFetch<MaterialItem>('/api/materials/create', {
+    method: 'POST',
+    body: JSON.stringify({
+      title: data.title,
+      content: data.content,
+      file_type: data.file_type ?? 'md',
+    }),
+  })
+}
+
 export async function updateMaterial(
   materialId: number,
   data: { title?: string; content?: string },

@@ -156,10 +156,13 @@ class MaterialService:
                 content_status = "extracted"
             else:
                 content_status = "failed"
+        elif not file_path:
+            content = content or ""
+            content_status = "extracted"
         elif content:
             content_status = "extracted"
 
-        if content and not content_hash:
+        if content and content.strip() and not content_hash:
             content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest()
 
         material = Material(
@@ -311,8 +314,8 @@ class MaterialService:
             material.title = title
         if content is not None:
             material.content = content
-            material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest()
-            material.content_status = "extracted" if content.strip() else "failed"
+            material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest() if content.strip() else None
+            material.content_status = "extracted" if (content.strip() or not material.file_path) else "failed"
         if is_image_material:
             # Renaming an image (or updating its annotation) must not create a
             # failed text projection or accidentally run concept extraction.

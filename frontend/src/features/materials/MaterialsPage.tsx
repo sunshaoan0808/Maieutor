@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { CheckCircle2, ChevronRight, CircleAlert, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, Library, Link2, ListChecks, Loader2, MessageSquareText, RefreshCw, Search, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
-import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Notice, Select, Skeleton, toast } from '../../ui'
+import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Menu, Notice, Select, Skeleton, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
 import type { MaterialItem } from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -17,8 +17,6 @@ import {
   snippetAround,
   sortMaterials,
   splitHighlight,
-  type FileKind,
-  type SortKey,
 } from './materialModel'
 import {
   FOLDER_SEP,
@@ -43,9 +41,7 @@ export function MaterialsPage() {
   const lib = useMaterialsLibrary({ subscribeUploadBatch: false })
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'title' | 'content'>('title')
-  const [kind, setKind] = useState<FileKind | 'all'>('all')
   const [project, setProject] = useState<ProjectFilter>('all')
-  const [sort, setSort] = useState<SortKey>('recent')
   const [bulkMode, setBulkMode] = useState(false)
   const [bulkSelected, setBulkSelected] = useState<number[]>([])
   const [dragging, setDragging] = useState(false)
@@ -65,9 +61,18 @@ export function MaterialsPage() {
     }
   })
   const [newFolderOpen, setNewFolderOpen] = useState(false)
+  const [newFolderParent, setNewFolderParent] = useState('')
   const [newFolderName, setNewFolderName] = useState('')
   const [movingMaterials, setMovingMaterials] = useState<MaterialItem[] | null>(null)
   const [deletingMaterial, setDeletingMaterial] = useState<MaterialItem | null>(null)
+  const [renamingMaterial, setRenamingMaterial] = useState<MaterialItem | null>(null)
+  const [renameMaterialName, setRenameMaterialName] = useState('')
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null)
+  const [renameFolderName, setRenameFolderName] = useState('')
+  const [movingFolder, setMovingFolder] = useState<string | null>(null)
+  const [moveFolderCustom, setMoveFolderCustom] = useState('')
+  const [deletingFolder, setDeletingFolder] = useState<MaterialTreeNode<MaterialItem> | null>(null)
+  const [pendingEditId, setPendingEditId] = useState<number | null>(null)
   const [moveCustomFolder, setMoveCustomFolder] = useState('')
   const [draggingMaterialId, setDraggingMaterialId] = useState<number | null>(null)
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null)
@@ -138,8 +143,8 @@ export function MaterialsPage() {
   }, [])
 
   const shown = useMemo(
-    () => sortMaterials(filterMaterials(items, { query: mode === 'title' ? query : '', kind, projectId: project }), sort),
-    [items, query, mode, kind, project, sort],
+    () => sortMaterials(filterMaterials(items, { query: mode === 'title' ? query : '', kind: 'all', projectId: project }), 'recent'),
+    [items, query, mode, project],
   )
   const search = useContentSearch(query, mode === 'content')
   const toggleBulkSelected = (id: number, checked: boolean) => {
@@ -150,22 +155,11 @@ export function MaterialsPage() {
     })
   }
 
-  const kinds = useMemo(() => {
-    const present = new Set(items.map(m => kindOf(m)))
-    return (Object.keys(KIND_META) as FileKind[]).filter(k => present.has(k))
-  }, [items])
-
   usePageChrome({
     title: '资料库',
     bare: true,
     actions: (
       <>
-        <Button size="sm" variant="ghost" icon={<FolderPlus />} onClick={() => setNewFolderOpen(true)}>
-          新建文件夹
-        </Button>
-        <Button size="sm" variant="ghost" icon={<Link2 />} onClick={() => setUrlDialogOpen(true)}>
-          网址导入
-        </Button>
         <Button size="sm" variant="ghost" icon={<FolderUp />} onClick={() => folderRef.current?.click()}>
           上传文件夹
         </Button>
@@ -234,14 +228,36 @@ export function MaterialsPage() {
     })
   }
 
+  const openNewFolderDialog = (parentPath = '') => {
+    setNewFolderParent(normalizeFolderPath(parentPath))
+    setNewFolderName('')
+    setNewFolderOpen(true)
+  }
+
   const createFolder = () => {
-    const fullPath = normalizeFolderPath(newFolderName)
+    const cleanInput = normalizeFolderPath(newFolderName)
+    if (!cleanInput) return
+    const fullPath = normalizeFolderPath(newFolderParent ? `${newFolderParent}/${cleanInput}` : cleanInput)
     if (!fullPath) return
     saveCustomFolders([...customFolders, fullPath])
     expandFolderAncestors(fullPath)
+    setNewFolderParent('')
     setNewFolderName('')
     setNewFolderOpen(false)
     toast.success(`已新建文件夹「${fullPath}」`)
+  }
+
+  const handleCreateMarkdown = async (folderPath = '') => {
+    const targetFolder = normalizeFolderPath(folderPath)
+    try {
+      const created = await lib.createMarkdownDoc(targetFolder)
+      if (!mountedRef.current) return
+      if (targetFolder) expandFolderAncestors(targetFolder)
+      setPendingEditId(created.id)
+      select(created.id)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '新建 Markdown 文档失败'))
+    }
   }
 
   const removeCustomFolder = (path: string) => {
@@ -253,6 +269,104 @@ export function MaterialsPage() {
       }
       return next
     })
+  }
+
+  const remapFolderPaths = (oldPath: string, nextPath: string) => {
+    const remap = (value: string): string => {
+      if (value === oldPath) return nextPath
+      if (value.startsWith(`${oldPath}${FOLDER_SEP}`)) {
+        const suffix = value.slice(oldPath.length + FOLDER_SEP.length)
+        return nextPath ? `${nextPath}${FOLDER_SEP}${suffix}` : suffix
+      }
+      return value
+    }
+    saveCustomFolders(customFolders.map(remap).filter(Boolean))
+    setExpandedFolders(prev => {
+      const next = new Set<string>()
+      for (const item of prev) {
+        const mapped = remap(item)
+        if (mapped) next.add(mapped)
+      }
+      if (nextPath) {
+        const segs = nextPath.split(FOLDER_SEP).filter(Boolean)
+        for (let i = 1; i <= segs.length; i++) {
+          next.add(segs.slice(0, i).join(FOLDER_SEP))
+        }
+      }
+      return next
+    })
+  }
+
+  const submitRenameMaterial = async () => {
+    if (!renamingMaterial) return
+    const trimmed = renameMaterialName.trim()
+    if (!trimmed) return
+    const parsed = parseMaterialPath(renamingMaterial.title)
+    const nextLeaf =
+      parsed.name.toLowerCase().endsWith('.md') && !trimmed.toLowerCase().endsWith('.md')
+        ? `${trimmed}.md`
+        : trimmed
+    try {
+      await lib.renameMaterial(renamingMaterial, nextLeaf)
+      setRenamingMaterial(null)
+      setRenameMaterialName('')
+      toast.success('已重命名')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '重命名失败'))
+    }
+  }
+
+  const submitRenameFolder = async () => {
+    if (!renamingFolder) return
+    const cleanLeaf = normalizeFolderPath(renameFolderName)
+    if (!cleanLeaf) return
+    const segments = renamingFolder.split(FOLDER_SEP).filter(Boolean)
+    const parent = segments.slice(0, -1).join(FOLDER_SEP)
+    const nextPath = parent ? `${parent}${FOLDER_SEP}${cleanLeaf}` : cleanLeaf
+    if (nextPath === renamingFolder) {
+      setRenamingFolder(null)
+      setRenameFolderName('')
+      return
+    }
+    try {
+      await lib.renameOrMoveFolder(renamingFolder, nextPath)
+      remapFolderPaths(renamingFolder, nextPath)
+      setRenamingFolder(null)
+      setRenameFolderName('')
+      toast.success(`已重命名为「${nextPath}」`)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '重命名文件夹失败'))
+    }
+  }
+
+  const submitMoveFolder = async (targetParent: string) => {
+    if (!movingFolder) return
+    const leafName = movingFolder.split(FOLDER_SEP).filter(Boolean).pop() ?? movingFolder
+    const cleanParent = normalizeFolderPath(targetParent)
+    const nextPath = cleanParent ? `${cleanParent}${FOLDER_SEP}${leafName}` : leafName
+    if (nextPath === movingFolder) {
+      setMovingFolder(null)
+      setMoveFolderCustom('')
+      return
+    }
+    try {
+      await lib.renameOrMoveFolder(movingFolder, nextPath)
+      remapFolderPaths(movingFolder, nextPath)
+      setMovingFolder(null)
+      setMoveFolderCustom('')
+      toast.success(cleanParent ? `已移动到「${cleanParent}」` : '已移至根目录')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '移动文件夹失败'))
+    }
+  }
+
+  const requestDeleteFolder = (node: MaterialTreeNode<MaterialItem>) => {
+    if (node.totalCount === 0) {
+      removeCustomFolder(node.path)
+      toast.success(`已删除空文件夹「${node.name}」`)
+      return
+    }
+    setDeletingFolder(node)
   }
 
   const handleDropMaterialToFolder = async (materialId: number, targetFolder: string) => {
@@ -285,13 +399,19 @@ export function MaterialsPage() {
     )
   }
 
-  const filtered = query.trim().length > 0 || kind !== 'all' || project !== 'all'
+  const filtered = query.trim().length > 0 || project !== 'all'
   const folderTree = useMemo(
     () => buildMaterialTree(shown, customFolders),
     [shown, customFolders],
   )
   const useHierarchy = mode === 'title' && !filtered
   const visibleFiles = shown
+  const activeProjects = projects.filter(p => !p.is_archived)
+  const allExpanded =
+    folderTree.allFolders.length > 0 && folderTree.allFolders.every(p => expandedFolders.has(p))
+  const toggleExpandAll = () => {
+    setExpandedFolders(allExpanded ? new Set() : new Set(folderTree.allFolders))
+  }
 
   return (
     <div
@@ -358,15 +478,8 @@ export function MaterialsPage() {
             }
           />
           {mode === 'title' ? (
-            items.length > 0 && (
+            (activeProjects.length > 0 || project !== 'all') && (
               <div className={s.filters}>
-                <Select
-                  size="sm"
-                  ariaLabel="文件类型"
-                  value={kind}
-                  onValueChange={v => setKind(v as FileKind | 'all')}
-                  options={[{ value: 'all', label: '全部类型' }, ...kinds.map(k => ({ value: k, label: KIND_META[k].label }))]}
-                />
                 <Select
                   size="sm"
                   ariaLabel="项目"
@@ -374,18 +487,8 @@ export function MaterialsPage() {
                   onValueChange={v => setProject(v === 'all' || v === 'none' ? v : Number(v))}
                   options={[
                     { value: 'all', label: '全部项目' },
-                    ...projects.filter(p => !p.is_archived).map(p => ({ value: String(p.id), label: p.name })),
+                    ...activeProjects.map(p => ({ value: String(p.id), label: p.name })),
                     { value: 'none', label: '未归入项目' },
-                  ]}
-                />
-                <Select
-                  size="sm"
-                  ariaLabel="排序"
-                  value={sort}
-                  onValueChange={v => setSort(v as SortKey)}
-                  options={[
-                    { value: 'recent', label: '最近加入' },
-                    { value: 'title', label: '按标题' },
                   ]}
                 />
               </div>
@@ -400,14 +503,37 @@ export function MaterialsPage() {
           )}
         </div>
 
-        {items.length > 0 && mode === 'title' && (
-          <div className={s.bulkEntry}>
-            <button type="button" aria-pressed={bulkMode} onClick={() => {
-              setBulkMode(value => !value)
-              setBulkSelected([])
-            }}>
-              <ListChecks size={15} /> {bulkMode ? '收起批量操作' : '批量操作'}
-            </button>
+        {mode === 'title' && (
+          <div className={s.treeToolbar} role="toolbar" aria-label="目录操作">
+            <IconButton label="新建 Markdown 文档" size="sm" onClick={() => void handleCreateMarkdown('')}>
+              <SquarePen />
+            </IconButton>
+            <IconButton label="新建文件夹" size="sm" onClick={() => openNewFolderDialog('')}>
+              <FolderPlus />
+            </IconButton>
+            <IconButton label="网址导入" size="sm" onClick={() => setUrlDialogOpen(true)}>
+              <Link2 />
+            </IconButton>
+            {folderTree.allFolders.length > 0 && (
+              <IconButton label={allExpanded ? '全部折叠' : '全部展开'} size="sm" onClick={toggleExpandAll}>
+                {allExpanded ? <ChevronsDownUp /> : <ChevronsUpDown />}
+              </IconButton>
+            )}
+            <span className={s.treeToolbarEnd}>
+              {items.length > 0 && (
+                <IconButton
+                  label={bulkMode ? '收起批量操作' : '批量操作'}
+                  size="sm"
+                  active={bulkMode}
+                  onClick={() => {
+                    setBulkMode(value => !value)
+                    setBulkSelected([])
+                  }}
+                >
+                  <ListChecks />
+                </IconButton>
+              )}
+            </span>
           </div>
         )}
         {bulkMode && mode === 'title' && (
@@ -464,17 +590,20 @@ export function MaterialsPage() {
                 暂时连不上服务器，请稍后重试。
               </Notice>
             </div>
-          ) : items.length === 0 ? (
+          ) : items.length === 0 && customFolders.length === 0 ? (
             <Empty
               icon={<Library />}
               title="资料库还是空的"
               body="上传课本、讲义或自己的笔记。教练回答时会引用其中的原文，还能按章节帮你排学习计划。"
               actions={
                 <>
-                  <Button variant="primary" icon={<FileUp />} onClick={() => fileRef.current?.click()}>
+                  <Button variant="primary" icon={<SquarePen />} onClick={() => void handleCreateMarkdown('')}>
+                    新建 Markdown 文档
+                  </Button>
+                  <Button variant="secondary" icon={<FileUp />} onClick={() => fileRef.current?.click()}>
                     上传资料或 ZIP
                   </Button>
-                  <Button variant="secondary" icon={<FolderUp />} onClick={() => folderRef.current?.click()}>
+                  <Button variant="ghost" icon={<FolderUp />} onClick={() => folderRef.current?.click()}>
                     选择文件夹
                   </Button>
                   <Button variant="ghost" icon={<Link2 />} onClick={() => setUrlDialogOpen(true)}>
@@ -501,7 +630,6 @@ export function MaterialsPage() {
                       variant="ghost"
                       onClick={() => {
                         setQuery('')
-                        setKind('all')
                         setProject('all')
                       }}
                     >
@@ -550,10 +678,25 @@ export function MaterialsPage() {
                     dropFolderPath={dropFolderPath}
                     onOpen={select}
                     onToggleBulk={toggleBulkSelected}
-                    onRemoveCustomFolder={removeCustomFolder}
+                    onCreateFileInFolder={folderPath => void handleCreateMarkdown(folderPath)}
+                    onCreateSubfolder={openNewFolderDialog}
+                    onRenameFolder={folderPath => {
+                      const leaf = folderPath.split(FOLDER_SEP).filter(Boolean).pop() ?? folderPath
+                      setRenamingFolder(folderPath)
+                      setRenameFolderName(leaf)
+                    }}
+                    onMoveFolder={folderPath => {
+                      setMovingFolder(folderPath)
+                      setMoveFolderCustom('')
+                    }}
+                    onDeleteFolder={requestDeleteFolder}
                     onMoveMaterial={m => {
                       setMovingMaterials([m])
                       setMoveCustomFolder('')
+                    }}
+                    onRenameMaterial={m => {
+                      setRenamingMaterial(m)
+                      setRenameMaterialName(displayTitle(parseMaterialPath(m.title).name))
                     }}
                     onDeleteMaterial={setDeletingMaterial}
                     onDragStartMaterial={setDraggingMaterialId}
@@ -589,6 +732,11 @@ export function MaterialsPage() {
                     dragging={draggingMaterialId === m.id}
                     onOpen={() => select(m.id)}
                     onToggleBulk={checked => toggleBulkSelected(m.id, checked)}
+                    onNewDoc={() => void handleCreateMarkdown(parseMaterialPath(m.title).folder)}
+                    onRename={() => {
+                      setRenamingMaterial(m)
+                      setRenameMaterialName(displayTitle(parseMaterialPath(m.title).name))
+                    }}
                     onMove={() => {
                       setMovingMaterials([m])
                       setMoveCustomFolder('')
@@ -645,28 +793,54 @@ export function MaterialsPage() {
                     onOpen={() => select(m.id)}
                   />
                   {!bulkMode && (
-                    <span className={s.fileRowActions}>
-                      <button
-                        type="button"
-                        className={s.fileRowActionBtn}
-                        aria-label={'移动资料到文件夹：' + displayTitle(m.title)}
-                        title="移动到文件夹"
-                        onClick={() => {
-                          setMovingMaterials([m])
-                          setMoveCustomFolder('')
-                        }}
-                      >
-                        <FolderInput size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className={`${s.fileRowActionBtn} ${s.fileRowActionDanger}`}
-                        aria-label={'删除资料：' + displayTitle(m.title)}
-                        title="删除资料"
-                        onClick={() => setDeletingMaterial(m)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                    <span className={s.treeRowActions}>
+                      <Menu
+                        side="right"
+                        align="start"
+                        trigger={
+                          <button
+                            type="button"
+                            className={s.treeRowMore}
+                            aria-label={`管理资料：${displayTitle(m.title)}`}
+                          >
+                            <MoreHorizontal />
+                          </button>
+                        }
+                        items={[
+                          {
+                            key: 'new-file',
+                            label: '新建文档',
+                            icon: <FilePlus2 />,
+                            onSelect: () => void handleCreateMarkdown(parseMaterialPath(m.title).folder),
+                          },
+                          {
+                            key: 'rename',
+                            label: '重命名',
+                            icon: <Pencil />,
+                            onSelect: () => {
+                              setRenamingMaterial(m)
+                              setRenameMaterialName(displayTitle(parseMaterialPath(m.title).name))
+                            },
+                          },
+                          {
+                            key: 'move',
+                            label: '移动到文件夹',
+                            icon: <FolderInput />,
+                            onSelect: () => {
+                              setMovingMaterials([m])
+                              setMoveCustomFolder('')
+                            },
+                          },
+                          { key: 'sep', type: 'separator' },
+                          {
+                            key: 'delete',
+                            label: '删除资料',
+                            icon: <Trash2 />,
+                            tone: 'danger',
+                            onSelect: () => setDeletingMaterial(m),
+                          },
+                        ]}
+                      />
                     </span>
                   )}
                 </li>
@@ -693,6 +867,9 @@ export function MaterialsPage() {
           material={selected}
           projects={projects}
           semanticAvailable={semantic}
+          initialEditing={selected.id === pendingEditId}
+          onConsumedInitialEdit={() => setPendingEditId(null)}
+          onSave={lib.saveMaterial}
           onBack={() => select(null)}
           onRemove={async m => {
             await lib.remove(m)
@@ -731,10 +908,17 @@ export function MaterialsPage() {
         open={newFolderOpen}
         onOpenChange={open => {
           setNewFolderOpen(open)
-          if (!open) setNewFolderName('')
+          if (!open) {
+            setNewFolderParent('')
+            setNewFolderName('')
+          }
         }}
-        title="新建资料文件夹"
-        description="例如：Agent 学习、RAG 论文、Python 源码。可用 / 创建多级路径。"
+        title={newFolderParent ? '新建子文件夹' : '新建资料文件夹'}
+        description={
+          newFolderParent
+            ? `在「${newFolderParent}」下创建子文件夹，可用 / 创建多级路径。`
+            : '例如：Agent 学习、RAG 论文、Python 源码。可用 / 创建多级路径。'
+        }
         footer={
           <>
             <Button variant="secondary" onClick={() => setNewFolderOpen(false)}>
@@ -757,6 +941,181 @@ export function MaterialsPage() {
           }}
         />
       </Dialog>
+
+      <Dialog
+        open={!!renamingMaterial}
+        onOpenChange={open => {
+          if (!open) {
+            setRenamingMaterial(null)
+            setRenameMaterialName('')
+          }
+        }}
+        title="重命名资料"
+        description={
+          renamingMaterial
+            ? parseMaterialPath(renamingMaterial.title).folder || '资料库根目录'
+            : undefined
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRenamingMaterial(null)}>
+              取消
+            </Button>
+            <Button disabled={!renameMaterialName.trim()} onClick={() => void submitRenameMaterial()}>
+              保存名称
+            </Button>
+          </>
+        }
+      >
+        <Input
+          autoFocus
+          placeholder="输入新名称"
+          aria-label="资料名称"
+          value={renameMaterialName}
+          onChange={e => setRenameMaterialName(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') void submitRenameMaterial()
+          }}
+        />
+      </Dialog>
+
+      <Dialog
+        open={!!renamingFolder}
+        onOpenChange={open => {
+          if (!open) {
+            setRenamingFolder(null)
+            setRenameFolderName('')
+          }
+        }}
+        title="重命名文件夹"
+        description={renamingFolder ?? undefined}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRenamingFolder(null)}>
+              取消
+            </Button>
+            <Button disabled={!normalizeFolderPath(renameFolderName)} onClick={() => void submitRenameFolder()}>
+              保存名称
+            </Button>
+          </>
+        }
+      >
+        <Input
+          autoFocus
+          placeholder="输入新文件夹名"
+          aria-label="新文件夹名称"
+          value={renameFolderName}
+          onChange={e => setRenameFolderName(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') void submitRenameFolder()
+          }}
+        />
+      </Dialog>
+
+      <Dialog
+        open={!!movingFolder}
+        onOpenChange={open => {
+          if (!open) {
+            setMovingFolder(null)
+            setMoveFolderCustom('')
+          }
+        }}
+        title="移动文件夹"
+        description={movingFolder ?? undefined}
+      >
+        {movingFolder && (() => {
+          const segs = movingFolder.split(FOLDER_SEP).filter(Boolean)
+          const currentParent = segs.slice(0, -1).join(FOLDER_SEP)
+          const validTargets = folderTree.allFolders.filter(
+            p => p !== movingFolder && !p.startsWith(`${movingFolder}${FOLDER_SEP}`),
+          )
+          return (
+            <div className={s.moveDialogBody}>
+              <div className={s.moveFolderList}>
+                <button
+                  type="button"
+                  className={s.moveFolderOption}
+                  disabled={currentParent === ''}
+                  onClick={() => void submitMoveFolder('')}
+                >
+                  <Library size={14} aria-hidden="true" />
+                  <span>资料库根目录（顶层）</span>
+                </button>
+                {validTargets.map(folderPath => (
+                  <button
+                    key={folderPath}
+                    type="button"
+                    className={s.moveFolderOption}
+                    disabled={folderPath === currentParent}
+                    onClick={() => void submitMoveFolder(folderPath)}
+                  >
+                    <Folder size={14} aria-hidden="true" />
+                    <span>{folderPath}</span>
+                  </button>
+                ))}
+              </div>
+              <div className={s.moveNewRow}>
+                <Input
+                  size="sm"
+                  placeholder="或输入新目标父文件夹名"
+                  aria-label="新父文件夹路径"
+                  value={moveFolderCustom}
+                  onChange={e => setMoveFolderCustom(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key !== 'Enter') return
+                    const clean = normalizeFolderPath(moveFolderCustom)
+                    if (!clean) return
+                    saveCustomFolders([...customFolders, clean])
+                    void submitMoveFolder(clean)
+                  }}
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!normalizeFolderPath(moveFolderCustom)}
+                  onClick={() => {
+                    const clean = normalizeFolderPath(moveFolderCustom)
+                    if (!clean) return
+                    saveCustomFolders([...customFolders, clean])
+                    void submitMoveFolder(clean)
+                  }}
+                >
+                  新建并移入
+                </Button>
+              </div>
+            </div>
+          )
+        })()}
+      </Dialog>
+
+      <Confirm
+        open={!!deletingFolder}
+        onOpenChange={open => {
+          if (!open) setDeletingFolder(null)
+        }}
+        tone="danger"
+        title={deletingFolder ? `删除文件夹「${deletingFolder.name}」？` : '删除文件夹？'}
+        description={
+          deletingFolder
+            ? `文件夹内共 ${deletingFolder.totalCount} 份资料将一并删除，检索索引和对应学习目标也会移除，无法恢复。`
+            : ''
+        }
+        confirmLabel="删除"
+        onConfirm={async () => {
+          if (!deletingFolder) return
+          const targetPath = deletingFolder.path
+          const targets = items.filter(m => {
+            const folder = parseMaterialPath(m.title).folder
+            return folder === targetPath || folder.startsWith(`${targetPath}${FOLDER_SEP}`)
+          })
+          if (targets.length > 0) {
+            await lib.removeMany(targets.map(m => m.id))
+            if (selected && targets.some(m => m.id === selected.id)) select(null)
+          }
+          removeCustomFolder(targetPath)
+          setDeletingFolder(null)
+        }}
+      />
 
       <Dialog
         open={!!movingMaterials?.length}
@@ -1067,8 +1426,13 @@ function MaterialTreeBranch({
   dropFolderPath,
   onOpen,
   onToggleBulk,
-  onRemoveCustomFolder,
+  onCreateFileInFolder,
+  onCreateSubfolder,
+  onRenameFolder,
+  onMoveFolder,
+  onDeleteFolder,
   onMoveMaterial,
+  onRenameMaterial,
   onDeleteMaterial,
   onDragStartMaterial,
   onDragEndMaterial,
@@ -1087,8 +1451,13 @@ function MaterialTreeBranch({
   dropFolderPath: string | null
   onOpen: (id: number) => void
   onToggleBulk: (id: number, checked: boolean) => void
-  onRemoveCustomFolder: (path: string) => void
+  onCreateFileInFolder: (path: string) => void
+  onCreateSubfolder: (path: string) => void
+  onRenameFolder: (path: string) => void
+  onMoveFolder: (path: string) => void
+  onDeleteFolder: (node: MaterialTreeNode<MaterialItem>) => void
   onMoveMaterial: (m: MaterialItem) => void
+  onRenameMaterial: (m: MaterialItem) => void
   onDeleteMaterial: (m: MaterialItem) => void
   onDragStartMaterial: (id: number) => void
   onDragEndMaterial: () => void
@@ -1121,16 +1490,68 @@ function MaterialTreeBranch({
           <span className={s.treeFolderName}>{node.name}</span>
           <span className={s.treeCount}>{node.totalCount}</span>
         </button>
-        {node.isCustom && (
-          <button
-            type="button"
-            className={s.treeFolderRemoveBtn}
-            aria-label={'删除空文件夹 ' + node.name}
-            title="删除空文件夹"
-            onClick={() => onRemoveCustomFolder(node.path)}
-          >
-            <X size={12} />
-          </button>
+        {!bulkMode && (
+          <span className={s.treeRowActions}>
+            <button
+              type="button"
+              className={s.treeRowActionBtn}
+              aria-label={`在「${node.name}」下新建文档`}
+              title="新建 Markdown 文档"
+              onClick={e => {
+                e.stopPropagation()
+                onCreateFileInFolder(node.path)
+              }}
+            >
+              <Plus />
+            </button>
+            <Menu
+              side="right"
+              align="start"
+              trigger={
+                <button
+                  type="button"
+                  className={s.treeRowMore}
+                  aria-label={`管理文件夹：${node.name}`}
+                >
+                  <MoreHorizontal />
+                </button>
+              }
+              items={[
+                {
+                  key: 'new-file',
+                  label: '新建文档',
+                  icon: <FilePlus2 />,
+                  onSelect: () => onCreateFileInFolder(node.path),
+                },
+                {
+                  key: 'new-subfolder',
+                  label: '新建子文件夹',
+                  icon: <FolderPlus />,
+                  onSelect: () => onCreateSubfolder(node.path),
+                },
+                {
+                  key: 'rename',
+                  label: '重命名文件夹',
+                  icon: <Pencil />,
+                  onSelect: () => onRenameFolder(node.path),
+                },
+                {
+                  key: 'move',
+                  label: '移动文件夹',
+                  icon: <FolderInput />,
+                  onSelect: () => onMoveFolder(node.path),
+                },
+                { key: 'sep', type: 'separator' },
+                {
+                  key: 'delete',
+                  label: '删除文件夹',
+                  icon: <Trash2 />,
+                  tone: 'danger',
+                  onSelect: () => onDeleteFolder(node),
+                },
+              ]}
+            />
+          </span>
         )}
       </div>
 
@@ -1150,8 +1571,13 @@ function MaterialTreeBranch({
               dropFolderPath={dropFolderPath}
               onOpen={onOpen}
               onToggleBulk={onToggleBulk}
-              onRemoveCustomFolder={onRemoveCustomFolder}
+              onCreateFileInFolder={onCreateFileInFolder}
+              onCreateSubfolder={onCreateSubfolder}
+              onRenameFolder={onRenameFolder}
+              onMoveFolder={onMoveFolder}
+              onDeleteFolder={onDeleteFolder}
               onMoveMaterial={onMoveMaterial}
+              onRenameMaterial={onRenameMaterial}
               onDeleteMaterial={onDeleteMaterial}
               onDragStartMaterial={onDragStartMaterial}
               onDragEndMaterial={onDragEndMaterial}
@@ -1171,6 +1597,8 @@ function MaterialTreeBranch({
               dragging={draggingMaterialId === m.id}
               onOpen={() => onOpen(m.id)}
               onToggleBulk={checked => onToggleBulk(m.id, checked)}
+              onNewDoc={() => onCreateFileInFolder(node.path)}
+              onRename={() => onRenameMaterial(m)}
               onMove={() => onMoveMaterial(m)}
               onDelete={() => onDeleteMaterial(m)}
               onDragStart={e => {
@@ -1200,6 +1628,8 @@ function TreeFileRow({
   dragging,
   onOpen,
   onToggleBulk,
+  onNewDoc,
+  onRename,
   onMove,
   onDelete,
   onDragStart,
@@ -1213,6 +1643,8 @@ function TreeFileRow({
   dragging: boolean
   onOpen: () => void
   onToggleBulk: (checked: boolean) => void
+  onNewDoc: () => void
+  onRename: () => void
   onMove: () => void
   onDelete: () => void
   onDragStart: (e: DragEvent<HTMLLIElement>) => void
@@ -1254,25 +1686,48 @@ function TreeFileRow({
         {extBadge && <span className={s.treeFileExt}>{extBadge}</span>}
       </button>
       {!bulkMode && (
-        <span className={s.treeFileActions}>
-          <button
-            type="button"
-            className={s.treeFileActionBtn}
-            aria-label={'移动资料到文件夹：' + fileName}
-            title="移动到文件夹"
-            onClick={onMove}
-          >
-            <FolderInput size={13} />
-          </button>
-          <button
-            type="button"
-            className={`${s.treeFileActionBtn} ${s.treeFileActionDanger}`}
-            aria-label={'删除资料：' + fileName}
-            title="删除资料"
-            onClick={onDelete}
-          >
-            <Trash2 size={13} />
-          </button>
+        <span className={s.treeRowActions}>
+          <Menu
+            side="right"
+            align="start"
+            trigger={
+              <button
+                type="button"
+                className={s.treeRowMore}
+                aria-label={`管理资料：${fileName}`}
+              >
+                <MoreHorizontal />
+              </button>
+            }
+            items={[
+              {
+                key: 'new-file',
+                label: '新建文档',
+                icon: <FilePlus2 />,
+                onSelect: onNewDoc,
+              },
+              {
+                key: 'rename',
+                label: '重命名',
+                icon: <Pencil />,
+                onSelect: onRename,
+              },
+              {
+                key: 'move',
+                label: '移动到文件夹',
+                icon: <FolderInput />,
+                onSelect: onMove,
+              },
+              { key: 'sep', type: 'separator' },
+              {
+                key: 'delete',
+                label: '删除资料',
+                icon: <Trash2 />,
+                tone: 'danger',
+                onSelect: onDelete,
+              },
+            ]}
+          />
         </span>
       )}
     </li>

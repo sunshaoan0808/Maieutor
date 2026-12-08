@@ -282,8 +282,9 @@ async def _material_extraction_summary(
 
 class MaterialCreate(BaseModel):
     """创建资料请求模型"""
-    title: str
+    title: str = Field(..., min_length=1, max_length=200)
     content: Optional[str] = None
+    file_type: Optional[str] = None
 
 
 class MaterialUpdate(BaseModel):
@@ -977,9 +978,12 @@ async def create_material(
     """
     material_service = get_material_service(db)
     uid = int(getattr(current_user, "id", 0) or 0)
+    raw_type = (material_data.file_type or "md").strip().lower().lstrip(".")
+    normalized_type = raw_type if raw_type.isalnum() and len(raw_type) <= 16 else "md"
     try:
         material = await material_service.create_material(
             title=material_data.title,
+            file_type=normalized_type,
             content=material_data.content,
             sync_to_rag=True,
             user_id=uid,

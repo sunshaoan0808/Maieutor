@@ -1,10 +1,11 @@
 import { tr, trf } from '../../i18n'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
 import { getCurrentStudySession } from '../../services/studySessionApi'
 import { createSideThread } from '../../services/sideThreadsApi'
 import { createNote } from '../../services/noteApi'
+import { uploadImage } from '../../services/imageApi'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
 import { useCompanion } from '../companion/companionStore'
@@ -15,6 +16,7 @@ import {
   CalendarDays,
   CircleAlert,
   CircleCheck,
+  Eye,
   FileText,
   FolderKanban,
   GraduationCap,
@@ -22,10 +24,13 @@ import {
   MessageSquareText,
   MoreHorizontal,
   NotebookPen,
+  Pencil,
   RefreshCw,
+  Save,
   Trash2,
+  Undo2,
 } from 'lucide-react'
-import { Button, Checkbox, Confirm, Dialog, Empty, IconButton, MasteryPips, Menu, Notice, Skeleton, toast } from '../../ui'
+import { Button, Checkbox, Confirm, Dialog, Empty, IconButton, MasteryPips, Menu, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
@@ -40,8 +45,13 @@ import { StudyBar } from './StudyBar'
 import { getLocale } from '../../i18n'
 import { shortDate } from '../../lib/dates'
 import { KIND_META, displayTitle, formatCount, headingId, kindOf, outlineOf, readinessOf, readingMinutes, stripLeadingTitle, textLength, type OutlineEntry } from './materialModel'
+import { buildMaterialTitle, parseMaterialPath } from './folderDrop'
 import { useMaterialDetail } from './useMaterials'
 import s from './materials.module.css'
+
+const MarkdownLiveEditor = lazy(() =>
+  import('../../ui/MarkdownLiveEditor').then(m => ({ default: m.MarkdownLiveEditor })),
+)
 
 /** Longest text rendered at once; beyond this the reader offers to show more. */
 const RENDER_CHUNK = 60_000
@@ -188,15 +198,31 @@ interface ReaderProps {
   projects: ChatProject[]
   /** Whether an embedding model is configured, so a semantic index can be built. */
   semanticAvailable: boolean
+  initialEditing?: boolean
   onBack: () => void
   onRemove: (m: MaterialItem) => Promise<void>
   onRetryIndex: (m: MaterialItem) => Promise<void>
   onSetProjects: (m: MaterialItem, ids: number[]) => Promise<void>
   onStartLearning: (m: MaterialItem) => Promise<LearningAnalysisResponse>
+  onSave?: (m: MaterialItem, data: { title?: string; content?: string }) => Promise<MaterialItem>
+  onConsumedInitialEdit?: () => void
   onSearchContent?: (query: string) => void
 }
 
-export const MaterialReader = memo(function MaterialReader({ material, projects, semanticAvailable, onBack, onRemove, onRetryIndex, onSetProjects, onStartLearning, onSearchContent }: ReaderProps) {
+export const MaterialReader = memo(function MaterialReader({
+  material,
+  projects,
+  semanticAvailable,
+  initialEditing = false,
+  onBack,
+  onRemove,
+  onRetryIndex,
+  onSetProjects,
+  onStartLearning,
+  onSave,
+  onConsumedInitialEdit,
+  onSearchContent,
+}: ReaderProps) {
   const navigate = useNavigate()
   const [routeParams] = useSearchParams()
   const linkedTaskId = Number(routeParams.get('task'))
@@ -238,8 +264,18 @@ export const MaterialReader = memo(function MaterialReader({ material, projects,
   }
 
   const kind = kindOf(material)
+  const parsedPath = useMemo(() => parseMaterialPath(material.title), [material.title])
+  const leafTitle = displayTitle(parsedPath.name)
   const title = displayTitle(material.title)
-  const raw = detail.data?.content ?? ''
+  const raw = detail.data?.content ?? material.content ?? ''
+  const isEditableDoc = (kind === 'md' || kind === 'txt') && Boolean(onSave)
+  const [editing, setEditing] = useState(() => Boolean(initialEditing && isEditableDoc))
+  const [draftTitle, setDraftTitle] = useState(leafTitle)
+  const [draftContent, setDraftContent] = useState(raw)
+  const [saving, setSaving] = useState(false)
+  const lastSyncedRawRef = useRef(raw)
+  const lastSyncedTitleRef = useRef(leafTitle)
+  const dirty = isEditableDoc && (draftTitle.trim() !== leafTitle || draftContent !== raw)
   // The page title already names the material; skip a first heading that repeats it.
   const isMarkdown = kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub'
   const content = useMemo(() => (isMarkdown ? stripLeadingTitle(raw, material.title) : raw), [isMarkdown, raw, material.title])
@@ -277,8 +313,107 @@ export const MaterialReader = memo(function MaterialReader({ material, projects,
     setReadingChapterId(null)
     setQuizChapterId(null)
     setPdfChoice(null)
+    setEditing(Boolean(initialEditing && isEditableDoc))
+    if (initialEditing && isEditableDoc) onConsumedInitialEdit?.()
+    setDraftTitle(leafTitle)
+    setDraftContent(raw)
+    lastSyncedRawRef.current = raw
+    lastSyncedTitleRef.current = leafTitle
     scrollRef.current?.scrollTo?.({ top: 0 })
+    // Reset local reader/editor state only when switching materials.
   }, [material.id])
+
+  useEffect(() => {
+    if (initialEditing && isEditableDoc) {
+      setEditing(true)
+      onConsumedInitialEdit?.()
+    }
+  }, [initialEditing, isEditableDoc, onConsumedInitialEdit])
+
+  useEffect(() => {
+    if (raw !== lastSyncedRawRef.current && draftContent === lastSyncedRawRef.current) {
+      setDraftContent(raw)
+      lastSyncedRawRef.current = raw
+    }
+  }, [raw, draftContent])
+
+  useEffect(() => {
+    if (leafTitle !== lastSyncedTitleRef.current && draftTitle === lastSyncedTitleRef.current) {
+      setDraftTitle(leafTitle)
+      lastSyncedTitleRef.current = leafTitle
+    }
+  }, [leafTitle, draftTitle])
+
+  const uploadForEditor = useCallback(async (file: File) => {
+    const r = await uploadImage(file)
+    return r ? { url: r.url, alt: file.name } : null
+  }, [])
+
+  const saveDoc = useCallback(async (): Promise<boolean> => {
+    if (!onSave || saving) return false
+    const trimmed = draftTitle.trim()
+    if (!trimmed) {
+      toast.error('标题不能为空')
+      return false
+    }
+    const nextLeaf =
+      parsedPath.name.toLowerCase().endsWith('.md') && !trimmed.toLowerCase().endsWith('.md')
+        ? `${trimmed}.md`
+        : trimmed
+    const fullTitle = buildMaterialTitle(parsedPath.folder, nextLeaf)
+    const payload: { title?: string; content?: string } = {}
+    if (fullTitle !== material.title) payload.title = fullTitle
+    if (draftContent !== raw) payload.content = draftContent
+    if (payload.title === undefined && payload.content === undefined) return true
+    setSaving(true)
+    try {
+      const saved = await onSave(material, payload)
+      lastSyncedRawRef.current = saved.content ?? draftContent
+      lastSyncedTitleRef.current = displayTitle(parseMaterialPath(saved.title).name)
+      toast.success('已保存')
+      return true
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '保存失败，请稍后重试'))
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }, [draftContent, draftTitle, material, onSave, parsedPath.folder, parsedPath.name, raw, saving])
+
+  useEffect(() => {
+    if (!editing) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        void saveDoc()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [editing, saveDoc])
+
+  const switchEditMode = async (next: 'read' | 'write') => {
+    if (next === 'write') {
+      setDraftTitle(leafTitle)
+      setDraftContent(raw)
+      lastSyncedRawRef.current = raw
+      lastSyncedTitleRef.current = leafTitle
+      setEditing(true)
+      return
+    }
+    if (dirty) {
+      const ok = await saveDoc()
+      if (!ok) return
+    }
+    setEditing(false)
+  }
+
+  const discardDraft = () => {
+    setDraftTitle(leafTitle)
+    setDraftContent(raw)
+    lastSyncedRawRef.current = raw
+    lastSyncedTitleRef.current = leafTitle
+  }
 
   const handleOutlineJump = (entry: OutlineEntry) => {
     if (content.length > limit && entry.offset >= limit - 180) {
@@ -454,6 +589,28 @@ export const MaterialReader = memo(function MaterialReader({ material, projects,
           </IconButton>
         </span>
         <span className={s.spacer} />
+        {isEditableDoc && (
+          <Segmented
+            size="sm"
+            ariaLabel="阅读或编辑"
+            value={editing ? 'write' : 'read'}
+            onChange={v => void switchEditMode(v)}
+            options={[
+              { value: 'read', label: '阅读', icon: <Eye /> },
+              { value: 'write', label: '编辑', icon: <Pencil /> },
+            ]}
+          />
+        )}
+        {isEditableDoc && editing && dirty && (
+          <IconButton label="放弃未保存的修改" size="sm" onClick={discardDraft}>
+            <Undo2 />
+          </IconButton>
+        )}
+        {isEditableDoc && editing && (
+          <Button size="sm" variant="primary" icon={<Save />} loading={saving} disabled={!dirty} onClick={() => void saveDoc()}>
+            保存
+          </Button>
+        )}
         {kind === 'pdf' && (
           <Button
             size="sm"
@@ -489,7 +646,7 @@ export const MaterialReader = memo(function MaterialReader({ material, projects,
         materialId={material.id} chapterId={validLinkedChapter ? linkedChapterId : null} />}
 
       <div className={s.readerScroll} ref={scrollRef}>
-        <div className={s.readerBody} data-no-outline={outline.length < 2 || undefined}>
+        <div className={s.readerBody} data-no-outline={(editing || outline.length < 2) || undefined}>
           <article ref={articleRef}>
             <header className={s.head} key={material.id}>
               <div className={s.kicker}>
@@ -504,7 +661,17 @@ export const MaterialReader = memo(function MaterialReader({ material, projects,
                   </span>
                 )}
               </div>
-              <h1 className={s.title} title={title}>{title}</h1>
+              {editing ? (
+                <input
+                  className={s.editorTitleInput}
+                  value={draftTitle}
+                  onChange={e => setDraftTitle(e.target.value)}
+                  placeholder="文档标题"
+                  aria-label="文档标题"
+                />
+              ) : (
+                <h1 className={s.title} title={title}>{title}</h1>
+              )}
 
               <div className={s.status} data-tone={ready.tone} role="status">
                 <StatusIcon tone={ready.tone} />
@@ -600,7 +767,20 @@ export const MaterialReader = memo(function MaterialReader({ material, projects,
               )}
             </header>
 
-            {kind === 'image' ? (
+            {editing ? (
+              <div className={s.editorHost}>
+                <Suspense fallback={<Skeleton height={320} radius={10} />}>
+                  <MarkdownLiveEditor
+                    key={material.id}
+                    value={draftContent}
+                    onChange={setDraftContent}
+                    onUploadImage={uploadForEditor}
+                    height="auto"
+                    placeholder="开始记录笔记或文档内容…"
+                  />
+                </Suspense>
+              </div>
+            ) : kind === 'image' ? (
               <div className={s.imageOriginalWrap}>
                 <img
                   src={materialFileUrl(material.id)}
@@ -638,17 +818,31 @@ export const MaterialReader = memo(function MaterialReader({ material, projects,
                 {getApiErrorMessage(detail.error, '暂时连不上服务器，请稍后重试。')}
               </Notice>
             ) : !content.trim() ? (
-              <Empty
-                align="start"
-                icon={<FileText />}
-                title="这份资料没有可显示的文字"
-                body={material.content_status === 'failed' ? '上传时没能从文件里读出文字，可能是扫描件或图片。' : '文件里没有找到正文。'}
-              />
+              isEditableDoc ? (
+                <Empty
+                  align="start"
+                  icon={<FileText />}
+                  title="这篇文档还是空的"
+                  body="点击下方按钮进入编辑模式，直接撰写 Markdown 笔记或文档。"
+                  actions={
+                    <Button size="sm" variant="secondary" icon={<Pencil />} onClick={() => setEditing(true)}>
+                      开始编辑
+                    </Button>
+                  }
+                />
+              ) : (
+                <Empty
+                  align="start"
+                  icon={<FileText />}
+                  title="这份资料没有可显示的文字"
+                  body={material.content_status === 'failed' ? '上传时没能从文件里读出文字，可能是扫描件或图片。' : '文件里没有找到正文。'}
+                />
+              )
             ) : (
               <MaterialText materialId={material.id} content={shown} markdown={isMarkdown} outlineCount={outline.length} />
             )}
 
-            {!(kind === 'pdf' && pdfViewMode === 'pdf') && content.length > limit && (
+            {!editing && !(kind === 'pdf' && pdfViewMode === 'pdf') && content.length > limit && (
               <div className={s.truncated}>
                 <p>
                   还有约 {formatCount(textLength(content.slice(limit)))} 字没有显示。
@@ -660,7 +854,7 @@ export const MaterialReader = memo(function MaterialReader({ material, projects,
             )}
           </article>
 
-          {outline.length >= 2 && (
+          {!editing && outline.length >= 2 && (
             <Outline
               items={outline}
               scrollRoot={scrollRef}

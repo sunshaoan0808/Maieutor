@@ -21,6 +21,16 @@ vi.mock('./PdfCanvasViewer', () => ({
 }))
 vi.mock('../learning/PlanProposalSheet', () => ({ PlanProposalSheet: () => null }))
 vi.mock('../learning/ChapterQuizDialog', () => ({ ChapterQuizDialog: () => null }))
+vi.mock('../../ui/MarkdownLiveEditor', () => ({
+  MarkdownLiveEditor: ({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) => (
+    <textarea
+      data-testid="md-editor"
+      value={value}
+      placeholder={placeholder}
+      onChange={e => onChange(e.target.value)}
+    />
+  ),
+}))
 import { MaterialReader } from './MaterialReader'
 
 let root: Root
@@ -33,12 +43,16 @@ const callbacks = {
 function material(id: number, file_type = 'pdf', content = ''): MaterialItem {
   return { id, title: `资料 ${id}`, file_type, content, content_status: content ? 'ready' : 'failed', created_at: '2026-11-01', updated_at: '2026-11-01' }
 }
-async function show(item: MaterialItem, route = '/materials') {
+async function show(
+  item: MaterialItem,
+  route = '/materials',
+  extra?: Partial<Parameters<typeof MaterialReader>[0]>,
+) {
   data.materials.set(item.id, item)
   await act(async () => root.render(
     <MemoryRouter initialEntries={[route]}>
       <TooltipProvider>
-        <MaterialReader material={item} projects={[]} semanticAvailable={false} {...callbacks} />
+        <MaterialReader material={item} projects={[]} semanticAvailable={false} {...callbacks} {...extra} />
       </TooltipProvider>
     </MemoryRouter>,
   ))
@@ -52,6 +66,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   data.materials.clear()
   scrolled = vi.fn()
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
   vi.stubGlobal('cancelAnimationFrame', vi.fn())
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrolled })
@@ -104,4 +119,62 @@ it('keeps the full long title available while the heading is visually clamped', 
   const item = { ...material(1), title: '很长的资料标题'.repeat(80) }
   await show(item)
   expect(host.querySelector('h1')?.getAttribute('title')).toBe(item.title)
+})
+
+it('switches markdown documents into edit mode and invokes onSave with updated title and content', async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  const item = { ...material(10, 'md', '# 原标题\n\n初始正文'), title: '学习笔记' }
+  await show(item, '/materials', { onSave })
+
+  expect(host.textContent).toContain('阅读')
+  expect(host.textContent).toContain('编辑')
+
+  await act(async () => {
+    click('编辑')
+    await new Promise(r => setTimeout(r, 0))
+  })
+
+  const titleInput = host.querySelector('input[aria-label="文档标题"]') as HTMLInputElement
+  const editor = host.querySelector('[data-testid="md-editor"]') as HTMLTextAreaElement
+  expect(titleInput).toBeTruthy()
+  expect(editor).toBeTruthy()
+
+  await act(async () => {
+    const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setInputValue.call(titleInput, '更新后的笔记')
+    titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    const setTextareaValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setTextareaValue.call(editor, '# 更新后的笔记\n\n新的正文内容')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  await act(async () => click('保存'))
+
+  expect(onSave).toHaveBeenCalledTimes(1)
+  expect(onSave).toHaveBeenCalledWith(item, {
+    title: '更新后的笔记',
+    content: '# 更新后的笔记\n\n新的正文内容',
+  })
+})
+
+it('shows an empty-document prompt with start editing action for blank markdown docs', async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  const item: MaterialItem = {
+    id: 11,
+    title: '空白笔记',
+    file_type: 'md',
+    content: '',
+    content_status: 'extracted',
+    created_at: '2026-11-01',
+    updated_at: '2026-11-01',
+  }
+  await show(item, '/materials', { onSave })
+
+  expect(host.textContent).toContain('这篇文档还是空的')
+  await act(async () => {
+    click('开始编辑')
+    await new Promise(r => setTimeout(r, 0))
+  })
+
+  expect(host.querySelector('[data-testid="md-editor"]')).toBeTruthy()
 })

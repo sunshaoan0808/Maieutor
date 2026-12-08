@@ -1,6 +1,7 @@
 import { useCallback, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  createMaterial,
   deleteMaterial,
   getMaterial,
   importMaterialFromUrl,
@@ -21,7 +22,7 @@ import { getApiErrorMessage } from '../../services/apiClient'
 import { toast } from '../../ui'
 import { qk } from '../../app/queryClient'
 import { checkArchiveUpload, checkUpload, displayTitle, isArchiveFile, isImageFile, MAX_IMAGE_UPLOAD_MB, MAX_UPLOAD_MB } from './materialModel'
-import { buildMaterialTitle, formatUploadTitle, isIgnoredPath, MAX_DROPPED_FILES, parseMaterialPath, type CollectedUploadFile } from './folderDrop'
+import { buildMaterialTitle, FOLDER_SEP, formatUploadTitle, isIgnoredPath, MAX_DROPPED_FILES, normalizeFolderPath, parseMaterialPath, type CollectedUploadFile } from './folderDrop'
 import {
   useMaterialUploadStore,
   type FailedUploadItem,
@@ -902,6 +903,93 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
     [patch, qc],
   )
 
+  const createMarkdownDoc = useCallback(
+    async (folderPath: string, baseName = '未命名文档'): Promise<MaterialItem> => {
+      const normalizedFolder = normalizeFolderPath(folderPath)
+      const existing = qc.getQueryData<MaterialItem[]>(qk.materials) ?? list.data ?? []
+      const taken = new Set(
+        existing
+          .filter(m => parseMaterialPath(m.title).folder === normalizedFolder)
+          .map(m => displayTitle(parseMaterialPath(m.title).name).toLowerCase()),
+      )
+      const cleanBase = (baseName || '未命名文档').trim() || '未命名文档'
+      let leafName = cleanBase
+      let idx = 2
+      while (taken.has(displayTitle(leafName).toLowerCase())) {
+        leafName = `${cleanBase} ${idx++}`
+      }
+      const fullTitle = buildMaterialTitle(normalizedFolder, leafName)
+      const created = await createMaterial({
+        title: fullTitle,
+        content: `# ${leafName}\n\n`,
+        file_type: 'md',
+      })
+      resetIndexingPoll(pollStateRef.current)
+      seedLandedMaterial(created)
+      void qc.invalidateQueries({ queryKey: ['rag', 'health'] })
+      return created
+    },
+    [list.data, qc, seedLandedMaterial],
+  )
+
+  const saveMaterial = useCallback(
+    async (material: MaterialItem, data: { title?: string; content?: string }): Promise<MaterialItem> => {
+      const updated = await updateMaterial(material.id, data)
+      patch(updated)
+      qc.setQueryData<MaterialItem>(detailKey(updated.id), updated)
+      if (data.content !== undefined) {
+        resetIndexingPoll(pollStateRef.current)
+        void qc.invalidateQueries({ queryKey: chaptersKey(updated.id) })
+      }
+      void qc.invalidateQueries({ queryKey: qk.materials })
+      return updated
+    },
+    [patch, qc],
+  )
+
+  const renameMaterial = useCallback(
+    async (material: MaterialItem, nextLeafName: string): Promise<MaterialItem> => {
+      const { folder } = parseMaterialPath(material.title)
+      const cleanLeaf = nextLeafName.trim()
+      if (!cleanLeaf) throw new Error('文件名不能为空')
+      const nextTitle = buildMaterialTitle(folder, cleanLeaf)
+      return saveMaterial(material, { title: nextTitle })
+    },
+    [saveMaterial],
+  )
+
+  const renameOrMoveFolder = useCallback(
+    async (oldPath: string, newPath: string): Promise<number> => {
+      const cleanOld = normalizeFolderPath(oldPath)
+      const cleanNew = normalizeFolderPath(newPath)
+      if (!cleanOld || cleanOld === cleanNew) return 0
+      if (cleanNew && (cleanNew === cleanOld || cleanNew.startsWith(`${cleanOld}${FOLDER_SEP}`))) {
+        return 0
+      }
+      const current = qc.getQueryData<MaterialItem[]>(qk.materials) ?? list.data ?? []
+      let moved = 0
+      for (const material of current) {
+        const parsed = parseMaterialPath(material.title)
+        if (parsed.folder !== cleanOld && !parsed.folder.startsWith(`${cleanOld}${FOLDER_SEP}`)) continue
+        const suffix = parsed.folder === cleanOld ? '' : parsed.folder.slice(cleanOld.length + FOLDER_SEP.length)
+        const targetFolder = cleanNew ? (suffix ? `${cleanNew}${FOLDER_SEP}${suffix}` : cleanNew) : suffix
+        const nextTitle = buildMaterialTitle(targetFolder, parsed.name)
+        if (nextTitle === material.title) continue
+        const updated = await updateMaterial(material.id, { title: nextTitle })
+        patch(updated)
+        qc.setQueryData<MaterialItem>(detailKey(updated.id), prev =>
+          prev ? { ...prev, title: updated.title, updated_at: updated.updated_at } : prev,
+        )
+        moved += 1
+      }
+      if (moved > 0) {
+        await qc.invalidateQueries({ queryKey: qk.materials })
+      }
+      return moved
+    },
+    [list.data, patch, qc],
+  )
+
   const moveManyToFolder = useCallback(
     async (materials: MaterialItem[], targetFolder: string) => {
       let moved = 0
@@ -970,6 +1058,10 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
     retryIndex,
     setProjects,
     startLearning,
+    createMarkdownDoc,
+    saveMaterial,
+    renameMaterial,
+    renameOrMoveFolder,
     moveToFolder,
     moveManyToFolder,
   }
