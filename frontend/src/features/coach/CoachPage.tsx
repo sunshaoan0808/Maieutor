@@ -6,7 +6,7 @@ import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BookOpen, BookOpenCheck, Brain, Compass, Lightbulb, MessagesSquare, X } from 'lucide-react'
-import { BrandMark, Button, Dialog, Field, IconButton, Input, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
+import { BrandMark, Button, Dialog, Field, Input, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
 import { listProjects, type ChatProject } from '../../services/conversationApi'
 import { getLearningFocus, type LearningFocusHook } from '../../services/coachApi'
@@ -32,6 +32,7 @@ import { useCompanion } from '../companion/companionStore'
 import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
 import { useChatController } from './useChatController'
+import { getStoredChatModelSelection, readStoredChatWebSearch, readStoredReasoningEffort } from './chatModelOptions'
 import s from './coach.module.css'
 
 interface EphemeralOpeningProbe {
@@ -41,7 +42,10 @@ interface EphemeralOpeningProbe {
   title: string
   question: string
   evidenceLabel?: string
+  conceptId?: number | null
   conceptName?: string | null
+  commitmentId?: string | null
+  nudgeId?: string | null
 }
 
 function selectBalancedHooks(hooks: LearningFocusHook[] | undefined): LearningFocusHook[] {
@@ -208,14 +212,46 @@ export function CoachPage() {
     const totalWidth = container.getBoundingClientRect().width
     if (totalWidth <= 0) return
     const startPct = readerWidthPct
-    const onMove = (e: MouseEvent) => {
-      const deltaPct = ((startX - e.clientX) / totalWidth) * 100
-      setReaderWidthPct(Math.round(Math.max(30, Math.min(62, startPct + deltaPct))))
+    let latestPct = startPct
+    let rafId = 0
+
+    container.dataset.resizing = 'true'
+    const prevCursor = document.body.style.cursor
+    document.body.style.cursor = 'col-resize'
+
+    const applyWidth = () => {
+      rafId = 0
+      container.style.setProperty('--mx-reader-width', `${latestPct.toFixed(2)}%`)
     }
+
+    const onMove = (e: PointerEvent | MouseEvent) => {
+      const deltaPct = ((startX - e.clientX) / totalWidth) * 100
+      latestPct = Math.max(28, Math.min(64, startPct + deltaPct))
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(applyWidth)
+      }
+    }
+
     const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      if (rafId) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      delete container.dataset.resizing
+      document.body.style.cursor = prevCursor
+      const committed = Number(latestPct.toFixed(1))
+      container.style.setProperty('--mx-reader-width', `${committed}%`)
+      setReaderWidthPct(committed)
     }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }
@@ -270,20 +306,33 @@ export function CoachPage() {
       setProjectId(null)
       return
     }
+    const hookId = searchParams.get('probe_hook_id') || undefined
     const title = searchParams.get('probe_title') || ''
     const badge = searchParams.get('probe_badge') || tr('1 分钟回想')
     const role = searchParams.get('probe_role') === 'explore' ? 'explore' : 'check'
     const evidenceLabel = searchParams.get('probe_evidence') || undefined
+    const commitmentId = searchParams.get('probe_commitment_id') || null
     const ctx = searchParams.get('context')
-    setActiveProbe({ role, badge, title, question: probe, evidenceLabel, conceptName: ctx })
+    setActiveProbe({
+      hookId,
+      role,
+      badge,
+      title,
+      question: probe,
+      evidenceLabel,
+      conceptName: ctx,
+      commitmentId,
+    })
     if (ctx) setContext(ctx)
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('probe')
+      next.delete('probe_hook_id')
       next.delete('probe_title')
       next.delete('probe_badge')
       next.delete('probe_role')
       next.delete('probe_evidence')
+      next.delete('probe_commitment_id')
       next.delete('context')
       next.delete('coach_attempt')
       next.delete('coach_nudge')
@@ -338,12 +387,17 @@ export function CoachPage() {
     titleActions: (
       <>
       <CoachPersonaName />
-      <IconButton
-        label={readerOpen ? '关闭精读原文' : '打开精读原文'}
+      <button
+        type="button"
+        className={s.readerToggleBtn}
+        data-active={readerOpen || undefined}
+        aria-pressed={readerOpen}
+        aria-label={readerOpen ? '关闭精读原文' : '打开精读原文'}
         onClick={() => (readerOpen ? setReaderOpen(false) : openReaderWithMaterial())}
       >
-        <BookOpen />
-      </IconButton>
+        <BookOpen size={14} aria-hidden />
+        <span>{readerOpen ? tr('收起原文') : tr('对照原文')}</span>
+      </button>
       </>
     ),
   })
@@ -392,7 +446,10 @@ export function CoachPage() {
       title: hook.title,
       question: hook.prompt_question,
       evidenceLabel: hook.evidence_label,
+      conceptId: hook.concept_id ?? null,
       conceptName: hook.concept_name,
+      commitmentId: hook.commitment_id ?? null,
+      nudgeId: hook.nudge_id ?? null,
     })
     if (hook.concept_name) setContext(hook.concept_name)
     composerRef.current?.focus()
@@ -449,6 +506,7 @@ export function CoachPage() {
     images: v.images,
     providerName: v.providerName,
     model: v.model,
+    reasoningEffort: v.reasoningEffort,
     webSearch: v.webSearch,
     skillId: v.skillId,
     projectId: effectiveProjectId,
@@ -488,7 +546,22 @@ export function CoachPage() {
     onDraftChange: setDraftHasText,
     onImportRoadmap: (text: string) => navigate('/roadmap', { state: { roadmapOutline: text } }),
     onSubmit: async (v: ComposerSubmit) => {
-      const ok = await chat.sendDraft(formatOutgoingWithQuote(v.text), buildSendOptions(v))
+      const openingProbe =
+        activeProbe && chat.messages.length === 0 && v.text.trim()
+          ? {
+              hook_id: activeProbe.hookId || `probe:${activeProbe.role}:${activeProbe.commitmentId || 'adhoc'}`,
+              role: activeProbe.role,
+              user_answer: v.text.trim(),
+              concept_id: activeProbe.conceptId ?? null,
+              commitment_id: activeProbe.commitmentId ?? null,
+              nudge_id: activeProbe.nudgeId ?? null,
+              prompt_question: activeProbe.question,
+            }
+          : undefined
+      const ok = await chat.sendDraft(formatOutgoingWithQuote(v.text), {
+        ...buildSendOptions(v),
+        openingProbe,
+      })
       if (ok) {
         if (replyQuotes.length > 0) setReplyQuotes([])
         if (activeProbe) setActiveProbe(null)
@@ -576,7 +649,15 @@ export function CoachPage() {
             <div ref={streamRef} className={s.stream} aria-live="polite" aria-busy={chat.busy}>
               {chat.messages.map((m, i) =>
                 m.role === 'user' ? (
-                  <UserTurn key={i} message={m} disabled={chat.busy} onEdit={next => void chat.editAndResend(i, next)} />
+                  <UserTurn
+                    key={i}
+                    message={m}
+                    disabled={chat.busy}
+                    onEdit={next => void chat.editAndResend(i, next, {
+                      excludeStudySession: detached,
+                      materialIds: readerOpen && readerMaterialId ? [readerMaterialId] : undefined,
+                    })}
+                  />
                 ) : (
                   <CoachTurn
                     key={m.id ?? i}
@@ -629,7 +710,10 @@ export function CoachPage() {
                       }
                       return isLatest ? chat.turn : undefined
                     })()}
-                    onRegenerate={chat.busy ? undefined : () => void chat.regenerate(i)}
+                    onRegenerate={chat.busy ? undefined : () => void chat.regenerate(i, {
+                      excludeStudySession: detached,
+                      materialIds: readerOpen && readerMaterialId ? [readerMaterialId] : undefined,
+                    })}
                     onBranch={chat.busy ? undefined : () => void chat.branchAt(i)}
                     onQuote={() => beginQuote(m.content, chat.messages.slice(0, i).reverse().find(turn => turn.role === 'user')?.content)}
                     onSideAsk={(term, excerpt) => void launchSideThread(term, excerpt)}
@@ -734,6 +818,19 @@ export function CoachPage() {
         }}
       />
 
+      {!readerOpen && (
+        <button
+          type="button"
+          className={s.readerEdgeTab}
+          aria-label={tr('打开精读原文')}
+          title={tr('打开右侧原文对照栏')}
+          onClick={() => openReaderWithMaterial()}
+        >
+          <BookOpen size={14} aria-hidden />
+          <span>{tr('原文')}</span>
+        </button>
+      )}
+
       {readerOpen && (
         <div className={s.readerPane}>
           <SourceReaderPanel
@@ -751,11 +848,16 @@ export function CoachPage() {
               composerRef.current?.focus()
             }}
             onDeepReadSelection={payload => {
+              const currentModel = getStoredChatModelSelection()
               void chat.send(`${formatSelectionPrefix(payload)}请带我精读这段原文，拆解核心论点、隐含前提和关键术语。`, {
                 projectId,
                 materialIds: [payload.material.id],
                 skillId: 'deepread',
                 excludeStudySession: detached,
+                webSearch: readStoredChatWebSearch(),
+                reasoningEffort: readStoredReasoningEffort(),
+                providerName: currentModel.providerName,
+                model: currentModel.model,
               })
             }}
             onQuoteSelection={payload => {
@@ -768,6 +870,7 @@ export function CoachPage() {
             }}
             onQuickSkill={(skillId, material) => {
               const title = displayTitle(material.title)
+              const currentModel = getStoredChatModelSelection()
               const prompt = skillId === 'mindmap'
                 ? `请为《${title}》生成一份结构化的核心知识思维导图，并标出最关键的阅读主干。`
                 : `请带我精读《${title}》，先梳理核心问题与论证框架，再逐层深入。`
@@ -776,6 +879,10 @@ export function CoachPage() {
                 materialIds: [material.id],
                 skillId,
                 excludeStudySession: detached,
+                webSearch: readStoredChatWebSearch(),
+                reasoningEffort: readStoredReasoningEffort(),
+                providerName: currentModel.providerName,
+                model: currentModel.model,
               })
             }}
             onResizeStart={startResizeReader}

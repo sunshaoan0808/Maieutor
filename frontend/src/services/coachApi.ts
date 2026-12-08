@@ -29,9 +29,11 @@ export interface LearningFocusPrimary {
 }
 
 export interface LearningFocusFriction {
-  state: 'none' | 'suspected'
+  state: 'none' | 'suspected' | 'confirmed'
   commitment_id?: string | null
   allow_one_minute_escape: boolean
+  opted_out?: boolean
+  cooldown_until?: string | null
   reason?: string
   one_minute_prompt?: string
   alternate_prompt?: string
@@ -62,6 +64,52 @@ export interface LearningFocusView {
   primary_focus: LearningFocusPrimary
   friction: LearningFocusFriction
   starter_hooks: LearningFocusHook[]
+  calibration_status?: 'insufficient_sample' | 'healthy' | 'false_prosperity_warning'
+}
+
+export interface FrictionActionPayload {
+  commitment_id: string
+  action: 'escape_used' | 'opt_out' | 'confirm_obstacle'
+  goal_id?: number | null
+  mode?: '1min' | 'alt' | null
+  reason?: string | null
+}
+
+export interface FrictionActionResponse {
+  ok: boolean
+  commitment_id: string
+  action: string
+  opted_out?: boolean
+  cooldown_until?: string | null
+  state?: string
+}
+
+export interface ProactiveCalibrationReport {
+  window_days: number
+  generated_at: string
+  proximal_behavior: {
+    probe_answers_total: number
+    probe_answers_check: number
+    probe_answers_explore: number
+    avg_answer_chars: number | null
+    friction_escapes_used: number
+    friction_opt_outs: number
+    shown_ignored: number
+    too_disruptive: number
+  }
+  delayed_transfer: {
+    retest_completed: number
+    retest_passed: number
+    retest_failed: number
+    independent_passed: number
+    delayed_pass_rate: number | null
+    sample_sufficient: boolean
+  }
+  calibration: {
+    status: 'insufficient_sample' | 'healthy' | 'false_prosperity_warning'
+    prefer_check_over_explore: boolean
+    reason: string
+  }
 }
 
 export function getCoachNextAction(goalId?: number): Promise<CoachNextActionView> {
@@ -69,10 +117,66 @@ export function getCoachNextAction(goalId?: number): Promise<CoachNextActionView
   return apiFetch(`/api/coach/context/next-action${query}`)
 }
 
+export interface OpeningProbeAnswerPayload {
+  hook_id: string
+  conversation_id: number
+  turn_id: string
+  user_answer: string
+  role?: 'check' | 'explore'
+  concept_id?: number | null
+  commitment_id?: string | null
+  nudge_id?: string | null
+  prompt_question?: string | null
+}
+
+export interface OpeningProbeAnswerResponse {
+  ok: boolean
+  idempotent: boolean
+  event_id: number
+  hook_id: string
+  hint_exposure: string
+  external_aid: string
+  commitment_closed: boolean
+}
+
 export async function getLearningFocus(goalId?: number): Promise<LearningFocusView | null> {
   try {
     const query = goalId === undefined ? '' : `?goal_id=${encodeURIComponent(goalId)}`
     return await apiFetch<LearningFocusView>(`/api/coach/focus${query}`)
+  } catch {
+    return null
+  }
+}
+
+export async function recordOpeningProbeAnswer(
+  body: OpeningProbeAnswerPayload,
+): Promise<OpeningProbeAnswerResponse | null> {
+  try {
+    return await apiFetch<OpeningProbeAnswerResponse>('/api/coach/probes/answer', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  } catch {
+    return null
+  }
+}
+
+export async function recordFrictionAction(
+  body: FrictionActionPayload,
+): Promise<FrictionActionResponse | null> {
+  try {
+    return await apiFetch<FrictionActionResponse>('/api/coach/friction/action', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  } catch {
+    return null
+  }
+}
+
+export async function getProactiveCalibration(days = 30): Promise<ProactiveCalibrationReport | null> {
+  try {
+    return await apiFetch<ProactiveCalibrationReport>(`/api/coach/learning/calibration?days=${encodeURIComponent(days)}`)
   } catch {
     return null
   }

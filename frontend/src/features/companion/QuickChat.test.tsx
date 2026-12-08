@@ -129,14 +129,14 @@ it('attaches the page context to the next question only, and the chip can be rem
   expect(host.textContent).toContain('@先创建一个当前学习目标')
   await type('从哪开始？')
   await act(async () => button('发送').click())
-  expect(chat.send).toHaveBeenCalledWith('关于「先创建一个当前学习目标」：从哪开始？', { excludeStudySession: false })
+  expect(chat.send).toHaveBeenCalledWith('关于「先创建一个当前学习目标」：从哪开始？', { excludeStudySession: false, reasoningEffort: 'medium' })
   expect(useCompanion.getState().context).toBeNull()
 
   await act(async () => useCompanion.setState({ context: '复习 3 项到期内容' }))
   await act(async () => button('不带上这一条').click())
   await type('随便问问')
   await act(async () => button('发送').click())
-  expect(chat.send).toHaveBeenLastCalledWith('随便问问', { excludeStudySession: false })
+  expect(chat.send).toHaveBeenLastCalledWith('随便问问', { excludeStudySession: false, reasoningEffort: 'medium' })
 })
 
 it('resets the auto-grown textarea after a successful send', async () => {
@@ -145,7 +145,7 @@ it('resets the auto-grown textarea after a successful send', async () => {
   const input = host.querySelector<HTMLTextAreaElement>('textarea')!
   input.style.height = '88px'
   await act(async () => button('发送').click())
-  expect(chat.send).toHaveBeenCalledWith('一段比较长的问题', { excludeStudySession: false })
+  expect(chat.send).toHaveBeenCalledWith('一段比较长的问题', { excludeStudySession: false, reasoningEffort: 'medium' })
   expect(input.style.height).toBe('auto')
 })
 

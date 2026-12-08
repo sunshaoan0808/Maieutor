@@ -40,6 +40,174 @@
   background: var(--mx-ink);
 }
 
+/* Thermal heat effect: smooth transition from calm ink to warm amber / blazing flame */
+.wrap[data-heat] .fill {
+  background: linear-gradient(
+    90deg,
+    var(--mx-ink) 0%,
+    color-mix(in srgb, #f59e0b calc(var(--ls-heat, 0) * 85%), var(--mx-ink)) 55%,
+    color-mix(in srgb, #f97316 calc(var(--ls-heat, 0) * 95%), var(--mx-ink)) 82%,
+    color-mix(in srgb, #ef4444 calc(var(--ls-heat, 0) * 100%), var(--mx-ink)) 100%
+  );
+  box-shadow: 0 0 calc(var(--ls-heat, 0) * 12px)
+    rgba(249, 115, 22, calc(var(--ls-heat, 0) * 0.55));
+}
+
+.wrap[data-heat] .knob[data-pressed='true'] {
+  box-shadow:
+    inset 0 0 0 0.75px color-mix(in srgb, #fde68a calc(var(--ls-heat, 0) * 65%), var(--mx-glass-rim)),
+    inset 0 1.5px 1px var(--mx-glass-rim),
+    0 0 calc(var(--ls-heat, 0) * 26px) rgba(249, 115, 22, calc(var(--ls-heat, 0) * 0.52)),
+    0 10px 26px -4px rgba(23, 22, 20, 0.24),
+    0 2px 6px rgba(23, 22, 20, 0.12);
+}
+
+.wrap[data-heat='max'][data-dragging='true'] .knob[data-pressed='true'] {
+  box-shadow:
+    inset 0 0 0 1px rgba(254, 215, 170, 0.85),
+    inset 0 1.5px 2px rgba(255, 251, 235, 0.7),
+    0 0 28px rgba(249, 115, 22, 0.62),
+    0 0 46px rgba(239, 68, 68, 0.36),
+    0 10px 26px -4px rgba(23, 22, 20, 0.26);
+}
+
+.flameAura {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 64px;
+  height: 54px;
+  transform: translate(-50%, -56%) scale(calc(0.42 + var(--ls-heat, 0) * 0.88));
+  opacity: calc(var(--ls-heat, 0) * 0.62);
+  pointer-events: none;
+  z-index: 0;
+  transition: opacity 160ms var(--mx-ease), transform 140ms var(--mx-ease);
+}
+
+.wrap[data-dragging='true'] .flameAura {
+  opacity: calc(0.14 + var(--ls-heat, 0) * 0.96);
+  transform: translate(-50%, -62%) scale(calc(0.55 + var(--ls-heat, 0) * 1.05));
+}
+
+.flameCore,
+.flameTongueA,
+.flameTongueB {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  border-radius: 50% 50% 42% 42% / 64% 64% 36% 36%;
+  transform-origin: 50% 88%;
+  pointer-events: none;
+}
+
+.flameCore {
+  width: 44px;
+  height: 36px;
+  margin-left: -22px;
+  background: radial-gradient(
+    ellipse at 50% 72%,
+    rgba(254, 243, 199, 0.92) 0%,
+    rgba(251, 146, 60, 0.72) 45%,
+    rgba(239, 68, 68, 0.28) 74%,
+    transparent 100%
+  );
+  filter: blur(5px);
+  animation: lsFlamePulse 1.15s ease-in-out infinite;
+}
+
+.flameTongueA {
+  width: 22px;
+  height: 32px;
+  margin-left: -15px;
+  background: radial-gradient(
+    ellipse at 50% 75%,
+    rgba(253, 186, 116, 0.9) 0%,
+    rgba(249, 115, 22, 0.68) 52%,
+    rgba(220, 38, 38, 0.16) 84%,
+    transparent 100%
+  );
+  filter: blur(2.6px);
+  animation: lsFlameSwayA 0.78s ease-in-out infinite;
+}
+
+.flameTongueB {
+  width: 20px;
+  height: 28px;
+  margin-left: -4px;
+  background: radial-gradient(
+    ellipse at 50% 75%,
+    rgba(254, 215, 170, 0.88) 0%,
+    rgba(234, 88, 12, 0.66) 54%,
+    rgba(239, 68, 68, 0.14) 84%,
+    transparent 100%
+  );
+  filter: blur(2.4px);
+  animation: lsFlameSwayB 0.64s ease-in-out infinite;
+}
+
+.flameSparkA,
+.flameSparkB,
+.flameSparkC {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #fde68a;
+  box-shadow: 0 0 6px #fb923c;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.wrap[data-heat='xhigh'] .flameSparkA,
+.wrap[data-heat='max'] .flameSparkA,
+.wrap[data-heat='xhigh'] .flameSparkB,
+.wrap[data-heat='max'] .flameSparkB,
+.wrap[data-heat='max'] .flameSparkC {
+  animation: lsEmberRise 0.95s ease-out infinite;
+}
+
+.flameSparkA {
+  margin-left: -12px;
+  animation-delay: 0s !important;
+}
+
+.flameSparkB {
+  margin-left: 8px;
+  width: 3.5px;
+  height: 3.5px;
+  animation-delay: 0.32s !important;
+}
+
+.flameSparkC {
+  margin-left: -2px;
+  width: 3px;
+  height: 3px;
+  animation-delay: 0.58s !important;
+}
+
+@keyframes lsFlamePulse {
+  0%, 100% { transform: scale(0.96, 0.94); }
+  50% { transform: scale(1.06, 1.12); }
+}
+
+@keyframes lsFlameSwayA {
+  0%, 100% { transform: rotate(-7deg) scaleY(0.92); }
+  50% { transform: rotate(5deg) scaleY(1.15); }
+}
+
+@keyframes lsFlameSwayB {
+  0%, 100% { transform: rotate(8deg) scaleY(0.9); }
+  50% { transform: rotate(-6deg) scaleY(1.18); }
+}
+
+@keyframes lsEmberRise {
+  0% { transform: translate(0, 0) scale(0.9); opacity: 0; }
+  20% { opacity: 0.95; }
+  100% { transform: translate(3px, -26px) scale(0.25); opacity: 0; }
+}
+
 .tick {
   position: absolute;
   top: 18px;
@@ -145,7 +313,16 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .knob {
+  .knob,
+  .flameAura {
     transition: none;
+  }
+  .flameCore,
+  .flameTongueA,
+  .flameTongueB,
+  .flameSparkA,
+  .flameSparkB,
+  .flameSparkC {
+    animation: none !important;
   }
 }

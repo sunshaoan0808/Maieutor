@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { MessageCircleQuestion, MessageSquareQuote, NotebookPen } from 'lucide-react'
+import { MessageCircleQuestion, MessageSquareQuote, MessageSquareText, NotebookPen, Search } from 'lucide-react'
 import { tr } from '../../i18n'
 import s from './coach.module.css'
 
@@ -13,7 +13,7 @@ export interface SelectionTarget {
 }
 
 interface ActionItem {
-  key: 'comment' | 'sideAsk' | 'note'
+  key: 'askCoach' | 'comment' | 'sideAsk' | 'search' | 'note'
   label: string
   tone: 'ink' | 'live' | 'evidence'
   icon: ReactNode
@@ -30,14 +30,18 @@ const VIEWPORT_MARGIN = 8
  */
 export function SelectionPopover({
   target,
+  onAskCoach,
   onComment,
   onSideAsk,
+  onSearch,
   onAddToNote,
   onDismiss,
 }: {
   target: SelectionTarget | null
+  onAskCoach?: (term: string, text: string) => void
   onComment?: (term: string, text: string) => void
   onSideAsk?: (term: string, text: string) => void
+  onSearch?: (text: string) => void
   onAddToNote?: (text: string) => void
   onDismiss: () => void
 }) {
@@ -127,8 +131,10 @@ export function SelectionPopover({
     syncHoverPill(hoveredKey)
   }, [hoveredKey, syncHoverPill])
 
+  const hasAskCoach = Boolean(onAskCoach)
   const hasComment = Boolean(onComment)
   const hasSideAsk = Boolean(onSideAsk)
+  const hasSearch = Boolean(onSearch)
   const hasAddToNote = Boolean(onAddToNote)
 
   useLayoutEffect(() => {
@@ -149,7 +155,7 @@ export function SelectionPopover({
     const maxTop = Math.max(VIEWPORT_MARGIN, vh - measuredHeight - VIEWPORT_MARGIN)
     const clampedTop = Math.round(Math.max(VIEWPORT_MARGIN, Math.min(maxTop, rendered.top)))
     setCoords(prev => (prev && prev.left === clampedLeft && prev.top === clampedTop ? prev : { left: clampedLeft, top: clampedTop }))
-  }, [rendered, hasComment, hasSideAsk, hasAddToNote])
+  }, [rendered, hasAskCoach, hasComment, hasSideAsk, hasSearch, hasAddToNote])
 
   if (!rendered) return null
 
@@ -160,6 +166,18 @@ export function SelectionPopover({
   }
 
   const actions: ActionItem[] = []
+  if (onAskCoach) {
+    actions.push({
+      key: 'askCoach',
+      label: tr('问教练'),
+      tone: 'ink',
+      icon: <MessageSquareText aria-hidden="true" />,
+      onSelect: () => {
+        onAskCoach(active.term, active.text)
+        finish()
+      },
+    })
+  }
   if (onComment) {
     actions.push({
       key: 'comment',
@@ -180,6 +198,18 @@ export function SelectionPopover({
       icon: <MessageCircleQuestion aria-hidden="true" />,
       onSelect: () => {
         onSideAsk(active.term, active.text)
+        finish()
+      },
+    })
+  }
+  if (onSearch) {
+    actions.push({
+      key: 'search',
+      label: tr('搜资料'),
+      tone: 'ink',
+      icon: <Search aria-hidden="true" />,
+      onSelect: () => {
+        onSearch(active.text)
         finish()
       },
     })

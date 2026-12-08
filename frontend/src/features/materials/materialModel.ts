@@ -20,11 +20,19 @@ export const TEXT_EXT = [
   '.sql', '.css', '.scss', '.less', '.sh', '.zsh', '.bat', '.ps1',
   '.proto', '.graphql', '.prisma',
 ] as const
-export const ACCEPTED_EXT = ['.pdf', '.docx', '.pptx', '.epub', ...TEXT_EXT] as const
+export const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'] as const
+export const ACCEPTED_EXT = ['.pdf', '.docx', '.pptx', '.epub', ...TEXT_EXT, ...IMAGE_EXT] as const
 export const ARCHIVE_EXT = ['.zip'] as const
 export const ACCEPT_ATTR = ACCEPTED_EXT.join(',')
 export const ACCEPT_UPLOAD_ATTR = [...ACCEPTED_EXT, ...ARCHIVE_EXT].join(',')
 export const MAX_UPLOAD_MB = 200
+export const MAX_IMAGE_UPLOAD_MB = 50
+
+export function isImageFile(file: Pick<File, 'name'>): boolean {
+  const lower = file.name.toLowerCase()
+  const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.')) : ''
+  return (IMAGE_EXT as readonly string[]).includes(ext)
+}
 
 export function isArchiveFile(file: Pick<File, 'name'>): boolean {
   return file.name.toLowerCase().endsWith('.zip')
@@ -37,7 +45,7 @@ export function checkArchiveUpload(file: Pick<File, 'name' | 'size'>): UploadChe
   return { ok: true }
 }
 
-export type FileKind = 'pdf' | 'docx' | 'pptx' | 'epub' | 'md' | 'html' | 'txt' | 'other'
+export type FileKind = 'pdf' | 'docx' | 'pptx' | 'epub' | 'md' | 'html' | 'txt' | 'image' | 'other'
 
 export const KIND_META: Record<FileKind, { label: string; short: string }> = {
   pdf: { label: 'PDF 文档', short: 'PDF' },
@@ -47,6 +55,7 @@ export const KIND_META: Record<FileKind, { label: string; short: string }> = {
   md: { label: 'Markdown', short: 'MD' },
   html: { label: 'HTML 网页', short: 'HTML' },
   txt: { label: '纯文本', short: 'TXT' },
+  image: { label: '图片', short: 'IMG' },
   other: { label: '其他', short: 'FILE' },
 }
 
@@ -55,12 +64,19 @@ export function kindOf(m: Pick<MaterialItem, 'file_type' | 'title'>): FileKind {
   if (raw === 'pdf' || raw === 'docx' || raw === 'pptx' || raw === 'epub' || raw === 'md' || raw === 'html' || raw === 'txt') return raw
   if (raw === 'markdown') return 'md'
   if (raw === 'htm') return 'html'
+  if (raw === 'png' || raw === 'jpg' || raw === 'jpeg' || raw === 'gif' || raw === 'webp' || raw === 'svg') return 'image'
   return 'other'
 }
 
 /** Title without the file extension the upload used as its name. */
 export function displayTitle(title: string): string {
-  return title.replace(/\.(pdf|docx|pptx|epub|md|markdown|html|htm|txt)$/i, '')
+  return title.replace(/\.(pdf|docx|pptx|epub|md|markdown|html|htm|txt|png|jpe?g|gif|webp|svg)$/i, '')
+}
+
+export interface IndexingProgress {
+  done: number
+  total: number
+  percent: number | null
 }
 
 export interface Readiness {
@@ -69,6 +85,7 @@ export interface Readiness {
   detail: string
   tone: 'success' | 'neutral' | 'ink' | 'warning' | 'danger'
   canRetry: boolean
+  progress?: IndexingProgress
 }
 
 /**
@@ -76,9 +93,18 @@ export interface Readiness {
  * without text nothing downstream can work, and retrying the index won't help.
  */
 export function readinessOf(
-  m: Pick<MaterialItem, 'content_status' | 'retrieval_projection'>,
+  m: Pick<MaterialItem, 'content_status' | 'retrieval_projection'> & Partial<Pick<MaterialItem, 'file_type' | 'title'>>,
   semanticAvailable = true,
 ): Readiness {
+  if (m.content_status === 'image' || (m.file_type && kindOf({ file_type: m.file_type, title: m.title ?? '' }) === 'image')) {
+    return {
+      key: 'none',
+      label: '图片资料',
+      detail: '已保存到资料库，可直接预览原图，并支持 Markdown 文档中的图片链接引用。',
+      tone: 'neutral',
+      canRetry: false,
+    }
+  }
   if (m.content_status === 'failed') {
     return {
       key: 'extract_failed',
@@ -102,8 +128,39 @@ export function readinessOf(
         canRetry: false,
       }
     case 'indexing':
-    case 'pending':
-      return { key: 'indexing', label: '正在建立索引', detail: '稍等片刻。索引完成前，教练先用关键词检索这份资料。', tone: 'ink', canRetry: false }
+    case 'pending': {
+      const total = Math.max(0, Number(p.chunk_count || 0))
+      const done = Math.max(0, Number(p.vector_chunk_count || 0))
+      const percent = total > 0 && done > 0 ? Math.min(99, Math.round((done / total) * 100)) : null
+      if (percent !== null) {
+        return {
+          key: 'indexing',
+          label: `正在建立索引 ${percent}%`,
+          detail: `已向量化 ${done} / ${total} 段，不影响直接阅读原文。`,
+          tone: 'ink',
+          canRetry: false,
+          progress: { done, total, percent },
+        }
+      }
+      if (p.status === 'indexing' && total > 0) {
+        return {
+          key: 'indexing',
+          label: '正在建立索引',
+          detail: `共 ${total} 段，后台向量化中，不影响直接阅读原文。`,
+          tone: 'ink',
+          canRetry: false,
+          progress: { done: 0, total, percent: null },
+        }
+      }
+      return {
+        key: 'indexing',
+        label: '正在建立索引',
+        detail: '已在后台排队建索引，可直接阅读原文，完成前教练先用关键词检索。',
+        tone: 'ink',
+        canRetry: false,
+        progress: { done: 0, total, percent: null },
+      }
+    }
     case 'failed':
       return {
         key: 'failed',
@@ -239,11 +296,12 @@ export function checkUpload(file: Pick<File, 'name' | 'size'>): UploadCheck {
   if (!(ACCEPTED_EXT as readonly string[]).includes(ext)) {
     const hint = ext === '.doc'
       ? '旧版 .doc 请另存为 .docx 再上传。'
-      : '支持 PDF、Word（.docx）、PPT（.pptx）、EPUB、Markdown、HTML 及常见文本/代码文件；提取出文字即可自动支持 AI 阅读与向量检索。'
+      : '支持 PDF、Word（.docx）、PPT（.pptx）、EPUB、Markdown、TXT、HTML、常见代码文件及 PNG/JPG/GIF/WebP/SVG 图片。'
     return { ok: false, reason: `「${file.name}」的格式不支持。${hint}` }
   }
   if (file.size === 0) return { ok: false, reason: `「${file.name}」是空文件。` }
-  if (file.size > MAX_UPLOAD_MB * 1024 * 1024) return { ok: false, reason: `「${file.name}」超过 ${MAX_UPLOAD_MB} MB。` }
+  const maxMb = (IMAGE_EXT as readonly string[]).includes(ext) ? MAX_IMAGE_UPLOAD_MB : MAX_UPLOAD_MB
+  if (file.size > maxMb * 1024 * 1024) return { ok: false, reason: `「${file.name}」超过 ${maxMb} MB。` }
   return { ok: true }
 }
 

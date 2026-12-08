@@ -81,7 +81,10 @@ export async function searchMaterials(
   return apiFetch<MaterialSearchResult[]>(`/api/materials/search?${params.toString()}`)
 }
 
-export async function uploadMaterial(file: File, options: { title?: string; syncToRag?: boolean } = {}): Promise<MaterialUploadResult> {
+export async function uploadMaterial(
+  file: File,
+  options: { title?: string; syncToRag?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<MaterialUploadResult> {
   const formData = new FormData()
   formData.append('file', file)
   formData.append('title', options.title || file.name)
@@ -89,19 +92,28 @@ export async function uploadMaterial(file: File, options: { title?: string; sync
   return apiFetch<MaterialUploadResult>('/api/materials/upload', {
     method: 'POST',
     body: formData,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs ?? 120_000,
+    quiet: true,
   })
 }
 
 export async function uploadMaterialArchive(
   file: File,
-  options: { syncToRag?: boolean } = {},
+  options: { syncToRag?: boolean; baseFolder?: string; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<MaterialArchiveUploadResult> {
   const formData = new FormData()
   formData.append('file', file)
   formData.append('sync_to_rag', options.syncToRag === false ? 'false' : 'true')
+  if (options.baseFolder && options.baseFolder.trim()) {
+    formData.append('base_folder', options.baseFolder.trim())
+  }
   return apiFetch<MaterialArchiveUploadResult>('/api/materials/upload-archive', {
     method: 'POST',
     body: formData,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs ?? 300_000,
+    quiet: true,
   })
 }
 
@@ -128,20 +140,72 @@ export function materialAssetUrl(materialId: number, rawSrc: string): string {
   if (!trimmed) return ''
   if (/^(https?:|data:|blob:|\/api\/)/i.test(trimmed)) return trimmed
   const withoutQuery = trimmed.split(/[?#]/)[0]
-  const clean = withoutQuery
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter(seg => seg && seg !== '.' && seg !== '..')
-    .map(seg => encodeURIComponent(decodeURIComponent(seg)))
+  const rawSegments = withoutQuery.replace(/\\/g, '/').split('/')
+  const normalized: string[] = []
+  for (const seg of rawSegments) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') {
+      if (normalized.length > 0) normalized.pop()
+      continue
+    }
+    normalized.push(seg)
+  }
+  const clean = normalized
+    .map(seg => {
+      try {
+        return encodeURIComponent(decodeURIComponent(seg))
+      } catch {
+        return encodeURIComponent(seg)
+      }
+    })
     .join('/')
   if (!clean) return trimmed
   return `/api/materials/${materialId}/assets/${clean}`
+}
+
+export interface MaterialImageItem {
+  material_id: number
+  material_title: string
+  asset_path: string
+  url: string
+  alt: string
+  filename: string
+  width?: number | null
+  height?: number | null
+  media_type?: string | null
+  source: string
+  context_snippet?: string
+}
+
+export async function listMaterialImages(
+  materialId: number,
+): Promise<{ material_id: number; images: MaterialImageItem[] }> {
+  return apiFetch<{ material_id: number; images: MaterialImageItem[] }>(
+    `/api/materials/${materialId}/images`,
+  )
+}
+
+export function materialImageCropUrl(
+  materialId: number,
+  assetPath: string,
+  bbox: [number, number, number, number],
+): string {
+  const [x, y, w, h] = bbox
+  const params = new URLSearchParams({
+    asset: assetPath || '__file__',
+    x: String(x),
+    y: String(y),
+    w: String(w),
+    h: String(h),
+  })
+  return `/api/materials/${materialId}/image-crop?${params.toString()}`
 }
 
 export async function uploadMaterialAsset(
   materialId: number,
   file: File,
   relativePath: string,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<{ ok: boolean; path: string }> {
   const formData = new FormData()
   formData.append('relative_path', relativePath)
@@ -149,6 +213,9 @@ export async function uploadMaterialAsset(
   return apiFetch<{ ok: boolean; path: string }>(`/api/materials/${materialId}/assets`, {
     method: 'POST',
     body: formData,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs ?? 60_000,
+    quiet: true,
   })
 }
 

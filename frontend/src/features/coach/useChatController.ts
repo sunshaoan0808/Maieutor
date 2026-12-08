@@ -7,6 +7,7 @@ import {
   sendMessageStream,
   steerActiveTurn,
   type ChatMessage,
+  type ChatStreamErrorMeta,
   type ConsultedSources,
   type DetectedMaterial,
   type MemoryIndicator,
@@ -22,17 +23,33 @@ import {
   createConversation,
   forkConversation,
   getConversation,
+  truncateConversation,
 } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { draftAgentWrite, executeAgentWrite, type AgentWriteDraftResponse } from '../../services/agentApi'
-import { detectCoachChatEvent, evaluateCoach } from '../../services/coachApi'
-import { getStoredWebSearchMode, getStoredWebSearchProviderName } from '../../services/aiSettingsApi'
+import { detectCoachChatEvent, evaluateCoach, recordOpeningProbeAnswer, type OpeningProbeAnswerPayload } from '../../services/coachApi'
+import { getStoredWebSearchMode, getStoredWebSearchProviderName, type AIProvider } from '../../services/aiSettingsApi'
 import { apiFetch } from '../../services/apiClient'
 import { syncEngine } from '../../sync/SyncEngine'
 import { captureApiSession } from '../../services/sessionScope'
 import { qk } from '../../app/queryClient'
 import { recordCoachActivity } from './coachActivity'
+import {
+  getStoredChatModelSelection,
+  hasStoredChatModelOverride,
+  readStoredChatWebSearch,
+  readStoredReasoningEffort,
+  type ReasoningEffort,
+} from './chatModelOptions'
 import { applyExecutionEvent, interruptExecutionRun, mergeToolExecutionStep, type ExecutionRunState } from './executionRun'
+import { createStreamTextSmoother } from './streamSmoother'
+import {
+  getBackgroundStream,
+  notifyBackgroundStream,
+  registerBackgroundStream,
+  removeBackgroundStream,
+  type BackgroundStreamEntry,
+} from './backgroundStreamStore'
 import { getCurrentStudySession } from '../../services/studySessionApi'
 
 /*
@@ -155,6 +172,8 @@ const WRITE_TRIGGERS = [
 ]
 export const shouldCheckAgentWrite = (text: string) => WRITE_TRIGGERS.some(t => text.toLocaleLowerCase().includes(t))
 
+export type OpeningProbeAttribution = Omit<OpeningProbeAnswerPayload, 'conversation_id' | 'turn_id'>
+
 /** The server is the source of truth for an active learning session. */
 export interface SendOptions {
   excludeStudySession?: boolean
@@ -162,10 +181,12 @@ export interface SendOptions {
   materialIds?: number[]
   providerName?: string
   model?: string
+  reasoningEffort?: ReasoningEffort
   webSearch?: boolean
   projectId?: number | null
   skillId?: string
   steerRedirect?: boolean
+  openingProbe?: OpeningProbeAttribution
 }
 
 /** Embedded use (the orb's quick chat): never navigates; reports the conversation it creates instead. */
@@ -214,6 +235,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
   const [questionSetConversationId, setQuestionSetConversationId] = useState<number | null>(null)
   const mounted = useRef(true)
   const convRef = useRef<number | null>(conversationId)
+  const bgSubCleanupRef = useRef<(() => void) | null>(null)
   const messagesRef = useRef<ChatMessage[]>([])
   const processRef = useRef<ToolProcessEntry[]>([])
   const timelineRef = useRef<TurnTimelineItem[]>([])
@@ -239,13 +261,20 @@ export function useChatController(conversationId: number | null, options: ChatCo
     mounted.current = true
     return () => {
       mounted.current = false
+      bgSubCleanupRef.current?.()
+      bgSubCleanupRef.current = null
+      // Detach view without aborting an established background conversation stream,
+      // so navigating to Focus/Materials/etc. lets the AI finish generating.
+      const activeConv = convRef.current
       const controller = abortRef.current
       abortRef.current = null
-      controller?.abort()
+      if (controller && !(activeConv != null && getBackgroundStream(activeConv)?.controller === controller)) {
+        controller.abort()
+      }
     }
   }, [])
 
-  // Load the routed conversation.
+  // Load the routed conversation (or reattach to an in-flight background stream).
   useEffect(() => {
     if (abortRef.current && convRef.current === conversationId) return
     if (skipNextLoadIdRef.current !== null && skipNextLoadIdRef.current === conversationId) {
@@ -261,10 +290,15 @@ export function useChatController(conversationId: number | null, options: ChatCo
       return
     }
     skipNextLoadIdRef.current = null
+    bgSubCleanupRef.current?.()
+    bgSubCleanupRef.current = null
     const previous = abortRef.current
+    const prevConv = convRef.current
     abortRef.current = null
     streamPromiseRef.current = null
-    previous?.abort()
+    if (previous && !(prevConv != null && getBackgroundStream(prevConv)?.controller === previous)) {
+      previous.abort()
+    }
     sendingRef.current = false
     busyRef.current = false
     writeBusyRef.current = false
@@ -292,6 +326,61 @@ export function useChatController(conversationId: number | null, options: ChatCo
       setTurn(EMPTY_CTX)
       return
     }
+
+    // Reattach seamlessly if this conversation is still streaming in the background.
+    const existingBg = getBackgroundStream(conversationId)
+    if (existingBg && !existingBg.finished) {
+      abortRef.current = existingBg.controller
+      streamPromiseRef.current = existingBg.promise
+      activeTurnIdRef.current = existingBg.turnId ?? null
+      softSteerAbortRef.current = existingBg.softSteerAbort
+      busyRef.current = true
+      sendingRef.current = true
+      setBusy(true)
+      const syncFromBg = () => {
+        if (!mounted.current || convRef.current !== conversationId) return
+        activeTurnIdRef.current = existingBg.turnId ?? null
+        processRef.current = [...existingBg.process]
+        timelineRef.current = [...existingBg.timeline]
+        executionRef.current = existingBg.execution
+        stopReasonRef.current = existingBg.stopReason
+        draftsRef.current = [...existingBg.drafts]
+        consultedRef.current = { ...existingBg.consulted }
+        if (existingBg.finished) {
+          bgSubCleanupRef.current?.()
+          bgSubCleanupRef.current = null
+          if (abortRef.current === existingBg.controller) abortRef.current = null
+          busyRef.current = false
+          sendingRef.current = false
+          setBusy(false)
+          setStreaming('')
+          if (existingBg.finalMessages) {
+            messagesRef.current = existingBg.finalMessages
+            setMessages(existingBg.finalMessages)
+          }
+          setTurn({ ...existingBg.turn })
+          return
+        }
+        messagesRef.current = existingBg.outgoing
+        setMessages(existingBg.outgoing)
+        setStreaming(existingBg.streaming)
+        setTurn({ ...existingBg.turn })
+      }
+      existingBg.listeners.add(syncFromBg)
+      bgSubCleanupRef.current = () => {
+        existingBg.listeners.delete(syncFromBg)
+      }
+      syncFromBg()
+      if (!optionsRef.current.embedded) {
+        try {
+          localStorage.setItem('chat_activeConversationId', String(conversationId))
+        } catch {
+          /* ignore */
+        }
+      }
+      return
+    }
+
     let cancelled = false
     setLoadingConversation(true)
     getConversation(conversationId)
@@ -390,12 +479,61 @@ export function useChatController(conversationId: number | null, options: ChatCo
       let acc = ''
       let delivered = false
       let turnId: string | undefined
+      let lastErrorMeta: ChatStreamErrorMeta | undefined
+      let bgEntry: BackgroundStreamEntry | null = null
+      let settled = false
       const user: ChatMessage = { role: 'user', content: text, image_data: opts.images?.length ? opts.images : undefined }
       const outgoing = [...(opts.replace ?? messagesRef.current), user]
       messagesRef.current = outgoing
       setMessages(outgoing)
-      const current = () => mounted.current && abortRef.current === controller && !scope.signal.aborted
+      // `attached` means this hook instance is currently displaying this stream's conversation.
+      const attached = () => mounted.current && abortRef.current === controller && !scope.signal.aborted
+      // `alive` means the stream is still valid (session intact and not yet finalized), even if user navigated away.
+      const alive = () => !settled && !scope.signal.aborted
+      const syncBg = () => {
+        if (!bgEntry) return
+        bgEntry.acc = acc
+        bgEntry.streaming = acc
+        bgEntry.turnId = turnId
+        notifyBackgroundStream(bgEntry)
+      }
+      const applyChunk = (delta: string) => {
+        if (!alive()) return
+        if (bgEntry) {
+          const lastItem = bgEntry.timeline[bgEntry.timeline.length - 1]
+          if (lastItem?.type === 'tools' && acc && !acc.endsWith('\n') && !delta.startsWith('\n')) {
+            acc += '\n\n'
+          }
+          acc += delta
+          bgEntry.timeline = appendTimelineText(bgEntry.timeline, delta)
+          bgEntry.turn = { ...bgEntry.turn, timeline: [...bgEntry.timeline] }
+          bgEntry.acc = acc
+          bgEntry.streaming = acc
+          if (attached()) {
+            timelineRef.current = bgEntry.timeline
+            setStreaming(acc)
+            setTurn(t => ({ ...t, timeline: [...bgEntry!.timeline] }))
+          } else {
+            notifyBackgroundStream(bgEntry)
+          }
+          return
+        }
+        if (!attached()) return
+        const lastItem = timelineRef.current[timelineRef.current.length - 1]
+        if (lastItem?.type === 'tools' && acc && !acc.endsWith('\n') && !delta.startsWith('\n')) {
+          acc += '\n\n'
+        }
+        acc += delta
+        timelineRef.current = appendTimelineText(timelineRef.current, delta)
+        setStreaming(acc)
+        setTurn(t => ({ ...t, timeline: [...timelineRef.current] }))
+      }
+      const textSmoother = createStreamTextSmoother({ onEmit: applyChunk })
       const releaseIfSessionAborted = () => {
+        if (scope.signal.aborted) {
+          textSmoother.reset()
+          if (bgEntry) removeBackgroundStream(bgEntry.conversationId, bgEntry)
+        }
         if (scope.signal.aborted && abortRef.current === controller) {
           abortRef.current = null
           activeTurnIdRef.current = null
@@ -408,17 +546,35 @@ export function useChatController(conversationId: number | null, options: ChatCo
           }
         }
       }
-    const finish = (status: 'completed' | 'interrupted', error?: string) => {
-      if (!current()) return
-      const wasSoftSteer = softSteerAbortRef.current
-      softSteerAbortRef.current = false
-      activeTurnIdRef.current = null
+    const finish = (status: 'completed' | 'interrupted', error?: string, errorMeta?: ChatStreamErrorMeta) => {
+      if (settled || scope.signal.aborted) {
+        textSmoother.reset()
+        return
+      }
+      if (!bgEntry && !attached()) {
+        textSmoother.reset()
+        return
+      }
+      settled = true
+      textSmoother.flush()
+      const wasSoftSteer = bgEntry ? bgEntry.softSteerAbort : softSteerAbortRef.current
+      if (bgEntry) bgEntry.softSteerAbort = false
+      if (attached()) {
+        softSteerAbortRef.current = false
+        activeTurnIdRef.current = null
+      }
       const needsAI = error === '__AI_NOT_CONFIGURED__'
       const replyStatus = needsAI ? 'needs_ai' as const : status
-      const execution = status === 'interrupted' ? interruptExecutionRun(executionRef.current) : executionRef.current
-      const process = processRef.current.map(step => status === 'interrupted' && step.status === 'running'
+      const rawExecution = bgEntry ? bgEntry.execution : executionRef.current
+      const rawProcess = bgEntry ? bgEntry.process : processRef.current
+      const rawTimeline = bgEntry ? bgEntry.timeline : timelineRef.current
+      const rawConsulted = bgEntry ? bgEntry.consulted : consultedRef.current
+      const rawDrafts = bgEntry ? bgEntry.drafts : draftsRef.current
+      const rawStopReason = bgEntry ? bgEntry.stopReason : stopReasonRef.current
+      const execution = status === 'interrupted' ? interruptExecutionRun(rawExecution) : rawExecution
+      const process = rawProcess.map(step => status === 'interrupted' && step.status === 'running'
         ? { ...step, status: 'interrupted' } : step)
-      const timeline = finalizeRunningThinking(timelineRef.current).map(item =>
+      const timeline = finalizeRunningThinking(rawTimeline).map(item =>
         item.type === 'tools'
           ? {
             ...item,
@@ -429,11 +585,11 @@ export function useChatController(conversationId: number | null, options: ChatCo
       )
       const hasRichTimeline = timeline.some(item => item.type === 'tools' || item.type === 'thinking')
       const consultedSnapshot: ConsultedSources = {
-        materials: [...(consultedRef.current.materials ?? [])],
-        notes: [...(consultedRef.current.notes ?? [])],
-        memories: [...(consultedRef.current.memories ?? [])],
-        web: [...(consultedRef.current.web ?? [])],
-        ...(consultedRef.current.notice ? { notice: consultedRef.current.notice } : {}),
+        materials: [...(rawConsulted.materials ?? [])],
+        notes: [...(rawConsulted.notes ?? [])],
+        memories: [...(rawConsulted.memories ?? [])],
+        web: [...(rawConsulted.web ?? [])],
+        ...(rawConsulted.notice ? { notice: rawConsulted.notice } : {}),
       }
       const hasConsulted = Boolean(
         consultedSnapshot.materials?.length
@@ -443,42 +599,76 @@ export function useChatController(conversationId: number | null, options: ChatCo
         || consultedSnapshot.notice,
       )
       const failure = !needsAI && !controller.signal.aborted && !wasSoftSteer ? error : undefined
+      const failureProvider = errorMeta?.providerName || opts.providerName
+      const failureModel = errorMeta?.model || opts.model
       const next = acc || (status === 'interrupted' && !wasSoftSteer) ? [...outgoing, {
         role: 'assistant' as const,
         content: acc,
         turn_id: turnId,
         status: replyStatus,
         failure,
-        ...(failure ? { failure_provider: opts.providerName, failure_model: opts.model } : {}),
+        ...(failure ? { failure_provider: failureProvider, failure_model: failureModel } : {}),
         process,
         ...(hasRichTimeline ? { timeline } : {}),
         ...(hasConsulted ? { consulted: consultedSnapshot } : {}),
         execution,
-        stop_reason: stopReasonRef.current,
-        drafts: [...draftsRef.current],
+        stop_reason: rawStopReason,
+        drafts: [...rawDrafts],
       }] : outgoing
-      messagesRef.current = next
-      setMessages(next)
-      setStreaming('')
-      busyRef.current = false
-      setBusy(false)
-      sendingRef.current = false
-      abortRef.current = null
+      const wasAttached = attached()
+      if (bgEntry) {
+        bgEntry.finished = true
+        bgEntry.finalMessages = next
+        bgEntry.streaming = ''
+        bgEntry.process = process
+        bgEntry.timeline = timeline
+        bgEntry.execution = execution
+        bgEntry.stopReason = rawStopReason
+        bgEntry.turn = {
+          ...bgEntry.turn,
+          process,
+          timeline,
+          execution,
+          stopReason: rawStopReason,
+        }
+        removeBackgroundStream(bgEntry.conversationId, bgEntry)
+      }
+      if (wasAttached) {
+        messagesRef.current = next
+        setMessages(next)
+        setStreaming('')
+        busyRef.current = false
+        setBusy(false)
+        sendingRef.current = false
+        abortRef.current = null
+      }
       refreshLists()
+      if (failure && (
+        errorMeta?.upstreamStatus === 404
+        || ['model_not_found', 'empty_response', 'provider_forbidden'].includes(errorMeta?.code ?? '')
+      )) {
+        void qc.invalidateQueries({ queryKey: qk.providers })
+      } else if (status === 'completed') {
+        const cachedProviders = qc.getQueryData<AIProvider[]>(qk.providers)
+        const hadUnavailable = cachedProviders?.some(p =>
+          Object.values(p.model_statuses ?? {}).some(st => st.status === 'unavailable'),
+        )
+        if (hadUnavailable) void qc.invalidateQueries({ queryKey: qk.providers })
+      }
       void qc.invalidateQueries({ queryKey: ['coach', 'practice-feedback'] })
       void qc.invalidateQueries({ queryKey: ['learning'] })
       void qc.invalidateQueries({ queryKey: ['day-progress'] })
       void qc.invalidateQueries({ queryKey: ['learner'] })
-      const key = convKey(convRef.current)
+      const key = convKey(bgEntry ? bgEntry.conversationId : convRef.current)
       if (wasSoftSteer) return
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted && wasAttached) {
         toast.info('已停止生成', { description: acc ? '已保留收到的内容。' : undefined })
       }
       if (status === 'interrupted') {
         if ((queuesRef.current[key]?.length ?? 0) > 0) {
           updatePaused(prev => ({ ...prev, [key]: true }))
         }
-      } else if (status === 'completed') {
+      } else if (status === 'completed' && wasAttached) {
         if ((queuesRef.current[key]?.length ?? 0) > 0 && !pausedRef.current[key]) {
           window.setTimeout(() => drainNextRef.current(), 0)
         }
@@ -487,7 +677,30 @@ export function useChatController(conversationId: number | null, options: ChatCo
     controller.signal.addEventListener('abort', () => finish('interrupted', '生成已停止'), { once: true })
     try {
       const convId = opts.conversationId ?? (await ensureConversation(opts.projectId, controller))
-      if (!current()) return false
+      if (!attached()) return false
+      bgEntry = {
+        conversationId: convId,
+        userId: scope.userId,
+        scope,
+        controller,
+        turnId,
+        softSteerAbort: false,
+        outgoing,
+        acc: '',
+        streaming: '',
+        turn: { ...EMPTY_CTX },
+        process: [],
+        timeline: [],
+        execution: undefined,
+        stopReason: undefined,
+        drafts: [],
+        consulted: { materials: [], notes: [], memories: [], web: [] },
+        memoryEvents: [],
+        promise: null,
+        finished: false,
+        listeners: new Set(),
+      }
+      registerBackgroundStream(bgEntry)
       const coachEvent = !opts.replace ? detectCoachChatEvent(text) : null
       if (coachEvent) {
         void evaluateCoach({
@@ -495,7 +708,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
             severity: coachEvent === 'chat.frustration_detected' ? 'warning' : 'info',
             dedupe_key: `${coachEvent}:${convId}:${text.slice(0, 80)}` },
           include_memories: true,
-        }).then(() => { if (current()) void qc.invalidateQueries({ queryKey: qk.coachNudges }) })
+        }).then(() => { if (!scope.signal.aborted) void qc.invalidateQueries({ queryKey: qk.coachNudges }) })
       }
       let activeSessionId: number | undefined
       {
@@ -518,7 +731,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
           // Do not block chat when the learning-session status is unavailable.
         }
       }
-      if (!current()) return false
+      if (!alive()) return false
       await sendMessageStream({
         message: text,
         conversationId: convId,
@@ -529,6 +742,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         skillId: opts.skillId,
         providerName: opts.providerName,
         model: opts.model,
+        reasoningEffort: opts.reasoningEffort,
         webSearchEnabled: opts.webSearch ?? true,
         webSearchMode: getStoredWebSearchMode(),
         webSearchProviderName: getStoredWebSearchProviderName(),
@@ -536,119 +750,230 @@ export function useChatController(conversationId: number | null, options: ChatCo
         steerRedirect: opts.steerRedirect,
         callbacks: {
           onChunk: chunk => {
-            if (current()) {
-              const lastItem = timelineRef.current[timelineRef.current.length - 1]
-              if (lastItem?.type === 'tools' && acc && !acc.endsWith('\n') && !chunk.startsWith('\n')) {
-                acc += '\n\n'
-              }
-              acc += chunk
-              timelineRef.current = appendTimelineText(timelineRef.current, chunk)
-              setStreaming(acc)
-              setTurn(t => ({ ...t, timeline: [...timelineRef.current] }))
+            if (alive()) {
+              textSmoother.push(chunk)
             }
           },
           onDone: () => {
-            if (current()) delivered = true
+            if (alive()) delivered = true
             finish('completed')
           },
-          onError: error => finish('interrupted', error),
+          onErrorDetail: meta => {
+            if (alive()) lastErrorMeta = meta
+          },
+          onError: error => finish('interrupted', error, lastErrorMeta),
           onMaterialsDetected: materials => {
-            if (!current()) return
-            consultedRef.current = { ...consultedRef.current, materials }
-            setTurn(t => ({ ...t, materials }))
+            if (!alive()) return
+            if (bgEntry) {
+              bgEntry.consulted = { ...bgEntry.consulted, materials }
+              bgEntry.turn = { ...bgEntry.turn, materials }
+            }
+            if (attached()) {
+              consultedRef.current = { ...consultedRef.current, materials }
+              setTurn(t => ({ ...t, materials }))
+            } else {
+              syncBg()
+            }
           },
           onMemoryIndicators: memories => {
-            if (!current()) return
-            consultedRef.current = { ...consultedRef.current, memories }
-            setTurn(t => ({ ...t, memories }))
+            if (!alive()) return
+            if (bgEntry) {
+              bgEntry.consulted = { ...bgEntry.consulted, memories }
+              bgEntry.turn = { ...bgEntry.turn, memories }
+            }
+            if (attached()) {
+              consultedRef.current = { ...consultedRef.current, memories }
+              setTurn(t => ({ ...t, memories }))
+            } else {
+              syncBg()
+            }
           },
           onNoteContextIndicators: notes => {
-            if (!current()) return
-            consultedRef.current = { ...consultedRef.current, notes }
-            setTurn(t => ({ ...t, notes }))
-          },
-          onProgressFeedback: feedback => {
-            if (current()) toast.evidence(`${feedback.emoji} 进度提醒`, {
-              description: feedback.message, actions: [{ label: '查看', onClick: () => navigate('/roadmap?tab=materials') }],
-            })
+            if (!alive()) return
+            if (bgEntry) {
+              bgEntry.consulted = { ...bgEntry.consulted, notes }
+              bgEntry.turn = { ...bgEntry.turn, notes }
+            }
+            if (attached()) {
+              consultedRef.current = { ...consultedRef.current, notes }
+              setTurn(t => ({ ...t, notes }))
+            } else {
+              syncBg()
+            }
           },
           onWebSearchResults: web => {
-            if (!current()) return
-            consultedRef.current = { ...consultedRef.current, web }
-            setTurn(t => ({ ...t, web }))
+            if (!alive()) return
+            if (bgEntry) {
+              bgEntry.consulted = { ...bgEntry.consulted, web }
+              bgEntry.turn = { ...bgEntry.turn, web }
+            }
+            if (attached()) {
+              consultedRef.current = { ...consultedRef.current, web }
+              setTurn(t => ({ ...t, web }))
+            } else {
+              syncBg()
+            }
           },
           onWebSearchNotice: notice => {
-            if (!current()) return
-            consultedRef.current = { ...consultedRef.current, notice }
-            setTurn(t => ({ ...t, notice }))
+            if (!alive()) return
+            if (bgEntry) {
+              bgEntry.consulted = { ...bgEntry.consulted, notice }
+              bgEntry.turn = { ...bgEntry.turn, notice }
+            }
+            if (attached()) {
+              consultedRef.current = { ...consultedRef.current, notice }
+              setTurn(t => ({ ...t, notice }))
+            } else {
+              syncBg()
+            }
           },
           onToolProcess: event => {
-            if (!current()) return
-            if (event.type === 'loop_stopped') {
-              stopReasonRef.current = event.reason
-            } else if (['tool_call_started', 'tool_call_finished', 'tool_call_failed'].includes(event.type)) {
-              processRef.current = mergeToolExecutionStep(processRef.current, event)
-              timelineRef.current = upsertTimelineTool(timelineRef.current, event)
+            if (!alive()) return
+            textSmoother.flush()
+            if (bgEntry) {
+              if (event.type === 'loop_stopped') {
+                bgEntry.stopReason = event.reason
+              } else if (['tool_call_started', 'tool_call_finished', 'tool_call_failed'].includes(event.type)) {
+                bgEntry.process = mergeToolExecutionStep(bgEntry.process, event)
+                bgEntry.timeline = upsertTimelineTool(bgEntry.timeline, event)
+              }
+              bgEntry.turn = {
+                ...bgEntry.turn,
+                process: [...bgEntry.process],
+                timeline: [...bgEntry.timeline],
+                stopReason: bgEntry.stopReason,
+              }
             }
-            setTurn(t => ({
-              ...t,
-              process: [...processRef.current],
-              timeline: [...timelineRef.current],
-              stopReason: stopReasonRef.current,
-            }))
+            if (attached()) {
+              if (bgEntry) {
+                processRef.current = [...bgEntry.process]
+                timelineRef.current = [...bgEntry.timeline]
+                stopReasonRef.current = bgEntry.stopReason
+              }
+              setTurn(t => ({
+                ...t,
+                process: [...processRef.current],
+                timeline: [...timelineRef.current],
+                stopReason: stopReasonRef.current,
+              }))
+            } else {
+              syncBg()
+            }
           },
           onDraftCreated: draft => {
-            if (!current()) return
-            draftsRef.current = [...draftsRef.current.filter(d => d.id !== draft.id), draft]
-            setTurn(t => ({ ...t, drafts: [...draftsRef.current] }))
+            if (!alive()) return
+            if (bgEntry) {
+              bgEntry.drafts = [...bgEntry.drafts.filter(d => d.id !== draft.id), draft]
+              bgEntry.turn = { ...bgEntry.turn, drafts: [...bgEntry.drafts] }
+            }
+            if (attached()) {
+              draftsRef.current = bgEntry ? [...bgEntry.drafts] : [...draftsRef.current.filter(d => d.id !== draft.id), draft]
+              setTurn(t => ({ ...t, drafts: [...draftsRef.current] }))
+            } else {
+              syncBg()
+            }
           },
           onMemoryCreated: memory => {
-            if (!current()) return
+            if (!alive()) return
             void qc.invalidateQueries({ queryKey: ['memories'] })
-            if (memory.status === 'auto_remembered') {
-              toast.success(`已记住：${memory.value}`)
-            } else if (memory.status === 'needs_confirmation') {
-              toast.info(`记忆待确认：${memory.value}`)
+            if (attached()) {
+              if (memory.status === 'auto_remembered') {
+                toast.success(`已记住：${memory.value}`)
+              } else if (memory.status === 'needs_confirmation') {
+                toast.info(`记忆待确认：${memory.value}`)
+              }
             }
           },
           onStudySession: linked => {
-            if (!current()) return
+            if (!alive()) return
             if (!linked || linked.id !== activeSessionId) {
               void qc.invalidateQueries({ queryKey: qk.currentStudySession })
             }
           },
-          onTurnId: id => { turnId = id; activeTurnIdRef.current = id },
+          onTurnId: id => {
+            turnId = id
+            if (bgEntry) bgEntry.turnId = id
+            if (attached()) activeTurnIdRef.current = id
+            if (opts.openingProbe && convId && opts.openingProbe.hook_id && opts.openingProbe.user_answer.trim()) {
+              void recordOpeningProbeAnswer({
+                ...opts.openingProbe,
+                conversation_id: convId,
+                turn_id: id,
+              }).then(res => {
+                if (res?.ok && !scope.signal.aborted) {
+                  void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
+                  void qc.invalidateQueries({ queryKey: qk.coachNudges })
+                }
+              })
+            }
+          },
           onExecutionEvent: (event: AgentExecutionEvent) => {
-            if (!current()) return
-            executionRef.current = applyExecutionEvent(executionRef.current, event)
-            setTurn(t => ({ ...t, execution: executionRef.current }))
+            if (!alive()) return
+            const nextExec = applyExecutionEvent(bgEntry ? bgEntry.execution : executionRef.current, event)
+            if (bgEntry) {
+              bgEntry.execution = nextExec
+              bgEntry.turn = { ...bgEntry.turn, execution: nextExec }
+            }
+            if (attached()) {
+              executionRef.current = nextExec
+              setTurn(t => ({ ...t, execution: executionRef.current }))
+            } else {
+              syncBg()
+            }
           },
           onSteerApplied: event => {
-            if (!current()) return
+            if (!alive()) return
+            textSmoother.flush()
             const msg = event.message.trim()
             if (!msg) return
             const step: ToolProcessEntry = {
-              call_id: `steer-${event.round ?? Date.now()}-${processRef.current.length}`,
+              call_id: `steer-${event.round ?? Date.now()}-${(bgEntry ? bgEntry.process : processRef.current).length}`,
               tool: 'user_steer',
               label: '实时插队纠偏',
               status: 'ok',
               summary: msg,
               round: event.round,
             }
-            processRef.current = [...processRef.current, step]
-            timelineRef.current = appendTimelineStep(timelineRef.current, step)
-            setTurn(t => ({
-              ...t,
-              process: [...processRef.current],
-              timeline: [...timelineRef.current],
-              pendingSteers: (t.pendingSteers ?? []).filter(item => item !== msg),
-              appliedSteers: [...(t.appliedSteers ?? []), msg],
-            }))
+            if (bgEntry) {
+              bgEntry.process = [...bgEntry.process, step]
+              bgEntry.timeline = appendTimelineStep(bgEntry.timeline, step)
+              bgEntry.turn = {
+                ...bgEntry.turn,
+                process: [...bgEntry.process],
+                timeline: [...bgEntry.timeline],
+                pendingSteers: (bgEntry.turn.pendingSteers ?? []).filter(item => item !== msg),
+                appliedSteers: [...(bgEntry.turn.appliedSteers ?? []), msg],
+              }
+            }
+            if (attached()) {
+              if (bgEntry) {
+                processRef.current = [...bgEntry.process]
+                timelineRef.current = [...bgEntry.timeline]
+              }
+              setTurn(t => ({
+                ...t,
+                process: [...processRef.current],
+                timeline: [...timelineRef.current],
+                pendingSteers: (t.pendingSteers ?? []).filter(item => item !== msg),
+                appliedSteers: [...(t.appliedSteers ?? []), msg],
+              }))
+            } else {
+              syncBg()
+            }
           },
           onThinkingDelta: thinkingText => {
-            if (!current()) return
-            timelineRef.current = appendTimelineThinking(timelineRef.current, thinkingText)
-            setTurn(t => ({ ...t, timeline: [...timelineRef.current] }))
+            if (!alive()) return
+            textSmoother.flush()
+            if (bgEntry) {
+              bgEntry.timeline = appendTimelineThinking(bgEntry.timeline, thinkingText)
+              bgEntry.turn = { ...bgEntry.turn, timeline: [...bgEntry.timeline] }
+            }
+            if (attached()) {
+              timelineRef.current = bgEntry ? [...bgEntry.timeline] : appendTimelineThinking(timelineRef.current, thinkingText)
+              setTurn(t => ({ ...t, timeline: [...timelineRef.current] }))
+            } else {
+              syncBg()
+            }
           },
         },
       })
@@ -660,6 +985,10 @@ export function useChatController(conversationId: number | null, options: ChatCo
     return delivered
     })()
     streamPromiseRef.current = run
+    if (opts.conversationId != null) {
+      const existing = getBackgroundStream(opts.conversationId)
+      if (existing) existing.promise = run
+    }
     void run.finally(() => {
       if (streamPromiseRef.current === run) streamPromiseRef.current = null
     })
@@ -735,7 +1064,10 @@ export function useChatController(conversationId: number | null, options: ChatCo
     if (!list?.length) return
     const [next, ...rest] = list
     updateQueues(prev => ({ ...prev, [key]: rest }))
-    void send(next.text, next.opts, false)
+    const resolvedOpts = hasStoredChatModelOverride()
+      ? { ...next.opts, ...getStoredChatModelSelection() }
+      : next.opts
+    void send(next.text, resolvedOpts, false)
   }, [send, updateQueues])
 
   drainNextRef.current = drainNextQueued
@@ -835,6 +1167,8 @@ export function useChatController(conversationId: number | null, options: ChatCo
     if (abortRef.current) {
       const inflight = streamPromiseRef.current
       softSteerAbortRef.current = true
+      const bg = getBackgroundStream(targetConvId)
+      if (bg && bg.controller === abortRef.current) bg.softSteerAbort = true
       abortRef.current.abort()
       // Wait for the aborted stream to settle (with a bounded timeout) so server history commits cleanly.
       if (inflight) {
@@ -868,11 +1202,16 @@ export function useChatController(conversationId: number | null, options: ChatCo
     if (!target) return false
     updateQueues(prev => ({ ...prev, [key]: (prev[key] ?? []).filter(item => item.id !== id) }))
     updatePaused(prev => ({ ...prev, [key]: false }))
-    return steer(target.text, target.opts)
+    const resolvedOpts = hasStoredChatModelOverride()
+      ? { ...target.opts, ...getStoredChatModelSelection() }
+      : target.opts
+    return steer(target.text, resolvedOpts)
   }, [steer, updatePaused, updateQueues])
 
   const stop = useCallback(() => {
     softSteerAbortRef.current = false
+    const bg = getBackgroundStream(convRef.current)
+    if (bg && bg.controller === abortRef.current) bg.softSteerAbort = false
     abortRef.current?.abort()
   }, [])
 
@@ -898,7 +1237,10 @@ export function useChatController(conversationId: number | null, options: ChatCo
     }
   }, [fork])
 
-  const regenerate = useCallback(async (assistantIndex: number) => {
+  const regenerate = useCallback(async (
+    assistantIndex: number,
+    overrideOpts?: Pick<SendOptions, 'providerName' | 'model' | 'webSearch' | 'materialIds' | 'excludeStudySession'>,
+  ) => {
     if (loadingRef.current || busyRef.current || writeBusyRef.current || sendingRef.current) return
     const list = messagesRef.current
     let userIndex = -1
@@ -906,15 +1248,30 @@ export function useChatController(conversationId: number | null, options: ChatCo
     if (userIndex < 0) return
     const prefix = list.slice(0, userIndex)
     const prompt = list[userIndex].content
+    const promptImages = list[userIndex].image_data
     const scope = captureApiSession()
     const requestedConvId = convRef.current
     sendingRef.current = true
     let handedOff = false
     try {
-      const f = await fork(userIndex - 1, '重新生成')
-      if (!f || !mounted.current || scope.signal.aborted) return
+      let targetConvId = requestedConvId ?? undefined
+      if (targetConvId != null) {
+        await truncateConversation(targetConvId, userIndex)
+      }
+      if (!mounted.current || scope.signal.aborted) return
       handedOff = true
-      await stream(prompt, { conversationId: f.id, history: prefix, replace: prefix })
+      const currentModel = getStoredChatModelSelection()
+      await stream(prompt, {
+        conversationId: targetConvId,
+        history: prefix,
+        replace: prefix,
+        images: promptImages,
+        webSearch: readStoredChatWebSearch(),
+        reasoningEffort: readStoredReasoningEffort(),
+        providerName: currentModel.providerName,
+        model: currentModel.model,
+        ...overrideOpts,
+      })
     } catch (err) {
       if (mounted.current && !scope.signal.aborted) {
         toast.error(err instanceof Error ? err.message : '重新生成失败，请稍后重试')
@@ -924,21 +1281,40 @@ export function useChatController(conversationId: number | null, options: ChatCo
         sendingRef.current = false
       }
     }
-  }, [fork, stream])
+  }, [stream])
 
-  const editAndResend = useCallback(async (index: number, next: string) => {
+  const editAndResend = useCallback(async (
+    index: number,
+    next: string,
+    overrideOpts?: Pick<SendOptions, 'providerName' | 'model' | 'webSearch' | 'materialIds' | 'excludeStudySession'>,
+  ) => {
     const clean = next.trim()
     if (!clean || loadingRef.current || busyRef.current || writeBusyRef.current || sendingRef.current) return
     const prefix = messagesRef.current.slice(0, index)
+    const promptImages = messagesRef.current[index]?.image_data
     const scope = captureApiSession()
     const requestedConvId = convRef.current
     sendingRef.current = true
     let handedOff = false
     try {
-      const f = await fork(index - 1, '编辑后重新提问')
-      if (!f || !mounted.current || scope.signal.aborted) return
+      let targetConvId = requestedConvId ?? undefined
+      if (targetConvId != null) {
+        await truncateConversation(targetConvId, index)
+      }
+      if (!mounted.current || scope.signal.aborted) return
       handedOff = true
-      await stream(clean, { conversationId: f.id, history: prefix, replace: prefix })
+      const currentModel = getStoredChatModelSelection()
+      await stream(clean, {
+        conversationId: targetConvId,
+        history: prefix,
+        replace: prefix,
+        images: promptImages,
+        webSearch: readStoredChatWebSearch(),
+        reasoningEffort: readStoredReasoningEffort(),
+        providerName: currentModel.providerName,
+        model: currentModel.model,
+        ...overrideOpts,
+      })
     } catch (err) {
       if (mounted.current && !scope.signal.aborted) {
         toast.error(err instanceof Error ? err.message : '重新提问失败，请稍后重试')
@@ -948,7 +1324,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         sendingRef.current = false
       }
     }
-  }, [fork, stream])
+  }, [stream])
 
   /** Confirm the agent write draft: only now is anything written. */
   const confirmWrite = useCallback(async (draft: AgentWriteDraftResponse, projectId?: number | null) => {

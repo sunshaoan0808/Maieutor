@@ -12,7 +12,7 @@ interface EntryLike {
   createReader?: () => { readEntries: (cb: (entries: EntryLike[]) => void, err?: (e: unknown) => void) => void }
 }
 
-const MAX_DROPPED_FILES = 300
+export const MAX_DROPPED_FILES = 1000
 export const FOLDER_SEP = ' / '
 
 export function isIgnoredPath(pathOrName: string): boolean {
@@ -183,29 +183,38 @@ function readAllDirectoryEntries(
   })
 }
 
-async function traverseEntry(entry: EntryLike, prefix: string, out: CollectedUploadFile[]): Promise<void> {
-  if (out.length >= MAX_DROPPED_FILES) return
+interface TraverseState {
+  out: CollectedUploadFile[]
+  truncatedCount: number
+}
+
+async function traverseEntry(entry: EntryLike, prefix: string, state: TraverseState): Promise<void> {
   const rel = prefix ? `${prefix}/${entry.name}` : entry.name
   if (isIgnoredPath(rel)) return
 
   if (entry.isFile && entry.file) {
+    if (state.out.length >= MAX_DROPPED_FILES) {
+      state.truncatedCount += 1
+      return
+    }
     const file = await new Promise<File | null>(resolve => {
       entry.file!(f => resolve(f), () => resolve(null))
     })
-    if (file) out.push({ file, relativePath: rel })
+    if (file) state.out.push({ file, relativePath: rel })
     return
   }
 
   if (entry.isDirectory && entry.createReader) {
     const children = await readAllDirectoryEntries(entry.createReader())
     for (const child of children) {
-      if (out.length >= MAX_DROPPED_FILES) break
-      await traverseEntry(child, rel, out)
+      await traverseEntry(child, rel, state)
     }
   }
 }
 
-export async function extractDroppedFiles(dataTransfer: DataTransfer): Promise<CollectedUploadFile[]> {
+export async function extractDroppedFilesWithMeta(
+  dataTransfer: DataTransfer,
+): Promise<{ files: CollectedUploadFile[]; truncatedCount: number }> {
   const items = Array.from(dataTransfer.items ?? [])
   const entries: EntryLike[] = []
   for (const item of items) {
@@ -217,19 +226,23 @@ export async function extractDroppedFiles(dataTransfer: DataTransfer): Promise<C
   }
 
   if (entries.length > 0) {
-    const collected: CollectedUploadFile[] = []
+    const state: TraverseState = { out: [], truncatedCount: 0 }
     for (const entry of entries) {
-      if (collected.length >= MAX_DROPPED_FILES) break
-      await traverseEntry(entry, '', collected)
+      await traverseEntry(entry, '', state)
     }
-    return collected
+    return { files: state.out, truncatedCount: state.truncatedCount }
   }
 
-  return Array.from(dataTransfer.files ?? [])
-    .filter(f => !isIgnoredPath(f.name))
-    .slice(0, MAX_DROPPED_FILES)
-    .map(file => ({
-      file,
-      relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
-    }))
+  const allFiles = Array.from(dataTransfer.files ?? []).filter(f => !isIgnoredPath(f.name))
+  const truncatedCount = Math.max(0, allFiles.length - MAX_DROPPED_FILES)
+  const files = allFiles.slice(0, MAX_DROPPED_FILES).map(file => ({
+    file,
+    relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
+  }))
+  return { files, truncatedCount }
+}
+
+export async function extractDroppedFiles(dataTransfer: DataTransfer): Promise<CollectedUploadFile[]> {
+  const { files } = await extractDroppedFilesWithMeta(dataTransfer)
+  return files
 }

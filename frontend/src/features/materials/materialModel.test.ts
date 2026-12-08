@@ -93,12 +93,15 @@ describe('length helpers', () => {
 })
 
 describe('checkUpload', () => {
-  it('accepts supported files and explains rejections', () => {
+  it('accepts supported files including txt and images, and explains rejections', () => {
     expect(checkUpload({ name: 'a.PDF', size: 10 }).ok).toBe(true)
+    expect(checkUpload({ name: 'notes.txt', size: 10 }).ok).toBe(true)
+    expect(checkUpload({ name: 'diagram.png', size: 10 }).ok).toBe(true)
     expect(checkUpload({ name: 'old.doc', size: 10 }).reason).toContain('.docx')
-    expect(checkUpload({ name: 'x.png', size: 10 }).ok).toBe(false)
+    expect(checkUpload({ name: 'app.exe', size: 10 }).ok).toBe(false)
     expect(checkUpload({ name: 'e.md', size: 0 }).reason).toContain('空文件')
     expect(checkUpload({ name: 'big.pdf', size: 201 * 1024 * 1024 }).reason).toContain('200 MB')
+    expect(checkUpload({ name: 'huge.png', size: 51 * 1024 * 1024 }).reason).toContain('50 MB')
   })
 })
 

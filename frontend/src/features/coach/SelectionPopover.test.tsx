@@ -159,3 +159,34 @@ it('clamps portaled fixed position to viewport width using measured popover widt
     Object.assign(window, { innerWidth: prevWidth, innerHeight: prevHeight })
   }
 })
+
+it('renders material-reader actions 问教练 · 问教练球 · 搜资料 · 添加到笔记 and invokes callbacks', async () => {
+  const onAskCoach = vi.fn()
+  const onSideAsk = vi.fn()
+  const onSearch = vi.fn()
+  const onAddToNote = vi.fn()
+  const onDismiss = vi.fn()
+
+  await act(async () => {
+    root.render(
+      <SelectionPopover
+        target={sampleTarget}
+        onAskCoach={onAskCoach}
+        onSideAsk={onSideAsk}
+        onSearch={onSearch}
+        onAddToNote={onAddToNote}
+        onDismiss={onDismiss}
+      />,
+    )
+  })
+
+  const popover = document.body.querySelector<HTMLElement>('[data-side-pick-popover]')!
+  const buttons = [...popover.querySelectorAll<HTMLButtonElement>('button')]
+  expect(buttons.map(b => b.textContent?.trim())).toEqual(['问教练', '问教练球', '搜资料', '添加到笔记'])
+
+  await act(async () => { buttons[0].click() })
+  expect(onAskCoach).toHaveBeenCalledWith(sampleTarget.term, sampleTarget.text)
+
+  await act(async () => { buttons[2].click() })
+  expect(onSearch).toHaveBeenCalledWith(sampleTarget.text)
+})

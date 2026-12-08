@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { CheckCircle2, ChevronRight, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, Library, Link2, ListChecks, Loader2, MessageSquareText, RefreshCw, Search, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { CheckCircle2, ChevronRight, CircleAlert, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, Library, Link2, ListChecks, Loader2, MessageSquareText, RefreshCw, Search, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Notice, Select, Skeleton, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
@@ -23,12 +23,13 @@ import {
 import {
   FOLDER_SEP,
   buildFolderListing,
-  extractDroppedFiles,
+  extractDroppedFilesWithMeta,
   normalizeFolderPath,
   parseMaterialPath,
   type CollectedUploadFile,
 } from './folderDrop'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
+import { useMaterialUploadStore } from './materialUploadStore'
 import { MaterialReader } from './MaterialReader'
 import { MaterialBulkTools } from './MaterialBulkTools'
 import s from './materials.module.css'
@@ -38,7 +39,7 @@ type ProjectFilter = 'all' | 'none' | number
 export function MaterialsPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
-  const lib = useMaterialsLibrary()
+  const lib = useMaterialsLibrary({ subscribeUploadBatch: false })
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'title' | 'content'>('title')
   const [kind, setKind] = useState<FileKind | 'all'>('all')
@@ -192,9 +193,12 @@ export function MaterialsPage() {
     }
   }
 
-  const handleFiles = async (files: FileList | Array<File | CollectedUploadFile> | null) => {
+  const handleFiles = async (
+    files: FileList | Array<File | CollectedUploadFile> | null,
+    options?: { truncatedCount?: number },
+  ) => {
     if (!files || files.length === 0) return
-    const landed = await lib.upload(Array.from(files), true, currentFolder)
+    const landed = await lib.upload(Array.from(files), true, currentFolder, options)
     if (mountedRef.current && landed.length > 0) select(landed[0])
   }
 
@@ -248,7 +252,9 @@ export function MaterialsPage() {
     e.preventDefault()
     dragDepth.current = 0
     setDragging(false)
-    void extractDroppedFiles(e.dataTransfer).then(collected => handleFiles(collected))
+    void extractDroppedFilesWithMeta(e.dataTransfer).then(({ files, truncatedCount }) =>
+      handleFiles(files, { truncatedCount }),
+    )
   }
 
   const filtered = query.trim().length > 0 || kind !== 'all' || project !== 'all'
@@ -405,6 +411,7 @@ export function MaterialsPage() {
             <Uploads
               jobs={lib.uploads}
               onDismiss={lib.dismissUpload}
+              onCancel={lib.cancelUpload}
               onRetry={id => void handleRetryUpload(id)}
             />
           )}
@@ -644,7 +651,7 @@ export function MaterialsPage() {
             </>
           )}
           {items.length >= MATERIAL_LIMIT && mode === 'title' && <p className={s.shelfNote}>只显示最近加入的 {MATERIAL_LIMIT} 份资料。</p>}
-          {items.length > 0 && mode === 'title' && <p className={s.shelfNote}>支持拖入 PDF、Word（.docx）、PPT、EPUB、Markdown、HTML 及常见文本/代码文件或 ZIP 压缩包。提取出文字后自动支持 AI 阅读与向量检索（扫描版图片 PDF 或旧版 .doc 暂无法自动向量化）。</p>}
+          {items.length > 0 && mode === 'title' && <p className={s.shelfNote}>支持拖入 PDF、Word（.docx）、PPT、EPUB、Markdown、TXT、图片（PNG/JPG/GIF/WebP/SVG）、代码文件或 ZIP 压缩包。图片可直接预览，也可被 Markdown 相对路径链接引用。</p>}
         </div>
 
         {dragging && (
@@ -673,6 +680,10 @@ export function MaterialsPage() {
           onRetryIndex={lib.retryIndex}
           onSetProjects={lib.setProjects}
           onStartLearning={lib.startLearning}
+          onSearchContent={q => {
+            setMode('content')
+            setQuery(q)
+          }}
         />
       ) : (
         <section className={s.reader}>
@@ -846,78 +857,10 @@ export function MaterialsPage() {
         }}
       />
 
-      {lib.uploadBatch && (
-        <aside className={s.uploadProgressDock} role="status" aria-live="polite" aria-label="上传进度">
-          <div className={s.uploadProgressHead}>
-            {lib.uploadBatch.active ? (
-              <Loader2 size={15} className={s.uploadSpinner} aria-hidden="true" />
-            ) : (
-              <CheckCircle2 size={15} className={s.uploadDoneIcon} aria-hidden="true" />
-            )}
-            <strong>
-              {lib.uploadBatch.active
-                ? `正在导入 (${lib.uploadBatch.done} / ${lib.uploadBatch.total})`
-                : '导入完成'}
-            </strong>
-            {!lib.uploadBatch.active && (
-              <button
-                type="button"
-                className={s.uploadProgressClose}
-                aria-label="关闭上传进度"
-                onClick={lib.dismissUploadBatch}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-          <div className={s.uploadProgressTrack}>
-            <div
-              className={s.uploadProgressFill}
-              style={{
-                width: `${
-                  lib.uploadBatch.total > 0
-                    ? Math.min(100, Math.round((lib.uploadBatch.done / lib.uploadBatch.total) * 100))
-                    : 100
-                }%`,
-              }}
-            />
-          </div>
-          <p className={s.uploadProgressMeta}>
-            {lib.uploadBatch.active && lib.uploadBatch.currentName
-              ? lib.uploadBatch.currentName
-              : [
-                  lib.uploadBatch.created > 0 ? `新增 ${lib.uploadBatch.created} 份` : '',
-                  lib.uploadBatch.duplicates > 0 ? `复用 ${lib.uploadBatch.duplicates} 份` : '',
-                  lib.uploadBatch.skipped > 0 ? `跳过 ${lib.uploadBatch.skipped} 项（非文本/图片或隐藏文件）` : '',
-                  lib.uploadBatch.failed > 0 ? `失败 ${lib.uploadBatch.failed} 项` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || lib.uploadBatch.currentName}
-          </p>
-          {!lib.uploadBatch.active && lib.uploadBatch.failedItems.length > 0 && (
-            <>
-              <ul className={s.uploadFailedList}>
-                {lib.uploadBatch.failedItems.map(item => (
-                  <li key={item.id} className={s.uploadFailedRow}>
-                    <div className={s.uploadFailedInfo}>
-                      <span className={s.uploadFailedName}>{item.name}</span>
-                      <span className={s.uploadFailedError}>{item.error}</span>
-                    </div>
-                    <IconButton label={`重试上传 ${item.name}`} size="sm" onClick={() => void handleRetryUpload(item.id)}>
-                      <RefreshCw />
-                    </IconButton>
-                  </li>
-                ))}
-              </ul>
-              <div className={s.uploadProgressActions}>
-                <Button size="sm" variant="secondary" icon={<RefreshCw />} onClick={() => void handleRetryFailedBatch()}>
-                  重试失败项（{lib.uploadBatch.failedItems.length}）
-                </Button>
-              </div>
-            </>
-          )}
-        </aside>
-      )}
+      <UploadProgressDock
+        onRetryItem={id => void handleRetryUpload(id)}
+        onRetryFailedBatch={() => void handleRetryFailedBatch()}
+      />
 
       <Dialog
         open={urlDialogOpen}
@@ -962,6 +905,135 @@ export function MaterialsPage() {
   )
 }
 
+const UPLOAD_DOCK_AUTO_DISMISS_MS = 3000
+
+function UploadProgressDock({
+  onRetryItem,
+  onRetryFailedBatch,
+}: {
+  onRetryItem: (id: string) => void
+  onRetryFailedBatch: () => void
+}) {
+  const batch = useMaterialUploadStore(state => state.uploadBatch)
+  const dismiss = useMaterialUploadStore(state => state.dismissUploadBatch)
+  const cancel = useMaterialUploadStore(state => state.cancelActiveBatch)
+  const [hovered, setHovered] = useState(false)
+
+  useEffect(() => {
+    if (!batch || batch.active || batch.failedItems.length > 0 || hovered) return
+    const timer = window.setTimeout(() => {
+      dismiss()
+    }, UPLOAD_DOCK_AUTO_DISMISS_MS)
+    return () => window.clearTimeout(timer)
+  }, [batch, dismiss, hovered])
+
+  if (!batch) return null
+
+  const skippedItems = batch.skippedItems ?? []
+  const percent = batch.total > 0 ? Math.min(100, Math.round((batch.done / batch.total) * 100)) : 100
+  const summaryParts = [
+    batch.created > 0 ? `新增 ${batch.created} 份` : '',
+    batch.duplicates > 0 ? `复用 ${batch.duplicates} 份` : '',
+    batch.skipped > 0 ? `跳过 ${batch.skipped} 项` : '',
+    batch.failed > 0 ? `失败 ${batch.failed} 项` : '',
+  ].filter(Boolean)
+
+  return (
+    <aside
+      className={s.uploadProgressDock}
+      role="status"
+      aria-live="polite"
+      aria-label="上传进度"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <div className={s.uploadProgressHead}>
+        {batch.active ? (
+          <Loader2 size={15} className={s.uploadSpinner} aria-hidden="true" />
+        ) : batch.cancelled ? (
+          <CircleAlert size={15} className={s.uploadCancelledIcon} aria-hidden="true" />
+        ) : (
+          <CheckCircle2 size={15} className={s.uploadDoneIcon} aria-hidden="true" />
+        )}
+        <strong>
+          {batch.active
+            ? batch.phase === 'assets'
+              ? '正在关联配图…'
+              : `正在导入 (${batch.done} / ${batch.total})`
+            : batch.cancelled
+              ? '已取消导入'
+              : '导入完成'}
+        </strong>
+        {batch.active ? (
+          <button
+            type="button"
+            className={s.uploadProgressCancel}
+            aria-label="取消上传"
+            onClick={cancel}
+          >
+            取消
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={s.uploadProgressClose}
+            aria-label="关闭上传进度"
+            onClick={dismiss}
+          >
+            <X size={14} />
+          </button>
+        )}
+      </div>
+      <div className={s.uploadProgressTrack}>
+        <div
+          className={s.uploadProgressFill}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+      <p className={s.uploadProgressMeta}>
+        {batch.active && batch.currentName
+          ? batch.currentName
+          : summaryParts.join(' · ') || batch.currentName}
+      </p>
+      {!batch.active && skippedItems.length > 0 && (
+        <ul className={s.uploadSkippedList} aria-label="跳过的文件说明">
+          {skippedItems.slice(0, 3).map((item, idx) => (
+            <li key={`${item.name}-${idx}`} className={s.uploadSkippedRow}>
+              <span className={s.uploadSkippedName} title={item.name}>{item.name}</span>
+              <span className={s.uploadSkippedReason}>{item.reason}</span>
+            </li>
+          ))}
+          {skippedItems.length > 3 && (
+            <li className={s.uploadSkippedMore}>另有 {skippedItems.length - 3} 项已跳过</li>
+          )}
+        </ul>
+      )}
+      {!batch.active && batch.failedItems.length > 0 && (
+        <>
+          <ul className={s.uploadFailedList}>
+            {batch.failedItems.map(item => (
+              <li key={item.id} className={s.uploadFailedRow}>
+                <div className={s.uploadFailedInfo}>
+                  <span className={s.uploadFailedName}>{item.name}</span>
+                  <span className={s.uploadFailedError}>{item.error}</span>
+                </div>
+                <IconButton label={`重试上传 ${item.name}`} size="sm" onClick={() => onRetryItem(item.id)}>
+                  <RefreshCw />
+                </IconButton>
+              </li>
+            ))}
+          </ul>
+          <div className={s.uploadProgressActions}>
+            <Button size="sm" variant="secondary" icon={<RefreshCw />} onClick={onRetryFailedBatch}>
+              重试失败项（{batch.failedItems.length}）
+            </Button>
+          </div>
+        </>
+      )}
+    </aside>
+  )
+}
+
 function Book({
   material,
   label,
@@ -991,6 +1063,18 @@ function Book({
           </span>
           <span>{shortDate(material.created_at)}</span>
         </span>
+        {ready.key === 'indexing' && (
+          <span className={s.bookIndexTrack} aria-hidden="true">
+            <span
+              className={
+                ready.progress?.percent != null
+                  ? s.indexProgressFill
+                  : `${s.indexProgressFill} ${s.indexProgressIndeterminate}`
+              }
+              style={ready.progress?.percent != null ? { width: `${ready.progress.percent}%` } : undefined}
+            />
+          </span>
+        )}
       </span>
     </button>
   )
@@ -999,10 +1083,12 @@ function Book({
 function Uploads({
   jobs,
   onDismiss,
+  onCancel,
   onRetry,
 }: {
   jobs: UploadJob[]
   onDismiss: (id: string) => void
+  onCancel: (id: string) => void
   onRetry: (id: string) => void
 }) {
   return (
@@ -1021,7 +1107,13 @@ function Uploads({
                 {j.state === 'failed' ? j.error : '正在上传并读取文字…'}
               </span>
             </span>
-            {j.state === 'failed' && (
+            {j.state === 'uploading' ? (
+              <span className={s.uploadRowActions}>
+                <IconButton label="取消上传" size="sm" onClick={() => onCancel(j.id)}>
+                  <X />
+                </IconButton>
+              </span>
+            ) : (
               <span className={s.uploadRowActions}>
                 {j.file && (
                   <IconButton label="重试上传" size="sm" onClick={() => onRetry(j.id)}>

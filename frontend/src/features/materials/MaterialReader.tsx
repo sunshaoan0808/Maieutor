@@ -1,9 +1,13 @@
 import { tr, trf } from '../../i18n'
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
 import { getCurrentStudySession } from '../../services/studySessionApi'
+import { createSideThread } from '../../services/sideThreadsApi'
+import { createNote } from '../../services/noteApi'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
+import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
+import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -22,9 +26,10 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Button, Checkbox, Confirm, Dialog, Empty, IconButton, MasteryPips, Menu, Notice, Skeleton, toast } from '../../ui'
+import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
-import { materialAssetUrl, type MaterialChapter, type MaterialItem } from '../../services/materialApi'
+import { materialAssetUrl, materialFileUrl, type MaterialChapter, type MaterialItem } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import type { ChapterProgressSnapshot, LearningAnalysisResponse } from '../../services/learningApi'
@@ -84,6 +89,100 @@ function scrollToOutlineEntry(
   return false
 }
 
+function closestMaterialProseBody(node: Node | null, root: HTMLElement): HTMLElement | null {
+  const el = node instanceof HTMLElement ? node : node?.parentElement ?? null
+  const found = el?.closest<HTMLElement>('[data-material-prose-body="true"]') ?? null
+  return found && root.contains(found) ? found : null
+}
+
+function useMaterialTextSelection(
+  containerRef: RefObject<HTMLElement | null>,
+  scrollRef: RefObject<HTMLElement | null>,
+  enabled: boolean,
+): { target: SelectionTarget | null; dismiss: () => void } {
+  const [target, setTarget] = useState<SelectionTarget | null>(null)
+  const dismiss = useCallback(() => setTarget(null), [])
+
+  useEffect(() => {
+    if (!enabled) {
+      setTarget(null)
+      return
+    }
+    let raf = 0
+    const evaluate = () => {
+      const container = containerRef.current
+      if (!container) return
+      const sel = window.getSelection()
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setTarget(null)
+        return
+      }
+      const rawRange = sel.getRangeAt(0)
+      const startBody = closestMaterialProseBody(rawRange.startContainer, container)
+      const endBody = closestMaterialProseBody(rawRange.endContainer, container)
+      const body = startBody ?? endBody
+      if (!body) {
+        setTarget(null)
+        return
+      }
+      const startIn = body.contains(rawRange.startContainer)
+      const endIn = body.contains(rawRange.endContainer)
+      let targetRange = rawRange
+      if (!startIn || !endIn) {
+        const clamped = rawRange.cloneRange()
+        if (!startIn && body.firstChild) clamped.setStartBefore(body.firstChild)
+        if (!endIn && body.lastChild) clamped.setEndAfter(body.lastChild)
+        targetRange = clamped
+      }
+      const raw = targetRange.toString().replace(/\s+/g, ' ').trim()
+      if (raw.length < 2 || raw.length > 1500) {
+        setTarget(null)
+        return
+      }
+      let rangeRect = targetRange.getBoundingClientRect()
+      if (rangeRect.width === 0 && rangeRect.height === 0) {
+        const rects = targetRange.getClientRects()
+        if (!rects.length) return
+        rangeRect = rects[0]
+      }
+      const scroller = scrollRef.current
+      const minVisibleTop = scroller ? Math.max(8, scroller.getBoundingClientRect().top + 10) : 64
+      const capsuleHeight = 44
+      const gap = 10
+      const canPlaceAbove = rangeRect.top - minVisibleTop >= capsuleHeight + gap
+      const placement: 'top' | 'bottom' = canPlaceAbove ? 'top' : 'bottom'
+      const top = canPlaceAbove ? rangeRect.top - capsuleHeight - gap : rangeRect.bottom + gap
+      const left = rangeRect.left + rangeRect.width / 2
+      const term = raw.length <= 36 ? raw : `${raw.slice(0, 36)}…`
+      setTarget({ text: raw, term, top, left, placement })
+    }
+
+    const schedule = (event: Event) => {
+      const node = event.target as HTMLElement | null
+      if (node?.closest?.('[data-side-pick-popover]')) return
+      if (event.type === 'keyup') {
+        const key = (event as KeyboardEvent).key
+        if (key === 'Escape') return
+        if (node && ['INPUT', 'TEXTAREA'].includes(node.tagName)) return
+      }
+      window.cancelAnimationFrame(raf)
+      raf = window.requestAnimationFrame(evaluate)
+    }
+
+    document.addEventListener('mouseup', schedule)
+    document.addEventListener('touchend', schedule)
+    document.addEventListener('keyup', schedule)
+    return () => {
+      window.cancelAnimationFrame(raf)
+      document.removeEventListener('mouseup', schedule)
+      document.removeEventListener('touchend', schedule)
+      document.removeEventListener('keyup', schedule)
+    }
+  }, [containerRef, scrollRef, enabled])
+
+  return { target, dismiss }
+}
+
 interface ReaderProps {
   material: MaterialItem
   projects: ChatProject[]
@@ -94,9 +193,10 @@ interface ReaderProps {
   onRetryIndex: (m: MaterialItem) => Promise<void>
   onSetProjects: (m: MaterialItem, ids: number[]) => Promise<void>
   onStartLearning: (m: MaterialItem) => Promise<LearningAnalysisResponse>
+  onSearchContent?: (query: string) => void
 }
 
-export function MaterialReader({ material, projects, semanticAvailable, onBack, onRemove, onRetryIndex, onSetProjects, onStartLearning }: ReaderProps) {
+export const MaterialReader = memo(function MaterialReader({ material, projects, semanticAvailable, onBack, onRemove, onRetryIndex, onSetProjects, onStartLearning, onSearchContent }: ReaderProps) {
   const navigate = useNavigate()
   const [routeParams] = useSearchParams()
   const linkedTaskId = Number(routeParams.get('task'))
@@ -115,11 +215,13 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
   const [studyResult, setStudyResult] = useState<LearningAnalysisResponse | null>(null)
   const [alreadyPlanned, setAlreadyPlanned] = useState(false)
   const [retrying, setRetrying] = useState(false)
+  const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
   const [pdfChoice, setPdfChoice] = useState<{ materialId: number; mode: 'text' | 'pdf' } | null>(null)
   const [limit, setLimit] = useState(RENDER_CHUNK)
   const [pendingJump, setPendingJump] = useState<{ entry: OutlineEntry; nonce: number } | null>(null)
   const jumpNonceRef = useRef(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const articleRef = useRef<HTMLElement | null>(null)
 
   const quiz = () => {
     const available = chapters.data ?? []
@@ -141,14 +243,30 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
   // The page title already names the material; skip a first heading that repeats it.
   const isMarkdown = kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub'
   const content = useMemo(() => (isMarkdown ? stripLeadingTitle(raw, material.title) : raw), [isMarkdown, raw, material.title])
-  const ready = readinessOf(detail.data ?? material, semanticAvailable)
+  // Prefer the continuously polled retrieval_projection from the shelf list so
+  // indexing progress and completion reflect immediately instead of waiting on
+  // the 5-minute detail cache.
+  const latestProjection = material.retrieval_projection ?? detail.data?.retrieval_projection
+  const ready = readinessOf(
+    {
+      title: material.title,
+      file_type: detail.data?.file_type ?? material.file_type,
+      content_status: detail.data?.content_status ?? material.content_status,
+      retrieval_projection: latestProjection,
+    },
+    semanticAvailable,
+  )
   const outline = useMemo(() => (isMarkdown ? outlineOf(content) : []), [content, isMarkdown])
   const shown = content.length > limit ? content.slice(0, limit) : content
   // No extraction is not a failure to read the original (e.g. scanned PDFs).
   // Scope explicit choices to their source so a new material never inherits them.
   const pdfViewMode = pdfChoice?.materialId === material.id
     ? pdfChoice.mode
-    : content.trim() ? 'text' : 'pdf'
+    : detail.isLoading && material.content_status !== 'failed'
+      ? 'text'
+      : content.trim()
+        ? 'text'
+        : 'pdf'
   const setPdfViewMode = (mode: 'text' | 'pdf') => setPdfChoice({ materialId: material.id, mode })
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
   const myProjects = (material.project_ids ?? []).map(id => projectById.get(id)).filter((p): p is ChatProject => Boolean(p))
@@ -211,8 +329,47 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
     return () => cancelAnimationFrame(frame)
   }, [linkedChapterId, validLinkedChapter, chapters.data, content, outline, limit])
 
-  const ask = (question: string) =>
-    navigate(`/?${new URLSearchParams({ ask: question, context: title })}`)
+  const ask = (question: string, openReader = false) => {
+    const query = new URLSearchParams({ ask: question, context: title, material_id: String(material.id) })
+    if (openReader) query.set('reader', '1')
+    navigate(`/?${query.toString()}`)
+  }
+
+  const { target: selectionTarget, dismiss: dismissSelection } = useMaterialTextSelection(
+    articleRef,
+    scrollRef,
+    kind !== 'image',
+  )
+
+  const handleSelectionSideAsk = async (term: string, excerpt: string) => {
+    try {
+      const created = await createSideThread({
+        term: term.slice(0, 80),
+        source_excerpt: excerpt.slice(0, 1200),
+        material_id: material.id,
+      })
+      useCompanion.getState().openSideThread(created.id)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '打开临时追问失败，请稍后重试'))
+    }
+  }
+
+  const handleSelectionAddNote = async (excerpt: string) => {
+    const snippetTitle = excerpt.length <= 28 ? excerpt : `${excerpt.slice(0, 28)}…`
+    try {
+      await createNote({
+        title: `${title} · ${snippetTitle}`.slice(0, 120),
+        content: `> ${excerpt}\n\n来源：《${title}》`,
+        note_type: 'reading',
+        material_id: material.id,
+      })
+      toast.success('已摘录到笔记', {
+        actions: [{ label: '查看笔记', onClick: () => navigate('/notes') }],
+      })
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '保存到笔记失败，请稍后重试'))
+    }
+  }
 
   const discussPlan = () => {
     const en = getLocale() === 'en-US'
@@ -333,7 +490,7 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
 
       <div className={s.readerScroll} ref={scrollRef}>
         <div className={s.readerBody} data-no-outline={outline.length < 2 || undefined}>
-          <article>
+          <article ref={articleRef}>
             <header className={s.head} key={material.id}>
               <div className={s.kicker}>
                 <span>
@@ -351,10 +508,35 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
 
               <div className={s.status} data-tone={ready.tone} role="status">
                 <StatusIcon tone={ready.tone} />
-                <span className={s.statusText}>
-                  <strong>{ready.label}</strong>
-                  {ready.detail}
-                </span>
+                <div className={s.statusMain}>
+                  <span className={s.statusText}>
+                    <strong>{ready.label}</strong>
+                    {ready.detail}
+                  </span>
+                  {ready.key === 'indexing' && (
+                    <div
+                      className={s.indexProgressTrack}
+                      role="progressbar"
+                      aria-label="语义索引进度"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={ready.progress?.percent ?? undefined}
+                    >
+                      <div
+                        className={
+                          ready.progress?.percent != null
+                            ? s.indexProgressFill
+                            : `${s.indexProgressFill} ${s.indexProgressIndeterminate}`
+                        }
+                        style={
+                          ready.progress?.percent != null
+                            ? { width: `${ready.progress.percent}%` }
+                            : undefined
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
                 {ready.canRetry && (
                   <Button
                     size="sm"
@@ -376,15 +558,27 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
               </div>
 
               <div className={s.actions}>
-                <Button variant="primary" icon={<GraduationCap />} loading={learning} onClick={() => void learn()}>
-                  {alreadyPlanned ? '继续学习' : savedProposalId ? '查看学习方案' : '开始学这份资料'}
-                </Button>
-                <Button variant="secondary" icon={<CalendarDays />} onClick={discussPlan}>
-                  排学习计划
-                </Button>
-                <Button variant="ghost" icon={<BookOpenText />} disabled={chapters.isLoading} onClick={quiz}>
-                  出题考我
-                </Button>
+                {kind === 'image' ? (
+                  <Button
+                    variant="primary"
+                    icon={<MessageSquareText />}
+                    onClick={() => ask(`请查看图片《${title}》，先讲清整体结构，再按模块拆开详细解释这张图里的关键信息。`)}
+                  >
+                    让教练看图精讲
+                  </Button>
+                ) : (
+                  <>
+                    <Button variant="primary" icon={<GraduationCap />} loading={learning} onClick={() => void learn()}>
+                      {alreadyPlanned ? '继续学习' : savedProposalId ? '查看学习方案' : '开始学这份资料'}
+                    </Button>
+                    <Button variant="secondary" icon={<CalendarDays />} onClick={discussPlan}>
+                      排学习计划
+                    </Button>
+                    <Button variant="ghost" icon={<BookOpenText />} disabled={chapters.isLoading} onClick={quiz}>
+                      出题考我
+                    </Button>
+                  </>
+                )}
               </div>
 
               {(myProjects.length > 0 || projects.length > 0) && (
@@ -406,8 +600,26 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
               )}
             </header>
 
-            {kind === 'pdf' && pdfViewMode === 'pdf' ? (
-              <div className={s.pdfOriginal}>
+            {kind === 'image' ? (
+              <div className={s.imageOriginalWrap}>
+                <img
+                  src={materialFileUrl(material.id)}
+                  alt={title}
+                  className={s.imageOriginal}
+                  style={{ cursor: 'zoom-in' }}
+                  title="点击放大查看原图"
+                  onClick={() => setImageLightboxOpen(true)}
+                />
+                <ImageLightbox
+                  open={imageLightboxOpen}
+                  src={materialFileUrl(material.id)}
+                  alt={title}
+                  caption={title}
+                  onClose={() => setImageLightboxOpen(false)}
+                />
+              </div>
+            ) : kind === 'pdf' && pdfViewMode === 'pdf' ? (
+              <div className={s.pdfOriginal} data-material-prose-body="true">
                 <PdfCanvasViewer
                   key={material.id}
                   materialId={material.id}
@@ -490,6 +702,15 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
         onConfirmed={() => setAlreadyPlanned(true)}
       />
 
+      <SelectionPopover
+        target={selectionTarget}
+        onAskCoach={(_term, excerpt) => ask(`请结合原资料帮我解释这段内容：\n\n> ${excerpt}`, true)}
+        onSideAsk={(term, excerpt) => void handleSelectionSideAsk(term, excerpt)}
+        onSearch={onSearchContent ? text => onSearchContent(text.slice(0, 80)) : undefined}
+        onAddToNote={excerpt => void handleSelectionAddNote(excerpt)}
+        onDismiss={dismissSelection}
+      />
+
       <Confirm
         open={removing}
         onOpenChange={setRemoving}
@@ -509,7 +730,7 @@ export function MaterialReader({ material, projects, semanticAvailable, onBack, 
       />
     </section>
   )
-}
+})
 
 function StatusIcon({ tone }: { tone: string }) {
   if (tone === 'success') return <CircleCheck className={s.statusIcon} aria-hidden />
@@ -543,9 +764,9 @@ function MaterialText({
     })
   }, [content, markdown, outlineCount])
 
-  if (!markdown) return <p className={s.plain}>{content}</p>
+  if (!markdown) return <p className={s.plain} data-material-prose-body="true">{content}</p>
   return (
-    <div ref={ref} className={s.text}>
+    <div ref={ref} className={s.text} data-material-prose-body="true">
       <Prose resolveImageSrc={src => materialAssetUrl(materialId, src)}>{content}</Prose>
     </div>
   )

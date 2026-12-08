@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, Loader2, MessageCircleQuestion, MoreHorizontal, NotebookPen, Pencil, RefreshCw, X } from 'lucide-react'
 import { BrandMark, Button, IconButton, Textarea, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
+import { materialAssetUrl } from '../../services/materialApi'
 import type { ChatMessage } from '../../services/chatApi'
 import type { TurnContext } from './useChatController'
 import s from './coach.module.css'
@@ -16,6 +17,7 @@ import { ActionDraftCards } from './ActionDraftCards'
 import { PracticeFeedback, type CoachPracticeFeedback } from './PracticeFeedback'
 import type { SelectionTarget } from './SelectionPopover'
 import type { MemoryEvent, ChatActionDraft } from '../../services/chatApi'
+import { getStoredChatModelSelection } from './chatModelOptions'
 
 export interface CoachSelectionTarget extends SelectionTarget {
   turnIndex?: number
@@ -333,6 +335,17 @@ export const CoachTurn = memo(function CoachTurn({
     && ((context.process?.length ?? 0) > 0 || !!context.stopReason || !!context.execution?.needsConfirmation
       || (!!streaming && context.execution?.phase === 'tool_execution')),
   )
+  const singleMaterialId = context?.materials?.length === 1 ? context.materials[0].id : null
+  const resolveCoachImageSrc = useMemo(
+    () => (singleMaterialId != null ? (src: string) => materialAssetUrl(singleMaterialId, src) : undefined),
+    [singleMaterialId],
+  )
+  const openCitedMaterial = useCallback(
+    (materialId: number) => {
+      onOpenMaterial?.(materialId)
+    },
+    [onOpenMaterial],
+  )
   return (
     <div className={s.turnCoach} data-last={last || undefined}>
       <span className={s.seal} aria-hidden>
@@ -387,7 +400,13 @@ export const CoachTurn = memo(function CoachTurn({
                     {prev && (prev.type === 'tools' || prev.type === 'thinking') && (
                       <div className={timelineStyles.segmentDivider} aria-hidden />
                     )}
-                    <Prose streaming={!!streaming && idx === timeline.length - 1}>{item.text}</Prose>
+                    <Prose
+                      streaming={!!streaming && idx === timeline.length - 1}
+                      resolveImageSrc={resolveCoachImageSrc}
+                      onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+                    >
+                      {item.text}
+                    </Prose>
                   </div>
                 )
               })}
@@ -416,7 +435,13 @@ export const CoachTurn = memo(function CoachTurn({
             {content ? (
               <div className={s.proseWrap}>
                 <div data-coach-prose-body={!streaming ? 'true' : undefined} data-turn-index={turnIndex}>
-                  <Prose streaming={streaming}>{content}</Prose>
+                  <Prose
+                    streaming={streaming}
+                    resolveImageSrc={resolveCoachImageSrc}
+                    onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+                  >
+                    {content}
+                  </Prose>
                 </div>
               </div>
             ) : incomplete ? <p>这次回复未能生成正文。</p> : !hasLegacyProcess ? (
@@ -429,14 +454,20 @@ export const CoachTurn = memo(function CoachTurn({
         )}
         {incomplete && failure && (
           <div className={s.failure}>
-            <p role="alert">{failure}</p>
+            <p role="alert">
+              {failure}
+              {failureModel && <span className={s.failureModel}> · {failureModel}</span>}
+            </p>
             <div className={s.failureActions}>
-              <Button size="sm" variant="soft" onClick={() => useShell.getState().openAISettings({
-                providerName: failureProvider ?? null,
-                model: failureModel ?? null,
-                scenario: 'chat_main',
-                title: tr('教练对话'),
-              })}>{tr('检查模型设置')}</Button>
+              <Button size="sm" variant="soft" onClick={() => {
+                const currentSelection = getStoredChatModelSelection()
+                useShell.getState().openAISettings({
+                  providerName: failureProvider ?? currentSelection.providerName ?? null,
+                  model: failureModel ?? currentSelection.model ?? null,
+                  scenario: 'chat_main',
+                  title: tr('教练对话'),
+                })
+              }}>{tr('检查模型设置')}</Button>
               {onRegenerate && <Button size="sm" variant="ghost" onClick={onRegenerate}>{tr('重新尝试')}</Button>}
             </div>
           </div>

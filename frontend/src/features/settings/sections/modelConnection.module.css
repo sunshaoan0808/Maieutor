@@ -154,6 +154,23 @@
   background: color-mix(in srgb, var(--mx-success-soft) 55%, transparent);
   box-shadow: inset 3px 0 0 var(--mx-success);
 }
+.modelRow[data-status='unavailable'] {
+  background: color-mix(in srgb, var(--mx-sunken) 65%, transparent);
+}
+.modelRow[data-unavailable='true'] .modelRowHead > label {
+  opacity: 0.54;
+  transition: opacity var(--mx-t-fast, 120ms) ease;
+}
+.modelRow[data-unavailable='true'] .modelId {
+  color: var(--mx-text-3);
+}
+.modelRow[data-unavailable='true'] .limitToggle {
+  opacity: 0.62;
+}
+.modelRow[data-unavailable='true'] .modelRowHead:hover > label,
+.modelRow[data-unavailable='true'] .modelRowHead:focus-within > label {
+  opacity: 0.78;
+}
 .modelRowHead {
   display: flex;
   align-items: center;

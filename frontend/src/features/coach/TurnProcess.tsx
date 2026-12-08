@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Clock3, History, LoaderCircle, RotateCcw, Sparkles } from 'lucide-react'
 import { continueExecutionFromCheckpoint, getExecutionEventJournal, getExecutionSnapshot, type ExecutionSnapshot, type ExecutionEventJournal, type ToolProcessEntry, type ChatMessage } from '../../services/chatApi'
 import type { ExecutionRunState } from './executionRun'
+import { getStoredChatModelSelection } from './chatModelOptions'
 import { useLocaleStore } from '../../i18n'
 import s from './executionTimeline.module.css'
 
@@ -31,6 +32,7 @@ export function ThinkingStep({ text, active = false }: { text: string; active?: 
 
 const toolNamesEn: Record<string, string> = {
   search_notes: 'Notes', search_materials: 'Materials', read_material: 'Material text',
+  list_material_images: 'Material images', inspect_material_image: 'Inspect image',
   search_wrong_questions: 'Mistakes', search_memories: 'Memories',
   search_concepts: 'Concepts', search_learner_state: 'Mastery',
   get_profile: 'Learning profile', get_today_tasks: 'Today tasks',
@@ -48,6 +50,7 @@ const stops: Record<string, [string, string]> = {
   max_rounds: ['已到工具步数上限，使用已有结果回答', 'Tool step limit reached; answering from available results'],
   context_full: ['上下文容量不足，使用已有结果回答', 'Context is full; answering from available results'],
   time_budget: ['工具执行时间上限，使用已有结果回答', 'Tool time limit reached; answering from available results'],
+  tool_failure_loop: ['工具连续异常已中止重试，使用已有结果回答', 'Stopped retrying failing tool; answering from available results'],
 }
 
 function stepOutcome(step: ToolProcessEntry, en: boolean) {
@@ -167,7 +170,9 @@ export function TurnProcess({
       await continueExecutionFromCheckpoint(runId, conversationId,
         text => setResumeText(prev => prev + text),
         () => { completed = true; setResumed(true); void onResumed?.() },
-        message => setRecoverError(message))
+        message => setRecoverError(message),
+        undefined,
+        getStoredChatModelSelection())
       if (!completed) setRecoverError(en ? 'The continuation was interrupted. Check saved history.' : '恢复过程未完成，请检查已保存记录。')
     } catch {
       setRecoverError(en ? 'Continuation failed; no write tools were replayed.' : '恢复请求失败，未重放任何写入工具。')

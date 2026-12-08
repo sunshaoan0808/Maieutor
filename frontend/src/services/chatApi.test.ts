@@ -140,12 +140,14 @@ it('serializes web_search_enabled for undefined, false, and true values', async 
     webSearchEnabled: true,
     webSearchMode: 'auto',
     webSearchProviderName: 'exa',
+    reasoningEffort: 'high',
     callbacks: { onChunk: vi.fn(), onDone: vi.fn(), onError: vi.fn() },
   })
   const enabledPayload = JSON.parse(fetchMock.mock.calls[2][1].body)
   expect(enabledPayload.web_search_enabled).toBe(true)
   expect(enabledPayload.web_search_mode).toBe('auto')
   expect(enabledPayload.web_search_provider_name).toBe('exa')
+  expect(enabledPayload.reasoning_effort).toBe('high')
 })
 
 it('resumes from checkpoint via named params without triggering onTurnId', async () => {
@@ -219,4 +221,22 @@ it('warns on unparseable non-empty SSE JSON frames without dropping valid frames
   } finally {
     warn.mockRestore()
   }
+})
+
+it('emits structured provider/model metadata through onErrorDetail without breaking single-arg onError', async () => {
+  const onError = vi.fn(), onErrorDetail = vi.fn()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+    'data: {"error":"AI 回复失败","code":"model_not_found","upstream_status":404,"provider_name":"xyleisure","model":"gemini-4-neon-xhigh"}\n\n',
+  )))
+  await sendMessageStream({
+    message: 'hello',
+    callbacks: { onChunk: vi.fn(), onDone: vi.fn(), onError, onErrorDetail },
+  })
+  expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('当前模型不可用'))
+  expect(onErrorDetail).toHaveBeenCalledExactlyOnceWith({
+    code: 'model_not_found',
+    upstreamStatus: 404,
+    providerName: 'xyleisure',
+    model: 'gemini-4-neon-xhigh',
+  })
 })

@@ -68,14 +68,14 @@ export function MaterialBulkTools({
             <ListChecks size={15} /> 已选 {selectedIds.length} 份
           </span>
           {visibleIds.length > 0 && (
-            <button type="button" className={s.bulkLink} onClick={onSelectVisible}>
+            <Button size="sm" variant="ghost" onClick={onSelectVisible}>
               全选当前列表 ({visibleIds.length})
-            </button>
+            </Button>
           )}
           {selectedIds.length > 0 && (
-            <button type="button" className={s.bulkLink} onClick={onClear}>
+            <Button size="sm" variant="ghost" onClick={onClear}>
               清空
-            </button>
+            </Button>
           )}
         </div>
         <div className={s.bulkRow}>

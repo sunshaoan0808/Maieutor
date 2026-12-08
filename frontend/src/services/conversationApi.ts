@@ -166,6 +166,17 @@ export async function forkConversation(
   })
 }
 
+export async function truncateConversation(
+  id: number,
+  keepCount: number,
+): Promise<{ id: number; kept_count: number; deleted_count: number }> {
+  return await apiFetch<{ id: number; kept_count: number; deleted_count: number }>(`${CONV_BASE}/${id}/truncate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keep_count: Math.max(0, Math.floor(keepCount)) }),
+  })
+}
+
 export async function deleteConversation(id: number): Promise<boolean> {
   await apiFetch(`${CONV_BASE}/${id}`, { method: 'DELETE' })
   return true

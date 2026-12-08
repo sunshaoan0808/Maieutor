@@ -146,4 +146,19 @@ describe('Prose rendering fixes', () => {
     act(() => root.unmount())
     host.remove()
   })
+
+  it('normalizes bare bracketed local material image paths into real img tags', () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    act(() => {
+      root.render(<Prose>{'见下图：\n\n[/api/materials/96/assets/images/02/fig2-4.png]'}</Prose>)
+    })
+    const img = host.querySelector('img')
+    expect(img).not.toBeNull()
+    expect(img?.getAttribute('src')).toBe('/api/materials/96/assets/images/02/fig2-4.png')
+    act(() => root.unmount())
+    host.remove()
+  })
 })

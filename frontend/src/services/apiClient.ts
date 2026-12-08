@@ -146,6 +146,8 @@ export interface ApiFetchOptions extends RequestInit {
   quiet?: boolean
   /** This endpoint may use structured model errors as well as application errors. */
   providerErrors?: boolean
+  /** Abort the request if it does not finish within this duration (ms). */
+  timeoutMs?: number
 }
 
 export function isProviderUnauthorized(detail: unknown): boolean {
@@ -161,15 +163,27 @@ export async function apiFetch<T = any>(
   session: ApiSessionScope = captureApiSession(),
 ): Promise<T> {
   session.assertActive()
-  const { authRedirect = true, quiet = false, providerErrors = false, ...fetchOptions } = options
+  const { authRedirect = true, quiet = false, providerErrors = false, timeoutMs, ...fetchOptions } = options
   const headers = new Headers(fetchOptions.headers || {})
   headers.set('Accept-Language', localeTag())
   headers.set('X-Mnemox-Locale', localeTag())
   headers.set('X-Mnemox-Time-Zone', Intl.DateTimeFormat().resolvedOptions().timeZone)
   if (session.userId !== null) headers.set('X-Mnemox-User-Id', String(session.userId))
-  const signal = fetchOptions.signal
-    ? AbortSignal.any([session.signal, fetchOptions.signal])
-    : session.signal
+
+  let timedOut = false
+  let timeoutId: ReturnType<typeof setTimeout> | null = null
+  const timeoutController = timeoutMs && timeoutMs > 0 ? new AbortController() : null
+  if (timeoutController && timeoutMs) {
+    timeoutId = setTimeout(() => {
+      timedOut = true
+      timeoutController.abort()
+    }, timeoutMs)
+  }
+
+  const signals: AbortSignal[] = [session.signal]
+  if (fetchOptions.signal) signals.push(fetchOptions.signal)
+  if (timeoutController) signals.push(timeoutController.signal)
+  const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
 
   // Set Content-Type for non-FormData requests
   if (fetchOptions.body && !(fetchOptions.body instanceof FormData) && !headers.has('Content-Type')) {
@@ -183,6 +197,9 @@ export async function apiFetch<T = any>(
     res = await fetch(url, { ...fetchOptions, signal, headers, redirect: 'follow', credentials: 'same-origin' })
     session.assertActive()
   } catch (err) {
+    if (timedOut) {
+      throw new ApiRequestError('请求超时，请稍后重试', { code: 'TIMEOUT' })
+    }
     // TypeError from fetch usually means network failure
     if (err instanceof TypeError) {
       _networkOnline = false
@@ -197,6 +214,8 @@ export async function apiFetch<T = any>(
       })
     }
     throw err
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId)
   }
 
   // Successful fetch means network is reachable

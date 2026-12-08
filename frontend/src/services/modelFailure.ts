@@ -28,7 +28,7 @@ function classifyText(source: string, upstreamStatus?: number | null, code?: unk
   if (/network|connect(?:ion)?[_ -]?(?:error|failed|refused)|无法连接到 ai|连不上服务器|网络错误|dns/.test(source)) {
     return systemError('无法连接到模型服务', '检查网络和模型设置中的服务地址，然后重新尝试。')
   }
-  if (upstreamStatus === 404 || /model_not_found|model not found|模型不存在|没有返回内容|返回空响应|选择模型/.test(source)) {
+  if (upstreamStatus === 404 || /model_not_found|model_not_available|model_not_supported|empty_response|model not found|模型不存在|没有返回内容|没有返回回复内容|返回空响应|选择模型/.test(source)) {
     return systemError('当前模型不可用', '在模型设置中选择供应商支持的模型并测试连接。')
   }
   if (/context[_ -]?(?:length|limit)|上下文上限/.test(source)) {
