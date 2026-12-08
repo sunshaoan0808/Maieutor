@@ -23,12 +23,13 @@ export function Spinner({ size = 16, className }: { size?: number; className?: s
 }
 
 /* ---------- Button ---------- */
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'soft' | 'evidence' | 'danger' | 'dangerSolid'
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'soft' | 'evidence' | 'danger' | 'dangerSolid' | 'hero' | 'editorial'
 export type ButtonSize = 'sm' | 'md' | 'lg'
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant
   size?: ButtonSize
+  accent?: 'live'
   icon?: ReactNode
   iconRight?: ReactNode
   loading?: boolean
@@ -36,7 +37,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = 'secondary', size = 'md', icon, iconRight, loading, block, className, children, type = 'button', disabled, onClick, ...rest },
+  { variant = 'secondary', size = 'md', accent, icon, iconRight, loading, block, className, children, type = 'button', disabled, onClick, ...rest },
   ref,
 ) {
   return (
@@ -60,6 +61,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       }}
     >
       <span className={s.btnLabel}>
+        {accent === 'live' && <span className={s.btnAccentDot} aria-hidden />}
         {icon}
         {children}
         {iconRight}

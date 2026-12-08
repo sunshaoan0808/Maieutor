@@ -19,7 +19,7 @@ import { qk, queryClient } from '../../app/queryClient'
 import { syncEngine } from '../../sync/SyncEngine'
 import { WriteDraftDialog } from './WriteDraftDialog'
 import { PlanProposalCard } from '../learning/PlanProposalCard'
-import { Badge, Button, Dialog, Field, IconButton, Input, Textarea, toast } from '../../ui'
+import { Badge, Button, Dialog, Field, GlassCapsule, IconButton, Input, SplitAction, Textarea, toast } from '../../ui'
 import { useLocaleStore } from '../../i18n'
 import s from './actionDraftCards.module.css'
 
@@ -716,23 +716,6 @@ export function ActionDraftCards({ drafts }: { drafts: ChatActionDraft[] }) {
 
   return (
     <div className={s.stack} aria-label={en ? 'Write drafts' : '写入草案'}>
-      {resolved.length > 1 && pending.length > 1 && (
-        <div className={s.batchBar}>
-          <span className={s.batchHint}>
-            {en ? `${pending.length} drafts awaiting confirmation` : `共 ${pending.length} 项待确认草案`}
-          </span>
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<Check />}
-            loading={anyPendingBusy}
-            disabled={anyPendingBusy}
-            onClick={() => void confirmAll()}
-          >
-            {en ? `Confirm all (${pending.length})` : `全部确认（${pending.length} 项）`}
-          </Button>
-        </div>
-      )}
       {resolved.map(draft => draft.intent === 'propose_study_plan' ? (
         <PlanProposalCard key={draft.id} draft={draft} />
       ) : (
@@ -763,37 +746,60 @@ export function ActionDraftCards({ drafts }: { drafts: ChatActionDraft[] }) {
 
           {draft.status === 'pending' && (
             <div className={s.actions}>
-              <Button
+              <SplitAction
+                tone="ink"
                 size="sm"
-                variant="primary"
                 icon={<Check />}
+                label={en ? 'Confirm & save' : '确认写入'}
                 loading={busyIds.has(draft.id)}
                 disabled={busyIds.has(draft.id)}
                 onClick={() => void perform(draft, 'confirm')}
-              >
-                {en ? 'Confirm & save' : '确认写入'}
-              </Button>
+                secondary={{
+                  icon: <Pencil />,
+                  ariaLabel: en ? 'Edit before saving' : '编辑后写入',
+                  title: en ? 'Edit before saving' : '编辑后写入',
+                  disabled: busyIds.has(draft.id),
+                  onClick: () => openEdit(draft),
+                }}
+              />
               <Button
                 size="sm"
-                variant="secondary"
-                icon={<Pencil />}
-                disabled={busyIds.has(draft.id)}
-                onClick={() => openEdit(draft)}
-              >
-                {en ? 'Edit' : '编辑'}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
+                variant="editorial"
+                className={s.dismissBtn}
                 disabled={busyIds.has(draft.id)}
                 onClick={() => void perform(draft, 'dismiss')}
               >
-                {en ? 'Dismiss' : '不要'}
+                {en ? 'Dismiss' : '略过'}
               </Button>
             </div>
           )}
         </article>
       ))}
+      {resolved.length > 1 && pending.length > 1 && (
+        <div className={s.batchDock}>
+          <GlassCapsule
+            className={s.batchBar}
+            magnetic={false}
+            role="region"
+            aria-label={en ? 'Batch confirm drafts' : '批量确认草案'}
+          >
+            <span className={s.batchHint}>
+              {en ? `${pending.length} drafts awaiting confirmation` : `共 ${pending.length} 项待确认草案`}
+            </span>
+            <Button
+              size="sm"
+              variant="primary"
+              className={s.batchConfirmBtn}
+              icon={<Check />}
+              loading={anyPendingBusy}
+              disabled={anyPendingBusy}
+              onClick={() => void confirmAll()}
+            >
+              {en ? `Confirm all (${pending.length})` : `全部确认（${pending.length} 项）`}
+            </Button>
+          </GlassCapsule>
+        </div>
+      )}
       {editing && EXISTING_EDITOR.has(editing.intent) && (
         <WriteDraftDialog
           draft={{

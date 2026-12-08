@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { MaterialItem } from '../../services/materialApi'
+import { useShell } from '../../app/shell/shellStore'
 
 const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>() }))
 vi.mock('./useMaterials', () => ({
@@ -188,4 +189,140 @@ it('streamlines visible material actions to core learning and close-read buttons
   expect(labels).not.toContain('问教练')
   expect(labels).not.toContain('排学习计划')
   expect(labels).not.toContain('出题考我')
+  expect(host.querySelector('button[aria-label="更多学习方式"]')).toBeTruthy()
+})
+
+it('uses a segmented control for PDF reading mode toggle', async () => {
+  await show(material(13, 'pdf', '可读文本'))
+
+  const group = host.querySelector('[aria-label="PDF 阅读模式"]')
+  expect(group).toBeTruthy()
+  const buttons = [...group!.querySelectorAll('button')].map(el => el.textContent?.trim())
+  expect(buttons).toEqual(['原件 PDF', '提取文本'])
+
+  await act(async () => click('原件 PDF'))
+  expect(host.querySelector('[data-testid="pdf"]')?.textContent).toBe('13')
+})
+
+it('hides the routine ready status banner in favor of a quiet kicker dot, while showing ActionStrip for indexing and failed states', async () => {
+  const readyItem: MaterialItem = {
+    ...material(14, 'md', '# 标题\n\n正文内容'),
+    retrieval_projection: {
+      source_type: 'material',
+      source_id: 14,
+      backend: 'chroma',
+      status: 'ready',
+      operation: 'ingest',
+      source_version: 1,
+      indexed_version: 1,
+      chunk_count: 8,
+      vector_chunk_count: 8,
+      attempt_count: 1,
+    },
+  }
+  await show(readyItem, '/materials', { semanticAvailable: true })
+
+  expect(host.querySelector('[role="status"]')).toBeNull()
+  expect(host.textContent).not.toContain('8 个片段可按意思检索')
+  const quietDot = host.querySelector('[aria-label*="已建立语义索引"]')
+  expect(quietDot).toBeTruthy()
+
+  const indexingItem: MaterialItem = {
+    ...readyItem,
+    id: 15,
+    retrieval_projection: {
+      source_type: 'material',
+      source_id: 15,
+      backend: 'chroma',
+      status: 'indexing',
+      operation: 'ingest',
+      source_version: 1,
+      indexed_version: null,
+      chunk_count: 10,
+      vector_chunk_count: 4,
+      attempt_count: 1,
+    },
+  }
+  await show(indexingItem, '/materials', { semanticAvailable: true })
+
+  expect(host.querySelector('[role="status"]')).toBeTruthy()
+  expect(host.textContent).toContain('正在建立索引 40%')
+  expect(host.querySelector('[role="progressbar"][aria-label="语义索引进度"]')?.getAttribute('aria-valuenow')).toBe('40')
+
+  const failedItem: MaterialItem = {
+    ...readyItem,
+    id: 16,
+    retrieval_projection: {
+      source_type: 'material',
+      source_id: 16,
+      backend: 'chroma',
+      status: 'failed',
+      operation: 'ingest',
+      source_version: 1,
+      indexed_version: null,
+      chunk_count: 10,
+      vector_chunk_count: 0,
+      attempt_count: 2,
+      last_error: '向量服务超时',
+    },
+  }
+  await show(failedItem, '/materials', { semanticAvailable: true })
+
+  expect(host.querySelector('[role="status"]')).toBeTruthy()
+  expect(host.textContent).toContain('索引失败')
+  expect(host.textContent).toContain('向量服务超时')
+  expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '重试')).toBe(true)
+})
+
+it('supports inline click-to-rename on editable Markdown documents and preserves folder and .md suffix', async () => {
+  const onSave = vi.fn().mockImplementation(async (item: MaterialItem, patch: { title?: string }) => ({
+    ...item,
+    title: patch.title ?? item.title,
+  }))
+  const item: MaterialItem = {
+    ...material(17, 'md', '# 原始笔记\n\n正文内容'),
+    title: 'Projects / 原始笔记.md',
+  }
+  await show(item, '/materials', { onSave })
+
+  const renameTrigger = host.querySelector('button[aria-label="文档标题"]') as HTMLButtonElement | null
+  expect(renameTrigger).toBeTruthy()
+  expect(renameTrigger?.textContent?.trim()).toBe('原始笔记')
+
+  await act(async () => {
+    renameTrigger!.click()
+  })
+
+  const input = host.querySelector('input[aria-label="文档标题"]') as HTMLInputElement | null
+  expect(input).toBeTruthy()
+
+  await act(async () => {
+    const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setVal.call(input, '重命名后的笔记')
+    input!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await new Promise(r => setTimeout(r, 0))
+  })
+
+  expect(onSave).toHaveBeenCalledTimes(1)
+  expect(onSave).toHaveBeenCalledWith(item, { title: 'Projects / 重命名后的笔记.md' })
+})
+
+it('shows a quiet saved pill in edit mode until the draft becomes dirty and registers right-rail obstruction for TOC', async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  const item = material(18, 'md', '## 第一节\n\n内容一\n\n## 第二节\n\n内容二')
+  await show(item, '/materials', { onSave })
+
+  expect(useShell.getState().rightRailCount).toBe(1)
+
+  await act(async () => {
+    click('编辑')
+    await new Promise(r => setTimeout(r, 0))
+  })
+
+  expect(useShell.getState().rightRailCount).toBe(0)
+  expect(host.textContent).toContain('已保存')
+  expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '保存')).toBe(false)
 })

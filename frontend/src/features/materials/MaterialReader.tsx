@@ -1,7 +1,8 @@
 import { tr, trf } from '../../i18n'
-import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
+import { useRightRailObstruction } from '../../app/shell/shellStore'
 import { getCurrentStudySession } from '../../services/studySessionApi'
 import { createSideThread } from '../../services/sideThreadsApi'
 import { createNote } from '../../services/noteApi'
@@ -30,7 +31,24 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react'
-import { Button, Checkbox, Confirm, Dialog, Empty, IconButton, MasteryPips, Menu, Notice, Segmented, Skeleton, toast } from '../../ui'
+import {
+  ActionStrip,
+  Button,
+  Checkbox,
+  Confirm,
+  Dialog,
+  Empty,
+  IconButton,
+  InlineEditableTitle,
+  MasteryPips,
+  Menu,
+  Notice,
+  Segmented,
+  Skeleton,
+  SplitAction,
+  Tooltip,
+  toast,
+} from '../../ui'
 import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
@@ -293,6 +311,20 @@ export const MaterialReader = memo(function MaterialReader({
     semanticAvailable,
   )
   const outline = useMemo(() => (isMarkdown ? outlineOf(content) : []), [content, isMarkdown])
+  useRightRailObstruction(!editing && outline.length >= 2)
+  const showReadinessStrip =
+    ready.key === 'indexing'
+    || ready.canRetry
+    || ready.tone === 'danger'
+    || ready.tone === 'warning'
+  const readinessStripRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    if (ready.key !== 'indexing') return
+    const bar = readinessStripRef.current?.querySelector('[role="progressbar"]')
+    if (bar && !bar.getAttribute('aria-label')) {
+      bar.setAttribute('aria-label', '语义索引进度')
+    }
+  }, [ready.key, ready.progress?.percent])
   const shown = content.length > limit ? content.slice(0, limit) : content
   // No extraction is not a failure to read the original (e.g. scanned PDFs).
   // Scope explicit choices to their source so a new material never inherits them.
@@ -368,8 +400,8 @@ export const MaterialReader = memo(function MaterialReader({
     setSaving(true)
     try {
       const saved = await onSave(material, payload)
-      lastSyncedRawRef.current = saved.content ?? draftContent
-      lastSyncedTitleRef.current = displayTitle(parseMaterialPath(saved.title).name)
+      lastSyncedRawRef.current = saved?.content ?? draftContent
+      lastSyncedTitleRef.current = displayTitle(parseMaterialPath(saved?.title ?? fullTitle).name)
       toast.success('已保存')
       return true
     } catch (error) {
@@ -379,6 +411,33 @@ export const MaterialReader = memo(function MaterialReader({
       setSaving(false)
     }
   }, [draftContent, draftTitle, material, onSave, parsedPath.folder, parsedPath.name, raw, saving])
+
+  const handleInlineTitleCommit = useCallback(
+    async (next: string) => {
+      if (!onSave) return
+      const trimmed = next.trim()
+      if (!trimmed) {
+        toast.error('标题不能为空')
+        return
+      }
+      const nextLeaf =
+        parsedPath.name.toLowerCase().endsWith('.md') && !trimmed.toLowerCase().endsWith('.md')
+          ? `${trimmed}.md`
+          : trimmed
+      const fullTitle = buildMaterialTitle(parsedPath.folder, nextLeaf)
+      if (fullTitle === material.title) return
+      try {
+        const saved = await onSave(material, { title: fullTitle })
+        const savedLeaf = displayTitle(parseMaterialPath(saved?.title ?? fullTitle).name)
+        lastSyncedTitleRef.current = savedLeaf
+        setDraftTitle(savedLeaf)
+        toast.success('已保存')
+      } catch (error) {
+        toast.error(getApiErrorMessage(error, '保存失败，请稍后重试'))
+      }
+    },
+    [material, onSave, parsedPath.folder, parsedPath.name],
+  )
 
   useEffect(() => {
     if (!editing) return
@@ -555,32 +614,11 @@ export const MaterialReader = memo(function MaterialReader({
     }
   }
 
+  const hasInlineProjects = myProjects.length > 0 || projects.length > 0
   const menu = [
-    ...(kind !== 'image'
-      ? [
-          {
-            key: 'ask-coach',
-            label: '问教练',
-            icon: <MessageSquareText />,
-            onSelect: () => ask('请先帮我梳理这份资料的主线：它在解决什么问题、核心概念有哪些、我应该按什么顺序读？'),
-          },
-          {
-            key: 'quiz',
-            label: '出题考我',
-            icon: <BookOpenText />,
-            disabled: chapters.isLoading,
-            onSelect: quiz,
-          },
-          {
-            key: 'plan',
-            label: '排学习计划',
-            icon: <CalendarDays />,
-            onSelect: discussPlan,
-          },
-          { key: 'sep-learn', type: 'separator' as const },
-        ]
+    ...(!hasInlineProjects
+      ? [{ key: 'projects', label: '归入项目…', icon: <FolderKanban />, onSelect: () => setProjectsOpen(true) }]
       : []),
-    { key: 'projects', label: '归入项目…', icon: <FolderKanban />, onSelect: () => setProjectsOpen(true) },
     { key: 'note', label: '写一篇读书笔记', icon: <NotebookPen />, onSelect: () => navigate('/notes?new=1') },
     ...(ready.canRetry
       ? [
@@ -625,25 +663,33 @@ export const MaterialReader = memo(function MaterialReader({
             ]}
           />
         )}
-        {isEditableDoc && editing && dirty && (
-          <IconButton label="放弃未保存的修改" size="sm" onClick={discardDraft}>
-            <Undo2 />
-          </IconButton>
-        )}
         {isEditableDoc && editing && (
-          <Button size="sm" variant="primary" icon={<Save />} loading={saving} disabled={!dirty} onClick={() => void saveDoc()}>
-            保存
-          </Button>
+          dirty || saving ? (
+            <>
+              {dirty && !saving && (
+                <IconButton label="放弃未保存的修改" size="sm" onClick={discardDraft}>
+                  <Undo2 />
+                </IconButton>
+              )}
+              <Button size="sm" variant="primary" icon={<Save />} loading={saving} onClick={() => void saveDoc()}>
+                保存
+              </Button>
+            </>
+          ) : (
+            <span className={s.savedPill}>已保存</span>
+          )
         )}
         {kind === 'pdf' && (
-          <Button
+          <Segmented
             size="sm"
-            variant="ghost"
-            icon={<FileText />}
-            onClick={() => setPdfViewMode(pdfViewMode === 'pdf' ? 'text' : 'pdf')}
-          >
-            {pdfViewMode === 'pdf' ? '提取文本' : '原件 PDF'}
-          </Button>
+            ariaLabel="PDF 阅读模式"
+            value={pdfViewMode}
+            onChange={setPdfViewMode}
+            options={[
+              { value: 'pdf', label: '原件 PDF' },
+              { value: 'text', label: '提取文本' },
+            ]}
+          />
         )}
         <Menu
           items={menu}
@@ -655,10 +701,10 @@ export const MaterialReader = memo(function MaterialReader({
         />
       </div>
 
-      {validLinkedTask && <StudyBar key={linkedTaskId} taskId={linkedTaskId}
-        materialId={material.id} chapterId={validLinkedChapter ? linkedChapterId : null} />}
-
       <div className={s.readerScroll} ref={scrollRef}>
+        {validLinkedTask && <StudyBar key={linkedTaskId} taskId={linkedTaskId}
+          materialId={material.id} chapterId={validLinkedChapter ? linkedChapterId : null} />}
+
         <div className={s.readerBody} data-no-outline={(editing || outline.length < 2) || undefined}>
           <article ref={articleRef}>
             <header className={s.head} key={material.id}>
@@ -667,11 +713,27 @@ export const MaterialReader = memo(function MaterialReader({
                   <FileText aria-hidden />
                   {KIND_META[kind].label}
                 </span>
+                {isEditableDoc && !editing && parsedPath.folder && (
+                  <span className={s.kickerFolder}>{parsedPath.folder}</span>
+                )}
                 <span>{shortDate(material.created_at)} 加入</span>
                 {content && (
                   <span>
                     约 {formatCount(textLength(content))} 字 · 读完约 {readingMinutes(content)} 分钟
                   </span>
+                )}
+                {!showReadinessStrip && (
+                  <Tooltip label={ready.detail ? `${ready.label} · ${ready.detail}` : ready.label}>
+                    <span
+                      className={s.kickerStatus}
+                      data-tone={ready.tone}
+                      tabIndex={0}
+                      aria-label={`${ready.label}${ready.detail ? ` · ${ready.detail}` : ''}`}
+                    >
+                      <i className={s.kickerStatusDot} aria-hidden />
+                      <span className="mx-visually-hidden">{ready.label}</span>
+                    </span>
+                  </Tooltip>
                 )}
               </div>
               {editing ? (
@@ -682,66 +744,62 @@ export const MaterialReader = memo(function MaterialReader({
                   placeholder="文档标题"
                   aria-label="文档标题"
                 />
+              ) : isEditableDoc ? (
+                <div role="heading" aria-level={1} className={s.titleEditable} title={title}>
+                  <InlineEditableTitle
+                    value={leafTitle}
+                    ariaLabel="文档标题"
+                    placeholder="文档标题"
+                    className={s.titleEditableControl}
+                    onCommit={handleInlineTitleCommit}
+                  />
+                </div>
               ) : (
                 <h1 className={s.title} title={title}>{title}</h1>
               )}
 
-              <div className={s.status} data-tone={ready.tone} role="status">
-                <StatusIcon tone={ready.tone} />
-                <div className={s.statusMain}>
-                  <span className={s.statusText}>
-                    <strong>{ready.label}</strong>
-                    {ready.detail}
-                  </span>
-                  {ready.key === 'indexing' && (
-                    <div
-                      className={s.indexProgressTrack}
-                      role="progressbar"
-                      aria-label="语义索引进度"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={ready.progress?.percent ?? undefined}
-                    >
-                      <div
-                        className={
-                          ready.progress?.percent != null
-                            ? s.indexProgressFill
-                            : `${s.indexProgressFill} ${s.indexProgressIndeterminate}`
-                        }
-                        style={
-                          ready.progress?.percent != null
-                            ? { width: `${ready.progress.percent}%` }
-                            : undefined
-                        }
-                      />
-                    </div>
-                  )}
+              {showReadinessStrip && (
+                <div ref={readinessStripRef} className={s.readinessStrip}>
+                  <ActionStrip
+                    tone={ready.tone === 'danger' ? 'danger' : ready.key === 'indexing' ? 'evidence' : 'live'}
+                    icon={<StatusIcon tone={ready.tone} />}
+                    title={ready.label}
+                    detail={ready.detail}
+                    progress={
+                      ready.key === 'indexing'
+                        ? { percent: ready.progress?.percent ?? null, label: '语义索引进度' }
+                        : undefined
+                    }
+                    action={
+                      ready.canRetry ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<RefreshCw />}
+                          loading={retrying}
+                          onClick={async () => {
+                            setRetrying(true)
+                            try {
+                              await onRetryIndex(material)
+                            } finally {
+                              setRetrying(false)
+                            }
+                          }}
+                        >
+                          重试
+                        </Button>
+                      ) : undefined
+                    }
+                  />
                 </div>
-                {ready.canRetry && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={<RefreshCw />}
-                    loading={retrying}
-                    onClick={async () => {
-                      setRetrying(true)
-                      try {
-                        await onRetryIndex(material)
-                      } finally {
-                        setRetrying(false)
-                      }
-                    }}
-                  >
-                    重试
-                  </Button>
-                )}
-              </div>
+              )}
 
               {!editing && (
                 <div className={s.actions}>
                   {kind === 'image' ? (
                     <Button
-                      variant="primary"
+                      variant="hero"
+                      accent="live"
                       icon={<MessageSquareText />}
                       onClick={() => ask(`请查看图片《${title}》，先讲清整体结构，再按模块拆开详细解释这张图里的关键信息。`)}
                     >
@@ -749,9 +807,27 @@ export const MaterialReader = memo(function MaterialReader({
                     </Button>
                   ) : (
                     <>
-                      <Button variant="primary" icon={<GraduationCap />} loading={learning} onClick={() => void learn()}>
-                        {alreadyPlanned ? '继续学习' : savedProposalId ? '查看学习方案' : '开始学这份资料'}
-                      </Button>
+                      <SplitAction
+                        tone="ink"
+                        accent="live"
+                        icon={<GraduationCap />}
+                        loading={learning}
+                        label={alreadyPlanned ? '继续学习' : savedProposalId ? '查看学习方案' : '开始学这份资料'}
+                        onClick={() => void learn()}
+                        menu={{
+                          ariaLabel: '更多学习方式',
+                          items: [
+                            { key: 'quiz', label: '出题考我', icon: <BookOpenText />, disabled: chapters.isLoading, onSelect: quiz },
+                            { key: 'plan', label: '排学习计划', icon: <CalendarDays />, onSelect: discussPlan },
+                            {
+                              key: 'ask-coach',
+                              label: '问教练',
+                              icon: <MessageSquareText />,
+                              onSelect: () => ask('请先帮我梳理这份资料的主线：它在解决什么问题、核心概念有哪些、我应该按什么顺序读？'),
+                            },
+                          ],
+                        }}
+                      />
                       <Button
                         variant="secondary"
                         icon={<BookOpenText />}
@@ -764,7 +840,7 @@ export const MaterialReader = memo(function MaterialReader({
                 </div>
               )}
 
-              {(myProjects.length > 0 || projects.length > 0) && (
+              {hasInlineProjects && (
                 <div className={s.projects}>
                   <span>项目</span>
                   {myProjects.length === 0 ? (
@@ -943,9 +1019,9 @@ export const MaterialReader = memo(function MaterialReader({
 })
 
 function StatusIcon({ tone }: { tone: string }) {
-  if (tone === 'success') return <CircleCheck className={s.statusIcon} aria-hidden />
-  if (tone === 'danger' || tone === 'warning') return <CircleAlert className={s.statusIcon} aria-hidden />
-  return <Info className={s.statusIcon} aria-hidden />
+  if (tone === 'success') return <CircleCheck aria-hidden />
+  if (tone === 'danger' || tone === 'warning') return <CircleAlert aria-hidden />
+  return <Info aria-hidden />
 }
 
 /* ============================================================================

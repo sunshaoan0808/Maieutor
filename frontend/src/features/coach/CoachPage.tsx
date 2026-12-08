@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BookOpen, BookOpenCheck, Brain, Compass, Lightbulb, MessagesSquare, X } from 'lucide-react'
+import { BookOpen, Brain, Compass, Lightbulb, MessagesSquare, X } from 'lucide-react'
 import { BrandMark, Button, Dialog, Field, Input, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
 import { listProjects, type ChatProject } from '../../services/conversationApi'
@@ -13,9 +13,9 @@ import { getLearningFocus, type LearningFocusHook } from '../../services/coachAp
 import { createNote, suggestNoteMetadata } from '../../services/noteApi'
 import { mergeQuoteMetadata, type QuoteDraft } from './quoteMetadata'
 import { formatMonthDay, localDay } from '../../lib/dates'
-import { getLocale, tr, trf } from '../../i18n'
+import { tr, trf } from '../../i18n'
 import { getCurrentStudySession } from '../../services/studySessionApi'
-import { usePageChrome } from '../../app/shell/shellStore'
+import { usePageChrome, useRightRailObstruction } from '../../app/shell/shellStore'
 import { useAuthStore } from '../../stores/authStore'
 import { CoachPersonaGreeting, CoachPersonaName } from './CoachPersona'
 import { CoachBreakNotice } from './CoachBreakNotice'
@@ -82,6 +82,7 @@ export function CoachPage() {
   })
   const heroRef = useRef<HTMLDivElement | null>(null)
   const [readerOpen, setReaderOpen] = useState(false)
+  useRightRailObstruction(readerOpen)
   const [readerMaterialId, setReaderMaterialId] = useState<number | null>(null)
   const [readerPageTarget, setReaderPageTarget] = useState<{ page: number; key: number } | null>(null)
   const [readerWidthPct, setReaderWidthPct] = useState(() => {
@@ -387,18 +388,19 @@ export function CoachPage() {
     bare: true,
     titleActions: (
       <>
-      <CoachPersonaName />
-      <button
-        type="button"
-        className={s.readerToggleBtn}
-        data-active={readerOpen || undefined}
-        aria-pressed={readerOpen}
-        aria-label={readerOpen ? '关闭精读原文' : '打开精读原文'}
-        onClick={() => (readerOpen ? setReaderOpen(false) : openReaderWithMaterial())}
-      >
-        <BookOpen size={14} aria-hidden />
-        <span>{readerOpen ? tr('收起原文') : tr('对照原文')}</span>
-      </button>
+        <CoachPersonaName />
+        <CoachRoadmapMiniCard userId={user?.id} />
+        <button
+          type="button"
+          className={s.readerToggleBtn}
+          data-active={readerOpen || undefined}
+          aria-pressed={readerOpen}
+          aria-label={readerOpen ? '关闭精读原文' : '打开精读原文'}
+          onClick={() => (readerOpen ? setReaderOpen(false) : openReaderWithMaterial())}
+        >
+          <BookOpen size={14} aria-hidden />
+          <span>{readerOpen ? tr('收起原文') : tr('对照原文')}</span>
+        </button>
       </>
     ),
   })
@@ -544,6 +546,7 @@ export function CoachPage() {
     onRemoveQuote: (id: string) => setReplyQuotes(prev => prev.filter(item => item.id !== id)),
     onClearQuotes: () => setReplyQuotes([]),
     context: context ? { label: context, onRemove: () => setContext(null) } : null,
+    showFooterHint: empty,
     onDraftChange: setDraftHasText,
     onImportRoadmap: (text: string) => navigate('/roadmap', { state: { roadmapOutline: text } }),
     onSubmit: async (v: ComposerSubmit) => {
@@ -581,7 +584,6 @@ export function CoachPage() {
       <CoachDependencyNotice userId={user?.id} />
 
       <section className={s.thread} data-empty={empty || undefined} aria-label="对话">
-        <CoachRoadmapMiniCard userId={user?.id} />
         <div
           ref={scrollRef}
           className={s.scroller}
@@ -747,23 +749,30 @@ export function CoachPage() {
         </div>
 
         {sessionId && !detached && (
-          <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 8,
-            padding: '7px 15px', fontSize: 12, borderTop: '1px solid var(--mx-border)' }}>
-            <BookOpenCheck size={15} aria-hidden />
-            <span>{getLocale() === 'en-US'
-              ? `Studying: ${activeStudy.data?.task?.title ?? ''} · ${Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60)} min`
-              : `正在学：${activeStudy.data?.task?.title ?? ''} · ${Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60)} 分钟`}</span>
-            <button type="button" aria-label={getLocale() === 'en-US'
-              ? "Don't count this chat toward the session" : '这次对话不计入这段学习'}
-              title={getLocale() === 'en-US'
-                ? "Don't count this chat toward the session" : '这次对话不计入这段学习'}
-              onClick={() => {
-                if (!detachKey) return
-                if (routeId !== null) sessionStorage.setItem(detachKey, '1')
-                setDetachedKey(detachKey)
-              }} style={{ marginLeft: 'auto' }}>
-              <span aria-hidden>×</span>
-            </button>
+          <div className={s.studyCapsuleWrap}>
+            <div className={s.studyCapsule} role="status">
+              <span className={s.studyCapsuleDot} aria-hidden="true" />
+              <span className={s.studyCapsuleText}>
+                {trf('计入「{0}」· {1} 分钟', [
+                  activeStudy.data?.task?.title ?? '',
+                  Math.floor((activeStudy.data?.elapsed_seconds ?? 0) / 60),
+                ])}
+              </span>
+              <Button
+                size="sm"
+                variant="editorial"
+                className={s.studyCapsuleDetach}
+                aria-label={tr('这次对话不计入这段学习')}
+                title={tr('这次对话不计入这段学习')}
+                onClick={() => {
+                  if (!detachKey) return
+                  if (routeId !== null) sessionStorage.setItem(detachKey, '1')
+                  setDetachedKey(detachKey)
+                }}
+              >
+                {tr('暂不计入')}
+              </Button>
+            </div>
           </div>
         )}
         {routeId && chat.questionSetsAvailable && !chat.busy && !chat.writeBusy && (
@@ -819,19 +828,6 @@ export function CoachPage() {
           }
         }}
       />
-
-      {!readerOpen && (
-        <button
-          type="button"
-          className={s.readerEdgeTab}
-          aria-label={tr('打开精读原文')}
-          title={tr('打开右侧原文对照栏')}
-          onClick={() => openReaderWithMaterial()}
-        >
-          <BookOpen size={14} aria-hidden />
-          <span>{tr('原文')}</span>
-        </button>
-      )}
 
       {readerOpen && (
         <div className={s.readerPane}>

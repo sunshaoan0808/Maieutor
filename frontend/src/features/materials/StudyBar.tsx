@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { BookOpenCheck, Clock3 } from 'lucide-react'
-import { Button, Notice, toast } from '../../ui'
+import { Pause } from 'lucide-react'
+import { Button, GlassCapsule, Notice, toast } from '../../ui'
 import { qk } from '../../app/queryClient'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
 import { adoptServerTask } from '../../sync/adoptServerTask'
@@ -165,35 +165,76 @@ export function StudyBar({ taskId, materialId, chapterId }: {
   return (
     <>
       <section className={s.studyBar} aria-label={en ? 'Learning session' : '学习时段'}>
-        <div className={s.studyBarInfo}>
-          <BookOpenCheck size={17} aria-hidden />
-          <span>{en ? 'Studying' : '正在学'}：{task?.title ?? `#${taskId}`}</span>
-          <strong aria-label={en ? 'Elapsed time' : '已学习时间'}><Clock3 size={14} aria-hidden />{mm}:{ss}</strong>
-        </div>
-        <div className={s.studyBarActions}>
-          {!canAct && paused ? (
-            <Button size="sm" variant="secondary" onClick={() => void start()} loading={busy}>
-              {en ? 'Resume' : '继续学习'}
-            </Button>
-          ) : (
-            <>
-              <Button size="sm" variant="primary" disabled={!canAct} loading={busy} onClick={explain}>
-                {en ? 'Done — let me explain' : '学完了，讲给我听'}
+        <GlassCapsule className={s.studyCapsule}>
+          <div className={s.studyBarInfo}>
+            <span
+              className={s.studyLiveDot}
+              data-paused={paused || !canAct || undefined}
+              aria-hidden
+            />
+            <span className={s.studyTaskTitle} title={task?.title ?? `#${taskId}`}>
+              {task?.title ?? `#${taskId}`}
+            </span>
+            <strong className={s.studyTimer} aria-label={en ? 'Elapsed time' : '已学习时间'}>
+              {mm}:{ss}
+            </strong>
+          </div>
+          <span className={s.studyDivider} aria-hidden />
+          <div className={s.studyBarActions}>
+            {!canAct && paused ? (
+              <Button
+                size="sm"
+                variant="primary"
+                className={s.studyPrimaryPill}
+                onClick={() => void start()}
+                loading={busy}
+              >
+                {en ? 'Resume' : '继续学习'}
               </Button>
-              <Button size="sm" variant="secondary" onClick={quiz} disabled={!canAct}>
-                {en ? 'Quiz me (3 questions)' : '出 3 道题考我'}
-              </Button>
-              <Button size="sm" variant="ghost" disabled={!canAct} onClick={() => void pause()}>
-                {en ? 'Pause for now' : '先放一放'}
-              </Button>
-            </>
-          )}
-        </div>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className={s.studyPrimaryPill}
+                  disabled={!canAct}
+                  loading={busy}
+                  onClick={explain}
+                >
+                  {en ? 'Done — let me explain' : '学完了，讲给我听'}
+                </Button>
+                <button
+                  type="button"
+                  className={s.studyCapsuleAction}
+                  data-capsule-item=""
+                  onClick={quiz}
+                  disabled={!canAct}
+                >
+                  {en ? 'Quiz me (3 questions)' : '出 3 道题考我'}
+                </button>
+                <button
+                  type="button"
+                  className={s.studyCapsuleAction}
+                  data-capsule-item=""
+                  disabled={!canAct}
+                  onClick={() => void pause()}
+                >
+                  <Pause size={13} aria-hidden />
+                  <span>{en ? 'Pause for now' : '先放一放'}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </GlassCapsule>
       </section>
-      {error && <Notice tone="danger" title={en ? 'Session unavailable' : '学习时段不可用'}>
-        {error}
-        <Button size="sm" onClick={() => void start()}>{en ? 'Retry' : '重试'}</Button>
-      </Notice>}
+      {error && (
+        <div className={s.studyBarNotice}>
+          <Notice tone="danger" title={en ? 'Session unavailable' : '学习时段不可用'}>
+            {error}
+            <Button size="sm" onClick={() => void start()}>{en ? 'Retry' : '重试'}</Button>
+          </Notice>
+        </div>
+      )}
       {(session?.chapter_id || chapterId) && <ChapterQuizDialog open={quizOpen} onOpenChange={setQuizOpen} chapterId={(session?.chapter_id || chapterId)!} studySessionId={session?.id} />}
       <EvalDialog open={evaluating} onOpenChange={setEvaluating}
         task={evalTask} studySessionId={evalSessionId}

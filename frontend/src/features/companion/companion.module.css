@@ -16,19 +16,33 @@
   touch-action: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
-  transition: transform 220ms cubic-bezier(0.2, 1.35, 0.5, 1), filter 180ms ease;
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    opacity var(--mx-t-fast) var(--mx-ease),
+    filter 180ms ease;
 }
 .orb:hover {
   transform: translateY(-3px) scale(1.045);
+}
+.orb[data-peeking='true'] {
+  transform: translateX(62%) scale(0.88);
+  opacity: 0.72;
+}
+.orb[data-peeking='true']:hover,
+.orb[data-peeking='true']:focus-visible {
+  transform: translateX(0) scale(1);
+  opacity: 1;
 }
 .orb:focus-visible {
   outline: 2px solid var(--mx-live, var(--mx-ink));
   outline-offset: 4px;
   border-radius: 1rem;
 }
-.orb[data-dragging] {
+.orb[data-dragging],
+.orb[data-peeking='true'][data-dragging] {
   cursor: grabbing;
   transform: scale(1.06);
+  opacity: 1;
   transition: none;
 }
 
@@ -669,6 +683,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .orb {
+    transition: none;
+  }
   .elderFigure,
   .eyeBlink,
   .fireflyFloat,

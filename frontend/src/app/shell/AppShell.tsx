@@ -1,11 +1,10 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, Moon, PanelLeft, PanelRight, Sun } from 'lucide-react'
-import { Button, IconButton, Skeleton } from '../../ui'
+import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, PanelLeft, PanelRight } from 'lucide-react'
+import { IconButton, Skeleton } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
-import { tr, useLocaleStore } from '../../i18n'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { findActiveEntry, findActiveTab } from '../nav'
 import { useBackendReady } from '../useBackendReady'
@@ -105,10 +104,6 @@ function OfflinePill({ showOffline }: { showOffline: boolean }) {
 function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boolean }) {
   const chrome = useChrome()
   const { sidebarCollapsed, setSidebarCollapsed, setMobileNav, asideOpen, toggleAside, immersive, setImmersive } = useShell()
-  const dark = useThemeStore(st => st.resolvedTheme === 'dark')
-  const toggleTheme = useThemeStore(st => st.toggle)
-  const locale = useLocaleStore(st => st.locale)
-  const toggleLocale = useLocaleStore(st => st.toggleLocale)
   return (
     <div className={s.topbar}>
       <span className={s.mobileOnly}>
@@ -131,15 +126,6 @@ function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boo
         <OfflinePill showOffline={showOffline} />
         <NotificationBell ready={ready} />
         {chrome.actions && <div className={s.topbarSlot}>{chrome.actions}</div>}
-        <Button
-          size="sm"
-          variant="ghost"
-          className={`${s.localeToggle} ${s.topbarPreference}`}
-          aria-label={locale === 'zh-CN' ? tr('切换到英文') : 'Switch to Chinese'}
-          onClick={toggleLocale}
-        >
-          中 / EN
-        </Button>
         <IconButton
           label={immersive ? '退出沉浸模式' : '进入沉浸模式'}
           aria-pressed={immersive}
@@ -147,9 +133,6 @@ function ChromeTopbar({ ready, showOffline }: { ready: boolean; showOffline: boo
           onClick={() => setImmersive(!immersive)}
         >
           {immersive ? <Minimize2 /> : <Maximize2 />}
-        </IconButton>
-        <IconButton className={s.topbarPreference} label={dark ? '切换到浅色' : '切换到深色'} onClick={e => toggleTheme(e.currentTarget)}>
-          {dark ? <Sun /> : <Moon />}
         </IconButton>
         {chrome.aside && (
           <>

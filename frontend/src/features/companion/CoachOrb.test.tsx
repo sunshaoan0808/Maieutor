@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
-import { useShell } from '../../app/shell/shellStore'
+import { useRightRailObstruction, useShell } from '../../app/shell/shellStore'
 import { setApiSessionUser } from '../../services/sessionScope'
 import type { UserNotification } from '../../services/notificationApi'
 import { CoachOrb, orbBox, snapPosition } from './CoachOrb'
@@ -71,7 +71,7 @@ beforeEach(() => {
   localStorage.clear()
   auth.user = { id: 7, created_at: '2026-01-01 08:00:00' }
   setApiSessionUser(7)
-  useShell.setState({ immersive: false })
+  useShell.setState({ immersive: false, asideOpen: false, rightRailCount: 0 })
   useCompanion.setState({ enabled: true, open: false, mode: 'quick', sideThreadId: null, speech: null, queue: [], context: null, userId: null, said: [], position: { side: 'right', y: 1 }, orbName: null, orbAvatarUrl: null, orbStyle: 'lantern' })
   feed = []
   notes.markNotificationRead.mockReset().mockResolvedValue({ ok: true, unread_count: 0 })
@@ -214,13 +214,24 @@ it('starts the suggested action from the bubble, carrying the attempt into the p
   expect(useCompanion.getState().speech).toBeNull()
 })
 
-it('records 稍后 / 太打扰 as feedback on the nudge', async () => {
+it('records 稍后 / 太打扰 as feedback via the compact nudge overflow menu', async () => {
+  const selectFeedback = async (label: string) => {
+    const trigger = host.querySelector<HTMLButtonElement>('[role="status"] button[aria-label="更多反馈"]')!
+    expect(trigger).not.toBeNull()
+    await act(async () => {
+      trigger.focus()
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.trim() === label)
+    expect(item, label).toBeDefined()
+    await click(item!)
+  }
   await render()
   await act(async () => { useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_2', title: 'A', body: '', route: null, actionLabel: null }) })
-  await click(button('太打扰'))
+  await selectFeedback('太打扰')
   expect(coach.recordCoachNudgeFeedback).toHaveBeenCalledWith('cn_2', { outcome: 'too_disruptive' })
   await act(async () => { useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_3', title: 'B', body: '', route: null, actionLabel: null }) })
-  await click(button('稍后'))
+  await selectFeedback('稍后')
   expect(coach.recordCoachNudgeFeedback).toHaveBeenCalledWith('cn_3', { outcome: 'later' })
 })
 
@@ -310,4 +321,56 @@ it('applies custom orb name, uploaded avatar image, and dynamic style from prefe
   })
   expect(host.querySelector('[role="status"]')?.textContent).toContain('小启')
   expect(host.querySelector('[role="status"]')?.textContent).toContain('问问小启')
+})
+
+it('tucks to peeking mode when a right rail or aside obstructs the right edge', async () => {
+  function RailProbe({ active }: { active: boolean }) {
+    useRightRailObstruction(active)
+    return null
+  }
+  const renderWithRail = async (active: boolean) => {
+    await act(async () => root.render(
+      <QueryClientProvider client={client}><MemoryRouter initialEntries={['/today']}><TooltipProvider>
+        <RailProbe active={active} />
+        <CoachOrb ready />
+      </TooltipProvider></MemoryRouter></QueryClientProvider>,
+    ))
+    await settle()
+  }
+
+  await renderWithRail(false)
+  expect(orb()?.dataset.peeking).toBeUndefined()
+
+  await renderWithRail(true)
+  expect(useShell.getState().rightRailCount).toBe(1)
+  expect(orb()?.dataset.peeking).toBe('true')
+
+  // Speaking or opening chat brings the orb back out.
+  await act(async () => {
+    useCompanion.getState().say({ kind: 'coach', nudgeId: 'cn_peek', title: '提醒', body: '', route: null, actionLabel: null })
+  })
+  expect(orb()?.dataset.peeking).toBeUndefined()
+  await act(async () => useCompanion.getState().hush())
+  expect(orb()?.dataset.peeking).toBe('true')
+
+  // Left-docked orb never peeks on right-rail obstruction.
+  await act(async () => useCompanion.getState().setPosition({ side: 'left', y: 1 }))
+  expect(orb()?.dataset.peeking).toBeUndefined()
+  await act(async () => useCompanion.getState().setPosition({ side: 'right', y: 1 }))
+  expect(orb()?.dataset.peeking).toBe('true')
+
+  // Releasing obstruction restores normal state; cleanup is idempotent & clamped >= 0.
+  await renderWithRail(false)
+  expect(useShell.getState().rightRailCount).toBe(0)
+  expect(orb()?.dataset.peeking).toBeUndefined()
+
+  const release = useShell.getState().registerRightRail()
+  expect(useShell.getState().rightRailCount).toBe(1)
+  release()
+  release()
+  expect(useShell.getState().rightRailCount).toBe(0)
+
+  // asideOpen also triggers peeking.
+  await act(async () => useShell.setState({ asideOpen: true }))
+  expect(orb()?.dataset.peeking).toBe('true')
 })

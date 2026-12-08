@@ -2,7 +2,7 @@ import { Fragment, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, Command, LogOut, Moon, PanelLeft, RefreshCw, Rocket, Search, Settings, Sun, TriangleAlert, UserRound, X } from 'lucide-react'
+import { ChevronDown, Command, Languages, LogOut, Moon, PanelLeft, RefreshCw, Rocket, Search, Settings, Sun, TriangleAlert, UserRound, X } from 'lucide-react'
 import { IconButton, Kbd, Menu, ProgressRing, Tooltip, Wordmark } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
@@ -54,6 +54,7 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
   const toggleTheme = useThemeStore(st => st.toggle)
   const locale = useLocaleStore(st => st.locale)
   const toggleLocale = useLocaleStore(st => st.toggleLocale)
+  const { conflictCount } = useSyncStatus()
   const coachChatOpen = useShell(st => st.coachChatOpen)
   const coachChatPinned = useShell(st => st.coachChatPinned)
   const {
@@ -306,12 +307,15 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
             </button>
           }
           items={[
+            { key: 'theme', label: dark ? '切换到浅色' : '切换到深色', icon: dark ? <Sun /> : <Moon />, onSelect: () => toggleTheme() },
+            { key: 'locale', label: locale === 'zh-CN' ? tr('切换到英文') : 'Switch to Chinese', icon: <Languages />, onSelect: toggleLocale },
+            { key: 'sep-pref', type: 'separator' },
             { key: 'account', label: '账号', icon: <UserRound />, onSelect: () => openSettings('account') },
             { key: 'settings', label: '设置', icon: <Settings />, hint: 'Ctrl ,', onSelect: () => openSettings('home') },
-            { key: 'locale', label: locale === 'zh-CN' ? tr('切换到英文') : 'Switch to Chinese', onSelect: toggleLocale },
-            { key: 'theme', label: dark ? '切换到浅色' : '切换到深色', icon: dark ? <Sun /> : <Moon />, onSelect: () => toggleTheme() },
             { key: 'sync', label: '立即同步', icon: <RefreshCw />, onSelect: () => void syncEngine.syncAll({ retryFailed: true }) },
-            { key: 'conflicts', label: '处理同步冲突', icon: <TriangleAlert />, onSelect: () => setConflictsOpen(true) },
+            ...(conflictCount > 0
+              ? [{ key: 'conflicts', label: '处理同步冲突', icon: <TriangleAlert />, onSelect: () => setConflictsOpen(true) }]
+              : []),
             { key: 'guide', label: '新手引导 / Demo', icon: <Rocket />, onSelect: () => setOnboardingOpen(true) },
             { key: 'sep', type: 'separator' },
             {
@@ -343,8 +347,8 @@ function SyncLine() {
   useLocaleStore(st => st.locale)
   const localeSyncFailed = useLocaleStore(st => st.localeSyncFailed)
   const { status, online, failedCount, conflictCount } = useSyncStatus()
-  let state: 'ok' | 'syncing' | 'offline' | 'error' | 'conflict' = 'ok'
-  let text = tr('已同步')
+  let state: 'synced' | 'syncing' | 'offline' | 'error' | 'conflict' = 'synced'
+  let text = ''
   if (conflictCount > 0) {
     state = 'conflict'
     text = tr('有同步冲突')
@@ -358,10 +362,15 @@ function SyncLine() {
     state = 'error'
     text = failedCount > 0 ? trf('同步失败 {0}', [failedCount]) : tr('同步出错')
   }
+  if (state === 'synced' && !localeSyncFailed) return null
   return (
     <span className={s.syncLine} data-state={state}>
-      <i className={s.syncDot} />
-      <span className={s.syncText}>{text}</span>
+      {state !== 'synced' && (
+        <>
+          <i className={s.syncDot} />
+          <span className={s.syncText}>{text}</span>
+        </>
+      )}
       {localeSyncFailed && <span role="status">{tr('界面语言已切换，但账号语言偏好同步失败。请稍后重新切换以重试。')}</span>}
     </span>
   )

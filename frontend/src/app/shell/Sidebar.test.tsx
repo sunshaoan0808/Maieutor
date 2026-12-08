@@ -39,20 +39,46 @@ afterEach(async () => {
   useLocaleStore.getState().setLocale('zh-CN')
 })
 
-it('updates navigation and sync copy in place when toggling locale', async () => {
+it('updates navigation and sync copy in place when toggling locale and stays quiet when synced', async () => {
   await act(async () => {
     root.render(<MemoryRouter><QueryClientProvider client={client}><TooltipProvider><Sidebar ready={false} /></TooltipProvider></QueryClientProvider></MemoryRouter>)
   })
   const today = host.querySelector('[data-nav-key="today"]')
   expect(today?.textContent).toContain('今天')
+  // Synced state stays quiet by default (no noisy "已同步" line).
+  expect(host.textContent).not.toContain('已同步')
   await act(async () => useLocaleStore.getState().toggleLocale())
   expect(host.querySelector('[data-nav-key="today"]')).toBe(today)
   expect(today?.textContent).toContain('Today')
-  expect(host.textContent).toContain('Synced')
+  expect(host.textContent).not.toContain('Synced')
   expect(host.textContent).toContain('置顶对话') // user title, not UI copy
   await act(async () => useLocaleStore.getState().toggleLocale())
   expect(today?.textContent).toContain('今天')
-  expect(host.textContent).toContain('已同步')
+})
+
+it('hides sync conflict action in account menu when conflictCount is 0 and shows it when > 0', async () => {
+  await act(async () => {
+    root.render(<MemoryRouter><QueryClientProvider client={client}><TooltipProvider><Sidebar ready={false} /></TooltipProvider></QueryClientProvider></MemoryRouter>)
+  })
+  const openAccountMenu = async () => {
+    const account = host.querySelector<HTMLButtonElement>('button[aria-label="账户和设置"]')!
+    await act(async () => {
+      account.focus()
+      account.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+  }
+  await openAccountMenu()
+  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('处理同步冲突')
+  await act(async () => {
+    document.querySelector('[role="menu"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+
+  syncStatus.conflictCount = 2
+  await act(async () => {
+    root.render(<MemoryRouter><QueryClientProvider client={client}><TooltipProvider><Sidebar ready={false} /></TooltipProvider></QueryClientProvider></MemoryRouter>)
+  })
+  await openAccountMenu()
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain('处理同步冲突')
 })
 
 it('updates interpolated sync failures on language changes', async () => {

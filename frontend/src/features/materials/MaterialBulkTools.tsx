@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { BookOpenCheck, FolderInput, ListChecks, Trash2 } from 'lucide-react'
-import { Button, Confirm, Dialog, toast } from '../../ui'
+import { BookOpenCheck, FolderInput, ListChecks, Trash2, X } from 'lucide-react'
+import { Button, Confirm, Dialog, GlassCapsule, Tooltip, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { startBatchLearningPipeline, type BatchLearningResult } from '../../services/learningApi'
 import { PlanProposalSheet } from '../learning/PlanProposalSheet'
@@ -62,54 +62,101 @@ export function MaterialBulkTools({
 
   return (
     <>
-      <div className={s.bulkBar} role="region" aria-label="批量操作">
-        <div className={s.bulkRow}>
-          <span className={s.bulkCount}>
-            <ListChecks size={15} /> 已选 {selectedIds.length} 份
+      <div className={s.bulkDockWrap}>
+        <GlassCapsule className={s.bulkDock} role="region" aria-label="批量操作">
+          <span
+            className={s.bulkDockCount}
+            title={`已选 ${selectedIds.length} 份`}
+            aria-label={`已选 ${selectedIds.length} 份`}
+          >
+            <ListChecks size={13} aria-hidden />
+            <span>{selectedIds.length}</span>
           </span>
+
           {visibleIds.length > 0 && (
-            <Button size="sm" variant="ghost" onClick={onSelectVisible}>
-              全选当前列表 ({visibleIds.length})
-            </Button>
+            <Tooltip label={`全选当前列表 (${visibleIds.length})`}>
+              <Button
+                size="sm"
+                variant="ghost"
+                className={s.bulkDockTextBtn}
+                data-capsule-item=""
+                aria-label={`全选当前列表 (${visibleIds.length})`}
+                onClick={onSelectVisible}
+              >
+                <span aria-hidden>全选</span>
+                <span className="mx-visually-hidden">{`全选当前列表 (${visibleIds.length})`}</span>
+              </Button>
+            </Tooltip>
           )}
+
           {selectedIds.length > 0 && (
-            <Button size="sm" variant="ghost" onClick={onClear}>
+            <Button
+              size="sm"
+              variant="ghost"
+              className={s.bulkDockTextBtn}
+              data-capsule-item=""
+              onClick={onClear}
+            >
               清空
             </Button>
           )}
-        </div>
-        <div className={s.bulkRow}>
+
+          <span className={s.bulkDockDivider} aria-hidden />
+
+          <Tooltip label="移动到文件夹">
+            <button
+              type="button"
+              className={s.bulkDockIconBtn}
+              data-capsule-item=""
+              aria-label="移动到文件夹"
+              disabled={!selectedIds.length || processing}
+              onClick={onRequestMove}
+            >
+              <FolderInput size={14} aria-hidden />
+              <span className="mx-visually-hidden">移动到文件夹</span>
+            </button>
+          </Tooltip>
+
           <Button
             size="sm"
-            variant="secondary"
-            icon={<FolderInput />}
-            disabled={!selectedIds.length || processing}
-            onClick={onRequestMove}
-          >
-            移动到文件夹
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            icon={<Trash2 />}
-            disabled={!selectedIds.length || processing}
-            onClick={() => setConfirmDelete(true)}
-          >
-            批量删除
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
+            variant="primary"
+            className={s.bulkDockAnalyze}
             icon={<BookOpenCheck />}
             disabled={!selectedIds.length || processing}
+            loading={processing}
             onClick={() => void analyze()}
           >
             {processing ? '处理中…' : '批量分析'}
           </Button>
-          <Button size="sm" variant="ghost" onClick={onToggleMode}>
-            退出多选
-          </Button>
-        </div>
+
+          <Tooltip label="批量删除">
+            <button
+              type="button"
+              className={s.bulkDockIconBtn}
+              data-tone="danger"
+              data-capsule-item=""
+              aria-label="批量删除"
+              disabled={!selectedIds.length || processing}
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 size={14} aria-hidden />
+              <span className="mx-visually-hidden">批量删除</span>
+            </button>
+          </Tooltip>
+
+          <Tooltip label="退出多选">
+            <button
+              type="button"
+              className={s.bulkDockIconBtn}
+              data-capsule-item=""
+              aria-label="退出多选"
+              onClick={onToggleMode}
+            >
+              <X size={14} aria-hidden />
+              <span className="mx-visually-hidden">退出多选</span>
+            </button>
+          </Tooltip>
+        </GlassCapsule>
       </div>
 
       <Confirm

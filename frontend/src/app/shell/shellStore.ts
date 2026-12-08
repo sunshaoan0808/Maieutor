@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { useLayoutEffect, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, type ReactNode } from 'react'
 
 /*
  * Shell UI state: sidebar collapse, the right-hand context panel (evidence /
@@ -36,6 +36,8 @@ interface ShellState {
   coachChatOpen: boolean
   /** True once the user explicitly toggles/persists coachChatOpen instead of following route default. */
   coachChatPinned: boolean
+  /** Count of active right-edge rails/sidebars occupying the viewport's right edge. */
+  rightRailCount: number
   toggleSidebar: () => void
   setSidebarCollapsed: (v: boolean) => void
   setMobileNav: (v: boolean) => void
@@ -51,6 +53,7 @@ interface ShellState {
   setConflictsOpen: (v: boolean) => void
   toggleCoachChatOpen: () => void
   setCoachChatOpen: (v: boolean) => void
+  registerRightRail: () => () => void
 }
 
 const hasStoredKey = (key: string) => {
@@ -91,6 +94,7 @@ export const useShell = create<ShellState>(set => ({
   conflictsOpen: false,
   coachChatOpen: readBool(COACH_CHAT_OPEN_KEY, false),
   coachChatPinned: hasStoredKey(COACH_CHAT_OPEN_KEY),
+  rightRailCount: 0,
   toggleSidebar: () =>
     set(s => {
       writeBool(SIDEBAR_KEY, !s.sidebarCollapsed)
@@ -130,7 +134,24 @@ export const useShell = create<ShellState>(set => ({
     writeBool(COACH_CHAT_OPEN_KEY, v)
     set({ coachChatOpen: v, coachChatPinned: true })
   },
+  registerRightRail: () => {
+    set(s => ({ rightRailCount: s.rightRailCount + 1 }))
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      set(s => ({ rightRailCount: Math.max(0, s.rightRailCount - 1) }))
+    }
+  },
 }))
+
+/** Declare that the current view renders a right-edge rail/panel so floating controls tuck aside. */
+export function useRightRailObstruction(active: boolean) {
+  useEffect(() => {
+    if (!active) return
+    return useShell.getState().registerRightRail()
+  }, [active])
+}
 
 /* ---------------------------------------------------------------------------
    Page chrome slots: a page declares its title, top-bar actions and aside

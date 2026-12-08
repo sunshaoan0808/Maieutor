@@ -1,8 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { X } from 'lucide-react'
-import { Button, IconButton, toast } from '../../ui'
+import { MoreHorizontal, X } from 'lucide-react'
+import { Button, IconButton, Menu, toast } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { useShell } from '../../app/shell/shellStore'
 import { routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
@@ -76,6 +76,8 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const qc = useQueryClient()
   const { pathname } = useLocation()
   const immersive = useShell(st => st.immersive)
+  const rightRailCount = useShell(st => st.rightRailCount)
+  const asideOpen = useShell(st => st.asideOpen)
   const covered = useShell(st => st.settingsOpen || st.onboardingOpen || st.conflictsOpen || st.commandOpen || st.mobileNavOpen)
   const createdAt = useAuthStore(st => st.user?.created_at)
   const { enabled, open, mode, speech, position, orbName, orbAvatarUrl, orbStyle, setUser, setOpen, setMode, hush, setPosition, askAbout, setAppearance } = useCompanion()
@@ -265,6 +267,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
     top: Math.min(Math.max(16, lower ? top + box.size - panelHeight : top), Math.max(16, vp.h - panelHeight - 16)),
   }
   const state = busy ? 'thinking' : prompt ? 'speaking' : 'idle'
+  const peeking = !open && !prompt && !box.narrow && position.side === 'right' && (rightRailCount > 0 || asideOpen)
   const displayName = orbName?.trim() || '教练'
   const showCustomAvatar = Boolean(orbAvatarUrl && !avatarFailed)
   const label = prompt
@@ -283,6 +286,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
           data-orb-style={orbStyle}
           data-custom-avatar={showCustomAvatar || undefined}
           data-side={position.side}
+          data-peeking={peeking ? 'true' : undefined}
           style={{ left, top }}
           data-state={state}
           data-dragging={drag.current?.moved || undefined}
@@ -376,10 +380,21 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
               {prompt.actionLabel || (prompt.kind === 'review' ? '去复习' : '开始')}
             </Button>
             {prompt.kind === 'coach' && <>
-              <Button size="sm" variant="ghost" onClick={() => void feedback(prompt, 'later')}>稍后</Button>
-              <Button size="sm" variant="ghost" onClick={() => void feedback(prompt, 'too_disruptive')}>太打扰</Button>
-              <span className={s.spacer} />
               <Button size="sm" variant="soft" onClick={() => askAbout(prompt.title)}>问问{displayName}</Button>
+              <span className={s.spacer} />
+              <Menu
+                side="top"
+                align="end"
+                trigger={
+                  <IconButton label="更多反馈" size="sm" noTooltip>
+                    <MoreHorizontal />
+                  </IconButton>
+                }
+                items={[
+                  { key: 'later', label: '稍后', onSelect: () => void feedback(prompt, 'later') },
+                  { key: 'too_disruptive', label: '太打扰', onSelect: () => void feedback(prompt, 'too_disruptive') },
+                ]}
+              />
             </>}
           </div>
         </aside>

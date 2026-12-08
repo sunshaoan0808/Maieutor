@@ -1,40 +1,45 @@
 .wrap {
-  position: absolute;
-  top: 12px;
-  right: 16px;
-  z-index: 14;
-  max-width: calc(100% - 24px);
-  pointer-events: auto;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
 }
 
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 10px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
   border: 0;
   border-radius: var(--mx-r-full);
-  background: var(--mx-glass);
-  -webkit-backdrop-filter: var(--mx-glass-blur);
-  backdrop-filter: var(--mx-glass-blur);
-  box-shadow:
-    inset 0 1px 0 var(--mx-glass-rim),
-    0 0 0 0.75px var(--mx-hairline),
-    var(--mx-shadow-sm);
-  color: var(--mx-text);
+  background: var(--mx-btn-paper-bg);
+  box-shadow: var(--mx-btn-paper-shadow);
+  color: var(--mx-text-2);
   font-size: var(--mx-type-caption);
   font-weight: 520;
   cursor: pointer;
-  transition: background-color 140ms var(--mx-ease), box-shadow 140ms var(--mx-ease);
+  transition:
+    background var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
 }
 
-.pill:hover {
-  background: var(--mx-raised);
-  box-shadow:
-    inset 0 1px 0 var(--mx-glass-rim),
-    0 0 0 0.75px var(--mx-border-strong),
-    var(--mx-shadow-md);
+.pill:hover,
+.pill[data-open='true'] {
+  background: var(--mx-btn-paper-bg-hover);
+  color: var(--mx-text);
+  box-shadow: var(--mx-btn-paper-shadow-hover);
+}
+
+.pill:active {
+  transform: scale(0.97);
+}
+
+.pill:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
 }
 
 .pillIcon {
@@ -44,7 +49,7 @@
 
 .pillLabel {
   color: var(--mx-text);
-  font-weight: 560;
+  font-weight: 540;
 }
 
 .pillMetric {
@@ -58,7 +63,7 @@
 }
 
 .miniTrack {
-  width: 34px;
+  width: 28px;
   height: 4px;
   border-radius: var(--mx-r-full);
   background: var(--mx-sunken);
@@ -76,22 +81,56 @@
 .chevron {
   flex: none;
   color: var(--mx-text-3);
+  transition: transform var(--mx-t-fast) var(--mx-ease);
+}
+
+.chevron[data-open='true'] {
+  transform: rotate(180deg);
 }
 
 .card {
-  width: min(304px, calc(100vw - 28px));
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: var(--mx-z-popover);
+  width: min(312px, calc(100vw - 24px));
   border-radius: var(--mx-r-card);
-  background: var(--mx-glass);
+  background: var(--mx-glass-strong);
   -webkit-backdrop-filter: var(--mx-glass-blur);
   backdrop-filter: var(--mx-glass-blur);
   box-shadow:
     inset 0 1px 0 var(--mx-glass-rim),
-    0 0 0 0.75px var(--mx-hairline),
     var(--mx-glass-shadow);
-  padding: 10px 12px;
+  padding: 11px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transform-origin: top left;
+  animation: roadmapPopoverIn 220ms var(--mx-spring-soft) both;
+}
+
+@keyframes roadmapPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+@media (max-width: 640px) {
+  .pillLabel,
+  .miniTrack {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pill,
+  .miniFill,
+  .chevron,
+  .card {
+    animation: none;
+    transition: none;
+  }
 }
 
 .head {

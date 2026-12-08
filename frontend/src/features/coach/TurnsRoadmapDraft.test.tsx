@@ -41,3 +41,42 @@ it('does not offer draft publish action without a valid preview link', async () 
   expect(host.textContent).not.toContain('检查 AI 修改的路线草案')
   expect(open).not.toHaveBeenCalled()
 })
+
+it('renders lifted evidence ActionStrip above grouped coachTools pill and folds secondary tools into overflow menu', async () => {
+  const onQuote = vi.fn()
+  const onRegenerate = vi.fn()
+  const onBranch = vi.fn()
+  const onSideAsk = vi.fn()
+
+  await act(async () => root.render(
+    <MemoryRouter>
+      <TooltipProvider>
+        <CoachTurn
+          content="已保存待确认草案，请打开 /roadmap?goal_id=2&draft=22 校对。"
+          last
+          onOpenRoadmapDraft={open}
+          onQuote={onQuote}
+          onRegenerate={onRegenerate}
+          onBranch={onBranch}
+          onSideAsk={onSideAsk}
+        />
+      </TooltipProvider>
+    </MemoryRouter>,
+  ))
+
+  const draftStrip = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.includes('检查 AI 修改的路线草案'))!
+  expect(draftStrip).toBeTruthy()
+  expect(draftStrip.dataset.tone).toBe('evidence')
+
+  const toolbar = host.querySelector('[role="toolbar"][aria-label="回复操作"]')!
+  expect(toolbar).not.toBeNull()
+  expect(toolbar.contains(draftStrip)).toBe(false)
+  expect(toolbar.querySelector('button[aria-label="复制"]')).not.toBeNull()
+  expect(toolbar.querySelector('button[aria-label="摘录到笔记"]')).not.toBeNull()
+  expect(toolbar.querySelector('button[aria-label="重新生成"]')).not.toBeNull()
+  expect(toolbar.querySelector('button[aria-label="更多回复操作"]')).not.toBeNull()
+  // Low-frequency actions are folded into the overflow menu rather than cluttering the inline bar
+  expect(toolbar.querySelector('button[aria-label="从这里创建分支"]')).toBeNull()
+  expect(toolbar.querySelector('button[aria-label="开临时小窗追问概念"]')).toBeNull()
+})

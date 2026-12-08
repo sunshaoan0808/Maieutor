@@ -1,15 +1,39 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { BookOpen, ExternalLink, FileText, GitBranch, MessageCircleQuestion, MessageSquareText, NotebookPen, Sparkles, X } from 'lucide-react'
+import {
+  BookOpen,
+  Check,
+  ChevronsUpDown,
+  ExternalLink,
+  FileText,
+  GitBranch,
+  MessageCircleQuestion,
+  MessageSquareText,
+  NotebookPen,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react'
 import { qk } from '../../app/queryClient'
-import { tr, trf } from '../../i18n'
+import { tr } from '../../i18n'
 import { getMaterial, listMaterials, materialAssetUrl, materialFileUrl, type MaterialItem } from '../../services/materialApi'
-import { Button, Empty, IconButton, Skeleton } from '../../ui'
+import { Button, Empty, IconButton, Popover, Skeleton } from '../../ui'
 import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from '../materials/PdfCanvasViewer'
 import { displayTitle, kindOf, outlineOf, stripLeadingTitle } from '../materials/materialModel'
+import { SelectionPopover, type SelectionPopoverAction, type SelectionTarget } from './SelectionPopover'
 import s from './sourceReader.module.css'
+
+function formatBadgeOf(item: Pick<MaterialItem, 'file_type' | 'title' | 'content_status'>): string {
+  const k = item.content_status === 'image' ? 'image' : kindOf(item)
+  if (k === 'image') return 'IMG'
+  if (k === 'other') {
+    const raw = (item.file_type || '').replace(/^\./, '').trim().toUpperCase()
+    return raw ? raw.slice(0, 5) : 'DOC'
+  }
+  return k.toUpperCase()
+}
 
 export interface ReaderSelectionAction {
   text: string
@@ -73,14 +97,19 @@ export function SourceReaderPanel({
   const isImage = kind === 'image' || material?.content_status === 'image'
   const [pdfMode, setPdfMode] = useState<'pdf' | 'text'>('pdf')
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
-  const [selection, setSelection] = useState<{ text: string; page?: number } | null>(null)
+  const [selection, setSelection] = useState<SelectionTarget | null>(null)
   const [showOutline, setShowOutline] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [materialQuery, setMaterialQuery] = useState('')
   const bodyRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const selectionPageRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
     setPdfMode('pdf')
     setImageLightboxOpen(false)
     setSelection(null)
+    selectionPageRef.current = undefined
     setShowOutline(false)
   }, [materialId])
 
@@ -90,6 +119,17 @@ export function SourceReaderPanel({
     }
   }, [targetPage, targetPageKey])
 
+  const filteredMaterials = useMemo(() => {
+    const q = materialQuery.trim().toLowerCase()
+    if (!q) return materials
+    return materials.filter(item => {
+      const title = displayTitle(item.title).toLowerCase()
+      const rawTitle = item.title.toLowerCase()
+      const fmt = formatBadgeOf(item).toLowerCase()
+      return title.includes(q) || rawTitle.includes(q) || fmt.includes(q)
+    })
+  }, [materials, materialQuery])
+
   const rawText = detail.data?.content ?? ''
   const textContent = useMemo(
     () => (material && kind === 'md' ? stripLeadingTitle(rawText, material.title) : rawText),
@@ -97,14 +137,114 @@ export function SourceReaderPanel({
   )
   const outline = useMemo(() => outlineOf(textContent, 40), [textContent])
 
-  const captureTextSelection = () => {
+  const dismissSelection = useCallback(() => {
+    setSelection(null)
+  }, [])
+
+  const captureSelectionTarget = useCallback((picked: string, page?: number) => {
+    const clean = picked.replace(/\s+/g, ' ').trim()
+    if (clean.length < 2) return
+    const text = clean.slice(0, 1200)
+    const term = text.length <= 36 ? text : `${text.slice(0, 36)}…`
+
+    let rect: DOMRect | null = null
+    const sel = window.getSelection()
+    if (sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0)
+      const direct = range.getBoundingClientRect()
+      if (direct.width > 0 || direct.height > 0) {
+        rect = direct
+      } else {
+        const rects = range.getClientRects()
+        if (rects.length > 0) rect = rects[0]
+      }
+    }
+
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      const box = contentRef.current?.getBoundingClientRect() ?? bodyRef.current?.getBoundingClientRect()
+      if (box && (box.width > 0 || box.height > 0)) {
+        const top = box.top + Math.min(120, Math.max(48, box.height * 0.25))
+        rect = {
+          top,
+          bottom: top + 20,
+          left: box.left + box.width * 0.25,
+          right: box.left + box.width * 0.75,
+          width: box.width * 0.5,
+          height: 20,
+          x: box.left + box.width * 0.25,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect
+      } else {
+        rect = {
+          top: 140,
+          bottom: 160,
+          left: 240,
+          right: 360,
+          width: 120,
+          height: 20,
+          x: 240,
+          y: 140,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+    }
+
+    const capsuleHeight = 40
+    const gap = 10
+    const minVisibleTop = 56
+    const canPlaceAbove = rect.top - minVisibleTop >= capsuleHeight + gap
+    const placement: 'top' | 'bottom' = canPlaceAbove ? 'top' : 'bottom'
+    const top = canPlaceAbove ? rect.top - capsuleHeight - gap : rect.bottom + gap
+    const left = rect.left + rect.width / 2
+    selectionPageRef.current = page
+    setSelection({ text, term, top, left, placement })
+  }, [])
+
+  const captureTextSelection = useCallback(() => {
     if (!bodyRef.current) return
     const sel = window.getSelection()
     if (!sel || sel.isCollapsed) return
     if (!sel.anchorNode || !bodyRef.current.contains(sel.anchorNode)) return
-    const picked = sel.toString().replace(/\s+/g, ' ').trim()
-    if (picked.length >= 2) setSelection({ text: picked.slice(0, 1200) })
-  }
+    captureSelectionTarget(sel.toString())
+  }, [captureSelectionTarget])
+
+  const readerSelectionActions = useMemo<SelectionPopoverAction[]>(() => {
+    if (!material) return []
+    const items: SelectionPopoverAction[] = [
+      {
+        key: 'deepread',
+        label: tr('精读这段'),
+        tone: 'ink',
+        icon: <Sparkles aria-hidden="true" />,
+        onSelect: target => onDeepReadSelection({ text: target.text, material, page: selectionPageRef.current }),
+      },
+      {
+        key: 'ask',
+        label: tr('问教练'),
+        tone: 'ink',
+        icon: <MessageSquareText aria-hidden="true" />,
+        onSelect: target => onAskSelection({ text: target.text, material, page: selectionPageRef.current }),
+      },
+    ]
+    if (onSideAskSelection) {
+      items.push({
+        key: 'side',
+        label: tr('临时小窗'),
+        tone: 'live',
+        icon: <MessageCircleQuestion aria-hidden="true" />,
+        onSelect: target => onSideAskSelection({ text: target.text, material, page: selectionPageRef.current }),
+      })
+    }
+    items.push({
+      key: 'note',
+      label: tr('摘录笔记'),
+      tone: 'evidence',
+      icon: <NotebookPen aria-hidden="true" />,
+      onSelect: target => onQuoteSelection({ text: target.text, material, page: selectionPageRef.current }),
+    })
+    return items
+  }, [material, onAskSelection, onDeepReadSelection, onQuoteSelection, onSideAskSelection])
 
   const jumpToOutlineEntry = (entry: { line: number; text: string }, entryIndex: number) => {
     const container = bodyRef.current
@@ -155,33 +295,106 @@ export function SourceReaderPanel({
 
       <header className={s.head}>
         <div className={s.headTop}>
-          <span className={s.titleBadge}>
-            <BookOpen size={14} aria-hidden />
-            <span>{tr('精读原文')}</span>
-          </span>
-          <select
-            aria-label={tr('选择精读资料')}
-            className={s.select}
-            value={materialId ?? ''}
-            onChange={e => onSelectMaterial(e.target.value ? Number(e.target.value) : null)}
-            disabled={materials.length === 0}
+          <Popover
+            open={pickerOpen}
+            onOpenChange={next => {
+              setPickerOpen(next)
+              if (!next) setMaterialQuery('')
+            }}
+            align="start"
+            side="bottom"
+            sideOffset={6}
+            width={320}
+            className={s.materialPopover}
+            trigger={
+              <button
+                type="button"
+                className={s.materialTrigger}
+                aria-label={tr('选择精读资料')}
+                aria-haspopup="listbox"
+                aria-expanded={pickerOpen}
+                disabled={materials.length === 0}
+              >
+                <BookOpen size={14} className={s.triggerIcon} aria-hidden />
+                <span className={s.triggerTitle}>
+                  {material ? displayTitle(material.title) : tr('暂无资料')}
+                </span>
+                {material && (
+                  <span className={s.formatTag}>{formatBadgeOf(material)}</span>
+                )}
+                <ChevronsUpDown size={13} className={s.triggerChevron} aria-hidden />
+              </button>
+            }
           >
-            {materials.length === 0 ? (
-              <option value="">{tr('暂无资料')}</option>
-            ) : (
-              materials.map(item => (
-                <option key={item.id} value={item.id}>
-                  {displayTitle(item.title)}
-                </option>
-              ))
-            )}
-          </select>
+            <div className={s.materialSearchWrap}>
+              <Search size={14} className={s.materialSearchIcon} aria-hidden />
+              <input
+                type="search"
+                className={s.materialSearchInput}
+                value={materialQuery}
+                onChange={e => setMaterialQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && filteredMaterials.length === 1) {
+                    e.preventDefault()
+                    onSelectMaterial(filteredMaterials[0].id)
+                    setPickerOpen(false)
+                    setMaterialQuery('')
+                  }
+                }}
+                placeholder={tr('搜索资料标题…')}
+                aria-label={tr('搜索精读资料')}
+                autoFocus
+              />
+              {materialQuery && (
+                <button
+                  type="button"
+                  className={s.materialSearchClear}
+                  aria-label={tr('清空搜索')}
+                  onClick={() => setMaterialQuery('')}
+                >
+                  <X size={12} aria-hidden />
+                </button>
+              )}
+            </div>
+            <div className={s.materialList} role="listbox" aria-label={tr('精读资料列表')}>
+              {filteredMaterials.length === 0 ? (
+                <div className={s.materialEmpty}>{tr('没有找到匹配的资料')}</div>
+              ) : (
+                filteredMaterials.map(item => {
+                  const active = item.id === materialId
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={s.materialOption}
+                      data-active={active || undefined}
+                      onClick={() => {
+                        onSelectMaterial(item.id)
+                        setPickerOpen(false)
+                        setMaterialQuery('')
+                      }}
+                    >
+                      <span className={s.materialOptionTitle} title={displayTitle(item.title)}>
+                        {displayTitle(item.title)}
+                      </span>
+                      <span className={s.formatTag}>{formatBadgeOf(item)}</span>
+                      <span className={s.optionCheck} aria-hidden>
+                        {active && <Check size={13} />}
+                      </span>
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          </Popover>
           {material && (
-            <IconButton label={tr('在资料库打开')} onClick={() => onOpenInLibrary(material.id)}>
+            <IconButton label={tr('在资料库打开')} size="sm" onClick={() => onOpenInLibrary(material.id)}>
               <ExternalLink size={15} />
             </IconButton>
           )}
-          <IconButton label={tr('关闭精读面板')} onClick={onClose}>
+          <IconButton label={tr('关闭精读面板')} size="sm" onClick={onClose}>
             <X size={16} />
           </IconButton>
         </div>
@@ -261,7 +474,7 @@ export function SourceReaderPanel({
         </nav>
       )}
 
-      <div className={s.content}>
+      <div className={s.content} ref={contentRef}>
         {list.isPending ? (
           <div className={s.pad}>
             <Skeleton width="60%" height={18} />
@@ -304,7 +517,7 @@ export function SourceReaderPanel({
             targetPage={targetPage}
             targetPageKey={targetPageKey}
             onFallbackText={() => setPdfMode('text')}
-            onSelection={(text, page) => setSelection({ text, page })}
+            onSelection={(text, page) => captureSelectionTarget(text, page)}
           />
         ) : detail.isPending ? (
           <div className={s.pad}>
@@ -321,7 +534,12 @@ export function SourceReaderPanel({
             />
           </div>
         ) : (
-          <div className={s.textScroll} ref={bodyRef} onMouseUp={captureTextSelection}>
+          <div
+            className={s.textScroll}
+            ref={bodyRef}
+            onMouseUp={captureTextSelection}
+            onTouchEnd={captureTextSelection}
+          >
             {kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub' ? (
               <Prose resolveImageSrc={material?.id ? src => materialAssetUrl(material.id, src) : undefined}>{textContent}</Prose>
             ) : (
@@ -331,71 +549,13 @@ export function SourceReaderPanel({
         )}
       </div>
 
-      {material && selection && (
-        <div className={s.selectionBar} role="region" aria-label={tr('划词操作')}>
-          <div className={s.selectionPreview}>
-            <span className={s.selectionTag}>
-              {selection.page ? trf('第 {0} 页选段', [selection.page]) : tr('已选中原文')}
-            </span>
-            <p>{selection.text}</p>
-            <button
-              type="button"
-              className={s.clearSel}
-              aria-label={tr('取消选中')}
-              onClick={() => setSelection(null)}
-            >
-              <X size={13} aria-hidden />
-            </button>
-          </div>
-          <div className={s.selectionBtns}>
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<Sparkles />}
-              onClick={() => {
-                onDeepReadSelection({ text: selection.text, material, page: selection.page })
-                setSelection(null)
-              }}
-            >
-              {tr('精读这段')}
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<MessageSquareText />}
-              onClick={() => {
-                onAskSelection({ text: selection.text, material, page: selection.page })
-                setSelection(null)
-              }}
-            >
-              {tr('问教练')}
-            </Button>
-            {onSideAskSelection && (
-              <Button
-                size="sm"
-                variant="soft"
-                icon={<MessageCircleQuestion />}
-                onClick={() => {
-                  onSideAskSelection({ text: selection.text, material, page: selection.page })
-                  setSelection(null)
-                }}
-              >
-                {tr('临时小窗')}
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<NotebookPen />}
-              onClick={() => {
-                onQuoteSelection({ text: selection.text, material, page: selection.page })
-                setSelection(null)
-              }}
-            >
-              {tr('摘录笔记')}
-            </Button>
-          </div>
-        </div>
+      {material && (
+        <SelectionPopover
+          target={selection}
+          actions={readerSelectionActions}
+          ariaLabel={tr('原文划词操作')}
+          onDismiss={dismissSelection}
+        />
       )}
     </aside>
   )

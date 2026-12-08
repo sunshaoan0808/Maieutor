@@ -136,6 +136,7 @@ export const Composer = forwardRef<
     conversationId?: number | null
     userId?: number
     compact?: boolean
+    showFooterHint?: boolean
     onDraftChange?: (hasText: boolean) => void
   }
 >(function Composer(
@@ -164,6 +165,7 @@ export const Composer = forwardRef<
     conversationId,
     userId,
     compact,
+    showFooterHint = true,
     onDraftChange,
   },
   ref,
@@ -902,7 +904,7 @@ export const Composer = forwardRef<
           )}
         </div>
       </div>
-      {!compact && <div className={s.foot}>回答会标注参考来源；记笔记、排计划这类写入，都会先生成草案等你确认。</div>}
+      {!compact && showFooterHint && <div className={s.foot}>回答会标注参考来源；记笔记、排计划这类写入，都会先生成草案等你确认。</div>}
     </div>
   )
 })

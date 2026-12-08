@@ -127,12 +127,41 @@ describe('MaterialsPage Obsidian-style tree and markdown workflow', () => {
 
     expect(host.textContent).not.toContain('全部类型')
     expect(host.textContent).not.toContain('最近加入')
+    expect(host.textContent).not.toContain('全部项目')
+    expect(host.textContent).not.toContain('支持拖入 PDF')
 
+    expect(host.querySelector('button[aria-label="刷新资料列表"]')).toBeNull()
     expect(host.querySelector('button[aria-label="新建 Markdown 文档"]')).toBeTruthy()
     expect(host.querySelector('button[aria-label="新建文件夹"]')).toBeTruthy()
     expect(host.querySelector('button[aria-label="上传资料"]')).toBeTruthy()
     expect(host.querySelector('button[aria-label="网址导入"]')).toBeTruthy()
     expect(host.querySelector('button[aria-label="批量操作"]')).toBeTruthy()
+  })
+
+  it('shows the project filter only when projects exist and docks bulk tools cleanly inside the shelf', async () => {
+    apiMocks.listProjects.mockResolvedValue([
+      {
+        id: 10,
+        name: '机器学习',
+        description: null,
+        color: '#3D7A4A',
+        is_archived: false,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+    ])
+
+    await renderPage([makeMaterial(1, 'Projects / 学习笔记')])
+
+    expect(host.textContent).toContain('全部项目')
+    expect(host.textContent).not.toContain('支持拖入 PDF')
+
+    const bulkBtn = host.querySelector('button[aria-label="批量操作"]') as HTMLButtonElement | null
+    expect(bulkBtn).toBeTruthy()
+    await act(async () => {
+      bulkBtn!.click()
+    })
+    expect(host.querySelector('[role="region"][aria-label="批量操作"]')).toBeTruthy()
   })
 
   it('creates a Markdown doc inside a folder via its + action and opens it in edit mode', async () => {

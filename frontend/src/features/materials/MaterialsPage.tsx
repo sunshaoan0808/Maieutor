@@ -444,9 +444,6 @@ export function MaterialsPage() {
             <h1 className={s.shelfTitle}>资料库</h1>
             <span className={s.shelfCount}>{items.length}</span>
             <span className={s.shelfTitleEnd}>
-              <IconButton label="刷新资料列表" size="sm" onClick={() => void lib.refresh()}>
-                <RefreshCw />
-              </IconButton>
               <IconButton label={mode === 'title' ? '改为搜正文' : '改为搜标题'} size="sm" active={mode === 'content'} onClick={() => setMode(m => (m === 'title' ? 'content' : 'title'))}>
                 {mode === 'content' ? <TextSearch /> : <FileSearch />}
               </IconButton>
@@ -468,7 +465,7 @@ export function MaterialsPage() {
             }
           />
           {mode === 'title' ? (
-            (activeProjects.length > 0 || project !== 'all') && (
+            projects.length > 0 && (activeProjects.length > 0 || project !== 'all') && (
               <div className={s.filters}>
                 <Select
                   size="sm"
@@ -548,30 +545,6 @@ export function MaterialsPage() {
               )}
             </span>
           </div>
-        )}
-        {bulkMode && mode === 'title' && (
-          <MaterialBulkTools
-            selectedIds={bulkSelected}
-            visibleIds={visibleFiles.map(m => m.id)}
-            onToggleMode={() => {
-              setBulkMode(false)
-              setBulkSelected([])
-            }}
-            onSelectVisible={() => setBulkSelected(visibleFiles.map(m => m.id))}
-            onClear={() => setBulkSelected([])}
-            onRequestMove={() => {
-              const targets = items.filter(m => bulkSelected.includes(m.id))
-              if (targets.length) {
-                setMovingMaterials(targets)
-                setMoveCustomFolder('')
-              }
-            }}
-            onBatchDelete={async ids => {
-              await lib.removeMany(ids)
-              if (selected && ids.includes(selected.id)) select(null)
-              setBulkSelected([])
-            }}
-          />
         )}
         <div className={s.shelfScroll}>
           {lib.uploads.length > 0 && (
@@ -861,7 +834,33 @@ export function MaterialsPage() {
             </ul>
           )}
           {items.length >= MATERIAL_LIMIT && mode === 'title' && <p className={s.shelfNote}>只显示最近加入的 {MATERIAL_LIMIT} 份资料。</p>}
-          {items.length > 0 && mode === 'title' && <p className={s.shelfNote}>支持拖入 PDF、Word（.docx）、PPT、EPUB、Markdown、TXT、图片（PNG/JPG/GIF/WebP/SVG）、代码文件或 ZIP 压缩包。图片可直接预览，也可被 Markdown 相对路径链接引用。</p>}
+          {items.length === 0 && mode === 'title' && !lib.list.isLoading && !lib.list.isError && (
+            <p className={s.shelfNote}>支持拖入 PDF、Word（.docx）、PPT、EPUB、Markdown、TXT、图片（PNG/JPG/GIF/WebP/SVG）、代码文件或 ZIP 压缩包。图片可直接预览，也可被 Markdown 相对路径链接引用。</p>
+          )}
+          {bulkMode && mode === 'title' && (
+            <MaterialBulkTools
+              selectedIds={bulkSelected}
+              visibleIds={visibleFiles.map(m => m.id)}
+              onToggleMode={() => {
+                setBulkMode(false)
+                setBulkSelected([])
+              }}
+              onSelectVisible={() => setBulkSelected(visibleFiles.map(m => m.id))}
+              onClear={() => setBulkSelected([])}
+              onRequestMove={() => {
+                const targets = items.filter(m => bulkSelected.includes(m.id))
+                if (targets.length) {
+                  setMovingMaterials(targets)
+                  setMoveCustomFolder('')
+                }
+              }}
+              onBatchDelete={async ids => {
+                await lib.removeMany(ids)
+                if (selected && ids.includes(selected.id)) select(null)
+                setBulkSelected([])
+              }}
+            />
+          )}
         </div>
 
         {dragging && (

@@ -8,21 +8,36 @@
   margin: 0.75rem 0;
 }
 
-.batchBar {
+.batchDock {
+  position: sticky;
+  bottom: 0.75rem;
+  z-index: 4;
   display: flex;
+  justify-content: center;
+  padding-top: 0.125rem;
+  pointer-events: none;
+}
+
+.batchBar {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.625rem;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--mx-hairline);
-  border-radius: var(--mx-r-control, 9px);
-  background: var(--mx-sunken);
+  gap: 0.75rem;
+  max-width: 100%;
+  padding: 0.3rem 0.35rem 0.3rem 0.9rem;
+  pointer-events: auto;
 }
 
 .batchHint {
   color: var(--mx-text-2);
   font-size: var(--mx-type-caption);
-  font-weight: 550;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.batchConfirmBtn {
+  border-radius: var(--mx-r-full);
+  padding-inline: 0.875rem;
 }
 
 .card {
@@ -291,7 +306,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-top: 0.125rem;
+}
+
+.dismissBtn {
+  margin-left: auto;
+  color: var(--mx-text-3);
 }
 
 .statusStamp {

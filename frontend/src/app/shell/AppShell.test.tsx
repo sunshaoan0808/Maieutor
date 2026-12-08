@@ -131,6 +131,14 @@ it('leaves portal menus interactive and lets their Escape close only the top lay
   expect(document.querySelector('[role="menu"]')).toBeNull()
 })
 
+it('does not duplicate theme or locale controls in the topbar', async () => {
+  await mount()
+  const main = host.querySelector('main')!
+  expect(main.querySelector('button[aria-label="切换到英文"]')).toBeNull()
+  expect(main.querySelector('button[aria-label="切换到深色"]')).toBeNull()
+  expect(main.querySelector('button[aria-label="切换到浅色"]')).toBeNull()
+})
+
 it('loops Tab and Shift+Tab within the Radix navigation focus scope', async () => {
   await mount()
   await resize(360)

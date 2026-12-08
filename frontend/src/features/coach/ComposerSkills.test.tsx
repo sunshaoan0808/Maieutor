@@ -325,3 +325,27 @@ it('dims unavailable models in the chat picker and resets selection when AI sett
     localStorage.removeItem('chat_model_override')
   }
 })
+
+it('shows footer hint by default and hides it when showFooterHint is false', async () => {
+  await render()
+  expect(host.textContent).toContain('回答会标注参考来源')
+
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <Composer
+            ref={composer}
+            busy={false}
+            streaming={false}
+            showFooterHint={false}
+            onSubmit={onSubmit}
+            onStop={vi.fn()}
+            conversationId={1}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+  })
+  expect(host.textContent).not.toContain('回答会标注参考来源')
+})

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { ArrowUpRight, CheckCircle2, ChevronDown, ChevronUp, Circle, CircleDot, Route } from 'lucide-react'
@@ -26,6 +26,7 @@ function statusLabel(status: RoadmapStatus): string {
 export function CoachRoadmapMiniCard({ userId }: { userId?: number }) {
   const navigate = useNavigate()
   const [open, setOpen] = useState<boolean>(readOpenPref)
+  const wrapRef = useRef<HTMLDivElement | null>(null)
 
   const { data: roadmap, isLoading } = useQuery({
     queryKey: ['coach', 'roadmap-mini', userId],
@@ -35,14 +36,35 @@ export function CoachRoadmapMiniCard({ userId }: { userId?: number }) {
     retry: false,
   })
 
-  const toggle = (next: boolean) => {
+  const toggle = useCallback((next: boolean) => {
     setOpen(next)
     try {
       localStorage.setItem(STORAGE_KEY, next ? '1' : '0')
     } catch {
       /* ignore storage errors */
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && wrapRef.current?.contains(target)) return
+      toggle(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        toggle(false)
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open, toggle])
 
   const stats = useMemo(() => {
     if (!roadmap) return { mastered: 0, total: 0, pct: 0 }
@@ -60,29 +82,30 @@ export function CoachRoadmapMiniCard({ userId }: { userId?: number }) {
   const title = roadmap?.goal?.title || roadmap?.direction?.title || tr('学习进度')
 
   return (
-    <aside className={s.wrap} aria-label={tr('学习进度')}>
-      {!open ? (
-        <button
-          type="button"
-          className={s.pill}
-          aria-expanded={false}
-          aria-label={tr('展开学习进度')}
-          onClick={() => toggle(true)}
-        >
-          <Route size={13} className={s.pillIcon} aria-hidden />
-          <span className={s.pillLabel}>{tr('学习进度')}</span>
-          {stats.total > 0 && (
-            <>
-              <span className={s.pillMetric}>{stats.mastered}/{stats.total}</span>
-              <span className={s.miniTrack} aria-hidden>
-                <span className={s.miniFill} style={{ width: `${stats.pct}%` }} />
-              </span>
-              <span className={s.pillPct}>{stats.pct}%</span>
-            </>
-          )}
-          <ChevronDown size={13} className={s.chevron} aria-hidden />
-        </button>
-      ) : (
+    <div ref={wrapRef} className={s.wrap}>
+      <button
+        type="button"
+        className={s.pill}
+        data-open={open || undefined}
+        aria-expanded={open}
+        aria-label={open ? tr('收起学习进度') : tr('展开学习进度')}
+        onClick={() => toggle(!open)}
+      >
+        <Route size={13} className={s.pillIcon} aria-hidden />
+        <span className={s.pillLabel}>{tr('学习进度')}</span>
+        {stats.total > 0 && (
+          <>
+            <span className={s.pillMetric}>{stats.mastered}/{stats.total}</span>
+            <span className={s.miniTrack} aria-hidden>
+              <span className={s.miniFill} style={{ width: `${stats.pct}%` }} />
+            </span>
+            <span className={s.pillPct}>{stats.pct}%</span>
+          </>
+        )}
+        <ChevronDown size={13} className={s.chevron} data-open={open || undefined} aria-hidden />
+      </button>
+
+      {open && (
         <div className={s.card} role="region" aria-label={tr('学习路线进度')}>
           <header className={s.head}>
             <div className={s.headLeft}>
@@ -119,7 +142,14 @@ export function CoachRoadmapMiniCard({ userId }: { userId?: number }) {
           ) : !roadmap || roadmap.stages.length === 0 || stats.total === 0 ? (
             <div className={s.emptyBox}>
               <span className={s.emptyText}>{tr('暂未生成学习路线')}</span>
-              <button type="button" className={s.linkBtn} onClick={() => navigate('/roadmap')}>
+              <button
+                type="button"
+                className={s.linkBtn}
+                onClick={() => {
+                  toggle(false)
+                  navigate('/roadmap')
+                }}
+              >
                 <span>{tr('前往设置路线')}</span>
                 <ArrowUpRight size={12} aria-hidden />
               </button>
@@ -156,13 +186,20 @@ export function CoachRoadmapMiniCard({ userId }: { userId?: number }) {
           )}
 
           <footer className={s.foot}>
-            <button type="button" className={s.footerBtn} onClick={() => navigate('/roadmap')}>
+            <button
+              type="button"
+              className={s.footerBtn}
+              onClick={() => {
+                toggle(false)
+                navigate('/roadmap')
+              }}
+            >
               <span>{tr('查看完整路线')}</span>
               <ArrowUpRight size={13} aria-hidden />
             </button>
           </footer>
         </div>
       )}
-    </aside>
+    </div>
   )
 }

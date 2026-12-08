@@ -482,12 +482,10 @@
   z-index: 0;
   border-radius: 6px;
   background: var(--mx-raised);
-  box-shadow:
-    var(--mx-shadow-sm),
-    0 0 0 1px var(--mx-hairline);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
   transition:
-    transform var(--mx-t-slow) var(--mx-ease),
-    width var(--mx-t-slow) var(--mx-ease);
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    width var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 /* ---------- Slider ---------- */
@@ -541,6 +539,6 @@
 .switch[data-state='checked'] .switchThumb { transform:translateX(18px); background:var(--mx-on-ink); }
 .segmented { border-radius:11px; background:var(--mx-surface-2); }
 .segment,.segmentThumb { border-radius:8px; }
-.segmentThumb { background:var(--mx-surface); box-shadow:0 0 0 1px var(--mx-hairline),inset 0 1px 0 var(--mx-sheen),var(--mx-shadow-xs); transition:transform var(--mx-t-spring-snap) var(--mx-spring-snap),width var(--mx-t-spring-snap) var(--mx-spring-snap); }
+.segmentThumb { background:var(--mx-surface); box-shadow:inset 0 1px 0 var(--mx-bezel-top),var(--mx-shadow-sm); transition:transform var(--mx-t-spring-snap) var(--mx-spring-snap),width var(--mx-t-spring-snap) var(--mx-spring-snap); }
 .sliderTrack { height:6px; background:var(--mx-surface-3); }
 .sliderThumb { width:24px; height:16px; border-radius:8px; background:var(--mx-raised); box-shadow:0 0 0 .5px var(--mx-border),0 2px 6px rgba(23,22,20,.16); }

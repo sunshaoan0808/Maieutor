@@ -98,6 +98,19 @@
     0 2px 8px rgba(23, 22, 20, 0.05),
     0 24px 60px -16px rgba(23, 22, 20, 0.3);
 
+  /* ---------- Tactile bezels & elevated button materials ---------- */
+  --mx-bezel-top: rgba(255, 255, 255, 0.86);
+  --mx-bezel-ink-top: rgba(255, 255, 255, 0.22);
+  --mx-hairline-outer: rgba(23, 22, 20, 0.11);
+  --mx-btn-ink-bg: linear-gradient(180deg, #252320 0%, #171614 100%);
+  --mx-btn-ink-bg-hover: linear-gradient(180deg, #1E1C19 0%, #090807 100%);
+  --mx-btn-ink-shadow: inset 0 1px 0 var(--mx-bezel-ink-top), 0 1px 2px rgba(23, 22, 20, 0.24), 0 6px 14px -6px rgba(23, 22, 20, 0.28);
+  --mx-btn-paper-bg: linear-gradient(180deg, #FDFCF9 0%, #F5F2EA 100%);
+  --mx-btn-paper-bg-hover: linear-gradient(180deg, #FFFFFF 0%, #F9F6EF 100%);
+  --mx-btn-paper-shadow: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 0.5px var(--mx-hairline-outer), 0 1px 2px rgba(23, 22, 20, 0.06);
+  --mx-btn-paper-shadow-hover: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 0.5px var(--mx-border-strong), 0 2px 6px -1px rgba(23, 22, 20, 0.09);
+  --mx-sheen-sweep: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.22) 50%, transparent 75%);
+
   /* ---------- Type ---------- */
   --mx-font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
     'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
@@ -265,6 +278,18 @@
     0 0 0 0.5px rgba(0, 0, 0, 0.5),
     0 2px 10px rgba(0, 0, 0, 0.25),
     0 28px 70px -16px rgba(0, 0, 0, 0.65);
+
+  --mx-bezel-top: rgba(255, 255, 255, 0.085);
+  --mx-bezel-ink-top: rgba(255, 255, 255, 0.42);
+  --mx-hairline-outer: rgba(255, 255, 255, 0.11);
+  --mx-btn-ink-bg: linear-gradient(180deg, #F5F2EA 0%, #E3DED4 100%);
+  --mx-btn-ink-bg-hover: linear-gradient(180deg, #FFFFFF 0%, #ECE8DF 100%);
+  --mx-btn-ink-shadow: inset 0 1px 0 var(--mx-bezel-ink-top), 0 1px 2px rgba(0, 0, 0, 0.42), 0 8px 18px -6px rgba(0, 0, 0, 0.52);
+  --mx-btn-paper-bg: linear-gradient(180deg, #282521 0%, #201E1A 100%);
+  --mx-btn-paper-bg-hover: linear-gradient(180deg, #302C27 0%, #26231F 100%);
+  --mx-btn-paper-shadow: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 0.5px var(--mx-hairline-outer), 0 1px 3px rgba(0, 0, 0, 0.36);
+  --mx-btn-paper-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 0.5px var(--mx-border-strong), 0 3px 10px -2px rgba(0, 0, 0, 0.48);
+  --mx-sheen-sweep: linear-gradient(110deg, transparent 25%, rgba(23, 22, 20, 0.12) 50%, transparent 75%);
 
   color-scheme: dark;
 }

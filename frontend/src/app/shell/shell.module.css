@@ -1948,13 +1948,6 @@
   gap: 0.25rem;
   margin-left: auto;
 }
-.localeToggle {
-  min-width: 3.7rem;
-  padding-inline: 0.5rem;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-}
 .vDivider {
   width: 1px;
   height: 1.125rem;
@@ -2128,9 +2121,6 @@
 }
 
 @media (max-width: 640px) {
-  .topbarPreference {
-    display: none !important;
-  }
   .topbar {
     gap: 0.25rem;
     flex-wrap: wrap;

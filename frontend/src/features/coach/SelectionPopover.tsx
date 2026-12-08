@@ -12,8 +12,16 @@ export interface SelectionTarget {
   placement: 'top' | 'bottom'
 }
 
+export interface SelectionPopoverAction {
+  key: string
+  label: string
+  tone: 'ink' | 'live' | 'evidence'
+  icon: ReactNode
+  onSelect: (target: SelectionTarget) => void
+}
+
 interface ActionItem {
-  key: 'askCoach' | 'comment' | 'sideAsk' | 'search' | 'note'
+  key: string
   label: string
   tone: 'ink' | 'live' | 'evidence'
   icon: ReactNode
@@ -30,6 +38,8 @@ const VIEWPORT_MARGIN = 8
  */
 export function SelectionPopover({
   target,
+  actions: customActions,
+  ariaLabel,
   onAskCoach,
   onComment,
   onSideAsk,
@@ -38,6 +48,8 @@ export function SelectionPopover({
   onDismiss,
 }: {
   target: SelectionTarget | null
+  actions?: SelectionPopoverAction[]
+  ariaLabel?: string
   onAskCoach?: (term: string, text: string) => void
   onComment?: (term: string, text: string) => void
   onSideAsk?: (term: string, text: string) => void
@@ -136,6 +148,7 @@ export function SelectionPopover({
   const hasSideAsk = Boolean(onSideAsk)
   const hasSearch = Boolean(onSearch)
   const hasAddToNote = Boolean(onAddToNote)
+  const customActionSignature = customActions ? customActions.map(a => a.key).join('|') : ''
 
   useLayoutEffect(() => {
     if (!rendered) {
@@ -155,7 +168,7 @@ export function SelectionPopover({
     const maxTop = Math.max(VIEWPORT_MARGIN, vh - measuredHeight - VIEWPORT_MARGIN)
     const clampedTop = Math.round(Math.max(VIEWPORT_MARGIN, Math.min(maxTop, rendered.top)))
     setCoords(prev => (prev && prev.left === clampedLeft && prev.top === clampedTop ? prev : { left: clampedLeft, top: clampedTop }))
-  }, [rendered, hasAskCoach, hasComment, hasSideAsk, hasSearch, hasAddToNote])
+  }, [rendered, hasAskCoach, hasComment, hasSideAsk, hasSearch, hasAddToNote, customActionSignature])
 
   if (!rendered) return null
 
@@ -165,66 +178,80 @@ export function SelectionPopover({
     window.getSelection()?.removeAllRanges()
   }
 
-  const actions: ActionItem[] = []
-  if (onAskCoach) {
-    actions.push({
-      key: 'askCoach',
-      label: tr('问教练'),
-      tone: 'ink',
-      icon: <MessageSquareText aria-hidden="true" />,
-      onSelect: () => {
-        onAskCoach(active.term, active.text)
-        finish()
-      },
-    })
-  }
-  if (onComment) {
-    actions.push({
-      key: 'comment',
-      label: tr('评论'),
-      tone: 'ink',
-      icon: <MessageSquareQuote aria-hidden="true" />,
-      onSelect: () => {
-        onComment(active.term, active.text)
-        finish()
-      },
-    })
-  }
-  if (onSideAsk) {
-    actions.push({
-      key: 'sideAsk',
-      label: tr('问教练球'),
-      tone: 'live',
-      icon: <MessageCircleQuestion aria-hidden="true" />,
-      onSelect: () => {
-        onSideAsk(active.term, active.text)
-        finish()
-      },
-    })
-  }
-  if (onSearch) {
-    actions.push({
-      key: 'search',
-      label: tr('搜资料'),
-      tone: 'ink',
-      icon: <Search aria-hidden="true" />,
-      onSelect: () => {
-        onSearch(active.text)
-        finish()
-      },
-    })
-  }
-  if (onAddToNote) {
-    actions.push({
-      key: 'note',
-      label: tr('添加到笔记'),
-      tone: 'evidence',
-      icon: <NotebookPen aria-hidden="true" />,
-      onSelect: () => {
-        onAddToNote(active.text)
-        finish()
-      },
-    })
+  const actions: ActionItem[] = customActions
+    ? customActions.map(item => ({
+        key: item.key,
+        label: item.label,
+        tone: item.tone,
+        icon: item.icon,
+        onSelect: () => {
+          item.onSelect(active)
+          finish()
+        },
+      }))
+    : []
+
+  if (!customActions) {
+    if (onAskCoach) {
+      actions.push({
+        key: 'askCoach',
+        label: tr('问教练'),
+        tone: 'ink',
+        icon: <MessageSquareText aria-hidden="true" />,
+        onSelect: () => {
+          onAskCoach(active.term, active.text)
+          finish()
+        },
+      })
+    }
+    if (onComment) {
+      actions.push({
+        key: 'comment',
+        label: tr('评论'),
+        tone: 'ink',
+        icon: <MessageSquareQuote aria-hidden="true" />,
+        onSelect: () => {
+          onComment(active.term, active.text)
+          finish()
+        },
+      })
+    }
+    if (onSideAsk) {
+      actions.push({
+        key: 'sideAsk',
+        label: tr('问教练球'),
+        tone: 'live',
+        icon: <MessageCircleQuestion aria-hidden="true" />,
+        onSelect: () => {
+          onSideAsk(active.term, active.text)
+          finish()
+        },
+      })
+    }
+    if (onSearch) {
+      actions.push({
+        key: 'search',
+        label: tr('搜资料'),
+        tone: 'ink',
+        icon: <Search aria-hidden="true" />,
+        onSelect: () => {
+          onSearch(active.text)
+          finish()
+        },
+      })
+    }
+    if (onAddToNote) {
+      actions.push({
+        key: 'note',
+        label: tr('添加到笔记'),
+        tone: 'evidence',
+        icon: <NotebookPen aria-hidden="true" />,
+        onSelect: () => {
+          onAddToNote(active.text)
+          finish()
+        },
+      })
+    }
   }
 
   if (actions.length === 0) return null
@@ -241,7 +268,7 @@ export function SelectionPopover({
       data-placement={active.placement}
       data-state={closing ? 'closing' : 'open'}
       role="toolbar"
-      aria-label={tr('划词快捷操作')}
+      aria-label={ariaLabel ?? tr('划词快捷操作')}
       style={{ top, left }}
       onPointerLeave={() => setHoveredKey(null)}
     >

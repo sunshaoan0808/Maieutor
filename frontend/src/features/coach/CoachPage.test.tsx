@@ -35,10 +35,16 @@ const mocks = vi.hoisted(() => ({
     turn: { memories: [], notes: [], web: [], materials: [], process: [], drafts: [] },
   },
   lastComposerProps: null as Record<string, any> | null,
+  lastChrome: null as Record<string, any> | null,
+  useRightRailObstruction: vi.fn(),
+  getCurrentStudySession: vi.fn<() => Promise<any>>(async () => ({ session: null })),
 }))
 
 vi.mock('../../app/shell/shellStore', () => ({
-  usePageChrome: () => undefined,
+  usePageChrome: (chrome: Record<string, any>) => {
+    mocks.lastChrome = chrome
+  },
+  useRightRailObstruction: (active: boolean) => mocks.useRightRailObstruction(active),
   useShell: (sel: (st: any) => unknown) => sel({ openSettings: vi.fn(), openAISettings: vi.fn() }),
 }))
 vi.mock('../../stores/authStore', () => ({
@@ -60,7 +66,7 @@ vi.mock('../../services/coachApi', () => ({
   getLearningFocus: vi.fn(async () => ({ starter_hooks: [] })),
 }))
 vi.mock('../../services/studySessionApi', () => ({
-  getCurrentStudySession: vi.fn(async () => ({ session: null })),
+  getCurrentStudySession: () => mocks.getCurrentStudySession(),
 }))
 vi.mock('../../services/sideThreadsApi', () => ({
   createSideThread: vi.fn(),
@@ -183,6 +189,9 @@ beforeEach(() => {
   mocks.enqueue.mockClear()
   mocks.steer.mockClear()
   mocks.lastComposerProps = null
+  mocks.lastChrome = null
+  mocks.useRightRailObstruction.mockReset()
+  mocks.getCurrentStudySession.mockReset().mockResolvedValue({ session: null })
   mocks.chatState = {
     messages: [],
     busy: false,
@@ -310,4 +319,45 @@ it('registers a single document selection listener across multiple CoachTurns an
   expect(popover === null || popover.getAttribute('data-state') === 'closing').toBe(true)
 
   rafSpy.mockRestore()
+})
+
+it('removes duplicate canvas readerEdgeTab, registers right-rail obstruction when reader opens, and hides footer hint once messages exist', async () => {
+  mocks.getCurrentStudySession.mockResolvedValue({
+    session: { id: 42 },
+    task: { title: 'Attention 推导' },
+    elapsed_seconds: 720,
+  })
+
+  await renderPage('/')
+
+  // Duplicate vertical canvas edge tab is removed; roadmap mini-card moved out of thread canvas into topbar titleActions
+  expect(host.querySelector('button[aria-label="打开精读原文"]')).toBeNull()
+  expect(host.querySelector('aside[aria-label="学习进度"]')).toBeNull()
+  expect(mocks.lastChrome?.titleActions).toBeTruthy()
+  expect(mocks.useRightRailObstruction).toHaveBeenLastCalledWith(false)
+  expect(mocks.lastComposerProps?.showFooterHint).toBe(true)
+
+  // Active study session context capsule shows clear label + editorial detach button (not bare ×)
+  const statusBanner = host.querySelector('[role="status"]')
+  expect(statusBanner?.textContent).toContain('计入「Attention 推导」· 12 分钟')
+  const detachBtn = host.querySelector<HTMLButtonElement>('button[aria-label="这次对话不计入这段学习"]')!
+  expect(detachBtn).not.toBeNull()
+  expect(detachBtn.textContent?.trim()).toBe('暂不计入')
+  await act(async () => { detachBtn.click() })
+  expect(host.querySelector('[role="status"]')).toBeNull()
+
+  // Opening reader registers right-rail obstruction for CoachOrb Edge-Peek
+  await act(async () => {
+    navigateFn('/?material_id=3&reader=1')
+  })
+  await settle()
+  expect(mocks.useRightRailObstruction).toHaveBeenLastCalledWith(true)
+
+  // Once messages arrive, composer footer hint quietly hides
+  mocks.chatState.messages = [
+    { id: 201, role: 'user', content: '你好' },
+    { id: 202, role: 'assistant', content: '欢迎回来' },
+  ]
+  await renderPage('/conversations/12')
+  expect(mocks.lastComposerProps?.showFooterHint).toBe(false)
 })
