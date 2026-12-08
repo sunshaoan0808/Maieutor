@@ -498,10 +498,14 @@ class RetrievalProjectionService:
 
         if not chunks:
             return await self._finish_version(projection, indexing_version, status="failed", last_error="资料没有可索引的文本。")
+        auto_vectorize_enabled = True
+        auto_vectorize_probe = getattr(self.rag, "is_auto_vectorize_enabled", None)
+        if auto_vectorize_probe is not None:
+            auto_vectorize_enabled = bool(auto_vectorize_probe(user_id=int(user_id)))
         if not settings.RAG_ENABLED or not sync_vectors:
             disabled_msg = (
                 "已关闭自动向量化；SQL 关键词检索仍然可用。"
-                if settings.RAG_ENABLED and not self.rag.is_auto_vectorize_enabled(user_id=int(user_id))
+                if settings.RAG_ENABLED and not auto_vectorize_enabled
                 else "向量同步未启用；SQL 关键词检索仍然可用。"
             )
             return await self._finish_version(projection, indexing_version, status="degraded",

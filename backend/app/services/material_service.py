@@ -55,11 +55,13 @@ async def _ingest_material_in_background(bind, rag, *, user_id: int, material_id
         )
         if material is None:
             return  # Deleted before vectorization started; forget owns cleanup.
+        auto_vectorize_probe = getattr(rag, "is_auto_vectorize_enabled", None)
+        auto_vectorize_enabled = bool(auto_vectorize_probe(user_id=user_id)) if auto_vectorize_probe else True
         projection = await RetrievalProjectionService(db, rag=rag).ingest(
             material,
             user_id=user_id,
             operation="ingest",
-            sync_vectors=rag.is_auto_vectorize_enabled(user_id=user_id),
+            sync_vectors=auto_vectorize_enabled,
         )
         logger.info("资料 id=%s 后台检索投影状态: %s", material_id, projection.get("status"))
 
@@ -266,7 +268,9 @@ class MaterialService:
         and is vectorized in the background; if the process stops first,
         startup recovery re-ingests every pending projection.
         """
-        effective_sync = bool(sync_vectors) and self.rag.is_auto_vectorize_enabled(user_id=int(user_id))
+        auto_vectorize_probe = getattr(self.rag, "is_auto_vectorize_enabled", None)
+        auto_vectorize_enabled = bool(auto_vectorize_probe(user_id=int(user_id))) if auto_vectorize_probe else True
+        effective_sync = bool(sync_vectors) and auto_vectorize_enabled
         if effective_sync and settings.RAG_ENABLED and await self._embedding_available(user_id):
             bind = self.db.bind
             rag = self.rag

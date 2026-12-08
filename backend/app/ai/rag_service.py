@@ -18,6 +18,21 @@ from app.utils.error_safety import safe_error_diagnostic, safe_exception_summary
 from app.utils.secret_crypto import decrypt_secret, encrypt_secret
 from app.utils.outbound_url import validate_ai_provider_url
 from app.utils.paths import get_chromadb_dir, get_data_dir
+from app.ai.emrank_backup import (
+    configured_emrank_backup,
+    is_retryable_embedding_error,
+    metadata_matches_identity,
+    vector_matches_dimension,
+)
+
+
+class EmbeddingDimensionMismatch(ValueError):
+    """A provider returned a vector incompatible with its target index."""
+
+
+class BackupEmbeddingDimensionMismatch(EmbeddingDimensionMismatch):
+    """The optional EMRank backup failed its explicit dimension gate."""
+
 
 VECTOR_INCOMPATIBLE_MESSAGE = (
     "检测到 Embedding 向量维度与现有向量索引不一致，已暂停语义检索并回退到关键词检索；"
@@ -265,6 +280,10 @@ class RAGService:
         self._current_api_key: str = ""
         self._current_base_url: str = ""
         self._current_model: str = ""
+        # The primary provider owns its own vector contract. EMRank, when
+        # enabled, is always isolated in a separate explicitly dimensioned
+        # collection; never impose that backup dimension on the primary index.
+        self._expected_embedding_dimension: Optional[int] = None
         self._auto_vectorize: bool = True
         self._last_error: str = ""
         self._last_retrieval_status: Dict[str, Any] = {"ok": True, "mode": "not_run", "message": "尚未检索"}
@@ -280,6 +299,58 @@ class RAGService:
     def _user_collection_name(user_id: int) -> str:
         return f"{settings.RAG_COLLECTION_NAME}_u{int(user_id)}"
 
+    def get_collection_identity(
+        self,
+        *,
+        user_id: int,
+        model: Optional[str] = None,
+        dimension: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Return the explicit collection identity for a user/model contract."""
+        from app.ai.emrank_backup import build_emrank_identity
+
+        requested_model = model or self._current_model or settings.RAG_EMBEDDING_MODEL
+        requested_dimension = (
+            dimension
+            if dimension is not None
+            else self._expected_embedding_dimension
+            or settings.RAG_EMRANK_EMBEDDING_DIMENSION
+        )
+        identity = build_emrank_identity(
+            base_name=settings.RAG_COLLECTION_NAME,
+            user_id=int(user_id),
+            model=requested_model,
+            dimension=requested_dimension,
+        )
+        return {
+            "name": identity.collection_name,
+            "user_id": identity.user_id,
+            "model": identity.model,
+            "dimension": identity.dimension,
+            "version": identity.version,
+            "metadata": identity.metadata,
+        }
+
+    def get_emrank_backup_config(self, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """Return EMRank backup config only when its dimension is explicit."""
+        return configured_emrank_backup(
+            {
+                "enabled": settings.RAG_EMRANK_ENABLED,
+                "api_key": settings.RAG_EMRANK_API_KEY,
+                "base_url": settings.RAG_EMRANK_BASE_URL,
+                "model": settings.RAG_EMRANK_MODEL,
+                "dimension": settings.RAG_EMRANK_EMBEDDING_DIMENSION,
+            },
+            base_collection_name=settings.RAG_COLLECTION_NAME,
+            user_id=user_id,
+        )
+
+    def embedding_dimension_allowed(self, vector: Optional[Sequence[float]]) -> bool:
+        """Gate vectors before Chroma; false means semantic fallback/refusal."""
+        if self._expected_embedding_dimension is None:
+            return True
+        return vector_matches_dimension(vector, self._expected_embedding_dimension)
+
     def _ensure_chroma_client(self):
         if self._chroma_client is None:
             import chromadb
@@ -288,13 +359,37 @@ class RAGService:
             self._chroma_client = chromadb.PersistentClient(path=chroma_path)
         return self._chroma_client
 
-    def _ensure_chroma_collection(self, collection_name: Optional[str] = None):
+    def _ensure_chroma_collection(
+        self,
+        collection_name: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ):
         client = self._ensure_chroma_client()
         if collection_name is not None:
-            return client.get_or_create_collection(
+            collection_metadata: Dict[str, Any] = {"hnsw:space": "cosine"}
+            if self._expected_embedding_dimension:
+                collection_metadata.update({
+                    "embedding_dimension": self._expected_embedding_dimension,
+                    "collection_version": "v2",
+                })
+            if metadata:
+                collection_metadata.update(metadata)
+            collection = client.get_or_create_collection(
                 name=collection_name,
-                metadata={"hnsw:space": "cosine"},
+                metadata=collection_metadata,
             )
+            if metadata and metadata.get("embedding_provider") == "emrank":
+                if not metadata_matches_identity(
+                    getattr(collection, "metadata", None),
+                    user_id=int(metadata.get("user_id") or 0),
+                    model=str(metadata.get("embedding_model") or ""),
+                    dimension=int(metadata.get("embedding_dimension") or 0),
+                ):
+                    raise ValueError(
+                        "EMRank collection metadata does not match the configured "
+                        "user/model/dimension identity; refusing to use it"
+                    )
+            return collection
         if self._collection is None:
             self._collection = client.get_or_create_collection(
                 name=settings.RAG_COLLECTION_NAME,
@@ -302,7 +397,7 @@ class RAGService:
             )
         return self._collection
 
-    def _reset_chroma_collection(self, collection_name: Optional[str] = None):
+    def _reset_chroma_collection(self, collection_name: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None):
         client = self._ensure_chroma_client()
         target = collection_name or settings.RAG_COLLECTION_NAME
         try:
@@ -311,9 +406,12 @@ class RAGService:
             text = str(exc).lower()
             if "does not exist" not in text and "not found" not in text:
                 logger.warning("清空 RAG Chroma collection 时遇到异常: %s", safe_exception_summary(exc))
+        collection_metadata = {"hnsw:space": "cosine"}
+        if metadata:
+            collection_metadata.update(metadata)
         created = client.get_or_create_collection(
             name=target,
-            metadata={"hnsw:space": "cosine"},
+            metadata=collection_metadata,
         )
         if collection_name is None:
             self._collection = created
@@ -369,7 +467,9 @@ class RAGService:
         """清空 Chroma collection。用于 embedding 模型维度变化后的安全重建。"""
         if user_id is not None and (int(user_id) in self._user_runtimes or _get_rag_settings_path(user_id).exists()):
             cname = self._user_collection_name(int(user_id))
-            col = await asyncio.to_thread(self._reset_chroma_collection, cname)
+            rt = self._user_runtimes.get(int(user_id))
+            metadata = rt.get("backup_collection_metadata") if rt else None
+            col = await asyncio.to_thread(self._reset_chroma_collection, cname, metadata)
             rt = self._user_runtimes.get(int(user_id))
             if rt is not None:
                 rt["collection"] = col
@@ -441,11 +541,24 @@ class RAGService:
         if existing is not None:
             return existing
         if not _get_rag_settings_path(uid).exists():
+            # Legacy callers/tests may inject the process-wide runtime directly;
+            # do not manufacture a per-user runtime that hides it.
             return None
         cfg = self._resolve_config(user_id=uid)
         if cfg["embedding_enabled"]:
             cfg["base_url"] = await validate_ai_provider_url(cfg["base_url"])
+        emrank_cfg = self.get_emrank_backup_config(user_id=uid)
+        # Keep the configured user provider as primary. EMRank owns a separate
+        # versioned collection and is selected only after a primary request error.
         cname = self._user_collection_name(uid)
+        embedding_dimension = None
+        backup_collection = None
+        if emrank_cfg is not None:
+            backup_collection = await asyncio.to_thread(
+                self._ensure_chroma_collection,
+                emrank_cfg["collection_name"],
+                emrank_cfg["collection_metadata"],
+            )
 
         def _build():
             col = self._ensure_chroma_collection(cname)
@@ -469,6 +582,19 @@ class RAGService:
             "collection": col,
             "collection_name": cname,
             "embed_model": embed,
+            "primary_embed_model": embed,
+            "backup_embed_model": (
+                create_embedding_model(
+                    api_key=emrank_cfg["api_key"],
+                    base_url=emrank_cfg["base_url"],
+                    model=emrank_cfg["model"],
+                ) if emrank_cfg else None
+            ),
+            "backup_collection": backup_collection,
+            "backup_collection_name": emrank_cfg["collection_name"] if emrank_cfg else None,
+            "backup_collection_metadata": emrank_cfg["collection_metadata"] if emrank_cfg else None,
+            "backup_model": emrank_cfg["model"] if emrank_cfg else None,
+            "backup_dimension": emrank_cfg["dimension"] if emrank_cfg else None,
             "splitter": splitter,
             "api_key": cfg["api_key"],
             "base_url": cfg["base_url"],
@@ -479,11 +605,19 @@ class RAGService:
             "top_k": cfg["top_k"],
             "similarity_threshold": cfg["similarity_threshold"],
             "embedding_enabled": cfg["embedding_enabled"],
+            "embedding_dimension": embedding_dimension,
             "vector_incompatible": False,
             "last_error": "",
+            "initialized": False,
         }
         self._user_runtimes[uid] = rt
         return rt
+
+    async def get_retrieval_runtime(self, user_id: Optional[int]) -> Optional[Dict[str, Any]]:
+        """Return the user-scoped runtime used by all retrieval adapters."""
+        if user_id is None:
+            return None
+        return await self._ensure_user_runtime(int(user_id))
 
     def get_user_runtime_snapshot(self, user_id: Optional[int]) -> Optional[Dict[str, Any]]:
         if user_id is None:
@@ -589,6 +723,16 @@ class RAGService:
         if user_id is not None:
             uid = int(user_id)
             prev = self._user_runtimes.get(uid) or {}
+            if not prev and not _get_rag_settings_path(uid).exists():
+                # A caller may hot-configure a user before the first status or
+                # retrieval call creates the lazy runtime.
+                prev = {
+                    "auto_vectorize": self._resolve_config().get("auto_vectorize", True),
+                    "chunk_size": settings.RAG_CHUNK_SIZE,
+                    "chunk_overlap": settings.RAG_CHUNK_OVERLAP,
+                    "top_k": settings.RAG_TOP_K,
+                    "similarity_threshold": settings.RAG_SIMILARITY_THRESHOLD,
+                }
             new_chunk_size = int(chunk_size or prev.get("chunk_size") or settings.RAG_CHUNK_SIZE)
             new_chunk_overlap = int(
                 chunk_overlap if chunk_overlap is not None else prev.get("chunk_overlap", settings.RAG_CHUNK_OVERLAP)
@@ -614,7 +758,21 @@ class RAGService:
                     or old_chunk_overlap != new_chunk_overlap
                 )
             )
+            emrank_cfg = self.get_emrank_backup_config(user_id=uid)
+            if emrank_cfg is not None:
+                try:
+                    emrank_cfg["base_url"] = await validate_ai_provider_url(emrank_cfg["base_url"])
+                except Exception as exc:
+                    logger.warning(
+                        "EMRank 备用 Embedding 地址不可用，已禁用本次备用路由: %s",
+                        safe_exception_summary(exc),
+                    )
+                    emrank_cfg = None
+            # The user's configured provider remains primary. EMRank is not
+            # selected from the model name; it is used only after a primary
+            # request failure and always receives its own index identity.
             cname = self._user_collection_name(uid)
+            self._expected_embedding_dimension = None
 
             def _reinit_user():
                 embed = (
@@ -623,17 +781,38 @@ class RAGService:
                     else None
                 )
                 col = self._ensure_chroma_collection(cname)
+                backup_col = (
+                    self._ensure_chroma_collection(
+                        emrank_cfg["collection_name"],
+                        emrank_cfg["collection_metadata"],
+                    )
+                    if emrank_cfg else None
+                )
+                backup_embed = (
+                    create_embedding_model(
+                        api_key=emrank_cfg["api_key"],
+                        base_url=emrank_cfg["base_url"],
+                        model=emrank_cfg["model"],
+                    ) if emrank_cfg else None
+                )
                 splitter = TextChunkSplitter(
                     chunk_size=new_chunk_size,
                     chunk_overlap=new_chunk_overlap,
                 )
-                return col, embed, splitter
+                return col, embed, backup_col, backup_embed, splitter
 
-            col, embed, splitter = await asyncio.to_thread(_reinit_user)
+            col, embed, backup_col, backup_embed, splitter = await asyncio.to_thread(_reinit_user)
             self._user_runtimes[uid] = {
                 "collection": col,
                 "collection_name": cname,
                 "embed_model": embed,
+                "primary_embed_model": embed,
+                "backup_embed_model": backup_embed,
+                "backup_collection": backup_col,
+                "backup_collection_name": emrank_cfg["collection_name"] if emrank_cfg else None,
+                "backup_collection_metadata": emrank_cfg["collection_metadata"] if emrank_cfg else None,
+                "backup_model": emrank_cfg["model"] if emrank_cfg else None,
+                "backup_dimension": emrank_cfg["dimension"] if emrank_cfg else None,
                 "splitter": splitter,
                 "api_key": api_key,
                 "base_url": base_url,
@@ -648,8 +827,10 @@ class RAGService:
                     else prev.get("similarity_threshold", settings.RAG_SIMILARITY_THRESHOLD)
                 ),
                 "embedding_enabled": bool(api_key),
+                "embedding_dimension": None,
                 "vector_incompatible": False,
                 "last_error": "",
+                "initialized": True,
             }
             if should_reset_user_index:
                 await self.reset_index(
@@ -790,6 +971,7 @@ class RAGService:
             splitter_obj = user_rt["splitter"]
             chunk_size_val = user_rt["chunk_size"]
             chunk_overlap_val = user_rt["chunk_overlap"]
+            expected_dimension = user_rt.get("embedding_dimension")
             if embed_model is None:
                 logger.info("RAG 索引跳过资料 id=%s：用户 %s 未配置 embedding API Key", material_id, user_id)
                 return 0
@@ -804,6 +986,7 @@ class RAGService:
             splitter_obj = self._splitter
             chunk_size_val = getattr(self, "_chunk_size", settings.RAG_CHUNK_SIZE)
             chunk_overlap_val = getattr(self, "_chunk_overlap", settings.RAG_CHUNK_OVERLAP)
+            expected_dimension = self._expected_embedding_dimension
             if embed_model is None:
                 logger.info("RAG 索引跳过资料 id=%s：未配置 embedding API Key", material_id)
                 return 0
@@ -815,16 +998,16 @@ class RAGService:
         # 先删除当前用户该资料的旧 chunk，避免误删其他用户同 id/历史数据
         await self.remove_material(material_id, user_id=user_id)
 
-        def _index():
+        def _build_index_payload(active_embed_model):
             splitter = splitter_obj or TextChunkSplitter(
                 chunk_size=chunk_size_val,
                 chunk_overlap=chunk_overlap_val,
             )
             documents = splitter.split_text(content)
             if not documents:
-                return 0
+                return documents, [], [], []
 
-            embed_batch = embed_model.get_text_embedding_batch
+            embed_batch = active_embed_model.get_text_embedding_batch
             try:
                 parameters = inspect.signature(embed_batch).parameters
                 accepts_progress = "on_progress" in parameters or any(
@@ -851,8 +1034,10 @@ class RAGService:
                 }
                 for i in range(len(documents))
             ]
+            return documents, embeddings, ids, metadatas
 
-            collection.add(
+        def _write_index(target_collection, documents, embeddings, ids, metadatas):
+            target_collection.add(
                 ids=ids,
                 documents=documents,
                 metadatas=metadatas,
@@ -860,33 +1045,77 @@ class RAGService:
             )
             return len(documents)
 
-        index_task = asyncio.create_task(asyncio.to_thread(_index))
-        try:
-            count = await asyncio.shield(index_task)
-        except asyncio.CancelledError:
+        def _index_with(active_embed_model, target_collection, target_dimension=None):
+            documents, embeddings, ids, metadatas = _build_index_payload(active_embed_model)
+            if target_dimension is not None and any(
+                not vector_matches_dimension(vector, target_dimension) for vector in embeddings
+            ):
+                raise BackupEmbeddingDimensionMismatch(
+                    "Embedding batch contains a vector with an unexpected dimension"
+                )
+            return _write_index(target_collection, documents, embeddings, ids, metadatas)
+
+        async def _run_index(active_embed_model, target_collection, target_dimension=None):
             # Keep the caller's mutation lock until the worker is done; otherwise
-            # a subsequent delete/reindex can be overwritten by this stale thread.
-            await asyncio.gather(index_task, return_exceptions=True)
-            raise
-        except Exception as exc:
-            if self._looks_like_dimension_mismatch(exc):
+            # a cancellation can let a subsequent delete/reindex be overwritten
+            # by this stale thread.
+            index_task = asyncio.create_task(
+                asyncio.to_thread(_index_with, active_embed_model, target_collection, target_dimension)
+            )
+            try:
+                return await asyncio.shield(index_task)
+            except asyncio.CancelledError:
+                await asyncio.gather(index_task, return_exceptions=True)
+                raise
+
+        try:
+            count = await _run_index(embed_model, collection, expected_dimension)
+            mode = "rag"
+        except Exception as primary_exc:
+            backup_model = user_rt.get("backup_embed_model") if user_rt is not None else None
+            backup_collection = user_rt.get("backup_collection") if user_rt is not None else None
+            backup_dimension = user_rt.get("backup_dimension") if user_rt is not None else None
+            if not is_retryable_embedding_error(primary_exc):
+                err_msg = safe_exception_summary(primary_exc)
                 if user_rt is not None:
-                    user_rt["vector_incompatible"] = True
-                    user_rt["last_error"] = VECTOR_INCOMPATIBLE_MESSAGE
-                    self._set_retrieval_status(
-                        {"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE},
-                        user_id,
-                    )
-                    return 0
-                self.mark_vector_incompatible(exc, user_id=user_id)
+                    user_rt["last_error"] = err_msg
+                else:
+                    self._last_error = err_msg
                 return 0
-            err_msg = safe_exception_summary(exc)
-            if user_rt is not None:
-                user_rt["last_error"] = err_msg
-            else:
-                self._last_error = err_msg
-            logger.warning("资料 '%s' (id=%d) 索引失败，已跳过向量索引: %s", title, material_id, err_msg)
-            return 0
+            if backup_model is None or backup_collection is None or backup_dimension is None:
+                if self._looks_like_dimension_mismatch(primary_exc):
+                    if user_rt is not None:
+                        user_rt["vector_incompatible"] = True
+                        user_rt["last_error"] = VECTOR_INCOMPATIBLE_MESSAGE
+                        self._set_retrieval_status(
+                            {"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE},
+                            user_id,
+                        )
+                        return 0
+                    self.mark_vector_incompatible(primary_exc, user_id=user_id)
+                    return 0
+                err_msg = safe_exception_summary(primary_exc)
+                if user_rt is not None:
+                    user_rt["last_error"] = err_msg
+                else:
+                    self._last_error = err_msg
+                logger.warning("资料 '%s' (id=%d) 索引失败，已跳过向量索引: %s", title, material_id, err_msg)
+                return 0
+            try:
+                count = await _run_index(backup_model, backup_collection, backup_dimension)
+                mode = "backup"
+            except Exception as backup_exc:
+                err_msg = safe_exception_summary(backup_exc)
+                if user_rt is not None:
+                    user_rt["last_error"] = (
+                        "备用 Embedding 维度不匹配，已拒绝写入备用索引"
+                        if isinstance(backup_exc, BackupEmbeddingDimensionMismatch)
+                        else err_msg
+                    )
+                else:
+                    self._last_error = err_msg
+                logger.warning("资料 '%s' (id=%d) 索引失败，已跳过向量索引: %s", title, material_id, err_msg)
+                return 0
         if count <= 0:
             return 0
         if user_rt is not None:
@@ -894,10 +1123,10 @@ class RAGService:
         else:
             self._last_error = ""
         self._set_retrieval_status(
-            {"ok": True, "mode": "not_run", "message": f"资料 '{title}' 已索引 {count} 个片段，尚未检索"},
+            {"ok": True, "mode": mode, "message": f"资料 '{title}' 已索引 {count} 个片段，尚未检索"},
             user_id,
         )
-        logger.info("资料 '%s' (id=%d) 索引完成，共 %d 个 chunk", title, material_id, count)
+        logger.info("资料 '%s' (id=%d) 索引完成，共 %d 个 chunk (mode=%s)", title, material_id, count, mode)
         return count
 
     # ------------------------------------------------------------------
@@ -929,6 +1158,10 @@ class RAGService:
                 user_rt["last_error"] = err_msg
             else:
                 self._last_error = err_msg
+            self._set_retrieval_status(
+                {"ok": False, "mode": "fallback", "message": f"删除资料向量失败，已回退到关键词检索: {err_msg}"},
+                user_id,
+            )
             logger.warning("删除资料 chunk 失败 (material_id=%s): %s", material_id, err_msg)
             raise
 
@@ -953,15 +1186,34 @@ class RAGService:
             return []
 
         user_rt = await self._ensure_user_runtime(int(user_id)) if user_id is not None else None
+        # Compatibility seam: unit callers may inject the initialized global
+        # runtime without a per-user settings file. A real per-user runtime
+        # still always takes precedence.
+        if user_rt is None and user_id is not None and self._initialized:
+            user_rt = {
+                "embed_model": self._embed_model,
+                "collection": self._collection,
+                "top_k": getattr(self, "_top_k", settings.RAG_TOP_K),
+                "similarity_threshold": getattr(self, "_similarity_threshold", settings.RAG_SIMILARITY_THRESHOLD),
+                "backup_embed_model": None,
+                "backup_collection": None,
+                "backup_dimension": None,
+                "embedding_dimension": self._expected_embedding_dimension,
+                "vector_incompatible": False,
+                "compatibility_runtime": True,
+            }
         if user_rt is not None:
             k = top_k or user_rt.get("top_k", settings.RAG_TOP_K)
             threshold = user_rt.get("similarity_threshold", settings.RAG_SIMILARITY_THRESHOLD)
             embed_model = user_rt["embed_model"]
             collection = user_rt["collection"]
+            expected_dimension = user_rt.get("embedding_dimension")
             if embed_model is None:
                 self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "未配置 embedding API Key，已回退到普通资料上下文"}, user_id)
                 return []
-            if user_rt.get("vector_incompatible"):
+            if user_rt.get("vector_incompatible") or (
+                user_rt.get("compatibility_runtime") and self._vector_incompatible
+            ):
                 self._set_retrieval_status({"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE}, user_id)
                 return []
         else:
@@ -973,6 +1225,7 @@ class RAGService:
             threshold = getattr(self, '_similarity_threshold', settings.RAG_SIMILARITY_THRESHOLD)
             embed_model = self._embed_model
             collection = self._collection
+            expected_dimension = self._expected_embedding_dimension
 
             if embed_model is None:
                 logger.info("RAG 检索跳过：未配置 embedding API Key")
@@ -982,8 +1235,13 @@ class RAGService:
                 self._set_retrieval_status({"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE}, user_id)
                 return []
 
-        def _retrieve():
-            query_embedding = embed_model.get_text_embedding(query)
+        def _retrieve(active_embed_model, target_collection, target_dimension=None):
+            query_embedding = active_embed_model.get_text_embedding(query)
+            if target_dimension is not None and not vector_matches_dimension(query_embedding, target_dimension):
+                raise BackupEmbeddingDimensionMismatch(
+                    f"Embedding dimension {len(query_embedding)} does not match expected "
+                    f"dimension {target_dimension}"
+                )
 
             filters = []
             if user_id is not None:
@@ -1004,7 +1262,7 @@ class RAGService:
 
             # Indexes written before single-copy vectors hold one copy of each
             # chunk per project; oversample so duplicates cannot crowd out top-k.
-            results = collection.query(
+            results = target_collection.query(
                 query_embeddings=[query_embedding],
                 n_results=k * 4,
                 where=where_filter,
@@ -1037,23 +1295,44 @@ class RAGService:
                         break
             return items
 
+        async def _run_retrieval(active_embed_model, target_collection, target_dimension=None):
+            return await asyncio.to_thread(
+                _retrieve,
+                active_embed_model,
+                target_collection,
+                target_dimension,
+            )
+
         try:
-            items = await asyncio.to_thread(_retrieve)
+            try:
+                items = await _run_retrieval(embed_model, collection, expected_dimension)
+                mode = "rag"
+            except Exception as primary_exc:
+                backup_model = user_rt.get("backup_embed_model") if user_rt is not None else None
+                backup_collection = user_rt.get("backup_collection") if user_rt is not None else None
+                backup_dimension = user_rt.get("backup_dimension") if user_rt is not None else None
+                if not is_retryable_embedding_error(primary_exc):
+                    raise
+                if backup_model is None or backup_collection is None or backup_dimension is None:
+                    raise primary_exc
+                items = await _run_retrieval(backup_model, backup_collection, backup_dimension)
+                mode = "backup"
+
             if user_rt is not None:
                 user_rt["last_error"] = ""
             else:
                 self._last_error = ""
             if items:
-                self._set_retrieval_status({"ok": True, "mode": "rag", "message": f"RAG 检索命中 {len(items)} 个片段"}, user_id)
+                self._set_retrieval_status({"ok": True, "mode": mode, "message": f"RAG 检索命中 {len(items)} 个片段"}, user_id)
             else:
                 self._set_retrieval_status({"ok": False, "mode": "fallback", "message": "RAG 未命中相关片段，已回退到普通资料上下文"}, user_id)
             return items
         except Exception as exc:
             if self._looks_like_dimension_mismatch(exc):
                 if user_rt is not None:
-                    user_rt["vector_incompatible"] = True
-                    user_rt["last_error"] = VECTOR_INCOMPATIBLE_MESSAGE
-                    self._set_retrieval_status({"ok": False, "mode": "fallback", "message": VECTOR_INCOMPATIBLE_MESSAGE}, user_id)
+                    if not user_rt.get("compatibility_runtime"):
+                        user_rt["vector_incompatible"] = True
+                    self.mark_vector_incompatible(exc, user_id=user_id)
                     return []
                 self.mark_vector_incompatible(exc, user_id=user_id)
                 return []
@@ -1087,17 +1366,23 @@ class RAGService:
         user_rt = await self._ensure_user_runtime(int(user_id)) if user_id is not None else None
         if user_rt is not None:
             last_err = user_rt.get("last_error", "")
+            retrieval_status = self._get_retrieval_status(user_id)
+            # A user runtime is valid only after its explicit per-user config
+            # has been initialized through reinitialize/ensure. Keep the
+            # status truthful when Chroma is merely being inspected.
+            initialized = bool(user_rt.get("initialized", False))
             diagnostic = (
                 safe_error_diagnostic(last_err, code="rag.operation_failed")
                 if last_err
                 else None
             )
-            total = await asyncio.to_thread(user_rt["collection"].count)
+            collection = user_rt.get("collection")
+            total = await asyncio.to_thread(collection.count) if collection is not None else 0
             embed_ok = user_rt.get("embed_model") is not None
             incompatible = bool(user_rt.get("vector_incompatible"))
             return {
                 "enabled": settings.RAG_ENABLED,
-                "initialized": True,
+                "initialized": initialized or bool(user_rt.get("initialized")),
                 "total_chunks": total,
                 "embedding_model": user_rt.get("model") or settings.RAG_EMBEDDING_MODEL,
                 "chunk_size": user_rt.get("chunk_size", settings.RAG_CHUNK_SIZE),
@@ -1130,7 +1415,7 @@ class RAGService:
             if not rag_embedding_user_allowed(user_id):
                 return {
                     "enabled": settings.RAG_ENABLED,
-                    "initialized": True,
+                    "initialized": False,
                     "total_chunks": 0,
                     "embedding_model": settings.RAG_EMBEDDING_MODEL,
                     "chunk_size": settings.RAG_CHUNK_SIZE,
@@ -1145,7 +1430,7 @@ class RAGService:
                     "last_retrieval_status": retrieval_status,
                     "vector_incompatible": False,
                     "fallback_active": True,
-                    "message": "未配置个人 Embedding API Key，当前使用关键词检索。",
+                    "message": "未配置个人 Embedding API Key，将使用关键词检索 fallback。",
                 }
 
         diagnostic = (

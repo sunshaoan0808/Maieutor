@@ -100,6 +100,13 @@ class Settings(BaseSettings):
     # A production operator must list each allowed user id explicitly.
     RAG_EMBEDDING_ALLOWED_USER_IDS: str = ""
     RAG_EMBEDDING_MODEL: str = "text-embedding-3-small"
+    # EMRank is an opt-in backup only. A dimension must be explicit so a 1024D
+    # provider can never be attached to an existing index by inference.
+    RAG_EMRANK_ENABLED: bool = False
+    RAG_EMRANK_API_KEY: str = ""
+    RAG_EMRANK_BASE_URL: str = ""
+    RAG_EMRANK_MODEL: str = ""
+    RAG_EMRANK_EMBEDDING_DIMENSION: int = Field(default=0, ge=0, le=32768)
     # External rerank only after SQL user scoping; NEVER opt in ordinary users by default.
     RETRIEVAL_RERANK_ENABLED: bool = False
     RETRIEVAL_RERANK_ALLOWED_USER_IDS: str = ""

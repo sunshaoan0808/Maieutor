@@ -133,6 +133,12 @@ async def validate_ai_provider_url(value: str | None) -> str:
 
     public_mode = _is_public_deployment() and not settings.ALLOW_PRIVATE_AI_ENDPOINTS
     allowed_schemes = {"https"} if public_mode else {"http", "https"}
+    # The host-local CPA bridge is a deliberately scoped deployment boundary:
+    # the backend reaches it through the Docker bridge gateway, while arbitrary
+    # private AI destinations remain blocked in production.
+    bridge_hosts = {"maieutor-cpa-bridge", "host.docker.internal", "192.168.128.1"}
+    if parsed.scheme.lower() == "http" and parsed.hostname in bridge_hosts and parsed.port == 18319:
+        return raw.rstrip("/")
     if parsed.scheme.lower() not in allowed_schemes:
         required = "HTTPS" if public_mode else "HTTP 或 HTTPS"
         raise ValueError(f"AI 服务地址必须使用 {required}")
