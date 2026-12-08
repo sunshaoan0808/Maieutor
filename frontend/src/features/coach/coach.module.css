@@ -625,8 +625,9 @@ button.srcChip:hover {
   width:min(100%,46rem);margin:0 auto .4rem;padding:.55rem;
   background:var(--mx-surface);border:1px solid var(--mx-border);border-radius:10px;
 }
-.skillPicker{flex-direction:column;align-items:stretch;max-height:min(340px,50vh);overflow-y:auto}
+.skillPicker{flex-direction:column;flex-wrap:nowrap;align-items:stretch;max-height:min(340px,50vh);overflow-y:auto}
 .skillPicker button{
+  flex:none;
   display:grid;gap:.2rem;text-align:left;padding:.65rem .7rem;border:0;
   border-radius:7px;background:transparent;color:var(--mx-text);cursor:pointer;
 }

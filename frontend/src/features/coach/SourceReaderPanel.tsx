@@ -106,11 +106,35 @@ export function SourceReaderPanel({
     if (picked.length >= 2) setSelection({ text: picked.slice(0, 1200) })
   }
 
-  const jumpToLine = (line: number) => {
-    if (!bodyRef.current) return
+  const jumpToOutlineEntry = (entry: { line: number; text: string }, entryIndex: number) => {
+    const container = bodyRef.current
+    if (!container) return
+    const normalize = (value: string) => value.replace(/\s+/g, ' ').trim()
+    const targetText = normalize(entry.text)
+    let occurrence = 0
+    for (let i = 0; i < entryIndex; i++) {
+      if (normalize(outline[i]?.text ?? '') === targetText) occurrence += 1
+    }
+    const headings = [...container.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')]
+    const matches = headings.filter(el => normalize(el.textContent ?? '') === targetText)
+    const matchedHeading = matches[occurrence] ?? matches[0]
+    if (matchedHeading) {
+      const containerTop = container.getBoundingClientRect().top
+      const headingTop = matchedHeading.getBoundingClientRect().top
+      if (containerTop !== 0 || headingTop !== 0) {
+        container.scrollTo({
+          top: Math.max(0, headingTop - containerTop + container.scrollTop - 16),
+          behavior: 'smooth',
+        })
+      } else if (typeof matchedHeading.scrollIntoView === 'function') {
+        matchedHeading.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      }
+      setShowOutline(false)
+      return
+    }
     const totalLines = Math.max(1, textContent.split(/\r?\n/).length)
-    const ratio = line / totalLines
-    bodyRef.current.scrollTop = Math.max(0, ratio * bodyRef.current.scrollHeight - 40)
+    const ratio = entry.line / totalLines
+    container.scrollTop = Math.max(0, ratio * container.scrollHeight - 40)
     setShowOutline(false)
   }
 
@@ -190,6 +214,7 @@ export function SourceReaderPanel({
               <button
                 type="button"
                 className={s.pillBtn}
+                aria-expanded={showOutline}
                 onClick={() => setShowOutline(v => !v)}
               >
                 <FileText size={13} aria-hidden />
@@ -225,8 +250,10 @@ export function SourceReaderPanel({
               key={`${entry.line}-${idx}`}
               type="button"
               className={s.outlineItem}
+              data-level={entry.level}
+              title={entry.text}
               style={{ paddingLeft: `${0.6 + (entry.level - 1) * 0.7}rem` }}
-              onClick={() => jumpToLine(entry.line)}
+              onClick={() => jumpToOutlineEntry(entry, idx)}
             >
               {entry.text}
             </button>

@@ -135,28 +135,46 @@
 }
 
 .outline {
-  max-height: 200px;
+  flex: none;
+  max-height: min(260px, 38%);
   overflow-y: auto;
-  padding: 0.4rem 0.5rem;
+  overscroll-behavior: contain;
+  padding: 0.45rem 0.5rem;
   border-bottom: 1px solid var(--mx-border);
   background: var(--mx-sunken);
   display: flex;
   flex-direction: column;
-  gap: 0.12rem;
+  gap: 0.15rem;
 }
 
 .outlineItem {
+  flex: none;
+  display: block;
+  width: 100%;
   text-align: left;
   border: 0;
   background: transparent;
-  padding: 0.28rem 0.5rem;
+  padding: 0.34rem 0.5rem;
   border-radius: var(--mx-r-xs);
   color: var(--mx-text-2);
   font-size: var(--mx-type-caption);
+  line-height: 1.45;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.outlineItem[data-level='1'] {
+  color: var(--mx-text);
+  font-weight: 600;
+}
+
+.outlineItem[data-level='3'],
+.outlineItem[data-level='4'],
+.outlineItem[data-level='5'],
+.outlineItem[data-level='6'] {
+  color: var(--mx-text-3);
 }
 
 .outlineItem:hover {

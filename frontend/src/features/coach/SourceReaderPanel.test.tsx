@@ -13,6 +13,12 @@ vi.mock('../../services/materialApi', () => api)
 
 import { SourceReaderPanel } from './SourceReaderPanel'
 
+const fsModule = 'node:fs'
+const { readFileSync } = await import(/* @vite-ignore */ fsModule) as {
+  readFileSync(path: string, encoding: 'utf8'): string
+}
+const sourceReaderCss = readFileSync('src/features/coach/sourceReader.module.css', 'utf8')
+
 const mdMaterial = {
   id: 11,
   title: 'Transformer 笔记.md',
@@ -110,4 +116,58 @@ it('renders standalone image materials directly in SourceReaderPanel without PDF
   const img = host.querySelector<HTMLImageElement>('img[src="/api/materials/22/file"]')
   expect(img).toBeTruthy()
   expect(host.textContent).not.toContain('没有可显示的文本内容')
+})
+
+it('renders a non-shrinking scrollable TOC for multi-heading materials and jumps on click', async () => {
+  const headings = Array.from({ length: 16 }, (_, i) => {
+    const level = i === 0 ? '#' : i % 4 === 0 ? '##' : '###'
+    return `${level} 第 ${i + 1} 节 上下文工程要点\n\n正文段落 ${i + 1}。`
+  }).join('\n\n')
+  const multiHeadingMaterial = { ...mdMaterial, id: 33, title: '02-第02章-上下文工程.md', content: headings }
+  api.listMaterials.mockResolvedValue([multiHeadingMaterial])
+  api.getMaterial.mockResolvedValue(multiHeadingMaterial)
+
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <SourceReaderPanel
+            materialId={33}
+            onSelectMaterial={vi.fn()}
+            onClose={vi.fn()}
+            onOpenInLibrary={vi.fn()}
+            onAskSelection={vi.fn()}
+            onDeepReadSelection={vi.fn()}
+            onQuoteSelection={vi.fn()}
+            onQuickSkill={vi.fn()}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+  })
+  await act(async () => { await new Promise(r => setTimeout(r, 40)) })
+
+  const tocToggle = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.includes('章节目录'))
+  expect(tocToggle).toBeTruthy()
+  expect(tocToggle!.getAttribute('aria-expanded')).toBe('false')
+
+  await act(async () => tocToggle!.click())
+  expect(tocToggle!.getAttribute('aria-expanded')).toBe('true')
+
+  const nav = host.querySelector('nav[aria-label="文档目录"]')
+  expect(nav).toBeTruthy()
+  const items = [...nav!.querySelectorAll<HTMLButtonElement>('button')]
+  expect(items.length).toBe(16)
+  expect(items[0].getAttribute('title')).toBe('第 1 节 上下文工程要点')
+  expect(items[0].getAttribute('data-level')).toBe('1')
+  expect(items[4].getAttribute('data-level')).toBe('2')
+
+  // Guard against Flexbox vertical squishing regression in sourceReader.module.css.
+  expect(sourceReaderCss).toMatch(/\.outline\s*\{[^}]*flex:\s*none/)
+  expect(sourceReaderCss).toMatch(/\.outlineItem\s*\{[^}]*flex:\s*none/)
+
+  await act(async () => items[5].click())
+  expect(host.querySelector('nav[aria-label="文档目录"]')).toBeNull()
+  expect(tocToggle!.getAttribute('aria-expanded')).toBe('false')
 })

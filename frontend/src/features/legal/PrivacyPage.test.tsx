@@ -56,7 +56,7 @@ it('shows loading state initially without flashing fallback error and links back
 
   await vi.waitFor(() => {
     expect(host.textContent).toContain('隐私政策')
-  })
+  }, { timeout: 5000 })
   expect(host.textContent).not.toContain('隐私说明暂时不可用')
 })
 

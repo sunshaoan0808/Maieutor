@@ -14,7 +14,7 @@ const frontend = fileURLToPath(new URL('../', import.meta.url))
 const src = path.join(frontend, 'src')
 const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
   entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)])
-const relative = file => path.relative(frontend, file)
+const relative = file => path.relative(frontend, file).replace(/\\/g, '/')
 const files = walk(src).filter(file => /\.(css|tsx?|html)$/.test(file) && !/\.(test|spec)\./.test(file))
 // Exact custom-property declarations in the removed index.css, not a blanket
 // ban on non-mx properties (Radix and component-local properties remain valid).
