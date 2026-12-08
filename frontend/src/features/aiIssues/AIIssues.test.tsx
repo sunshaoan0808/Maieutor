@@ -209,3 +209,21 @@ it('does not repeat failed retry and dismiss writes in the background', async ()
   expect(fetch.mock.calls.filter(([, init]) => init?.method).map(([, init]) => init?.method)).toEqual(['POST', 'DELETE'])
   expect(notify).not.toHaveBeenCalled()
 })
+
+it('renders internal storage errors without blaming the AI model connection', async () => {
+  const storageIssue: AIIssue = {
+    ...paused,
+    id: 39,
+    code: 'internal_storage_error',
+    message: '保存结果时发生内部数据错误，与 AI 供应商连接无关。',
+    action: '无需更换模型或 API Key，请查看服务端日志后重试。',
+    upstream_status: null,
+    provider_name: null,
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => response([storageIssue])))
+  await render()
+  expect(host.textContent).toContain('保存结果时发生内部数据错误')
+  expect(host.textContent).toContain('无需更换模型或 API Key')
+  expect(host.textContent).not.toContain('模型请求未完成')
+})
+

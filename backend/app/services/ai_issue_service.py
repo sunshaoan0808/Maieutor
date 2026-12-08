@@ -47,6 +47,8 @@ def _resolve_issue_model(
     providers: dict[str, AIProviderSetting],
     active_provider: AIProviderSetting | None,
 ) -> str | None:
+    if issue.code == "internal_storage_error":
+        return None
     route = routes.get(issue.operation)
     issue_provider = (issue.provider_name or "").strip().lower() or None
     route_provider = (route.provider_name or "").strip().lower() if route and route.provider_name else None
@@ -120,7 +122,9 @@ async def record_failure(db, issue: AIIssue, failure: AIFailure, now: datetime, 
     issue.retryable = failure.retryable
     issue.upstream_status = failure.upstream_status
     issue.upstream_code = failure.upstream_code
-    if provider_name is not None:
+    if failure.code == "internal_storage_error":
+        issue.provider_name = None
+    elif provider_name is not None:
         issue.provider_name = provider_name
     issue.updated_at = now
     issue.lease_expires_at = None

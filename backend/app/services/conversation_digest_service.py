@@ -127,7 +127,7 @@ def _chunks(messages, limit: int):
 
 
 async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversation_id: int,
-                                  user_rows: dict[int, ChatMessage], assistant_id: int,
+                                  user_rows: dict[int, ChatMessage], assistant_id: int | None,
                                   candidate: MemoryCandidate) -> str | None:
     from app.services.memory_service import RESERVED_MEMORY_KEYS
     from app.services.memory_declaration_service import _lock_memory_fact
@@ -203,7 +203,7 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         supersede_current=auto and progress_update)
     action = 'auto_remembered' if auto and row.status == 'active' else 'needs_confirmation'
     db.add(ChatMemoryEvent(user_id=user_id, conversation_id=conversation_id,
-                           message_id=assistant_id, memory_id=row.id, action=action))
+                           message_id=assistant_id or None, memory_id=row.id, action=action))
     return action
 
 
@@ -340,7 +340,7 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
 
     if last_payload.title and is_placeholder_title(conv.title):
         conv.title = last_payload.title[:20]
-    last_reply = next((row.id for row in reversed(new_rows) if row.role == 'assistant'), 0)
+    last_reply = next((row.id for row in reversed(new_rows) if row.role == 'assistant'), None)
     applied = []
     for candidate in candidates[:12]:
         outcome = await _apply_memory_candidate(

@@ -344,3 +344,37 @@ async def test_transient_digest_failure_blocks_duplicate_owner_alerts_and_dedupe
     # Dismissing the alert dismisses any remaining digest alerts cleanly without resurfacing
     assert (await api.delete(f"/api/ai/issues/{rep_id}", headers=auth(1))).json() == {"ok": True}
     assert (await api.get("/api/ai/issues", headers=auth(1))).json()["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_storage_error_does_not_blame_provider_or_model(state, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+    from app.models.ai_settings import AIProviderSetting
+    from app.services.ai_issue_service import list_ai_issues
+
+    factory, now, _ = state
+
+    async def fail_storage(*args, **kwargs):
+        kwargs["on_provider"]("relay")
+        raise IntegrityError("INSERT INTO chat_memory_events", {}, Exception("fk violation"))
+
+    monkeypatch.setattr(DIGEST, fail_storage)
+    async with factory() as db:
+        db.add(AIProviderSetting(
+            user_id=1, provider_name="relay", display_name="Relay",
+            api_protocol="chat_completions", api_key="enc", base_url="https://relay.example/v1",
+            model="gpt-5", enabled=True, is_active=True,
+        ))
+        await db.commit()
+
+    assert await run_digest_job(factory, 1, 1, force=True, now=now) == "failed"
+    async with factory() as db:
+        issue = await db.scalar(select(AIIssue).where(AIIssue.user_id == 1, AIIssue.conversation_id == 1))
+        assert issue is not None
+        assert issue.code == "internal_storage_error"
+        assert issue.provider_name is None
+        listed = await list_ai_issues(db, 1)
+        assert listed["items"][0]["code"] == "internal_storage_error"
+        assert listed["items"][0]["provider_name"] is None
+        assert listed["items"][0]["model_name"] is None
+

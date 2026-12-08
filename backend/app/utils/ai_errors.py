@@ -6,6 +6,7 @@ from socket import gaierror
 from typing import Any
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.utils.error_safety import normalize_error_code
 
@@ -97,6 +98,14 @@ def _provider_fields(exc: Exception) -> tuple[int | None, set[str], str | None, 
 
 
 def _classify(exc: Exception) -> AIFailure:
+    if isinstance(exc, SQLAlchemyError):
+        return AIFailure(
+            "internal_storage_error",
+            "保存结果时发生内部数据错误，与 AI 供应商连接无关。",
+            "无需更换模型或 API Key，请查看服务端日志后重试。",
+            retryable=False,
+            configuration=False,
+        )
     status, codes, upstream, lower = _provider_fields(exc)
 
     def failure(code, message, action=_SETTINGS, *, retryable=False, configuration=False):

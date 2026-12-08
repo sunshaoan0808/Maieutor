@@ -219,3 +219,82 @@ async def test_rejected_progress_is_never_reproposed(fixture, field, rejected):
             user_rows={user.id: user}, assistant_id=ids[0]+1, candidate=MemoryCandidate(
                 key='current_chapter', value='开始学习第二章（上下文工程）知识点',
                 category='goal', kind='stated', evidence_message_ids=[user.id])) is None
+
+
+@pytest.mark.asyncio
+async def test_digest_user_only_conversation_with_foreign_keys_enabled(tmp_path, monkeypatch):
+    """A conversation without a non-empty assistant reply must persist NULL message_id, not 0."""
+    from sqlalchemy import event
+    from app.models.memory import ChatMemoryEvent
+
+    engine = create_async_engine('sqlite+aiosqlite:///' + str(tmp_path / 'digest_fk.db'))
+
+    def _enable_fk(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute('PRAGMA foreign_keys=ON')
+        cursor.close()
+
+    event.listen(engine.sync_engine, 'connect', _enable_fk)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as db:
+            owner = User(username='fk-user', email='fk-user@test.local',
+                         hashed_password='x', is_active=True)
+            db.add(owner)
+            await db.flush()
+            conv = ChatConversation(user_id=owner.id, title='新对话')
+            db.add(conv)
+            await db.flush()
+            user_msg = ChatMessage(
+                conversation_id=conv.id, role='user', status='completed',
+                content='我喜欢先看例子，再看公式推导。',
+            )
+            empty_assistant = ChatMessage(
+                conversation_id=conv.id, role='assistant', status='interrupted', content='',
+            )
+            db.add_all([user_msg, empty_assistant])
+            await db.commit()
+            uid, cid, user_msg_id = owner.id, conv.id, user_msg.id
+
+        class Provider:
+            model = 'mock-digest-model'
+            max_output_tokens = 8192
+            model_profile = resolve_profile('', 'mock', user={'context_window': 40000})
+
+            async def chat(self, messages, system_prompt, temperature):
+                return json.dumps({
+                    'title': '学习偏好',
+                    'summary': '用户偏好先看例子再看公式推导。',
+                    'memory_candidates': [{
+                        'key': 'learning_pref',
+                        'value': '先看例子，再看公式推导',
+                        'category': 'preference',
+                        'kind': 'stated',
+                        'importance': 'high',
+                        'sensitive': False,
+                        'evidence_message_ids': [user_msg_id],
+                        'evidence_text': '我喜欢先看例子',
+                    }],
+                }, ensure_ascii=False)
+
+        async def _fake_provider(**kwargs):
+            return Provider()
+
+        monkeypatch.setattr('app.ai.factory.AIProviderFactory.create_provider', _fake_provider)
+
+        async with factory() as db:
+            out = await run_conversation_digest(db, uid, cid, force=True)
+            assert out['status'] == 'digested'
+            assert out['new_memories'] == ['auto_remembered']
+            await db.commit()
+
+        async with factory() as db:
+            events = (await db.scalars(select(ChatMemoryEvent).where(
+                ChatMemoryEvent.user_id == uid, ChatMemoryEvent.conversation_id == cid))).all()
+            assert len(events) == 1
+            assert events[0].message_id is None
+    finally:
+        await engine.dispose()
+

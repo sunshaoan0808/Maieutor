@@ -40,6 +40,7 @@ function classifyText(source: string, upstreamStatus?: number | null, code?: unk
   if (/unknown_provider|provider_configuration|invalid_provider_response|invalid_(?:base_)?url|base url|数据格式|有效 json/.test(source)) {
     return systemError('无法验证模型连接设置', '检查供应商、服务地址和接口协议，并测试连接。')
   }
+  if (/internal_storage_error|内部数据错误/.test(source)) return systemError('保存结果时发生内部数据错误', '无需更换模型或 API Key，请查看服务端日志后重试。')
   if (/digest_interrupted/.test(source)) return systemError('上一次对话摘要任务中断。', '请等待系统重试。若任务已暂停，可在 AI 设置中手动重试。')
   return null
 }

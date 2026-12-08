@@ -33,6 +33,8 @@
   "对话摘要任务已暂停": "Conversation summary paused",
   "上一次对话摘要任务中断。": "The last conversation summary run was interrupted",
   "请等待系统重试。若任务已暂停，可在 AI 设置中手动重试。": "Wait for the next automatic attempt. If the task is paused, retry it from AI settings.",
+  "保存结果时发生内部数据错误": "An internal storage error occurred while saving the result",
+  "无需更换模型或 API Key，请查看服务端日志后重试。": "No need to change your model or API key. Check server logs and try again.",
   "自适应学习计划": "Adaptive study plan",
   "记忆索引": "Memory indexing",
   "知识索引": "Knowledge indexing",

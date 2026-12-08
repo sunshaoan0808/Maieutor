@@ -199,14 +199,28 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
         raise
     except Exception as exc:
         failure = classify_ai_failure(exc)
+        is_storage_error = failure.code == "internal_storage_error"
         async with session_factory() as db:
             issue = await _claimed_issue(db, claim)
             if issue is None:
                 return "skipped"
-            await record_failure(db, issue, failure, now or utc_now_db(), provider_name=provider_name)
+            await record_failure(
+                db, issue, failure, now or utc_now_db(),
+                provider_name=None if is_storage_error else provider_name,
+            )
             await db.commit()
-        logger.warning("Conversation digest failed owner=%s conversation=%s code=%s status=%s",
-                       user_id, conversation_id, failure.code, failure.upstream_status)
+        if is_storage_error:
+            orig = getattr(exc, "orig", None)
+            constraint = getattr(getattr(orig, "diag", None), "constraint_name", None)
+            pgcode = getattr(orig, "pgcode", None)
+            logger.error(
+                "Conversation digest persistence failed owner=%s conversation=%s code=%s exc_type=%s orig_type=%s pgcode=%s constraint=%s",
+                user_id, conversation_id, failure.code, type(exc).__name__,
+                type(orig).__name__ if orig is not None else None, pgcode, constraint,
+            )
+        else:
+            logger.warning("Conversation digest failed owner=%s conversation=%s code=%s status=%s",
+                           user_id, conversation_id, failure.code, failure.upstream_status)
         return "failed"
 
 
