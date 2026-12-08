@@ -233,20 +233,23 @@ export function GoalsPage() {
   }
 
   const loading = allGoals.length === 0 && sync.status === 'syncing'
+  const trulyEmpty = !loading && allGoals.length === 0
 
   return (
-    <div className={s.page}>
-      <GoalRail
-        goals={goals}
-        total={allGoals.length}
-        filter={filter}
-        onFilter={setFilter}
-        selected={selected}
-        onSelect={select}
-        tasksByGoal={tasksByGoal}
-        loading={loading}
-        onCreate={() => setGoalDialog({ goal: null })}
-      />
+    <div className={s.page} data-empty={trulyEmpty || undefined}>
+      {!trulyEmpty && (
+        <GoalRail
+          goals={goals}
+          total={allGoals.length}
+          filter={filter}
+          onFilter={setFilter}
+          selected={selected}
+          onSelect={select}
+          tasksByGoal={tasksByGoal}
+          loading={loading}
+          onCreate={() => setGoalDialog({ goal: null })}
+        />
+      )}
 
       {!selected ? (
         <div className={s.blank}>
@@ -260,11 +263,11 @@ export function GoalsPage() {
             }
             actions={
               <>
-                <Button variant="primary" icon={<Plus />} onClick={() => setGoalDialog({ goal: null })}>
+                <Button variant={trulyEmpty ? 'hero' : 'primary'} icon={<Plus />} onClick={() => setGoalDialog({ goal: null })}>
                   新建目标
                 </Button>
                 {allGoals.length === 0 && (
-                  <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/?ask=帮我把一个学习目标拆成里程碑和每周任务')}>
+                  <Button variant="editorial" icon={<MessageSquareText />} onClick={() => navigate('/?ask=帮我把一个学习目标拆成里程碑和每周任务')}>
                     让教练帮我拆解
                   </Button>
                 )}

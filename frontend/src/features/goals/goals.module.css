@@ -13,6 +13,13 @@
   margin: 0 auto;
   padding: 1.25rem 2.5rem 6rem;
 }
+.page[data-empty] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(100dvh - 8rem);
+  padding: 2rem 2.5rem 5rem;
+}
 
 /* ---------------- Rail: the list of goals ---------------- */
 .rail {
@@ -23,6 +30,8 @@
   gap: 0.75rem;
   max-height: calc(100dvh - 6rem);
   min-width: 0;
+  padding-right: 1.5rem;
+  border-right: 1px solid var(--mx-hairline);
 }
 .railHead {
   display: flex;
@@ -795,6 +804,11 @@
   place-items: center;
   min-height: 60vh;
 }
+.page[data-empty] .blank {
+  width: 100%;
+  max-width: 32rem;
+  min-height: auto;
+}
 .docEmpty {
   margin-top: 1.5rem;
   padding: 1.5rem 1.625rem;
@@ -968,6 +982,8 @@
   .rail {
     position: static;
     max-height: none;
+    padding-right: 0;
+    border-right: 0;
   }
   .goalList {
     flex-direction: row;
