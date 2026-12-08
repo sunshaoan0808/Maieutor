@@ -65,8 +65,8 @@ async def remember_unsupported_parameter(db: AsyncSession, base_url: str,
         row = AIModelCapability(base_url_hash=identity[0], model=identity[1])
         db.add(row)
     parameters = set(json.loads(row.unsupported_parameters or '[]'))
-    if parameter not in ('store', 'include', 'temperature', 'top_p', 'top_k',
-                         'max_tokens', 'max_completion_tokens', 'max_output_tokens'):
+    from app.ai.request_params import _PARAMETERS
+    if parameter not in _PARAMETERS:
         raise ValueError('Unsupported learnable parameter')
     parameters.add(parameter)
     row.unsupported_parameters = json.dumps(sorted(parameters))

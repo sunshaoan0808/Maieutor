@@ -4,20 +4,30 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Callable, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ToolArguments(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+def _clamp_integer(value, maximum: int):
+    return min(value, maximum) if isinstance(value, int) and not isinstance(value, bool) else value
+
+
+def _clamp_limit(value):
+    return _clamp_integer(value, 10)
+
+
 class SearchArguments(ToolArguments):
     query: str = Field(default="", max_length=2000)
     limit: int = Field(default=5, ge=1, le=10)
+    clamp_limit = field_validator('limit', mode='before')(_clamp_limit)
 
 
 class ListArguments(ToolArguments):
     limit: int = Field(default=5, ge=1, le=10)
+    clamp_limit = field_validator('limit', mode='before')(_clamp_limit)
 
 
 class NameArguments(ToolArguments):
@@ -27,6 +37,7 @@ class NameArguments(ToolArguments):
 class AssociationArguments(ToolArguments):
     text: str = Field(min_length=1, max_length=4000)
     limit: int = Field(default=5, ge=1, le=10)
+    clamp_limit = field_validator('limit', mode='before')(_clamp_limit)
 
 
 @dataclass(frozen=True)
@@ -83,6 +94,7 @@ TOOL_REGISTRY = {spec.name: spec for spec in [
 class WebSearchArguments(ToolArguments):
     query: str = Field(min_length=1, max_length=2000)
     limit: int = Field(default=5, ge=1, le=10)
+    clamp_limit = field_validator('limit', mode='before')(_clamp_limit)
 
 
 from app.services.coach_answer_feedback import PracticeResultArguments
@@ -119,21 +131,58 @@ COACH_READ_TOOLS['web_search'] = ToolSpec(
 
 
 class MaterialReadArguments(ToolArguments):
-    material_id: int = Field(gt=0)
+    material_id: int = Field(gt=0, description="必填：要阅读的资料ID，必须是正整数")
     offset: int = Field(default=0, ge=0)
-    length: int = Field(default=4000, ge=1, le=10000)
+    length: int = Field(default=4000, ge=1, le=10000, description="读取字符数，最大10000")
+
+    @field_validator('length', mode='before')
+    @classmethod
+    def clamp_length(cls, value):
+        return _clamp_integer(value, 10000)
+
+
+class MaterialImageListArguments(ToolArguments):
+    material_id: int | None = Field(default=None, ge=1)
+    query: str | None = Field(default=None, max_length=200)
+    limit: int = Field(default=15, ge=1, le=30)
+
+    @field_validator('limit', mode='before')
+    @classmethod
+    def clamp_limit(cls, value):
+        return _clamp_integer(value, 30)
+
+
+class MaterialImageInspectArguments(ToolArguments):
+    material_id: int = Field(ge=1)
+    asset_path: str = Field(default="__file__", max_length=300)
+    crop: list[int | float] | None = Field(default=None, min_length=4, max_length=4)
+
+    @field_validator("crop")
+    @classmethod
+    def validate_crop(cls, value):
+        if value is not None:
+            x, y, w, h = value
+            if not (0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 1):
+                raise ValueError("crop must be normalized [x, y, w, h] with positive size")
+        return value
 
 
 class SearchConversationArguments(ToolArguments):
     query: str = Field(min_length=1, max_length=2000)
     since: str | None = None
     limit: int = Field(default=5, ge=1, le=10)
+    clamp_limit = field_validator('limit', mode='before')(_clamp_limit)
 
 
 class ReadConversationArguments(ToolArguments):
     conversation_id: int = Field(gt=0)
     around_message_id: int | None = Field(default=None, gt=0)
     max_messages: int = Field(default=10, ge=1, le=20)
+
+    @field_validator('max_messages', mode='before')
+    @classmethod
+    def clamp_max_messages(cls, value):
+        return _clamp_integer(value, 20)
 
 
 class ToolReceiptArguments(ToolArguments):
@@ -158,7 +207,15 @@ class FetchUrlArguments(ToolArguments):
 
 
 COACH_READ_TOOLS.update({
-    'read_material': ToolSpec('read_material', '根据资料ID和偏移量阅读一段资料正文',
+    'list_material_images': ToolSpec(
+        'list_material_images',
+        '列出指定资料或用户资料库中可用的原图与文档配图清单，返回标准站内链接（/api/materials/...）、图注/alt、尺寸与所在上下文，便于决定是否调用 inspect_material_image 查看或直接引用原图讲解。',
+        MaterialImageListArguments, label='资料配图', result_cap=12000),
+    'inspect_material_image': ToolSpec(
+        'inspect_material_image',
+        '读取并视觉查看资料中的原图或局部区域（支持独立图片、Markdown/HTML 配图和 PDF 内嵌插图；传入归一化 crop=[x, y, w, h] 可放大看清局部细节；SVG 会直接返回矢量源码结构）。',
+        MaterialImageInspectArguments, label='资料原图', result_cap=14000),
+    'read_material': ToolSpec('read_material', '阅读资料正文：material_id 为必填正整数，offset 从0开始，length 最大10000字符',
                               MaterialReadArguments, label='读资料原文'),
     'search_conversations': ToolSpec('search_conversations',
         '搜索自己的对话记录，包括已压缩的早期消息', SearchConversationArguments, label='查历史对话'),

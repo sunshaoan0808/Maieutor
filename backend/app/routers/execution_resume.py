@@ -5,6 +5,7 @@ schemas are read-only, and previous completed receipts are reused as context.
 It requires an explicit user action acknowledging a possible model charge.
 """
 from datetime import timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -26,6 +27,9 @@ STALE_STREAM_SECONDS = 600
 class ResumeBody(BaseModel):
     conversation_id: int = Field(ge=1)
     confirm_new_model_call: bool
+    provider_name: str | None = None
+    model: str | None = None
+    reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
 
 
 def continuation_prompt(original: str, partial: str, receipts: list[ChatToolCall]) -> str:
@@ -110,6 +114,9 @@ async def resume_execution(
     next_body = ChatRequest(
         turn_id=UUID(new_turn_id), conversation_id=conv.id,
         message="继续上次中断的回答", chat_mode="coach", web_search_enabled=False,
+        provider_name=body.provider_name,
+        model=body.model,
+        reasoning_effort=body.reasoning_effort,
     )
     next_body._resume_source_turn_id = previous_id
     next_body._resume_context_prompt = prompt

@@ -16,13 +16,14 @@ class ChatCompletionsCodec:
     def build_request(self, *, model: str, messages: list[dict], tools: list[dict],
                       profile: ModelProfile, tool_choice: str = 'auto',
                       input_tokens: int = 0, tool_tokens: int = 0,
-                      temperature: float | None = 0.7, base_url: str = '') -> dict:
+                      temperature: float | None = 0.7, base_url: str = '',
+                      reasoning_effort: str | None = None) -> dict:
         choice = tool_choice_value(tool_choice)
         budget = compute_budget(profile, input_tokens=input_tokens, tool_tokens=tool_tokens)
         if budget.output_limit <= 0:
             raise ValueError('No output tokens fit in the model context')
         body = {'model': model, 'messages': multimodal_messages(messages, profile, self.protocol), 'stream': True,
-                **request_parameters(self.protocol, model, temperature, budget.output_limit, base_url=base_url)}
+                **request_parameters(self.protocol, model, temperature, budget.output_limit, base_url=base_url, reasoning_effort=reasoning_effort)}
         if tools:
             body['tools'] = tools
             body['tool_choice'] = choice

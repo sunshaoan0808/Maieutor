@@ -107,6 +107,82 @@ async def test_cleanup_error_preserves_persistence_exception():
 
 
 @pytest.mark.asyncio
+async def test_every_text_batch_waits_for_its_checkpoint():
+    entered, release = asyncio.Event(), asyncio.Event()
+    durable = []
+
+    async def source():
+        yield "first"
+        yield "second"
+
+    async def save(**kwargs):
+        entered.set()
+        await release.wait()
+        durable.append(kwargs["content"])
+
+    iterator = pump(source(), save=save)
+    try:
+        for expected, content in [("first", "first"), ("second", "firstsecond")]:
+            entered.clear()
+            release.clear()
+            task = asyncio.create_task(anext(iterator))
+            await asyncio.wait_for(entered.wait(), 1)
+            assert not task.done()
+            release.set()
+            assert await task == expected
+            assert durable[-1] == content
+    finally:
+        release.set()
+        await iterator.aclose()
+
+
+@pytest.mark.asyncio
+async def test_slow_checkpoint_does_not_restart_the_batching_window(monkeypatch):
+    import app.services.chat_stream_pump as module
+
+    clock = [100.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    saved = []
+
+    async def source():
+        yield "first"
+        yield "second"
+        await asyncio.Event().wait()
+
+    async def save(**kwargs):
+        saved.append(kwargs["content"])
+        clock[0] += 1.0
+
+    iterator = pump_durable_chunks(
+        source(), body=None, user_id=1, request_hash="test",
+        collected_reply=[], timeline_recorder=TurnTimelineRecorder(),
+        save_progress_fn=save, flush_interval=0.5, flush_max_chars=128,
+    )
+    try:
+        assert await anext(iterator) == "first"
+        # No real half-second timer should be needed after a slow commit.
+        assert await asyncio.wait_for(anext(iterator), 0.2) == "second"
+        assert saved == ["first", "firstsecond"]
+    finally:
+        await iterator.aclose()
+
+
+@pytest.mark.asyncio
+async def test_thinking_events_without_pending_text_do_not_write_checkpoints():
+    events = [{"type": "thinking_delta", "text": "reason"} for _ in range(3)]
+
+    async def source():
+        for event in events:
+            yield event
+
+    save = AsyncMock()
+    timeline = TurnTimelineRecorder()
+    assert [event async for event in pump(source(), save=save, timeline=timeline)] == events
+    save.assert_not_awaited()
+    assert timeline.items == [{"type": "thinking", "text": "reasonreasonreason"}]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("exit_mode", ["cancel", "close"])
 async def test_tool_batch_and_deduplicated_reads_are_joined(exit_mode):
     active = set()

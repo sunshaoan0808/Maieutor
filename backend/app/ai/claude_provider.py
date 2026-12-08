@@ -116,7 +116,8 @@ class ClaudeProvider(AIProvider):
         self,
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
-        temperature: float = 0.7
+        temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> str:
         """同步对话"""
         self.clear_last_usage()
@@ -135,6 +136,7 @@ class ClaudeProvider(AIProvider):
 
         data = await request_with_parameter_retry(
             MESSAGES, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
+            reasoning_effort=reasoning_effort,
         )
         self.last_response_truncated = data.get("stop_reason") == "max_tokens"
 
@@ -156,7 +158,8 @@ class ClaudeProvider(AIProvider):
         self,
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
-        temperature: float = 0.7
+        temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """流式对话"""
         self.last_response_truncated = False
@@ -188,6 +191,7 @@ class ClaudeProvider(AIProvider):
 
         async for event in stream_with_parameter_retry(
             MESSAGES, self.model, self.base_url, temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
+            reasoning_effort=reasoning_effort,
         ):
             if event.get("type") == "error":
                 raise AIProviderResponseError(event.get("error"))

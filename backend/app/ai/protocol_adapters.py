@@ -28,14 +28,17 @@ class ChatCompletionsAdapter(OpenAIProvider):
     async def chat_stream_auto_web_search(
         self, messages: List[Dict[str, Any]], system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Any]:
         if not tool_available(CHAT_COMPLETIONS, self.base_url, self.model):
-            async for chunk in self.chat_stream(messages, system_prompt, temperature):
+            async for chunk in self.chat_stream(messages, system_prompt, temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                 yield chunk
             return
         emitted = False
         try:
-            async for chunk in self._auto_search_chat_completions(messages, system_prompt, temperature):
+            async for chunk in self._auto_search_chat_completions(messages, system_prompt, temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                 emitted = True
                 yield chunk
         except Exception as exc:
@@ -43,7 +46,8 @@ class ChatCompletionsAdapter(OpenAIProvider):
                 raise
             remember_tool_unsupported(CHAT_COMPLETIONS, self.base_url, self.model)
             yield {"type": "web_search_notice", "message": "该模型不支持工具调用，已改为普通对话。"}
-            async for chunk in self.chat_stream(messages, system_prompt, temperature):
+            async for chunk in self.chat_stream(messages, system_prompt, temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                 yield chunk
 
     def supports_tool_calling(self) -> bool:
@@ -57,6 +61,7 @@ class ChatCompletionsAdapter(OpenAIProvider):
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """Use Chat Completions function tools only.
 
@@ -69,6 +74,7 @@ class ChatCompletionsAdapter(OpenAIProvider):
                 messages=messages,
                 system_prompt=system_prompt,
                 temperature=temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
             ):
                 yield chunk
         except Exception as exc:
@@ -83,19 +89,23 @@ class ResponsesAdapter(OpenAIProvider):
     async def chat_stream_auto_web_search(
         self, messages: List[Dict[str, Any]], system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Any]:
         if not tool_available(RESPONSES, self.base_url, self.model):
-            async for chunk in self.chat_stream(messages, system_prompt, temperature):
+            async for chunk in self.chat_stream(messages, system_prompt, temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                 yield chunk
             return
         emitted = False
         try:
             if self._hosted_web_search and self._uses_official_openai_api():
-                async for chunk in self._stream_responses_hosted_web_search(messages, system_prompt, temperature):
+                async for chunk in self._stream_responses_hosted_web_search(messages, system_prompt, temperature,
+                    **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                     emitted = True
                     yield chunk
             else:
-                async for chunk in self._auto_search_responses(messages, system_prompt, temperature):
+                async for chunk in self._auto_search_responses(messages, system_prompt, temperature,
+                    **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                     emitted = True
                     yield chunk
         except Exception as exc:
@@ -103,7 +113,8 @@ class ResponsesAdapter(OpenAIProvider):
                 raise
             remember_tool_unsupported(RESPONSES, self.base_url, self.model)
             yield {"type": "web_search_notice", "message": "当前端点不支持搜索工具，已改为普通对话。"}
-            async for chunk in self.chat_stream(messages, system_prompt, temperature):
+            async for chunk in self.chat_stream(messages, system_prompt, temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                 yield chunk
 
     def supports_tool_calling(self) -> bool:
@@ -138,6 +149,7 @@ class ResponsesAdapter(OpenAIProvider):
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> str:
         self.clear_last_usage()
         async def _send(params):
@@ -147,6 +159,7 @@ class ResponsesAdapter(OpenAIProvider):
             )
         response = await request_with_parameter_retry(
             RESPONSES, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
+            reasoning_effort=reasoning_effort,
         )
         self._observe_response_event({"type": "", "response": response})
         usage = self._get_attr_or_key(response, "usage", {}) or {}
@@ -162,11 +175,13 @@ class ResponsesAdapter(OpenAIProvider):
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         async for chunk in self._stream_responses_content(
             input_items=self._responses_input(messages),
             instructions=system_prompt,
             temperature=temperature,
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         ):
             yield chunk
 
@@ -175,6 +190,7 @@ class ResponsesAdapter(OpenAIProvider):
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """Stay on the Responses protocol; never silently switch protocols."""
         try:
@@ -182,6 +198,7 @@ class ResponsesAdapter(OpenAIProvider):
                 messages=messages,
                 system_prompt=system_prompt,
                 temperature=temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
             ):
                 yield chunk
             return
@@ -197,6 +214,7 @@ class ResponsesAdapter(OpenAIProvider):
                 messages=messages,
                 system_prompt=system_prompt,
                 temperature=temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
             ):
                 yield chunk
             return
@@ -215,7 +233,8 @@ class MessagesAdapter(ClaudeProvider):
     def supports_tool_calling(self) -> bool:
         return True
 
-    async def _messages_tool_events(self, payload: Dict[str, Any], temperature: float) -> AsyncIterator[dict]:
+    async def _messages_tool_events(self, payload: Dict[str, Any], temperature: float,
+                                    reasoning_effort: str | None = None) -> AsyncIterator[dict]:
         async def _events(params):
             async with self._http_client() as client:
                 async with client.stream(
@@ -234,15 +253,18 @@ class MessagesAdapter(ClaudeProvider):
                             continue
         async for event in stream_with_parameter_retry(
             MESSAGES, self.model, self.base_url, temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
+            reasoning_effort=reasoning_effort,
         ):
             yield event
 
     async def chat_stream_auto_web_search(
         self, messages: List[Dict[str, Any]], system_prompt: Optional[str] = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[Any]:
         if not tool_available(MESSAGES, self.base_url, self.model):
-            async for chunk in self.chat_stream(messages, system_prompt, temperature):
+            async for chunk in self.chat_stream(messages, system_prompt, temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                 yield chunk
             return
         conversation = self._convert_messages(messages)
@@ -271,7 +293,8 @@ class MessagesAdapter(ClaudeProvider):
                 # empty thinking text) unchanged when a tool result is returned.
                 blocks: Dict[int, Dict[str, Any]] = {}
                 tool_input_fragments: Dict[int, str] = {}
-                async for event in self._messages_tool_events(payload, temperature):
+                async for event in self._messages_tool_events(payload, temperature,
+                    **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                     event_type = event.get("type")
                     index = event.get("index", 0)
                     if event_type == "content_block_start":
@@ -350,7 +373,8 @@ class MessagesAdapter(ClaudeProvider):
                 raise
             remember_tool_unsupported(MESSAGES, self.base_url, self.model)
             yield {"type": "web_search_notice", "message": "当前 Claude 端点不支持工具调用，已改为普通对话。"}
-            async for chunk in self.chat_stream(messages, system_prompt, temperature):
+            async for chunk in self.chat_stream(messages, system_prompt, temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})):
                 yield chunk
 
     def supports_native_web_search(self) -> bool:

@@ -1,6 +1,7 @@
 """Canonical SQL concept identity, review, provenance and prerequisite gaps."""
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -378,7 +379,7 @@ async def sync_material_concepts(db: AsyncSession, user_id: int, material: Mater
     if source_rows:
         await forget_material_concepts(db, user_id, int(material.id))
 
-    candidates, aliases, relations = _extract_candidates(str(material.content or ""))
+    candidates, aliases, relations = await asyncio.to_thread(_extract_candidates, str(material.content or ""))
     by_name: dict[str, Concept] = {}
     for name, excerpt in candidates:
         concept = await upsert_concept(

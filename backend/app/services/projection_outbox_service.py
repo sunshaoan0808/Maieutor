@@ -1053,13 +1053,15 @@ async def process_outbox(
         event_rows = (
             await db.execute(
                 select(LearningEvent).where(
-                    LearningEvent.id.in_([int(row.source_event_id) for row in rows])
+                    LearningEvent.id.in_([int(row.source_event_id) for row in rows]),
+                    LearningEvent.user_id.in_({int(row.user_id) for row in rows}),
                 )
             )
         ).scalars().all()
         events_by_id = {int(event.id): event for event in event_rows}
 
     processed = failed = 0
+    dirty_users = {}
 
     # Persist all claims before entering per-row savepoints. The row locks from
     # the query above remain held for the surrounding transaction, so flushing
@@ -1086,12 +1088,14 @@ async def process_outbox(
                     processed += 1
                     continue
                 async with db.begin_nested():
-                    await _project_event(db, row, event=event)
+                    projected_count = await _project_event(db, row, event=event)
                 row.status = "processed"
                 row.processed_at = current
                 row.dead_lettered_at = None
                 row.last_error = None
                 processed += 1
+                if projected_count and event is not None and event.event_type != CanonicalEventType.EXTERNAL_FOCUS_COMPLETED:
+                    dirty_users[row.user_id] = row.projection_type
             except Exception as exc:
                 row.status = "failed"
                 row.last_error = safe_exception_summary(exc, max_chars=2000)
@@ -1107,6 +1111,14 @@ async def process_outbox(
     finally:
         if rows:
             await db.flush()
+    for uid, projection_type in dirty_users.items():
+        try:
+            async with db.begin_nested():
+                from app.services.study_brief_prep_service import mark_study_brief_dirty
+                await mark_study_brief_dirty(db, uid, reason=f"outbox:{projection_type}", now=current)
+        except Exception:
+            # Disposable projection must never poison the canonical outbox.
+            pass
     return {"claimed": len(rows), "processed": processed, "failed": failed}
 
 

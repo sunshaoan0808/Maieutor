@@ -78,11 +78,13 @@ class GeminiProvider(AIProvider):
         finally:
             await self._close_resource(client, "close", "aclose")
 
-    def _chat_config(self, system_prompt: str, temperature: float, params=None):
+    def _chat_config(self, system_prompt: str, temperature: float, params=None,
+                     reasoning_effort: str | None = None):
         config_kwargs = {
             "system_instruction": system_prompt,
             **(params if params is not None else request_parameters(
                 GEMINI_GENERATE_CONTENT, self.model, temperature, self.max_output_tokens,
+                reasoning_effort=reasoning_effort,
             )),
         }
         if hasattr(self, "_extraction_http_options"):
@@ -121,6 +123,7 @@ class GeminiProvider(AIProvider):
         messages: List[Dict[str, str]],
         system_prompt: str = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> str:
         """同步对话。"""
         self.clear_last_usage()
@@ -133,6 +136,7 @@ class GeminiProvider(AIProvider):
         response = await request_with_parameter_retry(
             GEMINI_GENERATE_CONTENT, self.model, self.base_url,
             temperature, self.max_output_tokens, _send,
+            reasoning_effort=reasoning_effort,
         )
         self.last_response_truncated = self._is_truncated(response)
         usage = getattr(response, "usage_metadata", None)
@@ -154,6 +158,7 @@ class GeminiProvider(AIProvider):
         messages: List[Dict[str, str]],
         system_prompt: str = None,
         temperature: float = 0.7,
+        reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """流式对话。"""
         self.last_response_truncated = False
@@ -170,6 +175,7 @@ class GeminiProvider(AIProvider):
         async for chunk in stream_with_parameter_retry(
             GEMINI_GENERATE_CONTENT, self.model, self.base_url,
             temperature, self.max_output_tokens, _chunks,
+            reasoning_effort=reasoning_effort,
         ):
             if self._is_truncated(chunk):
                 self.last_response_truncated = True

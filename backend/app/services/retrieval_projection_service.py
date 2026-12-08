@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 from collections import Counter
@@ -490,7 +491,7 @@ class RetrievalProjectionService:
         projection.vector_chunk_count = 0
         indexing_version = int(projection.source_version)
 
-        chunks = _chunk_material_text(content) if content.strip() else []
+        chunks = await asyncio.to_thread(_chunk_material_text, content) if content.strip() else []
         await self._replace_chunks(projection, chunks)
         projection.chunk_count = len(chunks)
         await self.db.commit()
@@ -506,6 +507,66 @@ class RetrievalProjectionService:
             return await self._finish_version(projection, indexing_version, status="degraded",
                 last_error=disabled_msg)
 
+        progress_task: asyncio.Task[None] | None = None
+        latest_progress = 0
+        progress_active = True
+        projection_id = int(projection.id)
+        total_chunks = len(chunks)
+        bind = self.db.bind
+
+        async def _flush_progress() -> None:
+            nonlocal progress_task
+            try:
+                written = -1
+                while progress_active and latest_progress > written:
+                    target = min(latest_progress, total_chunks)
+                    written = target
+                    try:
+                        async with AsyncSession(bind=bind, expire_on_commit=False) as progress_db:
+                            await progress_db.execute(
+                                update(RetrievalProjection)
+                                .where(
+                                    RetrievalProjection.id == projection_id,
+                                    RetrievalProjection.source_version == indexing_version,
+                                    RetrievalProjection.status == "indexing",
+                                )
+                                .values(vector_chunk_count=target)
+                                .execution_options(synchronize_session=False)
+                            )
+                            await progress_db.commit()
+                    except Exception:
+                        break
+            finally:
+                progress_task = None
+
+        def _make_progress_cb():
+            if bind is None:
+                return None
+            try:
+                sig = inspect.signature(self.rag.index_material)
+            except (TypeError, ValueError):
+                return None
+            accepts_progress = "on_progress" in sig.parameters
+            if not accepts_progress:
+                return None
+            loop = asyncio.get_running_loop()
+
+            def _schedule(done: int, _total: int) -> None:
+                nonlocal latest_progress, progress_task
+                if not progress_active or done <= latest_progress:
+                    return
+                latest_progress = done
+                if progress_task is None or progress_task.done():
+                    progress_task = loop.create_task(_flush_progress())
+
+            def _on_progress(done: int, total: int) -> None:
+                try:
+                    loop.call_soon_threadsafe(_schedule, int(done), int(total))
+                except RuntimeError:
+                    pass
+
+            return _on_progress
+
         try:
             await self.rag.initialize()
             status = await self.rag.get_status(int(user_id))
@@ -513,18 +574,34 @@ class RetrievalProjectionService:
                 return await self._finish_version(projection, indexing_version, status="degraded",
                     last_error="未配置 embedding；SQL 关键词检索仍然可用。")
 
-            count = await self.rag.index_material(
-                material_id=material_id,
-                title=str(material.title or ""),
-                content=content,
-                file_type=material.file_type,
-                user_id=int(user_id),
-            )
+            progress_cb = _make_progress_cb()
+            index_kwargs: dict[str, Any] = {
+                "material_id": material_id,
+                "title": str(material.title or ""),
+                "content": content,
+                "file_type": material.file_type,
+                "user_id": int(user_id),
+            }
+            if progress_cb is not None:
+                index_kwargs["on_progress"] = progress_cb
+            count = await self.rag.index_material(**index_kwargs)
             if int(count or 0) <= 0:
                 current_status = await self.rag.get_status(int(user_id))
                 raise RuntimeError(
                     str(current_status.get("last_error") or "向量索引未生成任何片段。")
                 )
+        except asyncio.CancelledError:
+            # Stop progress writes before recording a recoverable state. Embedding
+            # worker threads may still finish after their awaiting task is cancelled;
+            # never advertise that partial vector generation as ready.
+            progress_active = False
+            if progress_task is not None:
+                await asyncio.gather(progress_task, return_exceptions=True)
+            await self._finish_version(
+                projection, indexing_version, status="pending",
+                vector_chunk_count=0, last_error="索引任务已取消，等待重试。",
+            )
+            raise
         except Exception as exc:
             cleanup_error = ""
             try:
@@ -533,8 +610,15 @@ class RetrievalProjectionService:
                 cleanup_error = f"；残留清理失败：{safe_exception_summary(cleanup_exc)}"
             error = _safe_error(f"{safe_exception_summary(exc)}{cleanup_error}")
             logger.warning("retrieval projection failed user_id=%s material_id=%s: %s", user_id, material_id, error)
+            progress_active = False
+            if progress_task is not None:
+                await asyncio.gather(progress_task, return_exceptions=True)
             return await self._finish_version(projection, indexing_version, status="failed",
                 last_error=error, vector_chunk_count=0)
+        finally:
+            progress_active = False
+            if progress_task is not None:
+                await asyncio.gather(progress_task, return_exceptions=True)
 
         return await self._finish_version(projection, indexing_version, status="ready",
             indexed_version=indexing_version, vector_chunk_count=int(count), last_error=None, last_indexed_at=_utcnow())

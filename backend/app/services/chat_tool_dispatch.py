@@ -64,6 +64,19 @@ def resolve_turn_tool_capabilities(
         enabled_tools.pop("web_search", None)
         enabled_tools.pop("fetch_url", None)
 
+    if "inspect_material_image" in enabled_tools:
+        from app.services.material_image_prompt import MATERIAL_IMAGE_REFERENCE_RULE
+
+        updated_prompt += (
+            "\n资料原图有助理解时，先用 inspect_material_image 看清细节，必要时用 crop=[x,y,w,h] 放大；"
+            "可用 list_material_images 找原图，绝不编造看不清的细节或图片链接。"
+            "整图清晰时直接输出 ![清晰图注](/api/materials/...) 并详细解释。"
+            "信息密集时可用 ```figure-explain JSON 代码块拆解，仅含 src、可选 title/caption/material_id、"
+            'default_view（"overview" 或 "split"）和 regions：[{"label":"模块","bbox":[x,y,w,h],'
+            '"explanation":"解释"}]；bbox 为 0~1 归一化坐标，src 必须是本轮真实存在的 /api/... 链接。'
+        )
+        updated_prompt += MATERIAL_IMAGE_REFERENCE_RULE
+
     supports_tools = (
         getattr(provider, "codec", None) is not None
         and provider.supports_tool_calling()

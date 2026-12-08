@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+import re
 import os
 import ipaddress
 import jwt
@@ -98,7 +99,7 @@ class RequestSizeLimitMiddleware:
             limit_mb = settings.MATERIAL_UPLOAD_MAX_MB + 5
         elif request.url.path in {
             "/api/images/upload", "/api/images/upload-background", "/api/images/upload-batch",
-        }:
+        } or re.fullmatch(r"/api/materials/\d+/assets", request.url.path):
             limit_mb = settings.IMAGE_UPLOAD_MAX_MB + 5
         if limit_mb <= 0:
             await self.app(scope, receive, send)

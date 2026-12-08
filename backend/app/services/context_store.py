@@ -32,7 +32,7 @@ _NOTE_CANDIDATE_LIMIT = 80
 _NOTE_WORD_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{2,}")
 _CJK_BIGRAM_RE = re.compile(r"^[\u4e00-\u9fff]{2}$")
 _NOTE_MARKDOWN_RE = re.compile(
-    r"(```.*?```|`[^`]*`|!\[[^\]]*\]\([^)]+\)|\[[^\]]*\]\([^)]+\)|[#>*_\-]+)",
+    r"(```.*?```|`[^`]*`)|(?P<image>!\[[^\]]*\]\([^)]+\))|\[[^\]]*\]\([^)]+\)|[#>*_\-]+",
     re.S,
 )
 
@@ -89,7 +89,7 @@ def _excerpt(text: str, limit: int = _EXCERPT_CHARS) -> str:
 
 
 def _compact_note_text(value: Any, *, limit: int | None = None) -> str:
-    text = _NOTE_MARKDOWN_RE.sub(" ", str(value or ""))
+    text = _NOTE_MARKDOWN_RE.sub(lambda m: m.group("image") or " ", str(value or ""))
     text = re.sub(r"\s+", " ", text).strip()
     if limit is not None and len(text) > limit:
         return text[: max(0, limit - 1)].rstrip() + "…"

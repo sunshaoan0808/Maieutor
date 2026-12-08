@@ -3,7 +3,8 @@
 No LLM-supplied text can authorize a memory on its own. The current user
 message is loaded from an owner-scoped durable chat turn and must explicitly
 ask to remember the proposed verbatim value. Sensitive or conflicting facts
-remain staged; user-rejected memory keys are never revived by model tools.
+remain staged, except grounded routine learning-progress updates, which share
+the digest's silent replacement policy. Rejected keys are never revived.
 """
 from __future__ import annotations
 

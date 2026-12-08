@@ -234,6 +234,7 @@ async def create_wrong_question(
     await db.flush()
 
     now = utc_now_db()
+    first_review_at = now + timedelta(days=1)
     wrong = WrongQuestion(
         user_id=current_user.id,
         question_id=question.id,
@@ -241,7 +242,7 @@ async def create_wrong_question(
         last_wrong_at=now,
         wrong_count=1,
         mastery_status="not_mastered",
-        next_review_at=now,
+        next_review_at=first_review_at,
         review_count=0,
         knowledge_point=body.knowledge_point,
         recall_difficulty="forgot",
@@ -270,7 +271,7 @@ async def create_wrong_question(
             )
 
     await ensure_review_schedule(db, user_id=current_user.id, item_type="question", item_id=wrong.id,
-        scheduled_date=now, interval_days=1, ease_factor=250, repetitions=0, status="pending")
+        scheduled_date=first_review_at, interval_days=1, ease_factor=250, repetitions=0, status="pending")
 
     await db.refresh(wrong)
     created_result = await db.execute(

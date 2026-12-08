@@ -126,6 +126,11 @@ class AgentRuntimeWorker:
         observed_now = to_db_utc(now) if now is not None else utc_now_db()
         observed_now = observed_now.replace(microsecond=0)
         self._last_run_at = observed_now
+        from app.services.study_brief_prep_service import run_due_study_brief_prep_cycle
+        try:
+            await run_due_study_brief_prep_cycle(self._session_factory, now=observed_now)
+        except Exception as exc:
+            logger.warning("Study brief prep cycle failed: %s", safe_exception_summary(exc))
         # F11 is independent of proactive-Coach opt-in and never calls a model.
         if (self._last_review_reminder_at is None or
                 (observed_now - self._last_review_reminder_at).total_seconds() >= 300):

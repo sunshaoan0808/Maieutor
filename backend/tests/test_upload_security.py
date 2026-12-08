@@ -53,7 +53,11 @@ class UploadSecurityTests(unittest.TestCase):
         self.assertTrue(result["markdown"].startswith("!["))
 
     def test_material_extension_allowlist_is_narrow(self):
-        self.assertEqual(ALLOWED_EXTENSIONS, {".pdf", ".docx", ".txt", ".md"})
+        from app.utils.file_extract import TEXT_LIKE_EXTENSIONS
+        self.assertEqual(ALLOWED_EXTENSIONS, set(TEXT_LIKE_EXTENSIONS) | {
+            ".pdf", ".docx", ".pptx", ".epub", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
+        })
+        self.assertTrue({".exe", ".dll", ".zip", ".bin"}.isdisjoint(ALLOWED_EXTENSIONS))
 
     def test_material_content_type_mapping_rejects_common_mismatch(self):
         self.assertNotIn("text/html", ALLOWED_CONTENT_TYPES[".pdf"])

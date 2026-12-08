@@ -49,23 +49,26 @@ def png():
 
 @pytest.mark.asyncio
 async def test_missing_get_does_not_create_and_glob_is_literal(isolated, monkeypatch):
-    _, uploads = isolated
-    monkeypatch.setattr(materials, "get_owned_row", AsyncMock())
+    factory, uploads = isolated
+    # Missing assets now query separately uploaded owned image materials.
+    async def missing_asset(path):
+        async with factory() as db:
+            return await materials.get_material_asset(10, path, db, SimpleNamespace(id=1))
     with pytest.raises(HTTPException) as error:
-        await materials.get_material_asset(10, "missing.png", None, SimpleNamespace(id=1))
+        await missing_asset("missing.png")
     assert error.value.status_code == 404
     assert not (uploads / "material_assets").exists()
     folder = materials._material_assets_dir(10, create=True) / "nested"
     folder.mkdir()
     (folder / "a.png").write_bytes(png())
     with pytest.raises(HTTPException):
-        await materials.get_material_asset(10, "[a-z].png", None, SimpleNamespace(id=1))
+        await missing_asset("[a-z].png")
     literal = folder / "[a-z].png"
     literal.write_bytes(png())
-    response = await materials.get_material_asset(10, "[a-z].png", None, SimpleNamespace(id=1))
+    response = await missing_asset("[a-z].png")
     assert response.path == literal
     (folder / "safe.svg").write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
-    response = await materials.get_material_asset(10, "safe.svg", None, SimpleNamespace(id=1))
+    response = await missing_asset("safe.svg")
     assert response.headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
 
 
@@ -76,7 +79,7 @@ async def test_upload_validates_magic_pixels_and_svg(isolated, monkeypatch):
     async def upload(data, path):
         return await materials.upload_material_asset(
             10, path, UploadFile(io.BytesIO(data), filename=path), None, SimpleNamespace(id=1))
-    for data, path in [(b"not an image", "x.png"), (png(), "x.jpg"),
+    for data, path in [(b"not an image", "x.png"), (b"\x89PNG\r\n\x1a\ncorrupt", "x.jpg"),
                        (b"<html/>", "x.svg"), (b"<!DOCTYPE svg><svg/>", "x.svg"),
                        (b"<svg>", "x.svg")]:
         with pytest.raises(HTTPException):
@@ -87,6 +90,8 @@ async def test_upload_validates_magic_pixels_and_svg(isolated, monkeypatch):
     assert not (uploads / "material_assets").exists()
     monkeypatch.setattr(settings, "MAX_IMAGE_PIXELS", 100)
     assert (await upload(png(), "ok.png"))["ok"]
+    # Real raster images with mismatched extensions (e.g. web-saved PNG/WebP named .jpg) are accepted safely.
+    assert (await upload(png(), "mismatched.jpg"))["ok"]
     assert (await upload(b'<svg xmlns="http://www.w3.org/2000/svg"/>', "ok.svg"))["ok"]
 
 

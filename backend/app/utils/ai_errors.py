@@ -123,10 +123,20 @@ def _classify(exc: Exception) -> AIFailure:
                        "请在 AI 设置中更新 API Key，并测试当前连接。", configuration=True)
     if codes & _MODEL or status == 404 or any(marker in lower for marker in (
         "model_not_found", "model not found", "model does not exist",
+        "model_not_available", "model_not_supported", "model not available",
+        "model not supported", "model is not supported", "unsupported model",
+        "model is not available", "model is unavailable", "model is disabled",
+        "model is deprecated", "model has been deprecated",
+        "no available channel for model", "无可用渠道",
         "is not found for api version", "请先在 ai 设置中选择模型",
     )):
         return failure("model_not_found", "模型不存在或当前账号不能使用。请检查模型名称。",
                        "请在 AI 设置中重新选择供应商当前可用的模型。", configuration=True)
+    if any(marker in lower for marker in (
+        "没有返回回复内容", "模型没有返回内容", "返回空响应",
+    )):
+        return failure("empty_response", "模型没有返回回复内容，当前可能不可用。",
+                       "请在 AI 设置中选择其他可用模型并测试连接。")
     if codes & _FORBIDDEN or status == 403:
         return failure("provider_forbidden", "AI 供应商拒绝了当前账号的请求。",
                        "请检查 API Key 的权限、模型访问权限和供应商的账号限制。", configuration=True)

@@ -40,6 +40,54 @@ class RequestParameterRulesTests(unittest.TestCase):
     def setUp(self):
         _UNSUPPORTED.clear()
 
+    def test_reasoning_effort_openai_protocol_mapping(self):
+        for protocol, field in [(CHAT_COMPLETIONS, "reasoning_effort"), (RESPONSES, "reasoning")]:
+            for level in ("low", "medium", "high", "xhigh", "max"):
+                expected = "high" if level in ("xhigh", "max") else level
+                params = request_parameters(protocol, "gpt-5", .7, 32000, reasoning_effort=level)
+                self.assertEqual(params[field], expected if protocol == CHAT_COMPLETIONS else {"effort": expected})
+            self.assertNotIn(field, request_parameters(protocol, "gpt-5", .7, 32000))
+
+    def test_reasoning_effort_ignores_ordinary_models_and_validates(self):
+        for protocol, model in [
+            (CHAT_COMPLETIONS, "gpt-4o"), (RESPONSES, "gpt-4.1"),
+            (MESSAGES, "claude-3-5-sonnet"), (GEMINI_GENERATE_CONTENT, "gemini-1.5-flash"),
+        ]:
+            baseline = request_parameters(protocol, model, .7, 4096)
+            self.assertEqual(request_parameters(protocol, model, .7, 4096, reasoning_effort="max"), baseline)
+            self.assertEqual(request_parameters(protocol, model, .7, 4096, reasoning_effort=None), baseline)
+        with self.assertRaises(ValueError):
+            request_parameters(CHAT_COMPLETIONS, "gpt-5", .7, 4096, reasoning_effort="invalid")
+
+    def test_reasoning_effort_messages_budgets_and_sampling(self):
+        for model in ("claude-3-7-sonnet-20250219", "claude-sonnet-4-20250514", "claude-opus-4.6", "claude-opus-5"):
+            for level, budget in zip(("low", "medium", "high", "xhigh", "max"), (2048, 6144, 12288, 18432, 24576)):
+                params = request_parameters(MESSAGES, model, .7, 32000,
+                                            extra={"top_p": .5, "top_k": 40},
+                                            reasoning_effort=level)
+                self.assertEqual(params["thinking"], {"type": "enabled", "budget_tokens": budget})
+                self.assertLess(budget, params["max_tokens"])
+                for key in ("temperature", "top_p", "top_k"):
+                    self.assertNotIn(key, params)
+        for level in ("xhigh", "max"):
+            for ceiling in (1, 1024, 2047, 2048, 4096):
+                params = request_parameters(MESSAGES, "claude-sonnet-4", .7, ceiling, reasoning_effort=level)
+                self.assertEqual(params["max_tokens"], ceiling)
+                if ceiling < 2048:
+                    self.assertNotIn("thinking", params)
+                else:
+                    self.assertGreaterEqual(params["thinking"]["budget_tokens"], 1024)
+                    self.assertLess(params["thinking"]["budget_tokens"], ceiling)
+
+    def test_reasoning_effort_gemini_uses_sdk_thinking_config(self):
+        for model in ("gemini-2.5-pro", "gemini-3-pro"):
+            for level, budget in zip(("low", "medium", "high", "xhigh", "max"), (1024, 4096, 8192, 12288, 16384)):
+                params = request_parameters(GEMINI_GENERATE_CONTENT, model, .7, 32000, reasoning_effort=level)
+                self.assertEqual(params["thinking_config"], {"thinking_budget": budget})
+                provider = GeminiProvider(api_key="test", model=model)
+                config = provider._chat_config(None, .7, params)
+                self.assertEqual(config.thinking_config.thinking_budget, budget)
+
     def test_new_models_and_proxy_names_omit_temperature(self):
         names = [
             "claude-opus-4.7", "claude-opus-4.8", "claude-opus-5", "claude-opus-5.5",
@@ -178,6 +226,78 @@ class ProviderWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await provider.chat(self.messages, temperature=.4), "ok")
         self.assertEqual(mock.await_count, 3)
         self.assertNotIn("temperature", mock.await_args_list[2].kwargs)
+
+    async def test_reasoning_fields_400_drop_once_and_cache(self):
+        for protocol, model, field in [
+            (CHAT_COMPLETIONS, "gpt-5", "reasoning_effort"),
+            (RESPONSES, "gpt-5", "reasoning"),
+            (MESSAGES, "claude-sonnet-4", "thinking"),
+            (GEMINI_GENERATE_CONTENT, "gemini-2.5-pro", "thinking_config"),
+        ]:
+            _UNSUPPORTED.clear()
+            calls = []
+            async def send(params):
+                calls.append(dict(params))
+                if len(calls) == 1:
+                    raise _error(f"Unsupported parameter: {field}")
+                return "ok"
+            result = await request_with_parameter_retry(
+                protocol, model, "https://relay.example/effort", .7, 32000, send, reasoning_effort="max")
+            self.assertEqual(result, "ok")
+            self.assertIn(field, calls[0])
+            self.assertNotIn(field, calls[1])
+            self.assertNotIn(field, request_parameters(
+                protocol, model, .7, 32000, base_url="https://relay.example/effort", reasoning_effort="high"))
+
+    async def test_reasoning_stream_drops_before_events_but_not_after(self):
+        for late in (False, True):
+            _UNSUPPORTED.clear()
+            calls = []
+            async def events(params):
+                calls.append(dict(params))
+                if late:
+                    yield "first"
+                if len(calls) == 1:
+                    raise _error("Unsupported parameter: reasoning_effort")
+                yield "ok"
+            stream = stream_with_parameter_retry(
+                CHAT_COMPLETIONS, "gpt-5", "", .7, 4096, events, reasoning_effort="high")
+            if late:
+                with self.assertRaises(httpx.HTTPStatusError):
+                    _ = [chunk async for chunk in stream]
+                self.assertEqual(len(calls), 1)
+            else:
+                self.assertEqual([chunk async for chunk in stream], ["ok"])
+                self.assertEqual(len(calls), 2)
+                self.assertNotIn("reasoning_effort", calls[1])
+
+    async def test_gemini_sdk_400_unknown_thinking_config_can_drop(self):
+        from google.genai.errors import ClientError
+        calls = []
+        async def events(params):
+            calls.append(dict(params))
+            if len(calls) == 1:
+                raise ClientError(400, {"error": {"message": 'Unknown name "thinkingConfig"'}})
+            yield "ok"
+        chunks = [chunk async for chunk in stream_with_parameter_retry(
+            GEMINI_GENERATE_CONTENT, "gemini-2.5-pro", "", .7, 8192, events,
+            reasoning_effort="medium")]
+        self.assertEqual(chunks, ["ok"])
+        self.assertNotIn("thinking_config", calls[1])
+
+    async def test_claude_thinking_budget_respects_learned_output_ceiling(self):
+        calls = []
+        async def send(params):
+            calls.append(params)
+            if len(calls) == 1:
+                raise _error("max_tokens limit 4096")
+            return "ok"
+        self.assertEqual(await request_with_parameter_retry(
+            MESSAGES, "claude-sonnet-4", "", .7, 32000, send,
+            reasoning_effort="max"), "ok")
+        self.assertEqual(calls[0]["thinking"]["budget_tokens"], 24576)
+        self.assertEqual(calls[1]["max_tokens"], 4096)
+        self.assertEqual(calls[1]["thinking"]["budget_tokens"], 3072)
 
     async def test_retries_max_tokens_as_max_completion_tokens(self):
         calls = []

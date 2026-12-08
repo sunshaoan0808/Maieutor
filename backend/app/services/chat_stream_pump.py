@@ -62,13 +62,31 @@ async def pump_durable_chunks(
 
     The first chunk is flushed immediately; later ones are grouped by
     ``flush_interval`` / ``flush_max_chars``, and a deadline releases held text
-    whenever the upstream provider pauses.
+    whenever the upstream provider pauses. Checkpoint time counts towards the
+    interval, so slow storage does not add another full batching delay.
     """
     iterator = chunk_stream.__aiter__()
     pending: list[str] = []
     pending_chars = 0
     last_flush = 0.0
     next_chunk: Optional[asyncio.Future] = None
+
+    async def flush_pending() -> str:
+        nonlocal pending_chars, last_flush
+        started = time.monotonic()
+        await save_progress_fn(
+            body=body,
+            user_id=user_id,
+            content="".join(collected_reply),
+            request_hash=request_hash,
+            timeline=timeline_recorder.snapshot(),
+        )
+        text = "".join(pending)
+        pending.clear()
+        pending_chars = 0
+        last_flush = started
+        return text
+
     try:
         while True:
             if next_chunk is None:
@@ -87,16 +105,7 @@ async def pump_durable_chunks(
                     continue
                 if isinstance(chunk, dict):
                     if pending:
-                        await save_progress_fn(
-                            body=body,
-                            user_id=user_id,
-                            content="".join(collected_reply),
-                            request_hash=request_hash,
-                            timeline=timeline_recorder.snapshot(),
-                        )
-                        yield "".join(pending)
-                        pending.clear()
-                        pending_chars = 0
+                        yield await flush_pending()
                     kind = chunk.get("type")
                     if kind == "thinking_delta":
                         timeline_recorder.record_thinking(str(chunk.get("text") or ""))
@@ -125,26 +134,9 @@ async def pump_durable_chunks(
                     and pending_chars < flush_max_chars
                 ):
                     continue
-            await save_progress_fn(
-                body=body,
-                user_id=user_id,
-                content="".join(collected_reply),
-                request_hash=request_hash,
-                timeline=timeline_recorder.snapshot(),
-            )
-            yield "".join(pending)
-            pending.clear()
-            pending_chars = 0
-            last_flush = time.monotonic()
+            yield await flush_pending()
         if pending:
-            await save_progress_fn(
-                body=body,
-                user_id=user_id,
-                content="".join(collected_reply),
-                request_hash=request_hash,
-                timeline=timeline_recorder.snapshot(),
-            )
-            yield "".join(pending)
+            yield await flush_pending()
     finally:
         drained = await cancel_and_drain([next_chunk] if next_chunk is not None else [])
         if drained:

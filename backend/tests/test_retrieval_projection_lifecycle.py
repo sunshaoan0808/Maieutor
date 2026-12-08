@@ -38,6 +38,9 @@ class _Collection:
 
 
 class _Rag:
+    def is_auto_vectorize_enabled(self, user_id=None) -> bool:
+        return True
+
     def __init__(self, *, embedding_enabled: bool = True) -> None:
         self.embedding_enabled = embedding_enabled
         self._collection = _Collection()

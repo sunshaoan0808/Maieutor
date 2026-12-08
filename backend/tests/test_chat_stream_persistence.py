@@ -322,6 +322,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
         payloads = [json.loads(event[len("data: "):]) for event in events if event.startswith("data: {")]
         streamed = "".join(payload["content"] for payload in payloads if "content" in payload)
         self.assertEqual(streamed, "".join(pieces))
+        self.assertTrue(all(len(payload["content"]) <= 32 for payload in payloads if "content" in payload))
         self.assertTrue(any("[DONE]" in event for event in events))
         streaming_calls = [call for call in checkpoints if call.get("status", "streaming") == "streaming"]
         partial_writes = [call for call in streaming_calls if call.get("content") is not None]

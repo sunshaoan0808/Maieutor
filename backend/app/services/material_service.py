@@ -14,7 +14,7 @@ from app.i18n import language_instruction, user_locale
 from app.ai.rag_service import get_rag_service
 from app.config import settings
 from app.utils.paths import from_repo_relative, get_uploads_dir
-from app.utils.file_extract import extract_text_isolated
+from app.utils.file_extract import TEXT_LIKE_EXTENSIONS, extract_text_isolated
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.error_safety import safe_exception_summary
 from app.services.background_runner import material_projection_runner
@@ -64,6 +64,23 @@ async def _ingest_material_in_background(bind, rag, *, user_id: int, material_id
         logger.info("资料 id=%s 后台检索投影状态: %s", material_id, projection.get("status"))
 
 
+_extract_sem_loop: asyncio.AbstractEventLoop | None = None
+_extract_sem: asyncio.Semaphore | None = None
+
+
+def _get_extract_semaphore() -> asyncio.Semaphore:
+    """Bound concurrent subprocess extractions (PDF/DOCX/PPTX/EPUB) to avoid CPU/RAM spikes."""
+    global _extract_sem_loop, _extract_sem
+    loop = asyncio.get_running_loop()
+    if _extract_sem_loop is not loop or _extract_sem is None:
+        _extract_sem_loop = loop
+        _extract_sem = asyncio.Semaphore(2)
+    return _extract_sem
+
+
+_IMAGE_FILE_TYPES = frozenset({"png", "jpg", "jpeg", "gif", "webp", "svg"})
+
+
 class MaterialService:
     """资料管理服务"""
 
@@ -96,15 +113,38 @@ class MaterialService:
         user_id: int,
     ) -> Material:
         """创建新资料"""
+        is_image_material = (file_type or "").lower().lstrip(".") in _IMAGE_FILE_TYPES
         content_status = "pending"
-        if (content is None or content.strip() == "") and file_path:
+        if is_image_material:
+            content_status = "image"
+        elif (content is None or content.strip() == "") and file_path:
+            abs_extract_path = from_repo_relative(file_path)
+            is_text_like = abs_extract_path.suffix.lower() in TEXT_LIKE_EXTENSIONS
             try:
-                extracted = await asyncio.to_thread(
-                    extract_text_isolated,
-                    from_repo_relative(file_path),
-                    settings.MATERIAL_EXTRACT_MAX_CHARS,
-                    settings.MATERIAL_EXTRACT_TIMEOUT_SECONDS,
-                )
+                if is_text_like:
+                    extracted = await asyncio.to_thread(
+                        extract_text_isolated,
+                        abs_extract_path,
+                        settings.MATERIAL_EXTRACT_MAX_CHARS,
+                        settings.MATERIAL_EXTRACT_TIMEOUT_SECONDS,
+                    )
+                else:
+                    async with _get_extract_semaphore():
+                        extraction = asyncio.create_task(
+                            asyncio.to_thread(
+                                extract_text_isolated,
+                                abs_extract_path,
+                                settings.MATERIAL_EXTRACT_MAX_CHARS,
+                                settings.MATERIAL_EXTRACT_TIMEOUT_SECONDS,
+                            )
+                        )
+                        try:
+                            extracted = await asyncio.shield(extraction)
+                        except asyncio.CancelledError:
+                            # Cancelling to_thread does not terminate its subprocess.
+                            # Keep the slot until the bounded extraction actually exits.
+                            await asyncio.gather(extraction, return_exceptions=True)
+                            raise
             except TimeoutError:
                 logger.warning("资料文本提取超时，已终止解析进程: %s", file_path)
                 extracted = None
@@ -135,6 +175,34 @@ class MaterialService:
 
         self.db.add(material)
         await self.db.flush()
+        if (file_type or "").lower().lstrip(".") == "pdf" and file_path and content_status == "extracted":
+            from app.utils.file_extract import extract_pdf_embedded_images
+            import re
+            try:
+                source = from_repo_relative(file_path)
+                images = await asyncio.to_thread(
+                    extract_pdf_embedded_images, source, material_assets_path(material.id),
+                ) if source.is_file() else []
+                if images:
+                    by_page: dict[int, list[str]] = {}
+                    for image in images:
+                        by_page.setdefault(image["page"], []).append(f'![{image["alt"]}]({image["rel_path"]})')
+                    blocks = re.split(r"(\[第\s*\d+\s*页\])", material.content or "")
+                    for i in range(1, len(blocks), 2):
+                        page = int(re.search(r"\d+", blocks[i]).group())
+                        refs = by_page.pop(page, [])
+                        if refs:
+                            blocks[i+1] += "\n\n" + "\n\n".join(refs) + "\n\n"
+                    material.content = "".join(blocks)
+                    for refs in by_page.values():
+                        material.content += "\n\n" + "\n\n".join(refs)
+                    material.content_hash = hashlib.sha256(material.content.strip().encode("utf-8")).hexdigest()
+            except Exception as exc:
+                logger.warning("PDF 图片提取降级: %s", safe_exception_summary(exc))
+        if is_image_material:
+            await self.db.commit()
+            await self.db.refresh(material)
+            return material
         if settings.KNOWLEDGE_V2_ENABLED:
             await register_material_source(
                 self.db,
@@ -238,12 +306,20 @@ class MaterialService:
         )
         if material is None:
             return None
+        is_image_material = (material.file_type or "").lower().lstrip(".") in _IMAGE_FILE_TYPES
         if title is not None:
             material.title = title
         if content is not None:
             material.content = content
             material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest()
             material.content_status = "extracted" if content.strip() else "failed"
+        if is_image_material:
+            # Renaming an image (or updating its annotation) must not create a
+            # failed text projection or accidentally run concept extraction.
+            material.content_status = "image"
+            await self.db.commit()
+            await self.db.refresh(material)
+            return material
         await self.db.flush()
         if settings.KNOWLEDGE_V2_ENABLED:
             await register_material_source(
