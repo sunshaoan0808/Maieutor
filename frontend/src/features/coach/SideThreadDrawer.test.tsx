@@ -5,6 +5,7 @@ import { TooltipProvider } from '../../ui'
 
 const api = vi.hoisted(() => ({
   askSideThread: vi.fn(),
+  askSideThreadStream: vi.fn(),
   settleSideThread: vi.fn(),
   patchSideThread: vi.fn(),
   convertSideThreadToAnki: vi.fn(),
@@ -13,7 +14,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../../services/sideThreadsApi', () => api)
 
 import { SideThreadDrawer } from './SideThreadDrawer'
-import type { SideThreadItem } from '../../services/sideThreadsApi'
+import type { AskSideThreadStreamCallbacks, SideThreadItem } from '../../services/sideThreadsApi'
 
 const baseThread: SideThreadItem = {
   id: 9,
@@ -98,6 +99,8 @@ it('settles side thread into summary and converts to an Anki card on click', asy
 
   await render()
   expect(host.textContent).toContain('已沉淀摘要')
+  expect(host.textContent).toContain('参考答案与原因：')
+  expect(host.textContent).toContain('Key 和 Value 矩阵')
   expect(host.textContent).not.toContain('懂了，整理沉淀')
   expect(host.textContent).not.toContain('加入复习盲点')
   const ankiBtn = [...host.querySelectorAll<HTMLButtonElement>('button')]
@@ -106,21 +109,16 @@ it('settles side thread into summary and converts to an Anki card on click', asy
   expect(api.convertSideThreadToAnki).toHaveBeenCalledWith(9)
 })
 
-it('re-shows settle buttons when a follow-up question reopens a settled thread', async () => {
+it('shows optimistic question, waiting state, streaming reply, stop control, and re-shows settle buttons', async () => {
   let current: SideThreadItem = {
     ...baseThread,
     status: 'resolved',
     resolution_summary: '已理清 KV Cache 的核心作用',
   }
   const onUpdated = vi.fn((next: SideThreadItem) => { current = next })
-  api.askSideThread.mockReset().mockResolvedValue({
-    ...current,
-    status: 'open',
-    messages: [
-      ...current.messages,
-      { role: 'user', content: '那 GQA 怎么省显存？' },
-      { role: 'assistant', content: '多个 Query 头共享同一组 Key/Value 头。' },
-    ],
+  let capturedCallbacks!: AskSideThreadStreamCallbacks
+  api.askSideThreadStream.mockReset().mockImplementation(async (_id: number, _body: unknown, cbs: AskSideThreadStreamCallbacks) => {
+    capturedCallbacks = cbs
   })
 
   const render = async () => {
@@ -153,17 +151,45 @@ it('re-shows settle buttons when a follow-up question reopens a settled thread',
   })
   await act(async () => {
     textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    await new Promise(r => setTimeout(r, 20))
   })
 
-  expect(api.askSideThread).toHaveBeenCalledWith(9, { question: '那 GQA 怎么省显存？', prefer_fast: true })
+  expect(api.askSideThreadStream).toHaveBeenCalledWith(
+    9,
+    { question: '那 GQA 怎么省显存？', prefer_fast: true },
+    expect.objectContaining({ onChunk: expect.any(Function), onThread: expect.any(Function), onDone: expect.any(Function) }),
+  )
+  // Optimistic user question & waiting status appear immediately before first token
+  expect(host.textContent).toContain('那 GQA 怎么省显存？')
+  expect(host.textContent).toContain('正在思考并生成回答…')
+  expect(host.querySelector('button[aria-label="停止生成"]')).not.toBeNull()
+
+  // Stream chunks arrive
+  await act(async () => {
+    capturedCallbacks.onChunk('多个 Query 头共享同一组 Key/Value 头。')
+  })
+  expect(host.textContent).toContain('多个 Query 头共享同一组 Key/Value 头。')
+  expect(host.textContent).not.toContain('正在思考并生成回答…')
+
+  await act(async () => {
+    capturedCallbacks.onThread({
+      ...current,
+      status: 'open',
+      messages: [
+        ...current.messages,
+        { role: 'user', content: '那 GQA 怎么省显存？' },
+        { role: 'assistant', content: '多个 Query 头共享同一组 Key/Value 头。' },
+      ],
+    })
+    capturedCallbacks.onDone()
+  })
+
   await render()
   expect(host.textContent).toContain('懂了，整理沉淀')
   expect(host.textContent).toContain('加入复习盲点')
 })
 
 it('uses an auto-growing textarea up to 3 lines and respects Enter / Shift+Enter / IME', async () => {
-  api.askSideThread.mockReset().mockResolvedValue(baseThread)
+  api.askSideThreadStream.mockReset()
 
   await act(async () => {
     root.render(
@@ -201,11 +227,11 @@ it('uses an auto-growing textarea up to 3 lines and respects Enter / Shift+Enter
   await act(async () => {
     textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }))
   })
-  expect(api.askSideThread).not.toHaveBeenCalled()
+  expect(api.askSideThreadStream).not.toHaveBeenCalled()
 
   // IME composing Enter does not submit
   await act(async () => {
     textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
   })
-  expect(api.askSideThread).not.toHaveBeenCalled()
+  expect(api.askSideThreadStream).not.toHaveBeenCalled()
 })

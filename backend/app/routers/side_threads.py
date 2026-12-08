@@ -1,7 +1,11 @@
 """Owner-scoped API for temporary side-thread term clarifications and Anki conversion."""
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +22,7 @@ from app.services.side_thread_service import (
     distill_side_thread,
     generate_side_reply,
     serialize_side_thread,
+    stream_side_reply,
 )
 from app.utils.ai_errors import classify_ai_failure
 from app.utils.ownership import get_owned_row
@@ -162,6 +167,89 @@ async def ask_side_thread(
     await db.commit()
     await db.refresh(row)
     return serialize_side_thread(row)
+
+
+@router.post("/{thread_id}/messages/stream")
+async def ask_side_thread_stream(
+    thread_id: int,
+    body: SideThreadAskBody,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    uid = int(current_user.id)
+    row = await get_owned_row(db, ChatSideThread, thread_id, uid, not_found_detail="临时追问记录不存在")
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="提问内容不能为空")
+
+    existing = list(row.messages_json) if isinstance(row.messages_json, list) else []
+    if len(existing) >= MAX_SIDE_MESSAGES:
+        raise HTTPException(status_code=400, detail="当前临时小窗轮数已达上限，请沉淀总结或新开一个小窗")
+
+    thread_snapshot = SimpleNamespace(
+        id=int(row.id),
+        term=row.term,
+        source_excerpt=row.source_excerpt,
+        messages_json=existing,
+    )
+
+    async def event_stream():
+        chunks: list[str] = []
+        model_label = "primary"
+        try:
+            async for event in stream_side_reply(
+                db, uid, thread_snapshot, question, prefer_fast=body.prefer_fast,
+            ):
+                if event.get("type") == "started":
+                    model_label = str(event.get("model") or model_label)
+                    # Release read transaction after provider resolution before waiting on LLM stream.
+                    await db.rollback()
+                    yield f"data: {json.dumps({'type': 'started', 'model': model_label}, ensure_ascii=False)}\n\n"
+                elif event.get("type") == "delta":
+                    piece = str(event.get("content") or "")
+                    if piece:
+                        chunks.append(piece)
+                        yield f"data: {json.dumps({'content': piece}, ensure_ascii=False)}\n\n"
+
+            reply_text = "".join(chunks).strip()
+            if not reply_text:
+                raise ValueError("模型返回空响应，请稍后重试")
+
+            fresh_row = await get_owned_row(db, ChatSideThread, thread_id, uid, not_found_detail="临时追问记录不存在")
+            now = utc_now_db()
+            stamp = to_utc_iso(now)
+            persisted = list(fresh_row.messages_json) if isinstance(fresh_row.messages_json, list) else []
+            persisted.append({"role": "user", "content": question, "created_at": stamp})
+            persisted.append({"role": "assistant", "content": reply_text, "created_at": stamp, "model": model_label})
+            fresh_row.messages_json = persisted
+            if fresh_row.status in ("dismissed", "resolved", "needs_review"):
+                fresh_row.status = "open"
+            fresh_row.updated_at = now
+            await db.commit()
+            await db.refresh(fresh_row)
+
+            yield f"data: {json.dumps({'type': 'thread', 'thread': serialize_side_thread(fresh_row)}, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        except Exception as exc:
+            await db.rollback()
+            failure = classify_ai_failure(exc)
+            payload = {
+                "error": failure.message,
+                "code": failure.code,
+                "action": failure.action,
+                "upstream_status": failure.upstream_status,
+            }
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/{thread_id}/settle")

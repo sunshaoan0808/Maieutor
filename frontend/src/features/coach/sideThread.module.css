@@ -190,6 +190,37 @@
   color: var(--mx-text-3);
 }
 
+.thinkingRow,
+.thinkingBanner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+}
+
+.thinkingBanner {
+  padding: 0.4rem 0.65rem;
+  border: 1px dashed var(--mx-border-strong);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-sunken);
+}
+
+.spinner {
+  flex: none;
+  animation: sideThreadSpin 0.9s linear infinite;
+}
+
+@keyframes sideThreadSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.summaryAnswer {
+  white-space: pre-line;
+}
+
 .summaryCard {
   padding: 0.7rem 0.8rem;
   border: 1px solid var(--mx-ink-line);
@@ -246,26 +277,6 @@
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
-}
-
-.controls {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-  flex-wrap: wrap;
-}
-
-.toggleLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: var(--mx-type-caption);
-  color: var(--mx-text-2);
-  cursor: pointer;
-}
-
-.toggleLabel input {
-  accent-color: var(--mx-ink);
 }
 
 .settleBar {
@@ -336,6 +347,26 @@
 .sendBtn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.stopBtn {
+  flex: none;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--mx-border-strong);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.stopBtn:hover {
+  border-color: var(--mx-ink);
+  color: var(--mx-ink);
 }
 
 .listBody {

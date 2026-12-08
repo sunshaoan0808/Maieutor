@@ -129,6 +129,15 @@ export async function correctMemory(
   }
 }
 
+let lastReviewFailure: { id: number; status?: number; message?: string } | null = null
+
+export function consumeMemoryReviewFailure(id: number): { status?: number; message?: string } | null {
+  if (!lastReviewFailure || lastReviewFailure.id !== id) return null
+  const out = { status: lastReviewFailure.status, message: lastReviewFailure.message }
+  lastReviewFailure = null
+  return out
+}
+
 export async function reviewMemoryCandidate(
   id: number,
   decision: 'confirm' | 'ignore' | 'inaccurate',
@@ -136,12 +145,18 @@ export async function reviewMemoryCandidate(
 ): Promise<MemoryItem | null> {
   const action = decision === 'confirm' ? 'confirm' : 'ignore'
   const payload = decision === 'confirm' ? { lock } : { reason: decision }
+  lastReviewFailure = null
   try {
     return await apiFetch<MemoryItem>(`/api/agent/memory/candidates/${id}/${action}`, {
       method: 'POST',
       body: JSON.stringify(payload),
     })
-  } catch {
+  } catch (err: unknown) {
+    const status = typeof (err as { status?: unknown })?.status === 'number'
+      ? (err as { status: number }).status
+      : undefined
+    const message = err instanceof Error ? err.message : undefined
+    lastReviewFailure = { id, status, message }
     return null
   }
 }

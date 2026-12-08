@@ -27,6 +27,7 @@ import { ProjectDialog } from './ProjectDialog'
 import { ProjectWorkspace } from './ProjectWorkspace'
 import { AddQuestionSet } from './QuestionSetCard'
 import { SourceReaderPanel, type ReaderSelectionAction } from './SourceReaderPanel'
+import { CoachRoadmapMiniCard } from './CoachRoadmapMiniCard'
 import { createSideThread, type SideThreadItem } from '../../services/sideThreadsApi'
 import { useCompanion } from '../companion/companionStore'
 import { displayTitle } from '../materials/materialModel'
@@ -580,6 +581,7 @@ export function CoachPage() {
       <CoachDependencyNotice userId={user?.id} />
 
       <section className={s.thread} data-empty={empty || undefined} aria-label="对话">
+        <CoachRoadmapMiniCard userId={user?.id} />
         <div
           ref={scrollRef}
           className={s.scroller}

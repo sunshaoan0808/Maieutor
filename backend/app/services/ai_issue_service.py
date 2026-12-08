@@ -61,6 +61,26 @@ def _resolve_issue_model(
     return model or None
 
 
+def _dedupe_visible_issues(rows: list[AIIssue]) -> list[AIIssue]:
+    """Collapse sibling conversation_digest failures into one representative row per user."""
+    digest_rows = [row for row in rows if row.operation == DIGEST_OPERATION]
+    if len(digest_rows) <= 1:
+        return rows
+    # Prefer the most recent paused issue, otherwise the most recent retrying/running issue.
+    preferred_digest = min(
+        digest_rows,
+        key=lambda row: (0 if row.status == "paused" else 1),
+    )
+    kept: list[AIIssue] = []
+    for row in rows:
+        if row.operation == DIGEST_OPERATION:
+            if row.id == preferred_digest.id:
+                kept.append(row)
+        else:
+            kept.append(row)
+    return kept
+
+
 async def list_ai_issues(db, user_id: int) -> dict:
     rows = (await db.scalars(select(AIIssue).where(
         AIIssue.user_id == user_id,
@@ -68,6 +88,7 @@ async def list_ai_issues(db, user_id: int) -> dict:
         AIIssue.code.is_not(None),
         AIIssue.dismissed_at.is_(None),
     ).order_by(AIIssue.updated_at.desc(), AIIssue.id.desc()))).all()
+    rows = _dedupe_visible_issues(list(rows))
     if not rows:
         return {"items": [], "retry_limit": retry_limit()}
     route_rows = (await db.scalars(select(AIRoutingSetting).where(
@@ -131,6 +152,17 @@ async def resolve_issue(db, issue: AIIssue, now: datetime) -> None:
     issue.updated_at = now
     if had_notice:
         await _read_notice(db, issue)
+    if issue.operation == DIGEST_OPERATION:
+        siblings = (await db.scalars(select(AIIssue).where(
+            AIIssue.user_id == issue.user_id,
+            AIIssue.operation == DIGEST_OPERATION,
+            AIIssue.id != issue.id,
+            AIIssue.status.in_(("paused", "retrying")),
+            AIIssue.code.is_not(None),
+        ))).all()
+        for sibling in siblings:
+            _reset_recovered_issue(sibling, now)
+            await _read_notice(db, sibling)
 
 
 async def change_issue_notice(db, user_id: int, issue_id: int, *, retry: bool) -> bool:
@@ -149,6 +181,18 @@ async def change_issue_notice(db, user_id: int, issue_id: int, *, retry: bool) -
         if issue.dismissed_at is None:
             issue.dismissed_at = now
             issue.updated_at = now
+        if issue.operation == DIGEST_OPERATION:
+            siblings = (await db.scalars(select(AIIssue).where(
+                AIIssue.user_id == user_id,
+                AIIssue.operation == DIGEST_OPERATION,
+                AIIssue.id != issue.id,
+                AIIssue.code.is_not(None),
+                AIIssue.dismissed_at.is_(None),
+            ))).all()
+            for sibling in siblings:
+                sibling.dismissed_at = now
+                sibling.updated_at = now
+                await _read_notice(db, sibling)
     elif issue.status in ("paused", "retrying") and (issue.attempts > 0 or issue.dismissed_at):
         issue.status = "retrying"
         issue.attempts = 0
@@ -157,6 +201,17 @@ async def change_issue_notice(db, user_id: int, issue_id: int, *, retry: bool) -
         issue.action = "已重新加入重试队列，系统将很快自动执行。"
         issue.dismissed_at = None
         issue.updated_at = now
+        if issue.operation == DIGEST_OPERATION:
+            siblings = (await db.scalars(select(AIIssue).where(
+                AIIssue.user_id == user_id,
+                AIIssue.operation == DIGEST_OPERATION,
+                AIIssue.id != issue.id,
+                AIIssue.status.in_(("paused", "retrying")),
+                AIIssue.code.is_not(None),
+            ))).all()
+            for sibling in siblings:
+                _reset_recovered_issue(sibling, now)
+                await _read_notice(db, sibling)
     await _read_notice(db, issue)
     return True
 

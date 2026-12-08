@@ -51,6 +51,12 @@ def _eligible_jobs(now: datetime, *, idle: bool, retry_only: bool = False):
         or_(
             lane.status == "running",
             and_(lane.blocks_owner.is_(True), lane.conversation_id != ChatConversation.id),
+            and_(
+                lane.status.in_(("retrying", "paused")),
+                lane.code.is_not(None),
+                lane.dismissed_at.is_(None),
+                lane.conversation_id != ChatConversation.id,
+            ),
         ),
     ))
     initial = and_(pending, or_(AIIssue.id.is_(None), AIIssue.status == "resolved"))

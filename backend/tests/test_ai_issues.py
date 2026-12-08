@@ -292,3 +292,55 @@ async def test_recover_issue_clears_alert_and_requeues_silently(state, monkeypat
     async with factory() as db:
         row = await db.get(AIIssue, issue["id"])
         assert row is not None and row.status == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_transient_digest_failure_blocks_duplicate_owner_alerts_and_dedupes_existing(state, api, monkeypatch):
+    from app.services.ai_issue_service import list_ai_issues
+
+    factory, now, _ = state
+
+    async def fail_timeout(*args, **kwargs):
+        kwargs["on_provider"]("relay")
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(DIGEST, fail_timeout)
+    # Fixture has conv 1 & 2 for user 1 and conv 3 for user 2:
+    # once conv 1 fails transiently, user 1's conv 2 must not cascade-fail (only conv 1 and user 2's conv 3 run).
+    summary = await run_idle_digest_iteration(factory, now=now, limit=4)
+    assert summary == {"attempted": 2, "digested": 0, "failed": 2}
+
+    async with factory() as db:
+        owner1_rows = (await db.scalars(select(AIIssue).where(AIIssue.user_id == 1))).all()
+        assert len(owner1_rows) == 1
+        # Also simulate an extra legacy sibling conversation_digest row in DB
+        db.add(AIIssue(
+            user_id=1,
+            conversation_id=2,
+            operation="conversation_digest",
+            code="provider_timeout",
+            message="模型请求未完成",
+            action="请打开 AI 设置，检查当前供应商的配置，然后手动重试。",
+            status="paused",
+            attempts=1,
+            max_attempts=3,
+            retryable=True,
+            provider_name="relay",
+            created_at=now - timedelta(minutes=5),
+            updated_at=now - timedelta(minutes=5),
+        ))
+        await db.commit()
+        listed = await list_ai_issues(db, 1)
+        assert len(listed["items"]) == 1
+        assert listed["items"][0]["status"] == "paused"
+        rep_id = listed["items"][0]["id"]
+
+    # Retrying the representative item clears the sibling alert so only 1 retrying alert remains
+    assert (await api.post(f"/api/ai/issues/{rep_id}/retry", headers=auth(1))).json() == {"ok": True}
+    after_retry = (await api.get("/api/ai/issues", headers=auth(1))).json()["items"]
+    assert len(after_retry) == 1
+    assert after_retry[0]["id"] == rep_id and after_retry[0]["status"] == "retrying"
+
+    # Dismissing the alert dismisses any remaining digest alerts cleanly without resurfacing
+    assert (await api.delete(f"/api/ai/issues/{rep_id}", headers=auth(1))).json() == {"ok": True}
+    assert (await api.get("/api/ai/issues", headers=auth(1))).json()["items"] == []

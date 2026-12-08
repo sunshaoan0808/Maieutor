@@ -1,17 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUp, Check, Layers, MessageCircleQuestion, Plus, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowUp, Check, Layers, Loader2, MessageCircleQuestion, Plus, Sparkles, Square, Trash2, X } from 'lucide-react'
 import { tr } from '../../i18n'
 import {
-  askSideThread,
+  askSideThreadStream,
   convertSideThreadToAnki,
   deleteSideThread,
-  patchSideThread,
   settleSideThread,
   type SideThreadItem,
 } from '../../services/sideThreadsApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { Badge, Button, IconButton, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
+import { createStreamTextSmoother } from './streamSmoother'
 import s from './sideThread.module.css'
 
 interface SideThreadDrawerProps {
@@ -49,13 +49,25 @@ export function SideThreadDrawer({
   const [newTerm, setNewTerm] = useState('')
   const [creating, setCreating] = useState(false)
   const [creatingNew, setCreatingNew] = useState(false)
-  const [preferFast, setPreferFast] = useState(true)
   const [sending, setSending] = useState(false)
+  const [pendingQuestion, setPendingQuestion] = useState<string | null>(null)
+  const [streamingReply, setStreamingReply] = useState('')
   const [settling, setSettling] = useState(false)
   const [converting, setConverting] = useState(false)
   const [showList, setShowList] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+      abortRef.current = null
+      setPendingQuestion(null)
+      setStreamingReply('')
+      setSending(false)
+    }
+  }, [active?.id])
 
   useEffect(() => {
     if (open && active && !sending) {
@@ -66,7 +78,7 @@ export function SideThreadDrawer({
   useEffect(() => {
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [active?.messages.length, active?.resolution_summary, sending])
+  }, [active?.messages.length, active?.resolution_summary, pendingQuestion, streamingReply, sending, settling])
 
   useLayoutEffect(() => {
     const el = inputRef.current
@@ -92,16 +104,77 @@ export function SideThreadDrawer({
     if (!active || sending) return
     const text = (raw ?? question).trim()
     if (!text) return
+    const controller = new AbortController()
+    abortRef.current = controller
     setSending(true)
+    setPendingQuestion(text)
+    setStreamingReply('')
     if (!raw) setQuestion('')
+
+    let acc = ''
+    let persistedThread: SideThreadItem | null = null
+    let settled = false
+    const smoother = createStreamTextSmoother({
+      onEmit: delta => {
+        if (settled || controller.signal.aborted) return
+        acc += delta
+        setStreamingReply(acc)
+      },
+    })
+
+    const cleanupIfCurrent = () => {
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        setSending(false)
+        setPendingQuestion(null)
+        setStreamingReply('')
+      }
+    }
+
     try {
-      const updated = await askSideThread(active.id, { question: text, prefer_fast: preferFast })
-      onUpdated(updated)
+      await askSideThreadStream(
+        active.id,
+        { question: text, prefer_fast: true },
+        {
+          signal: controller.signal,
+          onChunk: chunk => {
+            if (!settled && !controller.signal.aborted) {
+              smoother.push(chunk)
+            }
+          },
+          onThread: thread => {
+            persistedThread = thread
+          },
+          onDone: () => {
+            if (settled) return
+            // Flush buffered smoother chunks before marking settled so no tail text is dropped.
+            smoother.flush()
+            settled = true
+            if (persistedThread) {
+              onUpdated(persistedThread)
+            }
+            cleanupIfCurrent()
+          },
+          onError: message => {
+            if (settled) return
+            smoother.reset()
+            settled = true
+            if (controller.signal.aborted) {
+              if (!raw && !acc) setQuestion(text)
+              toast.info(tr('已停止生成'))
+            } else {
+              if (!raw && !acc) setQuestion(text)
+              toast.error(message || tr('临时追问未能得到回复，请检查模型设置'))
+            }
+            cleanupIfCurrent()
+          },
+        },
+      )
     } catch (error) {
-      if (!raw) setQuestion(text)
+      smoother.reset()
+      if (!raw && !acc) setQuestion(text)
       toast.error(getApiErrorMessage(error, '临时追问未能得到回复，请检查模型设置'))
-    } finally {
-      setSending(false)
+      cleanupIfCurrent()
     }
   }
 
@@ -123,16 +196,6 @@ export function SideThreadDrawer({
       toast.error(getApiErrorMessage(error, '整理摘要失败'))
     } finally {
       setSettling(false)
-    }
-  }
-
-  const toggleMainContext = async (next: boolean) => {
-    if (!active) return
-    try {
-      const updated = await patchSideThread(active.id, { inject_main_context: next })
-      onUpdated(updated)
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '更新主线感知开关失败'))
     }
   }
 
@@ -293,7 +356,7 @@ export function SideThreadDrawer({
           )}
 
           <div className={s.body} ref={scrollRef}>
-            {active.messages.length === 0 && !sending && (
+            {active.messages.length === 0 && !sending && !pendingQuestion && (
               <div className={s.starters}>
                 <p>{tr('选一个快捷追问，或直接输入你卡住的点：')}</p>
                 <div className={s.starterList}>
@@ -317,9 +380,29 @@ export function SideThreadDrawer({
               </div>
             ))}
 
+            {pendingQuestion && (
+              <div className={s.msgUser}>
+                <p>{pendingQuestion}</p>
+              </div>
+            )}
+
             {sending && (
               <div className={s.msgAssistant} role="status">
-                <p className={s.thinking}>{tr('正在快速解答…')}</p>
+                {streamingReply ? (
+                  <Prose streaming>{streamingReply}</Prose>
+                ) : (
+                  <div className={s.thinkingRow}>
+                    <Loader2 size={14} className={s.spinner} aria-hidden />
+                    <span>{tr('正在思考并生成回答…')}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {settling && (
+              <div className={s.thinkingBanner} role="status">
+                <Loader2 size={13} className={s.spinner} aria-hidden />
+                <span>{tr('正在提炼核心痛点与记忆卡…')}</span>
               </div>
             )}
 
@@ -341,6 +424,13 @@ export function SideThreadDrawer({
                 {active.review_prompt && (
                   <p className={s.summaryLine}><strong>{tr('复习抽查：')}</strong>{active.review_prompt}</p>
                 )}
+                {active.review_answer && (
+                  <p className={`${s.summaryLine} ${s.summaryAnswer}`}>
+                    <strong>{tr('参考答案与原因：')}</strong>
+                    {'\n'}
+                    {active.review_answer}
+                  </p>
+                )}
                 <div className={s.summaryActions}>
                   {active.anki_card_id ? (
                     <span className={s.ankiDone}>
@@ -358,25 +448,6 @@ export function SideThreadDrawer({
           </div>
 
           <footer className={s.foot}>
-            <div className={s.controls}>
-              <label className={s.toggleLabel} title={tr('开启后仅向当前主线传 1 行结论，不污染聊天记录')}>
-                <input
-                  type="checkbox"
-                  checked={active.inject_main_context}
-                  onChange={e => void toggleMainContext(e.target.checked)}
-                />
-                <span>{tr('轻量告知主线')}</span>
-              </label>
-              <label className={s.toggleLabel}>
-                <input
-                  type="checkbox"
-                  checked={preferFast}
-                  onChange={e => setPreferFast(e.target.checked)}
-                />
-                <span>{tr('优先快模型')}</span>
-              </label>
-            </div>
-
             {active.messages.length > 0 && active.status === 'open' && (
               <div className={s.settleBar}>
                 <Button
@@ -420,14 +491,25 @@ export function SideThreadDrawer({
                   }
                 }}
               />
-              <button
-                type="submit"
-                className={s.sendBtn}
-                disabled={sending || !question.trim()}
-                aria-label={tr('发送临时追问')}
-              >
-                <ArrowUp size={15} aria-hidden />
-              </button>
+              {sending ? (
+                <button
+                  type="button"
+                  className={s.stopBtn}
+                  onClick={() => abortRef.current?.abort()}
+                  aria-label={tr('停止生成')}
+                >
+                  <Square size={12} fill="currentColor" aria-hidden />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className={s.sendBtn}
+                  disabled={!question.trim()}
+                  aria-label={tr('发送临时追问')}
+                >
+                  <ArrowUp size={15} aria-hidden />
+                </button>
+              )}
             </form>
           </footer>
         </>

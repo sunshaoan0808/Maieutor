@@ -372,8 +372,11 @@ async def _get_staged_candidate(db: AsyncSession, user_id: int, memory_id: int) 
             UserMemory.id == memory_id,
             UserMemory.review_status == STAGED,
             UserMemory.status.in_(("staged", "active")),
-            UserMemory.category != CORE_PROFILE_CATEGORY,
-            UserMemory.memory_key.notin_((CORE_PROFILE_KEY, "agent_memory_learning_checkpoint")),
+            or_(UserMemory.category.is_(None), UserMemory.category != CORE_PROFILE_CATEGORY),
+            or_(
+                UserMemory.memory_key.is_(None),
+                UserMemory.memory_key.notin_((CORE_PROFILE_KEY, "agent_memory_learning_checkpoint")),
+            ),
         )
     )
     row = result.scalar_one_or_none()

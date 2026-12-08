@@ -134,6 +134,29 @@ class AgentLongMemoryServiceTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await confirm_memory_candidate(session, user_id, int(checkpoint.id))
 
+    async def test_staged_candidate_with_null_category_can_be_confirmed(self):
+        user_id = await self._create_user("nullcat_owner")
+        async with self.sessionmaker() as session:
+            row = UserMemory(
+                user_id=user_id,
+                memory_key="null_category_pref",
+                memory_value="倾向先看直观类比再看公式",
+                category=None,
+                status="staged",
+                review_status=STAGED,
+                memory_type="semantic",
+            )
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            cid = int(row.id)
+
+        async with self.sessionmaker() as session:
+            confirmed = await confirm_memory_candidate(session, user_id, cid)
+            self.assertEqual(confirmed["review_status"], CONFIRMED)
+            self.assertEqual(confirmed["status"], "active")
+            await session.commit()
+
     async def test_core_profile_uses_confirmed_sanitized_memories_only(self):
         user_id = await self._create_user("owner")
         async with self.sessionmaker() as session:

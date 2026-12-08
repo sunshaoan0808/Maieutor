@@ -199,6 +199,79 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(asked.json()["status"], "open")
         self.assertEqual(len(asked.json()["messages"]), 2)
 
+    async def test_stream_endpoint_emits_sse_deltas_persists_messages_and_reopens_settled(self):
+        self.uid = self.u1_id
+        created = await self.client.post("/api/side-threads", json={"term": "状态卡 vs 交接记录"})
+        tid = created.json()["id"]
+        with patch("app.services.side_thread_service.resolve_fast_provider", new=AsyncMock(return_value=(None, None))):
+            await self.client.post(f"/api/side-threads/{tid}/settle", json={"status": "resolved"})
+
+        class StreamingFakeProvider:
+            model = "stream-test"
+
+            async def chat_stream(self, messages, system_prompt="", temperature=0.4):
+                for piece in ["状态卡用于当前窗口提醒目标，", "交接记录用于清空上下文后接力。"]:
+                    yield piece
+
+        with patch("app.services.side_thread_service.AIProviderFactory.create_provider", new=AsyncMock(return_value=StreamingFakeProvider())):
+            resp = await self.client.post(
+                f"/api/side-threads/{tid}/messages/stream",
+                json={"question": "为什么状态卡不够，还要交接记录？"},
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("text/event-stream", resp.headers.get("content-type", ""))
+        events = []
+        done_seen = False
+        for line in resp.text.splitlines():
+            if not line.startswith("data: "):
+                continue
+            payload = line[6:].strip()
+            if payload == "[DONE]":
+                done_seen = True
+                continue
+            events.append(json.loads(payload))
+        self.assertTrue(done_seen)
+        deltas = [e["content"] for e in events if "content" in e]
+        self.assertEqual("".join(deltas), "状态卡用于当前窗口提醒目标，交接记录用于清空上下文后接力。")
+        thread_evt = next(e for e in events if e.get("type") == "thread")
+        self.assertEqual(thread_evt["thread"]["status"], "open")
+        self.assertEqual(len(thread_evt["thread"]["messages"]), 2)
+
+    async def test_to_anki_re_distills_fallback_card_with_why_and_parses_think_tags(self):
+        self.uid = self.u1_id
+        created = await self.client.post("/api/side-threads", json={
+            "term": "哪怕刚做完压缩还是会急着收尾，真正根治的招是写一份结构化交接记录",
+            "source_excerpt": "上下文压缩后模型仍可能仓促收尾，需要交接记录承接完整任务状态。",
+        })
+        tid = created.json()["id"]
+        reply_provider = FakeProvider(["状态卡只保留轻量约束，新窗口模型完全失忆，必须靠交接记录保存已查明事实与下一步。"])
+        with patch("app.services.side_thread_service.AIProviderFactory.create_provider", new=AsyncMock(return_value=reply_provider)):
+            await self.client.post(f"/api/side-threads/{tid}/messages", json={"question": "这个东西和状态卡有啥区别？"})
+
+        # Initially falls back to rules when fast model is unavailable
+        with patch("app.services.side_thread_service.resolve_fast_provider", new=AsyncMock(return_value=(None, None))):
+            settled = await self.client.post(f"/api/side-threads/{tid}/settle", json={"status": "needs_review"})
+        self.assertEqual(settled.json()["distill_model"], "rules_fallback")
+        self.assertIn("为什么：", settled.json()["review_answer"])
+
+        # Later when fast model returns (even wrapped in <think>...</think>), converting to Anki upgrades it!
+        distill_payload = "<think>分析用户追问的是跨窗口失忆原因...</think>\n```json\n" + json.dumps({
+            "confusion_point": "混淆状态卡与结构化交接记录的适用场景",
+            "resolution_summary": "跨窗口重启时须用结构化交接记录承接完整事实与边界，状态卡仅用于同窗口轻提醒。",
+            "review_prompt": "清空上下文开新窗口时，为什么不能只用状态卡而必须写结构化交接记录？",
+            "review_answer": "结论：状态卡只存轻量目标约束，新窗口必须靠结构化交接记录传递已查明事实、排除假设和下一步。\n为什么：新窗口模型会完全失忆，缺少事实与排查边界会导致重复踩坑或过早收尾。",
+            "still_unclear": False,
+        }, ensure_ascii=False) + "\n```"
+        fast_provider = FakeProvider([distill_payload], model="qwen-reason")
+        with patch("app.services.side_thread_service.resolve_fast_provider", new=AsyncMock(return_value=(fast_provider, "fast:qwen-reason"))):
+            anki_res = await self.client.post(f"/api/side-threads/{tid}/to-anki", json={})
+        self.assertEqual(anki_res.status_code, 200, anki_res.text)
+        card = anki_res.json()["card"]
+        self.assertIn("为什么不能只用状态卡", card["front"])
+        self.assertIn("结论：", card["back"])
+        self.assertIn("为什么：", card["back"])
+        self.assertEqual(anki_res.json()["thread"]["distill_model"], "fast:qwen-reason")
+
 
 if __name__ == "__main__":
     unittest.main()
