@@ -1672,3 +1672,18 @@ button.qDot:active {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* 主课程卡：下一课的章标题单独一行，最多两行，避免挤爆按钮 */
+.nextChapter {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0.75rem 0 0;
+  color: var(--mx-text);
+  font-size: 0.9375rem;
+  font-weight: 560;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

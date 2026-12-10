@@ -21,10 +21,11 @@ export function CourseCard({ course, nextAction, onContinue }: CourseCardProps) 
   const { done, total, percent } = course.progress
   const chapter = course.current_chapter ?? course.next_chapter
   const minutes = course.next_chapter?.est_minutes ?? 25
+  // 章标题放进正文行，按钮只留动作 + 时长：一整串塞进按钮在窄屏会撑破卡片。
   const cta = chapter
     ? course.current_chapter
-      ? trf('继续学 · {0}（{1} 分钟）', [chapter.title, minutes])
-      : trf('开始学习 · {0}（{1} 分钟）', [chapter.title, minutes])
+      ? trf('继续学 · {0} 分钟', [minutes])
+      : trf('开始学习 · {0} 分钟', [minutes])
     : tr('开始学习')
 
   return (
@@ -59,7 +60,14 @@ export function CourseCard({ course, nextAction, onContinue }: CourseCardProps) 
         <div className={s.projFill} style={{ width: `${percent}%` }} />
       </div>
 
-      <div style={{ marginTop: '0.875rem' }}>
+      {chapter && (
+        <p className={s.nextChapter}>
+          {course.current_chapter ? tr('进行中：') : tr('下一课：')}
+          {chapter.title}
+        </p>
+      )}
+
+      <div style={{ marginTop: chapter ? '0.625rem' : '0.875rem' }}>
         <Button
           variant="primary"
           iconRight={<ArrowRight size={14} />}

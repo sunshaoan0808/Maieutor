@@ -55,7 +55,8 @@ describe('CourseCard', () => {
     expect(host.textContent).toContain('SMT 核心工艺解析')
     expect(host.textContent).toContain('SMT核心工艺解析与案例分析.pdf')
     expect(host.textContent).toContain('第 3/21 章')
-    expect(host.textContent).toContain('继续学 · 第 4 章 印刷工艺（25 分钟）')
+    expect(host.textContent).toContain('第 4 章 印刷工艺')
+    expect(host.textContent).toContain('继续学 · 25 分钟')
     expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('14')
 
     const button = [...host.querySelectorAll('button')]
