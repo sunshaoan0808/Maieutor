@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect } from 'react'
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { Spinner, Toaster, TooltipProvider, toast } from './ui'
 import { queryClient } from './app/queryClient'
@@ -33,6 +33,7 @@ const NotesPage = lazy(() => import('./features/notes/NotesPage').then(m => ({ d
 const GoalsPage = lazy(() => import('./features/goals/GoalsPage').then(m => ({ default: m.GoalsPage })))
 const WrongQuestionsPage = lazy(() => import('./features/wrong/WrongQuestionsPage').then(m => ({ default: m.WrongQuestionsPage })))
 const MaterialsPage = lazy(() => import('./features/materials/MaterialsPage').then(m => ({ default: m.MaterialsPage })))
+const CoursesPage = lazy(() => import('./features/courses/CoursesPage').then(m => ({ default: m.CoursesPage })))
 const CardsPage = lazy(() => import('./features/cards/CardsPage').then(m => ({ default: m.CardsPage })))
 const MemoryPage = lazy(() => import('./features/memory/MemoryPage').then(m => ({ default: m.MemoryPage })))
 const PlansPage = lazy(() => import('./features/plans/PlansPage').then(m => ({ default: m.PlansPage })))
@@ -89,6 +90,12 @@ export function MasteryRedirect() {
   if (concept) return <Navigate to={`/graph?concept=${encodeURIComponent(concept)}`} replace />
   if (sp.get('view') === 'concepts') return <Navigate to="/graph?focus=pending" replace />
   return <Navigate to="/roadmap?tab=materials" replace />
+}
+
+/** Legacy /materials/{id} deep links open the reader through the library route. */
+export function MaterialDeepLink() {
+  const { materialId } = useParams()
+  return <Navigate to={materialId ? `/materials?id=${encodeURIComponent(materialId)}` : '/materials'} replace />
 }
 
 function AppBootFallback() {
@@ -172,7 +179,9 @@ function App() {
               <Route element={<AuthGate><AppShell /></AuthGate>}>
                 <Route path="/today" element={<TodayPage />} />
                 <Route path="/dashboard" element={<Navigate to="/today" replace />} />
-                <Route path="/" element={<CoachPage />} />
+                <Route path="/" element={<Navigate to="/today" replace />} />
+                <Route path="/coach" element={<CoachPage />} />
+                <Route path="/courses" element={<CoursesPage />} />
                 <Route path="/conversations/:conversationId" element={<CoachPage />} />
                 <Route path="/pomodoro" element={<FocusPage />} />
                 <Route path="/wrong-questions" element={<WrongQuestionsPage />} />
@@ -180,6 +189,7 @@ function App() {
                 <Route path="/goals" element={<GoalsPage />} />
                 <Route path="/notes" element={<NotesPage />} />
                 <Route path="/materials" element={<MaterialsPage />} />
+                <Route path="/materials/:materialId" element={<MaterialDeepLink />} />
                 <Route path="/memory" element={<MemoryPage />} />
                 <Route path="/mastery" element={<MasteryRedirect />} />
                 <Route path="/graph" element={<GraphPage />} />

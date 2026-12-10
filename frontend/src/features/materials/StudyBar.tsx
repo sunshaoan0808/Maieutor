@@ -152,7 +152,7 @@ export function StudyBar({ taskId, materialId, chapterId }: {
       ask: msg, material_id: String(materialId),
       ...(chapterId ? { context: `chapter ${chapterId}` } : {}),
     })
-    navigate('/?' + params.toString())
+    navigate('/coach?' + params.toString())
   }
 
   const explain = () => {

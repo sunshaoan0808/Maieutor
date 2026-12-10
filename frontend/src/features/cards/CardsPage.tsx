@@ -247,7 +247,7 @@ export function CardsPage() {
               <Button variant="secondary" icon={<Sparkles />} disabled={!sync.online} onClick={() => setGenerating(true)}>
                 AI 出卡
               </Button>
-              <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/?ask=帮我把最近学的内容整理成几张一问一答的记忆卡，先给我草案')}>
+              <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/coach?ask=帮我把最近学的内容整理成几张一问一答的记忆卡，先给我草案')}>
                 问教练
               </Button>
             </>

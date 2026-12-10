@@ -819,7 +819,7 @@ export function CoachPage() {
         onSaved={(saved, isNew) => {
           if (isNew) {
             setProjectId(saved.id)
-            if (routeId !== null) navigate('/')
+            if (routeId !== null) navigate('/coach')
           }
         }}
       />

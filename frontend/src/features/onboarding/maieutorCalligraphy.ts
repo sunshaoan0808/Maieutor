@@ -336,8 +336,9 @@ export function shouldShowWebFolioIntro(pathname: string, search = ''): boolean 
   // Desktop Electron already plays the native 0ms splash before the app mounts.
   if (getDesktopBridge()) return false
 
-  // Never block the public landing page, standalone auth/legal flows, or automated headless runs.
-  if (pathname === '/' || SKIP_INTRO_ROUTES.some(prefix => pathname.startsWith(prefix))) return false
+  // Never block the public landing page (now redirects to /today), the coach home,
+  // standalone auth/legal flows, or automated headless runs.
+  if (pathname === '/' || pathname === '/today' || pathname === '/coach' || SKIP_INTRO_ROUTES.some(prefix => pathname.startsWith(prefix))) return false
   if (typeof navigator !== 'undefined' && navigator.webdriver) return false
 
   try {

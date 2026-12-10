@@ -401,7 +401,7 @@ export function ChatSidebarSection({
       try {
         await updateConversation(c.id, data)
         await invalidate()
-        if (data.is_archived === true && pathname === getConversationPath(c.id)) onGo('/')
+        if (data.is_archived === true && pathname === getConversationPath(c.id)) onGo('/coach')
         toast.success(success)
         return true
       } catch (error) {
@@ -432,7 +432,7 @@ export function ChatSidebarSection({
   const openProjectWorkspace = useCallback(
     (project: ChatProject) => {
       expandProject(project.id)
-      onGo('/?project_id=' + project.id)
+      onGo('/coach?project_id=' + project.id)
     },
     [expandProject, onGo],
   )
@@ -527,7 +527,7 @@ export function ChatSidebarSection({
   )
 
   const newChat = () => {
-    onGo('/?project_id=none')
+    onGo('/coach?project_id=none')
   }
 
   const draggingFromProject = dragging !== null && dragging.project_id !== null
@@ -1069,7 +1069,7 @@ export function ChatSidebarSection({
         onSaved={(saved, isNew) => {
           if (isNew) {
             expandProject(saved.id)
-            onGo('/?project_id=' + saved.id)
+            onGo('/coach?project_id=' + saved.id)
           }
         }}
       />
@@ -1087,7 +1087,7 @@ export function ChatSidebarSection({
           try {
             await deleteConversation(deleting.id)
             await invalidate()
-            if (pathname === getConversationPath(deleting.id)) onGo('/')
+            if (pathname === getConversationPath(deleting.id)) onGo('/coach')
             toast.success('对话已删除')
             setDeleting(null)
           } catch (error) {

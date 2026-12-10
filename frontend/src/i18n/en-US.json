@@ -5596,5 +5596,19 @@
   "近月活跃": "Active days",
   "去资料库选一篇": "Pick a material to read",
   "开启一段专注": "Start a focus session",
-  "{0} 项": "{0} items"
+  "{0} 项": "{0} items",
+  "课程": "Courses",
+  "主课程": "Main course",
+  "我的课程": "My courses",
+  "继续学 · {0}（{1} 分钟）": "Continue · {0} ({1} min)",
+  "开始学习 · {0}（{1} 分钟）": "Start · {0} ({1} min)",
+  "开始学习": "Start learning",
+  "第 {0}/{1} 章": "Chapter {0}/{1}",
+  "暂无章节": "No chapters yet",
+  "课程进度": "Course progress",
+  "还没有课程": "No courses yet",
+  "建第一门课，从一本资料开始。": "Create your first course from a material.",
+  "去资料库建第一门课": "Create your first course in the library",
+  "课程暂时没能加载": "Courses could not load right now",
+  "确认后端已启动后再试一次。": "Make sure the backend is running and try again."
 }

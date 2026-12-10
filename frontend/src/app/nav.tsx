@@ -8,6 +8,7 @@ import {
   CircleX,
   Compass,
   FileText,
+  GraduationCap,
   Grid3x3,
   Layers,
   Library,
@@ -22,12 +23,9 @@ import {
 } from 'lucide-react'
 
 /*
- * Navigation model: primary shortcuts for daily work plus topic hubs.
- *   今天 · 教练对话 · 番茄钟               — direct everyday actions
- *   复习  到期复习 · 错题本 · 记忆卡
- *   资料  资料库 · 笔记
- *   计划  学习计划 · 目标
- *   洞察  学习报告 · 掌握度 · 知识图谱 · 长期记忆
+ * Navigation model: four daily tabs plus a quiet "more" group.
+ *   今天 / 课程 / 资料 / 复习          — primary tabs (资料 and 复习 are hubs)
+ *   更多: 教练 / 番茄钟 / 学习路线 / 计划 / 洞察
  * Each hub is a set of tabs over the existing pages, so every route the
  * backend deep-links to (/review, /goals, /pomodoro …) keeps working as is.
  */
@@ -59,14 +57,14 @@ export interface NavEntry {
 
 // Getters keep labels live without rebuilding these shared arrays. Explicit tr
 // calls also prevent the build-time transform from freezing labels at import.
-export const PRIMARY_NAV: NavEntry[] = [
-  { key: 'today', path: '/today', get label() { return tr('今天') }, icon: <Sunrise />, match: ['/dashboard', '/agent', '/intervention'] },
-  { key: 'roadmap', path: '/roadmap', get label() { return tr('学习路线') }, icon: <Route />, match: ['/progress'] },
-  { key: 'coach', path: '/', get label() { return tr('教练对话') }, icon: <MessageSquareText />, match: ['/conversations'] },
-  { key: 'focus', path: '/pomodoro', get label() { return tr('番茄钟') }, icon: <Timer /> },
-]
-
 export const HUB_NAV: NavEntry[] = [
+  {
+    key: 'library', path: '/materials', get label() { return tr('资料') }, icon: <Library />,
+    tabs: [
+      { path: '/materials', get label() { return tr('资料库') }, icon: <Library />, keywords: 'material pdf 资料 上传' },
+      { path: '/notes', get label() { return tr('笔记') }, icon: <FileText />, keywords: 'note 笔记 obsidian' },
+    ],
+  },
   {
     key: 'review', path: '/review', get label() { return tr('复习') }, icon: <BookOpenCheck />, badgeKey: 'reviewDue',
     tabs: [
@@ -75,13 +73,19 @@ export const HUB_NAV: NavEntry[] = [
       { path: '/anki', get label() { return tr('记忆卡') }, icon: <Layers />, keywords: 'anki card 卡片' },
     ],
   },
-  {
-    key: 'library', path: '/materials', get label() { return tr('资料') }, icon: <Library />,
-    tabs: [
-      { path: '/materials', get label() { return tr('资料库') }, icon: <Library />, keywords: 'material pdf 资料 上传' },
-      { path: '/notes', get label() { return tr('笔记') }, icon: <FileText />, keywords: 'note 笔记 obsidian' },
-    ],
-  },
+]
+
+export const PRIMARY_NAV: NavEntry[] = [
+  { key: 'today', path: '/today', get label() { return tr('今天') }, icon: <Sunrise />, match: ['/dashboard', '/agent', '/intervention'] },
+  { key: 'courses', path: '/courses', get label() { return tr('课程') }, icon: <GraduationCap /> },
+  ...HUB_NAV,
+]
+
+/** Secondary entries live under the sidebar's "更多" group, not in the main tabs. */
+export const MORE_NAV: NavEntry[] = [
+  { key: 'coach', path: '/coach', get label() { return tr('教练对话') }, icon: <MessageSquareText />, match: ['/conversations'] },
+  { key: 'focus', path: '/pomodoro', get label() { return tr('番茄钟') }, icon: <Timer /> },
+  { key: 'roadmap', path: '/roadmap', get label() { return tr('学习路线') }, icon: <Route />, match: ['/progress'] },
   {
     key: 'plan', path: '/plans', get label() { return tr('计划') }, icon: <CalendarRange />,
     tabs: [
@@ -99,13 +103,13 @@ export const HUB_NAV: NavEntry[] = [
   },
 ]
 
-/** The sidebar shows these, in order. */
-export const ALL_NAV: NavEntry[] = [...PRIMARY_NAV, ...HUB_NAV]
+/** The sidebar shows these, in order: 今天 · 课程 · 资料 · 复习, then 更多. */
+export const ALL_NAV: NavEntry[] = [...PRIMARY_NAV, ...MORE_NAV]
 
-/** Every page the command palette can jump to: the primary entries plus each hub's tabs. */
+/** Every page the command palette can jump to, one destination per path. */
 export const PAGE_DESTINATIONS: Array<{ path: string; label: string; icon: ReactNode; keywords?: string }> = [
-  ...PRIMARY_NAV,
-  ...HUB_NAV.flatMap(hub => hub.tabs ?? []),
+  ...PRIMARY_NAV.flatMap(entry => entry.tabs?.length ? entry.tabs : [entry]),
+  ...MORE_NAV.flatMap(entry => entry.tabs?.length ? entry.tabs : [entry]),
 ]
 
 /** Secondary destinations reachable from pages and the command palette. */

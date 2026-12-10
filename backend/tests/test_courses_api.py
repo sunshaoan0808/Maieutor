@@ -1,0 +1,276 @@
+"""M1 course aggregation and next-action API tests."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.auth import create_access_token
+from app.database import Base, get_db
+from app.main import app
+from app.models.goal import Goal, Task
+from app.models.learning_event import LearningEvent
+from app.models.material import Chapter, Material
+from app.models.question import ReviewSchedule
+from app.models.user import User
+from app.utils.utc import utc_now_db, utc_today
+
+
+class CoursesApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.engine = create_async_engine(
+            "sqlite+aiosqlite:///" + str(Path(self.temp.name) / "courses.db")
+        )
+        async with self.engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        self.factory = async_sessionmaker(self.engine, expire_on_commit=False)
+        factory = self.factory
+
+        async def get_db_override():
+            async with factory() as db:
+                try:
+                    yield db
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+        app.dependency_overrides[get_db] = get_db_override
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        )
+        async with self.factory.begin() as db:
+            owner = User(username="courses-user", email="courses@test.local", hashed_password="hash")
+            other = User(username="courses-other", email="courses-other@test.local", hashed_password="hash")
+            db.add_all([owner, other])
+            await db.flush()
+            self.user_id = int(owner.id)
+            self.other_id = int(other.id)
+        self.auth = self.headers(self.user_id)
+
+    def headers(self, user_id: int) -> dict:
+        return {"Authorization": "Bearer " + create_access_token({"sub": str(user_id), "token_version": 0})}
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        app.dependency_overrides.pop(get_db, None)
+        await self.engine.dispose()
+        self.temp.cleanup()
+
+    async def create_material(
+        self, user_id: int, title: str, chapters: list[tuple[str, int, str]] | None = None,
+    ) -> tuple[int, list[int]]:
+        async with self.factory.begin() as db:
+            material = Material(user_id=user_id, title=title, content="", file_type="md")
+            db.add(material)
+            await db.flush()
+            chapter_ids = []
+            for chapter_title, order_index, content in (chapters or []):
+                chapter = Chapter(
+                    material_id=material.id,
+                    title=chapter_title,
+                    order_index=order_index,
+                    content=content,
+                )
+                db.add(chapter)
+                await db.flush()
+                chapter_ids.append(int(chapter.id))
+            return int(material.id), chapter_ids
+
+    async def create_goal(
+        self,
+        user_id: int,
+        title: str,
+        material_id: int | None,
+        *,
+        status: str = "active",
+        current_chapter_id: int | None = None,
+    ) -> int:
+        async with self.factory.begin() as db:
+            goal = Goal(
+                user_id=user_id,
+                material_id=material_id,
+                title=title,
+                status=status,
+                plan_current_chapter_id=current_chapter_id,
+            )
+            db.add(goal)
+            await db.flush()
+            return int(goal.id)
+
+    async def create_task(
+        self,
+        goal_id: int,
+        title: str,
+        *,
+        status: str = "pending",
+        chapter_id: int | None = None,
+        task_type: str = "learn",
+        planned_date=None,
+    ) -> int:
+        async with self.factory.begin() as db:
+            task = Task(
+                goal_id=goal_id,
+                title=title,
+                status=status,
+                chapter_id=chapter_id,
+                task_type=task_type,
+                planned_date=planned_date or utc_today(),
+                estimated_minutes=25,
+            )
+            db.add(task)
+            await db.flush()
+            return int(task.id)
+
+    async def test_courses_returns_progress_next_chapter_and_primary(self):
+        material_id, chapter_ids = await self.create_material(
+            self.user_id,
+            "SMT 核心工艺解析",
+            [
+                ("第 1 章 总论", 2, "总论" * 30),
+                ("第 2 章 材料", 0, "材料" * 30),
+                ("第 3 章 印刷工艺", 1, "字" * 2200),
+            ],
+        )
+        # Order by order_index is [1]=材料, [2]=印刷工艺, [0]=总论; current is 印刷工艺.
+        current_chapter_id = chapter_ids[2]
+        goal_id = await self.create_goal(
+            self.user_id, "SMT 核心工艺解析", material_id, current_chapter_id=current_chapter_id,
+        )
+        await self.create_task(goal_id, "读印刷工艺", chapter_id=current_chapter_id)
+        await self.create_task(goal_id, "练印刷工艺", chapter_id=current_chapter_id, task_type="practice")
+        await self.create_task(goal_id, "已完成任务", chapter_id=current_chapter_id, status="completed")
+        async with self.factory.begin() as db:
+            db.add(LearningEvent(user_id=self.user_id, event_type="study_start", goal_id=goal_id))
+
+        response = await self.client.get("/api/courses", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["primary_goal_id"], goal_id)
+        self.assertEqual(len(payload["courses"]), 1)
+        course = payload["courses"][0]
+        self.assertEqual(course["goal_id"], goal_id)
+        self.assertEqual(course["material_title"], "SMT 核心工艺解析")
+        self.assertEqual(course["progress"], {"done": 1, "total": 3, "percent": 33})
+        self.assertEqual(course["current_chapter"]["id"], current_chapter_id)
+        self.assertEqual(course["next_chapter"]["id"], current_chapter_id)
+        self.assertEqual(course["next_chapter"]["est_minutes"], 10)
+        self.assertEqual(course["today_task_count"], 2)
+
+    async def test_courses_ignores_other_users_goals(self):
+        own_material, own_chapters = await self.create_material(
+            self.user_id, "自己的资料", [("第 1 章", 0, "内容" * 10)],
+        )
+        other_material, other_chapters = await self.create_material(
+            self.other_id, "别人的资料", [("别人的第 1 章", 0, "内容" * 10)],
+        )
+        own_goal = await self.create_goal(
+            self.user_id, "自己的课程", own_material, current_chapter_id=own_chapters[0],
+        )
+        await self.create_goal(
+            self.other_id, "别人的课程", other_material, current_chapter_id=other_chapters[0],
+        )
+
+        response = await self.client.get("/api/courses", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual([course["goal_id"] for course in payload["courses"]], [own_goal])
+        self.assertEqual(payload["primary_goal_id"], own_goal)
+        self.assertNotIn("别人的资料", response.text)
+
+    async def test_courses_without_chapters_returns_zero_percent(self):
+        material_id, _ = await self.create_material(self.user_id, "空资料", [])
+        goal_id = await self.create_goal(self.user_id, "空课程", material_id)
+
+        response = await self.client.get("/api/courses", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        course = response.json()["courses"][0]
+        self.assertEqual(course["goal_id"], goal_id)
+        self.assertEqual(course["progress"], {"done": 0, "total": 0, "percent": 0})
+        self.assertIsNone(course["current_chapter"])
+        self.assertIsNone(course["next_chapter"])
+
+    async def test_next_action_continues_unfinished_lesson(self):
+        material_id, chapter_ids = await self.create_material(
+            self.user_id, "课程资料", [("第 1 章", 0, "内容" * 10), ("第 4 章 印刷工艺", 1, "字" * 5500)],
+        )
+        await self.create_goal(
+            self.user_id, "课程", material_id, current_chapter_id=chapter_ids[1],
+        )
+
+        response = await self.client.get("/api/next-action", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        action = response.json()
+        self.assertEqual(action["kind"], "lesson")
+        self.assertIn("第 4 章 印刷工艺", action["title"])
+        self.assertEqual(action["target"], f"/materials/{material_id}")
+        self.assertIn("进度 1/2", action["subtitle"])
+
+    async def test_next_action_prefers_unfinished_today_task(self):
+        material_id, _chapter_ids = await self.create_material(
+            self.user_id, "课程资料", [("第 1 章", 0, "内容" * 10)],
+        )
+        goal_id = await self.create_goal(self.user_id, "课程", material_id)
+        await self.create_task(goal_id, "读第 1 章", task_type="learn")
+
+        response = await self.client.get("/api/next-action", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        action = response.json()
+        self.assertEqual(action["kind"], "task")
+        self.assertEqual(action["title"], "读第 1 章")
+        self.assertEqual(action["target"], "/today")
+
+    async def test_next_action_clears_review_backlog_above_threshold(self):
+        material_id, _chapter_ids = await self.create_material(
+            self.user_id, "课程资料", [("第 1 章", 0, "内容" * 10)],
+        )
+        await self.create_goal(self.user_id, "课程", material_id)
+        now = utc_now_db()
+        async with self.factory.begin() as db:
+            for index in range(9):
+                db.add(ReviewSchedule(
+                    user_id=self.user_id,
+                    item_type="chapter",
+                    item_id=1000 + index,
+                    scheduled_date=now - timedelta(minutes=1),
+                    status="pending",
+                    is_archived=False,
+                ))
+
+        response = await self.client.get("/api/next-action", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        action = response.json()
+        self.assertEqual(action["kind"], "review")
+        self.assertIn("9", action["title"])
+        self.assertEqual(action["target"], "/review")
+
+    async def test_next_action_reports_done_when_today_is_clear(self):
+        material_id, chapter_ids = await self.create_material(
+            self.user_id, "课程资料", [("第 1 章", 0, "内容" * 10)],
+        )
+        goal_id = await self.create_goal(self.user_id, "课程", material_id)
+        await self.create_task(
+            goal_id, "读完第 1 章", status="completed", chapter_id=chapter_ids[0],
+        )
+
+        response = await self.client.get("/api/next-action", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        action = response.json()
+        self.assertEqual(action["kind"], "done")
+        self.assertEqual(action["target"], "/coach")
+
+    async def test_next_action_suggests_first_course_when_none_exist(self):
+        response = await self.client.get("/api/next-action", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        action = response.json()
+        self.assertEqual(action["kind"], "create_course")
+        self.assertEqual(action["target"], "/materials")
+
+
+if __name__ == "__main__":
+    unittest.main()

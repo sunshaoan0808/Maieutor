@@ -74,7 +74,7 @@ export function snapPosition(left: number, top: number, vp: { w: number; h: numb
   return { side, x, y }
 }
 
-const onCoachPage = (pathname: string) => pathname === '/' || pathname.startsWith('/conversations')
+const onCoachPage = (pathname: string) => pathname === '/coach' || pathname.startsWith('/conversations')
 
 function parseRouteConversationId(pathname: string): number | null {
   const m = /^\/conversations\/([^/]+)/.exec(pathname)

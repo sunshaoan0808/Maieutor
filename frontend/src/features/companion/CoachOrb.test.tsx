@@ -124,7 +124,7 @@ it('shows the redesigned study lantern companion half-hidden at the right edge b
   expect(orb()?.dataset.peeking).toBe('right')
 })
 
-it.each([['/', '教练对话页', 'none'], ['/conversations/3', '对话详情', '3']])('stays loaded on %s (%s) and opens fused side-thread panel on click', async (path, _label, expectedConv) => {
+it.each([['/coach', '教练对话页', 'none'], ['/conversations/3', '对话详情', '3']])('stays loaded on %s (%s) and opens fused side-thread panel on click', async (path, _label, expectedConv) => {
   await render(path)
   expect(orb()).not.toBeNull()
   await click(orb()!)

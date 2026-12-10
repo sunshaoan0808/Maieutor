@@ -232,7 +232,7 @@ export function WrongQuestionsPage() {
                 <Button variant="primary" icon={<Plus />} onClick={() => setCreating(true)}>
                   记一道错题
                 </Button>
-                <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/?ask=根据我的资料出 5 道题考考我')}>
+                <Button variant="ghost" icon={<MessageSquareText />} onClick={() => navigate('/coach?ask=根据我的资料出 5 道题考考我')}>
                   让教练出题
                 </Button>
               </>

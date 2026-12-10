@@ -906,7 +906,7 @@ export function MaterialsPage() {
                 title="资料是教练回答的依据"
                 body="有了资料，教练的每个回答都能标出出处，你可以随时点开核对原文。"
                 actions={
-                  <Button variant="ghost" onClick={() => navigate('/')}>
+                  <Button variant="ghost" onClick={() => navigate('/coach')}>
                     先去和教练聊聊
                   </Button>
                 }

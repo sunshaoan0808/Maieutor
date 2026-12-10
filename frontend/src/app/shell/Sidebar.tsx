@@ -10,7 +10,7 @@ import { useSyncStatus } from '../../sync/useSyncStatus'
 import { syncEngine } from '../../sync/SyncEngine'
 import { getDueReviewCount } from '../../services/reviewApi'
 import { listAgentMemoryCandidates } from '../../services/agentApi'
-import { HUB_NAV, PRIMARY_NAV, isEntryActive, type NavEntry } from '../nav'
+import { HUB_NAV, MORE_NAV, PRIMARY_NAV, isEntryActive, type NavEntry } from '../nav'
 import { getDailyStats } from '../../services/pomodoroApi'
 import { accountAgeDays } from './globalBehaviours'
 import { qk } from '../queryClient'
@@ -88,8 +88,9 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
   const [navScrollEdge, setNavScrollEdge] = useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: false })
 
   const visibleHubs = HUB_NAV.filter(hub => !hub.needsData || badges.hasData || isEntryActive(pathname, hub))
+  const mainEntries = PRIMARY_NAV.filter(entry => !entry.tabs || visibleHubs.includes(entry))
   const activeKey =
-    [...PRIMARY_NAV, ...visibleHubs].find(entry => isEntryActive(pathname, entry))?.key ?? null
+    [...mainEntries, ...MORE_NAV].find(entry => isEntryActive(pathname, entry))?.key ?? null
   // Unpersisted default stays collapsed outside coach routes so Goal-first screens stay uncluttered.
   const coachChatVisible = coachChatPinned ? coachChatOpen : (coachChatOpen || activeKey === 'coach')
 
@@ -205,6 +206,27 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
     )
   }
 
+  const entryRow = (n: NavEntry) => (
+    <Fragment key={n.key}>
+      {item(n)}
+      {n.key === 'coach' && (
+        <div
+          className={s.chatSectionCollapse}
+          data-open={coachChatVisible ? 'true' : 'false'}
+          aria-hidden={!coachChatVisible || undefined}
+          ref={node => {
+            if (node) (node as HTMLElement & { inert: boolean }).inert = !coachChatVisible
+          }}
+          onTransitionEnd={syncPillTrack}
+        >
+          <div className={s.chatSectionCollapseInner}>
+            <ChatSidebarSection ready={ready} pathname={pathname} onGo={go} onLayoutChange={syncPillTrack} />
+          </div>
+        </div>
+      )}
+    </Fragment>
+  )
+
   const content = (
     <aside
       className={s.sidebar}
@@ -262,30 +284,12 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
           />
         )}
         <div ref={primaryGroupRef} className={s.navGroup}>
-          {PRIMARY_NAV.map(n => (
-            <Fragment key={n.key}>
-              {item(n)}
-              {n.key === 'coach' && (
-                <div
-                  className={s.chatSectionCollapse}
-                  data-open={coachChatVisible ? 'true' : 'false'}
-                  aria-hidden={!coachChatVisible || undefined}
-                  ref={node => {
-                    if (node) (node as HTMLElement & { inert: boolean }).inert = !coachChatVisible
-                  }}
-                  onTransitionEnd={syncPillTrack}
-                >
-                  <div className={s.chatSectionCollapseInner}>
-                    <ChatSidebarSection ready={ready} pathname={pathname} onGo={go} onLayoutChange={syncPillTrack} />
-                  </div>
-                </div>
-              )}
-            </Fragment>
-          ))}
+          {mainEntries.map(entryRow)}
         </div>
         <div className={s.navDivider} aria-hidden="true" />
         <div className={s.navGroup}>
-          {visibleHubs.map(item)}
+          {!collapsed && <div className={s.navLabel}>{tr('更多')}</div>}
+          {MORE_NAV.map(entryRow)}
         </div>
       </nav>
 

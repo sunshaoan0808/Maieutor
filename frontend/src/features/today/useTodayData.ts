@@ -14,6 +14,7 @@ import {
 } from '../../services/agentApi'
 import { getDailyStats } from '../../services/pomodoroApi'
 import { getCurrentQuote } from '../../services/motivationApi'
+import { getCourses, getNextAction } from '../../services/courseApi'
 import { listDailyTasks, type GoalTaskItem } from '../../services/goalApi'
 import { studyTaskRoute } from '../../services/studyEntry'
 import { listReviewTasks, type ReviewTaskItem } from '../../services/reviewApi'
@@ -135,6 +136,8 @@ export function useTodayData() {
     queryFn: () => listDailyTasks(today, maxRoadmap),
   })
   const reviews = useQuery({ queryKey: qk.reviewTasks('due', 'all'), queryFn: () => listReviewTasks('due', 'all') })
+  const courses = useQuery({ queryKey: qk.courses, queryFn: getCourses, staleTime: 60_000 })
+  const nextAction = useQuery({ queryKey: qk.nextAction, queryFn: getNextAction, staleTime: 60_000 })
   const week = useQuery({ queryKey: qk.pomodoroDaily(7), queryFn: () => getDailyStats(7), staleTime: 60_000 })
   const quote = useQuery({ queryKey: qk.motivation, queryFn: () => getCurrentQuote(), staleTime: 30 * 60_000 })
   const core = useQuery({ queryKey: qk.coreProfile, queryFn: getAgentCoreProfile, staleTime: 5 * 60_000 })
@@ -206,6 +209,8 @@ export function useTodayData() {
     brief,
     tasks,
     reviews,
+    courses,
+    nextAction,
     week,
     quote,
     candidates,
@@ -231,6 +236,8 @@ export function useTodayData() {
       void brief.refetch()
       void tasks.refetch()
       void reviews.refetch()
+      void courses.refetch()
+      void nextAction.refetch()
     },
   }
 }

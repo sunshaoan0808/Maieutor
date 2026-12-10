@@ -64,7 +64,7 @@ describe('Today proactive coach suggestion', () => {
     }))
     expect(resolved).not.toBeNull()
     const parsed = new URL(resolved!, 'http://localhost')
-    expect(parsed.pathname).toBe('/')
+    expect(parsed.pathname).toBe('/coach')
     expect(parsed.searchParams.get('ask')).toBe(longStarter)
     expect(parsed.searchParams.get('context')).toBe('InnoDB 二级索引')
   })

@@ -44,6 +44,7 @@ import { TodayDataNotices } from './TodayDataNotices'
 import { CoachSuggestion, todayCoachSuggestion } from './CoachSuggestion'
 import { LearningHandoff } from './LearningHandoff'
 import { StudyHeatmap } from './StudyHeatmap'
+import { CourseCard, courseEntryPath } from '../courses/CourseCard'
 import { tr, trf } from '../../i18n'
 import {
   prioritizeDailyTasks,
@@ -63,7 +64,14 @@ export function TodayPage() {
   const userId = useAuthStore(st => st.user?.id)
   const data = useTodayData()
   const qc = useQueryClient()
+  const navigate = useNavigate()
   const [activeCite, setActiveCite] = useState<number | null>(null)
+
+  const coursesData = data.courses?.data
+  const primaryCourse = coursesData
+    ? coursesData.courses.find(course => course.goal_id === coursesData.primary_goal_id) ?? coursesData.courses[0]
+    : undefined
+  const nextAction = data.nextAction?.data ?? null
 
   const heatmap = useQuery({
     queryKey: qk.pomodoroDaily(35),
@@ -172,6 +180,36 @@ export function TodayPage() {
 
       <div className={s.bentoGrid} data-reveal>
         <div className={s.colMain}>
+          {!data.courses?.isError && (
+            data.courses?.isLoading ? (
+              <Skeleton height={172} radius={18} />
+            ) : primaryCourse ? (
+              <CourseCard
+                course={primaryCourse}
+                nextAction={nextAction}
+                onContinue={() => navigate(courseEntryPath(primaryCourse))}
+              />
+            ) : (
+              <section className={s.bentoCard} aria-label={tr('主课程')}>
+                <div className={s.cardHead}>
+                  <div className={s.cardTitleWrap}>
+                    <Target size={16} aria-hidden />
+                    <h2 className={s.cardTitle}>{tr('还没有课程')}</h2>
+                  </div>
+                </div>
+                <p className={s.helloSub}>{tr('建第一门课，从一本资料开始。')}</p>
+                <Button
+                  size="sm"
+                  variant="editorial"
+                  iconRight={<ArrowRight size={12} />}
+                  onClick={() => navigate('/materials')}
+                >
+                  {tr('去资料库建第一门课')}
+                </Button>
+              </section>
+            )
+          )}
+
           <TodayTasksCard
             data={data}
             planContent={todayPlan.data?.content ?? ''}
@@ -596,7 +634,7 @@ function ProjectProgressCard({
       out.push({
         key: `proj-${p.id}`,
         title: p.name,
-        to: `/?project=${p.id}`,
+        to: `/coach?project=${p.id}`,
         meta: hasAny ? trf('{0} 资料 · {1} 对话', [materials, convs]) : tr('暂无进度'),
         ratio: null,
         color: p.color,

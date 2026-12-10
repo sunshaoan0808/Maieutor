@@ -18,7 +18,7 @@ export function safeInternalRoute(route: unknown): string | null {
   if (typeof route !== 'string') return null
   const trimmed = route.trim()
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null
-  return trimmed
+  return trimmed === '/' ? '/coach' : trimmed
 }
 
 /**
@@ -36,7 +36,7 @@ export function coachNudgeRoute(
     if (typeof action.context === 'string' && action.context.trim()) {
       qs.set('context', action.context.trim())
     }
-    return `/?${qs.toString()}`
+    return `/coach?${qs.toString()}`
   }
   return safeInternalRoute(overrideRoute ?? nudge.route ?? action?.route)
 }

@@ -30,6 +30,10 @@ export const qk = {
   brief: (llm = false) => ['agent', 'brief', llm] as const,
   dailyTasks: (day: string) => ['goals', 'daily', day] as const,
   goals: ['goals'] as const,
+  courses: ['courses'] as const,
+  lesson: (chapterId: number) => ['lesson', chapterId] as const,
+  latestQuiz: (chapterId: number) => ['lesson', 'latest-quiz', chapterId] as const,
+  nextAction: ['next-action'] as const,
   currentStudySession: ['study-sessions', 'current'] as const,
   reviewDue: ['review', 'due-count'] as const,
   reviewTasks: (scope: string, type: string) => ['review', 'tasks', scope, type] as const,
@@ -59,6 +63,6 @@ export const qk = {
 export function invalidateToday(client: QueryClient = queryClient) {
   return Promise.all([
     ['learning'], ['goals'], ['agent', 'goal-context'], ['day-progress'],
-    ['review'], ['study-sessions'], ['pomodoro'],
+    ['review'], ['study-sessions'], ['pomodoro'], ['courses'], ['next-action'],
   ].map(queryKey => client.invalidateQueries({ queryKey })))
 }

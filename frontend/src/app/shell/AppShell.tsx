@@ -167,7 +167,7 @@ function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOf
 
 /** Routes that are one screen (e.g. every conversation) share a key so they don't remount. */
 function routeKey(pathname: string) {
-  if (pathname === '/' || pathname.startsWith('/conversations/')) return 'coach'
+  if (pathname === '/coach' || pathname.startsWith('/conversations/')) return 'coach'
   return pathname
 }
 
@@ -288,7 +288,8 @@ export function AppShell() {
       </main>
 
       <div className={s.companionRegion} data-nav-background>
-        <CoachOrb ready={ready} />
+        {/* 课时页是沉浸阅读，悬浮教练球会压住正文 */}
+        {!location.pathname.startsWith('/lesson') && <CoachOrb ready={ready} />}
         {ready && <DayCompletionFeedback />}
       </div>
 

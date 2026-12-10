@@ -581,7 +581,7 @@ export const MaterialReader = memo(function MaterialReader({
     const ask = en
       ? 'I want to study ' + title + '. Help me work out a study plan.'
       : '我想学《' + title + '》，帮我一起定一个学习方案。'
-    navigate('/?' + new URLSearchParams({ ask, context: title, material_id: String(material.id) }))
+    navigate('/coach?' + new URLSearchParams({ ask, context: title, material_id: String(material.id) }))
   }
 
   const learn = async () => {

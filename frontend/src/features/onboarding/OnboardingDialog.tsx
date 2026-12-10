@@ -94,7 +94,7 @@ export function OnboardingDialog() {
       {connectingAI ? (
         <ConnectAIPanel
           onSkip={() => setConnectingAI(false)}
-          onConnected={() => go('/?draft=' + encodeURIComponent(learningGoal.trim()))}
+          onConnected={() => go('/coach?draft=' + encodeURIComponent(learningGoal.trim()))}
         />
       ) : (
         <div className={s.body}>
@@ -136,7 +136,7 @@ export function OnboardingDialog() {
                   variant="primary"
                   disabled={!learningGoal.trim() || openingPractice || seeding || finishing}
                   onClick={() => {
-                    if (hasAI) go('/?draft=' + encodeURIComponent(learningGoal.trim()))
+                    if (hasAI) go('/coach?draft=' + encodeURIComponent(learningGoal.trim()))
                     else setConnectingAI(true)
                   }}
                 >

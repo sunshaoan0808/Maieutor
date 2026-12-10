@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest'
-import { ALL_NAV, EXTRA_DESTINATIONS, HUB_NAV, PAGE_DESTINATIONS, findActiveEntry, findActiveTab } from './nav'
+import { ALL_NAV, EXTRA_DESTINATIONS, MORE_NAV, PAGE_DESTINATIONS, findActiveEntry, findActiveTab } from './nav'
 
-it('exposes focus as an independent first-level navigation entry', () => {
-  expect(ALL_NAV.map(entry => entry.label)).toEqual(['今天', '学习路线', '教练对话', '番茄钟', '复习', '资料', '计划', '洞察'])
+it('exposes the four daily tabs followed by the more group', () => {
+  expect(ALL_NAV.map(entry => entry.label)).toEqual(['今天', '课程', '资料', '复习', '教练对话', '番茄钟', '学习路线', '计划', '洞察'])
+  expect(findActiveEntry('/courses')?.key).toBe('courses')
   expect(findActiveEntry('/pomodoro')?.key).toBe('focus')
   expect(findActiveEntry('/roadmap')?.key).toBe('roadmap')
 })
@@ -27,7 +28,7 @@ it.each([
   expect(findActiveTab(path, entry)?.label).toBe(tab)
 })
 
-it.each([['/today', '今天'], ['/agent', '今天'], ['/', '教练对话'], ['/conversations/5', '教练对话'], ['/pomodoro', '番茄钟'], ['/roadmap', '学习路线'], ['/progress', '学习路线']])(
+it.each([['/today', '今天'], ['/courses', '课程'], ['/agent', '今天'], ['/coach', '教练对话'], ['/conversations/5', '教练对话'], ['/pomodoro', '番茄钟'], ['/roadmap', '学习路线'], ['/progress', '学习路线']])(
   'maps %s to %s without tabs', (path, label) => {
     const entry = findActiveEntry(path)
     expect(entry?.label).toBe(label)
@@ -36,15 +37,15 @@ it.each([['/today', '今天'], ['/agent', '今天'], ['/', '教练对话'], ['/c
 
 it('keeps every page reachable from the command palette', () => {
   const paths = PAGE_DESTINATIONS.map(d => d.path)
-  for (const path of ['/today', '/', '/review', '/wrong-questions', '/anki', '/materials', '/notes', '/plans', '/goals',
+  for (const path of ['/today', '/courses', '/coach', '/review', '/wrong-questions', '/anki', '/materials', '/notes', '/plans', '/goals',
     '/pomodoro', '/roadmap', '/eda', '/graph', '/memory']) {
     expect(paths).toContain(path)
   }
   expect(new Set(paths).size).toBe(paths.length)
 })
 
-it('shows insight hub to newcomers and omits redundant /progress from EXTRA_DESTINATIONS', () => {
-  const insight = HUB_NAV.find(entry => entry.key === 'insight')
+it('shows insight in the more group and omits redundant /progress from EXTRA_DESTINATIONS', () => {
+  const insight = MORE_NAV.find(entry => entry.key === 'insight')
   expect(insight?.needsData).toBeFalsy()
   expect(EXTRA_DESTINATIONS.some(d => d.path === '/progress')).toBe(false)
 })

@@ -416,23 +416,25 @@ def _budget_roadmap_limit(
     return max(1, count)
 
 
-@router.get("/tasks/daily")
-async def list_daily_tasks(
-    day: date = Query(...),
-    max_roadmap: Optional[int] = Query(default=None, ge=1, le=50),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    # A date is a plan, NOT a completion signal. Unfinished tasks from the
-    # current confirmed adaptive roadmap stay visible on subsequent days,
-    # anchored at the learner's current frontier rather than piling up without
-    # bound when the learner takes days off.
-    # Keep their original planned_date intact; only an explicit/authorized
-    # adaptive-plan confirmation is allowed to persist a date change.
-    #
-    # Legacy/manual overdue tasks remain visible in Goals, but are not
-    # automatically merged into Today's learning queue (a learner may have
-    # dozens of old, deliberately unscheduled backlog tasks).
+async def load_daily_task_rows(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    day: date,
+    max_roadmap: Optional[int],
+) -> list[tuple[Task, Optional[int]]]:
+    """Load today's surfaced tasks with the shared carryover/frontier rules.
+
+    A date is a plan, NOT a completion signal. Unfinished tasks from the current
+    confirmed adaptive roadmap stay visible on subsequent days, anchored at the
+    learner's current frontier rather than piling up without bound when the
+    learner takes days off. Keep their original planned_date intact; only an
+    explicit/authorized adaptive-plan confirmation may persist a date change.
+
+    Legacy/manual overdue tasks remain visible in Goals, but are not
+    automatically merged into Today's learning queue (a learner may have dozens
+    of old, deliberately unscheduled backlog tasks).
+    """
     explicit_roadmap_limit = max_roadmap if isinstance(max_roadmap, int) else None
     carryover = and_(
         Task.planned_date < day,
@@ -440,7 +442,7 @@ async def list_daily_tasks(
         Task.planner_origin == "roadmap",
         Task.roadmap_version_id == LearningRoadmapVersion.id,
         LearningRoadmapVersion.status == "active",
-        LearningRoadmapVersion.user_id == current_user.id,
+        LearningRoadmapVersion.user_id == user_id,
         LearningRoadmapVersion.goal_id == Goal.id,
         Goal.status == "active",
     )
@@ -455,7 +457,7 @@ async def list_daily_tasks(
         select(Task, Goal.material_id)
         .join(Goal, Task.goal_id == Goal.id)
         .outerjoin(LearningRoadmapVersion, Task.roadmap_version_id == LearningRoadmapVersion.id)
-        .where(Goal.user_id == current_user.id,
+        .where(Goal.user_id == user_id,
                or_(Task.planned_date == day, carryover, remediation_carryover))
         .order_by(case((or_(carryover, remediation_carryover), 0), else_=1),
                   Task.planned_date.asc(), Task.id.asc())
@@ -476,13 +478,13 @@ async def list_daily_tasks(
         goal_ids = list(roadmap_goal_tasks.keys())
         avail_rows = (await db.execute(
             select(LearningAvailability).where(
-                LearningAvailability.user_id == current_user.id,
+                LearningAvailability.user_id == user_id,
                 LearningAvailability.goal_id.in_(goal_ids),
             )
         )).scalars().all()
         override_rows = (await db.execute(
             select(LearningDayOverride).where(
-                LearningDayOverride.user_id == current_user.id,
+                LearningDayOverride.user_id == user_id,
                 LearningDayOverride.goal_id.in_(goal_ids),
                 LearningDayOverride.local_date == day,
             )
@@ -522,6 +524,22 @@ async def list_daily_tasks(
             active_roadmap_total += 1
             active_roadmap_by_goal[gid] = active_roadmap_by_goal.get(gid, 0) + 1
         tasks_and_materials.append((task, material_id))
+    return tasks_and_materials
+
+
+@router.get("/tasks/daily")
+async def list_daily_tasks(
+    day: date = Query(...),
+    max_roadmap: Optional[int] = Query(default=None, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    tasks_and_materials = await load_daily_task_rows(
+        db,
+        user_id=int(current_user.id),
+        day=day,
+        max_roadmap=max_roadmap,
+    )
 
     # Batch load owner-scoped chapters with material IDs (no N+1).
     chapter_ids = {task.chapter_id for task, _ in tasks_and_materials if task.chapter_id}
