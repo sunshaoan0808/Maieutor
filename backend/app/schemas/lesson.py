@@ -1,0 +1,70 @@
+"""Response schemas for the lesson-page API."""
+from __future__ import annotations
+
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+from app.utils.utc import UtcDateTime
+
+
+class LessonTerm(BaseModel):
+    term: str
+    definition: str
+    page: Optional[int] = None
+
+
+class LessonPack(BaseModel):
+    objective: str
+    key_points: list[str] = Field(min_length=3, max_length=3)
+    terms: list[LessonTerm] = Field(min_length=3, max_length=5)
+    summary: str
+    generated_at: UtcDateTime
+    provider_model: Optional[str] = None
+
+
+class LessonChapterRef(BaseModel):
+    id: int
+    title: str
+
+
+class LessonChapter(BaseModel):
+    id: int
+    title: str
+    order_index: Optional[int] = None
+    content: str = ""
+    page_count: Optional[int] = None
+
+
+class LessonNeighbors(BaseModel):
+    prev: Optional[LessonChapterRef] = None
+    next: Optional[LessonChapterRef] = None
+
+
+class LessonProgress(BaseModel):
+    done: int
+    total: int
+    percent: int
+    goal_title: str
+    # 当前课时在本书里的序号（1 起）。done 表示"已进到第几章"，学期中会领先一格，
+    # 页面上的"第 N/M 章"必须用 position，不能用 done。
+    position: int = 0
+
+
+class LessonDetail(BaseModel):
+    chapter: LessonChapter
+    lesson: Optional[LessonPack] = None
+    neighbors: LessonNeighbors
+    progress: LessonProgress
+    latest_attempt_id: Optional[int] = None
+
+
+class LessonGenerateResult(BaseModel):
+    lesson: LessonPack
+    cached: bool
+
+
+class LessonCompleteResult(BaseModel):
+    next_chapter: Optional[LessonChapterRef] = None
+    progress: LessonProgress
+    completed_task_ids: list[int]

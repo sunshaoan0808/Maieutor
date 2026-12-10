@@ -1,0 +1,80 @@
+import { apiFetch } from './apiClient'
+
+export interface LessonTerm {
+  term: string
+  definition: string
+  page?: number | null
+}
+
+export interface LessonPack {
+  objective: string
+  key_points: string[]
+  terms: LessonTerm[]
+  summary: string
+  generated_at: string
+  provider_model?: string | null
+}
+
+export interface LessonChapterRef {
+  id: number
+  title: string
+}
+
+export interface LessonChapter {
+  id: number
+  title: string
+  order_index?: number | null
+  content: string
+  page_count?: number | null
+}
+
+export interface LessonNeighbors {
+  prev?: LessonChapterRef | null
+  next?: LessonChapterRef | null
+}
+
+export interface LessonProgress {
+  done: number
+  total: number
+  percent: number
+  goal_title: string
+  /** 当前课时在本书里的序号（1 起）。标题栏「第 N/M 章」用它，不用 done。 */
+  position: number
+}
+
+export interface LessonDetail {
+  chapter: LessonChapter
+  lesson?: LessonPack | null
+  neighbors: LessonNeighbors
+  progress: LessonProgress
+  latest_attempt_id?: number | null
+}
+
+export interface LessonGenerateResult {
+  lesson: LessonPack
+  cached: boolean
+}
+
+export interface LessonCompleteResult {
+  next_chapter?: LessonChapterRef | null
+  progress: LessonProgress
+  completed_task_ids: number[]
+}
+
+export async function getLesson(chapterId: number): Promise<LessonDetail> {
+  return await apiFetch<LessonDetail>(`/api/lessons/chapters/${chapterId}`)
+}
+
+export async function generateLesson(chapterId: number, force = false): Promise<LessonGenerateResult> {
+  return await apiFetch<LessonGenerateResult>(
+    `/api/lessons/chapters/${chapterId}/generate${force ? '?force=true' : ''}`,
+    { method: 'POST' },
+  )
+}
+
+export async function completeLesson(chapterId: number): Promise<LessonCompleteResult> {
+  return await apiFetch<LessonCompleteResult>(
+    `/api/lessons/chapters/${chapterId}/complete`,
+    { method: 'POST' },
+  )
+}

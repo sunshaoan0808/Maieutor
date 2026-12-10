@@ -45,7 +45,9 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ setTransform: vi.fn() } as unknown as CanvasRenderingContext2D)
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-    ok: true, arrayBuffer: async () => new ArrayBuffer(1),
+    ok: true,
+    headers: { get: () => 'bytes 0-0/1' },
+    arrayBuffer: async () => new ArrayBuffer(1),
   }))
   pdf.getDocument.mockReturnValue({
     promise: Promise.resolve({ numPages: 3, getPage: pdf.getPage, destroy: pdf.destroy }),

@@ -14,6 +14,10 @@ const PAGE_NUMBER_JUNK = /^[·•\s]*(?:[IVXivx]+|\d{1,3})[·•\s]*$/;
 const SENTENCE_END = /[。！？；：…‥”』」）)\]】]$/;
 /** 行首缩进（中文全角空格）通常意味着新段落 */
 const INDENT_START = /^[\u3000\u00a0]{1,}/;
+/** 章节/小节/图表标题：必须独立成段，否则会被拼进上一段 */
+const HEADING_LINE = /^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章节篇]|\d+(?:\.\d+){1,3}(?:\s|$)|[图表]\s*\d+\s*[-–—]\s*\d+)/;
+/** 页眉：章名后面挂一个孤零零的页码，属于重复噪声（页码已有正式标记） */
+const RUNNING_HEADER = /^第\s*[0-9一二三四五六七八九十百]+\s*[章节篇].{0,40}?\s\d{1,3}$/;
 function isCjk(ch: string): boolean {
   return /[\u3000-\u9fff\uff00-\uffef]/.test(ch);
 }
@@ -55,6 +59,7 @@ export function reflowPdfText(raw: string): string {
       continue;
     }
     if (PAGE_NUMBER_JUNK.test(line)) continue;
+    if (RUNNING_HEADER.test(line)) continue;
 
     const pageMark = line.match(PAGE_MARK);
     if (pageMark) {
@@ -71,6 +76,11 @@ export function reflowPdfText(raw: string): string {
     if (INDENT_START.test(rawLine)) {
       flush();
       para = line;
+      continue;
+    }
+    if (HEADING_LINE.test(line)) {
+      flush();
+      blocks.push(line);
       continue;
     }
     if (!para) {

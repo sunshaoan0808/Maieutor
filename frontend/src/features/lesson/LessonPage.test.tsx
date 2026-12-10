@@ -1,0 +1,167 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LessonDetail, LessonPack } from '../../services/lessonApi'
+import { LessonPage } from './LessonPage'
+
+const mocks = vi.hoisted(() => ({
+  getLesson: vi.fn(),
+  generateLesson: vi.fn(),
+  completeLesson: vi.fn(),
+  startChapterQuiz: vi.fn(),
+  saveChapterQuizAnswers: vi.fn(),
+  submitChapterQuiz: vi.fn(),
+  getChapterQuiz: vi.fn(),
+  createNote: vi.fn(),
+}))
+
+vi.mock('../../services/lessonApi', () => ({
+  getLesson: mocks.getLesson,
+  generateLesson: mocks.generateLesson,
+  completeLesson: mocks.completeLesson,
+}))
+
+vi.mock('../../services/chapterQuizApi', () => ({
+  startChapterQuiz: mocks.startChapterQuiz,
+  saveChapterQuizAnswers: mocks.saveChapterQuizAnswers,
+  submitChapterQuiz: mocks.submitChapterQuiz,
+  getChapterQuiz: mocks.getChapterQuiz,
+}))
+
+vi.mock('../../services/noteApi', () => ({
+  createNote: mocks.createNote,
+}))
+
+vi.mock('../../app/shell/shellStore', () => ({
+  usePageChrome: () => {},
+}))
+
+const lesson: LessonPack = {
+  objective: '能解释印刷工艺的关键参数。',
+  key_points: ['刮刀角度决定锡膏量', '锡膏黏度影响脱模', '回流曲线决定焊点质量'],
+  terms: [
+    { term: '刮刀', definition: '用于印刷锡膏的金属刀片。', page: 2 },
+    { term: '锡膏', definition: '焊接用的膏状焊料。', page: null },
+    { term: '回流', definition: '加热熔化焊料的工序。', page: 3 },
+  ],
+  summary: '本章讲清了印刷与回流的关键控制点。',
+  generated_at: '2026-12-11T00:00:00Z',
+  provider_model: 'stub-model',
+}
+
+const detail: LessonDetail = {
+  chapter: {
+    id: 10,
+    title: '第 2 章 印刷工艺',
+    order_index: 1,
+    content: '[第 1 页]\n印刷工艺正文。',
+    page_count: 1,
+  },
+  lesson: null,
+  neighbors: { prev: { id: 9, title: '第 1 章 总论' }, next: { id: 11, title: '第 3 章 回流' } },
+  progress: { done: 1, total: 3, percent: 33, goal_title: 'SMT 工艺课', position: 2 },
+  latest_attempt_id: null,
+}
+
+let root: Root
+let host: HTMLDivElement
+let qc: QueryClient
+
+async function settle() {
+  for (let i = 0; i < 4; i++) {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+  }
+}
+
+function renderPage() {
+  return act(async () => {
+    root.render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/lesson/7/10']}>
+          <Routes>
+            <Route path="/lesson/:goalId/:chapterId" element={<LessonPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  })
+}
+
+function buttonWithText(text: string): HTMLButtonElement {
+  const button = [...host.querySelectorAll('button')]
+    .find(node => node.textContent?.includes(text))
+  if (!button) throw new Error(`button not found: ${text}`)
+  return button as HTMLButtonElement
+}
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  vi.clearAllMocks()
+  mocks.getLesson.mockResolvedValue(detail)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  qc.clear()
+  host.remove()
+})
+
+describe('LessonPage', () => {
+  it('offers generation when the chapter has no lesson pack', async () => {
+    mocks.generateLesson.mockResolvedValue({ lesson, cached: false })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('本课还没有讲解包')
+    await act(async () => buttonWithText('生成本课讲解').click())
+    await settle()
+
+    expect(mocks.generateLesson).toHaveBeenCalledWith(10, false)
+    expect(host.textContent).toContain(lesson.objective)
+    expect(host.textContent).toContain('3 个要点')
+    expect(host.textContent).toContain('刮刀角度决定锡膏量')
+  })
+
+  it('renders objective, key points and expandable terms', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain(lesson.objective)
+    expect(host.textContent).toContain('刮刀角度决定锡膏量')
+    expect(host.textContent).toContain('关键术语')
+    expect(host.textContent).toContain('用于印刷锡膏的金属刀片。')
+    expect(host.textContent).toContain('第 2 页')
+  })
+
+  it('completes the lesson and shows the wrap-up actions', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    mocks.completeLesson.mockResolvedValue({
+      next_chapter: null,
+      progress: { done: 3, total: 3, percent: 100, goal_title: 'SMT 工艺课' },
+      completed_task_ids: [],
+    })
+
+    await renderPage()
+    await settle()
+
+    await act(async () => buttonWithText('完成本课').click())
+    await settle()
+
+    expect(mocks.completeLesson).toHaveBeenCalledWith(10)
+    expect(host.textContent).toContain('这一课学完了')
+    expect(host.textContent).toContain(lesson.summary)
+    expect(host.textContent).toContain('存为笔记')
+    expect(host.textContent).toContain('找教练复盘')
+  })
+})

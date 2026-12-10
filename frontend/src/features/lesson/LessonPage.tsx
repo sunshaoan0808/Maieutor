@@ -1,0 +1,547 @@
+import { useMemo, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, ArrowRight, BookOpen, CheckCircle2, RefreshCw, Sparkles } from 'lucide-react'
+import { Button, Notice, Skeleton, Textarea, toast } from '../../ui'
+import { usePageChrome } from '../../app/shell/shellStore'
+import { invalidateToday, qk } from '../../app/queryClient'
+import { tr, trf } from '../../i18n'
+import { getApiErrorMessage } from '../../services/apiClient'
+import { createNote } from '../../services/noteApi'
+import {
+  startChapterQuiz,
+  saveChapterQuizAnswers,
+  submitChapterQuiz,
+  getChapterQuiz,
+  type ChapterQuiz,
+} from '../../services/chapterQuizApi'
+import {
+  completeLesson,
+  generateLesson,
+  getLesson,
+  type LessonDetail,
+} from '../../services/lessonApi'
+import { reflowPdfText } from '../materials/pdfText'
+import s from './lesson.module.css'
+
+interface ContentBlock {
+  page: number | null
+  text: string
+}
+
+const PAGE_BLOCK = /^######\s*第\s*(\d+)\s*页$/
+
+function contentBlocks(content: string): ContentBlock[] {
+  if (!content.trim()) return []
+  const blocks: ContentBlock[] = []
+  for (const raw of reflowPdfText(content).split(/\n{2,}/)) {
+    const text = raw.trim()
+    if (!text) continue
+    const match = text.match(PAGE_BLOCK)
+    if (match) {
+      blocks.push({ page: Number(match[1]), text: '' })
+    } else {
+      blocks.push({ page: null, text })
+    }
+  }
+  return blocks
+}
+
+function newAttemptId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+export function LessonPage() {
+  const { goalId, chapterId } = useParams()
+  const chapter = Number(chapterId)
+  const goal = Number(goalId)
+  if (!Number.isSafeInteger(chapter) || chapter < 1) {
+    return (
+      <div className={s.page}>
+        <Notice tone="danger" title={tr('课时不存在')}>
+          {tr('请从课程页重新进入这一课。')}
+        </Notice>
+      </div>
+    )
+  }
+  return (
+    <LessonView
+      key={`${Number.isSafeInteger(goal) ? goal : 0}:${chapter}`}
+      goalId={Number.isSafeInteger(goal) ? goal : 0}
+      chapterId={chapter}
+    />
+  )
+}
+
+function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }) {
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const query = useQuery({
+    queryKey: qk.lesson(chapterId),
+    queryFn: () => getLesson(chapterId),
+    staleTime: 30_000,
+  })
+  const [noteSaved, setNoteSaved] = useState(false)
+  const [savingNote, setSavingNote] = useState(false)
+
+  const generate = useMutation({
+    mutationFn: (force: boolean) => generateLesson(chapterId, force),
+    onSuccess: result => {
+      qc.setQueryData<LessonDetail>(qk.lesson(chapterId), previous => (
+        previous ? { ...previous, lesson: result.lesson } : previous
+      ))
+    },
+  })
+  const complete = useMutation({
+    mutationFn: () => completeLesson(chapterId),
+    onSuccess: () => {
+      void invalidateToday(qc)
+      void qc.invalidateQueries({ queryKey: qk.courses })
+    },
+  })
+
+  const data = query.data
+  const lesson = data?.lesson ?? null
+  const chapter = data?.chapter
+  const blocks = useMemo(() => contentBlocks(chapter?.content ?? ''), [chapter?.content])
+
+  usePageChrome({ title: chapter?.title ?? tr('课时') })
+
+  if (query.isLoading) {
+    return (
+      <div className={s.page}>
+        <Skeleton height={42} radius={12} />
+        <div style={{ marginTop: '1rem' }}>
+          <Skeleton height={280} radius={18} />
+        </div>
+      </div>
+    )
+  }
+
+  if (query.isError || !data || !chapter) {
+    return (
+      <div className={s.page}>
+        <Notice
+          tone="danger"
+          title={tr('课时暂时没能加载')}
+          actions={
+            <Button size="sm" icon={<RefreshCw />} onClick={() => void query.refetch()}>
+              {tr('重试')}
+            </Button>
+          }
+        >
+          {tr('确认后端已启动后再试一次。')}
+        </Notice>
+      </div>
+    )
+  }
+
+  // "第 N/M 章"用后端给的 position；progress.done 是"已进到第几章"，
+  // 学完第 1 章后会领先一格，显示成第 2 章。
+  const chapterNumber = data.progress.position || 1
+
+  if (complete.data) {
+    const result = complete.data
+    return (
+      <div className={s.page}>
+        <div className={s.topBar}>
+          <Link to="/courses" className={s.back}>
+            <ArrowLeft size={14} aria-hidden />
+            {tr('返回课程')}
+          </Link>
+        </div>
+        <section className={`${s.card} ${s.doneCard}`} aria-label={tr('本课完成')}>
+          <p className={s.quizCounter}>{trf('第 {0}/{1} 章', [chapterNumber, data.progress.total])}</p>
+          <CheckCircle2 size={30} aria-hidden style={{ color: 'var(--mx-m4)' }} />
+          <h1 className={s.doneTitle}>{tr('这一课学完了')}</h1>
+          <p className={s.doneText}>
+            {lesson?.summary || tr('你已经完成本章的学习，进度已更新。')}
+          </p>
+          <div className={s.doneActions}>
+            <Button
+              loading={savingNote}
+              disabled={!lesson || noteSaved}
+              onClick={() => void saveNote()}
+            >
+              {noteSaved ? tr('已存为笔记') : tr('存为笔记')}
+            </Button>
+            <Button variant="primary" onClick={() => navigate(`/coach?chapter=${chapter.id}`)}>
+              {tr('找教练复盘')}
+            </Button>
+            {result.next_chapter ? (
+              <Button
+                iconRight={<ArrowRight size={14} />}
+                onClick={() => navigate(`/lesson/${goalId}/${result.next_chapter!.id}`)}
+              >
+                {trf('下一课 · {0}', [result.next_chapter.title])}
+              </Button>
+            ) : (
+              <Link to="/courses">
+                <Button>{tr('返回课程')}</Button>
+              </Link>
+            )}
+          </div>
+          <div className={s.doneActions} style={{ marginTop: '1rem' }}>
+            <Link to="/today" style={{ color: 'var(--mx-text-2)', fontSize: 'var(--mx-type-caption)' }}>
+              {tr('回到今天')}
+            </Link>
+          </div>
+        </section>
+      </div>
+    )
+  }
+
+  async function saveNote() {
+    if (!lesson || !chapter || noteSaved) return
+    setSavingNote(true)
+    try {
+      const content = [
+        lesson.objective,
+        lesson.key_points.map(point => `- ${point}`).join('\n'),
+        lesson.summary,
+        lesson.terms.map(term => `${term.term}：${term.definition}`).join('\n'),
+      ].join('\n\n')
+      const saved = await createNote({
+        title: `${chapter.title} · ${tr('课时小结')}`,
+        content,
+        note_type: 'summary',
+        chapter_id: chapter.id,
+      })
+      if (saved) {
+        setNoteSaved(true)
+        toast.success(tr('已存为笔记'))
+      } else {
+        toast.error(tr('笔记保存失败，请稍后重试'))
+      }
+    } finally {
+      setSavingNote(false)
+    }
+  }
+
+  return (
+    <div className={s.page}>
+      <div className={s.topBar}>
+        <Link to="/courses" className={s.back} aria-label={tr('返回课程')}>
+          <ArrowLeft size={14} aria-hidden />
+          {tr('课程')}
+        </Link>
+        <div className={s.heading}>
+          <h1 className={s.title}>{chapter.title}</h1>
+          <p className={s.meta}>
+            {trf('第 {0}/{1} 章', [chapterNumber, data.progress.total])}
+            {data.progress.goal_title ? ` · ${data.progress.goal_title}` : ''}
+          </p>
+        </div>
+      </div>
+      <div
+        className={s.progressTrack}
+        role="progressbar"
+        aria-label={tr('课程进度')}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={data.progress.percent}
+      >
+        <div className={s.progressFill} style={{ width: `${data.progress.percent}%` }} />
+      </div>
+
+      <div className={s.layout}>
+        <div className={s.main}>
+          <section className={s.card} aria-label={tr('本课原文')}>
+            <h2 className={s.cardTitle}>
+              <BookOpen size={15} aria-hidden style={{ verticalAlign: '-2px', marginRight: '0.375rem' }} />
+              {tr('本课原文')}
+            </h2>
+            {blocks.length === 0 ? (
+              <p className={s.cardMuted}>{tr('本章还没有可阅读的原文。')}</p>
+            ) : (
+              <div className={s.content}>
+                {blocks.map((block, index) => (
+                  block.page !== null ? (
+                    <div key={`page-${index}`} className={s.pageMark}>{trf('第 {0} 页', [block.page])}</div>
+                  ) : (
+                    <p key={`text-${index}`} className={s.paragraph}>{block.text}</p>
+                  )
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <aside className={s.side}>
+          {lesson ? (
+            <>
+              <section className={s.card} aria-label={tr('本课目标')}>
+                <h2 className={s.cardTitle}>{tr('本课目标')}</h2>
+                <p className={s.cardMuted}>{lesson.objective}</p>
+              </section>
+              <section className={s.card} aria-label={tr('三个要点')}>
+                <h2 className={s.cardTitle}>{tr('3 个要点')}</h2>
+                <ul className={s.points}>
+                  {lesson.key_points.map((point, index) => (
+                    <li key={index}>{point}</li>
+                  ))}
+                </ul>
+              </section>
+              <section className={s.card} aria-label={tr('关键术语')}>
+                <h2 className={s.cardTitle}>{tr('关键术语')}</h2>
+                <div className={s.terms}>
+                  {lesson.terms.map((term, index) => (
+                    <details key={`${term.term}-${index}`} className={s.term}>
+                      <summary>
+                        <span>{term.term}</span>
+                        {term.page != null && <span className={s.termPage}>{trf('第 {0} 页', [term.page])}</span>}
+                      </summary>
+                      <p className={s.termBody}>{term.definition}</p>
+                    </details>
+                  ))}
+                </div>
+              </section>
+            </>
+          ) : (
+            <section className={s.card} aria-label={tr('生成课时讲解')}>
+              <h2 className={s.cardTitle}>
+                <Sparkles size={15} aria-hidden style={{ verticalAlign: '-2px', marginRight: '0.375rem' }} />
+                {tr('生成课时讲解')}
+              </h2>
+              <p className={s.cardMuted}>
+                {tr('本课还没有讲解包。生成后会得到本课目标、3 个要点和关键术语。')}
+              </p>
+              {generate.isError && (
+                <div className={s.noticeGap} style={{ marginTop: '0.75rem' }}>
+                  <Notice tone="danger" title={tr('生成失败')}>
+                    {getApiErrorMessage(generate.error, tr('课时包生成失败，请稍后重试。'))}
+                  </Notice>
+                </div>
+              )}
+              <div className={s.actionStack}>
+                <Button
+                  variant="primary"
+                  loading={generate.isPending}
+                  icon={<Sparkles size={14} />}
+                  onClick={() => generate.mutate(false)}
+                >
+                  {generate.isPending ? tr('正在生成…') : tr('生成本课讲解')}
+                </Button>
+              </div>
+            </section>
+          )}
+
+          <SelfTest chapterId={chapter.id} latestAttemptId={data.latest_attempt_id ?? null} />
+
+          {lesson && (
+            <section className={s.card} aria-label={tr('完成本课')}>
+              <div className={s.actionStack}>
+                <Button
+                  variant="primary"
+                  loading={complete.isPending}
+                  onClick={() => complete.mutate()}
+                >
+                  {complete.isPending ? tr('正在完成…') : tr('完成本课')}
+                </Button>
+                <Button
+                  size="sm"
+                  loading={generate.isPending}
+                  onClick={() => generate.mutate(true)}
+                >
+                  {tr('重新生成本课讲解')}
+                </Button>
+              </div>
+            </section>
+          )}
+        </aside>
+      </div>
+    </div>
+  )
+}
+
+function SelfTest({ chapterId, latestAttemptId }: {
+  chapterId: number
+  latestAttemptId: number | null
+}) {
+  const qc = useQueryClient()
+  const [quiz, setQuiz] = useState<ChapterQuiz | null>(null)
+  const [answers, setAnswers] = useState<Record<string, string>>({})
+  const [index, setIndex] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const latest = useQuery({
+    queryKey: qk.latestQuiz(chapterId),
+    queryFn: () => getChapterQuiz(latestAttemptId as number),
+    enabled: latestAttemptId != null,
+    staleTime: 60_000,
+  })
+
+  async function start() {
+    setBusy(true)
+    setError('')
+    setQuiz(null)
+    setAnswers({})
+    setIndex(0)
+    try {
+      const value = await startChapterQuiz(chapterId, newAttemptId())
+      setQuiz(value)
+      setAnswers(value.answers ?? {})
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, tr('自测暂时无法开始，请稍后重试。')))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveAndAdvance() {
+    if (!quiz) return
+    setBusy(true)
+    setError('')
+    try {
+      const value = await saveChapterQuizAnswers(quiz.id, answers)
+      setQuiz(value)
+      setIndex(current => Math.min(current + 1, value.questions.length - 1))
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, tr('答案保存失败，请重试。')))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function submit() {
+    if (!quiz) return
+    setBusy(true)
+    setError('')
+    try {
+      const value = await submitChapterQuiz(quiz.id, answers)
+      setQuiz(value)
+      if (value.status === 'completed') void invalidateToday(qc)
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, tr('提交失败，请重试。')))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function retry() {
+    if (!quiz) {
+      await start()
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const value = quiz.status === 'grading_failed'
+        ? await submitChapterQuiz(quiz.id, quiz.answers)
+        : await startChapterQuiz(chapterId, quiz.attempt_id, quiz.study_session_id)
+      setQuiz(value)
+      setAnswers(value.answers ?? {})
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, tr('重试失败，请稍后再试。')))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const result = quiz?.result
+  const question = quiz?.questions[index]
+  const failed = quiz?.status === 'generation_failed' || quiz?.status === 'grading_failed'
+  const previousScore = latest.data?.status === 'completed' ? latest.data.score : null
+
+  return (
+    <section className={s.card} aria-label={tr('本课自测')}>
+      <h2 className={s.cardTitle}>{tr('本课自测')}</h2>
+      {error && (
+        <div className={s.noticeGap}>
+          <Notice
+            tone="danger"
+            title={tr('请重试')}
+            actions={<Button size="sm" disabled={busy} onClick={() => void retry()}>{tr('重试')}</Button>}
+          >
+            {error}
+          </Notice>
+        </div>
+      )}
+      {failed && (
+        <Notice
+          tone="warning"
+          title={tr('自测暂时不可用')}
+          actions={<Button size="sm" disabled={busy} onClick={() => void retry()}>{tr('重试本次自测')}</Button>}
+        >
+          {tr('没有生成有效题目或分数，可以重试这次自测。')}
+        </Notice>
+      )}
+      {!quiz && !failed && (
+        <>
+          {previousScore != null && (
+            <p className={s.cardMuted} style={{ marginBottom: '0.75rem' }}>
+              {trf('上次得分 {0}，重做', [Math.round(previousScore)])}
+            </p>
+          )}
+          <Button variant="primary" loading={busy} onClick={() => void start()}>
+            {busy ? tr('正在准备…') : previousScore != null ? tr('重做自测') : tr('开始自测')}
+          </Button>
+        </>
+      )}
+      {quiz?.status === 'ready' && question && (
+        <>
+          <p className={s.quizCounter}>{index + 1} / {quiz.questions.length}</p>
+          <p className={s.quizQuestion}>{question.question}</p>
+          <Textarea
+            autoGrow
+            maxHeight={220}
+            maxLength={500}
+            disabled={busy}
+            value={answers[String(index)] ?? ''}
+            aria-label={tr('你的回答')}
+            placeholder={tr('用自己的话回答')}
+            onChange={event => {
+              const value = event.target.value
+              setAnswers(current => ({ ...current, [String(index)]: value }))
+            }}
+          />
+          <div className={s.actions}>
+            <Button disabled={busy || index === 0} onClick={() => setIndex(current => current - 1)}>
+              {tr('上一题')}
+            </Button>
+            {index < quiz.questions.length - 1 ? (
+              <Button
+                variant="primary"
+                loading={busy}
+                disabled={!answers[String(index)]?.trim()}
+                onClick={() => void saveAndAdvance()}
+              >
+                {tr('保存并继续')}
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                loading={busy}
+                disabled={!quiz.questions.every(item => answers[String(item.index)]?.trim())}
+                onClick={() => void submit()}
+              >
+                {tr('提交自测')}
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+      {result && quiz && (
+        <>
+          <p className={s.quizResultScore}>{Math.round(result.score)} / 100</p>
+          <p className={s.cardMuted}>{result.feedback}</p>
+          {result.items.filter(item => item.verdict !== 'correct').map(item => (
+            <article key={item.index} className={s.quizItem}>
+              <h4>{item.index + 1}. {item.question}</h4>
+              <p><strong>{tr('你的回答')}：</strong>{item.user_answer}</p>
+              <p><strong>{tr('参考要点')}：</strong>{item.reference_answer}</p>
+              <p>{item.explanation}</p>
+            </article>
+          ))}
+          <div className={s.actions}>
+            <Button loading={busy} onClick={() => void start()}>{tr('再做一次')}</Button>
+          </div>
+        </>
+      )}
+    </section>
+  )
+}

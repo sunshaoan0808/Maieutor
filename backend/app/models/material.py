@@ -1,7 +1,7 @@
 """学习资料相关模型"""
 import hashlib
 
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Float, event
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Float, JSON, event
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database import Base
@@ -60,6 +60,7 @@ class Chapter(Base):
     source_start = Column(Integer, nullable=True, comment="章节起点：资料正文字符偏移")
     source_end = Column(Integer, nullable=True, comment="章节终点：资料正文字符偏移")
     order_index = Column(Integer, comment="章节顺序")
+    lesson_json = Column(JSON, nullable=True, comment="课时包: 目标/要点/术语/小结")
     mastery_level = Column(Float, default=0.0, comment="掌握程度 0-100")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
 

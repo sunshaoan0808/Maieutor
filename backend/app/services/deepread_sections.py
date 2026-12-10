@@ -200,7 +200,12 @@ def _split_oversized(sections: list[Section], content: str) -> list[Section]:
     # 同一页被切出来的碎段（标题在标记前、正文在标记后）重新并回去
     merged: list[Section] = []
     for section in out:
-        if merged and merged[-1].page_start is not None and merged[-1].page_start == section.page_start:
+        if (
+            merged
+            and merged[-1].page_start is not None
+            and merged[-1].page_start == section.page_start
+            and merged[-1].title == section.title
+        ):
             last = merged[-1]
             merged[-1] = Section(index=0, title=last.title, start=last.start, end=section.end,
                                  page_start=last.page_start, page_end=section.page_end)

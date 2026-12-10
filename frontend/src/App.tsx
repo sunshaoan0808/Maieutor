@@ -34,6 +34,7 @@ const GoalsPage = lazy(() => import('./features/goals/GoalsPage').then(m => ({ d
 const WrongQuestionsPage = lazy(() => import('./features/wrong/WrongQuestionsPage').then(m => ({ default: m.WrongQuestionsPage })))
 const MaterialsPage = lazy(() => import('./features/materials/MaterialsPage').then(m => ({ default: m.MaterialsPage })))
 const CoursesPage = lazy(() => import('./features/courses/CoursesPage').then(m => ({ default: m.CoursesPage })))
+const LessonPage = lazy(() => import('./features/lesson/LessonPage').then(m => ({ default: m.LessonPage })))
 const CardsPage = lazy(() => import('./features/cards/CardsPage').then(m => ({ default: m.CardsPage })))
 const MemoryPage = lazy(() => import('./features/memory/MemoryPage').then(m => ({ default: m.MemoryPage })))
 const PlansPage = lazy(() => import('./features/plans/PlansPage').then(m => ({ default: m.PlansPage })))
@@ -182,6 +183,7 @@ function App() {
                 <Route path="/" element={<Navigate to="/today" replace />} />
                 <Route path="/coach" element={<CoachPage />} />
                 <Route path="/courses" element={<CoursesPage />} />
+                <Route path="/lesson/:goalId/:chapterId" element={<LessonPage />} />
                 <Route path="/conversations/:conversationId" element={<CoachPage />} />
                 <Route path="/pomodoro" element={<FocusPage />} />
                 <Route path="/wrong-questions" element={<WrongQuestionsPage />} />

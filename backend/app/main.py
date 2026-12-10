@@ -684,8 +684,9 @@ app.include_router(chat_projects.router, prefix="/api/chat-projects", tags=["对
 app.include_router(wrong_questions.router, prefix="/api/wrong-questions", tags=["错题本/复习"])
 app.include_router(review.router, prefix="/api/review", tags=["复习计划"])
 app.include_router(goals.router, prefix="/api/goals", tags=["目标/任务"])
-from app.routers import courses
+from app.routers import courses, lessons
 app.include_router(courses.router, prefix="/api", tags=["课程聚合"])
+app.include_router(lessons.router, tags=["课时页"])
 app.include_router(study_sessions.router, prefix="/api/study-sessions", tags=["学习会话"])
 app.include_router(memory.router, prefix="/api/memory", tags=["AI记忆"])
 app.include_router(notes.router, prefix="/api/notes", tags=["笔记"])
