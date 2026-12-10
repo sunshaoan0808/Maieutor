@@ -647,7 +647,7 @@ async def health_ready():
 
 
 # 引入路由
-from app.routers import materials, pomodoro, rag, plans, ai_settings, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
+from app.routers import materials, deepread, pomodoro, rag, plans, ai_settings, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
 
 from app.routers import plan_proposals
 from app.routers import sync as sync_router
@@ -663,6 +663,7 @@ from app.routers import account as account_router
 app.include_router(account_router.router, prefix="/api/account", tags=["账号数据"])
 
 app.include_router(materials.router, prefix="/api/materials", tags=["资料管理"])
+app.include_router(deepread.router, prefix="/api/deepread", tags=["逐章精读"])
 app.include_router(pomodoro.router, prefix="/api/pomodoro", tags=["番茄钟"])
 app.include_router(rag.router, prefix="/api/rag", tags=["RAG 知识库"])
 app.include_router(plans.router, prefix="/api/plans", tags=["日历/计划"])

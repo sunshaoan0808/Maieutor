@@ -143,6 +143,22 @@ JSON 顶层只有 stages；不写用户 ID、内部键、掌握分数或假造�
 }
 
 
+DEEPREAD_MODES = {
+    "single": "整篇一次精读（短资料够用）",
+    "concat": "逐段精读，按段拼接笔记（长教材推荐）",
+    "summary": "逐段抽要点，最后汇总成一篇结构化笔记",
+}
+
+
+def deepread_mode(message: str) -> str:
+    """`/deepread concat` → concat；不写或写错 → single（保持老行为）。"""
+    parts = (message or "").strip().split(maxsplit=2)
+    if len(parts) < 2 or parts[0].lower() != "/deepread":
+        return "single"
+    mode = parts[1].strip().lower()
+    return mode if mode in DEEPREAD_MODES else "single"
+
+
 def resolve_chat_skill(skill_id: str | None, message: str) -> dict | None:
     if not skill_id:
         match = next((data for data in BUILTIN_CHAT_SKILLS.values()
@@ -160,4 +176,12 @@ def chat_skill_system_appendix(skill_id: str | None, message: str) -> str:
     skill = resolve_chat_skill(skill_id, message)
     if not skill:
         return ""
-    return "\n[用户明确选择的内置 Skill：%s]\n%s" % (skill["command"], skill["instructions"])
+    appendix = "\n[用户明确选择的内置 Skill：%s]\n%s" % (skill["command"], skill["instructions"])
+    if skill["id"] == "deepread":
+        mode = deepread_mode(message)
+        appendix += (
+            "\n\n[本轮精读模式：%s —— %s]\n"
+            "长资料不要一次性通读并概括：按章节/页码分段精读，每段给出要点与易错点，"
+            "最后再合并成一篇；引用原文事实时标出 [第 N 页]。" % (mode, DEEPREAD_MODES[mode])
+        )
+    return appendix

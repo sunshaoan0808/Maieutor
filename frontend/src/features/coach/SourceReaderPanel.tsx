@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { qk } from '../../app/queryClient'
 import { tr } from '../../i18n'
+import { DeepreadRunButton } from './DeepreadRunButton'
 import { getMaterial, listMaterials, materialAssetUrl, materialFileUrl, type MaterialItem } from '../../services/materialApi'
 import { Button, Empty, IconButton, Popover, Skeleton } from '../../ui'
 import { ImageLightbox } from '../../ui/ImageLightbox'
@@ -451,6 +452,7 @@ export function SourceReaderPanel({
                 <GitBranch size={13} aria-hidden />
                 <span>{tr('思维导图')}</span>
               </button>
+              <DeepreadRunButton materialId={material.id} title={displayTitle(material.title)} />
             </div>
           </div>
         )}
