@@ -96,7 +96,13 @@ class FailoverAIProvider:
         return backup
 
     # ---- 被包装的方法 --------------------------------------------------
-    async def chat(self, **kwargs: Any) -> Any:
+    async def chat(self, *args: Any, **kwargs: Any) -> Any:
+        # 与 base.AIProvider.chat(messages, system_prompt=...) 保持同一签名：
+        # 调用方按基类约定传位置参数时，这里归一成关键字再往下传，
+        # 既兼容只收关键字的实现，也避免 TypeError 被上层吞成 503。
+        if args:
+            for name, value in zip(("messages", "system_prompt", "temperature", "reasoning_effort"), args):
+                kwargs.setdefault(name, value)
         try:
             return await self._primary.chat(**kwargs)
         except Exception as exc:
