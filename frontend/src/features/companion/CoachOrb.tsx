@@ -81,13 +81,13 @@ function parseRouteConversationId(pathname: string): number | null {
   return m ? parseConversationRouteId(m[1]) : null
 }
 
-export function CoachOrb({ ready }: { ready: boolean }) {
+export function CoachOrb({ ready, hideLauncher = false }: { ready: boolean; hideLauncher?: boolean }) {
   const userId = useAuthStore(st => st.user?.id)
   // A new instance per account: its chat, speech and requests never cross accounts.
-  return userId ? <AccountOrb key={userId} userId={userId} ready={ready} /> : null
+  return userId ? <AccountOrb key={userId} userId={userId} ready={ready} hideLauncher={hideLauncher} /> : null
 }
 
-function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
+function AccountOrb({ userId, ready, hideLauncher = false }: { userId: number; ready: boolean; hideLauncher?: boolean }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { pathname } = useLocation()
@@ -109,7 +109,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const routeConversationId = parseRouteConversationId(pathname)
   const hidden = !ready || (!enabled && !(open && mode === 'side')) || immersive
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden')
-  const canSpeak = visible && !hidden && !open && !covered && !inCoach
+  const canSpeak = visible && !hidden && !open && !covered && !inCoach && !hideLauncher
   const expired = speech !== null && 'expiresAt' in speech && speech.expiresAt <= Date.now()
   const prompt = canSpeak && !expired ? speech : null
   const shown = useRef(new Set<string>())
@@ -307,7 +307,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
 
   return (
     <>
-      {enabled && !(open && box.narrow) && (
+      {enabled && !hideLauncher && !(open && box.narrow) && (
         <button
           type="button"
           className={s.orb}
@@ -444,7 +444,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
               userId={userId}
               style={panelStyle}
               onBusy={onBusy}
-              onSwitchToSide={() => setMode('side')}
+              onSwitchToSide={hideLauncher ? undefined : () => setMode('side')}
               onClose={() => setOpen(false)}
             />
           )}

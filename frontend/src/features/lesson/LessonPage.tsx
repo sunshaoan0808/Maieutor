@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -8,15 +8,18 @@ import {
   CheckCircle2,
   ChevronDown,
   ListTree,
+  MessageCircle,
   RefreshCw,
   Sparkles,
 } from 'lucide-react'
 import { Button, Notice, Skeleton, Textarea, toast } from '../../ui'
+import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { createNote } from '../../services/noteApi'
+import { useCompanion } from '../companion/companionStore'
 import {
   startChapterQuiz,
   saveChapterQuizAnswers,
@@ -27,6 +30,7 @@ import {
 import {
   completeLesson,
   generateLesson,
+  generateChapterCards,
   getLesson,
   type LessonDetail,
   type LessonFigure,
@@ -101,6 +105,32 @@ function newAttemptId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+/** 划词问教练时选中文本最多带 500 字，反馈摘要最多 300 字。 */
+const SELECTION_CLIP = 500
+const FEEDBACK_CLIP = 300
+
+interface LessonCoachInfo {
+  materialTitle: string
+  chapterTitle: string
+  chapterNumber: number
+  chapterTotal: number
+}
+
+/** 拼给教练的复盘上下文：本章标题 + 本次自测得分与反馈（拿不到就不写，别编）。 */
+function buildReviewContext(
+  info: LessonCoachInfo,
+  result?: { score?: number | null; feedback?: string | null },
+): string {
+  const feedback = (result?.feedback ?? '').trim().slice(0, FEEDBACK_CLIP)
+  const score = typeof result?.score === 'number' ? Math.round(result.score) : null
+  return [
+    `我刚刚学完这一课，帮我复盘。`,
+    `本章：${info.chapterTitle}（${trf('第 {0}/{1} 章', [info.chapterNumber, info.chapterTotal])}，${info.materialTitle}）`,
+    score != null ? `本次自测得分：${score} / 100。` : '',
+    feedback ? `自测反馈：${feedback}` : '',
+  ].filter(Boolean).join('\n')
+}
+
 export function LessonPage() {
   const { goalId, chapterId } = useParams()
   const chapter = Number(chapterId)
@@ -149,6 +179,19 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
       void qc.invalidateQueries({ queryKey: qk.courses })
     },
   })
+  const generateCards = useMutation({
+    mutationFn: () => generateChapterCards(chapterId),
+    onSuccess: res => {
+      if (res.created > 0) {
+        toast.success(trf('已生成 {0} 张记忆卡', [res.created]))
+      } else {
+        toast.info('这些卡片已经生成过了')
+      }
+    },
+    onError: err => {
+      toast.error(getApiErrorMessage(err, '生成记忆卡失败'))
+    },
+  })
 
   const data = query.data
   const lesson = data?.lesson ?? null
@@ -162,6 +205,97 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   }, [figures])
   const outline = useMemo(() => outlineItems(blocks), [blocks])
   const [tocOpen, setTocOpen] = useState(false)
+
+  // 正文容器：划词监听 + 可见页码探测。
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const [selTarget, setSelTarget] = useState<SelectionTarget | null>(null)
+  const [selection, setSelection] = useState('')
+  const [visiblePage, setVisiblePage] = useState<number | null>(null)
+
+  const askCoach = useCompanion(st => st.askAbout)
+
+  const coachInfo = useMemo<LessonCoachInfo>(() => ({
+    materialTitle: data?.progress.goal_title || '',
+    chapterTitle: chapter?.title ?? '',
+    chapterNumber: (data?.progress.position || 1),
+    chapterTotal: data?.progress.total ?? 0,
+  }), [data?.progress.goal_title, data?.progress.position, data?.progress.total, chapter?.title])
+
+  const buildLessonContext = useCallback(() => {
+    const lines: string[] = []
+    if (coachInfo.materialTitle) lines.push(`书目：${coachInfo.materialTitle}`)
+    lines.push(`${coachInfo.chapterTitle}${coachInfo.chapterTotal > 0 ? trf('（第 {0}/{1} 章）', [coachInfo.chapterNumber, coachInfo.chapterTotal]) : ''}`)
+    if (visiblePage != null) lines.push(`正在阅读：第 ${visiblePage} 页`)
+    if (selection.trim()) lines.push(`选中：${selection.trim().slice(0, 300)}`)
+    return lines.join('\n')
+  }, [coachInfo, visiblePage, selection])
+
+  const onAskCoachFloating = useCallback(() => {
+    askCoach(buildLessonContext())
+  }, [askCoach, buildLessonContext])
+
+  // 监听正文选区：≥2 字、在正文容器内才浮出气泡。
+  const syncSelection = useCallback(() => {
+    const root = contentRef.current
+    if (!root) return
+    const sel = window.getSelection()
+    const text = sel?.toString() ?? ''
+    if (!sel || sel.isCollapsed || text.trim().length < 2) {
+      setSelTarget(null)
+      return
+    }
+    const anchor = sel.anchorNode
+    if (!anchor || !root.contains(anchor)) {
+      setSelTarget(null)
+      return
+    }
+    const range = sel.getRangeAt(0)
+    const rect = range.getBoundingClientRect()
+    setSelection(text)
+    setSelTarget({
+      text: text.slice(0, SELECTION_CLIP),
+      term: text.trim().slice(0, 24),
+      top: rect.top,
+      left: rect.left + rect.width / 2,
+      placement: rect.top > 120 ? 'top' : 'bottom',
+    })
+  }, [])
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      if (window.getSelection()?.isCollapsed) setSelTarget(null)
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [])
+
+  // 当前可见页码：距离视口顶部最近且已进入视口的分页标记。
+  useEffect(() => {
+    if (!contentRef.current || blocks.length === 0) return
+    const update = () => {
+      const rootEl = contentRef.current
+      if (!rootEl) return
+      const rootRect = rootEl.getBoundingClientRect()
+      const pages: Array<{ page: number; top: number }> = []
+      rootEl.querySelectorAll<HTMLElement>(`[data-page-mark]`).forEach(node => {
+        const rect = node.getBoundingClientRect()
+        if (rect.top > rootRect.bottom || rect.bottom < rootRect.top) return
+        if (rect.top < 0) return
+        const page = Number(node.dataset.page)
+        if (!Number.isFinite(page)) return
+        pages.push({ page, top: rect.top })
+      })
+      pages.sort((a, b) => a.top - b.top)
+      setVisiblePage(pages.length > 0 ? pages[0].page : null)
+    }
+    update()
+    window.addEventListener('scroll', update, { passive: true })
+    window.addEventListener('resize', update)
+    return () => {
+      window.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [blocks])
 
   usePageChrome({ title: chapter?.title ?? tr('课时') })
 
@@ -223,7 +357,10 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             >
               {noteSaved ? tr('已存为笔记') : tr('存为笔记')}
             </Button>
-            <Button variant="primary" onClick={() => navigate(`/coach?chapter=${chapter.id}`)}>
+            <Button
+              variant="primary"
+              onClick={() => askCoach(buildReviewContext(coachInfo))}
+            >
               {tr('找教练复盘')}
             </Button>
             {result.next_chapter ? (
@@ -240,6 +377,14 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             )}
           </div>
           <div className={s.doneActions} style={{ marginTop: '1rem' }}>
+            <Button
+              variant="editorial"
+              loading={generateCards.isPending}
+              disabled={generateCards.isPending}
+              onClick={() => generateCards.mutate()}
+            >
+              {generateCards.isPending ? tr('生成中…') : tr('生成记忆卡')}
+            </Button>
             <Link to="/today" style={{ color: 'var(--mx-text-2)', fontSize: 'var(--mx-type-caption)' }}>
               {tr('回到今天')}
             </Link>
@@ -349,11 +494,16 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             {blocks.length === 0 ? (
               <p className={s.cardMuted}>{tr('本章还没有可阅读的原文。')}</p>
             ) : (
-              <div className={s.content}>
+          <div
+          ref={contentRef}
+          className={s.content}
+          onMouseUp={syncSelection}
+          onTouchEnd={syncSelection}
+        >
                 {blocks.map((block, index) => {
                   if (block.page !== null) {
                     return (
-                      <div key={`page-${index}`} className={s.pageMark}>
+              <div key={`page-${index}`} className={s.pageMark} data-page-mark data-page={block.page}>
                         {trf('第 {0} 页', [block.page])}
                       </div>
                     )
@@ -478,6 +628,30 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
           )}
         </aside>
       </div>
+
+      {/* 右下角悬浮「问教练」按钮 */}
+      <button
+        type="button"
+        className={s.coachFab}
+        aria-label={tr('问教练')}
+        onClick={onAskCoachFloating}
+      >
+        <MessageCircle size={20} aria-hidden />
+      </button>
+
+      {/* 划词气泡 */}
+      <SelectionPopover
+        target={selTarget}
+        onAskCoach={(_term, text) => {
+          const where = visiblePage != null
+            ? `${coachInfo.materialTitle} ${coachInfo.chapterTitle} 第 ${visiblePage} 页`
+            : `${coachInfo.materialTitle} ${coachInfo.chapterTitle}`
+          askCoach(`关于这段内容：${text}\n（来源：${where}）`)
+          setSelTarget(null)
+        }}
+        onDismiss={() => setSelTarget(null)}
+        ariaLabel={tr('划词快捷操作')}
+      />
     </div>
   )
 }

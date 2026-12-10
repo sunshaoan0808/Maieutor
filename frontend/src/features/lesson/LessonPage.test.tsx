@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LessonDetail, LessonPack } from '../../services/lessonApi'
 import { LessonPage } from './LessonPage'
+import { useCompanion } from '../companion/companionStore'
 
 const mocks = vi.hoisted(() => ({
   getLesson: vi.fn(),
@@ -112,6 +113,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   qc.clear()
   host.remove()
+  useCompanion.setState({ open: false, context: null })
 })
 
 describe('LessonPage', () => {
@@ -163,5 +165,47 @@ describe('LessonPage', () => {
     expect(host.textContent).toContain(lesson.summary)
     expect(host.textContent).toContain('存为笔记')
     expect(host.textContent).toContain('找教练复盘')
+  })
+
+  it('asks the coach in place with lesson context instead of navigating', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+
+    await renderPage()
+    await settle()
+
+    const fab = host.querySelector('button[aria-label="问教练"]') as HTMLButtonElement | null
+    expect(fab).not.toBeNull()
+    await act(async () => fab!.click())
+    await settle()
+
+    const state = useCompanion.getState()
+    expect(state.open).toBe(true)
+    expect(state.context).toContain('第 2 章 印刷工艺')
+    expect(state.context).toContain('SMT 工艺课')
+    // 仍在课时页，没有被导航走
+    expect(host.textContent).toContain('本课自测')
+  })
+
+  it('sends a review prompt to the coach without leaving the lesson', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    mocks.completeLesson.mockResolvedValue({
+      next_chapter: null,
+      progress: { done: 3, total: 3, percent: 100, goal_title: 'SMT 工艺课', position: 3 },
+      completed_task_ids: [],
+    })
+
+    await renderPage()
+    await settle()
+    await act(async () => buttonWithText('完成本课').click())
+    await settle()
+
+    await act(async () => buttonWithText('找教练复盘').click())
+    await settle()
+
+    const state = useCompanion.getState()
+    expect(state.open).toBe(true)
+    expect(state.context).toContain('帮我复盘')
+    expect(state.context).toContain('第 2 章 印刷工艺')
+    expect(window.location.pathname).toBe('/')
   })
 })

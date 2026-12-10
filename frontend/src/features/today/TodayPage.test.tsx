@@ -21,7 +21,14 @@ const mocks = vi.hoisted(() => ({
   getDailyStats: vi.fn(),
   listProjects: vi.fn(),
   getLearningRoadmap: vi.fn(),
+  getReviewSummary: vi.fn(),
   useTodayData: vi.fn(),
+  askAbout: vi.fn(),
+}))
+
+vi.mock('../../services/reviewApi', () => ({
+  getDueReviewCount: vi.fn(),
+  getReviewSummary: mocks.getReviewSummary,
 }))
 
 vi.mock('../../services/coachApi', () => ({
@@ -82,8 +89,9 @@ vi.mock('../../app/shell/shellStore', () => ({
 }))
 
 vi.mock('../companion/companionStore', () => ({
-  useCompanion: (selector: (st: { setContext: () => void }) => unknown) =>
-    selector({ setContext: () => {} }),
+  useCompanion: (
+    selector: (st: { setContext: () => void; askAbout: (topic: string) => void }) => unknown,
+  ) => selector({ setContext: () => {}, askAbout: mocks.askAbout }),
 }))
 
 function buildTodayData(
@@ -198,6 +206,16 @@ beforeEach(() => {
   mocks.getLearningRoadmap.mockResolvedValue({
     goal: { id: 1, title: '数据库内核' },
     summary: { required_total: 10, mastered: 4 },
+  })
+  mocks.getReviewSummary.mockResolvedValue({
+    cards_due: 5,
+    wrong_due: 3,
+    tasks_due: 2,
+    items: [
+      { kind: 'card', id: 1, title: 'Card 1', due_at: '2026-11-29T10:00:00Z' },
+      { kind: 'wrong', id: 2, title: 'Wrong 1', due_at: '2026-11-29T10:00:00Z' },
+      { kind: 'task', id: 3, title: 'Task 1', due_at: '2026-11-29T10:00:00Z' },
+    ],
   })
   mocks.useTodayData.mockReturnValue(buildTodayData())
 })
@@ -377,5 +395,158 @@ describe('TodayPage redesigned cockpit', () => {
       '- [x] 精读上下文工程第2章\n\n- [ ] 整理 B+ 树笔记\n',
       3,
     )
+  })
+
+  it('renders three review chips with separate links and counts from review summary', async () => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    // Verify all three chips are rendered within the TodayTasksCard (role="list")
+    const reviewList = host.querySelector('[role="list"][aria-label="到期复习"]')
+    expect(reviewList).not.toBeNull()
+
+    const ankiChip = reviewList?.querySelector('a[href="/anki"]')
+    const wrongChip = reviewList?.querySelector('a[href="/wrong-questions"]')
+    const reviewChip = reviewList?.querySelector('a[href="/review"]')
+
+    expect(ankiChip).not.toBeNull()
+    expect(ankiChip?.textContent).toContain('到期记忆卡 5 张')
+
+    expect(wrongChip).not.toBeNull()
+    expect(wrongChip?.textContent).toContain('错题 3 道')
+
+    expect(reviewChip).not.toBeNull()
+    expect(reviewChip?.textContent).toContain('复习任务 2 条')
+  })
+
+  it('does not render review chips when all counts are zero', async () => {
+    mocks.getReviewSummary.mockResolvedValue({
+      cards_due: 0,
+      wrong_due: 0,
+      tasks_due: 0,
+      items: [],
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    // The chips container should not exist when all counts are zero
+    const reviewList = host.querySelector('[role="list"][aria-label="到期复习"]')
+    expect(reviewList).toBeNull()
+  })
+
+  it('offers a coach review for a chapter finished today', async () => {
+    const data = buildTodayData()
+    ;(data as unknown as { tasks: unknown }).tasks = {
+      data: [{
+        id: 42,
+        goal_id: 1,
+        chapter_id: 38,
+        chapter_title: '第 2 章 印刷工艺',
+        material_id: 7,
+        title: '学第 2 章',
+        status: 'completed',
+        completed_at: new Date().toISOString(),
+      }],
+      isLoading: false,
+      isError: false,
+    }
+    mocks.useTodayData.mockReturnValue(data)
+    mocks.getReviewSummary.mockResolvedValue({
+      cards_due: 0,
+      wrong_due: 0,
+      tasks_due: 0,
+      items: [],
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    const chip = [...host.querySelectorAll('button')]
+      .find(node => node.textContent?.includes('复盘 ·')) as HTMLButtonElement | undefined
+    expect(chip).toBeTruthy()
+    expect(chip!.textContent).toContain('第 2 章 印刷工艺')
+
+    await act(async () => chip!.click())
+    await settle()
+
+    expect(mocks.askAbout).toHaveBeenCalledTimes(1)
+    const prompt = mocks.askAbout.mock.calls[0][0] as string
+    expect(prompt).toContain('帮我复盘')
+    expect(prompt).toContain('第 2 章 印刷工艺')
+    expect(prompt).toContain('数据库系统概念.pdf')
+  })
+
+  it('drops the review chip once the chapter was finished on an earlier day', async () => {
+    const data = buildTodayData()
+    ;(data as unknown as { tasks: unknown }).tasks = {
+      data: [{
+        id: 43,
+        goal_id: 1,
+        chapter_id: 38,
+        chapter_title: '第 2 章 印刷工艺',
+        material_id: 7,
+        title: '学第 2 章',
+        status: 'completed',
+        completed_at: new Date(Date.now() - 3 * 24 * 3600_000).toISOString(),
+      }],
+      isLoading: false,
+      isError: false,
+    }
+    mocks.useTodayData.mockReturnValue(data)
+    mocks.getReviewSummary.mockResolvedValue({
+      cards_due: 0,
+      wrong_due: 0,
+      tasks_due: 0,
+      items: [],
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    const chip = [...host.querySelectorAll('button')]
+      .find(node => node.textContent?.includes('复盘 ·'))
+    expect(chip).toBeUndefined()
+    expect(mocks.askAbout).not.toHaveBeenCalled()
   })
 })

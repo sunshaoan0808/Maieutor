@@ -356,6 +356,41 @@
   margin-bottom: 1rem;
 }
 
+/* 右下角悬浮「问教练」按钮 */
+.coachFab {
+  position: fixed;
+  right: 1rem;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  z-index: 100;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-btn-ink-bg);
+  color: var(--mx-on-ink);
+  box-shadow: var(--mx-btn-ink-shadow);
+  cursor: pointer;
+  transition:
+    transform var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    background-color var(--mx-t-fast) var(--mx-ease);
+}
+.coachFab:hover {
+  background: var(--mx-ink-hover);
+  transform: scale(1.04);
+  box-shadow: var(--mx-shadow-md);
+}
+.coachFab:active {
+  transform: scale(0.96);
+}
+.coachFab:focus-visible {
+  outline: 2px solid var(--mx-focus-color, var(--mx-ink));
+  outline-offset: 2px;
+}
+
 @media (min-width: 960px) {
   .page {
     padding: 1.5rem 2.5rem 6rem;
@@ -383,5 +418,11 @@
   }
   .title {
     white-space: normal;
+  }
+  .coachFab {
+    right: 0.5rem;
+    bottom: max(0.5rem, env(safe-area-inset-bottom));
+    width: 40px;
+    height: 40px;
   }
 }

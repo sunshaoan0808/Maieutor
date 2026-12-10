@@ -177,3 +177,40 @@
 - 前端 `services/deepreadApi.ts`（fetch + SSE 解析，Cookie 会话）+ `DeepreadRunButton`（三档选择、进度条、笔记落库提示），挂在资料阅读器工具条。
 
 **验证**：镜像重建后 `import jieba` ok；`mode=single` → sections=450、note#3、正文含 `[第 2 页]`；`mode=concat` → 9 批全部推进、note#2 正文 12,361 字；前端 2 个组件测试通过、`tsc` 0 错、产物含「全书精读」。
+
+### 2026-12-10 M3 复习闭环三个缺口（派单前先记账）
+
+**现象**：课时页学完一课、答完自测，第二天打开今日页除了「有 N 项到期复习内容」之外什么也做不了；记忆卡永远是 0 张。
+
+**病根（逐个核过代码，不是猜）**：
+1. `backend/app/routers/lessons.py:207 complete_lesson` 只推 `plan_current_chapter_id` + 关任务，**没有任何制卡逻辑**（全文件搜不到 anki/card）。
+2. 自测错题只有**显式**路径：`app/services/chapter_quiz_service.py:230 add_wrong_answers()` 要前端调 `POST /api/quiz/attempts/{id}/wrong-questions` 才建 `WrongQuestion` + `ReviewSchedule`；课时页交卷后只调 start/save/submit/get，**从没调用它** → 答错就白答。
+3. `TodayPage.tsx:559` 的到期复习只显示 `due_review_count` 一个总数 + 「去复习」按钮，**没有分项**（到期记忆卡 / 错题 / 复习任务），也进不去具体条目。
+
+**修法（本轮派单口径）**：
+- 新增 `POST /api/lessons/chapters/{id}/cards`：从 `chapters.lesson_json` 的 `key_points` + 最近一次自测 `grade_json` 里 verdict≠correct 的题，生成 3–5 张 `AnkiCard`（`source="lesson"`、`tags="chapter:<id>"`、`due_at=now`），按 (user, front) 去重，返回 `{created, cards[]}`。不调 LLM，纯确定性。
+- 自测交卷后自动把错题写进错题本 + 次日 06:00(CST) 到期：在 `chapter_quiz_service.submit` 收尾复用 `add_wrong_answers` 的落库逻辑。
+- 新增 `GET /api/review/summary` → `{cards_due, wrong_due, tasks_due, items[8]}`；今日页按三项分别给入口。
+
+**状态**：已派单（pi/zen glm-5.3），待验收。
+
+## 2026-12-10 目标 EPUB 下载彻底不通（阻塞项，非代码 bug）
+- 现象：Anna's Archive slow 源单连接 4–11KB/s，跑到 826KB / 3.6MB 就被服务端断开；`curl -r` 请求任意 Range 都返回 `200 OK` + 全量 `Content-Length: 232127577`（**忽略 Range、无法续传**）；8 线程立刻 `429 Too Many Requests`。
+- 换源实测：`annas-archive.org`/`libgen.is`/`libgen.rs`/`libgen.gs`/`1lib.sk`/`z-lib.*` 本机全部 10s 超时；`annas-archive.li` 是 abovedomains 停放页（假站）；`libgen.li` 503；codetabs/allorigins 代理回 521/520。
+- 换 IP 实测：`/opt/egress-residential` 19 美国家宽/专线 + 19 香港节点，仅 4 个 TCP 可连、sing-box VLESS+WS+TLS 全部超时；HK VPS 8082/26547、JP 8089 不通；`mihomo-tg-failover` inactive。
+- 本机带宽正常（Cloudflare 50MB @ 204MB/s）→ 瓶颈在源站。
+- 修法：只能用户侧用可通主站的 VPN 下载后直传；服务器侧不再重试（避免继续吃 429）。
+
+## 2026-12-11 M4 教练随行（课时页悬浮 + 划词 + 复盘入口）
+**现象**：课时页没有教练入口（`AppShell.tsx:292` 的 `!location.pathname.startsWith('/lesson')` 把悬浮球排除了）；完成卡「找教练复盘」跳 `/coach?chapter=38`，而 `CoachPage` 只认 `ask/context/project_id/probe` → 打开是空教练页；今日页没有「刚学完这一课」的复盘入口。
+**病根**：
+1. 课时页刻意不挂 `CoachOrb`（注释写「会压住正文」），撤掉后没补替代入口 → 课时页教练能力断线。
+2. `navigate('/coach?chapter=…')` 是拼出来的空路由，`chapter` 参数无人消费。
+3. `TodayPage` 原想用 `primaryCourse` 取书名，该变量在组件外层不存在（`material_title` 需从 `data.courses.data.courses` 按 `material_id` 匹配）。
+**修法**：
+- `CoachOrb` 增 `hideLauncher`：课时页挂载但不出球，抽屉/侧栏照常可开。
+- 课时页右下加 40px 悬浮「问教练」（`coachFab`，`env(safe-area-inset-bottom)`），上下文自动拼「书名/章名/当前可见页/选中文字」，点击只 `askAbout()` 不导航、不丢滚动位置。
+- 正文接 `SelectionPopover`，「问教练」直接喂上下文；无页码时不写页码（不拿章名冒充页）。
+- 完成卡 review prompt 改可选入参：complete 接口不含 quiz 数据时**不写分数**，不编造。
+- 今日页「复盘 · 第 N 章」chip：按 `material_id` 匹配书名，且只认**东八区今天**完成的章节任务（隔天自动消失）；`.reviewChip` 加 `max-width:100%` 防长章名撑破。
+**验证（2026-12-11，生产已上线）**：`tsc --noEmit` 0 错；`vitest` LessonPage+TodayPage **13 passed**（含「今天完成出现 chip」「3 天前完成不出 chip」「FAB 带上下文开抽屉」「复盘 prompt 不跳走」）；412px / Asia-Shanghai 真实浏览器：`docScrollW=412`、FAB `x=364..404` 在屏内、划词气泡在屏内、点 FAB 前后滚动 `2692→2692` 不变、抽屉打开含章名；今日页 chip `x=42 w=328`（右 370<412）、点击后 URL 仍是 `/today`、抽屉含「帮我复盘」。测试任务（tasks id=15）已删，终态 `cards=8 / wrong=0 / sched=0 / completed_tasks=0`。

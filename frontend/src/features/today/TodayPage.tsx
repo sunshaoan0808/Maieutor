@@ -6,6 +6,7 @@ import {
   Bookmark,
   BookOpenCheck,
   Check,
+  ChevronRight,
   Plus,
   RefreshCw,
   Target,
@@ -31,6 +32,7 @@ import { getLearningRoadmap } from '../../services/learningRoadmapApi'
 import { getPlan, savePlan } from '../../services/planApi'
 import { getDailyStats } from '../../services/pomodoroApi'
 import { studyTaskRoute } from '../../services/studyEntry'
+import { getReviewSummary } from '../../services/reviewApi'
 import { ApiRequestError } from '../../services/apiClient'
 import { usePageChrome, useShell } from '../../app/shell/shellStore'
 import { qk, invalidateToday } from '../../app/queryClient'
@@ -51,6 +53,8 @@ import {
   useTodayData,
   type DraftCard,
 } from './useTodayData'
+import type { UseQueryResult } from '@tanstack/react-query'
+import type { ReviewSummary } from '../../services/reviewApi'
 import s from './today.module.css'
 
 const TASK_MARKER_RE = /<!--\s*task:(\d+):v\d+\s*-->/
@@ -114,6 +118,15 @@ export function TodayPage() {
     refetchOnWindowFocus: true,
   })
   const hasCoachSuggestion = Boolean(todayCoachSuggestion(nudges.data ?? null))
+
+  // Review summary: cards, wrong questions, tasks
+  const reviewSummary = useQuery({
+    queryKey: ['review', 'summary'],
+    queryFn: getReviewSummary,
+    enabled: userId != null,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+  })
 
   const activeDaysCount = useMemo(
     () => (heatmap.data ?? []).filter(d => (d?.total_minutes ?? 0) > 0).length,
@@ -221,6 +234,7 @@ export function TodayPage() {
                 predicate: q => q.queryKey[0] === 'plans' && q.queryKey[1] !== 'day',
               })
             }}
+            reviewSummary={reviewSummary}
           />
 
           {(hasCoachSuggestion || data.draftCards.length > 0) && (
@@ -336,14 +350,17 @@ function TodayTasksCard({
   planVersion,
   planLoading,
   onPlanSaved,
+  reviewSummary,
 }: {
   data: Data
   planContent: string
   planVersion: number
   planLoading: boolean
   onPlanSaved: (saved: { date: string; content: string; version?: number }) => void
+  reviewSummary: UseQueryResult<ReviewSummary, Error>
 }) {
   const navigate = useNavigate()
+  const askCoach = useCompanion(st => st.askAbout)
   const qc = useQueryClient()
   const [newTask, setNewTask] = useState('')
   const [savingPlan, setSavingPlan] = useState(false)
@@ -369,7 +386,6 @@ function TodayTasksCard({
   const doneCount =
     goalTasks.filter(t => t.status === 'completed').length +
     planTasks.filter(t => t.done).length
-  const dueReviewCount = data.reviews.data?.length ?? data.dashboard.data?.due_review_count ?? 0
 
   const persistPlanUpdate = async (buildNext: (currentContent: string) => string) => {
     if (savingPlan) return
@@ -556,18 +572,105 @@ function TodayTasksCard({
           </ul>
         )}
 
-        {dueReviewCount > 0 && (
-          <div className={s.reviewStrip}>
-            <span className={s.reviewStripText}>
-              <BookOpenCheck size={14} aria-hidden />
-              <span>{trf('有 {0} 项到期复习内容等待巩固', [dueReviewCount])}</span>
-            </span>
-            <Link to="/review" className={s.reviewStripAction}>
-              <span>{tr('去复习')}</span>
-              <ArrowRight size={13} aria-hidden />
-            </Link>
-          </div>
-        )}
+        {(() => {
+          // Use review summary from API with fallback to existing due_review_count
+          const summary = reviewSummary.data
+          const cardsDue = summary?.cards_due ?? 0
+          const wrongDue = summary?.wrong_due ?? 0
+          const tasksDue = summary?.tasks_due ?? 0
+          const fallbackDue = data.reviews.data?.length ?? data.dashboard.data?.due_review_count ?? 0
+
+          // If API failed and we have fallback, distribute fallback to tasks (safest)
+          const effectiveCards = cardsDue || 0
+          const effectiveWrong = wrongDue || 0
+          const effectiveTasks = tasksDue || (reviewSummary.isError ? fallbackDue : 0)
+
+          // 复盘入口：只认「今天」完成的章节任务（东八区口径），隔天不再挂
+          const cstDay = (raw: string | null | undefined) => {
+            if (!raw) return ''
+            const ts = new Date(raw).getTime()
+            if (Number.isNaN(ts)) return ''
+            return new Date(ts + 8 * 3600_000).toISOString().slice(0, 10)
+          }
+          const todayCst = cstDay(new Date().toISOString())
+          const completedChapterTasks = goalTasks.filter(t =>
+            t.status === 'completed' && t.chapter_id != null && t.chapter_title
+            && cstDay(t.completed_at) === todayCst
+          )
+          // 去重：取最近完成的一个
+          let reviewChip: React.ReactNode = null
+          if (completedChapterTasks.length > 0) {
+            const latest = completedChapterTasks.reduce((a, b) =>
+              new Date(a.completed_at ?? 0) > new Date(b.completed_at ?? 0) ? a : b
+            )
+            reviewChip = (
+              <Button
+                key={`review-${latest.chapter_id}`}
+                className={s.reviewChip}
+                variant="editorial"
+                onClick={() => {
+                  const materialTitle = data.courses.data?.courses
+                    ?.find(c => c.material_id != null && c.material_id === latest.material_id)?.material_title ?? ''
+                  const prompt = [
+                    `我刚刚学完这一课，帮我复盘。`,
+                    `本章：${latest.chapter_title}${materialTitle ? `（${materialTitle}）` : ''}`,
+                  ].join('\n')
+                  askCoach(prompt)
+                }}
+              >
+                <BookOpenCheck size={14} aria-hidden />
+                <span className={s.reviewChipText}>{trf('复盘 · {0}', [latest.chapter_title])}</span>
+                <ChevronRight size={14} aria-hidden />
+              </Button>
+            )
+          }
+
+          if (effectiveCards === 0 && effectiveWrong === 0 && effectiveTasks === 0 && !reviewChip) {
+            return null
+          }
+
+          return (
+            <div className={s.reviewChips} role="list" aria-label={tr('到期复习')}>{
+              effectiveCards > 0 && (
+                <Link
+                  to="/anki"
+                  className={s.reviewChip}
+                  role="listitem"
+                  aria-label={trf('到期记忆卡 {0} 张', [effectiveCards])}
+                >
+                  <BookOpenCheck size={14} aria-hidden />
+                  <span className={s.reviewChipText}>{trf('到期记忆卡 {0} 张', [effectiveCards])}</span>
+                  <ChevronRight size={14} aria-hidden />
+                </Link>
+              )}
+              {effectiveWrong > 0 && (
+                <Link
+                  to="/wrong-questions"
+                  className={s.reviewChip}
+                  role="listitem"
+                  aria-label={trf('错题 {0} 道', [effectiveWrong])}
+                >
+                  <BookOpenCheck size={14} aria-hidden />
+                  <span className={s.reviewChipText}>{trf('错题 {0} 道', [effectiveWrong])}</span>
+                  <ChevronRight size={14} aria-hidden />
+                </Link>
+              )}
+              {effectiveTasks > 0 && (
+                <Link
+                  to="/review"
+                  className={s.reviewChip}
+                  role="listitem"
+                  aria-label={trf('复习任务 {0} 条', [effectiveTasks])}
+                >
+                  <BookOpenCheck size={14} aria-hidden />
+                  <span className={s.reviewChipText}>{trf('复习任务 {0} 条', [effectiveTasks])}</span>
+                  <ChevronRight size={14} aria-hidden />
+                </Link>
+              )}
+              {reviewChip}
+            </div>
+          )
+        })()}
       </section>
     </>
   )

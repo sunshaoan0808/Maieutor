@@ -1491,6 +1491,58 @@ button.qDot:active {
   text-decoration: underline;
 }
 
+.reviewChips {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.875rem;
+}
+
+.reviewChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+  padding: 0.5625rem 0.75rem;
+  border: 1px solid var(--mx-evidence-line);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-evidence-soft);
+  color: var(--mx-evidence);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+
+.reviewChip:hover {
+  background: var(--mx-evidence);
+  color: var(--mx-on-ink);
+  border-color: var(--mx-evidence);
+  text-decoration: none;
+}
+
+.reviewChipText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reviewChip svg:last-child {
+  flex: none;
+  color: inherit;
+  opacity: 0.7;
+}
+
+.reviewChip:hover svg:last-child {
+  opacity: 1;
+}
+
 /* GitHub-style 35-day Study Heatmap — compact square rhythm matrix */
 .heatmapBody {
   display: flex;
