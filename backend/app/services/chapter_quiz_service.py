@@ -22,6 +22,17 @@ from app.utils.utc import utc_now_db, to_utc_iso
 LEASE_SECONDS = 180
 
 
+def _next_review_at():
+    """错题首次到期时间：次日 06:00（东八区），换算为 naive UTC。"""
+    from zoneinfo import ZoneInfo
+    from datetime import datetime, timedelta
+    from app.utils.utc import to_db_utc
+    cst = ZoneInfo("Asia/Shanghai")
+    local_tomorrow = datetime.now(cst) + timedelta(days=1)
+    next_six = local_tomorrow.replace(hour=6, minute=0, second=0, microsecond=0)
+    return to_db_utc(next_six)
+
+
 async def owned_chapter(db, uid, chapter_id):
     chapter = await db.scalar(select(Chapter).join(Material).where(
         Chapter.id == chapter_id, Material.user_id == uid))
@@ -223,6 +234,14 @@ async def submit_quiz(db, uid, row_id, answers):
     row.grade_json, row.score, row.status = grade, grade["score"], "completed"
     row.source_json = {**source, "grading_model": model}
     row.submitted_at, row.updated_at, row.lease_token = utc_now_db(), utc_now_db(), None
+    
+    # 自动落错题：verdict != correct 的题目写入 WrongQuestion + ReviewSchedule
+    mapping = dict(row.wrong_question_ids_json)
+    for item in grade["items"]:
+        if item.get("verdict") != "correct":
+            await _persist_wrong_item(db, uid, row, item, mapping)
+    row.wrong_question_ids_json = mapping
+    
     await db.commit()
     return await serialize(db, uid, row)
 
@@ -259,3 +278,25 @@ async def add_wrong_answers(db, uid, row_id, indexes):
     row.wrong_question_ids_json = mapping
     await db.flush()
     return await serialize(db, uid, row)
+
+async def _persist_wrong_item(db, uid, row, item, mapping):
+    """把一道错题落成 WrongQuestion + ReviewSchedule，并回填映射。
+
+    幂等：同一 attempt 里同一 index 只会落一条（靠 row.wrong_question_ids_json）。"""
+    index = item["index"]
+    if str(index) in mapping:
+        return
+    question = Question(user_id=uid, chapter_id=row.chapter_id, question_type="short_answer",
+        content=item["question"], answer=item["reference_answer"], explanation=item["explanation"])
+    db.add(question)
+    await db.flush()
+    concept_id = await db.scalar(select(Concept.id).where(Concept.id == item.get("concept_id"), Concept.user_id == uid)) if item.get("concept_id") else None
+    next_review_at = _next_review_at()
+    wrong = WrongQuestion(user_id=uid, question_id=question.id, first_wrong_at=utc_now_db(),
+        last_wrong_at=utc_now_db(), wrong_count=1, mastery_status="not_mastered",
+        next_review_at=next_review_at, concept_id=concept_id)
+    db.add(wrong)
+    await db.flush()
+    await ensure_review_schedule(db, user_id=uid, item_type="question", item_id=wrong.id,
+        scheduled_date=next_review_at, interval_days=1, ease_factor=250, repetitions=0, status="pending")
+    mapping[str(index)] = wrong.id

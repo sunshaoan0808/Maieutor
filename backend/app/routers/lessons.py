@@ -13,11 +13,14 @@ from app.ai.factory import AIProviderFactory
 from app.auth import get_current_user
 from app.database import get_db
 from app.i18n import language_instruction, user_locale
+from app.models.anki import AnkiCard
 from app.models.chapter_quiz import ChapterQuizAttempt
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.user import User
+from app.utils.utc import utc_now_db
 from app.schemas.lesson import (
+    LessonCardsResult,
     LessonChapter,
     LessonChapterRef,
     LessonCompleteResult,
@@ -249,4 +252,87 @@ async def complete_lesson(
         next_chapter=neighbors.next,
         progress=_with_position(_progress(goal, ordered), ordered, chapter_id),
         completed_task_ids=completed_task_ids,
+    )
+
+
+@router.post("/chapters/{chapter_id}/cards", response_model=LessonCardsResult)
+async def create_lesson_cards(
+    chapter_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """学完一课一键制卡：从 terms、错题、key_points 生成 3-5 张卡片。"""
+    user_id = int(current_user.id)
+    chapter, _material = await _owned_chapter(db, user_id, chapter_id)
+    
+    # 1) 从 chapter.lesson_json 读取 LessonPack
+    if not chapter.lesson_json:
+        raise HTTPException(404, "Chapter has no lesson pack")
+    pack = LessonPack.model_validate(chapter.lesson_json)
+    
+    # 2) 收集候选卡片
+    candidates = []
+    
+    # a. 主来源：terms (3-5 张)
+    for term in pack.terms:
+        candidates.append(("terms", term.term, term.definition))
+    
+    # b. 次来源：该章最近一次自测的错题
+    latest_attempt = await db.scalar(
+        select(ChapterQuizAttempt)
+        .where(
+            ChapterQuizAttempt.user_id == user_id,
+            ChapterQuizAttempt.chapter_id == chapter_id,
+            ChapterQuizAttempt.status == "completed",
+        )
+        .order_by(ChapterQuizAttempt.id.desc())
+        .limit(1)
+    )
+    if latest_attempt and latest_attempt.grade_json:
+        items = latest_attempt.grade_json.get("items", [])
+        for item in items:
+            if item.get("verdict") != "correct":
+                candidates.append(("wrong", item.get("question", ""), item.get("reference_answer", "")))
+    
+    # c. 兜底：key_points (仅当 terms + 错题 < 3 张时)
+    terms_wrong_count = len([c for c in candidates if c[0] in ("terms", "wrong")])
+    if terms_wrong_count < 3:
+        for kp in pack.key_points:
+            candidates.append(("key_points", kp, pack.summary[:200]))
+    
+    # 去重：同一 user 下 front 已存在于 AnkiCard 的跳过
+    existing_fronts = set()
+    if candidates:
+        fronts = [c[1] for c in candidates]
+        result = await db.execute(
+            select(AnkiCard.front).where(AnkiCard.user_id == user_id, AnkiCard.front.in_(fronts))
+        )
+        existing_fronts = {row[0] for row in result.all()}
+    
+    # 顺序：terms -> wrong -> key_points，截断到 3-5 张
+    created_cards = []
+    now = utc_now_db()
+    for source, front, back in candidates:
+        if len(created_cards) >= 5:
+            break
+        if front in existing_fronts:
+            continue
+        card = AnkiCard(
+            user_id=user_id,
+            front=front,
+            back=back,
+            source="lesson",
+            tags=f"chapter:{chapter_id}",
+            due_at=now,
+        )
+        db.add(card)
+        await db.flush()
+        created_cards.append(card)
+        existing_fronts.add(front)
+    
+    await db.commit()
+    
+    return LessonCardsResult(
+        created=len(created_cards),
+        cards=[{"id": c.id, "front": c.front, "back": c.back} for c in created_cards],
     )

@@ -76,3 +76,14 @@ class LessonCompleteResult(BaseModel):
     next_chapter: Optional[LessonChapterRef] = None
     progress: LessonProgress
     completed_task_ids: list[int]
+
+
+class CardItem(BaseModel):
+    id: int
+    front: str
+    back: str
+
+
+class LessonCardsResult(BaseModel):
+    created: int
+    cards: list[CardItem]

@@ -86,3 +86,20 @@ export async function completeLesson(chapterId: number): Promise<LessonCompleteR
     { method: 'POST' },
   )
 }
+
+/** Result of generating memory cards from a completed chapter. */
+export interface ChapterCardsResult {
+  created: number
+  cards: Array<{ id: number; front: string; back: string }>
+}
+
+/**
+ * Generate Anki cards from a completed chapter.
+ * Contract: POST /api/lessons/chapters/{chapterId}/cards
+ */
+export async function generateChapterCards(chapterId: number): Promise<ChapterCardsResult> {
+  return await apiFetch<ChapterCardsResult>(
+    `/api/lessons/chapters/${chapterId}/cards`,
+    { method: 'POST' },
+  )
+}

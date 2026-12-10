@@ -1,6 +1,27 @@
 import { apiFetch } from './apiClient'
 import { beginReviewAttempt, submitReviewAttempt, pendingReviewAttempt } from './reviewAttempt'
 
+/**
+ * Summary of due review items across three categories.
+ * Contract: GET /api/review/summary
+ */
+export interface ReviewSummary {
+  cards_due: number
+  wrong_due: number
+  tasks_due: number
+  items: Array<{
+    kind: 'card' | 'wrong' | 'task'
+    id: number
+    title: string
+    due_at: string | null
+  }>
+}
+
+/** Fetch the due review summary from the backend. */
+export async function getReviewSummary(): Promise<ReviewSummary> {
+  return await apiFetch<ReviewSummary>('/api/review/summary')
+}
+
 export interface ReviewTaskItem {
   task_id: number
   item_type: 'question' | 'chapter' | string

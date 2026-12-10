@@ -8,13 +8,15 @@ from uuid import UUID
 from app.services.review_attempts import reserve_review_attempt, finish_review_attempt, replay_review_attempt
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.database import get_db
 from app.i18n import language_instruction, t, user_locale
 from app.config import settings
+from app.models.anki import AnkiCard
+from app.models.chapter_quiz import ChapterQuizAttempt
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.material import Chapter, Material
 from app.auth import get_current_user
@@ -32,10 +34,22 @@ from app.services.coach_action_attempt_service import bind_coach_attempt_to_doma
 from app.services.projection_outbox_service import process_event_projection
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
-from app.utils.utc import to_utc_iso
+from app.utils.utc import to_utc_iso, utc_now_db
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+class ReviewSummaryItem(BaseModel):
+    kind: str
+    id: int
+    title: str
+    due_at: Optional[str]
+
+class ReviewSummaryResponse(BaseModel):
+    cards_due: int
+    wrong_due: int
+    tasks_due: int
+    items: list[ReviewSummaryItem]
 
 
 class ReviewCompleteRequest(BaseModel):
@@ -149,6 +163,121 @@ async def get_due_review_count(
 ):
     """Return count of due review items for badge display."""
     return {"due_count": await count_due_reviews(db, int(current_user.id), utc_now_db())}
+
+
+@router.get("/summary", response_model=ReviewSummaryResponse)
+async def get_review_summary(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """今日页分项到期：cards、wrong、tasks 三类计数 + 合并前 8 条。"""
+    user_id = int(current_user.id)
+    now = utc_now_db()
+    
+    # 1) AnkiCard 到期数
+    cards_due_result = await db.execute(
+        select(func.count(AnkiCard.id)).where(
+            AnkiCard.user_id == user_id,
+            AnkiCard.due_at <= now,
+        )
+    )
+    cards_due = int(cards_due_result.scalar() or 0)
+    
+    # 2) WrongQuestion 到期数（未 mastered）
+    wrong_due_result = await db.execute(
+        select(func.count(WrongQuestion.id)).where(
+            WrongQuestion.user_id == user_id,
+            WrongQuestion.next_review_at <= now,
+            WrongQuestion.mastery_status != "mastered",
+        )
+    )
+    wrong_due = int(wrong_due_result.scalar() or 0)
+    
+    # 3) ReviewSchedule 到期数（复用现有逻辑）
+    tasks_due = await count_due_reviews(db, user_id, now)
+    
+    # 4) 合并三类，按 due_at 升序取前 8 条
+    items = []
+    
+    # AnkiCard
+    card_result = await db.execute(
+        select(AnkiCard).where(
+            AnkiCard.user_id == user_id,
+            AnkiCard.due_at <= now,
+        ).order_by(AnkiCard.due_at.asc()).limit(8)
+    )
+    for card in card_result.scalars().all():
+        items.append(ReviewSummaryItem(
+            kind="card",
+            id=card.id,
+            title=card.front[:60],
+            due_at=to_utc_iso(card.due_at) if card.due_at else None,
+        ))
+    
+    # WrongQuestion
+    wrong_result = await db.execute(
+        select(WrongQuestion)
+        .options(selectinload(WrongQuestion.question))
+        .where(
+            WrongQuestion.user_id == user_id,
+            WrongQuestion.next_review_at <= now,
+            WrongQuestion.mastery_status != "mastered",
+        ).order_by(WrongQuestion.next_review_at.asc()).limit(8)
+    )
+    for wq in wrong_result.scalars().all():
+        title = wq.question.content[:60] if wq.question else f"错题 #{wq.id}"
+        items.append(ReviewSummaryItem(
+            kind="wrong",
+            id=wq.id,
+            title=title,
+            due_at=to_utc_iso(wq.next_review_at) if wq.next_review_at else None,
+        ))
+    
+    # ReviewSchedule (tasks)
+    task_result = await db.execute(
+        select(ReviewSchedule)
+        .where(
+            ReviewSchedule.user_id == user_id,
+            ReviewSchedule.is_archived.is_(False),
+            ReviewSchedule.status == "pending",
+            ReviewSchedule.scheduled_date <= now,
+        ).order_by(ReviewSchedule.scheduled_date.asc()).limit(8)
+    )
+    tasks = list(task_result.scalars().all())
+    # Batch load chapters for task items
+    chapter_item_ids = [t.item_id for t in tasks if t.item_type == "chapter"]
+    ch_map = {}
+    if chapter_item_ids:
+        ch_result = await db.execute(
+            select(Chapter)
+            .join(Material, Chapter.material_id == Material.id)
+            .where(Chapter.id.in_(chapter_item_ids), Material.user_id == user_id)
+        )
+        ch_map = {c.id: c for c in ch_result.scalars().all()}
+    
+    for task in tasks:
+        if task.item_type == "chapter":
+            chapter = ch_map.get(task.item_id)
+            title = chapter.title[:60] if chapter else f"章节复习 #{task.item_id}"
+        else:
+            title = f"复习任务 #{task.item_id}"
+        items.append(ReviewSummaryItem(
+            kind="task",
+            id=task.id,
+            title=title,
+            due_at=to_utc_iso(task.scheduled_date) if task.scheduled_date else None,
+        ))
+    
+    # 排序并截断
+    items.sort(key=lambda x: x.due_at or "")
+    items = items[:8]
+    
+    return ReviewSummaryResponse(
+        cards_due=cards_due,
+        wrong_due=wrong_due,
+        tasks_due=tasks_due,
+        items=items,
+    )
 
 
 @router.get("/tasks")
