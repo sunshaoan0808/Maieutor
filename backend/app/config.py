@@ -64,6 +64,9 @@ class Settings(BaseSettings):
 
     # AI 提供商配置
     DEFAULT_AI_PROVIDER: str = "openai"
+    # 热备：主提供商请求失败时按顺序自动切到的 provider_name（逗号分隔）。
+    # 留空则关闭自动切换，多租户部署不应全局开启。
+    AI_FALLBACK_PROVIDERS: str = ""
 
     # OpenAI
     OPENAI_API_KEY: str = ""
@@ -100,6 +103,10 @@ class Settings(BaseSettings):
     # A production operator must list each allowed user id explicitly.
     RAG_EMBEDDING_ALLOWED_USER_IDS: str = ""
     RAG_EMBEDDING_MODEL: str = "text-embedding-3-small"
+    # 非对称 embedding 服务(如 NVIDIA nemotron-embed)要求显式 input_type；
+    # 留空则不发送该字段，保持对 OpenAI 等对称模型的兼容。
+    RAG_EMBEDDING_INPUT_TYPE_DOCUMENT: str = ""
+    RAG_EMBEDDING_INPUT_TYPE_QUERY: str = ""
     # EMRank is an opt-in backup only. A dimension must be explicit so a 1024D
     # provider can never be attached to an existing index by inference.
     RAG_EMRANK_ENABLED: bool = False
@@ -381,6 +388,9 @@ class Settings(BaseSettings):
     MAX_IMAGE_PIXELS: int = Field(default=40_000_000, ge=1_000_000, le=250_000_000)
     MAX_OBSIDIAN_ATTACHMENTS: int = Field(default=20, ge=1, le=200)
     MATERIAL_EXTRACT_MAX_CHARS: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
+    # Embedded PDF figures kept per document. The old hard cap of 40 silently
+    # dropped图片 beyond the first few dozen pages (SMT 主教材: 1,517 XObjects → 40).
+    MATERIAL_MAX_EMBEDDED_IMAGES: int = Field(default=1_200, ge=0, le=5_000)
     MATERIAL_EXTRACT_TIMEOUT_SECONDS: float = Field(default=20.0, ge=2.0, le=300.0)
     MATERIAL_ARCHIVE_MAX_UNCOMPRESSED_MB: int = Field(default=50, ge=5, le=500)
 

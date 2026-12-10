@@ -1,0 +1,179 @@
+# Maieutor 问题记录
+
+修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
+
+## 2026-12-10 RAG 知识库 degraded，问答引用不到教材正文（已修）
+
+**现象**
+- 管理员（user_id=2）能看到 4 本教材，但 `/api/rag/health` 报 fallback，`knowledge_embedding_projections=0`；
+- 多教材问答里 AI 说「只有标题和图片清单，正文不完整」；单独问 SMT 时能答（因为走了 SQL 关键词兜底），PBGA/FR4 命中差。
+
+**病根**（三层）
+1. `RAG_EMBEDDING_ALLOWED_USER_IDS` 为空 → 生产部署默认拒绝外部 embedding，`_embedding_available()` 永远 false，投影只写 SQL chunks 不写向量。
+2. 没有可用的 embedding 提供商：zen 池（9527）只有 chat 模型；本地 CPA 8317 的 embedding 绑定失效；metapi 的 embedding 上游 404。
+3. NVIDIA 现役非对称 embedding（`nvidia/nemotron-3.5-embed-1b`，2048 维）要求请求体带 `input_type`，而 `OpenAICompatibleEmbedding` 只发 `{model, input}` → 400。
+
+**修法**
+- `backend/app/config.py`：新增 `RAG_EMBEDDING_INPUT_TYPE_DOCUMENT` / `RAG_EMBEDDING_INPUT_TYPE_QUERY`（默认空，保持对 OpenAI 对称模型零影响）。
+- `backend/app/ai/rag_service.py`：`_request_embeddings()` 增加可选 `input_type`；文档批量用 `passage`、单条查询用 `query`；`create_embedding_model()` 从 settings 读取。
+- `.env` / `docker-compose.yml`：透传上述两变量 + `RAG_TOP_K=10`；开 `RAG_EMBEDDING_ALLOWED_USER_IDS=2,3`、`KNOWLEDGE_EMBEDDING_ENABLED=true`。
+- RAG embedding 配置（全局 + user 2/3）：`base_url=https://integrate.api.nvidia.com/v1`、`model=nvidia/nemotron-3.5-embed-1b`，key 用 zen 池里的 NVIDIA key（加密落盘，不回显）。
+- 教材重新 ingest：PATCH 同标题触发 `prepare_refresh` + `ingest`，4 本全部 `ready` 且 `indexed_version=2`。
+- chat 模型从 `deepseek-v4.1-flash-free` 换成 `nemotron-3.5-lightning-free`：前者把英文思考混进正文且频繁 429，后者 1.5s 干净中文。
+
+**验证证据**
+- `/api/rag/health`：`embedding_enabled=true`、`fallback_active=false`、`total_chunks=761`、`embedding_model=nvidia/nemotron-3.5-embed-1b`、`last_error=""`。
+- chunks 分布（user 2）：#5 FR4 60、#6 题库 130、#7 PBGA 79、#9 SMT 492；`retrieval_projections` 4 条全 `ready`。
+- 单条 embedding 实测 2048 维、非零。
+- 真实问答：SMT 峰值温度题答出「预热/保温/再流/冷却 + 有铅 210~220℃、SAC305 235~245℃」并带 `[P.252]`；三本混合题 `detected_materials` 返回 4 本（SMT 页 107/253/366/367/114）。
+- 逐本提问：#7 失效模式、#5 Tg/CTE、#6 题库第 135 页第 37 题，均按正文作答。
+
+**注意**
+- 代码改动尚未提交（`backend/app/ai/rag_service.py`、`backend/app/config.py`、`docker-compose.yml`），需用户批准后 commit。
+- `.env` 里有 `.env.bak-20261210-013348` 备份；embedding key 存于加密 settings 文件，不要回显。
+
+## 2026-12-10 对话主模型切到 CPA deepseek-v4.1-flash + 热备自动切换
+
+**现象**：主模型一度是 zen-free 的 `nemotron-3.5-lightning-free`；`deepseek-v4.1-flash-free` 会把英文思考混进正文并频繁 429。本机 CPA(8317) 里 deepseek 系列绑定全废（`10.7.0.3:3006` refused / 403 / 530），只有 HKVPS 的 CPA 能稳定跑 `deepseek-v4.1-flash`（实测 HTTP 200，1.3s）。
+
+**病根**：
+1. 后端容器在 `maieutor_default` 网络里，只能访问宿主桥 `192.168.128.1`，够不到 HKVPS 的 CPA。
+2. `AIProviderFactory.create_provider` 只取单条 active provider，请求失败没有第二跳，热备只能靠人工切。
+
+**修法**：
+1. 新增 `maieutor-hkvps-cpa-relay.service`：ssh `-L 192.168.128.1:18323 -> HKVPS 127.0.0.1:8317`，`Restart=always` + `ExecStartPre` 补 iptables 放行（重启后自动恢复）。
+2. 管理员(user 2)新增 provider `cpa-hkvps`（`http://192.168.128.1:18323/v1`、`deepseek-v4.1-flash`）并置为 active；`zen-free`(`nemotron-3.5-lightning-free`) 保持 enabled、非 active 作为热备。
+3. 新增 `app/ai/failover.py`：`FailoverAIProvider` 包住 provider，`chat`/`chat_stream`/`chat_structured` 在主链路抛错且尚未吐字时自动切 `AI_FALLBACK_PROVIDERS` 里的备选；切换后 `provider_name` 如实变成热备，不谎报来源。配置项 `AI_FALLBACK_PROVIDERS=zen-free`（留空即关闭，多租户默认关）。
+
+**证据**：
+- 容器内 `POST 192.168.128.1:18323/v1/chat/completions` → `CPA-OK`，`/v1/models` 8 个、含 `deepseek-v4.1-flash`。
+- `/api/ai-settings/test/cpa-hkvps` → `chat_completions 连接成功`；`test/zen-free` 同样通过。
+- 故意把 `cpa-hkvps` 的 key 改成无效值后发真实问答：HTTP 200 正常作答，后端日志 `主 AI 提供商 cpa-hkvps 请求失败，自动切换热备 zen-free：Error code: 401 - Invalid API key`；恢复 key 后 3 分钟内无切换记录。
+
+## 2026-12-10 「加载原件 PDF 会报错」→ 已修
+
+**现象**：任意教材切到「原件 PDF」直接报「无法渲染 PDF 原件」，控制台 `Setting up fake worker failed: "Cannot read properties of undefined (reading 'WorkerMessageHandler')"`。
+
+**病根**（三处叠加，按杀伤力排序）：
+1. **MIME 缺失**：前端 nginx 基于 Alpine，`/etc/nginx/mime.types` 里没有 `mjs`（`grep -c mjs` → exit 1），`pdf.worker.min-yatZIOMy.mjs` 按 `application/octet-stream` 下发；叠加全局安全头 `X-Content-Type-Options: nosniff`，浏览器拒绝当模块 Worker 执行 → pdf.js 初始化失败。
+2. **错误 MIME 被长期缓存**：`/assets/` 带 `immutable` 一年缓存，老客户端已把坏 worker 存进本地，仅改服务端 MIME 无效。
+3. **整包加载**：`PdfCanvasViewer` 把原件全量 `fetch` + `arrayBuffer` 再喂 pdf.js，SMT 原件 40,385,820 字节，手机上长时间白屏、内存峰值高（用户原话「pdf阅读感觉效果很差啊，还得渲染半天」）。
+4. **前端容器没发布端口**：compose 里 frontend 无 `ports`，重建后 1Panel 反代 `127.0.0.1:3001` 拿不到新产物，`maieutor.310808.xyz` 仍返回 200 但无 JS（假正常），容易误判「改了没生效」。
+
+**修法**：
+1. `frontend/nginx.conf` 的 `location ^~ /assets/` 内显式补 `.mjs` → `application/javascript`（保留安全头与缓存头）。
+2. `PdfCanvasViewer.tsx` 的 `workerSrc` 加 `?v=mt2` 破缓存（注释写明 octet-stream+nosniff 的坑）。
+3. 改 pdf.js range 加载：先发 `Range: bytes=0-0` 探针取 `Content-Range` 总长传给 `getDocument({ length })`，并设 `rangeChunkSize: 1MB`、`disableAutoFetch: true`、**`disableStream: true`**（不关 streaming，pdf.js 会一边流式读整本一边发 range，实测仍拉满 40,387,439 字节）。
+4. `docker-compose.yml` 给 frontend 补 `ports: 127.0.0.1:3001:80`。
+
+**证据**（headless Chromium，412×915 安卓 UA，真机尺寸）：
+- 点「原件 PDF」后网络：`206 bytes=0-0` 探针 + 无 Range 的整本 GET 被 abort（0 字节）+ 4 个 206 分片，合计 **3,692,369 字节 = 3.52MB**，对比整本 38.51MB，省 **91%**；修复前实测 `40387439` 字节全量。
+- 渲染：canvas `761×1060`，页面落墨检查 `<200` 灰阶像素占 3.42%（第 2 页），canvas 导出图为 SMT 教材「内容简介」页，中文清晰无乱码；点「下一页」正常翻页；`exception: none`、`console error: none`、页面无「无法渲染/加载失败」文案。
+- 第 1 页本身是空白封面（Ghostscript 本地渲染同为 dark=0.00%），canvas 纯白属正确渲染，不是失败。
+- 线上 `https://maieutor.310808.xyz/` 200，容器 `Up 127.0.0.1:3001->80/tcp`。
+
+**注意**
+- 代码改动尚未提交（`frontend/nginx.conf`、`frontend/src/features/materials/PdfCanvasViewer.tsx`、`docker-compose.yml`），需用户批准后 commit。
+
+**追加（空白封面体验）**：SMT 教材第 1 页是空白封面，用户切到「原件 PDF」看到纯白页会以为加载失败。`PdfCanvasViewer` 增加首屏空白检测：仅当 `autoSkipRef < 2 && page <= 2` 且该页无文字层、采样墨迹 < 20 点时自动跳下一页，并在工具栏显示「已跳过空白封面（第 N 页）」。
+实测（412×915）：打开即 `pageInput: 2`、提示「已跳过空白封面（第 1 页）」、canvas 落墨 3.42%、首屏耗时 50ms、实传 3.52MB。
+
+
+## 2026-12-10 PDF 内嵌图只抽到 2.6%（"图片全丢"真因）
+- **现象**：460 页 SMT 教材在文本阅读模式下几乎看不到插图，用户以为后端根本没抽图。
+- **病根**：`app/utils/file_extract.py:99 extract_pdf_embedded_images(max_images=40)` 硬上限 40，且达到上限 `return`，后续页不再扫描。实测该 PDF 共 1,517 个图片 XObject、413 页含图，实际只落盘 40 张。
+- **修法**：上限改为 `settings.MATERIAL_MAX_EMBEDDED_IMAGES`（默认 400），增 `page_from/page_to` 分批；`material_service` 抽图改分批调用；存量资料走 `/api/materials/{id}/reparse` 重抽。
+- **状态**：已记录，待修（随 P0 队列化一起做）。
+
+## 2026-12-10 「资料库只有原件 PDF 和提取文本，看不到图」
+
+**现象**：PDF 教材的「提取文本」里没有一张插图；我上一轮说"图会原位插入 + 点击放大"，用户看不到。
+
+**病根（两层，第二层才是致命的）**：
+
+1. `extract_pdf_embedded_images(max_images=40)` —— 默认上限 40 张，命中即 `return`，不再扫描后续页。SMT 主教材 460 页、413 页含图、图片 XObject 1,517 个，实际只落地 40 张（页 12–38），第 39 页之后一张都没有。
+2. `MaterialReader.tsx:298` 的 `isMarkdown` 不含 `'pdf'` —— PDF 抽取内容一律按**纯文本**渲染（`<p class={s.plain}>`），所以 `![第 N 页插图 k](pdf_images/…)` 是**字面文字**，`[第 N 页]` 也是字面文字。灯箱、`max-width:100%`、lazy 全部写好了，但根本走不到 markdown 渲染分支。
+
+**修法**：
+- `config.py` 新增 `MATERIAL_MAX_EMBEDDED_IMAGES`（默认 1200），`file_extract.py` 支持 `page_from/page_to` 且到预算只 `break` 不提前 `return`。
+- `material_service.attach_pdf_figures()`：按 50 页一批抽取，先 `_strip_pdf_figure_refs()` 清旧引用再按页重插，幂等；结束后重算 `content_hash` 并 `prepare_refresh()` 让 RAG 重建。
+- `scripts/reextract_pdf_images.py`：存量资料重抽（`--dry` 可先看数）。
+- `MaterialReader.tsx`：PDF 内容含 `[第 N 页]`/`![`/`#` 结构时按 markdown 渲染，并给逐行硬换行（`  \n`），避免 markdown 把 PDF 的视觉换行吞成一大段。
+
+**实测（headless Chromium 412×915 安卓 UA）**：
+- 图片落地：**40 → 795 张**（页 12–455，383 页有图；400–800px 的 490 张，200–400px 272 张，<200px 仅 24 张）
+- 提取文本 DOM：`img[src*=pdf_images]` **795 个**，字面 `![…](pdf_images…)` **0 处**，横向溢出 `docScrollW=412=innerW`，图片宽度 376px 自适应
+- RAG 重建：M9 切片 492 → **499**，`/api/rag/health` `total_chunks=768`、`fallback_active=false`
+- 首屏只渲染首个 60k 字符块（112 张图），点「继续显示」逐块展开，不卡
+
+**仍未做**：段级原位（图插到具体段落之后而非页末，需要 PyMuPDF 的 `get_image_rects()`）；扫描件无文字层仍 `failed`；表格/公式会按纯文本切碎。
+
+## 2026-12-10 「PDF 错字到底该怎么通用地搞」（体检 + 分流已加）
+
+**现象**：SMT 主教材（460 页）抽出来的正文有 0.15% 的错字（`图书嘨版编目`、`SMT 核心工腺`、`瀊鐡猃`），人工逐条核对了 72 条映射规则才修掉。
+
+**病根（实测，不是猜）**：
+1. PDF 自带 `/ToUnicode` CMap 错位 → pypdf / PDFium / pdfminer **抽出来错得一模一样**，换解析库救不了。
+2. 字体是 `Type0 / Identity`，CIDSystemInfo 的 Ordering 是 `Identity` 而不是 `Adobe-GB1`，所以拿 Adobe-GB1 标准表反查出来全是乱码。
+3. 字形被剥离：`YRXOBX+SimHei` 名义 28,562 个字形，**只有 19 个有真实轮廓**，字体流仅 147KB。页面之所以看着正常，是阅读器按 BaseFont 名字替换了系统字体。→ 全本 30 个字体都是这种状态。
+4. 结论：这类 PDF **不需要全本 OCR**（文字层完整、301k 字可搜可索引），OCR 反而引入新错（`浅→这`、`掩模→捧模`）。
+
+**修法（通用化，不止这一本）**：新增 `backend/app/utils/pdf_health.py`
+- `analyze_text()`：按 jieba 词频表判坏字（无 jieba 退回 GB2312 可编码性），算坏字率与映射表命中量
+- `analyze_pages()`：页级汉字数 + 图像页占比
+- `analyze_fonts()`：字体是否真嵌字形、Ordering 是否 Identity、有无 ToUnicode（`deep=True` 用 fontTools 统计真实轮廓比）
+- `analyze_pdf()` → `verdict`：`ok` / `repair_with_map` / `needs_review` / `ocr_recommended`，并给出 actions
+- `repair_content()`：phrase 优先、char 之后的映射表修复
+- 阈值：坏字率 ≤0.3% 放过；>15% 或图像页 ≥60% 才建议 OCR
+- 落库：`materials.extraction_report`（migration `20261210_88`），入库即体检，`repair_with_map` 自动修字并刷新 content_hash
+- CLI：`scripts/pdf_health_report.py [--material N] [--apply] [--deep]`
+
+**实测**：
+- 8 本全部体检落库（8/8），M9 → `ok`、坏字率 **0.026%**（43 次 / 168,073 汉字）、460 页、图像页 2、剥离字体 30、映射命中 0（已修完）
+- 反向还原成坏映射文本做集成自测：坏字率 **9.47% → 0.03%**、`verdict=repair_with_map`、自动修 **72 条规则 / 21,816 处**、投影置 pending，全部走真实 `MaterialService._apply_pdf_health_report()`
+- 后端重启后启动正常、`/api/*` 200
+
+**仍未做**：报告还没上手机端 UI（现在只落库）；`clean` 后的残字（`戇`29/`載`6/`嚋`2/`缐`1/`繮`1）需要 LLM 定向校正才能吃掉；`repair_with_map` 目前只在**新上传**时自动触发，存量资料要跑 CLI `--apply`。
+
+## 2026-12-10 「解析质检要能上手机 + 长教材不能一次性精读」
+
+**现象**：① 体检报告只落库，用户看不到，等于没做；② `/deepread` 对 30 万字教材一次性喂模型，只能得到泛泛摘要。
+
+**病根**：
+1. `GET /api/materials` 的响应模型没有 `extraction_report` 字段，前端 `MaterialItem` 也没有——数据在库里但接口不吐。
+2. 精读是"一个提示词打天下"，缺章节切分，模型看不到页码边界，输出无法落到 `[第 N 页]`。
+
+**修法**：
+- 后端：`materials.py` 响应加 `extraction_report`（字符串 JSON 在路由层 try/except 解析，坏数据不炸接口）。
+- 前端：`readinessOf` 拆成 `readinessBaseOf` + `qualityOf`，只把结论补进既有那一行说明，**不新增界面元素**；`ok → 文本准确率 99.97%（已自动修正 N 处）`，`needs_review → 标签改「解析需复核」+ 警告色`。
+- 新增 `app/services/deepread_sections.py`：Chapter 表 > 页码标记 + 中文章节标题 > markdown 标题 > 全文；不重叠、拼回等于原文、带页码区间；<200 字孤标题并下一段，>12000 字长章按页码再切。
+- 新增 `app/services/deepread_pipeline.py`：`single|concat|summary` 三档，单次 ≤9000 字、总调用 ≤12 次，失败段重试 1 次后跳过并记录，汇总失败退化成要点清单。
+- `chat_skill_registry.py`：`/deepread concat|summary` 参数解析，非法回落 single。
+
+**验证**：`materialModel.test.ts` 22 passed（新增 3 条）；`tsc --noEmit` 0 错；前端镜像重建后容器内产物含「文本准确率」；`test_deepread_sections.py` 7 passed、`test_deepread_pipeline.py` 9 passed（本机无后端依赖，用 `/root/.venvs/maieutor-test` 跑）。
+
+**坑**：① 本机/容器都没有 pytest，容器里也没装后端 dev 依赖——测试要自建 venv（sqlalchemy[asyncio] + pydantic + aiosqlite + httpx + pytest-asyncio）。② 残字 LLM 校正若要求"整句返回"，模型一旦改写整句就整条作废（40 句跑十几分钟零产出）；改成只返回「错字→正字」替换对、由脚本就地替换，才稳定出结果。
+
+### 残字定向校正（LLM 只给替换对，脚本落地）
+
+**做法**：`llm_fix_residual.py` 把含非常用字的句子逐条发给模型，**只要求返回 `{bad, good}` 替换对**（不要求整句），脚本按偏移回原文替换 + 三重校验（bad 在本句、bad 非常用、good 常用）。`apply_llm_pairs.py` 按 `--accept/--skip` 白名单落库并置投影 pending。
+
+**关键教训**：最初让模型"返回修正后的整句"，模型一改写整句就整条作废 —— 40 句跑十几分钟零产出；改成替换对后 40 句出 33 句、34 处。
+
+**结果（M9）**：戇 29→3、載 6→4、嚋 2→1、缐 1、乆/氞 0；坏字 43 次(0.026%)→12 次(0.007%)；投影 #75 重建后 `ready` 499/499。
+
+**人工剔除 6 条**：`（丘載舃围）`×2（表格乱码，载/℃ 无法判定）、`●嬁装載嚋`（碎片）、`（缐热弧）`（碎片）、`一脬戇两引脚`（有/指两可）、`移乍戇元器件→器`（模型给错）。留下的 3 个戇、4 个載都在表格碎片里，属于"字层修不掉"的范畴，需原位图才能解决。
+
+### 2026-12-10 逐章精读接上接口 + 镜像依赖坑
+
+**现象**：精读只能靠 `/deepread` 走普通对话，一本书几万字一次喂模型，超长教材会截断；也没有进度。
+
+**病根**：`deepread_pipeline` 写好了但没接线；且 `backend/Dockerfile` 只装 `requirements.lock`（带 hash），
+我在 `requirements.txt` 里加的 `jieba/fonttools` 根本没进镜像 —— 重建后 `import jieba` 直接 ModuleNotFoundError。
+
+**修法**：
+- 新增 `POST /api/deepread/{material_id}?mode=single|concat|summary`（SSE）：`start(段数)` → `progress(k/N 批)` → `note` → `final` → `[DONE]`，成品落 `Note(note_type=summary)`。
+- `Dockerfile` 在 lock 之后单独 `pip install jieba==0.42.1 fonttools==4.69.1`（lock 有 hash 校验，不能随手加）。
+- 前端 `services/deepreadApi.ts`（fetch + SSE 解析，Cookie 会话）+ `DeepreadRunButton`（三档选择、进度条、笔记落库提示），挂在资料阅读器工具条。
+
+**验证**：镜像重建后 `import jieba` ok；`mode=single` → sections=450、note#3、正文含 `[第 2 页]`；`mode=concat` → 9 批全部推进、note#2 正文 12,361 字；前端 2 个组件测试通过、`tsc` 0 错、产物含「全书精读」。

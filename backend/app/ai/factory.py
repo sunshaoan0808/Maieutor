@@ -136,6 +136,7 @@ class AIProviderFactory:
         db: Optional[AsyncSession] = None,
         user_id: Optional[int] = None,
         on_provider_selected: Callable[[str], None] | None = None,
+        allow_fallback: bool = True,
     ) -> AIProvider:
         """Create the effective provider for one runtime request.
 
@@ -270,6 +271,10 @@ class AIProviderFactory:
                 provider._capability_error_observer = _save_model_error
                 if provider.codec is not None:
                     provider.codec.on_error = provider.observe_request_error
+                if allow_fallback and (settings.AI_FALLBACK_PROVIDERS or "").strip():
+                    from app.ai.failover import FailoverAIProvider
+
+                    return FailoverAIProvider(provider, db=db, user_id=user_id)
                 return provider
 
         if user_id is not None:

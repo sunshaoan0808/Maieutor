@@ -114,12 +114,18 @@ class OpenAICompatibleEmbedding:
         model: str,
         timeout: float = 30.0,
         batch_size: int = 32,
+        input_type_document: str = "",
+        input_type_query: str = "",
     ) -> None:
         self.api_key = api_key
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.model = model
         self.timeout = timeout
         self.batch_size = max(1, min(int(batch_size), 128))
+        # 非对称模型（如 NVIDIA nemotron-embed）必须显式声明输入类型；
+        # 为空时不发送，兼容 OpenAI text-embedding-* 这类对称模型。
+        self.input_type_document = (input_type_document or "").strip()
+        self.input_type_query = (input_type_query or "").strip()
 
     @property
     def embeddings_url(self) -> str:
@@ -186,9 +192,11 @@ class OpenAICompatibleEmbedding:
             )
         return embeddings
 
-    def _request_embeddings(self, texts: Sequence[str]) -> List[List[float]]:
+    def _request_embeddings(self, texts: Sequence[str], *, input_type: str = "") -> List[List[float]]:
         inputs = [str(text) for text in texts]
         payload = {"model": self.model, "input": inputs}
+        if input_type:
+            payload["input_type"] = input_type
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -242,7 +250,7 @@ class OpenAICompatibleEmbedding:
         return self._extract_embeddings(body, expected_count=len(inputs))
 
     def get_text_embedding(self, text: str) -> List[float]:
-        return self._request_embeddings([text])[0]
+        return self._request_embeddings([text], input_type=self.input_type_query)[0]
 
     def get_text_embedding_batch(
         self,
@@ -255,7 +263,8 @@ class OpenAICompatibleEmbedding:
         total = len(texts)
         embeddings: List[List[float]] = []
         for start in range(0, total, self.batch_size):
-            embeddings.extend(self._request_embeddings(texts[start:start + self.batch_size]))
+            embeddings.extend(self._request_embeddings(
+                texts[start:start + self.batch_size], input_type=self.input_type_document))
             if on_progress is not None:
                 try:
                     on_progress(min(start + self.batch_size, total), total)
@@ -265,7 +274,13 @@ class OpenAICompatibleEmbedding:
 
 
 def create_embedding_model(api_key: str, base_url: str, model: str) -> OpenAICompatibleEmbedding:
-    return OpenAICompatibleEmbedding(api_key=api_key, base_url=base_url, model=model)
+    return OpenAICompatibleEmbedding(
+        api_key=api_key,
+        base_url=base_url,
+        model=model,
+        input_type_document=getattr(settings, "RAG_EMBEDDING_INPUT_TYPE_DOCUMENT", "") or "",
+        input_type_query=getattr(settings, "RAG_EMBEDDING_INPUT_TYPE_QUERY", "") or "",
+    )
 
 
 class RAGService:

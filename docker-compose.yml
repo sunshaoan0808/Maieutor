@@ -64,6 +64,10 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # Explicit external Embedding user consent; empty defaults deny production egress.
       RAG_EMBEDDING_ALLOWED_USER_IDS: ${RAG_EMBEDDING_ALLOWED_USER_IDS:-}
+      # Asymmetric embedding providers (e.g. NVIDIA nemotron-embed) need input_type.
+      RAG_EMBEDDING_INPUT_TYPE_DOCUMENT: ${RAG_EMBEDDING_INPUT_TYPE_DOCUMENT:-}
+      RAG_EMBEDDING_INPUT_TYPE_QUERY: ${RAG_EMBEDDING_INPUT_TYPE_QUERY:-}
+      RAG_TOP_K: ${RAG_TOP_K:-5}
       # Optional EMRank backup; remains disabled unless every field is explicit.
       RAG_EMRANK_ENABLED: ${RAG_EMRANK_ENABLED:-false}
       RAG_EMRANK_API_KEY: ${RAG_EMRANK_API_KEY:-}
@@ -78,6 +82,11 @@ services:
       CORS_ORIGINS: '["http://localhost"]'
       DEBUG: "false"
       ENVIRONMENT: "production"
+      # 本机私有 AI 端点(本地 CPA 桥 192.168.128.1:18320)需要放行
+      ALLOW_PRIVATE_AI_ENDPOINTS: ${ALLOW_PRIVATE_AI_ENDPOINTS:-false}
+      AI_FALLBACK_PROVIDERS: ${AI_FALLBACK_PROVIDERS:-}
+      # 大教材(84MB/460页)文本提取默认 20s 不够
+      MATERIAL_EXTRACT_TIMEOUT_SECONDS: ${MATERIAL_EXTRACT_TIMEOUT_SECONDS:-20}
       MATERIAL_UPLOAD_MAX_MB: ${MATERIAL_UPLOAD_MAX_MB:-200}
       MAX_REQUEST_BODY_MB: ${MAX_REQUEST_BODY_MB:-20}
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
@@ -168,6 +177,9 @@ services:
 
   frontend:
     restart: unless-stopped
+    # 公开入口：本机 1Panel openresty 反代 https://maieutor.310808.xyz/ → 127.0.0.1:3001
+    ports:
+      - "127.0.0.1:3001:80"
     logging:
       driver: json-file
       options:
