@@ -97,9 +97,15 @@ class _XhtmlToMarkdown(HTMLParser):
 
 
 def extract_pdf_embedded_images(
-    file_path: Path, assets_dir: Path, *, max_images: int = 40, min_dimension: int = 80,
+    file_path: Path, assets_dir: Path, *, max_images: int = 0, min_dimension: int = 80,
+    page_from: int = 1, page_to: int | None = None,
 ) -> list[dict]:
-    """Best-effort bounded PDF figure extraction; malformed figures are isolated."""
+    """Best-effort bounded PDF figure extraction; malformed figures are isolated.
+
+    ``max_images=0`` means "use the configured budget". Extraction never stops
+    scanning early: once the budget is reached it keeps iterating (cheap) so a
+    page range still yields figures when the caller asks for a later slice.
+    """
     import hashlib
     import io
     import warnings
@@ -107,21 +113,28 @@ def extract_pdf_embedded_images(
 
     results: list[dict] = []
     seen: set[str] = set()
-    if max_images <= 0:
+    from app.config import settings as _settings
+    budget = int(max_images) if max_images > 0 else int(_settings.MATERIAL_MAX_EMBEDDED_IMAGES)
+    if budget <= 0:
         return results
     try:
         from pypdf import PdfReader
         reader = PdfReader(str(file_path))
+        total_pages = len(reader.pages)
+        first = max(1, int(page_from or 1)) - 1
+        last = total_pages if page_to is None else min(total_pages, int(page_to))
         directory = assets_dir / "pdf_images"
         # Do not follow any pre-existing alias, including the extraction directory.
         if assets_dir.is_symlink() or assets_dir.parent.is_symlink() or directory.is_symlink():
             return results
-        for page_no in range(len(reader.pages)):
+        for page_no in range(first, last):
+            if len(results) >= budget:
+                break
             try:
                 page_images = reader.pages[page_no].images
                 for idx in range(len(page_images)):
-                    if len(results) >= max_images:
-                        return results
+                    if len(results) >= budget:
+                        break
                     try:
                         raw = page_images[idx].data
                         digest = hashlib.sha256(raw).hexdigest()

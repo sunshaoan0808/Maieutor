@@ -183,3 +183,38 @@ describe('LP4 backend/frontend outline parity', () => {
     )
   })
 })
+
+describe('readinessOf + 解析质检', () => {
+  const projection = { status: 'ready', chunk_count: 4, vector_chunk_count: 4, last_error: '' }
+
+  it('质检正常时只补准确率，不改标签', () => {
+    const ready = readinessOf({
+      content_status: 'extracted',
+      retrieval_projection: projection as never,
+      extraction_report: {
+        verdict: 'ok',
+        text: { han_chars: 168073, rare_hits: 43, rare_ratio: 0.00026 },
+        repair: { applied: true, rules: 72, total: 349 },
+      },
+    })
+    expect(ready.key).toBe('ready')
+    expect(ready.detail).toContain('文本准确率 99.97%')
+    expect(ready.detail).toContain('已自动修正 349 处')
+  })
+
+  it('坏字率超阈值时改标签并转警告', () => {
+    const review = readinessOf({
+      content_status: 'extracted',
+      retrieval_projection: projection as never,
+      extraction_report: { verdict: 'needs_review', text: { rare_ratio: 0.0947 } },
+    })
+    expect(review.label).toBe('解析需复核')
+    expect(review.tone).toBe('warning')
+    expect(review.detail).toContain('错字率 9.47%')
+  })
+
+  it('没有体检报告时行为与改动前一致', () => {
+    const plain = readinessOf({ content_status: 'extracted', retrieval_projection: projection as never })
+    expect(plain.detail).not.toContain('准确率')
+  })
+})

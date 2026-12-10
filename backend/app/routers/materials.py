@@ -1,6 +1,7 @@
 """资料管理路由"""
 import asyncio
 import codecs
+import json
 import os
 import logging
 from pathlib import Path, PurePosixPath
@@ -196,6 +197,7 @@ class MaterialResponse(BaseModel):
     project_ids: Optional[List[int]] = None
     retrieval_projection: Optional[dict[str, Any]] = None
     knowledge_extraction: Optional[dict[str, Any]] = None
+    extraction_report: Optional[dict[str, Any]] = None
 
     model_config = {"from_attributes": True}
 
@@ -242,6 +244,16 @@ def _build_material_response(
     file_type = material_dict.get("file_type")
     content_text = material_dict.get("content")
     content_status = material_dict.get("content_status")
+    raw_report = material_dict.get("extraction_report")
+    extraction_report: Optional[dict[str, Any]] = None
+    if isinstance(raw_report, str) and raw_report.strip():
+        try:
+            parsed = json.loads(raw_report)
+            extraction_report = parsed if isinstance(parsed, dict) else None
+        except ValueError:
+            extraction_report = None
+    elif isinstance(raw_report, dict):
+        extraction_report = raw_report
     created_at = material_dict.get("created_at")
     updated_at = material_dict.get("updated_at")
 
@@ -260,6 +272,7 @@ def _build_material_response(
         project_ids=project_ids or [],
         retrieval_projection=retrieval_projection,
         knowledge_extraction=knowledge_extraction,
+        extraction_report=extraction_report,
     )
 
 

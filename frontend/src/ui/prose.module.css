@@ -45,6 +45,16 @@
   font-size: 1em;
   color: var(--mx-text-2);
 }
+/* PDF 抽取的 `第 N 页` 定位标记：压成一行浅灰小字，不抢正文 */
+.prose h6 {
+  margin: 1.6em 0 0.5em;
+  font-family: var(--mx-font-mono, ui-monospace, monospace);
+  font-size: 0.72em;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--mx-text-3);
+  text-transform: none;
+}
 .prose strong {
   font-weight: 650;
 }

@@ -2,6 +2,7 @@
 import hashlib
 import logging
 import asyncio
+import re
 import shutil
 from typing import Optional, List, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -181,29 +182,14 @@ class MaterialService:
         self.db.add(material)
         await self.db.flush()
         if (file_type or "").lower().lstrip(".") == "pdf" and file_path and content_status == "extracted":
-            from app.utils.file_extract import extract_pdf_embedded_images
-            import re
             try:
-                source = from_repo_relative(file_path)
-                images = await asyncio.to_thread(
-                    extract_pdf_embedded_images, source, material_assets_path(material.id),
-                ) if source.is_file() else []
-                if images:
-                    by_page: dict[int, list[str]] = {}
-                    for image in images:
-                        by_page.setdefault(image["page"], []).append(f'![{image["alt"]}]({image["rel_path"]})')
-                    blocks = re.split(r"(\[第\s*\d+\s*页\])", material.content or "")
-                    for i in range(1, len(blocks), 2):
-                        page = int(re.search(r"\d+", blocks[i]).group())
-                        refs = by_page.pop(page, [])
-                        if refs:
-                            blocks[i+1] += "\n\n" + "\n\n".join(refs) + "\n\n"
-                    material.content = "".join(blocks)
-                    for refs in by_page.values():
-                        material.content += "\n\n" + "\n\n".join(refs)
-                    material.content_hash = hashlib.sha256(material.content.strip().encode("utf-8")).hexdigest()
+                await attach_pdf_figures(material, file_path)
             except Exception as exc:
                 logger.warning("PDF 图片提取降级: %s", safe_exception_summary(exc))
+            try:
+                await self._apply_pdf_health_report(material, file_path)
+            except Exception as exc:
+                logger.warning("PDF 文字层体检降级: %s", safe_exception_summary(exc))
         if is_image_material:
             await self.db.commit()
             await self.db.refresh(material)
@@ -253,6 +239,45 @@ class MaterialService:
             logger.warning("资料概念抽取降级 id=%s: %s", material_id, safe_exception_summary(exc))
 
         return material
+
+    async def _apply_pdf_health_report(self, material: Material, file_path: str) -> None:
+        """入库即体检 PDF 文字层：坏字率超阈值且映射表能修就地修，报告落 extraction_report。
+
+        为什么要体检而不是一律 OCR：文字层完整时映射表修复是分钟级且不引入 OCR 新错；
+        只有「文字层缺失 / 大面积图像页 / 坏字率过高」才值得走 OCR 兜底。
+        """
+        from app.utils import pdf_health
+
+        abs_path = from_repo_relative(file_path)
+        # 上传请求里只抽样 40 页做图像页判定：全页扫描 460 页要 17s，抽样 ~1.5s
+        report = await asyncio.to_thread(
+            pdf_health.analyze_pdf, abs_path, material.content, False, 40
+        )
+        if report.get("verdict") == "repair_with_map" and material.content:
+            repaired, stats = await asyncio.to_thread(
+                pdf_health.repair_content, material.content
+            )
+            if repaired != material.content:
+                material.content = repaired
+                report["repair"] = {
+                    "applied": True,
+                    "rules": stats["rules"],
+                    "total": stats["total"],
+                }
+                report["text_after_repair"] = pdf_health.analyze_text(repaired)
+                logger.info(
+                    "PDF 文字层自动修字: material=%s 规则=%s 处数=%s",
+                    material.id,
+                    stats["rules"],
+                    stats["total"],
+                )
+        material.extraction_report = pdf_health.to_json(report)
+        logger.info(
+            "PDF 文字层体检: material=%s verdict=%s 坏字率=%s",
+            material.id,
+            report.get("verdict"),
+            (report.get("text") or {}).get("rare_ratio"),
+        )
 
     async def _ingest_new_material(
         self,
@@ -647,3 +672,83 @@ class MaterialService:
 def get_material_service(db: AsyncSession) -> MaterialService:
     """获取资料服务实例"""
     return MaterialService(db)
+
+
+_PDF_IMAGE_REF_RE = re.compile(r"!\[[^\]]*\]\(pdf_images/[^)]*\)")
+
+
+def _strip_pdf_figure_refs(content: str) -> str:
+    """Remove previously injected figure refs so re-extraction stays idempotent."""
+    cleaned = _PDF_IMAGE_REF_RE.sub("", content or "")
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip("\n")
+
+
+async def attach_pdf_figures(
+    material: Material,
+    file_path: str,
+    *,
+    batch_pages: int = 50,
+) -> int:
+    """Extract embedded PDF figures in page batches and splice them into content.
+
+    Returns the number of figure references the document now carries. The old
+    implementation asked for every figure in one call with a hard cap of 40,
+    which silently dropped everything after roughly page 38 of a 460-page book.
+    """
+    from pypdf import PdfReader
+
+    from app.utils.file_extract import extract_pdf_embedded_images
+
+    source = from_repo_relative(file_path)
+    if not source.is_file():
+        return 0
+    try:
+        total_pages = len(PdfReader(str(source)).pages)
+    except Exception as exc:
+        logger.warning("PDF 页数读取失败: %s", safe_exception_summary(exc))
+        return 0
+    budget = int(settings.MATERIAL_MAX_EMBEDDED_IMAGES)
+    if budget <= 0:
+        return 0
+
+    assets = material_assets_path(int(material.id))
+    images: list[dict] = []
+    page = 1
+    while page <= total_pages and len(images) < budget:
+        batch = await asyncio.to_thread(
+            extract_pdf_embedded_images,
+            source,
+            assets,
+            max_images=budget - len(images),
+            page_from=page,
+            page_to=min(total_pages, page + batch_pages - 1),
+        )
+        images.extend(batch or [])
+        page += batch_pages
+
+    content = _strip_pdf_figure_refs(material.content or "")
+    if not images:
+        if content != (material.content or "").strip("\n"):
+            material.content = content
+            material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest()
+        return 0
+
+    by_page: dict[int, list[str]] = {}
+    for image in images:
+        by_page.setdefault(int(image["page"]), []).append(
+            f'![{image["alt"]}]({image["rel_path"]})'
+        )
+    blocks = re.split(r"(\[第\s*\d+\s*页\])", content)
+    for i in range(1, len(blocks), 2):
+        page_no = int(re.search(r"\d+", blocks[i]).group())
+        refs = by_page.pop(page_no, [])
+        if refs:
+            blocks[i + 1] = blocks[i + 1] + "\n\n" + "\n\n".join(refs) + "\n\n"
+    rebuilt = "".join(blocks)
+    leftovers = [ref for refs in by_page.values() for ref in refs]
+    if leftovers:
+        rebuilt += "\n\n" + "\n\n".join(leftovers)
+    material.content = rebuilt
+    material.content_hash = hashlib.sha256(rebuilt.strip().encode("utf-8")).hexdigest()
+    return len(images)
+

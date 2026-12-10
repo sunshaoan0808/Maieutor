@@ -92,7 +92,7 @@ export interface Readiness {
  * How well the coach can use this material. Extraction failure comes first:
  * without text nothing downstream can work, and retrying the index won't help.
  */
-export function readinessOf(
+function readinessBaseOf(
   m: Pick<MaterialItem, 'content_status' | 'retrieval_projection'> & Partial<Pick<MaterialItem, 'file_type' | 'title'>>,
   semanticAvailable = true,
 ): Readiness {
@@ -182,6 +182,64 @@ export function readinessOf(
     default:
       return { key: 'keyword', label: '关键词检索', detail: '这份资料按关键词检索。', tone: 'neutral', canRetry: false }
   }
+}
+
+/** 「解析质检」一句话：手机端只想知道这份资料读得准不准。 */
+function qualityOf(
+  m: Partial<Pick<MaterialItem, 'extraction_report'>>,
+): { label: string; detail: string; tone: Readiness['tone']; verdict: string } | null {
+  const report = m.extraction_report
+  const ratio = report?.text?.rare_ratio
+  if (!report || ratio == null) return null
+  const verdict = String(report.verdict || 'ok')
+  const accent = Math.max(0, 100 - ratio * 100).toFixed(2)
+  const repaired = report.repair?.applied && report.repair?.total ? `，已自动修正 ${report.repair.total} 处` : ''
+  if (verdict === 'ocr_recommended') {
+    return {
+      label: '文字层不可靠',
+      detail: `文字层缺失或图像页过多${repaired}，建议 OCR 兜底。`,
+      tone: 'warning',
+      verdict,
+    }
+  }
+  if (verdict === 'needs_review') {
+    return {
+      label: '解析需复核',
+      detail: `错字率 ${(ratio * 100).toFixed(2)}%${repaired}，需要定向校正。`,
+      tone: 'warning',
+      verdict,
+    }
+  }
+  return {
+    label: '已建立语义索引',
+    detail: `文本准确率 ${accent}%${repaired}。`,
+    tone: 'success',
+    verdict,
+  }
+}
+
+/**
+ * 阅读可用性 + 解析质检。质检只在「有报告且需要人看」时改写标签/语气，
+ * 正文准确率正常时只把准确率补进说明，不额外增加界面元素。
+ */
+export function readinessOf(
+  m: Pick<MaterialItem, 'content_status' | 'retrieval_projection'> &
+    Partial<Pick<MaterialItem, 'file_type' | 'title' | 'extraction_report'>>,
+  semanticAvailable = true,
+): Readiness {
+  const base = readinessBaseOf(m, semanticAvailable)
+  const quality = qualityOf(m)
+  if (!quality) return base
+  const detail = `${base.detail} ${quality.detail}`.trim()
+  if (quality.verdict === 'needs_review' || quality.verdict === 'ocr_recommended') {
+    return {
+      ...base,
+      label: base.key === 'ready' ? quality.label : base.label,
+      detail,
+      tone: base.tone === 'danger' ? base.tone : quality.tone,
+    }
+  }
+  return { ...base, detail }
 }
 
 /* ---------------- Outline ---------------- */

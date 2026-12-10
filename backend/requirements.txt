@@ -45,3 +45,5 @@ alembic>=1.13.0
 # Graph SDKs are installed by default; graph services remain opt-in.
 neo4j>=6.3,<7
 graphiti-core>=0.30.1,<0.31
+jieba>=0.42.1  # PDF 文字层体检：用词频表判定坏字（缺失时退回 GB2312 判定）
+fonttools>=4.50.0  # PDF 字体深检：统计真实轮廓字形占比

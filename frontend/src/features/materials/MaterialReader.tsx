@@ -9,6 +9,7 @@ import { createNote } from '../../services/noteApi'
 import { uploadImage } from '../../services/imageApi'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
+import { reflowPdfText } from './pdfText'
 import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -295,8 +296,18 @@ export const MaterialReader = memo(function MaterialReader({
   const lastSyncedTitleRef = useRef(leafTitle)
   const dirty = isEditableDoc && (draftTitle.trim() !== leafTitle || draftContent !== raw)
   // The page title already names the material; skip a first heading that repeats it.
-  const isMarkdown = kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub'
-  const content = useMemo(() => (isMarkdown ? stripLeadingTitle(raw, material.title) : raw), [isMarkdown, raw, material.title])
+  // PDF extractions are page transcriptions, not opaque text: the extractor inserts
+  // ``[第 N 页]`` markers and ``![](pdf_images/…)`` figure refs. Rendering them as plain
+  // text (the old behaviour) printed the markdown syntax verbatim and hid every figure.
+  const pdfHasStructure = kind === 'pdf' && /!\[|\[第\s*\d+\s*页\]|^#{1,3}\s/m.test(raw)
+  const isMarkdown =
+    kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub' || pdfHasStructure
+  const content = useMemo(() => {
+    const base = isMarkdown ? stripLeadingTitle(raw, material.title) : raw
+    if (kind !== 'pdf') return base
+    // PDF extraction yields one visual line per newline; join them back into paragraphs.
+    return reflowPdfText(base)
+  }, [isMarkdown, raw, material.title, kind])
   // Prefer the continuously polled retrieval_projection from the shelf list so
   // indexing progress and completion reflect immediately instead of waiting on
   // the 5-minute detail cache.

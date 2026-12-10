@@ -9,6 +9,27 @@ export interface KnowledgeExtractionStatus {
   llm_status: string
 }
 
+export interface MaterialExtractionReport {
+  verdict?: string | null
+  text?: {
+    chars?: number
+    han_chars?: number
+    rare_chars?: number
+    rare_hits?: number
+    rare_ratio?: number
+    map_hits?: number
+  } | null
+  pages?: {
+    pages?: number
+    sampled?: boolean
+    image_only_pages?: number
+    image_only_ratio?: number
+  } | null
+  fonts?: { stripped_fonts?: number; font_count?: number } | null
+  repair?: { applied?: boolean; rules?: number; total?: number } | null
+  actions?: string[] | null
+}
+
 export interface MaterialItem {
   id: number
   title: string
@@ -21,6 +42,7 @@ export interface MaterialItem {
   project_ids?: number[] | null
   retrieval_projection?: RetrievalProjectionStatus | null
   knowledge_extraction?: KnowledgeExtractionStatus | null
+  extraction_report?: MaterialExtractionReport | null
 }
 
 export interface MaterialUploadResult extends MaterialItem {

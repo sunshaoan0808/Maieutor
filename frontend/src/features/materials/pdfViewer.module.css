@@ -93,6 +93,38 @@
   cursor: pointer;
 }
 
+/* 全屏沉浸：阅读器自己铺满视口，工具栏收成底部一条悬浮胶囊，
+   正文拿到整屏高度；退出按钮就在胶囊右侧。 */
+.wrap[data-immersive] {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  height: 100dvh;
+  background: var(--mx-sunken);
+}
+.wrap[data-immersive] .bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(0.7rem + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 92;
+  padding: 0.3rem 0.5rem;
+  gap: 0.4rem;
+  border: 1px solid var(--mx-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mx-surface) 92%, transparent);
+  box-shadow: var(--mx-shadow-md);
+  backdrop-filter: blur(10px);
+  max-width: calc(100vw - 1.4rem);
+  flex-wrap: nowrap;
+}
+.wrap[data-immersive] .bar .hint {
+  display: none;
+}
+.wrap[data-immersive] .stage {
+  padding: 0.85rem 0.85rem 4.2rem;
+}
+
 .hint {
   margin-left: auto;
   color: var(--mx-text-3);
@@ -121,6 +153,19 @@
 
 .canvas {
   display: block;
+}
+
+.loadingOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--mx-text-3);
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
 }
 
 .textLayer {

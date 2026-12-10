@@ -27,6 +27,11 @@ class Material(Base):
     content_hash = Column(String(64), index=True, comment="解析文本哈希 (sha256)")
     content = Column(Text, comment="解析后的文本内容")
     content_status = Column(String(20), default="pending", comment="内容状态: pending, extracted, failed")
+    extraction_report = Column(
+        Text,
+        nullable=True,
+        comment="解析体检报告(JSON): 坏字率/图像页/字体嵌入状态与建议动作",
+    )
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
 

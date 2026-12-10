@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, FileText, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FileText, Maximize2, Minimize2, ZoomIn, ZoomOut } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { materialFileUrl } from '../../services/materialApi'
 import { captureApiSession } from '../../services/sessionScope'
@@ -24,10 +24,12 @@ let pdfjsPromise: Promise<PdfModule> | null = null
 async function loadPdfjs(): Promise<PdfModule> {
   if (!pdfjsPromise) {
     pdfjsPromise = import('pdfjs-dist').then(mod => {
+      // ?v= 用来破“曾经以 application/octet-stream 缓存一年”的旧 worker：
+      // 旧客户端拿到的 immutable 缓存会让 nosniff 拒绝执行，阅读器直接报错。
       mod.GlobalWorkerOptions.workerSrc = new URL(
         'pdfjs-dist/build/pdf.worker.min.mjs',
         import.meta.url,
-      ).toString()
+      ).toString() + '?v=mt2'
       return mod
     })
   }
@@ -44,12 +46,23 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   const [rendering, setRendering] = useState(false)
   const [error, setError] = useState('')
   const [stageWidth, setStageWidth] = useState(0)
+  const [blankSkipped, setBlankSkipped] = useState(0)
+  const [immersive, setImmersive] = useState(false)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const textLayerRef = useRef<HTMLDivElement | null>(null)
   const docMaterialRef = useRef<number | null>(null)
   const renderSettledRef = useRef<Promise<void>>(Promise.resolve())
+  const autoSkipRef = useRef(0)
+
+  // 全屏沉浸时锁住背后的页面滚动，退出时还原（手机上尤其重要，否则滑动会带动整页）。
+  useEffect(() => {
+    if (!immersive) return
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.body.style.overflow = prev }
+  }, [immersive])
 
   useEffect(() => {
     let active = true
@@ -63,6 +76,8 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     setLoading(true)
     setError('')
     setDoc(null)
+    autoSkipRef.current = 0
+    setBlankSkipped(0)
     setPage(1)
     setPageInput('1')
     setNumPages(0)
@@ -73,36 +88,57 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     const headers: Record<string, string> = {}
     if (session.userId !== null) headers['X-Mnemox-User-Id'] = String(session.userId)
 
-    void fetch(materialFileUrl(materialId), {
-      credentials: 'include',
-      headers,
-      signal: abort.signal,
-    })
-      .then(async res => {
-        if (!res.ok) throw new Error(res.status === 404 ? tr('未找到 PDF 原件文件') : tr('加载 PDF 原件失败'))
-        const buf = await res.arrayBuffer()
-        const pdfjs = await loadPdfjs()
-        if (!active || abort.signal.aborted) return
-        loadingTask = pdfjs.getDocument({ data: new Uint8Array(buf) })
-        const pdfDoc = await loadingTask.promise
-        if (!active) {
-          void pdfDoc.destroy()
-          return
-        }
-        loadedDoc = pdfDoc
-        docMaterialRef.current = materialId
-        setDoc(pdfDoc)
-        setNumPages(pdfDoc.numPages)
-        const initial = targetPage && targetPage >= 1
-          ? Math.min(pdfDoc.numPages, Math.floor(targetPage))
-          : 1
-        setPage(initial)
-        setPageInput(String(initial))
-        onPageChange?.(initial, pdfDoc.numPages)
+    void (async () => {
+      const pdfjs = await loadPdfjs()
+      if (!active || abort.signal.aborted) return
+      // 之前是整包 fetch + arrayBuffer：扫描版教材 40MB，手机上要长时间白屏，
+      // 内存峰值也高。改成 pdf.js 的 range 模式（后端支持 206 Partial Content）。
+      // 注意：不先告诉 pdf.js 文件大小，它首包会走无 Range 的普通 GET，等于又把
+      // 40MB 整本拖下来（实测 40387439 字节）。先发一个 bytes=0-0 的探针，
+      // 拿 Content-Range 里的总长度传进去，pdf.js 才会一上来就按分片取。
+      const fileUrl = materialFileUrl(materialId)
+      const probe = await fetch(fileUrl, {
+        credentials: 'include',
+        headers: { ...headers, Range: 'bytes=0-0' },
+        signal: abort.signal,
       })
+      if (!probe.ok) throw Object.assign(new Error(`HTTP ${probe.status}`), { status: probe.status })
+      const totalBytes = Number((probe.headers.get('content-range') || '').split('/')[1]) || 0
+      if (!active || abort.signal.aborted) return
+      loadingTask = pdfjs.getDocument({
+        url: fileUrl,
+        ...(totalBytes > 0 ? { length: totalBytes } : {}),
+        withCredentials: true,
+        httpHeaders: headers,
+        rangeChunkSize: 1024 * 1024,
+        disableAutoFetch: true,
+        // 必须关掉 streaming：pdf.js 默认会一边流式读整本、一边发 range 请求，
+        // 等于还是把 40MB 全拖下来（实测 40387439 字节）。关掉后它在拿到响应头、
+        // 确认服务端支持 Range 时就 abort 整本 GET，只按分片取。
+        disableStream: true,
+      })
+      const pdfDoc = await loadingTask.promise
+      if (!active) {
+        void pdfDoc.destroy()
+        return
+      }
+      loadedDoc = pdfDoc
+      docMaterialRef.current = materialId
+      setDoc(pdfDoc)
+      setNumPages(pdfDoc.numPages)
+      const initial = targetPage && targetPage >= 1
+        ? Math.min(pdfDoc.numPages, Math.floor(targetPage))
+        : 1
+      setPage(initial)
+      setPageInput(String(initial))
+      onPageChange?.(initial, pdfDoc.numPages)
+    })()
       .catch(err => {
         if (!active || abort.signal.aborted) return
-        setError(err instanceof Error ? err.message : tr('无法渲染 PDF 原件'))
+        console.error('[pdf] 加载原件失败', err)
+        const msg = (err instanceof Error ? err.message : '') || ''
+        const status = (err as { status?: number }).status
+        setError(status === 404 || /404/.test(msg) ? tr('未找到 PDF 原件文件') : tr('无法渲染 PDF 原件'))
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -199,6 +235,31 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
       })
       textLayerCancel = () => textLayer.cancel()
       await textLayer.render()
+
+      // 很多扫描版教材第 1 页是空白封面（SMT 那本 460 页，第 1 页就是白页）。
+      // 停在纯白页会让人以为「加载失败」，所以首屏若既没文字也没墨迹，
+      // 自动往后跳，最多跳两页。
+      if (autoSkipRef.current < 2 && page <= 2 && textContent.items.length === 0 && !cancelled) {
+        const w = canvas.width
+        const h = canvas.height
+        let ink = 0
+        try {
+          const data = ctx.getImageData(0, 0, w, h).data
+          for (let i = 0; i < data.length; i += 64) {
+            if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) ink++
+          }
+        } catch {
+          ink = 1
+        }
+        if (ink < 20 && page < doc.numPages) {
+          autoSkipRef.current += 1
+          setBlankSkipped(page)
+          setPage(page + 1)
+          setPageInput(String(page + 1))
+          onPageChange?.(page + 1, doc.numPages)
+          return
+        }
+      }
     }).catch(() => {
       // Cancelled page switch or transient render abort
     }).finally(() => {
@@ -248,7 +309,7 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   }
 
   return (
-    <div className={s.wrap} data-embedded={embedded || undefined}>
+    <div className={s.wrap} data-embedded={embedded || undefined} data-immersive={immersive || undefined}>
       <div className={s.bar}>
         <div className={s.group}>
           <button
@@ -320,12 +381,33 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
           </button>
         </div>
         {rendering && <span className={s.hint}>{trf('第 {0} 页渲染中…', [page])}</span>}
+        {!rendering && blankSkipped > 0 && (
+          <span className={s.hint}>{trf('已跳过空白封面（第 {0} 页）', [blankSkipped])}</span>
+        )}
+        <button
+          type="button"
+          className={s.btn}
+          aria-label={immersive ? tr('退出全屏阅读') : tr('全屏阅读')}
+          aria-pressed={immersive}
+          onClick={() => {
+            // 进全屏先回到 100%（贴合宽度），避免默认 110% 在窄屏上把右边切掉。
+            if (!immersive) setScale(1)
+            setImmersive(v => !v)
+          }}
+        >
+          {immersive ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
+        </button>
       </div>
 
       <div className={s.stage} ref={stageRef} onMouseUp={reportSelection}>
         <div className={s.pageFrame}>
           <canvas ref={canvasRef} className={s.canvas} />
           <div ref={textLayerRef} className={s.textLayer} />
+          {/* 扫描版教材首页常常是白页，加上弱网，纯白画布会被当成“加载失败”。
+              渲染期间给一层明确的进度遮罩，白页不再等于坏掉。 */}
+          {rendering && (
+            <div className={s.loadingOverlay}>{trf('正在加载第 {0} 页…', [page])}</div>
+          )}
         </div>
       </div>
     </div>
