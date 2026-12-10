@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.lock .
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 # PDF 文字层体检用：requirements.lock 走 --require-hashes，新增依赖单独钉版本装
-RUN pip install --no-cache-dir jieba==0.42.1 fonttools==4.69.1
+RUN pip install --no-cache-dir jieba==0.42.1 fonttools==4.69.1 pypdfium2==5.15.2
 
 # The long-running backend and migrations must never run as root. /app/data
 # is a Compose-managed volume and is made writable by backend-volume-init.

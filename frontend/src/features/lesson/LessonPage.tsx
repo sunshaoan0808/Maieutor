@@ -1,7 +1,16 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, ArrowRight, BookOpen, CheckCircle2, RefreshCw, Sparkles } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  ListTree,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react'
 import { Button, Notice, Skeleton, Textarea, toast } from '../../ui'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
@@ -20,6 +29,7 @@ import {
   generateLesson,
   getLesson,
   type LessonDetail,
+  type LessonFigure,
 } from '../../services/lessonApi'
 import { reflowPdfText } from '../materials/pdfText'
 import s from './lesson.module.css'
@@ -45,6 +55,43 @@ function contentBlocks(content: string): ContentBlock[] {
     }
   }
   return blocks
+}
+
+/** 目录用：小节标题形如「1.1 电子封装工程」「第 2 章 …」 */
+const OUTLINE_HEADING = /^(第\s*\d+\s*章|\d+(?:\.\d+){1,2})[\s\u3000]/
+/** 图注：独占一段的「图 1-1 电子封装工程」 */
+const FIGURE_CAPTION = /^图\s*(\d+)\s*[-－—]\s*(\d+)/
+
+interface OutlineItem {
+  id: string
+  text: string
+  level: number
+}
+
+function outlineItems(blocks: ContentBlock[]): OutlineItem[] {
+  const items: OutlineItem[] = []
+  blocks.forEach((block, index) => {
+    if (block.page !== null) return
+    const text = block.text.replace(/\s+/g, ' ').trim()
+    if (!text || text.length > 40) return
+    const match = text.match(OUTLINE_HEADING)
+    if (!match) return
+    items.push({ id: `blk-${index}`, text, level: (match[1].match(/\./g) || []).length })
+  })
+  return items
+}
+
+function headingText(text: string): boolean {
+  const trimmed = text.trim()
+  return trimmed.length <= 40 && OUTLINE_HEADING.test(trimmed)
+}
+
+function figureLabelOf(text: string): string | null {
+  const trimmed = text.trim()
+  const match = trimmed.match(FIGURE_CAPTION)
+  if (!match) return null
+  if (trimmed.length > 46 || /[。，；]/.test(trimmed)) return null
+  return `${Number(match[1])}-${Number(match[2])}`
 }
 
 function newAttemptId(): string {
@@ -107,6 +154,14 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const lesson = data?.lesson ?? null
   const chapter = data?.chapter
   const blocks = useMemo(() => contentBlocks(chapter?.content ?? ''), [chapter?.content])
+  const figures = useMemo(() => data?.figures ?? [], [data?.figures])
+  const figureByLabel = useMemo(() => {
+    const map = new Map<string, LessonFigure>()
+    for (const figure of figures) map.set(figure.label, figure)
+    return map
+  }, [figures])
+  const outline = useMemo(() => outlineItems(blocks), [blocks])
+  const [tocOpen, setTocOpen] = useState(false)
 
   usePageChrome({ title: chapter?.title ?? tr('课时') })
 
@@ -249,6 +304,43 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
 
       <div className={s.layout}>
         <div className={s.main}>
+          {outline.length > 0 && (
+            <section className={s.card} aria-label={tr('目录')}>
+              <button
+                type="button"
+                className={s.tocToggle}
+                aria-expanded={tocOpen}
+                onClick={() => setTocOpen(open => !open)}
+              >
+                <ListTree size={15} aria-hidden />
+                <span>{trf('目录 · {0} 节', [outline.length])}</span>
+                <ChevronDown
+                  size={15}
+                  aria-hidden
+                  className={tocOpen ? s.tocChevronOpen : s.tocChevron}
+                />
+              </button>
+              {tocOpen && (
+                <ol className={s.tocList}>
+                  {outline.map(item => (
+                    <li key={item.id} className={s.tocItem}>
+                      <button
+                        type="button"
+                        className={item.level > 0 ? `${s.tocLink} ${s.tocSub}` : s.tocLink}
+                        onClick={() =>
+                          document
+                            .getElementById(item.id)
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                        }
+                      >
+                        {item.text}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          )}
           <section className={s.card} aria-label={tr('本课原文')}>
             <h2 className={s.cardTitle}>
               <BookOpen size={15} aria-hidden style={{ verticalAlign: '-2px', marginRight: '0.375rem' }} />
@@ -258,13 +350,46 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
               <p className={s.cardMuted}>{tr('本章还没有可阅读的原文。')}</p>
             ) : (
               <div className={s.content}>
-                {blocks.map((block, index) => (
-                  block.page !== null ? (
-                    <div key={`page-${index}`} className={s.pageMark}>{trf('第 {0} 页', [block.page])}</div>
-                  ) : (
-                    <p key={`text-${index}`} className={s.paragraph}>{block.text}</p>
+                {blocks.map((block, index) => {
+                  if (block.page !== null) {
+                    return (
+                      <div key={`page-${index}`} className={s.pageMark}>
+                        {trf('第 {0} 页', [block.page])}
+                      </div>
+                    )
+                  }
+                  const label = figureLabelOf(block.text)
+                  const figure = label ? figureByLabel.get(label) : undefined
+                  return (
+                    <Fragment key={`text-${index}`}>
+                      {figure && (
+                        <figure className={s.figure}>
+                          <a
+                            className={s.figureLink}
+                            href={figure.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={trf('查看插图：{0}', [figure.caption])}
+                          >
+                            <img
+                              className={s.figureImg}
+                              src={figure.url}
+                              alt={figure.caption}
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          </a>
+                        </figure>
+                      )}
+                      <p
+                        id={`blk-${index}`}
+                        className={headingText(block.text) ? `${s.paragraph} ${s.paragraphHeading}` : s.paragraph}
+                      >
+                        {block.text}
+                      </p>
+                    </Fragment>
                   )
-                ))}
+                })}
               </div>
             )}
           </section>

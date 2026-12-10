@@ -1369,6 +1369,46 @@ async def get_material_asset(
     return FileResponse(path=target, media_type=media_type, headers=headers)
 
 
+@router.get("/{material_id}/lesson-figures/{label}.jpg")
+async def get_lesson_figure(
+    material_id: int,
+    label: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """按图注标签（如 1-1）返回课时页用的插图裁片，首次访问时生成并缓存。"""
+    import re as _re
+
+    from ..services.pdf_figures import ensure_figure_file
+
+    if not _re.fullmatch(r"\d{1,2}-\d{1,3}", label):
+        raise HTTPException(status_code=404, detail="插图不存在")
+    material = await get_owned_row(
+        db, Material, material_id, int(current_user.id), not_found_detail="资料不存在"
+    )
+    if not material.file_path:
+        raise HTTPException(status_code=404, detail="插图不存在")
+    pdf_path = from_repo_relative(material.file_path).resolve()
+    uploads_root = get_uploads_dir().resolve()
+    try:
+        pdf_path.relative_to(uploads_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="插图不存在") from exc
+    assets_dir = _material_assets_dir(material_id, create=True)
+    target = ensure_figure_file(material_id, pdf_path, label, assets_dir)
+    if target is None or not target.is_file():
+        raise HTTPException(status_code=404, detail="插图不存在")
+    return FileResponse(
+        path=target,
+        media_type="image/jpeg",
+        headers={
+            "Content-Disposition": "inline",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=86400",
+        },
+    )
+
+
 @router.get("/{material_id}/images")
 async def list_material_image_entries(
     material_id: int,

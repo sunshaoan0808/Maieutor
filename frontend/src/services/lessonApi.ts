@@ -42,12 +42,20 @@ export interface LessonProgress {
   position: number
 }
 
+export interface LessonFigure {
+  label: string
+  page: number
+  caption: string
+  url: string
+}
+
 export interface LessonDetail {
   chapter: LessonChapter
   lesson?: LessonPack | null
   neighbors: LessonNeighbors
   progress: LessonProgress
   latest_attempt_id?: number | null
+  figures?: LessonFigure[]
 }
 
 export interface LessonGenerateResult {

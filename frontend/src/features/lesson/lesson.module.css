@@ -120,6 +120,7 @@
 }
 .paragraph {
   margin: 0 0 1rem;
+  scroll-margin-top: 5rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -131,6 +132,94 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.04em;
   text-align: right;
+}
+
+.paragraphHeading {
+  margin: 1.5rem 0 0.75rem;
+  font-size: 1.0625rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.figure {
+  margin: 0.25rem 0 0.375rem;
+}
+.figureLink {
+  display: block;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-md);
+  overflow: hidden;
+  background: #fff;
+}
+.figureImg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.tocToggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-ui);
+  font-weight: 620;
+  text-align: left;
+  cursor: pointer;
+}
+.tocToggle span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tocChevron,
+.tocChevronOpen {
+  flex: none;
+  color: var(--mx-text-3);
+  transition: transform var(--mx-t-fast) var(--mx-ease);
+}
+.tocChevronOpen {
+  transform: rotate(180deg);
+}
+.tocList {
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0 0;
+  border-top: 1px solid var(--mx-border);
+  list-style: none;
+  display: grid;
+  gap: 0.125rem;
+}
+.tocItem {
+  min-width: 0;
+}
+.tocLink {
+  display: block;
+  width: 100%;
+  padding: 0.4375rem 0.25rem;
+  border: 0;
+  border-radius: var(--mx-r-sm);
+  background: none;
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.tocLink:hover,
+.tocLink:active {
+  background: var(--mx-surface-2);
+  color: var(--mx-text);
+}
+.tocSub {
+  padding-left: 1.125rem;
+  font-size: 0.875rem;
+  color: var(--mx-text-3);
 }
 
 .points {

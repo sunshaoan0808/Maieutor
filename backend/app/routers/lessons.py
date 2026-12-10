@@ -28,10 +28,12 @@ from app.schemas.lesson import (
     LessonProgress,
 )
 from app.services.chapter_text import resolve_chapter_text
+from app.services.pdf_figures import chapter_figures
 from app.services.lesson_pack import generate_lesson_pack
 from app.services.task_completion import complete_task
 from app.services.user_today import user_today
 from app.utils.mutation_lock import lock_user_mutation
+from app.utils.paths import from_repo_relative, get_uploads_dir
 
 router = APIRouter(prefix="/api/lessons", tags=["lessons"])
 
@@ -142,6 +144,15 @@ async def get_lesson(
         .limit(1)
     )
     pack = LessonPack.model_validate(chapter.lesson_json) if chapter.lesson_json else None
+    figures = []
+    if material.file_path:
+        assets_dir = get_uploads_dir().resolve() / "material_assets" / str(int(chapter.material_id))
+        try:
+            figures = chapter_figures(
+                int(chapter.material_id), from_repo_relative(material.file_path), text, assets_dir
+            )
+        except Exception:
+            figures = []
     return LessonDetail(
         chapter=LessonChapter(
             id=chapter.id,
@@ -154,6 +165,7 @@ async def get_lesson(
         neighbors=_neighbors(ordered, chapter_id),
         progress=_with_position(_progress(goal, ordered), ordered, chapter_id),
         latest_attempt_id=int(latest_attempt_id) if latest_attempt_id is not None else None,
+        figures=figures,
     )
 
 

@@ -1,7 +1,7 @@
 """Response schemas for the lesson-page API."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -51,12 +51,20 @@ class LessonProgress(BaseModel):
     position: int = 0
 
 
+class LessonFigure(BaseModel):
+    label: str
+    page: int
+    caption: str
+    url: str
+
+
 class LessonDetail(BaseModel):
     chapter: LessonChapter
     lesson: Optional[LessonPack] = None
     neighbors: LessonNeighbors
     progress: LessonProgress
     latest_attempt_id: Optional[int] = None
+    figures: List[LessonFigure] = []
 
 
 class LessonGenerateResult(BaseModel):
