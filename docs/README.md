@@ -31,6 +31,15 @@
 - [V2.1 分模块实施总手册（M01～M08）](superpowers/plans/2026-11-17-learning-middle-layer-v21-implementation-runbook.md)：按外部事件、学习证据、教学上下文/决策、Obsidian、Coach、前端、Skills、质量拆成详细技术工作包；含源码入口、方法、流程、任务顺序与验收。
 - [交给编码助手的分阶段提示词](superpowers/plans/2026-11-17-learning-middle-layer-v21-coding-assistant-prompts.md)：含可直接复制的 TASK-01A 完整提示词、后续各模块工作提示词；本轮仅为技术设计，不代表已修改业务代码。
 
+## 当前计划与对标基线
+
+| 文档 | 定位 |
+| --- | --- |
+| [竞品对标基线（2026-12-11 刷新）](plans/2026-12-11-competitor-baseline.md) | **唯一对标基线**：Socratopia APK 实测 + Torto + zotero-AI-Butler；给出 `CB-P0/P1/P2` 差距条目、验收口径与冻结清单 |
+| [课程优先 IA 蓝图](plans/2026-12-11-course-first-ia-blueprint.md) | 主线产品重构（P-1）：三层 IA 与六屏 |
+| [借鉴 zotero-AI-Butler 的四条落地计划](plans/2026-12-10-ai-butler-borrowables.md) | 解析队列化、逐章精读、知识海报、AI 写权限分级 |
+| [M1](plans/2026-12-11-m1-execution-brief.md) / [M2](plans/2026-12-11-m2-execution-brief.md) 执行简报 | 当前里程碑任务书 |
+
 ## 当前架构决策
 
 | 日期 | 文档 | 状态 |

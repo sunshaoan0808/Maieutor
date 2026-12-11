@@ -8,6 +8,8 @@
 
 **参照物（只借设计，不借代码）：** zotero-AI-Butler v5.1.1，AGPL-3.0，**禁止复制源码**。
 
+**竞品对标基线：** 端侧壳层与阅读器对标见 `docs/plans/2026-12-11-competitor-baseline.md`（2026-12-11 刷新，Socratopia APK 实测 + Torto 源码）；本文件只保留 zotero-AI-Butler 相关条目，避免双份基线。
+
 ---
 
 ## 现状勘察结论（本次实测）
