@@ -312,6 +312,10 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
         with ExitStack() as stack:
             self._patch_stream_dependencies(stack, Provider())
+            # 批次语义要可判定：把 flushed 时间窗/字符阈值钉死，否则断言取决于本机 sqlite 的
+            # 提交耗时（慢机上每个 chunk 都超窗，会退化成逐块提交）。
+            stack.enter_context(patch("app.routers.chat._PROGRESS_FLUSH_INTERVAL_SECONDS", 30.0))
+            stack.enter_context(patch("app.routers.chat._PROGRESS_FLUSH_MAX_CHARS", 10_000))
             stack.enter_context(patch("app.routers.chat.save_chat_progress", recording_save))
             stack.enter_context(patch("app.routers.chat._enrich_streamed_chat_turn", AsyncMock()))
             async with self.sessionmaker() as db:

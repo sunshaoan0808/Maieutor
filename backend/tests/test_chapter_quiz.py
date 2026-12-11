@@ -118,7 +118,11 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
         changed = await self.submit(row["id"], {**self.answers, "0": "changed"})
         self.assertEqual(changed.status_code, 409)
         async with self.factory() as db:
-            self.assertEqual(await db.scalar(select(func.count(ReviewSchedule.id))), 1)
+            # 提交即自动落错题（0442333 复习闭环）：1 道 partial + 1 道 wrong → 2 条 question 排期，
+            # 已有 chapter 排期不动；replay 与 409 冲突提交都不得再增行。
+            chapter_rows = await db.scalar(select(func.count(ReviewSchedule.id)).where(ReviewSchedule.item_type == "chapter"))
+            question_rows = await db.scalar(select(func.count(ReviewSchedule.id)).where(ReviewSchedule.item_type == "question"))
+            self.assertEqual((chapter_rows, question_rows), (1, 2))
         path = f"/api/quiz/attempts/{row['id']}/wrong-questions"
         added = await self.client.post(path, headers=self.headers, json={"indexes": [1, 2]})
         repeated = await self.client.post(path, headers=self.headers, json={"indexes": [1, 2]})
@@ -229,7 +233,9 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
         foreign = await self.client.get(f"/api/quiz/chapters/{self.chapter}/latest", headers={"x-user": str(self.other)})
         self.assertEqual(foreign.status_code, 404)
         async with self.factory() as db:
-            self.assertEqual(await db.scalar(select(func.count(ReviewSchedule.id))), 0)
+            # 第一轮已自动落 2 条错题排期；第二轮全对不再新增（自动回访不重复排期）。
+            self.assertEqual(await db.scalar(select(func.count(ReviewSchedule.id))), 2)
+            self.assertTrue(all(row.item_type == "question" for row in (await db.scalars(select(ReviewSchedule))).all()))
         # Grading does not see previous verdicts, avoiding an anchored assessor.
         grading_prompt = self.provider.chat.call_args.args[0][0]["content"]
         self.assertNotIn("avoid_questions", grading_prompt)

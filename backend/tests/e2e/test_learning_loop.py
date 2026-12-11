@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
@@ -146,8 +146,12 @@ async def _learning_loop(tmp_path, monkeypatch):
         assert scored["result"]["progress_after"]["concepts"][0]["ways"] == ["quiz"]
         assert await post(f"/api/quiz/attempts/{quiz['id']}/submit", {"answers": answers}) == scored
         assert (await get("/api/review/due-count"))["due_count"] == 0
-        async with factory() as db:
-            assert await db.scalar(select(func.count(ReviewSchedule.id))) == 0
+        async with factory.begin() as db:
+            # 错题自动回访（0442333）：判分即给 2 道非全对题落 question 排期（次日 06:00 CST），
+            # 正式章节复习队列不受影响。本用例只验章节复习闭环，先把 question 排期清掉，
+            # 后面的 due/complete 断言才不被错题回访混入。
+            assert await db.scalar(select(func.count(ReviewSchedule.id)).where(ReviewSchedule.item_type == "chapter")) == 0
+            await db.execute(delete(ReviewSchedule).where(ReviewSchedule.item_type == "question"))
 
         # A02 completion is one transaction: saved output, task, session, events and LP1 schedule.
         evaluation_body = {"task_id": task_id, "attempt_id": str(uuid4()),

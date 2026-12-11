@@ -266,4 +266,20 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Commits an isolated draft roadmap canvas revision inside the skill tool session without activating the formal route.",
     ),
+    "app.services.parse_queue_service.MaterialParseQueue._finalize": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Commits the terminal extracted/failed state of one queued parse job in its own worker session, after the parse work left the request path.",
+    ),
+    "app.services.parse_queue_service.MaterialParseQueue._recover": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Commits the startup recovery sweep that resets rows stranded in extracting before the worker loop starts.",
+    ),
+    "app.services.parse_queue_service.MaterialParseQueue.process_inline": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Commits the extracting lease and the extracted content hash of a synchronously processed upload so the client can poll durable state.",
+    ),
+    "app.services.parse_queue_service.mark_material_failed": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Commits the failed status, parse_error and attempt counter of a job that raised outside the worker session boundary.",
+    ),
 }

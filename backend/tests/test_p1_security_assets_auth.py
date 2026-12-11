@@ -224,14 +224,27 @@ def test_failed_login_buckets_bounded_expired_and_oldest_evicted(monkeypatch):
 async def test_readiness_status_preserves_legacy_health(monkeypatch):
     from app import main
     monkeypatch.setattr(main, "_outbox_worker_allowed", lambda: True)
-    monkeypatch.setattr(main.app.state, "projection_outbox_worker", None, raising=False)
-    assert await main.health_live() == {"status": "ok"}
-    assert await main.health() == {"status": "degraded"}
-    assert (await main.health_ready()).status_code == 503
-    for name in ("projection_outbox_worker", "external_connector_worker", "agent_runtime_worker",
-                 "knowledge_extraction_worker", "knowledge_projection_worker"):
-        monkeypatch.setattr(main.app.state, name, SimpleNamespace(snapshot=lambda: {"running": True}), raising=False)
-    assert (await main.health_ready()).status_code == 200
+    worker_names = ("projection_outbox_worker", "external_connector_worker", "agent_runtime_worker",
+                    "knowledge_extraction_worker", "knowledge_projection_worker")
+    # app.state 由 Starlette 代理到 _state 字典：直接 monkeypatch 会在 teardown 里 delattr 一个
+    # lifespan 从未写入的键而抛 KeyError。这里手动保存/还原，缺失的键用哨兵区分。
+    missing = object()
+    saved = {name: getattr(main.app.state, name, missing) for name in worker_names}
+    try:
+        setattr(main.app.state, "projection_outbox_worker", None)
+        assert await main.health_live() == {"status": "ok"}
+        assert await main.health() == {"status": "degraded"}
+        assert (await main.health_ready()).status_code == 503
+        for name in worker_names:
+            setattr(main.app.state, name, SimpleNamespace(snapshot=lambda: {"running": True}))
+        assert (await main.health_ready()).status_code == 200
+    finally:
+        for name, value in saved.items():
+            if value is missing:
+                if hasattr(main.app.state, name):
+                    delattr(main.app.state, name)
+            else:
+                setattr(main.app.state, name, value)
 
 
 @pytest.mark.asyncio
