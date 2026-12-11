@@ -7,8 +7,17 @@ export interface AnkiCardItem {
   front: string
   back: string
   source: 'manual' | 'ai' | string
+  category?: string | null
   tags?: string | null
+  tags_source?: 'auto' | 'manual' | string | null
+  ai_classified_at?: string | null
   note?: string | null
+  chapter_id?: number | null
+  concept_id?: number | null
+  source_conversation_id?: number | null
+  evidence_message_ids?: number[]
+  distill_tier?: 'explicit_self_report' | 'verified_gap' | string | null
+  retracted_at?: string | null
   due_at?: string | null
   interval_days: number
   ease_factor: number
@@ -30,6 +39,7 @@ export async function listAnkiCards(scope: 'due' | 'all' = 'due', limit = 50): P
 export async function createAnkiCard(data: {
   front: string
   back: string
+  category?: string
   tags?: string
   note?: string
 }): Promise<AnkiCardItem | null> {
@@ -46,7 +56,7 @@ export async function createAnkiCard(data: {
 
 export async function updateAnkiCard(
   cardId: number,
-  data: { front?: string; back?: string; tags?: string; note?: string },
+  data: { front?: string; back?: string; category?: string; tags?: string; note?: string },
 ): Promise<AnkiCardItem> {
   return await apiFetch<AnkiCardItem>(`/api/anki/cards/${cardId}`, {
     method: 'PUT',
@@ -57,6 +67,17 @@ export async function updateAnkiCard(
 
 export async function deleteAnkiCard(cardId: number): Promise<void> {
   await apiFetch(`/api/anki/cards/${cardId}`, { method: 'DELETE' })
+}
+
+export async function retractAnkiCard(
+  cardId: number,
+  reason?: string,
+): Promise<{ ok: boolean; card: AnkiCardItem }> {
+  return await apiFetch<{ ok: boolean; card: AnkiCardItem }>(`/api/anki/cards/${cardId}/retract`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
 }
 
 /** Call when a card is shown for review; an unconfirmed earlier attempt is kept for retry. */
@@ -108,6 +129,27 @@ export async function importAnkiCardsCSV(csvText: string): Promise<{ created: nu
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ csv_text: csvText }),
     })
+  } catch {
+    return null
+  }
+}
+
+export async function autoTagUnclassifiedAnkiCards(
+  limit = 25,
+): Promise<{ processed: number; updated: number; cards: AnkiCardItem[] } | null> {
+  try {
+    return await apiFetch<{ processed: number; updated: number; cards: AnkiCardItem[] }>(
+      `/api/anki/cards/auto-tag-unclassified?limit=${limit}`,
+      { method: 'POST' },
+    )
+  } catch {
+    return null
+  }
+}
+
+export async function autoTagAnkiCard(cardId: number): Promise<AnkiCardItem | null> {
+  try {
+    return await apiFetch<AnkiCardItem>(`/api/anki/cards/${cardId}/auto-tag`, { method: 'POST' })
   } catch {
     return null
   }

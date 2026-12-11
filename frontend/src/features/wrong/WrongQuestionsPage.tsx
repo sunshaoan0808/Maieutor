@@ -6,6 +6,7 @@ import {
   CalendarClock,
   ChevronDown,
   CircleX,
+  CornerUpLeft,
   Eye,
   Layers,
   MessageSquareText,
@@ -13,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
@@ -34,14 +36,17 @@ import {
   toast,
 } from '../../ui'
 import {
+  autoTagWrongQuestion,
   beginWrongQuestionReview,
   createWrongQuestion,
   deleteWrongQuestion,
   listWrongQuestions,
+  retractWrongQuestion,
   reviewWrongQuestion,
   updateWrongQuestion,
   type WrongQuestionItem,
 } from '../../services/wrongQuestionApi'
+import { getConversationPath } from '../../services/conversationRoute'
 import { createAnkiCard } from '../../services/ankiApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
@@ -412,6 +417,49 @@ function WrongItem({
         })
         if (card) toast.success('已做成记忆卡', { actions: [{ label: '去看看', onClick: () => navigate('/anki') }] })
         else toast.error('没能创建记忆卡')
+      },
+    },
+    ...(item.source_conversation_id
+      ? [
+          {
+            key: 'source',
+            label: '溯源原对话',
+            icon: <CornerUpLeft />,
+            onSelect: () => {
+              const firstMsg = item.evidence_message_ids?.[0]
+              navigate(
+                `${getConversationPath(item.source_conversation_id!)}${firstMsg ? `?highlight_msg=${firstMsg}` : ''}`,
+              )
+            },
+          },
+        ]
+      : []),
+    {
+      key: 'retag-ai',
+      label: 'AI 重新归类',
+      icon: <Sparkles />,
+      onSelect: async () => {
+        const updated = await autoTagWrongQuestion(item.id)
+        if (updated) {
+          onUpdated(updated)
+          toast.success('已重新完成 AI 知识点与错因归类')
+        } else {
+          toast.error('AI 归类失败，请稍后重试')
+        }
+      },
+    },
+    {
+      key: 'retract',
+      label: '标为误判并移出',
+      icon: <X />,
+      onSelect: async () => {
+        try {
+          await retractWrongQuestion(item.id, '错题本手动标为误判')
+          toast.success('已标记为误判并移出错题队列，后续不再重复沉淀')
+          onAfterGrade()
+        } catch {
+          toast.error('移出失败，请稍后重试')
+        }
       },
     },
     { key: 'sep', type: 'separator' as const },
