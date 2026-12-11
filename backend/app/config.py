@@ -13,7 +13,10 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_DB_PATH = resolve_runtime_path("study.db")
 _DEFAULT_SQLITE_URL = f"sqlite+aiosqlite:///{_DEFAULT_DB_PATH}"
 _DEFAULT_PG_URL = "postgresql+asyncpg://postgres:password@localhost:5432/study_assistant"
-_DEFAULT_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/wlohf/Maieutor/main/release-manifest/latest.json"
+# Our fork publishes the manifest on `main`; upstream wlohf/Maieutor announces
+# releases we have not merged (v2.3.0), which used to raise a bogus
+# "new version available" notification inside our own deployment.
+_DEFAULT_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/sunshaoan0808/Maieutor/main/release-manifest/latest.json"
 
 # Use PostgreSQL when DB_PASSWORD env is set (production), otherwise SQLite (local dev)
 _DEFAULT_DB_URL = _DEFAULT_PG_URL if os.environ.get("DB_PASSWORD") else _DEFAULT_SQLITE_URL
