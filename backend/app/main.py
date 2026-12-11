@@ -237,6 +237,7 @@ async def lifespan(app: FastAPI):
     agent_job_recovery_worker = None
     knowledge_extraction_worker = None
     knowledge_projection_worker = None
+    parse_queue = None
     coach_idle_digest_worker = None
     memory_index_worker = None
     app.state.memory_index_worker = None
@@ -398,6 +399,14 @@ async def lifespan(app: FastAPI):
         # Start lifecycle workers only after startup maintenance and RAG
         # initialization have completed. The surrounding finally still closes
         # the DB if setup fails after this point.
+        from app.services.parse_queue_service import configure_parse_queue
+
+        parse_queue = configure_parse_queue(async_session_maker)
+        app.state.material_parse_queue = parse_queue
+        try:
+            await parse_queue.start()
+        except Exception as exc:
+            logger.warning("资料解析队列启动失败: %s", safe_exception_summary(exc))
         agent_job_recovery_worker = create_agent_job_recovery_worker(async_session_maker)
         app.state.agent_job_recovery_worker = agent_job_recovery_worker
         agent_job_recovery_worker.start()
@@ -524,6 +533,11 @@ async def lifespan(app: FastAPI):
                 logger.info("projection outbox worker stopped worker_id=%s", outbox_worker.worker_id)
             except Exception as exc:
                 logger.warning("projection outbox worker shutdown failed: %s", safe_exception_summary(exc))
+        if parse_queue is not None:
+            try:
+                await parse_queue.stop()
+            except Exception as exc:
+                logger.warning("资料解析队列关闭失败: %s", safe_exception_summary(exc))
         # Close the optional shared graph runtime before database shutdown. The
         # module is safe to import without the Neo4j optional dependency because
         # the driver is loaded lazily only when GRAPH_BACKEND=neo4j is selected.
@@ -647,7 +661,7 @@ async def health_ready():
 
 
 # 引入路由
-from app.routers import materials, deepread, pomodoro, rag, plans, ai_settings, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
+from app.routers import materials, material_parse, material_search, deepread, pomodoro, rag, plans, ai_settings, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
 
 from app.routers import plan_proposals
 from app.routers import sync as sync_router
@@ -662,6 +676,8 @@ app.include_router(account_admin.router, prefix="/api/admin", tags=["用户管�
 from app.routers import account as account_router
 app.include_router(account_router.router, prefix="/api/account", tags=["账号数据"])
 
+app.include_router(material_parse.router, prefix="/api/materials", tags=["资料解析"])
+app.include_router(material_search.router, prefix="/api/materials", tags=["资料正文检索"])
 app.include_router(materials.router, prefix="/api/materials", tags=["资料管理"])
 app.include_router(deepread.router, prefix="/api/deepread", tags=["逐章精读"])
 app.include_router(pomodoro.router, prefix="/api/pomodoro", tags=["番茄钟"])

@@ -120,50 +120,12 @@ class MaterialService:
         content_status = "pending"
         if is_image_material:
             content_status = "image"
-        elif (content is None or content.strip() == "") and file_path:
-            abs_extract_path = from_repo_relative(file_path)
-            is_text_like = abs_extract_path.suffix.lower() in TEXT_LIKE_EXTENSIONS
-            try:
-                if is_text_like:
-                    extracted = await asyncio.to_thread(
-                        extract_text_isolated,
-                        abs_extract_path,
-                        settings.MATERIAL_EXTRACT_MAX_CHARS,
-                        settings.MATERIAL_EXTRACT_TIMEOUT_SECONDS,
-                    )
-                else:
-                    async with _get_extract_semaphore():
-                        extraction = asyncio.create_task(
-                            asyncio.to_thread(
-                                extract_text_isolated,
-                                abs_extract_path,
-                                settings.MATERIAL_EXTRACT_MAX_CHARS,
-                                settings.MATERIAL_EXTRACT_TIMEOUT_SECONDS,
-                            )
-                        )
-                        try:
-                            extracted = await asyncio.shield(extraction)
-                        except asyncio.CancelledError:
-                            # Cancelling to_thread does not terminate its subprocess.
-                            # Keep the slot until the bounded extraction actually exits.
-                            await asyncio.gather(extraction, return_exceptions=True)
-                            raise
-            except TimeoutError:
-                logger.warning("资料文本提取超时，已终止解析进程: %s", file_path)
-                extracted = None
-            except RuntimeError as exc:
-                logger.warning("资料文本提取进程失败: %s", safe_exception_summary(exc))
-                extracted = None
-            if extracted:
-                content = extracted
-                content_status = "extracted"
-            else:
-                content_status = "failed"
         elif not file_path:
             content = content or ""
             content_status = "extracted"
-        elif content:
+        elif content and content.strip():
             content_status = "extracted"
+        # A file without inline content is parsed by the background queue.
 
         if content and content.strip() and not content_hash:
             content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest()
@@ -177,6 +139,7 @@ class MaterialService:
             content_hash=content_hash,
             content=content,
             content_status=content_status,
+            parse_attempts=0,
         )
 
         self.db.add(material)
@@ -204,6 +167,22 @@ class MaterialService:
         await self.db.commit()
         await self.db.refresh(material)
         material_id = int(material.id)
+
+        if content_status == "pending":
+            from app.services.parse_queue_service import get_parse_queue
+
+            parse_queue = get_parse_queue()
+            if parse_queue.is_running:
+                queued = parse_queue.enqueue(int(user_id), material_id)
+                logger.info("资料 id=%s 已加入解析队列 queued=%s", material_id, queued)
+                return material
+            # No worker is active (unit-level direct calls): parse inline so the
+            # existing synchronous contract is preserved outside the app lifespan.
+            extracted_ok = await parse_queue.process_inline(
+                self.db, material, user_id=int(user_id)
+            )
+            await self.db.refresh(material)
+            logger.info("资料 id=%s 同步解析兼容路径: %s", material_id, extracted_ok)
 
         try:
             projection = await self._ingest_new_material(

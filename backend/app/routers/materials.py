@@ -1632,3 +1632,102 @@ async def generate_outline(
         raise HTTPException(status_code=404, detail=redact_sensitive_text(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"生成大纲失败: {format_ai_provider_error(e)}")
+
+
+# ---------------------------------------------------------------------------
+# Reader highlights (owner-scoped)
+# ---------------------------------------------------------------------------
+from sqlalchemy import select as _select  # noqa: E402
+
+from ..models.highlight import MaterialHighlight  # noqa: E402
+from ..schemas.highlight import (  # noqa: E402
+    HighlightCreate,
+    HighlightItem,
+    HighlightList,
+    HighlightUpdate,
+)
+from ..services import highlight_service  # noqa: E402
+
+
+@router.get("/{material_id}/highlights", response_model=HighlightList)
+async def list_material_highlights(
+    material_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List the current user's highlights for one owned material."""
+    user_id = int(current_user.id)
+    await get_owned_row(db, Material, material_id, user_id, not_found_detail="资料不存在")
+    rows = await highlight_service.list_highlights(
+        db, user_id=user_id, material_id=material_id
+    )
+    return HighlightList(items=[HighlightItem.model_validate(row) for row in rows])
+
+
+@router.post("/{material_id}/highlights", response_model=HighlightItem, status_code=201)
+async def create_material_highlight(
+    material_id: int,
+    body: HighlightCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Persist a highlight for an owned material; duplicate offsets are idempotent."""
+    user_id = int(current_user.id)
+    await get_owned_row(db, Material, material_id, user_id, not_found_detail="资料不存在")
+    if body.chapter_id is not None:
+        from ..models.material import Chapter
+
+        chapter_id = await db.scalar(
+            _select(Chapter.id).where(
+                Chapter.id == body.chapter_id,
+                Chapter.material_id == material_id,
+            )
+        )
+        if chapter_id is None:
+            raise HTTPException(status_code=404, detail="章节不存在")
+    row = await highlight_service.create_highlight(
+        db,
+        user_id=user_id,
+        material_id=material_id,
+        quote=body.quote,
+        start_offset=body.start_offset,
+        end_offset=body.end_offset,
+        color=body.color,
+        note=body.note,
+        chapter_id=body.chapter_id,
+    )
+    return HighlightItem.model_validate(row)
+
+
+@router.patch("/highlights/{highlight_id}", response_model=HighlightItem)
+async def update_material_highlight(
+    highlight_id: int,
+    body: HighlightUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update color/note on one of the current user's highlights."""
+    row = await highlight_service.update_highlight(
+        db,
+        user_id=int(current_user.id),
+        highlight_id=highlight_id,
+        fields=body.model_dump(exclude_unset=True),
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="高亮不存在")
+    return HighlightItem.model_validate(row)
+
+
+@router.delete("/highlights/{highlight_id}", status_code=204)
+async def delete_material_highlight(
+    highlight_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete one of the current user's highlights; foreign rows are hidden as 404."""
+    deleted = await highlight_service.delete_highlight(
+        db, user_id=int(current_user.id), highlight_id=highlight_id
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="高亮不存在")
+    return Response(status_code=204)

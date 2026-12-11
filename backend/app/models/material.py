@@ -32,6 +32,11 @@ class Material(Base):
         nullable=True,
         comment="解析体检报告(JSON): 坏字率/图像页/字体嵌入状态与建议动作",
     )
+    parse_error = Column(Text, nullable=True, comment="解析失败原因(截断)")
+    parse_attempts = Column(
+        Integer, nullable=False, default=0, server_default="0", comment="解析尝试次数"
+    )
+    parse_started_at = Column(DateTime, nullable=True, comment="本次解析开始时间")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
 

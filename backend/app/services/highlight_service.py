@@ -1,0 +1,119 @@
+"""Persistence operations for owner-scoped material highlights."""
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.highlight import MaterialHighlight
+
+MAX_QUOTE_LENGTH = 2000
+
+
+def _offset(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
+def _quote(value: str) -> str:
+    return (value or "").strip()[:MAX_QUOTE_LENGTH]
+
+
+async def list_highlights(
+    db: AsyncSession, *, user_id: int, material_id: int
+) -> list[MaterialHighlight]:
+    result = await db.execute(
+        select(MaterialHighlight)
+        .where(
+            MaterialHighlight.user_id == user_id,
+            MaterialHighlight.material_id == material_id,
+        )
+        .order_by(MaterialHighlight.start_offset.asc(), MaterialHighlight.id.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def create_highlight(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    material_id: int,
+    quote: str,
+    start_offset: int = -1,
+    end_offset: int = -1,
+    color: str = "amber",
+    note: Optional[str] = None,
+    chapter_id: Optional[int] = None,
+) -> MaterialHighlight:
+    row = MaterialHighlight(
+        user_id=int(user_id),
+        material_id=int(material_id),
+        chapter_id=chapter_id,
+        quote=_quote(quote),
+        start_offset=_offset(start_offset),
+        end_offset=_offset(end_offset),
+        color=(color or "amber")[:16],
+        note=note,
+    )
+    try:
+        async with db.begin_nested():
+            db.add(row)
+            await db.flush()
+    except IntegrityError:
+        existing = await db.scalar(
+            select(MaterialHighlight).where(
+                MaterialHighlight.user_id == int(user_id),
+                MaterialHighlight.material_id == int(material_id),
+                MaterialHighlight.start_offset == row.start_offset,
+                MaterialHighlight.end_offset == row.end_offset,
+            )
+        )
+        if existing is None:
+            raise
+        return existing
+    await db.refresh(row)
+    return row
+
+
+async def update_highlight(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    highlight_id: int,
+    fields: dict[str, Any],
+) -> Optional[MaterialHighlight]:
+    row = await db.scalar(
+        select(MaterialHighlight).where(
+            MaterialHighlight.id == int(highlight_id),
+            MaterialHighlight.user_id == int(user_id),
+        )
+    )
+    if row is None:
+        return None
+    if "color" in fields and fields["color"] is not None:
+        row.color = str(fields["color"])[:16]
+    if "note" in fields:
+        row.note = fields["note"]
+    await db.flush()
+    await db.refresh(row)
+    return row
+
+
+async def delete_highlight(
+    db: AsyncSession, *, user_id: int, highlight_id: int
+) -> bool:
+    row = await db.scalar(
+        select(MaterialHighlight).where(
+            MaterialHighlight.id == int(highlight_id),
+            MaterialHighlight.user_id == int(user_id),
+        )
+    )
+    if row is None:
+        return False
+    await db.delete(row)
+    await db.flush()
+    return True
