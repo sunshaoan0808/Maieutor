@@ -7,6 +7,15 @@ import type { MaterialItem } from '../../services/materialApi'
 import { useShell } from '../../app/shell/shellStore'
 
 const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>() }))
+const highlightApi = vi.hoisted(() => ({
+  listHighlights: vi.fn(),
+  createHighlight: vi.fn(),
+  updateHighlight: vi.fn(),
+  deleteHighlight: vi.fn(),
+}))
+const contentSearchApi = vi.hoisted(() => ({ searchMaterialContent: vi.fn() }))
+vi.mock('../../services/highlightApi', () => highlightApi)
+vi.mock('../../services/materialSearchApi', () => contentSearchApi)
 vi.mock('./useMaterials', () => ({
   useMaterialDetail: (id: number) => ({
     detail: { data: data.materials.get(id), isLoading: false, isError: false },
@@ -59,13 +68,20 @@ async function show(
   ))
 }
 function click(text: string) {
-  const button = [...host.querySelectorAll('button')].find(el => el.textContent?.trim() === text)
+  const button = [...host.querySelectorAll('button')].find(
+    el => el.textContent?.trim() === text || el.getAttribute('aria-label') === text,
+  )
   expect(button).toBeTruthy()
   button!.click()
 }
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   data.materials.clear()
+  highlightApi.listHighlights.mockReset().mockResolvedValue({ items: [] })
+  highlightApi.createHighlight.mockReset()
+  highlightApi.updateHighlight.mockReset()
+  highlightApi.deleteHighlight.mockReset().mockResolvedValue(undefined)
+  contentSearchApi.searchMaterialContent.mockReset()
   scrolled = vi.fn()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
@@ -325,4 +341,126 @@ it('shows a quiet saved pill in edit mode until the draft becomes dirty and regi
   expect(useShell.getState().rightRailCount).toBe(0)
   expect(host.textContent).toContain('已保存')
   expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '保存')).toBe(false)
+})
+
+it('loads persisted highlights and cancels one when its mark is clicked', async () => {
+  const text = '可读的提取正文'
+  highlightApi.listHighlights.mockResolvedValue({
+    items: [{
+      id: 7,
+      quote: text,
+      start_offset: 0,
+      end_offset: text.length,
+      color: 'amber',
+      note: null,
+      chapter_id: null,
+      created_at: '2026-11-01T00:00:00Z',
+    }],
+  })
+  await show(material(20, 'pdf', text))
+  await act(async () => { await Promise.resolve() })
+
+  expect(highlightApi.listHighlights).toHaveBeenCalledWith(20)
+  const mark = host.querySelector('mark[data-material-highlight-mark]')
+  expect(mark?.textContent).toBe(text)
+
+  await act(async () => {
+    ;(mark as HTMLElement).click()
+    await Promise.resolve()
+  })
+
+  expect(highlightApi.deleteHighlight).toHaveBeenCalledWith(7)
+  expect(host.querySelector('mark[data-material-highlight-mark]')).toBeNull()
+})
+
+it('creates an amber highlight from a reading selection', async () => {
+  const text = '可读的提取正文用于划词高亮测试'
+  highlightApi.createHighlight.mockResolvedValue({
+    id: 9,
+    quote: '划词高亮',
+    start_offset: 9,
+    end_offset: 13,
+    color: 'amber',
+    note: null,
+    chapter_id: null,
+    created_at: '2026-11-01T00:00:00Z',
+  })
+  await show(material(21, 'pdf', text))
+
+  const body = host.querySelector('[data-material-prose-body="true"]') as HTMLElement
+  const textNode = body.firstChild as Text
+  const range = document.createRange()
+  range.setStart(textNode, 9)
+  range.setEnd(textNode, 13)
+  const rect = {
+    top: 100, left: 100, width: 40, height: 16,
+    bottom: 116, right: 140, x: 100, y: 100, toJSON: () => ({}),
+  } as DOMRect
+  Object.defineProperty(range, 'getBoundingClientRect', { value: () => rect })
+  Object.defineProperty(range, 'getClientRects', { value: () => [rect] })
+  const selection = window.getSelection()!
+  selection.removeAllRanges()
+  selection.addRange(range)
+
+  await act(async () => {
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    await Promise.resolve()
+  })
+
+  const button = [...document.querySelectorAll('button')]
+    .find(el => el.textContent?.trim() === '高亮') as HTMLButtonElement | undefined
+  expect(button).toBeTruthy()
+
+  await act(async () => {
+    button!.click()
+    await Promise.resolve()
+  })
+
+  expect(highlightApi.createHighlight).toHaveBeenCalledTimes(1)
+  const [materialId, payload] = highlightApi.createHighlight.mock.calls[0]
+  expect(materialId).toBe(21)
+  expect(payload).toMatchObject({
+    quote: '划词高亮',
+    start_offset: 9,
+    end_offset: 13,
+    color: 'amber',
+  })
+  expect(host.querySelector('mark[data-material-highlight-mark]')?.textContent).toBe('划词高亮')
+})
+
+it('opens the正文 search, lists hits and jumps to the matching text with a temporary highlight', async () => {
+  contentSearchApi.searchMaterialContent.mockResolvedValue({
+    query: '正文',
+    total: 1,
+    items: [{ index: 0, offset: 2, snippet: '示例<em>正文</em>内容', page_no: null }],
+    truncated: false,
+  })
+  await show(material(30, 'txt', '示例正文内容'))
+
+  await act(async () => click('搜正文'))
+
+  const input = host.querySelector('input[aria-label="搜索正文关键词"]') as HTMLInputElement | null
+  expect(input).toBeTruthy()
+  await act(async () => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setValue.call(input, '正文')
+    input!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  await act(async () => {
+    const form = host.querySelector('form') as HTMLFormElement
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await Promise.resolve()
+  })
+
+  expect(contentSearchApi.searchMaterialContent).toHaveBeenCalledWith(30, '正文', { limit: 20, offset: 0 })
+  const hit = host.querySelector('[data-material-search-result]') as HTMLButtonElement | null
+  expect(hit).toBeTruthy()
+
+  await act(async () => {
+    hit!.click()
+  })
+
+  expect(host.querySelector('mark[data-material-search-hit]')?.textContent).toBe('正文')
+  expect(scrolled).toHaveBeenCalled()
 })

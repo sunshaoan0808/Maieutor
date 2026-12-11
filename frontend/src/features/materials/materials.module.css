@@ -1123,6 +1123,55 @@
 .text :where(h1, h2, h3, h4) {
   scroll-margin-top: 1.5rem;
 }
+/* PDF 正文按结构块渲染：标题分级、正文成段、页码做分隔、插图单独成块。 */
+.pdfHeading {
+  scroll-margin-top: 1.5rem;
+  margin: 1.6em 0 0.5em;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.pdfHeading[data-level='0'] {
+  margin-top: 2em;
+  font-size: 1.28em;
+}
+.pdfHeading[data-level='1'] {
+  font-size: 1.12em;
+}
+.pdfHeading[data-level='2'] {
+  font-size: 1em;
+  color: var(--mx-text-2);
+}
+.pdfPara {
+  margin: 0 0 0.9em;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-read);
+  line-height: var(--mx-leading-read);
+  text-indent: 2em;
+  overflow-wrap: anywhere;
+}
+.pdfPageMark {
+  margin: 1.4rem 0 0.6rem;
+  padding-top: 0.4rem;
+  border-top: 1px dashed var(--mx-border);
+  color: var(--mx-text-3);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.pdfFigure {
+  margin: 1rem 0 1.2rem;
+  text-align: center;
+}
+.pdfFigure img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: var(--mx-surface-2);
+}
 .plain {
   margin: 0;
   color: var(--mx-text);

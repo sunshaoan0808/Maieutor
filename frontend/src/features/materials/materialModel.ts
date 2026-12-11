@@ -2,6 +2,7 @@ import type { MaterialItem } from '../../services/materialApi'
 import { formatNumber } from '../../lib/dates'
 import { getLocale } from '../../i18n'
 import type { RetrievalProjectionStatus } from '../../services/aiSettingsApi'
+import { parsePdfBlocks } from './pdfBlocks'
 
 /*
  * View model for the materials library: file kinds, retrieval readiness,
@@ -256,26 +257,41 @@ export interface OutlineEntry {
    * DOM heading element.
    */
   headingIndex: number | null
+  /** Stable id for plain-text numbered headings (PDF); Markdown headings keep using headingIndex. */
+  id?: string
 }
 
-/** Markdown-style headings (and "第X章" lines) as a reading outline. */
+function pdfLineOf(content: string, offset: number, state: { line: number; pos: number }): number {
+  while (state.pos < offset) {
+    if (content.charCodeAt(state.pos) === 10) state.line += 1
+    state.pos += 1
+  }
+  return state.line
+}
+
+/** Markdown-style headings, "第X章" lines, and plain-text numbered PDF headings as a reading outline. */
 export function outlineOf(content: string | null | undefined, max = 60): OutlineEntry[] {
-  if (!content) return []
-  const out: OutlineEntry[] = []
+  if (!content || max <= 0) return []
+  type Draft = Omit<OutlineEntry, 'id'> & { fromPdf?: boolean }
+  const out: Draft[] = []
+  const fenced = new Set<number>()
   let inFence = false
   let headingCount = 0
   let lineIndex = 0
   let pos = 0
 
-  while (pos <= content.length && out.length < max) {
+  while (pos <= content.length) {
     const nl = content.indexOf('\n', pos)
     const end = nl === -1 ? content.length : nl
     const raw = end > pos && content[end - 1] === '\r' ? content.slice(pos, end - 1) : content.slice(pos, end)
     const lineStart = pos
 
     if (/^\s*```/.test(raw)) {
+      fenced.add(lineStart)
       inFence = !inFence
-    } else if (!inFence) {
+    } else if (inFence) {
+      fenced.add(lineStart)
+    } else {
       const md = /^ {0,3}(#{1,4})\s+(.+?)\s*#*\s*$/.exec(raw)
       if (md) {
         const cleanHeading = md[2].replace(/\s+\{[#.][^}\r\n]+\}\s*$/, '').trim()
@@ -307,7 +323,43 @@ export function outlineOf(content: string | null | undefined, max = 60): Outline
     pos = nl + 1
     lineIndex += 1
   }
-  return out
+
+  const seenLines = new Set(out.map(entry => entry.offset))
+  const lineState = { line: 0, pos: 0 }
+  const pdfHeads = parsePdfBlocks(content).filter(block => block.kind === 'heading')
+  // PDF 书眉（版面页边重复的「1.2 表面组装技术（1）」）和插图题注不是正文结构，别进目录。
+  const runningHeaderBase = new Set<string>()
+  const headerCount = new Map<string, number>()
+  for (const block of pdfHeads) {
+    const m = /^(.*?)\s*[（(]\s*\d{1,3}\s*[)）]\s*$/.exec(block.text)
+    if (!m) continue
+    const base = m[1].trim()
+    headerCount.set(base, (headerCount.get(base) ?? 0) + 1)
+  }
+  for (const [base, count] of headerCount) if (count >= 2) runningHeaderBase.add(base)
+  for (const block of pdfHeads) {
+    if (/^图\s*\d{1,3}\s*[-–—]\s*\d{1,3}/.test(block.text)) continue
+    const headerBase = /^(.*?)\s*[（(]\s*\d{1,3}\s*[)）]\s*$/.exec(block.text)?.[1]?.trim()
+    if (headerBase && runningHeaderBase.has(headerBase)) continue
+    const line = pdfLineOf(content, block.offset, lineState)
+    const lineStart = content.lastIndexOf('\n', block.offset - 1) + 1
+    if (seenLines.has(lineStart) || fenced.has(lineStart)) continue
+    seenLines.add(lineStart)
+    out.push({
+      level: block.level,
+      text: block.text,
+      line,
+      offset: block.offset,
+      headingIndex: null,
+      fromPdf: true,
+    })
+  }
+
+  out.sort((a, b) => a.offset - b.offset || a.line - b.line)
+  return out.slice(0, max).map((draft, index) => {
+    const { fromPdf, ...entry } = draft
+    return fromPdf ? { ...entry, id: headingId(entry.text, index) } : entry
+  })
 }
 
 /** Stable id for a heading so the outline can scroll to it. */

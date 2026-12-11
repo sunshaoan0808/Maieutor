@@ -8,8 +8,9 @@ import { createSideThread } from '../../services/sideThreadsApi'
 import { createNote } from '../../services/noteApi'
 import { uploadImage } from '../../services/imageApi'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
-import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
+import { SelectionPopover, type SelectionPopoverAction, type SelectionTarget } from '../coach/SelectionPopover'
 import { reflowPdfText } from './pdfText'
+import { parsePdfBlocks, pdfRunningHeaderBases, runningHeaderBase } from './pdfBlocks'
 import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -22,13 +23,16 @@ import {
   FileText,
   FolderKanban,
   GraduationCap,
+  Highlighter,
   Info,
+  MessageCircleQuestion,
   MessageSquareText,
   MoreHorizontal,
   NotebookPen,
   Pencil,
   RefreshCw,
   Save,
+  Search,
   Trash2,
   Undo2,
 } from 'lucide-react'
@@ -53,9 +57,18 @@ import {
 import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
+import { HighlightLayer } from './HighlightLayer'
 import { materialAssetUrl, materialFileUrl, type MaterialChapter, type MaterialItem } from '../../services/materialApi'
+import type { MaterialSearchHit } from '../../services/materialSearchApi'
+import { MaterialSearchPanel } from './MaterialSearchPanel'
 import type { ChatProject } from '../../services/conversationApi'
 import { getApiErrorMessage } from '../../services/apiClient'
+import {
+  createHighlight,
+  deleteHighlight,
+  listHighlights,
+  type MaterialHighlight,
+} from '../../services/highlightApi'
 import type { ChapterProgressSnapshot, LearningAnalysisResponse } from '../../services/learningApi'
 import { ConceptDotsMini, useSinceLastVisit } from '../../ui/ConceptProgress'
 import { useAuthStore } from '../../stores/authStore'
@@ -122,6 +135,95 @@ function closestMaterialProseBody(node: Node | null, root: HTMLElement): HTMLEle
   const el = node instanceof HTMLElement ? node : node?.parentElement ?? null
   const found = el?.closest<HTMLElement>('[data-material-prose-body="true"]') ?? null
   return found && root.contains(found) ? found : null
+}
+
+const SEARCH_HIT_ATTRIBUTE = 'data-material-search-hit'
+/** 插图题注（图 1-2 …）不是章节标题，进正文但不进目录。 */
+const FIGURE_CAPTION_LINE = /^图\s*\d{1,3}\s*[-–—]\s*\d{1,3}/
+
+function searchRangeFor(root: HTMLElement, offset: number, query: string): Range | null {
+  const term = query.trim()
+  if (!term) return null
+  const body = root.querySelector<HTMLElement>('[data-material-prose-body="true"]') ?? root
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  const segments: Array<{ node: Text; start: number; end: number }> = []
+  let total = 0
+  let current = walker.nextNode()
+  while (current) {
+    const node = current as Text
+    const value = node.nodeValue ?? ''
+    if (value) {
+      segments.push({ node, start: total, end: total + value.length })
+      total += value.length
+    }
+    current = walker.nextNode()
+  }
+  if (!segments.length) return null
+
+  if (Number.isSafeInteger(offset) && offset >= 0) {
+    const segment = segments.find(item => offset >= item.start && offset < item.end)
+    if (segment) {
+      const local = offset - segment.start
+      const candidate = (segment.node.nodeValue ?? '').slice(local, local + term.length)
+      if (candidate.toLocaleLowerCase() === term.toLocaleLowerCase()) {
+        const range = document.createRange()
+        range.setStart(segment.node, local)
+        range.setEnd(segment.node, local + term.length)
+        return range
+      }
+    }
+  }
+
+  // Offsets come from the canonical text; extraction/stripping can move the
+  // rendered text (PDF blocks drop running headers, page marks shrink). Pick the
+  // occurrence closest to the requested offset instead of the first one so hit #N
+  // does not jump to hit #1.
+  const matches: Array<{ node: Text; index: number; position: number }> = []
+  for (const segment of segments) {
+    const value = segment.node.nodeValue ?? ''
+    const haystack = value.toLocaleLowerCase()
+    const needle = term.toLocaleLowerCase()
+    let cursor = 0
+    while (cursor <= haystack.length) {
+      const at = haystack.indexOf(needle, cursor)
+      if (at < 0) break
+      matches.push({ node: segment.node, index: at, position: segment.start + at })
+      cursor = at + Math.max(1, needle.length)
+    }
+  }
+  if (!matches.length) return null
+  const anchor = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0
+  const best = matches.reduce((acc, item) =>
+    Math.abs(item.position - anchor) < Math.abs(acc.position - anchor) ? item : acc,
+  )
+  const range = document.createRange()
+  range.setStart(best.node, best.index)
+  range.setEnd(best.node, best.index + term.length)
+  return range
+}
+
+function highlightSearchHit(root: HTMLElement, offset: number, query: string): (() => void) | null {
+  const range = searchRangeFor(root, offset, query)
+  if (!range || range.collapsed) return null
+  const mark = document.createElement('mark')
+  mark.setAttribute(SEARCH_HIT_ATTRIBUTE, 'true')
+  mark.style.background = 'var(--mx-warning-soft, rgba(224, 175, 76, 0.35))'
+  mark.style.color = 'var(--mx-text, inherit)'
+  mark.style.borderRadius = '3px'
+  mark.style.padding = '0 0.04em'
+  try {
+    range.surroundContents(mark)
+  } catch {
+    return null
+  }
+  mark.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  return () => {
+    const parent = mark.parentNode
+    if (!parent) return
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark)
+    parent.removeChild(mark)
+    parent.normalize()
+  }
 }
 
 function useMaterialTextSelection(
@@ -267,6 +369,11 @@ export const MaterialReader = memo(function MaterialReader({
   const jumpNonceRef = useRef(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const articleRef = useRef<HTMLElement | null>(null)
+  const [highlights, setHighlights] = useState<MaterialHighlight[]>([])
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [pendingSearch, setPendingSearch] = useState<{ hit: MaterialSearchHit; query: string; nonce: number } | null>(null)
+  const searchNonceRef = useRef(0)
+  const searchEffectRef = useRef<{ cleanup: () => void; timer: number } | null>(null)
 
   const quiz = () => {
     const available = chapters.data ?? []
@@ -312,16 +419,28 @@ export const MaterialReader = memo(function MaterialReader({
   // indexing progress and completion reflect immediately instead of waiting on
   // the 5-minute detail cache.
   const latestProjection = material.retrieval_projection ?? detail.data?.retrieval_projection
+  const parseStatus = detail.data?.content_status ?? material.content_status ?? ''
+  const parsing = parseStatus === 'pending' || parseStatus === 'extracting'
+  const refetchDetail = detail.refetch
+  useEffect(() => {
+    if (!parsing) return
+    const timer = window.setInterval(() => { void refetchDetail() }, 3000)
+    return () => window.clearInterval(timer)
+  }, [parsing, refetchDetail])
   const ready = readinessOf(
     {
       title: material.title,
       file_type: detail.data?.file_type ?? material.file_type,
-      content_status: detail.data?.content_status ?? material.content_status,
+      content_status: parseStatus,
       retrieval_projection: latestProjection,
     },
     semanticAvailable,
   )
   const outline = useMemo(() => (isMarkdown ? outlineOf(content) : []), [content, isMarkdown])
+  const pdfHeadingIds = useMemo(
+    () => (kind === 'pdf' ? outline.map(entry => entry.id).filter((id): id is string => Boolean(id)) : []),
+    [kind, outline],
+  )
   useRightRailObstruction(!editing && outline.length >= 2)
   const showReadinessStrip =
     ready.key === 'indexing'
@@ -350,6 +469,55 @@ export const MaterialReader = memo(function MaterialReader({
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
   const myProjects = (material.project_ids ?? []).map(id => projectById.get(id)).filter((p): p is ChatProject => Boolean(p))
 
+  const clearSearchEffect = useCallback(() => {
+    const active = searchEffectRef.current
+    if (!active) return
+    window.clearTimeout(active.timer)
+    active.cleanup()
+    searchEffectRef.current = null
+  }, [])
+
+  const applySearchHighlight = useCallback((hit: MaterialSearchHit, query: string) => {
+    const root = articleRef.current
+    if (!root) return
+    clearSearchEffect()
+    const cleanup = highlightSearchHit(root, hit.offset, query)
+    if (!cleanup) return
+    const timer = window.setTimeout(() => {
+      cleanup()
+      if (searchEffectRef.current?.cleanup === cleanup) searchEffectRef.current = null
+    }, 2000)
+    searchEffectRef.current = { cleanup, timer }
+  }, [clearSearchEffect])
+
+  const handleSearchJump = useCallback((hit: MaterialSearchHit, query: string) => {
+    const target = Number.isSafeInteger(hit.offset) && hit.offset >= 0 ? hit.offset : 0
+    if (content.length > limit && target >= limit - 180) {
+      setLimit(Math.min(content.length, target + RENDER_CHUNK))
+      setPendingSearch({ hit, query, nonce: ++searchNonceRef.current })
+      return
+    }
+    applySearchHighlight(hit, query)
+  }, [applySearchHighlight, content.length, limit])
+
+  useEffect(() => () => clearSearchEffect(), [clearSearchEffect, material.id])
+
+  useEffect(() => {
+    setSearchOpen(false)
+    setPendingSearch(null)
+  }, [material.id])
+
+  useEffect(() => {
+    if (!pendingSearch) return
+    const target = pendingSearch.hit.offset
+    if (content.length > limit && target >= limit - 180) return
+    const frame = requestAnimationFrame(() => {
+      applySearchHighlight(pendingSearch.hit, pendingSearch.query)
+      setPendingSearch(current => (current?.nonce === pendingSearch.nonce ? null : current))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pendingSearch, limit, content.length, applySearchHighlight])
+
   useEffect(() => {
     setLimit(RENDER_CHUNK)
     setPendingJump(null)
@@ -364,6 +532,21 @@ export const MaterialReader = memo(function MaterialReader({
     lastSyncedTitleRef.current = leafTitle
     scrollRef.current?.scrollTo?.({ top: 0 })
     // Reset local reader/editor state only when switching materials.
+  }, [material.id])
+
+  useEffect(() => {
+    let active = true
+    setHighlights([])
+    listHighlights(material.id)
+      .then(response => {
+        if (active) setHighlights(response.items ?? [])
+      })
+      .catch(() => {
+        if (active) setHighlights([])
+      })
+    return () => {
+      active = false
+    }
   }, [material.id])
 
   useEffect(() => {
@@ -576,6 +759,81 @@ export const MaterialReader = memo(function MaterialReader({
     }
   }
 
+  const handleSelectionHighlight = async (excerpt: string) => {
+    const quote = excerpt.slice(0, 2000)
+    const rawIndex = raw.indexOf(quote)
+    const contentIndex = rawIndex >= 0 ? rawIndex : content.indexOf(quote)
+    try {
+      const created = await createHighlight(material.id, {
+        quote,
+        start_offset: contentIndex >= 0 ? contentIndex : -1,
+        end_offset: contentIndex >= 0 ? contentIndex + quote.length : -1,
+        color: 'amber',
+      })
+      setHighlights(current => (
+        current.some(item => item.id === created.id) ? current : [...current, created]
+      ))
+      toast.success('已高亮')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '高亮保存失败，请稍后重试'))
+    }
+  }
+
+  const handleRemoveHighlight = async (highlightId: number) => {
+    setHighlights(current => current.filter(item => item.id !== highlightId))
+    try {
+      await deleteHighlight(highlightId)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '取消高亮失败，请稍后重试'))
+      try {
+        const response = await listHighlights(material.id)
+        setHighlights(response.items ?? [])
+      } catch {
+        // Keep the optimistic removal; the next open will reload from the server.
+      }
+    }
+  }
+
+  const selectionActions: SelectionPopoverAction[] = [
+    {
+      key: 'highlight',
+      label: tr('高亮'),
+      tone: 'evidence',
+      icon: <Highlighter aria-hidden="true" />,
+      onSelect: target => void handleSelectionHighlight(target.text),
+    },
+    {
+      key: 'askCoach',
+      label: tr('问教练'),
+      tone: 'ink',
+      icon: <MessageSquareText aria-hidden="true" />,
+      onSelect: target => ask(`请结合原资料帮我解释这段内容：\n\n> ${target.text}`, true),
+    },
+    {
+      key: 'sideAsk',
+      label: tr('问教练球'),
+      tone: 'live',
+      icon: <MessageCircleQuestion aria-hidden="true" />,
+      onSelect: target => void handleSelectionSideAsk(target.term, target.text),
+    },
+    ...(onSearchContent
+      ? [{
+          key: 'search',
+          label: tr('搜资料'),
+          tone: 'ink' as const,
+          icon: <Search aria-hidden="true" />,
+          onSelect: (target: SelectionTarget) => onSearchContent(target.text.slice(0, 80)),
+        }]
+      : []),
+    {
+      key: 'note',
+      label: tr('添加到笔记'),
+      tone: 'evidence',
+      icon: <NotebookPen aria-hidden="true" />,
+      onSelect: target => void handleSelectionAddNote(target.text),
+    },
+  ]
+
   const discussPlan = () => {
     const en = getLocale() === 'en-US'
     const ask = en
@@ -702,6 +960,16 @@ export const MaterialReader = memo(function MaterialReader({
             ]}
           />
         )}
+        {!editing && (
+          <IconButton
+            label="搜正文"
+            aria-expanded={searchOpen}
+            aria-controls="material-search-panel"
+            onClick={() => setSearchOpen(open => !open)}
+          >
+            <Search />
+          </IconButton>
+        )}
         <Menu
           items={menu}
           trigger={
@@ -711,6 +979,14 @@ export const MaterialReader = memo(function MaterialReader({
           }
         />
       </div>
+
+      {searchOpen && !editing && (
+        <MaterialSearchPanel
+          materialId={material.id}
+          onClose={() => setSearchOpen(false)}
+          onJump={handleSearchJump}
+        />
+      )}
 
       <div className={s.readerScroll} ref={scrollRef}>
         {validLinkedTask && <StudyBar key={linkedTaskId} taskId={linkedTaskId}
@@ -937,12 +1213,16 @@ export const MaterialReader = memo(function MaterialReader({
                 <Empty
                   align="start"
                   icon={<FileText />}
-                  title="这份资料没有可显示的文字"
-                  body={material.content_status === 'failed' ? '上传时没能从文件里读出文字，可能是扫描件或图片。' : '文件里没有找到正文。'}
+                  title={parsing ? '正文还在解析' : '这份资料没有可显示的文字'}
+                  body={parsing
+                    ? '正在后台读取文件正文，读完会自动出现在这里；也可以直接切到原页先看。'
+                    : parseStatus === 'failed'
+                      ? '上传时没能从文件里读出文字，可能是扫描件或图片。'
+                      : '文件里没有找到正文。'}
                 />
               )
             ) : (
-              <MaterialText materialId={material.id} content={shown} markdown={isMarkdown} outlineCount={outline.length} />
+              <MaterialText materialId={material.id} content={shown} markdown={isMarkdown} outlineCount={outline.length} pdf={kind === 'pdf'} pdfHeadingIds={pdfHeadingIds} />
             )}
 
             {!editing && !(kind === 'pdf' && pdfViewMode === 'pdf') && content.length > limit && (
@@ -954,6 +1234,14 @@ export const MaterialReader = memo(function MaterialReader({
                   继续显示
                 </Button>
               </div>
+            )}
+
+            {!editing && (
+              <HighlightLayer
+                containerRef={articleRef}
+                highlights={highlights}
+                onRemove={highlightId => void handleRemoveHighlight(highlightId)}
+              />
             )}
           </article>
 
@@ -1001,10 +1289,7 @@ export const MaterialReader = memo(function MaterialReader({
 
       <SelectionPopover
         target={selectionTarget}
-        onAskCoach={(_term, excerpt) => ask(`请结合原资料帮我解释这段内容：\n\n> ${excerpt}`, true)}
-        onSideAsk={(term, excerpt) => void handleSelectionSideAsk(term, excerpt)}
-        onSearch={onSearchContent ? text => onSearchContent(text.slice(0, 80)) : undefined}
-        onAddToNote={excerpt => void handleSelectionAddNote(excerpt)}
+        actions={selectionActions}
         onDismiss={dismissSelection}
       />
 
@@ -1044,24 +1329,79 @@ function MaterialText({
   content,
   markdown,
   outlineCount,
+  pdf = false,
+  pdfHeadingIds,
 }: {
   materialId: number
   content: string
   markdown: boolean
   outlineCount: number
+  pdf?: boolean
+  pdfHeadingIds?: string[]
 }) {
   const ref = useRef<HTMLDivElement | null>(null)
 
   // Give rendered headings the same ids the outline computes.
   useEffect(() => {
     if (!markdown || outlineCount < 2 || !ref.current) return
+    // PDF block headings already carry ids from outlineOf; only Markdown needs mapping.
+    if (pdf) return
     const hs = ref.current.querySelectorAll<HTMLElement>('h1, h2, h3, h4')
     hs.forEach((h, i) => {
+      if (h.id) return
       h.id = headingId(h.textContent ?? '', i)
     })
-  }, [content, markdown, outlineCount])
+  }, [content, markdown, outlineCount, pdf])
+
+  const pdfBlocks = useMemo(() => {
+    if (!pdf || !markdown) return []
+    const blocks = parsePdfBlocks(content)
+    const headers = pdfRunningHeaderBases(blocks)
+    return headers.size === 0
+      ? blocks
+      : blocks.filter(block => {
+          if (block.kind !== 'heading') return true
+          const base = runningHeaderBase(block.text)
+          return !base || !headers.has(base)
+        })
+  }, [pdf, markdown, content])
 
   if (!markdown) return <p className={s.plain} data-material-prose-body="true">{content}</p>
+  if (pdf) {
+    let headingSeq = 0
+    return (
+      <div ref={ref} className={s.text} data-material-prose-body="true" data-pdf-blocks="true">
+        {pdfBlocks.map((block, index) => {
+          if (block.kind === 'page') {
+            return <div key={index} className={s.pdfPageMark} aria-hidden="true">第 {block.pageNo ?? '?'} 页</div>
+          }
+          if (block.kind === 'heading') {
+            const level = Math.min(2, Math.max(0, block.level))
+            const Tag = (level === 0 ? 'h3' : level === 1 ? 'h4' : 'h5') as 'h3' | 'h4' | 'h5'
+            // 题注不是目录条目，别占 id 序号，否则目录跳转会错位。
+            const inOutline = !FIGURE_CAPTION_LINE.test(block.text)
+            const id = inOutline ? pdfHeadingIds?.[headingSeq] ?? headingId(block.text, headingSeq) : undefined
+            if (inOutline) headingSeq += 1
+            return (
+              <Tag key={index} id={id} className={s.pdfHeading} data-level={level}>
+                {block.text}
+              </Tag>
+            )
+          }
+          if (block.kind === 'figure') {
+            const src = /^!\[[^\]]*\]\(([^)\s]+)/.exec(block.text)?.[1]
+            if (!src) return null
+            return (
+              <figure key={index} className={s.pdfFigure}>
+                <img src={materialAssetUrl(materialId, src)} alt="" loading="lazy" />
+              </figure>
+            )
+          }
+          return <p key={index} className={s.pdfPara}>{block.text}</p>
+        })}
+      </div>
+    )
+  }
   return (
     <div ref={ref} className={s.text} data-material-prose-body="true">
       <Prose resolveImageSrc={src => materialAssetUrl(materialId, src)}>{content}</Prose>

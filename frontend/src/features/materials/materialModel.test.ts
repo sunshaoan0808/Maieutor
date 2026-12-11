@@ -218,3 +218,47 @@ describe('readinessOf + 解析质检', () => {
     expect(plain.detail).not.toContain('准确率')
   })
 })
+
+describe('outlineOf PDF plain-text headings', () => {
+  it('turns numbered PDF headings into outline entries with stable unique ids', () => {
+    const text = '[第 1 页]\n1．概述\n正文\n\n1）工艺特点\n正文\n\n（1）焊料\n正文'
+    const out = outlineOf(text)
+    const pdfEntries = out.filter(entry => entry.id)
+    expect(pdfEntries.map(entry => [entry.level, entry.text])).toEqual([
+      [0, '1．概述'],
+      [1, '1）工艺特点'],
+      [1, '（1）焊料'],
+    ])
+    expect(pdfEntries.every(entry => entry.headingIndex === null)).toBe(true)
+    const ids = pdfEntries.map(entry => entry.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(outlineOf(text).map(entry => entry.id)).toEqual(out.map(entry => entry.id))
+  })
+
+  it('keeps markdown headings unchanged and merges plain-text headings in order', () => {
+    const text = '# 顶层\n\n1．小节\n正文\n\n## 二级'
+    expect(outlineOf(text).map(entry => [entry.level, entry.text])).toEqual([
+      [1, '顶层'],
+      [0, '1．小节'],
+      [2, '二级'],
+    ])
+  })
+
+  it('does not duplicate a plain chapter line already detected as a text chapter', () => {
+    const text = '第一章 概览\n正文\n第二章 深入'
+    expect(outlineOf(text).map(entry => [entry.level, entry.text])).toEqual([
+      [2, '第一章 概览'],
+      [2, '第二章 深入'],
+    ])
+  })
+
+  it('truncates PDF headings with max while keeping their order', () => {
+    const text = Array.from({ length: 10 }, (_, i) => `${i + 1}．标题${i + 1}`).join('\n')
+    expect(outlineOf(text, 3).map(entry => entry.text)).toEqual([
+      '1．标题1',
+      '2．标题2',
+      '3．标题3',
+    ])
+    expect(outlineOf(text, 0)).toEqual([])
+  })
+})
