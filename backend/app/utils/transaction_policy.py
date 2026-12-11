@@ -34,6 +34,14 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns a short isolated persona-tool session; commits only the authenticated user's bounded quote-bank save before returning its receipt.",
     ),
+    "app.services.review_auto_tag_service._run_anki_auto_tag_task": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Background retag of one AnkiCard in its own session; commits only that card's classification columns and never the caller's domain changes.",
+    ),
+    "app.services.review_auto_tag_service._run_wrong_question_auto_tag_task": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Background retag of one WrongQuestion in its own session; commits only that question's classification columns and never the caller's domain changes.",
+    ),
     "app.services.coach_tools.execute_coach_read_tool": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns an optional isolated web-search cache transaction; commits reusable search results without committing any caller-owned domain changes.",

@@ -20,7 +20,7 @@ class AnkiCard(Base):
     ai_classified_at = Column(DateTime, nullable=True, comment="最近一次 AI 自动归类时间")
     note = Column(Text, nullable=True, comment="备注")
     chapter_id = Column(Integer, nullable=True, index=True, comment="关联章节（可空，用于章节主题聚类）")
-    concept_id = Column(Integer, ForeignKey("concepts.id"), nullable=True, index=True, comment="关联概念（AI 归类回填）")
+    concept_id = Column(Integer, nullable=True, index=True, comment="关联概念 ID（AI 归类回填；无 FK，避免 SQLite 表重建）")
     source_conversation_id = Column(Integer, nullable=True, index=True, comment="来源对话 ID（溯源用）")
     evidence_message_ids = Column(JSON, nullable=True, comment="来源对话消息 ID 列表（溯源高亮用）")
     retracted_at = Column(DateTime, nullable=True, index=True, comment="被标为误判并移出复习队列的时间")
