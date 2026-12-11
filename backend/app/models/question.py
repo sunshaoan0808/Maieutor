@@ -57,7 +57,14 @@ class WrongQuestion(Base):
     next_review_at = Column(DateTime, index=True, comment="下次复习时间")
     review_count = Column(Integer, default=0, comment="复习次数")
     knowledge_point = Column(String(100), comment="知识点标签（legacy 字符串，保留一个版本周期）")
+    error_type = Column(String(40), nullable=True, index=True, comment="错因类型（概念混淆/边界遗漏/推导疏忽/迁移卡壳/记忆盲区等）")
+    tags = Column(String(255), nullable=True, comment="逗号分隔知识与错因标签")
+    tags_source = Column(String(16), nullable=False, server_default="auto", default="auto", index=True, comment="归类打标来源: auto | manual")
+    ai_classified_at = Column(DateTime, nullable=True, comment="最近一次 AI 自动归类时间")
     concept_id = Column(Integer, ForeignKey("concepts.id"), nullable=True, index=True, comment="关联概念（决策 D1 回填）")
+    source_conversation_id = Column(Integer, nullable=True, index=True, comment="来源对话 ID（溯源用）")
+    evidence_message_ids = Column(JSON, nullable=True, comment="来源对话消息 ID 列表（溯源高亮用）")
+    retracted_at = Column(DateTime, nullable=True, index=True, comment="被标为误判并移出错题队列的时间")
     recall_difficulty = Column(
         String(20),
         comment="回忆难度标签: easy(很快做出来) / hard(有点卡但能做出来) / forgot(完全想不起来)"

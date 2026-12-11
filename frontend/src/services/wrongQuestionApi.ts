@@ -16,11 +16,19 @@ export interface WrongQuestionItem {
   mastery_status: 'not_mastered' | 'partial' | 'mastered'
   review_count: number
   knowledge_point?: string | null
+  error_type?: string | null
+  tags?: string | null
+  tags_source?: 'auto' | 'manual' | string | null
+  ai_classified_at?: string | null
+  concept_id?: number | null
   recall_difficulty?: 'easy' | 'hard' | 'forgot' | null
   mastery_score?: number | null
   next_review_at?: string | null
   last_wrong_at?: string | null
   created_at?: string | null
+  source_conversation_id?: number | null
+  evidence_message_ids?: number[]
+  retracted_at?: string | null
 }
 
 export async function listWrongQuestions(params?: {
@@ -42,6 +50,8 @@ export async function createWrongQuestion(data: {
   explanation?: string
   difficulty?: number
   knowledge_point?: string
+  error_type?: string
+  tags?: string
 }): Promise<WrongQuestionItem | null> {
   try {
     return await apiFetch<WrongQuestionItem>('/api/wrong-questions', {
@@ -61,6 +71,9 @@ export async function updateWrongQuestion(
     next_review_at?: string
     increment_review_count?: boolean
     recall_difficulty?: 'easy' | 'hard' | 'forgot'
+    knowledge_point?: string
+    error_type?: string
+    tags?: string
   }
 ): Promise<WrongQuestionItem | null> {
   try {
@@ -93,5 +106,37 @@ export async function deleteWrongQuestion(id: number): Promise<boolean> {
     return true
   } catch {
     return false
+  }
+}
+
+export async function retractWrongQuestion(
+  id: number,
+  reason?: string,
+): Promise<{ ok: boolean; wrong_question: WrongQuestionItem }> {
+  return await apiFetch<{ ok: boolean; wrong_question: WrongQuestionItem }>(`/api/wrong-questions/${id}/retract`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(reason ? { reason } : {}),
+  })
+}
+
+export async function autoTagUnclassifiedWrongQuestions(
+  limit = 25,
+): Promise<{ processed: number; updated: number; items: WrongQuestionItem[] } | null> {
+  try {
+    return await apiFetch<{ processed: number; updated: number; items: WrongQuestionItem[] }>(
+      `/api/wrong-questions/auto-tag-unclassified?limit=${limit}`,
+      { method: 'POST' },
+    )
+  } catch {
+    return null
+  }
+}
+
+export async function autoTagWrongQuestion(id: number): Promise<WrongQuestionItem | null> {
+  try {
+    return await apiFetch<WrongQuestionItem>(`/api/wrong-questions/${id}/auto-tag`, { method: 'POST' })
+  } catch {
+    return null
   }
 }

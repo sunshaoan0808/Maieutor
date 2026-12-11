@@ -8,10 +8,23 @@ import { dayDiff, localDay } from '../../lib/dates'
  */
 
 export type StudyCard = Omit<AnkiCardItem, 'id'> & { id: number | string }
-export type LocalStudyCard = StudyCard & { id: string; syncStatus: LocalAnkiCard['_syncStatus']; pendingReview: boolean; syncError?: string | null }
+export type LocalStudyCard = StudyCard & {
+  id: string
+  serverId?: number | null
+  syncStatus: LocalAnkiCard['_syncStatus']
+  pendingReview: boolean
+  syncError?: string | null
+}
 
 export function localStudyCard(card: LocalAnkiCard, pendingReviews: Set<string>): LocalStudyCard {
-  return { ...card, id: card._localId, syncStatus: card._syncStatus, pendingReview: pendingReviews.has(card._localId), syncError: card._syncError }
+  return {
+    ...card,
+    id: card._localId,
+    serverId: card._serverId,
+    syncStatus: card._syncStatus,
+    pendingReview: pendingReviews.has(card._localId),
+    syncError: card._syncError,
+  }
 }
 
 export function offlineSessionQueue(cards: LocalStudyCard[], now = Date.now()): LocalStudyCard[] {
@@ -78,13 +91,38 @@ export function countDeck(cards: StudyCard[], now: number = Date.now()): DeckCou
 
 export type DeckFilter = 'all' | CardState
 
-export function filterDeck<T extends StudyCard>(cards: T[], filter: DeckFilter, tag: string | null, query: string, now: number = Date.now()): T[] {
+export function filterDeck<T extends StudyCard>(
+  cards: T[],
+  filter: DeckFilter,
+  tag: string | null,
+  query: string,
+  now: number = Date.now(),
+  category: string | null = null,
+): T[] {
   const q = query.trim().toLowerCase()
   return cards.filter(card => {
     if (filter !== 'all' && stateOf(card, now) !== filter) return false
+    if (category && (card.category ?? '').trim() !== category) return false
     if (tag && !tagsOf(card).includes(tag)) return false
-    return !q || `${card.front}\n${card.back}\n${card.tags ?? ''}`.toLowerCase().includes(q)
+    return !q || `${card.front}\n${card.back}\n${card.category ?? ''}\n${card.tags ?? ''}`.toLowerCase().includes(q)
   })
+}
+
+export function categoryCounts(cards: StudyCard[]): Array<{ category: string; count: number }> {
+  const map = new Map<string, number>()
+  for (const card of cards) {
+    const cat = (card.category ?? '').trim()
+    if (!cat) continue
+    map.set(cat, (map.get(cat) ?? 0) + 1)
+  }
+  return [...map.entries()]
+    .map(([category, count]) => ({ category, count }))
+    .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category, 'zh-CN'))
+}
+
+export function isUnclassifiedCard(card: Pick<StudyCard, 'category' | 'tags' | 'tags_source'>): boolean {
+  if (card.tags_source === 'manual') return false
+  return !(card.category ?? '').trim() || tagsOf(card).length === 0
 }
 
 export function tagCounts(cards: StudyCard[]): Array<{ tag: string; count: number }> {
