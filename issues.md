@@ -223,3 +223,29 @@
 2. **前端没跟上异步**：上传接口改成入队立即返回，阅读器拿到空正文只会显示「文件里没有找到正文」。→ `MaterialReader` 增 `parsing` 态（`pending|extracting`）每 3s 轮询 `detail.refetch()`，空态文案改「正文还在解析」。
 **验证（真跑）**：`pytest tests/test_highlights.py tests/test_parse_queue.py` → **11 passed**；`pytest` 上传回归 4 文件 → **29 passed / 1 failed**，失败为既有 `test_embedding_batch_reports_incremental_progress`（`_request_embeddings` 自 `af053a6` 起带 `input_type` 关键字，测试 lambda 没吃 **kwargs，与本轮无关，工作区未改这两文件）；`tsc --noEmit` 0；`vitest src/features/materials src/features/lesson` → **10 files / 79 passed**；新增/改文件密钥扫描 0 命中。
 **状态**：未提交、未部署（等批准）。生产 `materials` 9 行全 `extracted`，队列启动恢复是空操作。
+
+## 2026-12-11 M5-C/D 上线 + 手机端目录四连修（已部署，DB 91）
+**现象**：手机上点进资料没有目录；目录里混着「1.3 … /6」扉页行和「2．…」「1）…」段落枚举；点「1.3」只滚几厘米。
+**病根**：
+1. `materials.module.css` 在 `@media (max-width:1180px)` 把 `.outline{display:none}` —— 手机端大纲侧栏压根没渲染入口。
+2. PDF 前置目录页把章节名+页码再印一遍，`parsePdfBlocks` 当标题，目录被扉页行占满（60 条上限先被它们吃光）。
+3. 跳转走 `headingIndex`/首个文字匹配，命中扉页那一行，不是正文标题。
+**修法**：
+- 新增工具栏「目录」图标（`.tocToggle`，≤1180px 才显示）+ 右侧抽屉 `.tocSheet/.tocPanel`；抽屉内 `.tocPanel .outline{display:block;position:static}`（0,2,0 压过媒体查询）。
+- `outlineOf`：剥扉页行（`/\s*\/\s*\d{1,3}$/`）、剥小节名尾页号（`（6）`）、只收「第N章」与「N.N」两级、要求标题含中文（挡掉「65.8 425 ℃ 87.7」这类参数行）、按标题去重。
+- `scrollToOutlineEntry` PDF 分支按标题**从后往前**找（正文在扉页之后），并容忍尾页号（前缀匹配）。
+**验证（生产 412px）**：目录 **288 条**（第1–14章 + 小节，无 /6、无参数行、无重复）；点「3.1」→ `scrollTop 108300` 落在第 3 章；点「第 14 章」→ `scrollTop 449620`；抽屉点完自动收起；`docScrollW=412`；`pageerror` 0。`tsc 0`、`vitest src/features/materials` **89 passed**。
+**顺手**：临时验收 JWT 的 `sub` 必须是用户 id，塞 email 会让 `/api/auth/me` 500（`int('…@…')`）。
+
+## 2026-12-11 全量 pytest 收官：4 失败 + 1 error 全部定位并修掉
+**起因**：全量串行跑不动（350 文件 / 每用例 ~6s，15 分钟才到 3%），上一轮「2%~3% 处 1 个 F」实为日志被截断的误读。改为 4 分片并行（49–64 分钟/片），总计 **2964 passed / 167 skipped / 4 failed / 1 error**。
+**逐条定性（在 `4276fdf` worktree 复现，证明都在 M5 之前）**：
+1. `test_transaction_ownership_architecture` — **M5-B 真漏**：`parse_queue_service` 4 个提交点没登记进 `TRANSACTION_OWNERS`（`_finalize:[423,444]`、`_recover:[212]`、`process_inline:[313,383]`、`mark_material_failed:[91]`）。只在 M5 之后才红，属我们的洞。
+2. `test_chapter_quiz` ×2 — **断言过期**：`0442333`「错题自动回访」让提交即落 WrongQuestion + ReviewSchedule，旧断言仍按「不自动落」写（期望 0 / 1，实际 2 / 3）。改为按类型断言：chapter 1 条（due 不变）+ question 2 条；第二轮全对不新增。
+3. `test_chat_stream_persistence` — **环境敏感**：批次窗口 35ms / 128 字符是纯时间窗，本机 sqlite 单次提交 >35ms，40 个 chunk 退化成逐块提交（实测 22 次写）。改为在测试里钉死 `flush_interval=30s` / `max_chars=10000`，断言「首块单独、其余合并」的语义，不再依赖机器速度。
+4. `test_p1_security_assets_auth::test_readiness_status_preserves_legacy_health` — **测试卫生**：`monkeypatch.setattr(app.state, ...)` 在 teardown 对 lifespan 从未写入的键做 `delattr` → `KeyError: 'projection_outbox_worker'`。改手动保存/还原 + 哨兵。
+**验证**：`pytest tests/test_transaction_ownership_architecture.py tests/test_chat_stream_persistence.py tests/test_chapter_quiz.py tests/test_p1_security_assets_auth.py` → **37 passed / 3:04**，EXIT=0。
+**补记（同一轮收尾，全量串行 2:26:33 跑完，找到 7 failed + 1 error）**：分片跑漏了 `tests/e2e/` 子目录，且两条 health 断言是「进程内状态污染」型，串行才暴露。补齐三条：
+5. `tests/e2e/test_learning_loop.py` — 同一根因（`0442333` 自动错题回访）：判分后多出 2 条 question 排期，`due_count` 从 1 变 2。用例只验章节复习闭环 → 先断言 chapter 排期 0、把 question 排期 `delete` 掉，后续 due/complete 断言保持原语义。
+6. `test_projection_outbox_worker` ×2（`health` 应为 ok 实为 degraded）— 由 #4 派生：`test_p1` 的 teardown 抛 `KeyError` 后 monkeypatch 回滚中断，`app.state` 残留 worker 快照污染后续 health 判断。修 #4 后自动转绿。
+**最终验证**：`pytest test_p1_security_assets_auth test_projection_outbox_worker e2e/test_learning_loop test_chapter_quiz test_chat_stream_persistence test_transaction_ownership_architecture test_highlights test_parse_queue` → **67 passed / 3:21 / EXIT=0**。
