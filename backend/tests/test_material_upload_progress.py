@@ -142,17 +142,25 @@ class MaterialUploadProgressTests(unittest.IsolatedAsyncioTestCase):
             batch_size=2,
         )
         seen: list[tuple[int, int]] = []
-        with patch.object(
-            client,
-            "_request_embeddings",
-            side_effect=lambda batch: [[0.1, 0.2] for _ in batch],
-        ):
+        batches: list[list[str]] = []
+        input_types: list[object] = []
+
+        def fake_request(batch, **kwargs):
+            # _request_embeddings 现在带 input_type（非对称 embedding 需要），
+            # 桩函数必须接受它，并把它记下来，防止调用方悄悄丢掉。
+            batches.append(list(batch))
+            input_types.append(kwargs.get("input_type"))
+            return [[0.1, 0.2] for _ in batch]
+
+        with patch.object(client, "_request_embeddings", side_effect=fake_request):
             vectors = client.get_text_embedding_batch(
                 ["c1", "c2", "c3", "c4", "c5"],
                 on_progress=lambda done, total: seen.append((done, total)),
             )
         self.assertEqual(len(vectors), 5)
         self.assertEqual(seen, [(2, 5), (4, 5), (5, 5)])
+        self.assertEqual([len(b) for b in batches], [2, 2, 1])
+        self.assertEqual(input_types, [client.input_type_document] * 3)
 
     async def test_rag_does_not_retry_internal_type_error_with_progress(self) -> None:
         rag = RAGService()
