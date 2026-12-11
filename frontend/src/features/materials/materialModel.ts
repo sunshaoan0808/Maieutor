@@ -270,7 +270,7 @@ function pdfLineOf(content: string, offset: number, state: { line: number; pos: 
 }
 
 /** Markdown-style headings, "第X章" lines, and plain-text numbered PDF headings as a reading outline. */
-export function outlineOf(content: string | null | undefined, max = 60): OutlineEntry[] {
+export function outlineOf(content: string | null | undefined, max = 200): OutlineEntry[] {
   if (!content || max <= 0) return []
   type Draft = Omit<OutlineEntry, 'id'> & { fromPdf?: boolean }
   const out: Draft[] = []
@@ -324,6 +324,7 @@ export function outlineOf(content: string | null | undefined, max = 60): Outline
     lineIndex += 1
   }
 
+  const seenTitles = new Set<string>()
   const seenLines = new Set(out.map(entry => entry.offset))
   const lineState = { line: 0, pos: 0 }
   const pdfHeads = parsePdfBlocks(content).filter(block => block.kind === 'heading')
@@ -339,15 +340,28 @@ export function outlineOf(content: string | null | undefined, max = 60): Outline
   for (const [base, count] of headerCount) if (count >= 2) runningHeaderBase.add(base)
   for (const block of pdfHeads) {
     if (/^图\s*\d{1,3}\s*[-–—]\s*\d{1,3}/.test(block.text)) continue
+    // 扉页目录行（「1.3 … /6」）只是章节名+页码，正文里有同名真标题，不进目录。
+    if (/\s*\/\s*\d{1,3}\s*$/.test(block.text)) continue
     const headerBase = /^(.*?)\s*[（(]\s*\d{1,3}\s*[)）]\s*$/.exec(block.text)?.[1]?.trim()
     if (headerBase && runningHeaderBase.has(headerBase)) continue
+    // 目录只收「第N章」和「N.N 小节」两级；正文里的「2．…」「1）…」枚举项是段落编号，不进目录。
+    const chapterHead = /^第?\s*[一二三四五六七八九十百零\d]{1,3}\s*(?:章|篇|部分)[\s　]?/.test(block.text)
+    const sectionHead = /^\d{1,2}\.\d{1,2}(?!\d)[\s　]/.test(block.text)
+    if (!chapterHead && !sectionHead) continue
+    // 版面上小节名常被追页号「3.1　钢网的设计（6）」；显示和去重都按去掉页号后的名字。
+    const title = block.text.replace(/\s*[（(]\s*\d{1,3}\s*[)）]\s*$/, '').trim()
+    // 表格/参数行（「65.8 425 ℃ 87.7」）长得像小节号，靠“必须有中文标题”挡掉。
+    if (!/[\u4e00-\u9fff]{2,}/.test(title)) continue
+    const titleKey = title.replace(/[\s　]+/g, '')
+    if (seenTitles.has(titleKey)) continue
+    seenTitles.add(titleKey)
     const line = pdfLineOf(content, block.offset, lineState)
     const lineStart = content.lastIndexOf('\n', block.offset - 1) + 1
     if (seenLines.has(lineStart) || fenced.has(lineStart)) continue
     seenLines.add(lineStart)
     out.push({
-      level: block.level,
-      text: block.text,
+      level: chapterHead ? 1 : 2,
+      text: title,
       line,
       offset: block.offset,
       headingIndex: null,

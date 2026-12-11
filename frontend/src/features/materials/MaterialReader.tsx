@@ -25,6 +25,7 @@ import {
   GraduationCap,
   Highlighter,
   Info,
+  ListTree,
   MessageCircleQuestion,
   MessageSquareText,
   MoreHorizontal,
@@ -107,6 +108,20 @@ function scrollToOutlineEntry(
       return true
     }
   } else {
+    // PDF 前置目录页会把章节名连同页码再印一遍（「1.3 … /6」）。从后往前找标题，
+    // 命中正文那一处，而不是停在扉页的目录行。
+    const wanted = normalizeMatchText(entry.text.replace(/\s*\/\s*\d+$/, ''))
+    if (wanted) {
+      const headings = root.querySelectorAll<HTMLElement>('article h1, article h2, article h3, article h4, article h5')
+      for (let i = headings.length - 1; i >= 0; i -= 1) {
+        const candidate = normalizeMatchText(headings[i].textContent ?? '')
+        // 版面上的小节名可能被追页号（「3.1　钢网的设计（6）」），按前缀也算命中。
+        if (candidate === wanted || candidate.startsWith(wanted)) {
+          headings[i].scrollIntoView?.({ block: 'start', behavior })
+          return true
+        }
+      }
+    }
     const expected = normalizeMatchText(entry.text)
     if (expected) {
       const blocks = root.querySelectorAll<HTMLElement>('article p, article li, article h1, article h2, article h3, article h4')
@@ -371,6 +386,7 @@ export const MaterialReader = memo(function MaterialReader({
   const articleRef = useRef<HTMLElement | null>(null)
   const [highlights, setHighlights] = useState<MaterialHighlight[]>([])
   const [searchOpen, setSearchOpen] = useState(false)
+  const [tocOpen, setTocOpen] = useState(false)
   const [pendingSearch, setPendingSearch] = useState<{ hit: MaterialSearchHit; query: string; nonce: number } | null>(null)
   const searchNonceRef = useRef(0)
   const searchEffectRef = useRef<{ cleanup: () => void; timer: number } | null>(null)
@@ -960,6 +976,13 @@ export const MaterialReader = memo(function MaterialReader({
             ]}
           />
         )}
+        {!editing && outline.length >= 2 && (
+          <span className={s.tocToggle}>
+            <IconButton label="目录" onClick={() => setTocOpen(true)}>
+              <ListTree />
+            </IconButton>
+          </span>
+        )}
         {!editing && (
           <IconButton
             label="搜正文"
@@ -1256,6 +1279,24 @@ export const MaterialReader = memo(function MaterialReader({
           )}
         </div>
       </div>
+
+      {!editing && tocOpen && outline.length >= 2 && (
+        <div className={s.tocSheet}>
+          <button type="button" className={s.tocBackdrop} aria-label="关闭目录" onClick={() => setTocOpen(false)} />
+          <div className={s.tocPanel} role="dialog" aria-label="目录">
+            <Outline
+              items={outline}
+              scrollRoot={scrollRef}
+              chapters={chapters.data}
+              onJump={entry => {
+                handleOutlineJump(entry)
+                setTocOpen(false)
+              }}
+              onReadingChapterChange={setReadingChapterId}
+            />
+          </div>
+        </div>
+      )}
 
       <ProjectsDialog
         open={projectsOpen}
