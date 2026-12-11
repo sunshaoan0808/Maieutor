@@ -14,7 +14,19 @@ const highlightApi = vi.hoisted(() => ({
   deleteHighlight: vi.fn(),
 }))
 const contentSearchApi = vi.hoisted(() => ({ searchMaterialContent: vi.fn() }))
+const readerStateApi = vi.hoisted(() => ({
+  listBookmarks: vi.fn(),
+  createBookmark: vi.fn(),
+  deleteBookmark: vi.fn(),
+  listAnnotations: vi.fn(),
+  createAnnotation: vi.fn(),
+  updateAnnotation: vi.fn(),
+  deleteAnnotation: vi.fn(),
+  getReadingProgress: vi.fn(),
+  saveReadingProgress: vi.fn(),
+}))
 vi.mock('../../services/highlightApi', () => highlightApi)
+vi.mock('../../services/readerStateApi', () => readerStateApi)
 vi.mock('../../services/materialSearchApi', () => contentSearchApi)
 vi.mock('./useMaterials', () => ({
   useMaterialDetail: (id: number) => ({
@@ -82,6 +94,17 @@ beforeEach(() => {
   highlightApi.updateHighlight.mockReset()
   highlightApi.deleteHighlight.mockReset().mockResolvedValue(undefined)
   contentSearchApi.searchMaterialContent.mockReset()
+  readerStateApi.listBookmarks.mockReset().mockResolvedValue({ items: [] })
+  readerStateApi.listAnnotations.mockReset().mockResolvedValue({ items: [] })
+  readerStateApi.getReadingProgress.mockReset().mockResolvedValue({
+    material_id: 0, offset: 0, percent: 0, chapter_title: null, updated_at: null,
+  })
+  readerStateApi.saveReadingProgress.mockReset().mockResolvedValue(undefined)
+  readerStateApi.createBookmark.mockReset()
+  readerStateApi.deleteBookmark.mockReset().mockResolvedValue(undefined)
+  readerStateApi.createAnnotation.mockReset()
+  readerStateApi.updateAnnotation.mockReset()
+  readerStateApi.deleteAnnotation.mockReset().mockResolvedValue(undefined)
   scrolled = vi.fn()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
@@ -463,4 +486,37 @@ it('opens the正文 search, lists hits and jumps to the matching text with a tem
 
   expect(host.querySelector('mark[data-material-search-hit]')?.textContent).toBe('正文')
   expect(scrolled).toHaveBeenCalled()
+})
+
+it('offers to resume from saved reading progress and dismisses the bar on continue', async () => {
+  readerStateApi.getReadingProgress.mockResolvedValue({
+    material_id: 40, offset: 40, percent: 43.7, chapter_title: '第 3 章', updated_at: '2026-12-11T00:00:00Z',
+  })
+  await show(material(40, 'md', '# 第一章\n\n' + '正文内容。'.repeat(80)))
+  await act(async () => { await Promise.resolve() })
+
+  expect(host.textContent).toContain('上次读到 44%')
+  expect(host.textContent).toContain('第 3 章')
+
+  await act(async () => click('继续'))
+  expect(host.querySelector('[data-testid="resume-continue"]')).toBeNull()
+})
+
+it('saves a bookmark for the current position and opens the marks drawer', async () => {
+  readerStateApi.createBookmark.mockResolvedValue({
+    id: 5, offset: 0, percent: 0, label: null, created_at: '2026-12-11T00:00:00Z',
+  })
+  await show(material(41, 'md', '# 标题\n\n' + '正文内容。'.repeat(40)))
+
+  const bookmarkButton = host.querySelector('[data-testid="reader-add-bookmark"]') as HTMLButtonElement
+  expect(bookmarkButton).toBeTruthy()
+  await act(async () => { bookmarkButton.click() })
+  await act(async () => { await Promise.resolve() })
+
+  expect(readerStateApi.createBookmark).toHaveBeenCalledTimes(1)
+  expect(readerStateApi.createBookmark.mock.calls[0][0]).toBe(41)
+
+  await act(async () => click('标记'))
+  expect(host.querySelector('[role="dialog"]')).toBeTruthy()
+  expect(host.textContent).toContain('书签')
 })

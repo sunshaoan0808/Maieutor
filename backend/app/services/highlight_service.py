@@ -59,6 +59,21 @@ async def create_highlight(
         color=(color or "amber")[:16],
         note=note,
     )
+    # 合并重复选区：新范围被已有高亮完整覆盖时直接复用，避免同一句划两次出现两条。
+    # （思路对齐 Torto 的 normalize/contained 去重，实现自写。）
+    if row.start_offset >= 0 and row.start_offset < row.end_offset:
+        covered = await db.scalar(
+            select(MaterialHighlight)
+            .where(
+                MaterialHighlight.user_id == int(user_id),
+                MaterialHighlight.material_id == int(material_id),
+                MaterialHighlight.start_offset <= row.start_offset,
+                MaterialHighlight.end_offset >= row.end_offset,
+            )
+            .order_by(MaterialHighlight.id.asc())
+        )
+        if covered is not None:
+            return covered
     try:
         async with db.begin_nested():
             db.add(row)

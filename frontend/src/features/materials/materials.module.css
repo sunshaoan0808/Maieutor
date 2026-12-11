@@ -1832,3 +1832,176 @@
   color: var(--mx-text-4);
   font-size: var(--mx-type-caption);
 }
+
+/* ---------------- Reader marks: 续读 / 书签 / 批注 ---------------- */
+.resumeBar {
+  position: sticky;
+  top: 0.5rem;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: min(100%, 44rem);
+  margin: 0 auto 0.5rem;
+  padding: 0.45rem 0.6rem 0.45rem 0.8rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+  box-shadow: 0 4px 14px -8px rgb(23 22 20 / 32%);
+}
+
+.resumeText {
+  min-width: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resumeDrift {
+  margin-inline-start: 0.4rem;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--mx-border);
+  border-radius: 999px;
+  color: var(--mx-text-3);
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+
+.resumeActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.resumePrimary {
+  padding: 0.3rem 0.7rem;
+  border: 1px solid transparent;
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-btn-ink-bg, var(--mx-ink));
+  color: var(--mx-on-ink, #fff);
+  font: inherit;
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.resumePrimary:hover {
+  filter: brightness(1.08);
+}
+
+.resumeGhost {
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-caption);
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.resumeGhost:hover {
+  background: var(--mx-hover);
+}
+
+/* 批注浮层：fixed + 选中位置坐标，top 时向上翻转 */
+.annotationSheet {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  width: min(21rem, calc(100vw - 1.5rem));
+  max-height: min(60vh, 22rem);
+  overflow-y: auto;
+  padding: 0.7rem 0.8rem 0.6rem;
+  border: 1px solid var(--mx-border-strong);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+  box-shadow: 0 18px 38px -12px rgb(23 22 20 / 30%);
+  transform: translateX(-50%);
+}
+
+.annotationSheet[data-placement='top'] {
+  transform: translate(-50%, -100%);
+}
+
+.annotationQuote {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-caption);
+  font-style: italic;
+  line-height: 1.5;
+  opacity: 0.72;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.annotationInput {
+  width: 100%;
+  min-height: 3.2rem;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-canvas, var(--mx-surface));
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-caption);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.annotationInput:focus {
+  border-color: var(--mx-border-strong);
+  outline: none;
+}
+
+.annotationActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.annotationGhost {
+  padding: 0.3rem 0.55rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: transparent;
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+  opacity: 0.65;
+}
+
+.annotationGhost:hover {
+  background: var(--mx-hover);
+  opacity: 1;
+}
+
+.annotationPrimary {
+  padding: 0.3rem 0.7rem;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-btn-ink-bg, var(--mx-ink));
+  color: var(--mx-on-ink, #fff);
+  font: inherit;
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.annotationPrimary:disabled {
+  cursor: default;
+  opacity: 0.45;
+}

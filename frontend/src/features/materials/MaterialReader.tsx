@@ -15,6 +15,7 @@ import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
+  Bookmark,
   BookOpenText,
   CalendarDays,
   CircleAlert,
@@ -34,6 +35,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  StickyNote,
   Trash2,
   Undo2,
 } from 'lucide-react'
@@ -57,8 +59,10 @@ import {
 } from '../../ui'
 import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
+import { createPortal } from 'react-dom'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { HighlightLayer } from './HighlightLayer'
+import { ReaderMarksPanel } from './ReaderMarksPanel'
 import { materialAssetUrl, materialFileUrl, type MaterialChapter, type MaterialItem } from '../../services/materialApi'
 import type { MaterialSearchHit } from '../../services/materialSearchApi'
 import { MaterialSearchPanel } from './MaterialSearchPanel'
@@ -70,6 +74,20 @@ import {
   listHighlights,
   type MaterialHighlight,
 } from '../../services/highlightApi'
+import {
+  createAnnotation,
+  createBookmark,
+  deleteAnnotation,
+  deleteBookmark,
+  getReadingProgress,
+  listAnnotations,
+  listBookmarks,
+  saveReadingProgress,
+  updateAnnotation,
+  type MaterialAnnotation,
+  type MaterialBookmark,
+  type MaterialProgress,
+} from '../../services/readerStateApi'
 import type { ChapterProgressSnapshot, LearningAnalysisResponse } from '../../services/learningApi'
 import { ConceptDotsMini, useSinceLastVisit } from '../../ui/ConceptProgress'
 import { useAuthStore } from '../../stores/authStore'
@@ -79,6 +97,7 @@ import { getLocale } from '../../i18n'
 import { shortDate } from '../../lib/dates'
 import { KIND_META, displayTitle, formatCount, headingId, kindOf, outlineOf, readinessOf, readingMinutes, stripLeadingTitle, textLength, type OutlineEntry } from './materialModel'
 import { buildMaterialTitle, parseMaterialPath } from './folderDrop'
+import { anchorDrifted, buildReadingAnchor, deviceId, relocateOffset } from './readingAnchor'
 import { useMaterialDetail } from './useMaterials'
 import s from './materials.module.css'
 
@@ -88,6 +107,8 @@ const MarkdownLiveEditor = lazy(() =>
 
 /** Longest text rendered at once; beyond this the reader offers to show more. */
 const RENDER_CHUNK = 60_000
+/** Reading progress is written once the reader has been still for this long. */
+const PROGRESS_SAVE_DELAY = 1500
 
 function normalizeMatchText(value: string): string {
   return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
@@ -150,6 +171,50 @@ function closestMaterialProseBody(node: Node | null, root: HTMLElement): HTMLEle
   const el = node instanceof HTMLElement ? node : node?.parentElement ?? null
   const found = el?.closest<HTMLElement>('[data-material-prose-body="true"]') ?? null
   return found && root.contains(found) ? found : null
+}
+
+interface ReadingPosition {
+  offset: number
+  percent: number
+  chapter_title: string | null
+}
+
+/**
+ * The body is rendered as one continuous text block, so scroll position maps
+ * back onto character offsets by ratio. Good enough to resume reading, and it
+ * never needs the rendered text to be measured node by node.
+ */
+function measureReadingPosition(
+  el: HTMLElement | null,
+  contentLength: number,
+  outline: OutlineEntry[],
+): ReadingPosition {
+  const height = el?.scrollHeight ?? 0
+  const top = el?.scrollTop ?? 0
+  const ratio = height > 0 ? Math.min(1, Math.max(0, top / height)) : 0
+  const offset = contentLength > 0 ? Math.min(contentLength, Math.round(ratio * contentLength)) : 0
+  let chapter: string | null = null
+  for (const entry of outline) {
+    if (entry.offset > offset) break
+    chapter = entry.text.trim() || chapter
+  }
+  return { offset, percent: Math.round(ratio * 1000) / 10, chapter_title: chapter }
+}
+
+function scrollReaderToOffset(
+  el: HTMLElement | null,
+  offset: number,
+  contentLength: number,
+  behavior: ScrollBehavior = 'smooth',
+): boolean {
+  if (!el) return false
+  const top = (Math.max(0, offset) / Math.max(1, contentLength)) * el.scrollHeight
+  if (typeof el.scrollTo === 'function') {
+    el.scrollTo({ top, behavior })
+  } else {
+    el.scrollTop = top
+  }
+  return true
 }
 
 const SEARCH_HIT_ATTRIBUTE = 'data-material-search-hit'
@@ -318,11 +383,35 @@ function useMaterialTextSelection(
     document.addEventListener('mouseup', schedule)
     document.addEventListener('touchend', schedule)
     document.addEventListener('keyup', schedule)
+    // Android long-press selections frequently settle without any mouseup or
+    // touchend (the handles are dragged, then released outside the document).
+    // selectionchange is the only reliable signal there; debounce it so dragging
+    // a handle does not reopen the capsule on every frame.
+    let settle = 0
+    const scheduleFromSelection = () => {
+      const container = containerRef.current
+      if (!container) return
+      const sel = window.getSelection()
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return
+      const range = sel.getRangeAt(0)
+      if (
+        !closestMaterialProseBody(range.startContainer, container)
+        && !closestMaterialProseBody(range.endContainer, container)
+      ) return
+      window.clearTimeout(settle)
+      settle = window.setTimeout(() => {
+        window.cancelAnimationFrame(raf)
+        raf = window.requestAnimationFrame(evaluate)
+      }, 400)
+    }
+    document.addEventListener('selectionchange', scheduleFromSelection)
     return () => {
       window.cancelAnimationFrame(raf)
+      window.clearTimeout(settle)
       document.removeEventListener('mouseup', schedule)
       document.removeEventListener('touchend', schedule)
       document.removeEventListener('keyup', schedule)
+      document.removeEventListener('selectionchange', scheduleFromSelection)
     }
   }, [containerRef, scrollRef, enabled])
 
@@ -385,6 +474,22 @@ export const MaterialReader = memo(function MaterialReader({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const articleRef = useRef<HTMLElement | null>(null)
   const [highlights, setHighlights] = useState<MaterialHighlight[]>([])
+  const [bookmarks, setBookmarks] = useState<MaterialBookmark[]>([])
+  const [annotations, setAnnotations] = useState<MaterialAnnotation[]>([])
+  const [marksOpen, setMarksOpen] = useState(false)
+  const [resume, setResume] = useState<MaterialProgress | null>(null)
+  const [pendingOffset, setPendingOffset] = useState<{ offset: number; nonce: number } | null>(null)
+  const offsetNonceRef = useRef(0)
+  const progressTimerRef = useRef(0)
+  const lastProgressRef = useRef<{ offset: number; percent: number } | null>(null)
+  const [annotationDraft, setAnnotationDraft] = useState<{
+    quote: string
+    top: number
+    left: number
+    placement: 'top' | 'bottom'
+  } | null>(null)
+  const [annotationBody, setAnnotationBody] = useState('')
+  const [annotationSaving, setAnnotationSaving] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [tocOpen, setTocOpen] = useState(false)
   const [pendingSearch, setPendingSearch] = useState<{ hit: MaterialSearchHit; query: string; nonce: number } | null>(null)
@@ -453,6 +558,8 @@ export const MaterialReader = memo(function MaterialReader({
     semanticAvailable,
   )
   const outline = useMemo(() => (isMarkdown ? outlineOf(content) : []), [content, isMarkdown])
+  // 正文指纹只有在校验历史进度时才需要，按 content 缓存，避免每次滚动都重算。
+  const resumeDrifted = useMemo(() => anchorDrifted(content, resume), [content, resume])
   const pdfHeadingIds = useMemo(
     () => (kind === 'pdf' ? outline.map(entry => entry.id).filter((id): id is string => Boolean(id)) : []),
     [kind, outline],
@@ -540,6 +647,12 @@ export const MaterialReader = memo(function MaterialReader({
     setReadingChapterId(null)
     setQuizChapterId(null)
     setPdfChoice(null)
+    setMarksOpen(false)
+    setResume(null)
+    setPendingOffset(null)
+    setAnnotationDraft(null)
+    setAnnotationBody('')
+    lastProgressRef.current = null
     setEditing(Boolean(initialEditing && isEditableDoc))
     if (initialEditing && isEditableDoc) onConsumedInitialEdit?.()
     setDraftTitle(leafTitle)
@@ -564,6 +677,43 @@ export const MaterialReader = memo(function MaterialReader({
       active = false
     }
   }, [material.id])
+
+  useEffect(() => {
+    let active = true
+    setBookmarks([])
+    setAnnotations([])
+    setResume(null)
+    lastProgressRef.current = null
+    listBookmarks(material.id)
+      .then(response => {
+        if (active) setBookmarks(response.items ?? [])
+      })
+      .catch(() => {
+        if (active) setBookmarks([])
+      })
+    listAnnotations(material.id)
+      .then(response => {
+        if (active) setAnnotations(response.items ?? [])
+      })
+      .catch(() => {
+        if (active) setAnnotations([])
+      })
+    // Pictures have no text to measure, so they keep no reading position.
+    if (kind !== 'image') {
+      getReadingProgress(material.id)
+        .then(progress => {
+          if (!active || !progress) return
+          const offset = Number(progress.offset) || 0
+          if (offset > 0) setResume({ ...progress, offset })
+        })
+        .catch(() => {
+          // No saved position yet (404) or offline — start at the top quietly.
+        })
+    }
+    return () => {
+      active = false
+    }
+  }, [material.id, kind])
 
   useEffect(() => {
     if (initialEditing && isEditableDoc) {
@@ -704,6 +854,60 @@ export const MaterialReader = memo(function MaterialReader({
     return () => cancelAnimationFrame(frame)
   }, [pendingJump, limit, content.length])
 
+  /** Jump to a character offset, revealing the chunk first when it is not rendered yet. */
+  const jumpToOffset = useCallback((offset: number) => {
+    const target = Number.isFinite(offset) && offset > 0 ? offset : 0
+    if (content.length > limit && target >= limit - 180) {
+      setLimit(Math.min(content.length, target + RENDER_CHUNK))
+      setPendingOffset({ offset: target, nonce: ++offsetNonceRef.current })
+      return
+    }
+    scrollReaderToOffset(scrollRef.current, target, content.length)
+  }, [content.length, limit])
+
+  useEffect(() => {
+    if (!pendingOffset) return
+    if (content.length > limit && pendingOffset.offset >= limit - 180) return
+    const target = pendingOffset.offset
+    const frame = requestAnimationFrame(() => {
+      scrollReaderToOffset(scrollRef.current, target, content.length)
+      setPendingOffset(current => (current?.nonce === pendingOffset.nonce ? null : current))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pendingOffset, limit, content.length])
+
+  // Keep a light record of where the reader stopped: write after 1.5s of quiet
+  // scrolling (and once more on leave), skipping writes that barely moved.
+  useEffect(() => {
+    if (kind === 'image' || editing) return
+    const el = scrollRef.current
+    if (!el) return
+    const flush = () => {
+      const next = measureReadingPosition(el, content.length, outline)
+      const previous = lastProgressRef.current
+      lastProgressRef.current = { offset: next.offset, percent: next.percent }
+      if (previous && Math.abs(previous.offset - next.offset) < 32) return
+      const anchor = buildReadingAnchor(content, next.offset)
+      void saveReadingProgress(material.id, {
+        ...next,
+        ...(anchor ?? {}),
+        device_id: deviceId(),
+      }).catch(() => {
+        // Losing a progress ping is harmless; the next scroll retries.
+      })
+    }
+    const onScroll = () => {
+      window.clearTimeout(progressTimerRef.current)
+      progressTimerRef.current = window.setTimeout(flush, PROGRESS_SAVE_DELAY)
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      window.clearTimeout(progressTimerRef.current)
+      flush()
+    }
+  }, [material.id, content.length, outline, kind, editing])
+
   // URL-bound chapter navigation is stable across reloads, not only on clicks
   // within the outline. Large sources reveal the relevant text chunk first.
   useEffect(() => {
@@ -810,6 +1014,124 @@ export const MaterialReader = memo(function MaterialReader({
     }
   }
 
+  const handleAddBookmark = async () => {
+    const position = measureReadingPosition(scrollRef.current, content.length, outline)
+    try {
+      const anchor = buildReadingAnchor(content, position.offset)
+      const created = await createBookmark(material.id, {
+        offset: position.offset,
+        percent: position.percent,
+        label: position.chapter_title,
+        chapter_title: position.chapter_title,
+        ...(anchor ?? {}),
+      })
+      setBookmarks(current => (
+        current.some(item => item.id === created.id) ? current : [created, ...current]
+      ))
+      toast.success('已加书签')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '加书签失败，请稍后重试'))
+    }
+  }
+
+  const handleRemoveBookmark = async (bookmarkId: number) => {
+    setBookmarks(current => current.filter(item => item.id !== bookmarkId))
+    try {
+      await deleteBookmark(bookmarkId)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '删除书签失败，请稍后重试'))
+      try {
+        const response = await listBookmarks(material.id)
+        setBookmarks(response.items ?? [])
+      } catch {
+        // Keep the optimistic removal.
+      }
+    }
+  }
+
+  const handleRemoveAnnotation = async (annotationId: number) => {
+    setAnnotations(current => current.filter(item => item.id !== annotationId))
+    try {
+      await deleteAnnotation(annotationId)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '删除批注失败，请稍后重试'))
+      try {
+        const response = await listAnnotations(material.id)
+        setAnnotations(response.items ?? [])
+      } catch {
+        // Keep the optimistic removal.
+      }
+    }
+  }
+
+  const handleUpdateAnnotation = async (annotationId: number, body: string) => {
+    const trimmed = body.trim()
+    if (!trimmed) return
+    const previous = annotations
+    setAnnotations(current => current.map(item => (
+      item.id === annotationId ? { ...item, body: trimmed } : item
+    )))
+    try {
+      const updated = await updateAnnotation(annotationId, { body: trimmed })
+      setAnnotations(current => current.map(item => (item.id === updated.id ? updated : item)))
+      toast.success('批注已保存')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '批注保存失败，请稍后重试'))
+      setAnnotations(previous)
+    }
+  }
+
+  const startAnnotation = (target: SelectionTarget) => {
+    const viewport = typeof window === 'undefined' ? 412 : window.innerWidth
+    const width = Math.min(352, Math.max(220, viewport - 24))
+    const half = width / 2
+    const left = Math.min(Math.max(target.left, half + 8), Math.max(half + 8, viewport - half - 8))
+    setAnnotationBody('')
+    setAnnotationDraft({ quote: target.text, top: target.top, left, placement: target.placement })
+  }
+
+  const saveAnnotation = async () => {
+    const draft = annotationDraft
+    const body = annotationBody.trim()
+    if (!draft || !body || annotationSaving) return
+    const quote = draft.quote.slice(0, 2000)
+    const rawIndex = raw.indexOf(quote)
+    const contentIndex = rawIndex >= 0 ? rawIndex : content.indexOf(quote)
+    setAnnotationSaving(true)
+    try {
+      const startIndex = contentIndex >= 0 ? contentIndex : -1
+      const anchor = startIndex >= 0 ? buildReadingAnchor(content, startIndex) : null
+      const chapterTitle = startIndex >= 0
+        ? measureReadingPosition(scrollRef.current, content.length, outline).chapter_title
+        : null
+      const created = await createAnnotation(material.id, {
+        quote,
+        start_offset: startIndex,
+        end_offset: contentIndex >= 0 ? contentIndex + quote.length : -1,
+        body,
+        color: 'amber',
+        chapter_title: chapterTitle,
+        ...(anchor
+          ? {
+              quote_prefix: anchor.quote_prefix,
+              quote_suffix: anchor.quote_suffix,
+              content_hash: anchor.content_hash,
+            }
+          : {}),
+      })
+      setAnnotations(current => (
+        current.some(item => item.id === created.id) ? current : [created, ...current]
+      ))
+      toast.success('已记下批注')
+      setAnnotationDraft(null)
+      setAnnotationBody('')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '批注保存失败，请稍后重试'))
+    } finally {
+      setAnnotationSaving(false)
+    }
+  }
+
   const selectionActions: SelectionPopoverAction[] = [
     {
       key: 'highlight',
@@ -817,6 +1139,13 @@ export const MaterialReader = memo(function MaterialReader({
       tone: 'evidence',
       icon: <Highlighter aria-hidden="true" />,
       onSelect: target => void handleSelectionHighlight(target.text),
+    },
+    {
+      key: 'annotate',
+      label: tr('批注'),
+      tone: 'evidence',
+      icon: <StickyNote aria-hidden="true" />,
+      onSelect: target => startAnnotation(target),
     },
     {
       key: 'askCoach',
@@ -984,6 +1313,25 @@ export const MaterialReader = memo(function MaterialReader({
           </span>
         )}
         {!editing && (
+          <>
+            <IconButton
+              label="书签"
+              data-testid="reader-add-bookmark"
+              onClick={() => void handleAddBookmark()}
+            >
+              <Bookmark />
+            </IconButton>
+            <IconButton
+              label="标记"
+              aria-expanded={marksOpen}
+              data-testid="reader-open-marks"
+              onClick={() => setMarksOpen(true)}
+            >
+              <StickyNote />
+            </IconButton>
+          </>
+        )}
+        {!editing && (
           <IconButton
             label="搜正文"
             aria-expanded={searchOpen}
@@ -1014,6 +1362,46 @@ export const MaterialReader = memo(function MaterialReader({
       <div className={s.readerScroll} ref={scrollRef}>
         {validLinkedTask && <StudyBar key={linkedTaskId} taskId={linkedTaskId}
           materialId={material.id} chapterId={validLinkedChapter ? linkedChapterId : null} />}
+
+        {resume && !editing && (
+          <div className={s.resumeBar} role="status">
+            <span className={s.resumeText}>
+              上次读到 {Math.round(resume.percent)}%
+              {resume.chapter_title ? ` · ${resume.chapter_title}` : ''}
+              {resumeDrifted && (
+                <span className={s.resumeDrift} data-testid="resume-drift">
+                  正文已更新 · 按原文定位
+                </span>
+              )}
+            </span>
+            <div className={s.resumeActions}>
+              <button
+                type="button"
+                className={s.resumePrimary}
+                data-testid="resume-continue"
+                onClick={() => {
+                  // 正文换过版本时旧偏移会飘，优先按保存的原文片段重新定位。
+                  const target = relocateOffset(content, resume) ?? resume.offset
+                  jumpToOffset(target)
+                  setResume(null)
+                }}
+              >
+                继续
+              </button>
+              <button
+                type="button"
+                className={s.resumeGhost}
+                data-testid="resume-restart"
+                onClick={() => {
+                  scrollReaderToOffset(scrollRef.current, 0, content.length, 'auto')
+                  setResume(null)
+                }}
+              >
+                从头读
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className={s.readerBody} data-no-outline={(editing || outline.length < 2) || undefined}>
           <article ref={articleRef}>
@@ -1296,6 +1684,70 @@ export const MaterialReader = memo(function MaterialReader({
             />
           </div>
         </div>
+      )}
+
+      <ReaderMarksPanel
+        open={marksOpen && !editing}
+        bookmarks={bookmarks}
+        highlights={highlights}
+        annotations={annotations}
+        onClose={() => setMarksOpen(false)}
+        onJump={offset => {
+          jumpToOffset(offset)
+          setMarksOpen(false)
+        }}
+        onDeleteBookmark={bookmarkId => void handleRemoveBookmark(bookmarkId)}
+        onDeleteHighlight={highlightId => void handleRemoveHighlight(highlightId)}
+        onDeleteAnnotation={annotationId => void handleRemoveAnnotation(annotationId)}
+        onUpdateAnnotation={(annotationId, body) => handleUpdateAnnotation(annotationId, body)}
+      />
+
+      {annotationDraft && createPortal(
+        <div
+          className={s.annotationSheet}
+          data-testid="annotation-composer"
+          style={{
+            top: annotationDraft.top,
+            left: annotationDraft.left,
+          }}
+          data-placement={annotationDraft.placement}
+          role="dialog"
+          aria-label="写批注"
+        >
+          <p className={s.annotationQuote}>“{annotationDraft.quote.slice(0, 90)}{annotationDraft.quote.length > 90 ? '…' : ''}”</p>
+          <textarea
+            className={s.annotationInput}
+            value={annotationBody}
+            autoFocus
+            rows={3}
+            maxLength={2000}
+            placeholder="写下你的想法…"
+            aria-label="批注内容"
+            onChange={event => setAnnotationBody(event.target.value)}
+          />
+          <div className={s.annotationActions}>
+            <button
+              type="button"
+              className={s.annotationGhost}
+              onClick={() => {
+                setAnnotationDraft(null)
+                setAnnotationBody('')
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className={s.annotationPrimary}
+              data-testid="annotation-save"
+              disabled={!annotationBody.trim() || annotationSaving}
+              onClick={() => void saveAnnotation()}
+            >
+              {annotationSaving ? '保存中…' : '保存批注'}
+            </button>
+          </div>
+        </div>,
+        document.body,
       )}
 
       <ProjectsDialog
