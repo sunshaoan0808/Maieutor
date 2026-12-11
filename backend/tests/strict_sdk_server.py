@@ -143,7 +143,8 @@ app = Starlette(routes=[
 
 
 def free_port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+    from port_alloc import allocate_port
+    return allocate_port()
 
 
 async def drive(name, protocol, model, mode, *, max_rounds=30, path="v1"):

@@ -48,9 +48,8 @@ async def strict_completion(req: Request):
 
 @pytest.fixture
 def upstream():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    from port_alloc import allocate_port
+    port = allocate_port()
     app = Starlette(routes=[Route("/v1/chat/completions", strict_completion, methods=["POST"])])
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", access_log=False))
     thread = threading.Thread(target=server.run, daemon=True)

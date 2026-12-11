@@ -5,6 +5,7 @@ import time
 import re
 import os
 import ipaddress
+import weakref
 import jwt
 from jwt import InvalidTokenError
 from collections import defaultdict, deque
@@ -170,10 +171,14 @@ class RequestSizeLimitMiddleware:
 class RateLimitMiddleware:
     """Pure ASGI sliding-window rate limiter; avoids BaseHTTPMiddleware stream overhead."""
 
+    # Instances are ASGI-built, so keep a weak registry for test isolation.
+    _instances: "weakref.WeakSet[RateLimitMiddleware]" = weakref.WeakSet()
+
     def __init__(self, app: ASGIApp):
         self.app = app
         self._hits: dict[str, Deque[float]] = defaultdict(deque)
         self._last_cleanup = 0.0
+        RateLimitMiddleware._instances.add(self)
 
     def _cleanup_expired_buckets(self, now: float) -> None:
         if now - self._last_cleanup < 60 and len(self._hits) < settings.RATE_LIMIT_MAX_BUCKETS:
@@ -294,3 +299,10 @@ def get_request_client_ip(request: Request) -> str:
     if len(forwarded) < hops:
         return direct
     return forwarded[-hops]
+
+
+def reset_rate_limit_state() -> None:
+    """Drop every live limiter's sliding windows (test isolation helper)."""
+    for instance in list(RateLimitMiddleware._instances):
+        instance._hits.clear()
+        instance._last_cleanup = 0.0

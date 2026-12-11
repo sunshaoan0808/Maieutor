@@ -19,9 +19,10 @@ import responses_sdk_server as resp_server
 
 
 def _port() -> int:
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        return int(sock.getsockname()[1])
+    # Cross-worker safe allocation: a bare bind(0) can hand the same ephemeral
+    # port to two xdist workers, and a saturated range raises EADDRINUSE.
+    from port_alloc import allocate_port
+    return allocate_port()
 
 
 def _serve(app):

@@ -24,9 +24,8 @@ class CollectMessages:
 
 
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    from port_alloc import allocate_port
+    return allocate_port()
 
 
 class LocalSmtpTests(unittest.IsolatedAsyncioTestCase):

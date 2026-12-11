@@ -18,7 +18,8 @@ FAILURES: list[str] = []
 
 
 def free_port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+    from port_alloc import allocate_port
+    return allocate_port()
 
 
 def sse(chunks):
@@ -188,7 +189,9 @@ if __name__ == "__main__":
     llm_port, api_port = free_port(), free_port()
     server = uvicorn.Server(uvicorn.Config(fake, host="127.0.0.1", port=llm_port, log_level="error"))
     threading.Thread(target=server.run, daemon=True).start()
-    env = dict(os.environ, ENVIRONMENT="development", DATABASE_URL=f"sqlite+aiosqlite:///{WORK}/e2e.db",
+    from e2e_env import child_env
+
+    env = child_env(ENVIRONMENT="development", DATABASE_URL=f"sqlite+aiosqlite:///{WORK}/e2e.db",
                MNEMOX_DATA_DIR=f"{WORK}/data", SECRET_KEY=secrets.token_urlsafe(40),
                AI_KEY_ENCRYPTION_SECRET=secrets.token_urlsafe(40), MCP_ENABLED="false",
                COACH_IDLE_DIGEST_ENABLED="false", RATE_LIMIT_ENABLED="false")

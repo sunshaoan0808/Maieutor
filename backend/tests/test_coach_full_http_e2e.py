@@ -28,9 +28,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        return int(sock.getsockname()[1])
+    # Cross-worker safe allocation; see tests/port_alloc.py.
+    from port_alloc import allocate_port
+    return allocate_port()
 
 
 def test_full_app_real_sdk_strict_http_flow():
@@ -46,7 +46,9 @@ def test_full_app_real_sdk_strict_http_flow():
         log_path = path / 'backend.log'
         harness.FAILURES.clear()
         harness.BODIES.clear()
-        env = dict(os.environ, ENVIRONMENT='development',
+        from e2e_env import child_env
+
+        env = child_env(ENVIRONMENT='development',
                    DATABASE_URL=f'sqlite+aiosqlite:///{path}/e2e.db',
                    MNEMOX_DATA_DIR=str(path / 'data'),
                    SECRET_KEY=secrets.token_urlsafe(40),

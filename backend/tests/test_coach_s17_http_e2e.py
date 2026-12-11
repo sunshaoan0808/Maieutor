@@ -103,9 +103,8 @@ APP = Starlette(routes=[Route("/v1/chat/completions", model_request, methods=["P
 
 
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    from port_alloc import allocate_port
+    return allocate_port()
 
 
 @pytest.fixture(scope="module")
