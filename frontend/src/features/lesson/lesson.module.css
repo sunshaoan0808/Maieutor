@@ -290,6 +290,46 @@
   margin-top: 0.875rem;
 }
 
+/* 正文末尾的记忆卡次级入口：自带底色与文字色，浅/深主题都可读。 */
+.cardEntryRow {
+  display: flex;
+  justify-content: flex-end;
+}
+.cardEntry {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.4375rem 0.75rem;
+  border: 1px solid var(--mx-border, #d8d8d4);
+  border-radius: var(--mx-r-full, 999px);
+  background: var(--mx-surface-2, #f1f1ee);
+  color: var(--mx-text-2, #4a4a46);
+  font: inherit;
+  font-size: var(--mx-type-caption, 0.8125rem);
+  font-weight: 560;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+.cardEntry:hover:not(:disabled) {
+  border-color: var(--mx-border-strong, #bdbdb7);
+  background: var(--mx-surface, #ffffff);
+  color: var(--mx-text, #1f1f1d);
+}
+.cardEntry:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.cardEntry:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+.cardEntry:focus-visible {
+  outline: 2px solid var(--mx-focus-color, var(--mx-ink));
+  outline-offset: 2px;
+}
+
 .quizQuestion {
   margin: 0 0 0.75rem;
   color: var(--mx-text);

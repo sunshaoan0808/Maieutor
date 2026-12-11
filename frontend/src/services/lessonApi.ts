@@ -56,6 +56,7 @@ export interface LessonDetail {
   progress: LessonProgress
   latest_attempt_id?: number | null
   figures?: LessonFigure[]
+  existing_cards?: number
 }
 
 export interface LessonGenerateResult {

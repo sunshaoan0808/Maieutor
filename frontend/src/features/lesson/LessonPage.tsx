@@ -44,12 +44,14 @@ interface ContentBlock {
 }
 
 const PAGE_BLOCK = /^######\s*第\s*(\d+)\s*页$/
+/** 原件注入的图引用（`![](pdf_images/p70_img2.jpg)`）：课时页统一走插图区，正文里直接抹掉。 */
+const PDF_IMAGE_REF = /!\[[^\]]*\]\(\s*pdf_images\/[^)]*\)/g
 
 function contentBlocks(content: string): ContentBlock[] {
   if (!content.trim()) return []
   const blocks: ContentBlock[] = []
   for (const raw of reflowPdfText(content).split(/\n{2,}/)) {
-    const text = raw.trim()
+    const text = raw.replace(PDF_IMAGE_REF, '').trim()
     if (!text) continue
     const match = text.match(PAGE_BLOCK)
     if (match) {
@@ -185,8 +187,14 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
       if (res.created > 0) {
         toast.success(trf('已生成 {0} 张记忆卡', [res.created]))
       } else {
-        toast.info('这些卡片已经生成过了')
+        toast.info(tr('这些卡片已经生成过了'))
       }
+      qc.setQueryData<LessonDetail>(qk.lesson(chapterId), previous => {
+        if (!previous) return previous
+        const count = Math.max(previous.existing_cards ?? 0, res.created)
+        return { ...previous, existing_cards: count }
+      })
+      void qc.invalidateQueries({ queryKey: qk.lesson(chapterId) })
     },
     onError: err => {
       toast.error(getApiErrorMessage(err, '生成记忆卡失败'))
@@ -331,6 +339,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   // "第 N/M 章"用后端给的 position；progress.done 是"已进到第几章"，
   // 学完第 1 章后会领先一格，显示成第 2 章。
   const chapterNumber = data.progress.position || 1
+  const existingCards = data.existing_cards ?? 0
 
   if (complete.data) {
     const result = complete.data
@@ -543,6 +552,28 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
               </div>
             )}
           </section>
+          {lesson && (
+            <div className={s.cardEntryRow}>
+              {existingCards > 0 ? (
+                <button
+                  type="button"
+                  className={s.cardEntry}
+                  onClick={() => navigate('/anki')}
+                >
+                  {trf('查看记忆卡（{0}）', [existingCards])}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={s.cardEntry}
+                  disabled={generateCards.isPending}
+                  onClick={() => generateCards.mutate()}
+                >
+                  {generateCards.isPending ? tr('生成中…') : tr('生成记忆卡')}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <aside className={s.side}>

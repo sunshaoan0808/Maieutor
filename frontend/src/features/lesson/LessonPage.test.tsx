@@ -16,12 +16,14 @@ const mocks = vi.hoisted(() => ({
   submitChapterQuiz: vi.fn(),
   getChapterQuiz: vi.fn(),
   createNote: vi.fn(),
+  generateChapterCards: vi.fn(),
 }))
 
 vi.mock('../../services/lessonApi', () => ({
   getLesson: mocks.getLesson,
   generateLesson: mocks.generateLesson,
   completeLesson: mocks.completeLesson,
+  generateChapterCards: mocks.generateChapterCards,
 }))
 
 vi.mock('../../services/chapterQuizApi', () => ({
@@ -85,6 +87,7 @@ function renderPage() {
         <MemoryRouter initialEntries={['/lesson/7/10']}>
           <Routes>
             <Route path="/lesson/:goalId/:chapterId" element={<LessonPage />} />
+            <Route path="/anki" element={<div>记忆卡列表</div>} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -207,5 +210,48 @@ describe('LessonPage', () => {
     expect(state.context).toContain('帮我复盘')
     expect(state.context).toContain('第 2 章 印刷工艺')
     expect(window.location.pathname).toBe('/')
+  })
+
+  it('shows existing memory cards and opens the cards page', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson, existing_cards: 4 })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('查看记忆卡（4）')
+    expect(host.textContent).not.toContain('生成记忆卡')
+
+    await act(async () => buttonWithText('查看记忆卡').click())
+    await settle()
+
+    expect(host.textContent).toContain('记忆卡列表')
+  })
+
+  it('hides raw pdf image refs from the chapter body', async () => {
+    mocks.getLesson.mockResolvedValue({
+      ...detail,
+      chapter: {
+        ...detail.chapter,
+        content: '[第 1 页]\n正文一段。\n\n![](pdf_images/p70_img2.jpg)',
+      },
+      lesson,
+      existing_cards: 1,
+    })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('正文一段。')
+    expect(host.textContent).not.toContain('pdf_images')
+  })
+
+  it('offers to generate memory cards when none are recorded', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('生成记忆卡')
+    expect(host.textContent).not.toContain('查看记忆卡')
   })
 })

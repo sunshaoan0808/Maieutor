@@ -65,6 +65,7 @@ class LessonDetail(BaseModel):
     progress: LessonProgress
     latest_attempt_id: Optional[int] = None
     figures: List[LessonFigure] = []
+    existing_cards: int = 0
 
 
 class LessonGenerateResult(BaseModel):

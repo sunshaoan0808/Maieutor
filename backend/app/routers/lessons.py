@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
@@ -18,7 +19,6 @@ from app.models.chapter_quiz import ChapterQuizAttempt
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.user import User
-from app.utils.utc import utc_now_db
 from app.schemas.lesson import (
     LessonCardsResult,
     LessonChapter,
@@ -126,6 +126,15 @@ def _page_count(content: str | None) -> Optional[int]:
     return len(pages) or None
 
 
+def _next_cards_due_at() -> datetime:
+    """制卡首次到期：东八区次日 06:00，换算成 naive UTC 存库。"""
+    now_cst = datetime.now(timezone.utc) + timedelta(hours=8)
+    next_six_cst = (now_cst + timedelta(days=1)).replace(
+        hour=6, minute=0, second=0, microsecond=0
+    )
+    return (next_six_cst - timedelta(hours=8)).replace(tzinfo=None)
+
+
 @router.get("/chapters/{chapter_id}", response_model=LessonDetail)
 async def get_lesson(
     chapter_id: int,
@@ -147,6 +156,19 @@ async def get_lesson(
         .limit(1)
     )
     pack = LessonPack.model_validate(chapter.lesson_json) if chapter.lesson_json else None
+    tag = f"chapter:{chapter_id}"
+    existing_cards = await db.scalar(
+        select(func.count(AnkiCard.id)).where(
+            AnkiCard.user_id == user_id,
+            AnkiCard.tags.is_not(None),
+            or_(
+                AnkiCard.tags == tag,
+                AnkiCard.tags.like(f"{tag},%"),
+                AnkiCard.tags.like(f"%,{tag}"),
+                AnkiCard.tags.like(f"%,{tag},%"),
+            ),
+        )
+    )
     figures = []
     if material.file_path:
         assets_dir = get_uploads_dir().resolve() / "material_assets" / str(int(chapter.material_id))
@@ -169,6 +191,7 @@ async def get_lesson(
         progress=_with_position(_progress(goal, ordered), ordered, chapter_id),
         latest_attempt_id=int(latest_attempt_id) if latest_attempt_id is not None else None,
         figures=figures,
+        existing_cards=int(existing_cards or 0),
     )
 
 
@@ -311,7 +334,7 @@ async def create_lesson_cards(
     
     # 顺序：terms -> wrong -> key_points，截断到 3-5 张
     created_cards = []
-    now = utc_now_db()
+    now = _next_cards_due_at()
     for source, front, back in candidates:
         if len(created_cards) >= 5:
             break

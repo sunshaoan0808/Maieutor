@@ -220,7 +220,7 @@ def figure_index(pdf_path: Path, cache_file: Path) -> dict[str, dict[str, Any]]:
         return figures
 
 
-def render_figure_png(pdf_path: Path, figure: dict[str, Any], out_path: Path, scale: float = 2.0) -> Path:
+def render_figure_png(pdf_path: Path, figure: dict[str, Any], out_path: Path, scale: float = 3.0) -> Path:
     """渲染图注所在页，按框裁出插图并落盘。"""
     if out_path.is_file() and out_path.stat().st_size > 1024:
         return out_path

@@ -14,10 +14,11 @@ from app.ai.factory import AIProviderFactory
 from app.auth import create_access_token
 from app.database import Base, get_db
 from app.main import app
+from app.models.anki import AnkiCard
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.user import User
-from app.utils.utc import utc_today
+from app.utils.utc import utc_now_db, utc_today
 
 LESSON_JSON = {
     "objective": "能识别印刷工艺的关键参数。",
@@ -167,6 +168,44 @@ class LessonsApiTests(unittest.IsolatedAsyncioTestCase):
             "position": 2,
         })
         self.assertIsNone(payload["latest_attempt_id"])
+
+    async def test_get_lesson_reports_existing_chapter_cards(self):
+        material_id, chapters = await self.create_material(
+            self.user_id,
+            "SMT 核心工艺解析",
+            [("第 1 章 总论", 0, "内容"), ("第 2 章 印刷", 1, "内容")],
+        )
+        async with self.factory.begin() as db:
+            db.add_all([
+                AnkiCard(
+                    user_id=self.user_id, front="a", back="b",
+                    tags=f"chapter:{chapters[0]}", due_at=utc_now_db(),
+                ),
+                AnkiCard(
+                    user_id=self.user_id, front="c", back="d",
+                    tags=f"复习,chapter:{chapters[0]}", due_at=utc_now_db(),
+                ),
+                AnkiCard(
+                    user_id=self.user_id, front="e", back="f",
+                    tags=f"chapter:{chapters[1]}", due_at=utc_now_db(),
+                ),
+                AnkiCard(
+                    user_id=self.other_id, front="g", back="h",
+                    tags=f"chapter:{chapters[0]}", due_at=utc_now_db(),
+                ),
+            ])
+
+        first = await self.client.get(
+            f"/api/lessons/chapters/{chapters[0]}", headers=self.auth,
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["existing_cards"], 2)
+
+        second = await self.client.get(
+            f"/api/lessons/chapters/{chapters[1]}", headers=self.auth,
+        )
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(second.json()["existing_cards"], 1)
 
     async def test_cross_user_lesson_is_hidden(self):
         _material_id, chapters = await self.create_material(
