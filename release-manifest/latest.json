@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.4.0",
-  "release_notes": "- 阅读四件套：阅读进度 / 书签 / 批注 / 高亮增强，原文锚点兜底定位\n- AI 静默自动归类：记忆卡与错题自动打知识点 + 错因标签，支持手改锁定、标为误判移出、溯源原对话\n- 更新检查改指自家发布清单，不再误报上游 v2.3.0 已发布\n- 后端全量测试基线转绿（2990 passed），新增测试环境隔离与端口分配基建\n- 新增版本号统一管理（scripts/version_bump.py）与一致性守卫测试",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.4.0",
-  "published_at": "2026-12-11T23:45:52+08:00",
+  "latest_version": "2.5.0",
+  "release_notes": "三层计划体系（月/周/日）、习惯感知 AI 规划器、扫描件懒 OCR 与文件夹脑图、章节预处理队列",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.5.0",
+  "published_at": "2026-12-12T14:09:58+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.4.0/Maieutor-Setup-2.4.0.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.5.0/Maieutor-Setup-2.5.0.exe"
   }
 }
