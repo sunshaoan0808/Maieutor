@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, FileText, Maximize2, Minimize2, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FileText, Loader2, Maximize2, Minimize2, Sparkles, ZoomIn, ZoomOut } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { materialFileUrl } from '../../services/materialApi'
 import { captureApiSession } from '../../services/sessionScope'
@@ -13,6 +13,7 @@ interface PdfViewerProps {
   onPageChange?: (page: number, total: number) => void
   onFallbackText?: () => void
   onSelection?: (text: string, page: number) => void
+  onAskCurrentPage?: (payload: { blob: Blob; page: number; totalPages: number }) => void | Promise<void>
   /** Let the material reader own vertical scrolling; side panels keep an internal stage. */
   embedded?: boolean
 }
@@ -36,7 +37,7 @@ async function loadPdfjs(): Promise<PdfModule> {
   return pdfjsPromise
 }
 
-export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, embedded = false }: PdfViewerProps) {
+export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, onAskCurrentPage, embedded = false }: PdfViewerProps) {
   const [doc, setDoc] = useState<PdfDocumentProxy | null>(null)
   const [numPages, setNumPages] = useState(0)
   const [page, setPage] = useState(1)
@@ -44,6 +45,7 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   const [scale, setScale] = useState(1.1)
   const [loading, setLoading] = useState(true)
   const [rendering, setRendering] = useState(false)
+  const [capturing, setCapturing] = useState(false)
   const [error, setError] = useState('')
   const [stageWidth, setStageWidth] = useState(0)
   const [blankSkipped, setBlankSkipped] = useState(0)
@@ -103,7 +105,8 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
         signal: abort.signal,
       })
       if (!probe.ok) throw Object.assign(new Error(`HTTP ${probe.status}`), { status: probe.status })
-      const totalBytes = Number((probe.headers.get('content-range') || '').split('/')[1]) || 0
+      // 某些代理/测试桩不返回 headers，缺了只退化成不带 length 的普通加载。
+      const totalBytes = Number((probe.headers?.get('content-range') || '').split('/')[1]) || 0
       if (!active || abort.signal.aborted) return
       loadingTask = pdfjs.getDocument({
         url: fileUrl,
@@ -249,7 +252,9 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
             if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) ink++
           }
         } catch {
-          ink = 1
+          // 读不到像素（画布被污染 / 环境不支持）时不能当成「白页」去跳，
+          // 否则会把正常页面白白跳过。
+          ink = 999
         }
         if (ink < 20 && page < doc.numPages) {
           autoSkipRef.current += 1
@@ -289,6 +294,25 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     if (!anchor || !textLayerRef.current.contains(anchor)) return
     const picked = sel.toString().replace(/\s+/g, ' ').trim()
     if (picked.length >= 2) onSelection(picked.slice(0, 1200), page)
+  }
+
+  const handleAskCurrentPage = async () => {
+    if (!onAskCurrentPage || capturing || loading || rendering || !canvasRef.current) return
+    setCapturing(true)
+    try {
+      const canvas = canvasRef.current
+      const blob = await new Promise<Blob | null>(resolve => {
+        if (typeof canvas.toBlob === 'function') {
+          canvas.toBlob(resolve, 'image/jpeg', 0.88)
+        } else {
+          resolve(null)
+        }
+      })
+      if (!blob) return
+      await onAskCurrentPage({ blob, page, totalPages: numPages })
+    } finally {
+      setCapturing(false)
+    }
   }
 
   if (loading) {
@@ -383,6 +407,17 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
         {rendering && <span className={s.hint}>{trf('第 {0} 页渲染中…', [page])}</span>}
         {!rendering && blankSkipped > 0 && (
           <span className={s.hint}>{trf('已跳过空白封面（第 {0} 页）', [blankSkipped])}</span>
+        )}
+        {onAskCurrentPage && (
+          <button
+            type="button"
+            className={s.askPageBtn}
+            disabled={loading || rendering || capturing || numPages === 0}
+            onClick={() => void handleAskCurrentPage()}
+          >
+            {capturing ? <Loader2 size={13} className={s.spin} aria-hidden /> : <Sparkles size={13} aria-hidden />}
+            <span>{capturing ? tr('正在截取当前页…') : tr('让教练看当前页')}</span>
+          </button>
         )}
         <button
           type="button"

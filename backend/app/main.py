@@ -696,6 +696,9 @@ app.include_router(account_router.router, prefix="/api/account", tags=["账号�
 
 app.include_router(material_parse.router, prefix="/api/materials", tags=["资料解析"])
 app.include_router(material_search.router, prefix="/api/materials", tags=["资料正文检索"])
+from app.routers import folder_mindmaps, material_ocr
+app.include_router(folder_mindmaps.router, prefix="/api/materials", tags=["文件夹思维导图与资料角色"])
+app.include_router(material_ocr.router, prefix="/api/materials", tags=["扫描 PDF 视觉识别"])
 app.include_router(materials.router, prefix="/api/materials", tags=["资料管理"])
 app.include_router(deepread.router, prefix="/api/deepread", tags=["逐章精读"])
 app.include_router(pomodoro.router, prefix="/api/pomodoro", tags=["番茄钟"])

@@ -105,6 +105,7 @@ export interface ComposerReplyQuote {
 
 export interface ComposerHandle {
   fill: (text: string) => void
+  attachImages?: (dataUrls: string[]) => void
   appendDraft: (fragment: string, sourceId: string) => boolean
   focus: () => void
 }
@@ -269,6 +270,11 @@ export const Composer = forwardRef<
         areaRef.current?.focus()
         areaRef.current?.setSelectionRange(v.length, v.length)
       })
+    },
+    attachImages: urls => {
+      const clean = urls.filter(u => typeof u === 'string' && u.startsWith('data:image/'))
+      if (!clean.length) return
+      setImages(prev => [...prev, ...clean].slice(0, 6))
     },
     appendDraft: (fragment, sourceId) => {
       if (!fragment.trim() || busy || pending.current || appended.current.has(sourceId)) return false

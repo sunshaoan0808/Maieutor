@@ -436,6 +436,9 @@ class MaterialService:
             material.content = content
             material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest() if content.strip() else None
             material.content_status = "extracted" if (content.strip() or not material.file_path) else "failed"
+        if (title is not None or content is not None) and (getattr(material, "doc_role_source", "auto") or "auto") != "manual":
+            material.doc_role = classify_doc_role(material.title, (material.content or "")[:800])
+            material.doc_role_source = "auto"
         if is_image_material:
             # Renaming an image (or updating its annotation) must not create a
             # failed text projection or accidentally run concept extraction.

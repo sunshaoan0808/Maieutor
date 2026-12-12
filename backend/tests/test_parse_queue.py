@@ -124,13 +124,23 @@ class ParseQueueTestBase(unittest.IsolatedAsyncioTestCase):
 
 
 class MaterialParseQueueTests(ParseQueueTestBase):
-    async def test_create_material_returns_pending_then_worker_extracts(self):
-        source = Path(self._tmp.name) / "notes.md"
-        source.write_text("ignored by patched extractor", encoding="utf-8")
+    async def test_create_material_defers_scanned_pdf_then_worker_extracts(self):
+        """Text-like files are extracted inline; only scanned PDFs take the queue."""
+        source = Path(self._tmp.name) / "scan.pdf"
+        source.write_bytes(b"%PDF-1.4\n")
 
         queue = configure_parse_queue(self.factory)
         await queue.start()
         with (
+            patch(
+                "app.services.material_service.extract_pdf_toc_fast_isolated",
+                return_value={
+                    "page_count": 3,
+                    "is_scanned": True,
+                    "entries": [],
+                    "sample_text": "",
+                },
+            ),
             patch(
                 "app.services.parse_queue_service.extract_text_isolated",
                 return_value="# Parsed body",
@@ -139,14 +149,15 @@ class MaterialParseQueueTests(ParseQueueTestBase):
         ):
             async with self.factory() as db:
                 material = await MaterialService(db).create_material(
-                    title="Notes",
+                    title="Scan",
                     file_path=str(source),
-                    file_type="md",
+                    file_type="pdf",
                     user_id=1,
                     sync_to_rag=False,
                 )
                 material_id = int(material.id)
                 self.assertEqual(material.content_status, "pending")
+                self.assertEqual(material.outline_status, "scanned")
                 self.assertFalse(material.content)
 
             parsed = await self._wait_for_status(material_id, "extracted")

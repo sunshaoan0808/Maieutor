@@ -16,13 +16,22 @@ from app.models.oauth import OAuthAuthorization, OAuthGrant, OAuthToken  # noqa:
 from app.models.personal_access_token import PersonalAccessToken  # noqa: F401
 from app.models.notification import UserNotification  # noqa: F401
 from app.models.ai_issue import AIIssue  # noqa: F401
-from app.models.material import Material, Chapter, ChapterPrepJob  # noqa: F401
+from app.models.material import (  # noqa: F401
+    Material,
+    Chapter,
+    ChapterLearningState,
+    ChapterPrepJob,
+    FolderMindmap,
+    MaterialOcrJob,
+    MaterialOcrPage,
+)
 from app.models.reading_state import (  # noqa: F401
     MaterialAnnotation,
     MaterialBookmark,
     MaterialReadingProgress,
 )
 from app.models.highlight import MaterialHighlight  # noqa: F401
+from app.models.material import Material, Chapter, ChapterLearningState, MaterialOcrPage, MaterialOcrJob, FolderMindmap  # noqa: F401
 from app.models.learning_handoff import LearningHandoff  # noqa: F401
 from app.models.goal import Goal, Task  # noqa: F401
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest  # noqa: F401

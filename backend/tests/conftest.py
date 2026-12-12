@@ -172,6 +172,25 @@ def _restore_process_global_state(item_id: str = "") -> None:
     outbound_url._dns_cache.clear()
 
 
+def pytest_configure(config):  # noqa: ARG001 - pytest hook signature
+    """Never require the chapter-prep background worker inside the test process.
+
+    ``/health`` treats ``chapter_prep_worker`` as required whenever
+    ``CHAPTER_PREP_WORKER_ENABLED`` and the environment is not ``test``. Test
+    apps are built ad hoc without an app lifespan, so the worker never starts
+    and every ``/health`` assertion would degrade. Disable the flag before the
+    settings baseline is captured; suites that exercise the worker re-enable it
+    explicitly. Set ``MAIEUTOR_TEST_KEEP_CHAPTER_PREP_WORKER=1`` to opt out.
+    """
+    import os
+
+    if os.environ.get("MAIEUTOR_TEST_KEEP_CHAPTER_PREP_WORKER"):
+        return
+    from app.config import settings as app_settings
+
+    app_settings.CHAPTER_PREP_WORKER_ENABLED = False
+
+
 def pytest_report_header(config):  # noqa: ARG001 - pytest hook signature
     """Surface environment conditions that silently flip deployment policy.
 

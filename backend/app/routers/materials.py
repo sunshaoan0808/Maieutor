@@ -192,6 +192,11 @@ class MaterialResponse(BaseModel):
     file_type: Optional[str] = None
     content: Optional[str] = None
     content_status: Optional[str] = None
+    outline_status: Optional[str] = None
+    doc_role: str = "textbook"
+    doc_role_source: str = "auto"
+    page_count: Optional[int] = None
+    book_mindmap_source: Optional[str] = None
     created_at: str
     updated_at: str
     project_ids: Optional[List[int]] = None
@@ -254,6 +259,17 @@ def _build_material_response(
             extraction_report = None
     elif isinstance(raw_report, dict):
         extraction_report = raw_report
+    outline_status = material_dict.get("outline_status")
+    doc_role = material_dict.get("doc_role")
+    if doc_role is None:
+        doc_role = getattr(material, "doc_role", None)
+    doc_role = str(doc_role or "textbook")
+    doc_role_source = material_dict.get("doc_role_source")
+    if doc_role_source is None:
+        doc_role_source = getattr(material, "doc_role_source", None)
+    doc_role_source = str(doc_role_source or "auto")
+    page_count = material_dict.get("page_count")
+    book_mindmap_source = material_dict.get("book_mindmap_source")
     created_at = material_dict.get("created_at")
     updated_at = material_dict.get("updated_at")
 
@@ -267,6 +283,11 @@ def _build_material_response(
         file_type=str(file_type) if file_type is not None else None,
         content=content_text if content_text is None else str(content_text),
         content_status=str(content_status) if content_status is not None else None,
+        outline_status=str(outline_status) if outline_status is not None else None,
+        doc_role=doc_role,
+        doc_role_source=doc_role_source,
+        page_count=int(page_count) if page_count is not None else None,
+        book_mindmap_source=None if preview else (str(book_mindmap_source) if book_mindmap_source is not None else None),
         created_at=to_utc_iso(created_at or material.created_at),
         updated_at=to_utc_iso(updated_at or material.updated_at),
         project_ids=project_ids or [],

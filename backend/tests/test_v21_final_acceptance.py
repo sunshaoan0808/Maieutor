@@ -134,14 +134,32 @@ async def test_v76_upgrade_rollback_reupgrade_keeps_chat_and_note(isolated_datab
         async with engine.begin() as db:
             await _add_user(db, 1)
         sessions = async_sessionmaker(engine, expire_on_commit=False)
+        # Insert through Core (not the ORM entity): the *current* model carries
+        # columns that revision 20261118_76 does not have yet (material_id /
+        # chapter_id on chat_conversations), so an ORM insert would target a
+        # column set that does not exist at that revision.
         async with sessions.begin() as db:
-            chat = ChatConversation(user_id=1, title="Pre-upgrade chat")
-            db.add(chat)
-            db.add(Note(user_id=1, title="Pre-upgrade note", content="Original note"))
-            await db.flush()
-            msg = ChatMessage(conversation_id=chat.id, role="assistant", content="Markdown retained after downgrade")
-            db.add(msg)
-            await db.flush()
+            chat_id = (
+                await db.execute(
+                    ChatConversation.__table__.insert()
+                    .values(user_id=1, title="Pre-upgrade chat")
+                    .returning(ChatConversation.__table__.c.id)
+                )
+            ).scalar_one()
+            await db.execute(
+                Note.__table__.insert().values(
+                    user_id=1, title="Pre-upgrade note", content="Original note"
+                )
+            )
+            msg_id = (
+                await db.execute(
+                    ChatMessage.__table__.insert().values(
+                        conversation_id=chat_id,
+                        role="assistant",
+                        content="Markdown retained after downgrade",
+                    ).returning(ChatMessage.__table__.c.id)
+                )
+            ).scalar_one()
         for operation, revision, enabled in (
             (command.upgrade, "head", True),
             (command.downgrade, "20261118_76", False),
@@ -157,6 +175,6 @@ async def test_v76_upgrade_rollback_reupgrade_keeps_chat_and_note(isolated_datab
                 audit_schema(tables)
             if enabled:
                 async with sessions.begin() as db:
-                    db.add(ChatUIBlock(conversation_id=chat.id, source_message_id=msg.id, user_id=1,
+                    db.add(ChatUIBlock(conversation_id=chat_id, source_message_id=msg_id, user_id=1,
                                        block_id=str(uuid4()), version=1, payload={"synthetic": True}))
         assert secret_columns_without_policy() == []
