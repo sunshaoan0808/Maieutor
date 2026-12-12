@@ -116,6 +116,20 @@ it('批准调用正确 URL 并移除该行', async () => {
   await waitFor(() => !(host.textContent || '').includes(action.summary), '行已移除')
 })
 
+it('执行失败时也把行收掉，并提示失败原因', async () => {
+  apiFetch.mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/ai/actions?')) return [action]
+    if (url.endsWith('/approve')) return { status: 'failed', error: '缺少参数 result' }
+    throw new Error(`unexpected url: ${url}`)
+  })
+  const errorSpy = vi.spyOn(toast, 'error')
+  await render()
+  await waitFor(() => Boolean(button('批准')), '批准按钮')
+  await click(button('批准')!)
+  await waitFor(() => !(host.textContent || '').includes(action.summary), '失败行也移除')
+  expect(errorSpy).toHaveBeenCalledWith('缺少参数 result')
+})
+
 it('拒绝调用正确 URL 并移除该行', async () => {
   mockPendingAction()
   await render()

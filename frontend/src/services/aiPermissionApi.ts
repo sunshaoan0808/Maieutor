@@ -19,8 +19,9 @@ export interface AiAction {
 }
 
 export interface AiActionApproval {
-  status: 'approved'
-  result: unknown
+  status: 'approved' | 'failed'
+  result?: unknown
+  error?: string
 }
 
 export interface AiActionRejection {

@@ -316,3 +316,16 @@
 - 真资料重跑切分：235 段 → **48 段**，最长 8,976 字、最短 427 字，`拼回去等于原文 = True`，首段是版权页、次段「目录（14 条归并）」、随后是第 1 章正文；
 - `test_deepread_sections + test_deepread_pipeline + test_poster_service + test_poster_router + test_chat_skill_registry + test_ai_permission_gate + test_material_extraction_report` → **49 passed / 113.19s**；
 - 新增用例：`test_toc_entries_are_folded_into_one_section`（目录行归并成一段且正文不被吞）、`test_oversized_section_splits_on_page_boundaries` 改为装箱语义（≤上限、页码单调、拼回原文）。
+
+## 2026-12-12 夜：批准后执行失败仍停在「待确认」卡片（2.11.2）
+
+**现象**（生产真 UI 复现）：聊天流内联卡片点「批准」，服务端返回 **500**，卡片原地不动、仍显示「批准/拒绝」，刷新后动作又不见了；DB 里 `status` 却已经是 `approved`。
+
+**病根**：`approve_action` 先条件抢占把 `status` 置 `approved`（保证 exactly-once），再执行工具；工具抛错时只写 `error_message` 后 `raise`，**status 留在 approved**。前端拿到 500 走 catch → 保留行、只弹「批准失败」。结果：动作既没生效，也不能再批。
+
+**修法**：
+- `services/ai_permission.py`：执行异常时 `status='failed'` + `error_message`，抛 `PendingActionExecutionFailed`；`ai_action_log` 照记 `approved=false`。
+- `routers/ai_permissions.py`：捕获该异常返回 **200 + `{"status":"failed","error":...}`**（用户已批准的语义已成立，只是执行失败，不该是 500）。
+- 前端 `PendingActionsBanner` + `AiPermissionPanel`：`status==='failed'` 时同样移除卡片并 `toast.error(原因)`，不再留死卡片。
+
+**验证证据**：新增 `test_approve_marks_failed_when_executor_raises`（status=failed、error_message 含原因、pending 列表为空）；后端 `test_ai_permission_gate + test_deepread_sections + test_poster_router` → **27 passed / 93.84s**；前端 `tsc` 0 错、三文件 **20 passed / 4.00s**（含新增「执行失败时也把行收掉」）。

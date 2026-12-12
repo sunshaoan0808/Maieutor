@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.11.1",
-  "release_notes": "章节切分修复（目录页/页眉重复/装箱切分）+ 海报缓存内容指纹（2.11.1）",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.11.1",
-  "published_at": "2026-12-12T23:31:54+08:00",
+  "latest_version": "2.11.2",
+  "release_notes": "批准后执行失败改标 failed 并回收卡片（2.11.2）",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.11.2",
+  "published_at": "2026-12-12T23:44:05+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.11.1/Maieutor-Setup-2.11.1.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.11.2/Maieutor-Setup-2.11.2.exe"
   }
 }

@@ -44,6 +44,10 @@ class PendingActionAlreadyDecided(Exception):
     """The action has already been approved, rejected, or expired."""
 
 
+class PendingActionExecutionFailed(Exception):
+    """已授权但工具执行失败：动作要标成 failed，不能让用户以为它被执行了。"""
+
+
 def _dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
@@ -290,10 +294,12 @@ async def approve_action(
         else:
             result = executor
     except Exception as exc:
+        # 抢占时已经标了 approved；执行炸了必须改成 failed，否则用户以为动作生效了，
+        # 而且 list 接口按 pending 过滤，failed 行不会一直挂在聊天流里。
         await db.execute(
             update(AiPendingAction)
             .where(AiPendingAction.id == action_id, AiPendingAction.user_id == user_id)
-            .values(error_message=str(exc)[:2000])
+            .values(status="failed", error_message=str(exc)[:2000])
         )
         await db.commit()
         try:
@@ -304,7 +310,7 @@ async def approve_action(
             await db.commit()
         except Exception:
             await db.rollback()
-        raise
+        raise PendingActionExecutionFailed(str(exc)[:500]) from exc
 
     after_json = None
     try:

@@ -88,9 +88,13 @@ export function PendingActionsBanner({ conversationId, refreshKey }: PendingActi
   async function approve(action: AiAction) {
     setBusyId(action.id)
     try {
-      await approveAiAction(action.id)
+      const result = await approveAiAction(action.id)
       removeAction(action.id)
-      toast.success(tr('已批准执行'))
+      if (result.status === 'failed') {
+        toast.error(result.error || tr('执行失败，已标记为失败'))
+      } else {
+        toast.success(tr('已批准执行'))
+      }
     } catch (cause) {
       toast.error(getApiErrorMessage(cause, tr('批准失败')))
     } finally {

@@ -18,6 +18,7 @@ from app.services.ai_permission import (
     MODES,
     MODE_READONLY,
     PendingActionAlreadyDecided,
+    PendingActionExecutionFailed,
     PendingActionNotFound,
     approve_action,
     reject_action,
@@ -190,6 +191,9 @@ async def approve_ai_action(
         raise HTTPException(status_code=404, detail="待确认动作不存在")
     except PendingActionAlreadyDecided:
         raise HTTPException(status_code=409, detail="该动作已被处理")
+    except PendingActionExecutionFailed as exc:
+        # 用户已批准但工具执行失败：200 + status=failed，前端据此把卡片收掉并提示原因
+        return {"status": "failed", "error": str(exc)}
     return {"status": "approved", "result": jsonable_encoder(result)}
 
 

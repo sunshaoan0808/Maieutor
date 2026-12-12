@@ -24,6 +24,7 @@ from app.services.ai_permission import (
     MODE_READONLY,
     AiWriteForbidden,
     PendingActionAlreadyDecided,
+    PendingActionExecutionFailed,
     PendingActionNotFound,
     approve_action,
     gate_tool_call,
@@ -180,6 +181,38 @@ class AiPermissionGateTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(row.status, "approved")
         self.assertIsNotNone(row.result_json)
+
+    async def test_approve_marks_failed_when_executor_raises(self):
+        """执行炸了不能留在 approved：改成 failed，且不再出现在 pending 列表。"""
+
+        async def executor():
+            raise ValueError("缺少参数 result")
+
+        def resolver(tool, args):
+            return executor
+
+        async with self.factory() as db:
+            await set_mode(db, self.user_id, MODE_CONFIRM)
+            outcome = await gate_tool_call(
+                db, self.user_id, WRITE_SPEC, WRITE_SPEC.name, {}, executor
+            )
+            action_id = outcome["pending_action_id"]
+            with self.assertRaises(PendingActionExecutionFailed):
+                await approve_action(db, self.user_id, action_id, resolver)
+
+        async with self.factory() as db:
+            row = await db.scalar(
+                select(AiPendingAction).where(AiPendingAction.id == action_id)
+            )
+            self.assertEqual(row.status, "failed")
+            self.assertIn("缺少参数", row.error_message or "")
+            pending = await db.scalars(
+                select(AiPendingAction).where(
+                    AiPendingAction.user_id == self.user_id,
+                    AiPendingAction.status == "pending",
+                )
+            )
+            self.assertEqual(list(pending), [])
 
     async def test_reject_does_not_execute(self):
         calls = []
