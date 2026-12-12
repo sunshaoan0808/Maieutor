@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, FileText, Loader2, Maximize2, Minimize2, Sparkles, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FileText, Loader2, Maximize2, Minimize2, Search, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { materialFileUrl } from '../../services/materialApi'
 import { captureApiSession } from '../../services/sessionScope'
 import { Button } from '../../ui'
+import { matchPage, normalizeSearchText, SEARCH_HIT_LIMIT, type PdfSearchHit } from './pdfSearch'
 import s from './pdfViewer.module.css'
 
 interface PdfViewerProps {
@@ -50,6 +51,12 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   const [stageWidth, setStageWidth] = useState(0)
   const [blankSkipped, setBlankSkipped] = useState(0)
   const [immersive, setImmersive] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchHits, setSearchHits] = useState<PdfSearchHit[]>([])
+  const [searching, setSearching] = useState(false)
+  const [searchCursor, setSearchCursor] = useState(0)
+  const pageTextRef = useRef<Map<number, string>>(new Map())
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -286,6 +293,56 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     setPageInput(String(clamped))
   }
 
+  /** Text of one page, cached: searching a 400-page book must not re-parse pages. */
+  const pageText = async (target: PdfDocumentProxy, pageNumber: number): Promise<string> => {
+    const cached = pageTextRef.current.get(pageNumber)
+    if (cached !== undefined) return cached
+    const pdfPage = await target.getPage(pageNumber)
+    const content = await pdfPage.getTextContent()
+    const text = normalizeSearchText(
+      content.items.map(item => ('str' in item ? item.str : '')).join(' '),
+    )
+    pageTextRef.current.set(pageNumber, text)
+    return text
+  }
+
+  /** Scan every page for the query and jump to the first hit. */
+  const runSearch = async (raw: string) => {
+    const needle = normalizeSearchText(raw).toLowerCase()
+    if (!doc || needle.length < 2) {
+      setSearchHits([])
+      setSearchCursor(0)
+      return
+    }
+    setSearching(true)
+    const hits: PdfSearchHit[] = []
+    try {
+      for (let current = 1; current <= doc.numPages && hits.length < SEARCH_HIT_LIMIT; current += 1) {
+        const text = await pageText(doc, current)
+        hits.push(...matchPage(text, current, needle, SEARCH_HIT_LIMIT - hits.length))
+      }
+    } finally {
+      setSearchHits(hits)
+      setSearchCursor(0)
+      setSearching(false)
+      if (hits[0]) goTo(hits[0].page)
+    }
+  }
+
+  const stepSearch = (delta: number) => {
+    if (!searchHits.length) return
+    const next = (searchCursor + delta + searchHits.length) % searchHits.length
+    setSearchCursor(next)
+    goTo(searchHits[next].page)
+  }
+
+  const closeSearch = () => {
+    setSearchOpen(false)
+    setSearchQuery('')
+    setSearchHits([])
+    setSearchCursor(0)
+  }
+
   const reportSelection = () => {
     if (!onSelection || !textLayerRef.current) return
     const sel = window.getSelection()
@@ -422,6 +479,15 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
         <button
           type="button"
           className={s.btn}
+          aria-label={tr('在文档中检索')}
+          aria-pressed={searchOpen}
+          onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+        >
+          <Search size={14} aria-hidden />
+        </button>
+        <button
+          type="button"
+          className={s.btn}
           aria-label={immersive ? tr('退出全屏阅读') : tr('全屏阅读')}
           aria-pressed={immersive}
           onClick={() => {
@@ -433,6 +499,60 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
           {immersive ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
         </button>
       </div>
+
+      {searchOpen && (
+        <div className={s.searchBar} role="search">
+          <input
+            autoFocus
+            className={s.searchInput}
+            value={searchQuery}
+            placeholder={tr('检索全文，回车开始')}
+            aria-label={tr('检索全文')}
+            onChange={e => {
+              setSearchQuery(e.target.value)
+              if (!e.target.value.trim()) {
+                setSearchHits([])
+                setSearchCursor(0)
+              }
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void runSearch(searchQuery)
+              } else if (e.key === 'Escape') {
+                closeSearch()
+              }
+            }}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={searching || searchQuery.trim().length < 2}
+            onClick={() => void runSearch(searchQuery)}
+          >
+            {searching ? tr('检索中…') : tr('查找')}
+          </Button>
+          {searchHits.length > 0 ? (
+            <>
+              <span className={s.searchCount}>{trf('{0}/{1}', [searchCursor + 1, searchHits.length])}</span>
+              <button type="button" className={s.btn} aria-label={tr('上一处')} onClick={() => stepSearch(-1)}>
+                <ChevronLeft size={14} aria-hidden />
+              </button>
+              <button type="button" className={s.btn} aria-label={tr('下一处')} onClick={() => stepSearch(1)}>
+                <ChevronRight size={14} aria-hidden />
+              </button>
+              <span className={s.hint} title={searchHits[searchCursor]?.snippet}>
+                {searchHits[searchCursor]?.snippet}
+              </span>
+            </>
+          ) : (
+            searchQuery.trim().length >= 2 && !searching && <span className={s.hint}>{tr('没有找到')}</span>
+          )}
+          <button type="button" className={s.btn} aria-label={tr('关闭检索')} onClick={closeSearch}>
+            <X size={14} aria-hidden />
+          </button>
+        </div>
+      )}
 
       <div className={s.stage} ref={stageRef} onMouseUp={reportSelection}>
         <div className={s.pageFrame}>

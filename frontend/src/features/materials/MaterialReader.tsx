@@ -472,6 +472,10 @@ export const MaterialReader = memo(function MaterialReader({
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
   const [pdfChoice, setPdfChoice] = useState<{ materialId: number; mode: 'text' | 'pdf' } | null>(null)
   const [currentPdfPage, setCurrentPdfPage] = useState(1)
+  /** Page to reopen at when the last write came from the PDF viewer. */
+  const [pdfResumePage, setPdfResumePage] = useState<number | null>(null)
+  const [pdfResumeKey, setPdfResumeKey] = useState(0)
+  const pdfProgressTimerRef = useRef(0)
   const [docRoleChoice, setDocRoleChoice] = useState<{ materialId: number; role: MaterialDocRole } | null>(null)
   const [updatingRole, setUpdatingRole] = useState(false)
   const [limit, setLimit] = useState(RENDER_CHUNK)
@@ -710,7 +714,13 @@ export const MaterialReader = memo(function MaterialReader({
         .then(progress => {
           if (!active || !progress) return
           const offset = Number(progress.offset) || 0
-          if (offset > 0) setResume({ ...progress, offset })
+          if (progress.mode === 'pdf' && offset >= 1) {
+            // PDF progress keeps the page number in offset; a text banner would jump nowhere.
+            setPdfResumePage(offset)
+            setPdfResumeKey(key => key + 1)
+          } else if (offset > 0) {
+            setResume({ ...progress, offset })
+          }
         })
         .catch(() => {
           // No saved position yet (404) or offline — start at the top quietly.
@@ -897,6 +907,7 @@ export const MaterialReader = memo(function MaterialReader({
       void saveReadingProgress(material.id, {
         ...next,
         ...(anchor ?? {}),
+        mode: 'text',
         device_id: deviceId(),
       }).catch(() => {
         // Losing a progress ping is harmless; the next scroll retries.
@@ -913,6 +924,28 @@ export const MaterialReader = memo(function MaterialReader({
       flush()
     }
   }, [material.id, content.length, outline, kind, editing])
+
+  /** PDF reading position: the page lives in offset, percent feeds the shelf. */
+  const handlePdfPageChange = useCallback(
+    (pageNumber: number, total: number) => {
+      setCurrentPdfPage(pageNumber)
+      if (!total || pageNumber < 1) return
+      window.clearTimeout(pdfProgressTimerRef.current)
+      pdfProgressTimerRef.current = window.setTimeout(() => {
+        void saveReadingProgress(material.id, {
+          offset: pageNumber,
+          percent: Math.min(100, (pageNumber / total) * 100),
+          mode: 'pdf',
+          device_id: deviceId(),
+        }).catch(() => {
+          // A lost page ping is harmless; turning to another page retries.
+        })
+      }, PROGRESS_SAVE_DELAY)
+    },
+    [material.id],
+  )
+
+  useEffect(() => () => window.clearTimeout(pdfProgressTimerRef.current), [])
 
   // URL-bound chapter navigation is stable across reloads, not only on clicks
   // within the outline. Large sources reveal the relevant text chunk first.
@@ -1675,7 +1708,9 @@ export const MaterialReader = memo(function MaterialReader({
                   key={material.id}
                   materialId={material.id}
                   embedded
-                  onPageChange={p => setCurrentPdfPage(p)}
+                  targetPage={pdfResumePage}
+                  targetPageKey={pdfResumeKey}
+                  onPageChange={handlePdfPageChange}
                   onFallbackText={() => setPdfViewMode('text')}
                   onAskCurrentPage={handleAskCurrentPdfPage}
                 />

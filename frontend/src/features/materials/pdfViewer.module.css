@@ -26,6 +26,47 @@
   font-size: var(--mx-type-caption);
 }
 
+.searchBar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--mx-border);
+  background: var(--mx-surface);
+  font-size: var(--mx-type-caption);
+}
+
+.searchInput {
+  flex: 1 1 12rem;
+  min-width: 8rem;
+  height: 26px;
+  padding: 0 0.5rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+}
+
+.searchInput:focus-visible {
+  outline: 2px solid var(--mx-accent, #4a7bd0);
+  outline-offset: 1px;
+}
+
+.searchCount {
+  color: var(--mx-text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.searchBar .hint {
+  max-width: 28rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .group {
   display: inline-flex;
   align-items: center;

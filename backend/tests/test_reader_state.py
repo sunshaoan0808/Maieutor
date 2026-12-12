@@ -96,6 +96,7 @@ class ReaderStateApiTests(unittest.IsolatedAsyncioTestCase):
                 "quote_suffix": None,
                 "content_hash": None,
                 "device_id": None,
+                "mode": None,
                 "updated_at": None,
             },
         )
@@ -352,6 +353,38 @@ class ReaderStateApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(dirty.json()["quote"]), 240)
         self.assertIsNone(dirty.json()["content_hash"])
         self.assertIsNone(dirty.json()["device_id"])
+
+    async def test_progress_records_reading_mode(self):
+        """PDF 模式把页码写在 offset；text 模式写字符偏移；未知模式被丢弃。"""
+        pdf_saved = await self.client.put(
+            self.url("progress"),
+            headers=self.auth,
+            json={"offset": 42, "percent": 31.5, "mode": "pdf", "device_id": "tablet-1"},
+        )
+        self.assertEqual(pdf_saved.status_code, 200, pdf_saved.text)
+        self.assertEqual(pdf_saved.json()["mode"], "pdf")
+        self.assertEqual(pdf_saved.json()["offset"], 42)
+
+        reloaded = (await self.client.get(self.url("progress"), headers=self.auth)).json()
+        self.assertEqual(reloaded["mode"], "pdf")
+        self.assertEqual(reloaded["offset"], 42)
+
+        text_saved = await self.client.put(
+            self.url("progress"),
+            headers=self.auth,
+            json={"offset": 1200, "percent": 44, "mode": "text"},
+        )
+        self.assertEqual(text_saved.status_code, 200, text_saved.text)
+        self.assertEqual(text_saved.json()["mode"], "text")
+        self.assertEqual(text_saved.json()["offset"], 1200)
+
+        unknown = await self.client.put(
+            self.url("progress"),
+            headers=self.auth,
+            json={"offset": 1, "percent": 1, "mode": "epub-ish"},
+        )
+        self.assertEqual(unknown.status_code, 200, unknown.text)
+        self.assertIsNone(unknown.json()["mode"])
 
     async def test_bookmark_and_annotation_store_chapter_context(self):
         bookmark = await self.client.post(

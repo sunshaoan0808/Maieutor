@@ -169,3 +169,50 @@ it('destroys an in-flight loading task on unmount without writing back later', a
   expect(onPageChange).not.toHaveBeenCalled()
   expect(pdf.render).not.toHaveBeenCalled()
 })
+
+it('searches every page and jumps to the first hit', async () => {
+  const pageText = (items: string[]) => ({ items: items.map(str => ({ str })) })
+  pdf.getPage.mockImplementation(async (pageNumber: number) => ({
+    getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale, scale }),
+    render: pdf.render,
+    getTextContent: async () =>
+      pageNumber === 2 ? pageText(['KV ', 'Cache ', '分页 是 ', '什么']) : pageText(['封面']),
+  }))
+  await act(async () => root.render(<PdfCanvasViewer materialId={1} />))
+  await flush()
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="在文档中检索"]')!.click())
+  const search = host.querySelector<HTMLInputElement>('[aria-label="检索全文"]')
+  expect(search).toBeTruthy()
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(search!, 'cache 分页')
+    search!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    search!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  await flush()
+  await flush()
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="当前页码"]')!.value).toBe('2')
+  expect(host.textContent).toContain('1/1')
+})
+
+it('reports a miss and closes the search bar', async () => {
+  await act(async () => root.render(<PdfCanvasViewer materialId={1} />))
+  await flush()
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="在文档中检索"]')!.click())
+  const search = host.querySelector<HTMLInputElement>('[aria-label="检索全文"]')!
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(search, '不存在的词')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  await flush()
+  await flush()
+  expect(host.textContent).toContain('没有找到')
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭检索"]')!.click())
+  expect(host.querySelector('[aria-label="检索全文"]')).toBeNull()
+})

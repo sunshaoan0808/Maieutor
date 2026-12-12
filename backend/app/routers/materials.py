@@ -1954,6 +1954,7 @@ class ProgressUpdate(BaseModel):
     quote_suffix: Optional[str] = Field(default=None, max_length=200, description="后文片段，超过 80 字符截断")
     content_hash: Optional[str] = Field(default=None, max_length=64, description="正文指纹，非十六进制字符会被丢弃")
     device_id: Optional[str] = Field(default=None, max_length=64)
+    mode: Optional[str] = Field(default=None, description="阅读模式：text=字符偏移，pdf=页码存 offset")
 
 
 class ProgressItem(BaseModel):
@@ -1968,6 +1969,7 @@ class ProgressItem(BaseModel):
     quote_suffix: Optional[str] = None
     content_hash: Optional[str] = None
     device_id: Optional[str] = None
+    mode: Optional[str] = None
     updated_at: Optional[UtcDateTime] = None
 
 
@@ -2059,6 +2061,7 @@ def _progress_payload(
         quote_suffix=row.quote_suffix,
         content_hash=row.content_hash,
         device_id=row.device_id,
+        mode=row.mode,
         updated_at=row.updated_at,
     )
 
@@ -2100,6 +2103,7 @@ async def put_material_progress(
         quote_suffix=body.quote_suffix,
         content_hash=body.content_hash,
         device_id=body.device_id,
+        mode=body.mode,
     )
     return _progress_payload(material_id, row)
 

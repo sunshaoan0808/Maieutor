@@ -46,6 +46,9 @@ class MaterialReadingProgress(Base):
         String(MAX_CONTENT_HASH), nullable=True, comment="写入时正文指纹，用于判断偏移是否失效"
     )
     device_id = Column(String(64), nullable=True, comment="最近写入的设备标识，便于排查多端覆盖")
+    mode = Column(
+        String(16), nullable=True, comment="最近写入的阅读模式：text（正文偏移）/ pdf（页码）"
+    )
     updated_at = Column(
         DateTime, server_default=func.now(), onupdate=func.now(), nullable=False, comment="更新时间"
     )

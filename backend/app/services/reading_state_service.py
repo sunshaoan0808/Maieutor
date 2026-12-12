@@ -103,6 +103,14 @@ def _content_hash(value: Optional[str]) -> Optional[str]:
     return text[:MAX_CONTENT_HASH]
 
 
+def _mode(value: Optional[str]) -> Optional[str]:
+    """阅读模式只认 text / pdf；PDF 模式下 offset 存页码而不是字符偏移。"""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    return text if text in ("text", "pdf") else None
+
+
 def _device_id(value: Optional[str]) -> Optional[str]:
     if value is None:
         return None
@@ -137,6 +145,7 @@ async def upsert_progress(
     quote_suffix: Optional[str] = None,
     content_hash: Optional[str] = None,
     device_id: Optional[str] = None,
+    mode: Optional[str] = None,
 ) -> MaterialReadingProgress:
     """先查后写：已有记录就地更新，没有则插入一条。"""
     normalized_offset = _offset(offset, default=0)
@@ -147,6 +156,7 @@ async def upsert_progress(
     normalized_suffix = _affix(quote_suffix)
     normalized_hash = _content_hash(content_hash)
     normalized_device = _device_id(device_id)
+    normalized_mode = _mode(mode)
 
     row = await get_progress(db, user_id=user_id, material_id=material_id)
     if row is None:
@@ -161,6 +171,7 @@ async def upsert_progress(
             quote_suffix=normalized_suffix,
             content_hash=normalized_hash,
             device_id=normalized_device,
+            mode=normalized_mode,
         )
         db.add(row)
     else:
@@ -172,6 +183,7 @@ async def upsert_progress(
         row.quote_suffix = normalized_suffix
         row.content_hash = normalized_hash
         row.device_id = normalized_device
+        row.mode = normalized_mode
     await db.flush()
     await db.refresh(row)
     return row
