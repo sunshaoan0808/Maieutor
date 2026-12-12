@@ -329,3 +329,34 @@
 - 前端 `PendingActionsBanner` + `AiPermissionPanel`：`status==='failed'` 时同样移除卡片并 `toast.error(原因)`，不再留死卡片。
 
 **验证证据**：新增 `test_approve_marks_failed_when_executor_raises`（status=failed、error_message 含原因、pending 列表为空）；后端 `test_ai_permission_gate + test_deepread_sections + test_poster_router` → **27 passed / 93.84s**；前端 `tsc` 0 错、三文件 **20 passed / 4.00s**（含新增「执行失败时也把行收掉」）。
+
+## 2026-12-12 夜：图片放大后没有返回、左滑直接退阅读（2.11.3）
+
+**现象**（用户手机实测）：阅读资料点图放大后，没有可见的返回入口；从左边缘一划，整篇阅读退出去了，而不是关掉大图。
+
+**病根**：
+1. 灯箱工具栏一行塞了「缩小/百分比/放大/重置/新标签页/查看原资料/关闭」，390px 视口下 `flex-shrink:0` 把关闭 X 挤出屏幕右边缘 → 视觉上「没有返回」。
+2. 灯箱只是 React 状态，不占 history 栈；iOS 边缘左滑 / Android 返回键走的是浏览器历史 → 直接把 `/materials/:id` 退掉。
+
+**修法**（`ui/ImageLightbox.tsx` + `imageLightbox.module.css`）：
+- 打开时 `history.pushState({imageLightbox:true})`，`popstate` 只 `onClose()`；用 X/背景关闭时主动 `history.back()` 弹掉这层，避免多退一层。
+- 手机端（≤640px）工具栏折两行：第一行「‹ 返回阅读 + 标题」，第二行缩放组 + 关闭；「新标签页/查看原资料」只留图标。
+- `.stage` 改 `place-items: safe center`，缩放后图片大于舞台时上/左边缘不会被裁掉（原先滚不到左上角）。
+
+**验证**：新增 `ui/ImageLightbox.test.tsx` 三例（返回按钮/ popstate 关灯箱 / X 关闭弹 history）→ 3 passed；真机 UA 见下方 2.11.3 验收。
+
+## 2026-12-12 夜：无章节资料选章弹窗全是「全文」、版权页冒充第 1 章（2.11.3）
+
+**现象**（生产实测）：`materials.id=5` 14 段全叫「全文」、`id=6` 32 段全叫「全文」，选章弹窗无法区分；`id=9/11` 第 1 段是版权声明，标题却是整句「未经许可…」，第 1 章被挤到第 3 段。
+
+**病根**：
+1. 没有章节标题的资料走 fallback 单段「全文」，再按页码切成 N 段，标题原样复制 → 同名。
+2. 扫描件整页 30k 时页码间隔大于 `MAX_SECTION_CHARS`，装箱找不到切点就整段保留 → 单段远超上限。
+3. 标题里混着 BOM/零宽/全角空格（PDF 锚点残留），显示成怪空格。
+
+**修法**（`services/deepread_sections.py`）：
+- `_disambiguate_titles`：同名段补 `（页 a–b）`（无页码则 `（第 k 段）`），弹窗条目标题唯一。
+- `_split_oversized`：页码间隔 > 上限时硬切到 `MAX_SECTION_CHARS`，不再放过 30k 单段。
+- `_display_title` 清 BOM/零宽/全角空格；`_label_front_matter` 把正文第 1 章前的整句首段标成「封面·版权页」。
+
+**验证**：五个真实资料（5/6/7/9/11）跑 `split_sections` → `dup_titles=0`，`id=5` 14 段、`id=6` 32 段均为 `全文（页 a–b）`，`id=9/11` 首段「封面·版权页」、第 3 段「第 1 章 …（页 15–23）」；后端六文件 **39 passed / 58.79s**。

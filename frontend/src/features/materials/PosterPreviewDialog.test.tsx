@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
-import { PosterPreviewDialog } from './PosterPreviewDialog'
+import { PosterPreviewDialog, sectionLabel } from './PosterPreviewDialog'
 
 const api = vi.hoisted(() => ({
   generatePoster: vi.fn(),
@@ -120,4 +120,12 @@ it('未指定章节时先列章节表，点一行直接生成该章海报', asyn
 
   expect(api.generatePoster).toHaveBeenCalledWith(7, 4)
   expect(document.querySelector('[data-testid="poster-image"]')).toBeTruthy()
+})
+
+it('sectionLabel 不重复前缀章节号，无章节资料按段编号', () => {
+  expect(sectionLabel({ index: 3, title: '第 1 章 表面组装技术基础', chars: 8108 })).toBe(
+    '第 1 章 表面组装技术基础',
+  )
+  expect(sectionLabel({ index: 2, title: '全文（页 8–11）', chars: 7896 })).toBe('第 2 段 · 全文（页 8–11）')
+  expect(sectionLabel({ index: 4, title: 'Chapter 1: Introduction', chars: 5000 })).toBe('Chapter 1: Introduction')
 })

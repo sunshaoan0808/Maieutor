@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -188,37 +189,28 @@ def _split_oversized(sections: list[Section], content: str) -> list[Section]:
         ] + [section.end]
         chunk_start = cuts[0]
         pending = cuts[1:-1]
-        while True:
+        while chunk_start < cuts[-1]:
+            remaining = cuts[-1] - chunk_start
             candidates = [pos for pos in pending if pos - chunk_start <= MAX_SECTION_CHARS]
-            if not candidates:
-                break
-            chunk_end = candidates[-1]
-            if chunk_end - chunk_start >= MAX_SECTION_CHARS // 2:
-                out.append(
-                    Section(
-                        index=0,
-                        title=section.title,
-                        start=chunk_start,
-                        end=chunk_end,
-                        page_start=_page_of(content, chunk_start, marks),
-                        page_end=_page_of(content, max(chunk_start, chunk_end - 1), marks),
-                    )
-                )
-                chunk_start = chunk_end
-                pending = [pos for pos in pending if pos > chunk_start]
+            if candidates and candidates[-1] - chunk_start >= MAX_SECTION_CHARS // 2:
+                chunk_end = candidates[-1]
+            elif remaining <= MAX_SECTION_CHARS:
+                chunk_end = cuts[-1]
             else:
-                break
-        if chunk_start < cuts[-1]:
+                # 页码间隔比上限还大（整页 30k 的扫描件）：宁可硬切，也不能让单段撑爆一次模型调用
+                chunk_end = chunk_start + MAX_SECTION_CHARS
             out.append(
                 Section(
                     index=0,
                     title=section.title,
                     start=chunk_start,
-                    end=cuts[-1],
+                    end=chunk_end,
                     page_start=_page_of(content, chunk_start, marks),
-                    page_end=_page_of(content, max(chunk_start, cuts[-1] - 1), marks),
+                    page_end=_page_of(content, max(chunk_start, chunk_end - 1), marks),
                 )
             )
+            chunk_start = chunk_end
+            pending = [pos for pos in pending if pos > chunk_start]
     # 同一页被切出来的碎段（标题在标记前、正文在标记后）重新并回去
     merged: list[Section] = []
     for section in out:
@@ -375,7 +367,83 @@ def split_sections(content: str, chapters: Sequence[ChapterLike] | None = None) 
         _merge_tiny(_fold_toc_entries(_merge_same_titles(sections), content), content), content
     )
     # 长章切完后可能留下几页的尾巴（不足 MIN_SECTION_CHARS），再并一次，别让碎段进精读清单
-    return _merge_tiny(sections, content)
+    final = _disambiguate_titles(_merge_tiny(sections, content), content)
+    final = [
+        Section(index=s.index, title=_display_title(s.title), start=s.start, end=s.end,
+                page_start=s.page_start, page_end=s.page_end)
+        for s in final
+    ]
+    return _label_front_matter(final)
+
+
+def _disambiguate_titles(sections: list[Section], content: str) -> list[Section]:
+    """同名段（无章节资料的「全文」、被长度切开的同一长章）补页区间，选章弹窗里才分得清。"""
+    if len(sections) < 2:
+        return sections
+    counts = Counter(_normalized_title(section.title) for section in sections)
+    seen: dict[str, int] = {}
+    out: list[Section] = []
+    for section in sections:
+        key = _normalized_title(section.title)
+        if counts[key] <= 1:
+            out.append(section)
+            continue
+        seen[key] = seen.get(key, 0) + 1
+        if (
+            section.page_start is not None
+            and section.page_end is not None
+            and section.page_end > section.page_start
+        ):
+            suffix = f"（页 {section.page_start}–{section.page_end}）"
+        else:
+            suffix = f"（第 {seen[key]} 段）"
+        out.append(
+            Section(
+                index=section.index,
+                title=f"{section.title}{suffix}",
+                start=section.start,
+                end=section.end,
+                page_start=section.page_start,
+                page_end=section.page_end,
+            )
+        )
+    return out
+
+
+def _display_title(title: str) -> str:
+    """标题里常混进 BOM、零宽字符、全角空格（扫描件锚点），直接显示会多出怪空格。"""
+    text = title.replace("\ufeff", "").replace("\u200b", "").replace("\u200c", "")
+    text = text.replace("\u3000", " ").replace("\u2003", " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _label_front_matter(sections: list[Section]) -> list[Section]:
+    """教材首段常是版权页/前言，不该顶着「第 1 章」的位置；有正文第 1 章时把它标成前置页。"""
+    if len(sections) < 2:
+        return sections
+    head = _normalized_title(sections[0].title)
+    if re.match(r"^\s*(第\s*[0-9一二三四五六七八九十]+\s*[章节篇]|Ch\s*\d+)", head):
+        return sections
+    # 短标题可能是真章节名（前言/序），只有「整句标题」或小段前置内容才改标
+    if len(head) <= 24 and sections[0].chars >= 3000:
+        return sections
+    has_first_chapter = any(
+        re.match(r"^\s*(第\s*1\s*[章节篇]|Ch\s*1\b)", _normalized_title(section.title))
+        for section in sections[1:5]
+    )
+    if not has_first_chapter:
+        return sections
+    first = sections[0]
+    sections = list(sections)
+    sections[0] = Section(
+        index=first.index,
+        title="封面·版权页",
+        start=first.start,
+        end=first.end,
+        page_start=first.page_start,
+        page_end=first.page_end,
+    )
+    return sections
 
 
 def section_text(content: str, section: Section) -> str:

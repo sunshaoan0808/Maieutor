@@ -21,12 +21,19 @@ export interface PosterPreviewDialogProps {
  * 章节知识海报：点「生成海报」才 POST（同章第二次会命中服务端缓存），
  * 成功后展示 1080x1440 预览并提供下载。文字全部由后端排版，前端只负责展示。
  */
+export function sectionLabel(item: PosterSection): string {
+  // 后端标题已是「第 1 章 …」就别再前缀章节号；无章节资料是「全文（页 a–b）」，按段编号更诚实
+  const titled = /^\s*(第\s*[0-9一二三四五六七八九十百]+\s*[章节篇]|ch(?:apter)?\s*\d+)/i.test(item.title)
+  return titled ? item.title : `第 ${item.index} 段 · ${item.title}`
+}
+
 export function PosterPreviewDialog({ materialId, section, open, onOpenChange }: PosterPreviewDialogProps) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<PosterResult | null>(null)
   const [activeSection, setActiveSection] = useState<number | null>(section ?? null)
   const [sections, setSections] = useState<PosterSection[] | null>(null)
+  const activeLabel = sections?.find(item => item.index === activeSection)?.title ?? null
 
   useEffect(() => {
     setActiveSection(section ?? null)
@@ -41,9 +48,9 @@ export function PosterPreviewDialog({ materialId, section, open, onOpenChange }:
     setError('')
   }, [materialId, section])
 
-  // 没指定章节时，先拉同一套切分的章节表，避免前后端序号错位
+  // 拉同一套切分的章节表：选章时要列表，指定章节时也用来显示章节标题
   useEffect(() => {
-    if (!open || section != null) return
+    if (!open) return
     let cancelled = false
     listPosterSections(materialId)
       .then(rows => {
@@ -102,7 +109,7 @@ export function PosterPreviewDialog({ materialId, section, open, onOpenChange }:
           }}
         >
           <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-            第 {item.index} 章 · {item.title}
+            {sectionLabel(item)}
           </span>
           <span style={{ flexShrink: 0, color: 'var(--mx-text-3)', fontSize: 'var(--mx-type-caption)' }}>
             {item.chars.toLocaleString()} 字
@@ -119,7 +126,7 @@ export function PosterPreviewDialog({ materialId, section, open, onOpenChange }:
       title="知识海报"
       description={
         activeSection != null
-          ? `第 ${activeSection} 章 · 1080×1440 · 可保存到手机`
+          ? `${activeLabel ?? `第 ${activeSection} 段`} · 1080×1440 · 可保存到手机`
           : '选一章，服务端排版成 1080×1440 的可保存海报'
       }
       width={42}

@@ -115,9 +115,107 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  place-items: center;
+  /* safe center：缩放后图片大于舞台时，滚动容器的上/左边缘不会被裁掉 */
+  place-items: safe center;
   overflow: auto;
   padding: 24px;
+}
+
+@media (max-width: 640px) {
+  .toolbar {
+    gap: 8px;
+    padding: 8px 10px;
+    padding-top: max(8px, env(safe-area-inset-top));
+    flex-wrap: wrap;
+  }
+
+  .titleGroup {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .title {
+    font-size: 0.82rem;
+  }
+
+  .meta {
+    display: none;
+  }
+
+  .actions {
+    flex: 1 0 100%;
+    justify-content: space-between;
+    padding-top: 2px;
+  }
+
+  .zoomGroup {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .btnText {
+    display: none;
+  }
+
+  .sourceBtn {
+    padding: 0 8px;
+  }
+
+  .stage {
+    padding: 10px;
+  }
+
+  .image {
+    max-width: 96vw;
+    max-height: 72vh;
+  }
+}
+
+/* 手机端把「返回阅读」放在左上手最容易点到的地方；桌面端已有 Esc + 右上角 X，不重复。 */
+.backBtn {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f3f1ec;
+  font-size: 0.8rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .backBtn {
+    display: inline-flex;
+  }
+}
+
+.zoomGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.closeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #f3f1ec;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.closeBtn:hover {
+  background: rgba(255, 255, 255, 0.22);
 }
 
 .image {

@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.11.2",
-  "release_notes": "批准后执行失败改标 failed 并回收卡片（2.11.2）",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.11.2",
-  "published_at": "2026-12-12T23:44:05+08:00",
+  "latest_version": "2.11.3",
+  "release_notes": "图片灯箱手机返回 + 无章节资料命名去重（2.11.3）",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.11.3",
+  "published_at": "2026-12-13T00:14:01+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.11.2/Maieutor-Setup-2.11.2.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.11.3/Maieutor-Setup-2.11.3.exe"
   }
 }

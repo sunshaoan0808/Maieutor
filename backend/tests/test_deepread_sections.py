@@ -58,6 +58,33 @@ def test_single_section_when_no_structure():
     assert (sections[0].start, sections[0].end) == (0, len(content))
 
 
+def test_duplicate_titles_get_page_ranges():
+    """无章节资料的「全文」×N 必须带页区间，否则选章弹窗里全是同名项。"""
+    content = "".join(f"[第 {n} 页]\n" + "甲" * 3000 for n in range(1, 13))
+    sections = split_sections(content)
+
+    assert len(sections) > 1
+    titles = [s.title for s in sections]
+    assert len(set(titles)) == len(titles), titles
+    assert all(s.title.startswith("全文（页 ") for s in sections)
+    assert _joined_equals(content, sections)
+
+
+def test_front_matter_is_not_mistaken_for_first_chapter():
+    """版权页/声明页顶着第 1 章的位置时，要标成封面·版权页，正文第 1 章仍是第 1 章。"""
+    content = (
+        "未经许可，不得以任何方式复制或抄袭本书之部分或全部内容。\n"
+        + "甲" * 900
+        + "\n第 1 章 表面组装技术\n"
+        + "乙" * 900
+    )
+    sections = split_sections(content)
+
+    assert sections[0].title == "封面·版权页"
+    assert any(s.title.startswith("第 1 章") for s in sections[1:])
+    assert _joined_equals(content, sections)
+
+
 def test_oversized_section_splits_on_page_boundaries():
     body = "".join(f"[第 {n} 页]\n" + "甲" * 4000 for n in range(1, 5))
     content = "第一章 超长章\n" + body

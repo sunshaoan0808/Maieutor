@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ExternalLink, Minus, Plus, RotateCcw, X } from 'lucide-react'
+import { ChevronLeft, ExternalLink, Minus, Plus, RotateCcw, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import s from './imageLightbox.module.css'
 
@@ -28,6 +28,25 @@ export function ImageLightbox({
 }: ImageLightboxProps) {
   const [zoom, setZoom] = useState(1)
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null)
+
+  // 手机端没有 Esc：开灯箱时压一条 history，让「左滑/返回键」只关灯箱，而不是把整篇阅读一起退掉。
+  // 用 X / 点背景关闭时把这条 history 主动 pop 掉，避免用户下次返回多退一层。
+  useEffect(() => {
+    if (!open) return
+    window.history.pushState({ ...(window.history.state || {}), imageLightbox: true }, '')
+    let closedByHistory = false
+    const onPopState = () => {
+      closedByHistory = true
+      onClose()
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => {
+      window.removeEventListener('popstate', onPopState)
+      if (!closedByHistory && window.history.state?.imageLightbox) {
+        window.history.back()
+      }
+    }
+  }, [open, onClose])
 
   useEffect(() => {
     if (!open) return
@@ -65,6 +84,15 @@ export function ImageLightbox({
       onClick={onClose}
     >
       <div className={s.toolbar} onClick={e => e.stopPropagation()}>
+        <button
+          type="button"
+          className={s.backBtn}
+          aria-label="返回阅读"
+          onClick={onClose}
+        >
+          <ChevronLeft size={16} />
+          <span>返回阅读</span>
+        </button>
         <div className={s.titleGroup}>
           <span className={s.title}>{label}</span>
           {naturalSize && (
@@ -74,34 +102,36 @@ export function ImageLightbox({
           )}
         </div>
         <div className={s.actions}>
-          <button
-            type="button"
-            className={s.toolBtn}
-            aria-label="缩小"
-            onClick={() => setZoom(z => Math.max(MIN_ZOOM, Number((z - ZOOM_STEP).toFixed(2))))}
-            disabled={zoom <= MIN_ZOOM}
-          >
-            <Minus size={15} />
-          </button>
-          <span className={s.zoomLabel}>{Math.round(zoom * 100)}%</span>
-          <button
-            type="button"
-            className={s.toolBtn}
-            aria-label="放大"
-            onClick={() => setZoom(z => Math.min(MAX_ZOOM, Number((z + ZOOM_STEP).toFixed(2))))}
-            disabled={zoom >= MAX_ZOOM}
-          >
-            <Plus size={15} />
-          </button>
-          <button
-            type="button"
-            className={s.toolBtn}
-            aria-label="重置缩放"
-            onClick={() => setZoom(1)}
-            disabled={zoom === 1}
-          >
-            <RotateCcw size={14} />
-          </button>
+          <div className={s.zoomGroup}>
+            <button
+              type="button"
+              className={s.toolBtn}
+              aria-label="缩小"
+              onClick={() => setZoom(z => Math.max(MIN_ZOOM, Number((z - ZOOM_STEP).toFixed(2))))}
+              disabled={zoom <= MIN_ZOOM}
+            >
+              <Minus size={15} />
+            </button>
+            <span className={s.zoomLabel}>{Math.round(zoom * 100)}%</span>
+            <button
+              type="button"
+              className={s.toolBtn}
+              aria-label="放大"
+              onClick={() => setZoom(z => Math.min(MAX_ZOOM, Number((z + ZOOM_STEP).toFixed(2))))}
+              disabled={zoom >= MAX_ZOOM}
+            >
+              <Plus size={15} />
+            </button>
+            <button
+              type="button"
+              className={s.toolBtn}
+              aria-label="重置缩放"
+              onClick={() => setZoom(1)}
+              disabled={zoom === 1}
+            >
+              <RotateCcw size={14} />
+            </button>
+          </div>
           <a
             href={src}
             target="_blank"
@@ -110,7 +140,7 @@ export function ImageLightbox({
             title="在新标签页打开原图文件"
           >
             <ExternalLink size={14} />
-            <span>新标签页</span>
+            <span className={s.btnText}>新标签页</span>
           </a>
           {materialId != null && onOpenMaterial && (
             <button
@@ -122,12 +152,12 @@ export function ImageLightbox({
               }}
             >
               <ExternalLink size={14} />
-              <span>查看原资料</span>
+              <span className={s.btnText}>查看原资料</span>
             </button>
           )}
           <button
             type="button"
-            className={s.toolBtn}
+            className={s.closeBtn}
             aria-label="关闭原图预览"
             onClick={onClose}
           >
