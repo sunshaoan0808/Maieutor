@@ -6,7 +6,6 @@ import { useAuthStore } from '../../stores/authStore'
 import { register, requestPasswordResetEmail } from '../../services/authApi'
 import { fetchDemoPrefill, type DemoPrefillCredentials } from '../../services/systemApi'
 import { clearSavedLogin, getSavedLogin, isDesktopAuthAvailable } from '../../services/desktopAuth'
-import { isNativeShell } from '../../lib/nativeBridge'
 import { requestDesktopCode } from '../../services/desktopLoginApi'
 import { tr, trf, useLocaleStore } from '../../i18n'
 import { usePublicConfig, useSourceCodeUrl } from '../../app/useSourceCodeUrl'
@@ -86,7 +85,7 @@ export function LoginPage() {
   const locale = useLocaleStore(st => st.locale)
   const toggleLocale = useLocaleStore(st => st.toggleLocale)
   const localeSyncFailed = useLocaleStore(st => st.localeSyncFailed)
-  // 原生壳交接期间先别跳目的地，等拿到登录码再决定。
+  // 桌面宿主交接期间先别跳目的地，等拿到登录码再决定（Android 瘦壳不用交接）。
   const nativeHandoffRef = useRef(false)
 
   const from = (location.state as { from?: string } | null)?.from ?? new URLSearchParams(location.search).get('next')
@@ -190,9 +189,13 @@ export function LoginPage() {
     return Object.keys(next).length === 0
   }
 
-  /** 原生壳内拿到交接码后落到 /auth/desktop；失败返回 false，让调用方继续原流程。 */
+  /**
+   * 只有桌面宿主（Electron）需要把登录码交回原生进程。
+   * Android 瘦壳是同进程 WebView，登录 cookie 已经落在自己的 CookieManager 里，
+   * 再走 /auth/desktop 深链只会把用户丢到「回到 App」页 —— 那里没有返回路径。
+   */
   const handoffToDesktop = async (): Promise<boolean> => {
-    if (!isNativeShell()) return false
+    if (!desktop) return false
     try {
       const { code } = await requestDesktopCode()
       navigate('/auth/desktop?code=' + encodeURIComponent(code) + '&auto=1', { replace: true })
@@ -206,7 +209,7 @@ export function LoginPage() {
     e.preventDefault()
     setFormError(null)
     if (!validate()) return
-    nativeHandoffRef.current = isNativeShell()
+    nativeHandoffRef.current = desktop
     setLoading(true)
     try {
       if (mode === 'register') {

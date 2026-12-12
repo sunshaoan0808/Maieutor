@@ -360,3 +360,9 @@
 - `_display_title` 清 BOM/零宽/全角空格；`_label_front_matter` 把正文第 1 章前的整句首段标成「封面·版权页」。
 
 **验证**：五个真实资料（5/6/7/9/11）跑 `split_sections` → `dup_titles=0`，`id=5` 14 段、`id=6` 32 段均为 `全文（页 a–b）`，`id=9/11` 首段「封面·版权页」、第 3 段「第 1 章 …（页 15–23）」；后端六文件 **39 passed / 58.79s**。
+
+## 2026-12-12 傍晚：瘦壳内账号密码登录被「请回到桌面 App 完成登录」卡死（2.11.4）
+
+- 现象：手机瘦壳里输入账号密码，登录页拿到登录码后跳到「请回到桌面 App 完成登录」，用户回不去，登录永远不完成。
+- 病根：`LoginPage` 用 `isNativeShell()` 判断是否做桌面交接；Android 瘦壳与网页同进程共享 CookieManager，本不需要交接。`/auth/desktop` 页再去开 `maieutor-thin://signin` 深链，壳内无法回到自身，用户被卡在交接页。
+- 修法：交接条件改为仅 Electron 桌面宿主（`isDesktopAuthAvailable()`）成立时才走；瘦壳内登录直接落地并跳目的地。新增 `LoginPage.handoff.test.tsx` 覆盖「有 MaieutorThin/原生桥但没有 Electron 桥」的场景。
