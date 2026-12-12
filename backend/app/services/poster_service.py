@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import logging
 import re
@@ -381,7 +382,15 @@ def render_poster(outline: dict[str, Any], *, footer: str, theme: str = "light")
     return buffer.getvalue()
 
 
-def poster_path(material_id: int, section: int) -> Path:
+def poster_path(material_id: int, section: int, fingerprint: str = "") -> Path:
+    """海报落盘路径。带内容指纹：章节切分变了，旧图不会被当成新章的缓存。"""
     directory = get_data_dir() / "posters"
     directory.mkdir(parents=True, exist_ok=True)
-    return directory / f"{material_id}_{section}.png"
+    token = f"_{fingerprint}" if fingerprint else ""
+    return directory / f"{material_id}_{section}{token}.png"
+
+
+def section_fingerprint(title: str, text: str) -> str:
+    """章节内容指纹（8 位）：标题 + 正文一起算，切分变化会让旧缓存自然失效。"""
+    digest = hashlib.sha1(f"{title}\x00{text}".encode("utf-8")).hexdigest()
+    return digest[:8]

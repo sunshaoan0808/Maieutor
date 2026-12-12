@@ -289,3 +289,30 @@
 - 字体 `backend/app/assets/fonts/NotoSansSC.ttf`（OFL，17.7MB 变量字重），`_load_font` 缺文件时抛明确错误而不是画出豆腐块。
 
 **验证证据**（2026-12-12，本机）：后端 `test_ai_permission_gate + test_material_extraction_report + test_poster_service + test_poster_router` → **28 passed / 119.86s**；海报路由单测补章节表编号一致性后 **6 passed / 38.35s**；前端 `tsc --noEmit` 0 错、`vitest run` **206 文件 / 1239 passed / 196.04s / VITEST_EXIT=0**；未标注章节的选章弹窗按 `data-testid=poster-section-N` 可测。
+
+## 2026-12-12 晚：真教材上暴露的章节切分缺陷（2.11.1）
+
+**现象**（生产真实资料 id=11《SMT 教材》302,622 字 / 460 页）：
+- 海报选章弹窗列出 **235 段**，前十几段是「第 2 章 工艺辅料 /59」这类目录行，点第 1 章生成的图是版权页；
+- 真章节被按页页眉切成几十段，每段 200~2000 字，deepread 会对着页眉碎段精读；
+- 海报缓存键 `{material_id}_{section}.png` 不含内容指纹，切分一变旧图就被当新章缓存返回。
+
+**病根**：
+1. 教材目录页每行都写「第 N 章 …… /页码」，`CN_CHAPTER` 正则照样命中 → 目录被切成假章节；
+2. 扫描件每页页眉重复印章节名 + 页码 → 同一章被切成 N 页碎片；
+3. `_split_oversized` 在**每一个**页码标记处切开，长章被切成几十个单页碎段（切得比 `MAX_CHARS_PER_CALL=9000` 还碎，装不进 12 次调用预算）；
+4. 段上限 12000 > 单次调用上限 9000，group 装箱必然溢出成「一次 3 万字」。
+
+**修法**（`backend/app/services/deepread_sections.py`）：
+- 新增 `_normalized_title`：剥页码尾巴（`/20`、尾随数字）、全角空格、零宽字符，用来判断「目录条目 vs 真正文」；
+- 新增 `_merge_same_titles`：归一后同名的连续段并成一段（页眉重复的同一章）；
+- 新增 `_fold_toc_entries`：同名段里字数不足最长段 1/3 的判为目录条目，连续目录条目并成一段「目录（N 条归并）」，原文一字不丢；
+- `_split_oversized` 改成**贪心装箱**：每段尽量接近上限且不超过上限；
+- `MAX_SECTION_CHARS` 12000 → **9000**，与 `deepread_pipeline.MAX_CHARS_PER_CALL` 对齐；
+- 切分末尾再跑一次 `_merge_tiny`，收掉装箱留下的几页尾巴；
+- 海报缓存键加内容指纹 `{material_id}_{section}_{sha1(标题+正文)[:8]}.png`（`section_fingerprint`），切分变化旧图自然失效；`GET /poster` 也按同一指纹取图。
+
+**验证证据**：
+- 真资料重跑切分：235 段 → **48 段**，最长 8,976 字、最短 427 字，`拼回去等于原文 = True`，首段是版权页、次段「目录（14 条归并）」、随后是第 1 章正文；
+- `test_deepread_sections + test_deepread_pipeline + test_poster_service + test_poster_router + test_chat_skill_registry + test_ai_permission_gate + test_material_extraction_report` → **49 passed / 113.19s**；
+- 新增用例：`test_toc_entries_are_folded_into_one_section`（目录行归并成一段且正文不被吞）、`test_oversized_section_splits_on_page_boundaries` 改为装箱语义（≤上限、页码单调、拼回原文）。

@@ -27,6 +27,7 @@ from app.services.poster_service import (
     build_poster_outline,
     poster_path,
     render_poster,
+    section_fingerprint,
 )
 from app.utils.ownership import get_owned_row
 
@@ -109,15 +110,15 @@ async def create_poster(
         )
 
     target = sections[section - 1]
-    path = poster_path(material_id, section)
+    body = section_text(material.content or "", target)
+    fingerprint = section_fingerprint(target.title, body)
+    path = poster_path(material_id, section, fingerprint)
     if path.exists() and path.stat().st_size > 0:
         return _payload(material_id, section, cached=True)
 
     try:
         provider = await AIProviderFactory.create_provider(db=db, user_id=int(user.id))
-        outline = await build_poster_outline(
-            provider, target.title, section_text(material.content or "", target)
-        )
+        outline = await build_poster_outline(provider, target.title, body)
         outline["material_title"] = material.title
         footer = f"《{material.title}》 · {target.title} · 第 {section} 章"
         data = render_poster(outline, footer=footer)
@@ -136,10 +137,15 @@ async def get_poster(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
-    await get_owned_row(
+    material = await get_owned_row(
         db, Material, material_id, int(user.id), not_found_detail="资料不存在或无权访问"
     )
-    path = poster_path(material_id, section)
+    sections = await _load_sections(db, material)
+    if section < 1 or section > len(sections):
+        raise HTTPException(status_code=404, detail="海报尚未生成")
+    target = sections[section - 1]
+    fingerprint = section_fingerprint(target.title, section_text(material.content or "", target))
+    path = poster_path(material_id, section, fingerprint)
     if not path.exists() or path.stat().st_size == 0:
         raise HTTPException(status_code=404, detail="海报尚未生成")
     return FileResponse(

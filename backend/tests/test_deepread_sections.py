@@ -1,4 +1,5 @@
 from app.services.deepread_sections import (
+    MAX_SECTION_CHARS,
     MIN_SECTION_CHARS,
     ChapterLike,
     split_sections,
@@ -63,8 +64,11 @@ def test_oversized_section_splits_on_page_boundaries():
     sections = split_sections(content)
     assert len(sections) > 1
     assert _joined_equals(content, sections)
-    assert [s.page_start for s in sections] == [1, 2, 3, 4]
-    assert all(s.chars <= 12000 for s in sections)
+    # 装箱切分：每段不超过上限，页码从第 1 页到第 4 页连续覆盖
+    assert all(s.chars <= MAX_SECTION_CHARS for s in sections)
+    assert sections[0].page_start == 1
+    assert sections[-1].page_end == 4
+    assert [s.page_start for s in sections] == sorted(s.page_start for s in sections)
 
 
 def test_blank_content_yields_nothing():
@@ -77,3 +81,20 @@ def test_tiny_leading_heading_merges_into_next_section():
     sections = split_sections(content)
     assert _joined_equals(content, sections)
     assert all(s.chars >= MIN_SECTION_CHARS for s in sections)
+
+
+def test_toc_entries_are_folded_into_one_section():
+    """目录页每行「第 N 章 …… /页码」被当成章节时，要并成一段目录而不是几十个假章节。"""
+    toc = "".join(f"第 {i} 章\u2003第 {i} 个话题 /{i * 20}\n" for i in range(1, 13))
+    body = "".join(f"第 {i} 章\u2003第 {i} 个话题\n" + f"正文字{i}" * 400 + "\n" for i in range(1, 13))
+    content = "版权页\n" + "权" * 300 + "\n" + toc + body
+    sections = split_sections(content)
+    assert _joined_equals(content, sections)
+    # 12 条目录 + 12 个正文段，归并后应远少于 24 段，且只出现一段「目录」
+    assert len(sections) <= 15
+    toc_sections = [s for s in sections if s.title.startswith("目录（")]
+    assert len(toc_sections) == 1
+    # 真章节标题还在，正文没被吞
+    titles = [s.title for s in sections]
+    assert any("第 12 个话题" in t for t in titles)
+

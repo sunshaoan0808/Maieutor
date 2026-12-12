@@ -43,8 +43,9 @@ MD_HEADING = re.compile(r"^(#{1,2})\s+(.+)$", re.M)
 # 小于这个字数的段并入下一段：孤零零的「第 3 章」标题不值得单独精读一次
 MIN_SECTION_CHARS = 200
 
-# 单段上限：超长章节按页码边界再切，避免一次精读撑爆上下文
-MAX_SECTION_CHARS = 12000
+# 单段上限：超长章节按页码边界再切，避免一次精读撑爆上下文。
+# 与 deepread_pipeline.MAX_CHARS_PER_CALL(9000) 对齐，段切得比调用上限还大就没法装箱了。
+MAX_SECTION_CHARS = 9000
 
 
 def _page_of(content: str, offset: int, marks: Sequence[tuple[int, int]]) -> int | None:
@@ -181,20 +182,41 @@ def _split_oversized(sections: list[Section], content: str) -> list[Section]:
         if section.chars <= MAX_SECTION_CHARS:
             out.append(section)
             continue
+        # 按页码边界装箱：每段尽量接近上限，但不超过上限（超了模型调用会撑爆）
         cuts = [section.start] + [
             pos for pos, _ in marks if section.start < pos < section.end
         ] + [section.end]
-        for a, b in zip(cuts, cuts[1:]):
-            if b - a <= 0:
-                continue
+        chunk_start = cuts[0]
+        pending = cuts[1:-1]
+        while True:
+            candidates = [pos for pos in pending if pos - chunk_start <= MAX_SECTION_CHARS]
+            if not candidates:
+                break
+            chunk_end = candidates[-1]
+            if chunk_end - chunk_start >= MAX_SECTION_CHARS // 2:
+                out.append(
+                    Section(
+                        index=0,
+                        title=section.title,
+                        start=chunk_start,
+                        end=chunk_end,
+                        page_start=_page_of(content, chunk_start, marks),
+                        page_end=_page_of(content, max(chunk_start, chunk_end - 1), marks),
+                    )
+                )
+                chunk_start = chunk_end
+                pending = [pos for pos in pending if pos > chunk_start]
+            else:
+                break
+        if chunk_start < cuts[-1]:
             out.append(
                 Section(
                     index=0,
                     title=section.title,
-                    start=a,
-                    end=b,
-                    page_start=_page_of(content, a, marks),
-                    page_end=_page_of(content, max(a, b - 1), marks),
+                    start=chunk_start,
+                    end=cuts[-1],
+                    page_start=_page_of(content, chunk_start, marks),
+                    page_end=_page_of(content, max(chunk_start, cuts[-1] - 1), marks),
                 )
             )
     # 同一页被切出来的碎段（标题在标记前、正文在标记后）重新并回去
@@ -211,6 +233,116 @@ def _split_oversized(sections: list[Section], content: str) -> list[Section]:
                                  page_start=last.page_start, page_end=section.page_end)
         else:
             merged.append(section)
+    return [
+        Section(index=i + 1, title=s.title, start=s.start, end=s.end,
+                page_start=s.page_start, page_end=s.page_end)
+        for i, s in enumerate(merged)
+    ]
+
+
+def _normalized_title(title: str) -> str:
+    """标题归一：去掉页码尾巴、全角空格、零宽字符，用来识别"目录条目"和"正文同名章节"。"""
+    text = title.replace("\ufeff", "").replace("\u2003", " ").replace("\u3000", " ")
+    text = text.strip()
+    # 目录行形如「第 1 章 话题 /20」，页码和斜杠要反复剥，剥完可能又露出新的斜杠
+    for _ in range(3):
+        stripped = re.sub(r"[/／]?\s*\d+\s*$", "", text)
+        stripped = re.sub(r"[/／\s·．.\-—_]+$", "", stripped.strip())
+        if stripped == text:
+            break
+        text = stripped
+    return re.sub(r"\s+", "", text)
+
+
+def _looks_like_toc_body(block: str) -> bool:
+    """段内几乎全是「短标题行」（目录排版）就当成目录页。
+
+    正文段落是长句换行，目录页则是每行一个章节名 + 页码；
+    所以「非空行里 85% 以上不超过 40 字」且至少有 3 行，是目录的强特征。
+    """
+    lines = [ln.strip() for ln in PAGE_MARK.sub("", block).splitlines()]
+    lines = [ln for ln in lines if ln]
+    if len(lines) < 3:
+        return False
+    short = sum(1 for ln in lines if len(ln) <= 40)
+    return short >= 0.85 * len(lines)
+
+
+def _fold_toc_entries(sections: list[Section], content: str) -> list[Section]:
+    """把"目录页被当成章节"的碎片并成一段目录。
+
+    病根：教材目录页每行都写着「第 N 章 …… /页码」，标题正则照样命中，
+    于是目录被切成几十个 200~600 字的假章节；真章节在后面又出现一次。
+    两个判据（命中一个就算目录条目）：
+    1. 同名（归一后）章节里，这段字数不足最长那段的 1/3 —— 目录条目 vs 真正文；
+    2. 段内正文几乎全是短标题行 —— 典型目录排版。
+    连续命中的目录条目合并成一段，原文一个字都不丢（只改变切分边界）。
+    """
+    if len(sections) < 3:
+        return sections
+    longest: dict[str, int] = {}
+    for section in sections:
+        key = _normalized_title(section.title)
+        if key:
+            longest[key] = max(longest.get(key, 0), section.chars)
+
+    def is_toc_like(section: Section) -> bool:
+        key = _normalized_title(section.title)
+        if not key:
+            return False
+        biggest = longest.get(key, 0)
+        return biggest >= 3 * max(section.chars, 1) and biggest >= MIN_SECTION_CHARS * 2
+
+    merged: list[Section] = []
+    run = 0
+    in_toc_run = False
+    for section in sections:
+        toc_like = is_toc_like(section)
+        if merged and toc_like and in_toc_run:
+            last = merged[-1]
+            run += 1
+            merged[-1] = Section(
+                index=0,
+                title=f"目录（{run + 1} 条归并）",
+                start=last.start,
+                end=section.end,
+                page_start=last.page_start,
+                page_end=section.page_end,
+            )
+            continue
+        in_toc_run = toc_like
+        run = 0
+        merged.append(section)
+    return [
+        Section(index=i + 1, title=s.title, start=s.start, end=s.end,
+                page_start=s.page_start, page_end=s.page_end)
+        for i, s in enumerate(merged)
+    ]
+
+
+def _merge_same_titles(sections: list[Section]) -> list[Section]:
+    """页眉重复写章节名时，同一章的每一页都会被当成新段，这里按标题归一后并回去。
+
+    教材/OCR 扫描件常见「每页页眉都印着第 N 章 + 页码」，标题正则会在每页重复命中；
+    归一化去掉了页码尾巴，所以连续同名段就是同一章的连续内容。
+    """
+    merged: list[Section] = []
+    for section in sections:
+        key = _normalized_title(section.title)
+        if merged:
+            prev = merged[-1]
+            prev_key = _normalized_title(prev.title)
+            if key and key == prev_key and prev.chars < MAX_SECTION_CHARS * 3:
+                merged[-1] = Section(
+                    index=prev.index,
+                    title=prev.title,
+                    start=prev.start,
+                    end=section.end,
+                    page_start=prev.page_start,
+                    page_end=section.page_end,
+                )
+                continue
+        merged.append(section)
     return [
         Section(index=i + 1, title=s.title, start=s.start, end=s.end,
                 page_start=s.page_start, page_end=s.page_end)
@@ -239,7 +371,11 @@ def split_sections(content: str, chapters: Sequence[ChapterLike] | None = None) 
                 page_end=_page_of(content, len(content) - 1, marks),
             )
         ]
-    return _split_oversized(_merge_tiny(sections, content), content)
+    sections = _split_oversized(
+        _merge_tiny(_fold_toc_entries(_merge_same_titles(sections), content), content), content
+    )
+    # 长章切完后可能留下几页的尾巴（不足 MIN_SECTION_CHARS），再并一次，别让碎段进精读清单
+    return _merge_tiny(sections, content)
 
 
 def section_text(content: str, section: Section) -> str:
