@@ -25,6 +25,7 @@ import { FolioIntroHost } from './features/onboarding/FolioIntro'
 const AppShell = lazy(() => import('./app/shell/AppShell').then(m => ({ default: m.AppShell })))
 const TodayPage = lazy(() => import('./features/today/TodayPage').then(m => ({ default: m.TodayPage })))
 const ResetPasswordPage = lazy(() => import('./features/auth/ResetPasswordPage').then(m => ({ default: m.ResetPasswordPage })))
+const DesktopHandoffPage = lazy(() => import('./features/auth/DesktopHandoffPage').then(m => ({ default: m.DesktopHandoffPage })))
 const VerifyEmailPage = lazy(() => import('./features/auth/VerifyEmailPage').then(m => ({ default: m.VerifyEmailPage })))
 const CoachPage = lazy(() => import('./features/coach/CoachPage').then(m => ({ default: m.CoachPage })))
 const ReviewPage = lazy(() => import('./features/review/ReviewPage').then(m => ({ default: m.ReviewPage })))
@@ -172,6 +173,7 @@ function App() {
             <Routes key={userId ?? 'guest'}>
               <Route path="/welcome" element={<LandingPage />} />
               <Route path="/login" element={<LoginPage />} />
+              <Route path="/auth/desktop" element={<DesktopHandoffPage />} />
               <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route path="/verify-email" element={<VerifyEmailPage />} />
               <Route path="/privacy" element={<PrivacyPage />} />

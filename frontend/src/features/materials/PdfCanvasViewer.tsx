@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, FileText, Loader2, Maximize2, Minimize2, Search, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FileText, Loader2, Maximize2, Minimize2, Search, Sparkles, Square, Volume2, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { materialFileUrl } from '../../services/materialApi'
 import { captureApiSession } from '../../services/sessionScope'
 import { Button } from '../../ui'
 import { matchPage, normalizeSearchText, SEARCH_HIT_LIMIT, type PdfSearchHit } from './pdfSearch'
+import { useSpeech } from './useSpeech'
 import s from './pdfViewer.module.css'
 
 interface PdfViewerProps {
@@ -57,6 +58,17 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   const [searching, setSearching] = useState(false)
   const [searchCursor, setSearchCursor] = useState(0)
   const pageTextRef = useRef<Map<number, string>>(new Map())
+  const {
+    supported: speechSupported,
+    speaking: speechSpeaking,
+    speak: speakText,
+    stop: stopSpeech,
+  } = useSpeech()
+
+  // 翻页或换材料时停止朗读，避免继续读上一页。
+  useEffect(() => {
+    stopSpeech()
+  }, [page, materialId, stopSpeech])
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -306,6 +318,22 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     return text
   }
 
+  /** 当前页可朗读文本：复用检索缓存，避免重复解析 PDF。 */
+  const currentPageText = async (): Promise<string> => {
+    if (!doc) return ''
+    return pageText(doc, page)
+  }
+
+  const readCurrentPage = async () => {
+    if (speechSpeaking) {
+      stopSpeech()
+      return
+    }
+    const text = await currentPageText()
+    if (!text.trim()) return
+    speakText(text)
+  }
+
   /** Scan every page for the query and jump to the first hit. */
   const runSearch = async (raw: string) => {
     const needle = normalizeSearchText(raw).toLowerCase()
@@ -475,6 +503,18 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
             {capturing ? <Loader2 size={13} className={s.spin} aria-hidden /> : <Sparkles size={13} aria-hidden />}
             <span>{capturing ? tr('正在截取当前页…') : tr('让教练看当前页')}</span>
           </button>
+        )}
+        {speechSupported && (
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={speechSpeaking ? <Square size={13} /> : <Volume2 size={13} />}
+            aria-pressed={speechSpeaking}
+            disabled={numPages === 0}
+            onClick={() => void readCurrentPage()}
+          >
+            {tr(speechSpeaking ? '停止' : '朗读')}
+          </Button>
         )}
         <button
           type="button"

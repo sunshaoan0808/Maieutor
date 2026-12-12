@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge, Button, Confirm, Dialog, Field, Input, Notice, toast } from '../../../ui'
@@ -31,6 +31,8 @@ export function AccountSection() {
   const [mailBusy, setMailBusy] = useState(false)
   const queryClient = useQueryClient()
   const [exportBusy, setExportBusy] = useState(false)
+  const [studyVaultBusy, setStudyVaultBusy] = useState(false)
+  const [studyVaultJobId, setStudyVaultJobId] = useState<number | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deletePassword, setDeletePassword] = useState('')
   const [deleteConfirmation, setDeleteConfirmation] = useState('')
@@ -47,6 +49,13 @@ export function AccountSection() {
     ) ? 5000 : false,
   })
   const latestExport = exports.data?.[0]
+  const studyVaultExport = useMemo(
+    () => exports.data?.find(item => item.id === studyVaultJobId),
+    [exports.data, studyVaultJobId],
+  )
+  const studyVaultActive = studyVaultBusy
+    || studyVaultExport?.status === 'pending'
+    || studyVaultExport?.status === 'running'
 
   const closeDelete = () => {
     setDeleteOpen(false)
@@ -90,8 +99,25 @@ export function AccountSection() {
     } finally { setExportBusy(false) }
   }
 
+  const beginStudyVaultExport = async () => {
+    setStudyVaultBusy(true)
+    try {
+      const job = await accountApi.startStudyVaultExport()
+      setStudyVaultJobId(job.id)
+      toast.success(tr('正在打包学习数据包…完成后会通知你。'))
+      await queryClient.invalidateQueries({ queryKey: ['account', 'exports', user?.id] })
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '无法开始学习数据包导出'))
+    } finally { setStudyVaultBusy(false) }
+  }
+
   const downloadExport = async (id: number) => {
     try { await accountApi.downloadExport(id) }
+    catch (error) { toast.error(getApiErrorMessage(error, '下载失败')) }
+  }
+
+  const downloadStudyVault = async (id: number) => {
+    try { await accountApi.downloadExport(id, 'maieutor-study-vault') }
     catch (error) { toast.error(getApiErrorMessage(error, '下载失败')) }
   }
 
@@ -225,6 +251,28 @@ export function AccountSection() {
           {latestExport?.status === 'ready' && latestExport.expires_at && (
             <Row label={tr('有效期')}>
               <span>{trf('{0} 前有效', [formatStamp(latestExport.expires_at)])}</span>
+            </Row>
+          )}
+          <Row label={tr('导出学习数据包')}
+            hint={tr('只打包学习记录、笔记、复习卡片与学习计划等学习数据，方便迁移或备份。')}>
+            {studyVaultExport?.status === 'ready' && studyVaultExport.expires_at ? (
+              <Button size="sm" variant="primary" onClick={() => void downloadStudyVault(studyVaultExport.id)}>
+                {trf('下载学习数据包（{0}）', [studyVaultExport.size_bytes
+                  ? (studyVaultExport.size_bytes / 1024 / 1024).toFixed(1) + ' MB' : 'ZIP'])}
+              </Button>
+            ) : (
+              <Button size="sm" loading={studyVaultActive}
+                disabled={studyVaultExport?.status === 'pending' || studyVaultExport?.status === 'running'}
+                onClick={() => void beginStudyVaultExport()}>
+                {tr(studyVaultActive
+                  ? '正在打包学习数据包…'
+                  : studyVaultExport?.status === 'failed' ? '重试' : '导出学习数据包')}
+              </Button>
+            )}
+          </Row>
+          {studyVaultExport?.status === 'failed' && (
+            <Row label={tr('学习数据包状态')}>
+              <span>{tr('上次学习数据包导出失败')}</span>
             </Row>
           )}
           {latestExport?.status === 'failed' && (

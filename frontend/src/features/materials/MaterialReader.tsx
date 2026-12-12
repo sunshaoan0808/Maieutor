@@ -37,9 +37,11 @@ import {
   RefreshCw,
   Save,
   Search,
+  Square,
   StickyNote,
   Trash2,
   Undo2,
+  Volume2,
 } from 'lucide-react'
 import {
   ActionStrip,
@@ -63,6 +65,7 @@ import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { createPortal } from 'react-dom'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
+import { useSpeech } from './useSpeech'
 import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
 import { HighlightLayer } from './HighlightLayer'
 import { ReaderMarksPanel } from './ReaderMarksPanel'
@@ -599,6 +602,28 @@ export const MaterialReader = memo(function MaterialReader({
         ? 'text'
         : 'pdf'
   const setPdfViewMode = (mode: 'text' | 'pdf') => setPdfChoice({ materialId: material.id, mode })
+  const {
+    supported: speechSupported,
+    speaking: speechSpeaking,
+    speak: speakText,
+    stop: stopSpeech,
+  } = useSpeech()
+  // 切材料、切视图或进入编辑时，上一段朗读必须停下，不能串台。
+  useEffect(() => {
+    stopSpeech()
+  }, [material.id, pdfViewMode, editing, stopSpeech])
+  const readVisibleText = () => {
+    if (speechSpeaking) {
+      stopSpeech()
+      return
+    }
+    const text = articleRef.current?.innerText ?? ''
+    if (!text.trim()) {
+      toast.info(tr('当前没有可朗读的文本'))
+      return
+    }
+    speakText(text.slice(0, 8000))
+  }
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
   const myProjects = (material.project_ids ?? []).map(id => projectById.get(id)).filter((p): p is ChatProject => Boolean(p))
 
@@ -1392,6 +1417,17 @@ export const MaterialReader = memo(function MaterialReader({
               { value: 'text', label: '提取文本' },
             ]}
           />
+        )}
+        {!editing && speechSupported && kind !== 'image' && !(kind === 'pdf' && pdfViewMode === 'pdf') && (
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={speechSpeaking ? <Square /> : <Volume2 />}
+            aria-pressed={speechSpeaking}
+            onClick={readVisibleText}
+          >
+            {tr(speechSpeaking ? '停止' : '朗读')}
+          </Button>
         )}
         {!editing && outline.length >= 2 && (
           <span className={s.tocToggle}>
