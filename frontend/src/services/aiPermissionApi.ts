@@ -1,0 +1,54 @@
+import { apiFetch } from './apiClient'
+
+const API_BASE = '/api/ai'
+
+export type AiPermissionMode = 'readonly' | 'confirm' | 'manage'
+
+export interface AiPermission {
+  mode: AiPermissionMode
+  updated_at: string
+}
+
+export interface AiAction {
+  id: number
+  tool: string
+  summary: string
+  created_at: string
+}
+
+export interface AiActionApproval {
+  status: 'approved'
+  result: unknown
+}
+
+export interface AiActionRejection {
+  status: 'rejected'
+}
+
+export function getAiPermission(): Promise<AiPermission> {
+  return apiFetch<AiPermission>(`${API_BASE}/permissions`)
+}
+
+export function setAiPermission(mode: AiPermissionMode): Promise<AiPermission> {
+  return apiFetch<AiPermission>(`${API_BASE}/permissions`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  })
+}
+
+export function listPendingAiActions(limit = 20): Promise<AiAction[]> {
+  return apiFetch<AiAction[]>(`${API_BASE}/actions?status=pending&limit=${encodeURIComponent(limit)}`)
+}
+
+export function approveAiAction(id: number): Promise<AiActionApproval> {
+  return apiFetch<AiActionApproval>(`${API_BASE}/actions/${encodeURIComponent(id)}/approve`, {
+    method: 'POST',
+  })
+}
+
+export function rejectAiAction(id: number): Promise<AiActionRejection> {
+  return apiFetch<AiActionRejection>(`${API_BASE}/actions/${encodeURIComponent(id)}/reject`, {
+    method: 'POST',
+  })
+}

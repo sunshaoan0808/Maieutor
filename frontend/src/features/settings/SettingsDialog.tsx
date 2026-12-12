@@ -11,6 +11,7 @@ import s from './settings.module.css'
 
 const AppearanceSection = lazy(() => import('./sections/AppearanceSection').then(m => ({ default: m.AppearanceSection })))
 const AISection = lazy(() => import('./sections/AISection').then(m => ({ default: m.AISection })))
+const AiPermissionSection = lazy(() => import('./sections/AiPermissionPanel').then(m => ({ default: m.AiPermissionPanel })))
 const CoachSection = lazy(() => import('./sections/CoachSection').then(m => ({ default: m.CoachSection })))
 const PromptsSection = lazy(() => import('./sections/PromptsSection').then(m => ({ default: m.PromptsSection })))
 const SkillsSection = lazy(() => import('./sections/SkillsSection').then(m => ({ default: m.SkillsSection })))
@@ -24,6 +25,7 @@ const SECTIONS: Array<{ key: SettingsSection; label: string; icon: ReactNode; ti
   { key: 'account', get label() { return tr('账号') }, icon: <UserRound />, get title() { return tr('账号') }, get desc() { return tr('登录信息、密码，以及你的数据。') } },
   { key: 'appearance', get label() { return tr('外观') }, icon: <Palette />, get title() { return tr('外观') }, get desc() { return tr('主题与背景。浅色适合白天，深色适合夜里长时间学习。') } },
   { key: 'ai', get label() { return tr('AI 模型') }, icon: <Cpu />, get title() { return tr('AI 模型') }, get desc() { return tr('连接模型服务，选择日常对话和学习任务使用的主用模型。') } },
+  { key: 'ai-permission', get label() { return tr('AI 权限') }, icon: <ShieldCheck />, get title() { return tr('AI 权限') }, get desc() { return tr('决定 AI 能否修改你的学习数据，并处理 AI 发起的待确认动作。') } },
   { key: 'coach', get label() { return tr('教练与提醒') }, icon: <Bell />, get title() { return tr('教练与提醒') }, get desc() { return tr('教练怎么说话、什么时候主动找你、多频繁。') } },
   { key: 'prompts', get label() { return tr('提示词') }, icon: <ScrollText />, get title() { return tr('提示词') }, get desc() { return tr('每种学习场景都有独立的提示词。自定义之后会优先使用你的版本。') } },
   { key: 'skills', get label() { return tr('聊天技能') }, icon: <WandSparkles />, get title() { return tr('Skill 管理') }, get desc() { return tr('通过 / 指令选择内置或自定义工作流。自定义指令无法执行任意代码，也不能绕过写入确认。') } },
@@ -83,7 +85,7 @@ export function SettingsDialog() {
                     {sections.filter(x => x.key === 'appearance').map(x => <button type="button" key={x.key} className={s.glassRow} onClick={() => go(x.key)}>{x.icon}<span className={s.glassRowText}><strong>主题预览与背景图</strong><small>自定义工作区背景与透明度</small></span><ChevronRight aria-hidden /></button>)}
                   </div>
                 </div>
-                {[{ title: '学习与智能', keys: ['ai', 'coach', 'prompts', 'skills', 'motivation'] }, { title: '账号与系统', keys: ['account', 'connections', 'admin', 'system'] }].map(group => (
+                {[{ title: '学习与智能', keys: ['ai', 'ai-permission', 'coach', 'prompts', 'skills', 'motivation'] }, { title: '账号与系统', keys: ['account', 'connections', 'admin', 'system'] }].map(group => (
                   <div className={s.glassGroup} key={group.title}><h3>{group.title}</h3><div className={s.glassGroupBody}>{sections.filter(x => group.keys.includes(x.key)).map(x => <button type="button" className={s.glassRow} key={x.key} onClick={() => go(x.key)}>{x.icon}<span className={s.glassRowText}><strong>{x.label}</strong><small>{x.desc}</small></span><ChevronRight aria-hidden /></button>)}</div></div>
                 ))}
                 <p className={s.glassFoot}>所有设置只作用于当前账号。</p>
@@ -114,6 +116,7 @@ export function SettingsDialog() {
                 {current.key === 'admin' && isAdmin && <AdminSection />}
                 {current.key === 'appearance' && <AppearanceSection />}
                 {current.key === 'ai' && <AISection focusIssues={arg === 'issues'} />}
+                {current.key === 'ai-permission' && <AiPermissionSection />}
                 {current.key === 'coach' && <CoachSection />}
                 {current.key === 'prompts' && <PromptsSection initialKey={arg ?? undefined} onDirtyChange={registerDirty} />}
                 {current.key === 'skills' && <SkillsSection />}

@@ -106,17 +106,23 @@ def build_coach_tool_dispatcher(
     search_allowed: bool,
 ) -> Callable[..., Awaitable[Any]]:
     """Create the owner-scoped tool dispatcher passed into ``run_turn``."""
+    from app.services.ai_permission import gate_tool_call, tool_is_write
     from app.services.coach_drafts import create_action_draft
     from app.services.coach_tools import execute_coach_read_tool
-    from app.services.tool_registry import COACH_DRAFT_TOOLS, COACH_ROADMAP_TOOLS
+    from app.services.tool_registry import (
+        COACH_DRAFT_TOOLS,
+        COACH_ROADMAP_TOOLS,
+        coach_tools_for_skill,
+    )
 
     turn_id_str = str(turn_id)
+    available_specs = coach_tools_for_skill(selected_skill)
     effective_search_settings = {
         **(search_settings or {}),
         "coach_web_search_enabled": search_allowed,
     }
 
-    async def dispatch_coach_tool(name: str, args: dict, *, call_id: Optional[str] = None):
+    async def _execute_coach_tool(name: str, args: dict, call_id: Optional[str]):
         if name == "record_practice_result":
             from app.services.coach_answer_feedback import execute_coach_practice_tool
 
@@ -157,6 +163,27 @@ def build_coach_tool_dispatcher(
             conversation_id=conversation_id,
             search_settings=effective_search_settings,
         )
+
+    async def dispatch_coach_tool(name: str, args: dict, *, call_id: Optional[str] = None):
+        spec = available_specs.get(name)
+        if spec is not None and tool_is_write(spec):
+            from app.database import async_session_maker
+
+            async with async_session_maker() as gate_db:
+                return await gate_tool_call(
+                    gate_db,
+                    user_id,
+                    spec,
+                    name,
+                    args,
+                    lambda: _execute_coach_tool(name, args, call_id),
+                    context={
+                        "conversation_id": conversation_id,
+                        "turn_id": turn_id_str,
+                        "call_id": call_id,
+                    },
+                )
+        return await _execute_coach_tool(name, args, call_id)
 
     return dispatch_coach_tool
 

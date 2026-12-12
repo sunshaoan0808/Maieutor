@@ -11,7 +11,7 @@ const SIDEBAR_KEY = 'mx_sidebar_collapsed'
 const IMMERSIVE_KEY = 'mx_immersive'
 const COACH_CHAT_OPEN_KEY = 'mx_sidebar_coach_open'
 
-export type SettingsSection = 'home' | 'appearance' | 'ai' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
+export type SettingsSection = 'home' | 'appearance' | 'ai' | 'ai-permission' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
 
 export interface AISettingsFocusTarget {
   providerName?: string | null

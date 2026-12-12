@@ -49,6 +49,7 @@ from app.models.ai_model_preference import AIModelPreference, AIToolRouterSettin
 from app.models.search_settings import AISearchSettings  # noqa: F401
 from app.models.search_cache import WebSearchCache  # noqa: F401
 from app.models.ai_routing import AIRoutingSetting  # noqa: F401
+from app.models.ai_permission import AiActionLog, AiPendingAction, AiPermissionSetting  # noqa: F401
 from app.models.memory import ConversationSummary, MemoryDeclaration, UserMemory, ChatMemoryEvent  # noqa: F401
 from app.models.progress import MaterialProfile, OutputEvaluation  # noqa: F401
 from app.models.chapter_quiz import ChapterQuizAttempt  # noqa: F401
@@ -116,6 +117,7 @@ OWNER_REQUIRED_MODELS = (
     OutputEvaluation, ChapterQuizAttempt, DayCompletionAck, DiagnosticRun, LearningRoadmapVersion,
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,
     ConnectorConnection, ExternalEventInbox, ObsidianSyncSchedule, ChatUIBlock, ChatSideThread,
+    AiPendingAction, AiActionLog,
 )
 
 

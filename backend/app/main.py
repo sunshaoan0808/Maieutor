@@ -679,7 +679,7 @@ async def health_ready():
 
 
 # 引入路由
-from app.routers import materials, material_parse, material_search, deepread, pomodoro, rag, plans, ai_settings, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
+from app.routers import materials, material_parse, material_search, deepread, pomodoro, rag, plans, ai_settings, ai_permissions, chat, conversations, chat_projects, wrong_questions, review, goals, study_sessions, memory, notes, learning, images, obsidian_import, auth, motivation, profile, prompt_templates, analytics, interventions, anki, system, agent, agent_memory, coach, concepts, learner_model, knowledge, outbox_operations
 
 from app.routers import plan_proposals
 from app.routers import sync as sync_router
@@ -705,6 +705,7 @@ app.include_router(pomodoro.router, prefix="/api/pomodoro", tags=["番茄钟"])
 app.include_router(rag.router, prefix="/api/rag", tags=["RAG 知识库"])
 app.include_router(plans.router, prefix="/api/plans", tags=["日历/计划"])
 app.include_router(ai_settings.router, prefix="/api/ai-settings", tags=["AI 设置"])
+app.include_router(ai_permissions.router, prefix="/api/ai", tags=["AI 写权限"])
 from app.routers import ai_issues
 app.include_router(ai_issues.router, prefix="/api/ai/issues", tags=["AI 问题"])
 app.include_router(chat.router, prefix="/api/chat", tags=["AI 对话"])
