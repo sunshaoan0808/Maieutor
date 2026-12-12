@@ -1,17 +1,23 @@
 """AI 写权限三级门禁：只读拒绝、确认待办、直接管理三态与审计。"""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
+from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401  (register every table for Base.metadata)
-from app.database import Base
+from app.auth import get_current_user
+from app.database import Base, get_db
 from app.models.ai_permission import AiActionLog, AiPendingAction
 from app.models.user import User
+from app.routers.ai_permissions import router as ai_permissions_router
 from app.services.ai_permission import (
     MODE_CONFIRM,
     MODE_MANAGE,
@@ -243,6 +249,99 @@ class AiPermissionGateTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await set_mode(db, self.user_id, "superuser")
             self.assertEqual(await resolve_mode(db, self.user_id), MODE_READONLY)
+
+
+class AiPendingActionsApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        db_path = Path(self.temp.name) / "ai_permission_api.db"
+        self.engine = create_async_engine(
+            f"sqlite+aiosqlite:///{db_path}", connect_args={"timeout": 10}
+        )
+        async with self.engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        self.factory = async_sessionmaker(self.engine, expire_on_commit=False)
+        async with self.factory.begin() as db:
+            owner = User(username="ApiOwner", email="api-owner@example.com",
+                         hashed_password="hash")
+            other = User(username="ApiOther", email="api-other@example.com",
+                         hashed_password="hash")
+            db.add_all([owner, other])
+            await db.flush()
+            self.user_id = owner.id
+            self.other_id = other.id
+            db.add_all([
+                AiPendingAction(
+                    user_id=owner.id, tool="record_practice_result",
+                    args_json="{}", summary="会话一动作", status="pending",
+                    context_json=json.dumps(
+                        {"conversation_id": 101, "turn_id": "turn-a"}
+                    ),
+                ),
+                AiPendingAction(
+                    user_id=owner.id, tool="remember", args_json="{}",
+                    summary="会话二动作", status="pending",
+                    context_json=json.dumps(
+                        {"conversation_id": 202, "turn_id": "turn-b"}
+                    ),
+                ),
+                AiPendingAction(
+                    user_id=other.id, tool="remember", args_json="{}",
+                    summary="他人动作", status="pending",
+                    context_json=json.dumps(
+                        {"conversation_id": 101, "turn_id": "turn-c"}
+                    ),
+                ),
+            ])
+
+        self.app = FastAPI()
+        self.app.include_router(ai_permissions_router, prefix="/api/ai")
+
+        async def database():
+            async with self.factory() as db:
+                try:
+                    yield db
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+        self.app.dependency_overrides[get_db] = database
+        self.app.dependency_overrides[get_current_user] = (
+            lambda: SimpleNamespace(id=self.user_id)
+        )
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://test"
+        )
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        await self.engine.dispose()
+        self.temp.cleanup()
+
+    async def test_list_actions_filters_by_conversation(self):
+        response = await self.client.get(
+            "/api/ai/actions", params={"conversation_id": 101}
+        )
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()
+        self.assertEqual([row["summary"] for row in rows], ["会话一动作"])
+        self.assertEqual(rows[0]["conversation_id"], 101)
+        self.assertEqual(rows[0]["turn_id"], "turn-a")
+
+    async def test_list_actions_hides_other_users_actions(self):
+        response = await self.client.get(
+            "/api/ai/actions", params={"conversation_id": 101}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [row["summary"] for row in response.json()], ["会话一动作"]
+        )
+        unfiltered = await self.client.get("/api/ai/actions")
+        self.assertEqual(unfiltered.status_code, 200)
+        self.assertNotIn(
+            "他人动作", [row["summary"] for row in unfiltered.json()]
+        )
 
 
 if __name__ == "__main__":

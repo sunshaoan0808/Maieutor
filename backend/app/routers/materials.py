@@ -223,6 +223,16 @@ class MaterialSearchResponse(BaseModel):
     text: str
 
 
+class MaterialExtractionReportResponse(BaseModel):
+    """解析质检报告：未生成的资料返回 available=false 而不是报错。"""
+
+    available: bool
+    report: Optional[dict[str, Any]] = None
+    title: str
+    page_count: Optional[int] = None
+    content_status: Optional[str] = None
+
+
 class MaterialChapterResponse(BaseModel):
     """Stable chapter contract used by goal planning and frontend selectors."""
 
@@ -1690,6 +1700,43 @@ async def get_material(
             user_id=int(current_user.id),
             material_id=int(material.id),
         ),
+    )
+
+
+@router.get("/{material_id}/extraction-report", response_model=MaterialExtractionReportResponse)
+async def get_material_extraction_report(
+    material_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """返回当前用户资料的解析体检报告；报告缺失或损坏时降级为空态。"""
+    material = await get_owned_row(
+        db,
+        Material,
+        material_id,
+        int(current_user.id),
+        not_found_detail="资料不存在",
+    )
+
+    report: Optional[dict[str, Any]] = None
+    raw_report = material.extraction_report
+    if isinstance(raw_report, str) and raw_report.strip():
+        try:
+            parsed = json.loads(raw_report)
+        except (TypeError, ValueError):
+            logger.warning("解析质检报告 JSON 损坏 (material_id=%s)", material_id)
+            parsed = None
+        if isinstance(parsed, dict):
+            report = parsed
+    elif isinstance(raw_report, dict):
+        report = raw_report
+
+    return MaterialExtractionReportResponse(
+        available=report is not None,
+        report=report,
+        title=str(material.title or ""),
+        page_count=int(material.page_count) if material.page_count is not None else None,
+        content_status=str(material.content_status) if material.content_status is not None else None,
     )
 
 

@@ -9,6 +9,14 @@ export interface KnowledgeExtractionStatus {
   llm_status: string
 }
 
+export interface MaterialExtractionReportFont {
+  base_font?: string | null
+  subtype?: string | null
+  ordering?: string | null
+  has_to_unicode?: boolean | null
+  font_bytes?: number | null
+}
+
 export interface MaterialExtractionReport {
   verdict?: string | null
   text?: {
@@ -18,16 +26,33 @@ export interface MaterialExtractionReport {
     rare_hits?: number
     rare_ratio?: number
     map_hits?: number
+    lexicon?: string | null
+    samples?: Array<{ char: string; count: number; context: string }> | null
   } | null
   pages?: {
     pages?: number
     sampled?: boolean
+    median_han_per_page?: number
+    sparse_pages?: number
     image_only_pages?: number
     image_only_ratio?: number
   } | null
-  fonts?: { stripped_fonts?: number; font_count?: number } | null
+  fonts?: {
+    fonts?: MaterialExtractionReportFont[] | null
+    stripped_fonts?: number
+    font_count?: number
+    identity_ordering?: number
+  } | null
   repair?: { applied?: boolean; rules?: number; total?: number } | null
   actions?: string[] | null
+}
+
+export interface MaterialExtractionReportResponse {
+  available: boolean
+  report: MaterialExtractionReport | null
+  title: string
+  page_count?: number | null
+  content_status?: string | null
 }
 
 export interface MaterialItem {
@@ -255,6 +280,14 @@ export async function uploadMaterialAsset(
 
 export async function getMaterial(materialId: number): Promise<MaterialItem> {
   return apiFetch<MaterialItem>(`/api/materials/${materialId}`)
+}
+
+export async function getMaterialExtractionReport(
+  materialId: number,
+): Promise<MaterialExtractionReportResponse> {
+  return apiFetch<MaterialExtractionReportResponse>(
+    `/api/materials/${materialId}/extraction-report`,
+  )
 }
 
 export async function createMaterial(data: {

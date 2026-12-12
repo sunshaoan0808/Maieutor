@@ -37,7 +37,9 @@ import {
   RefreshCw,
   Save,
   Search,
+  Sparkles,
   Square,
+  Stethoscope,
   StickyNote,
   Trash2,
   Undo2,
@@ -67,6 +69,8 @@ import { createPortal } from 'react-dom'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { useSpeech } from './useSpeech'
 import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
+import { ExtractionReportPanel } from './ExtractionReportPanel'
+import { PosterPreviewDialog } from './PosterPreviewDialog'
 import { HighlightLayer } from './HighlightLayer'
 import { ReaderMarksPanel } from './ReaderMarksPanel'
 import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
@@ -574,6 +578,8 @@ export const MaterialReader = memo(function MaterialReader({
   const [annotationSaving, setAnnotationSaving] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [tocOpen, setTocOpen] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
+  const [posterOpen, setPosterOpen] = useState(false)
   const [pendingSearch, setPendingSearch] = useState<{ hit: MaterialSearchHit; query: string; nonce: number } | null>(null)
   const searchNonceRef = useRef(0)
   const searchEffectRef = useRef<{ cleanup: () => void; timer: number } | null>(null)
@@ -595,6 +601,8 @@ export const MaterialReader = memo(function MaterialReader({
   }
 
   const kind = kindOf(material)
+  const fileType = detail.data?.file_type ?? material.file_type
+  const showExtractionReport = !fileType || String(fileType).toLowerCase() === 'pdf'
   const parsedPath = useMemo(() => parseMaterialPath(material.title), [material.title])
   const leafTitle = displayTitle(parsedPath.name)
   const title = displayTitle(material.title)
@@ -1525,6 +1533,28 @@ export const MaterialReader = memo(function MaterialReader({
             ]}
           />
         )}
+        {!editing && showExtractionReport && (
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Stethoscope />}
+            data-testid="open-extraction-report"
+            onClick={() => setReportOpen(true)}
+          >
+            解析质检
+          </Button>
+        )}
+        {!editing && showExtractionReport && (
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Sparkles />}
+            data-testid="open-poster"
+            onClick={() => setPosterOpen(true)}
+          >
+            知识海报
+          </Button>
+        )}
         {!editing && speechSupported && kind !== 'image' && !(kind === 'pdf' && pdfViewMode === 'pdf') && (
           <Button
             size="sm"
@@ -1977,6 +2007,18 @@ export const MaterialReader = memo(function MaterialReader({
         onDeleteHighlight={highlightId => void handleRemoveHighlight(highlightId)}
         onDeleteAnnotation={annotationId => void handleRemoveAnnotation(annotationId)}
         onUpdateAnnotation={(annotationId, body) => handleUpdateAnnotation(annotationId, body)}
+      />
+
+      <ExtractionReportPanel
+        materialId={material.id}
+        open={reportOpen}
+        onOpenChange={setReportOpen}
+      />
+
+      <PosterPreviewDialog
+        materialId={material.id}
+        open={posterOpen}
+        onOpenChange={setPosterOpen}
       />
 
       {annotationDraft && createPortal(

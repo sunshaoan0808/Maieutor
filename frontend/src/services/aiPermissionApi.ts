@@ -14,6 +14,8 @@ export interface AiAction {
   tool: string
   summary: string
   created_at: string
+  conversation_id?: number | null
+  turn_id?: string | number | null
 }
 
 export interface AiActionApproval {
@@ -39,6 +41,18 @@ export function setAiPermission(mode: AiPermissionMode): Promise<AiPermission> {
 
 export function listPendingAiActions(limit = 20): Promise<AiAction[]> {
   return apiFetch<AiAction[]>(`${API_BASE}/actions?status=pending&limit=${encodeURIComponent(limit)}`)
+}
+
+export function listPendingAiActionsForConversation(
+  conversationId: number,
+  limit = 20,
+): Promise<AiAction[]> {
+  const params = new URLSearchParams({
+    status: 'pending',
+    conversation_id: String(conversationId),
+    limit: String(limit),
+  })
+  return apiFetch<AiAction[]>(`${API_BASE}/actions?${params.toString()}`)
 }
 
 export function approveAiAction(id: number): Promise<AiActionApproval> {

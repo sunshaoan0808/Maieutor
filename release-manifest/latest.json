@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.10.0",
-  "release_notes": "新增 AI 写权限三级门禁（只读/需确认/可管理）+ 待确认动作审批流与执行审计；草稿类工具不受门禁、存量用户保持直写。",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.10.0",
-  "published_at": "2026-12-12T22:16:36+08:00",
+  "latest_version": "2.11.0",
+  "release_notes": "聊天流内联待确认动作 + 解析质检上手机 + 每章知识海报（2.11.0）",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.11.0",
+  "published_at": "2026-12-12T23:06:05+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.10.0/Maieutor-Setup-2.10.0.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.11.0/Maieutor-Setup-2.11.0.exe"
   }
 }

@@ -53,6 +53,9 @@ def _permission_out(row: Optional[AiPermissionSetting]) -> PermissionOut:
 
 
 def _action_out(row: AiPendingAction) -> dict:
+    context = _loads(row.context_json, {})
+    if not isinstance(context, dict):
+        context = {}
     return {
         "id": row.id,
         "tool": row.tool,
@@ -63,6 +66,8 @@ def _action_out(row: AiPendingAction) -> dict:
         "decided_at": to_utc_iso(row.decided_at) if row.decided_at else None,
         "result": _loads(row.result_json, None),
         "error_message": row.error_message,
+        "conversation_id": context.get("conversation_id"),
+        "turn_id": context.get("turn_id"),
     }
 
 
@@ -147,6 +152,7 @@ async def update_ai_permissions(
 async def list_ai_actions(
     status: Optional[str] = Query(default="pending"),
     limit: int = Query(default=20, ge=1, le=100),
+    conversation_id: Optional[int] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -154,11 +160,18 @@ async def list_ai_actions(
         select(AiPendingAction)
         .where(AiPendingAction.user_id == current_user.id)
         .order_by(AiPendingAction.id.desc())
-        .limit(limit)
     )
     if status:
         query = query.where(AiPendingAction.status == status)
+    if conversation_id is None:
+        query = query.limit(limit)
     rows = (await db.scalars(query)).all()
+    if conversation_id is not None:
+        # Filter in Python so the same code works on SQLite and PostgreSQL.
+        rows = [
+            row for row in rows
+            if _action_out(row)["conversation_id"] == conversation_id
+        ][:limit]
     return [_action_out(row) for row in rows]
 
 

@@ -270,3 +270,22 @@
 - 手动重跑 OCR（material 17）：`completed / failed_pages=0`，页缓存 `model_name=mimo-v2.6-flash-free`，正文为真页面文本。
 - 上传即自动 OCR（material 18）：`content_status=extracted`，页缓存 `model_name=nvidia/nemotron-3.5-super-vl-120b-a12b` —— 备用链真实生效。
 - 单测：`test_model_profile_s1 + test_scanned_pdf_ocr + test_material_auto_ocr` → **32 passed / 98.81s / PYTEST_EXIT=0**。
+
+## 2026-12-12 「待确认动作只能在设置里批 + 质检报告看不见 + 海报只有设计稿」
+
+**现象**：① `confirm` 模式下 AI 把写操作挂成 pending，用户在聊天里完全看不出来，必须跑去「设置 → AI 权限」翻；② `materials.extraction_report` 一直只落库，手机端没有任何入口；③ `docs/plans/2026-12-10-ai-butler-borrowables.md` 里的知识海报零实现。
+
+**病根**：
+1. `GET /api/ai/actions` 不支持按会话过滤，前端拿不到"这一轮的"待确认动作；动作行也没带 `conversation_id/turn_id`（只在 `context_json` 里）。
+2. 质检报告只有写库路径，没有读接口，`MaterialItem` 也不吐该字段。
+3. 海报依赖"让模型画字"，本地 zen 池没有出图模型，方案本身走不通。
+
+**修法**：
+- `routers/ai_permissions.py`：`/api/ai/actions` 支持 `conversation_id` 过滤，输出补 `conversation_id/turn_id`（从 `context_json` 解出，坏 JSON 降级为 None）。
+- `frontend/src/features/coach/PendingActionsBanner.tsx`：消息流末尾内联「AI 想执行 X [批准][拒绝]」；空列表返回 `null` 不占位；新增 `refreshKey` prop——**原先只在切会话时拉取，同一会话新一轮产生的动作刷不出来**（本轮修掉的真回归）。
+- `routers/materials.py`：新增 `GET /api/materials/{id}/extraction-report`，`available=false` 表空态，坏 JSON 只告警不抛；前端 `ExtractionReportPanel` 走 ≤640px 底部抽屉、≥640px 居中弹窗。
+- `services/poster_service.py` + `routers/posters.py`：PIL 服务端排版 1080×1440，模型只输出 `{title, points[], terms[]}` JSON，**文字不交给模型画**；章节切分直接复用 `deepread_sections`，产物缓存到 `data/posters/`，同章第二次 `cached=true`。
+- `GET /{id}/poster/sections`：返回与海报路由同一套切分的章节表（`index/title/chars`）——**前端自己数 TOC 序号会和 `_merge_tiny/_split_oversized` 后的实际章节错位**，这个接口是防错位的唯一可靠来源；前端未指定章节时先让用户从列表里点一章（点完直接生成）。
+- 字体 `backend/app/assets/fonts/NotoSansSC.ttf`（OFL，17.7MB 变量字重），`_load_font` 缺文件时抛明确错误而不是画出豆腐块。
+
+**验证证据**（2026-12-12，本机）：后端 `test_ai_permission_gate + test_material_extraction_report + test_poster_service + test_poster_router` → **28 passed / 119.86s**；海报路由单测补章节表编号一致性后 **6 passed / 38.35s**；前端 `tsc --noEmit` 0 错、`vitest run` **206 文件 / 1239 passed / 196.04s / VITEST_EXIT=0**；未标注章节的选章弹窗按 `data-testid=poster-section-N` 可测。

@@ -31,6 +31,7 @@ import { createSideThread, type SideThreadItem } from '../../services/sideThread
 import { useCompanion } from '../companion/companionStore'
 import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
+import { PendingActionsBanner } from './PendingActionsBanner'
 import { useChatController } from './useChatController'
 import { getStoredChatModelSelection, readStoredChatWebSearch, readStoredReasoningEffort } from './chatModelOptions'
 import s from './coach.module.css'
@@ -744,6 +745,9 @@ export function CoachPage() {
               {chat.busy && <CoachTurn content={chat.streaming} streaming context={chat.turn}
                 runId={chat.turn.execution?.runId} conversationId={routeId}
                 drafts={chat.turn.drafts} />}
+              {routeId !== null && (
+                <PendingActionsBanner conversationId={routeId} refreshKey={chat.messages.length} />
+              )}
               <SelectionPopover
                 target={selectionTarget}
                 onComment={(_term, excerpt) => appendReplyQuote(excerpt)}
