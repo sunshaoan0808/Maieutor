@@ -718,6 +718,9 @@ export const MaterialReader = memo(function MaterialReader({
             // PDF progress keeps the page number in offset; a text banner would jump nowhere.
             setPdfResumePage(offset)
             setPdfResumeKey(key => key + 1)
+            setCurrentPdfPage(offset)
+            // 上次是用原件模式读的：直接回到原件，别让用户再点一次切换。
+            setPdfChoice({ materialId: material.id, mode: 'pdf' })
           } else if (offset > 0) {
             setResume({ ...progress, offset })
           }

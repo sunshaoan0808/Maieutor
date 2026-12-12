@@ -38,8 +38,8 @@ vi.mock('@tanstack/react-query', async original => ({
   ...(await original<object>()), useQuery: () => ({ data: null }),
 }))
 vi.mock('./PdfCanvasViewer', () => ({
-  PdfCanvasViewer: ({ materialId, embedded }: { materialId: number; embedded?: boolean }) =>
-    <div data-testid="pdf" data-embedded={embedded}>{materialId}</div>,
+  PdfCanvasViewer: ({ materialId, embedded, targetPage }: { materialId: number; embedded?: boolean; targetPage?: number | null }) =>
+    <div data-testid="pdf" data-embedded={embedded} data-page={targetPage ?? ''}>{materialId}</div>,
 }))
 vi.mock('../learning/PlanProposalSheet', () => ({ PlanProposalSheet: () => null }))
 vi.mock('../learning/ChapterQuizDialog', () => ({ ChapterQuizDialog: () => null }))
@@ -519,4 +519,13 @@ it('saves a bookmark for the current position and opens the marks drawer', async
   await act(async () => click('标记'))
   expect(host.querySelector('[role="dialog"]')).toBeTruthy()
   expect(host.textContent).toContain('书签')
+})
+
+it('resumes a saved PDF page and reopens 原件 mode without an extra click', async () => {
+  readerStateApi.getReadingProgress.mockResolvedValue({
+    material_id: 3, offset: 12, percent: 2.6, chapter_title: null, updated_at: null, mode: 'pdf',
+  })
+  await show(material(3, 'pdf', '可读的提取正文'))
+  await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  expect(host.querySelector('[data-testid="pdf"]')?.getAttribute('data-page')).toBe('12')
 })
