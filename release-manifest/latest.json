@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.5.0",
-  "release_notes": "三层计划体系（月/周/日）、习惯感知 AI 规划器、扫描件懒 OCR 与文件夹脑图、章节预处理队列",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.5.0",
-  "published_at": "2026-12-12T14:09:58+08:00",
+  "latest_version": "2.6.0",
+  "release_notes": "错题本「编辑分类与标签」弹窗：手动锁定知识点/错因/标签，覆盖 AI 归类",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.6.0",
+  "published_at": "2026-12-12T14:34:08+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.5.0/Maieutor-Setup-2.5.0.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.6.0/Maieutor-Setup-2.6.0.exe"
   }
 }
