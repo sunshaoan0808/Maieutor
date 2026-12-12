@@ -20,8 +20,13 @@ from sqlalchemy import inspect, select, text
 from app.config import settings
 from app.database import Base, async_session_maker
 from app.models.account_export import AccountExport
+from app.models.daily_plan import DailyPlan
+from app.models.highlight import MaterialHighlight
 from app.models.material import Material
 from app.models.note import Note
+from app.models.period_plan import PeriodPlan
+from app.models.question import WrongQuestion
+from app.models.reading_state import MaterialReadingProgress
 from app.models.user import User
 from app.services.account_data_graph import (
     EXPORT_DENY_COLUMNS, EXPORT_EXCLUDED_TABLES, OwnershipError,
@@ -35,6 +40,20 @@ from app.utils.utc import utc_now_db, to_utc_iso
 
 logger = logging.getLogger(__name__)
 account_export_runner = BackgroundTaskRunner("account-export", max_concurrency=2)
+
+STUDY_VAULT_VERSION = 1
+STUDY_VAULT_MAX_ROWS = 20_000
+MATERIAL_CONTENT_MAX_CHARS = 200_000
+# 学习数据包只包含可带走的个人学习内容；账号/配置/凭据由 account 导出负责。
+STUDY_VAULT_TABLES = (
+    ("materials", Material),
+    ("material_highlights", MaterialHighlight),
+    ("notes", Note),
+    ("wrong_questions", WrongQuestion),
+    ("daily_plans", DailyPlan),
+    ("period_plans", PeriodPlan),
+    ("material_reading_progress", MaterialReadingProgress),
+)
 
 
 def export_root() -> Path:
@@ -253,7 +272,90 @@ async def write_zip(db, user_id: int, destination: Path) -> tuple[int, dict]:
     return destination.stat().st_size, manifest
 
 
-async def run_export_job(job_id: int, user_id: int, *, factory=None) -> None:
+def study_vault_row(row, table_name: str) -> dict:
+    data = sanitized_row(row, table_name)
+    if table_name == "materials":
+        content = data.get("content")
+        truncated = isinstance(content, str) and len(content) > MATERIAL_CONTENT_MAX_CHARS
+        if truncated:
+            data["content"] = content[:MATERIAL_CONTENT_MAX_CHARS]
+        data["content_truncated"] = truncated
+    return data
+
+
+async def write_study_vault_zip(db, user_id: int, destination: Path) -> tuple[int, dict]:
+    """导出单个用户可带走的学习资料、笔记与进度，按表最多 20000 行。"""
+    user = await db.get(User, user_id)
+    if not user or not user.is_active:
+        raise OwnershipError("user disabled during export")
+    started = time.monotonic()
+    bytes_seen = 0
+
+    def budget(size: int) -> None:
+        nonlocal bytes_seen
+        bytes_seen += size
+        if bytes_seen > settings.ACCOUNT_EXPORT_MAX_BYTES:
+            raise OwnershipError("export_size_limit_exceeded")
+        if time.monotonic() - started > settings.ACCOUNT_EXPORT_MAX_SECONDS:
+            raise OwnershipError("export_time_limit_exceeded")
+
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    counts: dict[str, int] = {}
+    truncated: list[str] = []
+    manifest = {
+        "kind": "study_vault",
+        "version": STUDY_VAULT_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "counts": counts,
+        "truncated": truncated,
+    }
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+        for name, model in STUDY_VAULT_TABLES:
+            table = model.__table__
+            rows = await db.stream(
+                select(table).where(table.c.user_id == int(user_id)).order_by(table.c.id)
+            )
+            count = 0
+            cut = False
+            with archive.open(f"{name}.json", "w") as output:
+                output.write(b"[")
+                try:
+                    async for row in rows:
+                        if count >= STUDY_VAULT_MAX_ROWS:
+                            cut = True
+                            break
+                        encoded = json.dumps(
+                            study_vault_row(row, name), ensure_ascii=False, default=str
+                        ).encode("utf-8")
+                        if count:
+                            output.write(b",")
+                            budget(1)
+                        output.write(encoded)
+                        budget(len(encoded))
+                        count += 1
+                finally:
+                    await rows.close()
+                output.write(b"]")
+            counts[name] = count
+            if cut:
+                truncated.append(name)
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    return destination.stat().st_size, manifest
+
+
+def export_archive_kind(path: Path) -> str:
+    """读取 manifest 判断导出类型，供下载文件名使用。"""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+        if isinstance(manifest, dict) and manifest.get("kind") == "study_vault":
+            return "study_vault"
+    except (KeyError, ValueError, OSError, zipfile.BadZipFile):
+        pass
+    return "account"
+
+
+async def run_export_job(job_id: int, user_id: int, *, factory=None, kind: str = "account") -> None:
     factory = factory or async_session_maker
     path = validated_export_file(user_id, job_id)
     temp = path.with_suffix(f".{uuid.uuid4().hex}.partial")
@@ -267,7 +369,10 @@ async def run_export_job(job_id: int, user_id: int, *, factory=None) -> None:
             await db.commit()
         async with factory() as db:
             try:
-                size, _ = await write_zip(db, user_id, temp)
+                if kind == "study_vault":
+                    size, _ = await write_study_vault_zip(db, user_id, temp)
+                else:
+                    size, _ = await write_zip(db, user_id, temp)
             finally:
                 await db.rollback()
         async with factory() as db:
@@ -285,8 +390,9 @@ async def run_export_job(job_id: int, user_id: int, *, factory=None) -> None:
             job.size_bytes = size
             job.finished_at = utc_now_db()
             job.expires_at = job.finished_at + timedelta(hours=settings.ACCOUNT_EXPORT_RETENTION_HOURS)
+            title = "学习数据包导出已完成" if kind == "study_vault" else "数据导出已完成"
             await record_notification(
-                db, user_id, kind="account", title="数据导出已完成",
+                db, user_id, kind="account", title=title,
                 body=f"{settings.ACCOUNT_EXPORT_RETENTION_HOURS} 小时内可以在 设置 → 账号 里下载。",
                 route="/settings?section=account", action_label="去下载",
                 dedupe_key=f"account-export:{job_id}", source_type="account_export", source_id=str(job_id),

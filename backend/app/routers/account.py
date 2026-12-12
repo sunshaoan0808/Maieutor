@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import FileResponse
@@ -23,7 +24,8 @@ from app.models.account_export import AccountExport
 from app.models.user import User
 from app.services.account_service import lock_account_writes
 from app.services.account_export import (
-    account_export_runner, export_file_path, run_export_job, validated_export_file,
+    account_export_runner, export_archive_kind, export_file_path, run_export_job,
+    validated_export_file,
 )
 from app.utils.utc import utc_now_db, to_utc_iso
 from app.utils.demo_guard import ensure_not_locked_demo_account
@@ -43,11 +45,17 @@ def _job(row: AccountExport) -> dict:
     }
 
 
+class CreateExportRequest(BaseModel):
+    kind: Literal["account", "study_vault"] = "account"
+
+
 @router.post("/export", status_code=202)
 async def create_export(
+    body: CreateExportRequest | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    kind = body.kind if body else "account"
     ensure_not_locked_demo_account(current_user, "导出账号数据")
     await lock_account_writes(db)
     user = await db.get(User, current_user.id, populate_existing=True)
@@ -71,7 +79,9 @@ async def create_export(
     await db.flush()
     response = _job(job)
     await db.commit()
-    account_export_runner.submit(int(user.id), lambda: run_export_job(int(job.id), int(user.id)))
+    account_export_runner.submit(
+        int(user.id), lambda: run_export_job(int(job.id), int(user.id), kind=kind)
+    )
     return response
 
 
@@ -103,11 +113,16 @@ async def download_export(
     path = validated_export_file(int(current_user.id), int(row.id))
     if not path.is_file() or path.is_symlink():
         raise HTTPException(404, "导出文件不存在或已过期")
-    safe_date = utc_now_db().strftime("%Y%m%d")
-    safe_name = "".join(c for c in current_user.username if c.isascii() and c.isalnum())[:35] or str(current_user.id)
+    if export_archive_kind(path) == "study_vault":
+        safe_time = utc_now_db().strftime("%Y%m%d-%H%M")
+        filename = f"maieutor-study-vault-{safe_time}.zip"
+    else:
+        safe_date = utc_now_db().strftime("%Y%m%d")
+        safe_name = "".join(c for c in current_user.username if c.isascii() and c.isalnum())[:35] or str(current_user.id)
+        filename = f"maieutor-export-{safe_name}-{safe_date}.zip"
     return FileResponse(
         path, media_type="application/zip",
-        filename=f"maieutor-export-{safe_name}-{safe_date}.zip",
+        filename=filename,
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 

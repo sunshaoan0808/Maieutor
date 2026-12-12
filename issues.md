@@ -83,7 +83,7 @@
 - **现象**：460 页 SMT 教材在文本阅读模式下几乎看不到插图，用户以为后端根本没抽图。
 - **病根**：`app/utils/file_extract.py:99 extract_pdf_embedded_images(max_images=40)` 硬上限 40，且达到上限 `return`，后续页不再扫描。实测该 PDF 共 1,517 个图片 XObject、413 页含图，实际只落盘 40 张。
 - **修法**：上限改为 `settings.MATERIAL_MAX_EMBEDDED_IMAGES`（默认 400），增 `page_from/page_to` 分批；`material_service` 抽图改分批调用；存量资料走 `/api/materials/{id}/reparse` 重抽。
-- **状态**：已记录，待修（随 P0 队列化一起做）。
+- **状态**：已修（2026-12-12 复核）。`file_extract.py` 到预算只 `break` 不 `return`，预算走 `settings.MATERIAL_MAX_EMBEDDED_IMAGES`（默认 1200），章节抽图 `max_images=200`；存量重抽后 795 张落地（实测见下节）。
 
 ## 2026-12-10 「资料库只有原件 PDF 和提取文本，看不到图」
 
@@ -215,14 +215,14 @@
 - 今日页「复盘 · 第 N 章」chip：按 `material_id` 匹配书名，且只认**东八区今天**完成的章节任务（隔天自动消失）；`.reviewChip` 加 `max-width:100%` 防长章名撑破。
 **验证（2026-12-11，生产已上线）**：`tsc --noEmit` 0 错；`vitest` LessonPage+TodayPage **13 passed**（含「今天完成出现 chip」「3 天前完成不出 chip」「FAB 带上下文开抽屉」「复盘 prompt 不跳走」）；412px / Asia-Shanghai 真实浏览器：`docScrollW=412`、FAB `x=364..404` 在屏内、划词气泡在屏内、点 FAB 前后滚动 `2692→2692` 不变、抽屉打开含章名；今日页 chip `x=42 w=328`（右 370<412）、点击后 URL 仍是 `/today`、抽屉含「帮我复盘」。测试任务（tasks id=15）已删，终态 `cards=8 / wrong=0 / sched=0 / completed_tasks=0`。
 
-## 2026-12-11 M5-A 高亮持久化 / M5-B 解析队列化（派单交付，未部署）
+## 2026-12-11 M5-A 高亮持久化 / M5-B 解析队列化（已部署）
 **派单**：`opencode` + `cpa/deepseek-v4.1-flash`，两份任务书 `.dispatch/m5-a-highlight.md`、`.dispatch/m5-b-parse-queue.md`，文件清单互斥（A 只碰 `routers/materials.py`，B 只碰 `services/material_service.py` + 新 `routers/material_parse.py`）。
 **交付**：A 新增 `material_highlights` 表 + 4 个接口（列表/新建幂等/改色改注/删除，越权 404）+ `HighlightLayer` + 阅读器接线；B 新增进程内解析队列（`pending→extracting→extracted|failed`）、`parse_error/parse_attempts/parse_started_at`、retry/queue 接口、启动恢复。
 **派单后我自己补的两处（agent 漏的）**：
 1. **`content_hash` 断档**：`process_inline` 写入 `content` 却没算哈希，章节分析用 `content_hash` 做快照比对，会让「内容已变」判定失效。→ 在 worker 落库处补 `sha256(content.strip())`。
 2. **前端没跟上异步**：上传接口改成入队立即返回，阅读器拿到空正文只会显示「文件里没有找到正文」。→ `MaterialReader` 增 `parsing` 态（`pending|extracting`）每 3s 轮询 `detail.refetch()`，空态文案改「正文还在解析」。
 **验证（真跑）**：`pytest tests/test_highlights.py tests/test_parse_queue.py` → **11 passed**；`pytest` 上传回归 4 文件 → **29 passed / 1 failed**，失败为既有 `test_embedding_batch_reports_incremental_progress`（`_request_embeddings` 自 `af053a6` 起带 `input_type` 关键字，测试 lambda 没吃 **kwargs，与本轮无关，工作区未改这两文件）；`tsc --noEmit` 0；`vitest src/features/materials src/features/lesson` → **10 files / 79 passed**；新增/改文件密钥扫描 0 命中。
-**状态**：未提交、未部署（等批准）。生产 `materials` 9 行全 `extracted`，队列启动恢复是空操作。
+**状态**：已部署（2026-12-12 复核）。2.7.1 生产上 `material_highlights` 表可写（选词高亮实测落 id=4、`quote` 与选区一致、toast「已高亮」）；`MaterialReader` 经 `highlightApi` 直连 4 个接口 + `HighlightLayer` 渲染；解析队列已在 `app/main.py:404-406` 接 `configure_parse_queue`，`materials` 全 `extracted`，启动恢复为空操作属预期。
 
 ## 2026-12-11 M5-C/D 上线 + 手机端目录四连修（已部署，DB 91）
 **现象**：手机上点进资料没有目录；目录里混着「1.3 … /6」扉页行和「2．…」「1）…」段落枚举；点「1.3」只滚几厘米。

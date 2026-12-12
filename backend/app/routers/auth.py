@@ -1,6 +1,8 @@
 """认证路由：注册、登录、获取当前用户"""
-from app.utils.utc import to_utc_iso, utc_now_db
+from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
+import hashlib
 import re
+import secrets
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
@@ -10,7 +12,7 @@ from jwt import InvalidTokenError
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select, or_, delete, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +30,7 @@ from app.config import settings
 from app.utils.demo_guard import ensure_not_locked_demo_account
 from app.database import get_db
 from app.models.user import User
+from app.models.auth_desktop_code import AuthDesktopCode
 from app.models.revoked_session_token import RevokedSessionToken
 from app.models.account import AccountToken, InviteCode
 from app.services.account_service import (
@@ -146,6 +149,28 @@ class RegisterRequest(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+DESKTOP_CODE_TTL_SECONDS = 60
+
+
+class DesktopCodeRequest(BaseModel):
+    device_id: str | None = Field(default=None, max_length=64)
+
+
+class DesktopCodeResponse(BaseModel):
+    code: str
+    expires_in: int
+    deep_link: str
+
+
+class DesktopExchangeRequest(BaseModel):
+    code: str
+    device_id: str | None = Field(default=None, max_length=64)
+
+
+def _desktop_code_digest(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
 
 
 class UserOut(BaseModel):
@@ -282,6 +307,86 @@ async def login(response: Response, form: OAuth2PasswordRequestForm = Depends(),
     user.last_login_at = utc_now_db()
     token = create_access_token(data={"sub": str(user.id), "token_version": int(user.token_version or 0)})
     _set_auth_cookie(response, token)
+    return TokenResponse(access_token=token)
+
+
+@router.post("/desktop/code", response_model=DesktopCodeResponse)
+async def create_desktop_login_code(
+    body: DesktopCodeRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """签发一次性端侧登录码；明文只在这里返回一次。"""
+    device_id = ((body.device_id or "").strip() or None) if body else None
+    code = secrets.token_urlsafe(32)
+    now = utc_now_db()
+    # 同一用户同一设备只保留最新未消费码，避免旧码被继续兑换。
+    device_filter = (
+        AuthDesktopCode.device_id.is_(None)
+        if device_id is None else AuthDesktopCode.device_id == device_id
+    )
+    await db.execute(
+        update(AuthDesktopCode).where(
+            AuthDesktopCode.user_id == current_user.id,
+            device_filter,
+            AuthDesktopCode.consumed_at.is_(None),
+        ).values(consumed_at=now)
+    )
+    db.add(AuthDesktopCode(
+        user_id=int(current_user.id),
+        code_hash=_desktop_code_digest(code),
+        device_id=device_id,
+        expires_at=now + timedelta(seconds=DESKTOP_CODE_TTL_SECONDS),
+        created_at=now,
+    ))
+    await db.commit()
+    return DesktopCodeResponse(
+        code=code,
+        expires_in=DESKTOP_CODE_TTL_SECONDS,
+        deep_link=f"maieutor-thin://signin?code={code}",
+    )
+
+
+@router.post("/desktop/exchange", response_model=TokenResponse)
+async def exchange_desktop_login_code(
+    body: DesktopExchangeRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """公开兑换一次性登录码；并发下用条件更新保证只成功一次。"""
+    invalid = HTTPException(status_code=401, detail="登录码无效或已过期")
+    row = await db.scalar(select(AuthDesktopCode).where(
+        AuthDesktopCode.code_hash == _desktop_code_digest(body.code)
+    ))
+    now = utc_now_db()
+    if (
+        row is None
+        or row.consumed_at is not None
+        or row.expires_at is None
+        or to_db_utc(row.expires_at) <= now
+    ):
+        raise invalid
+    requested_device = (body.device_id or "").strip() or None
+    if row.device_id and requested_device and row.device_id != requested_device:
+        raise invalid
+    consumed = await db.execute(
+        update(AuthDesktopCode).where(
+            AuthDesktopCode.id == row.id,
+            AuthDesktopCode.consumed_at.is_(None),
+        ).values(consumed_at=now)
+    )
+    if consumed.rowcount != 1:
+        raise invalid
+    user = await db.scalar(select(User).where(
+        User.id == row.user_id, User.is_active.is_(True)
+    ))
+    if user is None:
+        raise invalid
+    token = create_access_token(data={
+        "sub": str(user.id), "token_version": int(user.token_version or 0)
+    })
+    _set_auth_cookie(response, token)
+    await db.commit()
     return TokenResponse(access_token=token)
 
 
