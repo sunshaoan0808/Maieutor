@@ -959,3 +959,297 @@ async def test_toc_replaces_auto_placeholder_chunks_and_all_fail_marks_failed(oc
         ("第二章 进阶", 10, 20),
     ]
 
+def test_looks_like_vision_refusal_flags_text_only_models():
+    from app.services.pdf_ocr_service import looks_like_vision_refusal
+
+    # deepseek-v4.1-flash 实测回复：图没传进去时它就这么说
+    assert looks_like_vision_refusal(
+        "我目前没有收到任何扫描页面的图像内容——这条消息中只包含转写指令，没有附带 PDF 页面或图片。"
+    )
+    assert looks_like_vision_refusal("你没有上传图片")
+    assert looks_like_vision_refusal("请上传第 1 页的扫描图像，我会立即按您的要求输出")
+    assert looks_like_vision_refusal("")
+    assert looks_like_vision_refusal("OK")
+    # 正常正文不能误杀
+    assert not looks_like_vision_refusal("# 第一章 绪论\n\n本页讨论矩阵乘法的复杂度。")
+    assert not looks_like_vision_refusal("Scanned Page OCR Test\nLine Two X=42")
+
+
+@pytest.mark.asyncio
+async def test_all_pages_refused_by_text_only_model_marks_failed(ocr_env):
+    """纯文本模型（图被丢掉）时不能把免责声明写成正文，资料也不能标成已提取。"""
+    db: AsyncSession = ocr_env["db"]
+    user_a: User = ocr_env["user_a"]
+    pdf_path = _create_synthetic_scanned_pdf(ocr_env["uploads_dir"] / "refused_book.pdf", num_pages=2)
+
+    material = Material(
+        user_id=user_a.id,
+        title="纯文本模型下的扫描书",
+        file_path=to_repo_relative(pdf_path),
+        file_type="pdf",
+        content="",
+        content_status="pending",
+        outline_status="scanned",
+        page_count=2,
+    )
+    db.add(material)
+    await db.commit()
+    await db.refresh(material)
+
+    class _TextOnlyVlm:
+        model = "deepseek-v4.1-flash"
+
+        async def chat(self, messages, system_prompt=None, temperature=0.1, reasoning_effort=None) -> str:
+            return "我目前没有收到任何扫描页面的图像内容，请上传第 1 页的图像。"
+
+    job = await start_material_ocr(
+        db,
+        user_a.id,
+        material.id,
+        scope="full",
+        provider=_TextOnlyVlm(),
+        run_inline=True,
+    )
+    assert job["status"] == "failed"
+    assert job["completed_pages"] == 0
+    assert job["failed_pages"] == 2
+    assert "不支持图片输入" in (job["error_message"] or "")
+
+    await db.refresh(material)
+    assert material.content_status == "scanned"
+    assert material.outline_status == "scanned"
+    assert not (material.content or "").strip()
+
+@pytest.mark.asyncio
+async def test_cached_refusal_text_is_re_recognized_not_reused(ocr_env):
+    """历史脏缓存（纯文本模型写进去的免责声明）不能被当成缓存命中，必须重识别并覆盖。"""
+    db: AsyncSession = ocr_env["db"]
+    user_a: User = ocr_env["user_a"]
+    pdf_path = _create_synthetic_scanned_pdf(ocr_env["uploads_dir"] / "dirty_cache.pdf", num_pages=1)
+
+    material = Material(
+        user_id=user_a.id,
+        title="脏缓存扫描页",
+        file_path=to_repo_relative(pdf_path),
+        file_type="pdf",
+        content="[P.1]\n我目前没有收到任何扫描页面的图像内容，请上传第 1 页的图像。",
+        content_status="extracted",
+        outline_status="ready",
+        page_count=1,
+    )
+    db.add(material)
+    await db.commit()
+    await db.refresh(material)
+    db.add(
+        MaterialOcrPage(
+            user_id=user_a.id,
+            material_id=material.id,
+            page_number=1,
+            content="我目前没有收到任何扫描页面的图像内容，请上传第 1 页的图像。",
+            engine="vlm",
+            model_name="deepseek-v4.1-flash",
+        )
+    )
+    await db.commit()
+
+    class _VisionVlm:
+        model = "mimo-v2.6-flash-free"
+
+        async def chat(self, messages, system_prompt=None, temperature=0.1, reasoning_effort=None) -> str:
+            return "Scanned Page OCR Test\nLine Two X=42"
+
+    job = await start_material_ocr(
+        db,
+        user_a.id,
+        material.id,
+        scope="full",
+        provider=_VisionVlm(),
+        run_inline=True,
+    )
+    assert job["status"] == "completed"
+    assert job["completed_pages"] == 1
+    assert job["cached_pages"] == 0
+
+    await db.refresh(material)
+    assert "Line Two X=42" in (material.content or "")
+    assert "没有收到任何扫描" not in (material.content or "")
+
+
+# ---------------------------------------------------------------------------
+# 视觉模型不稳定：空返回必须重试，重试失败要换备用视觉模型，全失败不得污染正文
+# ---------------------------------------------------------------------------
+
+
+async def _make_scanned_material(db, user_id: int, uploads_dir: Path, name: str) -> Material:
+    pdf_path = _create_synthetic_scanned_pdf(uploads_dir / f"{name}.pdf", num_pages=1)
+    material = Material(
+        user_id=user_id,
+        title=f"{name} 扫描件",
+        file_path=to_repo_relative(pdf_path),
+        file_type="pdf",
+        content="",
+        content_status="pending",
+        outline_status="scanned",
+        page_count=1,
+    )
+    db.add(material)
+    await db.commit()
+    await db.refresh(material)
+    return material
+
+
+@pytest.mark.asyncio
+async def test_empty_vision_response_is_retried_before_failing(ocr_env, monkeypatch):
+    """上游偶发返回空内容（finish_reason=tool_calls），同页重试后应正常落库。"""
+    monkeypatch.setenv("MATERIAL_OCR_FALLBACK_MODELS", "")
+    db: AsyncSession = ocr_env["db"]
+    user_a = ocr_env["user_a"]
+    material = await _make_scanned_material(db, user_a.id, ocr_env["uploads_dir"], "flaky")
+
+    class _FlakyThenOk:
+        model = "flaky-vlm"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, messages, system_prompt=None, temperature=0.1, reasoning_effort=None) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                return ""
+            return "# 第 1 页正文\n\n$$a^2 + b^2 = c^2$$"
+
+    vlm = _FlakyThenOk()
+    job = await start_material_ocr(
+        db,
+        user_a.id,
+        material.id,
+        scope="full",
+        provider=vlm,
+        run_inline=True,
+        session_factory=ocr_env["session_factory"],
+    )
+
+    assert job["status"] == "completed"
+    assert job["failed_pages"] == 0
+    assert vlm.calls == 2, "空返回必须先重试一次再判成功"
+
+    await db.refresh(material)
+    assert "第 1 页正文" in (material.content or "")
+    page = await db.scalar(
+        select(MaterialOcrPage).where(MaterialOcrPage.material_id == material.id)
+    )
+    assert page is not None and page.model_name == "flaky-vlm"
+
+
+@pytest.mark.asyncio
+async def test_english_meta_commentary_counts_as_refusal():
+    """英文模型「用户在让我转写，但他没给 PDF」这类元评论不是正文，必须判失败。"""
+    sample = (
+        "The user wants me to transcribe page 1 of a scanned PDF into clean Markdown. "
+        "However, they haven't provided the PDF file or its path. I need to ask them for the file."
+    )
+    assert pdf_ocr_service.looks_like_vision_refusal(sample) is True
+    # 正常英文正文不能被误杀
+    ok = "Scanned Page OCR Test\n\nLine Two X=42\n\nAlpha Beta Gamma 2026\n\nTotal 128.50 USD"
+    assert pdf_ocr_service.looks_like_vision_refusal(ok) is False
+    # 备用视觉模型实测输出的中文推脱样本
+    cn = "请提供第 1 页的图像或 PDF 文件，以便我进行完整的 Markdown 转写。"
+    assert pdf_ocr_service.looks_like_vision_refusal(cn) is True
+    # 真实中文正文不能被误杀
+    body = "## 第二章 矩阵\n\n请提供证明过程：设 $A$ 为 $n$ 阶矩阵……"
+    assert pdf_ocr_service.looks_like_vision_refusal(body) is False
+
+
+@pytest.mark.asyncio
+async def test_all_empty_vision_responses_fail_without_polluting_content(ocr_env, monkeypatch):
+    """重试与备用模型都拿不到文字时，job 必须失败且正文保持干净。"""
+    monkeypatch.setenv("MATERIAL_OCR_PAGE_ATTEMPTS", "1")
+    monkeypatch.setenv("MATERIAL_OCR_FALLBACK_MODELS", "")
+    db: AsyncSession = ocr_env["db"]
+    user_a = ocr_env["user_a"]
+    material = await _make_scanned_material(db, user_a.id, ocr_env["uploads_dir"], "empty")
+
+    class _AlwaysEmpty:
+        model = "empty-vlm"
+
+        async def chat(self, messages, system_prompt=None, temperature=0.1, reasoning_effort=None) -> str:
+            return ""
+
+    job = await start_material_ocr(
+        db,
+        user_a.id,
+        material.id,
+        scope="full",
+        provider=_AlwaysEmpty(),
+        run_inline=True,
+        session_factory=ocr_env["session_factory"],
+    )
+
+    assert job["status"] == "failed"
+    assert job["failed_pages"] == 1
+    assert "空识别结果" in (job["error_message"] or "")
+
+    await db.refresh(material)
+    assert (material.content or "").strip() == ""
+    assert material.content_status != "extracted"
+    pages = (await db.scalars(
+        select(MaterialOcrPage).where(MaterialOcrPage.material_id == material.id)
+    )).all()
+    assert pages == []
+
+
+@pytest.mark.asyncio
+async def test_switches_to_fallback_vision_model_when_primary_keeps_failing(ocr_env, monkeypatch):
+    """主模型连续空返回时，应按 MATERIAL_OCR_FALLBACK_MODELS 换备用视觉模型。"""
+    monkeypatch.setenv("MATERIAL_OCR_PAGE_ATTEMPTS", "2")
+    monkeypatch.setenv("MATERIAL_OCR_FALLBACK_MODELS", "backup-vl-free")
+    monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-ocr-fallback")
+
+    db: AsyncSession = ocr_env["db"]
+    user_a = ocr_env["user_a"]
+    material = await _make_scanned_material(db, user_a.id, ocr_env["uploads_dir"], "fallback")
+
+    class _PrimaryEmpty:
+        model = "primary-vl"
+
+        async def chat(self, messages, system_prompt=None, temperature=0.1, reasoning_effort=None) -> str:
+            return ""
+
+    class _BackupOk:
+        model = "backup-vl-free"
+
+        async def chat(self, messages, system_prompt=None, temperature=0.1, reasoning_effort=None) -> str:
+            return "# 备用模型识别结果\n\n正文可读。"
+
+    backup = _BackupOk()
+    seen_models: list[str] = []
+
+    async def _fake_create_provider(*args, **kwargs):
+        model = kwargs.get("model")
+        seen_models.append(str(model or ""))
+        if model != "backup-vl-free":
+            raise AssertionError(f"unexpected fallback model {model}")
+        return backup
+
+    monkeypatch.setattr(pdf_ocr_service.AIProviderFactory, "create_provider", _fake_create_provider)
+
+    job = await start_material_ocr(
+        db,
+        user_a.id,
+        material.id,
+        scope="full",
+        provider=_PrimaryEmpty(),
+        run_inline=True,
+        session_factory=ocr_env["session_factory"],
+    )
+
+    assert seen_models == ["backup-vl-free"]
+    assert job["status"] == "completed"
+    assert job["failed_pages"] == 0
+
+    await db.refresh(material)
+    assert "备用模型识别结果" in (material.content or "")
+    page = await db.scalar(
+        select(MaterialOcrPage).where(MaterialOcrPage.material_id == material.id)
+    )
+    assert page is not None and page.model_name == "backup-vl-free"

@@ -15,15 +15,33 @@ DEFAULT_CONTEXT_WINDOW = 258_000
 DEFAULT_MAX_OUTPUT = 128_000
 
 
+# 名字里带这些标记的模型按「可接图」处理（免费视觉模型多为自研命名，不在厂商白名单里）。
+_VISION_NAME_HINTS = (
+    "-vl-",
+    "-vl",
+    "vl-",
+    "vision",
+    "omni",
+    "llava",
+    "pixtral",
+    "internvl",
+    "minicpm-v",
+    "glm-4v",
+    "step-1v",
+    "mimo-",
+)
+
+
 def model_supports_images(model: str) -> bool:
     """Shared conservative fallback; explicit capability metadata takes priority."""
     name = (model or '').lower().rsplit('/', 1)[-1]
-    return (name.startswith(('gpt-4o', 'gpt-4.1', 'gpt-4-turbo', 'gpt-4-vision', 'gpt-4v',
-                             'gpt-5', 'o3', 'o4', 'gemini-', 'claude-3',
-                             'claude-sonnet-', 'claude-opus-', 'claude-haiku-'))
-            and not name.startswith('o3-mini')) or (
-        'qwen' in name and ('vl' in name or 'vision' in name)
-    )
+    if name.startswith(('gpt-4o', 'gpt-4.1', 'gpt-4-turbo', 'gpt-4-vision', 'gpt-4v',
+                        'gpt-5', 'o3', 'o4', 'gemini-', 'claude-3',
+                        'claude-sonnet-', 'claude-opus-', 'claude-haiku-')) and not name.startswith('o3-mini'):
+        return True
+    if 'qwen' in name and ('vl' in name or 'vision' in name):
+        return True
+    return any(hint in name for hint in _VISION_NAME_HINTS)
 
 
 def images_enabled(profile: ModelProfile) -> bool:

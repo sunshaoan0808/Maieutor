@@ -252,3 +252,21 @@
 5. `tests/e2e/test_learning_loop.py` — 同一根因（`0442333` 自动错题回访）：判分后多出 2 条 question 排期，`due_count` 从 1 变 2。用例只验章节复习闭环 → 先断言 chapter 排期 0、把 question 排期 `delete` 掉，后续 due/complete 断言保持原语义。
 6. `test_projection_outbox_worker` ×2（`health` 应为 ok 实为 degraded）— 由 #4 派生：`test_p1` 的 teardown 抛 `KeyError` 后 monkeypatch 回滚中断，`app.state` 残留 worker 快照污染后续 health 判断。修 #4 后自动转绿。
 **最终验证**：`pytest test_p1_security_assets_auth test_projection_outbox_worker e2e/test_learning_loop test_chapter_quiz test_chat_stream_persistence test_transaction_ownership_architecture test_highlights test_parse_queue` → **67 passed / 3:21 / EXIT=0**。
+
+
+## 2026-12-12 扫描件 OCR 三重真缺陷（已修，含生产实测）
+**现象**：上传真扫描件（无文字层）后，资料正文变成「我目前没有收到任何扫描页面的图像内容……请上传第 1 页的图像」这类话术，状态还显示 `completed / extracted`，用户打开就是一本"空白书"。
+**三个病根，逐条定位**：
+1. **`pdf_ocr` 场景无路由** → 回落 `chat_main` = 纯文本模型，根本不接图。
+2. **图片在适配器层被丢掉**：`app/ai/openai_provider.py::_normalize_messages` 用 `model_profile.model_supports_images()` 白名单判断，白名单只认 gpt/claude/gemini/qwen-vl，`mimo-v2.6-flash-free`、`nemotron-3.5-super-vl-*` 全部被判"不支持图像"→ 直接把图替换成 `[图片已省略…]`，模型自然回"没收到图"。
+3. **免费视觉模型不稳定**：`mimo-v2.6-flash-free` 偶发 `finish_reason=tool_calls` + 空 `content`（实测连续 5 次全空，换时段又 3/3 正常），单次调用不能当准。
+**修法**：
+- `model_profile.model_supports_images()` 增加 `_VISION_NAME_HINTS`（`-vl`/`vision`/`omni`/`llava`/`pixtral`/`internvl`/`minicpm-v`/`glm-4v`/`step-1v`/`mimo-`），纯文本模型仍拦。
+- `pdf_ocr_service.looks_like_vision_refusal()` 扩到中英双语推脱话术（含 `The user wants me to…haven't provided…`、`请提供第…以便我进行`），拒答/空 → 判失败，禁止写正文；历史脏缓存不算缓存命中，会重识别覆盖。
+- 新增 `recognize_pdf_page_resilient()`：单页最多 `MATERIAL_OCR_PAGE_ATTEMPTS`（默认 3）次重试（空返回与上游异常都重试），仍失败则按 `MATERIAL_OCR_FALLBACK_MODELS`（默认 `nvidia/nemotron-3.5-super-vl-120b-a12b,openrouter/nvidia/nemotron-3.5-super-vl:free`）换备用视觉模型。
+- `ai_routing_settings` 写入 user 2 `pdf_ocr → zen-free / mimo-v2.6-flash-free`。
+**验证证据**（2026-12-12，公网 `maieutor.310808.xyz`）：
+- 适配器层 `recognize_pdf_page_with_vlm` 连续 3 次返回 `Scanned Page OCR Test / Line Two $X=42$ / Alpha Beta Gamma 2026 / Total 128.50 USD`。
+- 手动重跑 OCR（material 17）：`completed / failed_pages=0`，页缓存 `model_name=mimo-v2.6-flash-free`，正文为真页面文本。
+- 上传即自动 OCR（material 18）：`content_status=extracted`，页缓存 `model_name=nvidia/nemotron-3.5-super-vl-120b-a12b` —— 备用链真实生效。
+- 单测：`test_model_profile_s1 + test_scanned_pdf_ocr + test_material_auto_ocr` → **32 passed / 98.81s / PYTEST_EXIT=0**。

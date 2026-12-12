@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -354,7 +355,77 @@ def _strip_outer_markdown_fence(text: str) -> str:
     return cleaned
 
 
+
+# 视觉模型「没收到图片」时的典型回复：这类文本绝不能当成 OCR 结果写进正文，
+# 否则纯文本模型（如 deepseek-v4.1-flash）会把整本书识别成一句免责声明。
+_VISION_REFUSAL_PATTERNS = (
+    "没有收到任何扫描",
+    "没有收到任何图像",
+    "没有收到图片",
+    "没有收到扫描",
+    "未收到任何扫描",
+    "未收到图片",
+    "没有附带",
+    "没有附带任何",
+    "没有看到图片",
+    "没有看到任何图片",
+    "没有上传图片",
+    "没有上传图",
+    "没有给我图片",
+    "无法进行转写",
+    "无法转写",
+    "请上传第",
+    "请上传这页",
+    "请上传图像",
+    "请提供图片",
+    "请提供第",
+    "请提供这页",
+    "请提供扫描",
+    "请附上",
+    "以便我进行",
+    "以便我完成",
+    "我需要看到图片",
+    "you did not provide an image",
+    "no image was provided",
+    "i don't see an image",
+    "i cannot see any image",
+    # 英文模型的「自言自语」式推脱（实测 nemotron 会输出这类元评论）
+    "the user wants me to",
+    "the user asked me to",
+    "i need to ask them",
+    "haven't provided",
+    "have not provided",
+    "did not provide the",
+    "not provided the pdf",
+    "no pdf file",
+    "unable to view",
+    "i can't view",
+    "i cannot view",
+    "as an ai",
+    "please provide the",
+    "please upload the",
+    "provide the scanned",
+)
+
+
+def looks_like_vision_refusal(text: str) -> bool:
+    """判断模型回复是不是「没收到图像」的推脱话术（而不是真正的页面正文）。"""
+    body = (text or "").strip()
+    if not body:
+        return True
+    lowered = body.lower()
+    if any(p in body or p in lowered for p in _VISION_REFUSAL_PATTERNS):
+        # 短回复几乎必然是推脱；长回复若命中关键词也仍按失败处理（正文不会这么写）。
+        return True
+    # 只有「OK」「是」这类碎片才算无效；短但真实的一行正文要放行。
+    compact = "".join(ch for ch in body if not ch.isspace())
+    if len(compact) < 4:
+        return True
+    return False
+
+
 async def recognize_pdf_page_with_vlm(
+
     provider: Any,
     jpeg_bytes: bytes,
     page_number: int,
@@ -388,6 +459,97 @@ async def recognize_pdf_page_with_vlm(
         timeout=PAGE_TIMEOUT_SECONDS,
     )
     return _strip_outer_markdown_fence(str(raw or ""))
+
+
+# 视觉模型（免费档）偶发返回空内容并伴随 tool_calls，属于上游不稳定，必须重试+备用模型兜底。
+OCR_PAGE_ATTEMPTS_ENV = "MATERIAL_OCR_PAGE_ATTEMPTS"
+OCR_FALLBACK_MODELS_ENV = "MATERIAL_OCR_FALLBACK_MODELS"
+_DEFAULT_OCR_FALLBACK_MODELS = (
+    "nvidia/nemotron-3.5-super-vl-120b-a12b,"
+    "openrouter/nvidia/nemotron-3.5-super-vl:free"
+)
+
+
+def _ocr_page_attempts() -> int:
+    raw = os.environ.get(OCR_PAGE_ATTEMPTS_ENV, "3")
+    try:
+        return max(1, min(5, int(str(raw).strip() or 3)))
+    except ValueError:
+        return 3
+
+
+def _ocr_fallback_models() -> list[str]:
+    raw = os.environ.get(OCR_FALLBACK_MODELS_ENV, _DEFAULT_OCR_FALLBACK_MODELS)
+    return [m.strip() for m in str(raw or "").split(",") if m.strip()]
+
+
+def _usable_ocr_text(text: str) -> bool:
+    body = str(text or "").strip()
+    return bool(body) and not looks_like_vision_refusal(body)
+
+
+async def recognize_pdf_page_resilient(
+    provider: Any,
+    jpeg_bytes: bytes,
+    page_number: int,
+    *,
+    session_factory: Any,
+    user_id: int,
+) -> tuple[str, str]:
+    """识别单页并对上游空返回/拒答做重试，再按配置换备用视觉模型。
+
+    Returns ``(text, model_name_used)``.
+    """
+    last_reason = "视觉模型连续返回空识别结果"
+    for attempt in range(_ocr_page_attempts()):
+        try:
+            text = await recognize_pdf_page_with_vlm(provider, jpeg_bytes, page_number)
+        except Exception as exc:  # 上游 5xx/超时同样重试
+            last_reason = safe_exception_summary(exc) or last_reason
+            if attempt + 1 < _ocr_page_attempts():
+                await asyncio.sleep(0.6 * (attempt + 1))
+            continue
+        if _usable_ocr_text(text):
+            return text, str(getattr(provider, "model", "") or "")
+        if str(text or "").strip():
+            last_reason = (
+                "视觉模型没有收到页面图像（当前 OCR 模型可能不支持图片输入），"
+                "请在 AI 设置里把 PDF OCR 场景切到支持视觉的模型"
+            )
+        if attempt + 1 < _ocr_page_attempts():
+            await asyncio.sleep(0.6 * (attempt + 1))
+
+    logger.warning("OCR 主视觉模型未返回可用正文（%s），切换备用模型链", last_reason)
+    for model in _ocr_fallback_models():
+        if model and model == str(getattr(provider, "model", "") or ""):
+            continue
+        try:
+            async with session_factory() as s:
+                fb_provider = await AIProviderFactory.create_provider(
+                    db=s,
+                    user_id=int(user_id),
+                    scenario="pdf_ocr",
+                    model=model,
+                    allow_fallback=False,
+                )
+        except Exception as exc:  # 备用模型建不起来不影响主流程结论
+            logger.warning("OCR 备用视觉模型不可用 %s: %s", model, safe_exception_summary(exc))
+            continue
+        try:
+            for attempt in range(_ocr_page_attempts()):
+                try:
+                    text = await recognize_pdf_page_with_vlm(fb_provider, jpeg_bytes, page_number)
+                except Exception as exc:
+                    last_reason = safe_exception_summary(exc) or last_reason
+                else:
+                    if _usable_ocr_text(text):
+                        return text, str(getattr(fb_provider, "model", "") or model)
+                if attempt + 1 < _ocr_page_attempts():
+                    await asyncio.sleep(0.6 * (attempt + 1))
+        finally:
+            await close_provider_safely(fb_provider)
+
+    raise RuntimeError(last_reason)
 
 
 def _assign_toc_page_ranges(
@@ -880,7 +1042,11 @@ async def run_ocr_job(
                                 MaterialOcrPage.page_number == int(page_num),
                             )
                         )
-                        if cached is not None and (cached.content or "").strip():
+                        if (
+                            cached is not None
+                            and (cached.content or "").strip()
+                            and not looks_like_vision_refusal(cached.content)
+                        ):
                             job.cached_pages = int(job.cached_pages or 0) + 1
                             job.completed_pages = int(job.completed_pages or 0) + 1
                             job.updated_at = utc_now_db()
@@ -896,13 +1062,13 @@ async def run_ocr_job(
                     )
                     if await _is_job_cancelled():
                         return
-                    recognized = await recognize_pdf_page_with_vlm(
+                    recognized, page_model = await recognize_pdf_page_resilient(
                         active_provider,
                         jpeg_bytes,
                         int(page_num),
+                        session_factory=factory,
+                        user_id=int(user_id),
                     )
-                    if not recognized.strip():
-                        raise RuntimeError("视觉模型返回空识别结果")
                 except Exception as exc:
                     snippet = f"P.{page_num}: {safe_exception_summary(exc)}"[:300]
                     logger.warning(
@@ -936,7 +1102,7 @@ async def run_ocr_job(
                         if existing is not None:
                             existing.content = recognized
                             existing.engine = "vlm"
-                            existing.model_name = model_name
+                            existing.model_name = page_model or model_name
                             existing.updated_at = utc_now_db()
                         else:
                             s.add(
@@ -946,7 +1112,7 @@ async def run_ocr_job(
                                     page_number=int(page_num),
                                     content=recognized,
                                     engine="vlm",
-                                    model_name=model_name,
+                                    model_name=page_model or model_name,
                                 )
                             )
                         job = await s.get(MaterialOcrJob, job_id)
@@ -1103,6 +1269,10 @@ async def run_ocr_job(
             succeeded_pages = int(job.completed_pages or 0)
             failed_pages = int(job.failed_pages or 0)
             job.status = "failed" if (succeeded_pages == 0 and failed_pages > 0) else "completed"
+            if job.status == "failed" and not full_content:
+                # 整页都没识别出来时不要把资料标成已提取，否则用户会打开一篇「空白书」。
+                material.content_status = "scanned"
+                material.outline_status = "scanned"
             job.updated_at = utc_now_db()
             await s.commit()
 

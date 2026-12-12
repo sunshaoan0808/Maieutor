@@ -85,3 +85,31 @@ def test_openrouter_and_google_model_catalog_metadata():
     ])
     assert got == {'deepseek/deepseek-v4': {'context_window': 131072, 'max_output': 32768},
                    'gemini-3.8': {'context_window': 1000000, 'max_output': 65536}}
+
+
+def test_model_supports_images_covers_vision_models_and_not_text_models():
+    """视觉能力判定：自研/免费视觉模型要能接图，纯文本模型必须仍被拦下。"""
+    from app.ai.model_profile import model_supports_images
+
+    vision_models = [
+        'mimo-v2.6-flash-free',
+        'nemotron-3.5-super-vl-free',
+        'openrouter/nvidia/nemotron-3.5-super-vl:free',
+        'nvidia/nemotron-3.5-super-vl-120b-a12b',
+        'qwen2.5-vl-72b-instruct',
+        'gpt-4o-mini',
+        'claude-sonnet-4',
+        'gemini-2.5-pro',
+    ]
+    text_models = [
+        'deepseek-v4.1-flash',
+        'gpt-3.5-turbo',
+        'nemotron-3-nano-30b',
+        'llama-3.3-70b-instruct',
+    ]
+    assert all(model_supports_images(m) for m in vision_models), [
+        m for m in vision_models if not model_supports_images(m)
+    ]
+    assert not any(model_supports_images(m) for m in text_models), [
+        m for m in text_models if model_supports_images(m)
+    ]
