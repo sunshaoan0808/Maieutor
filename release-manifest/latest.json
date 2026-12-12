@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.7.1",
+  "latest_version": "2.8.0",
   "release_notes": "阅读器：原件模式阅读后自动续读页码",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.7.1",
-  "published_at": "2026-12-12T15:26:49+08:00",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.8.0",
+  "published_at": "2026-12-12T16:10:33+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.7.1/Maieutor-Setup-2.7.1.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.8.0/Maieutor-Setup-2.8.0.exe"
   }
 }
