@@ -8,6 +8,7 @@ import { getApiErrorMessage } from '../../services/apiClient'
 import type { MaterialItem } from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { shortDate } from '../../lib/dates'
+import { isNativeShell, onNative, postNative } from '../../lib/nativeBridge'
 import {
   ACCEPT_UPLOAD_ATTR,
   KIND_META,
@@ -41,6 +42,23 @@ export function MaterialsPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const lib = useMaterialsLibrary({ subscribeUploadBatch: false })
+  const nativeShell = isNativeShell()
+  const refreshList = lib.refresh
+
+  // 原生壳内「导入 PDF」的结果回传：成功即提示并刷新资料库
+  useEffect(() => {
+    return onNative(msg => {
+      if (msg.type !== 'pdfImport') return
+      const data = msg.data as { ok?: boolean; message?: string } | undefined
+      const message = data?.message ?? ''
+      if (data?.ok) {
+        toast.success(message || '已导入 PDF')
+        void refreshList()
+      } else if (message) {
+        toast.error(message)
+      }
+    })
+  }, [refreshList])
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<'title' | 'content'>('title')
   const [project, setProject] = useState<ProjectFilter>('all')
@@ -535,6 +553,16 @@ export function MaterialsPage() {
                   icon: <FolderUp />,
                   onSelect: () => folderRef.current?.click(),
                 },
+                ...(nativeShell
+                  ? [{
+                      key: 'import-pdf-native',
+                      label: '导入 PDF（App 内直接提取）',
+                      icon: <FileUp />,
+                      onSelect: () => {
+                        if (!postNative('pdfImport')) toast.error('当前环境不支持 App 内导入')
+                      },
+                    }]
+                  : []),
               ]}
             />
             <IconButton label="网址导入" size="sm" onClick={() => setUrlDialogOpen(true)}>
