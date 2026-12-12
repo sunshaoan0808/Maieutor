@@ -15,6 +15,7 @@ from app.database import get_db
 from app.models.chat_ui_block import ChatUIBlock
 from app.services.chat_question_sets import CreateQuestionSet, blocks_for_messages, create_question_set
 from app.models.chat import ChatConversation, ChatMessage, ChatToolCall, ChatTurn, ChatProject
+from app.models.material import Chapter, Material
 from app.models.memory import ChatMemoryEvent, UserMemory
 from app.models.coach import CoachPreference
 from app.auth import get_current_user
@@ -23,6 +24,35 @@ from app.utils.pydantic_compat import provided_model_fields
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+async def _resolve_owned_material_chapter(
+    db: AsyncSession,
+    user_id: int,
+    material_id: Optional[int],
+    chapter_id: Optional[int],
+) -> tuple[Optional[int], Optional[int]]:
+    """Validate material/chapter ownership for a conversation binding."""
+    resolved_material_id = material_id
+    resolved_chapter_id = chapter_id
+    if resolved_chapter_id is not None:
+        row = (await db.execute(
+            select(Chapter.id, Chapter.material_id)
+            .join(Material, Material.id == Chapter.material_id)
+            .where(Chapter.id == resolved_chapter_id, Material.user_id == user_id)
+        )).first()
+        if row is None:
+            raise HTTPException(status_code=404, detail="章节不存在")
+        if resolved_material_id is not None and resolved_material_id != row.material_id:
+            raise HTTPException(status_code=400, detail="章节与所选资料不匹配")
+        resolved_material_id = row.material_id
+    elif resolved_material_id is not None:
+        mat = await db.scalar(select(Material.id).where(
+            Material.id == resolved_material_id, Material.user_id == user_id,
+        ))
+        if mat is None:
+            raise HTTPException(status_code=404, detail="资料不存在")
+    return resolved_material_id, resolved_chapter_id
 
 
 def _hydrate_turn_timeline(raw_timeline: Any, process_entries: List[dict]) -> Optional[List[dict]]:
@@ -111,11 +141,15 @@ def _parse_message_image_data(raw: Any) -> Optional[List[str]]:
 class ConversationCreate(BaseModel):
     title: Optional[str] = None
     project_id: Optional[int] = None
+    material_id: Optional[int] = None
+    chapter_id: Optional[int] = None
 
 
 class ConversationUpdate(BaseModel):
     title: Optional[str] = Field(None, max_length=200)
     project_id: Optional[int] = None
+    material_id: Optional[int] = None
+    chapter_id: Optional[int] = None
     is_pinned: Optional[bool] = None
     is_archived: Optional[bool] = None
 
@@ -265,18 +299,28 @@ async def create_conversation(
         ))
         if project is None:
             raise HTTPException(status_code=404, detail="项目不存在")
+    resolved_material_id, resolved_chapter_id = await _resolve_owned_material_chapter(
+        db, current_user.id, body.material_id, body.chapter_id,
+    )
     conv = ChatConversation(
         user_id=current_user.id,
         title=body.title if body.title is not None else "",
         project_id=body.project_id,
+        material_id=resolved_material_id,
+        chapter_id=resolved_chapter_id,
     )
     db.add(conv)
     await db.flush()
     await db.refresh(conv)
+    if conv.chapter_id is not None and conv.material_id is not None:
+        from app.services.chapter_prep_service import schedule_chapter_prefetch
+        await schedule_chapter_prefetch(db, int(conv.material_id), int(conv.chapter_id), user_id=int(current_user.id))
     return {
         "id": conv.id,
         "title": conv.title,
         "project_id": conv.project_id,
+        "material_id": conv.material_id,
+        "chapter_id": conv.chapter_id,
         "is_pinned": conv.is_pinned,
         "is_archived": conv.is_archived,
         "created_at": to_utc_iso(conv.created_at) if conv.created_at else "",
@@ -413,6 +457,8 @@ async def get_conversation(
         "id": conv.id,
         "title": conv.title,
         "project_id": conv.project_id,
+        "material_id": conv.material_id,
+        "chapter_id": conv.chapter_id,
         "is_pinned": conv.is_pinned,
         "is_archived": conv.is_archived,
         "summary": conv.summary,
@@ -544,6 +590,14 @@ async def update_conversation(
             if project is None:
                 raise HTTPException(status_code=404, detail="项目不存在")
         conv.project_id = body.project_id
+    if "material_id" in fields_set or "chapter_id" in fields_set:
+        next_material = body.material_id if "material_id" in fields_set else conv.material_id
+        next_chapter = body.chapter_id if "chapter_id" in fields_set else conv.chapter_id
+        resolved_material, resolved_chapter = await _resolve_owned_material_chapter(
+            db, current_user.id, next_material, next_chapter,
+        )
+        conv.material_id = resolved_material
+        conv.chapter_id = resolved_chapter
     if body.is_pinned is not None:
         conv.is_pinned = body.is_pinned
     if body.is_archived is not None:
@@ -551,10 +605,15 @@ async def update_conversation(
 
     await db.flush()
     await db.refresh(conv)
+    if ("chapter_id" in fields_set or "material_id" in fields_set) and conv.chapter_id is not None:
+        from app.services.chapter_prep_service import schedule_chapter_prefetch
+        await schedule_chapter_prefetch(db, int(conv.material_id), int(conv.chapter_id), user_id=int(current_user.id))
     return {
         "id": conv.id,
         "title": conv.title,
         "project_id": conv.project_id,
+        "material_id": conv.material_id,
+        "chapter_id": conv.chapter_id,
         "is_pinned": conv.is_pinned,
         "is_archived": conv.is_archived,
         "created_at": to_utc_iso(conv.created_at) if conv.created_at else "",

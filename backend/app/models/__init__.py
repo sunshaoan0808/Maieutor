@@ -16,7 +16,7 @@ from app.models.oauth import OAuthAuthorization, OAuthGrant, OAuthToken  # noqa:
 from app.models.personal_access_token import PersonalAccessToken  # noqa: F401
 from app.models.notification import UserNotification  # noqa: F401
 from app.models.ai_issue import AIIssue  # noqa: F401
-from app.models.material import Material, Chapter  # noqa: F401
+from app.models.material import Material, Chapter, ChapterPrepJob  # noqa: F401
 from app.models.reading_state import (  # noqa: F401
     MaterialAnnotation,
     MaterialBookmark,

@@ -42,6 +42,30 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Background retag of one WrongQuestion in its own session; commits only that question's classification columns and never the caller's domain changes.",
     ),
+    "app.services.chapter_prep_service.schedule_chapter_prefetch": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits a conversation focus change together with the chapter-prep priority rows it rewrites, so a rebind never lands without its queue entry.",
+    ),
+    "app.services.chapter_prep_worker.ChapterPrepWorker._claim_one": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns the short lease-acquisition transaction for one queue job; commits only the lease claim, never caller domain state.",
+    ),
+    "app.services.chapter_prep_worker.ChapterPrepWorker._finish": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns the terminal write of one prep job (status/attempts/lease release) in its own session.",
+    ),
+    "app.services.chapter_prep_worker.ChapterPrepWorker._heartbeat": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns the lease-extension write for a running job in an isolated session.",
+    ),
+    "app.services.material_service.MaterialService._ensure_chapter_content_locked": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the freshly prepared chapter body plus its prep-job row under the per-material operation lock so a retry sees the ready chapter.",
+    ),
+    "app.services.retrieval_projection_service.RetrievalProjectionService._upsert_chapter_chunks_locked": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits chapter-scoped retrieval chunks under the projection lock; isolated from the caller's read path.",
+    ),
     "app.services.coach_tools.execute_coach_read_tool": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns an optional isolated web-search cache transaction; commits reusable search results without committing any caller-owned domain changes.",
