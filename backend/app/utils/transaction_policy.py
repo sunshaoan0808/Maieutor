@@ -338,4 +338,44 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Commits chapter-scoped incremental SQL retrieval chunk updates when invoked directly as a standalone workflow checkpoint.",
     ),
+    "app.services.pdf_ocr_service.run_ocr_job": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns its own worker session: claims a leased OCR job, commits per-page cache rows and the terminal done/failed state outside the request transaction.",
+    ),
+    "app.services.pdf_ocr_service.run_ocr_job._process_page": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Commits each OCR page to the permanent cache as soon as it is recognised, so a later page failure never discards paid recognition work.",
+    ),
+    "app.services.pdf_ocr_service.start_material_ocr": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the created OCR job and the material's ocr_status before scheduling the background run, so the client can poll durable state.",
+    ),
+    "app.services.pdf_ocr_service.cancel_ocr_job": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the cancelled job status and cleared material ocr_status so a cancelled run cannot be resurrected by a stale worker lease.",
+    ),
+    "app.services.pdf_ocr_service.get_ocr_status": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits stale-lease recovery detected while polling, so a dead worker's job is requeued or failed exactly once.",
+    ),
+    "app.services.pdf_ocr_service._safe_enqueue_material_reindex": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the retrieval re-index request enqueued for a material whose OCR text changed, independently of the caller's request transaction.",
+    ),
+    "app.services.folder_mindmap_service.update_folder_mindmap": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the user's explicit folder-mindmap node edits as one durable revision before returning the new tree.",
+    ),
+    "app.services.folder_mindmap_service.reorganize_folder_mindmap_with_ai": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the AI-reorganised mindmap tree as a durable replacement after the model call, so a long generation is not lost with the request.",
+    ),
+    "app.services.folder_mindmap_service.export_folder_mindmap_to_note": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the exported mindmap note as its own durable artifact even though the export was triggered from another request.",
+    ),
+    "app.services.distillation_policy_service.execute_distillation_policy_tool": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the coach preference change produced by a distillation tool call so the new policy survives the surrounding chat turn.",
+    ),
 }

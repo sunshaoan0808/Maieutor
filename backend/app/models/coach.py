@@ -115,6 +115,9 @@ class CoachPreference(Base):
     orb_name = Column(String(40), nullable=True)
     orb_avatar_url = Column(String(500), nullable=True)
     orb_style = Column(String(24), nullable=False, default="classic", server_default="classic")
+    # 三层计划生成时会读取的「自适应提炼策略」（摘要/洞察详略与决策条数上限），
+    # 由教练对话自然调整，不额外加设置表单。
+    distillation_policy_json = Column(JSON, nullable=True)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
 

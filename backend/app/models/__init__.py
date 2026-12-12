@@ -19,7 +19,6 @@ from app.models.ai_issue import AIIssue  # noqa: F401
 from app.models.material import (  # noqa: F401
     Material,
     Chapter,
-    ChapterLearningState,
     ChapterPrepJob,
     FolderMindmap,
     MaterialOcrJob,
@@ -31,7 +30,6 @@ from app.models.reading_state import (  # noqa: F401
     MaterialReadingProgress,
 )
 from app.models.highlight import MaterialHighlight  # noqa: F401
-from app.models.material import Material, Chapter, ChapterLearningState, MaterialOcrPage, MaterialOcrJob, FolderMindmap  # noqa: F401
 from app.models.learning_handoff import LearningHandoff  # noqa: F401
 from app.models.goal import Goal, Task  # noqa: F401
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest  # noqa: F401
@@ -43,6 +41,7 @@ from app.models.question import Question, QuizRecord, WrongQuestion, ReviewSched
 from app.models.note import Note, NoteLink  # noqa: F401
 from app.models.pomodoro import Pomodoro  # noqa: F401
 from app.models.daily_plan import DailyPlan  # noqa: F401
+from app.models.period_plan import PeriodPlan, PeriodPlanRevision  # noqa: F401
 from app.models.ai_settings import AIProviderSetting  # noqa: F401
 from app.models.ai_model_capability import AIModelCapability  # noqa: F401
 from app.models.ai_model_preference import AIModelPreference, AIToolRouterSetting  # noqa: F401
@@ -111,7 +110,7 @@ from sqlalchemy.orm import Session as _Session
 # instead of silently attributing the row to another account.
 OWNER_REQUIRED_MODELS = (
     AIProviderSetting, AIRoutingSetting, AnkiCard, ChatConversation, ChatProject,
-    ConversationSummary, ChatToolCall, ChatActionDraft, ChatMemoryEvent, DailyPlan, Goal, LearningEvent, Material, MotivationQuote,
+    ConversationSummary, ChatToolCall, ChatActionDraft, ChatMemoryEvent, DailyPlan, PeriodPlan, PeriodPlanRevision, Goal, LearningEvent, Material, MotivationQuote,
     Note, Question, ReviewSchedule, StudySession, UserMemory, WrongQuestion,
     OutputEvaluation, ChapterQuizAttempt, DayCompletionAck, DiagnosticRun, LearningRoadmapVersion,
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,
