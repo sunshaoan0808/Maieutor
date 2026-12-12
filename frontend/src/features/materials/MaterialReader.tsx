@@ -312,6 +312,75 @@ function highlightSearchHit(root: HTMLElement, offset: number, query: string): (
   }
 }
 
+/** Locate the spoken sentence inside the prose body for the CSS Highlight API.
+ *  Markdown 会把一句话拆进多个文本节点，且浏览器 innerText 与 DOM 空白不一致，
+ *  所以这里先拼出连续文本（带节点偏移表），并同时尝试去空白归一化后的匹配。 */
+export function speechHighlightRange(root: HTMLElement, sentence: string): Range | null {
+  const wanted = sentence.trim()
+  if (!wanted) return null
+  const body = root.querySelector<HTMLElement>('[data-material-prose-body="true"]')
+  if (!body) return null
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  const nodes: Text[] = []
+  let current = walker.nextNode()
+  while (current) {
+    nodes.push(current as Text)
+    current = walker.nextNode()
+  }
+  const raw = nodes.map(node => node.nodeValue ?? '').join('')
+  const makeRange = (start: number, end: number): Range | null => {
+    let offset = 0
+    let startNode: Text | null = null
+    let startOffset = 0
+    let endNode: Text | null = null
+    let endOffset = 0
+    for (const node of nodes) {
+      const len = (node.nodeValue ?? '').length
+      if (!startNode && start + 1 <= offset + len) {
+        startNode = node
+        startOffset = start - offset
+      }
+      if (!endNode && end + 1 <= offset + len) {
+        endNode = node
+        endOffset = end - offset
+        break
+      }
+      offset += len
+    }
+    if (!startNode || !endNode) return null
+    const range = document.createRange()
+    range.setStart(startNode, Math.max(0, startOffset))
+    range.setEnd(endNode, Math.max(0, endOffset))
+    return range
+  }
+  const exact = raw.indexOf(wanted)
+  if (exact >= 0) return makeRange(exact, exact + wanted.length)
+  // 空白归一化匹配：把 DOM 里的换行/连续空格压成单空格，再用映射回真实偏移。
+  const map: number[] = []
+  let compact = ''
+  let lastSpace = false
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    const isSpace = ch === ' ' || ch === '\n' || ch === '\t' || ch === '\u00a0'
+    if (isSpace) {
+      if (lastSpace) continue
+      lastSpace = true
+      compact += ' '
+      map.push(i)
+      continue
+    }
+    lastSpace = false
+    compact += ch
+    map.push(i)
+  }
+  const compactWanted = wanted.replace(/\s+/g, ' ')
+  const hit = compact.indexOf(compactWanted)
+  if (hit < 0) return null
+  const start = map[hit]
+  const end = map[hit + compactWanted.length - 1] + 1
+  return makeRange(start, end)
+}
+
 function useMaterialTextSelection(
   containerRef: RefObject<HTMLElement | null>,
   scrollRef: RefObject<HTMLElement | null>,
@@ -508,6 +577,8 @@ export const MaterialReader = memo(function MaterialReader({
   const [pendingSearch, setPendingSearch] = useState<{ hit: MaterialSearchHit; query: string; nonce: number } | null>(null)
   const searchNonceRef = useRef(0)
   const searchEffectRef = useRef<{ cleanup: () => void; timer: number } | null>(null)
+  /** Timestamp of the last user-driven scroll, so speech highlighting does not fight it. */
+  const lastManualScrollRef = useRef(0)
 
   const quiz = () => {
     const available = chapters.data ?? []
@@ -607,18 +678,54 @@ export const MaterialReader = memo(function MaterialReader({
     speaking: speechSpeaking,
     speak: speakText,
     stop: stopSpeech,
+    currentSentence: speechSentence,
   } = useSpeech()
   // 切材料、切视图或进入编辑时，上一段朗读必须停下，不能串台。
   useEffect(() => {
     stopSpeech()
   }, [material.id, pdfViewMode, editing, stopSpeech])
+
+  // Track manual scrolling so auto-following the spoken sentence does not
+  // yank the page back within two seconds of the reader scrolling themselves.
+  useEffect(() => {
+    const markManualScroll = () => {
+      lastManualScrollRef.current = Date.now()
+    }
+    window.addEventListener('scroll', markManualScroll, true)
+    return () => window.removeEventListener('scroll', markManualScroll, true)
+  }, [])
+
+  useEffect(() => {
+    const registry = typeof CSS !== 'undefined' && 'highlights' in CSS
+      ? (CSS as unknown as {
+          highlights: { set: (name: string, highlight: unknown) => void; delete: (name: string) => void }
+        }).highlights
+      : null
+    if (!registry) return
+    registry.delete('maieutor-speech')
+    if (!speechSpeaking || !speechSentence) return
+    if (typeof Highlight === 'undefined') return
+    const root = articleRef.current
+    if (!root) return
+    const range = speechHighlightRange(root, speechSentence)
+    if (!range) return
+    registry.set('maieutor-speech', new Highlight(range))
+    if (Date.now() - lastManualScrollRef.current > 2000) {
+      range.startContainer.parentElement?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+    }
+    return () => {
+      registry.delete('maieutor-speech')
+    }
+  }, [speechSentence, speechSpeaking])
   const readVisibleText = () => {
     if (speechSpeaking) {
       stopSpeech()
       return
     }
-    const text = articleRef.current?.innerText ?? ''
-    if (!text.trim()) {
+    // 只读正文，别把页头（文档类型/日期/字数预估/索引状态）念进去。
+    const body = articleRef.current?.querySelector<HTMLElement>('[data-material-prose-body="true"]')
+    const text = (body?.innerText ?? articleRef.current?.innerText ?? '').trim()
+    if (!text) {
       toast.info(tr('当前没有可朗读的文本'))
       return
     }
@@ -1474,6 +1581,19 @@ export const MaterialReader = memo(function MaterialReader({
           }
         />
       </div>
+
+      {!editing && speechSpeaking && (
+        <div className={s.speechBar} role="status" aria-live="polite" data-testid="speech-bar">
+          <span className={s.speechText}>
+            {speechSentence
+              ? trf('正在朗读：{0}', [speechSentence])
+              : tr('准备朗读本页…')}
+          </span>
+          <button type="button" className={s.speechStop} onClick={stopSpeech}>
+            {tr('停止')}
+          </button>
+        </div>
+      )}
 
       {searchOpen && !editing && (
         <MaterialSearchPanel

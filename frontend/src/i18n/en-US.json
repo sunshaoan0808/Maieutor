@@ -23,6 +23,8 @@
   "朗读": "Read aloud",
   "停止": "Stop",
   "当前没有可朗读的文本": "There is no text to read aloud right now.",
+  "正在朗读：{0}": "Reading aloud: {0}",
+  "准备朗读本页…": "Preparing to read this page…",
   "导出学习数据包": "Export study data pack",
   "只打包学习记录、笔记、复习卡片与学习计划等学习数据，方便迁移或备份。": "Bundles learning records, notes, review cards, and study plans for migration or backup.",
   "正在打包学习数据包…完成后会通知你。": "Packing the study data pack… we'll notify you when it's ready.",

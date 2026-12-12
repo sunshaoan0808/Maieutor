@@ -63,6 +63,7 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     speaking: speechSpeaking,
     speak: speakText,
     stop: stopSpeech,
+    currentSentence: speechSentence,
   } = useSpeech()
 
   // 翻页或换材料时停止朗读，避免继续读上一页。
@@ -539,6 +540,19 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
           {immersive ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
         </button>
       </div>
+
+      {speechSpeaking && (
+        <div className={s.speechBar} role="status" aria-live="polite" data-testid="speech-bar">
+          <span className={s.speechText}>
+            {speechSentence
+              ? trf('正在朗读：{0}', [speechSentence])
+              : tr('准备朗读本页…')}
+          </span>
+          <button type="button" className={s.speechStop} onClick={stopSpeech}>
+            {tr('停止')}
+          </button>
+        </div>
+      )}
 
       {searchOpen && (
         <div className={s.searchBar} role="search">

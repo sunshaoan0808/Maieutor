@@ -26,6 +26,51 @@
   font-size: var(--mx-type-caption);
 }
 
+.speechBar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: 100%;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid var(--mx-border);
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--mx-text);
+  font-size: var(--mx-type-caption);
+}
+
+:root[data-mx-theme='dark'] .speechBar {
+  background: var(--mx-surface);
+}
+
+.speechText {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  line-height: 1.45;
+}
+
+.speechStop {
+  flex: none;
+  height: 24px;
+  padding: 0 0.6rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-xs);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+
+.speechStop:hover {
+  border-color: var(--mx-border-strong);
+  color: var(--mx-text);
+}
+
 .searchBar {
   display: flex;
   align-items: center;

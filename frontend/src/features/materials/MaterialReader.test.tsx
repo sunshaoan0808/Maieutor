@@ -5,6 +5,7 @@ import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { MaterialItem } from '../../services/materialApi'
 import { useShell } from '../../app/shell/shellStore'
+import { speechHighlightRange } from './MaterialReader'
 
 const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>() }))
 const highlightApi = vi.hoisted(() => ({
@@ -528,4 +529,60 @@ it('resumes a saved PDF page and reopens 原件 mode without an extra click', as
   await show(material(3, 'pdf', '可读的提取正文'))
   await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   expect(host.querySelector('[data-testid="pdf"]')?.getAttribute('data-page')).toBe('12')
+})
+
+it('shows the spoken sentence in a status bar and tolerates a missing CSS Highlight API', async () => {
+  const cancel = vi.fn()
+  const speak = vi.fn()
+  vi.stubGlobal('speechSynthesis', { cancel, speak, getVoices: () => [] })
+  class FakeUtterance {
+    text: string
+    lang = ''
+    rate = 1
+    pitch = 1
+    voice: unknown = null
+    onend: (() => void) | null = null
+    onerror: (() => void) | null = null
+    onboundary: ((event: { charIndex?: number; name?: string }) => void) | null = null
+    constructor(text: string) { this.text = text }
+  }
+  vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance)
+  const originalInnerText = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText')
+  Object.defineProperty(HTMLElement.prototype, 'innerText', {
+    configurable: true,
+    get() { return (this as HTMLElement).textContent ?? '' },
+  })
+  try {
+    await show(material(50, 'md', '# 标题\n\n第一句。第二句。第三句。'))
+    await act(async () => click('朗读'))
+
+    const utterance = speak.mock.calls[0][0] as FakeUtterance
+    expect(utterance.text).toContain('第二句。')
+    const charIndex = utterance.text.indexOf('第二句。')
+    await act(async () => { utterance.onboundary?.({ charIndex, name: 'word' }) })
+
+    const bar = host.querySelector('[data-testid="speech-bar"]')
+    expect(bar).toBeTruthy()
+    expect(bar?.getAttribute('role')).toBe('status')
+    expect(bar?.textContent).toContain('正在朗读：第二句。')
+  } finally {
+    if (originalInnerText) Object.defineProperty(HTMLElement.prototype, 'innerText', originalInnerText)
+    else delete (HTMLElement.prototype as { innerText?: unknown }).innerText
+  }
+})
+
+it('finds a spoken sentence that markdown split across inline nodes', () => {
+  const root = document.createElement('div')
+  const body = document.createElement('div')
+  body.setAttribute('data-material-prose-body', 'true')
+  body.innerHTML = '<p>第一句。\n   <strong>第二</strong>句。第三句。</p>'
+  root.appendChild(body)
+
+  const across = speechHighlightRange(root, '第二句。')
+  expect(across?.toString()).toBe('第二句。')
+
+  const withNewline = speechHighlightRange(root, '第一句。 第二句。')
+  expect(withNewline?.toString().replace(/\s+/g, ' ')).toBe('第一句。 第二句。')
+
+  expect(speechHighlightRange(root, '根本没这句')).toBeNull()
 })
