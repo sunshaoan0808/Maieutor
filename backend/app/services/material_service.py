@@ -135,13 +135,14 @@ class MaterialService:
         user_id: int,
         doc_role: Optional[str] = None,
         doc_role_source: Optional[str] = None,
+        page_count_hint: Optional[int] = None,
     ) -> Material:
         """创建新资料"""
         is_image_material = (file_type or "").lower().lstrip(".") in _IMAGE_FILE_TYPES
         is_pdf_material = (file_type or "").lower().lstrip(".") == "pdf"
         content_status = "pending"
         outline_status = "pending"
-        page_count: Optional[int] = None
+        page_count: Optional[int] = page_count_hint if (page_count_hint or 0) > 0 else None
         pdf_text_layer: Optional[bool] = None
         lazy_pdf_entries: list[dict[str, Any]] = []
         book_mindmap_source: Optional[str] = None

@@ -319,6 +319,8 @@ class MaterialCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     content: Optional[str] = None
     file_type: Optional[str] = None
+    # 端侧（如瘦壳从 PDF 抽好文本再上传）可直接声明页数，避免二次解析原件
+    page_count: Optional[int] = Field(default=None, ge=1, le=100000)
 
 
 class MaterialUpdate(BaseModel):
@@ -1021,6 +1023,7 @@ async def create_material(
             content=material_data.content,
             sync_to_rag=True,
             user_id=uid,
+            page_count_hint=material_data.page_count,
         )
         mat_id = int(material.id)
         projection = await material_service.projections.get_projection(uid, mat_id)

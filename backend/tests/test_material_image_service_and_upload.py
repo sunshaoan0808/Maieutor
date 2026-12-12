@@ -98,6 +98,18 @@ class MaterialImageEndpointsTests(archive_tests.MaterialArchiveAndFileTests):
             self.assertIsNone(await images.resolve_material_image_path(
                 db, user_id=1, material_id=material_id, asset_path="escape.png"))
 
+    async def test_text_import_accepts_page_count_hint(self):
+        """端侧抽好文本再上传时可声明页数；非法页数直接 422。"""
+        created = await self.client.post("/api/materials/create", json={
+            "title": "壳侧导入.pdf", "file_type": "pdf",
+            "content": "第1页\n\n---\n\n第2页", "page_count": 2})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["page_count"], 2)
+        self.assertEqual(created.json()["content_status"], "extracted")
+        bad = await self.client.post("/api/materials/create", json={
+            "title": "坏页数", "content": "x", "page_count": 0})
+        self.assertEqual(bad.status_code, 422, bad.text)
+
     async def test_mismatched_extension_upload_discover_crop_and_owner_scope(self):
         response = await self.client.post(
             "/api/materials/upload",
