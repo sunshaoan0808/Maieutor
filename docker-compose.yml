@@ -58,6 +58,8 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/study_assistant
       MNEMOX_DATA_DIR: /app/data
+      # 壳版本接口读取的发布清单（compose 把 ./release-manifest 只读挂到 /app/release-manifest）
+      MNEMOX_RELEASE_MANIFEST: /app/release-manifest/latest.json
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       AI_KEY_ENCRYPTION_SECRET: ${AI_KEY_ENCRYPTION_SECRET:-}
       DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
@@ -174,6 +176,8 @@ services:
       - runtime_data:/app/data
       - uploads:/app/data/uploads
       - chromadb:/app/data/chromadb
+      # 壳版本接口要读的发布清单（只读挂载，容器内 /app/release-manifest）
+      - ./release-manifest:/app/release-manifest:ro
 
   frontend:
     restart: unless-stopped

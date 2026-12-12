@@ -764,6 +764,8 @@ from app.routers import external_chat
 app.include_router(external_chat.router, prefix="/api/external-chat", tags=["ChatGPT 同步"])
 from app.routers import notifications
 app.include_router(notifications.router, prefix="/api/notifications", tags=["通知"])
+from app.routers import app_version
+app.include_router(app_version.router, prefix="/api/app", tags=["App 版本与下载"])
 
 
 ensure_data_dirs()

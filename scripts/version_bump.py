@@ -10,6 +10,7 @@
     python3 scripts/version_bump.py check                # 调用 release_preflight 校验
     python3 scripts/version_bump.py bump patch            # 2.2.0 -> 2.2.1
     python3 scripts/version_bump.py bump minor --notes "…"
+    python3 scripts/version_bump.py bump patch --notes-from-commits
     python3 scripts/version_bump.py bump 2.4.0 --dry-run
 
 bump 会同步写入：
@@ -39,6 +40,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
 CST = timezone(timedelta(hours=8))
 DEFAULT_REPO = "sunshaoan0808/Maieutor"
+RELEASE_COMMIT_PREFIX = "chore(release)"
+MAX_NOTES_COMMITS = 3
+MAX_NOTES_LENGTH = 120
 
 # 版本号所在位置：(相对路径, 正则, 标签)
 TEXT_LOCATIONS = [
@@ -134,7 +138,66 @@ def _bump_json_version(path: Path, version: str, lock: bool) -> list[str]:
     return changed
 
 
-def bump(target: str, notes: str | None, repo: str, dry_run: bool) -> str:
+def _git_text(args: list[str]) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or f"git {' '.join(args)} failed")
+    return result.stdout
+
+
+def _previous_release_commit(version: str) -> str:
+    tag = f"v{version}"
+    try:
+        _git_text(["rev-parse", "--verify", f"{tag}^{{commit}}"])
+        return tag
+    except Exception:
+        pass
+    try:
+        commit = _git_text(
+            ["log", "-1", "--format=%H", "--grep", f"chore(release): {version}"]
+        ).strip()
+        if commit:
+            return commit
+    except Exception:
+        pass
+    commit = _git_text(
+        ["log", "-1", "--format=%H", "--", "backend/app/__init__.py"]
+    ).strip()
+    if not commit:
+        raise RuntimeError("找不到上一个版本提交")
+    return commit
+
+
+def release_notes_from_commits(version: str, fallback: str) -> str:
+    try:
+        base = _previous_release_commit(version)
+        raw = _git_text(["log", "--no-merges", "--pretty=%s", f"{base}..HEAD"])
+    except Exception:
+        return fallback
+
+    subjects = [line.strip() for line in raw.splitlines() if line.strip()]
+    subjects = [subject for subject in subjects if not subject.startswith(RELEASE_COMMIT_PREFIX)]
+    if not subjects:
+        return fallback
+
+    summary = "；".join(subjects[:MAX_NOTES_COMMITS])
+    if len(summary) > MAX_NOTES_LENGTH:
+        summary = summary[: MAX_NOTES_LENGTH - 1] + "…"
+    return summary
+
+
+def bump(
+    target: str,
+    notes: str | None,
+    repo: str,
+    dry_run: bool,
+    notes_from_commits: bool = False,
+) -> str:
     old = current_version()
     new = next_version(old, target)
     if new == old:
@@ -164,6 +227,8 @@ def bump(target: str, notes: str | None, repo: str, dry_run: bool) -> str:
     now = datetime.now(CST).replace(microsecond=0).isoformat()
     manifest_path = ROOT / "release-manifest/latest.json"
     manifest = _read_json(manifest_path) if manifest_path.is_file() else {}
+    if notes_from_commits:
+        notes = release_notes_from_commits(old, str(manifest.get("release_notes") or ""))
     tag = f"v{new}"
     installer = f"Maieutor-Setup-{new}.exe"
     manifest.update(
@@ -232,6 +297,7 @@ def parse_args() -> argparse.Namespace:
     bump_cmd.add_argument("target", help="major / minor / patch / X.Y.Z")
     bump_cmd.add_argument("--notes", help="本次发布说明（同时写入清单、发布说明、CHANGELOG）")
     bump_cmd.add_argument("--notes-file", type=Path, help="从文件读取发布说明，避免 shell 转义")
+    bump_cmd.add_argument("--notes-from-commits", action="store_true", help="从上一个版本提交之后的 git 提交主题生成发布说明")
     bump_cmd.add_argument("--repo", default=DEFAULT_REPO, help=f"发布仓库，默认 {DEFAULT_REPO}")
     bump_cmd.add_argument("--dry-run", action="store_true", help="只打印将改动的位置，不落盘")
     return parser.parse_args()
@@ -251,7 +317,7 @@ def main() -> int:
         notes = args.notes
         if args.notes_file:
             notes = args.notes_file.read_text(encoding="utf-8").strip()
-        bump(args.target, notes, args.repo, args.dry_run)
+        bump(args.target, notes, args.repo, args.dry_run, args.notes_from_commits)
         if not args.dry_run:
             return check()
         return 0
