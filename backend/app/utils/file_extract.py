@@ -108,6 +108,8 @@ def extract_pdf_embedded_images(
     """
     import hashlib
     import io
+    import os
+    import tempfile
     import warnings
     from PIL import Image
 
@@ -158,7 +160,17 @@ def extract_pdf_embedded_images(
                                     continue
                                 if ext == "png" and image.mode not in ("RGB", "RGBA", "L", "LA", "P"):
                                     image = image.convert("RGB")
-                                image.save(target, format="JPEG" if ext == "jpg" else "PNG")
+                                tmp_fd, tmp_name = tempfile.mkstemp(
+                                    prefix=".img_", suffix=f".{ext}", dir=str(directory),
+                                )
+                                os.close(tmp_fd)
+                                tmp_path = Path(tmp_name)
+                                try:
+                                    image.save(tmp_path, format="JPEG" if ext == "jpg" else "PNG")
+                                    os.replace(tmp_path, target)
+                                except BaseException:
+                                    tmp_path.unlink(missing_ok=True)
+                                    raise
                         seen.add(digest)
                         results.append({"page": page_no+1, "rel_path": rel_path, "width": w, "height": h,
                                         "alt": f"第 {page_no+1} 页插图 {idx+1}"})

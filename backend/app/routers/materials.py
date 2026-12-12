@@ -1172,6 +1172,182 @@ async def list_material_chapters(
     } for chapter in chapters]
 
 
+class ChapterMindmapUpdateBody(BaseModel):
+    mindmap_source: str = Field(min_length=3, max_length=60_000)
+
+
+class MindmapExportNoteBody(BaseModel):
+    scope: str = Field(default="merged", pattern="^(chapter|merged)$")
+    chapter_id: Optional[int] = None
+    title: Optional[str] = Field(default=None, max_length=200)
+
+
+@router.post("/{material_id}/chapters/{chapter_id}/extract")
+async def extract_chapter_content_endpoint(
+    material_id: int,
+    chapter_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """按需懒提取单章正文（PDF 仅提取本章页码；超长章节自动拆子小节）。"""
+    await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+    material_service = get_material_service(db)
+    try:
+        return await material_service.ensure_chapter_content(
+            int(material_id), int(chapter_id), user_id=int(current_user.id)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=redact_sensitive_text(exc))
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="章节正文提取超时，请稍后重试")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=redact_sensitive_text(exc))
+
+
+@router.put("/{material_id}/chapters/{chapter_id}/mindmap")
+async def update_chapter_mindmap_endpoint(
+    material_id: int,
+    chapter_id: int,
+    body: ChapterMindmapUpdateBody,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """保存/更新单章细粒度思维导图，并返回实时程序化合并后的全书总导图。"""
+    from sqlalchemy import select as sa_select
+    from app.models.material import Chapter
+    from app.services.chapter_mindmap_service import merge_material_mindmaps, normalize_mindmap_source
+    from app.utils.utc import utc_now_db
+
+    material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+    chapter = await db.scalar(
+        sa_select(Chapter).where(Chapter.id == int(chapter_id), Chapter.material_id == int(material_id))
+    )
+    if chapter is None:
+        raise HTTPException(status_code=404, detail="章节不存在")
+
+    normalized = normalize_mindmap_source(body.mindmap_source, fallback_root=chapter.title)
+    chapter.mindmap_source = normalized
+    chapter.mindmap_updated_at = utc_now_db()
+    await db.commit()
+    await db.refresh(chapter)
+
+    all_chapters = list(
+        (
+            await db.scalars(
+                sa_select(Chapter)
+                .where(Chapter.material_id == int(material_id))
+                .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+            )
+        ).all()
+    )
+    merged = merge_material_mindmaps(material.title, all_chapters)
+    return {
+        "material_id": int(material_id),
+        "chapter_id": int(chapter.id),
+        "title": chapter.title,
+        "mindmap_source": chapter.mindmap_source,
+        "mindmap_updated_at": to_utc_iso(chapter.mindmap_updated_at) if chapter.mindmap_updated_at else None,
+        **merged,
+    }
+
+
+@router.get("/{material_id}/mindmap/merged")
+async def get_merged_material_mindmap_endpoint(
+    material_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """零 LLM 程序化拼接全书各章细粒度思维导图。"""
+    from sqlalchemy import select as sa_select
+    from app.models.material import Chapter
+    from app.services.chapter_mindmap_service import merge_material_mindmaps
+
+    material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+    all_chapters = list(
+        (
+            await db.scalars(
+                sa_select(Chapter)
+                .where(Chapter.material_id == int(material_id))
+                .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+            )
+        ).all()
+    )
+    merged = merge_material_mindmaps(material.title, all_chapters)
+    return {
+        "material_id": int(material_id),
+        "title": material.title,
+        **merged,
+    }
+
+
+@router.post("/{material_id}/mindmap/export-note")
+async def export_material_mindmap_to_note_endpoint(
+    material_id: int,
+    body: MindmapExportNoteBody = MindmapExportNoteBody(),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """一键将单章导图或合并后的全书总导图导出为可继续编辑的独立笔记。"""
+    import json
+    from sqlalchemy import select as sa_select
+    from app.models.material import Chapter
+    from app.models.note import Note
+    from app.services.chapter_mindmap_service import (
+        build_book_outline_mindmap,
+        merge_material_mindmaps,
+    )
+
+    material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+    all_chapters = list(
+        (
+            await db.scalars(
+                sa_select(Chapter)
+                .where(Chapter.material_id == int(material_id))
+                .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+            )
+        ).all()
+    )
+
+    target_chapter: Chapter | None = None
+    if body.scope == "chapter":
+        if not body.chapter_id:
+            raise HTTPException(status_code=400, detail="导出单章导图需要提供 chapter_id")
+        target_chapter = next((ch for ch in all_chapters if int(ch.id) == int(body.chapter_id)), None)
+        if target_chapter is None:
+            raise HTTPException(status_code=404, detail="章节不存在")
+        source = (target_chapter.mindmap_source or "").strip()
+        if not source:
+            source = build_book_outline_mindmap(target_chapter.title, [c for c in all_chapters if c.parent_id == target_chapter.id])
+        note_title = (body.title or f"思维导图：{material.title} · {target_chapter.title}").strip()[:200]
+        tags = ["思维导图", "章节导图"]
+    else:
+        merged = merge_material_mindmaps(material.title, all_chapters)
+        source = merged["merged_mindmap_source"]
+        note_title = (body.title or f"全书总导图：{material.title}").strip()[:200]
+        tags = ["思维导图", "全书导图"]
+
+    note_content = f"```mindmap\n{source}\n```\n"
+    note = Note(
+        user_id=int(current_user.id),
+        title=note_title,
+        content=note_content,
+        note_type="summary",
+        tags=json.dumps(tags, ensure_ascii=False),
+        material_id=int(material.id),
+        chapter_id=int(target_chapter.id) if target_chapter else None,
+    )
+    db.add(note)
+    await db.commit()
+    await db.refresh(note)
+    return {
+        "note_id": int(note.id),
+        "title": note.title,
+        "material_id": int(material.id),
+        "chapter_id": note.chapter_id,
+        "scope": body.scope,
+    }
+
+
 @router.get("/{material_id}/file")
 async def get_material_file(
     material_id: int,

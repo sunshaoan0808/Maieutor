@@ -20,6 +20,7 @@ from app.models.memory import ChatMemoryEvent, UserMemory
 from app.models.coach import CoachPreference
 from app.auth import get_current_user
 from app.models.user import User
+from app.utils.error_safety import safe_exception_summary
 from app.utils.pydantic_compat import provided_model_fields
 
 router = APIRouter()
@@ -310,12 +311,9 @@ async def create_conversation(
         chapter_id=resolved_chapter_id,
     )
     db.add(conv)
-    await db.flush()
+    await db.commit()
     await db.refresh(conv)
-    if conv.chapter_id is not None and conv.material_id is not None:
-        from app.services.chapter_prep_service import schedule_chapter_prefetch
-        await schedule_chapter_prefetch(db, int(conv.material_id), int(conv.chapter_id), user_id=int(current_user.id))
-    return {
+    response_payload = {
         "id": conv.id,
         "title": conv.title,
         "project_id": conv.project_id,
@@ -326,6 +324,14 @@ async def create_conversation(
         "created_at": to_utc_iso(conv.created_at) if conv.created_at else "",
         "updated_at": to_utc_iso(conv.updated_at) if conv.updated_at else "",
     }
+    if conv.chapter_id is not None and conv.material_id is not None:
+        try:
+            from app.services.chapter_prep_service import schedule_chapter_prefetch
+            await schedule_chapter_prefetch(db, int(conv.material_id), int(conv.chapter_id), user_id=int(current_user.id))
+        except Exception as exc:
+            await db.rollback()
+            logger.warning("创建对话触发章节预取调度失败: %s", safe_exception_summary(exc))
+    return response_payload
 
 
 class CoachConversationPrivacy(BaseModel):
@@ -603,12 +609,9 @@ async def update_conversation(
     if body.is_archived is not None:
         conv.is_archived = body.is_archived
 
-    await db.flush()
+    await db.commit()
     await db.refresh(conv)
-    if ("chapter_id" in fields_set or "material_id" in fields_set) and conv.chapter_id is not None:
-        from app.services.chapter_prep_service import schedule_chapter_prefetch
-        await schedule_chapter_prefetch(db, int(conv.material_id), int(conv.chapter_id), user_id=int(current_user.id))
-    return {
+    response_payload = {
         "id": conv.id,
         "title": conv.title,
         "project_id": conv.project_id,
@@ -619,6 +622,18 @@ async def update_conversation(
         "created_at": to_utc_iso(conv.created_at) if conv.created_at else "",
         "updated_at": to_utc_iso(conv.updated_at) if conv.updated_at else "",
     }
+    if (
+        ("chapter_id" in fields_set or "material_id" in fields_set)
+        and conv.chapter_id is not None
+        and conv.material_id is not None
+    ):
+        try:
+            from app.services.chapter_prep_service import schedule_chapter_prefetch
+            await schedule_chapter_prefetch(db, int(conv.material_id), int(conv.chapter_id), user_id=int(current_user.id))
+        except Exception as exc:
+            await db.rollback()
+            logger.warning("切换章节触发预取调度失败: %s", safe_exception_summary(exc))
+    return response_payload
 
 
 @router.post("/{conversation_id}/truncate")
