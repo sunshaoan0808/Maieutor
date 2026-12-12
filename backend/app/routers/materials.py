@@ -19,7 +19,10 @@ import hashlib
 import uuid
 
 from ..database import get_db
-from ..services.material_service import get_material_service
+from ..services.material_service import (
+    get_material_service,
+    maybe_auto_start_scanned_pdf_ocr,
+)
 from ..ai.rag_service import get_rag_service
 from ..config import settings
 from ..models.material import Material
@@ -707,6 +710,8 @@ async def _ingest_saved_material(
             .where(ChatProjectMaterial.material_id == existing_id)
         )
         project_ids = [row[0] for row in assoc_result.all()]
+        await maybe_auto_start_scanned_pdf_ocr(db, existing, user_id=uid)
+        await db.refresh(existing)
         projection = await RetrievalProjectionService(db).get_projection(uid, existing_id)
         response = _build_material_response(
             existing,
@@ -732,6 +737,8 @@ async def _ingest_saved_material(
             user_id=uid,
         )
         mat_id = int(material.id)
+        await maybe_auto_start_scanned_pdf_ocr(db, material, user_id=uid)
+        await db.refresh(material)
         projection = await material_service.projections.get_projection(uid, mat_id)
         response = _build_material_response(
             material,

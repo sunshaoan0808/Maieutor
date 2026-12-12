@@ -2,6 +2,7 @@
 import hashlib
 import logging
 import asyncio
+import os
 import re
 import shutil
 from typing import Optional, List, Dict, Any
@@ -101,6 +102,89 @@ async def _bounded_extract(function, *args):
 
 
 _IMAGE_FILE_TYPES = frozenset({"png", "jpg", "jpeg", "gif", "webp", "svg"})
+
+AUTO_OCR_UPLOAD_ENV = "MATERIAL_AUTO_OCR_ON_UPLOAD"
+AUTO_OCR_MIN_TEXT_CHARS = 200
+_AUTO_OCR_DISABLED_VALUES = frozenset({"0", "false", "no", "off", "disabled"})
+
+
+def auto_ocr_on_upload_enabled() -> bool:
+    """Whether scanned PDFs detected on upload should enter the OCR queue."""
+    raw = os.environ.get(AUTO_OCR_UPLOAD_ENV, "true")
+    return str(raw).strip().lower() not in _AUTO_OCR_DISABLED_VALUES
+
+
+def is_scanned_pdf_candidate(
+    material: Material,
+    *,
+    min_text_chars: int = AUTO_OCR_MIN_TEXT_CHARS,
+) -> bool:
+    """Deterministic scan check: PDF with a real page count but almost no text layer."""
+    if (material.file_type or "").lower().lstrip(".") != "pdf":
+        return False
+    if not material.file_path:
+        return False
+    if int(material.page_count or 0) < 1:
+        return False
+    text = material.content if isinstance(material.content, str) else ""
+    return len(text.strip()) < max(1, int(min_text_chars))
+
+
+async def maybe_auto_start_scanned_pdf_ocr(
+    db: AsyncSession,
+    material: Material,
+    *,
+    user_id: int,
+) -> None:
+    """Enqueue OCR for a scanned PDF after upload without ever failing the upload."""
+    if not auto_ocr_on_upload_enabled():
+        return
+    if not is_scanned_pdf_candidate(material):
+        return
+
+    material_id = int(material.id)
+    try:
+        from app.services.pdf_ocr_service import get_ocr_status, start_material_ocr
+
+        status = await get_ocr_status(db, int(user_id), material_id)
+        if status.get("active_job"):
+            material.content_status = "pending"
+            await db.commit()
+            return
+
+        await start_material_ocr(
+            db,
+            int(user_id),
+            material_id,
+            scope="full",
+            run_inline=False,
+        )
+        material.content_status = "pending"
+        await db.commit()
+        logger.info("扫描件 PDF 已自动进入 OCR 队列 material=%s", material_id)
+    except Exception as exc:
+        logger.warning(
+            "扫描件 PDF 自动 OCR 启动失败，保留可重试状态 material=%s: %s",
+            material_id,
+            safe_exception_summary(exc),
+        )
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        try:
+            material.content_status = "pending"
+            await db.commit()
+        except Exception as write_exc:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            logger.warning(
+                "扫描件 PDF 自动 OCR 失败状态写入失败 material=%s: %s",
+                material_id,
+                safe_exception_summary(write_exc),
+            )
 
 
 class MaterialService:

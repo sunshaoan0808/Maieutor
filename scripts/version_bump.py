@@ -60,8 +60,33 @@ def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _write_json(path: Path, value: dict) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+class _FileChange:
+    """一次待落盘的改动，读写都只在内存里完成。"""
+
+    def __init__(self, path: Path, action: str, before: str | None, after: str) -> None:
+        self.path = path
+        self.action = action
+        self.before = before
+        self.after = after
+
+    @property
+    def bytes_before(self) -> int:
+        return 0 if self.before is None else len(self.before.encode("utf-8"))
+
+    @property
+    def bytes_after(self) -> int:
+        return len(self.after.encode("utf-8"))
+
+    def summary(self) -> dict[str, object]:
+        return {
+            "path": _rel(self.path),
+            "action": self.action,
+            "bytes_before": self.bytes_before,
+            "bytes_after": self.bytes_after,
+        }
+
+    def write(self) -> None:
+        self.path.write_text(self.after, encoding="utf-8")
 
 
 def current_version() -> str:
@@ -111,18 +136,21 @@ def next_version(current: str, target: str) -> str:
     raise SystemExit("target 只接受 major / minor / patch / X.Y.Z")
 
 
-def _sub_text(path: Path, pattern: str, replacement: str) -> bool:
-    text = path.read_text(encoding="utf-8")
-    new_text, count = re.subn(pattern, replacement, text, count=1, flags=re.MULTILINE)
-    if count:
-        path.write_text(new_text, encoding="utf-8")
-    return bool(count)
+def _text_change(path: Path, pattern: str, replacement: str) -> _FileChange | None:
+    before = path.read_text(encoding="utf-8")
+    after, count = re.subn(pattern, replacement, before, count=1, flags=re.MULTILINE)
+    if not count:
+        return None
+    return _FileChange(path, "modify", before, after)
 
 
-def _bump_json_version(path: Path, version: str, lock: bool) -> list[str]:
+def _json_version_change(
+    path: Path, version: str, lock: bool
+) -> tuple[_FileChange | None, list[str]]:
     if not path.is_file():
-        return []
-    data = _read_json(path)
+        return None, []
+    before = path.read_text(encoding="utf-8")
+    data = json.loads(before)
     changed = []
     if data.get("version") != version:
         data["version"] = version
@@ -133,9 +161,10 @@ def _bump_json_version(path: Path, version: str, lock: bool) -> list[str]:
             packages[""].setdefault("version", version)
             packages[""]["version"] = version
             changed.append(f"{_rel(path)} packages['']")
-    if changed:
-        _write_json(path, data)
-    return changed
+    if not changed:
+        return None, []
+    after = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    return _FileChange(path, "modify", before, after), changed
 
 
 def _git_text(args: list[str]) -> str:
@@ -197,12 +226,13 @@ def bump(
     repo: str,
     dry_run: bool,
     notes_from_commits: bool = False,
-) -> str:
+) -> str | dict[str, object]:
     old = current_version()
     new = next_version(old, target)
     if new == old:
         raise SystemExit(f"新版本与当前版本相同：{old}")
     changed: list[str] = []
+    changes: list[_FileChange] = []
 
     for rel, pattern, label in TEXT_LOCATIONS:
         path = ROOT / rel
@@ -216,17 +246,26 @@ def bump(
             replacement = f'{prefix}"{new}"'
         else:
             replacement = f"{prefix}{new}"
-        if _sub_text(path, pattern, replacement):
+        change = _text_change(path, pattern, replacement)
+        if change:
+            changes.append(change)
             changed.append(label)
 
-    changed += _bump_json_version(ROOT / "frontend/package.json", new, lock=False)
-    changed += _bump_json_version(ROOT / "frontend/package-lock.json", new, lock=True)
-    changed += _bump_json_version(ROOT / "desktop/package.json", new, lock=False)
-    changed += _bump_json_version(ROOT / "desktop/package-lock.json", new, lock=True)
+    for rel, lock in (
+        ("frontend/package.json", False),
+        ("frontend/package-lock.json", True),
+        ("desktop/package.json", False),
+        ("desktop/package-lock.json", True),
+    ):
+        change, labels = _json_version_change(ROOT / rel, new, lock=lock)
+        if change:
+            changes.append(change)
+            changed += labels
 
     now = datetime.now(CST).replace(microsecond=0).isoformat()
     manifest_path = ROOT / "release-manifest/latest.json"
-    manifest = _read_json(manifest_path) if manifest_path.is_file() else {}
+    manifest_before = manifest_path.read_text(encoding="utf-8") if manifest_path.is_file() else None
+    manifest = json.loads(manifest_before) if manifest_before is not None else {}
     if notes_from_commits:
         notes = release_notes_from_commits(old, str(manifest.get("release_notes") or ""))
     tag = f"v{new}"
@@ -240,19 +279,30 @@ def bump(
             "downloads": {"windows": f"https://github.com/{repo}/releases/download/{tag}/{installer}"},
         }
     )
-    _write_json(manifest_path, manifest)
+    changes.append(
+        _FileChange(
+            manifest_path,
+            "modify" if manifest_before is not None else "create",
+            manifest_before,
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        )
+    )
     changed.append("release-manifest/latest.json")
 
     notes_path = ROOT / f"release-notes-v{new}.md"
     if not notes_path.is_file():
         body = notes or f"## 启问 Maieutor {tag}\n\n（在此补充本次发布内容）\n"
-        notes_path.write_text(
-            f"# 启问 Maieutor {tag} 发布说明\n\n"
-            f"- 版本：`{new}`\n"
-            f"- 安装包：`{installer}`\n"
-            f"- 发布时间：{now}\n\n"
-            f"## 更新内容\n\n{body}\n",
-            encoding="utf-8",
+        changes.append(
+            _FileChange(
+                notes_path,
+                "create",
+                None,
+                f"# 启问 Maieutor {tag} 发布说明\n\n"
+                f"- 版本：`{new}`\n"
+                f"- 安装包：`{installer}`\n"
+                f"- 发布时间：{now}\n\n"
+                f"## 更新内容\n\n{body}\n",
+            )
         )
         changed.append(notes_path.name)
 
@@ -262,20 +312,29 @@ def bump(
     entry = f"\n## [{new}] - {date}\n\n"
     entry += (notes or "- （待补充）") + "\n"
     if changelog.is_file():
-        text = changelog.read_text(encoding="utf-8")
-        if f"## [{new}]" in text:
+        before = changelog.read_text(encoding="utf-8")
+        if f"## [{new}]" in before:
             raise SystemExit(f"CHANGELOG.md 里已有 [{new}] 条目")
-        marker = text.find("\n## [")
-        text = (text[:marker] + entry + text[marker:]) if marker >= 0 else (text.rstrip() + "\n" + entry)
-        changelog.write_text(text, encoding="utf-8")
+        marker = before.find("\n## [")
+        text = (before[:marker] + entry + before[marker:]) if marker >= 0 else (before.rstrip() + "\n" + entry)
+        changes.append(_FileChange(changelog, "modify", before, text))
     else:
-        changelog.write_text(header + entry, encoding="utf-8")
+        changes.append(_FileChange(changelog, "create", None, header + entry))
     changed.append("CHANGELOG.md")
 
     if dry_run:
-        print(json.dumps({"dry_run": True, "old": old, "new": new, "would_change": changed}, ensure_ascii=False, indent=2))
-        return new
+        result: dict[str, object] = {
+            "dry_run": True,
+            "old": old,
+            "new": new,
+            "would_change": changed,
+            "files": [change.summary() for change in changes],
+        }
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return result
 
+    for change in changes:
+        change.write()
     print(json.dumps({"ok": True, "old": old, "new": new, "changed": changed}, ensure_ascii=False, indent=2))
     return new
 

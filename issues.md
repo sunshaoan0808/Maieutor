@@ -192,7 +192,10 @@
 - 自测交卷后自动把错题写进错题本 + 次日 06:00(CST) 到期：在 `chapter_quiz_service.submit` 收尾复用 `add_wrong_answers` 的落库逻辑。
 - 新增 `GET /api/review/summary` → `{cards_due, wrong_due, tasks_due, items[8]}`；今日页按三项分别给入口。
 
-**状态**：已派单（pi/zen glm-5.3），待验收。
+**状态**：已上线（2026-12-12 生产实测复核）。
+- `GET /api/review/summary` → 200，`{"cards_due":4,"wrong_due":0,"tasks_due":0,"items":[…4 条带真实 front]}`，`TodayPage.tsx:578` 按三项分别渲染入口。
+- `POST /api/lessons/chapters/38/cards` → 200 `{"created":1,"cards":[{"id":9,…}]}`，纯确定性生成（取 `key_points` + 自测 verdict≠correct）；QA 卡 `id=9` 已删，`source='lesson'` 计数回到 8。
+- 自测交卷自动落错题 + 次日 06:00 到期：`0442333` 起生效（见 2026-12-11 全量 pytest 收官的断言修正）。
 
 ## 2026-12-10 目标 EPUB 下载彻底不通（阻塞项，非代码 bug）
 - 现象：Anna's Archive slow 源单连接 4–11KB/s，跑到 826KB / 3.6MB 就被服务端断开；`curl -r` 请求任意 Range 都返回 `200 OK` + 全量 `Content-Length: 232127577`（**忽略 Range、无法续传**）；8 线程立刻 `429 Too Many Requests`。
