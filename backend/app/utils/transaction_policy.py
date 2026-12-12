@@ -378,4 +378,24 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Commits the coach preference change produced by a distillation tool call so the new policy survives the surrounding chat turn.",
     ),
+    "app.services.ai_permission.set_mode": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the user's explicit AI write-permission mode change immediately, because the setting must hold for later turns even if the request dies.",
+    ),
+    "app.services.ai_permission.gate_tool_call": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the pending write-action record before the model continues, so an approval request is never lost when the chat stream is interrupted.",
+    ),
+    "app.services.ai_permission.approve_action": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the approved action's terminal status and result independently of the HTTP request, so a partially executed approval cannot be retried silently.",
+    ),
+    "app.services.ai_permission.reject_action": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the rejected action's terminal status with its resolution timestamp so the pending-action banner stays consistent after the card is dismissed.",
+    ),
+    "app.services.material_service.maybe_auto_start_scanned_pdf_ocr": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the OCR job queue entry for a freshly uploaded scanned PDF before returning, so background extraction still starts if the upload request is aborted.",
+    ),
 }
