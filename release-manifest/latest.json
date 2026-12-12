@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.9.2",
-  "release_notes": "## v2.9.2\n\n- 资料库「上传资料」菜单在 App 内多一项「导入 PDF（App 内直接提取）」，网页端不显示：入口跟着资料库走、登录后才有，不再有悬浮在 WebView 上的原生按钮\n- 导入结果回传 Web：成功弹「已导入：xxx（n 页）」并自动刷新列表，失败按原因提示（未登录 / 扫描件 / 超 15MB）\n- 瘦壳构建修两处硬伤：签名 key 移出 `build/`（原每次构建换签名，导致覆盖安装失败）、`javac` 失败不再被 `|| true` 吞掉（原会拿上一轮 dex 当成功）\n\n安装包：`Maieutor-Setup-2.9.2.exe`",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.9.2",
-  "published_at": "2026-12-12T19:24:46+08:00",
+  "latest_version": "2.9.3",
+  "release_notes": "## v2.9.3\n\n- 上传扫描件 PDF 不再得到空阅读器：抽不到文字（<200 字）时自动进 OCR 队列，`content_status=pending`，阅读器显示「正文还在解析」；可用 `MATERIAL_AUTO_OCR_ON_UPLOAD=false` 关闭\n- App 内「导入 PDF」遇到扫描件不再判死：改为原样上传原件，由服务端识别，成功提示「已导入：xxx（扫描件，服务端识别中）」\n- `version_bump.py --dry-run` 修成真 dry-run：只打印改动清单，不再改 `__version__`/`CHANGELOG`/manifest/notes\n- 瘦壳构建加构建后自检：versionCode/versionName、签名指纹（现算比对）、`REQUEST_INSTALL_PACKAGES` 缺席，任一不符直接失败",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.9.3",
+  "published_at": "2026-12-12T20:09:38+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.9.2/Maieutor-Setup-2.9.2.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.9.3/Maieutor-Setup-2.9.3.exe"
   }
 }
