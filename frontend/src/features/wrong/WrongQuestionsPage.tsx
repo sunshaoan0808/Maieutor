@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react'
@@ -59,6 +60,7 @@ import {
   STATUS_ORDER,
   cardBack,
   countByStatus,
+  ERROR_TYPES,
   excerpt,
   filterItems,
   isDue,
@@ -93,6 +95,7 @@ export function WrongQuestionsPage() {
   const [openId, setOpenId] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
   const [removing, setRemoving] = useState<WrongQuestionItem | null>(null)
+  const [editingTaxo, setEditingTaxo] = useState<WrongQuestionItem | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
 
   // A search handed over in the URL (e.g. a weak point in the report) fills
@@ -271,6 +274,7 @@ export function WrongQuestionsPage() {
               open={openId === it.id}
               onToggle={() => setOpenId(v => (v === it.id ? null : it.id))}
               onUpdated={patchCache}
+              onEditClassification={() => setEditingTaxo(it)}
               onRemove={() => setRemoving(it)}
               onAfterGrade={() => void refresh()}
             />
@@ -293,6 +297,15 @@ export function WrongQuestionsPage() {
           setQuery('')
           setOpenId(created.id)
           await refresh()
+        }}
+      />
+
+      <EditClassificationDialog
+        item={editingTaxo}
+        onOpenChange={v => !v && setEditingTaxo(null)}
+        onSaved={updated => {
+          patchCache(updated)
+          setEditingTaxo(null)
         }}
       />
 
@@ -374,6 +387,7 @@ function WrongItem({
   open,
   onToggle,
   onUpdated,
+  onEditClassification,
   onRemove,
   onAfterGrade,
 }: {
@@ -382,6 +396,7 @@ function WrongItem({
   open: boolean
   onToggle: () => void
   onUpdated: (next: WrongQuestionItem) => void
+  onEditClassification: () => void
   onRemove: () => void
   onAfterGrade: () => void
 }) {
@@ -434,6 +449,12 @@ function WrongItem({
           },
         ]
       : []),
+    {
+      key: 'edit-taxo',
+      label: '编辑分类与标签',
+      icon: <Tag />,
+      onSelect: onEditClassification,
+    },
     {
       key: 'retag-ai',
       label: 'AI 重新归类',
@@ -817,6 +838,85 @@ function CreateDialog({
         </Field>
         <Field label="知识点" htmlFor="wq-kp" optional hint="填了之后会关联到掌握度里的同名概念。">
           <Input id="wq-kp" value={kp} placeholder="例如：费曼复盘" onChange={e => setKp(e.target.value)} />
+        </Field>
+      </div>
+    </Dialog>
+  )
+}
+
+function EditClassificationDialog({
+  item,
+  onOpenChange,
+  onSaved,
+}: {
+  item: WrongQuestionItem | null
+  onOpenChange: (open: boolean) => void
+  onSaved: (next: WrongQuestionItem) => void
+}) {
+  const [kp, setKp] = useState('')
+  const [errorType, setErrorType] = useState('')
+  const [tags, setTags] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!item) return
+    setKp(item.knowledge_point ?? '')
+    setErrorType(item.error_type ?? '')
+    setTags(item.tags ?? '')
+  }, [item])
+
+  const submit = async () => {
+    if (!item || busy) return
+    setBusy(true)
+    try {
+      const updated = await updateWrongQuestion(item.id, {
+        knowledge_point: kp.trim(),
+        error_type: errorType.trim(),
+        tags: tags.trim(),
+      })
+      if (!updated) throw new Error('保存分类失败')
+      toast.success('分类已更新并锁定为手动设置')
+      onSaved(updated)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '保存失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog
+      open={Boolean(item)}
+      onOpenChange={onOpenChange}
+      title="编辑错题分类与标签"
+      description="手动修改后会锁定当前分类，后台 AI 不会覆盖你的设置。"
+      width={32}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button variant="primary" loading={busy} onClick={() => void submit()}>
+            保存分类
+          </Button>
+        </>
+      }
+    >
+      <div className={s.form}>
+        <Field label="核心知识点" htmlFor="edit-wq-kp" optional>
+          <Input id="edit-wq-kp" value={kp} placeholder="例如：KV Cache 复用" onChange={e => setKp(e.target.value)} />
+        </Field>
+        <Field label="错因类型" htmlFor="edit-wq-err" optional>
+          <Select
+            id="edit-wq-err"
+            ariaLabel="错因类型"
+            value={errorType}
+            onValueChange={setErrorType}
+            options={[{ value: '', label: '未指定' }, ...ERROR_TYPES.map(t => ({ value: t, label: t }))]}
+          />
+        </Field>
+        <Field label="标签" htmlFor="edit-wq-tags" optional hint="多个标签用逗号分隔">
+          <Input id="edit-wq-tags" value={tags} placeholder="例如：上下文工程,前缀缓存" onChange={e => setTags(e.target.value)} />
         </Field>
       </div>
     </Dialog>
