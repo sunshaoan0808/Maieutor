@@ -1,5 +1,5 @@
 // QA-only real Chromium test: isolated backend + current UI.
-// Paid model responses are mocked at /api/chat/send; all other APIs are real.
+// Chat streams and execution receipts are synthetic; conversation storage is real.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { chromium } from 'playwright'
@@ -180,6 +180,7 @@ try {
 
   let scenario = 'complete'
   let modelCalls = 0
+  let interruptedTurn
   await ownerPage.route('**/api/chat/send', async route => {
     modelCalls += 1
     const posted = route.request().postDataJSON()
@@ -202,6 +203,7 @@ try {
       frames.push(event('text_delta', { content: 'QA synthetic reply: Tool Calling requests an external tool.' }))
       frames.push(event('run_completed', { status: 'completed' }))
     } else {
+      interruptedTurn = posted
       frames.push(event('text_delta', { content: 'QA interrupted partial reply.' }))
     }
     const body = frames.map(frame).join('') + (scenario === 'complete' ? frame('[DONE]') : '')
@@ -226,6 +228,16 @@ try {
   notes.push('Missing [DONE] stays interrupted rather than falsely completed: PASS')
 
   let resumeCalls = 0
+  const continuation = 'QA read-only continuation result'
+  // A real resume commits before [DONE]. Hold the automatic history refresh
+  // until we have checked the stream itself, then verify the saved copy too.
+  let releaseHistory
+  const streamChecked = new Promise(resolve => { releaseHistory = resolve })
+  const historyPath = `/api/conversations/${interruptedTurn.conversation_id}`
+  await ownerPage.route(url => url.pathname === historyPath, async route => {
+    if (resumeCalls && route.request().method() === 'GET') await streamChecked
+    await route.continue()
+  })
   await ownerPage.route('**/api/chat/executions/**', async route => {
     const req = route.request()
     if (req.method() === 'GET' && new URL(req.url()).pathname.endsWith('/events')) {
@@ -254,12 +266,21 @@ try {
     const posted = req.postDataJSON()
     assert.equal(posted.confirm_new_model_call, true)
     assert.ok(Number.isInteger(posted.conversation_id))
+    assert.equal(posted.conversation_id, interruptedTurn.conversation_id)
+    assert.equal(new URL(req.url()).pathname, `/api/chat/executions/${interruptedTurn.turn_id}/resume`)
     resumeCalls += 1
+    const saved = await callApi(ownerPage, `${historyPath}/messages`, {
+      method: 'POST', body: JSON.stringify([
+        { role: 'user', content: interruptedTurn.message },
+        { role: 'assistant', content: continuation },
+      ]),
+    })
+    assert.equal(saved.status, 200, 'Synthetic continuation was not saved to the isolated database')
     const resumedId = '22222222-2222-4222-8222-222222222222'
     const stamp = new Date().toISOString()
     const output = [
       { type: 'run_started', run_id: resumedId, seq: 1, event_id: resumedId + ':1', timestamp: stamp },
-      { type: 'text_delta', run_id: resumedId, seq: 2, event_id: resumedId + ':2', content: 'QA read-only continuation result' },
+      { type: 'text_delta', run_id: resumedId, seq: 2, event_id: resumedId + ':2', content: continuation },
       { type: 'run_completed', run_id: resumedId, seq: 3, event_id: resumedId + ':3', timestamp: stamp },
     ]
     await route.fulfill({ status: 200, contentType: 'text/event-stream; charset=utf-8',
@@ -281,10 +302,20 @@ try {
   assert.equal(await continueButton.isDisabled(), true, 'Continuation must require explicit consent')
   assert.equal(resumeCalls, 0)
   await ownerPage.locator('section[aria-label="Agent 执行时间线"] input[type="checkbox"]').last().check()
+  const historyRead = ownerPage.waitForResponse(response =>
+    response.request().method() === 'GET' && new URL(response.url()).pathname === historyPath && resumeCalls === 1)
   await continueButton.click()
-  await waitForText(ownerPage, 'QA read-only continuation result')
+  try {
+    await waitForText(ownerPage, continuation)
+  } finally {
+    releaseHistory()
+  }
+  assert.equal((await historyRead).status(), 200)
+  await ownerPage.reload({ waitUntil: 'domcontentloaded' })
+  await waitForText(ownerPage, continuation)
+  assert.equal(await ownerPage.getByText(continuation, { exact: true }).count(), 1)
   assert.equal(resumeCalls, 1, 'User confirmation should start exactly one continuation request')
-  notes.push('Agent checkpoint continuation requires opt-in, then starts one read-only SSE request: PASS')
+  notes.push('Agent checkpoint continuation requires opt-in, streams once and survives reload: PASS')
 
   // Low-thread QA browsers should reuse their sole page rather than opening
   // a second Chromium renderer. This also verifies account switching.
