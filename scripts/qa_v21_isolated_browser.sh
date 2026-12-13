@@ -2,7 +2,7 @@
 # Start only disposable QA processes on loopback and a fresh synthetic SQLite DB.
 set -euo pipefail
 suite=${1:-core}
-case "$suite" in core|practice|handoff) ;; *) echo "Expected core, practice or handoff" >&2; exit 2 ;; esac
+case "$suite" in core|practice|handoff|five-minute) ;; *) echo "Expected core, practice, handoff or five-minute" >&2; exit 2 ;; esac
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d /tmp/mnemox-v21-browser-XXXXXXXX)
 printf 'browser_fixture=%s\n' "$work"
@@ -109,4 +109,5 @@ cd "$repo/frontend"
 test_script=scripts/qa-v21-browser.mjs
 if [[ $suite == practice ]]; then test_script=scripts/qa-practice-browser.mjs; fi
 if [[ $suite == handoff ]]; then test_script=scripts/qa-handoff-browser.mjs; fi
+if [[ $suite == five-minute ]]; then test_script=scripts/qa-five-minute-browser.mjs; fi
 MNEMOX_QA_BASE_URL="$web_url" MNEMOX_QA_BROWSER_DIR="$work" node "$test_script"

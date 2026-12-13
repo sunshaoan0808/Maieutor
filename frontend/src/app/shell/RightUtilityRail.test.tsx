@@ -301,7 +301,8 @@ it('toggles a single split panel, preserves local drafts, and saves notes or mat
   await mount()
 
   await act(async () => { railButton('分栏笔记')!.click() })
-  await settle()
+  // A cold lazy import can exceed the normal query settle interval.
+  await act(async () => { await import('../../features/notes/SplitNotesPanel') })
   const panel = host.querySelector('[aria-label="分栏笔记工作区"]')!
   expect(panel).not.toBeNull()
 
