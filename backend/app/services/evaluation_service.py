@@ -20,10 +20,11 @@ EVALUATION_PATH = "/api/learning/evaluate-output"
 DEFAULT_RUBRIC = "准确性、结构清晰、覆盖关键点、可复述性"
 
 
-async def owned_task(db, user_id: int, task_id: int):
-    row = (await db.execute(select(Task, Goal).join(Goal, Goal.id == Task.goal_id).where(
+async def owned_task(db, user_id: int, task_id: int, *, for_update: bool = False):
+    query = select(Task, Goal).join(Goal, Goal.id == Task.goal_id).where(
         Task.id == task_id, Goal.user_id == user_id
-    ).execution_options(populate_existing=True))).one_or_none()
+    ).execution_options(populate_existing=True)
+    row = (await db.execute(query.with_for_update() if for_update else query)).one_or_none()
     if row is None:
         raise HTTPException(404, "任务不存在")
     return row
@@ -46,10 +47,16 @@ async def owned_live_session(db, user_id, task_id, session_id):
 
 
 async def evaluation_snapshot(db, user_id, body):
+    """Legacy evaluation preflight, repeated after model I/O."""
     task, goal = await owned_task(db, user_id, body.task_id)
     require_matching_version(task.sync_version,
                              str(body.task_version) if body.task_version is not None else None)
     await owned_live_session(db, user_id, task.id, body.study_session_id)
+    return await output_context(db, user_id, task, goal, body.output_text[:5000], body.rubric)
+
+
+async def output_context(db, user_id, task, goal, output, rubric):
+    """Build the precise assessment context for an already owned task and validated answer."""
     material = await db.scalar(select(Material).where(
         Material.id == goal.material_id, Material.user_id == user_id
     )) if goal.material_id else None
@@ -82,8 +89,7 @@ async def evaluation_snapshot(db, user_id, body):
                 ConceptLink.target_type == "chapter", ConceptLink.target_id == chapter.id
             ).order_by(Concept.id).limit(8)
         )).all()]
-    output = body.output_text[:5000]
-    rubric = body.rubric.strip() if body.rubric and body.rubric.strip() else DEFAULT_RUBRIC
+    rubric = (rubric or "").strip() or DEFAULT_RUBRIC
     # One unchanged learner answer remains one piece of evidence even when
     # its rubric, model or source is re-evaluated. Request fingerprinting is
     # separate and still includes every transport field.
@@ -92,6 +98,7 @@ async def evaluation_snapshot(db, user_id, body):
         "chapter_id": chapter.id if chapter else None,
     }).encode()).hexdigest()
     return {"task_id": task.id, "task_title": task.title, "task_type": task.task_type,
+            "task_description": task.description,
             "task_version": task.sync_version, "goal_id": goal.id,
             "material_id": material.id if material else None,
             "chapter_id": chapter.id if chapter else None,
@@ -167,6 +174,7 @@ def evaluation_item(row):
             return []
     meta = row.assessment_meta or {}
     return {
+        **({"feedback_status": meta["feedback_status"]} if "feedback_status" in meta else {}),
         "evaluation_id": row.id, "attempt_id": row.attempt_id,
         "task_id": row.task_id, "task_title": meta.get("task_title"),
         "chapter_id": row.chapter_id, "chapter_title": meta.get("chapter_title"),

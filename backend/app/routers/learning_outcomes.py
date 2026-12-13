@@ -26,6 +26,7 @@ from app.services.practice_bank_import import import_practice_bank, read_bank
 from app.services.practice_coaching import enqueue_coaching, local_coaching, next_practice, reading_practice
 from app.services.starter_practice import open_starter_practice
 from app.services.evaluation_service import owned_task
+from app.services.output_submission import OUTPUT_FLOW
 from app.services.outcome_attempt_service import attempt_data, submit_attempt, submit_first_party_retest
 from app.services.outcome_question_service import (
     FIRST_PARTY_OUTCOME, extract_question_transfer_metadata, outcome_questions, public_explanation, question_concepts,
@@ -601,7 +602,7 @@ async def attach_retest_review(
     first_party = (item.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME
     if first_party:
         response.headers["Cache-Control"] = "no-store"
-    if first_party and item.evidence_quality == "answer_key":
+    if item.evidence_quality == "answer_key":
         raise HTTPException(409, "复测已有客观题判分")
     evaluation = await db.scalar(select(OutputEvaluation).where(
         OutputEvaluation.id == body.evaluation_id, OutputEvaluation.user_id == uid,
@@ -609,8 +610,10 @@ async def attach_retest_review(
     ))
     if evaluation is None or evaluation.id == item.evaluation_id:
         raise HTTPException(404, "独立复测评估不存在")
-    if first_party and (evaluation.assessment_meta or {}).get("flow") == FIRST_PARTY_OUTCOME:
+    if (evaluation.assessment_meta or {}).get("flow") == FIRST_PARTY_OUTCOME:
         raise HTTPException(409, "另一道题的结果不能充当本次复测评估")
+    if (evaluation.assessment_meta or {}).get("flow") == OUTPUT_FLOW:
+        raise HTTPException(409, "任务讲评不能替代独立复测评估。")
     # An existing high score may not be recycled as proof of a later retest.
     # The independent evaluation must be created after this answer was saved.
     if (evaluation.created_at is None or item.completed_at is None
@@ -618,17 +621,18 @@ async def attach_retest_review(
             or evaluation.created_at.date() < item.due_date
             or not evaluation.output_text or evaluation.output_text.strip() != item.response_text):
         raise HTTPException(409, "复测评估必须在到期后针对本次真实回答独立完成")
-    if item.linked_evaluation_id is not None:
+    if item.linked_evaluation_id is not None and item.response_score is not None:
         if item.linked_evaluation_id == evaluation.id:
             return retest_data(item)
         raise HTTPException(409, "已有评估结果，不得覆盖")
+    if evaluation.score is None or not 0 <= evaluation.score <= 100:
+        # Leave the review slot open for a later, scored evaluation of this answer.
+        raise HTTPException(409, "这份评估尚无有效评分，复测仍待复核。请在评分后重新关联。")
     item.linked_evaluation_id = evaluation.id
     item.response_score = evaluation.score
-    if not first_party:
-        item.status = "passed" if evaluation.score is not None and evaluation.score >= 80 else "failed"
     # AI grading does not become an objective answer key or L3 practical proof.
+    item.status = 'awaiting_review'
     item.evidence_quality = "ai_assessed"
-    item.completed_at = utc_now_db()
     await db.commit()
     return retest_data(item)
 

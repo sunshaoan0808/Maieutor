@@ -41,6 +41,7 @@ import { adoptServerTask } from '../../sync/adoptServerTask'
 import { useSyncStatus } from '../../sync/useSyncStatus'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
+import { tr } from '../../i18n'
 import { GoalDialog, PlanDialog, TaskDialog } from './GoalDialogs'
 import { EvalDialog } from '../learning/EvalDialog'
 import { AnchorCaseCard } from '../roadmap/AnchorCaseCard'
@@ -298,6 +299,7 @@ export function GoalsPage() {
           onEditTask={t => setTaskDialog({ mode: t.task_type === 'milestone' ? 'milestone' : 'task', task: t })}
           onDeleteTask={t => setRemovingTask(t)}
           onToggleDone={toggleDone}
+          onViewOutput={setEvalTask}
           onStartTask={t => void setStatus(t, 'in_progress')}
           onStartSession={t => void startSession(t)}
           onEndSession={t => void endSession(t)}
@@ -577,6 +579,7 @@ interface DocHandlers {
   onEditTask: (t: OfflineGoalTaskItem) => void
   onDeleteTask: (t: OfflineGoalTaskItem) => void
   onToggleDone: (t: OfflineGoalTaskItem) => void
+  onViewOutput: (t: OfflineGoalTaskItem) => void
   onStartTask: (t: OfflineGoalTaskItem) => void
   onStartSession: (t: OfflineGoalTaskItem) => void
   onEndSession: (t: OfflineGoalTaskItem) => void
@@ -823,7 +826,7 @@ function GoalDocument({
 
 type RowProps = Pick<
   DocHandlers,
-  'onAddTask' | 'onEditTask' | 'onDeleteTask' | 'onToggleDone' | 'onStartTask' | 'onStartSession' | 'onEndSession'
+  'onAddTask' | 'onEditTask' | 'onDeleteTask' | 'onToggleDone' | 'onViewOutput' | 'onStartTask' | 'onStartSession' | 'onEndSession'
 > & {
   sessionByTask: Map<number, StudySessionItem>
   busyTask: Record<string, boolean>
@@ -938,6 +941,8 @@ function TaskItem({ node, sessionByTask, busyTask, ...h }: RowProps & { node: Ta
   const navigate = useNavigate()
 
   const menu: MenuEntry[] = [
+    ...(done && t._serverId && !isMilestone && t.task_type !== 'review'
+      ? [{ key: 'output', label: tr('查看产出与讲评'), icon: <MessageSquareText />, onSelect: () => h.onViewOutput(t) } as MenuEntry] : []),
     ...(t._serverId && !isMilestone ? [{ key: 'exercise', label: '练习与复测', icon: <BookOpen />,
       onSelect: () => navigate('/practice/' + t._serverId) } as MenuEntry] : []),
     ...(!done && t.status !== 'in_progress' ? [{ key: 'start', label: '标记为进行中', icon: <Play />, onSelect: () => h.onStartTask(t) } as MenuEntry] : []),

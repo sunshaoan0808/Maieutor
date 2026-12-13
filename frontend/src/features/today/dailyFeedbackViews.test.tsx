@@ -7,6 +7,7 @@ import { TooltipProvider } from '../../ui'
 import { useLocaleStore } from '../../i18n'
 import { DayCompleteDialog } from './DayCompleteDialog'
 import { DayProgressCard } from './DayProgressCard'
+import { ProgressTags } from './DayProgressDetails'
 import type { DayProgress } from '../../services/dailyFeedbackApi'
 
 const api = vi.hoisted(() => ({ getDayProgress: vi.fn(), snoozeReviewReminder: vi.fn() }))
@@ -36,6 +37,13 @@ beforeEach(() => {
   root = createRoot(host)
 })
 afterEach(async () => { await act(async () => root.unmount()); client.clear(); host.remove() })
+
+it.each([[null, '最近一次未评分'], [0, '最近一次 0 分']] as const)('keeps an unscored submission distinct from zero (%s)', async (score, expected) => {
+  await act(async () => render(<ProgressTags progress={{ ...progress,
+    evaluations: [{ id: 1, task_title: 'Vectors', verdict: null, score }],
+  }} />))
+  expect(host.textContent).toContain(expected)
+})
 
 it('completion feedback includes result, real change and the review next action', async () => {
   await act(async () => { render(<DayCompleteDialog progress={progress} onClose={vi.fn()} />); await settle() })

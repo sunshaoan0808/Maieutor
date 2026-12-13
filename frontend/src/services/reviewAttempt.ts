@@ -1,8 +1,8 @@
 import { db } from '../db/studyDb'
-import { apiFetch } from './apiClient'
+import { apiFetch, ApiRequestError } from './apiClient'
 import { captureApiSession } from './sessionScope'
 
-interface SavedAttempt { id: string; body: Record<string, unknown>; done: boolean }
+interface SavedAttempt { id: string; body: Record<string, unknown>; done: boolean; view?: unknown }
 const keyFor = (path: string) => `mnemox.review-attempt:${captureApiSession().userId}:${db.name}:${path}`
 
 export function pendingReviewAttempt(path: string): SavedAttempt | null {
@@ -15,7 +15,7 @@ export function beginReviewAttempt(path: string) {
   if (pendingReviewAttempt(path)?.done) localStorage.removeItem(keyFor(path))
 }
 
-export async function submitReviewAttempt<T>(path: string, body: Record<string, unknown>): Promise<T> {
+export async function submitReviewAttempt<T>(path: string, body: Record<string, unknown>, view?: unknown): Promise<T> {
   const scope = captureApiSession()
   const key = keyFor(path)
   let attempt = pendingReviewAttempt(path)
@@ -44,13 +44,25 @@ export async function submitReviewAttempt<T>(path: string, body: Record<string, 
       : '上次答案的结果尚未确认，请保留原答案重试；重新打开复习可恢复原答案')
   }
   if (!attempt) {
-    attempt = { id: crypto.randomUUID(), body, done: false }
+    attempt = { id: crypto.randomUUID(), body, done: false, view }
     // Persist before sending. If local storage fails, do not make an unrepeatable submission.
     localStorage.setItem(key, JSON.stringify(attempt))
   }
-  const response = await apiFetch<T>(path, {
-    method: 'POST', body: JSON.stringify({ ...attempt.body, attempt_id: attempt.id }),
-  }, scope)
+  let response: T
+  try {
+    response = await apiFetch<T>(path, {
+      method: 'POST', body: JSON.stringify({ ...attempt.body, attempt_id: attempt.id }),
+    }, scope)
+  } catch (cause) {
+    // A definitively rejected chapter version cannot be retried against a new
+    // interval. Keep ambiguous network failures and in-flight receipts intact.
+    const chapter = attempt.view === 'chapter_rating' || (path.startsWith('/api/review/') && path.endsWith('/submit'))
+    if (chapter && cause instanceof ApiRequestError && !cause.code && [404, 409, 422].includes(cause.status ?? 0)) {
+      scope.assertActive()
+      if (pendingReviewAttempt(path)?.id === attempt.id) localStorage.removeItem(key)
+    }
+    throw cause
+  }
   scope.assertActive()
   localStorage.setItem(key, JSON.stringify({ ...attempt, done: true }))
   return response

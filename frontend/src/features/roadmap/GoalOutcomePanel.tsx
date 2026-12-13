@@ -28,6 +28,8 @@ const choices: Array<{ value: GoalAssessmentMode; label: string; description: st
 const masteryLabels: Record<string, string> = {
   source_required: '待关联真实题目 / 来源',
   retest_pending: '待复测或独立复核',
+  retest_unscored: '未评分，待独立复核',
+  ai_below_threshold: 'AI 评估未通过，待独立复核',
   needs_more_practice: '复测仍有不足，继续补学',
   guided_practice: '提示下完成，不算独立通过',
   goal_assessment_verified: '独立复测通过，已按题库答案核对',
@@ -193,8 +195,8 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
     try {
       const result = await attachOutcomeRetestReview(value.id, id)
       await onChange(result)
-    } catch {
-      setError('关联评估失败；评估必须属于当前任务、针对同一份回答且发生在复测到期之后。')
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, '关联评估失败；评估必须属于当前任务、针对同一份回答且发生在复测到期之后。'))
     } finally { setBusy(false) }
   }
 
@@ -231,21 +233,23 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
           </Button>
         </>
       )}
-      {value.status === 'awaiting_review' && (
+      {value.status === 'awaiting_review' && value.response_score == null && (
         <div className={s.review}>
-          <span>{tr('主观回答仅保存证据，不能自动判为掌握。使用本任务的评估功能生成独立评分后，可关联评估记录。')}</span>
+          <span>{tr('回答已保存。可关联针对本次原答的 AI 评估，建议分不作为独立复测结果。')}</span>
           <label className={s.field}>
             {tr('评估记录 ID')}
             <input inputMode="numeric" value={linkedEvaluation} onChange={e => setLinkedEvaluation(e.target.value)} />
           </label>
           <Button variant="secondary" size="sm" disabled={busy || !linkedEvaluation}
-            onClick={() => void reviewAnswer()}>{tr('关联独立评估')}</Button>
+            onClick={() => void reviewAnswer()}>{tr('关联 AI 评估')}</Button>
         </div>
       )}
       {answered && value.response_text && <p>{tr('你的复测原答')} · {value.response_text}</p>}
       {answered && value.source_ref?.post_answer_explanation && <p>{value.source_ref.post_answer_explanation}</p>}
       {answered && <p role="status" className={s.note}>
-        {value.response_score != null ? tr('本次评分：') + value.response_score + '/100 · ' : ''}
+        {value.response_score != null
+          ? tr(value.evidence_quality === 'ai_assessed' ? 'AI 建议分：' : '本次评分：') + value.response_score + '/100 · '
+          : tr('未评分') + ' · '}
         {tr('证据类型：')} {value.evidence_quality === 'answer_key' ? tr('题库答案核对') : value.evidence_quality === 'ai_assessed' ? tr('AI 评估') : tr('待验证')}
       </p>}
       {error && <p role="alert" className={s.error}>{tr(error)}</p>}

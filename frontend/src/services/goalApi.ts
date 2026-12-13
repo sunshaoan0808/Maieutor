@@ -15,7 +15,11 @@ export interface GoalItem {
   created_at?: string | null
 }
 
+export type OutputPolicy = 'submit' | 'manual' | 'verification'
+
 export interface GoalTaskItem {
+  /** Resolved by the single-task endpoint against current verification requirements. */
+  output_policy?: OutputPolicy
   day_progress?: { done: number; total: number; all_done_now: boolean }
   sync_version?: number | null
   id: number

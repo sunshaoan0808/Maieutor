@@ -1,12 +1,14 @@
 """学习驾驶舱 / 掌握度地图 / 输出评估"""
 from datetime import datetime, date
 from typing import Optional, List, Dict, Any
+import asyncio
 import json
 import logging
 import re
-from uuid import UUID
+from time import time
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.orm import load_only
@@ -21,6 +23,8 @@ from app.models.pomodoro import Pomodoro
 from app.models.material import Chapter, Material
 from app.models.progress import MaterialProfile, OutputEvaluation
 from app.ai.factory import AIProviderFactory
+from app.ai.base import close_provider_safely
+from app.ai.structured import ensure_complete_response, parse_structured_json
 from app.auth import get_current_user
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
@@ -29,6 +33,9 @@ from app.services.behavior_evidence_service import get_behavior_evidence
 from app.services.coach_time_service import local_day_utc_bounds
 from app.services.user_today import user_today
 from app.services.task_completion import complete_task
+from app.services.output_submission import (
+    OUTPUT_FLOW, OutputSubmission, feedback_context, save_feedback, submission_item, submit_output,
+)
 from app.services.review_due_count import count_due_reviews, due_reviews_where
 from app.services.material_learning_analysis import analyze_material
 from app.services.chapter_mastery_service import get_chapter_masteries, CHAPTER_MASTERY_MODEL_VERSION
@@ -59,7 +66,7 @@ class OutputAssessment(BaseModel):
     strengths: list[str]
     gaps: list[str]
     next_actions: list[str]
-    verdict: str = Field(min_length=1)
+    verdict: str = Field(min_length=1, max_length=30, pattern=r"\S")
     concepts: list[Any] = Field(default_factory=list)
 
 
@@ -190,23 +197,6 @@ async def _sync_chapters_from_structure(material_id: int, chapters: List[dict], 
             created += 1
     await db.flush()
     return created
-
-
-def _safe_parse_json(raw: str) -> Optional[dict]:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?", "", text, flags=re.IGNORECASE).strip()
-        if text.endswith("```"):
-            text = text[:-3].strip()
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict):
-            return obj
-    except Exception:
-        return None
-    return None
 
 
 def _fallback_eval(output_text: str) -> dict:
@@ -641,6 +631,8 @@ async def get_progress_engine(
             OutputEvaluation.user_id == current_user.id,
             OutputEvaluation.task_id.in_(task_ids),
             OutputEvaluation.score.is_not(None),
+            # Advisory coaching must not displace verified/legacy progress.
+            func.coalesce(OutputEvaluation.assessment_meta["flow"].as_string(), "") != OUTPUT_FLOW,
         ).options(load_only(OutputEvaluation.id, OutputEvaluation.task_id, OutputEvaluation.material_id,
                             OutputEvaluation.score, OutputEvaluation.created_at))
         .order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc())
@@ -774,7 +766,7 @@ async def get_progress_engine(
         )
 
         m_evals = evaluations_by_material.get(m.id, [])
-        output_score = round(sum(int(e.score or 0) for e in m_evals) / len(m_evals), 1) if m_evals else 0.0
+        output_score = round(sum(e.score for e in m_evals) / len(m_evals), 1) if m_evals else None
 
         m_tasks = tasks_by_material.get(m.id, [])
         task_completion_rate = 0.0
@@ -1073,6 +1065,116 @@ async def adaptive_replan(
                                     days, mode)
 
 
+@router.post("/output-submissions")
+async def submit_task_output(
+    body: OutputSubmission, response: Response,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "no-store"
+    result = await submit_output(db, int(current_user.id), body)
+    await db.commit()
+    return result
+
+
+@router.post("/output-submissions/{attempt_id}/feedback")
+async def review_task_output(
+    attempt_id: UUID, response: Response,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.utils.mutation_lock import lock_user_mutation
+
+    response.headers["Cache-Control"] = "no-store"
+    uid = int(current_user.id)
+    await lock_user_mutation(db, uid)
+    row, task, goal, snapshot = await feedback_context(db, uid, attempt_id)
+    if snapshot is None:
+        return await submission_item(db, row, task, goal)
+    # A browser may retry while the original model call is still in flight.
+    # A short lease also makes an interrupted worker recoverable after restart.
+    if row.assessment_meta.get("lease_until", 0) > time():
+        raise HTTPException(409, "本次讲评仍在进行，请稍后查看")
+    lease = str(uuid4())
+    row.assessment_meta = {**row.assessment_meta, "lease": lease, "lease_until": time() + 75}
+    await db.commit()
+    try:
+        assessment, evaluator = await asyncio.wait_for(_assess_output(db, uid, snapshot, advisory=True), timeout=60)
+    except (HTTPException, TimeoutError, ValueError) as exc:
+        await db.rollback()
+        await lock_user_mutation(db, uid)
+        row, _, _, _ = await feedback_context(db, uid, attempt_id)
+        if row.assessment_meta.get("lease") == lease:
+            row.assessment_meta = {**row.assessment_meta, "lease_until": 0, "feedback_status": "unavailable"}
+            await db.commit()
+        raise HTTPException(503, "原答已保存，讲评暂不可用，请稍后重试讲评") from exc
+    await lock_user_mutation(db, uid)
+    row, task, goal, fresh = await feedback_context(db, uid, attempt_id)
+    if fresh is not None:
+        if row.assessment_meta.get("lease") != lease:
+            raise HTTPException(409, "本次讲评已重新开始，请稍后查看")
+        await save_feedback(db, uid, row, fresh, assessment, evaluator)
+    result = await submission_item(db, row, task, goal)
+    await db.commit()
+    return result
+
+
+async def _assess_output(db, uid, snapshot, *, advisory=False):
+    locale = await user_locale(db, uid)
+    reference_instruction = {
+        "chapter_text": "对照资料原文判断准确性；资料里没有的内容不算错，也不算覆盖。",
+        "key_points": "对照章节要点判断准确性与覆盖程度。",
+        "task_only": "没有对照资料，只评估表达是否清楚、完整、有没有明显错误。",
+    }[snapshot["grounding"]]
+    prompt = (
+        "请作为学习教练评估用户产出。只返回 JSON："
+        '{"score":0-100,"strengths":[...],"gaps":[...],"next_actions":[...],'
+        '"verdict":"通过|接近通过|需改进","concepts":[{"name":"...","verdict":"covered|partial|missing|wrong"}]}\n'
+        "strengths/gaps/next_actions 各给2-4条，简短可执行。"
+        "concepts 只使用提供的概念名，分别判断；没有把握的概念可以不返回。\n"
+        + reference_instruction + "\n"
+        + ("这是练习讲评，分数只供参考。不要宣称任务通过、完成或已独立掌握，不承诺安排补学。\n" if advisory else "")
+        + wrap_untrusted_context(
+            "评估资料与用户产出",
+            f"任务标题：{snapshot['task_title']}\n任务类型：{snapshot['task_type']}\n"
+            f"章节：{snapshot['chapter_title'] or ''}\n评估标准：{snapshot['rubric']}\n"
+            f"资料：{snapshot['reference_text']}\n"
+            f"概念：{json.dumps(snapshot['concepts'], ensure_ascii=False)}\n"
+            f"用户产出：{snapshot['output_text']}",
+            source=f"task:{snapshot['task_id']}",
+        )
+    )
+    try:
+        provider = await AIProviderFactory.create_provider(
+            db=db, scenario="output_evaluate", user_id=uid,
+        )
+        evaluator = {"provider": str(getattr(provider, "provider_name", provider.__class__.__name__)),
+                     "model": str(getattr(provider, "model", "unknown")),
+                     "prompt_version": "task-feedback-v1" if advisory else "task-eval-v2"}
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(503, "AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
+    # All ORM values needed by the provider have been copied to plain snapshots.
+    # Never retain even a read transaction during external model I/O.
+    await db.rollback()
+    try:
+        raw = await provider.chat(
+            messages=[{"role": "user", "content": prompt}],
+            system_prompt="你是严格的学习评估器，只返回 JSON。\n" + language_instruction(locale),
+            temperature=0.2,
+        )
+        ensure_complete_response(provider)
+        parsed = parse_structured_json(raw)
+        if isinstance(parsed, dict) and not isinstance(parsed.get("concepts", []), list):
+            parsed["concepts"] = []
+        assessment = OutputAssessment.model_validate(parsed).model_dump()
+    except Exception as exc:
+        raise HTTPException(503, "AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
+    finally:
+        await close_provider_safely(provider)
+    return assessment, evaluator
+
+
 @router.post("/evaluate-output")
 async def evaluate_output(
     body: OutputEvaluateRequest,
@@ -1099,54 +1201,7 @@ async def evaluate_output(
         if replay is not None:
             return replay
     snapshot = await evaluation_snapshot(db, uid, body)
-    locale = await user_locale(db, uid)
-    reference_instruction = {
-        "chapter_text": "对照资料原文判断准确性；资料里没有的内容不算错，也不算覆盖。",
-        "key_points": "对照章节要点判断准确性与覆盖程度。",
-        "task_only": "没有对照资料，只评估表达是否清楚、完整、有没有明显错误。",
-    }[snapshot["grounding"]]
-    prompt = (
-        "请作为学习教练评估用户产出。只返回 JSON："
-        '{"score":0-100,"strengths":[...],"gaps":[...],"next_actions":[...],'
-        '"verdict":"通过|接近通过|需改进","concepts":[{"name":"...","verdict":"covered|partial|missing|wrong"}]}\n'
-        "strengths/gaps/next_actions 各给2-4条，简短可执行。"
-        "concepts 只使用提供的概念名，分别判断；没有把握的概念可以不返回。\n"
-        + reference_instruction + "\n"
-        + wrap_untrusted_context(
-            "评估资料与用户产出",
-            f"任务标题：{snapshot['task_title']}\n任务类型：{snapshot['task_type']}\n"
-            f"章节：{snapshot['chapter_title'] or ''}\n评估标准：{snapshot['rubric']}\n"
-            f"资料：{snapshot['reference_text']}\n"
-            f"概念：{json.dumps(snapshot['concepts'], ensure_ascii=False)}\n"
-            f"用户产出：{snapshot['output_text']}",
-            source=f"task:{snapshot['task_id']}",
-        )
-    )
-    try:
-        provider = await AIProviderFactory.create_provider(
-            db=db, scenario="output_evaluate", user_id=uid,
-        )
-        evaluator = {"provider": str(getattr(provider, "provider_name", provider.__class__.__name__)),
-                     "model": str(getattr(provider, "model", "unknown")),
-                     "prompt_version": "task-eval-v2"}
-    except Exception as exc:
-        await db.rollback()
-        raise HTTPException(503, "AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
-    # All ORM values needed by the provider have been copied to plain snapshots.
-    # Never retain even a read transaction during external model I/O.
-    await db.rollback()
-    try:
-        raw = await provider.chat(
-            messages=[{"role": "user", "content": prompt}],
-            system_prompt="你是严格的学习评估器，只返回 JSON。\n" + language_instruction(locale),
-            temperature=0.2,
-        )
-        parsed = _safe_parse_json(raw)
-        if isinstance(parsed, dict) and not isinstance(parsed.get("concepts", []), list):
-            parsed["concepts"] = []
-        assessment = OutputAssessment.model_validate(parsed).model_dump()
-    except Exception as exc:
-        raise HTTPException(503, "AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
+    assessment, evaluator = await _assess_output(db, uid, snapshot)
 
     operation = None
     if body.attempt_id is not None:
@@ -1246,13 +1301,19 @@ async def evaluation_history(
     task_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    output_only: bool = False,
 ):
     from app.services.evaluation_service import owned_task, evaluation_item
+    from app.services.outcome_question_service import FIRST_PARTY_OUTCOME
+    from app.services.output_submission import output_policy
     uid = int(current_user.id)
-    task, _goal = await owned_task(db, uid, task_id)
-    rows = (await db.scalars(select(OutputEvaluation).where(
+    task, goal = await owned_task(db, uid, task_id)
+    query = select(OutputEvaluation).where(
         OutputEvaluation.user_id == uid, OutputEvaluation.task_id == task_id,
-    ).order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc()).limit(20))).all()
+    )
+    if output_only:
+        query = query.where(func.coalesce(OutputEvaluation.assessment_meta["flow"].as_string(), "") != FIRST_PARTY_OUTCOME)
+    rows = (await db.scalars(query.order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc()).limit(20))).all()
     items = [evaluation_item(row) for row in rows]
     if items:
         # Historical evidence stays immutable; navigation uses the current schedule.
@@ -1260,6 +1321,7 @@ async def evaluation_history(
         from app.routers.goals import _task_item
         items[0]["next_step"] = await evaluation_next_step(db, uid, rows[0])
         items[0]["task"] = _task_item(task)
+        items[0]["output_policy"] = await output_policy(db, task, goal)
     return {"evaluations": items}
 
 

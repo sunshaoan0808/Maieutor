@@ -252,9 +252,10 @@ async def create_goal(
 @router.get("/tasks/{task_id:int}")
 async def get_task(task_id: int, db: AsyncSession = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
-    from app.services.study_session_service import owned_task
-    task = await owned_task(db, int(current_user.id), task_id)
-    return _task_item(task)
+    from app.services.evaluation_service import owned_task
+    from app.services.output_submission import output_policy
+    task, goal = await owned_task(db, int(current_user.id), task_id)
+    return {**_task_item(task), "output_policy": await output_policy(db, task, goal)}
 
 
 @router.put("/tasks/{task_id}")
@@ -799,6 +800,7 @@ async def create_goal_task(
         if not parent_result.scalar_one_or_none():
             raise HTTPException(status_code=404, detail="父任务不存在")
 
+    from app.services.output_submission import SUMMARY_ORIGIN
     task = Task(
         goal_id=goal_id,
         parent_task_id=body.parent_task_id,
@@ -806,6 +808,9 @@ async def create_goal_task(
         title=body.title,
         description=body.description,
         task_type=body.task_type,
+        # A declaration at creation only. Editing an old task's type cannot
+        # silently give it a new completion contract.
+        planner_origin=SUMMARY_ORIGIN if body.task_type == "summarize" and body.parent_task_id is None else None,
         planned_date=body.planned_date,
         estimated_minutes=body.estimated_minutes,
         estimate_source="user" if body.estimated_minutes is not None else None,

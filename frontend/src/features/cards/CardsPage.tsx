@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpDown, Check, ChevronDown, ChevronUp, CornerUpLeft, FolderOpen, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Tag, Trash2, X } from 'lucide-react'
+import { ArrowUpDown, Check, ChevronDown, ChevronUp, CornerUpLeft, FolderOpen, Layers, MessageCircleQuestion, MessageSquareText, MoreHorizontal, Pencil, Play, Plus, Search, Sparkles, Tag, Trash2, X } from 'lucide-react'
 import { Badge, Button, Chip, Confirm, Empty, IconButton, Input, Menu, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { useOfflineAnki } from '../../hooks/useOfflineAnki'
 import { useSyncStatus } from '../../sync/useSyncStatus'
@@ -30,7 +30,7 @@ import {
   type DeckFilter,
 } from './cardModel'
 import { StudySession } from './StudySession'
-import { CardDialog, CsvDialog } from './CardDialogs'
+import { CardDialog, CsvDialog, GenerateDialog } from './CardDialogs'
 import s from './cards.module.css'
 
 const PAGE = 40
@@ -92,6 +92,7 @@ export function CardsPage() {
   const [shown, setShown] = useState(PAGE)
   const [taxonomyOpen, setTaxonomyOpen] = useState(false)
   const [editing, setEditing] = useState<{ card: LocalStudyCard | null } | null>(null)
+  const [generateOpen, setGenerateOpen] = useState(false)
   const [csvOpen, setCsvOpen] = useState(false)
   const [busyBlindspotId, setBusyBlindspotId] = useState<number | null>(null)
   const silentBackfilledRef = useRef(false)
@@ -210,6 +211,9 @@ export function CardsPage() {
         <div className={s.headActions}>
           <Button variant="secondary" icon={<Plus />} onClick={() => setEditing({ card: null })}>
             写一张卡
+          </Button>
+          <Button variant="secondary" icon={<Sparkles />} disabled={!sync.online} onClick={() => setGenerateOpen(true)}>
+            用 AI 出卡
           </Button>
           <Menu
             items={[{ key: 'csv', label: '导入 / 导出 CSV', icon: <ArrowUpDown />, onSelect: () => sync.online ? setCsvOpen(true) : toast.info('导入和导出 CSV 需要联网') }]}
@@ -606,6 +610,7 @@ export function CardsPage() {
         if (editing?.card) await offline.updateCard(editing.card.id, data)
         else await offline.createCard(data)
       }} />
+      <GenerateDialog open={generateOpen} onOpenChange={setGenerateOpen} onCreated={refresh} />
       <CsvDialog open={csvOpen} onOpenChange={setCsvOpen} onImported={refresh} />
       <Confirm
         open={Boolean(removing)}

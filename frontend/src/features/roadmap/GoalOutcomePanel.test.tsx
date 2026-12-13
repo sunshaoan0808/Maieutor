@@ -117,3 +117,23 @@ it('does not reopen a skipped record in management even when its due date has pa
   expect(host.textContent).not.toContain('已跳过的题目')
   expect(host.querySelector('textarea')).toBeNull()
 })
+
+it.each([
+  [null, 'retest_unscored', '未评分'],
+  [0, 'ai_below_threshold', 'AI 评估未通过'],
+  [79, 'ai_below_threshold', 'AI 评估未通过'],
+  [80, 'provisional_needs_independent_evidence', '初步通过'],
+] as const)('renders a pending AI evaluation of %s honestly', async (score, mastery_status, label) => {
+  vi.mocked(getGoalOutcomeRetests).mockResolvedValue([{
+    id: 5, goal_id: 42, task_id: 2, evaluation_id: 1, mode: 'practice', status: 'awaiting_review',
+    due_date: '2000-01-01', question_id: null, question_text: '实践题', source_ref: null,
+    response_score: score, answer_without_hints: null, evidence_kind: null, evidence_quality: 'ai_assessed', mastery_status,
+  }])
+  await render()
+  expect(host.textContent).toContain(label)
+  expect(host.textContent).not.toContain('独立复测通过')
+  if (score !== 80) expect(host.textContent).not.toContain('初步通过')
+  if (score != null) expect(host.textContent).toContain(`AI 建议分：${score}/100`)
+  else expect(host.textContent).not.toContain('0/100')
+  expect(host.textContent?.includes('关联 AI 评估')).toBe(score == null)
+})

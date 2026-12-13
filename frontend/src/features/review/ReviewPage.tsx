@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, BookOpen, BookOpenCheck, Check, CircleX, CornerUpLeft, Eye, Lightbulb, RotateCcw, Trash2, X } from 'lucide-react'
@@ -375,8 +375,8 @@ function ReviewSession({
       quality, title: current.content, next: saved?.next_review_at ?? saved?.scheduled_date,
       honestStatus: saved?.honest_status, markerChange: markerChange(saved),
       key: current.task_id, chapterTitle: current.chapter_title,
-      progressBefore: saved?.progress_before, progressAfter: saved?.progress_after,
-      score: chapter?.score, feedback: chapter?.feedback,
+      progressBefore: saved?.progress_before ?? chapter?.progress_before, progressAfter: saved?.progress_after ?? chapter?.progress_after,
+      score: chapter?.score ?? undefined, feedback: chapter?.feedback,
       ...(chapter ? { next: chapter.next_review_date } : {}),
     }])
     setIndex(i => i + 1)
@@ -390,9 +390,9 @@ function ReviewSession({
         <div className={s.done}>
           <span className={s.doneSeal}>
             <Check aria-hidden />
-            已完成
+            {results.length ? '已完成' : '已结束'}
           </span>
-          <h2 className={s.doneTitle}>这一轮复习做完了</h2>
+          <h2 className={s.doneTitle}>{results.length ? '这一轮复习做完了' : '这一轮复习已结束'}</h2>
           <p className={s.doneBody} data-feedback="result">
             {ratings.length > 0 && reviewSummary(ratings)}
             {chapters > 0 && trf('完成了 {0} 项章节复习。', [chapters])}
@@ -432,7 +432,7 @@ function ReviewSession({
         </span>
       </div>
       {current.item_type === 'chapter' ? (
-        <ChapterReview key={current.task_id} task={current} coachAttemptId={coachAttemptId} onDone={result => advance(result?.quality, null, result)} />
+        <ChapterReview key={current.task_id} task={current} coachAttemptId={coachAttemptId} onDone={advance} />
       ) : (
         <QuestionReview
           key={current.task_id}
@@ -703,13 +703,14 @@ function ChapterReview({
 }: {
   task: ReviewTaskItem
   coachAttemptId: string | null
-  onDone: (result?: ReviewResult) => void
+  onDone: (quality?: number, saved?: ReviewTaskItem | null, result?: ReviewResult) => void
 }) {
   const [step, setStep] = useState<ChapterStep>('loading')
   const [content, setContent] = useState<ReviewContent | null>(null)
   const [answers, setAnswers] = useState<Record<number, string>>({})
   const [result, setResult] = useState<ReviewResult | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const sending = useRef(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -730,30 +731,64 @@ function ChapterReview({
     }
   }, [task.task_id])
 
-  const allAnswered = useMemo(() => (content?.questions ?? []).every(q => (answers[q.id] ?? '').trim()), [answers, content])
+  const canSubmit = !!content?.questions.length && !!(content.review_token || content.pending_answers)
+  const allAnswered = canSubmit && content.questions.every(q => (answers[q.id] ?? '').trim())
+  const frozen = submitting || !!content?.pending_answers
+  const canRate = step === 'result' && result?.schedule_updated === false
+  const sourceLabel = content?.source === 'question_bank'
+    ? tr('本章题库练习。按题库答案核对并更新排期，填空题需与答案一致。')
+    : content?.source === 'free_ai' ? tr('AI 自拟练习。参考答案未经核验，只有自评会更新排期。')
+      : tr('未生成可核验的题目，改用章节回忆练习。只有自评会更新排期。')
 
   const submit = async () => {
-    if (!content) return
+    if (!content || !allAnswered || sending.current) return
+    sending.current = true
     setSubmitting(true)
     try {
       const r = await submitReviewAnswers(task.task_id, {
-        answers: content.questions.map(q => ({ question: q.question, answer: answers[q.id] || '' })),
+        review_token: content.review_token,
+        answers: content.questions.map(q => ({ question_id: q.id, answer: answers[q.id] })),
         coach_action_attempt_id: coachAttemptId,
-      })
+      }, content)
       setResult(r)
       setStep('result')
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '提交失败')
     } finally {
+      sending.current = false
       setSubmitting(false)
     }
   }
+
+  const rate = async (quality: number) => {
+    if (sending.current || (!canRate && content?.pending_rating == null)) return
+    sending.current = true
+    setSubmitting(true)
+    try {
+      const saved = await completeReviewTask(task.task_id, quality, coachAttemptId, undefined, {
+        chapter_rating: true,
+        expected_due_at: result?.schedule_updated === false ? result.expected_due_at : task.scheduled_date,
+      })
+      onDone(quality, saved)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : tr('自评失败'))
+    } finally {
+      sending.current = false
+      setSubmitting(false)
+    }
+  }
+
+  useRecallHotkeys(e => {
+    if (!canRate) return
+    const grade = gradeForKey(e.key)
+    if (grade) { e.preventDefault(); void rate(grade.quality) }
+  })
 
   if (error) {
     return (
       <div className={s.card}>
         <Notice tone="danger" title="这次章节复习没能生成" actions={<Button size="sm" onClick={() => onDone()}>跳过</Button>}>
-          {error}。可能是还没有配置 AI 模型，或者资料内容不足以出题。
+          {error}
         </Notice>
       </div>
     )
@@ -781,7 +816,7 @@ function ChapterReview({
 
       {step === 'summary' && content && (
         <>
-          <p className={s.recallHint}>先读一遍要点。读完之后会有几道题检验你是不是真的记住了。</p>
+          {content.source && <p className={s.recallHint}>{sourceLabel}</p>}
           <ol className={s.points} style={{ marginTop: 16 }}>
             {content.summary.map(p => (
               <li key={p} className={s.point}>
@@ -790,15 +825,22 @@ function ChapterReview({
             ))}
           </ol>
           <div className={s.actions}>
-            <Button variant="primary" onClick={() => setStep('questions')}>
-              开始答题（{content.questions.length} 题）
-            </Button>
+            {content.pending_rating != null ? (
+              <Button variant="primary" loading={submitting} onClick={() => void rate(content.pending_rating!)}>
+                {trf('重试自评 {0}/5', [content.pending_rating])}
+              </Button>
+            ) : canSubmit ? (
+              <Button variant="primary" onClick={() => setStep('questions')}>
+                开始答题（{content.questions.length} 题）
+              </Button>
+            ) : <><span role="alert">没有可提交的题目，请重新打开复习。</span><Button onClick={() => onDone()}>跳过</Button></>}
           </div>
         </>
       )}
 
       {step === 'questions' && content && (
         <>
+          {content.source && <p className={s.recallHint}>{sourceLabel}</p>}
           <div className={s.qList} style={{ marginTop: 18 }}>
             {content.questions.map((q, i) => (
               <div key={q.id} className={s.qItem}>
@@ -811,15 +853,17 @@ function ChapterReview({
                     ariaLabel={`第 ${i + 1} 题选项`}
                     value={answers[q.id] ?? ''}
                     onValueChange={v => setAnswers(a => ({ ...a, [q.id]: v }))}
-                    options={q.options.map(opt => ({ value: opt.charAt(0), title: opt }))}
+                    options={q.options.map(opt => ({ value: opt, title: opt, disabled: frozen }))}
                   />
                 ) : (
                   <Textarea
                     autoGrow
+                    disabled={frozen}
+                    maxLength={4000}
                     maxHeight={220}
                     value={answers[q.id] ?? ''}
                     onChange={e => setAnswers(a => ({ ...a, [q.id]: e.target.value }))}
-                    placeholder="用自己的话回答"
+                    placeholder={q.type === 'fill_blank' ? '填写答案' : '用自己的话回答'}
                     aria-label={`第 ${i + 1} 题回答`}
                   />
                 )}
@@ -827,12 +871,12 @@ function ChapterReview({
             ))}
           </div>
           <div className={s.actions}>
-            <Button variant="ghost" icon={<RotateCcw />} onClick={() => setStep('summary')}>
+            <Button variant="ghost" disabled={submitting} icon={<RotateCcw />} onClick={() => setStep('summary')}>
               回看要点
             </Button>
             <span className={s.spacer} />
             <Button variant="primary" loading={submitting} disabled={!allAnswered} onClick={() => void submit()}>
-              提交答案
+              {content.pending_answers ? '重试提交' : '提交答案'}
             </Button>
           </div>
         </>
@@ -841,25 +885,34 @@ function ChapterReview({
       {step === 'result' && result && (
         <>
           <div className={s.result} style={{ marginTop: 20 }}>
-            <span data-feedback="result" className={s.score} data-band={result.score >= 80 ? 'good' : result.score >= 60 ? 'mid' : 'low'}>
+            {result.score != null && <span data-feedback="result" className={s.score} data-band={result.score >= 80 ? 'good' : result.score >= 60 ? 'mid' : 'low'}>
               {result.score}
-            </span>
+            </span>}
             <div>
               <p className={recallStyles.answer} style={{ fontSize: 'var(--mx-type-body)' }}>
                 {result.feedback}
               </p>
-              <p className={s.recallHint} style={{ marginTop: 8 }} data-feedback="change">
+              {result.next_review_date && <p className={s.recallHint} style={{ marginTop: 8 }} data-feedback="change">
                 回忆表现 {result.quality}/5 · 下次复习{' '}
                 {shortDate(result.next_review_date)}
-              </p>
+              </p>}
             </div>
           </div>
-          <p>{'本次复习已记录；章节掌握情况需要结合后续练习和复习验证。'}</p>
+          {result.items?.map((item, i) => <div className={s.qItem} key={item.id}>
+            <p className={s.qText}>{i + 1}. {item.question}</p>
+            <p>{trf('你的回答：{0}', [item.user_answer])}</p>
+            <p>{trf(item.correct == null
+              ? result.assessment_source === 'free_ai' ? 'AI 参考答案（待核验）：{0}' : '自查要点：{0}'
+              : item.correct ? '答对了，题库答案：{0}' : '答错了，题库答案：{0}', [item.reference_answer])}</p>
+          </div>)}
+          {canRate ? <>
+            <p className={s.recallHint}>自评后安排下次复习</p>
+            <RecallGrades disabled={submitting} onGrade={quality => void rate(quality)} />
+          </> : <p>{tr('本次复习已记录；章节掌握情况需要结合后续练习和复习验证。')}</p>}
           <div className={s.actions} data-feedback="next">
             <span className={s.spacer} />
-            <Button variant="primary" onClick={() => onDone(result)}>
-              继续
-            </Button>
+            {canRate ? <Button variant="ghost" disabled={submitting} onClick={() => onDone()}>暂不自评</Button>
+              : <Button variant="primary" onClick={() => onDone(result.quality ?? undefined, null, result)}>继续</Button>}
           </div>
         </>
       )}

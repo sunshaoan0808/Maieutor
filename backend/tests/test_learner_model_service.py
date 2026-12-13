@@ -370,7 +370,7 @@ class LearnerModelServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(evidence)
         self.assertIsNone(state)
 
-    async def test_invalid_ai_review_scores_do_not_create_learner_evidence(self):
+    async def test_unbound_chapter_reviews_do_not_call_ai_or_create_learner_evidence(self):
         user_id = await self._create_user("ai-review-owner")
         concept_id = await self._create_concept(user_id)
         async with self.sessionmaker() as session:
@@ -403,14 +403,10 @@ class LearnerModelServiceTests(unittest.IsolatedAsyncioTestCase):
             session.add(schedule)
             await session.flush()
 
-            class _Provider:
-                async def chat(self, _messages):
-                    return '{"score": 125, "quality": 6, "feedback": "夸大评分"}'
-
             with patch(
                 "app.ai.factory.AIProviderFactory.create_provider",
-                new=AsyncMock(return_value=_Provider()),
-            ):
+                new_callable=AsyncMock,
+            ) as factory:
                 from fastapi import HTTPException
                 with self.assertRaises(HTTPException) as failure:
                     await submit_review_answers(
@@ -419,7 +415,8 @@ class LearnerModelServiceTests(unittest.IsolatedAsyncioTestCase):
                         db=session,
                         current_user=user,
                     )
-                self.assertEqual(failure.exception.status_code, 503)
+                self.assertEqual(failure.exception.status_code, 422)
+                factory.assert_not_awaited()
             await session.commit()
         async with self.sessionmaker() as session:
             evidence = await session.scalar(

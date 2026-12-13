@@ -96,6 +96,8 @@ it('starts a single chapter directly, without submitting its questions', async (
   await render(<ReviewPage />, '/review?start=1&task_id=2')
   await ready('指定章节要点')
   expect(host.textContent).toContain('1 / 1')
+  expect(host.textContent).not.toContain('开始答题')
+  expect(host.textContent).toContain('没有可提交的题目')
   expect(api.submitReviewAnswers).not.toHaveBeenCalled()
 })
 
@@ -222,15 +224,19 @@ it('uses due API boundaries unchanged and starts the complete selected all-time 
 
 it('includes the actual chapter score, quality zero, feedback and schedule in the completion summary', async () => {
   api.listReviewTasks.mockResolvedValue([task(2, '2026-11-28T12:00:00Z', 'chapter')])
-  api.getReviewContent.mockResolvedValue({ summary: ['要点'], questions: [{ id: 1, type: 'choice', question: '选择', options: ['A. 选项'] }] })
-  api.submitReviewAnswers.mockResolvedValue({ score: 0, quality: 0, feedback: '需要重新理解概念', next_review_date: '2026-12-01T12:00:00Z' })
+  api.getReviewContent.mockResolvedValue({ summary: ['要点'], source: 'question_bank', review_token: 'v1',
+    questions: [{ id: 31, type: 'choice', question: '选择', options: ['数字一', '数字二'] }] })
+  api.submitReviewAnswers.mockResolvedValue({ schedule_updated: true, score: 0, quality: 0, feedback: '需要重新理解概念', next_review_date: '2026-12-01T12:00:00Z' })
   await render(<ReviewPage />)
   await ready('开始复习 1 项')
   await click('开始复习 1 项')
   await ready('开始答题')
   await click('开始答题')
-  await click('A. 选项')
+  await click('数字二')
   await click('提交答案')
+  expect(api.submitReviewAnswers).toHaveBeenCalledWith(2, {
+    review_token: 'v1', answers: [{ question_id: 31, answer: '数字二' }], coach_action_attempt_id: null,
+  }, expect.anything())
   await ready('需要重新理解概念')
   await click('继续')
   expect(host.textContent).toContain('这一轮复习做完了')
@@ -238,6 +244,30 @@ it('includes the actual chapter score, quality zero, feedback and schedule in th
   expect(summary.textContent).toContain('任务2 · 0/5 · 0分')
   expect(summary.textContent).toContain('需要重新理解概念')
   expect(summary.textContent).toContain(nextReviewLabel('2026-12-01T12:00:00Z'))
+})
+
+it('shows an AI reference without a score or a completion, and only schedules on explicit self-rating', async () => {
+  const chapter = task(2, '2020-01-02T12:00:00Z', 'chapter')
+  api.listReviewTasks.mockResolvedValue([chapter])
+  const question = { id: 1, type: 'choice', question: '选择', options: ['选项一', '选项二'] }
+  api.getReviewContent.mockResolvedValue({ source: 'free_ai', summary: ['要点'], review_token: 'v2', questions: [question] })
+  api.submitReviewAnswers.mockResolvedValue({ assessment_source: 'free_ai', score: null, quality: null, next_review_date: null,
+    items: [{ ...question, reference_answer: '选项一', user_answer: '选项二', correct: null }],
+    schedule_updated: false, expected_due_at: chapter.scheduled_date, feedback: '未改变排期' })
+  api.completeReviewTask.mockResolvedValue({ ...chapter, honest_status: 'self_rated' })
+  await render(<ReviewPage />, '/review?start=1&task_id=2')
+  await ready('AI 自拟练习')
+  await click('开始答题')
+  await click('选项二')
+  await click('提交答案')
+  await ready('未改变排期')
+  expect(host.textContent).toContain('AI 参考答案（待核验）')
+  expect(host.textContent).not.toMatch(/答错了|复习已记录|0\/5|已完成/)
+  expect(api.completeReviewTask).not.toHaveBeenCalled()
+  await click('很轻松')
+  expect(api.completeReviewTask).toHaveBeenCalledWith(2, 5, null, undefined,
+    { expected_due_at: chapter.scheduled_date, chapter_rating: true })
+  await ready('自评 5/5')
 })
 
 it('protects ReviewPage grading from Ctrl+number and menus, but allows an unmodified grade', async () => {

@@ -1,5 +1,6 @@
 import { apiFetch } from './apiClient'
 import { beginReviewAttempt, submitReviewAttempt, pendingReviewAttempt } from './reviewAttempt'
+import { tr } from '../i18n'
 
 export type HonestReviewStatus =
   | 'independent_mastered'
@@ -35,7 +36,7 @@ export interface ConceptLineage {
 
 export interface VariantReviewQuestion {
   id: number
-  type: 'choice' | 'short_answer'
+  type: 'choice' | 'short_answer' | 'fill_blank'
   question: string
   options?: string[] | null
   correct_answer?: string | null
@@ -89,7 +90,7 @@ export async function completeReviewTask(
   quality: number,
   coachActionAttemptId?: string | null,
   userAnswer?: string,
-  options?: ReviewHelp & { lineage_explanation?: string; expected_due_at?: string | null },
+  options?: ReviewHelp & { lineage_explanation?: string; expected_due_at?: string | null; chapter_rating?: boolean },
 ): Promise<ReviewTaskItem | null> {
   return submitReviewAttempt<ReviewTaskItem>(`/api/review/tasks/${taskId}/complete`, {
     quality,
@@ -99,7 +100,7 @@ export async function completeReviewTask(
     answer_revealed_before_attempt: options?.answer_revealed_before_attempt,
     expected_due_at: options?.expected_due_at ?? undefined,
     ...(options?.lineage_explanation ? { lineage_explanation: options.lineage_explanation.slice(0, 600) } : {}),
-  })
+  }, options?.chapter_rating ? 'chapter_rating' : undefined)
 }
 
 export async function skipReviewTask(taskId: number): Promise<boolean> {
@@ -127,7 +128,12 @@ export async function getDueReviewCount(): Promise<number> {
 
 export interface ReviewContent {
   item_type?: 'question' | 'chapter' | string
+  source?: 'question_bank' | 'free_ai' | 'self_recall'
+  criterion?: 'exact_answer_key_v1' | 'self_rating'
+  review_token?: string
   pending_answers?: Record<number, string>
+  pending_attempt_id?: string
+  pending_rating?: number
   concept_lineage?: ConceptLineage | null
   lineage_step?: { prompt: string; current_concept: string } | null
   variant_question?: VariantReviewQuestion | null
@@ -135,18 +141,35 @@ export interface ReviewContent {
   questions: VariantReviewQuestion[]
 }
 
-export interface ReviewResult {
-  score: number
-  quality: number
+export type ReviewResult = {
   feedback: string
-  next_review_date: string
-}
+  assessment_source: ReviewContent['source'] | 'chapter_review_ai'
+  items?: Array<VariantReviewQuestion & { user_answer: string; correct: boolean | null }>
+  progress_before?: ReviewTaskItem['progress_before']
+  progress_after?: ReviewTaskItem['progress_after']
+} & (
+  | { schedule_updated: true; score: number; quality: number; next_review_date: string }
+  | { schedule_updated: false; score: null; quality: null; next_review_date: null; expected_due_at: string | null }
+)
 
 export async function getReviewContent(taskId: number): Promise<ReviewContent> {
+  const rating = pendingReviewAttempt(`/api/review/tasks/${taskId}/complete`)
+  if (rating?.view === 'chapter_rating' && !rating.done && typeof rating.body.quality === 'number') {
+    return { summary: [tr('上次自评的结果尚未确认，请重试。')], questions: [], pending_rating: rating.body.quality }
+  }
   const pending = pendingReviewAttempt(`/api/review/${taskId}/submit`)
   if (pending && !pending.done && Array.isArray(pending.body.answers)) {
+    const summary = [tr('上次提交的结果尚未确认，已恢复原题目和答案，请重试提交。')]
+    if (pending.body.review_token && pending.view) {
+      const answers = pending.body.answers as Array<{ question_id: number; answer: string }>
+      return { ...pending.view as ReviewContent, review_token: String(pending.body.review_token),
+        summary,
+        pending_answers: Object.fromEntries(answers.map(a => [a.question_id, a.answer])),
+        pending_attempt_id: pending.id }
+    }
+    // One receipt-only retry for a pre-snapshot submission.
     const answers = pending.body.answers as Array<{ question: string; answer: string }>
-    return { summary: ['上次提交的结果尚未确认，已恢复原题目和答案，请重试提交。'],
+    return { summary, pending_attempt_id: pending.id,
       questions: answers.map((a, id) => ({ id, type: 'short_answer', question: a.question })),
       pending_answers: Object.fromEntries(answers.map((a, id) => [id, a.answer])) }
   }
@@ -155,7 +178,18 @@ export async function getReviewContent(taskId: number): Promise<ReviewContent> {
 
 export async function submitReviewAnswers(
   taskId: number,
-  data: { answers: Array<{ question: string; answer: string }>; coach_action_attempt_id?: string | null },
+  data: { review_token?: string; answers: Array<{ question_id: number; answer: string }>; coach_action_attempt_id?: string | null },
+  content: ReviewContent,
 ): Promise<ReviewResult> {
-  return submitReviewAttempt<ReviewResult>(`/api/review/${taskId}/submit`, data)
+  const path = `/api/review/${taskId}/submit`
+  if (content.pending_answers) {
+    const previous = pendingReviewAttempt(path)
+    if (!previous || previous.id !== content.pending_attempt_id || previous.body.review_token !== content.review_token) {
+      throw new Error(tr('复习记录已变更，请重新打开复习。'))
+    }
+    return submitReviewAttempt<ReviewResult>(path, previous.body)
+  }
+  return submitReviewAttempt<ReviewResult>(path, data, {
+    questions: content.questions, source: content.source, criterion: content.criterion,
+  })
 }

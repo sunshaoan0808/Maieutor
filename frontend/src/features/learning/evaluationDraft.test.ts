@@ -18,3 +18,17 @@ it('does not report saved when browser storage fails', () => {
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
   expect(saveEvaluationDraft(3, {output_text:'Answer', rubric:'Accuracy'})).toBe(false)
 })
+
+it('keeps a draft edited in another tab after the older acknowledgement arrives',()=>{
+  localStorage.setItem('mnemox.eval-attempt:7:3',JSON.stringify({id:'older',done:true,
+    body:{task_id:3,output_text:'Previous answer',rubric:'Accuracy'}}))
+  saveEvaluationDraft(3,{output_text:'New draft',rubric:'Accuracy'})
+  clearEvaluationDraft(3,'older')
+  expect(readEvaluationDraft(3)?.output_text).toBe('New draft')
+})
+
+it('does not clear a newer draft after another tab removes the acknowledged attempt',()=>{
+  saveEvaluationDraft(3,{output_text:'New draft',rubric:'Accuracy'})
+  clearEvaluationDraft(3,'already-acknowledged')
+  expect(readEvaluationDraft(3)?.output_text).toBe('New draft')
+})
