@@ -75,16 +75,15 @@ describe('ImageLightbox 手机端返回', () => {
     const img = document.querySelector('img')!
     expect(img.getAttribute('style') || '').toContain('width: 100%')
     const stage = img.parentElement!
-    const pointer = (type: string, id: number, x: number, y: number) =>
-      act(async () => {
-        stage.dispatchEvent(
-          new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, bubbles: true } as PointerEventInit),
-        )
-      })
-    await pointer('pointerdown', 1, 10, 10)
-    await pointer('pointerdown', 2, 20, 20)
-    await pointer('pointermove', 1, 10, 10)
-    await pointer('pointermove', 2, 200, 200)
+    const touch = (type: string, points: Array<{ x: number; y: number }>) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'touches', { value: points.map(p => ({ clientX: p.x, clientY: p.y })) })
+      stage.dispatchEvent(ev)
+    }
+    await act(async () => {
+      touch('touchstart', [{ x: 150, y: 450 }, { x: 240, y: 450 }])
+      touch('touchmove', [{ x: 60, y: 450 }, { x: 330, y: 450 }])
+    })
     expect(document.querySelector('img')!.getAttribute('style') || '').not.toContain('width: 100%')
   })
 })

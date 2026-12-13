@@ -119,7 +119,8 @@
   place-items: start center;
   overflow: auto;
   padding: 12px 12px 92px;
-  touch-action: manipulation;
+  /* pan-y：单指竖向滚动交给浏览器；双指捏合不被浏览器吞掉，交给组件自己算 */
+  touch-action: pan-y;
 }
 
 @media (max-width: 640px) {

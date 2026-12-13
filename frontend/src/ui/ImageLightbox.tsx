@@ -29,33 +29,30 @@ export function ImageLightbox({
   const [zoom, setZoom] = useState(1)
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null)
   const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null)
-  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
 
   const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(z.toFixed(2))))
 
   // 手机 WebView 关掉了页面级缩放（`setSupportZoom(false)`），双指捏合必须自己实现，
-  // 否则用户在灯箱里怎么捏都没反应——图片等于「不能缩放」。
-  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-    if (pointersRef.current.size === 2) {
-      const [a, b] = [...pointersRef.current.values()]
-      pinchRef.current = { startDist: Math.hypot(a.x - b.x, a.y - b.y) || 1, startZoom: zoom }
-    }
+  // 否则用户在灯箱里怎么捏都没反应——图片等于「不能缩放」。用 touch 事件而不是 pointer：
+  // 双指时浏览器会把 pointer 流 cancel 掉，touch 才能拿到稳定的两点坐标。
+  const onTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 2) return
+    event.preventDefault()
+    const [a, b] = [event.touches[0], event.touches[1]]
+    pinchRef.current = { startDist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, startZoom: zoom }
   }
 
-  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!pointersRef.current.has(event.pointerId)) return
-    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+  const onTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
     const pinch = pinchRef.current
-    if (!pinch || pointersRef.current.size < 2) return
-    const [a, b] = [...pointersRef.current.values()]
-    const dist = Math.hypot(a.x - b.x, a.y - b.y)
+    if (!pinch || event.touches.length !== 2) return
+    event.preventDefault()
+    const [a, b] = [event.touches[0], event.touches[1]]
+    const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
     if (dist > 0) setZoom(clampZoom(pinch.startZoom * (dist / pinch.startDist)))
   }
 
-  const onPointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
-    pointersRef.current.delete(event.pointerId)
-    if (pointersRef.current.size < 2) pinchRef.current = null
+  const onTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length < 2) pinchRef.current = null
   }
 
   // 手机端没有 Esc：开灯箱时压一条 history，让「左滑/返回键」只关灯箱，而不是把整篇阅读一起退掉。
@@ -197,10 +194,10 @@ export function ImageLightbox({
 
       <div
         className={s.stage}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerEnd}
-        onPointerCancel={onPointerEnd}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchEnd}
         onClick={e => {
           if (e.target === e.currentTarget) onClose()
         }}
