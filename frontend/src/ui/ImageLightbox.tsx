@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ExternalLink, Minus, Plus, RotateCcw, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import s from './imageLightbox.module.css'
+import { toast } from './toast'
 
 export interface ImageLightboxProps {
   open: boolean
@@ -29,6 +30,10 @@ export function ImageLightbox({
   const [zoom, setZoom] = useState(1)
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null)
   const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null)
+  // 单指拖动/原生滚动后浏览器仍可能补一个 click，会把灯箱直接关掉（现象：一拖就没了）。
+  // 记一下位移，拖动超过 10px 就吃掉紧随其后的 click。
+  const tapRef = useRef<{ x: number; y: number; sl: number; st: number; moved: boolean } | null>(null)
+  const suppressClickUntil = useRef(0)
 
   const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(z.toFixed(2))))
 
@@ -36,6 +41,17 @@ export function ImageLightbox({
   // 否则用户在灯箱里怎么捏都没反应——图片等于「不能缩放」。用 touch 事件而不是 pointer：
   // 双指时浏览器会把 pointer 流 cancel 掉，touch 才能拿到稳定的两点坐标。
   const onTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length === 1) {
+      const el = event.currentTarget
+      tapRef.current = {
+        x: event.touches[0].clientX,
+        y: event.touches[0].clientY,
+        sl: el.scrollLeft,
+        st: el.scrollTop,
+        moved: false,
+      }
+      return
+    }
     if (event.touches.length !== 2) return
     event.preventDefault()
     const [a, b] = [event.touches[0], event.touches[1]]
@@ -43,6 +59,20 @@ export function ImageLightbox({
   }
 
   const onTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+    const tap = tapRef.current
+    if (tap && event.touches.length === 1) {
+      const dx = event.touches[0].clientX - tap.x
+      const dy = event.touches[0].clientY - tap.y
+      if (Math.hypot(dx, dy) > 10) tap.moved = true
+      // 放大后自己搬 scrollLeft/Top 做平移：WebView 里 touch-action + 原生滚动的组合
+      // 经常被外壳吞掉（用户表现就是「捏大了拖不动」），手动搬最稳。
+      if (zoom > 1) {
+        const el = event.currentTarget
+        el.scrollLeft = tap.sl - dx
+        el.scrollTop = tap.st - dy
+      }
+      return
+    }
     const pinch = pinchRef.current
     if (!pinch || event.touches.length !== 2) return
     event.preventDefault()
@@ -53,7 +83,13 @@ export function ImageLightbox({
 
   const onTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
     if (event.touches.length < 2) pinchRef.current = null
+    if (tapRef.current) {
+      if (tapRef.current.moved) suppressClickUntil.current = Date.now() + 500
+      tapRef.current = null
+    }
   }
+
+  const clickSuppressed = () => Date.now() < suppressClickUntil.current
 
   // 手机端没有 Esc：开灯箱时压一条 history，让「左滑/返回键」只关灯箱，而不是把整篇阅读一起退掉。
   // 用 X / 点背景关闭时把这条 history 主动 pop 掉，避免用户下次返回多退一层。
@@ -158,16 +194,24 @@ export function ImageLightbox({
               <RotateCcw size={14} />
             </button>
           </div>
-          <a
-            href={src}
-            target="_blank"
-            rel="noreferrer noopener"
+          <button
+            type="button"
             className={s.sourceBtn}
-            title="在新标签页打开原图文件"
+            title="复制原图链接（手机壳里打开新标签页会黑屏，这里改成复制链接）"
+            onClick={() => {
+              const abs = new URL(src, window.location.origin).href
+              const done = () =>
+                toast.success('图片链接已复制', { description: '粘贴到浏览器或聊天窗口即可打开原图' })
+              if (navigator.clipboard?.writeText) {
+                navigator.clipboard.writeText(abs).then(done).catch(() => toast.info(abs))
+              } else {
+                toast.info(abs)
+              }
+            }}
           >
             <ExternalLink size={14} />
-            <span className={s.btnText}>新标签页</span>
-          </a>
+            <span className={s.btnText}>复制链接</span>
+          </button>
           {materialId != null && onOpenMaterial && (
             <button
               type="button"
@@ -193,12 +237,16 @@ export function ImageLightbox({
       </div>
 
       <div
-        className={s.stage}
+        className={zoom > 1 ? `${s.stage} ${s.stageZoomed}` : s.stage}
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
         onTouchCancel={onTouchEnd}
         onClick={e => {
+          // 必须 stopPropagation：否则事件冒泡到 backdrop 的 onClick 直接关掉灯箱
+          //（这就是「拖一下就没了」的真凶）。
+          e.stopPropagation()
+          if (clickSuppressed()) return
           if (e.target === e.currentTarget) onClose()
         }}
         onWheel={e => {
@@ -227,6 +275,7 @@ export function ImageLightbox({
           }}
           onClick={e => {
             e.stopPropagation()
+            if (clickSuppressed()) return
             setZoom(z => (z === 1 ? 1.75 : 1))
           }}
         />

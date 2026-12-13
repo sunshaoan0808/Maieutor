@@ -314,3 +314,21 @@
 :global(html[data-theme='dark']) .bottomHint {
   color: rgba(246, 244, 239, 0.6);
 }
+
+/* 放大后图片比舞台大：两轴都能拖（原生滚动 + 惯性）。左边缘贴 padding 起点，
+   否则 justify-items:center 会让右侧多出来的部分永远滚不到。 */
+.stageZoomed {
+  justify-items: start;
+  /* 放大后由组件自己搬 scrollLeft/Top 做平移（见 ImageLightbox.onTouchMove），
+     所以这里必须关掉浏览器原生手势，否则两边抢手势会互相抵消。 */
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+/* 拖动放大图时不要触发长按选中/图片拖影，否则手势会被浏览器抢走。 */
+.image {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+}

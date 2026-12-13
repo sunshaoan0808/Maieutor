@@ -421,3 +421,11 @@
 - 病根：`features/lesson/LessonPage.tsx`「本课原文」插图是 `<a href={figure.url} target="_blank">`，瘦壳 WebView 直接把这根 URL 当文档加载（不是灯箱），于是：黑底 letterbox + `setSupportZoom(false)` 关掉缩放 + 没有返回入口。前一轮只修了 `ImageLightbox`，这条路径根本没走灯箱。
 - 修法：`<a target="_blank">` → `<button onClick={setFigurePreview}>`，同页挂 `ImageLightbox`（caption 用 figure.caption），`lesson.module.css .figureLink` 补 `width:100%/padding:0/cursor:zoom-in`（button 复位）。
 - 验证：`LessonPage.test.tsx` 新增「本课原文插图必须渲染 button、点开是灯箱、有底部关闭」；线上实测（CDP `Fetch.fulfillRequest` 注入带图课程到真 bundle）：`a[target=_blank]` 计数 0、figure 节点 `BUTTON._figureLink`、点击后 dialog 390×844、图 370×814（natural 1272×2800）、6 个按钮含底部「关闭」@152,792、点关闭 dialog 消失。
+
+## 2026-12-13 灯箱「放大后不能拖动」+「分享按钮一点就黑屏」（已修，线上验证）
+- 病根 1（不能拖动 / 一拖就没）：`.stage` 的 `onClick` 只判断 `e.target === e.currentTarget` 却没 `stopPropagation`，事件继续冒泡到 backdrop 的 `onClick={onClose}` → 单指一拖、抬手补发的 click 直接把灯箱关掉，用户感受就是「拖不动、一拖就消失」。
+  修：stage 的 `onClick` 先 `stopPropagation`；再用 `tapRef` 记录位移，>10px 就吃掉紧随的 click（`suppressClickUntil`）。
+- 病根 2（放大后拖不动）：依赖 `touch-action:auto` + 原生滚动，在 WebView 里手势常被外壳吞掉。改 `.stageZoomed { touch-action: none }`，由 `onTouchMove` 单指手动搬 `scrollLeft/scrollTop`（`tapRef.sl/st` 记初值），双指仍走自实现捏合 0.5–4x。
+- 病根 3（点一下就黑屏）：工具栏那个「在新标签页打开原图」是 `<a href target="_blank">`，瘦壳 WebView 不支持多窗口 → 整屏黑。改成 button「复制链接」：`navigator.clipboard.writeText` 成功 toast「图片链接已复制」，失败 toast 直接给 URL；不再有任何 `target=_blank`。
+- 验证：JS 真实 `TouchEvent` 单指拖动 → `scrollLeft 0→80 / scrollTop 0→60`（zoom 150%，`stageZoomed` 生效）；滚轮 → `scrollTop 150`；拖完 `dialog open: True`；`a[target=_blank]` 计数 0；点「复制链接」→ toast「图片链接已复制…」且灯箱不关；vitest `ImageLightbox + LessonPage` 18 passed；`npm run build` `✓ built in 7.05s`。
+- 新增 3 条回归：拖动后补发的 click 不关灯箱 / 放大后单指拖动真的搬 scroll（断言 50、20）/ 没有 `target=_blank` 且存在「复制链接」。

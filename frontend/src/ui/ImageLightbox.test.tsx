@@ -86,4 +86,59 @@ describe('ImageLightbox 手机端返回', () => {
     })
     expect(document.querySelector('img')!.getAttribute('style') || '').not.toContain('width: 100%')
   })
+
+  it('没有 target=_blank 的原图链接（手机壳里会黑屏），改成复制链接按钮', async () => {
+    const onClose = vi.fn()
+    await render({ open: true, src: '/a.png', alt: '图 1', onClose })
+    expect(document.querySelector('[role="dialog"] a[target="_blank"]')).toBeNull()
+    expect(button('复制链接')).toBeTruthy()
+  })
+
+  it('放大后舞台切到两轴可拖（stageZoomed），重置回 100% 恢复单指滚动', async () => {
+    const onClose = vi.fn()
+    await render({ open: true, src: '/a.png', alt: '图 1', onClose })
+    await act(async () => button('放大')!.click())
+    expect(document.querySelector('img')!.parentElement!.className).toMatch(/stageZoomed/)
+    await act(async () => button('重置缩放')!.click())
+    expect(document.querySelector('img')!.parentElement!.className).not.toMatch(/stageZoomed/)
+  })
+
+  it('拖动超过 10px 后补发的那次 click 不关灯箱（否则一拖就消失）', async () => {
+    const onClose = vi.fn()
+    await render({ open: true, src: '/a.png', alt: '图 1', onClose })
+    const stage = document.querySelector('[role="dialog"] img')!.parentElement as HTMLElement
+    const fire = (type: string, touches: Array<{ clientX: number; clientY: number }>) => {
+      const ev = new Event(type, { bubbles: true })
+      Object.defineProperty(ev, 'touches', { value: touches })
+      stage.dispatchEvent(ev)
+    }
+    await act(async () => {
+      fire('touchstart', [{ clientX: 100, clientY: 300 }])
+      fire('touchmove', [{ clientX: 40, clientY: 300 }])
+      fire('touchend', [])
+      stage.click()
+    })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('放大后单指拖动真的搬动 scrollLeft/Top（不是交给浏览器原生手势）', async () => {
+    const onClose = vi.fn()
+    await render({ open: true, src: '/a.png', alt: '图 1', onClose })
+    const stage = document.querySelector('[role="dialog"] img')!.parentElement as HTMLElement
+    Object.defineProperty(stage, 'scrollLeft', { value: 0, writable: true, configurable: true })
+    Object.defineProperty(stage, 'scrollTop', { value: 0, writable: true, configurable: true })
+    await act(async () => button('放大')!.click())
+    const fire = (type: string, touches: Array<{ clientX: number; clientY: number }>) => {
+      const ev = new Event(type, { bubbles: true })
+      Object.defineProperty(ev, 'touches', { value: touches })
+      stage.dispatchEvent(ev)
+    }
+    await act(async () => {
+      fire('touchstart', [{ clientX: 200, clientY: 400 }])
+      fire('touchmove', [{ clientX: 150, clientY: 380 }])
+      fire('touchend', [])
+    })
+    expect(stage.scrollLeft).toBe(50)
+    expect(stage.scrollTop).toBe(20)
+  })
 })
