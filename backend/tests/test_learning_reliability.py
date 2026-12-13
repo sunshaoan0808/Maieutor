@@ -71,7 +71,8 @@ class LearningReliabilityTests(unittest.IsolatedAsyncioTestCase):
             with patch("app.ai.factory.AIProviderFactory.create_provider", new=AsyncMock(return_value=provider)):
                 with self.assertRaises(HTTPException) as error:
                     await submit_review_answers(review_id, ReviewSubmitRequest(attempt_id=uuid.uuid4(), answers=[{"question":"q", "answer":"I do not know"}]), self.db, actor)
-                self.assertEqual(error.exception.status_code, 503)
+                # Legacy, unbound review text is rejected before provider I/O.
+                self.assertEqual(error.exception.status_code, 422)
                 await self.db.refresh(self.user)
                 await self.db.refresh(self.tasks[0])
                 await self.db.refresh(self.review)

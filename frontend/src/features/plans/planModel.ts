@@ -20,12 +20,36 @@ const COMMENT = /<!--.*?-->/g
 const TASK_MARKER = /<!--\s*task:(\d+):v\d+\s*-->/
 
 const visibleText = (text: string) => text.replace(COMMENT, '').trim()
+const hasTitle = (text: string) => /[\p{L}\p{N}]/u.test(visibleText(text))
+
+// Examples and comments are neither tasks nor insertion points. If a learner
+// is still typing a block, insert before it instead of inside it.
+function planLines(lines: string[]) {
+  let openBlock = -1
+  let fence = ''
+  const visible = lines.map((raw, i) => {
+    const trimmed = raw.trimStart()
+    if (openBlock >= 0) {
+      if (fence ? trimmed.startsWith(fence) : raw.includes('-->')) openBlock = -1
+      return null
+    }
+    const marker = /^(`{3,}|~{3,})/.exec(trimmed)
+    if (marker || visibleText(raw).includes('<!--')) {
+      openBlock = i
+      fence = marker?.[0] ?? ''
+      return null
+    }
+    return raw
+  })
+  return { visible, openBlock }
+}
 
 export function checklistOf(content: string): ChecklistItem[] {
   const out: ChecklistItem[] = []
-  content.split('\n').forEach((raw, line) => {
+  planLines(content.split('\n')).visible.forEach((raw, line) => {
+    if (!raw) return
     const m = CHECK.exec(raw)
-    if (m) out.push({ line, title: visibleText(m[4]), done: m[2].toLowerCase() === 'x' })
+    if (m && hasTitle(m[4])) out.push({ line, title: visibleText(m[4]), done: m[2].toLowerCase() === 'x' })
   })
   return out
 }
@@ -62,51 +86,69 @@ export function appendTasks(content: string, titles: string[]): string {
 
 /**
  * Fold a generated plan into the document without losing anything the learner
- * wrote: an empty plan takes the whole draft; otherwise only checklist items
- * that aren't there yet (same linked task, or same text) are added right after
- * the existing checklist.
+ * wrote. Keep headings and notes on first import, never count them as items.
+ * Distinct linked tasks can have identical titles. An unlinked copy of either
+ * is redundant, as is any other version of an already linked task.
  */
 export function mergeGenerated(current: string, generated: string): { content: string; added: number } {
-  if (!current.trim()) {
-    const count = checklistOf(generated).length
-    return { content: generated, added: count > 0 ? count : generated.trim() ? 1 : 0 }
-  }
-  const key = (text: string) => {
-    const id = TASK_MARKER.exec(text)?.[1]
-    return id ? `task:${id}` : visibleText(text).replace(/\s+/g, ' ').toLowerCase()
-  }
+  const empty = !current.trim()
+  const key = (text: string) => visibleText(text).replace(/\s+/g, ' ').toLowerCase()
   const lines = current.split('\n')
-  const seen = new Set<string>()
+  const ids = new Set<string>()
+  const titles = new Set<string>()
+  const unlinked = new Set<string>()
+  const remember = (text: string) => {
+    const id = TASK_MARKER.exec(text)?.[1]
+    if (id) ids.add(id)
+    else unlinked.add(key(text))
+    titles.add(key(text))
+  }
   let lastCheck = -1
-  lines.forEach((raw, i) => {
+  const { visible, openBlock } = planLines(lines)
+  visible.forEach((raw, i) => {
+    if (!raw) return
     const m = CHECK.exec(raw)
-    if (m) {
-      seen.add(key(m[4]))
+    if (m && hasTitle(m[4])) {
+      remember(m[4])
       lastCheck = i
     }
   })
-  const fresh = generated.split('\n').filter(raw => {
+  let added = 0
+  const fresh = planLines(generated.split(/\r?\n/)).visible.filter((raw): raw is string => {
+    if (raw === null) return false
     const m = CHECK.exec(raw)
-    if (!m || seen.has(key(m[4]))) return false
-    seen.add(key(m[4]))
+    if (!m) return empty && !/^\s*[-*+]\s+\[[ xX]\]/.test(raw) && !TASK_MARKER.test(raw)
+    if (m[2] !== ' ' || !hasTitle(m[4])) return false
+    const id = TASK_MARKER.exec(m[4])?.[1]
+    if (id && unlinked.has(key(m[4]))) {
+      ids.add(id)
+      return false
+    }
+    if (id ? ids.has(id) : titles.has(key(m[4]))) return false
+    remember(m[4])
+    added++
     return true
   })
-  if (fresh.length === 0) return { content: current, added: 0 }
+  if (added === 0) return { content: current, added: 0 }
+  if (empty) return { content: fresh.join('\n'), added }
   if (lastCheck >= 0) lines.splice(lastCheck + 1, 0, ...fresh)
+  else if (openBlock >= 0) lines.splice(openBlock, 0, ...fresh, '')
   else {
     while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
     lines.push('', ...fresh)
   }
-  return { content: lines.join('\n'), added: fresh.length }
+  return { content: lines.join('\n'), added }
 }
 
 /** First meaningful line of a plan, for list previews. */
 export function previewOf(content: string): string {
-  for (const raw of content.split('\n')) {
+  for (const raw of planLines(content.split('\n')).visible) {
+    if (!raw) continue
     const line = raw.trim()
     if (!line || line.startsWith('#') || line === '---') continue
     const task = CHECK.exec(raw)
-    return visibleText(task ? task[4] : line.replace(/^[-*+>]\s+/, '')).replace(/[*_`]/g, '').trim()
+    const text = visibleText(task ? task[4] : line.replace(/^[-*+>]\s+/, '')).replace(/[*_`]/g, '').trim()
+    if (text) return text
   }
   return ''
 }
@@ -120,7 +162,8 @@ export interface SummaryLine {
 /** Concise readable lines extracted from an upstream month/week plan for the North Star strip. */
 export function extractSummaryLines(content: string, maxLines = 8): SummaryLine[] {
   const out: SummaryLine[] = []
-  for (const raw of content.split('\n')) {
+  for (const raw of planLines(content.split('\n')).visible) {
+    if (!raw) continue
     const trimmed = raw.trim()
     if (!trimmed || trimmed === '---') continue
     const check = CHECK.exec(raw)

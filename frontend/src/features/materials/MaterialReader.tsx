@@ -1359,6 +1359,27 @@ export const MaterialReader = memo(function MaterialReader({
               />
             )}
 
+            {!editing && readerView === 'read' && (chapters.data ?? []).some(ch =>
+              (ch.ai_summary?.key_points.length ?? 0) > 0 || (ch.ai_summary?.question_types.length ?? 0) > 0,
+            ) && (
+              <section className={s.aiSummarySection} aria-label={`${tr('AI 生成')} · ${tr('未验证')}`}>
+                <h2>{tr('AI 生成')} · {tr('未验证')}</h2>
+                {(chapters.data ?? []).filter(ch =>
+                  (ch.ai_summary?.key_points.length ?? 0) > 0 || (ch.ai_summary?.question_types.length ?? 0) > 0,
+                ).map(ch => (
+                  <details key={ch.id}>
+                    <summary>{ch.title}</summary>
+                    {!!ch.ai_summary?.key_points.length && (
+                      <ul>{ch.ai_summary.key_points.map((point, index) => <li key={`${index}-${point}`}>{point}</li>)}</ul>
+                    )}
+                    {!!ch.ai_summary?.question_types.length && (
+                      <p>{tr('题型：')}{ch.ai_summary.question_types.join(' · ')}</p>
+                    )}
+                  </details>
+                ))}
+              </section>
+            )}
+
             {!editing && readerView !== 'read' ? (
               <MaterialWorkspacePanel materialId={material.id} view={readerView} />
             ) : editing ? (

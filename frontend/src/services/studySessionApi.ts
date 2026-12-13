@@ -24,7 +24,7 @@ export interface StudySessionRecap {
   pomodoros: number
   chat_turns: number
   conversation_id: number | null
-  evaluation: { score: number; verdict: string } | null
+  evaluation: { score: number | null; verdict: string | null } | null
   end_reason: string | null
 }
 

@@ -24,6 +24,8 @@ export interface Conversation {
 
 export interface ConversationMessage {
   ui_blocks?: unknown
+  question_card_available?: boolean
+  roadmap_preview_path?: string
   status?: 'streaming' | 'interrupted' | 'completed'
   turn_id?: string
   process?: import('./chatApi').ToolProcessEntry[]

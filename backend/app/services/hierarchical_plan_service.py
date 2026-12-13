@@ -73,6 +73,8 @@ _TASK_MARKER_RE = re.compile(r"<!--\s*task:(\d+):v(\d+)\s*-->")
 _GOAL_ID_MARKER_RE = re.compile(r"(?:\bgoal\s*[:#]\s*|目标\s*#?\s*)(\d+)", re.IGNORECASE)
 _FENCE_START_RE = re.compile(r"^```(?:markdown|md)?\s*\n", re.IGNORECASE)
 _FENCE_END_RE = re.compile(r"\n```\s*$")
+_PLAN_CHECK = re.compile(r"^(\s*)[-*+]\s+\[([ xX])\](.*)$")
+_NO_PLAN_ITEMS = "AI 未返回有效的待办清单，已改用规则排程"
 
 
 def attribute_period_entry_to_goal(
@@ -1254,12 +1256,12 @@ async def generate_month_plan(
                 user_prompt=user_prompt,
                 temperature=0.35,
             )
-            if len(llm_content) >= 20:
-                content = llm_content
+            content = _plan_markdown(llm_content)
+            if content:
                 generator = "llm"
                 fallback_reason = None
             else:
-                fallback_reason = "AI 返回内容为空，已平滑降级为规则排程"
+                fallback_reason = _NO_PLAN_ITEMS
         except Exception as exc:
             logger.warning("Monthly AI plan generation failed, falling back to rules: %s", type(exc).__name__)
             fallback_reason = _sanitize_fallback_reason(exc)
@@ -1276,6 +1278,7 @@ async def generate_month_plan(
             due_review_count=total_due_reviews,
             signals=signals,
         )
+        content = _validated_rules_plan(content)
 
     return {
         "period_type": "month",
@@ -1617,12 +1620,12 @@ async def generate_week_plan(
                 user_prompt=user_prompt,
                 temperature=0.35,
             )
-            if len(llm_content) >= 20:
-                content = llm_content
+            content = _plan_markdown(llm_content)
+            if content:
                 generator = "llm"
                 fallback_reason = None
             else:
-                fallback_reason = "AI 返回内容为空，已平滑降级为规则排程"
+                fallback_reason = _NO_PLAN_ITEMS
         except Exception as exc:
             logger.warning("Weekly AI plan generation failed, falling back to rules: %s", type(exc).__name__)
             fallback_reason = _sanitize_fallback_reason(exc)
@@ -1641,6 +1644,7 @@ async def generate_week_plan(
             due_review_count=total_due_reviews,
             signals=signals,
         )
+        content = _validated_rules_plan(content)
 
     return {
         "period_type": "week",
@@ -1657,71 +1661,82 @@ async def generate_week_plan(
     }
 
 
+def _validated_rules_plan(content: str, items: Sequence[dict[str, Any]] = ()) -> str:
+    draft = _plan_markdown(content, items)
+    if not draft:
+        raise HTTPException(422, "未能整理出可保存的待办清单，请检查上游计划后重试")
+    return draft
+
+
+def _plan_markdown(content: str, items: Sequence[dict[str, Any]] = ()) -> str:
+    """Require usable pending rows *before* appending any missing server tasks.
+
+    Only a known pending task may carry a link. A generated tick must never
+    cause save_plan to complete a task, even when the model knows its ID.
+    """
+    if len(content) > 100_000:
+        return ""
+    linked = {str(it["task_id"]): it for it in items if "task_id" in it and "task_version" in it}
+    lines: list[str] = []
+    seen_ids: set[str] = set()
+    seen_text: set[str] = set()
+    fence = ""
+    in_comment = False
+    for raw in content.splitlines():
+        stripped = raw.lstrip()
+        if fence:
+            if stripped.startswith(fence):
+                fence = ""
+            continue
+        if stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+            continue
+        if in_comment:
+            in_comment = "-->" not in raw
+            continue
+        line = re.sub(r"<!--.*?-->", "", raw).rstrip()
+        if "<!--" in line:
+            in_comment = True
+            line = line.partition("<!--")[0].rstrip()
+        check = _PLAN_CHECK.match(line)
+        if not check:
+            lines.append(line)
+            continue
+        indent, tick, body = check.groups()
+        text = body.strip()
+        if tick != " " or not body.startswith((" ", "\t")) or not any(c.isalnum() for c in text):
+            continue
+        key = " ".join(text.split()).casefold()
+        markers = _TASK_MARKER_RE.findall(raw)
+        matches = [tid for tid, item in linked.items() if item.get("raw_title") and item["raw_title"] in text]
+        tid = markers[0][0] if len(markers) == 1 else None
+        if not markers and len(matches) == 1:
+            tid = matches[0]
+        if tid is not None and tid in matches:
+            if tid in seen_ids:
+                continue
+            seen_ids.add(tid)
+            text += f" <!-- task:{tid}:v{linked[tid]['task_version']} -->"
+        elif key in seen_text:
+            continue
+        seen_text.add(key)
+        lines.append(f"{indent}- [ ] {text}")
+
+    if not seen_text:
+        return ""
+    missing = [it for tid, it in linked.items() if tid not in seen_ids]
+    if missing:
+        lines.extend(["", "## 关联任务清单"])
+        for it in missing:
+            label = re.sub(r"<!--.*?-->", "", " ".join(it["label"].splitlines())).strip()
+            lines.append(f"- [ ] {it['emoji']} {label} <!-- task:{it['task_id']}:v{it['task_version']} -->")
+    result = "\n".join(lines).strip()
+    return result if len(result) <= 100_000 else ""
+
+
 # ==============================================================================
 # 3. Daily Plan Generation (Hierarchical + Habit-Calibrated)
 # ==============================================================================
-
-def _ensure_linked_task_markers(content: str, items: list[dict[str, Any]]) -> str:
-    """Ensure LLM output keeps canonical `<!-- task:ID:vVER -->` markers without duplicates."""
-    linked_items = [it for it in items if "task_id" in it and "task_version" in it]
-    if not linked_items:
-        return content
-
-    expected_by_id = {int(it["task_id"]): int(it["task_version"]) for it in linked_items}
-    seen_ids: set[int] = set()
-    normalized_lines: list[str] = []
-
-    for line in content.splitlines():
-        matches = list(_TASK_MARKER_RE.finditer(line))
-        if matches:
-            kept_id: int | None = None
-            new_line = line
-            for m in matches:
-                tid = int(m.group(1))
-                if tid in expected_by_id and tid not in seen_ids and kept_id is None:
-                    seen_ids.add(tid)
-                    kept_id = tid
-                    canonical = f"<!-- task:{tid}:v{expected_by_id[tid]} -->"
-                    new_line = new_line.replace(m.group(0), canonical, 1)
-                else:
-                    # Drop duplicate or unknown markers to avoid plan_integrity_service 422
-                    new_line = new_line.replace(m.group(0), "").rstrip()
-            normalized_lines.append(new_line)
-        else:
-            normalized_lines.append(line)
-
-    # Try matching remaining linked tasks by title on checklist lines, or append cleanly
-    missing = [it for it in linked_items if int(it["task_id"]) not in seen_ids]
-    if missing:
-        for it in list(missing):
-            tid = int(it["task_id"])
-            tver = int(it["task_version"])
-            raw_title = str(it.get("raw_title") or it.get("label") or "").strip()
-            if not raw_title:
-                continue
-            matched = False
-            for idx, line in enumerate(normalized_lines):
-                if re.match(r"^\s*[-*]\s+\[[ xX]\]", line) and not _TASK_MARKER_RE.search(line):
-                    if raw_title in line:
-                        normalized_lines[idx] = f"{line.rstrip()} <!-- task:{tid}:v{tver} -->"
-                        seen_ids.add(tid)
-                        missing.remove(it)
-                        matched = True
-                        break
-            if matched:
-                continue
-
-    if missing:
-        extra_block = ["", "## 关联任务清单"]
-        for it in missing:
-            tid = int(it["task_id"])
-            tver = int(it["task_version"])
-            label = re.sub(r"<!--.*?-->", "", str(it["label"]).replace("\n", " ")).strip()
-            extra_block.append(f"- [ ] {it['emoji']} {label} <!-- task:{tid}:v{tver} -->")
-        normalized_lines.extend(extra_block)
-
-    return "\n".join(normalized_lines).strip()
-
 
 def _build_daily_rules_draft(
     target_date: str,
@@ -1788,7 +1803,7 @@ def _build_daily_rules_draft(
             for g in goals[:2]:
                 lines.append(f"- [ ] 🎯 围绕「{g['title']}」完成 1 个 25-30 分钟核心学习块")
         else:
-            lines.append("今日暂无待办，自由学习吧！🎉")
+            lines.append("- [ ] 选一个想学的主题，写下今天希望弄懂的一个问题")
 
     lines += [
         "",
@@ -2168,12 +2183,12 @@ async def generate_daily_plan(
                 user_prompt=user_prompt,
                 temperature=0.35,
             )
-            if len(llm_content) >= 20:
-                content = _ensure_linked_task_markers(llm_content, items)
+            content = _plan_markdown(llm_content, items)
+            if content:
                 generator = "llm"
                 fallback_reason = None
             else:
-                fallback_reason = "AI 返回内容为空，已平滑降级为规则排程"
+                fallback_reason = _NO_PLAN_ITEMS
         except Exception as exc:
             logger.warning("Daily AI plan generation failed, falling back to rules: %s", type(exc).__name__)
             fallback_reason = _sanitize_fallback_reason(exc)
@@ -2190,6 +2205,7 @@ async def generate_daily_plan(
             goals=goals_data,
             signals=signals,
         )
+        content = _validated_rules_plan(content, items)
 
     # Clean public items payload (strip internal raw_title helper key)
     public_items = [

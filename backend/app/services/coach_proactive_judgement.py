@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
+from app.ai.structured import parse_structured_json, structured_text_call
 from app.config import settings
 from app.models.agent import AgentJob
 from app.models.coach import CoachNudge, CoachPreference
@@ -59,7 +60,7 @@ def _candidate(identifier: str, kind: str, event_type: str, summary: str,
 
 def validate_proactive_judgement(raw: str | dict, candidates: list[dict], locale: str) -> dict:
     """Strict JSON, input-scoped IDs, bounded copy and independent R4 safety."""
-    value = json.loads(raw) if isinstance(raw, str) else raw
+    value = parse_structured_json(raw) if isinstance(raw, str) else raw
     required = {"decision", "candidate_id", "message", "evidence_ids", "reason"}
     optional = {"title", "starter_prompt", "action_label"}
     if not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional:
@@ -810,8 +811,8 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
         provider.max_output_tokens = min(
             int(getattr(provider, "max_output_tokens", 600) or 600), 600,
         )
-        response = await asyncio.wait_for(provider.chat(
-            [{"role": "user", "content": payload}],
+        response = await asyncio.wait_for(structured_text_call(
+            provider, messages=[{"role": "user", "content": payload}],
             system_prompt=instruction, temperature=0.2,
         ), timeout=MODEL_TIMEOUT_SECONDS)
         validated = validate_proactive_judgement(response, candidates, locale)

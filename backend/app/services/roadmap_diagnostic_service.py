@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import copy
-import json
-import re
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -11,7 +9,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
+from app.ai.structured import parse_structured_json, structured_request
 from app.models.chat import ChatConversation
 from app.models.goal import Goal
 from app.models.learning_event import LearningEvent
@@ -263,10 +263,7 @@ async def next_question(db: AsyncSession, user_id: int, run_id: int) -> dict[str
 
 
 def clean_json_block(text: str) -> Any:
-    clean = str(text or "").strip()
-    clean = re.sub(r"^```(?:json)?\s*", "", clean, flags=re.I)
-    clean = re.sub(r"\s*```$", "", clean)
-    return json.loads(clean)
+    return parse_structured_json(text)
 
 
 async def evaluate_answer(
@@ -295,29 +292,15 @@ async def evaluate_answer(
         "返回 JSON：verdict 只能 correct/partial/incorrect，score 0~1，feedback 简洁。"
     )
     prompt = f"{safe_question}\n{safe_rubric}\n{safe_answer}"
+    provider = None
     try:
         provider = await AIProviderFactory.create_provider(db=db, user_id=user_id, scenario="coach")
         provider.max_output_tokens = min(int(getattr(provider, "max_output_tokens", 500) or 500), 500)
-        parsed = None
-        if getattr(provider, "supports_structured_output", lambda: False)():
-            try:
-                parsed = await provider.chat_structured(
-                    [{"role": "user", "content": prompt}],
-                    DiagnosticEvaluation,
-                    system_prompt=system,
-                    temperature=0.1,
-                )
-            except (NotImplementedError, ValueError, TypeError):
-                parsed = None
-        if parsed is None:
-            raw = await provider.chat(
-                [{"role": "user", "content": prompt}],
-                system_prompt=system,
-                temperature=0.1,
-            )
-            parsed = DiagnosticEvaluation.model_validate(clean_json_block(raw))
-        if not isinstance(parsed, DiagnosticEvaluation):
-            parsed = DiagnosticEvaluation.model_validate(parsed)
+        # A rejected protocol may fall back, but never solicit a second grade.
+        parsed = await structured_request(
+            provider, messages=[{"role": "user", "content": prompt}],
+            response_model=DiagnosticEvaluation, system_prompt=system, max_attempts=2,
+        )
         return {
             **parsed.model_dump(),
             "reliability": EVALUATION_RELIABILITY,
@@ -332,6 +315,8 @@ async def evaluate_answer(
             "reliability": 0.0,
             "graded_by": "unavailable",
         }
+    finally:
+        await close_provider_safely(provider)
 
 
 def find_projection_node(roadmap: dict[str, Any], node_key: str) -> dict[str, Any] | None:

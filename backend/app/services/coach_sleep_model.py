@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.structured import structured_text_call
 from app.config import settings
 from app.models.agent import AgentJob
 from app.models.coach_sleep import CoachJournalEntry, MemorySleepRun
@@ -183,8 +184,8 @@ async def process_sleep_day(factory, user_id: int, day: date, time_zone: str,
         clear = getattr(provider, "clear_last_usage", None)
         if callable(clear):
             clear()
-        raw = await asyncio.wait_for(provider.chat(
-            [{"role":"user", "content":payload}], system_prompt=SYSTEM_PROMPT,
+        raw = await asyncio.wait_for(structured_text_call(
+            provider, messages=[{"role":"user", "content":payload}], system_prompt=SYSTEM_PROMPT,
             temperature=0), timeout=60)
         verified = validate_sleep_result(raw, included)
         successful = True

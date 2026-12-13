@@ -95,10 +95,17 @@ MOVE_POLICY_MODULES: dict[str, str] = {
 # Optional tool policy modules: ONLY mounted when explicitly enabled AND
 # teaching_move is not in RESTRICTED_TOOL_MOVES.
 TOOL_POLICY_MODULES: dict[str, str] = {
+    "question_set": (
+        "【交互题卡工具】学习者明确要求出题或自测且允许练习时，按指定主题、题型和题数调用 present_question_set，"
+        "本轮共用一张可提交题卡（1–5 题）。逐题填写 format：single_choice 单选需 2–6 个非空且不同的选项，"
+        "boolean 判断用正误两项，free_text 简答不带选项。不得换题型、提前揭答或替代独立核验。"
+        "仅在返回 presented 和 block_id 后简短引导作答，不重复题目；若需修正，按字段提示修正一次，未生成则如实说明。"
+    ),
     "mindmap": (
         "【思维导图工具】梳理知识框架、章节结构或单章精读开场时优先调用 present_mindmap；"
         "展开 3~4 层核心概念、机制与权衡，剔除非知识点，仅对约 20%~30% 关键难懂节点写 detail，"
         "标出跨分支 relations，涉及配图先用 list_material_images 取真实站内链接。"
+        "本轮只生成一张；按提示修正过浅或空泛的分支，仅返回 presented 和 block_id 后才可声称已生成。"
     ),
     "concept_graph": (
         "【知识图谱前置工具】开启新概念、核心机制卡壳或询问从哪补起时，优先调用 trace_concept_graph "
@@ -152,6 +159,7 @@ _CLASSROOM_BLOAT_MARKERS: tuple[str, ...] = (
     "update_anchor_case",
     "present_question_set",
     "record_practice_result",
+    "【交互题卡工具】",
     "【思维导图工具】",
     "【知识图谱前置工具】",
     "【路线草案工具】",

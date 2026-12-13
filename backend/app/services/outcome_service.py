@@ -530,9 +530,13 @@ async def _available_variants(db: AsyncSession, uid: int, rows: Sequence[Outcome
 
 
 def retest_data(row: OutcomeRetest) -> dict:
+    # Older clients may have stored a missing AI score as a failed retest.
+    status = row.status
+    if row.evidence_quality == 'ai_assessed' and status in ('passed', 'failed') and row.response_score is None:
+        status = 'awaiting_review'
     result = {"id": row.id, "goal_id": row.goal_id, "task_id": row.task_id,
             "evaluation_id": row.evaluation_id, "mode": row.mode,
-            "due_date": row.due_date.isoformat(), "status": row.status,
+            "due_date": row.due_date.isoformat(), "status": status,
             "question_id": row.question_id, "question_text": row.question_text,
             "source_ref": row.source_ref, "response_score": row.response_score,
             "answer_without_hints": row.answer_without_hints,
@@ -547,7 +551,11 @@ def mastery_projection(row: OutcomeRetest) -> str:
     """No oral or AI-only result promotes engineering mastery."""
     if row.status == "needs_question":
         return "source_required"
-    if row.status == "awaiting_review" and row.evidence_quality == "ai_assessed":
+    if row.status in ('awaiting_review', 'passed', 'failed') and row.evidence_quality == 'ai_assessed':
+        if row.response_score is None or not 0 <= row.response_score <= 100:
+            return 'retest_unscored'
+        if row.response_score < 80 or row.status == 'failed':
+            return 'ai_below_threshold'
         return "provisional_needs_independent_evidence"
     if row.status in ("scheduled", "awaiting_review"):
         return "retest_pending"

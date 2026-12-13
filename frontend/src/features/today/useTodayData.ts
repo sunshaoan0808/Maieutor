@@ -152,8 +152,8 @@ export function useTodayData(options?: UseTodayDataOptions) {
   )
   const drafts = useQueries({
     queries: writeActions.map(a => ({
-      queryKey: ['agent', 'action-draft', a.id, brief.data?.generated_at],
-      queryFn: () => getAgentActionDraft(a.id),
+      queryKey: ['agent', 'action-draft', a.id, a.preview_id, brief.data?.generated_at],
+      queryFn: () => getAgentActionDraft(a.id, false, a.preview_id),
       staleTime: 5 * 60_000,
       enabled,
     })),

@@ -853,9 +853,13 @@ async def display_coach_question(
 @router.post("/question-sets/submit")
 async def submit_coach_question_set(
     body: SubmitQuestionSetRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Versioned one-click inline QuestionSet submission (G5 D17/D19/C25)."""
     uid = int(current_user.id)
-    return await submit_question_set_answers(db, uid, body, feedback_generator=coach_feedback_generator(db, uid))
+    from app.i18n import request_locale
+    locale = request_locale(request)
+    return await submit_question_set_answers(db, uid, body, locale=locale,
+        feedback_generator=coach_feedback_generator(db, uid, locale))

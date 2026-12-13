@@ -1,0 +1,57 @@
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { expect, it, vi } from 'vitest'
+import { toast } from '../../ui'
+import { SessionSettlementBar, useConversationSettlement } from './SessionSettlementBar'
+
+const { settle, getSettlement } = vi.hoisted(() => ({ settle: vi.fn(), getSettlement: vi.fn() }))
+vi.mock('../../services/conversationApi', () => ({
+  getConversationSettlement: getSettlement,
+  settleConversation: settle,
+}))
+vi.mock('../../sync/SyncEngine', () => ({ syncEngine: { syncAll: vi.fn() } }))
+
+function CoachSettlement() {
+  const props = { conversationId: 9, messageCount: 2 }
+  const settlement = useConversationSettlement(props)
+  return <>
+    <button onClick={settlement.handleSettle}>手动小结</button>
+    <SessionSettlementBar {...props} settlement={settlement} hideIdleBar onJumpToMessage={vi.fn()} />
+  </>
+}
+
+it('keeps an inconclusive or partial check actionable and reports explicit zero without claiming mastery', async () => {
+  const globals = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  const previous = globals.IS_REACT_ACT_ENVIRONMENT
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const success = vi.spyOn(toast, 'success').mockReturnValue('success')
+  const warning = vi.spyOn(toast, 'warning').mockReturnValue('warning')
+  const info = vi.spyOn(toast, 'info').mockReturnValue('info')
+  getSettlement.mockResolvedValue({ conversation_id: 9, cards: [], wrong_questions: [], unsettled_message_count: 2 })
+  const empty = { conversation_id: 9, created_cards: [], created_wrong_questions: [], retracted_card_ids: [], retracted_wrong_question_ids: [] }
+  settle.mockResolvedValueOnce({ ...empty, status: 'inconclusive' })
+    .mockResolvedValueOnce({ ...empty, status: 'partial', created_cards: [{ id: 6 }] })
+    .mockResolvedValueOnce({ ...empty, status: 'settled' })
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><CoachSettlement /></QueryClientProvider>))
+    await act(async () => host.querySelector('button')!.click())
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('未获得有效判断'))
+    expect(host.textContent).toContain('重新检查')
+    await act(async () => host.querySelector<HTMLButtonElement>('section button')!.click())
+    expect(warning).toHaveBeenLastCalledWith(expect.stringContaining('新增 1 条'))
+    expect(host.textContent).toContain('部分内容未通过核对')
+    await act(async () => host.querySelector<HTMLButtonElement>('section button')!.click())
+    expect(info).toHaveBeenCalledWith('已检查本节对话，没有新增复习卡或错题')
+    expect(success).not.toHaveBeenCalled()
+    expect(host.textContent).not.toContain('重新检查')
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+    vi.restoreAllMocks()
+    globals.IS_REACT_ACT_ENVIRONMENT = previous
+  }
+})

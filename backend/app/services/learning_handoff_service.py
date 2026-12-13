@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
+from app.ai.structured import parse_structured_json, structured_text_call
 from app.i18n import language_instruction, user_locale
 from app.models.anki import AnkiCard
 from app.models.concept import Concept
@@ -255,21 +256,6 @@ def _dedupe_lines(items: list[str], *, limit: int = 8, max_len: int = 380) -> li
         if len(out) >= limit:
             break
     return out
-
-
-def _extract_json_object(raw: str) -> dict[str, Any]:
-    text = (raw or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\s*```$", "", text)
-    start = text.find("{")
-    end = text.rfind("}")
-    if start >= 0 and end > start:
-        text = text[start : end + 1]
-    parsed = json.loads(text)
-    if not isinstance(parsed, dict):
-        raise ValueError("AI handoff output is not a JSON object")
-    return parsed
 
 
 async def _create_handoff_provider(
@@ -1025,15 +1011,18 @@ async def _synthesize_handoff_with_ai(
             + language_instruction(locale)
         )
         raw = await asyncio.wait_for(
-            provider.chat(
+            structured_text_call(
+                provider,
                 messages=[{"role": "user", "content": user_payload}],
                 system_prompt=system_prompt,
                 temperature=0.2,
             ),
             timeout=timeout_seconds,
         )
-        parsed = _extract_json_object(raw)
-        if not all(isinstance(parsed.get(k), str) and parsed[k].strip() for k in ("stage", "next_lesson", "next_step")):
+        parsed = parse_structured_json(raw)
+        if not isinstance(parsed, dict) or not all(
+            isinstance(parsed.get(k), str) and parsed[k].strip() for k in ("stage", "next_lesson", "next_step")
+        ):
             return None
         fallback = _build_heuristic_handoff(evidence, previous_card)
         stage = str(parsed.get("stage") or "").strip()[:180] or fallback["stage"]

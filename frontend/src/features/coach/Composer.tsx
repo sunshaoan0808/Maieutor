@@ -45,11 +45,12 @@ const HIDDEN_METHOD_SKILL_IDS = new Set([
   'review', 'plan', 'mindmap', 'diagram', 'deepread', 'feynman', 'socratic', 'compare', 'quiz',
 ])
 
+const MINDMAP_ACTION = { id: 'mindmap', command: '/mindmap', name: '思维导图', description: '将主题拆解为可渲染的层级思维导图' } as const
+
 const CHAT_SKILLS = [
   { id: 'roadmap', command: '/roadmap', name: '路线规划', description: '导入已有方案或与教练协作规划' },
   { id: 'review', command: '/review', name: '复习规划', description: '根据到期记录规划复习' },
   { id: 'plan', command: '/plan', name: '每日计划', description: '根据时间预算安排下一步' },
-  { id: 'mindmap', command: '/mindmap', name: '思维导图', description: '将主题拆解为可渲染的层级思维导图' },
   { id: 'diagram', command: '/diagram', name: '原理图解', description: '绘制流程图、架构图或图文卡片' },
   { id: 'deepread', command: '/deepread', name: '原文精读', description: '拆解原文论点、假设、术语与逻辑链' },
   { id: 'feynman', command: '/feynman', name: '费曼检验', description: '用白话复述原理并揪出模糊跳步' },
@@ -93,6 +94,7 @@ export interface ComposerSubmit {
   reasoningEffort?: ReasoningEffort
   webSearch: boolean
   skillId?: string
+  action?: 'mindmap'
 }
 
 export interface ComposerQueueItem {
@@ -198,7 +200,12 @@ export const Composer = forwardRef<
   const [activeIndex, setActiveIndex] = useState(0)
   const id = useId()
   const skillCatalog = useQuery({ queryKey: ['chat-skills', 'user-catalog', userId], queryFn: getChatSkills, staleTime: 15_000 })
-  const availableSkills = skillCatalog.data?.items.filter(skill => skill.enabled) ?? CHAT_SKILLS
+  const catalog = skillCatalog.data?.items
+  const skills = catalog?.filter(skill => skill.enabled) ?? CHAT_SKILLS
+  // The local shortcut is an action, not an extra skill permission. An existing
+  // user-defined /mindmap (including a disabled one) owns its command name.
+  const hasMindmapCommand = catalog?.some(skill => skill.command === MINDMAP_ACTION.command)
+  const availableSkills = hasMindmapCommand ? skills : [...skills, MINDMAP_ACTION]
   const slash = /^\/([a-z]*)$/i.exec(text.trim())
   const slashQuery = slash ? slash[1].toLowerCase() : ''
   const allMatches = slash ? availableSkills.filter(skill => skill.command.startsWith('/' + slashQuery)) : []
@@ -209,11 +216,11 @@ export const Composer = forwardRef<
     ? allMatches.filter(skill => !HIDDEN_METHOD_SKILL_IDS.has(skill.id))
     : allMatches
   useEffect(() => {
-    if (skillCatalog.data && activeSkillId &&
-      !skillCatalog.data.items.some(skill => skill.id === activeSkillId && skill.enabled)) {
+    if (activeSkillId === MINDMAP_ACTION.id && !hasMindmapCommand) return
+    if (catalog && activeSkillId && !catalog.some(skill => skill.id === activeSkillId && skill.enabled)) {
       setActiveSkillId(null)
     }
-  }, [skillCatalog.data, activeSkillId])
+  }, [catalog, activeSkillId, hasMindmapCommand])
   const [images, setImages] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
   const pickerOpen = (matches.length > 0 || hiddenMethodCount > 0) && !pickerClosed
@@ -414,12 +421,16 @@ export const Composer = forwardRef<
     const explicit = availableSkills.find(skill => value === skill.command || value.startsWith(skill.command + ' '))
     const skillId = explicit?.id || activeSkillId
     const cleaned = explicit ? value.slice(explicit.command.length).trim() : value
-    const outgoing = cleaned || (skillId ? (skillId === 'roadmap' ? '我想规划一条学习路线，请先了解我的目标和基础。' : '请帮我开始规划。') : '')
+    const outgoing = cleaned || (
+      skillId === MINDMAP_ACTION.id ? tr('请画一张思维导图。')
+        : skillId === 'quiz' ? tr('请根据当前学习内容出题考考我。')
+          : skillId === 'roadmap' ? '我想规划一条学习路线，请先了解我的目标和基础。' : skillId ? '请帮我开始规划。' : '')
     return {
       explicit,
       sentText: text,
       sentImages: images,
-      payload: { text: outgoing, images, providerName, model: modelName, reasoningEffort, webSearch, skillId: skillId ?? undefined } as ComposerSubmit,
+      payload: { text: outgoing, images, providerName, model: modelName, reasoningEffort, webSearch,
+        ...(skillId === MINDMAP_ACTION.id ? { action: 'mindmap' } : { skillId: skillId ?? undefined }) } satisfies ComposerSubmit,
     }
   }
 

@@ -9,6 +9,8 @@ import { CardsPage } from './CardsPage'
 import { TooltipProvider } from '../../ui'
 import { db, openStudyDatabase, closeStudyDatabase, type LocalAnkiCard } from '../../db/studyDb'
 import { syncEngine } from '../../sync/SyncEngine'
+import * as ankiApi from '../../services/ankiApi'
+import * as sideThreadsApi from '../../services/sideThreadsApi'
 import { createLocalAnkiCard, queueAnkiReview } from '../../services/offlineAnki'
 import { localStudyCard, offlineSessionQueue } from './cardModel'
 
@@ -41,9 +43,9 @@ async function click(text: string) {
   await settle()
 }
 function fill(id: string, value: string) {
-  const element = document.getElementById(id) as HTMLTextAreaElement
+  const element = document.getElementById(id)!
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(element, value)
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')!.set!.call(element, value)
     element.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
@@ -130,9 +132,38 @@ it.each(['', '1e0', '1&card_id=2', '2', '3', '4', '5', '6', '7', '999'])('does n
   expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/today')
 })
 
+it('opens AI generation from the deck, syncs the partial batch and lets the learner fill the gap', async () => {
+  vi.mocked(syncEngine.getSnapshot).mockReturnValue({ status: 'idle', online: true, failedCount: 0, conflictCount: 0 })
+  vi.spyOn(sideThreadsApi, 'listSideThreads').mockResolvedValue([])
+  const first = due(1, { source: 'ai' })
+  const second = due(2, { source: 'ai' })
+  const generate = vi.spyOn(ankiApi, 'aiGenerateAnkiCards')
+    .mockResolvedValueOnce({ status: 'partial', requested: 2, created: 1, remaining: 1, cards: [{ ...first, id: 1 }] })
+    .mockResolvedValueOnce({ status: 'complete', requested: 1, created: 1, remaining: 0, cards: [{ ...second, id: 2 }] })
+  await render()
+  vi.mocked(syncEngine.syncAll)
+    .mockImplementationOnce(async () => { await db.ankiCards.add(first) })
+    .mockImplementationOnce(async () => { await db.ankiCards.add(second) })
+
+  await click('用 AI 出卡')
+  fill('gen-topic', '力学')
+  fill('gen-count', '2')
+  await click('生成')
+  expect(host.textContent).toContain(first.front)
+  expect(host.textContent).not.toContain(second.front)
+  await click('补齐剩余 1 张')
+  expect(generate.mock.calls[1][0]).toMatchObject({ topic: '力学', count: 1, avoid_fronts: [first.front] })
+  await click('完成')
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(host.textContent).toContain(first.front)
+  expect(host.textContent).toContain(second.front)
+  expect(await db.opQueue.count()).toBe(0)
+})
+
 it('creates and reviews offline through the routed page, then excludes the pending review after reopening', async () => {
   await render()
   expect(host.textContent).toContain('离线模式')
+  expect([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '用 AI 出卡')?.disabled).toBe(true)
   await click('写一张卡')
   fill('card-front', '离线问题')
   fill('card-back', '离线答案')

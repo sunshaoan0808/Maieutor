@@ -277,9 +277,16 @@ export async function importRoadmapCanvas(
   })
 }
 
+export type RoadmapNodeSuggestion = {
+  draft_id: number; revision: number; node_key: string; reason: string; applied: false
+} & (
+  | { status: 'suggested'; suggested: Pick<RoadmapNode, 'title' | 'why' | 'assessment_criteria'> }
+  | { status: 'not_generated' | 'unchanged'; suggested: null }
+)
+
 export async function suggestRoadmapNodeEdit(
   draftId: number, revision: number, nodeKey: string, instruction: string,
-): Promise<{ draft_id: number; revision: number; node_key: string; suggested: { title: string; why: string; assessment_criteria: string }; reason: string; applied: false }> {
+): Promise<RoadmapNodeSuggestion> {
   return apiFetch('/api/learning-roadmaps/drafts/' + draftId + '/suggest-node', {
     method: 'POST', body: JSON.stringify({ expected_revision: revision, node_key: nodeKey, instruction }),
   })

@@ -1338,6 +1338,33 @@
   padding: 0.4375rem 0;
 }
 .chapterDots { justify-self: start; }
+.aiSummarySection {
+  margin: 0.75rem 1rem 1rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-card);
+  background: color-mix(in srgb, var(--mx-surface) 70%, transparent);
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  line-height: 1.5;
+}
+.aiSummarySection h2 {
+  margin: 0 0 0.5rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 620;
+}
+.aiSummarySection details + details { margin-top: 0.4rem; }
+.aiSummarySection summary {
+  width: fit-content;
+  color: var(--mx-text-2);
+  cursor: pointer;
+}
+.aiSummarySection ul {
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
+}
+.aiSummarySection p { margin: 0.35rem 0 0; }
 .chapterFresh {
   margin-left: 0.375rem;
   padding: 0 0.3125rem;

@@ -82,9 +82,13 @@ vi.mock('./CoachDependencyNotice', () => ({ CoachDependencyNotice: () => null })
 vi.mock('./ProjectDialog', () => ({ ProjectDialog: () => null }))
 vi.mock('./WriteDraftDialog', () => ({ WriteDraftDialog: () => null }))
 vi.mock('./SourceReaderPanel', () => ({
-  SourceReaderPanel: ({ onClose }: { onClose: () => void }) => (
+  SourceReaderPanel: ({ onClose, onQuickSkill }: {
+    onClose: () => void
+    onQuickSkill: (id: string, material: { id: number; title: string }) => void
+  }) => (
     <aside data-mock-reader="true">
       <button type="button" onClick={onClose}>关闭原文</button>
+      <button type="button" data-mindmap onClick={() => onQuickSkill('mindmap', { id: 3, title: '向量.md' })}>思维导图</button>
     </aside>
   ),
 }))
@@ -254,6 +258,14 @@ it('presents the extracted exercise next to its source without sending a message
   expect(host.querySelector('[data-mock-reader="true"]')).not.toBeNull()
   expect(host.textContent).toContain('为什么需要重排？')
   expect(mocks.sendDraft).not.toHaveBeenCalled()
+})
+
+it('binds the reader mindmap to its material and action instead of the retired skill', async () => {
+  await renderPage('/?material_id=3&reader=1')
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-mindmap]')!.click())
+  expect(mocks.sendDraft).toHaveBeenCalledExactlyOnceWith('为《向量》整理核心知识思维导图',
+    expect.objectContaining({ materialIds: [3], action: 'mindmap' }))
+  expect(mocks.sendDraft).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ skillId: expect.anything() }))
 })
 
 it('clears stale localStorage chat_activeProjectId on ?ask= without explicit project_id and prefills composer', async () => {

@@ -5,6 +5,7 @@ from typing import Any
 from app.ai.protocols import CHAT_COMPLETIONS
 from app.ai.model_profile import ModelProfile, compute_budget
 from app.ai.request_params import request_parameters
+from app.ai.tool_compat import Endpoint
 from .base import AssistantTurn, NormalizedEvent, ToolCallAssembler, same_wire, tool_choice_value
 from .messages import multimodal_messages
 from app.utils.async_cleanup import close_stream
@@ -16,9 +17,10 @@ class ChatCompletionsCodec:
     def build_request(self, *, model: str, messages: list[dict], tools: list[dict],
                       profile: ModelProfile, tool_choice: str = 'auto',
                       input_tokens: int = 0, tool_tokens: int = 0,
-                      temperature: float | None = 0.7, base_url: str = '',
+                      temperature: float | None = 0.7, base_url: Endpoint = '',
                       reasoning_effort: str | None = None) -> dict:
         choice = tool_choice_value(tool_choice)
+        base_url = getattr(self, 'capability_scope', None) or base_url
         budget = compute_budget(profile, input_tokens=input_tokens, tool_tokens=tool_tokens)
         if budget.output_limit <= 0:
             raise ValueError('No output tokens fit in the model context')

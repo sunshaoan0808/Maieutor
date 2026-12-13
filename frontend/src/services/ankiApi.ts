@@ -90,21 +90,28 @@ export async function reviewAnkiCard(cardId: number, quality: number, dueAt?: st
   return submitReviewAttempt<AnkiCardItem>(`/api/anki/cards/${cardId}/review`, { quality, expected_due_at: dueAt ?? undefined })
 }
 
+export interface AnkiGenerationResult {
+  status: 'complete' | 'partial' | 'empty'
+  requested: number
+  created: number
+  remaining: number
+  cards: AnkiCardItem[]
+}
+
 export async function aiGenerateAnkiCards(data: {
   topic: string
   source_text?: string
   count?: number
   tags?: string
-}): Promise<{ created: number; cards: AnkiCardItem[] } | null> {
-  try {
-    return await apiFetch<{ created: number; cards: AnkiCardItem[] }>('/api/anki/cards/ai-generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    })
-  } catch {
-    return null
-  }
+  avoid_fronts?: string[]
+}, idempotencyKey: string): Promise<AnkiGenerationResult> {
+  return apiFetch<AnkiGenerationResult>('/api/anki/cards/ai-generate', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify(data),
+    quiet: true,
+    timeoutMs: 120_000,
+  })
 }
 
 export async function getAnkiQueue(newLimit = 20, reviewLimit = 100): Promise<AnkiQueueResponse | null> {

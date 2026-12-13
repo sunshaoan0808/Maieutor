@@ -1,28 +1,28 @@
 """概念图谱服务（决策 D2）：抽取、去重、挂接与邻域查询。
 
 降级纪律：图谱构建失败不得阻塞资料上传/分析主流程（调用方需捕获异常）。
-成本纪律：资料分析已产出的 key_points 直接入图（零额外 LLM 调用）；
+成本纪律：资料分析已产出的 key_points 仅按原文匹配为待审候选（零额外 LLM 调用）；
 带关系的深抽取走独立接口，每章一次 LLM 调用。
 """
 from __future__ import annotations
 
-import json
-import logging
 import re
+from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.structured import ensure_complete_response, parse_structured_json
 from app.config import settings
 from app.models.concept import Concept, ConceptAlias, ConceptEdge, ConceptLink, ConceptSourceEvidence
 from app.models.learner_model import UserConceptState
 from app.models.material import Chapter, Material
 from app.models.question import WrongQuestion
+from app.services.chapter_source import chapter_source_text
 from app.services.learner_model_service import ensure_concept_state
 from app.utils.prompt_safety import wrap_untrusted_context
-
-logger = logging.getLogger(__name__)
 
 EDGE_TYPES = {"prerequisite_of", "part_of", "related_to", "example_of", "contradicts", "analogous_to"}
 # Undirected relations: A–B and B–A are the same edge.
@@ -80,7 +80,7 @@ async def upsert_concept(
             )
         )
     if existing:
-        if description and not existing.description:
+        if description and not existing.description and (review_status == "confirmed" or existing.review_status == "pending"):
             existing.description = description[:500]
             await db.flush()
             if settings.KNOWLEDGE_V2_ENABLED:
@@ -264,61 +264,76 @@ async def link_concept(
     return True
 
 
+async def _grounded_candidate(
+    db: AsyncSession, user_id: int, chapter: Chapter, text: str, name: object,
+    *, source: str, version: int, description: str | None = None,
+) -> Concept | None:
+    # A literal occurrence supports a mention, not the model's interpretation.
+    # ConceptLink has no review state: never link an ungrounded suggestion, even
+    # if the same name already exists as a confirmed concept elsewhere.
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    if not 2 <= len(name) <= MAX_NAME_LENGTH:
+        return None
+    pos = text.find(name)
+    if pos < 0:
+        return None
+    concept = await upsert_concept(
+        db, user_id, name, source=source, review_status="pending", description=description,
+    )
+    if concept is None or concept.review_status == "rejected":
+        return None
+    await link_concept(db, user_id, concept.id, "chapter", chapter.id, link_type="covers")
+    await record_concept_source_evidence(
+        db, user_id, concept.id, source_type="material", source_id=chapter.material_id,
+        source_version=version, excerpt=text[max(0, pos - 100):pos + len(name) + 100],
+        review_status="pending",
+    )
+    return concept
+
+
 async def ingest_structure_concepts(
     db: AsyncSession,
     user_id: int,
     material_id: int,
     structure_chapters: list[dict[str, Any]],
 ) -> int:
-    """把资料分析产出的章节 key_points 直接入图（零额外 LLM 成本）。
-
-    按章节标题匹配已入库的 Chapter 行，key_points 逐个 upsert 为概念并建立
-    chapter COVERS concept 挂接。返回新建/挂接的概念数。
-    """
+    """Only literal mentions in an unambiguous owned chapter can become candidates."""
     if settings.KNOWLEDGE_V2_ENABLED:
         # Stage 2 requires grounded Claim candidates. Generated key_points are
         # not copied into the canonical graph unless their quotes can be found
         # in a versioned Unit by the extraction pipeline.
         return 0
+    from app.services.concept_graph_service import _source_version
+
     owned_material = await db.scalar(
-        select(Material.id).where(Material.id == material_id, Material.user_id == user_id)
+        select(Material).where(Material.id == material_id, Material.user_id == user_id)
     )
     if owned_material is None:
         return 0
-    chapter_result = await db.execute(select(Chapter).where(Chapter.material_id == material_id))
-    chapters_by_title = {str(c.title or "").strip(): c for c in chapter_result.scalars().all()}
-    ingested = 0
+    chapters = (await db.scalars(select(Chapter).where(Chapter.material_id == material_id))).all()
+    counts = Counter(c.title.strip() for c in chapters)
+    chapters_by_title = {c.title.strip(): c for c in chapters if counts[c.title.strip()] == 1}
+    version = await _source_version(db, user_id, material_id)
+    ingested = set()
     for item in structure_chapters or []:
         if not isinstance(item, dict):
             continue
         chapter = chapters_by_title.get(str(item.get("title") or "").strip())
         key_points = item.get("key_points") or []
-        if not isinstance(key_points, list):
+        if (chapter is None or not isinstance(key_points, list)
+                or item.get("chapter_id", chapter.id) != chapter.id
+                or item.get("source_content_hash", owned_material.content_hash) != owned_material.content_hash):
             continue
+        text = await chapter_source_text(db, owned_material, chapter)
         for point in key_points[:MAX_CONCEPTS_PER_CHAPTER]:
-            concept = await upsert_concept(db, user_id, str(point), source="structure")
-            if not concept:
-                continue
-            if chapter is not None:
-                await link_concept(db, user_id, concept.id, "chapter", int(chapter.id), link_type="covers")
-                await record_concept_source_evidence(
-                    db,
-                    user_id,
-                    int(concept.id),
-                    source_type="material",
-                    source_id=int(material_id),
-                    excerpt=f"{chapter.title}：{str(point)[:180]}",
-                    review_status="confirmed",
-                )
-            ingested += 1
-    if ingested > 0:
-        try:
-            from app.services.mindmap_graph_service import enrich_material_concept_edges
-
-            await enrich_material_concept_edges(db, user_id=user_id, material_id=int(material_id))
-        except Exception as exc:
-            logger.warning("章节概念自动连边跳过 (material_id=%s): %s", material_id, exc)
-    return ingested
+            concept = await _grounded_candidate(
+                db, user_id, chapter, text, point, source="structure", version=version,
+            )
+            if concept:
+                ingested.add((chapter.id, concept.id))
+    return len(ingested)
 
 
 def build_chapter_extraction_prompt(chapter_title: str, chapter_content: str) -> str:
@@ -326,7 +341,7 @@ def build_chapter_extraction_prompt(chapter_title: str, chapter_content: str) ->
     return (
         "你是学习概念抽取器。请从章节内容中提取知识点及其关系。"
         "只输出 JSON 对象，不要解释：\n"
-        '{"concepts":[{"name":"概念名","description":"一句话简述"}],'
+        '{"concepts":[{"name":"在正文中逐字出现的概念名","description":"一句话简述"}],'
         '"edges":[{"from":"概念A","to":"概念B",'
         '"type":"prerequisite_of|part_of|related_to|example_of|contradicts"}]}\n'
         f"要求：concepts 最多 {MAX_CONCEPTS_PER_CHAPTER} 个；"
@@ -341,13 +356,9 @@ def build_chapter_extraction_prompt(chapter_title: str, chapter_content: str) ->
 
 def parse_extraction_response(raw: str) -> dict[str, Any]:
     """解析抽取输出；解析失败返回空结构（不抛异常）。"""
-    text = str(raw or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
     try:
-        obj = json.loads(text)
-    except (json.JSONDecodeError, TypeError):
+        obj = parse_structured_json(raw)
+    except (ValueError, TypeError):
         return {"concepts": [], "edges": []}
     if not isinstance(obj, dict):
         return {"concepts": [], "edges": []}
@@ -356,44 +367,55 @@ def parse_extraction_response(raw: str) -> dict[str, Any]:
     return {"concepts": concepts, "edges": edges}
 
 
-async def extract_chapter_concepts_llm(
-    db: AsyncSession,
-    user_id: int,
-    chapter: Chapter,
-    provider: Any,
-) -> dict[str, int]:
-    """对单个章节做一次 LLM 概念+关系抽取并入图。"""
-    prompt = build_chapter_extraction_prompt(str(chapter.title or ""), str(chapter.content or ""))
+@dataclass(frozen=True)
+class ChapterExtractionSource:
+    chapter_id: int
+    title: str
+    material_id: int
+    content_hash: str | None
+    text: str
+
+
+async def chapter_extraction_source(db, material, chapter) -> ChapterExtractionSource:
+    text = await chapter_source_text(db, material, chapter)
+    return ChapterExtractionSource(chapter.id, chapter.title, material.id, material.content_hash, text[:5000])
+
+
+async def request_chapter_candidates(source: ChapterExtractionSource, provider: Any) -> dict:
+    if not source.text.strip():
+        return {"concepts": [], "edges": []}
+    prompt = build_chapter_extraction_prompt(source.title, source.text)
     raw = await provider.chat(
         messages=[{"role": "user", "content": prompt}],
         system_prompt="你是概念抽取器，只输出 JSON。",
         temperature=0.1,
     )
-    parsed = parse_extraction_response(raw)
+    ensure_complete_response(provider)
+    return parse_extraction_response(raw)
+
+
+async def save_chapter_candidates(db, user_id, source: ChapterExtractionSource, parsed: dict) -> dict[str, int]:
+    from app.services.concept_graph_service import _source_version
+
+    row = (await db.execute(select(Material, Chapter).join(Chapter, Chapter.material_id == Material.id).where(
+        Material.user_id == user_id, Material.id == source.material_id, Chapter.id == source.chapter_id,
+    ).with_for_update().execution_options(populate_existing=True))).first()
+    if not row or await chapter_extraction_source(db, *row) != source:
+        raise ValueError("章节内容已变更，请重新抽取")
+    _, chapter = row
+    version = await _source_version(db, user_id, source.material_id)
 
     name_to_id: dict[str, int] = {}
-    created_concepts = 0
     for item in parsed["concepts"][:MAX_CONCEPTS_PER_CHAPTER]:
         if not isinstance(item, dict):
             continue
-        concept = await upsert_concept(
-            db, user_id, str(item.get("name") or ""),
-            description=str(item.get("description") or "") or None,
+        concept = await _grounded_candidate(
+            db, user_id, chapter, source.text, item.get("name"), source="extract", version=version,
+            description=item["description"].strip() if isinstance(item.get("description"), str) else None,
         )
         if not concept:
             continue
-        name_to_id[normalize_concept_name(concept.name)] = concept.id
-        await link_concept(db, user_id, concept.id, "chapter", int(chapter.id), link_type="covers")
-        await record_concept_source_evidence(
-            db,
-            user_id,
-            int(concept.id),
-            source_type="material",
-            source_id=int(chapter.material_id),
-            excerpt=(str(chapter.content or chapter.title or "")[:280]),
-            review_status="confirmed",
-        )
-        created_concepts += 1
+        name_to_id[normalize_concept_name(item["name"])] = concept.id
 
     created_edges = 0
     for edge in parsed["edges"][: MAX_CONCEPTS_PER_CHAPTER * 2]:
@@ -404,10 +426,24 @@ async def extract_chapter_concepts_llm(
         edge_type = str(edge.get("type") or "").strip()
         if not from_id or not to_id or edge_type not in EDGE_TYPES:
             continue
-        if await add_edge(db, user_id, from_id, to_id, edge_type):
+        if await add_edge(db, user_id, from_id, to_id, edge_type, review_status="pending"):
             created_edges += 1
 
-    return {"concepts": created_concepts, "edges": created_edges}
+    return {"concepts": len(set(name_to_id.values())), "edges": created_edges}
+
+
+async def extract_chapter_concepts_llm(
+    db: AsyncSession, user_id: int, chapter: Chapter, provider: Any,
+) -> dict[str, int]:
+    """Single-chapter entry; bulk callers snapshot all chapters before model I/O."""
+    row = (await db.execute(select(Material, Chapter).join(Chapter, Chapter.material_id == Material.id).where(
+        Material.user_id == user_id, Material.id == chapter.material_id, Chapter.id == chapter.id,
+    ))).first()
+    if not row:
+        return {"concepts": 0, "edges": 0}
+    source = await chapter_extraction_source(db, *row)
+    parsed = await request_chapter_candidates(source, provider)
+    return await save_chapter_candidates(db, user_id, source, parsed)
 
 
 async def backfill_wrong_question_concepts(db: AsyncSession, user_id: int) -> dict[str, int]:

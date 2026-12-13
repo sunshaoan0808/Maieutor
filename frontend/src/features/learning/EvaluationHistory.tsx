@@ -1,7 +1,7 @@
 import { parseServerTime } from '../../lib/dates'
 import { FeedbackComparison } from './FeedbackComparison'
 import { Button } from '../../ui'
-import { localeTag, tr, trf } from '../../i18n'
+import { getLocale, localeTag, tr, trf } from '../../i18n'
 import type { OutputEvalResult } from '../../services/learningApi'
 
 export function EvaluationGrounding({ result }: { result: OutputEvalResult }) {
@@ -31,7 +31,9 @@ export function EvaluationHistory({ latest, onRevise }: {
     : ''
   return (
     <details>
-      <summary>{trf('上次评估：{0} 分 · {1}', [latest.score, time])}</summary>
+      <summary>{latest.score == null
+        ? (getLocale() === 'en-US' ? `Last submission: ungraded · ${time}` : `上次提交：未评分 · ${time}`)
+        : trf('上次评估：{0} 分 · {1}', [latest.score, time])}</summary>
       {latest.output_text ? <p style={{ whiteSpace: 'pre-wrap' }}>{latest.output_text}</p> : <p>{tr('这次评估没有保存原回答')}</p>}
       {latest.rubric && <p>{trf('评估标准：{0}', [latest.rubric])}</p>}
       {([
@@ -42,7 +44,7 @@ export function EvaluationHistory({ latest, onRevise }: {
           <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
         </section>
       ))}
-      <EvaluationGrounding result={latest} />
+      {latest.score != null && <EvaluationGrounding result={latest} />}
       <FeedbackComparison value={latest.comparison} />
       {latest.output_text && (
         <Button variant="ghost" onClick={() => onRevise(latest.output_text!, latest.rubric)}>

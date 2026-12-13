@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 from datetime import datetime, timedelta
@@ -13,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.factory import AIProviderFactory
+from app.ai.structured import parse_structured_json, structured_text_call
 from app.models.ai_model_preference import AIToolRouterSetting
 from app.models.anki import AnkiCard
 from app.models.side_thread import ChatSideThread
@@ -228,7 +228,7 @@ DISTILL_SYSTEM_PROMPT = """你是精通 Anki 最小信息原则的学习记忆�
   "confusion_point": "学习者原本卡在哪个具体机制/因果/误区（<=60字）",
   "resolution_summary": "一句话核心结论，供主线教练快速了解用户已补齐什么（<=90字）",
   "review_prompt": "Anki 正面提问（<=60字）：严格自包含、严禁使用「这个/它/上面说的/原文里/这两者」等指代词，必须点明具体概念或场景，直击本次追问暴露出的核心痛点",
-  "review_answer": "Anki 背面答案（<=220字）：必须同时给出核心结论与原因，严格按两行极简输出：\n结论：<1句话直接点明答案或做法>\n为什么：<1-2句话讲清底层原理、为什么这么做，或不这么做的后果>",
+  "review_answer": "Anki 背面答案（<=220字）：必须同时给出核心结论与原因，严格按两行极简输出：\\n结论：<1句话直接点明答案或做法>\\n为什么：<1-2句话讲清底层原理、为什么这么做，或不这么做的后果>",
   "still_unclear": false
 }
 核心要求：
@@ -437,24 +437,6 @@ async def stream_side_reply(
         await close_provider_safely(provider)
 
 
-def _parse_json_object(raw: str) -> dict[str, Any] | None:
-    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
-    try:
-        data = json.loads(cleaned)
-        return data if isinstance(data, dict) else None
-    except Exception:
-        match = re.search(r"\{[\s\S]*\}", cleaned)
-        if not match:
-            return None
-        try:
-            data = json.loads(match.group(0))
-            return data if isinstance(data, dict) else None
-        except Exception:
-            return None
-
-
 def _short_term(term: str, limit: int = 24) -> str:
     clean = re.sub(r"\s+", " ", (term or "")).strip()
     if not clean:
@@ -516,16 +498,24 @@ async def distill_side_thread(
             prompt_payload += f"临时小窗对话：\n{transcript}"
             try:
                 raw = await asyncio.wait_for(
-                    provider.chat(
+                    structured_text_call(
+                        provider,
                         messages=[{"role": "user", "content": prompt_payload}],
                         system_prompt=DISTILL_SYSTEM_PROMPT,
                         temperature=0.2,
                     ),
                     timeout=DISTILL_TIMEOUT,
                 )
-                parsed = _parse_json_object(str(raw or ""))
-                if parsed:
-                    model_used = label or "fast_model"
+                candidate = parse_structured_json(raw)
+                if isinstance(candidate, dict):
+                    fields = ("confusion_point", "resolution_summary", "review_prompt", "review_answer")
+                    parsed = {
+                        key: candidate[key] for key in fields
+                        if isinstance(candidate.get(key), str) and candidate[key].strip()
+                    }
+                    if parsed:
+                        parsed["still_unclear"] = candidate.get("still_unclear") is True
+                        model_used = label or "fast_model"
             except Exception as exc:
                 log.info("Side-thread fast distillation fell back to rules: %s", type(exc).__name__)
             finally:

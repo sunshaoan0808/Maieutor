@@ -6,6 +6,7 @@ import json
 import hashlib
 import logging
 import re
+from types import SimpleNamespace
 from typing import Any, Sequence
 import weakref
 
@@ -13,6 +14,8 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.material import Chapter, ChapterLearningState, ChapterPrepJob, Material
+from app.models.progress import MaterialProfile
+from app.services.chapter_source import is_legacy_summary, looks_like_summary, profile_chapters, source_slice
 from app.utils.dialect import conflict_insert
 from app.utils.utc import utc_now_db
 
@@ -63,6 +66,7 @@ def chapter_prefetch_order(material: Material, chapters: list[Chapter], current_
         index = next(i for i, ch in enumerate(siblings) if ch.id == current_id)
         successors = siblings[index + 1:]
     return [ch for ch in successors if ch.id not in skip
+            and not (ch.content or "").startswith("[P.")
             and not (ch.content_status == "ready" and (ch.content or "").strip())
             and not (ch.content_status == "scanned" and not (ch.content or "").strip())][:3]
 
@@ -134,6 +138,8 @@ async def schedule_chapter_prefetch(
     for sequence, ch in enumerate(chapters):
         cid = int(ch.id)
         priority = priorities.get(cid, 50)
+        if (ch.content or "").startswith("[P."):
+            continue  # OCR owns page retries; a native worker cannot complete a missing scan.
         if cid != int(chapter_id):
             if not automatic or (ch.parent_id is not None and priority == 50):
                 continue  # Parents cover all their child pages in the idle pass.
@@ -554,6 +560,7 @@ async def resolve_first_lesson_entry(
 
     material = (await db.execute(select(
         Material.id, Material.title, Material.outline_status, Material.content_status, Material.dynamic_roadmap_json,
+        Material.file_type, Material.user_id, Material.page_count,
     ).where(
         Material.id == int(material_id),
         Material.user_id == int(user_id),
@@ -568,6 +575,39 @@ async def resolve_first_lesson_entry(
     ).where(
         Chapter.material_id == int(material_id),
     ).order_by(Chapter.order_index, Chapter.id))).all()
+
+    # Check legacy notes against their old serializer and OCR against the cache.
+    suspected = {ch.id for ch in chapters if looks_like_summary(ch.content)}
+    is_pdf = (material.file_type or "").lower().lstrip(".") == "pdf"
+    ocr = {ch.id for ch in chapters if is_pdf and (ch.content or "").startswith("[P.")}
+    clean = {}
+    if suspected:
+        parent = await db.get(Material, material_id)
+        rows = (await db.scalars(select(Chapter).where(
+            Chapter.material_id == material_id, Chapter.id.in_(suspected),
+        ))).all()
+        raw = await db.scalar(select(MaterialProfile.structure_json).where(MaterialProfile.material_id == material_id))
+        summaries = profile_chapters(raw, parent)
+        clean = {ch.id: source_slice(parent, ch)[:1600] for ch in rows
+                 if is_legacy_summary(ch, parent, summaries.get(ch.title, {}))}
+    ocr_statuses = {}
+    if ocr:
+        from app.services.pdf_ocr_service import filtered_ocr_bodies, ocr_projection_status
+        bodies = dict((await db.execute(select(Chapter.id, Chapter.content).where(
+            Chapter.material_id == material_id, Chapter.id.in_(ocr),
+        ))).all())
+        clean_ocr = await filtered_ocr_bodies(db, material, bodies)
+        clean.update(clean_ocr)
+        page_ranges = {ch.id: (ch.page_start, ch.page_end) for ch in chapters if ch.id in ocr}
+        ocr_statuses = {
+            cid: ocr_projection_status(body, page_start=page_ranges[cid][0] or 1,
+                                      page_end=page_ranges[cid][1] or page_ranges[cid][0])
+            for cid, body in clean_ocr.items()
+        }
+    if clean:
+        chapters = [SimpleNamespace(**{**ch._mapping, "content": clean[ch.id][:1600],
+                                       "content_status": ocr_statuses.get(ch.id, ch.content_status)})
+                    if ch.id in clean else ch for ch in chapters]
 
     existing_chapter_id: int | None = None
     chapter_ids = [int(ch.id) for ch in chapters]
@@ -596,18 +636,28 @@ async def resolve_first_lesson_entry(
 
     outline_status = str(material.outline_status or "").strip().casefold()
     content_status = str(material.content_status or "").strip().casefold()
-    if outline_status == "scanned":
+    if content_status == "partial" or any(status == "partial" for status in ocr_statuses.values()):
+        parse_status = "partial"
+    elif outline_status == "scanned":
         parse_status = "scanned"
     elif content_status == "failed" or outline_status == "failed":
         parse_status = "failed"
-    elif content_status == "partial":
-        parse_status = "partial"
     else:
         parse_status = "ready"
 
     if not chapters and parse_status not in ("scanned", "failed"):
         prefix = await db.scalar(select(func.substr(Material.content, 1, 16_000)).where(
             Material.id == material_id, Material.user_id == user_id))
+        if is_pdf and (prefix or "").startswith("[P."):
+            from app.services.pdf_ocr_service import filtered_ocr_bodies, ocr_projection_status
+            parent = await db.get(Material, material_id)
+            clean_material = await filtered_ocr_bodies(
+                db, parent, {int(parent.id): parent.content or ""},
+            )
+            body = clean_material.get(int(parent.id), parent.content or "")
+            if ocr_projection_status(body, page_end=parent.page_count) != "extracted":
+                parse_status = "partial" if body else "scanned"
+            prefix = body[:16_000]
         entry = _unchaptered_lesson(prefix or "", material.id, material.title, parse_status)
         if entry:
             return entry

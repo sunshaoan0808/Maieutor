@@ -12,23 +12,39 @@ Provides:
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Optional
+from typing import Any
 
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
+from app.ai.structured import ensure_complete_response, parse_structured_json
+from app.config import settings
 from app.i18n import language_instruction, t, user_locale
 from app.models.concept import Concept, ConceptEdge, ConceptLink
+from app.models.goal import Goal
 from app.models.material import Chapter, ChapterLearningState, Material
+from app.models.outcome import GoalOutcomePolicy
 from app.models.question import Question, ReviewSchedule, WrongQuestion
+from app.services.learning_closure import is_spoiler_leak
+from app.services.outcome_question_service import OBJECTIVE_QUESTION_TYPES, _OBJECTIVE_MODES, outcome_question_revision
+from app.services.outcome_service import normalized_objective_answer
 from app.services.review_scheduler import ScheduleResult, apply_review
+from app.services.transfer_verification_service import record_transfer_exposure
 from app.utils.error_safety import safe_exception_summary
 from app.utils.prompt_safety import wrap_untrusted_context
+from app.utils.sync import _canonical_json
+from app.utils.utc import to_utc_iso
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +69,7 @@ def apply_recall_rating(
     task: ReviewSchedule, now: datetime, *, quality: int, user_answer: str | None,
     used_hint: bool | None, answer_revealed_before_attempt: bool | None,
 ) -> RecallResult:
-    """Neither recall endpoint binds the submission to a server-graded question.
+    """A self-rating is not a server-graded answer.
 
     Never compare a generated variant to the original question's answer key.
     Unverified practice cannot promote *or erase* a prior mastery decision.
@@ -365,18 +381,198 @@ def _fallback_variant_question(
 
 
 def _extract_json_obj(raw: str) -> dict[str, Any]:
-    text = (raw or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\s*```$", "", text)
-    start = text.find("{")
-    end = text.rfind("}")
-    if start >= 0 and end > start:
-        text = text[start : end + 1]
-    parsed = json.loads(text)
+    parsed = parse_structured_json(raw)
     if not isinstance(parsed, dict):
         raise ValueError("expected JSON object")
     return parsed
+
+
+def _review_cipher() -> Fernet:
+    # A short key must not be guessable from the public prompt or a plain digest.
+    key = hmac.digest(settings.SECRET_KEY.encode(), b"chapter-review-v1", "sha256")
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def _review_scope(task: ReviewSchedule, chapter: Chapter, material: Material) -> dict:
+    return {
+        "user": task.user_id, "task": task.id, "chapter": chapter.id, "material": material.id,
+        "due": to_utc_iso(task.scheduled_date) if task.scheduled_date else None,
+        "last_review": to_utc_iso(task.last_review_at) if task.last_review_at else None,
+        "revision": hashlib.sha256(_canonical_json([
+            chapter.title, chapter.content, material.content_hash, material.file_hash,
+        ]).encode()).hexdigest(),
+    }
+
+
+def _text(value: Any, limit: int) -> str:
+    return value.strip() if isinstance(value, str) and 0 < len(value) <= limit and '\x00' not in value else ''
+
+
+def _choice(options: Any, answer: str, *, max_options: int = 12) -> tuple[list[str], str] | None:
+    """Resolve a bank label once; submissions must match a full displayed option."""
+    if not isinstance(options, list) or not 2 <= len(options) <= max_options or not answer:
+        return None
+    choices = [_text(option, 500) for option in options]
+    labels, values, matches = set(), set(), []
+    expected = normalized_objective_answer(answer)
+    for i, option in enumerate(choices):
+        label = re.match(r"^([A-Za-z])[.、:：)）．]\s*(.*)$", option)
+        key = label[1].upper() if label else chr(65 + i)
+        text = normalized_objective_answer(label[2] if label else option)
+        if not text or key in labels or text in values:
+            return None
+        labels.add(key)
+        values.add(text)
+        if expected in (key.casefold(), text, normalized_objective_answer(option)):
+            matches.append(option)
+    if len(matches) != 1:
+        return None
+    return choices, matches[0]
+
+
+async def _chapter_bank(db, uid, chapter, material, reserved, *, ids: list[int] | None = None) -> list[dict]:
+    # Match the trust boundary of outcome_questions: a configured objective
+    # source, not any Question row (e.g. the coach's own suggested answer).
+    policy = select(GoalOutcomePolicy.id).join(Goal, Goal.id == GoalOutcomePolicy.goal_id).where(
+        Goal.user_id == uid, GoalOutcomePolicy.user_id == uid,
+        GoalOutcomePolicy.source_material_id == material.id, GoalOutcomePolicy.mode.in_(_OBJECTIVE_MODES),
+    )
+    query = select(Question).where(
+        Question.user_id == uid, Question.chapter_id == chapter.id,
+        Question.question_type.in_(OBJECTIVE_QUESTION_TYPES), Question.answer.is_not(None),
+        ~select(WrongQuestion.id).where(WrongQuestion.question_id == Question.id, or_(
+            WrongQuestion.retracted_at.is_not(None), WrongQuestion.source_conversation_id.is_not(None),
+        )).exists(),
+    ).order_by(Question.id)
+    if ids is not None:
+        policy = policy.with_for_update(read=True)
+        query = query.where(Question.id.in_(ids)).with_for_update(read=True).execution_options(populate_existing=True)
+    if not await db.scalar(policy.limit(1)):
+        return []
+    result, seen = [], set()
+    for q in await db.scalars(query.limit(100)):
+        prompt, key = _text(q.content, 4000), _text(q.answer, 1000)
+        if not prompt or not key or prompt.casefold() in seen or reserved.overlaps(q):
+            continue
+        options = None
+        if q.question_type == 'choice':
+            choice = _choice(q.options, key)
+            if not choice:
+                continue
+            options, key = choice
+        elif q.options:
+            continue
+        seen.add(prompt.casefold())
+        result.append({
+            'id': q.id, 'type': q.question_type, 'question': prompt, 'options': options,
+            'reference_answer': key, 'revision': outcome_question_revision(
+                uid, material.id, material.content_hash, material.file_hash, q),
+        })
+        if len(result) == 3:
+            break
+    return result
+
+
+def _practice_questions(raw: Any, protected: list[str]) -> list[dict]:
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 3:
+        raise ValueError('missing practice questions')
+    questions, seen = [], set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        prompt = _text(item.get('question'), 4000)
+        if not prompt or prompt.casefold() in seen:
+            continue
+        options = None
+        if item.get('type') == 'choice':
+            choice = _choice(item.get('options'), _text(item.get('correct_answer'), 1000), max_options=6)
+            if not choice:
+                continue
+            options, reference = choice
+        elif item.get('type') == 'short_answer' and not item.get('options'):
+            reference = _text(item.get('reference_answer'), 2000)
+            if not reference:
+                continue
+        else:
+            continue
+        if is_spoiler_leak('\n'.join([prompt, *(options or []), reference]), protected):
+            continue
+        seen.add(prompt.casefold())
+        # Never copy model-supplied identity, provenance or grading policy.
+        questions.append({'id': len(questions) + 1, 'type': item['type'], 'question': prompt,
+                          'options': options, 'is_variant': True, 'reference_answer': reference})
+    if not questions:
+        raise ValueError('no usable practice questions')
+    return questions
+
+
+def _chapter_content(scope, lineage, summary, questions, source):
+    criterion = 'exact_answer_key_v1' if source == 'question_bank' else 'self_rating'
+    snapshot = {'scope': scope, 'source': source, 'criterion': criterion, 'questions': questions}
+    token = _review_cipher().encrypt(_canonical_json(snapshot).encode()).decode('ascii')
+    public = [{key: q[key] for key in ('id', 'type', 'question', 'options', 'is_variant') if key in q}
+              for q in questions]
+    return {
+        'item_type': 'chapter', 'concept_lineage': lineage,
+        'lineage_step': {'prompt': lineage['lineage_prompt'], 'current_concept': lineage['current']['name']},
+        'source': source, 'criterion': criterion, 'review_token': token,
+        'summary': summary, 'variant_question': public[0], 'questions': public,
+    }
+
+
+async def assess_chapter_review(db: AsyncSession, task: ReviewSchedule, chapter: Chapter, material: Material,
+                                token: str, answers: list[dict], attempt_id: str) -> dict:
+    """Resolve only issued questions, under the same owner lock as scheduling."""
+    from app.services.classroom_interleaving_service import reserved_question_content
+
+    stale = HTTPException(409, '复习题目、题源或排期已变更，请重新打开复习。')
+    try:
+        encoded = token.encode('ascii')
+        if base64.urlsafe_b64encode(base64.urlsafe_b64decode(encoded)) != encoded:
+            raise stale
+        payload = json.loads(_review_cipher().decrypt(encoded, ttl=86400))
+    except (InvalidToken, ValueError):
+        raise stale from None
+    if payload['scope'] != _review_scope(task, chapter, material):
+        raise stale
+    questions = payload['questions']
+    by_id = {a['question_id']: a['answer'] for a in answers}
+    ids = [q['id'] for q in questions]
+    if len(by_id) != len(answers) or set(by_id) != set(ids):
+        raise HTTPException(422, '请按本轮题号完整作答，每题只回答一次。')
+    uid = task.user_id
+    graded = payload['source'] == 'question_bank' and payload['criterion'] == 'exact_answer_key_v1'
+    reserved = await reserved_question_content(db, uid)
+    if graded:
+        live = await _chapter_bank(db, uid, chapter, material, reserved, ids=ids)
+        if live != questions:
+            raise stale
+    elif payload['source'] == 'free_ai' and any(is_spoiler_leak(
+        '\n'.join([q['question'], *(q['options'] or []), q['reference_answer']]), reserved.protected,
+    ) for q in questions):
+        raise stale
+    items = []
+    for q in questions:
+        answer = by_id[q['id']]
+        if q['type'] == 'choice' and answer not in q['options']:
+            raise HTTPException(422, '选择题须提交本题的完整选项。')
+        items.append({**q, 'user_answer': answer,
+                      'correct': answer.strip() == q['reference_answer'] if graded else None})
+    result = {'assessment_source': payload['source'], 'criterion': payload['criterion'], 'items': items,
+              'verification': 'unverified', 'schedule_updated': graded}
+    locale = await user_locale(db, uid)
+    if not graded:
+        return {**result, 'score': None, 'quality': None, 'next_review_date': None, 'expected_due_at': payload['scope']['due'],
+                'feedback': t('没有可核验的答案键。请对照资料自评；本次作答未改变排期。', locale)}
+    for q in questions:
+        await record_transfer_exposure(db, uid, question_id=q['id'], revision=q['revision'],
+            prompt_text=q['question'], solution_exposed=True, source='chapter_review',
+            dedupe_key=f"chapter-review:{attempt_id}:{q['id']}")
+    correct = sum(item['correct'] for item in items)
+    score = round(100 * correct / len(items))
+    quality = next((level for cutoff, level in ((90, 5), (80, 4), (60, 3), (40, 2), (20, 1)) if score >= cutoff), 0)
+    return {**result, 'score': score, 'quality': quality,
+            'feedback': t('按题库答案核对，答对 {correct}/{total} 题。', locale, correct=correct, total=len(items))}
 
 
 async def build_two_step_variant_review(
@@ -482,14 +678,20 @@ async def build_two_step_variant_review(
             "questions": [variant],
         }
 
-    # Chapter review task: enrich with concept_lineage + scenario-transfer variant questions
-    chapter = await db.scalar(
-        select(Chapter)
+    from app.services.classroom_interleaving_service import reserved_question_content
+
+    # Prefer the learner's configured chapter bank, without asking a model to
+    # rephrase its question or rewrite the answer key.
+    row = (await db.execute(
+        select(Chapter, Material).options(load_only(Material.id, Material.content_hash, Material.file_hash))
         .join(Material, Chapter.material_id == Material.id)
         .where(Chapter.id == int(task.item_id), Material.user_id == int(user_id))
-    )
-    if chapter is None:
+    )).first()
+    if row is None or task.user_id != user_id or task.item_type != 'chapter':
         raise LookupError("章节不存在")
+    chapter, material = row
+    title = chapter.title
+    scope = _review_scope(task, chapter, material)
 
     lineage = await build_concept_lineage(
         db,
@@ -499,42 +701,46 @@ async def build_two_step_variant_review(
         content_fallback=chapter.title,
     )
 
+    reserved = await reserved_question_content(db, user_id)
+    bank = await _chapter_bank(db, user_id, chapter, material, reserved)
+    summary = [t("复习章节：{title}", locale, title=title), lineage["lineage_prompt"]]
+    if bank:
+        return _chapter_content(scope, lineage, summary, bank, 'question_bank')
+
     chapter_block = wrap_untrusted_context(
         "章节内容",
         f"章节标题：{chapter.title}\n章节内容：\n{(chapter.content or '（无详细内容）')[:6000]}",
         source=f"chapter:{chapter.id}",
     )
-    prompt = f"""你是一位专业的学习教练。用户正在进行「{chapter.title}」的跨日脉络+变式复测：
+    prompt = f"""你是一位专业的学习教练。用户正在进行跨日脉络+变式复测：
 
 {chapter_block}
 
 请生成：
 1. 该章节的核心知识点脉络总结（3-4条，每条一句话）
-2. 2-3道换情境变式检验题（不要死记硬背复述原文，优先换新场景检验迁移能力，每题带一条启发式 hint）
+2. 2-3道换情境变式练习题。选择题须有2-6个不同选项和唯一参考答案，简答题须有参考答案。不要在题干或总结中揭晓答案。
 
 返回 JSON 格式：
 {{
   "summary": ["知识点1", "知识点2", "知识点3"],
   "questions": [
     {{
-      "id": 1,
       "type": "choice",
       "question": "新情境选择题题干",
       "options": ["A. 选项1", "B. 选项2", "C. 选项3", "D. 选项4"],
-      "correct_answer": "A",
-      "hint": "一条不剧透答案的思路提示"
+      "correct_answer": "A"
     }},
     {{
-      "id": 2,
       "type": "short_answer",
       "question": "新情境简答题题干",
-      "hint": "一条不剧透答案的思路提示",
       "reference_answer": "参考答案"
     }}
   ]
 }}"""
 
     try:
+        if not (chapter.content or '').strip() or is_spoiler_leak(chapter.content[:6000], reserved.protected):
+            raise ValueError('no usable chapter text')
         active_provider = provider
         if active_provider is None:
             from app.ai.factory import AIProviderFactory
@@ -542,47 +748,25 @@ async def build_two_step_variant_review(
             active_provider = await AIProviderFactory.create_provider(
                 db=db, scenario="review", user_id=int(user_id)
             )
+            # The content route only reads. Scope, lineage and prompt are now detached.
+            await db.rollback()
         response = await active_provider.chat(
             [{"role": "user", "content": prompt}],
             system_prompt=language_instruction(locale),
         )
-        data = _extract_json_obj(str(response))
-        questions = data.get("questions") or []
-        for idx, q in enumerate(questions, 1):
-            if isinstance(q, dict):
-                q.setdefault("id", idx)
-                q.setdefault("is_variant", True)
-                q.setdefault("hint", f"回想「{chapter.title}」的前置条件与常见误区再作答。")
-        return {
-            "item_type": "chapter",
-            "concept_lineage": lineage,
-            "lineage_step": {
-                "prompt": lineage["lineage_prompt"],
-                "current_concept": lineage["current"]["name"],
-            },
-            "variant_question": questions[0] if questions else None,
-            "summary": data.get("summary") or [f"复习章节：{chapter.title}"],
-            "questions": questions,
-        }
+        ensure_complete_response(active_provider)
+        data = _extract_json_obj(response)
+        questions = _practice_questions(data.get('questions'), reserved.protected)
+        points = data.get('summary')
+        if isinstance(points, list):
+            valid = [_text(point, 500) for point in points[:4]]
+            summary = list(dict.fromkeys(p for p in valid if p and not is_spoiler_leak(p, reserved.protected))) or summary
+        return _chapter_content(scope, lineage, summary, questions, 'free_ai')
     except Exception as exc:
         logger.warning("AI 章节变式复测内容生成降级: %s", safe_exception_summary(exc))
         fallback_q = _fallback_variant_question(
             original_question="",
-            knowledge_point=chapter.title,
-            chapter_title=chapter.title,
+            knowledge_point=title,
+            chapter_title=title,
         )
-        return {
-            "item_type": "chapter",
-            "concept_lineage": lineage,
-            "lineage_step": {
-                "prompt": lineage["lineage_prompt"],
-                "current_concept": lineage["current"]["name"],
-            },
-            "variant_question": fallback_q,
-            "summary": [
-                f"复习章节：{chapter.title}",
-                lineage["lineage_prompt"],
-                "尝试不看提示独立完成下方换情境变式题",
-            ],
-            "questions": [fallback_q],
-        }
+        return _chapter_content(scope, lineage, summary, [fallback_q], 'self_recall')

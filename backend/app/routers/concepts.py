@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
 from app.auth import get_current_user
 from app.config import settings
@@ -27,7 +28,9 @@ from app.services.concept_service import (
     GRAPH_MAX_DEPTH,
     GRAPH_MAX_NODES,
     backfill_wrong_question_concepts,
-    extract_chapter_concepts_llm,
+    chapter_extraction_source,
+    request_chapter_candidates,
+    save_chapter_candidates,
     get_concept_graph,
     get_concept_neighborhood,
     list_concepts,
@@ -48,6 +51,7 @@ from app.services.concept_graph_service import (
     sync_material_concepts,
 )
 from app.utils.ownership import get_owned_row
+from app.utils.mutation_lock import lock_user_mutation
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -109,10 +113,10 @@ async def extract_material_concepts(
 ):
     """对资料的各章节做概念+关系抽取（每章一次 LLM 调用）。
 
-    单章失败跳过不中断；全部失败时返回 partial 状态而非 5xx（降级纪律）。
+    只保存可定位的待审候选。单章失败跳过不中断，零产物不报成功。
     """
     user_id = int(current_user.id)
-    await get_owned_row(db, Material, material_id, user_id, not_found_detail="资料不存在")
+    material = await get_owned_row(db, Material, material_id, user_id, not_found_detail="资料不存在")
 
     if settings.KNOWLEDGE_V2_ENABLED:
         from app.services.knowledge_extraction_service import (
@@ -150,6 +154,7 @@ async def extract_material_concepts(
     if not chapters:
         raise HTTPException(status_code=400, detail="该资料还没有章节，请先执行资料分析")
 
+    sources = [await chapter_extraction_source(db, material, chapter) for chapter in chapters]
     try:
         provider = await AIProviderFactory.create_provider(
             db=db, scenario="material_analyze", user_id=user_id
@@ -160,27 +165,49 @@ async def extract_material_concepts(
             detail=f"AI Provider 不可用：{format_ai_provider_error(exc)}",
         ) from exc
 
-    total = {"concepts": 0, "edges": 0}
+    await db.rollback()
+    candidates = []
     failed_chapters: list[str] = []
-    for chapter in chapters:
+    try:
+        for source in sources:
+            try:
+                parsed = await request_chapter_candidates(source, provider)
+                if parsed["concepts"]:
+                    candidates.append((source, parsed))
+                else:
+                    failed_chapters.append(source.title)
+            except Exception as exc:
+                logger.warning("章节概念抽取失败 chapter_id=%s err=%s", source.chapter_id, safe_exception_summary(exc))
+                failed_chapters.append(source.title)
+    finally:
+        await close_provider_safely(provider)
+
+    total = {"concepts": 0, "edges": 0}
+    if candidates:
+        await lock_user_mutation(db, user_id)
+    for source, parsed in candidates:
         try:
-            stats = await extract_chapter_concepts_llm(db, user_id, chapter, provider)
+            async with db.begin_nested():
+                stats = await save_chapter_candidates(db, user_id, source, parsed)
+            if not stats["concepts"]:
+                failed_chapters.append(source.title)
             total["concepts"] += stats["concepts"]
             total["edges"] += stats["edges"]
         except Exception as exc:
             logger.warning(
                 "章节概念抽取失败 material_id=%s chapter_id=%s err=%s",
                 material_id,
-                chapter.id,
+                source.chapter_id,
                 safe_exception_summary(exc),
             )
-            failed_chapters.append(str(chapter.title or chapter.id))
+            failed_chapters.append(source.title)
 
     return {
         "material_id": material_id,
         "chapter_count": len(chapters),
         "created_concepts": total["concepts"],
         "created_edges": total["edges"],
+        "review_status": "pending" if total["concepts"] else None,
         "failed_chapters": failed_chapters,
         "status": "ok" if not failed_chapters else ("partial" if total["concepts"] else "failed"),
     }

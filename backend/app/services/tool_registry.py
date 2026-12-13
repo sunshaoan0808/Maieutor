@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Callable, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
 class ToolArguments(BaseModel):
@@ -72,7 +72,9 @@ class ToolSpec:
     def validate(self, args, *, user_id):
         if not isinstance(user_id, int) or user_id <= 0:
             raise ValueError("owner_required")
-        return self.arguments.model_validate(args).model_dump()
+        # Only the server's turn target can disambiguate missing format + options.
+        # Preserve omitted fields across native tool dispatch, including nested items.
+        return self.arguments.model_validate(args).model_dump(exclude_unset=self.name == 'present_question_set')
 
 
 TOOL_REGISTRY = {spec.name: spec for spec in [
@@ -290,7 +292,8 @@ COACH_READ_TOOLS['save_persona_quote'] = ToolSpec(
 
 class PresentQuestionItem(ToolArguments):
     text: str = Field(min_length=1, max_length=1200)
-    format: Literal['free_text', 'single_choice', 'boolean'] = 'free_text'
+    format: Literal['free_text', 'single_choice', 'boolean'] = Field(
+        default_factory=lambda: 'free_text', description='逐题指定，单选必须写 single_choice，不能用简答代替。')
     options: list[str] = Field(default_factory=list, max_length=6)
 
 
@@ -405,33 +408,22 @@ COACH_READ_TOOLS['update_distillation_policy'] = ToolSpec(
 )
 
 class MindmapLeafArg(ToolArguments):
+    model_config = ConfigDict(str_strip_whitespace=True)
     label: str = Field(min_length=1, max_length=80)
     detail: str | None = Field(default=None, max_length=500)
     image_url: str | None = Field(default=None, max_length=300)
     image_label: str | None = Field(default=None, max_length=120)
 
 
-class MindmapPointArg(ToolArguments):
-    label: str = Field(min_length=1, max_length=80)
-    detail: str | None = Field(default=None, max_length=500)
-    image_url: str | None = Field(default=None, max_length=300)
-    image_label: str | None = Field(default=None, max_length=120)
+class MindmapPointArg(MindmapLeafArg):
     children: list[MindmapLeafArg] = Field(default_factory=list, max_length=12)
 
 
-class MindmapSubBranchArg(ToolArguments):
-    label: str = Field(min_length=1, max_length=80)
-    detail: str | None = Field(default=None, max_length=500)
-    image_url: str | None = Field(default=None, max_length=300)
-    image_label: str | None = Field(default=None, max_length=120)
+class MindmapSubBranchArg(MindmapLeafArg):
     children: list[MindmapPointArg] = Field(default_factory=list, max_length=14)
 
 
-class MindmapBranchArg(ToolArguments):
-    label: str = Field(min_length=1, max_length=80)
-    detail: str | None = Field(default=None, max_length=500)
-    image_url: str | None = Field(default=None, max_length=300)
-    image_label: str | None = Field(default=None, max_length=120)
+class MindmapBranchArg(MindmapLeafArg):
     children: list[MindmapSubBranchArg] = Field(min_length=1, max_length=14)
 
 
@@ -449,9 +441,42 @@ class PresentMindmapArguments(ToolArguments):
     chapter_id: int | None = Field(default=None, gt=0)
 
 
+def presentation_argument_refinement(name: str, exc: ValidationError) -> dict[str, str]:
+    """Safe feedback shared by native tools and direct structured candidates."""
+    error = exc.errors(include_input=False, include_url=False, include_context=False)[0]
+    hints = {
+        'title': '请提供 1–80 字标题' if name == 'present_question_set' else '请提供 1–120 字标题',
+        'questions': '请提供 1–5 个含 text 和 format 的题目对象',
+        'text': '请提供 1–1200 字非空题干',
+        'format': '请指定 single_choice、boolean 或 free_text',
+        'options': '请使用非空字符串数组，单选 2–6 项、判断 2 项、简答不带选项',
+        'branches': '请提供 1–12 个含 label 和 children 的一级分支',
+        'children': '请按层级提供含 label 的子节点数组，一级分支至少有一个子节点',
+        'label': '请提供非空的简短知识点名称',
+        'relations': '请提供至多 16 条含 from_label 和 to_label 的关系',
+        'from_label': '请指定起点名称', 'to_label': '请指定终点名称',
+        'detail': '请提供不超过 500 字的说明', 'image_label': '请提供不超过 120 字的图注',
+        'image_url': '请提供不超过 300 字的站内链接',
+        'chapter_id': '请提供正整数章节编号或省略', 'material_id': '请提供正整数资料编号或省略',
+    }
+    path, field = '', 'arguments'
+    for part in error['loc']:
+        if isinstance(part, int):
+            path += f'[{part}]'
+        elif part in hints:
+            field = part
+            path += ('.' if path else '') + part
+    hint = hints.get(field, '请提供符合工具定义的对象')
+    if error['type'] == 'extra_forbidden':
+        hint = '请删除工具定义以外的字段'
+    return {'status': 'needs_refinement', 'error': f'invalid_{field}', 'message': f'{path or field}：{hint}。'}
+
+
 COACH_READ_TOOLS['present_question_set'] = ToolSpec(
     'present_question_set',
-    '在当前回复下方展示一张交互题卡（1-5 题，支持 free_text 简答、single_choice 单选 2-6 项、boolean 判断 2 项），供学习者直接提交或填入草稿。选项须完整，每项不超过 240 字，超限请重新出题，不要截断。',
+    '本轮只生成一张可直接提交的交互练习题卡（1–5 题）。遵守指定题数和题型；每题填写 text 和 format：'
+    'single_choice 单选须提供 2–6 个非空且不同的 options（每项至多 240 字），boolean 判断可省略正误两项，'
+    'free_text 简答不带选项。不要提供答案、题源或评分。收到 presented 后停止出题。',
     PresentQuestionSetArguments,
     permission='owner_write_explicit',
     risk_level='bounded_write',
@@ -617,21 +642,33 @@ def coach_tools_for_skill(skill: dict | None) -> dict[str, ToolSpec]:
     """Skills cannot silently inherit ordinary chat's draft/direct-write tools.
 
     Default main-coach chat (skill is None) and the built-in /roadmap workflow
-    can prepare a *pending* route snapshot, never confirm it; custom Skills and
-    other scoped built-in skills have no capability escalation.
+    can prepare a *pending* route snapshot, never confirm it. Built-in /quiz
+    can attach one practice card. Custom Skills retain only read tools.
     """
+    from app.config import settings
+
     if skill is None:
-        return {**COACH_READ_TOOLS, **COACH_DRAFT_TOOLS, **COACH_PRACTICE_TOOLS, **COACH_ROADMAP_TOOLS}
+        tools = {**COACH_READ_TOOLS, **COACH_DRAFT_TOOLS, **COACH_PRACTICE_TOOLS, **COACH_ROADMAP_TOOLS}
+        if not settings.CHAT_QUESTION_SETS_ENABLED:
+            tools.pop('present_question_set', None)
+            tools.pop('present_mindmap', None)
+        return tools
     read_only = {name: spec for name, spec in COACH_READ_TOOLS.items()
                  if spec.kind == "read" and spec.risk_level == "read_only"}
     if skill.get("id") == "roadmap" and skill.get("source") != "custom":
         read_only.update(COACH_ROADMAP_TOOLS)
+    elif (skill.get('id') == 'quiz' and skill.get('source', 'builtin') == 'builtin'
+          and settings.CHAT_QUESTION_SETS_ENABLED):
+        read_only['present_question_set'] = COACH_READ_TOOLS['present_question_set']
     return read_only
 
 
 def coach_tool_schema(spec: ToolSpec, protocol: str) -> dict[str, Any]:
     """Strictly closed schemas in protocol-native declarations."""
-    from app.ai.protocols import MESSAGES, RESPONSES
+    from app.ai.protocols import GEMINI_GENERATE_CONTENT, MESSAGES, RESPONSES
+    if protocol == GEMINI_GENERATE_CONTENT:
+        from app.ai.codecs.gemini import gemini_tool_schema
+        return gemini_tool_schema(spec)
     schema = spec.arguments.model_json_schema()
     schema['additionalProperties'] = False
     if protocol == MESSAGES:

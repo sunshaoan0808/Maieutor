@@ -131,12 +131,32 @@ describe('generated plan merge', () => {
     expect(toggleLine(GENERATED, 3).split('\n')[3]).toBe('- [x] 🎯 做 3 道证明题 <!-- task:12:v3 -->')
   })
 
-  it('takes the whole draft for an empty day or non-checklist prose draft', () => {
+  it('accepts the whole usable draft but never counts prose or empty boxes as an item', () => {
     expect(mergeGenerated('  \n', GENERATED)).toEqual({ content: GENERATED, added: 2 })
-    expect(mergeGenerated('', '# 本月方向\n专注架构设计')).toEqual({
-      content: '# 本月方向\n专注架构设计',
-      added: 1,
-    })
+    const invalid = '# 本月方向\n专注架构设计\n- [ ]    \n- [ ] <!-- task:12:v1 -->\n- [ ] ...\n- [x] 已经完成\n```text\n- [ ] 示例\n```'
+    for (const content of ['', '  \n', '- [x] 已完成\n备注']) {
+      expect(mergeGenerated(content, invalid)).toEqual({ content, added: 0 })
+    }
+  })
+
+  it('deduplicates even the first import, preserving separate task identities and existing ticks', () => {
+    const linked = '- [ ] A <!-- task:12:v3 -->\n- [ ] A <!-- task:13:v1 -->'
+    const mixed = `# 本周\n${linked}\n- [ ] a\n- [ ] 改名 <!-- task:12:v2 -->\n- [x] 误勾 <!-- task:14:v1 -->\n- [ ] <!--only-->\n复盘:`
+    expect(mergeGenerated('', mixed)).toEqual({ content: `# 本周\n${linked}\n复盘:`, added: 2 })
+    expect(mergeGenerated('- [x] a', mixed)).toEqual({ content: '- [x] a', added: 0 })
+  })
+
+  it('keeps imported items visible outside examples and unfinished blocks', () => {
+    const example = '```md\n- [ ] A\n```\n<!--\n- [ ] B\n-->'
+    const imported = '- [ ] A\n- [ ] B'
+    for (const tail of ['', '\n~~~md\n- [ ] C', '\n<!--\n- [ ] C']) {
+      const result = mergeGenerated(example + tail, imported)
+      expect(result.added).toBe(2)
+      expect(result.content.startsWith(example)).toBe(true)
+      expect(previewOf(result.content)).toBe('A')
+      expect(extractSummaryLines(result.content).map(item => item.text)).toEqual(['A', 'B'])
+      expect(checklistOf(result.content).map(item => item.title)).toEqual(['A', 'B'])
+    }
   })
 
   it('adds only new items after the existing checklist and keeps notes and ticks', () => {

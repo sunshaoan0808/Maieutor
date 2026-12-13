@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.ai.protocols import MESSAGES
 from app.ai.model_profile import ModelProfile, compute_budget, images_enabled
 from app.ai.request_params import request_parameters
+from app.ai.tool_compat import Endpoint
 from app.utils.ai_errors import AIProviderResponseError
 from .base import AssistantTurn, NormalizedEvent, ToolCallAssembler, same_wire, tool_choice_value
 
@@ -73,9 +74,10 @@ class MessagesCodec:
     def build_request(self, *, model: str, messages: list[dict], tools: list[dict],
                       profile: ModelProfile, tool_choice: str = 'auto', input_tokens: int = 0,
                       tool_tokens: int = 0, temperature: float | None = 0.7,
-                      system_prompt: str | None = None, base_url: str = '',
+                      system_prompt: str | None = None, base_url: Endpoint = '',
                       reasoning_effort: str | None = None) -> dict:
         choice = tool_choice_value(tool_choice)
+        base_url = getattr(self, 'capability_scope', None) or base_url
         if any(block.get('type') in ('tool_use', 'tool_result')
                for msg in messages for block in (msg.get('content') if isinstance(msg.get('content'), list) else []) if isinstance(block, dict)) and not tools:
             raise ValueError('Anthropic tools required when history contains tool blocks')

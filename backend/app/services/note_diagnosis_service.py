@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import re
 from datetime import datetime, timedelta
@@ -28,6 +27,7 @@ from sqlalchemy.orm import selectinload
 
 from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
+from app.ai.structured import parse_structured_json, structured_text_call
 from app.config import settings
 from app.models.agent import AgentJob
 from app.models.coach import CoachPreference
@@ -220,21 +220,6 @@ async def _load_material_body(db: AsyncSession, mat: Material) -> str:
     return "\n\n".join(parts).strip()
 
 
-def _extract_json_object(raw_text: str) -> dict[str, Any]:
-    raw = (raw_text or "").strip()
-    if raw.startswith("```"):
-        raw = re.sub(r"^```(?:json)?\s*", "", raw)
-        raw = re.sub(r"\s*```$", "", raw)
-    start = raw.find("{")
-    end = raw.rfind("}")
-    if start >= 0 and end > start:
-        raw = raw[start : end + 1]
-    parsed = json.loads(raw)
-    if not isinstance(parsed, dict):
-        raise ValueError("诊断结果不是 JSON 对象")
-    return parsed
-
-
 def sanitize_socratic_probe(probe_text: str) -> Optional[str]:
     """确保次日引导提问温和、反例/情景化，不含生硬指责或红线措辞。"""
     clean = re.sub(r"\s+", " ", (probe_text or "")).strip()[:160]
@@ -374,13 +359,14 @@ async def diagnose_note(
         if not job_id:
             return existing
         provider.max_output_tokens = min(int(getattr(provider, "max_output_tokens", 800) or 800), 800)
-        raw = await asyncio.wait_for(provider.chat(
+        raw = await asyncio.wait_for(structured_text_call(
+            provider,
             messages=[{"role": "user", "content": f"{note_block}\n\n{material_block}"}],
             system_prompt=system_prompt,
             temperature=0.15,
         ), timeout=DIAGNOSIS_TIMEOUT_SECONDS)
-        parsed = _extract_json_object(raw)
-        if not isinstance(parsed.get("has_issue"), bool):
+        parsed = parse_structured_json(raw)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("has_issue"), bool):
             raise ValueError("invalid_diagnosis")
     except Exception as exc:
         error = type(exc).__name__

@@ -4,14 +4,61 @@ Only the existing /roadmap canvas confirm endpoint can activate a version.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 
-from app.database import async_session_maker
+from app import database
+from app.models.goal import Goal, Task
 from app.models.learning_roadmap import LearningRoadmapVersion
 from app.services.roadmap_diagnostic_service import owned_goal
-from app.services.roadmap_version_service import create_draft, current_view
+from app.services.roadmap_version_service import create_draft, current_view, owned_version
 from app.services.roadmap_canvas_service import edit_route, pending_canvas, save_canvas
+from app.utils.mutation_lock import lock_user_mutation
+
+
+def async_session_maker() -> AsyncSession:
+    return database.async_session_maker()
+
+
+@dataclass(frozen=True)
+class RoadmapEditScope:
+    """Server-bound selector. Never use the read tool's preferred goal for writes."""
+
+    task_id: int | None
+    goal_id: int | None = None
+    goal_title: str | None = None
+
+    async def resolve(self, db: AsyncSession, user_id: int) -> Goal:
+        query = select(Goal).where(Goal.user_id == user_id, Goal.status == "active")
+        if self.task_id is not None:
+            query = query.join(Task, Task.goal_id == Goal.id).where(Task.id == self.task_id)
+        if self.goal_id is not None:
+            query = query.where(Goal.id == self.goal_id)
+        if self.goal_title is not None:
+            query = query.where(Goal.title == self.goal_title)
+        goals = (await db.scalars(query.limit(2))).all()
+        if not goals:
+            raise HTTPException(404, "没有匹配的进行中学习目标，请先创建目标或检查当前任务和目标。")
+        if len(goals) != 1:
+            raise HTTPException(422, "有多个进行中的学习目标，请用「目标 #编号：」指定要修改的路线。")
+        return goals[0]
+
+
+async def editable_draft(db: AsyncSession, user_id: int, goal: Goal, active_id: int) -> dict | None:
+    pending = await pending_canvas(db, user_id, goal.id)
+    if not pending:
+        return None
+    if pending["generation_reason"] in {"canvas_edit", "user_import"}:
+        raise HTTPException(409, "已有手动编辑或导入的草案，请先到路线画布核对并处理这份草案。")
+    if (pending["base_version_id"] or 0) != active_id:
+        raise HTTPException(409, "草案和正式路线版本不一致，请先到路线画布核对。")
+    row = await owned_version(db, user_id, pending["id"])
+    if row.input_snapshot.get("goal_sync_version") != goal.sync_version:
+        raise HTTPException(409, "学习目标已变化，请先到路线画布重新生成草案。")
+    return pending
 
 
 def _summarize(route: dict, focus: str | None = None) -> list[dict]:
@@ -39,8 +86,6 @@ def _summarize(route: dict, focus: str | None = None) -> list[dict]:
 async def read_learning_roadmap(user_id: int, args: dict) -> dict:
     raw_goal_id = args.get("goal_id")
     async with async_session_maker() as db:
-        from app.models.goal import Goal
-
         goals = list(
             (
                 await db.scalars(
@@ -123,7 +168,10 @@ def _protect_p0(route: dict, operations: list[dict]) -> None:
                 raise HTTPException(422, "AI 不能直接移除 P0 核心阶段")
 
 
-async def prepare_roadmap_changes(user_id: int, args: dict) -> dict:
+async def prepare_roadmap_changes(
+    user_id: int, args: dict, *, edit_scope: RoadmapEditScope | None = None,
+    expected_goal_sync_version: int | None = None, expected_draft_id: int | None = None,
+) -> dict:
     goal_id = int(args["goal_id"])
     expected_active_id = int(args["expected_active_version_id"])
     expected_revision = args.get("expected_draft_revision")
@@ -132,7 +180,15 @@ async def prepare_roadmap_changes(user_id: int, args: dict) -> dict:
     if not 1 <= len(operations) <= 8:
         raise HTTPException(422, "一次最多局部编辑 8 个节点/阶段")
     async with async_session_maker() as db:
-        await owned_goal(db, user_id, goal_id)
+        # Lock before checking for a draft: create_draft supersedes older drafts,
+        # so a concurrent canvas save must not slip between the check and creation.
+        await lock_user_mutation(db, user_id)
+        if edit_scope is not None:
+            goal = await edit_scope.resolve(db, user_id)
+            if goal.id != goal_id or goal.sync_version != expected_goal_sync_version:
+                raise HTTPException(409, "学习目标已变化，请重新读取路线。")
+        else:
+            goal = await owned_goal(db, user_id, goal_id)
         active = await db.scalar(select(LearningRoadmapVersion).where(
             LearningRoadmapVersion.user_id == user_id,
             LearningRoadmapVersion.goal_id == goal_id,
@@ -141,10 +197,24 @@ async def prepare_roadmap_changes(user_id: int, args: dict) -> dict:
         active_id = int(active.id) if active else 0
         if active_id != expected_active_id:
             raise HTTPException(409, "正式路线已有新版本，请先重新读取路线")
-        pending = await pending_canvas(db, user_id, goal_id)
+        pending = await editable_draft(db, user_id, goal, active_id)
+        if edit_scope is not None and (pending["id"] if pending else None) != expected_draft_id:
+            raise HTTPException(409, "路线草案已更换，请重新读取路线。")
+        # A stored version predates live evidence added after confirmation. The
+        # canvas also checks evidence captured in the draft's own snapshot.
+        renamed = {op.get("node_key"): op["title"] for op in operations
+                   if op["action"] == "node_edit" and "title" in op}
+        if renamed and (pending or active):
+            view = await current_view(db, user_id, goal_id=goal_id)
+            if not view:
+                raise HTTPException(409, "学习路线已变化，请重新读取路线。")
+            if any(node["key"] in renamed and renamed[node["key"]] != node["title"]
+                   and (node.get("evidence_counts") or {}).get("direct")
+                   for stage in view["stages"] for node in stage["nodes"]):
+                raise HTTPException(422, "该节点已有独立学习证据，请新增节点以保留历史证据。")
         if pending:
             if expected_revision != pending["revision"]:
-                raise HTTPException(409, "草案已存在或版本已变化，先读取 pending_draft.revision 再修改")
+                raise HTTPException(409, "草案已存在或版本已变化，请先重新读取草案再修改。")
             draft_id, revision = int(pending["id"]), int(pending["revision"])
             route = pending["route"]
         else:
@@ -158,11 +228,13 @@ async def prepare_roadmap_changes(user_id: int, args: dict) -> dict:
                 raise HTTPException(409, "创建草案时正式版本变化，请重试")
             draft_id, revision = int(draft["id"]), int(draft["revision"])
             route = draft["route"]
-        _protect_p0(route, operations)
 
         def apply(candidate: dict) -> None:
             for op in operations:
+                _protect_p0(candidate, [op])
                 edit_route(candidate, op)
+            if candidate["stages"] == route["stages"]:
+                raise HTTPException(422, "路线内容没有变化，请说明具体要修改的地方。")
 
         result = await save_canvas(db, user_id, draft_id, revision, apply,
                                    reason="roadmap_skill_tool_draft")

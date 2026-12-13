@@ -33,7 +33,7 @@ def resolve_turn_tool_capabilities(
     - ``False``: explicitly disable web search / URL fetching for this turn.
     - ``True``: allow web search iff the user's ``coach_web_search_enabled`` is ``True``.
     """
-    from app.ai.tool_compat import tool_available
+    from app.ai.tool_compat import provider_tools_available
     from app.services.coach_chat_store import coach_tool_declarations
     from app.services.tool_registry import coach_tools_for_skill
 
@@ -81,11 +81,7 @@ def resolve_turn_tool_capabilities(
     supports_tools = (
         getattr(provider, "codec", None) is not None
         and provider.supports_tool_calling()
-        and tool_available(
-            provider.api_protocol,
-            getattr(provider, "base_url", ""),
-            provider.model,
-        )
+        and provider_tools_available(provider)
     )
     declarations = coach_tool_declarations(provider, enabled_tools) if supports_tools else []
     return TurnToolCapabilities(
@@ -105,6 +101,7 @@ def build_coach_tool_dispatcher(
     selected_skill: Optional[dict],
     search_settings: Optional[dict],
     search_allowed: bool,
+    material_ids: list[int] | None = None,
     primary_supports_images: bool = True,
     primary_provider_name: Optional[str] = None,
     primary_model: Optional[str] = None,
@@ -186,6 +183,7 @@ def build_coach_tool_dispatcher(
             name,
             args,
             conversation_id=conversation_id,
+            **({'material_ids': material_ids} if name in ('search_materials', 'search_notes') and material_ids is not None else {}),
             search_settings=effective_search_settings,
             primary_supports_images=primary_supports_images,
             primary_provider_name=primary_provider_name,

@@ -679,7 +679,7 @@ export function CoachPage() {
     const el = scrollRef.current
     if (!el || !pinnedToBottom.current) return
     el.scrollTop = el.scrollHeight
-  }, [chat.messages.length, chat.streaming])
+  }, [chat.messages, chat.streaming])
 
   const lastAssistant = useMemo(() => {
     for (let i = chat.messages.length - 1; i >= 0; i--) if (chat.messages[i].role === 'assistant') return i
@@ -828,6 +828,7 @@ export function CoachPage() {
     reasoningEffort: v.reasoningEffort,
     webSearch: v.webSearch,
     skillId: v.skillId,
+    action: v.action,
     projectId: effectiveProjectId,
     materialId: pendingChapterFocus?.materialId,
     chapterId: pendingChapterFocus?.chapterId,
@@ -1016,7 +1017,7 @@ export function CoachPage() {
               {chat.messages.map((m, i) =>
                 m.role === 'user' ? (
                   <UserTurn
-                    key={m.id ?? i}
+                    key={`user:${m.id ?? `local-${i}`}`}
                     message={m}
                     highlighted={highlightedMsgId !== null && m.id === highlightedMsgId}
                     disabled={chat.busy}
@@ -1027,8 +1028,12 @@ export function CoachPage() {
                   />
                 ) : (
                   <CoachTurn
-                    key={m.id ?? i}
+                    key={`assistant:${m.turn_id ?? m.id ?? `local-${i}`}`}
                     messageId={m.id}
+                    blockSync={m.block_sync}
+                    onReadBlocks={() => chat.readBlocks([m])}
+                    onConvertQuestionCard={m.question_card_available ? () => chat.convertQuestionCard(m) : undefined}
+                    roadmapPreviewPath={m.roadmap_preview_path}
                     highlighted={highlightedMsgId !== null && m.id === highlightedMsgId}
                     turnIndex={i}
                     questionSets={user && m.id ? {
@@ -1288,7 +1293,7 @@ export function CoachPage() {
               void chat.send(prompt, {
                 projectId,
                 materialIds: [material.id],
-                skillId,
+                ...(skillId === 'mindmap' ? { action: 'mindmap' } : { skillId }),
                 excludeStudySession: detached,
                 webSearch: readStoredChatWebSearch(),
                 reasoningEffort: readStoredReasoningEffort(),

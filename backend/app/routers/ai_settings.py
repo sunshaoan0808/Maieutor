@@ -41,6 +41,9 @@ from app.services.search_settings_service import (
 )
 from app.services.web_search import SearchProviderSettings, search_web
 from app.ai.recommended_models import recommended_in_catalog
+from app.ai.capability_errors import rejected_capability
+from app.ai.model_capability_store import REJECTION_FIELDS, clear_rejections
+from app.ai.tool_compat import CapabilityScope
 from app.ai.protocols import (
     CHAT_COMPLETIONS,
     RESPONSES,
@@ -1288,6 +1291,7 @@ async def update_provider(
     if not row:
         raise HTTPException(status_code=404, detail="提供商不存在")
 
+    original_scope = CapabilityScope.saved(current_user.id, row.id, row.base_url)
     saved_key, saved_base_url, _ = _get_effective_values(row)
     saved_protocol = normalize_api_protocol(
         getattr(row, "api_protocol", None),
@@ -1366,6 +1370,7 @@ async def update_provider(
 
     if connection_changed:
         await clear_provider_availability(db, current_user.id, row.provider_name)
+        await clear_rejections(db, original_scope)
 
     if row.enabled and user_provider_key(row) and (row.model or "").strip():
         from app.services.ai_issue_service import recover_user_issues
@@ -1462,7 +1467,7 @@ async def search_provider_models(
 
     models = list(dict.fromkeys(str(item).strip() for item in discovered if str(item).strip()))
     dirty_db = False
-    if metadata:
+    if metadata and searching_saved_config:
         from app.ai.model_capability_store import persist_observations
         for model_id, observations in metadata.items():
             await persist_observations(db, base_url, model_id, observations, source='vendor')
@@ -1526,6 +1531,7 @@ async def delete_provider(
     try:
         # Persist route cleanup before deleting the referenced provider row. This
         # avoids FK failures on databases that enforce referential integrity.
+        await clear_rejections(db, CapabilityScope.saved(current_user.id, row.id, row.base_url))
         await db.execute(delete(AIModelPreference).where(
             AIModelPreference.user_id == current_user.id,
             AIModelPreference.provider_name == provider_name,
@@ -1697,7 +1703,9 @@ async def test_provider(
         )
     except Exception as e:
         failure = classify_ai_failure(e)
-        if testing_saved_config and should_mark_model_unavailable(failure.code, explicit_test=True):
+        if (testing_saved_config and (failure.upstream_status or 0) < 500
+                and should_mark_model_unavailable(failure.code, explicit_test=True)
+                and rejected_capability(e) is None):
             await record_model_availability(
                 db, current_user.id, row.provider_name, model, available=False, reason=failure.code,
             )
@@ -1760,6 +1768,27 @@ async def _owned_model_settings(db, user_id: int, provider_name: str, model: str
         AIModelPreference.model == model,
     ))
     return provider, preference, model
+
+
+@router.delete('/{provider_name}/capability-cache')
+async def clear_model_capability_cache(
+    provider_name: str,
+    model: str = Query(min_length=1, max_length=255),
+    capability: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Allow the next actual request to retest one feature, or the entire model."""
+    ensure_not_locked_demo_account(current_user, '重新检测模型能力')
+    provider, _, model = await _owned_model_settings(db, current_user.id, provider_name, model)
+    if capability is not None and capability not in REJECTION_FIELDS:
+        raise HTTPException(status_code=422, detail='未知的模型能力')
+    protocol = normalize_api_protocol(provider.api_protocol, provider_name=provider.provider_name,
+                                      base_url=provider.base_url or '', model=model)
+    scope = CapabilityScope.saved(current_user.id, provider.id, provider.base_url)
+    await clear_rejections(db, scope, protocol=protocol, model=model, capability=capability)
+    await db.commit()
+    return {'ok': True, 'retest': 'next_request'}
 
 
 async def _model_limit_output(db, provider, preference, model: str) -> ModelLimitOut:

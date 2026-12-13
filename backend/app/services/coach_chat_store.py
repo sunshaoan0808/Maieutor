@@ -77,13 +77,15 @@ async def load_coach_history(db: AsyncSession, user_id: int, conversation_id: in
             summaries = [f'{receipt.result_digest}（记录 #{receipt.id}；可用 get_tool_result 展开）'
                          for receipt in receipt_by_id[message.id]]
             content += '\n\n[本轮查询记录]\n' + '\n'.join(summaries) + '\n[/本轮查询记录]'
-            if (include_last_exercise and message is rows[-1] and message.status == 'completed'
-                    and any(r.tool_name == 'present_question_set' and r.status == 'ok' for r in receipt_by_id[message.id])):
-                from app.services.chat_question_sets import free_practice_prompts
-                prompts = await free_practice_prompts(db, user_id, conversation_id, message.id)
-                if prompts:
-                    content += '\n' + wrap_untrusted_context('上轮可见随堂练习原题（讲评以此为准）',
-                        '\n\n'.join(prompts[:5]), source='previous_exercise')
+        # Direct and converted cards have no model tool receipt. Check the actual
+        # block instead; free_practice_prompts excludes bank and scheduled items.
+        if (include_last_exercise and message is rows[-1] and message.status == 'completed'
+                and message.role == 'assistant'):
+            from app.services.chat_question_sets import free_practice_prompts
+            prompts = await free_practice_prompts(db, user_id, conversation_id, message.id)
+            if prompts:
+                content += '\n' + wrap_untrusted_context('上轮可见随堂练习原题（讲评以此为准）',
+                    '\n\n'.join(prompts[:5]), source='previous_exercise')
         out.append(HistoryMessage(message.id, message.role, content))
     # The Messages API requires a user-leading history; preserve full turn pairs.
     first_user = next((i for i, message in enumerate(out) if message.role == 'user'), len(out))

@@ -1,21 +1,21 @@
-"""Model/protocol-aware generation parameters and one-shot 400 fallback."""
+"""Model/protocol-aware generation parameters and one-shot 400/422 fallback."""
 from __future__ import annotations
 
 import logging
 import re
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, TypeVar
 
+from app.ai.capability_errors import PARAMETERS as _PARAMETERS, rejected_capability
 from app.ai.protocols import CHAT_COMPLETIONS, RESPONSES, MESSAGES, GEMINI_GENERATE_CONTENT
+from app.ai.tool_compat import (
+    _PARAM_UNSUPPORTED as _UNSUPPORTED,  # noqa: F401 - legacy cache reset hook
+    Endpoint, cached_rejections, key, remember_rejection,
+)
 from app.utils.ai_errors import classify_ai_failure
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
-_UNSUPPORTED: OrderedDict[tuple[str, str, str], dict[str, str]] = OrderedDict()
-_CACHE_LIMIT = 1024
-_PARAMETERS = ("max_completion_tokens", "max_output_tokens", "max_tokens", "temperature", "top_p", "top_k", "store", "include", "reasoning_effort", "reasoning", "thinking", "thinking_config")
-_MARKERS = ("unsupported", "not supported", "does not support", "not allowed", "invalid parameter", "unknown parameter", "unknown name", "unrecognized", "unexpected", "not permitted", "cannot be used")
 
 
 def _model_id(model: str) -> str:
@@ -97,13 +97,40 @@ def reasoning_effort_parameters(
     return {}
 
 
-def _cache_key(protocol: str, model: str, base_url: str) -> tuple[str, str, str]:
-    return (protocol, (base_url or "").strip().lower().rstrip("/"), _model_id(model))
+def _adjust_field(protocol: str, params: dict[str, Any], field: str) -> None:
+    if field == 'tool_choice' and params[field] not in ('auto', {'type': 'auto'}):
+        # Omitting a forced tool or a final-round prohibition changes semantics.
+        return
+    value = params.pop(field)
+    if protocol == CHAT_COMPLETIONS and value is not None:
+        if field == 'max_tokens':
+            params['max_completion_tokens'] = value
+        elif field == 'max_completion_tokens':
+            params['max_tokens'] = value
+
+
+def _apply_rejections(protocol: str, model: str, base_url: Endpoint, params: dict[str, Any]) -> dict[str, Any]:
+    for field in cached_rejections(key(protocol, base_url, model)).intersection(params):
+        _adjust_field(protocol, params, field)
+    return params
+
+
+def build_compatible_request(codec, **kwargs) -> dict[str, Any]:
+    """Codecs append tool controls *after* generation parameters are built."""
+    if scope := getattr(codec, 'capability_scope', None):
+        kwargs['base_url'] = scope
+    body = codec.build_request(**kwargs)
+    # Do not reapply generation substitutions such as max_tokens aliases here.
+    rejected = cached_rejections(key(codec.protocol, kwargs.get('base_url', ''), kwargs['model']))
+    for field in ('tool_choice', 'parallel_tool_calls'):
+        if field in rejected and field in body:
+            _adjust_field(codec.protocol, body, field)
+    return body
 
 
 def request_parameters(
     protocol: str, model: str, temperature: float | None,
-    output_tokens: int | None, *, base_url: str = "",
+    output_tokens: int | None, *, base_url: Endpoint = "",
     extra: dict[str, Any] | None = None,
     reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
@@ -132,54 +159,20 @@ def request_parameters(
     if is_modern_claude_model(model) or is_modern_gemini_model(model):
         params.pop("top_p", None)
         params.pop("top_k", None)
-    for field, action in _UNSUPPORTED.get(_cache_key(protocol, model, base_url), {}).items():
-        value = params.pop(field, None)
-        if action in ("max_completion_tokens", "max_tokens") and value is not None:
-            params[action] = value
-    return params
-
-
-def _error_text(exc: Exception) -> str:
-    try:
-        response = getattr(exc, "response", None)
-        if response is not None:
-            try:
-                data = response.json()
-                if isinstance(data, dict):
-                    detail = data.get("error") or data.get("detail") or data
-                    if isinstance(detail, dict):
-                        return " ".join(str(x) for x in (detail.get("message"), detail.get("param"), detail.get("code")) if x is not None)
-                    if isinstance(detail, str):
-                        return detail
-            except Exception:
-                pass
-        return str(exc)
-    except Exception:
-        return ""
+    return _apply_rejections(protocol, model, base_url, params)
 
 
 def _unsupported_parameter(exc: Exception, params: dict[str, Any]) -> str | None:
-    status = getattr(exc, "status_code", None)
-    if status is None:
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-    if status is None:
-        # google-genai APIError exposes its HTTP status as ``code``.
-        status = getattr(exc, "code", None)
-    if status != 400:
+    field = rejected_capability(exc)
+    if field not in _PARAMETERS or field not in params:
         return None
-    error = _error_text(exc).lower()
-    if not any(marker in error for marker in _MARKERS):
+    if field == 'tool_choice' and params[field] not in ('auto', {'type': 'auto'}):
         return None
-    for field in _PARAMETERS:
-        names = (field, "thinkingconfig", "thinkingbudget", "thinking_budget",
-                 "thinking config", "thinking budget") if field == "thinking_config" else (field,)
-        if field in params and any(re.search(r"(?<![a-z_])" + re.escape(name) + r"(?![a-z_])", error) for name in names):
-            return field
-    return None
+    return field
 
 
 def _learn_and_adjust(
-    exc: Exception, protocol: str, model: str, base_url: str,
+    exc: Exception, protocol: str, model: str, base_url: Endpoint,
     params: dict[str, Any],
 ) -> dict[str, Any] | None:
     # A numeric output ceiling returned by the vendor is stronger than the
@@ -206,34 +199,30 @@ def _learn_and_adjust(
     field = _unsupported_parameter(exc, params)
     if not field:
         return None
-    action = (
-        "max_completion_tokens" if field == "max_tokens" and protocol == CHAT_COMPLETIONS
-        else "max_tokens" if field == "max_completion_tokens" and protocol == CHAT_COMPLETIONS
-        else "drop"
-    )
     corrected = dict(params)
-    value = corrected.pop(field)
-    if action != "drop":
-        corrected[action] = value
+    _adjust_field(protocol, corrected, field)
     if corrected == params:
         return None
-    key = _cache_key(protocol, model, base_url)
-    learned = _UNSUPPORTED.setdefault(key, {})
-    learned[field] = action
-    _UNSUPPORTED.move_to_end(key)
-    if len(_UNSUPPORTED) > _CACHE_LIMIT:
-        _UNSUPPORTED.popitem(last=False)
+    remember_rejection(key(protocol, base_url, model), field)
     # Do not log raw upstream error bodies or Base URLs (they may contain credentials).
-    logger.warning("AI parameter 400 fallback model=%s protocol=%s field=%s action=%s", model, protocol, field, action)
+    logger.warning("AI parameter fallback protocol=%s field=%s", protocol, field)
     return corrected
 
 
+def _request_scope(base_url: Endpoint, on_error: Callable | None) -> Endpoint:
+    # Existing adapters pass the provider's bound observe_request_error. Reuse
+    # that exact connection for retries, including plain chat and streaming.
+    owner = getattr(on_error, '__self__', None)
+    return getattr(owner, 'capability_scope', None) or base_url
+
+
 async def request_with_parameter_retry(
-    protocol: str, model: str, base_url: str, temperature: float | None,
+    protocol: str, model: str, base_url: Endpoint, temperature: float | None,
     output_tokens: int | None, call: Callable[[dict[str, Any]], Awaitable[T]],
     *, on_error: Callable[[Exception, dict[str, Any]], Awaitable[None]] | None = None,
     reasoning_effort: str | None = None,
 ) -> T:
+    base_url = _request_scope(base_url, on_error)
     params = request_parameters(protocol, model, temperature, output_tokens, base_url=base_url, reasoning_effort=reasoning_effort)
     try:
         return await call(params)
@@ -243,8 +232,9 @@ async def request_with_parameter_retry(
                 await on_error(exc, params)
             except Exception:
                 logger.exception('Failed to persist upstream model capability error')
+        from app.ai.structured import structured_call_active
         failure = classify_ai_failure(exc)
-        if failure.configuration or failure.retryable:
+        if failure.configuration or failure.retryable or structured_call_active.get():
             raise
         corrected = _learn_and_adjust(exc, protocol, model, base_url, params)
         if corrected is None:
@@ -253,13 +243,16 @@ async def request_with_parameter_retry(
 
 
 async def stream_with_parameter_retry(
-    protocol: str, model: str, base_url: str, temperature: float | None,
+    protocol: str, model: str, base_url: Endpoint, temperature: float | None,
     output_tokens: int | None, stream: Callable[[dict[str, Any]], AsyncIterator[T]],
     *, on_error: Callable[[Exception, dict[str, Any]], Awaitable[None]] | None = None,
     reasoning_effort: str | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> AsyncIterator[T]:
     """Retry once only if the failed attempt emitted NO stream events."""
-    params = request_parameters(protocol, model, temperature, output_tokens, base_url=base_url, reasoning_effort=reasoning_effort)
+    base_url = _request_scope(base_url, on_error)
+    params = request_parameters(protocol, model, temperature, output_tokens, base_url=base_url,
+                                reasoning_effort=reasoning_effort, extra=extra)
     attempted = False
     while True:
         emitted = False
@@ -269,13 +262,14 @@ async def stream_with_parameter_retry(
                 yield event
             return
         except Exception as exc:
+            from app.ai.structured import structured_call_active
+            if emitted or attempted or structured_call_active.get():
+                raise
             if on_error is not None:
                 try:
                     await on_error(exc, params)
                 except Exception:
                     logger.exception('Failed to persist upstream model capability error')
-            if emitted or attempted:
-                raise
             corrected = _learn_and_adjust(exc, protocol, model, base_url, params)
             if corrected is None:
                 raise
@@ -283,19 +277,10 @@ async def stream_with_parameter_retry(
             attempted = True
 
 
-def seed_parameter_compatibility(protocol: str, model: str, base_url: str,
+def seed_parameter_compatibility(protocol: str, model: str, base_url: Endpoint,
                                  unsupported: list[str]) -> None:
     """Restore persistent parameter rejections when constructing a provider."""
-    key = _cache_key(protocol, model, base_url)
-    learned = _UNSUPPORTED.setdefault(key, {})
+    item = key(protocol, base_url, model)
     for field in unsupported:
-        if field not in _PARAMETERS:
-            continue
-        learned[field] = (
-            'max_completion_tokens' if field == 'max_tokens' and protocol == CHAT_COMPLETIONS
-            else 'max_tokens' if field == 'max_completion_tokens' and protocol == CHAT_COMPLETIONS
-            else 'drop'
-        )
-    _UNSUPPORTED.move_to_end(key)
-    if len(_UNSUPPORTED) > _CACHE_LIMIT:
-        _UNSUPPORTED.popitem(last=False)
+        if field in _PARAMETERS:
+            remember_rejection(item, field)

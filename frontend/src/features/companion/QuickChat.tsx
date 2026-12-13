@@ -103,7 +103,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
     const el = body.current
     if (!el || !pinnedToBottom.current) return
     el.scrollTop = el.scrollHeight
-  }, [chat.messages.length, chat.streaming])
+  }, [chat.messages, chat.streaming])
 
   const lastAssistant = chat.messages.map(m => m.role).lastIndexOf('assistant')
 
@@ -184,7 +184,13 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               <UserTurn key={i} message={m} />
             ) : (
               <CoachTurn
-                key={m.id ?? i}
+                key={`assistant:${m.turn_id ?? m.id ?? `local-${i}`}`}
+                messageId={m.id}
+                blockSync={m.block_sync}
+                onReadBlocks={() => chat.readBlocks([m])}
+                onConvertQuestionCard={m.question_card_available ? () => chat.convertQuestionCard(m) : undefined}
+                roadmapPreviewPath={m.roadmap_preview_path}
+                onOpenRoadmapDraft={path => { onClose(); navigate(path) }}
                 questionSets={m.id ? {
                   userId, messageId: m.id, blocks: m.ui_blocks,
                   onAppend: (text, source) => composerRef.current?.appendDraft(text, source) ?? false,
@@ -266,6 +272,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
               ...(v.reasoningEffort ? { reasoningEffort: v.reasoningEffort } : {}),
               ...(v.skillId ? { skillId: v.skillId } : {}),
+              ...(v.action ? { action: v.action } : {}),
               ...(v.webSearch === false ? { webSearch: false } : {}),
             })
             if (queued && context) setContext(null)
@@ -278,6 +285,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
               ...(v.reasoningEffort ? { reasoningEffort: v.reasoningEffort } : {}),
               ...(v.skillId ? { skillId: v.skillId } : {}),
+              ...(v.action ? { action: v.action } : {}),
               ...(v.webSearch === false ? { webSearch: false } : {}),
             })
             if (ok && context) setContext(null)
@@ -296,6 +304,7 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
               ...(v.providerName ? { providerName: v.providerName, model: v.model } : {}),
               ...(v.reasoningEffort ? { reasoningEffort: v.reasoningEffort } : {}),
               ...(v.skillId ? { skillId: v.skillId } : {}),
+              ...(v.action ? { action: v.action } : {}),
               ...(v.webSearch === false ? { webSearch: false } : {}),
             })
             if (sent && context) setContext(null)

@@ -164,6 +164,40 @@ it('recovers submitted practice and its feedback on a new tab without another mo
   expect(Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === '提交回答')?.disabled).toBe(true)
 })
 
+it('does not mark a single choice completed on an empty receipt and restores the selected answer after retry', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined)
+  const [block] = readQuestionSets([{
+    version: 2, action: 'submit_inline', kind: 'question_set', title: '质数练习',
+    block_id: '11111111-2222-4333-8444-555555555555',
+    questions: [{ id: 1, text: '哪个是质数？', format: 'single_choice', binding_kind: 'summary_cited', options: ['4', '5', '6'] }],
+    source_refs: [{ material_id: 2, chapter_id: 3, question_id: 971, revision: '0123456789abcdef' }],
+  }])
+  const show = (key: string) => act(async () => root.render(
+    <QuestionSetCard key={key} block={block} userId={1} conversationId={9} messageId={21} onAppend={() => false} />,
+  ))
+  const submit = () => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '提交回答')!
+  const send = vi.fn(async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body))
+    return Response.json({ ...body, committed_count: 1, results: [{ ...body.items[0], status: 'submitted', committed: true, feedback_text: '只被 1 和自身整除' }] })
+  }).mockResolvedValueOnce(Response.json({ results: [], committed_count: 0 }))
+  vi.stubGlobal('fetch', send)
+  await show('first')
+  expect(host.textContent).toContain('题目 #971')
+  await act(async () => host.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1].click())
+  await act(async () => submit().click())
+  expect(host.querySelector('[role="alert"]')).not.toBeNull()
+  expect(host.textContent).not.toMatch(/已提交|已完成/)
+  await act(async () => submit().click())
+  const payload = JSON.parse(String(send.mock.calls[1][1].body))
+  expect(payload.items[0]).toMatchObject({ answer_text: 'B. 5', question_id: 1 })
+  expect(payload).toEqual(JSON.parse(String(send.mock.calls[0][1].body)))
+  await show('reopen')
+  expect(host.querySelector('[aria-checked="true"]')?.textContent).toContain('5')
+  expect(host.textContent).toContain('只被 1 和自身整除')
+  expect(submit().disabled).toBe(true)
+  expect(send).toHaveBeenCalledTimes(2)
+})
+
 it('renders AI-authored single_choice, boolean, and free_text questions and appends formatted answers to draft', async () => {
   const raw = [
     {

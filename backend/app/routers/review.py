@@ -1,29 +1,28 @@
 """复习任务路由（基于 review_schedule）"""
 from app.utils.utc import utc_now_db
-import logging
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Any, Optional
 from typing import Annotated
 
 from uuid import UUID
 from app.services.review_attempts import (
     claim_page_review, complete_page_claim, reserve_review_attempt, finish_review_attempt, replay_review_attempt,
 )
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app.database import get_db
-from app.i18n import language_instruction, t, user_locale
+from app.i18n import t, user_locale
 from app.config import settings
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.material import Chapter, Material
 from app.auth import get_current_user
 from app.models.user import User
 from app.services.review_scheduler import apply_review
-from app.services.review_lineage_service import apply_recall_rating, build_two_step_variant_review
+from app.services.review_lineage_service import apply_recall_rating, assess_chapter_review, build_two_step_variant_review
 from app.services.review_schedule_identity import ensure_review_schedule
 from app.services.review_due_count import count_due_reviews
 from app.services.chapter_mastery_service import get_chapter_mastery
@@ -34,12 +33,10 @@ from app.services.learning_event_service import (
 )
 from app.services.coach_action_attempt_service import bind_coach_attempt_to_domain_event
 from app.services.projection_outbox_service import process_event_projection
-from app.utils.prompt_safety import wrap_untrusted_context
-from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
-from app.utils.utc import to_utc_iso
+from app.utils.error_safety import redact_sensitive_text
+from app.utils.utc import to_db_utc, to_utc_iso
 
 router = APIRouter()
-logger = logging.getLogger(__name__)
 
 
 class ReviewCompleteRequest(BaseModel):
@@ -51,11 +48,6 @@ class ReviewCompleteRequest(BaseModel):
     answer_revealed_before_attempt: bool | None = None
     lineage_explanation: str | None = Field(None, max_length=600)
     coach_action_attempt_id: str | None = Field(None, max_length=40)
-
-
-class ChapterAssessment(BaseModel):
-    score: int = Field(ge=0, le=100, strict=True)
-    feedback: str = Field(min_length=1)
 
 
 class ChapterEnqueueRequest(BaseModel):
@@ -266,6 +258,8 @@ async def complete_review_task(
     chapter = None
     claim = None
     if task_type == "chapter":
+        if body.expected_due_at and to_db_utc(body.expected_due_at) != task.scheduled_date:
+            raise HTTPException(409, "复习计划已变更，请重新打开复习")
         chapter_result = await db.execute(
             select(Chapter)
             .join(Material, Chapter.material_id == Material.id)
@@ -470,20 +464,24 @@ async def enqueue_chapter_review_task(
     return _to_task_item(task, chapter=chapter, locale=await user_locale(db,int(current_user.id)))
 
 
-# ============ AI 复习评估 API ============
+# ============ 章节复习：题库核对或自评 ============
 
-class ReviewContentResponse(BaseModel):
-    summary: List[str]
-    questions: List[dict]
-
-
-class ReviewSubmitRequest(BaseModel):
+class _LegacyReviewSubmit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     attempt_id: UUID
-    answers: List[dict]
+    answers: list[dict]
     coach_action_attempt_id: str | None = Field(None, max_length=40)
 
 
-@router.get("/{task_id}/content")
+class ReviewSubmitRequest(_LegacyReviewSubmit):
+    review_token: str | None = Field(None, max_length=262144)
+
+
+def _no_store(response: Response) -> None:
+    response.headers['Cache-Control'] = 'no-store'
+
+
+@router.get("/{task_id}/content", dependencies=[Depends(_no_store)])
 async def get_review_content(
     task_id: int,
     db: AsyncSession = Depends(get_db),
@@ -503,6 +501,8 @@ async def get_review_content(
 
     if task.item_type not in ("chapter", "question"):
         raise HTTPException(status_code=400, detail="暂不支持该任务类型")
+    if task.is_archived or task.status != "pending":
+        raise HTTPException(409, "复习计划已变更，请重新打开复习")
 
     try:
         return await build_two_step_variant_review(
@@ -514,128 +514,52 @@ async def get_review_content(
         raise HTTPException(status_code=404, detail=str(exc) or "复习关联内容不存在") from None
 
 
-@router.post("/{task_id}/submit")
+@router.post("/{task_id}/submit", dependencies=[Depends(_no_store)])
 async def submit_review_answers(
     task_id: int,
     body: ReviewSubmitRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """提交复习答案，AI评估并返回分数"""
+    """Only an intact bank snapshot can advance an interval automatically."""
     uid = int(current_user.id)
     path = f"/api/review/{task_id}/submit"
-    replay = await replay_review_attempt(db, uid, path, body)
-    if replay is not None:
-        return replay
-    # Get review task
-    task_result = await db.execute(
-        select(ReviewSchedule).where(
-            ReviewSchedule.id == task_id,
-            ReviewSchedule.user_id == uid,
-        )
-    )
-    task = task_result.scalar_one_or_none()
-    if not task:
-        raise HTTPException(status_code=404, detail="复习任务不存在")
-
-    if task.item_type != "chapter":
-        raise HTTPException(status_code=400, detail="暂只支持章节复习的AI评估")
-    if not body.answers or any(
-        not isinstance(item.get(key), str) or not item[key].strip()
-        for item in body.answers for key in ("question", "answer")
+    if not body.review_token:
+        # A queued pre-upgrade POST may read its receipt but cannot be regraded.
+        legacy = _LegacyReviewSubmit.model_validate(body.model_dump(exclude={'review_token'}))
+        replay = await replay_review_attempt(db, uid, path, legacy)
+        if replay is not None:
+            replay.headers['Cache-Control'] = 'no-store'
+            return replay
+        raise HTTPException(422, '缺少复习题目版本，请重新打开复习。')
+    if not 1 <= len(body.answers) <= 3 or any(
+        set(item) != {'question_id', 'answer'} or type(item['question_id']) is not int
+        or not isinstance(item['answer'], str) or not item['answer'].strip()
+        or '\x00' in item['answer'] or len(item['answer']) > 4000 for item in body.answers
     ):
-        raise HTTPException(status_code=422, detail="请先完成本次章节作答")
-
-    # Get chapter
-    chapter_result = await db.execute(
-        select(Chapter, Material)
-        .join(Material, Chapter.material_id == Material.id)
-        .where(
-            Chapter.id == task.item_id,
-            Material.user_id == uid,
-        )
-    )
-    row = chapter_result.first()
-    if not row:
-        raise HTTPException(status_code=404, detail="章节不存在")
-    chapter, _material = row
-
-    answers_text = "\n".join([
-        f"问题{i+1}：{ans.get('question', '')}\n用户答案：{ans.get('answer', '')}"
-        for i, ans in enumerate(body.answers)
-    ])
-
-    quiz_block = wrap_untrusted_context(
-        "章节内容与答题记录",
-        (
-            f"章节标题：{chapter.title}\n"
-            f"章节内容：\n{chapter.content or '（无详细内容）'}\n\n"
-            f"用户的答题情况：\n{answers_text}"
-        ),
-        source=f"chapter:{chapter.id}",
-    )
-    prompt = f"""你是一位专业的学习评估专家。用户刚完成了章节复习测验。
-
-{quiz_block}
-
-请仅评估本次作答，不推断独立完成或长期掌握，返回JSON格式：
-{{
-  "score": 85,
-  "quality": 4,
-  "feedback": "本次回答解释了关键步骤，但在XX方面还需加强..."
-}}
-
-评分标准：
-- score: 0-100分，综合评估答题质量
-- quality: 0-5分，用于间隔重复算法（0=完全不会，3=一般，5=非常熟练）
-- feedback: 简短反馈（1-2句话）
-
-注意：
-- 评分要客观公正
-- quality要根据score转换：score>=90→5, >=80→4, >=60→3, >=40→2, >=20→1, <20→0
-"""
-
-    try:
-        from app.ai.factory import AIProviderFactory
-
-        provider = await AIProviderFactory.create_provider(
-            db=db,
-            scenario="review",
-            user_id=uid,
-        )
-        # Read locale before rollback; do not open a DB transaction while waiting for AI.
-        locale = await user_locale(db,uid)
-        await db.rollback()
-        response = await provider.chat([{"role": "user", "content": prompt}], system_prompt=language_instruction(locale))
-
-        import json
-        import re
-        text = response.strip()
-        if text.startswith("```"):
-            text = re.sub(r"^```(?:json)?", "", text, flags=re.IGNORECASE).strip()
-            if text.endswith("```"):
-                text = text[:-3].strip()
-
-        assessment = ChapterAssessment.model_validate(json.loads(text))
-        score = assessment.score
-        quality = next((quality for cutoff, quality in ((90, 5), (80, 4), (60, 3), (40, 2), (20, 1)) if score >= cutoff), 0)
-        feedback = assessment.feedback
-
-    except Exception as e:
-        logger.warning("AI 复习答案评估失败: %s", safe_exception_summary(e))
-        raise HTTPException(status_code=503, detail="AI 评估暂不可用，本次未计入复习，请保留答案后重试或使用自评") from e
+        raise HTTPException(422, '请按题号完整作答，每题回答不超过 4000 字。')
 
     operation = await reserve_review_attempt(db, uid, path, body)
     if operation.replay is not None:
+        operation.replay.headers['Cache-Control'] = 'no-store'
         return operation.replay
     task = await db.scalar(select(ReviewSchedule).where(ReviewSchedule.id == task_id,
-        ReviewSchedule.user_id == uid).execution_options(populate_existing=True))
+        ReviewSchedule.user_id == uid).with_for_update().execution_options(populate_existing=True))
     if task is None:
         raise HTTPException(status_code=404, detail="复习任务已删除")
-    chapter = await db.scalar(select(Chapter).join(Material).where(Chapter.id == task.item_id,
-        Material.user_id == uid).execution_options(populate_existing=True))
-    if chapter is None:
+    if task.item_type != 'chapter' or task.status != 'pending' or task.is_archived:
+        raise HTTPException(409, '复习计划已变更，请重新打开复习。')
+    row = (await db.execute(select(Chapter, Material).options(load_only(Material.id, Material.content_hash, Material.file_hash))
+        .join(Material).where(Chapter.id == task.item_id,
+        Material.user_id == uid).with_for_update(read=True).execution_options(populate_existing=True))).first()
+    if row is None:
         raise HTTPException(status_code=404, detail="章节已删除")
+    chapter, material = row
+    assessment = await assess_chapter_review(db, task, chapter, material, body.review_token,
+                                             body.answers, str(body.attempt_id))
+    if not assessment['schedule_updated']:
+        return await finish_review_attempt(db, operation, assessment)
+    quality = assessment['quality']
     # 更新复习调度（FSRS 优先，SM-2 兜底）
     now = utc_now_db()
     scheduled_for = task.scheduled_date or now
@@ -660,7 +584,7 @@ async def submit_review_answers(
         item_id=task.item_id,
         next_due_at=schedule.due_at,
         scheduler=schedule.algorithm,
-        normalized_score=score / 100.0,
+        normalized_score=assessment['score'] / 100.0,
         occurred_at=now,
     )
     await _link_coach_review_attempt(
@@ -695,10 +619,6 @@ async def submit_review_answers(
         "mastery_before": mastery_before["estimate"],
         "mastery_after": mastery_after["estimate"],
         "progress_before": mastery_before, "progress_after": mastery_after,
-        "score": score,
-        "verification": "unverified",
-        "assessment_source": "chapter_review_ai",
-        "quality": quality,
-        "feedback": feedback,
+        **assessment,
         "next_review_date": to_utc_iso(schedule.due_at),
     })

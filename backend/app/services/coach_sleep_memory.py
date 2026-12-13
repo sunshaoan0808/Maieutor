@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.structured import parse_structured_json
 from app.models.memory import UserMemory
 from app.services.coach_redline_service import guard_generated_copy
 from app.services.memory_declaration_service import record_automatic_memory_declaration
@@ -69,7 +70,7 @@ def _value_supported(value: str, refs: list[dict], evidence_by_key: dict) -> boo
 
 def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
     """Reject invalid shape; drop unsupported/sensitive candidates, never guess references."""
-    parsed = json.loads(raw) if isinstance(raw, str) else raw
+    parsed = parse_structured_json(raw) if isinstance(raw, str) else raw
     if not isinstance(parsed, dict) or set(parsed) != {"candidates", "journal"}:
         raise ValueError("invalid_sleep_json")
     candidates = parsed["candidates"]

@@ -26,6 +26,7 @@ def _parse_since(raw: str | None):
 
 async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                                   *, conversation_id: int | None = None,
+                                  material_ids: list[int] | None = None,
                                   search_settings: dict | None = None,
                                   primary_supports_images: bool = True,
                                   primary_provider_name: str | None = None,
@@ -39,6 +40,24 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
             from app.services.safe_web_fetch import fetch_public_url_text
             return await fetch_public_url_text(args['url'])
         cfg = search_settings or {}
+        if cfg.get('default_mode') in ('provider_hosted', 'grok_summary'):
+            from app.ai.base import close_provider_safely
+            from app.ai.factory import AIProviderFactory
+            from app.database import async_session_maker
+
+            provider = None
+            try:
+                async with async_session_maker() as db:
+                    provider = await AIProviderFactory.create_provider(
+                        db=db, user_id=user_id, scenario='chat_main', provider_name=primary_provider_name,
+                        model=primary_model)
+                search_sources = getattr(provider, 'search_sources', None)
+                if not callable(search_sources):
+                    return {'error': 'provider_hosted_search_unavailable'}
+                sources = await search_sources(args['query'], limit=max(1, min(int(args.get('limit', 5)), 10)))
+                return {'query': args['query'], 'results': sources, 'status': 'ok'}
+            finally:
+                await close_provider_safely(provider)
         effective_cfg = {**cfg, 'enabled': bool(cfg.get('tavily_api_key')),
                          'fallback_enabled': cfg.get('fallback_enabled', True)}
         session_key = f"conv:{conversation_id}" if conversation_id else None
@@ -77,6 +96,21 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
 
     from app.database import async_session_maker
     async with async_session_maker() as db:
+        if name in ('search_materials', 'search_notes') and conversation_id:
+            from app.models.chat import ChatConversation, ChatProject
+            from app.agents.base import AgentRunContext
+            from app.agents.chat_agent import ChatAgent
+
+            conv = await db.scalar(select(ChatConversation).where(
+                ChatConversation.id == conversation_id, ChatConversation.user_id == user_id,
+                ChatConversation.is_archived.is_(False)))
+            if conv is None or (conv.project_id and not await db.scalar(select(ChatProject.id).where(
+                    ChatProject.id == conv.project_id, ChatProject.user_id == user_id,
+                    ChatProject.is_archived.is_(False)))):
+                return {'error': 'conversation_not_available'}
+            scope = material_ids if material_ids is not None else ([conv.material_id] if conv.material_id else None)
+            ctx = AgentRunContext(db, user_id, name, {'material_ids': scope, 'project_id': conv.project_id})
+            return await ChatAgent().call_tool(ctx, name, args.get('query', ''), args.get('limit', 5))
         if name in ('list_material_images', 'inspect_material_image'):
             from app.services.material_image_service import (
                 list_material_images, search_material_images, load_material_image_for_vision)

@@ -24,6 +24,7 @@ class MaterialOcrStartRequest(BaseModel):
     chapter_id: Optional[int] = Field(default=None, ge=1)
     start_page: Optional[int] = Field(default=None, ge=1)
     end_page: Optional[int] = Field(default=None, ge=1)
+    force_refresh: bool = False
 
 
 @router.get("/{material_id}/ocr/status")
@@ -44,17 +45,19 @@ async def start_material_ocr_endpoint(
     current_user: User = Depends(get_current_user),
 ):
     """启动（或幂等返回）扫描 PDF 的视觉 OCR 识别任务。"""
+    uid = int(current_user.id)
     job = await start_material_ocr(
         db,
-        int(current_user.id),
+        uid,
         int(material_id),
         scope=body.scope,
         chapter_id=body.chapter_id,
         start_page=body.start_page,
         end_page=body.end_page,
+        force_refresh=body.force_refresh,
         run_inline=False,
     )
-    status = await get_ocr_status(db, int(current_user.id), int(material_id))
+    status = await get_ocr_status(db, uid, int(material_id))
     return {"ok": True, "job": job, "status": status}
 
 

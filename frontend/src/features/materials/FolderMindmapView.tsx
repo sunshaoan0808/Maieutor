@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
-import { getApiErrorMessage } from '../../services/apiClient'
+import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { getNote } from '../../services/noteApi'
 import { adoptServerNote } from '../../sync/adoptServerNote'
 import { syncEngine } from '../../sync/SyncEngine'
@@ -31,7 +31,8 @@ import {
   type FolderMindmapResponse,
   type MaterialDocRole,
 } from '../../services/materialApi'
-import { Button, Menu, Notice, Popover, Skeleton, toast } from '../../ui'
+import { Button, Confirm, Menu, Notice, Popover, Skeleton, toast } from '../../ui'
+import { parseMermaidMindmap } from '../../ui/MindmapCanvas'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
 import { FOLDER_SEP } from './folderDrop'
 import { DOC_ROLE_OPTIONS, docRoleLabel, normalizeDocRole } from './materialModel'
@@ -46,6 +47,26 @@ export interface FolderMindmapViewProps {
 export const folderMindmapQueryKey = (folderPath: string) =>
   ['materials', 'folder-mindmap', folderPath] as const
 
+function reorganizationNotice(status: FolderMindmapResponse['reorganization_status']) {
+  switch (status) {
+    case 'custom_preserved': return tr('已保留手动编辑的导图。若要重组，请先导出备份，再刷新合并。')
+    case 'changed': return tr('重组期间资料或导图已更新，本次结果未覆盖新版本。')
+    case 'no_content': return tr('纳入的资料没有可用正文或章节，请先提取文字或调整纳入范围。')
+    case 'unavailable': return tr('当前没有可用的 AI 模型，已保留原导图。请检查 AI 设置。')
+    case 'timeout': return tr('等待模型响应超时，已保留原导图。请稍后重试。')
+    case 'invalid': return tr('模型未返回有效的知识分支，已保留原导图。')
+    case 'failed': return tr('AI 服务请求失败，已保留原导图。请稍后重试。')
+    default: return tr('本次未完成重组，已保留原导图。')
+  }
+}
+
+function hasBranches(source: string, nested = false) {
+  if (!/^\s*mindmap\s*\n/i.test(source)) return false
+  return !!parseMermaidMindmap(source)?.children.some(node =>
+    !['暂无纳入导图的资料', '待拆解章节'].includes(node.label) && (!nested || node.children.length > 0),
+  )
+}
+
 export function FolderMindmapView({
   folderPath,
   onBack,
@@ -54,12 +75,15 @@ export function FolderMindmapView({
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [scopeOpen, setScopeOpen] = useState(false)
-  const [editing, setEditing] = useState(false)
+  const [editBase, setEditBase] = useState<FolderMindmapResponse | null>(null)
+  const editing = editBase !== null
   const [editSubMode, setEditSubMode] = useState<'visual' | 'code'>('visual')
   const [draftSource, setDraftSource] = useState('')
   const [busy, setBusy] = useState<'scope' | 'refresh' | 'ai' | 'save' | 'export' | null>(null)
   const [roleUpdatingId, setRoleUpdatingId] = useState<number | null>(null)
   const [aiNotice, setAiNotice] = useState<string | null>(null)
+  const [pendingMerge, setPendingMerge] = useState<{ base: FolderMindmapResponse; file?: FolderMindmapFileItem } | null>(null)
+  const activeFolder = useRef(folderPath)
 
   const queryKey = folderMindmapQueryKey(folderPath)
   const query = useQuery<FolderMindmapResponse>({
@@ -69,24 +93,26 @@ export function FolderMindmapView({
   })
 
   const data = query.data
+  const custom = !!data?.is_custom_edited || data?.source_kind === 'custom'
+  const savedAI = !custom && (data?.source_kind === 'ai' || (!data?.source_kind && data?.reorganized_by_ai === true))
+  const locked = busy !== null || roleUpdatingId != null
+  const hasMap = !!data && hasBranches(data.mindmap_source)
+  const editConflict = editing && (data?.mindmap_source !== editBase?.mindmap_source
+    || data?.revision !== editBase?.revision || data?.updated_at !== editBase?.updated_at)
 
   useEffect(() => {
-    setEditing(false)
+    activeFolder.current = folderPath
+    setEditBase(null)
     setAiNotice(null)
     setScopeOpen(false)
+    setPendingMerge(null)
   }, [folderPath])
-
-  useEffect(() => {
-    if (data && !editing) {
-      setDraftSource(data.mindmap_source)
-    }
-  }, [data, editing])
 
   const folderLeaf = folderPath.split(FOLDER_SEP).filter(Boolean).pop() || folderPath
   const folderTitle = data?.folder_name || folderLeaf
 
   const handleToggleFile = async (target: FolderMindmapFileItem) => {
-    if (!data || busy) return
+    if (!data || locked || editing) return
     setBusy('scope')
     setAiNotice(null)
     try {
@@ -98,13 +124,16 @@ export function FolderMindmapView({
         if (inc) includedIds.push(f.id)
         else excludedIds.push(f.id)
       }
-      const updated = await updateFolderMindmap({
+      const request = {
         folder_path: folderPath,
         included_material_ids: includedIds,
         excluded_material_ids: excludedIds,
-      })
+        expected_updated_at: data.revision ?? data.updated_at ?? undefined,
+      }
+      const updated = await updateFolderMindmap(request)
       qc.setQueryData(queryKey, updated)
     } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 409) void query.refetch()
       toast.error(getApiErrorMessage(err, tr('更新纳入范围失败，请稍后重试')))
     } finally {
       setBusy(null)
@@ -112,7 +141,8 @@ export function FolderMindmapView({
   }
 
   const handleChangeFileRole = async (file: FolderMindmapFileItem, nextRole: MaterialDocRole) => {
-    if (roleUpdatingId != null || normalizeDocRole(file.doc_role) === nextRole) return
+    if (locked || editing || normalizeDocRole(file.doc_role) === nextRole) return
+    setAiNotice(null)
     setRoleUpdatingId(file.id)
     try {
       await updateMaterialDocRole(file.id, nextRole)
@@ -128,19 +158,32 @@ export function FolderMindmapView({
   }
 
   const handleResetMerge = async () => {
-    if (busy) return
+    if (locked || editing || !data) return
+    const resetBase = pendingMerge?.base
+    if (resetBase && (resetBase.mindmap_source !== data.mindmap_source || resetBase.revision !== data.revision
+      || resetBase.updated_at !== data.updated_at)) {
+      toast.warning(tr('导图已更新，请先查看新版本。'))
+      return
+    }
+    if (pendingMerge?.file) return handleToggleFile(pendingMerge.file)
+    if (!data.included_count) return
     setBusy('refresh')
     setAiNotice(null)
     try {
-      const updated = await updateFolderMindmap({
+      const request = {
         folder_path: folderPath,
         reset_to_merged: true,
-      })
+        expected_updated_at: data.revision ?? data.updated_at ?? undefined,
+      }
+      const updated = await updateFolderMindmap(request)
+      if (updated?.folder_path !== data.folder_path || updated.is_custom_edited || !hasBranches(updated.mindmap_source)) {
+        toast.warning(tr('未能确认合并结果，请重新加载导图。'))
+        return
+      }
       qc.setQueryData(queryKey, updated)
-      setEditing(false)
-      setDraftSource(updated.mindmap_source)
       toast.success(tr('已按当前范围重新合并导图'))
     } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 409) void query.refetch()
       toast.error(getApiErrorMessage(err, tr('刷新合并失败，请稍后重试')))
     } finally {
       setBusy(null)
@@ -148,57 +191,96 @@ export function FolderMindmapView({
   }
 
   const handleReorganizeAI = async () => {
-    if (busy) return
+    if (locked || editing || !data || !data.included_count) return
+    if (custom) {
+      setAiNotice(reorganizationNotice('custom_preserved'))
+      return
+    }
     setBusy('ai')
     setAiNotice(null)
     try {
       const updated = await reorganizeFolderMindmap(folderPath)
-      qc.setQueryData(queryKey, updated)
-      setEditing(false)
-      setDraftSource(updated.mindmap_source)
-      if (updated.reorganized_by_ai === false) {
-        const msg = tr('当前未配置可用 AI 模型，已保留按目录结构合并的思维导图。')
+      if (activeFolder.current !== folderPath) {
+        void qc.invalidateQueries({ queryKey })
+        return
+      }
+      const status = updated?.reorganization_status
+      const valid = updated?.folder_path === data.folder_path && hasBranches(updated.mindmap_source)
+      const latest = qc.getQueryData<FolderMindmapResponse>(queryKey)
+      if (latest && latest.mindmap_source !== data.mindmap_source && latest.mindmap_source !== updated?.mindmap_source) {
+        setAiNotice(reorganizationNotice('changed'))
+      } else if (valid && updated.reorganized_by_ai === true && (status === 'generated' || !status)
+        && !updated.is_custom_edited && (!updated.source_kind || updated.source_kind === 'ai')
+        && hasBranches(updated.mindmap_source, true)) {
+        qc.setQueryData(queryKey, updated)
+        toast.success(tr('已按知识逻辑完成重组'))
+      } else {
+        // Legacy failures can contain a fresh deterministic preview. Keep the
+        // displayed map unless the server explicitly reports a newer edit.
+        if (valid && (status === 'changed' || status === 'custom_preserved')) {
+          qc.setQueryData(queryKey, updated)
+          setPendingMerge(null)
+        }
+        const msg = reorganizationNotice(status === 'generated' || updated?.reorganized_by_ai ? 'invalid' : status)
         setAiNotice(msg)
         toast.info(msg)
-      } else {
-        toast.success(tr('已按知识逻辑完成重组'))
       }
     } catch (err) {
-      toast.error(getApiErrorMessage(err, tr('AI 逻辑重组失败，请稍后重试')))
+      if (activeFolder.current !== folderPath) return
+      const msg = tr('未能确认重组结果，请重新加载导图后再试。')
+      setAiNotice(msg)
+      toast.error(getApiErrorMessage(err, msg))
     } finally {
       setBusy(null)
     }
   }
 
   const handleToggleEdit = () => {
-    if (!data) return
+    if (!data || locked) return
+    setAiNotice(null)
     if (editing) {
-      setEditing(false)
+      setEditBase(null)
       setDraftSource(data.mindmap_source)
     } else {
+      setEditBase(data)
       setDraftSource(data.mindmap_source)
       setEditSubMode('visual')
-      setEditing(true)
     }
   }
 
   const handleSaveEdit = async () => {
-    if (busy) return
+    if (locked || !data || !editing) return
+    if (editConflict) {
+      toast.warning(tr('导图已在别处更新，请复制当前草稿后查看新版本。'))
+      return
+    }
     const trimmed = draftSource.trim()
     if (!trimmed) {
       toast.warning(tr('思维导图源码不能为空'))
       return
     }
+    if (!hasBranches(trimmed)) {
+      toast.warning(tr('请保留 mindmap 标记、根节点和至少一个有效分支。'))
+      return
+    }
     setBusy('save')
     try {
-      const updated = await updateFolderMindmap({
+      const request = {
         folder_path: folderPath,
         mindmap_source: trimmed,
-      })
+        expected_updated_at: editBase?.revision ?? editBase?.updated_at ?? undefined,
+      }
+      const updated = await updateFolderMindmap(request)
+      if (updated?.folder_path !== data.folder_path || !updated.is_custom_edited || !hasBranches(updated.mindmap_source)) {
+        toast.warning(tr('未能确认保存结果，已保留当前草稿。'))
+        return
+      }
       qc.setQueryData(queryKey, updated)
-      setEditing(false)
+      if (activeFolder.current !== folderPath) return
+      setEditBase(null)
       toast.success(tr('文件夹思维导图已保存'))
     } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 409) void query.refetch()
       toast.error(getApiErrorMessage(err, tr('保存文件夹导图失败，请稍后重试')))
     } finally {
       setBusy(null)
@@ -206,18 +288,23 @@ export function FolderMindmapView({
   }
 
   const handleExportNote = async () => {
-    if (busy) return
+    if (locked || editing || !hasMap) return
     setBusy('export')
     try {
       const res = await exportFolderMindmapToNote(folderPath)
-      const fetched = res?.note_id ? await getNote(res.note_id) : null
-      if (fetched) {
-        await adoptServerNote(fetched)
-      } else {
+      if (!res?.ok || !Number.isSafeInteger(res.note_id) || res.note_id <= 0) {
+        toast.warning(tr('未能确认导出结果，请先到笔记中查看。'))
+        return
+      }
+      try {
+        const fetched = await getNote(res.note_id)
+        if (fetched) await adoptServerNote(fetched)
+        else void syncEngine.syncAll()
+      } catch {
         void syncEngine.syncAll()
       }
       void qc.invalidateQueries({ queryKey: ['notes'] })
-      const targetRoute = res?.note_id ? `/notes?noteId=${res.note_id}` : (res.route || '/notes')
+      const targetRoute = `/notes?noteId=${res.note_id}`
       toast.success(tr('已导出到笔记'), {
         description: res.title,
         actions: [
@@ -271,10 +358,10 @@ export function FolderMindmapView({
               <h1 className={s.folderMindmapTitle}>
                 {trf('{0} · 文件夹思维导图', [folderTitle])}
               </h1>
-              {data?.is_custom_edited && (
+              {custom && (
                 <span className={s.folderMindmapTag}>{tr('已手动编辑')}</span>
               )}
-              {data?.reorganized_by_ai && (
+              {savedAI && hasMap && (
                 <span className={s.folderMindmapTag} data-tone="ai">
                   {tr('AI 逻辑重组')}
                 </span>
@@ -305,7 +392,7 @@ export function FolderMindmapView({
                       variant="secondary"
                       icon={<SlidersHorizontal />}
                       iconRight={<ChevronDown />}
-                      disabled={busy !== null && busy !== 'scope'}
+                      disabled={editing || (busy !== null && busy !== 'scope')}
                     >
                       {tr('调整纳入范围')}
                     </Button>
@@ -335,9 +422,14 @@ export function FolderMindmapView({
                                 <input
                                   type="checkbox"
                                   checked={file.included}
-                                  disabled={busy === 'scope'}
+                                  disabled={locked || editing}
                                   aria-label={trf('纳入资料：{0}', [label])}
-                                  onChange={() => void handleToggleFile(file)}
+                                  onChange={() => {
+                                    if (savedAI) {
+                                      setScopeOpen(false)
+                                      setPendingMerge({ base: data, file })
+                                    } else void handleToggleFile(file)
+                                  }}
                                 />
                                 <span className={s.scopeFileInfo}>
                                   <span className={s.scopeFileName} title={label}>
@@ -361,7 +453,7 @@ export function FolderMindmapView({
                                     type="button"
                                     className={s.scopeRoleBtn}
                                     data-role={role}
-                                    disabled={roleUpdatingId === file.id}
+                                    disabled={locked || editing}
                                     aria-label={trf('更改「{0}」的资料类型', [label])}
                                   >
                                     <span>{docRoleLabel(role)}</span>
@@ -382,7 +474,7 @@ export function FolderMindmapView({
                     )}
                     {onOpenMaterial && data.files.length > 0 && (
                       <p className={s.scopePopoverFoot}>
-                        {tr('默认自动纳入教材、笔记与参考资料，并跳过试卷；也可在此手动勾选覆盖。')}
+                        {tr('默认只纳入教材。可手动勾选笔记、参考资料和试卷。')}
                       </p>
                     )}
                   </div>
@@ -393,8 +485,11 @@ export function FolderMindmapView({
                   variant="secondary"
                   icon={<RefreshCw />}
                   loading={busy === 'refresh'}
-                  disabled={busy !== null}
-                  onClick={() => void handleResetMerge()}
+                  disabled={locked || editing || !data.included_count}
+                  onClick={() => {
+                    if (custom || savedAI) setPendingMerge({ base: data })
+                    else void handleResetMerge()
+                  }}
                 >
                   {tr('刷新合并')}
                 </Button>
@@ -404,7 +499,7 @@ export function FolderMindmapView({
                   variant="secondary"
                   icon={<Sparkles />}
                   loading={busy === 'ai'}
-                  disabled={busy !== null || data.included_count === 0}
+                  disabled={locked || editing || data.included_count === 0}
                   onClick={() => void handleReorganizeAI()}
                 >
                   {tr('AI 按知识逻辑重组')}
@@ -414,7 +509,7 @@ export function FolderMindmapView({
                   size="sm"
                   variant={editing ? 'primary' : 'secondary'}
                   icon={editing ? <X /> : <Pencil />}
-                  disabled={busy !== null}
+                  disabled={locked}
                   onClick={handleToggleEdit}
                 >
                   {editing ? tr('取消编辑') : tr('编辑导图')}
@@ -424,7 +519,7 @@ export function FolderMindmapView({
                   size="sm"
                   variant="secondary"
                   icon={busy === 'export' ? <Loader2 className={s.ocrSpin} /> : <BookmarkPlus />}
-                  disabled={busy !== null || !data.mindmap_source.trim()}
+                  disabled={locked || editing || !hasMap}
                   onClick={() => void handleExportNote()}
                 >
                   {tr('导出到笔记')}
@@ -438,7 +533,7 @@ export function FolderMindmapView({
               <Skeleton height={22} width="38%" />
               <Skeleton height={280} radius={12} />
             </div>
-          ) : query.isError || !data ? (
+          ) : !data ? (
             <Notice
               tone="danger"
               title={tr('无法加载文件夹思维导图')}
@@ -452,12 +547,29 @@ export function FolderMindmapView({
             </Notice>
           ) : (
             <div className={s.folderMindmapBody}>
-              {aiNotice && <Notice tone="ink">{aiNotice}</Notice>}
+              {query.isError && (
+                <Notice tone="warning" actions={<Button size="sm" onClick={() => void query.refetch()}>{tr('重试')}</Button>}>
+                  {tr('刷新失败，仍显示上次加载的导图。')}
+                </Notice>
+              )}
+              {aiNotice && (
+                <Notice tone="ink" role="status" actions={
+                  <Button size="sm" variant="ghost" disabled={locked || editing} onClick={() => {
+                    void query.refetch().then(result => { if (result.isSuccess) setAiNotice(null) })
+                  }}>{tr('重新加载')}</Button>
+                }>{aiNotice}</Notice>
+              )}
+              {editConflict && (
+                <Notice tone="warning" role="alert">{tr('导图已在别处更新，请复制当前草稿后查看新版本。')}</Notice>
+              )}
 
               {data.included_count === 0 && (
                 <Notice tone="warning" title={tr('当前未纳入任何资料')}>
                   {tr('该文件夹中的资料可能全部为试卷或已被手动排除。点击「调整纳入范围」即可勾选纳入或修改资料类型。')}
                 </Notice>
+              )}
+              {data.included_count > 0 && !hasMap && !editing && (
+                <Notice tone="warning">{tr('暂无可用的导图分支，请检查资料正文或刷新合并。')}</Notice>
               )}
 
               {editing && (
@@ -514,7 +626,7 @@ export function FolderMindmapView({
                       <Button
                         size="sm"
                         variant="ghost"
-                        disabled={busy !== null}
+                        disabled={locked}
                         onClick={handleToggleEdit}
                       >
                         {tr('取消')}
@@ -524,7 +636,7 @@ export function FolderMindmapView({
                         variant="primary"
                         icon={<Save />}
                         loading={busy === 'save'}
-                        disabled={busy !== null}
+                        disabled={locked || editConflict}
                         onClick={() => void handleSaveEdit()}
                       >
                         {tr('保存导图')}
@@ -536,6 +648,7 @@ export function FolderMindmapView({
                       className={s.folderMindmapTextarea}
                       aria-label={tr('编辑文件夹思维导图源码')}
                       value={draftSource}
+                      readOnly={busy === 'save'}
                       onChange={e => setDraftSource(e.target.value)}
                       rows={10}
                       spellCheck={false}
@@ -544,18 +657,17 @@ export function FolderMindmapView({
                 </div>
               )}
 
-              {activeSource.trim() && (
+              {(editing ? activeSource.trim() : hasMap) && (
                 <RichVisualBlock
                   lang="mindmap"
                   kind="mermaid"
                   autoPreview
                   code={activeSource}
-                  externalEditing={editing && editSubMode === 'visual'}
+                  externalEditing={editing && editSubMode === 'visual' && busy !== 'save'}
                   onRequestExternalEdit={() => {
-                    if (!data) return
-                    setDraftSource(data.mindmap_source)
-                    setEditSubMode('visual')
-                    setEditing(true)
+                    if (locked) return
+                    if (editing) setEditSubMode('visual')
+                    else handleToggleEdit()
                   }}
                   onDraftCodeChange={next => setDraftSource(next)}
                 >
@@ -566,6 +678,16 @@ export function FolderMindmapView({
           )}
         </div>
       </div>
+      <Confirm
+        open={pendingMerge !== null}
+        onOpenChange={open => { if (!open) setPendingMerge(null) }}
+        title={tr('用目录合并版替换当前导图？')}
+        description={pendingMerge?.file
+          ? trf('调整「{0}」的纳入范围会清除已保存的 AI 导图。需要保留时，请先取消并导出到笔记。', [pendingMerge.file.display_name])
+          : tr('刷新合并会替换当前保存的导图。需要保留时，请先取消并导出到笔记。')}
+        confirmLabel={tr('替换并合并')}
+        onConfirm={handleResetMerge}
+      />
     </section>
   )
 }

@@ -331,8 +331,7 @@ def build_book_outline_mindmap(material_title: str, chapters: Sequence) -> str:
 def merge_material_mindmaps(material_title: str, chapters: Sequence) -> dict:
     """Programmatically splice every studied chapter's fine-grained mindmap into the full book map.
 
-    - Studied chapters (with ``mindmap_source``) expand their full fine-grained subtree
-      with non-knowledge leaves pruned.
+    - Count a chapter only if its saved map has usable children after pruning.
     - Unstudied chapters keep their chapter title (and any knowledge sub-chapter titles)
       as clean placeholders while skipping non-knowledge fluff entries.
     - Purely deterministic: zero LLM calls and zero risk of hallucination.
@@ -349,38 +348,35 @@ def merge_material_mindmaps(material_title: str, chapters: Sequence) -> dict:
     for ch in roots:
         ch_title = getattr(ch, "title", "")
         ch_src = (getattr(ch, "mindmap_source", None) or "").strip()
+        sub_lines = _extract_mindmap_children(ch_src, base_indent=6) if ch_src else []
         ch_id = getattr(ch, "id", None)
         raw_subs = children_map.get(int(ch_id), []) if ch_id is not None else []
 
-        kept_subs: list[tuple[object, str, list[str]]] = []
+        kept_subs: list[tuple[object, list[str]]] = []
         for sub in raw_subs:
             sub_title = getattr(sub, "title", "")
             sub_src = (getattr(sub, "mindmap_source", None) or "").strip()
-            if not sub_src and is_non_knowledge_mindmap_label(sub_title):
-                continue
             nested = _extract_mindmap_children(sub_src, base_indent=8) if sub_src else []
-            kept_subs.append((sub, sub_src, nested))
+            if not nested and is_non_knowledge_mindmap_label(sub_title):
+                continue
+            kept_subs.append((sub, nested))
             if len(kept_subs) >= 20:
                 break
 
-        if not ch_src and is_non_knowledge_mindmap_label(ch_title) and not kept_subs:
+        if not sub_lines and is_non_knowledge_mindmap_label(ch_title) and not kept_subs:
             continue
 
         ch_label = sanitize_mindmap_label(ch_title, max_len=40)
         lines.append(f"    {ch_label}")
 
-        if ch_src:
+        if sub_lines:
             chapters_with_mindmap += 1
-            sub_lines = _extract_mindmap_children(ch_src, base_indent=6)
-            if sub_lines:
-                lines.extend(sub_lines)
-            elif not kept_subs:
-                lines.append("      已完成本章梳理")
+            lines.extend(sub_lines)
 
-        for sub, sub_src, nested in kept_subs:
+        for sub, nested in kept_subs:
             sub_label = sanitize_mindmap_label(getattr(sub, "title", ""), max_len=36)
             lines.append(f"      {sub_label}")
-            if sub_src:
+            if nested:
                 chapters_with_mindmap += 1
                 lines.extend(nested)
 

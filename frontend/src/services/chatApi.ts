@@ -170,7 +170,11 @@ export interface ConsultedSources {
 
 export interface ChatMessage {
   id?: number
+  retry_action?: Pick<SendMessageStreamParams, 'action' | 'skillId' | 'materialIds'>
   ui_blocks?: unknown
+  block_sync?: { state: 'pending' | 'missing'; expected: ChatBlockRef[]; error?: string }
+  question_card_available?: boolean
+  roadmap_preview_path?: string
   drafts?: ChatActionDraft[]
   memory_events?: MemoryEvent[]
   consulted?: ConsultedSources
@@ -238,6 +242,15 @@ export interface ChatStreamErrorMeta {
   model?: string
 }
 
+export interface ChatBlockRef {
+  block_id: string
+  kind: 'question_set' | 'mindmap'
+}
+
+export function convertMessageToQuestionCard(messageId: number): Promise<{ status: 'presented'; block_id: string }> {
+  return apiFetch(`/api/chat/messages/${messageId}/question-card`, { method: 'POST', quiet: true })
+}
+
 export interface SendMessageStreamCallbacks {
   onChunk: (chunk: string) => void
   onDone: () => void
@@ -251,10 +264,15 @@ export interface SendMessageStreamCallbacks {
   onWebSearchNotice?: (notice: string) => void
   onToolProcess?: (event: ToolProcessEntry & { type: string; reason?: string }) => void
   onDraftCreated?: (draft: ChatActionDraft) => void
+  onUiBlockCreated?: (event: ChatBlockRef & { conversation_id: number; turn_id: string; message_id?: number }) => void
+  onQuestionCardAvailable?: (event: { conversation_id: number; turn_id: string; message_id: number }) => void
+  onRoadmapDraftReady?: (event: { turn_id: string; preview_path: string }) => void
+  onActionProgress?: (message: string) => void
   onMemoryCreated?: (memory: { id: number; status: string; value: string }) => void
   onStudySession?: (session: { id: number } | null) => void
   onTurnId?: (turnId: string) => void
   onExecutionEvent?: (event: AgentExecutionEvent) => void
+  onActionResult?: (result: { tool: string; status: string }) => void
   onSteerApplied?: (event: { message: string; round?: number }) => void
   onThinkingDelta?: (text: string) => void
   onTitleUpdated?: (title: string, conversationId?: number) => void
@@ -268,6 +286,7 @@ export interface SendMessageStreamParams {
   studySessionId?: number
   chatMode?: string
   skillId?: string
+  action?: 'mindmap'
   providerName?: string
   model?: string
   reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -291,6 +310,7 @@ export async function sendMessageStream({
   studySessionId,
   chatMode,
   skillId,
+  action,
   providerName,
   model,
   reasoningEffort,
@@ -319,6 +339,7 @@ export async function sendMessageStream({
     onStudySession,
     onTurnId,
     onExecutionEvent,
+    onActionResult,
     onSteerApplied,
     onThinkingDelta,
     onTitleUpdated,
@@ -331,7 +352,8 @@ export async function sendMessageStream({
     }
     if (!resumeSourceTurnId) onTurnId?.(payload.turn_id)
     if (steerRedirect) payload.steer_redirect = true
-    if (skillId) payload.skill_id = skillId
+    if (action) payload.action = action
+    else if (skillId) payload.skill_id = skillId
     if (materialIds && materialIds.length > 0) {
       payload.material_ids = materialIds
     }
@@ -486,6 +508,30 @@ export async function sendMessageStream({
         }
         if (parsed.type === 'draft_created' && parsed.draft) {
           onDraftCreated?.(parsed.draft as ChatActionDraft)
+          return null
+        }
+        if (parsed.type === 'ui_block_created') {
+          if ((parsed.kind === 'question_set' || parsed.kind === 'mindmap') && typeof parsed.block_id === 'string' && parsed.block_id) {
+            callbacks.onUiBlockCreated?.(parsed)
+          }
+          return null
+        }
+        if (parsed.type === 'question_card_available') {
+          if (Number.isSafeInteger(parsed.message_id) && parsed.message_id > 0) callbacks.onQuestionCardAvailable?.(parsed)
+          return null
+        }
+        if (parsed.type === 'roadmap_draft_ready') {
+          if (typeof parsed.preview_path === 'string') callbacks.onRoadmapDraftReady?.(parsed)
+          return null
+        }
+        if (parsed.type === 'action_progress') {
+          if (typeof parsed.message === 'string' && parsed.message.trim()) callbacks.onActionProgress?.(parsed.message.trim())
+          return null
+        }
+        if (parsed.type === 'action_result') {
+          if (typeof parsed.tool === 'string' && typeof parsed.status === 'string') {
+            onActionResult?.({ tool: parsed.tool, status: parsed.status })
+          }
           return null
         }
         if (['run_started', 'phase_started', 'run_completed', 'run_failed', 'run_cancelled', 'confirmation_required'].includes(parsed.type)) {

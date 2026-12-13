@@ -192,6 +192,22 @@ def normalize_search_settings(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def search_settings_for_request(
+    settings: dict[str, Any] | None, *, mode: str | None = None, provider_name: str | None = None,
+) -> dict[str, Any]:
+    """Apply this request's explicit search choice to a private settings copy."""
+    result = dict(settings) if settings is not None else default_search_settings()
+    selected_mode = str(mode or "auto").strip()
+    if selected_mode not in SEARCH_MODES or selected_mode == "auto":
+        selected_mode = result.get("default_mode", "auto")
+    result["default_mode"] = selected_mode
+    if selected_mode in {"tavily", "local_fallback"}:
+        result["provider"] = selected_mode
+    elif selected_mode in {"auto", "app_search"} and provider_name in SEARCH_PROVIDERS:
+        result["provider"] = provider_name
+    return result
+
+
 def search_settings_to_dict(row: AISearchSettings | None, *, include_secret: bool = True) -> dict[str, Any]:
     if not row:
         return default_search_settings()

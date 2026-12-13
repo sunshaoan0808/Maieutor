@@ -1,19 +1,55 @@
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, FileInput, Plus, Save, Trash2 } from 'lucide-react'
 import { Button, Confirm, Notice } from '../../ui'
+import { tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
   confirmRoadmapDraft, createRoadmapDraft, editRoadmapCanvas, getRoadmapDraft, getPendingRoadmapDraft,
   importRoadmapCanvas, suggestRoadmapNodeEdit, type LearningRoadmap, type RoadmapCanvasOperation,
-  type RoadmapDraft, type RoadmapNode, type RoadmapStage,
+  type RoadmapDraft, type RoadmapNode, type RoadmapNodeSuggestion, type RoadmapStage,
 } from '../../services/learningRoadmapApi'
 import s from './roadmapCanvas.module.css'
 
+type NodeText = 'title' | 'why' | 'criteria'
+type NodeEditor = Record<NodeText, string> & {
+  kind: 'node'; node: RoadmapNode; required: boolean
+  manual?: Partial<Record<NodeText, boolean>>; aiNote?: string
+}
+
 type Editor =
   | { kind: 'stage'; stage: RoadmapStage; title: string; objective: string; exit: string }
-  | { kind: 'node'; node: RoadmapNode; title: string; why: string; criteria: string; required: boolean }
+  | NodeEditor
   | { kind: 'new_node'; stageKey: string; title: string }
   | { kind: 'new_stage'; title: string; firstNode: string }
+
+function previewSuggestion(edit: NodeEditor, reply: RoadmapNodeSuggestion): NodeEditor {
+  if (reply.status === 'unchanged') return { ...edit, aiNote: tr('建议与草案相比无变化，已保留当前编辑。') }
+  const fields = reply.suggested
+  if (reply.status === 'not_generated' || !fields || ![fields.title, fields.why, fields.assessment_criteria]
+    .some(value => typeof value === 'string' && value.trim())) {
+    return { ...edit, aiNote: tr('AI 未生成有效建议，已保留当前编辑。可以修改要求后重试。') }
+  }
+
+  // Compare with the saved node, but merge into the latest editor, including edits made in flight.
+  const next = { ...edit }
+  let changed = false
+  let skipped = false
+  for (const key of ['title', 'why', 'criteria'] as const) {
+    const field = key === 'criteria' ? 'assessment_criteria' : key
+    const value = fields[field]
+    if (typeof value !== 'string' || !value.trim() || value === edit.node[field] || value === edit[key]) continue
+    if (edit.manual?.[key]) {
+      skipped = true
+      continue
+    }
+    next[key] = value
+    changed = true
+  }
+  if (!changed) next.aiNote = tr(skipped ? '已保留手动修改，卡片无变化。' : '卡片无变化，已保留当前编辑。')
+  else if (skipped) next.aiNote = tr('已保留手动修改，仅填入其他建议，尚未保存。')
+  else next.aiNote = trf('AI 建议已填入卡片，尚未保存。{0}', [reply.reason]).trimEnd()
+  return next
+}
 
 export function RoadmapCanvas({
   roadmap, initialImport, initialDraftId, onClose, onDraft, onConfirmed,
@@ -38,13 +74,19 @@ export function RoadmapCanvas({
   const [directionAck, setDirectionAck] = useState(false)
   const [autoShift, setAutoShift] = useState(false)
   const [aiInstruction, setAiInstruction] = useState('')
-  const [aiNote, setAiNote] = useState<string | null>(null)
 
   const openEdit = (next: Editor | null) => {
     setEdit(next)
     setAiInstruction('')
-    setAiNote(null)
     setError(null)
+  }
+
+  const changeText = (key: NodeText, value: string) => {
+    setEdit(prev => {
+      if (!prev) return prev
+      if (prev.kind !== 'node') return key === 'title' ? { ...prev, title: value } : prev
+      return { ...prev, [key]: value, manual: { ...prev.manual, [key]: true } }
+    })
   }
 
   useEffect(() => {
@@ -121,16 +163,16 @@ export function RoadmapCanvas({
     if (!draft || !edit || edit.kind !== 'node' || !aiInstruction.trim() || loading) return
     setLoading(true)
     setError(null)
+    setEdit({ ...edit, aiNote: undefined })
     try {
       const reply = await suggestRoadmapNodeEdit(draft.id, draft.revision, edit.node.key, aiInstruction.trim())
-      if (reply.revision !== draft.revision) throw new Error('草案版本已变化，请重新打开编辑器')
-      setEdit(prev => prev?.kind === 'node' ? {
-        ...prev, title: reply.suggested.title, why: reply.suggested.why,
-        criteria: reply.suggested.assessment_criteria,
-      } : prev)
-      setAiNote(reply.reason || 'AI 建议已填入卡片，但尚未保存。请检查并点击保存该卡片。')
+      if (reply.draft_id !== draft.id || reply.revision !== draft.revision || reply.node_key !== edit.node.key) {
+        throw new Error(tr('草案或节点已变化，请重新打开编辑器'))
+      }
+      setEdit(prev => prev?.kind === 'node' && prev.node === edit.node ? previewSuggestion(prev, reply) : prev)
     } catch (err) {
-      setError(getApiErrorMessage(err, '生成局部建议失败'))
+      const aiNote = trf('AI 未生成建议，已保留当前编辑。{0}', [getApiErrorMessage(err, '请稍后重试。')])
+      setEdit(prev => prev?.kind === 'node' && prev.node === edit.node ? { ...prev, aiNote } : prev)
     } finally {
       setLoading(false)
     }
@@ -166,7 +208,7 @@ export function RoadmapCanvas({
   const editor = edit && (
     <div className={s.editor} aria-label="编辑当前卡片">
       <label>标题<input maxLength={200} value={edit.title}
-        onChange={event => setEdit(prev => prev ? { ...prev, title: event.target.value } : null)} /></label>
+        onChange={event => changeText('title', event.target.value)} /></label>
       {edit.kind === 'stage' && <>
         <label>学习目标<textarea rows={2} maxLength={1000} value={edit.objective}
           onChange={event => setEdit(prev => prev?.kind === 'stage' ? { ...prev, objective: event.target.value } : prev)} /></label>
@@ -175,9 +217,9 @@ export function RoadmapCanvas({
       </>}
       {edit.kind === 'node' && <>
         <label>为什么要学<textarea rows={2} maxLength={1500} value={edit.why}
-          onChange={event => setEdit(prev => prev?.kind === 'node' ? { ...prev, why: event.target.value } : prev)} /></label>
+          onChange={event => changeText('why', event.target.value)} /></label>
         <label>独立验收标准<textarea rows={2} maxLength={1500} value={edit.criteria}
-          onChange={event => setEdit(prev => prev?.kind === 'node' ? { ...prev, criteria: event.target.value } : prev)} /></label>
+          onChange={event => changeText('criteria', event.target.value)} /></label>
         <div className={s.aiLocal}>
           <label>让 AI 只修改这张卡片
             <input value={aiInstruction} maxLength={2500} placeholder="例如：把这个节点的验收标准改成可运行的实践测试"
@@ -185,7 +227,7 @@ export function RoadmapCanvas({
           </label>
           <Button size="sm" variant="secondary" disabled={loading || !aiInstruction.trim()}
             onClick={() => void suggestLocal()}>生成局部建议（仅预览）</Button>
-          {aiNote && <p role="status">{aiNote}</p>}
+          {edit.aiNote && <p role="status">{edit.aiNote}</p>}
         </div>
         <label className={s.check}><input type="checkbox" checked={edit.required}
           onChange={event => setEdit(prev => prev?.kind === 'node' ? { ...prev, required: event.target.checked } : prev)} />必修节点</label>

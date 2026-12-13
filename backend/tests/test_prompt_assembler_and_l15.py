@@ -67,7 +67,7 @@ class PromptAssemblerD09Tests(unittest.TestCase):
         self.assertEqual(set(MOVE_POLICY_MODULES.keys()), expected_moves)
         self.assertEqual(
             set(TOOL_POLICY_MODULES.keys()),
-            {"mindmap", "concept_graph", "roadmap_draft", "anchor_case", "material_image", "practice_feedback"},
+            {"question_set", "mindmap", "concept_graph", "roadmap_draft", "anchor_case", "material_image", "practice_feedback"},
         )
 
         for move in expected_moves:

@@ -6,14 +6,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useAuthStore } from '../../stores/authStore'
 import { setApiSessionUser } from '../../services/sessionScope'
 import { useLocaleStore } from '../../i18n'
-import { getTaskEvaluations, type OutputEvalResult } from '../../services/learningApi'
+import { getTaskEvaluations, requestOutputFeedback, type OutputEvalResult } from '../../services/learningApi'
 import { getGoalTask } from '../../services/goalApi'
 import { submitEvaluationAttempt } from './evalAttempt'
 import { notifyTaskCompleted } from '../../services/dailyFeedbackApi'
 import { EvalDialog } from './EvalDialog'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
 
-vi.mock('../../services/learningApi', () => ({ getTaskEvaluations: vi.fn(), getTaskInterviewAttempts: vi.fn().mockResolvedValue([]), confirmInterviewRemediation: vi.fn() }))
+vi.mock('../../services/learningApi', () => ({ getTaskEvaluations: vi.fn(), requestOutputFeedback:vi.fn(), getTaskInterviewAttempts: vi.fn().mockResolvedValue([]), confirmInterviewRemediation: vi.fn() }))
 vi.mock('../../services/goalApi', () => ({ getGoalTask: vi.fn() }))
 vi.mock('./evalAttempt', () => ({ submitEvaluationAttempt: vi.fn() }))
 vi.mock('../../sync/adoptServerTask', () => ({ adoptServerTask: vi.fn().mockResolvedValue(true) }))
@@ -34,15 +34,20 @@ beforeEach(() => {
   useAuthStore.setState({ user: { id: 7 } as never })
   vi.mocked(getGoalTask).mockResolvedValue({
     id: 46, goal_id: 2, title: task.title, status: 'in_progress',
-    roadmap_node_key: 'v2_A03', planner_origin: 'roadmap',
+    roadmap_node_key: 'v2_A03', planner_origin: 'roadmap', output_policy:'verification',
   })
   vi.mocked(getTaskEvaluations).mockResolvedValue([])
-  vi.mocked(submitEvaluationAttempt).mockImplementation(async body => ({
-    evaluation_id: 12, task_id: body.task_id, task_title: task.title,
-    score: 93, passed: true, verdict: '通过',
-    output_text: body.output_text, rubric: body.rubric,
-    strengths: ['解释清楚'], gaps: [], next_actions: ['独立写代码'],
-  }) as OutputEvalResult)
+  vi.mocked(submitEvaluationAttempt).mockImplementation(async body => {
+    const saved: OutputEvalResult = {
+      evaluation_id:12, attempt_id:'oral-attempt', task_id:body.task_id, task_title:task.title,
+      score:null, passed:null, verdict:null, output_text:body.output_text, rubric:body.rubric,
+      strengths:[], gaps:[], next_actions:[], feedback_status:'unscored', output_policy:'verification',
+      task:{id:46,status:'in_progress',sync_version:1},
+    }
+    vi.mocked(requestOutputFeedback).mockResolvedValue({...saved, score:93, verdict:'通过',
+      feedback_status:'reviewed', strengths:['解释清楚'], next_actions:['独立写代码']})
+    return saved
+  })
   host = document.createElement('div')
   document.body.appendChild(host); root = createRoot(host)
 })
@@ -78,10 +83,14 @@ it('checks the actual route node with an unseen follow-up, stores assessment but
   await answer('#interview-followup-answer', '400/422 表示参数错误；401/403 权限失败；网关超时分层处理。')
   await click('提交检测')
   const body = vi.mocked(submitEvaluationAttempt).mock.calls[0][0]
-  expect(body.mark_task_completed).toBe(false)
+  expect(body).not.toHaveProperty('mark_task_completed')
+  expect(body.expected_policy).toBe('verification')
   expect(body.rubric).toContain('无代码、独立测试及复测证据')
   expect(body.output_text).toContain('【情景追问】')
-  expect(onEvaluated).toHaveBeenCalledWith(expect.objectContaining({ score: 93 }), false)
+  expect(onEvaluated).toHaveBeenCalledWith(expect.objectContaining({ score: null }), false)
+  expect(requestOutputFeedback).toHaveBeenCalledWith('oral-attempt')
   expect(notifyTaskCompleted).not.toHaveBeenCalled()
   expect(document.body.textContent).toContain('任务和工程能力尚未验收')
+  expect(document.body.textContent).not.toContain('标记任务完成')
+  expect(document.body.textContent).not.toContain('跳过评估')
 })

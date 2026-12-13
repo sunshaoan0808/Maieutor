@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MaterialWorkspacePanel } from './MaterialWorkspacePanel'
 import { ChapterFocusHero } from '../coach/ChapterFocusHero'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
+import { toast } from '../../ui'
 
 const mocks = vi.hoisted(() => ({
   getMaterialWorkspace: vi.fn(),
@@ -36,7 +37,10 @@ vi.mock('../../services/conversationApi', async importOriginal => {
 
 vi.mock('../../services/noteApi', () => ({
   createNote: vi.fn(async () => ({ id: 91, title: '思维导图' })),
+  getNote: vi.fn(async () => null),
 }))
+
+vi.mock('../../sync/SyncEngine', () => ({ syncEngine: { syncAll: vi.fn() } }))
 
 const sampleWorkspace = {
   material_id: 12,
@@ -133,6 +137,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  vi.restoreAllMocks()
   host.remove()
   qc.clear()
 })
@@ -159,6 +164,13 @@ it('renders merged full-book mindmap view and exports merged mindmap to note', a
   await act(async () => { exportBtn.click() })
   await settle()
   expect(mocks.exportMaterialMindmapToNote).toHaveBeenCalledWith(12, { scope: 'merged' })
+
+  mocks.exportMaterialMindmapToNote.mockResolvedValueOnce({ material_id: 12, scope: 'merged' })
+  const success = vi.spyOn(toast, 'success')
+  const warning = vi.spyOn(toast, 'warning')
+  await act(async () => { exportBtn.click() })
+  expect(warning).toHaveBeenCalled()
+  expect(success).not.toHaveBeenCalled()
 })
 
 it('renders AI reordered dynamic roadmap with skippable badges and zero approval wall', async () => {
@@ -176,6 +188,55 @@ it('renders AI reordered dynamic roadmap with skippable badges and zero approval
   expect(host.textContent).toContain('已按知识依赖重排')
   expect(host.textContent).toContain('核心概念起点')
   expect(host.textContent).toContain('可跳过')
+})
+
+it('keeps the goal form and existing route when the refresh produced no replacement', async () => {
+  mocks.prepareMaterialWorkspace.mockResolvedValue({ ...sampleWorkspace, roadmap_status: 'retained' })
+  const success = vi.spyOn(toast, 'success')
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <QueryClientProvider client={qc}>
+          <MaterialWorkspacePanel materialId={12} view="roadmap" />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+  })
+  await settle()
+  const button = (text: string) => [...host.querySelectorAll('button')].find(b => b.textContent?.includes(text))!
+  await act(async () => { button('调整顺序').click() })
+  await act(async () => { button('按目标重排').click() })
+  await settle()
+  expect(host.textContent).toContain('已保留原路线')
+  expect(host.textContent).toContain('第一章 梯度下降')
+  expect(host.querySelector('input')).not.toBeNull()
+  expect(success).not.toHaveBeenCalled()
+})
+
+it('does not render or export a placeholder-only map after preparation', async () => {
+  const empty = {
+    ...sampleWorkspace, chapters: [], chapters_with_mindmap: 0,
+    book_mindmap_source: 'mindmap\n  root((教材))\n    待拆解章节',
+    merged_mindmap_source: 'mindmap\n  root((教材))\n    待拆解章节',
+    dynamic_roadmap: { generated_by: 'rules', reordered: false, steps: [], summary: '' },
+  }
+  mocks.getMaterialWorkspace.mockResolvedValue(empty)
+  mocks.prepareMaterialWorkspace.mockResolvedValue({ ...empty, roadmap_status: 'empty' })
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <QueryClientProvider client={qc}>
+          <MaterialWorkspacePanel materialId={12} view="mindmap" />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+  })
+  await settle()
+  expect(mocks.prepareMaterialWorkspace).toHaveBeenCalledTimes(1)
+  expect(host.textContent).toContain('暂无可用的导图分支')
+  expect(host.textContent).not.toContain('待拆解章节')
+  const button = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('导出总导图到笔记'))!
+  expect(button.disabled).toBe(true)
 })
 
 it('renders ChapterFocusHero dual entry buttons (guided vs diagnostic) and triggers chosen study mode', async () => {
