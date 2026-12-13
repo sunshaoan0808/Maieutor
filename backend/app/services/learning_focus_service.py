@@ -357,10 +357,15 @@ def _handoff_candidate(checkpoint):
     card = checkpoint["handoff"]
     route = checkpoint["continue_route"]
     cid = int(route.rsplit("/", 1)[1]) if route.startswith("/conversations/") else None
+    practice = re.fullmatch(r'/practice/(\d+)\?after_attempt=\d+', route)
+    reason = _label(card["next_step"])
+    if practice and not checkpoint.get('is_today', True):
+        reason = '先不看原文，回想上次的判断依据，再试着用到新问题里。'
     return ActionCandidate(
         action_id=checkpoint["scope_key"], kind="resume_handoff", priority_tier="P2",
-        title=_label(card["next_lesson"]), reason=_label(card["next_step"]), label="继续学习",
-        route=route, goal_id=checkpoint["goal_id"], conversation_id=cid, estimated_minutes=25,
+        title=_label(card["next_lesson"]), reason=reason, label="继续学习",
+        route=route, goal_id=checkpoint["goal_id"], conversation_id=cid,
+        task_id=int(practice[1]) if practice else None, estimated_minutes=3 if practice else 25,
         evidence_label=f"学习交接 · {checkpoint['study_date']}",
         metadata={"explain_first": bool(checkpoint.get('next_step_overridden') and re.search(
             r'(?:下次|下回|明天|下一次|下一轮|下节课|今天)(?:先|优先)(?:讲|解释|示范)', card['next_step']))},

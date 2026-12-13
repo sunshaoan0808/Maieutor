@@ -23,6 +23,7 @@ from app.models.question import Question
 from app.models.user import User
 from app.routers.admin import get_current_admin
 from app.services.practice_bank_import import import_practice_bank, read_bank
+from app.services.practice_coaching import enqueue_coaching, local_coaching, next_practice, reading_practice
 from app.services.starter_practice import open_starter_practice
 from app.services.evaluation_service import owned_task
 from app.services.outcome_attempt_service import attempt_data, submit_attempt, submit_first_party_retest
@@ -37,7 +38,7 @@ from app.services.outcome_service import (
 from app.services.projection_outbox_service import _lock_projection_users
 from app.services.transfer_verification_service import (
     ARTIFACT_CRITERIA, display_key, list_artifact_verifications, rebuild_artifact_projections,
-    record_transfer_exposure, review_task_artifact, revoke_artifact_verification, submit_task_artifact,
+    observed_practice_help, record_transfer_exposure, review_task_artifact, revoke_artifact_verification, submit_task_artifact,
 )
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation
@@ -139,14 +140,22 @@ def _nonblank_answer(value: str) -> str:
     return value
 
 
+class ReadingExerciseRef(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    revision: str = Field(pattern=r'^[a-f0-9]{64}$')
+    index: int = Field(ge=0, le=1000000)
+    previous_id: int | None = Field(default=None, ge=1)
+
+
 class AttemptBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     attempt_id: UUID
     display_id: UUID | None = None
     question_ref: OutcomeQuestionRef | None = None
+    exercise_ref: ReadingExerciseRef | None = None
     answer_text: str = Field(min_length=1, max_length=10000)
-    hint_exposure: Literal["none", "assisted", "unknown"] = "unknown"
+    hint_exposure: Literal["none", "assisted", "unknown", "observed"] = "unknown"
 
     validate_answer = field_validator("answer_text")(_nonblank_answer)
 
@@ -216,10 +225,14 @@ async def _retest_view(db: AsyncSession, row: OutcomeRetest) -> dict:
     ref = row.source_ref or {}
     if not readiness["ready"] or row.response_text is not None:
         return result
-    if row.status == "skipped" or (row.question_id and not await live_retest_question(db, row)):
+    live = await live_retest_question(db, row) if row.question_id else None
+    if row.status == "skipped" or (row.question_id and not live):
         result["readiness"] = {**readiness, "ready": False, "reason": "question_unavailable"}
         result["question_text"] = None
         return result
+    if live and ref.get('flow') != FIRST_PARTY_OUTCOME:
+        ref = {**ref, 'revision': live['revision']}
+        result['source_ref'] = ref
     # Only a due, unanswered retest needs live options or a replacement.
     if row.question_id and "options" not in ref:
         question = await db.scalar(select(Question).where(
@@ -275,6 +288,7 @@ async def list_outcome_questions(
         raise HTTPException(404, "作答记录不存在")
     retest = None
     feedback = None
+    followup = None
     if latest is not None:
         row = await db.scalar(select(OutcomeRetest).where(
             OutcomeRetest.user_id == uid, OutcomeRetest.evaluation_id == latest.id,
@@ -290,7 +304,18 @@ async def list_outcome_questions(
                 source = next((q for q in direct if q.revision == ref.get("revision")), None)
             if source is not None:
                 feedback = public_explanation(source.question)
+        if not retest or latest.passed is False:
+            followup = await next_practice(db, uid, task, latest, questions)
+            if retest or latest.passed is False:
+                followup['question_id'] = None
+    exercise = None
+    if (not after_id and not retest and task.planner_origin != 'remediation' and (not latest or latest.passed is not False)
+            and (not questions or (followup and not followup.get('question_id') and not followup.get('route')))):
+        previous = (latest.assessment_meta.get('exercise') or {}) if latest else {}
+        index = previous.get('index', -1) + 1
+        exercise, _ = await reading_practice(db, uid, task, goal, index=index, previous=latest)
     return {
+        'exercise': exercise, 'followup': followup,
         "task_title": task.title, "goal_id": goal.id,
         "material_id": (policy.source_material_id if policy else None) or goal.material_id,
         "remediation_parent_id": task.parent_task_id if task.planner_origin == "remediation" else None,
@@ -331,20 +356,56 @@ async def create_outcome_attempt(
     task, goal = await owned_task(db, uid, task_id)
     operation = await begin_idempotent_operation(
         db, user_id=uid, idempotency_key=str(body.attempt_id), method="POST",
-        path=f"/api/learning/outcomes/tasks/{task_id}/attempts", body=body.model_dump(mode="json", exclude={"display_id"}),
+        path=f"/api/learning/outcomes/tasks/{task_id}/attempts",
+        body=body.model_dump(mode="json", exclude={"display_id"} if body.exercise_ref else {"display_id", "exercise_ref"}),
     )
+    review = None
     if operation.replay is not None:
         result = await _owned_attempt(db, uid, json.loads(operation.replay.body)["evaluation_id"])
     else:
+        ref = body.question_ref.model_dump() if body.question_ref else None
+        exercise, reference = None, ''
+        if body.exercise_ref:
+            if ref or task.planner_origin == 'remediation':
+                raise HTTPException(422, '请使用当前练习的题目')
+            previous = None
+            if body.exercise_ref.previous_id:
+                previous = await _owned_attempt(db, uid, body.exercise_ref.previous_id)
+                if previous.task_id != task.id:
+                    raise HTTPException(409, '原作答与任务不匹配')
+            exercise, reference = await reading_practice(db, uid, task, goal, index=body.exercise_ref.index, previous=previous)
+            if exercise['revision'] != body.exercise_ref.revision:
+                raise HTTPException(409, '资料已更新，请重新打开本题')
+        help_state = body.hint_exposure
+        if help_state == 'observed':
+            help_state = await observed_practice_help(db, uid, task_id, ref, body.display_id)
         result = await submit_attempt(
             db, uid, task, goal, attempt_id=str(body.attempt_id),
-            question_ref=body.question_ref.model_dump() if body.question_ref else None,
-            answer_text=body.answer_text, hint_exposure=body.hint_exposure,
-            display_id=str(body.display_id) if body.display_id else None,
+            question_ref=ref, answer_text=body.answer_text, hint_exposure=help_state,
+            display_id=str(body.display_id) if body.display_id else None, exercise=exercise,
         )
+        # Only the first accepted attempt can start a review. Retries return its saved feedback.
+        if (body.hint_exposure == 'observed' and result.attempt_id == str(body.attempt_id)
+                and (exercise or ref) and 'local_feedback' not in result.assessment_meta):
+            prompt = (exercise or result.source_ref)['question_text']
+            if ref:
+                question = await db.get(Question, ref['question_id'])
+                reference = public_explanation(question) or question.answer or ''
+            fallback = local_coaching(prompt, result.output_text, reference, result.passed)
+            result.assessment_meta = {**result.assessment_meta, 'local_feedback': fallback,
+                                      'coaching_pending': result.score is None}
+            if result.score is None:
+                from app.services.learning_event_service import record_learning_event
+                await record_learning_event(db, uid, 'practice.answered', source='task_practice',
+                    goal_id=goal.id, task_id=task.id, chapter_id=result.chapter_id, material_id=result.material_id,
+                    dedupe_key=f'open-practice:{result.id}', payload={'evaluation_id': result.id,
+                        'attempt_id': result.attempt_id, 'verification': 'unverified', 'hint_exposure': help_state})
+                review = (result.id, prompt, result.output_text, reference)
         # The synced receipt retains only the reference, never private text.
         await complete_idempotent_operation(db, operation, {"evaluation_id": result.id})
     await db.commit()
+    if review:
+        enqueue_coaching(db.bind, uid, *review)
     response.headers["Cache-Control"] = "no-store"
     return attempt_data(result)
 
@@ -419,7 +480,7 @@ class RetestAnswerBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     display_id: UUID | None = None
     answer_text: str = Field(min_length=1, max_length=10000)
-    without_hints: bool
+    without_hints: bool | None = None
     # For non-objective learning, a learner may supply a question from their
     # own study material. This is NOT automatically marked correct.
     question_text: str | None = Field(default=None, min_length=12, max_length=4000)
@@ -445,6 +506,16 @@ async def answer_retest(
     if item.status == "skipped":
         raise HTTPException(409, "这项复测目前无法作答，请回到今天查看最新安排。")
     first_party = (item.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME
+    without_hints = body.without_hints
+    if without_hints is None:
+        if item.response_text is not None:
+            without_hints = item.answer_without_hints
+        else:
+            ref = body.question_ref.model_dump() if body.question_ref else item.source_ref
+            if not first_party and item.question_id:
+                ref = await live_retest_question(db, item)
+            help_state = await observed_practice_help(db, uid, item.task_id, ref, body.display_id, retest_id=item.id)
+            without_hints = {'none': True, 'assisted': False, 'unknown': None}[help_state]
     if first_party:
         response.headers["Cache-Control"] = "no-store"
     if first_party and item.response_text is not None:
@@ -453,7 +524,7 @@ async def answer_retest(
             and body.question_ref.revision == item.source_ref.get("revision")
         )
         matches_text = body.question_text is None or (item.question_text or "").strip() == body.question_text.strip()
-        if (item.response_text == body.answer_text and item.answer_without_hints == body.without_hints
+        if (item.response_text == body.answer_text and item.answer_without_hints == without_hints
                 and matches_ref and matches_text):
             return retest_data(item)
         raise HTTPException(409, "本次复测已提交，历史作答不能覆盖")
@@ -469,7 +540,7 @@ async def answer_retest(
             raise HTTPException(404, "复测所属任务不存在")
         await submit_first_party_retest(
             db, uid, task, goal, original, item, answer_text=body.answer_text,
-            without_hints=body.without_hints, question_text=body.question_text,
+            without_hints=without_hints, question_text=body.question_text,
             display_id=str(body.display_id) if body.display_id else None,
             question_ref=body.question_ref.model_dump() if body.question_ref else None,
         )
@@ -477,7 +548,7 @@ async def answer_retest(
         return retest_data(item)
     if item.response_text is not None:
         if (item.response_text == body.answer_text.strip()
-                and item.answer_without_hints == body.without_hints):
+                and item.answer_without_hints == without_hints):
             return retest_data(item)
         raise HTTPException(409, "本次复测已提交，历史作答不能覆盖")
     if item.question_id is None and not (item.question_text or body.question_text):
@@ -491,9 +562,9 @@ async def answer_retest(
         Question.id == item.question_id, Question.user_id == uid,
     )) if item.question_id else None
     item.response_text = body.answer_text.strip()
-    item.answer_without_hints = body.without_hints
+    item.answer_without_hints = without_hints
     objective = question is not None and question.question_type in ("choice", "fill_blank")
-    if objective and question.answer and body.without_hints:
+    if objective and question.answer and without_hints:
         correct = objective_answer_matches(question, item.response_text)
         item.response_score = 100 if correct else 0
         item.status = "passed" if correct else "failed"

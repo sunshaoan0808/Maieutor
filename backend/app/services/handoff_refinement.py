@@ -361,6 +361,15 @@ async def _snapshot(db, uid, *, goal_id=None, conversation_id=None, timezone=Non
     checked = await valid_scope_directives(db, uid, scope, raw) if isinstance(raw, list) else None
     view = _view(row, saved, today, scope, goal, evidence["continue_route"], moment=moment,
                  validated_directives=checked)
+    if not view['next_step_overridden'] and view['generated_by'] != 'saved':
+        if evidence.get('practice_route'):
+            view['continue_route'] = evidence['practice_route']
+        elif (row and not evidence['has_today_activity'] and (evidence.get('previous_answer') or {}).get('practice')
+              and (row.result or {}).get('continue_route', '').startswith('/practice/')):
+            prior = evidence['previous_answer']['practice']
+            if await db.scalar(select(Task.id).where(Task.id == prior['task_id'], Task.goal_id == view['goal_id'],
+                                                    Task.status.in_(('pending', 'in_progress')))):
+                view['continue_route'] = f"/practice/{prior['task_id']}?after_attempt={prior['evaluation_id']}"
     if row and view["generated_by"] != "saved" and view["handoff"]:
         previous_route = (row.result or {}).get("continue_route", "")
         if previous_route.startswith("/conversations/") and previous_route != view["continue_route"]:
@@ -401,7 +410,7 @@ async def _snapshot(db, uid, *, goal_id=None, conversation_id=None, timezone=Non
         view["natural_closure"] = build_natural_closure(
             real_outputs=[{"kind": "answer", "fact": evidence["answer_fact"]}],
             checkpoint_topic=None,
-            next_question_candidate="回想刚才那道题，找出决定答案的一个条件。",
+            next_question_candidate=evidence.get('practice_step') or "回想刚才那道题，找出决定答案的一个条件。",
         )
     elif row and view["handoff"] and not view["is_today"] and not evidence["has_today_activity"]:
         previous = row.result or {}

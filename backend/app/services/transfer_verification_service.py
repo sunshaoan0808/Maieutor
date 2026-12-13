@@ -1143,6 +1143,32 @@ async def current_prompt_display(
     return None
 
 
+async def observed_practice_help(db, uid, task_id, ref, display_id, *, retest_id=None):
+    """Use the rendered, prompt-only exercise and actual help, never a missing checkbox."""
+    if not display_id or not ref or not ref.get('revision'):
+        return 'unknown'
+    now = utc_now_db()
+    shown = await current_prompt_display(db, uid, task_id, ref, str(display_id), retest_id, now)
+    if not shown:
+        return 'unknown'
+    payload = LearningEvent.event_data
+    assistance = await db.execute(select(payload['solution_exposed'].as_boolean(),
+                                         payload['hint_exposure'].as_string()).where(
+        LearningEvent.user_id == uid, LearningEvent.event_type == TRANSFER_EXPOSURE_EVENT,
+        LearningEvent.source == EXPOSURE_SOURCE,
+        LearningEvent.timestamp.between(now - timedelta(hours=2), now),
+        payload['question_id'].as_integer() == ref['question_id'],
+        payload['revision'].as_string() == ref['revision'],
+        (payload['solution_exposed'].as_boolean().is_(True)
+         | payload['hint_exposure'].as_string().in_(['assisted', 'light', 'heavy', 'guided', 'ai_assisted'])),
+    ).order_by(payload['solution_exposed'].as_boolean().desc(), LearningEvent.id.desc()).limit(32))
+    levels = assistance.all()
+    if any(revealed or level != 'light' for revealed, level in levels):
+        return 'assisted'
+    # A directional cue alone is not a failure or a reason to schedule remediation.
+    return 'unknown' if levels else 'none'
+
+
 async def _owned_concept_ids(db: AsyncSession, user_id: int, capability_ids: Sequence[int]) -> list[int]:
     norm = _clean_int_tuple(capability_ids)
     if not norm:

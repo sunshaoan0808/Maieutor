@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from uuid import uuid4
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,8 +205,17 @@ class GoalOutcomeAPITests(unittest.IsolatedAsyncioTestCase):
             for remedial in remedials:
                 remedial.status = "completed"
                 remedial.completed_at = datetime.utcnow() - timedelta(days=5)
+        ready = (await self.client.get(f'/api/learning/outcomes/retests?goal_id={self.goals[0]}&ready_only=true')).json()
+        [live] = ready['retests']
+        display_id = str(uuid4())
+        displayed = await self.client.post(f'/api/learning/outcomes/tasks/{self.tasks[0]}/exposures', json={
+            'display_id': display_id, 'retest_id': rid, 'question_ref': {
+                'question_id': self.bank_id, 'revision': live['source_ref']['revision'],
+            },
+        })
+        self.assertEqual(displayed.status_code, 200, displayed.text)
         earned = await self.client.post(f"/api/learning/outcomes/retests/{rid}/answer",
-                                        json={"answer_text": "B", "without_hints": True})
+                                        json={"answer_text": "B", "display_id": display_id})
         self.assertEqual(earned.status_code, 200, earned.text)
         self.assertEqual(earned.json()["status"], "passed")
         self.assertEqual(earned.json()["mastery_status"], "goal_assessment_verified")

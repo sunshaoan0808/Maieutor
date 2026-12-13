@@ -455,6 +455,8 @@ async def teaching_move(
         return {"move": "pause", "questions": 0}
     if turn.intent == "explicit_topic" and turn.direct_style:
         return {"move": "answer_directly", "questions": 0}
+    if turn.requests_practice and turn.available_minutes is not None:
+        return {'move': 'active_recall', 'questions': 1, 'minutes': turn.available_minutes}
     if turn.available_minutes is not None and turn.available_minutes <= 10:
         return {"move": "short_example", "questions": 0, "minutes": turn.available_minutes}
     if turn.intent == "explicit_topic" and turn.no_quiz:
@@ -658,8 +660,12 @@ async def teaching_move(
                 if fact.score != 0:
                     break
                 failures += 1
+            recent = list(dict.fromkeys(f.source_event_id for f in scoped_l2
+                          if to_utc(f.observed_at) >= now_utc - timedelta(days=14)))[:5]
+            frequent = len(recent) == 5 and len({f.source_event_id for f in scoped_l2
+                                                 if f.source_event_id in recent and f.score == 0}) >= 3
             if failures:
-                move = "prerequisite_probe" if failures >= 2 else "contrastive_examples"
+                move = "prerequisite_probe" if failures >= 2 or frequent else "contrastive_examples"
             else:
                 move = "spaced_transfer" if latest_l2.source_type == "outcome_retest" else "fade_support"
             return {

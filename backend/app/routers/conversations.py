@@ -497,6 +497,7 @@ async def get_conversation(
     process_by_message = await tool_process_for_messages(db, current_user.id, conversation_id, messages)
     blocks_by_message = await blocks_for_messages(
         db, current_user.id, conversation_id, [m.id for m in messages if m.role == "assistant"],
+        with_practice=True,
     )
     from app.services.coach_drafts import get_drafts_for_messages
     draft_by_message = await get_drafts_for_messages(

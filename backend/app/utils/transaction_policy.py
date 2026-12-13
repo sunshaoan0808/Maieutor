@@ -338,9 +338,13 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Commits accepted answers and idempotent receipts before model I/O; separately caches feedback without risking loss of submitted answers.",
     ),
-    "app.services.chat_question_sets.coach_feedback_generator.generate": TransactionOwner(
+    "app.services.practice_coaching.review_answer": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Ends the provider-settings transaction after the answer checkpoint and before making the external feedback request.",
+    ),
+    "app.services.practice_coaching.enqueue_coaching.run": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Saves the review in an isolated session only for the original, still pending learner response.",
     ),
     "app.services.coach_idle_digest_worker.run_idle_settlement_iteration": TransactionOwner(
         TransactionOwnerKind.INDEPENDENT_WORKER,

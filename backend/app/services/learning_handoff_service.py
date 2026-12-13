@@ -493,6 +493,14 @@ async def verified_answer_time(db, event):
         return row.created_at
     if event.event_type != "practice.answered" or not data.get("attempt_id"):
         return None
+    if event.source == 'task_practice':
+        row = await db.scalar(select(OutputEvaluation).where(
+            OutputEvaluation.user_id == event.user_id, OutputEvaluation.task_id == event.task_id,
+            OutputEvaluation.id == data.get('evaluation_id'), OutputEvaluation.attempt_id == data['attempt_id']))
+        if (row and event.dedupe_key == f'open-practice:{row.id}' and _answer_text(row.output_text)
+                and row.score is None and (row.assessment_meta or {}).get('local_feedback')):
+            return event.timestamp
+        return None
     if event.source == "chapter_quiz":
         quiz = await db.scalar(select(ChapterQuizAttempt).where(
             ChapterQuizAttempt.user_id == event.user_id, ChapterQuizAttempt.id == data.get("quiz_attempt_id"),
@@ -567,7 +575,12 @@ async def _answer_checkpoint(db, uid, goal, source_ids, chapter_ids, material_id
             fact = "本轮你提交了章节练习的答案。"
         else:
             fact = "本轮你在课堂练习中给出了自己的回答。"
-        return {"event_id": event.id, "fact": fact}
+        result = {"event_id": event.id, "fact": fact}
+        if (event.source in ('first_party_outcome', 'task_practice') and event.task_id
+                and not event.event_data.get('retest_id') and event.event_data.get('evaluation_id')):
+            result['practice'] = {'task_id': event.task_id, 'evaluation_id': event.event_data['evaluation_id'],
+                                  'at': to_utc_iso(when), 'objective': event.source == 'first_party_outcome'}
+        return result
     return None
 
 
@@ -692,7 +705,10 @@ async def _collect_daily_study_evidence(
                 assessment_bank_chapters(uid, goal.id))
         )
         eval_rows = (await db.execute(
-            select(OutputEvaluation.id, OutputEvaluation.passed, Task.title)
+            select(OutputEvaluation.id, OutputEvaluation.passed, Task.title, Task.status,
+                   OutputEvaluation.assessment_meta['assessment_status'].as_string().label('assessment_status'),
+                   OutputEvaluation.assessment_meta['hint_exposure'].as_string().label('help_state'),
+                   OutputEvaluation.assessment_meta['source_event_id'].as_integer().label('source_event_id'))
             .join(Task, Task.id == OutputEvaluation.task_id)
             .where(task_scope, OutputEvaluation.user_id == uid,
                    bank_evaluation | (or_(OutputEvaluation.material_id.is_(None), OutputEvaluation.material_id.in_(material_ids))
@@ -792,8 +808,8 @@ async def _collect_daily_study_evidence(
     evidence_refs: list[dict[str, Any]] = []
     for sid, _, _ in session_rows:
         evidence_refs.append({"kind": "session", "id": int(sid)})
-    for eid, _, _ in eval_rows:
-        evidence_refs.append({"kind": "evaluation", "id": int(eid)})
+    for assessment in eval_rows:
+        evidence_refs.append({"kind": "evaluation", "id": int(assessment.id)})
     for cid, _, _ in card_rows:
         evidence_refs.append({"kind": "anki_card", "id": int(cid)})
 
@@ -802,9 +818,9 @@ async def _collect_daily_study_evidence(
         for sid, title, summary in session_rows
     ]
     evals_payload = [
-        {"id": int(eid), "passed": False if passed is False else None,
-         "verification": "unverified", "title": str(title or "")[:100]}
-        for eid, passed, title in eval_rows
+        {"id": int(row.id), "passed": False if row.passed is False else None,
+         "verification": "unverified", "title": str(row.title or "")[:100]}
+        for row in eval_rows
     ]
     cards_payload = [
         {"id": int(cid), "front": str(front or "")[:100], "category": str(cat or "")[:40]}
@@ -839,6 +855,23 @@ async def _collect_daily_study_evidence(
         answer = await _answer_checkpoint(db, uid, goal, source_ids, chapter_ids, material_ids, start, end, target)
         if answer:
             evidence.update(answer_fact=answer["fact"], answer_event_id=answer["event_id"], has_today_activity=True)
+            practice = answer.get('practice')
+            previous_activity = max((c['updated_at'] for c in conv_digests), default='')
+            if practice and goal and practice['at'] >= previous_activity:
+                for row, payload in zip(eval_rows, evals_payload):
+                    if row.id != practice['evaluation_id'] or row.status not in ('pending', 'in_progress'):
+                        continue
+                    if (practice['objective'] and row.passed is True and row.help_state == 'none'
+                            and row.assessment_status == 'objective_verified'
+                            and row.source_event_id in (None, answer['event_id'])):
+                        payload.update(passed=True, verification='verified_correct')
+                        evidence['practice_step'] = '换一个条件或场景，看看刚才的判断是否仍成立。'
+                    elif not practice['objective']:
+                        evidence['practice_step'] = '接着上次的解释，试着给出一个新例子，说明它为什么成立。'
+                    if evidence.get('practice_step') and not continue_route.startswith('/conversations/'):
+                        evidence['practice_route'] = f"/practice/{practice['task_id']}?after_attempt={row.id}"
+                        evidence['next_task_title'] = payload['title']
+                    break
     fingerprint_material = {
         "user_id": uid, "goal_id": goal.id if goal else None,
         "conversation_id": conversation_id, "next_task_id": next_task.id if next_task else None,
@@ -907,7 +940,9 @@ def _build_heuristic_handoff(
 
     dedup_completed = _dedupe_lines(completed, limit=4)
     dedup_pending = _dedupe_lines(pending, limit=4)
-    if dedup_pending:
+    if evidence.get('practice_step'):
+        next_step = evidence['practice_step']
+    elif dedup_pending:
         next_step = f"先独立复述或检验「{dedup_pending[0][:90]}」，确认吃透后继续推进「{next_lesson[:70]}」"
     elif stop_point:
         next_step = f"直接从断点「{stop_point[:120]}」继续往下学"

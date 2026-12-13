@@ -241,11 +241,14 @@ async def live_retest_question(db: AsyncSession, row: OutcomeRetest):
     if ref.get("flow") != FIRST_PARTY_OUTCOME:
         if not row.question_id or not row.question_text:
             return None
-        question = await db.scalar(select(Question).join(Chapter, Chapter.id == Question.chapter_id)
+        found = (await db.execute(select(Question, Material.id, Material.content_hash, Material.file_hash)
+            .join(Chapter, Chapter.id == Question.chapter_id)
             .join(Material, Material.id == Chapter.material_id).where(Question.user_id == row.user_id,
-                Material.user_id == row.user_id, Question.id == row.question_id))
-        if question and question.content[:4000] == row.question_text:
-            return {"question_id": question.id, "question_text": row.question_text}
+                Material.user_id == row.user_id, Question.id == row.question_id))).first()
+        if found and found[0].content[:4000] == row.question_text:
+            question, mid, content_hash, file_hash = found
+            return {"question_id": question.id, "question_text": row.question_text,
+                    "revision": outcome_question_revision(row.user_id, mid, content_hash, file_hash, question)}
         return None
     record = (await db.execute(select(Task, Goal, OutputEvaluation).select_from(Task)
         .join(Goal, Goal.id == Task.goal_id).join(OutputEvaluation, OutputEvaluation.task_id == Task.id)

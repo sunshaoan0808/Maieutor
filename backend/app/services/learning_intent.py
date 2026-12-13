@@ -198,6 +198,14 @@ class TurnIntent:
     cleaned_text: str = ""
     reason_codes: tuple[str, ...] = ()
 
+    @property
+    def requests_practice(self) -> bool:
+        return bool(self.allow_questions and not self.no_quiz and not self.tired and not self.skip_review_today
+                    and self.intent not in ('stop', 'direct_answer')
+                    and not re.search(r'不想练|别出题|不要出|不考|不要考|不想做题', self.cleaned_text)
+                    and re.search(r'考考?我|测测?我|出[一几道个\d\s]*题|练[一几\d\s]+[道个]?题|quiz me|test me',
+                                  self.cleaned_text, re.I))
+
     def semantic_key(self) -> tuple[object, ...]:
         """Channel- and wording-independent key used for deterministic decision hashing."""
         topic_norm = (self.explicit_topic or "").strip().casefold() or None

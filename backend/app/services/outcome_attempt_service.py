@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import HTTPException
 from sqlalchemy import null, select
@@ -21,7 +21,7 @@ from app.services.learner_model_service import recompute_concept_state, record_e
 from app.services.learning_event_service import CanonicalEventType, record_learning_event
 from app.services.outcome_question_service import (
     FIRST_PARTY_OUTCOME, OBJECTIVE_QUESTION_TYPES, OBJECTIVE_SCORING_VERSION, OutcomeQuestion,
-    extract_question_transfer_metadata, outcome_questions, question_concepts, retest_question,
+    extract_question_transfer_metadata, outcome_questions, public_explanation, question_concepts, retest_question,
 )
 from app.services.outcome_service import (
     live_retest_question, objective_answer_aliases, objective_answer_matches, policy_for,
@@ -44,6 +44,10 @@ def attempt_data(evaluation: OutputEvaluation) -> dict:
     meta = evaluation.assessment_meta
     return {
         **evaluation_item(evaluation),
+        "exercise": meta.get("exercise"),
+        "coaching_pending": bool(meta.get('coaching_pending') and evaluation.created_at
+                                 and to_db_utc(evaluation.created_at) > utc_now_db() - timedelta(seconds=35)),
+        "coaching_feedback": (meta.get('coaching') or {}).get('feedback') or meta.get('local_feedback'),
         "assessment_status": meta["assessment_status"],
         "hint_exposure": meta["hint_exposure"],
         "source_event_id": meta.get("source_event_id"),
@@ -105,7 +109,7 @@ async def _spend_reviews(db, uid, goal, source, assessment, now):
 async def submit_attempt(
     db: AsyncSession, user_id: int, task: Task, goal: Goal, *,
     attempt_id: str, question_ref: dict | None, answer_text: str, hint_exposure: str,
-    display_id: str | None = None,
+    display_id: str | None = None, exercise: dict | None = None,
 ) -> OutputEvaluation:
     """Caller holds the user mutation lock. Store the first original answer."""
     if goal.user_id != user_id or task.goal_id != goal.id:
@@ -131,7 +135,7 @@ async def submit_attempt(
         previous_ref = existing_attempt.source_ref or {}
         same_question = (previous_ref.get("question_id") if isinstance(previous_ref, dict) else None) == (
             question_ref.get("question_id") if question_ref else None)
-        if (existing_attempt.task_id == task.id and same_question
+        if (existing_attempt.task_id == task.id and same_question and existing_attempt.assessment_meta.get('exercise') == exercise
                 and (question_ref is None or previous_ref.get("revision") == question_ref["revision"])
                 and (existing_attempt.output_text or "").strip() == answer_text.strip()):
             return existing_attempt
@@ -152,6 +156,8 @@ async def submit_attempt(
     identity = {
         "flow": FIRST_PARTY_OUTCOME, "task_id": task.id, "question": question_ref, "answer": answer_text.strip(),
     }
+    if exercise:
+        identity['exercise_revision'] = exercise['revision']
     spellings = {answer_text.strip()}
     if source is not None and source.question.question_type in OBJECTIVE_QUESTION_TYPES:
         spellings = objective_answer_aliases(source.question, answer_text)
@@ -197,7 +203,7 @@ async def submit_attempt(
         raise HTTPException(409, "作答编号已用于另一份评价")
 
     score = _rule_score(source, answer_text, hint_exposure)
-    status = "objective_verified" if score is not None else "awaiting_review" if source else "needs_question"
+    status = "objective_verified" if score is not None else "awaiting_review" if source or exercise else "needs_question"
     # Pin the scope for a later independent variant even when today's answer
     # needed help. This mapping alone must not create a verdict or evidence.
     concepts = await question_concepts(db, user_id, source) if source and source.has_answer_key else []
@@ -215,15 +221,15 @@ async def submit_attempt(
             for concept_id, name in labels
         ]
     gaps = ["本次作答与题库答案不一致。"] if score == 0 else (
-        ["本次作答依赖了提示，仍需 48 小时后独立验证。"] if hint_exposure == "assisted" else []
+        ["本次有提示，留待间隔复测时独立验证。"] if hint_exposure == "assisted" else []
     )
     actions = ["回到题源，核对关键判断并用自己的话解释答案。"] if score == 0 else (
-        ["48 小时后不看提示独立完成一道换情境变式题。"] if hint_exposure == "assisted" else []
+        ["先用自己的话解释关键条件，之后再独立尝试一道变式题。"] if hint_exposure == "assisted" else []
     )
     evaluation = OutputEvaluation(
         user_id=user_id, task_id=task.id, attempt_id=attempt_id, request_fingerprint=digest,
         chapter_id=source.question.chapter_id if source else task.chapter_id,
-        material_id=source.material_id if source else None,
+        material_id=source.material_id if source else goal.material_id if exercise else None,
         output_text=answer_text, grounding="answer_key" if score is not None else "pending",
         source_ref=source.view() if source else None,
         rubric="客观题与选定题库答案一致" if score is not None else None,
@@ -241,6 +247,7 @@ async def submit_attempt(
             "concept_ids": concepts,
             "assessment_mode": policy.mode if policy else "goal_based",
             "task_title": task.title,
+            **({'exercise': exercise} if exercise else {}),
             "submitted_at": to_utc_iso(submitted_at),
         },
     )
@@ -291,7 +298,7 @@ def _set_objective_verdict(retest, score):
 async def submit_first_party_retest(
     db: AsyncSession, user_id: int, task: Task, goal: Goal, evaluation: OutputEvaluation,
     retest: OutcomeRetest, *,
-    answer_text: str, without_hints: bool, question_ref: dict | None, question_text: str | None,
+    answer_text: str, without_hints: bool | None, question_ref: dict | None, question_text: str | None,
     display_id: str | None = None,
 ) -> None:
     """Validate the pinned source and record a separate retest fact."""
@@ -348,6 +355,8 @@ async def submit_first_party_retest(
         raise HTTPException(422, "请先选择可核验的变式题，或提交题目等待复核")
     retest.source_ref = reference
     retest.response_text = answer_text
+    if source and public_explanation(source.question):
+        retest.source_ref = {**reference, 'post_answer_explanation': public_explanation(source.question)[:600]}
     retest.answer_without_hints = without_hints
     retest.completed_at = utc_now_db()
     score = _rule_score(source, answer_text, "none" if without_hints else "assisted")

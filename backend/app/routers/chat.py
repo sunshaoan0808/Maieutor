@@ -703,6 +703,17 @@ async def _resolve_materials_and_build_prompt(
                                      material_id=thread_material_id)
                 prompt_parts.g7_turn = turn
                 inferred = _infer_turn_teaching_move(message, prompt_parts.session_context)
+                if (inferred['allow_questions'] and not selected_skill
+                        and inferred['teaching_move'] not in RESTRICTED_TOOL_MOVES and not prompt_parts.classroom_review):
+                    from app.services.practice_coaching import classroom_continuation, task_continuation
+                    step = (session_context.get('recommended_next_step') or {}).get('kind')
+                    active_task = (session_context.get('active_task') or {}).get('id')
+                    async with db.begin_nested():
+                        if thread_id:
+                            prompt_parts.classroom_continuation = await classroom_continuation(db, user_id, thread_id)
+                        if (not prompt_parts.classroom_continuation and active_task
+                                and step in ('resume_handoff', 'continue_task') and not session_context.get('retest')):
+                            prompt_parts.classroom_continuation = await task_continuation(db, user_id, active_task)
                 if (turn.concept_id and inferred['allow_questions'] and not selected_skill
                         and not prompt_parts.classroom_review and session_context.get('scope_status') != 'choose_goal'):
                     async with db.begin_nested():
@@ -1036,6 +1047,7 @@ class _ChatPromptParts:
     session_context: dict[str, Any] | None = None
     g7_turn: ChatTeachingTurn | None = None
     classroom_review: dict[str, Any] | None = None
+    classroom_continuation: str = ''
     chapter_focus_block: str = ""
     practice_scope: str = ""
     opening_chapter: tuple[int, int] | None = None
@@ -1131,6 +1143,8 @@ def _infer_turn_teaching_move(
             move, allow_questions = "answer_directly", 0
         elif turn.intent == "stop" or turn.available_minutes == 0:
             move, allow_questions = "pause", 0
+        elif turn.requests_practice:
+            move, allow_questions = 'active_recall', 1
         elif turn.available_minutes is not None and turn.available_minutes <= 10:
             move, allow_questions = "short_example", 0
         elif turn.intent == "explicit_topic" and turn.no_quiz:
@@ -1675,6 +1689,7 @@ def assemble_chat_prompt_with_budget(
 
     # ---- Tier 3: Optional enhancements dropped FIRST before Tier 2 is trimmed ----
     tier3_optional_blocks: tuple[tuple[str, str, str], ...] = (
+        ('classroom_continuation', 'practice:continuation', parts.classroom_continuation if session_ctx and effective_allow_q else ''),
         ("anchor_case_hot_card", "anchor_case:hot_card", parts.anchor_case_block),
         ("auto_activated_method", "prompt_intent:auto", parts.auto_appendix),
         ("transfer_bridges", "transfer:bridges", parts.transfer_prompt),
