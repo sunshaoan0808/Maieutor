@@ -542,7 +542,7 @@ export const regeneratePersona = (id: string) =>
   apiFetch<PersonaPreview>('/api/coach/personas/' + encodeURIComponent(id) + '/preview', { method: 'POST' })
 
 export const completeProactivityOnboarding = () =>
-  apiFetch<CoachPreferences>('/api/coach/preferences/onboarding-complete', { method: 'POST' })
+  apiFetch<CoachPreferences>('/api/coach/preferences/onboarding-complete', { method: 'POST', quiet: true })
 
 export const acknowledgeDependencyNotice = () =>
   apiFetch<{ show: boolean }>('/api/coach/notices/dependency/ack', { method: 'POST' })

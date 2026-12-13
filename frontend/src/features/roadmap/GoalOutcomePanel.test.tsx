@@ -101,12 +101,10 @@ it('uses a real due question and does not silently answer a past paper', async (
     nativeSetter?.call(answer, 'B')
     answer.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  const checkboxes = host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
-  const consent = checkboxes[checkboxes.length - 1]
-  await act(async () => consent.click())
+  expect(host.textContent).not.toContain('本次没有使用提示')
   const submit = Array.from(host.querySelectorAll('button')).find(node => node.textContent?.includes('提交复测回答'))!
   await act(async () => submit.click())
-  expect(submitOutcomeRetest).toHaveBeenCalledWith(4, 'B', true, undefined, undefined)
+  expect(submitOutcomeRetest).toHaveBeenCalledWith(4, 'B', undefined, undefined)
 })
 
 it('does not reopen a skipped record in management even when its due date has passed', async () => {

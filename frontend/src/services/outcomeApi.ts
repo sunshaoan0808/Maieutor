@@ -22,7 +22,7 @@ export interface OutcomeRetest {
   status: 'scheduled' | 'needs_question' | 'awaiting_review' | 'passed' | 'failed'
   question_id: number | null
   question_text: string | null
-  source_ref: { flow?: string; type?: string; question_id?: number; revision?: string; trusted_answer_key?: boolean; options?: string[] | null } | null
+  source_ref: { flow?: string; type?: string; question_id?: number; revision?: string; trusted_answer_key?: boolean; options?: string[] | null; post_answer_explanation?: string } | null
   suggested_question?: PracticeQuestion
   response_text?: string | null
   response_score: number | null
@@ -71,14 +71,14 @@ export function createBoundedRemediation(evaluationId: number, actions?: string[
 }
 
 export function submitOutcomeRetest(
-  retestId: number, answerText: string, withoutHints: boolean, questionText?: string,
+  retestId: number, answerText: string, questionText?: string,
   source?: Pick<PracticeQuestion, 'question_id' | 'revision'>,
   displayId?: string,
 ): Promise<OutcomeRetest> {
   return apiFetch('/api/learning/outcomes/retests/' + retestId + '/answer', {
     method: 'POST',
     body: JSON.stringify({
-      answer_text: answerText, without_hints: withoutHints,
+      answer_text: answerText,
       display_id: displayId,
       question_text: questionText?.trim() || undefined,
       question_ref: source && { question_id: source.question_id, revision: source.revision },
@@ -103,6 +103,14 @@ export interface PracticeQuestion {
   tags_verified?: boolean
 }
 
+export interface ReadingExercise {
+  previous_id?: number | null
+  question_text: string
+  revision: string
+  index: number
+  origin: string
+}
+
 export interface PracticeAttempt {
   evaluation_id: number
   output_text: string
@@ -111,6 +119,10 @@ export interface PracticeAttempt {
   hint_exposure: 'none' | 'assisted' | 'unknown'
   next_actions: string[]
   source_ref: PracticeQuestion | null
+  exercise?: ReadingExercise | null
+  coaching_feedback?: string | null
+  coaching_pending?: boolean
+  remediation?: { retest?: OutcomeRetest | null } | null
 }
 
 export interface TaskPractice {
@@ -123,6 +135,8 @@ export interface TaskPractice {
   latest_attempt: PracticeAttempt | null
   retest: OutcomeRetest | null
   feedback: string | null
+  exercise?: ReadingExercise | null
+  followup?: { move: string; guidance: string; question_id: number | null; route?: string } | null
 }
 
 export function importTaskQuestions(taskId: number, csvText: string): Promise<{ added: number; duplicates: number; first_question_id: number }> {
@@ -141,12 +155,14 @@ export function getTaskPractice(taskId: number, afterId = 0, evaluationId?: numb
   return apiFetch('/api/learning/outcomes/tasks/' + taskId + '/questions?' + params)
 }
 
-export function submitPractice(taskId: number, question: PracticeQuestion, answer: string, withoutHints: boolean, requestId: string, displayId?: string): Promise<PracticeAttempt> {
+export function submitPractice(taskId: number, question: PracticeQuestion | ReadingExercise, answer: string, requestId: string, displayId?: string): Promise<PracticeAttempt> {
   return apiFetch('/api/learning/outcomes/tasks/' + taskId + '/attempts', {
     method: 'POST',
     body: JSON.stringify({
-      attempt_id: requestId, display_id: displayId, question_ref: { question_id: question.question_id, revision: question.revision },
-      answer_text: answer, hint_exposure: withoutHints ? 'none' : 'assisted',
+      attempt_id: requestId, display_id: displayId,
+      ...('question_id' in question ? { question_ref: { question_id: question.question_id, revision: question.revision } }
+        : { exercise_ref: { index: question.index, revision: question.revision, previous_id: question.previous_id } }),
+      answer_text: answer, hint_exposure: 'observed',
     }),
   })
 }

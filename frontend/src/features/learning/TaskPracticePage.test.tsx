@@ -104,12 +104,14 @@ it('opens the exact earlier evaluation even when the retest is beyond the practi
   const submit = host.querySelector('button')!
   expect(submit.disabled).toBe(true)
   await act(async () => host.querySelector<HTMLInputElement>('input[value="乙"]')!.click())
-  await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
-  request.mockResolvedValueOnce(Response.json({ ...firstParty, status: 'passed', response_text: '乙', response_score: 100 }))
+  expect(host.querySelector('input[type="checkbox"]')).toBeNull()
+  request.mockResolvedValueOnce(Response.json({ ...firstParty, status: 'passed', response_text: '乙', response_score: 100,
+    source_ref: { ...firstParty.source_ref, post_answer_explanation: '这里改变的是候选的顺序。' } }))
   await act(async () => submit.click())
   expect(request.mock.calls[1][0]).toBe('/api/learning/outcomes/retests/4/answer')
-  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({ answer_text: '乙', without_hints: true })
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({ answer_text: '乙' })
   expect(host.textContent).toContain('100/100')
+  expect(host.textContent).toContain('这里改变的是候选的顺序。')
   expect(host.querySelector('input,textarea')).toBeNull()
   expect(qc.getQueryState(primary)?.isInvalidated).toBe(true)
   await act(async () => host.querySelector('a')!.click())

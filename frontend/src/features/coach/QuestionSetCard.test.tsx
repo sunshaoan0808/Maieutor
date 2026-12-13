@@ -84,6 +84,43 @@ it('keeps a preview in draft mode and retries only uncommitted V2 answers after 
   expect(onAppend).toHaveBeenCalledWith(expect.stringContaining('我的答案'), expect.any(String))
 })
 
+it('reviews the previous classroom answer while typing, and ignores a late review of an older draft', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined)
+  const [block] = readQuestionSets([{
+    version: 2, action: 'submit_inline', kind: 'question_set', title: '随堂短练',
+    block_id: '11111111-2222-4333-8444-555555555555',
+    questions: [1, 2, 3, 4, 5].map(id => ({ id, text: `解释 ${id}`, format: 'free_text', binding_kind: 'free_ai' })),
+  }])
+  const finish: Array<() => void> = []
+  const send = vi.fn((_url: string, init: RequestInit) => new Promise<Response>(resolve => {
+    const [item] = JSON.parse(String(init.body)).items
+    finish.push(() => resolve(Response.json({ results: [{ ...item, status: 'submitted', committed: true,
+      feedback_text: `讲评：${item.answer_text}` }], committed_count: 1 })))
+  }))
+  vi.stubGlobal('fetch', send)
+  await act(async () => root.render(<QuestionSetCard block={block} userId={1} conversationId={9} messageId={21} onAppend={() => true} />))
+  const fields = host.querySelectorAll('textarea')
+  const type = async (index: number, answer: string) => act(async () => {
+    const field = fields[index]
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, answer)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await type(0, '旧解释')
+  await type(1, '第二题')
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(fields[1].disabled).toBe(false)
+  await type(0, '新解释')
+  await act(async () => fields[1].focus())
+  await type(2, '第三题')
+  expect(send).toHaveBeenCalledTimes(3)
+  for (const i of [2, 1, 0]) await act(async () => finish[i]())
+  expect(host.textContent).toContain('讲评：新解释')
+  expect(host.textContent).toContain('讲评：第二题')
+  expect(host.textContent).not.toContain('讲评：旧解释')
+  expect(fields[2].value).toEqual('第三题')
+})
+
 it('reports only visible prompts and skips a natural interleave without submitting', async () => {
   let visible!: (target: Element) => void
   const observed: Element[] = []
@@ -112,6 +149,19 @@ it('reports only visible prompts and skips a natural interleave without submitti
   await act(async () => Array.from(host.querySelectorAll('button')).find(b => b.textContent === '跳过，回到主线')!.click())
   expect(send).toHaveBeenCalledTimes(1)
   expect(host.querySelector('textarea')).toBeNull()
+})
+
+it('recovers submitted practice and its feedback on a new tab without another model request', async () => {
+  const [block] = readQuestionSets([{
+    version: 2, action: 'submit_inline', kind: 'question_set', title: '随堂短练',
+    block_id: '11111111-2222-4333-8444-555555555555',
+    questions: [{ id: 4, text: '排序为什么不能找回缺失的文档？', format: 'free_text', binding_kind: 'free_ai' }],
+    saved_practice: [{ question_id: 4, answer: '不在候选里', attempt_id: 'saved-1', feedback_text: '关键在于候选集合没有改变。' }],
+  }])
+  await act(async () => root.render(<QuestionSetCard block={block} userId={1} conversationId={9} messageId={21} onAppend={() => true} />))
+  expect(host.querySelector('textarea')?.value).toBe('不在候选里')
+  expect(host.textContent).toContain('关键在于候选集合没有改变')
+  expect(Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === '提交回答')?.disabled).toBe(true)
 })
 
 it('renders AI-authored single_choice, boolean, and free_text questions and appends formatted answers to draft', async () => {

@@ -145,7 +145,6 @@ export function RetestItem(props: RetestProps) {
 function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState('')
-  const [withoutHints, setWithoutHints] = useState(false)
   const [linkedEvaluation, setLinkedEvaluation] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -163,7 +162,7 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
     setError('')
     try {
       const id = await display.displayId()
-      const result = await submitOutcomeRetest(value.id, answer.trim(), withoutHints, prompt ? undefined : question,
+      const result = await submitOutcomeRetest(value.id, answer.trim(), prompt ? undefined : question,
         value.suggested_question, ...(id ? [id] : []))
       await onChange(result)
     } catch (cause) {
@@ -226,10 +225,6 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
           </label>}
           <PracticeAnswer options={value.suggested_question?.options ?? value.source_ref?.options} label="你的独立回答 / 实操结果"
             value={answer} onChange={setAnswer} disabled={busy} placeholder="先独立完成，再提交；主观题仍需进一步验证。" />
-          <label className={s.checkbox}>
-            <input type="checkbox" checked={withoutHints} onChange={e => setWithoutHints(e.target.checked)} />
-            {tr('本次没有使用提示、答案或 AI 协助')}
-          </label>
           <Button variant="secondary" size="sm" onClick={() => void submitAnswer()}
             disabled={busy || !due || !answer.trim() || (!prompt && question.trim().length < 12)}>
             {busy ? tr('提交中…') : due ? tr('提交复测回答') : tr('未到复测日期')}
@@ -248,6 +243,7 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
         </div>
       )}
       {answered && value.response_text && <p>{tr('你的复测原答')} · {value.response_text}</p>}
+      {answered && value.source_ref?.post_answer_explanation && <p>{value.source_ref.post_answer_explanation}</p>}
       {answered && <p role="status" className={s.note}>
         {value.response_score != null ? tr('本次评分：') + value.response_score + '/100 · ' : ''}
         {tr('证据类型：')} {value.evidence_quality === 'answer_key' ? tr('题库答案核对') : value.evidence_quality === 'ai_assessed' ? tr('AI 评估') : tr('待验证')}

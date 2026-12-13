@@ -23,6 +23,7 @@ type Prompt = {
 type Source = { question_id: number; material_id: number; chapter_id: number; revision: string }
 
 export type QuestionSet = {
+  saved_practice?: Array<{ question_id: number; attempt_id: string; answer: string; feedback_text: string }>
   version?: 1 | 2
   action?: QuestionSetAction
   natural_interleave?: boolean
@@ -226,9 +227,30 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
 
   const section = useRef<HTMLElement>(null)
   const [skipped, setSkipped] = useState(false)
-  const [initialAttempts] = useState(() => readAttempts(attemptsStorageKey))
+  const [initialAnswers] = useState(() => readAnswers(storageKey))
+  const [initialAttempts] = useState(() => {
+    const local = readAttempts(attemptsStorageKey)
+    if (!Array.isArray(block.saved_practice)) return local
+    for (const saved of block.saved_practice) {
+      const index = block.questions.findIndex(q => q.id === saved?.question_id)
+      if (index < 0 || typeof saved.answer !== 'string' || typeof saved.feedback_text !== 'string'
+        || typeof saved.attempt_id !== 'string') continue
+      const draft = initialAnswers[saved.question_id]
+      if (draft != null && draft.trim() !== saved.answer.trim()) continue
+      local[saved.question_id] = { signature: itemSignature(saved.answer), attemptId: saved.attempt_id,
+        result: { question_id: saved.question_id, question_index: index + 1, attempt_id: saved.attempt_id,
+          status: 'submitted', committed: true, feedback_text: saved.feedback_text } }
+    }
+    return local
+  })
   const attemptsRef = useRef(initialAttempts)
-  const [answers, setAnswers] = useState(() => readAnswers(storageKey))
+  const [answers, setAnswers] = useState(() => {
+    const restored = { ...initialAnswers }
+    if (Array.isArray(block.saved_practice)) for (const item of block.saved_practice) {
+      if (item && initialAttempts[item.question_id]?.attemptId === item.attempt_id) restored[item.question_id] ??= item.answer
+    }
+    return restored
+  })
   const [selfRatings, setSelfRatings] = useState(() => readRatings(ratingsStorageKey))
   const [itemResults, setItemResults] = useState<Record<number, QuestionSetItemResult>>(() =>
     Object.fromEntries(Object.entries(initialAttempts).flatMap(([id, a]) => a.result ? [[id, a.result]] : [])))
@@ -239,6 +261,15 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
   const [feedback, setFeedback] = useState('')
 
   const submittingRef = useRef(false)
+  const inFlight = useRef(new Set<string>())
+  const [pending, setPending] = useState<Record<number, string>>({})
+  const progressive = supportsDirectSubmit && block.questions.length > 1 && !block.natural_interleave
+    && block.questions.every(q => !q.requires_self_rating && (q.binding_kind === 'free_ai' || q.binding_kind === 'summary_cited'))
+  const activeSource = useRef(storageKey)
+  useEffect(() => {
+    activeSource.current = storageKey
+    return () => { activeSource.current = '' }
+  }, [storageKey])
 
   useEffect(() => {
     if (!supportsDirectSubmit || skipped || !section.current || typeof IntersectionObserver === 'undefined') return
@@ -310,20 +341,25 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
     const text = answers[q.id]?.trim()
     if (!text) return false
     const sig = itemSignature(text, selfRatings[q.id])
-    return committedSignatures[q.id] !== sig
+    return committedSignatures[q.id] !== sig && pending[q.id] !== sig
   })
 
-  const handleDirectSubmit = async () => {
+  const handleDirectSubmit = async (onlyId?: number) => {
     if (!supportsDirectSubmit || submittingRef.current) return
+    const background = onlyId !== undefined
+    if (background && !progressive) return
     const itemsToSubmit = block.questions.flatMap(q => {
+      if (background && q.id !== onlyId) return []
       const answerText = answers[q.id]?.trim()
       if (!answerText) return []
       const rating = selfRatings[q.id]
       const sig = itemSignature(answerText, rating)
-      if (committedSignatures[q.id] === sig) return []
+      if (committedSignatures[q.id] === sig || attemptsRef.current[q.id]?.signature === sig && attemptsRef.current[q.id]?.result) return []
+      const attemptId = getStableAttemptId(q.id, answerText, rating)
+      if (inFlight.current.has(attemptId)) return []
       return [{
         question_id: q.id,
-        attempt_id: getStableAttemptId(q.id, answerText, rating),
+        attempt_id: attemptId,
         answer_text: q.binding_kind === 'formal_outcome' && q.format === 'single_choice'
           ? answerText.split('.')[0] : answerText,
         ...(rating !== undefined ? { self_rating: rating } : {}),
@@ -331,8 +367,13 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
     })
     if (itemsToSubmit.length === 0) return
 
-    submittingRef.current = true
-    setSubmitting(true)
+    for (const item of itemsToSubmit) inFlight.current.add(item.attempt_id)
+    if (!background) {
+      submittingRef.current = true
+      setSubmitting(true)
+    }
+    const signatures = Object.fromEntries(itemsToSubmit.map(i => [i.question_id, attemptsRef.current[i.question_id].signature]))
+    setPending(prev => ({ ...prev, ...signatures }))
     setFeedback('')
     setItemErrors(prev => {
       const next = { ...prev }
@@ -343,6 +384,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
     try {
       const response = await apiFetch<QuestionSetSubmitResponse>('/api/coach/question-sets/submit', {
         method: 'POST',
+        quiet: background,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           conversation_id: conversationId,
@@ -352,11 +394,13 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
           items: itemsToSubmit,
         }),
       })
-      const nextResults: Record<number, QuestionSetItemResult> = { ...itemResults }
-      const nextCommitted: Record<number, string> = { ...committedSignatures }
+      if (activeSource.current !== storageKey) return
+      const nextResults: Record<number, QuestionSetItemResult> = {}
+      const nextCommitted: Record<number, string> = {}
       const attempts = { ...attemptsRef.current }
       const failures: Record<number, string> = {}
       for (const res of response.results ?? []) {
+        if (attempts[res.question_id]?.attemptId !== res.attempt_id) continue
         if (res.status === 'failed') {
           failures[res.question_id] = res.feedback_error || '请重试本题'
           delete nextResults[res.question_id]
@@ -370,31 +414,45 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         }
       }
       persistAttempts(attempts)
-      setItemErrors(failures)
-      setItemResults(nextResults)
-      setCommittedSignatures(nextCommitted)
+      setItemErrors(prev => ({ ...prev, ...failures }))
+      setItemResults(prev => ({ ...prev, ...nextResults }))
+      setCommittedSignatures(prev => ({ ...prev, ...nextCommitted }))
+      if (background) return
       if (Object.keys(failures).length) {
         setFeedback(`已保存 ${response.committed_count} 题，重试只会提交未保存的回答。`)
       } else if (response.pending_rating_count > 0) {
         setFeedback('部分绑定复习项需先选择自评熟悉度后再提交。')
       } else if (block.natural_interleave) {
         setFeedback('已完成这次回想，继续原来的问题。')
-      } else if (block.questions.some(q => !nextCommitted[q.id])) {
+      } else if (block.questions.some(q => !attempts[q.id]?.result)) {
         setFeedback(`已提交 ${response.committed_count} 题，未答题目仍保留可继续作答。`)
       } else {
         setFeedback('已提交并生成对应反馈。')
       }
     } catch (err) {
+      if (activeSource.current !== storageKey) return
       const msg = getApiErrorMessage(err, '提交失败，请重试失败项')
       setItemErrors(prev => {
         const next = { ...prev }
-        for (const item of itemsToSubmit) next[item.question_id] = msg
+        for (const item of itemsToSubmit) {
+          if (attemptsRef.current[item.question_id]?.attemptId === item.attempt_id) next[item.question_id] = msg
+        }
         return next
       })
-      setFeedback(msg)
+      if (!background) setFeedback(msg)
     } finally {
-      submittingRef.current = false
-      setSubmitting(false)
+      for (const item of itemsToSubmit) inFlight.current.delete(item.attempt_id)
+      setPending(prev => {
+        const next = { ...prev }
+        for (const item of itemsToSubmit) {
+          if (next[item.question_id] === signatures[item.question_id]) delete next[item.question_id]
+        }
+        return next
+      })
+      if (!background) {
+        submittingRef.current = false
+        setSubmitting(false)
+      }
     }
   }
 
@@ -442,6 +500,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
           </button>
         </div>
       </div>
+      {progressive && <small className={s.questionFeedback}>{tr('进入下一题时自动讲评上一题，答案可以修改。')}</small>}
       {block.questions.map((question, index) => {
         const ref = block.source_refs[index]
         const selected = answers[question.id] ?? ''
@@ -459,7 +518,11 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         )
         const currentRating = selfRatings[question.id]
         return (
-          <div key={question.id} className={s.questionPrompt}>
+          <div key={question.id} className={s.questionPrompt} onFocus={event => {
+            if (progressive && index > 0 && !event.currentTarget.contains(event.relatedTarget)) {
+              void handleDirectSubmit(block.questions[index - 1].id)
+            }
+          }}>
             <span id={`${titleId}-q${index}`} data-prompt-id={question.id} className={s.questionText}>{index + 1}. {question.text}</span>
             {ref && <span className={s.questionSource}>{sourceLabel(ref)}</span>}
             {question.format === 'single_choice' || question.format === 'boolean' ? (
@@ -557,6 +620,9 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
                 })}
               </div>
             )}
+            {pending[question.id] === itemSignature(selected, selfRatings[question.id]) && (
+              <span className={s.questionFeedback}>{tr('正在讲评…')}</span>
+            )}
             {itemResult && (
               <div
                 role="status"
@@ -634,6 +700,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         {draft && (
           <Button size="sm" variant="ghost" disabled={submitting} onClick={() => {
             persistAnswers({})
+            persistAttempts({})
             persistRatings({})
             setItemResults({})
             setCommittedSignatures({})
