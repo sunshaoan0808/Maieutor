@@ -120,6 +120,28 @@ afterEach(async () => {
 })
 
 describe('LessonPage', () => {
+  it('本课原文插图走灯箱：是 button 不是 a[target=_blank]，点开有底部关闭', async () => {
+    mocks.getLesson.mockResolvedValue({
+      ...detail,
+      chapter: { ...detail.chapter, content: '[第 1 页]\n图 2-1 印刷原理示意图\n正文。' },
+      figures: [{ label: '2-1', url: '/api/materials/9/assets/pdf_images/p2_img1.png', caption: '印刷原理示意图' }],
+    } as unknown as LessonDetail)
+    await renderPage()
+    await settle()
+    expect(host.querySelector('a[target="_blank"]')).toBeNull()
+    const figureBtn = host.querySelector('figure button') as HTMLButtonElement | null
+    expect(figureBtn).not.toBeNull()
+    await act(async () => figureBtn!.click())
+    await settle()
+    const dialog = document.querySelector('[role="dialog"][aria-modal="true"]')
+    expect(dialog).not.toBeNull()
+    const closePill = [...dialog!.querySelectorAll('button')].find(b => (b.textContent || '').includes('关闭'))
+    expect(closePill).toBeTruthy()
+    await act(async () => closePill!.click())
+    await settle()
+    expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull()
+  })
+
   it('offers generation when the chapter has no lesson pack', async () => {
     mocks.generateLesson.mockResolvedValue({ lesson, cached: false })
 

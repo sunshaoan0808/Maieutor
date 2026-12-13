@@ -415,3 +415,9 @@
 - 病根：① 灯箱沿用深色遮罩 `rgba(16,15,13,.86)`，而用户主力是浅色主题 → 观感即「大黑块」；② `.image { max-height: 82vh / 72vh }` 把 1272×2800 的竖图压成 314×692，左右再各留 38px 黑边，黑底占比被放大；③ 瘦壳 WebView `settings.setSupportZoom(false)`，页面级缩放被关掉，而灯箱里**没有自己实现**捏合缩放，只能点 ± 按钮；④ 退出入口只有顶部「返回阅读」(y≈8) 与右上角 X，手机单手不友好。
 - 修法（`ui/ImageLightbox.tsx` + `imageLightbox.module.css`）：默认按宽度铺满（`width:100%`，高度自适应、竖向可滚），不再被 vh 压成细条；PointerEvents 手写双指捏合缩放（0.5–4x，与 ± 按钮共用 clamp）；新增底部常驻「关闭」胶囊（absolute + safe-area）；遮罩改浅色磨砂 `rgba(247,245,241,.97)`，工具栏/按钮全部换深字浅底，另加 `html[data-theme='dark']` 深色覆盖保留原深底；点舞台空白处仍可关闭。
 - 验证（2026-12-13，主 agent）：`vitest src/ui/ImageLightbox.test.tsx` 5 passed（新增「底部关闭」「默认铺满 + 捏合改变缩放」两例）；`npm run build` ✓；线上 390×844 真机视口复测：图片 10,101 → 370×814（铺满宽度，之前 314×692）、底部「关闭」@152,792 87×38 可点、顶部 6 个按钮全在视口内；截图确认背景为浅色。
+
+## 2026-12-13 「本课原文」插图点开是裸图（大黑边 / 不能缩放 / 不能退出）—— 真凶（已修）
+- 现象：灯箱改完仍复现；用户截图 `/root/.hermes-qianmm/cache/images/img_8c52ea8c13d1.jpg` 为纯裸图页：上下 `#0e0e0e` 黑边（顶 ~105px、底 ~150px），中间是白底扫描页，全屏无任何按钮。
+- 病根：`features/lesson/LessonPage.tsx`「本课原文」插图是 `<a href={figure.url} target="_blank">`，瘦壳 WebView 直接把这根 URL 当文档加载（不是灯箱），于是：黑底 letterbox + `setSupportZoom(false)` 关掉缩放 + 没有返回入口。前一轮只修了 `ImageLightbox`，这条路径根本没走灯箱。
+- 修法：`<a target="_blank">` → `<button onClick={setFigurePreview}>`，同页挂 `ImageLightbox`（caption 用 figure.caption），`lesson.module.css .figureLink` 补 `width:100%/padding:0/cursor:zoom-in`（button 复位）。
+- 验证：`LessonPage.test.tsx` 新增「本课原文插图必须渲染 button、点开是灯箱、有底部关闭」；线上实测（CDP `Fetch.fulfillRequest` 注入带图课程到真 bundle）：`a[target=_blank]` 计数 0、figure 节点 `BUTTON._figureLink`、点击后 dialog 390×844、图 370×814（natural 1272×2800）、6 个按钮含底部「关闭」@152,792、点关闭 dialog 消失。

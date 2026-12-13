@@ -146,10 +146,14 @@
 }
 .figureLink {
   display: block;
+  width: 100%;
+  padding: 0;
   border: 1px solid var(--mx-border);
   border-radius: var(--mx-r-md);
   overflow: hidden;
   background: #fff;
+  cursor: zoom-in;
+  -webkit-tap-highlight-color: transparent;
 }
 .figureImg {
   display: block;

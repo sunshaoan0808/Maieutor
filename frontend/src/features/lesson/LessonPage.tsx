@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { Button, Notice, Skeleton, Textarea, toast } from '../../ui'
+import { ImageLightbox } from '../../ui/ImageLightbox'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
@@ -219,6 +220,8 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const [selTarget, setSelTarget] = useState<SelectionTarget | null>(null)
   const [selection, setSelection] = useState('')
   const [visiblePage, setVisiblePage] = useState<number | null>(null)
+  // 插图预览：本课原文里的插图走灯箱（可缩放 / 可关），不再 target="_blank" 打开裸图文件
+  const [figurePreview, setFigurePreview] = useState<{ url: string; caption: string } | null>(null)
 
   const askCoach = useCompanion(st => st.askAbout)
 
@@ -523,11 +526,10 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                     <Fragment key={`text-${index}`}>
                       {figure && (
                         <figure className={s.figure}>
-                          <a
+                          <button
+                            type="button"
                             className={s.figureLink}
-                            href={figure.url}
-                            target="_blank"
-                            rel="noreferrer"
+                            onClick={() => setFigurePreview({ url: figure.url, caption: figure.caption })}
                             aria-label={trf('查看插图：{0}', [figure.caption])}
                           >
                             <img
@@ -537,7 +539,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                               loading="lazy"
                               decoding="async"
                             />
-                          </a>
+                          </button>
                         </figure>
                       )}
                       <p
@@ -552,6 +554,13 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
               </div>
             )}
           </section>
+          <ImageLightbox
+            open={figurePreview !== null}
+            src={figurePreview?.url ?? ''}
+            alt={figurePreview?.caption ?? ''}
+            caption={figurePreview?.caption}
+            onClose={() => setFigurePreview(null)}
+          />
           {lesson && (
             <div className={s.cardEntryRow}>
               {existingCards > 0 ? (
