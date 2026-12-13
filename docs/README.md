@@ -21,6 +21,10 @@
 
 根目录的 [README](../README.md) 是项目总览，[PRODUCT.md](../PRODUCT.md) 是产品说明；Windows 本地启动请看 [启动指南](../启动指南.md)。
 
+## 2026-12-13 跨模型功能一致性检查
+
+- [换模型后，学习功能能否照常使用？](evaluation/2026-12-13-cross-model-functionality.md)：基线反例、五阶段设计、[本地实现与验收](evaluation/2026-12-13-cross-model-functionality.md#本地实现与验收)及真模型对照入口。
+
 ## 2026-12-13 学习反馈与举一反三
 
 - [网页端更新说明与体验路径](updates/2026/2026-12-13-learning-feedback-release.md)：从教材原题、随堂讲评和「今天」接续体验本轮改动，附提交范围与发布核对项。
