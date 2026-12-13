@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 from typing import Any, Awaitable, Callable, Optional
@@ -12,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.factory import AIProviderFactory
 from app.ai.base import close_provider_safely
+from app.ai.structured import ensure_complete_response, parse_structured_json
 from app.i18n import language_instruction, t, user_locale
 from app.services.background_runner import chat_turn_enrichment_runner
 from app.services.chat_progress import save_chat_progress
@@ -40,6 +40,11 @@ CORRECTION_MARKERS = [
 ]
 
 
+def _candidate_text(item: dict, key: str) -> str:
+    value = item.get(key)
+    return value.strip() if isinstance(value, str) else ''
+
+
 async def detect_and_create_wrong_questions(
     user_msg: str,
     ai_reply: str,
@@ -53,8 +58,10 @@ async def detect_and_create_wrong_questions(
     """After a completed reply, propose evidence-backed mistakes for confirmation."""
     # Asking a question does not demonstrate a misconception. Only the user's
     # own declarative answers can become candidate wrong questions.
+    from app.services.session_settlement_service import _USER_CORRECTION, _review_terms
+
     cleaned_user = " ".join((user_msg or "").split())
-    if not cleaned_user or cleaned_user.endswith(("?", "？")):
+    if not cleaned_user or cleaned_user.endswith(("?", "？")) or _USER_CORRECTION.search(cleaned_user):
         return
     if not any(marker in (ai_reply or "").lower() for marker in CORRECTION_MARKERS):
         return
@@ -101,26 +108,23 @@ async def detect_and_create_wrong_questions(
             system_prompt=system_prompt,
             temperature=0.1,
         )
-        reply = (raw or "").strip()
-        if reply.startswith("###"):
-            return
-        if reply.startswith("```"):
-            reply = re.sub(r"^```(?:json)?", "", reply, flags=re.IGNORECASE).strip()
-            if reply.endswith("```"):
-                reply = reply[:-3].strip()
-        items = json.loads(reply)
+        ensure_complete_response(provider)
+        items = parse_structured_json(raw)
         if not isinstance(items, list):
             return
         accepted = 0
+        seen_evidence = set()
         for item in items[:2]:
             if not isinstance(item, dict):
                 continue
-            evidence = " ".join(str(item.get("evidence") or "").split())
-            if len(evidence) < 4 or evidence not in cleaned_user:
+            evidence = " ".join(_candidate_text(item, 'evidence').split())
+            if len(evidence) < 4 or evidence not in cleaned_user or evidence in seen_evidence:
                 continue
-            content = str(item.get("content") or "").strip()
-            if not content:
+            content = _candidate_text(item, 'content')
+            answer = _candidate_text(item, 'answer')
+            if not content or not answer or not _review_terms(evidence) & _review_terms(f'{content} {answer}'):
                 continue
+            seen_evidence.add(evidence)
             draft = await create_action_draft(
                 user_id,
                 conversation_id,
@@ -129,8 +133,8 @@ async def detect_and_create_wrong_questions(
                 "add_wrong_question",
                 {
                     "content": content,
-                    "answer": str(item.get("answer") or ""),
-                    "explanation": str(item.get("explanation") or ""),
+                    "answer": answer,
+                    "explanation": _candidate_text(item, 'explanation'),
                 },
             )
             if draft.get("status") == "pending":
@@ -211,7 +215,10 @@ async def capture_realtime_self_reported_gaps(
     from app.models.question import ReviewSchedule
     from app.services.behavior_evidence_service import resolve_analysis_time_zone
     from app.services.coach_time_service import current_time_line
-    from app.services.session_settlement_service import _is_duplicate_topic, _normalize_topic
+    from app.services.session_settlement_service import (
+        _gap_topics, _is_duplicate_topic, _normalize_topic, _review_evidence_index,
+    )
+    from app.utils.mutation_lock import lock_user_mutation
     from app.utils.utc import utc_now_db
 
     cleaned_user = " ".join((user_msg or "").split())
@@ -256,24 +263,19 @@ async def capture_realtime_self_reported_gaps(
             system_prompt=system_prompt,
             temperature=0.1,
         )
-        reply = (raw or "").strip()
-        if reply.startswith("###") or not reply:
-            return []
-        if reply.startswith("```"):
-            reply = re.sub(r"^```(?:json)?", "", reply, flags=re.IGNORECASE).strip()
-            if reply.endswith("```"):
-                reply = reply[:-3].strip()
-        items = json.loads(reply)
+        ensure_complete_response(provider)
+        items = parse_structured_json(raw)
         if not isinstance(items, list) or not items:
             return []
 
+        await lock_user_mutation(db, user_id)
         conv = await db.scalar(
             select(ChatConversation).where(
                 ChatConversation.id == conversation_id,
                 ChatConversation.user_id == user_id,
             )
         )
-        if conv is None:
+        if conv is None or conv.is_archived or not turn_id:
             return []
         user_msg_row = await db.scalar(
             select(ChatMessage)
@@ -281,10 +283,19 @@ async def capture_realtime_self_reported_gaps(
                 ChatMessage.conversation_id == conversation_id,
                 ChatMessage.turn_id == turn_id,
                 ChatMessage.role == "user",
+                ChatMessage.status == "completed",
             )
             .order_by(ChatMessage.id.desc())
         )
-        evidence_ids = [int(user_msg_row.id)] if user_msg_row is not None else []
+        if user_msg_row is None or ' '.join(user_msg_row.content.split()) != cleaned_user:
+            return []
+        mid = int(user_msg_row.id)
+        evidence_ids = [mid]
+        user_messages = dict((await db.execute(select(ChatMessage.id, ChatMessage.content).where(
+            ChatMessage.conversation_id == conversation_id, ChatMessage.id >= mid, ChatMessage.role == 'user',
+            ChatMessage.status == 'completed',
+        ))).all())
+        receipts, retracted = await _review_evidence_index(db, user_id, conversation_id, {mid})
         chapter_id = int(conv.chapter_id) if getattr(conv, "chapter_id", None) else None
 
         existing_cards = list(
@@ -309,20 +320,23 @@ async def capture_realtime_self_reported_gaps(
         for item in items[:2]:
             if not isinstance(item, dict):
                 continue
-            front = str(item.get("front") or "").strip()[:600]
-            back = str(item.get("back") or "").strip()[:1800]
-            topic = str(item.get("topic") or "").strip()[:120]
-            evidence = " ".join(str(item.get("evidence") or "").split())
-            if len(front) < 4 or len(back) < 8:
+            front = _candidate_text(item, 'front')
+            back = _candidate_text(item, 'back')
+            topic = _candidate_text(item, 'topic')
+            evidence = ' '.join(_candidate_text(item, 'evidence').split())
+            if not (4 <= len(front) <= 600 and 8 <= len(back) <= 1800 and len(topic) <= 120):
                 continue
-            if evidence and len(evidence) >= 3 and evidence not in cleaned_user and len(cleaned_user) < 20:
+            if not evidence or evidence not in cleaned_user or not _REALTIME_GAP_CUE_RE.search(evidence):
+                continue
+            terms = _gap_topics(evidence_ids, user_messages, f'{front} {back}').get(mid)
+            if not terms or receipts.get(mid, set()) & terms or retracted.get(mid, set()) & terms:
                 continue
             if _is_duplicate_topic(front, existing_norms) or (topic and _is_duplicate_topic(topic, existing_norms)):
                 continue
 
             from app.services.review_auto_tag_service import join_tags, normalize_tag_list, schedule_anki_auto_tag
 
-            tags_raw = str(item.get("tags") or "").strip()
+            tags_raw = _candidate_text(item, 'tags')
             clean_tags = join_tags(normalize_tag_list(tags_raw, max_tags=3, drop_noise=True), drop_noise=True)
             card = AnkiCard(
                 user_id=user_id,
@@ -345,6 +359,7 @@ async def capture_realtime_self_reported_gaps(
             await db.flush()
             schedule_anki_auto_tag(int(card.id), int(user_id))
             created_ids.append(int(card.id))
+            receipts.setdefault(mid, set()).update(terms)
             existing_norms.add(_normalize_topic(front))
             if topic:
                 existing_norms.add(_normalize_topic(topic))

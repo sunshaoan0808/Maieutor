@@ -42,8 +42,14 @@ async def remember_direct_statement(user_id: int, conversation_id: int | None,
             ChatMessage.turn_id == str(turn_id), ChatMessage.role == 'assistant'))
         if not user or not assistant or not user.content:
             raise ValueError('turn_evidence_missing')
-        if _NEGATIVE.search(user.content) or not _REMEMBER_INTENT.search(user.content):
+        if _NEGATIVE.search(user.content):
             raise ValueError('explicit_remember_request_required')
+        if not _REMEMBER_INTENT.search(user.content):
+            # English requests must match the entire literal command and its
+            # arguments on the owned turn, not a model-proposed substring.
+            from app.services.explicit_coach_action import explicit_coach_action
+            if explicit_coach_action(user.content) != ('remember', values):
+                raise ValueError('explicit_remember_request_required')
         value = values['value'].strip()
         if re.sub(r'\s+', '', value) not in re.sub(r'\s+', '', user.content):
             raise ValueError('memory_value_must_appear_in_user_statement')

@@ -14,7 +14,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 from types import SimpleNamespace
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, StrictInt, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -62,7 +62,7 @@ class MemoryCandidate(BaseModel):
     kind: Literal['stated', 'inferred', 'plan'] = 'inferred'
     importance: Literal['low', 'high'] = 'low'
     sensitive: bool = False
-    evidence_message_ids: list[int] = Field(default_factory=list)
+    evidence_message_ids: list[StrictInt] = Field(default_factory=list)
     evidence_text: str = Field(default='', max_length=1000)
 
 
@@ -106,6 +106,40 @@ _LEARNING_NOW = re.compile(
     re.I,
 )
 _NOT_PROGRESS = re.compile(r'不想|不要|不学|还没|尚未|如果|假如|也许|可能|打算|计划|以后|明年|长期|职业|转行|考研|if\b|might\b|plan to', re.I)
+_NO_MEMORY = re.compile(
+    r'(?:别|勿|不要|不用|无需|禁止|不允许|不需要|不想让你)(?:再|给我|帮我)?(?:记住|记下|记入|记录|存入|保存|写入)|'
+    r"\b(?:don['’]t|do not|never) (?:remember|save|store|record)\b", re.I,
+)
+_UNCERTAIN = re.compile(
+    r'如果|假如|假设|要是|也许|可能|比如|翻译|转述|不确定|[?？“”「」"`]|^\s*>|'
+    r'\b(?:if|maybe|suppose|translate|might|for example)\b', re.I | re.M,
+)
+_MEMORY_CORRECTION = re.compile(
+    r'说错了|纠正一下|我改主意了|其实我不|我不再|我并不|我没说|我不喜欢|我不想|i changed my mind', re.I,
+)
+_STUDY_DIRECTION = re.compile(r'(?:近期|最近|当前)?((?:主攻|重点学习|专注于|集中学习)\s*.+?)(?:学习方向|方向)?')
+_STATEMENT_PREFIX = re.compile(
+    r'(?:^|[，,。；;！!\n])\s*(?:(?:请你?|麻烦你?|请?帮我|你帮我)?(?:记住|记下|记得|保存这个(?:偏好|事实))[:：，,]?\s*)?'
+    r'(?:我(?:的目标是|更?喜欢|偏好|习惯)?|I(?: (?:like|prefer|love))? )?\s*$', re.I,
+)
+
+
+def _grounded_statement(value: str, evidence: str, text: str) -> bool:
+    """Require the value itself in an assertion, not a quote from elsewhere in the turn."""
+    if _UNCERTAIN.search(text) or _NO_MEMORY.search(text):
+        return False
+    value = value.rstrip('。！!.')
+    if not value:
+        return False
+    for match in re.finditer(re.escape(value), text):
+        start, end = match.span()
+        if (not _STATEMENT_PREFIX.search(text[:start]) or _MEMORY_CORRECTION.search(text[end:])
+                or not re.match(r'\s*(?:$|[，,。；;！!]|\.(?:\s|$))', text[end:])):
+            continue
+        if not evidence or any(quote.start() < end and quote.end() > start
+                               for quote in re.finditer(re.escape(evidence), text)):
+            return True
+    return False
 
 
 def _stated_learning_progress(candidate: MemoryCandidate, rows: list) -> bool:
@@ -117,22 +151,27 @@ def _stated_learning_progress(candidate: MemoryCandidate, rows: list) -> bool:
     if candidate.kind != 'stated' or candidate.category not in ('goal', 'preference'):
         return False
     value = candidate.value.strip()
-    if _NOT_PROGRESS.search(value):
+    if _NOT_PROGRESS.search(value) or not _LEARNING_NOW.search(value):
         return False
     chapters = set(_CHAPTER.findall(value.casefold()))
-    if candidate.key.strip() not in _PROGRESS_KEYS and not (
-            candidate.category == 'goal' and chapters and _LEARNING_NOW.search(value)):
+    if candidate.key.strip() not in _PROGRESS_KEYS and not (candidate.category == 'goal' and chapters):
         return False
-    core = re.sub(r'[（(].*?[）)]', '', value)
-    core = re.sub(r'\s+', '', core).replace('学习', '学')
+    # A matching chapter number alone must never turn "start" into "mastered".
+    # Allow only the legacy topic-label/知识点 suffix on a matching study action.
+    core = re.sub(r'\s+', '', value).replace('学习', '学')
+    if chapters and not re.search(r'掌握|学完|完成|通过|理解|熟练|精通|转向|[，,。；;]', core):
+        core = re.sub(r'(?<=[章节课])[（(][\w-]{1,40}[）)](?:的?知识点)?$', '', core)
     for row in rows:
         text = row.content or ''
-        if _NOT_PROGRESS.search(text) or not _LEARNING_NOW.search(text):
+        if _NOT_PROGRESS.search(text) or _UNCERTAIN.search(text) or not _LEARNING_NOW.search(text):
             continue
-        if chapters and chapters <= set(_CHAPTER.findall(text.casefold())):
+        evidence = candidate.evidence_text.strip()
+        if _grounded_statement(value, evidence, text):
             return True
-        if len(core) >= 4 and core in re.sub(r'\s+', '', text).replace('学习', '学'):
-            return True
+        if chapters and len(core) >= 4 and (not evidence or evidence in text):
+            normalized = re.sub(r'\s+', '', text).replace('学习', '学')
+            if re.fullmatch(r'(?:那)?(?:我|我们)?' + re.escape(core) + r'吧?[。！!]*', normalized):
+                return True
     return False
 
 
@@ -269,6 +308,8 @@ def _salvage_memory_candidates(raw: Any) -> list[MemoryCandidate]:
 
 
 def _parse_payload(response: str, *, truncated: bool = False) -> DigestPayload:
+    if truncated:
+        raise DigestFormatError('incomplete digest response', truncated=True)
     data = _extract_json_dict(response, truncated=truncated)
     try:
         validated = DigestPayload.model_validate(data)
@@ -566,19 +607,42 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     key, value = candidate.key.strip(), candidate.value.strip()
     if not key or key in RESERVED_MEMORY_KEYS or not value:
         return None
-    valid_rows = [user_rows.get(mid) for mid in set(candidate.evidence_message_ids)]
-    valid_rows = [row for row in valid_rows if row is not None and row.role == 'user']
-    if not valid_rows:
+    ids = sorted(set(candidate.evidence_message_ids))
+    if not ids:
+        return None
+    valid_rows = []
+    for mid in ids:
+        row = user_rows.get(mid)
+        if (row is None or row.role != 'user' or row.id != mid or row.conversation_id != conversation_id
+                or _NO_MEMORY.search(row.content or '')):
+            return None
+        valid_rows.append(row)
+    later = [row.content or '' for mid, row in user_rows.items() if mid > ids[0] and row.role == 'user']
+    if any(_NO_MEMORY.search(text) for text in later):
         return None
     evidence = candidate.evidence_text.strip()
     explicitly_stated = (
         candidate.kind == 'stated'
-        and any((value in row.content or (len(evidence) >= 4 and evidence in row.content))
-                for row in valid_rows)
+        and any(_grounded_statement(value, evidence, row.content or '') for row in valid_rows)
     )
     progress = _stated_learning_progress(candidate, valid_rows)
     explicitly_stated = explicitly_stated or progress
+    if candidate.category == 'weakness' and not re.search(r'经常|总是|老是|一直|长期|反复|常常|often|always|regularly', value, re.I):
+        explicitly_stated = False
+    # An existing goal can corroborate a direction, never invent one. Keep the
+    # literal statement rather than the model's added time frame/summary.
+    if (candidate.category == 'goal' and candidate.kind == 'inferred' and candidate.importance == 'low'
+            and evidence and corroborating_corpus):
+        direction = _STUDY_DIRECTION.fullmatch(value)
+        if (direction and _is_corroborated_by_learning_context(direction[1], corroborating_corpus)
+                and any(_grounded_statement(direction[1], evidence, row.content or '') for row in valid_rows)):
+            value = direction[1]
+            explicitly_stated = True
+    if any(_MEMORY_CORRECTION.search(text) for text in later):
+        explicitly_stated = False
+        progress = False
     sensitive = (candidate.sensitive or _sensitive(value, key)
+                 or _sensitive(evidence, '')
                  or (progress and any(_sensitive(row.content or '', '') for row in valid_rows)))
     await _lock_memory_fact(db, user_id=user_id, fact_key=key)
     others = (await db.scalars(select(UserMemory).where(
@@ -593,11 +657,12 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     if active and active.memory_value.strip() == value:
         return None
     trivial_update = bool(active and is_trivial_wording_diff(active.memory_value, value))
-    if trivial_update and active and active.is_locked:
-        active.last_seen_at = utc_now_db()
+    if trivial_update and active and (active.is_locked or active.confirmed_by == 'user' or sensitive or not explicitly_stated):
+        # The declaration service auto-merges trivial variants, even staged
+        # ones. Never send it an ungrounded replacement of an existing fact.
         return None
     progress_update = progress and all(
-        not item.is_locked and not _NOT_PROGRESS.search(item.memory_value)
+        not item.is_locked and item.confirmed_by != 'user' and not _NOT_PROGRESS.search(item.memory_value)
         and not _sensitive(item.memory_value, item.memory_key)
         and (key in _PROGRESS_KEYS or _LEARNING_NOW.search(item.memory_value))
         for item in others if item.status == 'active'
@@ -612,29 +677,7 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         and _EPHEMERAL_CONDITIONAL_RE.search(value)
     ):
         return None
-    corroborated_direction = (
-        candidate.category == 'goal'
-        and not sensitive
-        and not conflicted
-        and candidate.importance != 'high'
-        and _is_corroborated_by_learning_context(value, corroborating_corpus)
-    )
-    # Routine learning habits, preferences, and directions already corroborated by the
-    # learner's active goals/plans/materials/notes are absorbed silently; only conflicts,
-    # sensitive facts, or uncorroborated high-impact direction changes ask the user to confirm.
-    is_major_direction = (
-        candidate.category == 'goal'
-        and not explicitly_stated
-        and not corroborated_direction
-    )
-    is_single_slip_weakness = candidate.category == 'weakness' and not explicitly_stated
-    auto = (
-        (explicitly_stated or trivial_update or corroborated_direction)
-        and not sensitive
-        and not conflicted
-        and not is_major_direction
-        and not is_single_slip_weakness
-    )
+    auto = explicitly_stated and not sensitive and not conflicted
     duplicate = next((item for item in others
                       if item.status == 'staged' and (
                           item.memory_value.strip() == value
@@ -647,11 +690,7 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     silently_archived = False
     if not auto and enforce_daily_cap:
         _, _, remaining = await get_daily_decision_budget(db, user_id, now=now)
-        if remaining <= 0:
-            if not sensitive and not conflicted and confidence >= 0.78:
-                auto = True
-            else:
-                silently_archived = True
+        silently_archived = remaining <= 0
     # High importance does not veto an explicit, nonsensitive user-stated fact.
     expiry = (now + timedelta(days=21)) if candidate.category == 'goal' and \
         any(token in value for token in ('这周', '本周', '今天', '当前正在')) else None
@@ -668,7 +707,7 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
             source_id=f'digest:{conversation_id}:{key}'[:100],
             evidence=json.dumps([{
                 'kind': 'chat_turn', 'conversation_id': conversation_id,
-                'evidence_message_ids': [row.id for row in valid_rows]}], ensure_ascii=False),
+                'evidence_message_ids': ids}], ensure_ascii=False),
             expires_at=expiry,
             is_locked=0, last_seen_at=now,
         )
@@ -693,7 +732,7 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         source_id=f'digest:{conversation_id}:{key}'[:100],
         evidence=json.dumps([{
             'kind': 'chat_turn', 'conversation_id': conversation_id,
-            'evidence_message_ids': [row.id for row in valid_rows]}], ensure_ascii=False),
+            'evidence_message_ids': ids}], ensure_ascii=False),
         expires_at=expiry,
         is_locked=0, last_seen_at=now,
     )
@@ -782,7 +821,7 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
     probe_sessionmaker = _resolve_isolated_sessionmaker(db, digest_meta)
     # Rollback expires ORM objects: carry only immutable source values across I/O.
     new_rows = [SimpleNamespace(id=row.id, role=row.role, content=row.content,
-                               created_at=row.created_at) for row in new_rows]
+                               conversation_id=conversation_id, created_at=row.created_at) for row in new_rows]
     await db.rollback()
     last_payload = None
     candidates: list[MemoryCandidate] = []
@@ -844,6 +883,7 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
                     'key,value,category(preference|goal|weakness|style),'
                     'kind(stated|inferred|plan),importance(low|high),sensitive(boolean),'
                     'evidence_message_ids(仅user消息ID),evidence_text(必须逐字摘录自user消息)。'
+                    'stated 的 value 必须逐字来自同一条用户原话，保留否定、范围和条件，不以引文替代事实。'
                     '【终态覆写与防误判】务必通读整段新增消息终态：若前文 AI 误判用户答错、后文用户澄清且 AI 认可，'
                     '严禁将该点写入 misconceptions、confusions 或 memory_candidates。'
                     '【禁止单次失误写长期弱项】严禁把单次做题偶然失误或首次概念混淆写成 category="weakness" 的长期记忆'
@@ -954,13 +994,11 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
         .execution_options(populate_existing=True))
     if conv is None:
         return {'status': 'missing'}
-    prior = await db.scalar(select(ConversationSummary).where(
-        ConversationSummary.user_id == user_id,
-        ConversationSummary.conversation_id == conversation_id)
-        .execution_options(populate_existing=True))
+    prior, current_rows = await pending_digest_messages(db, user_id, conversation_id)
     actual = (prior.id, prior.covers_until_message_id,
               prior.digest_until_message_id, prior.summary) if prior else None
-    if actual != snapshot:
+    if actual != snapshot or [(r.id, r.role, r.content) for r in current_rows] != [
+            (r.id, r.role, r.content) for r in new_rows]:
         return {'status': 'concurrent_digest', 'messages': 0}
     if prior is None:
         prior = ConversationSummary(user_id=user_id, conversation_id=conversation_id)

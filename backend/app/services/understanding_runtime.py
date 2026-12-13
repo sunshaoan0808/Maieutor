@@ -6,6 +6,7 @@ import json
 from uuid import uuid4
 from sqlalchemy import select, or_
 from app.ai.factory import AIProviderFactory
+from app.ai.structured import parse_structured_json, structured_text_call
 from app.config import settings
 from app.models.agent import AgentJob
 from app.models.understanding import UnderstandingPreference, Experience, BehavioralHypothesis
@@ -101,8 +102,9 @@ class JobMeter:
             success = False
             provider.clear_last_usage()
             try:
-                raw = await asyncio.wait_for(provider.chat(messages=messages, system_prompt=system_prompt, temperature=0.1),
-                    timeout=settings.UNDERSTANDING_MODEL_TIMEOUT)
+                raw = await asyncio.wait_for(structured_text_call(
+                    provider, messages=messages, system_prompt=system_prompt, temperature=0.1,
+                ), timeout=settings.UNDERSTANDING_MODEL_TIMEOUT)
                 success = True
                 return raw
             finally:
@@ -112,13 +114,6 @@ class JobMeter:
                     if not job or job.status != 'running' or job.lease_owner != self.lease:
                         raise ValueError('understanding_lease_lost')
                     await settle_understanding_call(db, job, index, provider.get_last_usage(), success)
-
-
-def parse_json(raw):
-    text = raw.strip()
-    if text.startswith('```'):
-        text = text.split('\n', 1)[-1].rsplit('```', 1)[0]
-    return json.loads(text)
 
 
 async def load_understanding_provider(db, user_id):
@@ -238,7 +233,7 @@ async def run_understanding_once(factory):
                 raw = await meter.call(provider, [{'role': 'user', 'content': json.dumps({
                     'schema': CandidateBatch.model_json_schema(), 'experiences': [public_experience(r) for r in discovery],
                     'previous_provisional_hypotheses': old_dtos, 'sampling': 'recent_bounded_not_representative'}, ensure_ascii=False)}], SYSTEM_PROMPT)
-                batch = CandidateBatch.model_validate(parse_json(raw))
+                batch = CandidateBatch.model_validate(parse_structured_json(raw))
                 async with transaction(factory) as db:
                     await lock_user_mutation(db, uid)
                     await meter.owned(db)

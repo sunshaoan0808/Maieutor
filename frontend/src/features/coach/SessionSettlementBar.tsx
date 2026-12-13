@@ -40,10 +40,11 @@ export function useConversationSettlement({
 }): ConversationSettlementController {
   const qc = useQueryClient()
   const [settling, setSettling] = useState(false)
-  const [lastResult, setLastResult] = useState<SessionSettleResult | null>(null)
+  const [result, setLastResult] = useState<SessionSettleResult | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   const activeConversationId = conversationId && conversationId > 0 ? conversationId : 0
+  const lastResult = result?.conversation_id === activeConversationId ? result : null
 
   const settlementQuery = useQuery<ConversationSettlement>({
     queryKey: ['conversation', 'settlement', activeConversationId, messageCount],
@@ -71,8 +72,12 @@ export function useConversationSettlement({
       const retractedTotal = (res.retracted_card_ids?.length ?? 0) + (res.retracted_wrong_question_ids?.length ?? 0)
       if (res.status === 'nothing_to_settle') {
         toast.info(tr('本节最新消息已经结算过了'))
+      } else if (res.status === 'partial') {
+        toast.warning(trf('本次新增 {0} 条，撤回 {1} 条。部分内容未通过核对，可重新检查。', [createdTotal, retractedTotal]))
+      } else if (res.status !== 'settled') {
+        toast.warning(tr('未获得有效判断，消息仍待整理。请重新检查。'))
       } else if (createdTotal === 0 && retractedTotal === 0) {
-        toast.success(tr('已完成本节小结：本次对话理解清晰，没有新增误判卡'))
+        toast.info(tr('已检查本节对话，没有新增复习卡或错题'))
       } else if (retractedTotal > 0 && createdTotal === 0) {
         toast.success(trf('已根据你的最新澄清自动撤回 {0} 张早先误判卡', [retractedTotal]))
       } else {
@@ -170,20 +175,23 @@ export function SessionSettlementBar({
     handleRetractWrongQuestion,
   } = ctrl
 
-  if (hideIdleBar && !hasItems && retractedCount === 0) {
+  const retryNote = lastResult?.status === 'partial' ? tr('部分内容未通过核对')
+    : lastResult?.status === 'inconclusive' ? tr('未获得有效判断') : null
+  const retry = retryNote !== null
+  if (hideIdleBar && !hasItems && retractedCount === 0 && !retry) {
     return null
   }
 
   return (
     <section className={s.settlementWrap} aria-label={tr('本节沉淀条')}>
-      {(!hideIdleBar || hasItems) && (
+      {(!hideIdleBar || hasItems || retry) && (
         <div className={s.settlementBar}>
           <div className={s.settlementLeft}>
             <Sparkles size={15} aria-hidden />
             <span className={s.settlementNote}>
-              {hasItems
+              {retryNote ?? (hasItems
                 ? trf('本节已沉淀 {0} 条错因/复习卡（默认已生效）', [cards.length + wrongQuestions.length])
-                : tr('学完这一小节后，可按完整终态整理真正需要复习的错因卡')}
+                : tr('学完这一小节后，可按完整终态整理真正需要复习的错因卡'))}
             </span>
             {unsettled > 0 && (
               <span className={s.settlementMeta}>
@@ -191,7 +199,7 @@ export function SessionSettlementBar({
               </span>
             )}
           </div>
-          {(!hideIdleBar || unsettled > 0) && (
+          {(!hideIdleBar || unsettled > 0 || retry) && (
             <Button
               size="sm"
               variant="secondary"
@@ -199,7 +207,7 @@ export function SessionSettlementBar({
               disabled={disabled}
               onClick={() => void handleSettle()}
             >
-              {hideIdleBar ? tr('更新本节小结') : tr('本节学完了 · 生成小结')}
+              {retry ? tr('重新检查') : hideIdleBar ? tr('更新本节小结') : tr('本节学完了 · 生成小结')}
             </Button>
           )}
         </div>
