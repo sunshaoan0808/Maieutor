@@ -6,22 +6,14 @@ import { captureApiSession } from '../../services/sessionScope'
 import {
   getUnderstanding, setUnderstandingPreferences, refreshUnderstanding, analyzeUnderstanding,
   reviewUnderstanding, getUnderstandingEvidence, getUnderstandingHistory, searchUnderstandingMemory,
-  rebuildUnderstandingGraph, excludeUnderstandingEvidence, retryUnderstandingJob,
+  rebuildUnderstandingGraph, excludeUnderstandingEvidence,
   reextractUnderstandingEvidence, cleanupUnderstandingGraph,
-  type Hypothesis, type Experience, type MemoryRecall, type Usage,
+  type Hypothesis, type Experience, type MemoryRecall,
 } from '../../services/understandingApi'
 import s from './understanding.module.css'
 
 const STATUS: Record<string, string> = { candidate: '待验证猜测', observing: '后续观察中', contested: '出现反例', needs_review: '待复查', withdrawn: '已撤回', superseded: '已替代' }
 const REVISION_REASON: Record<string, string> = { model_proposal: '提出待验证观察', evidence_reassessment: '新依据触发重评', user_correct: '你补充了纠正', user_ignore: '你暂停了观察', user_restore: '你恢复了观察', user_withdraw: '你撤回了判断', source_changed_or_deleted: '依据已变化或删除', replaced_by_new_proposal: '由新观察替代' }
-const JOB_STATUS: Record<string, string> = { pending: '等待处理', running: '处理中', succeeded: '已完成', completed: '已完成', failed: '失败', cancelled: '已取消' }
-const JOB_ERRORS: Record<string, string> = {
-  understanding_ai_configuration_required: '请在 AI 设置中配置 Coach 提供商和密钥，再重试',
-  understanding_daily_budget_exhausted: '今日预算已用完，将在下一个 UTC 日继续',
-  understanding_call_exceeds_daily_budget: '单次请求超过每日预算，请减少输入或调整预算',
-  source_changed_during_run: '依据已变化，旧结果已丢弃',
-  source_changed_before_reextraction: '依据已变化，请重新查看原始记录后发起抽取',
-}
 const RECALL_REASONS: Record<string, string> = {
   graphiti_episodes_disabled: '经历增强未开启，使用原始记录回看',
   graphiti_unavailable: '图服务暂不可用，已回退到原始记录',
@@ -30,7 +22,6 @@ const RECALL_REASONS: Record<string, string> = {
   graph_sources_changed: '图对应的依据已变化，使用当前仍有效的记录',
   preferences_changed_during_retrieval: '设置已变化，本次使用原始记录',
 }
-const usageText = (u: Usage) => `模型调用 ${u.model_calls} 次；${u.actual_tokens == null ? `已报告 ${u.reported_tokens} Token，另有 ${u.usage_missing_calls} 次用量未知` : `${u.actual_tokens} Token`}`
 const experienceText = (e: Experience) => e.text || e.note || e.suggestion || '行动记录'
 type Revision = { version: number; reason: string; snapshot: { redacted?: boolean; statement?: string; status?: string; assessment?: Hypothesis['assessment']; details?: Hypothesis['details'] } }
 type Detail = { kind: 'evidence'; value: Experience } | { kind: 'recall'; value: MemoryRecall } | { kind: 'history'; value: Revision[] }
@@ -87,7 +78,7 @@ export function UnderstandingSection() {
       </div>
       {overview.isLoading ? <Skeleton height={160} /> : overview.isError ? <Notice tone="warning" title="阶段性理解暂不可用" actions={<Button size="sm" onClick={() => void overview.refetch()}>重试</Button>}>{getApiErrorMessage(overview.error, '请稍后重试')}</Notice> : data && <>
         <details className={s.fold}>
-          <summary>分析偏好与用量说明</summary>
+          <summary>分析偏好</summary>
           <div className={s.foldBody}>
             <div className={s.preferences}>
               {([['analysis_enabled', '阶段性分析'], ['consume_enabled', '用于聊天与 Coach']] as const).map(([key, label]) => <label key={key}>
@@ -95,7 +86,10 @@ export function UnderstandingSection() {
               </label>)}
             </div>
             <p className={s.meta}>这些是可以被推翻的阶段性估计。记录数量和使用天数不等于可信度；原始经历与后续验证均直接基于 PostgreSQL 规范记录计算。</p>
-            {data.daily_usage && <p className={s.meta}>今日用量（UTC {data.daily_usage.date_utc}）：{usageText(data.daily_usage)}。调用上限 {data.daily_usage.call_limit} 次。</p>}
+            {(data.preferences.graph_enabled || data.capabilities.graphiti_episodes) && <div className={s.actions}>
+              {data.preferences.graph_enabled && <Button size="sm" disabled={busy || pending} onClick={() => void run(rebuildUnderstandingGraph)}>从保存的抽取结果重建图（不调用模型）</Button>}
+              {data.capabilities.graphiti_episodes && <Button size="sm" disabled={busy || pending} onClick={() => void run(cleanupUnderstandingGraph)}>清理失效图记录（不调用模型）</Button>}
+            </div>}
           </div>
         </details>
         {data.hypotheses.length === 0 ? <Empty title="还没有阶段性观察" body="目前没有足够依据提出判断，也可以启用分析，再尝试提出新观察。" /> : <ul className={s.list}>
@@ -137,17 +131,6 @@ export function UnderstandingSection() {
             </div>
           </>}
         </div>}
-        <details className={s.jobs}><summary>{pending ? '分析任务正在后台处理，可离开后再查看' : '任务与模型用量'}</summary>
-          <div className={s.actions}>
-            {data.preferences.graph_enabled && <Button size="sm" disabled={busy || pending} onClick={() => void run(rebuildUnderstandingGraph)}>从保存的抽取结果重建图（不调用模型）</Button>}
-            {data.capabilities.graphiti_episodes && <Button size="sm" disabled={busy || pending} onClick={() => void run(cleanupUnderstandingGraph)}>清理失效图记录（不调用模型）</Button>}
-          </div>
-          <ul className={s.list}>{data.jobs.map(j => <li key={j.id}><p>{j.task} · {JOB_STATUS[j.status] || j.status} · {j.usage ? usageText(j.usage) : `模型调用 ${j.calls.length} 次`}</p>
-            {j.result?.error && <p>{JOB_ERRORS[j.result.error] || j.result.error}</p>}{j.result?.abstention_reason && <p>{j.result.abstention_reason}</p>}
-            {j.status === 'failed' && <Button size="sm" disabled={busy || pending} onClick={() => void run(() => retryUnderstandingJob(j.id))}>重试失败任务</Button>}
-            {j.status === 'pending' && j.scheduled_for && <p>下次处理时间：{j.scheduled_for}</p>}
-          </li>)}</ul>
-        </details>
       </>}
     </section>
   )

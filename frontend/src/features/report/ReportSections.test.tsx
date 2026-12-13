@@ -74,14 +74,14 @@ it('opens evidence and submits a correction with the current hypothesis version'
   const call = fetch.mock.calls.find(([url]) => String(url).endsWith('/h1/review'))!
   expect(JSON.parse(String(call[1]?.body))).toEqual({ version: 3, action: 'correct', correction: '只对这次作业有效' })
 })
-it('shows model usage without a price estimate and describes PostgreSQL-native records', async () => {
+it('keeps analysis preferences and record details without exposing job logs or model usage', async () => {
   const usage = { model_calls: 2, usage_missing_calls: 0, reported_tokens: 1200, actual_tokens: 1200, reserved_tokens: 0, configured_cost_usd: 0.0042 }
   vi.stubGlobal('fetch', vi.fn(async () => json({ ...overview, daily_usage: { ...usage, date_utc: '2026-10-07', call_limit: 40 },
-    jobs: [{ id: 'j1', status: 'succeeded', task: 'analyze', usage, calls: [] }] })))
+    jobs: [{ id: 'j1', status: 'failed', task: 'consolidate', result: { error: 'TimeoutError' }, usage, calls: [] }] })))
   await render(<UnderstandingSection />)
-  expect(host.textContent).toContain('模型调用 2 次；1200 Token')
-  expect(host.textContent).not.toContain('$')
-  expect(host.textContent).not.toContain('估算')
+  expect(host.textContent).not.toMatch(/任务与模型用量|consolidate|TimeoutError|重试失败任务/)
+  expect(host.textContent).not.toMatch(/今日用量|模型调用|Token|调用上限/)
+  expect(host.textContent).toContain('分析偏好')
   expect(host.textContent).toContain('PostgreSQL 规范记录计算')
 })
 it('retrieves episodes and exposes original evidence in the new panel', async () => {

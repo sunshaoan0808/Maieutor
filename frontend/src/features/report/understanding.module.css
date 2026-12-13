@@ -23,8 +23,6 @@
 .search > :first-child { flex: 1; min-width: min(16rem, 100%); }
 .detail { padding: 1rem; border: 1px solid var(--mx-border); border-radius: var(--mx-r-card); background: var(--mx-sunken); display: grid; gap: 0.875rem; }
 .recall { display: grid; gap: 0.75rem; }
-.jobs summary { cursor: pointer; padding: 0.5rem 0; color: var(--mx-text-2); font-size: var(--mx-type-meta); }
-.jobs > .actions { margin: 0.75rem 0; }
 .fold {
   border: 1px solid var(--mx-hairline);
   border-radius: 10px;
