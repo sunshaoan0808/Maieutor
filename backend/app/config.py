@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     # 数据库配置（默认使用项目根目录/data/study.db 的绝对路径）
     DATABASE_URL: str = _DEFAULT_DB_URL
 
+    # 扫描版 PDF 单页 OCR 的渲染与清洗（渲染 DPI 越高越准，代价是 token 与耗时）
+    PDF_OCR_DPI: int = Field(default=300, ge=72, le=600)
+    PDF_OCR_MAX_EDGE: int = Field(default=2400, ge=800, le=4000)
+    PDF_OCR_ENHANCE: bool = True
+
     # MCP is an optional adapter in this API, not a separate server.
     COACH_IDLE_DIGEST_ENABLED: bool = True
     COACH_IDLE_DIGEST_POLL_SECONDS: int = Field(default=60, ge=30, le=3600)

@@ -435,3 +435,13 @@
 - 修 1：`design/tokens.css` 把 `--mx-z-toast` 提到 `1400`（灯箱 1300 / prose 1200 都在它下面），全站 toast 不再被全屏浮层遮住。
 - 修 2：复制逻辑不再只依赖 `navigator.clipboard`（安卓 WebView 常静默拒绝）：先 `textarea + execCommand('copy')` 同步复制，失败时在灯箱底部就地给出可长按的链接输入框 + 提示「复制失败，请长按下面的链接手动复制」；成功则按钮变「已复制 ✓」+ 底部「链接已复制」胶囊 2.4s。
 - 验证（headless 390×844，真实点击）：`复制原图链接` 按钮命中 → 底部出现 `input[aria-label=原图链接]`（值 `https://…/pomodoro-sky.jpg`）+ toast `z-index: 1400 / position: fixed @ [12,770]` 可见、灯箱不关；vitest 19 passed。
+
+## 2026-12-13 扫描版 PDF 灰底/噪点/笔画发虚（已修，纯 CV 清洗链路）
+- 病根 1：渲染参数太抠。`DEFAULT_OCR_DPI=150` + `DEFAULT_MAX_EDGE=1600` 把 A4 页降到 ~1130×1600 再进视觉模型，小字在模型看到之前就已经丢了细节（不是模型不行，是像素没了）。
+- 病根 2：没有任何纸面归一。灰底/渐变/污渍/JPEG 蚊式噪点被原样喂给模型，模型要同时做「辨认字形」和「脑补去底」，笔画发虚页基本无解。
+- 修 1：默认渲染改 300dpi / 长边 2400，并全部走 env 可回退：`PDF_OCR_DPI`、`PDF_OCR_MAX_EDGE`、`PDF_OCR_ENHANCE`（config.py 的 Settings 字段自动读环境变量）。
+- 修 2：新增 `app/services/scan_page_enhance.py`，纯 numpy + PIL，零新依赖、无 LLM、无 torch：分块 85 分位估背景 → 背景除法归一 → 白点锚在 PAPER_LEVEL 拉伸 → 3×3 中值去斑 → 可选 unsharp。**不二值化**，避免断笔/粘连。
+- 修 3：接在 `pdf_ocr_service` 的两条出图路径上（`_compress_jpeg_bytes` / `_compress_image_to_jpeg`），因此在任何渲染回退（pdftoppm / gs / pypdf）下都会生效；清洗抛异常只记 warning 并回退原图，绝不挡住 OCR。
+- 门控：`bg_p90 < 235`，或 `spread > 70 且 bg_p90 < 248` 才洗；干净页 `applied=False`、返回同一个对象（像素级不动），避免把好页笔画洗细。
+- 实测（中文 PCB 教材第 20 页 2256×3142@300dpi，合成斜向灰底+污渍+暗角+模糊+噪点+q22）：背景中位 `181 → 253`、bg_p90 `203 → 254`、纸白 p90 `243 → 251`，笔画完整不断裂；性能 3142px 页 0.88s、2360px 页 0.39s；干净真实页 `applied=False`、`out is im`。
+- 边界：笔画实际宽度 `<2px` 的真糊死救不回来（超分才会改字形，且 torch 会给镜像 +2.5GB，不做主线）。后端单测 `tests/test_scan_page_enhance.py` 5 条 + `tests/test_scanned_pdf_ocr.py` 全绿（23 passed）。

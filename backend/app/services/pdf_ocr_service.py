@@ -34,6 +34,7 @@ from app.models.material import (
     material_content_digest,
 )
 from app.services.chapter_mindmap_service import build_book_outline_mindmap
+from app.services.scan_page_enhance import enhance_scan_page
 from app.utils.error_safety import safe_exception_summary
 from app.utils.paths import from_repo_relative, get_uploads_dir
 from app.utils.utc import to_utc_iso, utc_now_db
@@ -47,8 +48,10 @@ MAX_CUSTOM_RANGE_PAGES = 50
 OCR_CONCURRENCY = 2
 PAGE_TIMEOUT_SECONDS = 45.0
 MAX_JPEG_BYTES = 1_500_000
-DEFAULT_OCR_DPI = 150
-DEFAULT_MAX_EDGE = 1600
+# 扫描页渲染参数走 settings（PDF_OCR_DPI / PDF_OCR_MAX_EDGE），这里只是兜底默认值。
+# 150dpi + max_edge 1600 会把 A4 页降采样到 1130x1600，小字在进视觉模型前就丢了细节。
+DEFAULT_OCR_DPI = 300
+DEFAULT_MAX_EDGE = 2400
 FALLBACK_TOC_CHUNK_PAGES = 12
 _SUBPROCESS_TIMEOUT_SECONDS = 30.0
 _MAX_OCR_IMAGE_PIXELS = 80_000_000
@@ -150,16 +153,42 @@ def _to_rgb_image(image: Image.Image) -> Image.Image:
     return image.convert("RGB")
 
 
+def _ocr_render_dpi() -> int:
+    return int(getattr(settings, "PDF_OCR_DPI", DEFAULT_OCR_DPI) or DEFAULT_OCR_DPI)
+
+
+def _ocr_render_max_edge() -> int:
+    return int(getattr(settings, "PDF_OCR_MAX_EDGE", DEFAULT_MAX_EDGE) or DEFAULT_MAX_EDGE)
+
+
+def _ocr_enhance_enabled() -> bool:
+    return bool(getattr(settings, "PDF_OCR_ENHANCE", True))
+
+
+def _maybe_enhance_scan(image: Image.Image) -> tuple[Image.Image, bool]:
+    """进视觉模型前把灰底/噪点洗掉。关掉 PDF_OCR_ENHANCE 就原样返回。"""
+    if not _ocr_enhance_enabled():
+        return image, False
+    try:
+        return enhance_scan_page(image)
+    except Exception as exc:  # 清洗失败绝不能挡住 OCR
+        logger.warning("扫描页清洗失败，回退原图: %s", safe_exception_summary(exc))
+        return image, False
+
+
 def _compress_image_to_jpeg(
     image: Image.Image,
     *,
-    max_edge: int = DEFAULT_MAX_EDGE,
+    max_edge: int | None = None,
     max_bytes: int = MAX_JPEG_BYTES,
+    enhance: bool = True,
 ) -> bytes:
     """Resize to max_edge (downscale only) and encode as RGB JPEG within max_bytes."""
-    rgb = _to_rgb_image(image.copy())
-    if max(rgb.size) > max_edge:
-        rgb.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    edge = int(max_edge or _ocr_render_max_edge())
+    prepared, _ = _maybe_enhance_scan(image) if enhance else (image, False)
+    rgb = _to_rgb_image(prepared.copy())
+    if max(rgb.size) > edge:
+        rgb.thumbnail((edge, edge), Image.Resampling.LANCZOS)
 
     data = b""
     for quality in (85, 75, 65, 55, 45):
@@ -180,25 +209,28 @@ def _compress_image_to_jpeg(
 def _compress_jpeg_bytes(
     raw_bytes: bytes,
     *,
-    max_edge: int = DEFAULT_MAX_EDGE,
+    max_edge: int | None = None,
     max_bytes: int = MAX_JPEG_BYTES,
 ) -> bytes:
     """Validate and optionally resize/recompress rendered JPEG bytes via PIL."""
+    edge = int(max_edge or _ocr_render_max_edge())
     with warnings.catch_warnings():
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         with Image.open(io.BytesIO(raw_bytes)) as img:
             if img.width * img.height > max(int(settings.MAX_IMAGE_PIXELS), _MAX_OCR_IMAGE_PIXELS):
                 raise ValueError("渲染图片尺寸超过安全限制")
             img.load()
+            enhanced, cleaned = _maybe_enhance_scan(img)
             if (
-                img.format == "JPEG"
+                not cleaned
+                and img.format == "JPEG"
                 and img.mode == "RGB"
-                and max(img.size) <= max_edge
+                and max(img.size) <= edge
                 and len(raw_bytes) <= max_bytes
                 and raw_bytes.startswith(b"\xff\xd8")
             ):
                 return raw_bytes
-            return _compress_image_to_jpeg(img, max_edge=max_edge, max_bytes=max_bytes)
+            return _compress_image_to_jpeg(enhanced, max_edge=edge, max_bytes=max_bytes, enhance=False)
 
 
 def _render_via_pdftoppm(pdf_path: Path, page_number: int, dpi: int, max_edge: int) -> bytes | None:
@@ -320,8 +352,8 @@ def render_pdf_page_to_jpeg(
     pdf_path: Path | str,
     page_number: int,
     *,
-    dpi: int = DEFAULT_OCR_DPI,
-    max_edge: int = DEFAULT_MAX_EDGE,
+    dpi: int | None = None,
+    max_edge: int | None = None,
 ) -> bytes:
     """3-tier zero-fail PDF page rasterizer constrained to the uploads directory.
 
@@ -331,14 +363,16 @@ def render_pdf_page_to_jpeg(
     """
     if int(page_number) < 1:
         raise ValueError("页码必须为正整数")
-    if int(dpi) < 36 or int(max_edge) < 64:
+    resolved_dpi = int(dpi if dpi is not None else _ocr_render_dpi())
+    resolved_edge = int(max_edge if max_edge is not None else _ocr_render_max_edge())
+    if resolved_dpi < 36 or resolved_edge < 64:
         raise ValueError("无效的渲染参数")
     resolved_pdf = resolve_safe_pdf_path(pdf_path)
 
     for renderer in (
-        lambda: _render_via_pdftoppm(resolved_pdf, int(page_number), int(dpi), int(max_edge)),
-        lambda: _render_via_gs(resolved_pdf, int(page_number), int(dpi), int(max_edge)),
-        lambda: _render_via_pypdf_embedded(resolved_pdf, int(page_number), int(max_edge)),
+        lambda: _render_via_pdftoppm(resolved_pdf, int(page_number), resolved_dpi, resolved_edge),
+        lambda: _render_via_gs(resolved_pdf, int(page_number), resolved_dpi, resolved_edge),
+        lambda: _render_via_pypdf_embedded(resolved_pdf, int(page_number), resolved_edge),
     ):
         result = renderer()
         if result:
