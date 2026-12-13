@@ -305,7 +305,7 @@ export function TodayPage() {
           tone="danger"
           title="今天的学习安排暂时没能加载"
           actions={
-            <Button size="sm" variant="secondary" icon={<RefreshCw />} onClick={data.refetchAll}>
+            <Button size="sm" variant="secondary" icon={<RefreshCw />} onClick={() => { void primaryAction.refetch(); data.refetchAll() }}>
               重新加载
             </Button>
           }
@@ -321,6 +321,13 @@ export function TodayPage() {
       <TopHeader data={data} activeDays={activeDaysCount} />
       {secondaryEnabled && !data.error && <TodayDataNotices data={data} />}
 
+      {primaryAction.isError && !primaryAction.data && (
+        <Notice tone="warning" title="今天的学习安排暂时没能加载" actions={
+          <Button size="sm" variant="secondary" loading={primaryAction.isFetching} onClick={() => void primaryAction.refetch()}>
+            重新加载
+          </Button>
+        }><a href="/">{tr('去和教练学一会')}</a></Notice>
+      )}
       <TodayPrimaryActionCard
         data={primaryAction.data}
         loading={primaryAction.isLoading}
