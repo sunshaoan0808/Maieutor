@@ -494,3 +494,26 @@
 - B5 真书验收（助手亲跑 `EPUB_SAMPLES=... vitest run`）：`11.epub` 134KB/14 节/TOC 16、`1342.epub` 595KB/17 节/TOC 63、`84.epub` 287KB/31 节/TOC 32、`synthetic_scan.epub` 961KB/6 节纯图无文字层。**13 passed**（含组件挂载 1/N→2/N、坏 zip 错误态）。
 - 全量回归：前端 **211 文件 / 1265 passed**；`tsc --noEmit` 干净；`vite build` rc=0 6.91s；`lint` 仅剩存量 `TodayPage.tsx` 1 条（与本轮无关）。
 - **未做**：B3 后端 `reading_state`（现用 localStorage 记章节，spec 已标为临时）；浏览器双端人工复核（iframe 正文写入属浏览器行为，jsdom 不实现 browsing context）。
+
+## 2026-12-13 EPUB 续读被清零（已修，待部署）
+
+**现象**：新设备或清缓存后打开 EPUB，进度从「4/14」回到「1/14」，服务端记录被写成 `mode=text, offset=0`。
+
+**病根**（两处，都会覆盖服务端进度）：
+1. `MaterialReader.tsx` 的文本滚动进度 effect 只排除 `image`；EPUB 复用同一个滚动容器，挂载/卸载触发 `flush()`，把 `mode:'text', offset:0` PUT 上去，覆盖 EPUB 的章节进度。
+2. `EpubReader.tsx` 原来用「sectionIndex 变化就写」的 effect，首次挂载拿着初始位置（0）就把服务端位置盖掉。
+
+**修法**：
+- 文本进度 effect 增加 `kind === 'epub'` 跳过；
+- EPUB 持久化改为动作驱动：只在 `go()`（上一节/下一节）与 `jumpTo()`（点目录）调 `persist()`，挂载与续读跳转不再写；
+- 恢复条件放宽为 `mode === 'epub' || mode == null`，旧后端把 epub 降级成 null 时仍能续读。
+
+**验证**（CDP 真机，`materials?id=21`，Alice 14 节）：
+- 翻两节 → `3/14`，后端 `offset=2, percent=21.4`；
+- 清 localStorage 后重开 → `3/14`，后端仍是 `offset=2`（不再被清零）；
+- `EpubReader.test.tsx` **17 passed**（含「全新打开不会写回 0」回归）；`tsc` / `eslint` 干净；
+- 后端 `test_reading_progress_mode.py` + 配图两套 → **19 passed**。
+
+**待部署**：`mode='epub'` 真正落库需要把 `backend/app/services/reading_state_service.py`（`_mode` 白名单加 `epub`）同步进 `maieutor-backend-1` 并重启；当前容器是旧代码，写入后 `mode` 为 `null`（进度数值本身可用，续读不受影响）。
+
+---

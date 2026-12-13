@@ -134,6 +134,38 @@ describe.skipIf(!sample)('EpubReader', () => {
     expect(await waitFor(() => (/^3\/\d+$/.test(counterText() ?? '') ? counterText() : null))).toMatch(/^3\/\d+$/)
   })
 
+  it('后端还不认识 epub（mode 为空）时也能按 offset 续读', async () => {
+    vi.mocked(getReadingProgress).mockResolvedValue({
+      material_id: 42,
+      offset: 1,
+      percent: 14.3,
+      mode: null,
+      updated_at: '2026-12-13T00:00:00Z',
+    })
+    stubEpubFetch(toArrayBuffer(sample))
+    await mount(<EpubReader materialId={42} title="测试书" />)
+
+    expect(await waitFor(() => (/^2\/\d+$/.test(counterText() ?? '') ? counterText() : null))).toMatch(/^2\/\d+$/)
+  })
+
+  it('全新打开不会把服务端进度写回 0（新设备首次进入）', async () => {
+    vi.mocked(getReadingProgress).mockResolvedValue({
+      material_id: 42,
+      offset: 2,
+      percent: 21.4,
+      mode: 'epub',
+      updated_at: '2026-12-13T00:00:00Z',
+    })
+    stubEpubFetch(toArrayBuffer(sample))
+    await mount(<EpubReader materialId={42} title="测试书" />)
+
+    expect(await waitFor(() => (/^3\/\d+$/.test(counterText() ?? '') ? counterText() : null))).toMatch(/^3\/\d+$/)
+    await act(async () => {
+      await sleep(1600)
+    })
+    expect(vi.mocked(saveReadingProgress)).not.toHaveBeenCalled()
+  })
+
   it('翻节后按 mode=epub 写回进度，offset 是章节序号', async () => {
     stubEpubFetch(toArrayBuffer(sample))
     await mount(<EpubReader materialId={42} title="测试书" />)

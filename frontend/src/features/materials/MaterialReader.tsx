@@ -1064,7 +1064,9 @@ export const MaterialReader = memo(function MaterialReader({
   // Keep a light record of where the reader stopped: write after 1.5s of quiet
   // scrolling (and once more on leave), skipping writes that barely moved.
   useEffect(() => {
-    if (kind === 'image' || editing) return
+    // EPUB 有自己的进度通道（spine 序号 + mode=epub），这里再写 text 进度会把
+    // 服务端记录覆盖成 offset 0：新设备首次打开就把续读位置清零了。
+    if (kind === 'image' || kind === 'epub' || editing) return
     const el = scrollRef.current
     if (!el) return
     const flush = () => {
@@ -1703,7 +1705,11 @@ export const MaterialReader = memo(function MaterialReader({
           </div>
         )}
 
-        <div className={s.readerBody} data-no-outline={(editing || outline.length < 2) || undefined}>
+        <div
+          className={s.readerBody}
+          data-material-kind={kind}
+          data-no-outline={(editing || outline.length < 2) || undefined}
+        >
           <article ref={articleRef}>
             <header className={s.head} key={material.id}>
               <div className={s.kicker}>
@@ -1918,7 +1924,7 @@ export const MaterialReader = memo(function MaterialReader({
                 />
               </div>
             ) : kind === 'epub' ? (
-              <div className={s.pdfOriginal} data-material-prose-body="true">
+              <div className={s.epubOriginal} data-material-prose-body="true">
                 <EpubReader
                   key={material.id}
                   materialId={material.id}

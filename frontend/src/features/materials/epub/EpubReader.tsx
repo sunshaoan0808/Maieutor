@@ -76,7 +76,8 @@ export const EpubReader = memo(function EpubReader({
     void getReadingProgress(materialId)
       .then((progress) => {
         if (cancelled) return
-        if (progress.mode === 'epub' && progress.offset > 0) {
+        // mode 为空说明后端还没认识 epub（旧版本白名单），此时 offset 只可能来自 EPUB 自己的写入
+        if ((progress.mode === 'epub' || progress.mode == null) && progress.offset > 0) {
           setSectionIndex((current) => (progress.offset === current ? current : progress.offset))
         }
       })
@@ -96,30 +97,35 @@ export const EpubReader = memo(function EpubReader({
     if (total > 0) setSectionIndex((current) => Math.min(current, total - 1))
   }, [total])
 
-  // 停留超过 1.2 秒才写，翻书时不打后端
-  useEffect(() => {
-    if (status !== 'ready' || !canSave.current || total <= 0) return
-    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
-    saveTimer.current = window.setTimeout(() => {
-      saveTimer.current = null
-      const percent = Math.round(((sectionIndex + 1) / total) * 1000) / 10
-      void saveReadingProgress(materialId, {
-        offset: sectionIndex,
-        percent,
-        chapter_title: sectionLabel || null,
-        quote: quoteRef.current || null,
-        mode: 'epub',
-      }).catch(() => {
-        /* 进度写失败不该打断阅读 */
-      })
-    }, 1200)
-    return () => {
-      if (saveTimer.current !== null) {
-        window.clearTimeout(saveTimer.current)
+  // 只有用户主动翻页才写进度。新设备首次打开时 sectionIndex 还停在 0，若在这里盲写
+  // 会把服务端的续读位置抹成 0，所以持久化必须由动作驱动，而不是状态变化驱动。
+  const persist = useCallback(
+    (index: number) => {
+      if (!canSave.current || total <= 0) return
+      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
+      saveTimer.current = window.setTimeout(() => {
         saveTimer.current = null
-      }
-    }
-  }, [materialId, status, sectionIndex, total, sectionLabel])
+        const percent = Math.round(((index + 1) / total) * 1000) / 10
+        void saveReadingProgress(materialId, {
+          offset: index,
+          percent,
+          chapter_title: sectionLabel || null,
+          quote: quoteRef.current || null,
+          mode: 'epub',
+        }).catch(() => {
+          /* 进度写失败不该打断阅读 */
+        })
+      }, 1200)
+    },
+    [materialId, total, sectionLabel],
+  )
+
+  useEffect(
+    () => () => {
+      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
+    },
+    [],
+  )
 
   // 打开：拿 zip → 解包 → foliate 解析 structure
   useEffect(() => {
@@ -195,13 +201,12 @@ export const EpubReader = memo(function EpubReader({
 
   const go = useCallback(
     (delta: number) => {
-      setSectionIndex((current) => {
-        const next = current + delta
-        if (next < 0 || next >= total) return current
-        return next
-      })
+      const next = Math.min(Math.max(sectionIndex + delta, 0), Math.max(total - 1, 0))
+      if (next === sectionIndex) return
+      setSectionIndex(next)
+      persist(next)
     },
-    [total],
+    [persist, sectionIndex, total],
   )
 
   const jumpTo = useCallback((href: string) => {
@@ -212,9 +217,11 @@ export const EpubReader = memo(function EpubReader({
     const index = book.sections.findIndex(
       (item) => item.id === href || item.id.endsWith(`/${href}`) || item.id.endsWith(href),
     )
-    setSectionIndex(index >= 0 ? index : 0)
+    const next = index >= 0 ? index : 0
+    setSectionIndex(next)
+    persist(next)
     setTocOpen(false)
-  }, [])
+  }, [persist])
 
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent) => {
@@ -292,3 +299,4 @@ export const EpubReader = memo(function EpubReader({
     </section>
   )
 })
+
