@@ -126,6 +126,8 @@ class Settings(BaseSettings):
     RAG_CHUNK_OVERLAP: int = 64
     RAG_TOP_K: int = 5
     RAG_SIMILARITY_THRESHOLD: float = 0.3
+    # One rule-based supplemental retrieval when the primary evidence is thin.
+    RAG_SUPPLEMENT_ENABLED: bool = True
     RAG_COLLECTION_NAME: str = "study_materials"
     SMALL_MATERIAL_THRESHOLD: int = 4000
     MATERIAL_UPLOAD_MAX_MB: int = 200

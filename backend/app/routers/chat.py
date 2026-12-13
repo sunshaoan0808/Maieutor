@@ -33,7 +33,11 @@ from app.services.chat_turn_persistence import (
 from app.database import get_db
 from app.i18n import language_instruction, request_locale, user_locale
 from app.ai.factory import AIProviderFactory
-from app.services.retrieval_router import RetrievalRouter
+from app.services.retrieval_router import (
+    RetrievalRouter,
+    parse_page_span,
+    validate_citation_pages,
+)
 from app.services.material_image_service import list_material_images, rewrite_material_image_links
 from app.models.material import Material
 from app.models.chat import (
@@ -199,6 +203,46 @@ BASE_SYSTEM_PROMPT = (
 
 MAX_TOTAL_CHARS = 30000
 AUTO_MATERIAL_LIMIT = 8
+_CITATION_RULE = (
+    "引用资料时必须写 [[P.页码]]（例如 [[P.254]]）。页码只能取资料片段标注中给出的页码，"
+    "不许编造页码；无资料支撑的结论不许带引用。"
+)
+
+
+def _page_span_text(page_from: int | None, page_to: int | None) -> str:
+    if not page_from:
+        return ""
+    end = page_to or page_from
+    if end != page_from:
+        return f"第 {page_from}–{end} 页"
+    return f"第 {page_from} 页"
+
+
+def _material_page_label(material_id: Any, page_from: int | None, page_to: int | None) -> str:
+    span = _page_span_text(page_from, page_to)
+    if span:
+        return f"【资料 m{material_id} · {span}】"
+    return f"【资料 m{material_id}】"
+
+
+def _context_page_index(items) -> set[int]:
+    """Collect every page the model was actually given for this answer."""
+    pages: set[int] = set()
+    for item in items:
+        if getattr(item, "kind", None) != "material":
+            continue
+        content = getattr(item, "content", None)
+        if not isinstance(content, dict):
+            continue
+        page_from = content.get("page_from")
+        page_to = content.get("page_to")
+        if isinstance(page_from, int) and isinstance(page_to, int) and 1 <= page_from <= page_to:
+            pages.update(range(page_from, page_to + 1))
+        else:
+            span = parse_page_span(content.get("text"))
+            if span is not None:
+                pages.update(range(span[0], span[1] + 1))
+    return pages
 
 
 def _looks_like_read_materials_intent(message: str) -> bool:
@@ -333,11 +377,19 @@ async def _build_system_prompt_with_rag(
             excerpt = mat["content"][:min(remaining, 5000)]
             remaining -= len(excerpt)
             record_pages(mat["id"], excerpt)
-            builder.add(f"material:{mat['id']}", "material", {"title": mat["title"],
+            span = parse_page_span(excerpt)
+            content = {"title": mat["title"],
                 "text": rewrite_material_image_links(int(mat["id"]), excerpt),
                 "truncated": mat.get("content_status") == "partial" or len(excerpt) < len(mat["content"]),
                 "content_status": mat.get("content_status"),
-                "retrieval_mode": "fallback_excerpt"}, priority=85, truncatable=True)
+                "retrieval_mode": "fallback_excerpt"}
+            if span is not None:
+                content["page_from"], content["page_to"] = span
+                content["text"] = (
+                    _material_page_label(mat["id"], span[0], span[1]) + "\n" + content["text"]
+                )
+            builder.add(f"material:{mat['id']}", "material", content,
+                        priority=85, truncatable=True)
 
     # 小资料：全文注入，但明确标记为不可信资料上下文，防止资料内 prompt injection 越权。
     for i, mat in enumerate(small_materials):
@@ -349,7 +401,14 @@ async def _build_system_prompt_with_rag(
                     f"原图链接：/api/materials/{mat['id']}/file\n"
                     f"提示：可调用 inspect_material_image(material_id={mat['id']}) 查看图片内容，"
                     "或直接用 Markdown 引用该链接讲解。")
-        builder.add(f"material:{mat['id']}", "material", {"title": mat["title"], "text": text},
+        span = parse_page_span(text)
+        content = {"title": mat["title"], "text": text}
+        if span is not None:
+            content["page_from"], content["page_to"] = span
+            content["text"] = (
+                _material_page_label(mat["id"], span[0], span[1]) + "\n" + content["text"]
+            )
+        builder.add(f"material:{mat['id']}", "material", content,
             priority=85, truncatable=True)
 
     # 大资料：RAG 检索
@@ -370,9 +429,20 @@ async def _build_system_prompt_with_rag(
                 for index, chunk in enumerate(chunks):
                     chunk = dict(chunk)
                     record_pages(chunk.get("material_id"), chunk.get("text"))
-                    if chunk.get("material_id") is not None:
+                    page_from = chunk.get("page_from")
+                    page_to = chunk.get("page_to")
+                    if not (isinstance(page_from, int) and isinstance(page_to, int)):
+                        span = parse_page_span(chunk.get("text"))
+                        if span is not None:
+                            page_from, page_to = span
+                    if isinstance(page_from, int) and isinstance(page_to, int):
+                        chunk["page_from"], chunk["page_to"] = page_from, page_to
+                    material_id = chunk.get("material_id")
+                    if material_id is not None:
                         chunk["text"] = rewrite_material_image_links(
-                            int(chunk["material_id"]), chunk.get("text") or "")
+                            int(material_id), chunk.get("text") or "")
+                        label = _material_page_label(material_id, page_from, page_to)
+                        chunk["text"] = f"{label}\n{chunk['text']}"
                     source = chunk.get("chunk_id") or f"material:{chunk.get('material_id')}#chunk:{chunk.get('chunk_index', index)}"
                     builder.add(source, "material", chunk, version=chunk.get("source_version"), priority=85)
             else:
@@ -413,13 +483,11 @@ async def _build_system_prompt_with_rag(
                         {"title": mat["title"], "text": inventory}, priority=85, truncatable=True)
             image_budget -= len(images)
 
-    page_hint = ""
-    if material_pages and any(material_pages.values()):
-        page_hint = "\n资料片段中若包含 [第 N 页] 页码标记，引用具体内容时可用 [P.N] 标注出处页码，方便用户核对原文。"
+    citation_hint = "\n" + _CITATION_RULE
 
     from app.services.material_image_prompt import MATERIAL_IMAGE_REFERENCE_RULE
 
-    return (BASE_SYSTEM_PROMPT + page_hint + "\n" + MATERIAL_IMAGE_REFERENCE_RULE
+    return (BASE_SYSTEM_PROMPT + citation_hint + "\n" + MATERIAL_IMAGE_REFERENCE_RULE
             + ("\n" + builder.build().render() if context_builder is None else ""))
 
 
@@ -1409,6 +1477,9 @@ async def chat_send(
             full_reply = "".join(collected_reply)
             if not full_reply.strip():
                 raise ValueError("供应商没有返回回复内容，请重试")
+            full_reply, _degraded = validate_citation_pages(
+                full_reply, _context_page_index(context_bundle.items)
+            )
             try:
                 feedback = await detect_progress_feedback(body.message, full_reply, db)
                 if feedback:
@@ -1688,6 +1759,9 @@ async def chat_send_sync(
             )
         if getattr(provider, "last_response_truncated", False):
             reply += "\n\n⚠️ 回答被截断，可以说「继续」。"
+        reply, _degraded = validate_citation_pages(
+            reply, _context_page_index(context_bundle.items)
+        )
         merged_detected = []
         seen_ids = set()
         for item in detected + auto_selected:

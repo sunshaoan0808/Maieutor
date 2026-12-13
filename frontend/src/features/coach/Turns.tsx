@@ -374,6 +374,10 @@ export const CoachTurn = memo(function CoachTurn({
       || (!!streaming && context.execution?.phase === 'tool_execution')),
   )
   const singleMaterialId = context?.materials?.length === 1 ? context.materials[0].id : null
+  const citationMaterialByPage = useMemo(
+    () => buildCitationMaterialMap(context?.materials, extractCitedPages(content)),
+    [content, context?.materials],
+  )
   const resolveCoachImageSrc = useMemo(
     () => (singleMaterialId != null ? (src: string) => materialAssetUrl(singleMaterialId, src) : undefined),
     [singleMaterialId],
@@ -442,6 +446,7 @@ export const CoachTurn = memo(function CoachTurn({
                       streaming={!!streaming && idx === timeline.length - 1}
                       resolveImageSrc={resolveCoachImageSrc}
                       onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+                      citationMaterialByPage={citationMaterialByPage}
                     >
                       {item.text}
                     </Prose>
@@ -477,6 +482,7 @@ export const CoachTurn = memo(function CoachTurn({
                     streaming={streaming}
                     resolveImageSrc={resolveCoachImageSrc}
                     onOpenMaterial={onOpenMaterial ? openCitedMaterial : undefined}
+                    citationMaterialByPage={citationMaterialByPage}
                   >
                     {content}
                   </Prose>
@@ -603,7 +609,7 @@ export const CoachTurn = memo(function CoachTurn({
 function extractCitedPages(content: string): number[] {
   const pages: number[] = []
   const seen = new Set<number>()
-  for (const m of content.matchAll(/(?:\[P\.(\d{1,5})\]|第\s*(\d{1,5})\s*页)/gi)) {
+  for (const m of content.matchAll(/(?:\[{1,2}\s*P\.\s*(\d{1,5})\s*\]{1,2}|第\s*(\d{1,5})\s*页)/gi)) {
     const num = Number(m[1] || m[2])
     if (Number.isInteger(num) && num >= 1 && num <= 20000 && !seen.has(num)) {
       seen.add(num)
@@ -612,6 +618,29 @@ function extractCitedPages(content: string): number[] {
     }
   }
   return pages
+}
+
+/** Resolve a cited page to the one consulted material that owns it, if unique. */
+function buildCitationMaterialMap(
+  materials: TurnContext['materials'] | undefined,
+  replyPages: number[],
+): Record<number, number> {
+  const owners = new Map<number, Set<number>>()
+  for (const material of materials ?? []) {
+    for (const page of material.pages ?? []) {
+      if (!owners.has(page)) owners.set(page, new Set())
+      owners.get(page)?.add(material.id)
+    }
+  }
+  const map: Record<number, number> = {}
+  for (const [page, ids] of owners) {
+    if (ids.size === 1) map[page] = [...ids][0]
+  }
+  const only = materials?.length === 1 ? materials[0] : null
+  if (only) {
+    for (const page of [...(only.pages ?? []), ...replyPages]) map[page] = only.id
+  }
+  return map
 }
 
 const CONSULTED_PREVIEW_LIMIT = 3

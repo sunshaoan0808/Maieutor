@@ -97,7 +97,12 @@ export function MasteryRedirect() {
 /** Legacy /materials/{id} deep links open the reader through the library route. */
 export function MaterialDeepLink() {
   const { materialId } = useParams()
-  return <Navigate to={materialId ? `/materials?id=${encodeURIComponent(materialId)}` : '/materials'} replace />
+  const { search } = useLocation()
+  if (!materialId) return <Navigate to="/materials" replace />
+  const page = new URLSearchParams(search).get('page')
+  const query = new URLSearchParams({ id: materialId })
+  if (page) query.set('page', page)
+  return <Navigate to={`/materials?${query.toString()}`} replace />
 }
 
 function AppBootFallback() {

@@ -55,6 +55,15 @@ _CJK_STOPWORDS = frozenset({
 _CJK_PARTICLE_CHARS = frozenset("的了是在和与吗呢啊把被让给从对为以中上下请我你他这那么什")
 
 
+def _optional_page(value: Any) -> Optional[int]:
+    """Normalize a chunk/vector page field without inventing a page number."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if 1 <= number <= 20000 else None
+
+
 @dataclass(frozen=True)
 class MaterialSearchScope:
     """Database-backed scope for material retrieval.
@@ -81,6 +90,8 @@ class MaterialChunkHit:
     backend: str
     file_type: str = ""
     project_id: Optional[int] = None
+    page_start: Optional[int] = None
+    page_end: Optional[int] = None
     backend_scores: Dict[str, float] = field(default_factory=dict)
     backend_ranks: Dict[str, int] = field(default_factory=dict)
 
@@ -99,6 +110,8 @@ class MaterialChunkHit:
             "backend": self.backend,
             "file_type": self.file_type,
             "project_id": self.project_id,
+            "page_start": self.page_start,
+            "page_end": self.page_end,
             "backend_scores": dict(self.backend_scores),
             "backend_ranks": dict(self.backend_ranks),
         }
@@ -246,6 +259,12 @@ class ChromaMaterialRetrievalBackend:
                 chunk_index = int(meta.get("chunk_index", 0) or 0)
                 project_raw = meta.get("project_id")
                 project_id = int(project_raw) if str(project_raw or "").isdigit() else None
+                page_start = _optional_page(
+                    meta.get("page_start", meta.get("page_from", meta.get("page")))
+                )
+                page_end = _optional_page(
+                    meta.get("page_end", meta.get("page_to", page_start))
+                )
                 hit = MaterialChunkHit(
                     text=str(doc or ""),
                     score=semantic_score,
@@ -256,6 +275,8 @@ class ChromaMaterialRetrievalBackend:
                     backend=self.name,
                     file_type=str(meta.get("file_type", "") or ""),
                     project_id=project_id,
+                    page_start=page_start,
+                    page_end=page_end,
                     backend_scores={self.name: semantic_score},
                 )
                 if hit.chunk_key in seen_chunks:
@@ -685,6 +706,8 @@ class KeywordMaterialRetrievalBackend:
                 RetrievalProjectionChunk.chunk_index,
                 RetrievalProjectionChunk.chunk_hash,
                 RetrievalProjection.content_hash,
+                RetrievalProjectionChunk.page_start,
+                RetrievalProjectionChunk.page_end,
             )
             .join(
                 RetrievalProjection,
@@ -704,9 +727,22 @@ class KeywordMaterialRetrievalBackend:
         )
         persisted_chunks: Dict[int, List[tuple[int, int, str]]] = defaultdict(list)
         projected_digests: Dict[int, Optional[str]] = {}
-        for chunk_id, source_id, chunk_index, chunk_hash, projected_hash in manifests_result.all():
+        chunk_pages: Dict[int, tuple[Optional[int], Optional[int]]] = {}
+        for (
+            chunk_id,
+            source_id,
+            chunk_index,
+            chunk_hash,
+            projected_hash,
+            page_start,
+            page_end,
+        ) in manifests_result.all():
             persisted_chunks[int(source_id)].append((int(chunk_id), int(chunk_index), str(chunk_hash)))
             projected_digests[int(source_id)] = projected_hash
+            chunk_pages[int(chunk_id)] = (
+                _optional_page(page_start),
+                _optional_page(page_end),
+            )
         current, bodies = await _settle_projection_currency(
             self.db,
             scope.user_id,
@@ -815,6 +851,7 @@ class KeywordMaterialRetrievalBackend:
                 if text is None:
                     continue  # Replaced by a concurrent re-index; the next query sees it.
             head = heads[material_id]
+            page_start, page_end = chunk_pages.get(int(chunk_id), (None, None)) if chunk_id is not None else (None, None)
             hits.append(
                 MaterialChunkHit(
                     text=text,
@@ -825,6 +862,8 @@ class KeywordMaterialRetrievalBackend:
                     source=f"material:{material_id}#chunk:{chunk_index}",
                     backend=self.name,
                     file_type=str(head.file_type or ""),
+                    page_start=page_start,
+                    page_end=page_end,
                     backend_scores={self.name: score},
                 )
             )

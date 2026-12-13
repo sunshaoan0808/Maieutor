@@ -164,9 +164,20 @@ async def _execute_tool_in_savepoint(
     if tool == "context_retrieve":
         from app.services.retrieval_router import RetrievalRouter
         from app.services.context_builder import build_personal_context
+        from app.services.rag_supplement import supplement_hits
 
-        items = await RetrievalRouter(db).search(
-            query, user_id=user_id, top_k=limit, source_types=("material", "note", "concept", "learner_state")
+        router = RetrievalRouter(db)
+        source_types = ("material", "note", "concept", "learner_state")
+        items = await router.search(
+            query, user_id=user_id, top_k=limit, source_types=source_types
+        )
+        items, supplemented = await supplement_hits(
+            query,
+            items,
+            search=lambda sub_query, sub_k: router.search(
+                sub_query, user_id=user_id, top_k=sub_k, source_types=source_types
+            ),
+            top_k=limit,
         )
         personal = await build_personal_context(db, user_id, query, token_budget=5000)
         builder = ContextBuilder(token_budget=6500)
@@ -178,7 +189,8 @@ async def _execute_tool_in_savepoint(
                 if item.kind in {"material", "note", "concept", "learner_state"}],
             "personal_context": [{"source": item.source, "kind": item.kind, "content": item.content}
                 for item in bundle.items if item.kind in {"memory", "hypothesis", "correction", "experience"}],
-            "context_manifest": bundle.diagnostics}
+            "context_manifest": bundle.diagnostics,
+            "supplemented": supplemented}
 
     return {"tool": tool, "error": "unsupported_tool"}
 

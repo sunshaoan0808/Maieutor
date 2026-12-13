@@ -1,5 +1,6 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useNavigate } from 'react-router-dom'
 import { Image as ImageIcon } from 'lucide-react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -7,7 +8,7 @@ import remarkMath from 'remark-math'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
-import { cx } from './controls'
+import { Cite, cx } from './controls'
 import { toast } from './toast'
 import { classifyVisualBlock, extractCodeLanguage, RichVisualBlock } from './RichVisualBlock'
 import { extractMaterialIdFromImageUrl, FigureExplainBlock } from './FigureExplainBlock'
@@ -126,6 +127,7 @@ function extractText(node: ReactNode): string {
 interface MdastNode {
   type: string
   value?: string
+  url?: string
   children?: MdastNode[]
 }
 
@@ -168,6 +170,50 @@ function remarkCjkStrong() {
       }
       walk(child)
       nextChildren.push(child)
+    }
+    node.children = nextChildren
+  }
+  return (tree: MdastNode) => walk(tree)
+}
+
+const CITATION_TOKEN_RE = /\[{1,2}\s*P\.\s*(\d{1,5})\s*\]{1,2}/gi
+
+/**
+ * Turn `[[P.254]]` (and legacy `[P.254]`) into `citation:` link nodes so the
+ * markdown renderer can mount a real, theme-aware Cite button without
+ * splitting the surrounding prose into separately rendered fragments.
+ */
+function remarkCitations() {
+  const walk = (node: MdastNode) => {
+    if (!node.children || node.type === 'code' || node.type === 'inlineCode' || node.type === 'math' || node.type === 'inlineMath') {
+      return
+    }
+    const nextChildren: MdastNode[] = []
+    for (const child of node.children) {
+      if (child.type !== 'text' || !child.value) {
+        walk(child)
+        nextChildren.push(child)
+        continue
+      }
+      const text = child.value
+      CITATION_TOKEN_RE.lastIndex = 0
+      let last = 0
+      let match: RegExpExecArray | null
+      while ((match = CITATION_TOKEN_RE.exec(text)) !== null) {
+        if (match.index > last) nextChildren.push({ type: 'text', value: text.slice(last, match.index) })
+        const page = Number(match[1])
+        nextChildren.push({
+          type: 'link',
+          url: `#citation-${page}`,
+          children: [{ type: 'text', value: `P.${page}` }],
+        })
+        last = match.index + match[0].length
+      }
+      if (last === 0) {
+        nextChildren.push(child)
+      } else if (last < text.length) {
+        nextChildren.push({ type: 'text', value: text.slice(last) })
+      }
     }
     node.children = nextChildren
   }
@@ -396,7 +442,7 @@ function ProseImage({
   )
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkCjkStrong]
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkCjkStrong, remarkCitations]
 const REHYPE_PLUGINS_FULL = [rehypeHighlight, rehypeKatex]
 const REHYPE_PLUGINS_STREAMING = [rehypeKatex]
 
@@ -404,12 +450,29 @@ interface ProseContextValue {
   streaming?: boolean
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
+  citationMaterialByPage?: Record<number, number>
 }
 
 const ProseContext = createContext<ProseContextValue>({})
 
+function CitationSlot({ href, children }: { href?: string; children?: ReactNode }) {
+  const { citationMaterialByPage } = useContext(ProseContext)
+  const navigate = useNavigate()
+  const page = Number((href ?? '').replace(/^#citation-/, ''))
+  const materialId = Number.isInteger(page) ? citationMaterialByPage?.[page] : undefined
+  if (!Number.isInteger(page) || page < 1) return <>{children}</>
+  return (
+    <Cite
+      n={page}
+      label={materialId ? `打开资料第 ${page} 页` : `引用页码 ${page}`}
+      onClick={materialId ? () => navigate(`/materials/${materialId}?page=${page}`) : undefined}
+    />
+  )
+}
+
 function ProseLinkSlot({ href, children }: { href?: string; children?: ReactNode }) {
   const { resolveImageSrc, onOpenMaterial } = useContext(ProseContext)
+  if (href?.startsWith('#citation-')) return <CitationSlot href={href}>{children}</CitationSlot>
   return (
     <ProseLink
       href={href}
@@ -469,20 +532,22 @@ export const Prose = memo(function Prose({
   className,
   resolveImageSrc,
   onOpenMaterial,
+  citationMaterialByPage,
 }: {
   children: string
   streaming?: boolean
   className?: string
   resolveImageSrc?: (src: string) => string
   onOpenMaterial?: (materialId: number) => void
+  citationMaterialByPage?: Record<number, number>
 }) {
   const normalized = useMemo(
     () => normalizeModelMarkdown(resolveImageSrc ? normalizeWikiImages(children) : children),
     [children, resolveImageSrc],
   )
   const proseCtx = useMemo(
-    () => ({ streaming, resolveImageSrc, onOpenMaterial }),
-    [onOpenMaterial, resolveImageSrc, streaming],
+    () => ({ streaming, resolveImageSrc, onOpenMaterial, citationMaterialByPage }),
+    [citationMaterialByPage, onOpenMaterial, resolveImageSrc, streaming],
   )
   return (
     <div className={cx(s.prose, className)}>

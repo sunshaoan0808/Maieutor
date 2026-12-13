@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 from html.parser import HTMLParser
+import logging
 import multiprocessing
 from pathlib import Path, PurePosixPath
 import re
+import time
 from typing import Any, Callable, Optional
 import xml.etree.ElementTree as ET
 import zipfile
+
+from app.utils.pdf_reading_order import (
+    _pdf_ordered_text,
+    reading_order_enabled,
+)
+
+logger = logging.getLogger(__name__)
+_READING_ORDER_WARNING_EMITTED = False
 
 # Bounded plain-text reads cannot hang, so they skip the process start-up cost.
 TEXT_LIKE_EXTENSIONS = {
@@ -413,6 +423,328 @@ def _extract_docx(file_path: Path, max_chars: int) -> Optional[str]:
         return None
 
 
+_PDF_TABLE_SETTINGS = {"vertical_strategy": "lines", "horizontal_strategy": "lines"}
+_PDF_TABLE_MAX_SECONDS = 2.0
+_PDF_TABLE_MAX_CELL_CHARS = 1000
+_PDF_TABLE_MAX_CELL_LINES = 20
+_PDF_TABLE_MAX_PAGE_AREA_RATIO = 0.55
+_PDFPLUMBER_MAX_SLOWDOWN = 2.5
+_PDFPLUMBER_SAMPLE_PAGES = 10
+_PDFPLUMBER_SAMPLE_MIN_SECONDS = 0.2
+
+
+def _pdf_cell_markdown(value: Any) -> str:
+    if value is None:
+        return ""
+    text = re.sub(r"\s+", " ", str(value)).strip()
+    return text.replace("|", "\\|")
+
+
+def _pdf_tables_gfm(table: Any, rows: list | None = None) -> Optional[str]:
+    """Render one pdfplumber ``Table`` as a GFM table.
+
+    Returns ``None`` for anything that is not a regular table (fewer than two
+    rows or two columns after dropping empty rows). Cell newlines collapse to a
+    single space, pipes are escaped, and empty cells keep their column.
+    """
+    if rows is None:
+        try:
+            rows = table.extract()
+        except Exception:
+            return None
+    if not rows:
+        return None
+    width = max((len(row) for row in rows), default=0)
+    if len(rows) < 2 or width < 2:
+        return None
+    normalized: list[list[str]] = []
+    for row in rows:
+        cells = [_pdf_cell_markdown(cell) for cell in row]
+        cells.extend([""] * (width - len(cells)))
+        normalized.append(cells)
+    normalized = [row for row in normalized if any(cell for cell in row)]
+    if len(normalized) < 2:
+        return None
+    lines = [
+        "| " + " | ".join(normalized[0]) + " |",
+        "| " + " | ".join(["---"] * width) + " |",
+    ]
+    for row in normalized[1:]:
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+def _pdf_table_is_regular(table: Any, rows: list, page: Any) -> bool:
+    """Reject page-wide layout frames so only real data tables become GFM."""
+    if len(rows) < 2:
+        return False
+    width = max(len(row) for row in rows)
+    if width < 2:
+        return False
+    x0, top, x1, bottom = table.bbox
+    area_ratio = (x1 - x0) * (bottom - top) / max(1.0, float(page.width * page.height))
+    if area_ratio >= _PDF_TABLE_MAX_PAGE_AREA_RATIO:
+        return False
+    populated_rows = sum(
+        1 for row in rows if sum(1 for cell in row if cell and str(cell).strip()) >= 2
+    )
+    if populated_rows < 2:
+        return False
+    for row in rows:
+        for cell in row:
+            if cell is None:
+                continue
+            text = str(cell)
+            if len(text) > _PDF_TABLE_MAX_CELL_CHARS or text.count("\n") > _PDF_TABLE_MAX_CELL_LINES:
+                return False
+    return True
+
+
+def _pdf_page_tables(page: Any) -> list[tuple[str, tuple]]:
+    """Return ``(gfm, bbox)`` for each regular table found on a pdfplumber page."""
+    collected: list[tuple[str, tuple]] = []
+    tables = page.find_tables(table_settings=_PDF_TABLE_SETTINGS)
+    for table in tables:
+        # Reject page-wide layout frames before the costly cell extraction.
+        try:
+            x0, top, x1, bottom = table.bbox
+            area_ratio = (x1 - x0) * (bottom - top) / max(1.0, float(page.width * page.height))
+        except Exception:
+            continue
+        if area_ratio >= _PDF_TABLE_MAX_PAGE_AREA_RATIO:
+            continue
+        try:
+            rows = table.extract()
+        except Exception:
+            continue
+        if not rows or not _pdf_table_is_regular(table, rows, page):
+            continue
+        gfm = _pdf_tables_gfm(table, rows)
+        if not gfm:
+            continue
+        collected.append((gfm, tuple(table.bbox)))
+    return collected
+
+
+def _pdf_page_text_without_tables(page: Any, table_bboxes: list[tuple]) -> str:
+    """Extract page text excluding the vertical bands occupied by tables."""
+    try:
+        if not table_bboxes:
+            return page.extract_text() or ""
+        height = float(page.height)
+        bands: list[tuple[float, float]] = []
+        cursor = 0.0
+        for _x0, top, _x1, bottom in sorted(table_bboxes, key=lambda box: box[1]):
+            top = max(0.0, min(height, float(top)))
+            bottom = max(0.0, min(height, float(bottom)))
+            if top > cursor:
+                bands.append((cursor, top))
+            cursor = max(cursor, bottom)
+        if cursor < height:
+            bands.append((cursor, height))
+        parts: list[str] = []
+        for top, bottom in bands:
+            if bottom - top < 1:
+                continue
+            try:
+                text = (page.crop((0, top, page.width, bottom)).extract_text() or "").strip()
+            except Exception:
+                text = ""
+            if text:
+                parts.append(text)
+        return "\n".join(parts)
+    except Exception:
+        try:
+            return page.extract_text() or ""
+        except Exception:
+            return ""
+
+
+def _warn_reading_order_once(exc: BaseException) -> None:
+    global _READING_ORDER_WARNING_EMITTED
+    if _READING_ORDER_WARNING_EMITTED:
+        return
+    _READING_ORDER_WARNING_EMITTED = True
+    logger.warning("PDF reading order unavailable, falling back to pypdf order: %s", exc)
+
+
+def _open_pdfium_document(file_path: Path):
+    """Open the PDF with pypdfium2 once, or ``None`` when reading order is off."""
+    if not reading_order_enabled():
+        return None
+    try:
+        import pypdfium2 as pdfium
+
+        return pdfium.PdfDocument(str(file_path))
+    except Exception as exc:
+        _warn_reading_order_once(exc)
+        return None
+
+
+def _ordered_pdf_page_text(document, page_index: int) -> Optional[str]:
+    if document is None:
+        return None
+    try:
+        return _pdf_ordered_text(document[page_index])
+    except Exception as exc:
+        _warn_reading_order_once(exc)
+        return None
+
+
+def _extract_pdf_text_pypdf(file_path: Path, max_chars: int) -> Optional[str]:
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(str(file_path))
+        ordered_document = _open_pdfium_document(file_path)
+        texts: list[str] = []
+        total = 0
+        try:
+            for page_no, page in enumerate(reader.pages, start=1):
+                ordered = _ordered_pdf_page_text(ordered_document, page_no - 1)
+                t = ordered if ordered is not None else (page.extract_text() or "")
+                if t.strip():
+                    remaining = max_chars - total
+                    if remaining <= 0:
+                        break
+                    marked = f"[第 {page_no} 页]\n{t.strip()}"
+                    piece = marked[:remaining]
+                    texts.append(piece)
+                    total += len(piece)
+        finally:
+            if ordered_document is not None:
+                try:
+                    ordered_document.close()
+                except Exception:
+                    pass
+        return "\n\n".join(texts) if texts else None
+    except Exception:
+        return None
+
+
+def _extract_pdf_text_pdfplumber(file_path: Path, max_chars: int, pdfplumber: Any) -> Optional[str]:
+    pypdf_pages = None
+    try:
+        from pypdf import PdfReader
+
+        pypdf_pages = PdfReader(str(file_path)).pages
+    except Exception:
+        pypdf_pages = None
+
+    texts: list[str] = []
+    total = 0
+    ordered_document = _open_pdfium_document(file_path)
+    try:
+        with pdfplumber.open(str(file_path)) as pdf:
+            for page_no, page in enumerate(pdf.pages, start=1):
+                table_started = time.monotonic()
+                gfm_blocks: list[str] = []
+                table_bboxes: list[tuple] = []
+                try:
+                    for gfm, bbox in _pdf_page_tables(page):
+                        gfm_blocks.append(gfm)
+                        table_bboxes.append(bbox)
+                except Exception:
+                    gfm_blocks = []
+                    table_bboxes = []
+                if time.monotonic() - table_started > _PDF_TABLE_MAX_SECONDS:
+                    gfm_blocks = []
+                    table_bboxes = []
+
+                body = ""
+                if not table_bboxes:
+                    ordered = _ordered_pdf_page_text(ordered_document, page_no - 1)
+                    if ordered is not None:
+                        body = ordered.strip()
+                if not body:
+                    body = _pdf_page_text_without_tables(page, table_bboxes).strip()
+                if not body and not gfm_blocks and pypdf_pages is not None and page_no <= len(pypdf_pages):
+                    try:
+                        body = (pypdf_pages[page_no - 1].extract_text() or "").strip()
+                    except Exception:
+                        body = ""
+                if not body and not gfm_blocks:
+                    continue
+
+                remaining = max_chars - total
+                if remaining <= 0:
+                    break
+                parts = [f"[第 {page_no} 页]\n{body}" if body else f"[第 {page_no} 页]"]
+                for index, gfm in enumerate(gfm_blocks, start=1):
+                    parts.append(f"[表格 {index}]\n{gfm}")
+                marked = "\n\n".join(parts)
+                piece = marked[:remaining]
+                texts.append(piece)
+                total += len(piece)
+    finally:
+        if ordered_document is not None:
+            try:
+                ordered_document.close()
+            except Exception:
+                pass
+    return "\n\n".join(texts) if texts else None
+
+
+def _pdfplumber_is_affordable(file_path: Path, pdfplumber: Any, reader: Any) -> bool:
+    """Sample a few pages and skip pdfplumber's slower text pass when it would blow up runtime.
+
+    pdfplumber re-parses the page objects that pypdf already walked, so on
+    some vector-heavy PDFs it can be several times slower. When the sample
+    says so, callers fall back to the pypdf-only path instead of regressing
+    parse time beyond the agreed budget.
+    """
+    try:
+        total_pages = len(reader.pages)
+        if total_pages <= 0:
+            return False
+        step = max(1, total_pages // _PDFPLUMBER_SAMPLE_PAGES)
+        indices = list(range(0, total_pages, step))[:_PDFPLUMBER_SAMPLE_PAGES]
+
+        pypdf_elapsed = 0.0
+        for index in indices:
+            started = time.monotonic()
+            try:
+                reader.pages[index].extract_text()
+            except Exception:
+                pass
+            pypdf_elapsed += time.monotonic() - started
+
+        pdfplumber_elapsed = 0.0
+        with pdfplumber.open(str(file_path)) as pdf:
+            for index in indices:
+                if index >= len(pdf.pages):
+                    continue
+                started = time.monotonic()
+                try:
+                    pdf.pages[index].extract_text()
+                except Exception:
+                    pass
+                pdfplumber_elapsed += time.monotonic() - started
+
+        if pdfplumber_elapsed < _PDFPLUMBER_SAMPLE_MIN_SECONDS:
+            return True
+        return pdfplumber_elapsed <= max(pypdf_elapsed, 1e-6) * _PDFPLUMBER_MAX_SLOWDOWN
+    except Exception:
+        return False
+
+
+def _extract_pdf_text(file_path: Path, max_chars: int) -> Optional[str]:
+    try:
+        import pdfplumber
+    except Exception:
+        pdfplumber = None
+    if pdfplumber is not None:
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(str(file_path))
+            if _pdfplumber_is_affordable(file_path, pdfplumber, reader):
+                return _extract_pdf_text_pdfplumber(file_path, max_chars, pdfplumber)
+        except Exception:
+            pass
+    return _extract_pdf_text_pypdf(file_path, max_chars)
+
+
 def extract_text(file_path: Path, max_chars: int = 2_000_000) -> Optional[str]:
     ext = file_path.suffix.lower()
 
@@ -429,28 +761,7 @@ def extract_text(file_path: Path, max_chars: int = 2_000_000) -> Optional[str]:
         return _read_text_file(file_path, max_chars)
 
     if ext == ".pdf":
-        try:
-            from pypdf import PdfReader
-        except Exception:
-            return None
-
-        try:
-            reader = PdfReader(str(file_path))
-            texts: list[str] = []
-            total = 0
-            for page_no, page in enumerate(reader.pages, start=1):
-                t = page.extract_text() or ""
-                if t.strip():
-                    remaining = max_chars - total
-                    if remaining <= 0:
-                        break
-                    marked = f"[第 {page_no} 页]\n{t.strip()}"
-                    piece = marked[:remaining]
-                    texts.append(piece)
-                    total += len(piece)
-            return "\n\n".join(texts) if texts else None
-        except Exception:
-            return None
+        return _extract_pdf_text(file_path, max_chars)
 
     if ext == ".docx":
         return _extract_docx(file_path, max_chars)
@@ -758,20 +1069,32 @@ def extract_pdf_page_range(
 
     blocks: list[str] = []
     total = 0
-    for page_no in range(start, end + 1):
-        try:
-            raw = (reader.pages[page_no - 1].extract_text() or "").strip()
-        except Exception:
-            raw = ""
-        if not raw:
-            continue
-        remaining = max_chars - total
-        if remaining <= 0:
-            break
-        marked = f"[第 {page_no} 页]\n{raw}"
-        piece = marked[:remaining]
-        blocks.append(piece)
-        total += len(piece)
+    ordered_document = _open_pdfium_document(file_path)
+    try:
+        for page_no in range(start, end + 1):
+            ordered = _ordered_pdf_page_text(ordered_document, page_no - 1)
+            if ordered is not None:
+                raw = ordered.strip()
+            else:
+                try:
+                    raw = (reader.pages[page_no - 1].extract_text() or "").strip()
+                except Exception:
+                    raw = ""
+            if not raw:
+                continue
+            remaining = max_chars - total
+            if remaining <= 0:
+                break
+            marked = f"[第 {page_no} 页]\n{raw}"
+            piece = marked[:remaining]
+            blocks.append(piece)
+            total += len(piece)
+    finally:
+        if ordered_document is not None:
+            try:
+                ordered_document.close()
+            except Exception:
+                pass
     return "\n\n".join(blocks)
 
 

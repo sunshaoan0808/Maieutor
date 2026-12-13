@@ -28,6 +28,7 @@ openpyxl>=3.1.0
 # File extraction
 pypdf>=6.0.0
 pypdfium2==5.15.2
+pdfplumber==0.11.11
 python-docx>=1.0.0
 Pillow>=10.0.0
 

@@ -33,6 +33,7 @@ from app.services.material_retrieval_backend import (
     MaterialSearchScope,
     create_material_retrieval_backend,
 )
+from app.services.rag_supplement import supplement_hits
 from app.services.retrieval_projection_service import RetrievalProjectionService
 from app.services.concept_graph_service import forget_material_concepts, sync_material_concepts
 from app.services.knowledge_source_service import delete_source, register_material_source
@@ -673,11 +674,20 @@ class MaterialService:
             material_id = int(material.id)
             try:
                 backend = create_material_retrieval_backend(self.db, rag=self.rag)
+                scope = MaterialSearchScope(
+                    user_id=int(user_id),
+                    material_ids=[material_id],
+                )
                 hits = await backend.search(
                     query,
-                    scope=MaterialSearchScope(
-                        user_id=int(user_id),
-                        material_ids=[material_id],
+                    scope=scope,
+                    top_k=top_k,
+                )
+                hits, _ = await supplement_hits(
+                    query,
+                    hits,
+                    search=lambda sub_query, sub_k: backend.search(
+                        sub_query, scope=scope, top_k=sub_k
                     ),
                     top_k=top_k,
                 )
