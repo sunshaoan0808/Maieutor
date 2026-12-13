@@ -514,6 +514,6 @@
 - `EpubReader.test.tsx` **17 passed**（含「全新打开不会写回 0」回归）；`tsc` / `eslint` 干净；
 - 后端 `test_reading_progress_mode.py` + 配图两套 → **19 passed**。
 
-**待部署**：`mode='epub'` 真正落库需要把 `backend/app/services/reading_state_service.py`（`_mode` 白名单加 `epub`）同步进 `maieutor-backend-1` 并重启；当前容器是旧代码，写入后 `mode` 为 `null`（进度数值本身可用，续读不受影响）。
+**已部署并复验**（2026-12-13）：`docker cp backend/app/services/reading_state_service.py maieutor-backend-1:/app/...` + `docker restart`（旧文件备份 `/tmp/reading_state_service.py.bak`）。重启后容器日志 `Application startup complete`，`/api/materials/21/progress` 带 token 回 401（=服务在）。再跑一遍 CDP：翻两节 → `5/14`，后端 **`mode=epub, offset=4, percent=35.7`**；清 localStorage 重开 → 仍 `5/14`、`offset=4`。完整闭环。
 
 ---

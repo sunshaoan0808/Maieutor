@@ -40,7 +40,7 @@
 
 ---
 
-## 0.5 进度快照（2026-12-13 18:00，助手实测，非 agent 自述）
+## 0.5 进度快照（2026-12-13 收口，助手实测，非 agent 自述）
 
 - A1 彩色档：**完成** —— `--include-color` 重跑，`applied=146`，`diff=161/161`
 - A2 `--restore` 权限：**完成** —— 显式 `chmod 0o644` + 重试；测试覆盖
@@ -50,7 +50,8 @@
 - B0 spec：**完成** —— `docs/superpowers/specs/2026-12-13-epub-reader.md`
 - B1 foliate-js：**完成** —— `frontend/scripts/sync-foliate.mjs`，pin `78914aef`，`--check` 通过
 - B2 `EpubReader`：**完成** —— `kind === 'epub'` 分支已接；`vitest` 13 passed
-- B3 进度 / CFI：**未做** —— 暂用 localStorage 记章节，后端 `reading_state` 留待下一轮
+- B3 进度 / CFI：**完成** —— `_mode` 白名单加 `epub`，`offset`=spine 序号；`EpubReader` 走 `readerStateApi`，localStorage 降为兜底。真机闭环：翻两节 → `5/14` + 后端 `mode=epub, offset=4`，清 localStorage 重开仍 `5/14`
+- B2 补记：真机验收发现并修掉两个「进度被清零」缺陷（`MaterialReader` 文本滚动 flush 覆盖 EPUB 进度、`EpubReader` 挂载即写）；`EpubReader.test.tsx` 17 passed，前端全量 **1265 passed**，`vite build` rc=0
 - B4 后端 EPUB 直读：**已具备** —— `GET /api/materials/{id}/file` + Starlette `FileResponse` 原生 Range；本轮补 9 例契约测试
 - B5 真书验收：**完成** —— `11` / `1342` / `84` 三本 Gutenberg + `synthetic_scan` 扫描书
 
