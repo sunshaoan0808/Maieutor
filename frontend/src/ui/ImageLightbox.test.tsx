@@ -59,4 +59,32 @@ describe('ImageLightbox 手机端返回', () => {
     // 重新挂一个空 root，afterEach 才能正常卸载
     root = createRoot(document.createElement('div'))
   })
+
+  it('底部常驻「关闭」条始终渲染，点了关灯箱', async () => {
+    const onClose = vi.fn()
+    await render({ open: true, src: '/a.png', alt: '图 1', onClose })
+    const labels = Array.from(document.querySelectorAll('button')).map(b => b.textContent?.trim()).filter(Boolean)
+    expect(labels).toContain('关闭')
+    await act(async () => button('关闭')!.click())
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('默认按宽度铺满（不再被 max-height 压成一条），双指捏合改变缩放', async () => {
+    const onClose = vi.fn()
+    await render({ open: true, src: '/a.png', alt: '图 1', onClose })
+    const img = document.querySelector('img')!
+    expect(img.getAttribute('style') || '').toContain('width: 100%')
+    const stage = img.parentElement!
+    const pointer = (type: string, id: number, x: number, y: number) =>
+      act(async () => {
+        stage.dispatchEvent(
+          new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, bubbles: true } as PointerEventInit),
+        )
+      })
+    await pointer('pointerdown', 1, 10, 10)
+    await pointer('pointerdown', 2, 20, 20)
+    await pointer('pointermove', 1, 10, 10)
+    await pointer('pointermove', 2, 200, 200)
+    expect(document.querySelector('img')!.getAttribute('style') || '').not.toContain('width: 100%')
+  })
 })

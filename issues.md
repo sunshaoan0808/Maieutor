@@ -409,3 +409,9 @@
 - 病根：`retrieval_projection_chunks` 共 2033 行，`count(page_start)=0` —— 建表后页码列从未回填，结构化页码契约在真实数据上形同虚设；长分块正文跨页、摘录被截断时 `parse_page_span()` 拿到的范围比真实跨页范围窄。
 - 修法：新增 `backend/scripts/backfill_projection_pages.sql`，按分块全文里 `[第 N 页]` 标记的 min/max 回填 `page_start/page_end`，只补 `page_start IS NULL` 的行，幂等；先用 `pg_dump -t retrieval_projection_chunks --data-only` 备份（1.2MB / 2033 行）。代码侧无需改动，`_context_page_index()` 优先读结构化页码、缺失才回落文本解析。
 - 验证（2026-12-13，线上库实跑）：`UPDATE 1729`，回填后 `2033 total / 1729 with_start / 1729 with_end / min=1 / max=459`（余 304 行无页码标记，多为非 PDF 来源）；同一问题的真实问答返回 3 处页码引用且 `citation_validation` 零降级告警，说明 214 页确实在该分块的真实跨页范围内。
+
+## 2026-12-13 图片灯箱「大黑块 / 不能缩放 / 不能退出」（已修）
+- 现象（用户手机实测，2.11.4）：点开资料插图后除图片外整屏是大片黑色；双指捏合没反应；找不到/点不到退出入口。
+- 病根：① 灯箱沿用深色遮罩 `rgba(16,15,13,.86)`，而用户主力是浅色主题 → 观感即「大黑块」；② `.image { max-height: 82vh / 72vh }` 把 1272×2800 的竖图压成 314×692，左右再各留 38px 黑边，黑底占比被放大；③ 瘦壳 WebView `settings.setSupportZoom(false)`，页面级缩放被关掉，而灯箱里**没有自己实现**捏合缩放，只能点 ± 按钮；④ 退出入口只有顶部「返回阅读」(y≈8) 与右上角 X，手机单手不友好。
+- 修法（`ui/ImageLightbox.tsx` + `imageLightbox.module.css`）：默认按宽度铺满（`width:100%`，高度自适应、竖向可滚），不再被 vh 压成细条；PointerEvents 手写双指捏合缩放（0.5–4x，与 ± 按钮共用 clamp）；新增底部常驻「关闭」胶囊（absolute + safe-area）；遮罩改浅色磨砂 `rgba(247,245,241,.97)`，工具栏/按钮全部换深字浅底，另加 `html[data-theme='dark']` 深色覆盖保留原深底；点舞台空白处仍可关闭。
+- 验证（2026-12-13，主 agent）：`vitest src/ui/ImageLightbox.test.tsx` 5 passed（新增「底部关闭」「默认铺满 + 捏合改变缩放」两例）；`npm run build` ✓；线上 390×844 真机视口复测：图片 10,101 → 370×814（铺满宽度，之前 314×692）、底部「关闭」@152,792 87×38 可点、顶部 6 个按钮全在视口内；截图确认背景为浅色。

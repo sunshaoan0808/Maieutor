@@ -4,7 +4,7 @@
   z-index: 1300;
   display: flex;
   flex-direction: column;
-  background: rgba(16, 15, 13, 0.86);
+  background: rgba(247, 245, 241, 0.97);
   backdrop-filter: blur(8px);
   animation: fadeIn 140ms ease-out;
 }
@@ -24,9 +24,9 @@
   justify-content: space-between;
   gap: 12px;
   padding: 12px 18px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(20, 19, 17, 0.72);
-  color: #f3f1ec;
+  border-bottom: 1px solid rgba(31, 29, 25, 0.1);
+  background: rgba(252, 251, 248, 0.92);
+  color: #1f1d19;
 }
 
 .titleGroup {
@@ -46,7 +46,7 @@
 
 .meta {
   font-size: 0.75rem;
-  color: rgba(243, 241, 236, 0.65);
+  color: rgba(31, 29, 25, 0.62);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -64,17 +64,17 @@
   justify-content: center;
   width: 30px;
   height: 30px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(31, 29, 25, 0.14);
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.06);
-  color: #f3f1ec;
+  background: rgba(31, 29, 25, 0.05);
+  color: #1f1d19;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease;
 }
 
 .toolBtn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.15);
-  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(31, 29, 25, 0.1);
+  border-color: rgba(31, 29, 25, 0.24);
 }
 
 .toolBtn:disabled {
@@ -87,7 +87,7 @@
   text-align: center;
   font-size: 0.76rem;
   font-variant-numeric: tabular-nums;
-  color: rgba(243, 241, 236, 0.85);
+  color: rgba(31, 29, 25, 0.82);
 }
 
 .sourceBtn {
@@ -97,10 +97,10 @@
   height: 30px;
   padding: 0 10px;
   margin-left: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(31, 29, 25, 0.16);
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #f3f1ec;
+  background: rgba(31, 29, 25, 0.06);
+  color: #1f1d19;
   font-size: 0.78rem;
   text-decoration: none;
   cursor: pointer;
@@ -108,7 +108,7 @@
 }
 
 .sourceBtn:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(31, 29, 25, 0.12);
 }
 
 .stage {
@@ -116,9 +116,10 @@
   min-height: 0;
   display: grid;
   /* safe center：缩放后图片大于舞台时，滚动容器的上/左边缘不会被裁掉 */
-  place-items: safe center;
+  place-items: start center;
   overflow: auto;
-  padding: 24px;
+  padding: 12px 12px 92px;
+  touch-action: manipulation;
 }
 
 @media (max-width: 640px) {
@@ -163,12 +164,57 @@
   }
 
   .stage {
-    padding: 10px;
+    padding: 10px 10px 96px;
   }
 
   .image {
-    max-width: 96vw;
-    max-height: 72vh;
+    max-width: none;
+    max-height: none;
+  }
+}
+
+/* 底部常驻关闭条：手机端拇指可达，且不会像顶部工具栏那样被状态栏压住。 */
+.bottomBar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 10px 14px;
+  padding-bottom: max(14px, env(safe-area-inset-bottom, 14px));
+  background: linear-gradient(to top, rgba(247, 245, 241, 0.98), rgba(247, 245, 241, 0));
+}
+
+.bottomClose {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 18px;
+  border: 1px solid rgba(31, 29, 25, 0.18);
+  border-radius: 999px;
+  background: #ffffff;
+  color: #1f1d19;
+  font-size: 0.86rem;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.bottomClose:active {
+  background: rgba(31, 29, 25, 0.08);
+}
+
+.bottomHint {
+  font-size: 0.72rem;
+  color: rgba(31, 29, 25, 0.55);
+}
+
+@media (max-width: 640px) {
+  .bottomHint {
+    display: none;
   }
 }
 
@@ -179,10 +225,10 @@
   gap: 4px;
   height: 32px;
   padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(31, 29, 25, 0.16);
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #f3f1ec;
+  background: rgba(31, 29, 25, 0.06);
+  color: #1f1d19;
   font-size: 0.8rem;
   cursor: pointer;
   flex-shrink: 0;
@@ -206,16 +252,16 @@
   justify-content: center;
   width: 32px;
   height: 32px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(31, 29, 25, 0.18);
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.12);
-  color: #f3f1ec;
+  background: rgba(31, 29, 25, 0.07);
+  color: #1f1d19;
   cursor: pointer;
   flex-shrink: 0;
 }
 
 .closeBtn:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(31, 29, 25, 0.14);
 }
 
 .image {
@@ -224,7 +270,46 @@
   object-fit: contain;
   border-radius: 8px;
   background: #ffffff;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 16px 40px rgba(31, 29, 25, 0.16);
   cursor: zoom-in;
   transition: width 140ms ease;
+}
+
+/* 深色主题（html[data-theme='dark']）保留原深底方案，避免浅色灯箱在暗界面里刺眼 */
+:global(html[data-theme='dark']) .backdrop {
+  background: rgba(16, 15, 13, 0.94);
+}
+
+:global(html[data-theme='dark']) .toolbar {
+  background: rgba(22, 21, 19, 0.9);
+  color: #f3f1ec;
+  border-bottom-color: rgba(255, 255, 255, 0.12);
+}
+
+:global(html[data-theme='dark']) .title,
+:global(html[data-theme='dark']) .zoomLabel,
+:global(html[data-theme='dark']) .meta {
+  color: rgba(243, 241, 236, 0.85);
+}
+
+:global(html[data-theme='dark']) .toolBtn,
+:global(html[data-theme='dark']) .closeBtn,
+:global(html[data-theme='dark']) .sourceBtn {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f3f1ec;
+}
+
+:global(html[data-theme='dark']) .bottomBar {
+  background: linear-gradient(to top, rgba(10, 9, 8, 0.94), rgba(10, 9, 8, 0));
+}
+
+:global(html[data-theme='dark']) .bottomClose {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.14);
+  color: #f6f4ef;
+}
+
+:global(html[data-theme='dark']) .bottomHint {
+  color: rgba(246, 244, 239, 0.6);
 }
