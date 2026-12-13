@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ExternalLink, Minus, Plus, RotateCcw, X } from 'lucide-react'
+import { Check, ChevronLeft, ExternalLink, Minus, Plus, RotateCcw, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import s from './imageLightbox.module.css'
 import { toast } from './toast'
@@ -18,6 +18,31 @@ const MIN_ZOOM = 0.5
 const MAX_ZOOM = 4
 const ZOOM_STEP = 0.25
 
+/** 复制文本：navigator.clipboard 在安卓 WebView 里常常没有权限或被静默拒绝，
+ *  所以退到 textarea + execCommand('copy')，这条老路在 WebView 里反而更稳。 */
+function copyText(text: string): boolean {
+  try {
+    if (navigator.clipboard?.writeText) {
+      // 不 await：execCommand 回退要在同一个用户手势内同步完成
+      navigator.clipboard.writeText(text).catch(() => {})
+    }
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.top = '-1000px'
+    ta.style.opacity = '0'
+    document.body.append(ta)
+    ta.select()
+    ta.setSelectionRange(0, text.length)
+    const ok = document.execCommand?.('copy') ?? false
+    ta.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
 export function ImageLightbox({
   open,
   src,
@@ -28,6 +53,7 @@ export function ImageLightbox({
   onClose,
 }: ImageLightboxProps) {
   const [zoom, setZoom] = useState(1)
+  const [copied, setCopied] = useState<'' | 'ok' | 'manual'>('')
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null)
   const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null)
   // 单指拖动/原生滚动后浏览器仍可能补一个 click，会把灯箱直接关掉（现象：一拖就没了）。
@@ -113,6 +139,7 @@ export function ImageLightbox({
   useEffect(() => {
     if (!open) return
     setZoom(1)
+    setCopied('')
     setNaturalSize(null)
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -196,21 +223,23 @@ export function ImageLightbox({
           </div>
           <button
             type="button"
-            className={s.sourceBtn}
+            className={copied ? `${s.sourceBtn} ${s.sourceBtnDone}` : s.sourceBtn}
             title="复制原图链接（手机壳里打开新标签页会黑屏，这里改成复制链接）"
+            aria-label="复制原图链接"
             onClick={() => {
-              const abs = new URL(src, window.location.origin).href
-              const done = () =>
-                toast.success('图片链接已复制', { description: '粘贴到浏览器或聊天窗口即可打开原图' })
-              if (navigator.clipboard?.writeText) {
-                navigator.clipboard.writeText(abs).then(done).catch(() => toast.info(abs))
-              } else {
-                toast.info(abs)
-              }
+              const link = new URL(src, window.location.origin).href
+              // WebView 里 navigator.clipboard 常常静默失败，先试 execCommand，再回退到手动选择。
+              const ok = copyText(link)
+              setCopied(ok ? 'ok' : 'manual')
+              if (ok) window.setTimeout(() => setCopied(''), 2400)
+              toast.success(ok ? '图片链接已复制' : '复制失败，请长按下面的链接手动复制', {
+                description: ok ? '粘贴到浏览器或聊天窗口即可打开原图' : link,
+                duration: ok ? 2200 : 6000,
+              })
             }}
           >
-            <ExternalLink size={14} />
-            <span className={s.btnText}>复制链接</span>
+            {copied === 'ok' ? <Check size={14} /> : <ExternalLink size={14} />}
+            <span className={s.btnText}>{copied === 'ok' ? '已复制' : '复制链接'}</span>
           </button>
           {materialId != null && onOpenMaterial && (
             <button
@@ -283,11 +312,26 @@ export function ImageLightbox({
 
       {/* 底部常驻返回：拇指够得到，也避开 Android 状态栏与手势条 */}
       <div className={s.bottomBar} onClick={e => e.stopPropagation()}>
-        <button type="button" className={s.bottomClose} aria-label="关闭原图预览" onClick={onClose}>
-          <X size={15} />
-          <span>关闭</span>
-        </button>
-        <span className={s.bottomHint}>双指捏合缩放 · 点空白处也能关闭</span>
+        {copied === 'manual' ? (
+          <input
+            className={s.linkInput}
+            aria-label="原图链接"
+            readOnly
+            value={new URL(src, window.location.origin).href}
+            onFocus={e => e.currentTarget.select()}
+            onClick={e => e.currentTarget.select()}
+          />
+        ) : null}
+        {copied === 'ok' ? <span className={s.copiedToast}>链接已复制</span> : null}
+        <div className={s.bottomRow}>
+          <button type="button" className={s.bottomClose} aria-label="关闭原图预览" onClick={onClose}>
+            <X size={15} />
+            <span>关闭</span>
+          </button>
+          <span className={s.bottomHint}>
+            {copied === 'manual' ? '长按链接手动复制' : `双指捏合缩放 · ${Math.round(zoom * 100)}%`}
+          </span>
+        </div>
       </div>
     </div>,
     document.body,

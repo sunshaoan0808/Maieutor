@@ -183,7 +183,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 14px;
   padding-bottom: max(14px, env(safe-area-inset-bottom, 14px));
   background: linear-gradient(to top, rgba(247, 245, 241, 0.98), rgba(247, 245, 241, 0));
@@ -331,4 +332,39 @@
   -webkit-user-select: none;
   -webkit-user-drag: none;
   -webkit-touch-callout: none;
+}
+
+/* 复制链接后的即时反馈：toast 有可能被别的浮层压住，这里再给一条就地可见的。 */
+.bottomRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.copiedToast {
+  align-self: center;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(31, 29, 25, 0.86);
+  color: #fbfaf7;
+  font-size: 0.78rem;
+  font-weight: 560;
+}
+
+.sourceBtnDone {
+  color: #1c7a4d;
+  border-color: rgba(28, 122, 77, 0.35);
+}
+
+.linkInput {
+  width: 100%;
+  max-width: 520px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid rgba(31, 29, 25, 0.18);
+  border-radius: 8px;
+  background: #fff;
+  color: #1f1d19;
+  font-size: 0.78rem;
 }

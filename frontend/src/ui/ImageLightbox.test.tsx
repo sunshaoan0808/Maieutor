@@ -94,6 +94,16 @@ describe('ImageLightbox 手机端返回', () => {
     expect(button('复制链接')).toBeTruthy()
   })
 
+  it('点「复制链接」必给就地可见的反馈（复制成功提示或可长按的链接框）', async () => {
+    const onClose = vi.fn()
+    await render({ open: true, src: '/a.png', alt: '图 1', onClose })
+    await act(async () => button('复制链接')!.click())
+    const feedback =
+      document.querySelector('input[aria-label="原图链接"]') ||
+      Array.from(document.querySelectorAll('span')).find(el => el.textContent === '链接已复制')
+    expect(feedback).toBeTruthy()
+  })
+
   it('放大后舞台切到两轴可拖（stageZoomed），重置回 100% 恢复单指滚动', async () => {
     const onClose = vi.fn()
     await render({ open: true, src: '/a.png', alt: '图 1', onClose })

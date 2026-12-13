@@ -429,3 +429,9 @@
 - 病根 3（点一下就黑屏）：工具栏那个「在新标签页打开原图」是 `<a href target="_blank">`，瘦壳 WebView 不支持多窗口 → 整屏黑。改成 button「复制链接」：`navigator.clipboard.writeText` 成功 toast「图片链接已复制」，失败 toast 直接给 URL；不再有任何 `target=_blank`。
 - 验证：JS 真实 `TouchEvent` 单指拖动 → `scrollLeft 0→80 / scrollTop 0→60`（zoom 150%，`stageZoomed` 生效）；滚轮 → `scrollTop 150`；拖完 `dialog open: True`；`a[target=_blank]` 计数 0；点「复制链接」→ toast「图片链接已复制…」且灯箱不关；vitest `ImageLightbox + LessonPage` 18 passed；`npm run build` `✓ built in 7.05s`。
 - 新增 3 条回归：拖动后补发的 click 不关灯箱 / 放大后单指拖动真的搬 scroll（断言 50、20）/ 没有 `target=_blank` 且存在「复制链接」。
+
+## 2026-12-13 灯箱「分享/复制链接点了没反应」（已修，线上验证）
+- 病根：`--mx-z-toast: 70`，而图片灯箱 `.backdrop` 是 `z-index: 1300` —— toast 确实弹了，但被灯箱整块压住，用户看到的就是「点了没反应」。
+- 修 1：`design/tokens.css` 把 `--mx-z-toast` 提到 `1400`（灯箱 1300 / prose 1200 都在它下面），全站 toast 不再被全屏浮层遮住。
+- 修 2：复制逻辑不再只依赖 `navigator.clipboard`（安卓 WebView 常静默拒绝）：先 `textarea + execCommand('copy')` 同步复制，失败时在灯箱底部就地给出可长按的链接输入框 + 提示「复制失败，请长按下面的链接手动复制」；成功则按钮变「已复制 ✓」+ 底部「链接已复制」胶囊 2.4s。
+- 验证（headless 390×844，真实点击）：`复制原图链接` 按钮命中 → 底部出现 `input[aria-label=原图链接]`（值 `https://…/pomodoro-sky.jpg`）+ toast `z-index: 1400 / position: fixed @ [12,770]` 可见、灯箱不关；vitest 19 passed。

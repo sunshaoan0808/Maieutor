@@ -195,7 +195,8 @@
   --mx-z-modal: 61;
   /* Popovers, menus and selects are portaled and may open from inside a dialog. */
   --mx-z-dropdown: 65;
-  --mx-z-toast: 70;
+  /* toast 必须盖在图片灯箱(1300)等全屏浮层之上，否则「点了没反应」 */
+  --mx-z-toast: 1400;
   --mx-z-tooltip: 80;
   --mx-z-intro: 95;
 
