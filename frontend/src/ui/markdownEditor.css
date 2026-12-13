@@ -254,6 +254,38 @@
   user-select: none;
 }
 
+/* Replace Toast UI's blue node outline with the same treatment as range selections. */
+.markdown-live-editor table.ProseMirror-selectednode {
+  outline: none;
+}
+
+/* Paint inside the block so clipped editor edges and full-width tables keep their outline. */
+.markdown-live-editor .ProseMirror:focus :is(
+  .mx-live-code[data-visual-rendered='true'][data-mx-block-selected] > .mx-live-visual-host,
+  table[data-mx-block-selected]
+) {
+  position: relative;
+}
+
+.markdown-live-editor .ProseMirror:focus :is(
+  .mx-live-code[data-visual-rendered='true'][data-mx-block-selected] > .mx-live-visual-host,
+  table[data-mx-block-selected]
+)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  border-radius: var(--mx-r-card);
+  background: var(--mx-live-soft);
+  outline: 2px solid color-mix(in srgb, var(--mx-live) 78%, transparent);
+  outline-offset: -2px;
+}
+
+.markdown-live-editor .ProseMirror:focus table[data-mx-block-selected]::after {
+  border-radius: inherit;
+}
+
 .markdown-live-editor .toastui-editor-defaultUI .mx-live-visual-host button {
   font-family: var(--mx-font-sans);
 }
@@ -726,8 +758,8 @@
   border-bottom: 0;
 }
 
-.mx-md .toastui-editor-contents table .toastui-editor-cell-selected {
-  background: var(--mx-ink-soft);
+.markdown-live-editor .toastui-editor-contents table :is(th, td).toastui-editor-cell-selected {
+  background: var(--mx-selection);
 }
 
 /* ---------- Images & Links ---------- */

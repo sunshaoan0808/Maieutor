@@ -1200,14 +1200,20 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
         }
       },
       props: {
-        // Live GitHub / Apple Callout styling for `> [!NOTE]`, `[!TIP]`, etc.
         decorations(state: any) {
           const decos: unknown[] = []
+          const { from, to } = state.selection
           state.doc.descendants((node: any, pos: number) => {
+            // Native ::selection cannot paint the non-editable diagram or the table surface.
+            // Only mark whole nodes, never a caret or a text selection within a cell.
+            if ((node.type.name === 'codeBlock' || node.type.name === 'table')
+              && from <= pos && to >= pos + node.nodeSize) {
+              decos.push(Decoration.node(pos, pos + node.nodeSize, { 'data-mx-block-selected': 'true' }))
+            }
             if (node.type.name === 'tableHead' && context.instance?.convertor) {
               // Browsers select text instead of dragging inside an editable table.
               // Clicking into a header restores normal cell editing until the caret leaves.
-              const editing = state.selection.from > pos && state.selection.from < pos + node.nodeSize
+              const editing = from > pos && from < pos + node.nodeSize
               if (!editing) decos.push(Decoration.node(pos, pos + node.nodeSize, {
                 draggable: 'true', contenteditable: 'false', title: tr('拖到分栏笔记'),
               }))

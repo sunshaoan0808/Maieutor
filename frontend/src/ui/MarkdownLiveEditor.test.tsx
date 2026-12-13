@@ -107,6 +107,34 @@ it('hides the formatting toolbar by default and renders Mermaid/Mindmap in-place
   expect(ref.current?.getMarkdown()).toContain('root((上下文工程))')
 })
 
+it('marks whole diagrams and tables on Ctrl+A without changing the note, then deletes the selected blocks', async () => {
+  const ref = createRef<MarkdownLiveEditorHandle>()
+  const onChange = vi.fn()
+  const value = [
+    '```mindmap\nmindmap\n  root((课程))\n    总结\n```',
+    '| 日期 | 内容 |\n| --- | --- |\n| 周一 | 复习 |',
+    '结尾',
+  ].join('\n\n')
+  await act(async () => root.render(<MarkdownLiveEditor ref={ref} value={value} onChange={onChange} />))
+  const pm = host.querySelector<HTMLElement>('.toastui-editor-ww-container .ProseMirror')!
+  const original = ref.current!.getMarkdown()
+  const selected = '[data-mx-block-selected]'
+  expect(pm.querySelector(selected)).toBeNull()
+  await act(async () => {
+    pm.focus()
+    pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', keyCode: 65, ctrlKey: true, bubbles: true, cancelable: true }))
+  })
+  expect(pm.querySelector(`.mx-live-code${selected} .mx-live-visual-host`)).not.toBeNull()
+  expect(pm.querySelector(`table${selected}`)).not.toBeNull()
+  expect(ref.current!.getMarkdown()).toBe(original)
+  expect(onChange).not.toHaveBeenCalled()
+  await act(async () => {
+    pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', keyCode: 8, bubbles: true, cancelable: true }))
+  })
+  expect(pm.querySelector(`table, .mx-live-code, ${selected}`)).toBeNull()
+  expect(ref.current!.getMarkdown().trim()).toBe('')
+})
+
 it('inserts an editable table once and retains markdown formatting in its cells', async () => {
   const ref = createRef<MarkdownLiveEditorHandle>()
   await act(async () => root.render(<MarkdownLiveEditor ref={ref} value="" onChange={() => {}} />))
