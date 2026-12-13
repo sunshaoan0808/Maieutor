@@ -445,3 +445,52 @@
 - 门控：`bg_p90 < 235`，或 `spread > 70 且 bg_p90 < 248` 才洗；干净页 `applied=False`、返回同一个对象（像素级不动），避免把好页笔画洗细。
 - 实测（中文 PCB 教材第 20 页 2256×3142@300dpi，合成斜向灰底+污渍+暗角+模糊+噪点+q22）：背景中位 `181 → 253`、bg_p90 `203 → 254`、纸白 p90 `243 → 251`，笔画完整不断裂；性能 3142px 页 0.88s、2360px 页 0.39s；干净真实页 `applied=False`、`out is im`。
 - 边界：笔画实际宽度 `<2px` 的真糊死救不回来（超分才会改字形，且 torch 会给镜像 +2.5GB，不做主线）。后端单测 `tests/test_scan_page_enhance.py` 5 条 + `tests/test_scanned_pdf_ocr.py` 全绿（23 passed）。
+
+## 2026-12-13 存量扫描配图「字周灰边脏 / 小图糊」（已修，单张验收 + 全量中）
+- 现象：App 里扫描教材插图（如 material 9 的 `p80_img1`）字周围一圈灰边、噪点，小图标被拉满宽度后更糊。
+- 病根：① 存量资产是 PDF 渲染出的低分辨率 PNG（`p80_img1` 仅 303×340），本身带 JPEG/缩放灰边；② 上一轮修的 `scan_page_enhance` 只在 **OCR 重渲染路径** 生效，已入库的 795 张配图永远不会走到那条链路，所以用户看 App 一直是脏的。
+- 修法：新增 `backend/app/services/figure_enhance.py`（纯 numpy + scipy + PIL 的 NLM 去振铃 + 软 levels，无 torch / 无 opencv，不二值化）+ `backend/scripts/enhance_figure_assets.py`（原图备份到 `material_asset_backups/<material>/`、`enhance_manifest.json` 记账、已有备份默认跳过保证幂等、`--restore` 一键还原、`--dry-run/--only/--limit`）。彩色照片按饱和度和白像素比例分类后直接跳过，避免磨平纹理。
+- 算法定档依据（同一 3x 尺度公平实测，纠正上一轮 2x vs 3x 的分辨率混淆）：C `1.00%` / 3x3 中值 `0.62%` / 5x5 `0.91%` / 7x7 `2.38%` / NLM `0.50%`。NLM 用纯 numpy 自实现即可，**不装 opencv**（33MB + 重建即丢）。
+- 验证（p80_img1，真实资产）：旧图 2x 上采样基线灰边 `9.39%` → 清洗后 `0.14%`；tesseract 关键词命中 `13 → 14`；耗时 0.13–2.05s/张（按图幅），795 张预计 10–20 分钟；`PIL.verify()` 通过、无 `.tmp` 残留、其他图 mtime 未变。
+
+## 2026-12-13 配图清洗全量执行（文本档 15 张 + 彩色档 146 张，已落库，未 commit）
+- 复跑发现问题 1：无脑 NLM 会把「本就干净」和「近空白」的图也过一遍，`p169_img3` 这类透明/纯白图被写出新文件、白场反而下降。修：加三道护栏 `blank`（墨迹 <0.2%）、`clean_enough`（笔画周围灰边 <10%）、`no_gain`（洗后白场不升 / 墨迹量比不在 0.7–1.3 / 锐度掉 >35%），不达标直接返回**原对象**，像素级不动。
+- 复跑发现问题 2：`p180_img160`（135×103、墨迹 30%）这类密线小图被 NLM 摊粗，白场 `69.3%→51.5%` 反而变脏。修：去噪强度按墨迹密度自适应 `h_eff = h * clip(1 - 1.4*ink, 0.55, 1)`，并在 `no_gain` 护栏里拦下。
+- 复跑发现问题 3：输出长边没有上限，`p16_img1` 一类会放大到 3000px+，文件涨 4 倍却无视觉收益。修：`MAX_OUTPUT_EDGE=1200`，放大倍数取 `min(2, 1200/max(w,h))`。
+- 复跑发现问题 4：测试夹具自身有 bug——`arr[near_ink] = 200` 把笔画像素也一起覆盖成 200，导致夹具 `ink=0.0`，`enhance_figure` 判 `blank` 直接跳过，测试「通过」其实是空转。修：`arr[near_ink & ~ink] = 200`。
+- 彩色档新增：`enhance_color_figure()` 只抬白场不改色相（按亮度比例缩放 RGB），并加两道关闭门：`too_dark`（亮度中位 <150，暗底截图/夜景，抬白场等于洗图）、`too_colorful`（通道极差 >25 的像素占比 >25%，真彩色照片/实物图，保真优先）。暗部 `<90` 权重为 0，`90–140` 线性过渡，确保深色笔画与阴影不被抬走。
+- 文本档实跑（material 9，795 张）：分类 `text 38 / color 673 / photo 84`；实际改动 **15 张**，护栏挡下 `blank 13 / clean_enough 7 / no_gain 3`。白场 `p207_img1 62.8%→87.3%`、`p208_img2 74.6%→89.8%`、`p80_img1 75.3%→81.1%`，墨迹量比 0.83–0.98。
+- 彩色档实跑（`--include-color`）：实际改动 **146 张**，挡下 `too_dark 386 / too_colorful 137 / no_gain 7`。样例 `p86_img3 2.4%→61.9%`、`p421_img1 0.5%→46.7%`、`p99_img1 68.7%→73.4%`；暗部像素比例 `0.011→0.011`、`0.038→0.037`，色相未动、尺寸未变。
+- 备份：`material_asset_backups/9/` 共 **161** 张，合计 5.5MB；161 张全部 `PIL.verify()` 通过、无损坏、无 >3 倍体积膨胀；`--restore` 可一键回到原图。
+- 单测：`tests/test_figure_enhance.py` **11 passed**（新增彩色图色相保持、纯白 no_gain、暗底 too_dark 三条）。
+
+### 更正（15:55 复核）
+- 上条「彩色档 146 张已落库」**目前已不成立**：收尾时为了验证护栏，对 `material_asset_backups/9/` 的 161 张做了整批回滚（`copy2 + chmod 644`），彩色档 146 张一并被还原成原图。现场核对：备份 161 张中 146 张与现图**逐字节相同**（= 未处理），只有 15 张文本档是清洗后的。彩色档需要重跑 `--include-color` 才能恢复，脚本与备份都在，不会丢图。
+- 同时 `enhance_manifest.json` 一度被并发写脏到 187 条（含未实际落盘的记录），已按「备份≠现图」重建为 15 条真实记录。
+
+## 待办（2026-12-13 配图清洗收尾，按优先级）
+
+> 排期已刷新：这 8 条并入 `docs/plans/2026-12-13-reader-experience-refresh.md` 的 A 线（A1–A5），与该文件冲突时以计划为准。
+
+1. **恢复彩色档 146 张**：`docker exec -w /app maieutor-backend-1 python -m scripts.enhance_figure_assets --material 9 --include-color`。跑完要复核暗部像素比例与色相（`too_dark`/`too_colorful` 门控会挡掉 386/137 张），并重算一次脏度分布。
+2. **修 `--restore` 的 `PermissionError`**：容器内文件属主是 `10001`，`docker exec` 默认 root 仍被拒（挂载 uid 映射）。修法二选一：脚本内 `os.chmod(0o644)` + 重试，或 restore 一律在宿主侧做（`docker exec -u 10001` 亦可）。现在只能靠宿主 `copy2 + chmod` 回滚，不能算可用。
+3. **`p32_img2` 整页灰底没治好**：30.28% → 26.66%，护栏放行但仍是脏图。这类「大范围灰底/渐变」不是字周灰边，`figure_enhance` 的全局软 levels 治不了，应复用 `scan_page_enhance` 的分块 85 分位背景除法，或在 `halo > 0.5` 时切到那条路径。
+4. **其它 material 未评估**：本次只跑 `material 9`（795 张）。全库 1673 张，剩余 878 张的分类与脏度分布未知，别默认它们干净。
+5. **前端页面级验证没做**：只验到 `GET /api/materials/9/assets/pdf_images/p80_img1.png → 200 / 606×680`。课时页需要 HttpOnly cookie，且视觉模型连续超时，页面内截图与双端（桌面 + 安卓 UA）还没跑。
+6. **并发写入事故要堵**：本轮出现过两个进程同时跑同一脚本，导致「备份被删 / 对已放大图二次插值 / manifest 写脏」。修法：脚本入口加 `fcntl.flock` 单实例锁，manifest 只写自己实际落盘的 key。
+7. **临时脚本别进仓库**：`backend/scripts/_qa_token.py`（签 10 分钟只读 token）、`_timing_enhance.py`（耗时测试）属于 QA 工具，要么移到 `scripts/qa/` 并在 README 注明用途，要么在提交前删除。
+8. **未 commit**：`figure_enhance.py`、`enhance_figure_assets.py`、`test_figure_enhance.py`、`issues.md` 全在工作区，等你批。
+
+## 2026-12-13 A/B 线派单验收（G1/G2/G3 回收，助手亲测）
+
+**A 线（配图 / 脚本）**
+- A2/A3/A4 落地并实测通过：`pytest tests/test_figure_enhance.py tests/test_enhance_assets_cli.py tests/test_material_file_endpoint.py` → **25 passed**；持锁时第二实例实测 `another instance is running (pid=424242)` / rc=2；数据目录零 lock 残留；`backend/scripts/qa/{mint_readonly_token,time_single_figure}.py` 可执行。
+- 修掉 agent 产出的 3 个问题：① `enhance_manifest.json` 会清空其它 material 的历史（改为累积保存 + 回归测试 `test_manifest_preserves_history_of_other_materials`）；② dry-run 往数据目录写 `enhance.lock`（锁文件移到系统临时目录）；③ 锁文件用 `open("w")` 会截断别人写的 pid（改 `O_RDWR` 不截断）。
+- **A5 不采纳（已回退）**：分块 85 分位背景除法实测无收益 —— 4 样本 0 胜 2 负 2 平；`p100_img1` 边缘灰 46.5% → 50.6%（更差）、`p32_img2` 49.2% vs 全局 48.6%。已 `git checkout` 回 `scan_page_enhance.py` 并删除 `test_scan_page_block_bg.py`。另记：其门槛 `halo_ratio > 0.5` 实测 p10=0.68 几乎恒真，真正卡人的 `spread < 40` 又把目标页 `p32_img2`（spread=74）挡在门外 —— 门槛方向反了。
+
+**B 线（EPUB 阅读）** —— G2 两次派单（flash / kimi）都在同一处被打断：zen 网关流式 `tool_calls` 参数 JSON 破损报 `Could not parse message into JSON`，长文件写入未落盘。助手接手完成 B1/B2/B5：
+- B1 `frontend/scripts/sync-foliate.mjs`：从 `johnfactotum/foliate-js`（**MIT**，pin `78914aef`）同步 EPUB 所需最小集 7 文件 + LICENSE，幂等（内容相同不动 mtime），`--check` 逐文件校验；`frontend/vendor/foliate-js/UPSTREAM.md` 记来源与白名单。
+- B2 `frontend/src/features/materials/epub/`：`epubZip.ts`（fflate 解包 + `loadText/loadBlob/getSize/sha1` + 路径容错 + 200MB 上限）、`EpubReader.tsx`（iframe 渲染章节、目录、上下节、浅/深色）、`MaterialReader.tsx` 接 `kind === 'epub'` 分支。
+- B5 真书验收（助手亲跑 `EPUB_SAMPLES=... vitest run`）：`11.epub` 134KB/14 节/TOC 16、`1342.epub` 595KB/17 节/TOC 63、`84.epub` 287KB/31 节/TOC 32、`synthetic_scan.epub` 961KB/6 节纯图无文字层。**13 passed**（含组件挂载 1/N→2/N、坏 zip 错误态）。
+- 全量回归：前端 **211 文件 / 1265 passed**；`tsc --noEmit` 干净；`vite build` rc=0 6.91s；`lint` 仅剩存量 `TodayPage.tsx` 1 条（与本轮无关）。
+- **未做**：B3 后端 `reading_state`（现用 localStorage 记章节，spec 已标为临时）；浏览器双端人工复核（iframe 正文写入属浏览器行为，jsdom 不实现 browsing context）。

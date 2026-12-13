@@ -112,7 +112,7 @@ APK 结论：**Kotlin 原生壳 + 远程 Web 应用**（`app.socratopia.app`）�
 | 静默自更新（`UPDATE_PACKAGES_WITHOUT_USER_ACTION`） | 系统级权限，侧载拿不到；有合规风险 |
 | 离线全量阅读（原文留设备 + 本地库） | 与 remote-WebView 架构冲突，等于重写客户端 |
 | compute credits 计量 / figurine 抽卡 / 动漫伴侣世界观 | 运营与内容资产护城河，抄界面无收益 |
-| 相邻高亮自动合并、向量时钟多端合并、EPUB CFI | 收益低于维护成本（Torto 对标已定） |
+| 相邻高亮自动合并、向量时钟多端合并、EPUB CFI | 收益低于维护成本（Torto 对标已定）。**2026-12-13 注**：EPUB CFI 按 `2026-12-13-reader-experience-refresh.md` 裁决 1 有条件解冻——仅用于 EPUB 单书内部定位与高亮锚点；多端进度合并、相邻高亮自动合并继续冻结 |
 
 ---
 
@@ -122,6 +122,7 @@ APK 结论：**Kotlin 原生壳 + 远程 Web 应用**（`app.socratopia.app`）�
 - **P0 资料解析队列化** 继续按 borrowables 计划执行；CB-P1-1 只改「文本从哪来」，不改队列。
 - 本文件新增的是**端侧壳层轨道**（CB-P0-*）与**数据出口轨道**（CB-P1-2/P1-3），二者都不阻塞 Web 主线。
 - 已完成的阅读锚点（`0db57d8`）不再进排期，只在对标表里保留为「已吸收」。
+- **2026-12-13 刷新的阅读体验排期**（A 线配图清洗收尾 + B 线 EPUB 阅读）独立成文 `2026-12-13-reader-experience-refresh.md`，它是这两条线的唯一排期源；本文件只在 §5 追加"已吸收"行，不复制任务清单。
 
 ## 5. 已吸收清单（避免重复立项）
 
@@ -131,6 +132,7 @@ APK 结论：**Kotlin 原生壳 + 远程 Web 应用**（`app.socratopia.app`）�
 | Torto | 指纹不符 → 片段重定位 + 前后文打分自愈 | `services/reading_state_service.py`、`frontend/src/features/materials/readingAnchor.ts` |
 | Torto | 高亮覆盖去重 | `services/highlight_service.py` |
 | zotero-AI-Butler | 解析队列化 / 逐章精读 / 写权限分级 | 已在 borrowables 计划排期（未实现） |
+| leeef-reader | foliate-js（MIT）：EPUB 分页、PDF 自动裁边、金句卡、TTS | 仅吸收机制与 MIT 依赖，排期见 `2026-12-13-reader-experience-refresh.md`（未实现）；leeef 本体 AGPL 代码一律不搬 |
 
 ## 6. 维护规则
 

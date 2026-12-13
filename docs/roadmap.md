@@ -82,6 +82,8 @@
 
 **第二轮（2026-12-13，源码级）**：paper-qa `c692d0d`（Apache-2.0）、docling v2.158.0（MIT）、open-notebook v1.16.0（MIT）。结论只针对三处真缺口排期：`CB2-P0-1` 证据不足补检索一轮、`CB2-P0-2` 引用页码后校验、`CB2-P1-1/P1-2` PDF 规则表格与双栏阅读顺序；`CB2-P2-1` insight 落库复用。混合检索/rerank/FSRS/`[P.n]` 链路复核为**已具备**，不重复立项；不整包引入 docling 或 paper-qa agent。详见基线文件 §7。
 
+**第三轮（2026-12-13，源码级）**：leeef-reader（AGPL-3.0）。它本体不搬（许可冲突），实际能力在其 vendored 的 foliate-js（MIT）里：EPUB/MOBI/FB2/PDF 分页、PDF 重排、PDF 自动裁边、金句卡生成。我方已具备 PDF 双模式重排、划词 AI、朗读、批注锚点、MCP server，真缺口为 EPUB 阅读、自动裁边、金句卡、阅读时长、MCP 教材域工具。排期见 `plans/2026-12-13-reader-experience-refresh.md`，证据见 `docs/leeef-reader-absorb.md`。
+
 ## 1. 轨道总览
 
 | 轨道 | 主题 | 前置 | 状态（2026-09-03 复核） |
