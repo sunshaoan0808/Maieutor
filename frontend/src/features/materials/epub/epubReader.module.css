@@ -1,0 +1,149 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: #f7f6f2;
+  color: #1f1f1f;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #fff;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.counter {
+  flex: none;
+  font-size: 12px;
+  color: #6b6b6b;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn {
+  flex: none;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  background: #fff;
+  color: #1f1f1f;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background: #f2efe8;
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.toc {
+  max-height: 38%;
+  overflow: auto;
+  padding: 4px 8px 8px;
+  background: #fffdf8;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.tocItem {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: #333;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tocItem:hover {
+  background: #f4f1ea;
+}
+
+.tocItem[aria-current='true'] {
+  background: #fff1d6;
+  font-weight: 600;
+}
+
+.page {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: #fdfdfb;
+  min-height: 0;
+}
+
+.state {
+  padding: 24px 16px;
+  font-size: 13px;
+  color: #666;
+  text-align: center;
+}
+
+@media (prefers-color-scheme: dark) {
+  .wrap {
+    background: #1b1b1a;
+    color: #ece8e1;
+  }
+
+  .bar {
+    background: #232322;
+    border-bottom-color: rgba(255, 255, 255, 0.1);
+  }
+
+  .btn {
+    background: #2b2b29;
+    color: #ece8e1;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  .btn:hover:not(:disabled) {
+    background: #34342f;
+  }
+
+  .toc {
+    background: #1f1f1e;
+    border-bottom-color: rgba(255, 255, 255, 0.1);
+  }
+
+  .tocItem {
+    color: #d9d4cb;
+  }
+
+  .tocItem:hover {
+    background: #2a2a28;
+  }
+
+  .tocItem[aria-current='true'] {
+    background: #3a3527;
+  }
+
+  .page {
+    background: #161615;
+  }
+
+  .state {
+    color: #9a948a;
+  }
+}

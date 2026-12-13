@@ -1,0 +1,112 @@
+/**
+ * EpubReader 组件验收：真书 → fetch mock → 挂载后工具栏出现章节计数、翻节能前进。
+ *
+ *   EPUB_SAMPLES=/root/inbox/books/11.epub npx vitest run src/features/materials/epub/EpubReader.test.tsx
+ *
+ * 工程里没装 @testing-library/react（现有组件测试都是 createRoot + act 手搓），这里沿用同一套。
+ * iframe 的正文写入属于浏览器行为，jsdom 不实现 browsing context，正文渲染靠人工复核；
+ * 这里锁的是「解析 → 状态 → 交互」这条链。
+ */
+import { readFileSync } from 'node:fs'
+import { act, type ReactElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EpubReader } from './EpubReader'
+
+vi.mock('../../../services/materialApi', () => ({
+  materialFileUrl: (materialId: number) => `/api/materials/${materialId}/file`,
+}))
+
+// React 18 的 act 需要这个开关，否则每次 act 都打警告
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const sample = (process.env.EPUB_SAMPLES ?? '').split(/[:,]/)[0]?.trim()
+
+let container: HTMLDivElement
+let root: Root | null = null
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+async function mount(ui: ReactElement) {
+  await act(async () => {
+    root = createRoot(container)
+    root.render(ui)
+  })
+}
+
+/** 轮询到条件成立；测试里没有 testing-library 的 waitFor，只能自己等。 */
+async function waitFor<T>(probe: () => T | null | undefined, timeoutMs = 8000): Promise<T> {
+  const started = Date.now()
+  for (;;) {
+    const value = probe()
+    if (value) return value
+    if (Date.now() - started > timeoutMs) throw new Error('等待超时')
+    await act(async () => {
+      await sleep(40)
+    })
+  }
+}
+
+const counterText = () =>
+  [...container.querySelectorAll('span')]
+    .map((node) => (node.textContent ?? '').trim())
+    .find((text) => /^\d+\/\d+$/.test(text))
+
+const buttonByText = (text: string) =>
+  [...container.querySelectorAll('button')].find((node) => (node.textContent ?? '').trim() === text)
+
+const stubEpubFetch = (body: ArrayBuffer | Uint8Array) => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(body as BodyInit, { status: 200 })),
+  )
+}
+
+const toArrayBuffer = (path: string): ArrayBuffer => {
+  const bytes = readFileSync(path)
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+}
+
+describe.skipIf(!sample)('EpubReader', () => {
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.append(container)
+  })
+
+  afterEach(() => {
+    act(() => {
+      root?.unmount()
+    })
+    root = null
+    container.remove()
+    vi.unstubAllGlobals()
+  })
+
+  it('挂载后显示 1/N 章节计数，点下一节变 2/N', async () => {
+    stubEpubFetch(toArrayBuffer(sample))
+    await mount(<EpubReader materialId={42} title="测试书" />)
+
+    expect(await waitFor(counterText)).toMatch(/^1\/\d+$/)
+
+    const next = buttonByText('下一节')
+    expect(next, '没找到「下一节」按钮').toBeTruthy()
+    expect((next as HTMLButtonElement).disabled).toBe(false)
+
+    await act(async () => {
+      (next as HTMLButtonElement).click()
+    })
+
+    expect(await waitFor(() => (/^2\/\d+$/.test(counterText() ?? '') ? counterText() : null))).toMatch(/^2\/\d+$/)
+  })
+
+  it('不是 zip 时给出可读错误而不是白屏', async () => {
+    stubEpubFetch(new Uint8Array([1, 2, 3, 4]))
+    await mount(<EpubReader materialId={43} />)
+
+    const text = await waitFor(() => {
+      const node = [...container.querySelectorAll('div')].find((item) => /zip|EPUB/i.test(item.textContent ?? ''))
+      return node?.textContent ?? null
+    })
+    expect(text).toMatch(/zip|EPUB/)
+  })
+})

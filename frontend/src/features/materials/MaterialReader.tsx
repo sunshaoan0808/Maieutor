@@ -10,6 +10,7 @@ import { uploadImage } from '../../services/imageApi'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { SelectionPopover, type SelectionPopoverAction, type SelectionTarget } from '../coach/SelectionPopover'
 import { reflowPdfText } from './pdfText'
+import { EpubReader } from './epub/EpubReader'
 import { parsePdfBlocks, pdfRunningHeaderBases, runningHeaderBase } from './pdfBlocks'
 import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -497,6 +498,26 @@ function useMaterialTextSelection(
   return { target, dismiss }
 }
 
+const epubSectionKey = (materialId: number) => `maieutor:epub:section:${materialId}`
+
+function readEpubSection(materialId: number): number {
+  try {
+    const value = Number(localStorage.getItem(epubSectionKey(materialId)))
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+  } catch {
+    // Safari 隐私模式会禁 localStorage，读不到就从第一节开始
+    return 0
+  }
+}
+
+function writeEpubSection(materialId: number, sectionIndex: number): void {
+  try {
+    localStorage.setItem(epubSectionKey(materialId), String(Math.max(0, Math.floor(sectionIndex))))
+  } catch {
+    /* 存不了就算了，不打断阅读 */
+  }
+}
+
 interface ReaderProps {
   material: MaterialItem
   projects: ChatProject[]
@@ -547,6 +568,11 @@ export const MaterialReader = memo(function MaterialReader({
   const [retrying, setRetrying] = useState(false)
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
   const [pdfChoice, setPdfChoice] = useState<{ materialId: number; mode: 'text' | 'pdf' } | null>(null)
+  // EPUB 章节进度：B3 后端 reading_state 落地前先存本地（只记章节序号，不记滚动位置）
+  const [epubSection, setEpubSection] = useState(() => readEpubSection(material.id))
+  useEffect(() => {
+    setEpubSection(readEpubSection(material.id))
+  }, [material.id])
   const [currentPdfPage, setCurrentPdfPage] = useState(1)
   /** Page to reopen at when the last write came from the PDF viewer. */
   const [pdfResumePage, setPdfResumePage] = useState<number | null>(null)
@@ -1889,6 +1915,19 @@ export const MaterialReader = memo(function MaterialReader({
                   alt={title}
                   caption={title}
                   onClose={() => setImageLightboxOpen(false)}
+                />
+              </div>
+            ) : kind === 'epub' ? (
+              <div className={s.pdfOriginal} data-material-prose-body="true">
+                <EpubReader
+                  key={material.id}
+                  materialId={material.id}
+                  title={title}
+                  initialSectionIndex={epubSection}
+                  onRelocated={(payload) => {
+                    setEpubSection(payload.sectionIndex)
+                    writeEpubSection(material.id, payload.sectionIndex)
+                  }}
                 />
               </div>
             ) : kind === 'pdf' && pdfViewMode === 'pdf' ? (

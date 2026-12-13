@@ -33,6 +33,7 @@
     "d3-force": "^3.0.0",
     "dexie": "^4.3.0",
     "dexie-react-hooks": "^4.2.0",
+    "fflate": "^0.8.4",
     "katex": "^0.16.28",
     "lucide-react": "^1.48.0",
     "mermaid": "^11.17.2",
