@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, PanelLeft, PanelRight } from 'lucide-react'
+import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, NotebookPen, PanelLeft, PanelRight } from 'lucide-react'
 import { IconButton, Skeleton } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
@@ -12,6 +12,7 @@ import { ErrorBoundary, clearChunkReloadGuard } from '../ErrorBoundary'
 import { useChrome, useShell } from './shellStore'
 import { Sidebar } from './Sidebar'
 import { RightUtilityRail } from './RightUtilityRail'
+import { SplitNotesWorkspace } from './SplitNotesWorkspace'
 import { CommandPalette } from './CommandPalette'
 import { BackendWaiting } from './BackendWaiting'
 import { useCoachNudges, useOnboardingAutoShow } from './globalBehaviours'
@@ -104,7 +105,7 @@ function OfflinePill({ showOffline }: { showOffline: boolean }) {
 
 function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOffline: boolean; showRail: boolean }) {
   const chrome = useChrome()
-  const { sidebarCollapsed, setSidebarCollapsed, setMobileNav, asideOpen, toggleAside, immersive, setImmersive } = useShell()
+  const { sidebarCollapsed, setSidebarCollapsed, setMobileNav, asideOpen, toggleAside, immersive, setImmersive, splitNotesOpen, setSplitNotesOpen } = useShell()
   return (
     <div className={s.topbar}>
       <span className={s.mobileOnly}>
@@ -135,6 +136,12 @@ function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOf
         >
           {immersive ? <Minimize2 /> : <Maximize2 />}
         </IconButton>
+        {!showRail && (
+          <IconButton label="分栏笔记" active={splitNotesOpen} aria-expanded={splitNotesOpen}
+            onClick={() => setSplitNotesOpen(!splitNotesOpen)}>
+            <NotebookPen />
+          </IconButton>
+        )}
         {!showRail && chrome.railAction && (
           <IconButton
             label={chrome.railAction.label}
@@ -194,7 +201,6 @@ export function AppShell() {
     mobileNavOpen,
     setMobileNav,
     immersive,
-    quickNotePinned,
     settingsOpen,
     onboardingOpen,
     conflictsOpen,
@@ -261,7 +267,6 @@ export function AppShell() {
       className={s.shell}
       data-sidebar={!mobile && sidebarCollapsed ? 'collapsed' : undefined}
       data-evidence={hasAside && asideOpen ? 'open' : undefined}
-      data-quick-note={showRightRail && quickNotePinned ? 'pinned' : undefined}
       data-mobile-nav={mobileNavOpen ? 'open' : undefined}
       data-immersive={immersive || undefined}
     >
@@ -272,19 +277,21 @@ export function AppShell() {
 
       <main className={s.main} id="mx-main" data-nav-background>
         <ChromeTopbar ready={ready} showOffline={showOfflinePill} showRail={showRightRail} />
-        <div className={s.scroll} data-bare={chrome.bare || undefined} id="mx-scroll">
-          {ready || allowOfflineRoute ? (
-            <ErrorBoundary key={routeKey(location.pathname)} scope="page">
-              <Suspense fallback={<RouteFallback />}>
-                <div className={s.routeView} data-bare={chrome.bare || undefined}>
-                  <Outlet />
-                </div>
-              </Suspense>
-            </ErrorBoundary>
-          ) : (
-            <BackendWaiting />
-          )}
-        </div>
+        <SplitNotesWorkspace>
+          <div className={s.scroll} data-bare={chrome.bare || undefined} id="mx-scroll">
+            {ready || allowOfflineRoute ? (
+              <ErrorBoundary key={routeKey(location.pathname)} scope="page">
+                <Suspense fallback={<RouteFallback />}>
+                  <div className={s.routeView} data-bare={chrome.bare || undefined}>
+                    <Outlet />
+                  </div>
+                </Suspense>
+              </ErrorBoundary>
+            ) : (
+              <BackendWaiting />
+            )}
+          </div>
+        </SplitNotesWorkspace>
       </main>
 
       <div className={s.companionRegion} data-nav-background>

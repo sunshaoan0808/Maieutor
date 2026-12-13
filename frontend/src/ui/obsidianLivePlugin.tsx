@@ -1,6 +1,6 @@
 import { createRoot, type Root } from 'react-dom/client'
 import { tr } from '../i18n'
-import { clearChatBlockDragState, readChatBlockDragData, type ChatDraggableBlock } from '../lib/chatBlockDrag'
+import { clearChatBlockDragState, readChatBlockDragData, writeChatBlockDragData, type ChatDraggableBlock } from '../lib/chatBlockDrag'
 import { FigureExplainBlock } from './FigureExplainBlock'
 import { classifyVisualBlock, RichVisualBlock } from './RichVisualBlock'
 import { isMindmapSource } from './MindmapCanvas'
@@ -19,6 +19,13 @@ import { isMindmapSource } from './MindmapCanvas'
    ========================================================================== */
 
 interface ToastPluginContext {
+  instance?: {
+    toastMark?: { constructor: new (source: string) => { getRootNode: () => unknown } }
+    convertor?: {
+      toWysiwygModel: (node: unknown) => { firstChild: any; childCount: number }
+      toMarkdownText: (node: unknown) => string
+    }
+  }
   pmState: {
     Plugin: new (spec: Record<string, unknown>) => unknown
     TextSelection: {
@@ -121,11 +128,11 @@ function parseGfmTablePaste(text: string): { headers: string[]; rows: string[][]
 
   const splitRow = (line: string): string[] => {
     const trimmed = line.replace(/^\|/, '').replace(/\|$/, '')
-    return trimmed.split('|').map(cell => cell.trim())
+    return trimmed.split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g, '|'))
   }
 
   const sepCells = splitRow(lines[1])
-  if (sepCells.length === 0 || !sepCells.every(c => /^:?-{3,}:?$/.test(c))) {
+  if (sepCells.length === 0 || !sepCells.every(c => /^:?-+:?$/.test(c))) {
     return null
   }
 
@@ -913,7 +920,7 @@ function createImageNode(schema: any, alt: string, url: string) {
   }
 }
 
-function buildNodesFromMarkdown(schema: any, markdown: string): any[] {
+function buildNodesFromMarkdown(schema: any, markdown: string, instance?: ToastPluginContext['instance']): any[] {
   const { paragraph, codeBlock, blockQuote, heading, bulletList, orderedList, listItem, thematicBreak } = schema.nodes
   if (!paragraph) return []
 
@@ -931,6 +938,12 @@ function buildNodesFromMarkdown(schema: any, markdown: string): any[] {
   // Fast path: single GFM pipe table
   const singleTable = parseGfmTablePaste(trimmed)
   if (singleTable) {
+    // Parse with the editor's own Markdown rules to retain cell marks, links and alignment.
+    const Parser = instance?.toastMark?.constructor
+    if (Parser && instance?.convertor) {
+      const doc = instance.convertor.toWysiwygModel(new Parser(trimmed).getRootNode())
+      if (doc.childCount === 1 && doc.firstChild?.type.name === 'table') return [doc.firstChild]
+    }
     const tNode = buildTableNode(schema, singleTable)
     if (tNode) return [tNode]
   }
@@ -1112,51 +1125,34 @@ function buildNodesFromMarkdown(schema: any, markdown: string): any[] {
 
 function insertMarkdownBlockIntoView(
   view: any,
-  pmState: ToastPluginContext['pmState'],
+  context: ToastPluginContext,
   markdown: string,
   coords?: { left: number; top: number },
 ): boolean {
   const { state } = view
-  const nodes = buildNodesFromMarkdown(state.schema, markdown)
+  const { pmState } = context
+  const nodes = buildNodesFromMarkdown(state.schema, markdown, context.instance)
   if (!nodes.length) return false
 
   const pType = state.schema.nodes.paragraph
   const doc = state.doc
   let insertPos = doc.content.size
 
-  if (coords && typeof view.posAtCoords === 'function') {
+  const empty = doc.childCount === 1 && doc.firstChild?.type.name === 'paragraph' && !doc.firstChild.content.size
+  if (!empty && coords && typeof view.posAtCoords === 'function') {
     const hit = view.posAtCoords(coords)
     if (hit && typeof hit.pos === 'number') {
       const $pos = doc.resolve(Math.max(0, Math.min(hit.pos, doc.content.size)))
       insertPos = $pos.depth > 0 ? $pos.after(1) : $pos.pos
     }
-  } else if (
-    doc.childCount === 1
-    && doc.firstChild?.type.name === 'paragraph'
-    && doc.firstChild.content.size === 0
-  ) {
-    // Replace sole empty paragraph so we don't leave a blank leading line
-    const toInsert =
-      pType && nodes[nodes.length - 1]?.type.name === 'codeBlock'
-        ? [...nodes, pType.create()]
-        : nodes
-    const tr = state.tr.replaceWith(0, doc.content.size, toInsert)
-    const endPos = Math.max(1, tr.doc.content.size - 1)
-    try {
-      tr.setSelection(pmState.TextSelection.near(tr.doc.resolve(endPos), -1))
-    } catch {
-      // Keep default selection
-    }
-    view.dispatch(tr.scrollIntoView())
-    view.focus()
-    return true
   }
 
   const toInsert =
     pType && nodes[nodes.length - 1]?.type.name === 'codeBlock'
       ? [...nodes, pType.create()]
       : nodes
-  const tr = state.tr.insert(insertPos, toInsert)
+  // Replace the sole empty paragraph even when dropping at specific coordinates.
+  const tr = empty ? state.tr.replaceWith(0, doc.content.size, toInsert) : state.tr.insert(insertPos, toInsert)
   const insertedSize = toInsert.reduce((sum, n) => sum + (n.nodeSize || 0), 0)
   const targetCursor = Math.min(insertPos + insertedSize - 1, tr.doc.content.size)
   try {
@@ -1190,7 +1186,7 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
             return false
           },
           insertMarkdownBlock: (markdown: string, coords?: { left: number; top: number }) =>
-            insertMarkdownBlockIntoView(editorView, context.pmState, markdown, coords),
+            insertMarkdownBlockIntoView(editorView, context, markdown, coords),
         }
         options.onRegisterHelpers?.(helpers)
         return {
@@ -1208,6 +1204,14 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
         decorations(state: any) {
           const decos: unknown[] = []
           state.doc.descendants((node: any, pos: number) => {
+            if (node.type.name === 'tableHead' && context.instance?.convertor) {
+              // Browsers select text instead of dragging inside an editable table.
+              // Clicking into a header restores normal cell editing until the caret leaves.
+              const editing = state.selection.from > pos && state.selection.from < pos + node.nodeSize
+              if (!editing) decos.push(Decoration.node(pos, pos + node.nodeSize, {
+                draggable: 'true', contenteditable: 'false', title: tr('拖到分栏笔记'),
+              }))
+            }
             if (node.type.name === 'blockQuote' && node.firstChild) {
               const firstText = String(node.firstChild.textContent || '').trimStart()
               const match = CALLOUT_PREFIX_RE.exec(firstText)
@@ -1486,6 +1490,33 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
         },
 
         handleDOMEvents: {
+          click(view: any, event: MouseEvent) {
+            const target = event.target as Element
+            if (!target.closest('thead[draggable="true"]') || target.closest('a, button')) return false
+            const hit = view.posAtCoords({ left: event.clientX, top: event.clientY })
+            if (!hit) return false
+            view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(hit.pos))))
+            view.focus()
+            return true
+          },
+          dragstart(view: any, event: DragEvent) {
+            const head = event.target as HTMLElement
+            if (head.tagName !== 'THEAD' || !event.dataTransfer || !context.instance?.convertor) return false
+            const $pos = view.state.doc.resolve(view.posAtDOM(head, 0))
+            for (let depth = $pos.depth; depth > 0; depth--) {
+              const table = $pos.node(depth)
+              if (table.type.name !== 'table') continue
+              const doc = view.state.schema.topNodeType.create(null, table)
+              const markdown = context.instance.convertor.toMarkdownText(doc)
+              writeChatBlockDragData(event.dataTransfer, { kind: 'table', markdown })
+              return true
+            }
+            return false
+          },
+          dragend() {
+            clearChatBlockDragState()
+            return false
+          },
           mousedown(view: any, event: MouseEvent) {
             if (event.defaultPrevented || event.button !== 0) return false
 
@@ -1548,7 +1579,7 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
           event.preventDefault()
           event.stopPropagation()
           clearChatBlockDragState()
-          const inserted = insertMarkdownBlockIntoView(view, context.pmState, block.markdown, {
+          const inserted = insertMarkdownBlockIntoView(view, context, block.markdown, {
             left: event.clientX,
             top: event.clientY,
           })

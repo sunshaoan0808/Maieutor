@@ -96,27 +96,28 @@ it('hides the formatting toolbar by default and renders Mermaid/Mindmap in-place
   expect(visualHost?.textContent).toContain('上下文工程')
   expect(visualHost?.textContent).toContain('KV Cache')
 
-  // Clicking "源码" toggles into on-demand source editing; clicking "完成并渲染" hides source again
-  const sourceBtn = [...(visualHost?.querySelectorAll('button') ?? [])].find(b => b.textContent?.includes('源码'))
-  expect(sourceBtn).toBeTruthy()
-  await act(async () => {
-    sourceBtn!.click()
-    await new Promise(r => setTimeout(r, 10))
-  })
-  expect(sourceWrap?.style.display).toBe('block')
-  expect(visualHost?.style.display).toBe('none')
-
-  const doneBtn = sourceWrap?.querySelector('.mx-live-code-done') as HTMLButtonElement | null
-  expect(doneBtn).toBeTruthy()
-  await act(async () => {
-    doneBtn!.click()
-    await new Promise(r => setTimeout(r, 10))
-  })
+  expect(visualHost?.textContent).not.toContain('源码')
+  const right = [...visualHost!.querySelectorAll('button')].find(b => b.textContent === '靠右展开')!
+  await act(async () => { right.click() })
+  expect(right.getAttribute('aria-pressed')).toBe('true')
   expect(sourceWrap?.style.display).toBe('none')
   expect(visualHost?.style.display).toBe('block')
 
   // Markdown round-trips cleanly without losing the mindmap fence
   expect(ref.current?.getMarkdown()).toContain('root((上下文工程))')
+})
+
+it('inserts an editable table once and retains markdown formatting in its cells', async () => {
+  const ref = createRef<MarkdownLiveEditorHandle>()
+  await act(async () => root.render(<MarkdownLiveEditor ref={ref} value="" onChange={() => {}} />))
+  await act(async () => {
+    ref.current!.insertMarkdownBlock('| 日期 | 内容 |\n| --- | --- |\n| 今天 | **复习** |')
+  })
+  const editor = host.querySelector('.toastui-editor-ww-container')!
+  expect(editor.querySelectorAll('table')).toHaveLength(1)
+  expect(editor.querySelector('thead')?.draggable).toBe(true)
+  expect(editor.querySelector('td strong')?.textContent).toBe('复习')
+  expect(ref.current!.getMarkdown()).toContain('**复习**')
 })
 
 it('allows inserting a paragraph above a leading mindmap block via hotzone click and editor focus()', async () => {

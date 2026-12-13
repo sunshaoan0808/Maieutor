@@ -58,6 +58,14 @@
   font-size: var(--mx-type-caption);
 }
 
+.toolbar[draggable='true'] {
+  cursor: grab;
+  user-select: none;
+}
+.toolbar[draggable='true']:active {
+  cursor: grabbing;
+}
+
 .badgeGroup {
   display: inline-flex;
   align-items: center;
@@ -66,6 +74,7 @@
 }
 
 .badge {
+  flex: none;
   display: inline-flex;
   align-items: center;
   height: 1.375rem;
@@ -243,12 +252,17 @@
 }
 
 .canvas {
-  padding: 1.25rem;
-  overflow: auto;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
   max-height: 540px;
   background-color: var(--mx-surface);
   background-image: radial-gradient(var(--mx-diagram-dot) 1px, transparent 1px);
   background-size: 18px 18px;
+}
+.canvas:active {
+  cursor: grabbing;
 }
 
 .expanded .canvas {
@@ -259,14 +273,24 @@
 .mermaidInner {
   display: flex;
   justify-content: center;
-  margin: 0 auto;
-  min-width: min-content;
+  padding: 1.25rem;
 }
 
 .mermaidInner svg {
   width: 100%;
   max-width: 100%;
   height: auto;
+  max-height: calc(540px - 2.5rem);
+}
+.card .canvas .mermaidInner svg foreignObject p {
+  margin: 0;
+  padding: 0;
+  line-height: inherit;
+  color: inherit;
+  text-wrap: inherit;
+}
+.expanded .mermaidInner svg {
+  max-height: calc(100dvh - 10rem);
 }
 
 .frameWrap {
@@ -287,25 +311,6 @@
 
 :global(body[data-mx-dragging-block='true']) .iframe {
   pointer-events: none;
-}
-
-.dragHandle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: var(--mx-r-xs);
-  color: var(--mx-text-3);
-  cursor: grab;
-  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
-}
-.dragHandle:hover {
-  background: var(--mx-hover);
-  color: var(--mx-text);
-}
-.dragHandle:active {
-  cursor: grabbing;
 }
 
 .loading {
@@ -335,100 +340,6 @@
   margin: 0 !important;
   border: 0 !important;
   border-radius: 0 !important;
-}
-
-.mindmapEditor {
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  padding: 0.55rem 0.85rem;
-  border-bottom: 0.5px solid var(--mx-hairline);
-  background: color-mix(in srgb, var(--mx-canvas) 82%, var(--mx-surface));
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  backdrop-filter: blur(18px) saturate(1.4);
-}
-
-.mindmapEditorHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-  font-size: var(--mx-type-caption);
-  color: var(--mx-text-3);
-}
-
-.mindmapEditorLeft {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
-  flex-wrap: wrap;
-}
-
-.editSegment {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: var(--mx-r-full);
-  background: color-mix(in srgb, var(--mx-text) 7%, transparent);
-  box-shadow: inset 0 0 0 0.5px var(--mx-hairline);
-}
-
-.card .editSegmentBtn,
-.editSegment .editSegmentBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 1.4375rem;
-  padding: 0 0.625rem;
-  border: 0;
-  border-radius: var(--mx-r-full);
-  background: transparent;
-  color: var(--mx-text-2);
-  font-family: var(--mx-font-sans);
-  font-size: var(--mx-type-xs);
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  transition: background var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease), box-shadow var(--mx-t-fast) var(--mx-ease);
-}
-
-.card .editSegmentBtn[data-active='true'],
-.editSegment .editSegmentBtn[data-active='true'] {
-  background: var(--mx-raised);
-  color: var(--mx-text);
-  font-weight: 600;
-  box-shadow:
-    inset 0 1px 0 var(--mx-bezel-top),
-    0 1px 2px rgba(23, 22, 20, 0.1);
-}
-
-.mindmapEditorActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.mindmapTextarea {
-  width: 100%;
-  min-height: 140px;
-  max-height: 280px;
-  padding: 0.6rem 0.75rem;
-  border: 0.5px solid var(--mx-border);
-  border-radius: var(--mx-r-sm);
-  background: var(--mx-surface);
-  color: var(--mx-text);
-  font-family: var(--mx-font-mono);
-  font-size: 12.5px;
-  line-height: 1.55;
-  resize: vertical;
-  transition: border-color var(--mx-t-fast) var(--mx-ease), box-shadow var(--mx-t-fast) var(--mx-ease);
-}
-
-.mindmapTextarea:focus {
-  outline: none;
-  border-color: var(--mx-focus-color);
-  box-shadow: 0 0 0 3.5px var(--mx-live-soft);
 }
 
 .toolbar .mindmapSaveBtn,

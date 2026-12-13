@@ -46,7 +46,7 @@ vi.mock('../../app/shell/shellStore', () => ({
     mocks.lastChrome = chrome
   },
   useRightRailObstruction: (active: boolean) => mocks.useRightRailObstruction(active),
-  useShell: (sel: (st: any) => unknown) => sel({ openSettings: vi.fn(), openAISettings: vi.fn() }),
+  useShell: (sel: (st: any) => unknown) => sel({ openSettings: vi.fn(), openAISettings: vi.fn(), setSplitNotesOpen: vi.fn() }),
 }))
 vi.mock('../../stores/authStore', () => ({
   useAuthStore: (sel: (st: any) => unknown) => sel({ user: { id: 1, username: 'tester' } }),

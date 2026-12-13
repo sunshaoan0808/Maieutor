@@ -67,7 +67,7 @@ beforeEach(() => {
   useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: false, offlineSession: false })
   useShell.setState({
     sidebarCollapsed: true, coachChatOpen: true, mobileNavOpen: false,
-    immersive: false, asideOpen: false, quickNotePinned: false, settingsOpen: false, onboardingOpen: false, conflictsOpen: false,
+    immersive: false, asideOpen: false, splitNotesOpen: false, settingsOpen: false, onboardingOpen: false, conflictsOpen: false,
   })
   useChrome.setState({}, true)
   host = document.createElement('div')
@@ -251,7 +251,7 @@ it('triggers silent offline session revalidation when backend ready transitions 
   }
 })
 
-it('mounts RightUtilityRail on desktop, hides it on mobile/immersive, and reflects pinned quick note on shell', async () => {
+it('uses the rail on desktop and exposes split notes in the top bar only when the rail is hidden', async () => {
   useChrome.setState({ aside: <div>依据内容</div>, asideLabel: '依据' }, true)
   await mount()
 
@@ -259,19 +259,18 @@ it('mounts RightUtilityRail on desktop, hides it on mobile/immersive, and reflec
   expect(host.querySelector('[data-testid="right-utility-rail"]')).not.toBeNull()
   expect(host.querySelector('main button[aria-label="依据"]')).toBeNull()
 
-  // Pinning quick note marks the shell layout attribute
-  await act(async () => { useShell.getState().setQuickNotePinned(true) })
-  expect(host.querySelector('[data-quick-note="pinned"]')).not.toBeNull()
+  expect(host.querySelector('main button[aria-label="分栏笔记"]')).toBeNull()
 
-  // Immersive hides the rail and clears pinned shell state
+  // Immersive hides the rail
   await act(async () => { useShell.getState().setImmersive(true) })
   expect(host.querySelector('[data-testid="right-utility-rail"]')).toBeNull()
-  expect(host.querySelector('[data-quick-note="pinned"]')).toBeNull()
+  expect(button('分栏笔记')).not.toBeNull()
   await act(async () => { useShell.getState().setImmersive(false) })
 
   // Mobile (<= 820px): rail unmounts and topbar exposes the mobile aside toggle
   await resize(640)
   expect(host.querySelector('[data-testid="right-utility-rail"]')).toBeNull()
   expect(host.querySelector('main button[aria-label="依据"]')).not.toBeNull()
+  expect(button('分栏笔记')).not.toBeNull()
 })
 

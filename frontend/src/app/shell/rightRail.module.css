@@ -130,16 +130,10 @@
   pointer-events: none;
 }
 
-.railDraftDot {
-  position: absolute;
-  top: 0.25rem;
-  right: 0.25rem;
-  width: 0.3125rem;
-  height: 0.3125rem;
-  border-radius: var(--mx-r-full);
-  background: var(--mx-evidence);
-  box-shadow: 0 0 0 1.5px var(--mx-canvas);
-  pointer-events: none;
+:global(body[data-mx-dragging-block='true']) .railBtn[data-split-notes-toggle] {
+  color: var(--mx-evidence);
+  background: var(--mx-evidence-soft);
+  outline: 1px dashed currentColor;
 }
 
 .pomoRingSvg {
@@ -201,14 +195,6 @@
   animation: popoverIn var(--mx-t-spring-pop) var(--mx-spring-pop);
 }
 
-.popover[data-tool='notes'] {
-  width: 21.25rem; /* 340px */
-}
-
-.popover[data-shifted='true'] {
-  right: calc(21.25rem + 3.25rem);
-}
-
 @keyframes popoverIn {
   from {
     opacity: 0;
@@ -217,45 +203,6 @@
   to {
     opacity: 1;
     transform: translateX(0) scale(1);
-  }
-}
-
-/* ---------- Docked Persistent Quick-Note Split Panel ---------- */
-.dockedNote {
-  width: 21.25rem; /* 340px */
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  border-left: 0.5px solid var(--mx-hairline);
-  background: var(--mx-surface);
-  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--mx-sheen) 45%, transparent);
-  animation: dockedIn var(--mx-t-spring-soft) var(--mx-spring-soft);
-}
-
-:global([data-mx-theme='dark']) .dockedNote {
-  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.04);
-}
-
-@keyframes dockedIn {
-  from {
-    opacity: 0;
-    transform: translateX(0.75rem);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@media (max-width: 1180px) {
-  .dockedNote {
-    width: min(21.25rem, 36vw);
-  }
-  .popover[data-shifted='true'] {
-    right: calc(min(21.25rem, 36vw) + 3.25rem);
   }
 }
 
@@ -616,130 +563,6 @@
   margin-top: 0.125rem;
 }
 
-/* ---------- Quick Note Panel ---------- */
-.noteBody {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.75rem 0.875rem;
-}
-
-.noteTitleInput {
-  width: 100%;
-  padding: 0.1875rem 0 0.5rem;
-  border: 0;
-  border-bottom: 0.5px solid var(--mx-hairline);
-  background: transparent;
-  color: var(--mx-text);
-  font-family: var(--mx-font-sans);
-  font-size: var(--mx-type-ui);
-  font-weight: 600;
-}
-
-.noteTitleInput::placeholder {
-  color: var(--mx-text-4);
-  font-weight: 480;
-}
-
-.noteTitleInput:focus {
-  outline: none;
-  border-bottom-color: var(--mx-border-strong);
-}
-
-.noteTextarea {
-  flex: 1;
-  width: 100%;
-  min-height: 10.5rem;
-  max-height: 17.5rem;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--mx-text);
-  font-family: var(--mx-font-sans);
-  font-size: var(--mx-type-meta);
-  line-height: var(--mx-leading-ui);
-  resize: none;
-}
-
-.dockedNote .noteTextarea {
-  min-height: 0;
-  max-height: none;
-}
-
-.noteTextarea::placeholder {
-  color: var(--mx-text-4);
-}
-
-.noteTextarea:focus {
-  outline: none;
-}
-
-.noteEditorWrap {
-  flex: 1;
-  min-height: 14rem;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border-radius: var(--mx-r-sm);
-  border: 0.5px solid var(--mx-hairline);
-  background: var(--mx-surface);
-}
-
-.dockedNote .noteEditorWrap {
-  min-height: 0;
-}
-
-.noteEditorWrap :global(.markdown-live-editor) {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.noteEditorWrap :global(.toastui-editor-defaultUI) {
-  border: 0 !important;
-  flex: 1;
-  min-height: 0;
-}
-
-.noteEditorWrap :global(.toastui-editor-defaultUI-toolbar) {
-  padding: 0 6px !important;
-  gap: 2px;
-  flex-wrap: wrap;
-}
-
-.noteEditorWrap :global(.toastui-editor-toolbar-group) {
-  gap: 1px;
-}
-
-.noteEditorWrap :global(.toastui-editor-ww-container .toastui-editor-contents) {
-  padding: 10px 12px !important;
-  font-size: var(--mx-type-meta);
-}
-
-.noteEditorWrap :global(.toastui-editor-contents img) {
-  max-width: 100%;
-  border-radius: var(--mx-r-xs);
-}
-
-.noteFootActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.noteFoot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.625rem 0.875rem;
-  border-top: 0.5px solid var(--mx-hairline);
-  flex: none;
-}
-
 /* ---------- Progress Panel (OpenChamber Key-Value Style) ---------- */
 .kvBody {
   display: flex;
@@ -1013,7 +836,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .popover,
-  .dockedNote,
   .railBtn,
   .taskCheck,
   .pomoRingArc,

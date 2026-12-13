@@ -5,7 +5,6 @@
 .shell {
   --sb-w: 16rem;
   --ev-w: 23rem;
-  --qn-w: 21.25rem;
   --rail-w: 2.625rem;
   --right-rail-col: var(--rail-w);
   display: grid;
@@ -22,9 +21,6 @@
 }
 .shell[data-evidence='open'] {
   grid-template-columns: var(--sb-w) minmax(0, 1fr) var(--ev-w) var(--right-rail-col);
-}
-.shell[data-quick-note='pinned'] {
-  --right-rail-col: calc(var(--qn-w) + var(--rail-w));
 }
 .shell[data-immersive='true'] {
   --sb-w: 0px;
@@ -2012,9 +2008,34 @@
   height: 0.8125rem;
 }
 
+.workspace {
+  display: flex;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.notesPane {
+  flex: 0 0 var(--mx-notes-width);
+  min-width: 0;
+  min-height: 0;
+  background: var(--mx-surface);
+  animation: routeIn var(--mx-t-slow) var(--mx-ease);
+}
+.workspace[data-notes-split='left'] .notesPane {
+  order: -1;
+}
+@media (max-width: 700px) {
+  .notesPane {
+    position: absolute;
+    inset: 0;
+    z-index: var(--mx-z-dock);
+  }
+}
 .scroll {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -2079,9 +2100,6 @@
 }
 
 @media (max-width: 1180px) {
-  .shell {
-    --qn-w: min(21.25rem, 36vw);
-  }
   .shell[data-evidence='open'] {
     grid-template-columns: var(--sb-w) minmax(0, 1fr) 0 var(--right-rail-col);
   }
@@ -2115,8 +2133,7 @@
 @media (max-width: 820px) {
   .shell,
   .shell[data-evidence='open'],
-  .shell[data-sidebar='collapsed'],
-  .shell[data-quick-note='pinned'] {
+  .shell[data-sidebar='collapsed'] {
     grid-template-columns: minmax(0, 1fr);
   }
   .sidebar {

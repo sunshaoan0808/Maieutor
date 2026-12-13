@@ -13,7 +13,7 @@ import { ThinkingStep, TurnProcess } from './TurnProcess'
 import { MemoryChips } from './MemoryChips'
 import { QuestionSetCard, readQuestionSets } from './QuestionSetCard'
 import { MindmapBlockCard, readMindmapBlocks } from './MindmapBlockCard'
-import { appendToQuickNote } from '../../app/shell/RightUtilityRail'
+import { requestInsertBlockToNotes } from '../../lib/chatBlockDrag'
 import { ActionDraftCards } from './ActionDraftCards'
 import { PracticeFeedback, type CoachPracticeFeedback } from './PracticeFeedback'
 import type { SelectionTarget } from './SelectionPopover'
@@ -373,9 +373,9 @@ export const CoachTurn = memo(function CoachTurn({
     if (content.trim()) {
       items.push({
         key: 'quickNote',
-        label: tr('追加到随手笔记'),
+        label: tr('追加到分栏笔记'),
         icon: <NotebookPen aria-hidden />,
-        onSelect: () => appendToQuickNote(content),
+        onSelect: () => requestInsertBlockToNotes({ kind: 'message', markdown: content }),
       })
     }
     if (onBranch) {

@@ -1,15 +1,12 @@
 import {
-  Suspense,
-  lazy,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUpRight,
@@ -21,8 +18,6 @@ import {
   NotebookPen,
   PanelRight,
   Pause,
-  Pin,
-  PinOff,
   Play,
   Plus,
   RotateCcw,
@@ -37,30 +32,17 @@ import { qk } from '../queryClient'
 import { localDay } from '../../lib/dates'
 import { listDailyTasks, updateGoalTask } from '../../services/goalApi'
 import { getPlan, savePlan } from '../../services/planApi'
-import { createMaterial } from '../../services/materialApi'
-import { createNote } from '../../services/noteApi'
-import { adoptServerNote } from '../../sync/adoptServerNote'
-import { uploadImage } from '../../services/imageApi'
-import type { MarkdownLiveEditorImageResult } from '../../ui/MarkdownLiveEditor'
+import { clearChatBlockDragState, hasChatBlockDragData, readChatBlockDragData, requestInsertBlockToNotes } from '../../lib/chatBlockDrag'
 import { getDueReviewCount } from '../../services/reviewApi'
 import { getDailyStats } from '../../services/pomodoroApi'
 import { getLearningRoadmap } from '../../services/learningRoadmapApi'
 import { ApiRequestError } from '../../services/apiClient'
 import { appendTasks, checklistOf, toggleLine } from '../../features/plans/planModel'
 import { tr } from '../../i18n'
-import { useChrome, useRightRailObstruction, useShell } from './shellStore'
+import { useChrome, useShell } from './shellStore'
 import s from './rightRail.module.css'
 
-const MarkdownLiveEditor = lazy(() =>
-  import('../../ui/MarkdownLiveEditor').then(m => ({ default: m.MarkdownLiveEditor })),
-)
-
-type RailTool = 'tasks' | 'notes' | 'progress' | 'pomodoro'
-
-interface QuickNoteDraft {
-  title: string
-  content: string
-}
+type RailTool = 'tasks' | 'progress' | 'pomodoro'
 
 interface UnifiedTask {
   key: string
@@ -72,37 +54,10 @@ interface UnifiedTask {
   sub?: string | null
 }
 
-const QUICK_NOTE_STORAGE_KEY = 'mx_rail_quick_note'
 const TASK_MARKER_RE = /<!--\s*task:(\d+):v\d+\s*-->/
 const POMO_PRESETS = [15, 25, 45] as const
 const RING_RADIUS = 14.25
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
-
-function readQuickNoteDraft(): QuickNoteDraft {
-  try {
-    const raw = localStorage.getItem(QUICK_NOTE_STORAGE_KEY)
-    if (!raw) return { title: '', content: '' }
-    const parsed = JSON.parse(raw) as Partial<QuickNoteDraft> | null
-    return {
-      title: typeof parsed?.title === 'string' ? parsed.title : '',
-      content: typeof parsed?.content === 'string' ? parsed.content : '',
-    }
-  } catch {
-    return { title: '', content: '' }
-  }
-}
-
-function writeQuickNoteDraft(draft: QuickNoteDraft): void {
-  try {
-    if (!draft.title.trim() && !draft.content.trim()) {
-      localStorage.removeItem(QUICK_NOTE_STORAGE_KEY)
-    } else {
-      localStorage.setItem(QUICK_NOTE_STORAGE_KEY, JSON.stringify(draft))
-    }
-  } catch {
-    // Ignore storage unavailability in private browsing contexts.
-  }
-}
 
 function formatClock(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds))
@@ -111,30 +66,8 @@ function formatClock(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
 }
 
-export const QUICK_NOTE_APPEND_EVENT = 'mx:quick-note-append'
-
-export function appendToQuickNote(text: string, title?: string): void {
-  const snippet = text.trim()
-  if (!snippet || typeof window === 'undefined') return
-  window.dispatchEvent(new CustomEvent<{ text: string; title?: string }>(QUICK_NOTE_APPEND_EVENT, {
-    detail: { text: snippet, title: title?.trim() || undefined },
-  }))
-}
-
-function deriveQuickNoteTitle(title: string, content: string, today: string): string {
-  const cleanTitle = title.trim()
-  if (cleanTitle) return cleanTitle
-  const firstLine = content
-    .split('\n')
-    .map(line => line.replace(/^#+\s*/, '').trim())
-    .find(Boolean)
-  if (firstLine) return firstLine.slice(0, 48)
-  return `随手笔记 ${today}`
-}
-
 function toolDialogLabel(tool: RailTool): string {
   if (tool === 'tasks') return '今日任务'
-  if (tool === 'notes') return '随手笔记'
   if (tool === 'progress') return '学习进度'
   return '番茄钟'
 }
@@ -147,16 +80,13 @@ function pomoStatusLabel(isPaused: boolean, timerMode: string): string {
 
 export function RightUtilityRail({ ready }: { ready: boolean }) {
   const navigate = useNavigate()
-  const location = useLocation()
   const qc = useQueryClient()
   const user = useAuthStore(st => st.user)
   const chrome = useChrome()
   const asideOpen = useShell(st => st.asideOpen)
   const toggleAside = useShell(st => st.toggleAside)
-  const quickNotePinned = useShell(st => st.quickNotePinned)
-  const setQuickNotePinned = useShell(st => st.setQuickNotePinned)
-
-  useRightRailObstruction(quickNotePinned)
+  const splitNotesOpen = useShell(st => st.splitNotesOpen)
+  const setSplitNotesOpen = useShell(st => st.setSplitNotesOpen)
 
   const [activeTool, setActiveTool] = useState<RailTool | null>(null)
   const railRef = useRef<HTMLElement | null>(null)
@@ -277,131 +207,6 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
     }
   }
 
-  // ---------- Quick Note state & persistence ----------
-  const [noteDraft, setNoteDraft] = useState<QuickNoteDraft>(readQuickNoteDraft)
-  const [savingNoteTarget, setSavingNoteTarget] = useState<'note' | 'material' | null>(null)
-  const savingNote = savingNoteTarget !== null
-  const hasNoteDraft = Boolean(noteDraft.title.trim() || noteDraft.content.trim())
-
-  const noteContext = useMemo(() => {
-    const params = new URLSearchParams(location.search)
-    const rawMat = location.pathname === '/materials' ? Number(params.get('id')) : Number.NaN
-    const materialId = Number.isInteger(rawMat) && rawMat > 0 ? rawMat : undefined
-    const convMatch = /^\/conversations\/(\d+)$/.exec(location.pathname)
-    const conversationId = convMatch ? Number(convMatch[1]) : undefined
-    return { materialId, conversationId }
-  }, [location.pathname, location.search])
-
-  const updateNoteDraft = useCallback((patch: Partial<QuickNoteDraft>) => {
-    setNoteDraft(prev => {
-      const next = { ...prev, ...patch }
-      writeQuickNoteDraft(next)
-      return next
-    })
-  }, [])
-
-  const uploadQuickNoteImage = useCallback(async (file: File): Promise<MarkdownLiveEditorImageResult | null> => {
-    const res = await uploadImage(file)
-    if (!res) return null
-    return {
-      url: res.url,
-      markdown: res.markdown,
-      alt: res.original_name || file.name,
-    }
-  }, [])
-
-  const handleSaveQuickNote = async (target: 'note' | 'material' = 'note') => {
-    if (savingNote || !hasNoteDraft) return
-    setSavingNoteTarget(target)
-    try {
-      const title = deriveQuickNoteTitle(noteDraft.title, noteDraft.content, today)
-      const content = noteDraft.content.trim()
-      if (target === 'note') {
-        const links = noteContext.conversationId
-          ? [{ link_type: 'conversation', link_id: noteContext.conversationId }]
-          : undefined
-        const saved = await createNote({
-          title,
-          content,
-          note_type: 'general',
-          material_id: noteContext.materialId ?? null,
-          tags: ['随手笔记'],
-          ...(links ? { links } : {}),
-        })
-        if (!saved) throw new Error(tr('保存笔记失败'))
-        await adoptServerNote(saved)
-        void qc.invalidateQueries({ queryKey: ['notes'] })
-        const empty = { title: '', content: '' }
-        setNoteDraft(empty)
-        writeQuickNoteDraft(empty)
-        toast.success(tr('已保存到笔记'), {
-          description: saved.title,
-          actions: [
-            {
-              label: tr('打开笔记'),
-              onClick: () => navigate(`/notes?noteId=${saved.id}`),
-              variant: 'secondary',
-            },
-          ],
-        })
-      } else {
-        const saved = await createMaterial({
-          title,
-          content,
-          file_type: 'md',
-        })
-        void qc.invalidateQueries({ queryKey: qk.materials })
-        const empty = { title: '', content: '' }
-        setNoteDraft(empty)
-        writeQuickNoteDraft(empty)
-        toast.success(tr('已保存到资料库'), {
-          description: saved.title,
-          actions: [
-            {
-              label: tr('打开资料'),
-              onClick: () => navigate(`/materials?id=${saved.id}`),
-              variant: 'secondary',
-            },
-          ],
-        })
-      }
-    } catch (error) {
-      const message = tr('保存笔记失败')
-      toast.error(error instanceof Error ? error.message : message)
-    } finally {
-      setSavingNoteTarget(null)
-    }
-  }
-
-  const handleNoteKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault()
-      void handleSaveQuickNote('note')
-    }
-  }
-
-  useEffect(() => {
-    const onAppend = (event: Event) => {
-      const detail = (event as CustomEvent<{ text?: string; title?: string }>).detail
-      const snippet = detail?.text?.trim()
-      if (!snippet) return
-      setNoteDraft(prev => {
-        const nextContent = prev.content.trim()
-          ? `${prev.content.trimEnd()}\n\n${snippet}`
-          : snippet
-        const next: QuickNoteDraft = {
-          title: prev.title.trim() ? prev.title : (detail?.title?.trim() || prev.title),
-          content: nextContent,
-        }
-        writeQuickNoteDraft(next)
-        return next
-      })
-      if (!quickNotePinned) setActiveTool('notes')
-    }
-    window.addEventListener(QUICK_NOTE_APPEND_EVENT, onAppend)
-    return () => window.removeEventListener(QUICK_NOTE_APPEND_EVENT, onAppend)
-  }, [quickNotePinned])
-
   // ---------- Progress queries (lazy-loaded only when progress panel opens) ----------
   const progressOpen = activeTool === 'progress'
   const roadmapQuery = useQuery({
@@ -493,11 +298,6 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
   }, [activeTool])
 
   const handleToggleTool = (tool: RailTool) => {
-    if (tool === 'notes' && quickNotePinned) {
-      setQuickNotePinned(false)
-      setActiveTool(null)
-      return
-    }
     setActiveTool(prev => (prev === tool ? null : tool))
   }
 
@@ -512,121 +312,8 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
   const roadmapTitle = roadmapQuery.data?.goal?.title || roadmapQuery.data?.direction?.title || title
   const asideTitle = chrome.asideLabel ?? tr('上下文面板')
 
-  const renderQuickNoteInner = (pinned: boolean) => (
-    <>
-      <header className={s.cardHead}>
-        <div className={s.cardHeadLeft}>
-          <h2 className={s.cardTitle}>随手笔记</h2>
-        </div>
-        <div className={s.cardHeadRight}>
-          <Tooltip label={pinned ? '取消固定' : '固定为侧栏'} side="bottom">
-            <button
-              type="button"
-              className={s.miniIconBtn}
-              aria-label={pinned ? '取消固定' : '固定为侧栏'}
-              aria-pressed={pinned}
-              data-active={pinned || undefined}
-              onClick={() => {
-                if (pinned) {
-                  setQuickNotePinned(false)
-                  setActiveTool('notes')
-                } else {
-                  setQuickNotePinned(true)
-                  setActiveTool(null)
-                }
-              }}
-            >
-              {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
-            </button>
-          </Tooltip>
-          <Tooltip label="关闭随手笔记" side="bottom">
-            <button
-              type="button"
-              className={s.miniIconBtn}
-              aria-label="关闭随手笔记"
-              onClick={() => {
-                if (pinned) setQuickNotePinned(false)
-                setActiveTool(null)
-              }}
-            >
-              <X aria-hidden />
-            </button>
-          </Tooltip>
-        </div>
-      </header>
-
-      <div className={s.noteBody}>
-        <input
-          type="text"
-          className={s.noteTitleInput}
-          value={noteDraft.title}
-          onChange={e => updateNoteDraft({ title: e.target.value })}
-          placeholder={tr('笔记标题（可选）')}
-          aria-label={tr('笔记标题（可选）')}
-        />
-        <div
-          className={`${s.noteEditorWrap} mx-md`}
-          aria-label={tr('随手笔记内容')}
-          onKeyDownCapture={handleNoteKeyDown}
-        >
-          <Suspense fallback={<Skeleton height={pinned ? 320 : 220} radius={8} />}>
-            <MarkdownLiveEditor
-              compact
-              value={noteDraft.content}
-              onChange={content => updateNoteDraft({ content })}
-              onUploadImage={uploadQuickNoteImage}
-              height={pinned ? '100%' : '230px'}
-              placeholder={tr('支持 Markdown，可直接粘贴或拖入图片…')}
-            />
-          </Suspense>
-        </div>
-      </div>
-
-      <footer className={s.noteFoot}>
-        <button
-          type="button"
-          className={s.editorialLink}
-          onClick={() => goAndClose('/notes')}
-        >
-          <span>{tr('打开笔记')}</span>
-          <ArrowUpRight aria-hidden />
-        </button>
-        <div className={s.noteFootActions}>
-          <Button
-            variant="ghost"
-            size="sm"
-            loading={savingNoteTarget === 'material'}
-            disabled={!hasNoteDraft || savingNote}
-            onClick={() => void handleSaveQuickNote('material')}
-          >
-            {tr('存为资料')}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            loading={savingNoteTarget === 'note'}
-            disabled={!hasNoteDraft || savingNote}
-            onClick={() => void handleSaveQuickNote('note')}
-          >
-            {tr('保存到笔记')}
-          </Button>
-        </div>
-      </footer>
-    </>
-  )
-
   return (
     <div className={s.railHost} data-nav-background>
-      {quickNotePinned && (
-        <section
-          className={s.dockedNote}
-          aria-label="随手笔记"
-          data-testid="rail-docked-note"
-        >
-          {renderQuickNoteInner(true)}
-        </section>
-      )}
-
       <aside ref={railRef} className={s.rail} aria-label="快捷工具栏">
         {hasContextTool && (
           <>
@@ -682,19 +369,33 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
             </button>
           </Tooltip>
 
-          <Tooltip label="随手笔记" side="left">
+          <Tooltip label="分栏笔记" side="left">
             <button
               type="button"
               className={s.railBtn}
-              aria-label="随手笔记"
-              aria-expanded={activeTool === 'notes' || quickNotePinned}
-              data-active={activeTool === 'notes' || quickNotePinned || undefined}
-              onClick={() => handleToggleTool('notes')}
+              aria-label="分栏笔记"
+              data-split-notes-toggle=""
+              aria-expanded={splitNotesOpen}
+              data-active={splitNotesOpen || undefined}
+              onClick={() => {
+                setActiveTool(null)
+                setSplitNotesOpen(!splitNotesOpen)
+              }}
+              onDragOver={e => {
+                if (!hasChatBlockDragData(e.dataTransfer)) return
+                e.preventDefault()
+                e.dataTransfer.dropEffect = 'copy'
+              }}
+              onDrop={e => {
+                const block = readChatBlockDragData(e.dataTransfer)
+                if (!block) return
+                e.preventDefault()
+                clearChatBlockDragState()
+                setActiveTool(null)
+                requestInsertBlockToNotes(block)
+              }}
             >
               <NotebookPen aria-hidden />
-              {hasNoteDraft && !quickNotePinned && activeTool !== 'notes' && (
-                <span className={s.railDraftDot} aria-hidden />
-              )}
             </button>
           </Tooltip>
 
@@ -747,14 +448,13 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
         </div>
       </aside>
 
-      {activeTool && !(activeTool === 'notes' && quickNotePinned) && (
+      {activeTool && (
         <div
           ref={popoverRef}
           className={s.popover}
           role="dialog"
           aria-label={toolDialogLabel(activeTool)}
           data-tool={activeTool}
-          data-shifted={quickNotePinned || undefined}
         >
           {activeTool === 'tasks' && (
             <>
@@ -893,8 +593,6 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
               )}
             </>
           )}
-
-          {activeTool === 'notes' && !quickNotePinned && renderQuickNoteInner(false)}
 
           {activeTool === 'progress' && (
             <>

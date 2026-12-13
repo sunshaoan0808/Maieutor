@@ -336,6 +336,10 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         className={`markdown-live-editor ${className || ''}`}
         data-compact={compact ? 'true' : undefined}
         data-no-toolbar={!showToolbar ? 'true' : undefined}
+        onMouseDownCapture={e => {
+          // A header drag must not start Toast UI's multi-cell selection as well.
+          if (e.button === 0 && (e.target as Element).closest('thead[draggable="true"]')) e.stopPropagation()
+        }}
         ref={mountRef}
       />
     )

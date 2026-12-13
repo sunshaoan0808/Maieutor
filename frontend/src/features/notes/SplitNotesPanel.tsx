@@ -5,17 +5,16 @@ import {
   ChevronDown,
   ExternalLink,
   FileText,
-  NotebookPen,
   Plus,
   Search,
   Sparkles,
   X,
 } from 'lucide-react'
-import { useNotesEditor } from '../notes/useNotesEditor'
+import { useNotesEditor } from './useNotesEditor'
+import type { useSplitNoteDraft } from './useSplitNoteDraft'
 import { uploadImage } from '../../services/imageApi'
-import { tr, trf } from '../../i18n'
+import { tr } from '../../i18n'
 import {
-  blockDisplayLabel,
   clearChatBlockDragState,
   hasChatBlockDragData,
   readChatBlockDragData,
@@ -25,110 +24,75 @@ import {
   Button,
   IconButton,
   Popover,
-  toast,
+  Skeleton,
 } from '../../ui'
 import {
   MarkdownLiveEditor,
   type MarkdownLiveEditorHandle,
   type MarkdownLiveEditorImageResult,
 } from '../../ui/MarkdownLiveEditor'
-import s from './coachNotesSplit.module.css'
+import s from './splitNotes.module.css'
 
-export interface CoachNotesSplitPanelProps {
+export interface SplitNotesPanelProps {
   side: 'left' | 'right'
   defaultNoteTitle?: string | null
-  pendingBlock?: { block: ChatDraggableBlock; nonce: number } | null
-  onPendingBlockConsumed?: () => void
+  draft: ReturnType<typeof useSplitNoteDraft>
+  selectedId: string | null
+  onSelect: (id: string | null) => void
+  pendingBlock?: ChatDraggableBlock
+  onPendingBlockConsumed: () => void
   onToggleSide: () => void
   onOpenFullNotes: (noteId?: string | number | null) => void
   onClose: () => void
-  onResizeStart: (clientX: number) => void
+  onResizeStart: (event: React.PointerEvent<HTMLDivElement>) => void
 }
 
-export function CoachNotesSplitPanel({
+export function SplitNotesPanel({
   side,
   defaultNoteTitle,
+  draft,
+  selectedId,
+  onSelect,
   pendingBlock,
   onPendingBlockConsumed,
   onToggleSide,
   onOpenFullNotes,
   onClose,
   onResizeStart,
-}: CoachNotesSplitPanelProps) {
-  const editor = useNotesEditor()
+}: SplitNotesPanelProps) {
+  const editor = useNotesEditor({ autoSelect: false })
+  const active = selectedId ? editor.active : null
+  const title = active ? editor.title : draft.title
+  const content = active ? editor.content : draft.content
   const mdEditorRef = useRef<MarkdownLiveEditorHandle | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerQuery, setPickerQuery] = useState('')
   const [dragOver, setDragOver] = useState(false)
-  const [dropNotice, setDropNotice] = useState<string | null>(null)
   const dragDepthRef = useRef(0)
-  const lastConsumedNonceRef = useRef<number>(0)
-  const autoOpenedRef = useRef(false)
-  const dropTimerRef = useRef<number | null>(null)
+  const consumed = useRef<ChatDraggableBlock | null>(null)
 
-  // Auto-open the most recent note once loaded if none is active yet
   useEffect(() => {
-    if (autoOpenedRef.current || !editor.loaded || editor.active) return
-    autoOpenedRef.current = true
-    if (editor.notes.length > 0) {
-      editor.open(editor.notes[0])
+    if (!editor.loaded || !selectedId || active?._localId === selectedId) return
+    const saved = editor.notes.find(note => note._localId === selectedId)
+    if (saved) editor.open(saved)
+    else onSelect(null)
+  }, [active, editor, selectedId, onSelect])
+
+  const insertBlock = (block: ChatDraggableBlock, coords?: { left: number; top: number }) => {
+    if (!active && !title.trim() && block.title) draft.update({ title: block.title })
+    if (!mdEditorRef.current?.insertMarkdownBlock(block.markdown, coords)) {
+      const next = content.trim() ? `${content.trimEnd()}\n\n${block.markdown}\n` : `${block.markdown}\n`
+      if (active) editor.setContent(next)
+      else draft.update({ content: next })
     }
-  }, [editor.loaded, editor.active, editor.notes, editor])
+  }
 
-  useEffect(() => () => {
-    if (dropTimerRef.current !== null) {
-      window.clearTimeout(dropTimerRef.current)
-      dropTimerRef.current = null
-    }
-  }, [])
-
-  const flashNotice = useCallback((label: string) => {
-    setDropNotice(label)
-    if (dropTimerRef.current !== null) window.clearTimeout(dropTimerRef.current)
-    dropTimerRef.current = window.setTimeout(() => {
-      dropTimerRef.current = null
-      setDropNotice(null)
-    }, 2400)
-  }, [])
-
-  const insertBlockIntoActiveOrNewNote = useCallback(
-    async (block: ChatDraggableBlock, coords?: { left: number; top: number }) => {
-      const label = blockDisplayLabel(block)
-      if (!editor.active) {
-        const title = (block.title || defaultNoteTitle || tr('学习笔记')).slice(0, 120)
-        const created = await editor.createNote({
-          title,
-          content: `${block.markdown}\n`,
-          note_type: 'general',
-          tags: [],
-        })
-        editor.openCreated(created)
-        flashNotice(trf('已新建笔记并植入「{0}」', [label]))
-        toast.success(trf('已将「{0}」移入新笔记，可直接微调', [label]))
-        return
-      }
-      const inserted = mdEditorRef.current?.insertMarkdownBlock(block.markdown, coords)
-      if (!inserted) {
-        const next = editor.content.trim()
-          ? `${editor.content.trimEnd()}\n\n${block.markdown}\n`
-          : `${block.markdown}\n`
-        editor.setContent(next)
-      }
-      flashNotice(trf('已植入「{0}」', [label]))
-      toast.success(trf('已将「{0}」移入笔记，可直接微调', [label]))
-    },
-    [defaultNoteTitle, editor, flashNotice],
-  )
-
-  // Consume one-click "移入笔记" payloads forwarded from CoachPage
   useEffect(() => {
-    if (!pendingBlock || !editor.loaded) return
-    if (pendingBlock.nonce === lastConsumedNonceRef.current) return
-    lastConsumedNonceRef.current = pendingBlock.nonce
-    void insertBlockIntoActiveOrNewNote(pendingBlock.block).finally(() => {
-      onPendingBlockConsumed?.()
-    })
-  }, [editor.loaded, insertBlockIntoActiveOrNewNote, onPendingBlockConsumed, pendingBlock])
+    if (!pendingBlock || pendingBlock === consumed.current || (selectedId && !active)) return
+    consumed.current = pendingBlock
+    insertBlock(pendingBlock)
+    onPendingBlockConsumed()
+  })
 
   const uploadForEditor = useCallback(async (file: File): Promise<MarkdownLiveEditorImageResult | null> => {
     const r = await uploadImage(file)
@@ -143,6 +107,7 @@ export function CoachNotesSplitPanel({
       tags: [],
     })
     editor.openCreated(created)
+    onSelect(created._localId)
     setPickerOpen(false)
     window.setTimeout(() => mdEditorRef.current?.focus(), 60)
   }
@@ -172,8 +137,9 @@ export function CoachNotesSplitPanel({
     const block = readChatBlockDragData(e.dataTransfer)
     if (!block) return
     e.preventDefault()
+    e.stopPropagation()
     clearChatBlockDragState()
-    void insertBlockIntoActiveOrNewNote(block, { left: e.clientX, top: e.clientY })
+    insertBlock(block, { left: e.clientX, top: e.clientY })
   }
 
   const filteredNotes = useMemo(() => {
@@ -202,7 +168,13 @@ export function CoachNotesSplitPanel({
       onDragEnter={handlePanelDragEnter}
       onDragOver={handlePanelDragOver}
       onDragLeave={handlePanelDragLeave}
-      onDrop={handlePanelDrop}
+      onDropCapture={handlePanelDrop}
+      onKeyDownCapture={e => {
+        if (!active && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault()
+          void draft.save()
+        }
+      }}
     >
       <div
         className={s.resizeHandle}
@@ -210,10 +182,7 @@ export function CoachNotesSplitPanel({
         role="separator"
         aria-orientation="vertical"
         aria-label={tr('拖动调整笔记栏宽度')}
-        onPointerDown={e => {
-          e.preventDefault()
-          onResizeStart(e.clientX)
-        }}
+        onPointerDown={onResizeStart}
       />
 
       <header className={s.header}>
@@ -226,7 +195,7 @@ export function CoachNotesSplitPanel({
               <button type="button" className={s.pickerBtn} title={tr('切换或搜索笔记')}>
                 <FileText size={14} aria-hidden />
                 <span className={s.pickerLabel}>
-                  {editor.active ? (editor.title || tr('无标题笔记')) : tr('选择笔记')}
+                  {active ? (editor.title || tr('无标题笔记')) : tr('本机草稿')}
                 </span>
                 <ChevronDown size={13} aria-hidden />
               </button>
@@ -244,33 +213,40 @@ export function CoachNotesSplitPanel({
                 />
               </div>
               <div className={s.pickerList}>
-                {filteredNotes.length === 0 ? (
+                {!pickerQuery.trim() && (
+                  <button type="button" className={s.pickerItem} data-active={!active || undefined}
+                    onClick={() => {
+                      editor.open(null)
+                      onSelect(null)
+                      setPickerOpen(false)
+                    }}>
+                    {tr('本机草稿')}
+                    {!active && <Check size={13} aria-hidden />}
+                  </button>
+                )}
+                {filteredNotes.length === 0 && pickerQuery.trim() ? (
                   <p className={s.pickerEmpty}>{tr('没有找到匹配的笔记')}</p>
                 ) : (
                   filteredNotes.map(n => {
-                    const active = editor.active?._localId === n._localId
+                    const selected = selectedId === n._localId
                     return (
                       <button
                         key={n._localId}
                         type="button"
                         className={s.pickerItem}
-                        data-active={active ? 'true' : undefined}
+                        data-active={selected ? 'true' : undefined}
                         onClick={() => {
                           editor.open(n)
+                          onSelect(n._localId)
                           setPickerOpen(false)
                         }}
                       >
                         <span className={s.pickerItemTitle}>{n.title || tr('无标题笔记')}</span>
-                        {active && <Check size={13} aria-hidden />}
+                        {selected && <Check size={13} aria-hidden />}
                       </button>
                     )
                   })
                 )}
-              </div>
-              <div className={s.pickerFooter}>
-                <Button size="sm" variant="ghost" icon={<Plus />} onClick={() => void handleCreateFreshNote()}>
-                  {tr('新建笔记')}
-                </Button>
               </div>
             </div>
           </Popover>
@@ -290,7 +266,7 @@ export function CoachNotesSplitPanel({
           <IconButton
             label={tr('在完整笔记页打开')}
             size="sm"
-            onClick={() => onOpenFullNotes(editor.active?._serverId ?? editor.active?._localId ?? null)}
+            onClick={() => onOpenFullNotes(active?._serverId ?? active?._localId ?? null)}
           >
             <ExternalLink />
           </IconButton>
@@ -303,18 +279,11 @@ export function CoachNotesSplitPanel({
       {dragOver && (
         <div className={s.dropBanner} role="status">
           <Sparkles size={14} aria-hidden />
-          <span>{tr('松手即可将图表、表格或卡片直接植入笔记')}</span>
+          <span>{tr('松开添加到笔记')}</span>
         </div>
       )}
 
-      {!dragOver && dropNotice && (
-        <div className={s.dropToast} role="status">
-          <Check size={13} aria-hidden />
-          <span>{dropNotice}</span>
-        </div>
-      )}
-
-      {editor.active ? (
+      {selectedId && !active ? <Skeleton height={100} /> : (
         <div className={s.editorBody}>
           <div className={s.metaRow}>
             <input
@@ -322,41 +291,37 @@ export function CoachNotesSplitPanel({
               className={s.titleInput}
               placeholder={tr('输入笔记标题…')}
               aria-label={tr('笔记标题')}
-              value={editor.title}
-              onChange={e => editor.setTitle(e.target.value)}
+              value={title}
+              onChange={e => active ? editor.setTitle(e.target.value) : draft.update({ title: e.target.value })}
             />
-            <span className={s.statusPill} data-status={editor.status}>
-              {statusText}
+            <span className={s.statusPill} data-status={active ? editor.status : undefined}>
+              {active ? statusText : ''}
             </span>
           </div>
 
           <div className={`${s.mdHost} mx-md`}>
             <MarkdownLiveEditor
-              key={editor.active._localId}
+              key={active?._localId ?? 'draft'}
               ref={mdEditorRef}
-              value={editor.content}
-              onChange={editor.setContent}
+              value={content}
+              onChange={value => active ? editor.setContent(value) : draft.update({ content: value })}
               onUploadImage={uploadForEditor}
-              onBlockDropped={block => {
-                const label = blockDisplayLabel(block)
-                flashNotice(trf('已植入「{0}」', [label]))
-                toast.success(trf('已将「{0}」移入笔记，可直接微调', [label]))
-              }}
-              placeholder={tr('直接写作，或从聊天中拖拽思维导图、流程图、表格、图片到此处…')}
+              placeholder={tr('直接写笔记，或从标题栏拖入图表和表格…')}
               height="100%"
             />
           </div>
-        </div>
-      ) : (
-        <div className={s.emptyState}>
-          <div className={s.emptyIcon} aria-hidden>
-            <NotebookPen size={22} strokeWidth={1.5} />
-          </div>
-          <h3>{tr('双栏协作笔记')}</h3>
-          <p>{tr('可直接拖拽聊天中的思维导图、流程图、表格、卡片或图片到这里，立即在笔记中继续微调。')}</p>
-          <Button size="sm" variant="primary" icon={<Plus />} onClick={() => void handleCreateFreshNote()}>
-            {tr('新建一篇笔记')}
-          </Button>
+          {!active && (
+            <footer className={s.draftActions}>
+              <Button size="sm" variant="ghost" disabled={!draft.hasNoteDraft || !!draft.savingNoteTarget}
+                loading={draft.savingNoteTarget === 'material'} onClick={() => void draft.save('material')}>
+                {tr('存为资料')}
+              </Button>
+              <Button size="sm" variant="primary" disabled={!draft.hasNoteDraft || !!draft.savingNoteTarget}
+                loading={draft.savingNoteTarget === 'note'} onClick={() => void draft.save()}>
+                {tr('保存到笔记')}
+              </Button>
+            </footer>
+          )}
         </div>
       )}
     </aside>

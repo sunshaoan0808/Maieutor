@@ -118,7 +118,7 @@ export function excerpt(content: string): string {
   return line?.replace(/^[-*]\s+/, '').replace(/\[( |x)\]\s*/i, '') || '空白笔记'
 }
 
-export function useNotesEditor() {
+export function useNotesEditor({ autoSelect = true } = {}) {
   const {
     notes,
     loaded,
@@ -515,8 +515,9 @@ export function useNotesEditor() {
       if (activeId) load(null)
       return
     }
-    if (!activeId || !visible.some(n => n._localId === activeId)) load(visible[0])
-  }, [visible, activeId, folder, query, load])
+    if (activeId && !visible.some(n => n._localId === activeId)) load(autoSelect ? visible[0] : null)
+    else if (!activeId && autoSelect) load(visible[0])
+  }, [visible, activeId, folder, query, load, autoSelect])
 
   // Sync external / remote updates (e.g. left-tree rename or cloud sync) when editor is clean,
   // while ignoring our own save echoes so typing whitespace or clearing title never jumps.

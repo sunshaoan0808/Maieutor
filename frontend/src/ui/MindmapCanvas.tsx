@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { extractMaterialIdFromImageUrl } from './FigureExplainBlock'
 import { ImageLightbox } from './ImageLightbox'
+import { useDiagramWheel, zoomAround } from './diagramZoom'
 import {
   addChildMindmapNode,
   addSiblingMindmapNode,
@@ -40,7 +41,6 @@ import s from './mindmapCanvas.module.css'
 export type MindmapLayoutMode = 'balanced' | 'right'
 
 export interface MindmapCanvasHandle {
-  zoomBy: (factor: number) => void
   fitView: () => void
 }
 
@@ -1396,32 +1396,14 @@ export const MindmapCanvas = forwardRef<
   }, [applyTransform, layout.height, layout.width])
 
   const zoomAt = useCallback(
-    (nextScale: number, cx: number, cy: number) => {
+    (factor: number, cx: number, cy: number) => {
       const cur = transformRef.current
-      const clamped = clampScale(nextScale)
-      const ratio = clamped / cur.scale
-      applyTransform({
-        x: cx - (cx - cur.x) * ratio,
-        y: cy - (cy - cur.y) * ratio,
-        scale: clamped,
-      })
+      applyTransform(zoomAround(cur, clampScale(cur.scale * factor), cx, cy))
     },
     [applyTransform],
   )
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      zoomBy: (factor: number) => {
-        const el = viewportRef.current
-        const cx = (el?.clientWidth || 720) / 2
-        const cy = (el?.clientHeight || 440) / 2
-        zoomAt(transformRef.current.scale * factor, cx, cy)
-      },
-      fitView,
-    }),
-    [fitView, zoomAt],
-  )
+  useImperativeHandle(ref, () => ({ fitView }), [fitView])
 
   useLayoutEffect(() => {
     const modeKey = `${mode}:${expanded}`
@@ -1451,18 +1433,7 @@ export const MindmapCanvas = forwardRef<
     return () => obs.disconnect()
   }, [fitView])
 
-  useEffect(() => {
-    const el = viewportRef.current
-    if (!el) return
-    const onWheel = (event: globalThis.WheelEvent) => {
-      event.preventDefault()
-      const rect = el.getBoundingClientRect()
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
-      zoomAt(transformRef.current.scale * factor, event.clientX - rect.left, event.clientY - rect.top)
-    }
-    el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
-  }, [zoomAt])
+  useDiagramWheel(viewportRef, zoomAt)
 
   const onMouseDown = (e: MouseEvent<HTMLDivElement>) => {
     if (e.button === 1) e.preventDefault()

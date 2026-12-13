@@ -1,6 +1,5 @@
-import { appendToQuickNote } from '../app/shell/RightUtilityRail'
-import { tr, trf } from '../i18n'
-import { toast } from '../ui/toast'
+import { useRef, type HTMLAttributes } from 'react'
+import { tr } from '../i18n'
 
 export const CHAT_BLOCK_DRAG_MIME = 'application/x-maieutor-block'
 export const COACH_NOTE_INSERT_EVENT = 'mx:coach-note-insert'
@@ -15,6 +14,7 @@ export type ChatDraggableBlockKind =
   | 'image'
   | 'question-set'
   | 'code'
+  | 'message'
 
 export interface ChatDraggableBlock {
   kind: ChatDraggableBlockKind
@@ -33,6 +33,7 @@ export const CHAT_BLOCK_LABELS: Record<ChatDraggableBlockKind, string> = {
   image: '图片',
   'question-set': '自测题卡',
   code: '代码块',
+  message: '对话',
 }
 
 export function blockDisplayLabel(block: Pick<ChatDraggableBlock, 'kind' | 'label'>): string {
@@ -64,6 +65,30 @@ export function clearChatBlockDragState(): void {
   }
 }
 
+const INTERACTIVE = 'button, a, input, textarea, select, [role="button"], [contenteditable="true"]'
+
+export function useBlockHeaderDrag(block: ChatDraggableBlock | null): HTMLAttributes<HTMLElement> {
+  const fromControl = useRef(false)
+  if (!block) return {}
+  return {
+    draggable: true,
+    title: tr('拖到分栏笔记'),
+    // Browsers retarget dragstart to the draggable ancestor, even for a press on a button.
+    onPointerDownCapture: e => {
+      const control = (e.target as Element).closest(INTERACTIVE)
+      fromControl.current = !!control && e.currentTarget.contains(control)
+    },
+    onDragStart: e => {
+      if (fromControl.current || e.target !== e.currentTarget) {
+        e.preventDefault()
+        return
+      }
+      writeChatBlockDragData(e.dataTransfer, block)
+    },
+    onDragEnd: clearChatBlockDragState,
+  }
+}
+
 export function hasChatBlockDragData(dt: DataTransfer | null | undefined): boolean {
   if (!dt || !dt.types) return false
   return Array.from(dt.types).includes(CHAT_BLOCK_DRAG_MIME)
@@ -88,10 +113,7 @@ export function readChatBlockDragData(dt: DataTransfer | null | undefined): Chat
   }
 }
 
-/**
- * Insert a rich block into the active Coach two-column notes panel (auto-opening it if closed).
- * When called outside CoachPage, falls back cleanly to the global Quick Note drawer.
- */
+/** The shell owns one insert target across all pages. */
 export function requestInsertBlockToNotes(block: ChatDraggableBlock): boolean {
   const markdown = block.markdown.trim()
   if (!markdown || typeof window === 'undefined') return false
@@ -104,13 +126,7 @@ export function requestInsertBlockToNotes(block: ChatDraggableBlock): boolean {
     detail: payload,
     cancelable: true,
   })
-  const notHandled = window.dispatchEvent(event)
-  if (notHandled) {
-    appendToQuickNote(payload.markdown, payload.title)
-    toast.success(trf('已将「{0}」加入随手笔记', [payload.label || '']))
-    return false
-  }
-  return true
+  return !window.dispatchEvent(event)
 }
 
 export interface QuestionSetLike {

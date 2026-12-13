@@ -232,17 +232,19 @@ it('supports online editing of a mindmap in RichVisualBlock and saves back via o
   )!
   await act(async () => { editBtn.click() })
 
-  const codeTab = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
-    b.textContent?.includes('源码编辑'),
-  )!
-  await act(async () => { codeTab.click() })
-
-  const area = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="思维导图源码编辑"]')!
+  expect(host.textContent).not.toContain('源码')
+  await act(async () => {
+    host.querySelector('[data-node-id="n1"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+  })
+  const area = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="编辑节点文字"]')!
   expect(area).not.toBeNull()
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
   await act(async () => {
-    setter?.call(area, 'mindmap\n  root((反向传播))\n    链式法则新节点')
+    setter?.call(area, '链式法则新节点')
     area.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   })
 
   const saveBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>

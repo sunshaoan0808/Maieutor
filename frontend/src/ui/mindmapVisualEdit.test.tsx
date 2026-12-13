@@ -273,7 +273,12 @@ describe('Graphical mindmap editing inside RichVisualBlock & MindmapBlockCard', 
     const toolbar = host.querySelector('[class*="toolbar"]')
     expect(toolbar).not.toBeNull()
     const buttons = [...toolbar!.querySelectorAll('button')]
-    expect(buttons.length).toBeGreaterThanOrEqual(8)
+    expect(toolbar!.getAttribute('draggable')).toBe('true')
+    expect(toolbar!.textContent).not.toMatch(/移入笔记|存为笔记|源码/)
+    expect(toolbar!.querySelector('[aria-label="缩小"], [aria-label="放大"]')).toBeNull()
+    const layout = buttons.find(btn => btn.textContent === '靠右展开')!
+    await act(async () => { layout.click() })
+    expect(layout.getAttribute('aria-pressed')).toBe('true')
     for (const btn of buttons) {
       expect(btn.className.trim().length).toBeGreaterThan(0)
       expect(btn.className).not.toContain('undefined')

@@ -5,7 +5,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { BookOpen } from 'lucide-react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { RightUtilityRail, appendToQuickNote } from './RightUtilityRail'
+import { RightUtilityRail } from './RightUtilityRail'
+import { SplitNotesWorkspace } from './SplitNotesWorkspace'
+import { requestInsertBlockToNotes } from '../../lib/chatBlockDrag'
 import { useChrome, useShell } from './shellStore'
 import { useAuthStore } from '../../stores/authStore'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
@@ -37,7 +39,7 @@ vi.mock('../../ui/MarkdownLiveEditor', () => ({
     placeholder?: string
   }) => (
     <textarea
-      aria-label="随手笔记内容"
+      aria-label="分栏笔记内容"
       placeholder={placeholder}
       value={value}
       onChange={e => onChange(e.target.value)}
@@ -111,6 +113,7 @@ async function mount(ready = true, initialEntry = '/') {
       <MemoryRouter initialEntries={[initialEntry]}>
         <QueryClientProvider client={client}>
           <TooltipProvider>
+            <SplitNotesWorkspace><div /></SplitNotesWorkspace>
             <RightUtilityRail ready={ready} />
           </TooltipProvider>
         </QueryClientProvider>
@@ -175,7 +178,7 @@ beforeEach(() => {
   })
   useShell.setState({
     asideOpen: false,
-    quickNotePinned: false,
+    splitNotesOpen: false,
     rightRailCount: 0,
   })
   useChrome.setState({}, true)
@@ -209,7 +212,7 @@ it('renders the 4 global tools and top contextual action for chrome.railAction o
   await mount()
 
   expect(railButton('今日任务')).not.toBeNull()
-  expect(railButton('随手笔记')).not.toBeNull()
+  expect(railButton('分栏笔记')).not.toBeNull()
   expect(railButton('学习进度')).not.toBeNull()
   expect(railButton('番茄钟')).not.toBeNull()
   expect(railButton('对照原文')).toBeNull()
@@ -293,16 +296,19 @@ it('opens Today Tasks popover, toggles a task, adds a new plan task, expands com
   expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
 })
 
-it('opens Quick Note, pins into a docked panel with right-rail obstruction, persists draft, and saves to Notes by default (with secondary save to Materials)', async () => {
+it('toggles a single split panel, preserves local drafts, and saves notes or materials', async () => {
+  localStorage.setItem('mx_rail_quick_note', JSON.stringify({ title: '旧草稿', content: '未保存内容' }))
   await mount()
 
-  await act(async () => { railButton('随手笔记')!.click() })
+  await act(async () => { railButton('分栏笔记')!.click() })
   await settle()
-  const popover = host.querySelector('[role="dialog"][aria-label="随手笔记"]')!
-  expect(popover).not.toBeNull()
+  const panel = host.querySelector('[aria-label="分栏笔记工作区"]')!
+  expect(panel).not.toBeNull()
 
-  const titleInput = popover.querySelector<HTMLInputElement>('input[aria-label="笔记标题（可选）"]')!
-  const bodyArea = popover.querySelector<HTMLTextAreaElement>('textarea[aria-label="随手笔记内容"]')!
+  const titleInput = panel.querySelector<HTMLInputElement>('input[aria-label="笔记标题"]')!
+  const bodyArea = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="分栏笔记内容"]')!
+  expect(titleInput.value).toBe('旧草稿')
+  expect(bodyArea.value).toBe('未保存内容')
   await act(async () => {
     setFieldValue(titleInput, '注意力机制速记')
     setFieldValue(bodyArea, 'Scaled dot-product attention 除以 sqrt(d_k)。')
@@ -314,13 +320,14 @@ it('opens Quick Note, pins into a docked panel with right-rail obstruction, pers
     content: 'Scaled dot-product attention 除以 sqrt(d_k)。',
   })
 
-  // Pin to docked persistent side panel
-  await act(async () => { railButton('固定为侧栏')!.click() })
+  await act(async () => { railButton('分栏笔记')!.click() })
+  expect(host.querySelector('[aria-label="分栏笔记工作区"]')).toBeNull()
+  await act(async () => { railButton('分栏笔记')!.click() })
   await settle()
-  expect(useShell.getState().quickNotePinned).toBe(true)
+  expect(railButton('分栏笔记')!.getAttribute('aria-expanded')).toBe('true')
   expect(useShell.getState().rightRailCount).toBe(1)
-  expect(host.querySelector('[data-testid="rail-docked-note"]')).not.toBeNull()
-  expect(host.querySelector('[role="dialog"][aria-label="随手笔记"]')).toBeNull()
+  expect(host.querySelectorAll('[aria-label="分栏笔记工作区"]')).toHaveLength(1)
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Scaled dot-product attention 除以 sqrt(d_k)。')
 
   // Save draft to Notes by default
   const saveNoteBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
@@ -334,13 +341,13 @@ it('opens Quick Note, pins into a docked panel with right-rail obstruction, pers
     content: 'Scaled dot-product attention 除以 sqrt(d_k)。',
     note_type: 'general',
     material_id: null,
-    tags: ['随手笔记'],
+    tags: ['分栏笔记'],
   })
   expect(localStorage.getItem('mx_rail_quick_note')).toBeNull()
 
   // Secondary action still supports saving directly to Materials
-  const dockedTitle = host.querySelector<HTMLInputElement>('[data-testid="rail-docked-note"] input[aria-label="笔记标题（可选）"]')!
-  const dockedBody = host.querySelector<HTMLTextAreaElement>('[data-testid="rail-docked-note"] textarea[aria-label="随手笔记内容"]')!
+  const dockedTitle = host.querySelector<HTMLInputElement>('input[aria-label="笔记标题"]')!
+  const dockedBody = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="分栏笔记内容"]')!
   await act(async () => {
     setFieldValue(dockedTitle, '课堂资料摘录')
     setFieldValue(dockedBody, '![diagram](/api/images/demo.png)')
@@ -356,9 +363,8 @@ it('opens Quick Note, pins into a docked panel with right-rail obstruction, pers
     file_type: 'md',
   })
 
-  // Unpinning releases obstruction
-  await act(async () => { railButton('取消固定')!.click() })
-  expect(useShell.getState().quickNotePinned).toBe(false)
+  await act(async () => { railButton('收起分栏笔记')!.click() })
+  expect(useShell.getState().splitNotesOpen).toBe(false)
   expect(useShell.getState().rightRailCount).toBe(0)
 })
 
@@ -410,17 +416,16 @@ it('opens Pomodoro mini-timer popover with countdown, presets, Start/Pause/Resum
   expect(resumeBtn).not.toBeNull()
 })
 
-it('uploads pasted images, appends snippets via appendToQuickNote, and links active material_id on save', async () => {
+it('opens split notes for a snippet, uploads pasted images and links active material_id on save', async () => {
   await mount(true, '/materials?id=42')
 
-  // Dispatching appendToQuickNote opens the Quick Note popover and inserts the snippet
   await act(async () => {
-    appendToQuickNote('```mindmap\nroot((梯度下降))\n```', '梯度下降导图')
+    requestInsertBlockToNotes({ kind: 'mindmap', markdown: '```mindmap\nroot((梯度下降))\n```', title: '梯度下降导图' })
   })
   await settle()
-  const popover = host.querySelector('[role="dialog"][aria-label="随手笔记"]')!
+  const popover = host.querySelector('[aria-label="分栏笔记工作区"]')!
   expect(popover).not.toBeNull()
-  const bodyArea = popover.querySelector<HTMLTextAreaElement>('textarea[aria-label="随手笔记内容"]')!
+  const bodyArea = popover.querySelector<HTMLTextAreaElement>('textarea[aria-label="分栏笔记内容"]')!
   expect(bodyArea.value).toContain('```mindmap')
 
   // Simulate pasting an image file into the Markdown editor
@@ -443,7 +448,7 @@ it('uploads pasted images, appends snippets via appendToQuickNote, and links act
   expect(mocks.createNote).toHaveBeenCalledWith(expect.objectContaining({
     title: '梯度下降导图',
     material_id: 42,
-    tags: ['随手笔记'],
+    tags: ['分栏笔记'],
   }))
 })
 

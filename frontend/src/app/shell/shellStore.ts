@@ -41,8 +41,8 @@ interface ShellState {
   showAllNav: boolean
   /** Count of active right-edge rails/sidebars occupying the viewport's right edge. */
   rightRailCount: number
-  /** True when the quick-note utility panel is pinned as a persistent docked right drawer. */
-  quickNotePinned: boolean
+  /** Shared by the desktop rail and the narrow-screen top bar. */
+  splitNotesOpen: boolean
   toggleSidebar: () => void
   setSidebarCollapsed: (v: boolean) => void
   setMobileNav: (v: boolean) => void
@@ -60,7 +60,7 @@ interface ShellState {
   setCoachChatOpen: (v: boolean) => void
   setShowAllNav: (v: boolean) => void
   toggleShowAllNav: () => void
-  setQuickNotePinned: (v: boolean) => void
+  setSplitNotesOpen: (v: boolean) => void
   registerRightRail: () => () => void
 }
 
@@ -104,7 +104,7 @@ export const useShell = create<ShellState>(set => ({
   coachChatPinned: hasStoredKey(COACH_CHAT_OPEN_KEY),
   showAllNav: readBool(SHOW_ALL_NAV_KEY, false),
   rightRailCount: 0,
-  quickNotePinned: false,
+  splitNotesOpen: false,
   toggleSidebar: () =>
     set(s => {
       writeBool(SIDEBAR_KEY, !s.sidebarCollapsed)
@@ -153,7 +153,7 @@ export const useShell = create<ShellState>(set => ({
       writeBool(SHOW_ALL_NAV_KEY, !s.showAllNav)
       return { showAllNav: !s.showAllNav }
     }),
-  setQuickNotePinned: v => set({ quickNotePinned: v }),
+  setSplitNotesOpen: v => set({ splitNotesOpen: v }),
   registerRightRail: () => {
     set(s => ({ rightRailCount: s.rightRailCount + 1 }))
     let released = false
@@ -215,7 +215,7 @@ export function resetShellSession(): void {
     settingsFocus: null,
     onboardingOpen: false,
     conflictsOpen: false,
-    quickNotePinned: false,
+    splitNotesOpen: false,
   })
   useChrome.setState({}, true)
 }

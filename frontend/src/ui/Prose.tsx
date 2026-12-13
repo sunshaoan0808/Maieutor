@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Children, cloneElement, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useInRouterContext } from 'react-router-dom'
 import {
@@ -26,6 +26,7 @@ import { tr } from '../i18n'
 import {
   clearChatBlockDragState,
   requestInsertBlockToNotes,
+  useBlockHeaderDrag,
   writeChatBlockDragData,
   type ChatDraggableBlock,
 } from '../lib/chatBlockDrag'
@@ -744,14 +745,16 @@ function ProseTableSlot({
 }) {
   const { source, streaming } = useContext(ProseContext)
   const rawMarkdown = useMemo(() => sliceMarkdownFromNode(source, node), [source, node])
-  const tableBlock = useMemo<ChatDraggableBlock | null>(
-    () => (rawMarkdown ? { kind: 'table', markdown: rawMarkdown } : null),
-    [rawMarkdown],
-  )
+  const drag = useBlockHeaderDrag(!streaming && rawMarkdown ? { kind: 'table', markdown: rawMarkdown } : null)
   return (
     <div className={s.tableWrap}>
-      {!streaming && tableBlock && <BlockNoteActions block={tableBlock} />}
-      <table {...rest}>{children}</table>
+      <table {...rest}>
+        {Children.map(children, child =>
+          isValidElement<HTMLAttributes<HTMLElement>>(child) && child.type === 'thead'
+            ? cloneElement(child, drag)
+            : child,
+        )}
+      </table>
     </div>
   )
 }

@@ -1,20 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Check,
-  Code2,
   Copy,
   Download,
-  Eye,
-  GripVertical,
   Loader2,
   Maximize2,
   Minimize2,
-  NotebookPen,
   Pencil,
   RotateCcw,
   Save,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react'
 import {
   MindmapCanvas,
@@ -30,11 +24,9 @@ import {
   normalizeMindmapTree,
   serializeMindmapToMermaid,
 } from '../../ui/mindmapTree'
-import { navigateApp } from '../../app/appNavigation'
+import { MindmapLayoutSwitch } from '../../ui/DiagramControls'
 import { toast } from '../../ui/toast'
-import { clearChatBlockDragState, requestInsertBlockToNotes, writeChatBlockDragData } from '../../lib/chatBlockDrag'
-import { createNote } from '../../services/noteApi'
-import { adoptServerNote } from '../../sync/adoptServerNote'
+import { useBlockHeaderDrag } from '../../lib/chatBlockDrag'
 import { updateMindmapUiBlock } from '../../services/chatApi'
 import { tr } from '../../i18n'
 import s from '../../ui/richVisual.module.css'
@@ -107,7 +99,6 @@ export function MindmapBlockCard({
   onOpenMaterial?: (materialId: number) => void
   onSaveMindmap?: (nextSource: string) => Promise<void>
 }) {
-  const [mode, setMode] = useState<'preview' | 'code'>('preview')
   const [layoutMode, setLayoutMode] = useState<MindmapLayoutMode>('balanced')
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   const [expanded, setExpanded] = useState(false)
@@ -124,8 +115,6 @@ export function MindmapBlockCard({
   const [copied, setCopied] = useState(false)
   const [savingChapter, setSavingChapter] = useState(false)
   const [savedChapter, setSavedChapter] = useState(false)
-  const [savingNote, setSavingNote] = useState(false)
-  const [savedNote, setSavedNote] = useState(false)
   const [dark, setDark] = useState(isDarkMode)
   const canvasRef = useRef<MindmapCanvasHandle | null>(null)
   const copyTimer = useRef<number | null>(null)
@@ -140,7 +129,6 @@ export function MindmapBlockCard({
     setPast([])
     setFuture([])
     setSavedChapter(false)
-    setSavedNote(false)
   }, [block.block_id, block.mermaid_source, block.relations, block.root])
 
   useEffect(() => {
@@ -172,7 +160,6 @@ export function MindmapBlockCard({
     setFuture([])
     setCurrent({ root: normalized, relations: nextRelations, mermaidSource: nextSource })
     setSavedChapter(false)
-    setSavedNote(false)
   }
 
   const handleUndo = () => {
@@ -266,41 +253,15 @@ export function MindmapBlockCard({
     }
   }
 
-  const saveToNote = async () => {
-    if (savingNote) return
-    setSavingNote(true)
-    try {
-      const title = current.root.label || block.title
-      const created = await createNote({
-        title: `思维导图：${title}`.slice(0, 80),
-        content: `\`\`\`mermaid\n${current.mermaidSource.trim()}\n\`\`\`\n`,
-        note_type: 'summary',
-        tags: ['思维导图'],
-      })
-      if (created) {
-        await adoptServerNote(created)
-        setSavedNote(true)
-        toast.success(tr('已保存到笔记'), {
-          description: created.title,
-          actions: [
-            {
-              label: tr('打开笔记'),
-              onClick: () => navigateApp(`/notes?noteId=${created.id}`),
-              variant: 'secondary',
-            },
-          ],
-        })
-      } else {
-        toast.error('保存到笔记失败，请稍后重试')
-      }
-    } finally {
-      setSavingNote(false)
-    }
-  }
+  const drag = useBlockHeaderDrag({
+    kind: 'mindmap',
+    markdown: `\`\`\`mermaid\n${current.mermaidSource.trim()}\n\`\`\``,
+    title: current.root.label || block.title,
+  })
 
   return (
     <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-no-recall-hotkeys="" data-mindmap-block="true">
-      <div className={s.toolbar}>
+      <div className={s.toolbar} {...drag}>
         <div className={s.badgeGroup}>
           <span className={s.badge}>{tr('思维导图')}</span>
           <span className={s.lang}>{current.root.label || block.title}</span>
@@ -309,80 +270,41 @@ export function MindmapBlockCard({
           )}
         </div>
         <div className={s.actions}>
-          {mode === 'preview' && (
-            <>
-              <button
-                type="button"
-                className={s.toolBtn}
-                data-active={editing || undefined}
-                onClick={() => setEditing(v => !v)}
-                title={editing ? '退出图形编辑' : '在画布上直接增、删、改节点'}
-              >
-                <Pencil size={12} />
-                <span>{editing ? '退出编辑' : '编辑导图'}</span>
-              </button>
-              {isDirty && (
-                <button
-                  type="button"
-                  className={s.mindmapSaveBtn}
-                  onClick={() => void saveBlockChanges()}
-                  disabled={savingBlock}
-                  title="保存本次图形化修改"
-                >
-                  {savingBlock ? <Loader2 size={12} className={s.spinner} /> : <Save size={12} />}
-                  <span>保存修改</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className={s.toolBtn}
-                onClick={() => setLayoutMode(m => (m === 'balanced' ? 'right' : 'balanced'))}
-                title={layoutMode === 'balanced' ? '切换为单侧向右展开' : '切换为左右均衡布局'}
-              >
-                <span>{layoutMode === 'balanced' ? '左右分布' : '向右展开'}</span>
-              </button>
-              <button
-                type="button"
-                className={s.toolBtn}
-                onClick={toggleAllBranches}
-                title={hasCollapsed ? '展开全部分支' : '折叠一级分支'}
-              >
-                <span>{hasCollapsed ? '全部展开' : '一键折叠'}</span>
-              </button>
-              <span className={s.actionSep} aria-hidden />
-              <button type="button" className={s.iconBtn} onClick={() => canvasRef.current?.zoomBy(0.85)} aria-label="缩小">
-                <ZoomOut size={13} />
-              </button>
-              <button type="button" className={s.iconBtn} onClick={() => canvasRef.current?.zoomBy(1.18)} aria-label="放大">
-                <ZoomIn size={13} />
-              </button>
-              <button type="button" className={s.iconBtn} onClick={() => canvasRef.current?.fitView()} aria-label="重置视图" title="重置视图">
-                <RotateCcw size={12} />
-              </button>
-            </>
+          <button
+            type="button"
+            className={s.toolBtn}
+            data-active={editing || undefined}
+            onClick={() => setEditing(v => !v)}
+            title={editing ? '退出图形编辑' : '在画布上直接增、删、改节点'}
+          >
+            <Pencil size={12} />
+            <span>{editing ? '退出编辑' : '编辑导图'}</span>
+          </button>
+          {isDirty && (
+            <button
+              type="button"
+              className={s.mindmapSaveBtn}
+              onClick={() => void saveBlockChanges()}
+              disabled={savingBlock}
+              title="保存本次图形化修改"
+            >
+              {savingBlock ? <Loader2 size={12} className={s.spinner} /> : <Save size={12} />}
+              <span>保存修改</span>
+            </button>
           )}
-          <div className={s.tabs} role="tablist" aria-label="思维导图视图">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'preview'}
-              className={mode === 'preview' ? `${s.tab} ${s.tabActive}` : s.tab}
-              onClick={() => setMode('preview')}
-            >
-              <Eye size={12} />
-              <span>图形</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'code'}
-              className={mode === 'code' ? `${s.tab} ${s.tabActive}` : s.tab}
-              onClick={() => setMode('code')}
-            >
-              <Code2 size={12} />
-              <span>源码</span>
-            </button>
-          </div>
+          <MindmapLayoutSwitch mode={layoutMode} onChange={setLayoutMode} />
+          <button
+            type="button"
+            className={s.toolBtn}
+            onClick={toggleAllBranches}
+            title={hasCollapsed ? '展开全部分支' : '折叠一级分支'}
+          >
+            <span>{hasCollapsed ? '全部展开' : '一键折叠'}</span>
+          </button>
+          <span className={s.actionSep} aria-hidden />
+          <button type="button" className={s.iconBtn} onClick={() => canvasRef.current?.fitView()} aria-label="重置视图" title="重置视图">
+            <RotateCcw size={12} />
+          </button>
           {onSaveMindmap && (
             <button
               type="button"
@@ -395,47 +317,6 @@ export function MindmapBlockCard({
               <span>{savedChapter ? '已存本章' : '设为本章导图'}</span>
             </button>
           )}
-          <span
-            className={s.dragHandle}
-            draggable
-            title={tr('拖拽到笔记')}
-            aria-label={tr('拖拽导图到笔记')}
-            onDragStart={e =>
-              writeChatBlockDragData(e.dataTransfer, {
-                kind: 'mindmap',
-                markdown: `\`\`\`mermaid\n${current.mermaidSource.trim()}\n\`\`\``,
-                title: block.title || current.root.label,
-              })
-            }
-            onDragEnd={clearChatBlockDragState}
-          >
-            <GripVertical size={13} aria-hidden />
-          </span>
-          <button
-            type="button"
-            className={s.toolBtn}
-            onClick={() =>
-              requestInsertBlockToNotes({
-                kind: 'mindmap',
-                markdown: `\`\`\`mermaid\n${current.mermaidSource.trim()}\n\`\`\``,
-                title: block.title || current.root.label,
-              })
-            }
-            title={tr('移入分栏笔记并可继续微调')}
-          >
-            <NotebookPen size={13} aria-hidden />
-            <span>{tr('移入笔记')}</span>
-          </button>
-          <button
-            type="button"
-            className={s.toolBtn}
-            onClick={saveToNote}
-            disabled={savingNote}
-            title="保存到我的笔记"
-          >
-            {savingNote ? <Loader2 size={13} className={s.spinner} /> : savedNote ? <Check size={13} /> : <NotebookPen size={13} />}
-            <span>{savedNote ? '已存笔记' : '存为笔记'}</span>
-          </button>
           <span className={s.actionSep} aria-hidden />
           <button type="button" className={s.iconBtn} onClick={downloadSvg} title="下载 SVG" aria-label="下载 SVG">
             <Download size={13} />
@@ -455,31 +336,25 @@ export function MindmapBlockCard({
         </div>
       </div>
 
-      {mode === 'preview' ? (
-        <MindmapCanvas
-          ref={canvasRef}
-          root={current.root}
-          relations={current.relations}
-          dark={dark}
-          mode={layoutMode}
-          expanded={expanded}
-          collapsedIds={collapsedIds}
-          onToggleCollapse={toggleCollapse}
-          resolveImageSrc={resolveImageSrc}
-          onOpenMaterial={onOpenMaterial}
-          editable={editing}
-          onRequestEdit={() => setEditing(true)}
-          onChangeGraph={handleGraphChange}
-          canUndo={past.length > 0}
-          canRedo={future.length > 0}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-        />
-      ) : (
-        <pre className={s.codePre}>
-          <code>{current.mermaidSource}</code>
-        </pre>
-      )}
+      <MindmapCanvas
+        ref={canvasRef}
+        root={current.root}
+        relations={current.relations}
+        dark={dark}
+        mode={layoutMode}
+        expanded={expanded}
+        collapsedIds={collapsedIds}
+        onToggleCollapse={toggleCollapse}
+        resolveImageSrc={resolveImageSrc}
+        onOpenMaterial={onOpenMaterial}
+        editable={editing}
+        onRequestEdit={() => setEditing(true)}
+        onChangeGraph={handleGraphChange}
+        canUndo={past.length > 0}
+        canRedo={future.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+      />
     </div>
   )
 }

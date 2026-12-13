@@ -14,12 +14,6 @@
 .root[data-reader='open'] {
   grid-template-columns: minmax(0, 1fr) var(--mx-reader-width, 46%);
 }
-.root[data-notes-split='right'] {
-  grid-template-columns: minmax(0, 1fr) var(--mx-notes-width, 44%);
-}
-.root[data-notes-split='left'] {
-  grid-template-columns: var(--mx-notes-width, 44%) minmax(0, 1fr);
-}
 .root[data-resizing='true'] {
   user-select: none;
   -webkit-user-select: none;
@@ -28,15 +22,11 @@
 .root[data-resizing='true'] > * {
   pointer-events: none;
 }
-.readerPane,
-.notesPane {
+.readerPane {
   min-height: 0;
   min-width: 0;
   height: 100%;
   contain: layout style;
-}
-.root[data-notes-split='left'] .notesPane {
-  order: -1;
 }
 
 .questionSetHead {
@@ -82,47 +72,6 @@
 .questionNoteBtn:hover {
   background: var(--mx-hover);
   color: var(--mx-text);
-}
-
-.readerToggleBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-r-full);
-  background: var(--mx-btn-paper-bg);
-  box-shadow: var(--mx-btn-paper-shadow);
-  color: var(--mx-text-2);
-  font-size: var(--mx-type-caption);
-  font-weight: 520;
-  cursor: pointer;
-  transition:
-    background var(--mx-t-fast) var(--mx-ease),
-    box-shadow var(--mx-t-fast) var(--mx-ease),
-    color var(--mx-t-fast) var(--mx-ease),
-    transform var(--mx-t-instant) var(--mx-ease-tactile);
-}
-.readerToggleBtn:hover {
-  background: var(--mx-btn-paper-bg-hover);
-  box-shadow: var(--mx-btn-paper-shadow-hover);
-  color: var(--mx-text);
-}
-.readerToggleBtn:active {
-  transform: scale(0.97);
-}
-.readerToggleBtn:focus-visible {
-  outline: 2px solid var(--mx-focus-color);
-  outline-offset: 2px;
-}
-.readerToggleBtn[data-active='true'] {
-  background: color-mix(in srgb, var(--mx-ink) 10%, var(--mx-surface));
-  box-shadow:
-    inset 0 1px 0 var(--mx-bezel-top),
-    0 0 0 0.5px var(--mx-ink-line),
-    var(--mx-shadow-xs);
-  color: var(--mx-ink-text);
 }
 
 /* ---------------- Conversation list ---------------- */
@@ -2197,7 +2146,6 @@ button.srcChip:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .readerToggleBtn,
   .coachTools,
   .copyIcon,
   .checkIcon,

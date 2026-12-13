@@ -705,6 +705,19 @@
   border-bottom: 1px solid var(--mx-hairline);
 }
 
+.mx-md .toastui-editor-contents thead[draggable='true'] {
+  cursor: grab;
+  -webkit-user-drag: element;
+  user-select: none;
+}
+.mx-md .toastui-editor-contents thead[draggable='true']:active {
+  cursor: grabbing;
+}
+
+.mx-md .toastui-editor-contents table :is(th, td) > p {
+  margin: 0;
+}
+
 .mx-md .toastui-editor-contents table tbody tr:nth-child(even) td {
   background: var(--mx-table-stripe);
 }

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Prose } from './Prose'
+import { readChatBlockDragData } from '../lib/chatBlockDrag'
 import { toast } from './toast'
 import { normalizeModelMarkdown } from './proseSanitize'
 import {
@@ -48,6 +49,26 @@ describe('normalizeModelMarkdown', () => {
 })
 
 describe('Prose rendering fixes', () => {
+  it('drags only the table header, copying the complete source without neighboring paragraphs', () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const table = '| 日期 | 内容 |\n| --- | --- |\n| 第一天 | **复习** |'
+    const text = `介绍\n\n${table}\n\n结尾`
+    act(() => root.render(<Prose>{text}</Prose>))
+    const head = host.querySelector('thead')!
+    expect(head.draggable).toBe(true)
+    expect(host.querySelector('tbody')!.closest('[draggable="true"]')).toBeNull()
+    expect(host.textContent).not.toContain('移入笔记')
+    const data = new Map<string, string>()
+    const transfer = { setData: data.set.bind(data), getData: data.get.bind(data) } as unknown as DataTransfer
+    head.dispatchEvent(Object.assign(new Event('dragstart', { bubbles: true }), { dataTransfer: transfer }))
+    expect(readChatBlockDragData(transfer)).toMatchObject({ kind: 'table', markdown: table })
+    head.dispatchEvent(new Event('dragend', { bubbles: true }))
+    act(() => root.render(<Prose streaming>{text}</Prose>))
+    expect(host.querySelector('thead')!.draggable).toBe(false)
+    act(() => root.unmount())
+  })
   it('opens a bound retest in the same app window with its exact evaluation and retest ids', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
     const host = document.createElement('div')
