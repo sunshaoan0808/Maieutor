@@ -403,3 +403,9 @@
 - 病根：只写了落库、没写复用，成本随打开次数线性上涨。
 - 修法：新增只读 `GET /api/deepread/{id}?mode=`（按 user_id + material_id + note_type + tags 过滤，LIKE 粗筛后 Python 精确匹配 mode，避免 `%concat%` 串 `concat2`；无成品返回 200 空壳；note.updated_at < material.updated_at 时 `stale=true`）；前端打开面板只发 GET，命中直接渲染成品并给「重新生成/复制」，未命中保持原流程。无迁移、无新依赖。
 - 验证（2026-12-13，主 agent 复跑）：`tests/test_deepread_cache.py` + 既有精读流水线 `14 passed`；真实库 `mode=None → note_id=3 (single)`、`mode=concat → note_id=2`、`mode=concat2 → None` 不串配；`vitest DeepreadRunButton 3 passed`（命中缓存时 fetch 方法集合只有 `GET`）；`npm run build` ✓ 5.89s。
+
+## 2026-12-13 引用页码靠文本兜底：`retrieval_projection_chunks` 页码列全空（已修，数据回填）
+- 现象：部署后真实提问「再流焊和波峰焊的工艺差异」拿到 `[[P.18]] [[P.120]] [[P.214]]`，同时 `detected_materials[0].pages=[18,207,120,121,300]`；查检索命中 `page_start/page_end` 全是 `None`，页码只能从 excerpt 的 `[第 N 页]` 文本里正则兜底。
+- 病根：`retrieval_projection_chunks` 共 2033 行，`count(page_start)=0` —— 建表后页码列从未回填，结构化页码契约在真实数据上形同虚设；长分块正文跨页、摘录被截断时 `parse_page_span()` 拿到的范围比真实跨页范围窄。
+- 修法：新增 `backend/scripts/backfill_projection_pages.sql`，按分块全文里 `[第 N 页]` 标记的 min/max 回填 `page_start/page_end`，只补 `page_start IS NULL` 的行，幂等；先用 `pg_dump -t retrieval_projection_chunks --data-only` 备份（1.2MB / 2033 行）。代码侧无需改动，`_context_page_index()` 优先读结构化页码、缺失才回落文本解析。
+- 验证（2026-12-13，线上库实跑）：`UPDATE 1729`，回填后 `2033 total / 1729 with_start / 1729 with_end / min=1 / max=459`（余 304 行无页码标记，多为非 PDF 来源）；同一问题的真实问答返回 3 处页码引用且 `citation_validation` 零降级告警，说明 214 页确实在该分块的真实跨页范围内。
