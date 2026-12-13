@@ -114,6 +114,7 @@ def prepare_exercises(uid, mid, text, *, cid=None, title=''):
 
 async def reading_source(db, uid, mid, cid=None):
     """Recheck ownership on every read, including cache hits and lazy PDF chapters."""
+    from app.services.chapter_source import chapter_source_text, looks_like_summary
     if cid:
         stmt = (select(Material.id, Chapter.title, Chapter.content).join(Chapter, Chapter.material_id == Material.id)
                 .where(Material.user_id == uid, Chapter.id == cid))
@@ -126,10 +127,18 @@ async def reading_source(db, uid, mid, cid=None):
     row = (await db.execute(stmt)).first()
     if not row or not row.content:
         return (), ''
-    items = await asyncio.to_thread(_extract, uid, row.id, cid, row.title, row.content)
+    text = row.content
+    if cid and (looks_like_summary(text) or text.startswith('[P.')):
+        text = await chapter_source_text(db, await db.get(Material, row.id), await db.get(Chapter, cid))
+    elif not cid and text.startswith('[P.'):
+        from app.services.pdf_ocr_service import filter_legacy_ocr
+        text = await filter_legacy_ocr(db, await db.get(Material, row.id), text)
+    if not text.strip():
+        return (), ''
+    items = await asyncio.to_thread(_extract, uid, row.id, cid, row.title, text)
     # The reference for a question without a key must never include subsequent answers.
     introduction = []
-    for line in row.content[:1200].splitlines():
+    for line in text[:1200].splitlines():
         label = line.strip().lstrip('# ').strip('*').strip()
         if _HEADING.fullmatch(label) or _ANSWER.match(label) or re.search(r'答案[:：]|【答案】', line):
             break

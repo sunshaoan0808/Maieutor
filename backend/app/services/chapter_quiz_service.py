@@ -1,9 +1,11 @@
 """Durable active-practice attempts, isolated from formal review scheduling."""
 import hashlib
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import select
+from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
 from app.i18n import language_instruction, user_locale
 from app.models.chapter_quiz import ChapterQuizAttempt
@@ -12,6 +14,7 @@ from app.models.material import Chapter, Material
 from app.models.question import Question, WrongQuestion, ReviewSchedule
 from app.models.session import StudySession
 from app.services.chapter_quiz_ai import generate_quiz, grade_quiz
+from app.services.chapter_source import chapter_source_text, looks_like_summary
 from app.services.chapter_mastery_service import get_chapter_mastery
 from app.services.folder_mindmap_service import (
     FOLDER_SEP,
@@ -101,7 +104,7 @@ async def get_sibling_exam_reference(
 
 async def owned_chapter(db, uid, chapter_id):
     chapter = await db.scalar(select(Chapter).join(Material).where(
-        Chapter.id == chapter_id, Material.user_id == uid))
+        Chapter.id == chapter_id, Material.user_id == uid).execution_options(populate_existing=True))
     if chapter is None:
         raise HTTPException(404, "Chapter not found")
     return chapter
@@ -141,11 +144,24 @@ def busy(row):
 
 
 async def _provider(db, uid):
-    provider = await AIProviderFactory.create_provider(db=db, scenario="review", user_id=uid)
     language = language_instruction(await user_locale(db, uid))
-    # All expensive external work is outside the write transaction.
-    await db.commit()
+    provider = await AIProviderFactory.create_provider(db=db, scenario="review", user_id=uid)
+    try:
+        # Release the lookup transaction before generation or grading.
+        await db.commit()
+    except BaseException:
+        await close_provider_safely(provider)
+        raise
     return provider, language
+
+
+@asynccontextmanager
+async def _quiz_provider(db, uid):
+    provider, language = await _provider(db, uid)
+    try:
+        yield provider, language
+    finally:
+        await close_provider_safely(provider)
 
 
 async def _failure(db, uid, row_id, token, status):
@@ -171,15 +187,17 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
             raise HTTPException(409, "Attempt ID is already bound to different practice")
         if existing_attempt.status not in ("generation_failed", "generating") or busy(existing_attempt):
             return await serialize(db, uid, existing_attempt)
-    if not (chapter.content or "").strip() and chapter.content_status != "scanned":
+    if ((not (chapter.content or "").strip() and chapter.content_status != "scanned")
+            or looks_like_summary(chapter.content)):
         from app.services.chapter_prep_service import schedule_chapter_prefetch
         from app.services.material_service import MaterialService
+        material_id = int(chapter.material_id)
         try:
-            await schedule_chapter_prefetch(db, int(chapter.material_id), int(chapter.id), user_id=int(uid))
+            await schedule_chapter_prefetch(db, material_id, chapter_id, user_id=int(uid))
         except Exception:
             await db.rollback()
         try:
-            await MaterialService(db).ensure_chapter_content(int(chapter.material_id), int(chapter.id), user_id=int(uid))
+            await MaterialService(db).ensure_chapter_content(material_id, chapter_id, user_id=int(uid))
         except TimeoutError as exc:
             raise HTTPException(504, "章节正文提取超时，请稍后重试") from exc
         except (RuntimeError, OSError, ValueError) as exc:
@@ -199,11 +217,26 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
             raise HTTPException(409, "Attempt ID is already bound to different practice")
         if row.status not in ("generation_failed", "generating") or busy(row):
             return await serialize(db, uid, row)
+    material = await db.get(Material, chapter.material_id)
+    body = await chapter_source_text(db, material, chapter)
+    sanitized_ocr = ((material.file_type or "").lower().lstrip(".") == "pdf"
+                     and (chapter.content or "").startswith("[P.") and bool(body.strip()))
+    partial_ocr = False
+    if sanitized_ocr:
+        from app.services.pdf_ocr_service import ocr_projection_status
+        partial_ocr = ocr_projection_status(
+            body, page_start=chapter.page_start or 1,
+            page_end=chapter.page_end or chapter.page_start,
+        ) != "extracted"
+    if not body.strip() or (body != chapter.content and not sanitized_ocr):
+        if chapter.content_status == "scanned" or (chapter.content or "").startswith("[P."):
+            raise HTTPException(422, "该章节缺少可用扫描页，请先执行视觉识别（OCR）后再生成测验")
+        raise HTTPException(422, "Chapter has no source content for a quiz")
+    body_hash = hashlib.sha256(body.encode()).hexdigest()
+    if row:
+        if row.source_json.get("source_hash") != body_hash:
+            raise HTTPException(409, "章节正文已更新，请重新发起测验")
     else:
-        if not (chapter.content or "").strip():
-            if chapter.content_status == "scanned":
-                raise HTTPException(422, "该章节为纯图片扫描页，请先执行视觉识别（OCR）后再生成测验")
-            raise HTTPException(422, "Chapter has no source content for a quiz")
         concepts = (await db.execute(select(Concept.id, Concept.name).join(
             ConceptLink, ConceptLink.concept_id == Concept.id).where(
             Concept.user_id == uid, ConceptLink.user_id == uid,
@@ -217,11 +250,12 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
         anchor_case_snapshot = await build_anchor_case_quiz_snapshot(
             db, user_id=uid, chapter_id=chapter_id, allow_auto_create=True
         )
-        excerpt = chapter.content[:16000]
+        excerpt = body[:16000]
         source_payload = {
             "chapter_id": chapter_id, "chapter_title": chapter.title, "content": excerpt,
-            "source_hash": hashlib.sha256(chapter.content.encode()).hexdigest(),
-            "source_excerpt_only": len(chapter.content) > len(excerpt),
+            "source_hash": body_hash,
+            "source_excerpt_only": (len(body) > len(excerpt) or chapter.content_status == "partial"
+                                    or partial_ocr),
             "concepts": linked, "followup": followup,
             "rubric_version": "chapter-quiz-v1",
         }
@@ -244,9 +278,9 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
     row_id, token, source = row.id, row.lease_token, dict(row.source_json)
     await db.commit()
     try:
-        provider, language = await _provider(db, uid)
-        questions = await generate_quiz(provider, source, language)
-        model = str(getattr(provider, "model", type(provider).__name__))[:200]
+        async with _quiz_provider(db, uid) as (provider, language):
+            questions = await generate_quiz(provider, source, language)
+            model = str(getattr(provider, "model", type(provider).__name__))[:200]
     except Exception:
         return await _failure(db, uid, row_id, token, "generation_failed")
     await lock_user_mutation(db, uid)
@@ -297,9 +331,9 @@ async def submit_quiz(db, uid, row_id, answers):
     token, source, questions = row.lease_token, dict(row.source_json), list(row.questions_json)
     await db.commit()  # Preserve the actual answers even if the model fails.
     try:
-        provider, language = await _provider(db, uid)
-        grade = await grade_quiz(provider, source, questions, answers, language)
-        model = str(getattr(provider, "model", type(provider).__name__))[:200]
+        async with _quiz_provider(db, uid) as (provider, language):
+            grade = await grade_quiz(provider, source, questions, answers, language)
+            model = str(getattr(provider, "model", type(provider).__name__))[:200]
     except Exception:
         return await _failure(db, uid, row_id, token, "grading_failed")
     await lock_user_mutation(db, uid)

@@ -3,14 +3,14 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { MaterialItem } from '../../services/materialApi'
+import type { MaterialChapter, MaterialItem } from '../../services/materialApi'
 import { useShell } from '../../app/shell/shellStore'
 
-const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>(), lesson: null as unknown }))
+const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>(), lesson: null as unknown, chapters: [] as MaterialChapter[] }))
 vi.mock('./useMaterials', () => ({
   useMaterialDetail: (id: number) => ({
     detail: { data: data.materials.get(id), isLoading: false, isError: false },
-    chapters: { data: [], isLoading: false },
+    chapters: { data: data.chapters, isLoading: false },
   }),
 }))
 vi.mock('@tanstack/react-query', async original => ({
@@ -74,6 +74,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   data.materials.clear()
   data.lesson = null
+  data.chapters = []
   scrolled = vi.fn()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
@@ -95,6 +96,19 @@ it('opens scanned PDFs as originals without first presenting an empty-text error
   expect(host.querySelector('[data-testid="pdf"]')?.getAttribute('data-embedded')).toBe('true')
   expect(host.textContent).not.toContain('这份资料没有可显示的文字')
   expect(host.textContent).toContain('提取文本')
+})
+
+it('shows model notes separately and labels them unverified', async () => {
+  data.chapters = [{
+    id: 7, title: 'Chapter A', mastery_level: 0,
+    ai_summary: { source: 'ai_unverified', key_points: ['Candidate explanation'], question_types: ['short_answer'] },
+  }]
+  await show(material(8))
+  const summarySection = host.querySelector('section[aria-label="AI 生成 · 未验证"]')!
+  expect(summarySection.querySelector('details summary')?.textContent).toBe('Chapter A')
+  expect(host.querySelector('[data-material-prose-body="true"]')?.textContent).not.toContain('Candidate explanation')
+  expect(summarySection.textContent).toContain('Candidate explanation')
+  expect(summarySection.textContent).toContain('short_answer')
 })
 
 it('scopes explicit view choices to each material and restores text for text-bearing PDFs', async () => {

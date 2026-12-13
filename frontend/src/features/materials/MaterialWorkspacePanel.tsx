@@ -30,6 +30,13 @@ import { Button, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
 import s from './materialWorkspace.module.css'
 
+function hasMapNodes(source: string) {
+  return source.split('\n').slice(2).some(line => {
+    const label = line.trim()
+    return label && !label.startsWith('%%') && !label.startsWith('::') && label !== '待拆解章节'
+  })
+}
+
 function priorityLabel(priority: string, skippable: boolean): string {
   if (skippable) return tr('可跳过')
   if (priority === 'core') return tr('核心主干')
@@ -87,8 +94,8 @@ export function MaterialWorkspacePanel({
         qc.setQueryData(['material', 'workspace', materialId], prepared)
         void qc.invalidateQueries({ queryKey: ['material', materialId, 'chapters'] })
       })
-      .catch(() => {
-        // Keep the deterministic preview visible; user can retry manually.
+      .catch(err => {
+        toast.error(getApiErrorMessage(err, tr('资料准备失败，请稍后重试')))
       })
       .finally(() => setPreparing(false))
   }, [materialId, preparing, qc, workspace])
@@ -114,6 +121,16 @@ export function MaterialWorkspacePanel({
       })
       qc.setQueryData(['material', 'workspace', materialId], prepared)
       void qc.invalidateQueries({ queryKey: ['material', materialId, 'chapters'] })
+      if (!prepared.dynamic_roadmap.steps.length) {
+        toast.warning(tr('暂无可用章节，未生成学习路线。请检查资料正文或重新提取。'))
+        return
+      }
+      if (prepared.roadmap_status !== 'generated' || prepared.dynamic_roadmap.generated_by !== 'ai') {
+        toast.info(prepared.roadmap_status === 'retained'
+          ? tr('本次未生成新路线，已保留原路线。')
+          : tr('本次未完成 AI 重排，可先按目录学习。'))
+        return
+      }
       setIntentOpen(false)
       toast.success(tr('学习路线已更新并直接生效'))
     } catch (err) {
@@ -128,10 +145,16 @@ export function MaterialWorkspacePanel({
     setExporting(true)
     try {
       const res = await exportMaterialMindmapToNote(materialId, { scope: 'merged' })
-      const fetched = res?.note_id ? await getNote(res.note_id) : null
-      if (fetched) {
-        await adoptServerNote(fetched)
-      } else {
+      if (!Number.isSafeInteger(res?.note_id) || res.note_id <= 0 || res.material_id !== materialId || res.scope !== 'merged') {
+        toast.warning(tr('未能确认导出结果，请先到笔记中查看。'))
+        return
+      }
+      try {
+        const fetched = await getNote(res.note_id)
+        if (fetched) await adoptServerNote(fetched)
+        else void syncEngine.syncAll()
+      } catch {
+        // The server already created a note. A sync retry must not export it twice.
         void syncEngine.syncAll()
       }
       void qc.invalidateQueries({ queryKey: ['notes'] })
@@ -140,7 +163,7 @@ export function MaterialWorkspacePanel({
         actions: [
           {
             label: tr('打开笔记'),
-            onClick: () => navigate(res?.note_id ? `/notes?noteId=${res.note_id}` : '/notes'),
+            onClick: () => navigate(`/notes?noteId=${res.note_id}`),
             variant: 'secondary',
           },
         ],
@@ -179,10 +202,14 @@ export function MaterialWorkspacePanel({
   }
 
   const hasStudiedMaps = workspace.chapters_with_mindmap > 0
+  const hasRoute = workspace.dynamic_roadmap.steps.length > 0
+  const aiRoute = hasRoute && workspace.dynamic_roadmap.generated_by === 'ai'
+  const routeTitle = aiRoute ? tr('AI 推荐学习路线') : hasRoute ? tr('目录学习路线') : tr('学习路线')
   const activeMindmapSource =
     mindmapMode === 'merged' && hasStudiedMaps
       ? workspace.merged_mindmap_source
       : workspace.book_mindmap_source
+  const showMap = hasMapNodes(activeMindmapSource)
 
   return (
     <div className={s.wrap}>
@@ -209,11 +236,13 @@ export function MaterialWorkspacePanel({
                 <GitBranch size={16} aria-hidden />
                 <span>{tr('全书知识导图')}</span>
               </h2>
-              <p className={s.sectionSub}>
-                {hasStudiedMaps
-                  ? trf('已自动合并 {0} 个已学章节的细粒度导图，其余章节保持大纲骨架（点击任意章节直接精讲或测漏）。', [workspace.chapters_with_mindmap])
-                  : tr('按资料原书结构生成的静态全书骨架，学完各章并保存细粒度导图后将自动拼接到此处。')}
-              </p>
+              {showMap && (
+                <p className={s.sectionSub}>
+                  {hasStudiedMaps && mindmapMode === 'merged'
+                    ? trf('已自动合并 {0} 个已学章节的细粒度导图，其余章节保持大纲骨架（点击任意章节直接精讲或测漏）。', [workspace.chapters_with_mindmap])
+                    : tr('按资料原书结构生成的静态全书骨架，学完各章并保存细粒度导图后将自动拼接到此处。')}
+                </p>
+              )}
             </div>
             <div className={s.headActions}>
               {hasStudiedMaps && (
@@ -231,7 +260,7 @@ export function MaterialWorkspacePanel({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={exporting}
+                disabled={exporting || !hasMapNodes(workspace.merged_mindmap_source)}
                 onClick={() => void handleExportMergedNote()}
               >
                 {exporting ? <Loader2 size={14} className={s.spin} aria-hidden /> : <BookmarkPlus size={14} aria-hidden />}
@@ -240,14 +269,18 @@ export function MaterialWorkspacePanel({
             </div>
           </div>
 
-          <RichVisualBlock
-            lang="mindmap"
-            kind="mermaid"
-            autoPreview
-            code={activeMindmapSource}
-          >
-            <pre>{activeMindmapSource}</pre>
-          </RichVisualBlock>
+          {showMap ? (
+            <RichVisualBlock lang="mindmap" kind="mermaid" autoPreview code={activeMindmapSource}>
+              <pre>{activeMindmapSource}</pre>
+            </RichVisualBlock>
+          ) : preparing ? (
+            <p role="status">{tr('正在提取章节…')}</p>
+          ) : (
+            <Notice tone="warning" title={tr('暂无可用的导图分支')}>
+              <p>{tr('请检查资料正文或重新提取章节。')}</p>
+              <Button size="sm" variant="secondary" onClick={() => void handleReprepare(false)}>{tr('重试')}</Button>
+            </Notice>
+          )}
 
           {topChapters.length > 0 && (
             <div className={s.chapterGridWrap}>
@@ -281,13 +314,13 @@ export function MaterialWorkspacePanel({
           )}
         </section>
       ) : (
-        <section className={s.section} aria-label={tr('AI 推荐学习路线')}>
+        <section className={s.section} aria-label={routeTitle}>
           <div className={s.sectionHead}>
             <div>
               <h2 className={s.sectionTitle}>
                 <RouteIcon size={16} aria-hidden />
-                <span>{tr('AI 推荐学习路线')}</span>
-                {workspace.dynamic_roadmap.reordered && (
+                <span>{routeTitle}</span>
+                {aiRoute && workspace.dynamic_roadmap.reordered && (
                   <span className={s.reorderedBadge}>
                     <Sparkles size={11} aria-hidden />
                     {tr('已按知识依赖重排')}
@@ -295,7 +328,7 @@ export function MaterialWorkspacePanel({
                 )}
               </h2>
               <p className={s.sectionSub}>
-                {workspace.dynamic_roadmap.summary || tr('根据概念先后依赖自动编排，直接生效无需审批，点击任意节点立即开讲。')}
+                {hasRoute && workspace.dynamic_roadmap.summary}
               </p>
             </div>
             <div className={s.headActions}>
@@ -310,6 +343,9 @@ export function MaterialWorkspacePanel({
             </div>
           </div>
 
+          {workspace.roadmap_status === 'retained' && (
+            <Notice tone="warning" title={tr('本次未生成新路线，已保留原路线。')} />
+          )}
           {intentOpen && (
             <div className={s.intentBox}>
               <input
@@ -329,11 +365,16 @@ export function MaterialWorkspacePanel({
             </div>
           )}
 
-          {preparing && workspace.dynamic_roadmap.steps.length === 0 ? (
+          {preparing && !hasRoute ? (
             <div className={s.preparingRow} role="status">
               <Loader2 size={15} className={s.spin} aria-hidden />
               <span>{tr('正在分析目录结构与概念依赖，生成动态学习路线…')}</span>
             </div>
+          ) : !hasRoute ? (
+            <Notice tone="warning" title={tr('暂无可用章节，未生成学习路线。')}>
+              <p>{tr('请检查资料正文或重新提取章节。')}</p>
+              <Button size="sm" variant="secondary" onClick={() => void handleReprepare(false)}>{tr('重试')}</Button>
+            </Notice>
           ) : (
             <ol className={s.routeList}>
               {workspace.dynamic_roadmap.steps.map(step => {

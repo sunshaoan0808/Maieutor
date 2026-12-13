@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.material import Chapter, Material
+from app.services.chapter_source import chapter_source_text
 from app.services.material_service import MaterialService
 from app.utils.error_safety import safe_exception_summary
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -95,12 +96,10 @@ async def build_chapter_focus_context(
         extracted = await MaterialService(db).ensure_chapter_content(
             int(material.id), int(chapter.id), user_id=int(user_id)
         )
-        chapter_text = str(extracted.get("content") or "")
         subchapters = list(extracted.get("subchapters") or [])
         is_scanned = bool(extracted.get("is_scanned"))
     except Exception as exc:
         logger.warning("章节聚焦懒提取降级 chapter=%s: %s", chapter_id, safe_exception_summary(exc))
-        chapter_text = None
 
     # Extraction releases its read transaction before PDF work, expiring both
     # entities even for a cache hit. Recheck ownership before rendering them.
@@ -108,8 +107,17 @@ async def build_chapter_focus_context(
     if current is None:
         return None
     chapter, material = current
-    if chapter_text is None:
-        chapter_text = chapter.content or ""
+    # Even on extraction failure, never fall back to a raw legacy summary.
+    chapter_text = await chapter_source_text(db, material, chapter)
+    is_scanned = is_scanned or chapter.content_status == "scanned"
+    is_ocr = (material.file_type or "").lower().lstrip(".") == "pdf" and chapter_text.startswith("[P.")
+    ocr_status = None
+    if is_ocr:
+        from app.services.pdf_ocr_service import ocr_projection_status
+        ocr_status = ocr_projection_status(
+            chapter_text, page_start=chapter.page_start or 1,
+            page_end=chapter.page_end or chapter.page_start,
+        )
 
     # 1. Whole-book positioning anchor (strictly <= 350 chars).
     page_span = (
@@ -129,7 +137,9 @@ async def build_chapter_focus_context(
 
     # 2. Study-mode instruction.
     mode = (study_mode or "free").strip().lower()
-    if mode == "guided":
+    if not chapter_text.strip():
+        mode_instruction = "[本章没有可读正文] 不要按章节标题、摘要或导图推测原文或出题。"
+    elif mode == "guided":
         mode_instruction = (
             "【当前模式：从头带我学（零基础）】\n"
             + (
@@ -187,16 +197,22 @@ async def build_chapter_focus_context(
             "请提醒学习者可直接截图粘贴当前学习页到对话中（或上传带文字层 PDF / Markdown），你再结合图片内容逐节精讲。"
         )
     elif chapter_text.strip():
+        label = "本章 OCR 转写（未经核对）" if is_ocr else "本章精读原文"
+        if is_ocr and (ocr_status == "partial" or chapter.content_status == "partial"
+                       or chapter_text != chapter.content):
+            sections.append("[仅部分页面识别成功] 限于所列页码讲解，不要推断缺页内容；可重试识别缺页。")
         sections.append(
-            "[本章精读原文]\n"
+            f"[{label}]\n"
             + wrap_untrusted_context(
-                f"章节原文：{chapter.title}",
+                f"{label}：{chapter.title}",
                 chapter_text[:_MAX_CHAPTER_CONTEXT_CHARS],
                 source=f"material:{material.id}#chapter:{chapter.id}",
                 max_chars=_MAX_CHAPTER_CONTEXT_CHARS,
             )
-            + "\n[/本章精读原文]"
+            + f"\n[/{label}]"
         )
+    else:
+        sections.append("[缺少可读章节原文] 请提示补充本章正文，勿把导图或摘要当作原文引用或出题。")
     sections.append("[/单章聚焦学习上下文]")
 
     return {

@@ -3,8 +3,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '../../ui'
+import { TooltipProvider, toast } from '../../ui'
 import type { FolderMindmapResponse } from '../../services/materialApi'
+import { ApiRequestError } from '../../services/apiClient'
 
 const apiMocks = vi.hoisted(() => ({
   getFolderMindmap: vi.fn(),
@@ -26,7 +27,10 @@ vi.mock('../../services/materialApi', async importOriginal => {
   }
 })
 
-import { FolderMindmapView } from './FolderMindmapView'
+vi.mock('../../services/noteApi', () => ({ getNote: vi.fn(async () => null) }))
+vi.mock('../../sync/SyncEngine', () => ({ syncEngine: { syncAll: vi.fn() } }))
+
+import { FolderMindmapView, folderMindmapQueryKey } from './FolderMindmapView'
 
 function sampleFolderMindmap(overrides: Partial<FolderMindmapResponse> = {}): FolderMindmapResponse {
   return {
@@ -80,6 +84,7 @@ function sampleFolderMindmap(overrides: Partial<FolderMindmapResponse> = {}): Fo
       },
     ],
     updated_at: '2026-12-09T04:00:00Z',
+    revision: 'v1:folder-snapshot',
     reorganized_by_ai: false,
     ...overrides,
   }
@@ -131,6 +136,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  vi.restoreAllMocks()
   host.remove()
   client.clear()
   vi.unstubAllGlobals()
@@ -188,8 +194,35 @@ describe('FolderMindmapView', () => {
       folder_path: '高等数学',
       included_material_ids: [101, 102, 103],
       excluded_material_ids: [],
+      expected_updated_at: initial.revision,
     })
     expect(host.textContent).toContain('已纳入 3 份教材/笔记')
+  })
+
+  it('requires confirmation before changing the scope of a saved AI map', async () => {
+    const initial = sampleFolderMindmap({ reorganized_by_ai: true })
+    apiMocks.getFolderMindmap.mockResolvedValue(initial)
+    apiMocks.updateFolderMindmap.mockResolvedValue(sampleFolderMindmap())
+    await renderView()
+    await act(async () => { findButton('调整纳入范围')!.click() })
+    await act(async () => { document.body.querySelector<HTMLInputElement>('input[aria-label*="课堂笔记"]')!.click() })
+    expect(document.body.textContent).toContain('清除已保存的 AI 导图')
+    expect(apiMocks.updateFolderMindmap).not.toHaveBeenCalled()
+    await act(async () => { findButton('替换并合并', document.body)!.click() })
+    expect(apiMocks.updateFolderMindmap).toHaveBeenCalledWith({
+      folder_path: '高等数学', included_material_ids: [101], excluded_material_ids: [102, 103],
+      expected_updated_at: initial.revision,
+    })
+  })
+
+  it('protects ambiguous legacy rows marked both edited and AI-generated', async () => {
+    apiMocks.getFolderMindmap.mockResolvedValue(sampleFolderMindmap({ is_custom_edited: true, reorganized_by_ai: true }))
+    await renderView()
+    await act(async () => { findButton('AI 按知识逻辑重组')!.click() })
+    expect(apiMocks.reorganizeFolderMindmap).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('已手动编辑')
+    expect(host.textContent).toContain('已保留手动编辑的导图')
+    expect(host.textContent).not.toContain('AI 逻辑重组')
   })
 
   it('triggers AI reorganize and shows gentle fallback notice when reorganized_by_ai is false', async () => {
@@ -212,7 +245,90 @@ describe('FolderMindmapView', () => {
     })
 
     expect(apiMocks.reorganizeFolderMindmap).toHaveBeenCalledWith('高等数学')
-    expect(host.textContent).toContain('当前未配置可用 AI 模型，已保留按目录结构合并的思维导图。')
+    expect(host.textContent).toContain('本次未完成重组，已保留原导图。')
+    expect(host.textContent).not.toContain('未配置')
+  })
+
+  it.each([
+    ['unavailable', '没有可用的 AI 模型'],
+    ['timeout', '等待模型响应超时'],
+    ['failed', 'AI 服务请求失败'],
+    ['invalid', '未返回有效的知识分支'],
+    ['no_content', '没有可用正文或章节'],
+    ['generated', '未返回有效的知识分支'],
+  ])('keeps the last valid map for %s with no usable replacement', async (status, message) => {
+    const previous = sampleFolderMindmap({ reorganized_by_ai: true })
+    apiMocks.getFolderMindmap.mockResolvedValue(previous)
+    apiMocks.reorganizeFolderMindmap.mockResolvedValue({
+      ...previous, reorganization_status: status, reorganized_by_ai: status === 'generated',
+      mindmap_source: 'mindmap\n  root((高等数学))\n    %% 没有知识节点',
+    })
+    const success = vi.spyOn(toast, 'success')
+    await renderView()
+    await act(async () => { findButton('AI 按知识逻辑重组')!.click() })
+    expect(host.textContent).toContain(message)
+    expect(client.getQueryData(folderMindmapQueryKey('高等数学'))).toEqual(previous)
+    expect(success).not.toHaveBeenCalled()
+  })
+
+  it('shows a concurrent edit instead of the discarded generation and protects the saved version', async () => {
+    const previous = sampleFolderMindmap()
+    apiMocks.getFolderMindmap.mockResolvedValue(previous)
+    apiMocks.reorganizeFolderMindmap.mockResolvedValue({
+      ...previous, reorganization_status: 'changed', is_custom_edited: true,
+      mindmap_source: 'mindmap\n  root((高等数学))\n    同步后的笔记',
+    })
+    await renderView()
+    await act(async () => { findButton('AI 按知识逻辑重组')!.click() })
+    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    expect(host.textContent).toContain('本次结果未覆盖新版本')
+    expect(host.textContent).toContain('已手动编辑')
+    await act(async () => { findButton('AI 按知识逻辑重组')!.click() })
+    expect(host.textContent).toContain('已保留手动编辑的导图')
+    expect(apiMocks.reorganizeFolderMindmap).toHaveBeenCalledTimes(1)
+  })
+
+  it('surfaces uncertain delivery without blanking a saved diagram and accepts an explicit valid result', async () => {
+    const previous = sampleFolderMindmap()
+    apiMocks.getFolderMindmap.mockResolvedValue(previous)
+    const updated = { ...previous, source_kind: 'ai', reorganization_status: 'generated', reorganized_by_ai: true,
+      mindmap_source: 'mindmap\n  root((高等数学))\n    极限与连续\n      夹逼准则' }
+    apiMocks.reorganizeFolderMindmap.mockRejectedValueOnce(new Error('请求超时')).mockResolvedValueOnce(updated)
+    const success = vi.spyOn(toast, 'success')
+    await renderView()
+    await act(async () => { findButton('AI 按知识逻辑重组')!.click() })
+    expect(host.textContent).toContain('未能确认重组结果')
+    expect(client.getQueryData(folderMindmapQueryKey('高等数学'))).toEqual(previous)
+    expect(success).not.toHaveBeenCalled()
+    await act(async () => { findButton('AI 按知识逻辑重组')!.click() })
+    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    expect(host.textContent).toContain('AI 逻辑重组')
+    expect(host.textContent).not.toContain('已手动编辑')
+    expect(success).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a dirty draft when the server map changes, and blocks stale saves', async () => {
+    apiMocks.getFolderMindmap.mockResolvedValue(sampleFolderMindmap())
+    await renderView()
+    await act(async () => { findButton('编辑导图')!.click() })
+    await act(async () => { findButton('源码编辑')!.click() })
+    const area = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="编辑文件夹思维导图源码"]')!
+    const draft = 'mindmap\n  root((高等数学))\n    尚未保存的注解'
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(area, draft)
+      area.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    for (const name of ['AI 按知识逻辑重组', '刷新合并', '导出到笔记', '调整纳入范围']) {
+      expect(findButton(name)!.disabled).toBe(true)
+    }
+    apiMocks.updateFolderMindmap.mockRejectedValueOnce(new ApiRequestError('版本冲突', { status: 409 }))
+    apiMocks.getFolderMindmap.mockResolvedValue(sampleFolderMindmap({ revision: 'v1:newer' }))
+    await act(async () => { findButton('保存导图')!.click() })
+    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    expect(host.textContent).toContain('导图已在别处更新')
+    expect(area.value).toBe(draft)
+    expect(findButton('保存导图')!.disabled).toBe(true)
+    expect(apiMocks.updateFolderMindmap).toHaveBeenCalledTimes(1)
   })
 
   it('supports inline Mermaid editing and saves via updateFolderMindmap', async () => {
@@ -262,6 +378,7 @@ describe('FolderMindmapView', () => {
     expect(apiMocks.updateFolderMindmap).toHaveBeenCalledWith({
       folder_path: '高等数学',
       mindmap_source: editedSource,
+      expected_updated_at: 'v1:folder-snapshot',
     })
     expect(host.textContent).toContain('已手动编辑')
   })
@@ -283,12 +400,18 @@ describe('FolderMindmapView', () => {
     await act(async () => {
       refreshBtn!.click()
     })
+    expect(apiMocks.updateFolderMindmap).not.toHaveBeenCalled()
+    await act(async () => { findButton('取消', document.body)!.click() })
+    expect(apiMocks.updateFolderMindmap).not.toHaveBeenCalled()
+    await act(async () => { refreshBtn!.click() })
+    await act(async () => { findButton('替换并合并', document.body)!.click() })
     await act(async () => {
       await new Promise(r => setTimeout(r, 20))
     })
     expect(apiMocks.updateFolderMindmap).toHaveBeenCalledWith({
       folder_path: '高等数学',
       reset_to_merged: true,
+      expected_updated_at: 'v1:folder-snapshot',
     })
 
     const exportBtn = findButton('导出到笔记')

@@ -35,6 +35,7 @@ class UpdateFolderMindmapBody(BaseModel):
     excluded_material_ids: Optional[list[int]] = None
     mindmap_source: Optional[str] = Field(default=None, max_length=60000)
     reset_to_merged: bool = False
+    expected_updated_at: Optional[str] = Field(default=None, max_length=80)
 
 
 class FolderMindmapActionBody(BaseModel):
@@ -84,6 +85,7 @@ async def update_folder_mindmap_endpoint(
         excluded_material_ids=body.excluded_material_ids,
         mindmap_source=body.mindmap_source,
         reset_to_merged=body.reset_to_merged,
+        expected_updated_at=body.expected_updated_at,
     )
 
 

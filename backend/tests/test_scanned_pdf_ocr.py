@@ -816,6 +816,21 @@ async def test_parse_toc_entries_markdown_table_and_over_limit_guard(ocr_env):
 
 
 @pytest.mark.asyncio
+async def test_model_toc_fallback_requires_real_title_and_page_on_the_same_line():
+    source = 'Real introduction : 2\nMatrix multiplication : 8'
+    provider = _FakeVisionProvider()
+    provider.chat = AsyncMock(return_value='```json\n['
+        '{"title":"Real introduction","start_page":2},'
+        '{"title":"Invented","start_page":5},'
+        '{"title":"Matrix multiplication","start_page":7},'
+        '{"title":"Matrix multiplication","start_page":8}]\n```')
+    entries = await parse_toc_entries_from_ocr_text(source, page_count=10, provider=provider)
+    assert [(e['title'], e['start_page']) for e in entries] == [('Real introduction', 2), ('Matrix multiplication', 8)]
+    provider.last_response_refused = True
+    assert not await parse_toc_entries_from_ocr_text(source, page_count=10, provider=provider)
+
+
+@pytest.mark.asyncio
 async def test_single_page_failure_resilience_and_pages_scope(ocr_env):
     db: AsyncSession = ocr_env["db"]
     user_a: User = ocr_env["user_a"]
@@ -857,7 +872,7 @@ async def test_single_page_failure_resilience_and_pages_scope(ocr_env):
         provider=_FlakyVlm(),
         run_inline=True,
     )
-    assert job["status"] == "completed"
+    assert job["status"] == "partial"
     assert job["start_page"] == 1
     assert job["end_page"] == 3
     assert job["completed_pages"] == 2
@@ -869,6 +884,243 @@ async def test_single_page_failure_resilience_and_pages_scope(ocr_env):
     assert "[P.1]\n# 第一页成功" in material.content
     assert "[P.3]\n# 第三页成功" in material.content
     assert "[P.2]" not in material.content
+
+
+@pytest.mark.parametrize('refusal', [
+    '我看不到图片', '抱歉，我目前无法查看您上传的图片，请重新上传。',
+    '我没有收到任何图片', '```markdown\n无法识别图像中的文字。\n```',
+    '请提供需要识别的扫描页图片。', '[OCR_UNAVAILABLE]', '【无法辨认】',
+    'Sorry, I can’t see the image.', 'I am unable to access the attached PDF.',
+    "I'm sorry, but I cannot read the uploaded image.", '```json\n{"error":"missing image"}\n```',
+    'As a text-only model, I cannot process images.', 'No image provided.',
+    'Please upload an image.', '[P.1]', '{}', '[]', '{"error":"vision not supported"}',
+])
+def test_refusals_are_not_usable_page_text(refusal):
+    assert not pdf_ocr_service.usable_ocr_text(refusal)
+
+
+async def _scanned_chapter(env, *, material_content='', chapter_content=None):
+    db = env['db']
+    pdf = _create_synthetic_scanned_pdf(env['uploads_dir'] / 'source.pdf', 3)
+    material = Material(user_id=env['user_a'].id, title='Source', file_path=to_repo_relative(pdf),
+                        file_type='pdf', content=material_content, page_count=3,
+                        content_status='extracted' if material_content else 'pending', outline_status='scanned')
+    db.add(material)
+    await db.flush()
+    chapter = Chapter(material_id=material.id, title='Section', page_start=1, page_end=3,
+                      content=chapter_content, content_status='ready' if chapter_content else 'scanned')
+    db.add(chapter)
+    await db.commit()
+    return material, chapter
+
+
+@pytest.mark.asyncio
+async def test_partial_chapter_stays_partial_on_read_and_retries_only_bad_pages(ocr_env):
+    from app.services.chapter_focus_service import build_chapter_focus_context
+    from app.models.retrieval import RetrievalProjectionChunk
+
+    db = ocr_env['db']
+    material, chapter = await _scanned_chapter(ocr_env)
+    uid, mid, cid = material.user_id, material.id, chapter.id
+    vlm = _FakeVisionProvider({1: '$x^2$', 2: '抱歉，我看不到图片。',
+                               3: '# A lesson\n\nThe phrase “I cannot see the image” is an example.'})
+    job = await start_material_ocr(db, uid, mid, scope='chapter', chapter_id=cid, provider=vlm, run_inline=True)
+    assert (job['status'], job['completed_pages'], job['failed_pages']) == ('partial', 2, 1)
+    assert 'P.2:' in job['error_message']
+    status = await get_ocr_status(db, uid, mid)
+    assert status['recognized_page_numbers'] == [1, 3]
+    assert status['latest_job']['status'] == 'partial'
+    async with ocr_env['session_factory']() as reader:
+        focus = await build_chapter_focus_context(reader, user_id=uid, chapter_id=cid)
+        assert '仅部分页面识别成功' in focus['prompt_block']
+        assert '[本章精读原文]' not in focus['prompt_block']
+        assert '$x^2$' in focus['prompt_block']
+        chunks = (await reader.scalars(select(RetrievalProjectionChunk.text))).all()
+        assert chunks and all('我看不到图片' not in c for c in chunks)
+    await db.refresh(material)
+    await db.refresh(chapter)
+    assert material.content_status == chapter.content_status == 'partial'
+    assert chapter.content == material.content and '[P.2]' not in chapter.content
+    retry = _FakeVisionProvider({2: 'Second page'}, model='other')
+    job = await start_material_ocr(db, uid, mid, scope='full', provider=retry, run_inline=True)
+    assert (job['status'], job['cached_pages'], retry.calls) == ('completed', 2, 1)
+    await db.refresh(material)
+    await db.refresh(chapter)
+    assert material.content_status == chapter.content_status == 'extracted'
+    assert '[P.2]\nSecond page' in chapter.content == material.content
+    assert 'A lesson' in chapter.content and '$x^2$' in chapter.content
+
+
+@pytest.mark.asyncio
+async def test_old_refusal_cache_and_false_success_are_revalidated_then_repaired(ocr_env):
+    from types import SimpleNamespace
+    from app.models.chapter_quiz import ChapterQuizAttempt
+    from app.routers.materials import get_material, list_material_chapters, search_materials
+    from app.services.chapter_focus_service import build_chapter_focus_context
+    from app.services.chapter_prep_service import resolve_first_lesson_entry
+    from app.services.chapter_quiz_service import start_quiz
+    from app.services.retrieval_router import RetrievalHit
+
+    db = ocr_env['db']
+    old = {1: 'Alpha', 2: 'I cannot see the image.', 3: 'Omega'}
+    body = pdf_ocr_service.format_ocr_pages_markdown(old)
+    material, chapter = await _scanned_chapter(ocr_env, material_content=body, chapter_content=body)
+    uid, mid, cid = material.user_id, material.id, chapter.id
+    db.add_all([MaterialOcrPage(user_id=uid, material_id=mid, page_number=p, content=value)
+                for p, value in old.items()])
+    db.add(MaterialOcrJob(id='legacy', user_id=uid, material_id=mid, scope='full', start_page=1, end_page=3,
+                          total_pages=3, completed_pages=3, status='completed'))
+    await db.commit()
+    status = await get_ocr_status(db, uid, mid)
+    assert status['recognized_page_numbers'] == [1, 3]
+    assert status['latest_job']['status'] == 'partial' and status['latest_job']['failed_pages'] == 1
+    async with ocr_env['session_factory']() as reader:
+        detail = await get_material(mid, db=reader, current_user=ocr_env['user_a'])
+        assert detail.content_status == 'partial' and 'cannot see' not in detail.content
+        chapters = await list_material_chapters(mid, db=reader, current_user=ocr_env['user_a'])
+        assert chapters[0]['content_status'] == 'partial' and chapters[0]['has_content']
+        entry = await resolve_first_lesson_entry(reader, mid, user_id=uid, requested_chapter_id=cid)
+        assert entry['status'] == 'partial_ready' and 'cannot see' not in entry['excerpt']
+        stale_hit = RetrievalHit('material', mid, 'Source', body, 1, metadata={'material_id': mid})
+        good_hit = RetrievalHit('material', mid, 'Source', '[P.1]\nAlpha', 0.8, metadata={'material_id': mid})
+        with patch('app.routers.materials.RetrievalRouter.search', new=AsyncMock(return_value=[stale_hit, good_hit])):
+            search = await search_materials('Alpha', db=reader, current_user=ocr_env['user_a'])
+        assert [item.text for item in search] == ['[P.1]\nAlpha']
+        focus = await build_chapter_focus_context(reader, user_id=uid, chapter_id=cid)
+        assert 'cannot see' not in focus['prompt_block'] and 'Alpha' in focus['prompt_block']
+        questions = [{'index': i, 'question': f'Q{i}', 'reference_answer': f'A{i}'} for i in range(3)]
+        with patch('app.services.chapter_quiz_service._provider', new=AsyncMock(return_value=(SimpleNamespace(), 'en'))), \
+             patch('app.services.chapter_quiz_service.generate_quiz', new=AsyncMock(return_value=questions)):
+            quiz = await start_quiz(reader, uid, cid, 'partial-ocr')
+        snapshot = (await reader.get(ChapterQuizAttempt, quiz['id'])).source_json
+        assert snapshot['content'] == detail.content and snapshot['source_excerpt_only']
+    failure = _FakeVisionProvider({2: 'No image provided.'})
+    job = await start_material_ocr(db, uid, mid, scope='pages', start_page=2, end_page=2,
+                                   provider=failure, run_inline=True)
+    assert job['status'] == 'failed' and failure.calls == 1
+    await db.refresh(material)
+    await db.refresh(chapter)
+    assert chapter.content == material.content == '[P.1]\nAlpha\n\n[P.3]\nOmega'
+    assert not await db.scalar(select(MaterialOcrPage).where(MaterialOcrPage.page_number == 2))
+    retry = _FakeVisionProvider({2: 'Recovered'}, model='replacement')
+    job = await start_material_ocr(db, uid, mid, scope='pages', start_page=2, end_page=2,
+                                   provider=retry, run_inline=True)
+    assert job['status'] == 'completed' and retry.calls == 1
+    await db.refresh(chapter)
+    assert chapter.content_status == 'extracted' and 'Recovered' in chapter.content
+    refresh = _FakeVisionProvider({2: 'Corrected'})
+    job = await start_material_ocr(db, uid, mid, scope='pages', start_page=2, end_page=2,
+                                   force_refresh=True, provider=refresh, run_inline=True)
+    assert job['status'] == 'completed' and refresh.calls == 1
+    await db.refresh(material)
+    await db.refresh(chapter)
+    assert chapter.content == material.content == '[P.1]\nAlpha\n\n[P.2]\nCorrected\n\n[P.3]\nOmega'
+
+
+@pytest.mark.asyncio
+async def test_refresh_cancelled_during_model_wait_keeps_projected_page_retryable(ocr_env):
+    db = ocr_env['db']
+    material, chapter = await _scanned_chapter(ocr_env)
+    uid, mid = material.user_id, material.id
+    await start_material_ocr(db, uid, mid, provider=_FakeVisionProvider({1: 'Original'}), run_inline=True)
+
+    async def cancel_before_return(*args, **kwargs):
+        async with ocr_env['session_factory']() as writer:
+            active = (await get_ocr_status(writer, uid, mid))['active_job']
+            await cancel_ocr_job(writer, uid, mid, active['id'])
+        return 'Late replacement'
+
+    slow = _FakeVisionProvider()
+    slow.chat = cancel_before_return
+    kwargs = dict(scope='pages', start_page=1, end_page=1, force_refresh=True, run_inline=True)
+    job = await start_material_ocr(db, uid, mid, provider=slow, **kwargs)
+    assert job['status'] == 'cancelled'
+    assert await db.scalar(select(MaterialOcrPage.content).where(MaterialOcrPage.page_number == 1)) == 'Original'
+    retry = await start_material_ocr(db, uid, mid, provider=_FakeVisionProvider({1: 'Corrected'}), **kwargs)
+    assert retry['status'] == 'completed'
+    await db.refresh(material)
+    await db.refresh(chapter)
+    assert chapter.content == material.content and '[P.1]\nCorrected' in chapter.content
+
+
+@pytest.mark.asyncio
+async def test_single_page_refresh_preserves_cache_on_failure_and_protects_edits(ocr_env):
+    db = ocr_env['db']
+    material, chapter = await _scanned_chapter(ocr_env, material_content='Native text',
+                                              chapter_content='[P.1]\nManually edited')
+    uid, mid = material.user_id, material.id
+    body_hash = material.content_hash
+    first = _FakeVisionProvider({1: 'Usable', 2: 'Original', 3: 'End'})
+    await start_material_ocr(db, uid, mid, provider=first, run_inline=True)
+    for output, status, expected in [('我无法读取这张图片', 'failed', 'Original'), ('Correction', 'completed', 'Correction')]:
+        vlm = _FakeVisionProvider({2: output})
+        job = await start_material_ocr(db, uid, mid, scope='pages', start_page=2, end_page=2,
+                                       force_refresh=True, provider=vlm, run_inline=True)
+        assert vlm.calls == 1 and job['status'] == status
+        await db.refresh(material)
+        await db.refresh(chapter)
+        assert material.content == 'Native text' and material.content_hash == body_hash
+        assert chapter.content == '[P.1]\nManually edited' and chapter.content_status == 'ready'
+        pages = (await db.scalars(select(MaterialOcrPage.content).order_by(MaterialOcrPage.page_number))).all()
+        assert pages == ['Usable', expected, 'End']
+    with pytest.raises(HTTPException):
+        await start_material_ocr(db, uid, mid, scope='full', force_refresh=True, provider=first, run_inline=True)
+
+
+@pytest.mark.asyncio
+async def test_explicit_text_only_model_does_not_create_ocr_or_displace_content(ocr_env):
+    db = ocr_env['db']
+    material, chapter = await _scanned_chapter(ocr_env, material_content='Existing text')
+    provider = _FakeVisionProvider()
+    provider.supports_images = False
+    job = await start_material_ocr(db, material.user_id, material.id, scope='chapter', chapter_id=chapter.id,
+                                   provider=provider, run_inline=True)
+    assert job['status'] == 'failed' and job['failed_pages'] == 3
+    assert provider.calls == 0
+    await db.refresh(material)
+    await db.refresh(chapter)
+    assert material.content == 'Existing text' and chapter.content is None
+    assert await db.scalar(select(MaterialOcrPage.id)) is None
+
+
+@pytest.mark.asyncio
+async def test_truncated_page_is_retryable_and_concurrent_manual_text_wins(ocr_env):
+    db = ocr_env['db']
+    material, chapter = await _scanned_chapter(ocr_env)
+    uid, mid, cid = material.user_id, material.id, chapter.id
+
+    class Vlm(_FakeVisionProvider):
+        async def chat(self, messages, **kwargs):
+            assert not db.in_transaction()
+            text = messages[0]['content'][0]['text']
+            if '第 1 页' in text:
+                async with ocr_env['session_factory'].begin() as writer:
+                    (await writer.get(Material, mid)).content = 'New native content'
+                    (await writer.get(Chapter, cid)).content = 'New manual chapter'
+            self.last_response_truncated = '第 2 页' in text
+            return 'Plausible but truncated' if self.last_response_truncated else 'Valid OCR text'
+
+    job = await start_material_ocr(db, uid, mid, scope='chapter', chapter_id=cid, provider=Vlm(), run_inline=True)
+    assert job['status'] == 'partial' and job['failed_pages'] == 1
+    assert 'P.2:' in job['error_message']
+    await db.refresh(material)
+    await db.refresh(chapter)
+    assert material.content == 'New native content' and chapter.content == 'New manual chapter'
+    assert (await get_ocr_status(db, uid, mid))['recognized_page_numbers'] == [1, 3]
+
+
+@pytest.mark.asyncio
+async def test_partial_toc_does_not_lock_in_incomplete_outline(ocr_env):
+    db = ocr_env['db']
+    material, chapter = await _scanned_chapter(ocr_env)
+    chapter.title = '全文（第 1–3 页）'
+    await db.commit()
+    job = await start_material_ocr(db, material.user_id, material.id, scope='toc', end_page=2, run_inline=True,
+        provider=_FakeVisionProvider({1: '第一章 标题 .... 1\n第二章 进阶 .... 2', 2: '[OCR_UNAVAILABLE]'}))
+    assert job['status'] == 'partial'
+    await db.refresh(material)
+    assert material.outline_status == 'scanned'
+    assert (await db.scalars(select(Chapter.title))).all() == ['全文（第 1–3 页）']
 
 
 @pytest.mark.asyncio

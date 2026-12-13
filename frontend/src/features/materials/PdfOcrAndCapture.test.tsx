@@ -99,6 +99,26 @@ afterEach(async () => {
 })
 
 describe('ScannedPdfOcrBar', () => {
+  it('shows partial results after reopening and explicitly re-reads a cached current page', async () => {
+    const status = makeStatus({
+      material_id: 12,
+      latest_job: {
+        id: 'partial', scope: 'full', start_page: 1, end_page: 3, total_pages: 3,
+        completed_pages: 2, cached_pages: 0, failed_pages: 1, status: 'partial', error_message: 'P.3: 未识别',
+      },
+    })
+    ocrMocks.getMaterialOcrStatus.mockResolvedValue(status)
+    ocrMocks.startMaterialOcr.mockResolvedValue({ ok: true, status, job: status.latest_job })
+    await act(async () => {
+      root.render(<ScannedPdfOcrBar material={makePdf(12)} currentPage={2} />)
+    })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('部分完成 · 已识别 2 / 3 页 · P.3')
+    await act(async () => findButton('仅识别当前页')!.click())
+    expect(ocrMocks.startMaterialOcr).toHaveBeenCalledWith(12, {
+      scope: 'pages', start_page: 2, end_page: 2, force_refresh: true,
+    })
+  })
+
   it('offers full-document OCR for thin scanned PDFs and starts scope=full', async () => {
     const status = makeStatus({ material_id: 10, page_count: 10, recognized_pages: 0, thin_doc_threshold: 15 })
     ocrMocks.getMaterialOcrStatus.mockResolvedValue(status)

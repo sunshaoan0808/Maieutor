@@ -482,12 +482,24 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
                 headers={"x-user": str(u1_id)},
                 json={
                     "folder_path": "高等数学",
+                    "expected_updated_at": after_add["revision"],
                     "mindmap_source": "```mermaid\nmindmap\n  root((高等数学))\n    自定义核心主线\n      极限与连续\n```",
                 },
             )
             assert edit_res.status_code == 200
             assert edit_res.json()["is_custom_edited"] is True
             assert "自定义核心主线" in edit_res.json()["mindmap_source"]
+
+            stale_reset = await client.put(
+                "/api/materials/folders/mindmap",
+                headers={"x-user": str(u1_id)},
+                json={"folder_path": "高等数学", "reset_to_merged": True, "expected_updated_at": after_add["revision"]},
+            )
+            assert stale_reset.status_code == 409
+            preserved = await client.get(
+                "/api/materials/folders/mindmap", params={"folder": "高等数学"}, headers={"x-user": str(u1_id)},
+            )
+            assert preserved.json()["mindmap_source"] == edit_res.json()["mindmap_source"]
 
             reset_res = await client.put(
                 "/api/materials/folders/mindmap",
@@ -539,7 +551,7 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             assert reorg_ok.status_code == 200, reorg_ok.text
             reorg_data = reorg_ok.json()
             assert reorg_data["reorganized_by_ai"] is True
-            assert reorg_data["is_custom_edited"] is True
+            assert reorg_data["is_custom_edited"] is False
             assert "微积分基础" in reorg_data["mindmap_source"]
             assert "积分与方程" in reorg_data["mindmap_source"]
 
@@ -564,7 +576,7 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
                 assert "微积分基础" in note.content
                 assert "01-函数与极限" in note.content
 
-        # Direct service call with explicit provider argument also works
+        # A shallow reply must not replace the previous, usable AI map.
         async with sessions() as db:
             direct = await reorganize_folder_mindmap_with_ai(
                 db,
@@ -574,15 +586,16 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
                     chat=AsyncMock(return_value="mindmap\n  root((高等数学))\n    直接调用重组\n")
                 ),
             )
-            assert direct["reorganized_by_ai"] is True
-            assert "直接调用重组" in direct["mindmap_source"]
+            assert direct["reorganized_by_ai"] is False
+            assert direct["mindmap_source"] == reorg_data["mindmap_source"]
             row = await db.scalar(
                 select(FolderMindmap).where(
                     FolderMindmap.user_id == u1_id,
                     FolderMindmap.folder_path == "高等数学",
                 )
             )
-            assert row is not None and row.is_custom_edited is True
+            assert row is not None and row.is_custom_edited is False
+            assert row.mindmap_source == reorg_data["mindmap_source"]
     finally:
         await engine.dispose()
 

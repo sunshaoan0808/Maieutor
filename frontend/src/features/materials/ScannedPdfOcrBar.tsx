@@ -26,6 +26,11 @@ export interface ScannedPdfOcrBarProps {
 
 const POLL_INTERVAL_MS = 2500
 
+// OCR jobs can include several lines such as “P.3: RuntimeError: …”.
+function ocrErrorMessage(message: string) {
+  return message.replace(/^((?:P\.\d+: )?(?:\w+Error: )?)(.+)$/gm, (_line, prefix, detail) => prefix + tr(detail))
+}
+
 export function ScannedPdfOcrBar({
   material,
   chapters = [],
@@ -47,6 +52,7 @@ export function ScannedPdfOcrBar({
     void queryClient.invalidateQueries({ queryKey: qk.materials })
     void queryClient.invalidateQueries({ queryKey: ['materials', 'detail', materialId] })
     void queryClient.invalidateQueries({ queryKey: ['materials', materialId, 'chapters'] })
+    void queryClient.invalidateQueries({ queryKey: ['material-first-lesson'] })
     void queryClient.invalidateQueries({ queryKey: ['material', 'workspace', materialId] })
     onOcrCompletedRef.current?.()
   }, [])
@@ -145,6 +151,7 @@ export function ScannedPdfOcrBar({
   const recognizedPages = ocrStatus?.recognized_pages ?? 0
   const thinThreshold = ocrStatus?.thin_doc_threshold ?? 15
   const isThin = pageCount > 0 && pageCount <= thinThreshold
+  const currentPageCached = currentPage != null && ocrStatus?.recognized_page_numbers.includes(currentPage)
 
   const startJob = async (
     actionKey: string,
@@ -153,6 +160,7 @@ export function ScannedPdfOcrBar({
       chapter_id?: number
       start_page?: number
       end_page?: number
+      force_refresh?: boolean
     },
   ) => {
     if (busyAction || typeof startMaterialOcr !== 'function') return
@@ -211,10 +219,15 @@ export function ScannedPdfOcrBar({
       ? Math.min(100, Math.round((activeJob.completed_pages / activeJob.total_pages) * 100))
       : 0
 
-  const latestFailedMsg =
-    !isRunning && !errorMsg && ocrStatus?.latest_job?.status === 'failed'
-      ? ocrStatus.latest_job.error_message || tr('上次视觉识别未完成，请检查模型配置后重试')
-      : null
+  const latest = ocrStatus?.latest_job
+  const incomplete = !isRunning && !errorMsg && latest &&
+    (latest.status === 'failed' || latest.status === 'partial' ||
+      (latest.status === 'completed' && latest.failed_pages > 0)) ? latest : null
+  const latestFailedMsg = incomplete && [
+    incomplete.completed_pages > 0 && tr('部分完成'),
+    trf('已识别 {0} / {1} 页', [incomplete.completed_pages, incomplete.total_pages]),
+    incomplete.error_message ? ocrErrorMessage(incomplete.error_message) : tr('上次视觉识别未完成，请检查模型配置后重试'),
+  ].filter(Boolean).join(' · ')
 
   const chapterButtonLabel = (() => {
     if (!selectedChapter) return ''
@@ -330,10 +343,11 @@ export function ScannedPdfOcrBar({
                     scope: 'pages',
                     start_page: currentPage,
                     end_page: currentPage,
+                    ...(currentPageCached ? { force_refresh: true } : {}),
                   })
                 }
               >
-                {tr('仅识别当前页')}
+                {currentPageCached ? `${tr('重新抽取')} · ${tr('仅识别当前页')}` : tr('仅识别当前页')}
               </Button>
             )}
           </div>

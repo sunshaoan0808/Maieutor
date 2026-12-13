@@ -20,6 +20,7 @@ from app.models.concept import Concept, ConceptLink
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, Material
+from app.models.progress import MaterialProfile
 from app.models.question import ReviewSchedule, WrongQuestion
 from app.models.session import StudySession
 from app.models.user import User
@@ -68,9 +69,9 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
             {"index": 0, "verdict": "correct", "score": 100, "explanation": "Accurate"},
             {"index": 1, "verdict": "partial", "score": 50, "explanation": "Missing condition"},
             {"index": 2, "verdict": "wrong", "score": 0, "explanation": "Conservation is missing"}]}
-        self.provider = SimpleNamespace(model="test-model", chat=AsyncMock(side_effect=[
+        self.provider = SimpleNamespace(model="test-model", aclose=AsyncMock(), chat=AsyncMock(side_effect=[
             json.dumps({"questions": self.questions}), json.dumps(self.grade)]))
-        self.stub = patch.object(service, "_provider", AsyncMock(return_value=(self.provider, "English")))
+        self.stub = patch.object(service.AIProviderFactory, "create_provider", AsyncMock(return_value=self.provider))
         self.stub.start()
         self.headers = {"x-user": str(self.uid)}
         self.answers = {"0": "first", "1": "second", "2": "third"}
@@ -101,6 +102,27 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count(ChapterQuizAttempt.id))), 1)
             self.assertEqual(await db.scalar(select(func.count(ReviewSchedule.id))), 0)
             self.assertEqual(await db.scalar(select(func.count(LearningEvent.id))), 0)
+        self.assertEqual(self.provider.chat.await_count, 1)
+        self.provider.aclose.assert_awaited_once()
+
+    async def test_start_recovers_legacy_source_or_requires_real_content(self):
+        async with self.factory.begin() as db:
+            ch = await db.get(Chapter, self.chapter)
+            material = await db.get(Material, ch.material_id)
+            material.content = 'Energy is conserved. Next chapter'
+            ch.source_start, ch.source_end = 0, len('Energy is conserved.')
+            ch.content = '知识点:\n- Invented answer'
+            db.add(MaterialProfile(material_id=material.id, source='structure+ai', structure_json=json.dumps({
+                'chapters': [{'title': ch.title, 'key_points': ['Invented answer']}],
+            })))
+        response = await self.start()
+        self.assertEqual(response.status_code, 200, response.text)
+        async with self.factory.begin() as db:
+            attempt = await db.get(ChapterQuizAttempt, response.json()['id'])
+            self.assertEqual(attempt.source_json['content'], 'Energy is conserved.')
+            ch = await db.get(Chapter, self.chapter)
+            ch.content, ch.source_end = '知识点:\n- Invented answer', None
+        self.assertEqual((await self.start()).status_code, 422)
         self.assertEqual(self.provider.chat.await_count, 1)
 
     async def test_submission_keeps_future_due_and_dedupes_feedback_and_mistakes(self):
@@ -167,6 +189,46 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
         got = (await self.client.get(f"/api/quiz/attempts/{row['id']}", headers=self.headers)).json()
         self.assertEqual(got["answers"], self.answers)
         retry = (await self.submit(row["id"])).json(); self.assertEqual(retry["status"], "completed")
+
+    async def test_wrapped_json_keeps_original_indexes_and_retries_only_bad_grades(self):
+        def wrapped(data):
+            return f"<think>planning</think>\n```json\n{json.dumps(data)}\n```"
+
+        bad_grade = {**self.grade, "items": [self.grade["items"][0], *self.grade["items"][:2]]}
+        good_grade = {**self.grade, "items": list(reversed(self.grade["items"]))}
+        self.provider.chat.side_effect = [
+            wrapped({"questions": list(reversed(self.questions))}), wrapped(bad_grade), wrapped(good_grade),
+        ]
+        row = (await self.start()).json()
+        self.assertEqual(row["status"], "ready")
+        failed = await self.submit(row["id"])
+        self.assertEqual(failed.status_code, 503)
+        self.assertEqual(failed.json()["status"], "grading_failed")
+        self.assertEqual(failed.json()["answers"], self.answers)
+        self.assertIsNone(failed.json()["result"])
+        async with self.factory() as db:
+            self.assertEqual(await db.scalar(select(func.count(LearningEvent.id))), 0)
+
+        result = (await self.submit(row["id"])).json()["result"]
+        self.assertEqual(result["verification"], "unverified")
+        self.assertEqual(result["items"], [
+            {**q, **grade, "user_answer": self.answers[str(q["index"])]}
+            for q, grade in zip(self.questions, self.grade["items"])
+        ])
+        self.assertEqual(self.provider.chat.await_count, 3)
+
+    async def test_ambiguous_or_truncated_generation_can_retry_same_attempt(self):
+        key = str(uuid4())
+        valid = json.dumps({"questions": self.questions})
+        self.provider.chat.side_effect = [valid + "\n{}", valid, valid]
+        failed = await self.start(key)
+        self.assertEqual(failed.status_code, 503)
+        self.provider.last_response_truncated = True
+        self.assertEqual((await self.start(key)).status_code, 503)
+        self.provider.last_response_truncated = False
+        retry = await self.start(key)
+        self.assertEqual(retry.json()["id"], failed.json()["id"])
+        self.assertEqual(retry.json()["status"], "ready")
 
     async def test_foreign_owner_session_and_answer_validation(self):
         foreign = {"x-user": str(self.other)}

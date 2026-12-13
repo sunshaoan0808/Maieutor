@@ -3,6 +3,7 @@ import json
 import re
 from typing import Literal
 from pydantic import BaseModel, Field
+from app.ai.structured import ensure_complete_response, parse_structured_json
 from app.utils.prompt_safety import wrap_untrusted_context
 
 
@@ -27,13 +28,6 @@ class GradedItem(BaseModel):
 class QuizGrade(BaseModel):
     feedback: str = Field(min_length=1, max_length=2000)
     items: list[GradedItem] = Field(min_length=3, max_length=3)
-
-
-def parse_json(text: str):
-    clean = text.strip()
-    clean = re.sub(r"^\x60\x60\x60(?:json)?\s*", "", clean, flags=re.I)
-    clean = re.sub(r"\s*\x60\x60\x60$", "", clean)
-    return json.loads(clean)
 
 
 async def generate_quiz(provider, source: dict, language: str) -> list[dict]:
@@ -80,7 +74,9 @@ Use a DIFFERENT angle or application; never repeat followup.avoid_questions.
 Previous feedback is only for choosing topics, never evidence of the current answer.
 Return JSON: {{"questions":[{{"index":0,"question":"...","reference_answer":"...","concept_id":null}}, ...]}}.
 {block}{anchor_section}{exam_section}"""
-    result = GeneratedQuiz.model_validate(parse_json(await provider.chat([{"role": "user", "content": prompt}], system_prompt=language)))
+    raw = await provider.chat([{"role": "user", "content": prompt}], system_prompt=language)
+    ensure_complete_response(provider)
+    result = GeneratedQuiz.model_validate(parse_structured_json(raw))
     if sorted(q.index for q in result.questions) != [0, 1, 2]:
         raise ValueError("Question indexes must be unique")
     allowed = {c["id"] for c in source.get("concepts", [])}
@@ -112,7 +108,9 @@ Explain why the learner's reasoning works or fails, flag a correct guess with a 
 and give a concrete next step. One slip alone is not evidence of a lasting misconception.
 Return JSON: {{"feedback":"brief overall feedback","items":[{{"index":0,"verdict":"partial","score":50,"explanation":"..." }}, ...]}}.
 {block}"""
-    result = QuizGrade.model_validate(parse_json(await provider.chat([{"role": "user", "content": prompt}], system_prompt=language)))
+    raw = await provider.chat([{"role": "user", "content": prompt}], system_prompt=language)
+    ensure_complete_response(provider)
+    result = QuizGrade.model_validate(parse_structured_json(raw))
     if sorted(i.index for i in result.items) != [0, 1, 2]:
         raise ValueError("Grade indexes must be unique")
     items = []

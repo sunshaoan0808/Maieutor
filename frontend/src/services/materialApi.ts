@@ -49,6 +49,9 @@ export interface MaterialSearchResult {
   title: string
   score: number
   text: string
+  source?: string
+  degraded?: boolean
+  retrieval_mode?: string | null
 }
 
 export interface MaterialChapter {
@@ -60,6 +63,7 @@ export interface MaterialChapter {
   page_end?: number | null
   content_status?: string | null
   has_content?: boolean
+  ai_summary?: { source: 'ai_unverified'; key_points: string[]; question_types: string[] } | null
   has_mindmap?: boolean
   mindmap_source?: string | null
   mindmap_updated_at?: string | null
@@ -305,6 +309,7 @@ export interface MaterialWorkspace {
   merged_mindmap_source: string
   chapters_with_mindmap: number
   dynamic_roadmap: DynamicMaterialRoadmap
+  roadmap_status?: 'generated' | 'retained' | 'rules' | 'empty' | 'cached'
   chapters: MaterialChapter[]
 }
 
@@ -415,7 +420,7 @@ export interface MaterialOcrJob {
   completed_pages: number
   cached_pages: number
   failed_pages: number
-  status: 'running' | 'completed' | 'cancelled' | 'failed' | string
+  status: 'running' | 'completed' | 'partial' | 'cancelled' | 'failed' | string
   error_message?: string | null
   created_at?: string | null
   updated_at?: string | null
@@ -452,6 +457,7 @@ export async function startMaterialOcr(
     chapter_id?: number
     start_page?: number
     end_page?: number
+    force_refresh?: boolean
   },
 ): Promise<{ ok: boolean; job: MaterialOcrJob; status: MaterialOcrStatus }> {
   return apiFetch<{ ok: boolean; job: MaterialOcrJob; status: MaterialOcrStatus }>(
@@ -514,7 +520,10 @@ export interface FolderMindmapResponse {
   skipped_other_count: number
   files: FolderMindmapFileItem[]
   updated_at?: string | null
+  revision?: string
   reorganized_by_ai?: boolean
+  source_kind?: 'custom' | 'ai' | 'merged'
+  reorganization_status?: 'generated' | 'custom_preserved' | 'changed' | 'no_content' | 'unavailable' | 'invalid' | 'timeout' | 'failed'
 }
 
 export async function getFolderMindmap(folderPath: string): Promise<FolderMindmapResponse> {
@@ -529,6 +538,7 @@ export async function updateFolderMindmap(body: {
   excluded_material_ids?: number[]
   mindmap_source?: string
   reset_to_merged?: boolean
+  expected_updated_at?: string
 }): Promise<FolderMindmapResponse> {
   return apiFetch<FolderMindmapResponse>('/api/materials/folders/mindmap', {
     method: 'PUT',
