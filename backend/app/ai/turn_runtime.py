@@ -17,10 +17,12 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.ai.codecs.base import AssistantTurn, NormalizedEvent, ToolCallAssembler
-from app.ai.protocols import CHAT_COMPLETIONS, MESSAGES, RESPONSES
+from app.ai.protocols import CHAT_COMPLETIONS, GEMINI_GENERATE_CONTENT, MESSAGES, RESPONSES
 from app.services.context_builder import estimate_tokens
 from app.services.coach_chat_store import estimate_wire_messages
 from app.ai.model_profile import compute_budget, images_enabled
+from app.ai.request_params import build_compatible_request
+from app.ai.tool_compat import capability_scope
 from app.services.tool_registry import COACH_READ_TOOLS, ToolSpec, coach_tool_schema
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.async_cleanup import cancel_and_drain, close_stream
@@ -123,7 +125,7 @@ def compact_old_tool_results(history: list[dict], protocol: str,
     out = deepcopy(history)
     refs: list[tuple[int, int | None]] = []
     for idx, msg in enumerate(out):
-        if protocol == CHAT_COMPLETIONS and msg.get('role') == 'tool':
+        if protocol in (CHAT_COMPLETIONS, GEMINI_GENERATE_CONTENT) and msg.get('role') == 'tool':
             refs.append((idx, None))
         elif protocol == RESPONSES and msg.get('type') == 'function_call_output':
             refs.append((idx, None))
@@ -257,6 +259,8 @@ async def _messages_http_stream(provider, body: dict, codec) -> AsyncIterator[No
 async def provider_events(provider, codec, body: dict) -> AsyncIterator[NormalizedEvent]:
     if codec.protocol == MESSAGES:
         stream = _messages_http_stream(provider, body, codec)
+    elif codec.protocol == GEMINI_GENERATE_CONTENT:
+        stream = codec.stream(provider, body)
     else:
         stream = codec.stream(provider.client, body)
     try:
@@ -264,6 +268,73 @@ async def provider_events(provider, codec, body: dict) -> AsyncIterator[Normaliz
             yield event
     finally:
         await close_stream(stream)
+
+
+async def request_action_candidate(provider, spec: ToolSpec, *, message: str, instructions: str):
+    """One read-only generation round. Only the caller can commit the requested action.
+
+    Neither model prose nor a second tool call can create a second UI block. A
+    provider may return a text candidate instead, to be checked by the same policy.
+    """
+    codec = provider.codec
+    messages = _wire_messages(codec.protocol, [{'role': 'user', 'content': message}], instructions)
+    tools = [coach_tool_schema(spec, codec.protocol)]
+    from app.ai.structured import structured_call_active
+    from app.ai.request_params import _learn_and_adjust
+    from app.ai.tool_compat import is_tool_unsupported_error, remember_provider_tool_unsupported
+
+    input_tokens = _estimate(messages, instructions)
+    tool_tokens = _tool_tokens(tools)
+    if compute_budget(provider.model_profile, input_tokens=input_tokens, tool_tokens=tool_tokens).output_limit <= 0:
+        return None  # A smaller text-only request may still fit.
+    body = build_compatible_request(codec,
+        model=provider.model, messages=messages, tools=tools, profile=provider.model_profile,
+        tool_choice='auto', temperature=0.2, input_tokens=input_tokens,
+        tool_tokens=tool_tokens, base_url=capability_scope(provider),
+        **({'system_prompt': instructions} if codec.protocol == MESSAGES else {}),
+    )
+    candidate = None
+    text = []
+    finished = False
+    stream = provider_events(provider, codec, body)
+    started = False
+    token = structured_call_active.set(True)
+    try:
+        async for event in stream:
+            started = True
+            data = event.data
+            if event.type == 'ToolCallDone' and data.get('name') == spec.name:
+                if candidate is None and not data.get('arguments_parse_error'):
+                    candidate = data.get('arguments')
+            elif event.type == 'TextDelta':
+                text.append(data.get('text', ''))
+            elif event.type == 'Usage' and hasattr(provider, 'record_last_usage'):
+                provider.record_last_usage(input_tokens=data.get('input_tokens'),
+                                           output_tokens=data.get('output_tokens'))
+            elif event.type == 'Stop':
+                if data.get('reason') not in ('tool_use', 'end', 'stop', 'completed'):
+                    raise RuntimeError('action_not_completed')
+                finished = True
+    except Exception as exc:
+        # Never reinterpret a broken stream as lack of tool support. Reuse the
+        # caller's remaining generation budget rather than retrying here.
+        if started:
+            raise
+        if is_tool_unsupported_error(exc):
+            await remember_provider_tool_unsupported(provider, exc)
+            return None
+        if _learn_and_adjust(exc, codec.protocol, provider.model, capability_scope(provider), body) is None:
+            raise
+        observer = getattr(provider, 'observe_request_error', None)
+        if observer:
+            await observer(exc, body)
+        return None
+    finally:
+        structured_call_active.reset(token)
+        await close_stream(stream)
+    if not finished:
+        raise RuntimeError('action_stream_interrupted')
+    return candidate if candidate is not None else ''.join(text)
 
 
 def _extract_opaque_thinking(data: dict) -> str:
@@ -323,6 +394,25 @@ def _truncate_result(value: Any, limit: int = MAX_RESULT_CHARS) -> str:
     if len(text) > limit:
         return text[:limit] + '\n[truncated: true; use a read_* tool to fetch more]'
     return text
+
+
+def _business_error(name: str, value: Any) -> str | None:
+    """A successful transport or an empty search is distinct from a rejected mutation."""
+    if isinstance(value, dict):
+        if value.get('status') == 'needs_refinement':
+            return str(value.get('message') or '内容不完整，请按字段要求修正。')[:240]
+        if value.get('status') == 'disabled':
+            return '该功能未启用，本次未执行。'
+        if value.get('recorded') is False:
+            return '未核实到本次作答，未记入学习记录。'
+        if value.get('status') == 'already_saved_or_rejected':
+            return '没有新增记忆，请勿声称本次已保存。'
+        if value.get('error'):
+            return '该操作未完成。'
+    if name in ('present_question_set', 'present_mindmap') and not (
+            isinstance(value, dict) and value.get('status') == 'presented' and value.get('block_id')):
+        return '未生成可展示的内容。'
+    return None
 
 
 def _digest_result(name: str, value: Any) -> str:
@@ -486,7 +576,7 @@ async def run_turn(
     if user_id <= 0:
         raise ValueError('authenticated user required')
     codec = getattr(provider, 'codec', None)
-    if codec is None or codec.protocol not in (MESSAGES, RESPONSES, CHAT_COMPLETIONS):
+    if codec is None or codec.protocol not in (MESSAGES, RESPONSES, CHAT_COMPLETIONS, GEMINI_GENERATE_CONTENT):
         raise ValueError('tool codec unavailable')
     profile = provider.model_profile
     max_rounds = min(MAX_ROUNDS, max(1, int(max_rounds)))
@@ -514,6 +604,7 @@ async def run_turn(
         attachments = []
         args = call.get('arguments')
         error_code = None
+        digest = f'{name}: 执行失败'
         try:
             if name in failed:
                 disabled_call_hits += 1
@@ -569,9 +660,15 @@ async def run_turn(
                     f'工具 {name} 的查询结果',
                     _truncate_result(value, min(spec.result_cap, 32000)),
                     source=f'coach_tool:{name}')
-                digest = _digest_result(name, value)
+                problem = _business_error(name, value)
+                digest = problem or _digest_result(name, value)
                 cached_sources = _sources(value)
-                if read_only:
+                if problem:
+                    status = 'error'
+                    failures[name] += 1
+                    if failures[name] >= 3 or (isinstance(value, dict) and value.get('status') == 'disabled'):
+                        failed.add(name)
+                elif read_only:
                     cache[key] = (content, digest, cached_sources, attachments)
             if status == 'ok':
                 failures[name] = 0
@@ -586,6 +683,11 @@ async def run_turn(
                 message = f'工具 {name} 当前不可用，请勿继续调用。'
             elif error_code == 'arguments_parse_error':
                 message = f'工具 {name} 的参数 JSON 不完整或格式无效，请重新输出合法的 JSON 对象并包含必填参数。'
+            elif isinstance(exc, ValidationError) and name in ('present_question_set', 'present_mindmap'):
+                from app.services.tool_registry import presentation_argument_refinement
+                refinement = presentation_argument_refinement(name, exc)
+                error_code, message = refinement['error'], refinement['message']
+                digest = message
             elif isinstance(exc, ValidationError):
                 # Never include input values or arbitrary extra-field keys.
                 fields = spec.arguments.model_fields if spec else {}
@@ -608,13 +710,16 @@ async def run_turn(
         record = {'call_id': call_id, 'round': round_number, 'call_index': index,
                   'tool_name': name, 'args': args if isinstance(args, dict) else {},
                   'status': status, 'result_text': content[:32000],
-                  'result_digest': digest if status != 'error' else f'{name}: 查询失败',
+                  'result_digest': digest,
                   'sources': cached_sources if status != 'error' else [], 'duration_ms': int((time.monotonic() - begin) * 1000)}
         draft = value if spec and spec.kind == 'write_draft' and isinstance(value, dict) else None
         memory_event = value if spec and spec.kind == 'memory_direct' and isinstance(value, dict) else None
         if draft and draft.get('id'):
             record['draft_id'] = draft['id']
+        preview = (value.get('preview_path') if name == 'prepare_roadmap_changes' and status == 'ok'
+                   and isinstance(value, dict) and value.get('type') == 'roadmap_draft_ready' else None)
         return {'id': call_id, 'name': name, 'content': content, 'record': record,
+                'roadmap_preview': preview,
                 'vision_attachments': attachments,
                 'draft': draft if status == 'ok' else None,
                 'memory_event': memory_event if status == 'ok' else None}
@@ -681,12 +786,12 @@ async def run_turn(
                       profile=profile, tool_choice=choice,
                       input_tokens=_estimate(history, prompt),
                       tool_tokens=_tool_tokens(declarations), temperature=0.7,
-                      base_url=getattr(provider, 'base_url', '') or '')
+                      base_url=capability_scope(provider))
         if reasoning_effort is not None:
             kwargs['reasoning_effort'] = reasoning_effort
         if codec.protocol == MESSAGES:
             kwargs['system_prompt'] = prompt
-        body = codec.build_request(**kwargs)
+        body = build_compatible_request(codec, **kwargs)
         text_parts: list[str] = []
         calls: list[dict] = []
         opaque: list[dict] = []
@@ -731,6 +836,8 @@ async def run_turn(
                         if event.data.get('reason') in {'length', 'max_tokens', 'max_output_tokens'}:
                             round_truncated = True
                             provider.last_response_truncated = True
+                        elif event.data.get('reason') in {'content_filter', 'refusal', 'blocked', 'safety'}:
+                            stop_reason = 'response_refused'
                     elif event.type == 'Usage':
                         usage = event.data
                         if hasattr(provider, 'record_last_usage'):
@@ -746,7 +853,7 @@ async def run_turn(
                 from app.ai.request_params import _learn_and_adjust
                 from app.ai.tool_compat import (
                     is_tool_unsupported_error, remember_tool_unsupported)
-                base_url = getattr(provider, 'base_url', '') or ''
+                base_url = capability_scope(provider)
                 if round_count == 1 and declarations and is_tool_unsupported_error(exc):
                     remember_tool_unsupported(codec.protocol, base_url, provider.model)
                     observer = getattr(provider, '_on_tool_unsupported', None)
@@ -769,10 +876,10 @@ async def run_turn(
                     )
                     extra = []
                     for read_name in lookup_order:
-                        if read_name not in COACH_READ_TOOLS:
+                        if read_name not in tool_specs or tool_specs[read_name].kind != 'read':
                             continue
                         try:
-                            argument = COACH_READ_TOOLS[read_name].validate(
+                            argument = tool_specs[read_name].validate(
                                 {'query': raw_question[:1500], 'limit': 3}, user_id=user_id)
                             found = await asyncio.wait_for(
                                 execute(read_name, argument), timeout=10)
@@ -795,7 +902,7 @@ async def run_turn(
                     kwargs['tools'] = []
                     kwargs['tool_tokens'] = 0
                     kwargs['tool_choice'] = 'none'
-                    body = codec.build_request(**kwargs)
+                    body = build_compatible_request(codec, **kwargs)
                     yield {'type': 'tool_fallback_notice',
                            'message': '该模型不支持工具调用，已改为普通对话与预检索。'}
                     retry_used = True
@@ -815,7 +922,7 @@ async def run_turn(
                                                tool_tokens=kwargs['tool_tokens'])
                         if limit.output_limit > 0:
                             kwargs['profile'] = profile
-                            body = codec.build_request(**kwargs)
+                            body = build_compatible_request(codec, **kwargs)
                             retry_used = True
                             continue
                 corrected = _learn_and_adjust(exc, codec.protocol, provider.model,
@@ -833,6 +940,9 @@ async def run_turn(
             # A truncated tool batch is not safe to execute, even if some
             # argument objects happened to finish before the token limit.
             yield {'type': 'loop_stopped', 'reason': 'response_truncated', 'rounds': round_count}
+            break
+        if stop_reason == 'response_refused':
+            yield {'type': 'loop_stopped', 'reason': stop_reason, 'rounds': round_count}
             break
         if stop_reason:
             break
@@ -915,6 +1025,7 @@ async def run_turn(
             record = response.pop('record')
             draft = response.pop('draft', None)
             memory_event = response.pop('memory_event', None)
+            preview = response.pop('roadmap_preview', None)
             # The receipt is durable BEFORE any success event reaches the
             # browser or a subsequent model round starts. Process crashes can
             # resume using completed receipts without rerunning writes.
@@ -927,6 +1038,8 @@ async def run_turn(
                    'sources': record['sources'], 'duration_ms': record['duration_ms']}
             if draft and draft.get('id'):
                 yield {'type': 'draft_created', 'draft': draft}
+            if preview:
+                yield {'type': 'roadmap_draft_ready', 'preview_path': preview}
             if memory_event and memory_event.get('status') in ('auto_remembered', 'needs_confirmation'):
                 yield {'type': 'memory_created', 'memory': memory_event}
         history.extend(codec.tool_results(responses))

@@ -5,9 +5,11 @@ factory for an AIProvider; the factory selects a protocol adapter using the
 stored api_protocol field.
 """
 
+import logging
 from typing import Callable, Optional
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.base import AIProvider
@@ -25,8 +27,11 @@ from app.ai.protocols import (
     RESPONSES,
     normalize_api_protocol,
 )
+from app.ai.tool_compat import CapabilityScope, key, remember_rejection
 from app.config import settings
 from app.utils.provider_credentials import user_provider_key
+
+logger = logging.getLogger(__name__)
 
 
 # Runtime names predate the configurable settings scenarios. Resolve aliases
@@ -125,10 +130,14 @@ class AIProviderFactory:
             'context_window': max_context_tokens,
             'max_output': max_output_tokens,
         })
-        from app.ai.codecs import ChatCompletionsCodec, ResponsesCodec, MessagesCodec
+        from app.ai.codecs import ChatCompletionsCodec, GeminiCodec, ResponsesCodec, MessagesCodec
         codec_map = {CHAT_COMPLETIONS: ChatCompletionsCodec,
+                     GEMINI_GENERATE_CONTENT: GeminiCodec,
                      RESPONSES: ResponsesCodec, MESSAGES: MessagesCodec}
         provider.codec = codec_map[protocol]() if protocol in codec_map else None
+        provider.capability_scope = CapabilityScope.temporary()
+        if provider.codec is not None:
+            provider.codec.capability_scope = provider.capability_scope
         return provider
 
     @staticmethod
@@ -264,59 +273,51 @@ class AIProviderFactory:
                     input_price_per_million=row.input_price_per_million,
                     output_price_per_million=row.output_price_per_million,
                 )
-                # DB observations survive restarts and override catalog defaults;
-                # never persist the key or raw endpoint URL.
-                from app.ai.model_capability_store import read_profile
+                from app.ai.model_capability_store import (
+                    classify_capability_error, persist_observations, persist_rejection, read_profile,
+                )
+                from app.ai.request_params import _unsupported_parameter
+
+                scope = CapabilityScope.saved(user_id, row.id, safe_base_url)
+                protocol = provider.api_protocol
+                provider.capability_scope = scope
                 provider.model_profile = await read_profile(
-                    db, safe_base_url, provider.model,
+                    db, safe_base_url, selected_model, scope=scope, protocol=protocol,
                     user={'context_window': context_limit,
                           'max_output': output_limit},
                 )
-                from app.models.ai_model_capability import AIModelCapability
-                import json
-                cap_row = await db.get(AIModelCapability,
-                                       (provider.model_profile.base_url_hash, provider.model))
-                if cap_row is not None:
-                    from app.ai.request_params import seed_parameter_compatibility
-                    seed_parameter_compatibility(provider.api_protocol, provider.model,
-                                                 safe_base_url, json.loads(cap_row.unsupported_parameters or '[]'))
-                    if cap_row.supports_tools is False:
-                        from app.ai.tool_compat import remember_tool_unsupported
-                        remember_tool_unsupported(provider.api_protocol, safe_base_url, provider.model)
 
-                async def _save_model_error(exc, params):
+                async def _save_observation(field, observation):
                     # Streaming responses outlive the request database session;
                     # use a fresh short transaction for durable observations.
                     from app.database import async_session_maker
-                    from app.ai.model_capability_store import (
-                        persist_error_observation, remember_unsupported_parameter,
-                    )
-                    from app.ai.request_params import _unsupported_parameter
-                    from app.ai.model_capability_store import classify_capability_error
-                    field = _unsupported_parameter(exc, params)
+
+                    if field:
+                        expiry = remember_rejection(key(protocol, scope, selected_model), field)
+                    try:
+                        async with async_session_maker.begin() as observation_db:
+                            if observation:
+                                await persist_observations(observation_db, safe_base_url, selected_model, observation)
+                            if field:
+                                await persist_rejection(observation_db, scope, protocol, selected_model, field,
+                                                        expires_at=expiry)
+                    except SQLAlchemyError:
+                        # An optional cache write must not interrupt a valid fallback.
+                        logger.warning('Failed to store model capability observation')
+
+                async def _save_model_error(exc, params):
                     observation = classify_capability_error(exc)
-                    if not field and not observation:
-                        return
-                    async with async_session_maker() as observation_db:
-                        if observation:
-                            await persist_error_observation(observation_db, safe_base_url,
-                                                            provider.model, exc)
-                        if field:
-                            await remember_unsupported_parameter(
-                                observation_db, safe_base_url, provider.model, field)
-                        await observation_db.commit()
+                    field = None if observation else _unsupported_parameter(exc, params)
+                    if field or observation:
+                        await _save_observation(field, observation)
 
                 async def _save_tools_unsupported():
-                    from app.database import async_session_maker
-                    from app.ai.model_capability_store import persist_observations
-                    async with async_session_maker() as observation_db:
-                        await persist_observations(observation_db, safe_base_url,
-                                                   provider.model, {'supports_tools': False})
-                        await observation_db.commit()
+                    await _save_observation('tools', {})
 
                 provider._on_tool_unsupported = _save_tools_unsupported
                 provider._capability_error_observer = _save_model_error
                 if provider.codec is not None:
+                    provider.codec.capability_scope = scope
                     provider.codec.on_error = provider.observe_request_error
                 return provider
 

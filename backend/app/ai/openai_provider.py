@@ -1,16 +1,20 @@
 """OpenAI 提供商实现"""
 import json
+import re
 from contextlib import aclosing
 from typing import List, Dict, AsyncIterator, Any, Optional, cast
 
 from openai import AsyncOpenAI
+from openai.lib._pydantic import to_strict_json_schema
 
 from app.utils.ai_errors import AIProviderResponseError
 from app.utils.outbound_transport import create_openai_http_client
 from app.ai.base import AIProvider
 from app.ai.protocols import CHAT_COMPLETIONS, RESPONSES
-from app.ai.request_params import request_with_parameter_retry, stream_with_parameter_retry
-from app.services.web_search import search_web
+from app.ai.request_params import request_parameters, request_with_parameter_retry, stream_with_parameter_retry
+from app.ai.structured import IncompleteResponse, ensure_complete_response, parse_structured_json, structured_call_active
+from app.ai.tool_compat import capability_scope
+from app.services.web_search import citation_url, search_web
 
 
 LOCAL_WEB_SEARCH_TOOL = {
@@ -133,20 +137,53 @@ class OpenAIProvider(AIProvider):
         self.clear_last_usage()
         if system_prompt:
             messages = [{"role": "system", "content": system_prompt}] + messages
-        normalized_messages = self._normalize_messages(messages)
-        schema = response_model.model_json_schema()
-        async def _send(params):
-            return await self.client.chat.completions.create(
-                model=self.model, messages=cast(Any, normalized_messages),
-                response_format=cast(Any, {
-                    "type": "json_schema",
-                    "json_schema": {"name": "knowledge_extraction_result", "strict": True, "schema": schema},
-                }),
-                **params,
-            )
-        response = await request_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
+        content = await self._structured_completion(
+            self._normalize_messages(messages), temperature, self.max_output_tokens,
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": re.sub(r"[^a-zA-Z0-9_-]", "_", response_model.__name__)[:64],
+                    "strict": True,
+                    "schema": to_strict_json_schema(response_model),
+                },
+            },
         )
+        return response_model.model_validate(parse_structured_json(content))
+
+    async def _structured_completion(
+        self, messages: List[Dict[str, Any]], temperature: float, max_tokens: int, **options: Any,
+    ) -> str:
+        """Exactly one SDK send per budgeted attempt, including text fallback."""
+        params = request_parameters(CHAT_COMPLETIONS, self.model, temperature, max_tokens, base_url=capability_scope(self))
+        client = self.client
+        if isinstance(getattr(client, "max_retries", None), int) and client.max_retries:
+            client = client.with_options(max_retries=0)
+        try:
+            response = await client.chat.completions.create(
+                model=self.model, messages=cast(Any, messages), **options, **params,
+            )
+        except Exception as exc:
+            try:
+                await self.observe_request_error(exc, params)
+            except Exception:
+                pass  # Diagnostics must not hide the original provider failure.
+            raise
+        self._record_chat_usage(response)
+        choices = self._get_attr_or_key(response, "choices") or []
+        if len(choices) != 1:
+            raise IncompleteResponse("expected a single model response")
+        reason = self._get_attr_or_key(choices[0], "finish_reason")
+        message = self._get_attr_or_key(choices[0], "message")
+        self.last_response_truncated = reason in ("length", "max_tokens", "max_output_tokens")
+        ensure_complete_response(self)
+        if reason == "content_filter" or self._get_attr_or_key(message, "refusal"):
+            raise IncompleteResponse("refused structured model response")
+        content = self._get_attr_or_key(message, "content")
+        if reason not in (None, "stop") or not isinstance(content, str) or not content.strip():
+            raise IncompleteResponse("missing structured model response")
+        return content
+
+    def _record_chat_usage(self, response: Any) -> None:
         usage = self._get_attr_or_key(response, "usage", {}) or {}
         self.record_last_usage(
             input_tokens=self._get_attr_or_key(
@@ -161,8 +198,6 @@ class OpenAIProvider(AIProvider):
             ),
             total_tokens=self._get_attr_or_key(usage, "total_tokens", 0),
         )
-        content = response.choices[0].message.content or "{}"
-        return response_model.model_validate_json(content)
 
     def _supports_image_input(self) -> bool:
         from app.ai.model_profile import model_supports_images
@@ -235,6 +270,8 @@ class OpenAIProvider(AIProvider):
     async def _responses_events(self, temperature: float, reasoning_effort: str | None = None,
                                 **kwargs) -> AsyncIterator[Any]:
         """Open one Responses stream and retry only before its first event."""
+        controls = {name: kwargs.pop(name) for name in ('tool_choice', 'include', 'store') if name in kwargs}
+
         async def _events(params):
             # Use the raw SDK stream rather than the managed Response stream.
             # Some OpenAI-compatible relays send vendor events such as
@@ -252,8 +289,8 @@ class OpenAIProvider(AIProvider):
                 await stream.close()
 
         async for event in stream_with_parameter_retry(
-            RESPONSES, self.model, self.base_url, temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
-            reasoning_effort=reasoning_effort,
+            RESPONSES, self.model, capability_scope(self), temperature, self.max_output_tokens, _events,
+            on_error=self.observe_request_error, reasoning_effort=reasoning_effort, extra=controls,
         ):
             self._observe_response_event(event)
             yield event
@@ -661,14 +698,46 @@ class OpenAIProvider(AIProvider):
                     if delta:
                         yield str(delta)
 
+    def _collect_hosted_sources(self, event: Any, sources: dict[str, dict], limit: int) -> bool:
+        """Collect provider search receipts, never links from model-generated prose."""
+        get = self._get_attr_or_key
+        kind = get(event, 'type')
+        if kind == 'response.completed':
+            items = get(get(event, 'response'), 'output', []) or []
+        elif kind == 'response.output_item.done':
+            items = [get(event, 'item')]
+        else:
+            return False
+        verified = False
+        for item in items:
+            if get(item, 'type') != 'web_search_call' or get(item, 'status') != 'completed':
+                continue
+            action = get(item, 'action')
+            evidence = get(action, 'sources')
+            if get(action, 'type') != 'search' or not isinstance(evidence, list):
+                continue
+            # An explicitly empty list is a real miss. A malformed source list isn't.
+            verified |= not evidence
+            for source in evidence:
+                url = citation_url(get(source, 'url'))
+                if url and len(sources) < limit:
+                    verified = True
+                    title = get(source, 'title')
+                    sources[url] = {'url': url, 'title': title if isinstance(title, str) else '',
+                                    'snippet': '', 'source_provider': 'provider_hosted'}
+        return verified
+
     async def _stream_responses_hosted_web_search(
         self,
         messages: List[Dict[str, Any]],
         system_prompt: Optional[str],
         temperature: float,
         reasoning_effort: str | None = None,
-    ) -> AsyncIterator[str]:
+        *, emit_sources: bool = False,
+    ) -> AsyncIterator[Any]:
+        self.last_response_truncated = False
         input_items = self._responses_input(messages)
+        sources: dict[str, dict] = {}
         tool_choice: Any = "auto"  # The model chooses; never force by keywords.
         async with aclosing(self._responses_events(
             temperature, model=self.model, input=cast(Any, input_items),
@@ -678,10 +747,15 @@ class OpenAIProvider(AIProvider):
             **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         )) as stream:
             async for event in stream:
-                if getattr(event, "type", None) == "response.output_text.delta":
-                    delta = getattr(event, "delta", "")
+                kind = self._get_attr_or_key(event, 'type')
+                if kind == "response.output_text.delta":
+                    delta = self._get_attr_or_key(event, "delta", "")
                     if delta:
                         yield str(delta)
+                elif emit_sources:
+                    self._collect_hosted_sources(event, sources, 10)
+                    if kind == 'response.completed' and sources and not self.last_response_truncated:
+                        yield {'type': 'web_search_results', 'results': list(sources.values())}
 
     def _merge_stream_tool_call_delta(
         self,
@@ -742,7 +816,7 @@ class OpenAIProvider(AIProvider):
         async def _chunks(params):
             stream = await self.client.chat.completions.create(
                 model=self.model, messages=cast(Any, conversation),
-                tools=cast(Any, [LOCAL_WEB_SEARCH_TOOL]), tool_choice=tool_choice,
+                tools=cast(Any, [LOCAL_WEB_SEARCH_TOOL]),
                 stream=True, **params,
             )
             async for chunk in stream:
@@ -751,8 +825,8 @@ class OpenAIProvider(AIProvider):
         content_parts: List[str] = []
         tool_call_deltas: Dict[int, Dict[str, Any]] = {}
         async for chunk in stream_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
-            reasoning_effort=reasoning_effort,
+            CHAT_COMPLETIONS, self.model, capability_scope(self), temperature, self.max_output_tokens, _chunks,
+            on_error=self.observe_request_error, reasoning_effort=reasoning_effort, extra={'tool_choice': tool_choice},
         ):
             self._observe_chat_chunk(chunk)
             choices = self._get_attr_or_key(chunk, "choices", []) or []
@@ -781,7 +855,7 @@ class OpenAIProvider(AIProvider):
                 yield chunk
 
         async for chunk in stream_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
+            CHAT_COMPLETIONS, self.model, capability_scope(self), temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         ):
             self._observe_chat_chunk(chunk)
@@ -813,30 +887,19 @@ class OpenAIProvider(AIProvider):
             if isinstance(max_tokens, int) and max_tokens > 0
             else self.max_output_tokens
         )
+        if structured_call_active.get():
+            return await self._structured_completion(normalized_messages, temperature, effective_max_tokens)
 
         async def _send(params):
             return await self.client.chat.completions.create(
                 model=self.model, messages=cast(Any, normalized_messages), **params,
             )
         response = await request_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, effective_max_tokens, _send, on_error=self.observe_request_error,
+            CHAT_COMPLETIONS, self.model, capability_scope(self), temperature, effective_max_tokens, _send, on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         )
         self.last_response_truncated = self._chat_finish_is_length(response)
-        usage = self._get_attr_or_key(response, "usage", {}) or {}
-        self.record_last_usage(
-            input_tokens=self._get_attr_or_key(
-                usage,
-                "prompt_tokens",
-                self._get_attr_or_key(usage, "input_tokens", 0),
-            ),
-            output_tokens=self._get_attr_or_key(
-                usage,
-                "completion_tokens",
-                self._get_attr_or_key(usage, "output_tokens", 0),
-            ),
-            total_tokens=self._get_attr_or_key(usage, "total_tokens", 0),
-        )
+        self._record_chat_usage(response)
         return response.choices[0].message.content or ""
 
     async def chat_stream(
@@ -863,7 +926,7 @@ class OpenAIProvider(AIProvider):
                 yield chunk
 
         async for chunk in stream_with_parameter_retry(
-            CHAT_COMPLETIONS, self.model, self.base_url, temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
+            CHAT_COMPLETIONS, self.model, capability_scope(self), temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         ):
             self._observe_chat_chunk(chunk)
@@ -1100,15 +1163,15 @@ class OpenAIProvider(AIProvider):
                 stream = await self.client.chat.completions.create(
                     model=self.model, messages=cast(Any, conversation),
                     tools=cast(Any, [LOCAL_WEB_SEARCH_TOOL]),
-                    tool_choice="auto", stream=True, **params,
+                    stream=True, **params,
                 )
                 async for event in stream:
                     yield event
 
             async for chunk in stream_with_parameter_retry(
-                CHAT_COMPLETIONS, self.model, self.base_url,
+                CHAT_COMPLETIONS, self.model, capability_scope(self),
                 temperature, self.max_output_tokens, _chunks, on_error=self.observe_request_error,
-                reasoning_effort=reasoning_effort,
+                reasoning_effort=reasoning_effort, extra={'tool_choice': 'auto'},
             ):
                 self._observe_chat_chunk(chunk)
                 choices = self._get_attr_or_key(chunk, "choices", []) or []

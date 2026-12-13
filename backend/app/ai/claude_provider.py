@@ -6,6 +6,7 @@ import httpx
 from app.utils.outbound_transport import create_claude_http_client
 from app.ai.base import AIProvider
 from app.ai.protocols import MESSAGES
+from app.ai.tool_compat import capability_scope
 from app.utils.ai_errors import AIProviderResponseError
 from app.ai.request_params import is_thinking_model, request_with_parameter_retry, stream_with_parameter_retry
 
@@ -152,7 +153,7 @@ class ClaudeProvider(AIProvider):
                 return response.json()
 
         data = await request_with_parameter_retry(
-            MESSAGES, self.model, self.base_url, temperature, effective_max_tokens, _send, on_error=self.observe_request_error,
+            MESSAGES, self.model, capability_scope(self), temperature, effective_max_tokens, _send, on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         )
         self.last_response_truncated = data.get("stop_reason") == "max_tokens"
@@ -207,7 +208,7 @@ class ClaudeProvider(AIProvider):
                             continue
 
         async for event in stream_with_parameter_retry(
-            MESSAGES, self.model, self.base_url, temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
+            MESSAGES, self.model, capability_scope(self), temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         ):
             if event.get("type") == "error":
