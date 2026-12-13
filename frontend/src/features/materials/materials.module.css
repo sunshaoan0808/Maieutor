@@ -1214,6 +1214,13 @@
 .quizActionIcon {
   color: var(--mx-evidence);
 }
+.lessonStart {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  margin-top: 1.25rem;
+  overflow-wrap: anywhere;
+}
 .headFoot {
   display: flex;
   flex-wrap: wrap;

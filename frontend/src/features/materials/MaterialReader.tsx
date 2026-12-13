@@ -1296,7 +1296,7 @@ export const MaterialReader = memo(function MaterialReader({
               )}
 
               {!editing && kind !== 'image' && lesson.data?.action && (
-                <section aria-label={tr('本次学习起点')}>
+                <section className={s.lessonStart} aria-label={tr('本次学习起点')}>
                   <strong>{lesson.data.chapter_title}{lesson.data.source_position?.page_start ? ` · 第 ${lesson.data.source_position.page_start} 页` : ''}</strong>
                   <p>{lesson.data.excerpt}</p>
                   <small>{lesson.data.action.prompt_preview}</small>
