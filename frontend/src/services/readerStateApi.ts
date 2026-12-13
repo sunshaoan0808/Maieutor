@@ -18,8 +18,8 @@ export interface MaterialProgress {
   quote_suffix?: string | null
   content_hash?: string | null
   device_id?: string | null
-  /** 最近写入的阅读模式：text=字符偏移，pdf=offset 存页码。 */
-  mode?: 'text' | 'pdf' | null
+  /** 最近写入的阅读模式：text=字符偏移，pdf=offset 存页码，epub=offset 存章节序号。 */
+  mode?: 'text' | 'pdf' | 'epub' | null
   updated_at: string
 }
 
@@ -32,7 +32,7 @@ export interface SaveProgressInput {
   quote_suffix?: string | null
   content_hash?: string | null
   device_id?: string | null
-  mode?: 'text' | 'pdf' | null
+  mode?: 'text' | 'pdf' | 'epub' | null
 }
 
 export interface MaterialBookmark {

@@ -104,11 +104,15 @@ def _content_hash(value: Optional[str]) -> Optional[str]:
 
 
 def _mode(value: Optional[str]) -> Optional[str]:
-    """阅读模式只认 text / pdf；PDF 模式下 offset 存页码而不是字符偏移。"""
+    """阅读模式只认 text / pdf / epub。
+
+    pdf 的 offset 是页码，epub 的 offset 是 spine 序号（章节索引），
+    text 的 offset 是正文内字符偏移。
+    """
     if value is None:
         return None
     text = str(value).strip().lower()
-    return text if text in ("text", "pdf") else None
+    return text if text in ("text", "pdf", "epub") else None
 
 
 def _device_id(value: Optional[str]) -> Optional[str]:

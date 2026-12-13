@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { tr, trf } from '../../../i18n'
 import { materialFileUrl } from '../../../services/materialApi'
+import { getReadingProgress, saveReadingProgress } from '../../../services/readerStateApi'
 import { flattenToc, openEpub } from './epubZip'
 import type { EPUB, EpubTocItem } from '../../../../vendor/foliate-js/epub.js'
 import s from './epubReader.module.css'
@@ -63,6 +64,63 @@ export const EpubReader = memo(function EpubReader({
   const [tocOpen, setTocOpen] = useState(false)
   const [sectionLabel, setSectionLabel] = useState('')
 
+  // B3：进度落库（mode='epub'，offset 存 spine 序号）。localStorage 由上层兜底，
+  // 这里只做跨设备同步；未登录或离线时静默失败，不影响阅读。
+  const quoteRef = useRef('')
+  const saveTimer = useRef<number | null>(null)
+  const canSave = useRef(false)
+
+  useEffect(() => {
+    let cancelled = false
+    canSave.current = false
+    void getReadingProgress(materialId)
+      .then((progress) => {
+        if (cancelled) return
+        if (progress.mode === 'epub' && progress.offset > 0) {
+          setSectionIndex((current) => (progress.offset === current ? current : progress.offset))
+        }
+      })
+      .catch(() => {
+        /* 未登录 / 离线：沿用 localStorage 的初值 */
+      })
+      .finally(() => {
+        if (!cancelled) canSave.current = true
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [materialId])
+
+  // 章节数确定后把越界的位置拉回最后一节（书被替换时 offset 可能超出）
+  useEffect(() => {
+    if (total > 0) setSectionIndex((current) => Math.min(current, total - 1))
+  }, [total])
+
+  // 停留超过 1.2 秒才写，翻书时不打后端
+  useEffect(() => {
+    if (status !== 'ready' || !canSave.current || total <= 0) return
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null
+      const percent = Math.round(((sectionIndex + 1) / total) * 1000) / 10
+      void saveReadingProgress(materialId, {
+        offset: sectionIndex,
+        percent,
+        chapter_title: sectionLabel || null,
+        quote: quoteRef.current || null,
+        mode: 'epub',
+      }).catch(() => {
+        /* 进度写失败不该打断阅读 */
+      })
+    }, 1200)
+    return () => {
+      if (saveTimer.current !== null) {
+        window.clearTimeout(saveTimer.current)
+        saveTimer.current = null
+      }
+    }
+  }, [materialId, status, sectionIndex, total, sectionLabel])
+
   // 打开：拿 zip → 解包 → foliate 解析 structure
   useEffect(() => {
     let cancelled = false
@@ -119,6 +177,8 @@ export const EpubReader = memo(function EpubReader({
         target.head.appendChild(style)
         // 章节标题：优先 nav 里的 label，其次 h1
         const heading = target.querySelector('h1, h2, h3')?.textContent?.trim()
+        // 存一节开头正文，书换版本后可据此重新定位（与 text 模式同一套字段）
+        quoteRef.current = (target.body?.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 240)
         setSectionLabel(toc.find((item) => section.resolveHref(item.href) === section.id)?.label || heading || '')
         onRelocated?.({ sectionIndex: index, total: book.sections.length, href: section.id, baseCfi: section.cfi ?? null })
       })

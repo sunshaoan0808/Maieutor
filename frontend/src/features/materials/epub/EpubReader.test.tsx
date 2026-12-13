@@ -12,9 +12,15 @@ import { act, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EpubReader } from './EpubReader'
+import { getReadingProgress, saveReadingProgress } from '../../../services/readerStateApi'
 
 vi.mock('../../../services/materialApi', () => ({
   materialFileUrl: (materialId: number) => `/api/materials/${materialId}/file`,
+}))
+
+vi.mock('../../../services/readerStateApi', () => ({
+  getReadingProgress: vi.fn(),
+  saveReadingProgress: vi.fn(),
 }))
 
 // React 18 的 act 需要这个开关，否则每次 act 都打警告
@@ -71,6 +77,20 @@ describe.skipIf(!sample)('EpubReader', () => {
   beforeEach(() => {
     container = document.createElement('div')
     document.body.append(container)
+    vi.mocked(getReadingProgress).mockReset().mockResolvedValue({
+      material_id: 42,
+      offset: 0,
+      percent: 0,
+      mode: null,
+      updated_at: '2026-12-13T00:00:00Z',
+    })
+    vi.mocked(saveReadingProgress).mockReset().mockResolvedValue({
+      material_id: 42,
+      offset: 0,
+      percent: 0,
+      mode: 'epub',
+      updated_at: '2026-12-13T00:00:00Z',
+    })
   })
 
   afterEach(() => {
@@ -97,6 +117,45 @@ describe.skipIf(!sample)('EpubReader', () => {
     })
 
     expect(await waitFor(() => (/^2\/\d+$/.test(counterText() ?? '') ? counterText() : null))).toMatch(/^2\/\d+$/)
+  })
+
+  it('后端有 epub 进度时直接跳到那一节（跨设备续读）', async () => {
+    vi.mocked(getReadingProgress).mockResolvedValue({
+      material_id: 42,
+      offset: 2,
+      percent: 21.4,
+      chapter_title: '第三章',
+      mode: 'epub',
+      updated_at: '2026-12-13T00:00:00Z',
+    })
+    stubEpubFetch(toArrayBuffer(sample))
+    await mount(<EpubReader materialId={42} title="测试书" />)
+
+    expect(await waitFor(() => (/^3\/\d+$/.test(counterText() ?? '') ? counterText() : null))).toMatch(/^3\/\d+$/)
+  })
+
+  it('翻节后按 mode=epub 写回进度，offset 是章节序号', async () => {
+    stubEpubFetch(toArrayBuffer(sample))
+    await mount(<EpubReader materialId={42} title="测试书" />)
+    expect(await waitFor(counterText)).toMatch(/^1\/\d+$/)
+
+    const next = buttonByText('下一节') as HTMLButtonElement
+    await act(async () => {
+      next.click()
+    })
+    expect(await waitFor(() => (/^2\/\d+$/.test(counterText() ?? '') ? counterText() : null))).toMatch(/^2\/\d+$/)
+
+    // 防抖 1.2s
+    await act(async () => {
+      await sleep(1500)
+    })
+
+    const calls = vi.mocked(saveReadingProgress).mock.calls
+    expect(calls.length).toBeGreaterThan(0)
+    const [, payload] = calls[calls.length - 1]
+    expect(payload.mode).toBe('epub')
+    expect(payload.offset).toBe(1)
+    expect(payload.percent).toBeGreaterThan(0)
   })
 
   it('不是 zip 时给出可读错误而不是白屏', async () => {
