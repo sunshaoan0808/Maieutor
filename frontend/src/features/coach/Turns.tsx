@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useShell } from '../../app/shell/shellStore'
-import { tr, trf } from '../../i18n'
+import { tr, trf, useLocaleStore } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
 import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, Loader2, MessageCircleQuestion, MoreHorizontal, NotebookPen, Pencil, RefreshCw, Sparkles, X } from 'lucide-react'
 import { ActionStrip, BrandMark, Button, IconButton, Menu, Textarea, toast, type MenuEntry } from '../../ui'
@@ -268,6 +268,23 @@ export const UserTurn = memo(function UserTurn({
   )
 })
 
+function QuestionCardOffer({ convert }: { convert: () => Promise<void> }) {
+  const en = useLocaleStore(state => state.locale === 'en-US')
+  const label = en ? 'Turn into a quiz card' : '转成题卡'
+  const started = useRef(false)
+  const [busy, setBusy] = useState(false)
+  return (
+    <div className={s.questionActions}>
+      <Button size="sm" variant="soft" loading={busy} disabled={busy} onClick={() => {
+        if (started.current) return
+        started.current = true
+        setBusy(true)
+        void convert()
+      }}>{label}</Button>
+    </div>
+  )
+}
+
 export const CoachTurn = memo(function CoachTurn({
   content,
   streaming,
@@ -292,6 +309,10 @@ export const CoachTurn = memo(function CoachTurn({
   onOpenMaterial,
   onImportRoadmap,
   onOpenRoadmapDraft,
+  roadmapPreviewPath,
+  blockSync,
+  onReadBlocks,
+  onConvertQuestionCard,
   onConnectAI,
   onResumed,
   onSaveMindmap,
@@ -325,6 +346,10 @@ export const CoachTurn = memo(function CoachTurn({
   onOpenMaterial?: (materialId: number, page?: number) => void
   onImportRoadmap?: () => void
   onOpenRoadmapDraft?: (path: string) => void
+  roadmapPreviewPath?: string
+  blockSync?: ChatMessage['block_sync']
+  onReadBlocks?: () => Promise<void>
+  onConvertQuestionCard?: () => Promise<void>
   onConnectAI?: () => void
   onResumed?: () => void | Promise<void>
   onSaveMindmap?: (nextSource: string) => Promise<void>
@@ -338,7 +363,7 @@ export const CoachTurn = memo(function CoachTurn({
   useEffect(() => () => {
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
   }, [])
-  const draftPreviewPath = content.match(/\/roadmap\?goal_id=\d+&draft=\d+/)?.[0] ?? null
+  const draftPreviewPath = roadmapPreviewPath ?? content.match(/\/roadmap\?goal_id=\d+&draft=\d+/)?.[0] ?? null
   const needsAI = status === 'needs_ai'
   const showImportRoadmap = Boolean(
     onImportRoadmap && /(?:["']stages["']\s*:|^#{1,2}\s*(?:阶段|S\d|Stage))/im.test(content),
@@ -400,6 +425,9 @@ export const CoachTurn = memo(function CoachTurn({
   const hasInterleavedTimeline = Boolean(timeline && timeline.some(item => item.type === 'tools' || item.type === 'thinking'))
   const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
   const mindmapBlocks = !streaming && questionSets ? readMindmapBlocks(questionSets.blocks) : []
+  const hasArtifact = Boolean(blocks.length || mindmapBlocks.length || draftPreviewPath || drafts?.length || context?.drafts?.length)
+  const canConvert = !streaming && status === 'completed' && !failure && !hasArtifact && !blockSync
+    && !!content.trim() && !!conversationId && !!messageId && !!questionSets
   const standaloneQuestionSet = blocks.length > 0 && !runId && !hasInterleavedTimeline && blocks.every(b => b.source_refs.length > 0)
   const incomplete = !streaming && !needsAI && (status === 'interrupted' || status === 'streaming')
   const lastToolsIdx = timeline ? timeline.map(item => item.type).lastIndexOf('tools') : -1
@@ -470,6 +498,8 @@ export const CoachTurn = memo(function CoachTurn({
                       key={item.id}
                       compact
                       steps={item.steps}
+                      hasQuestionSet={blocks.length > 0}
+                      hasMindmap={mindmapBlocks.length > 0}
                       stopReason={isLastTools ? context?.stopReason : undefined}
                       active={!!streaming}
                       execution={isLastTools ? context?.execution : undefined}
@@ -496,7 +526,7 @@ export const CoachTurn = memo(function CoachTurn({
               {waitingAfterTools && (
                 <span className={s.thinking} role="status">
                   <Loader2 size={14} className={s.spinIcon} aria-hidden />
-                  正在整理回复…
+                  {context?.actionProgress || tr('正在整理回复…')}
                 </span>
               )}
             </div>
@@ -506,6 +536,8 @@ export const CoachTurn = memo(function CoachTurn({
             {hasLegacyProcess && context && (
               <TurnProcess
                 steps={context.process || []}
+                hasQuestionSet={blocks.length > 0}
+                hasMindmap={mindmapBlocks.length > 0}
                 stopReason={context.stopReason}
                 active={!!streaming}
                 execution={context.execution}
@@ -528,12 +560,12 @@ export const CoachTurn = memo(function CoachTurn({
                   </Prose>
                 </div>
               </div>
-            ) : incomplete ? <p>这次回复未能生成正文。</p> : !hasLegacyProcess ? (
+            ) : streaming && !hasLegacyProcess ? (
               <span className={s.thinking} role="status">
                 <Loader2 size={14} className={s.spinIcon} aria-hidden />
-                正在思考…
+                {context?.actionProgress || tr('正在思考…')}
               </span>
-            ) : null}
+            ) : !streaming && !hasArtifact && !blockSync && !failure ? <p>{tr('这次回复未能生成正文。')}</p> : null}
           </>
         )}
         {incomplete && failure && (
@@ -591,6 +623,18 @@ export const CoachTurn = memo(function CoachTurn({
               block={block} userId={questionSets.userId} conversationId={conversationId}
               messageId={questionSets.messageId} onAppend={questionSets.onAppend} />
           ))
+        )}
+        {canConvert && onConvertQuestionCard && <QuestionCardOffer convert={onConvertQuestionCard} />}
+        {blockSync?.state === 'pending' && (!content || blockSync.expected.length > 0) && (
+          <span className={s.thinking} role="status">
+            <Loader2 size={14} className={s.spinIcon} aria-hidden />{tr('加载中…')}
+          </span>
+        )}
+        {blockSync?.state === 'missing' && (
+          <div className={s.questionActions}>
+            <span className={s.incomplete} role="alert">{blockSync.error || tr('操作未确认，请重试。')}</span>
+            {onReadBlocks && <Button size="sm" variant="ghost" onClick={() => void onReadBlocks()}>{tr('重新加载')}</Button>}
+          </div>
         )}
         {!streaming && !!practiceFeedback?.length && <PracticeFeedback records={practiceFeedback} />}
         {!streaming && !!memoryEvents?.length && <MemoryChips events={memoryEvents} />}

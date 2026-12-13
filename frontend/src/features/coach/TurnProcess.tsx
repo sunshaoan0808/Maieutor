@@ -63,6 +63,7 @@ function stepOutcome(step: ToolProcessEntry, en: boolean) {
 
 export function TurnProcess({
   steps, stopReason, active = false, execution, status, runId, conversationId, onResumed, compact = false,
+  hasQuestionSet, hasMindmap,
 }: {
   steps: ToolProcessEntry[]
   stopReason?: string
@@ -73,6 +74,8 @@ export function TurnProcess({
   conversationId?: number | null
   onResumed?: () => void | Promise<void>
   compact?: boolean
+  hasQuestionSet?: boolean
+  hasMindmap?: boolean
 }) {
   const [expanded, setExpanded] = useState(active)
   const [userToggled, setUserToggled] = useState(false)
@@ -100,6 +103,10 @@ export function TurnProcess({
   }, [runId, conversationId])
 
   const displaySteps = snapshot?.steps?.length ? snapshot.steps : steps
+  // A tool can return normally without producing a usable block (e.g. disabled).
+  const unverified = (step: ToolProcessEntry) => Boolean(step.status && !['running', 'started', 'interrupted', 'error', 'failed'].includes(step.status)
+    && ((step.tool === 'present_question_set' && !hasQuestionSet) || (step.tool === 'present_mindmap' && !hasMindmap)))
+  const unchecked = displaySteps.some(unverified)
   const failed = displaySteps.filter(step => step.status === 'error' || step.status === 'failed').length
   const inProgress = displaySteps.filter(step => !step.status || ['running', 'started', 'interrupted'].includes(step.status)).length
   const done = displaySteps.length - failed - inProgress
@@ -193,10 +200,11 @@ export function TurnProcess({
       <button type="button" className={s.toggle} aria-expanded={expanded} onClick={() => { setUserToggled(true); setExpanded(v => !v) }}>
         {expanded ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />}
         <span className={s.heading}>{heading}</span>
-        <span className={s.count}>{en ? `${done}/${displaySteps.length} steps` : `${done}/${displaySteps.length} 步完成`}</span>
+        <span className={s.count}>{unchecked ? (en ? `${displaySteps.length} steps` : `${displaySteps.length} 步`)
+          : en ? `${done}/${displaySteps.length} steps` : `${done}/${displaySteps.length} 步完成`}</span>
         {runStatus === 'running' ? <LoaderCircle className={s.spinner} size={14} aria-hidden />
           : failed || isIncomplete ? <CircleAlert size={14} aria-hidden />
-            : <CheckCircle2 size={14} aria-hidden />}
+            : unchecked ? null : <CheckCircle2 size={14} aria-hidden />}
       </button>
       {(runStatus === 'running' || (!active && isIncomplete)) && (
         <p className={s.status} role="status">
@@ -222,7 +230,7 @@ export function TurnProcess({
                 <div className={s.stepBody}>
                   <div className={s.stepHeading}>
                     <strong>{toolLabel}</strong>
-                    <span className={s.stepStatus}>{stepOutcome(step, en)}</span>
+                    <span className={s.stepStatus}>{unverified(step) ? (en ? 'Result unconfirmed' : '结果未确认') : stepOutcome(step, en)}</span>
                     {Number.isFinite(step.duration_ms) && (
                       <span className={s.duration}><Clock3 size={12} aria-hidden /> {step.duration_ms} ms</span>
                     )}

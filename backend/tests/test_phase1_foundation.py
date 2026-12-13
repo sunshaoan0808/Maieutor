@@ -109,10 +109,10 @@ async def test_coach_present_question_set_mixed_formats_and_project_conv_allowed
         await db.commit()
         msg_id = msg.id
 
-    with pytest.raises(ValueError, match="invalid_question_options"):
-        await create_coach_question_set(ids["u1"], conv_id, "turn-qset-1", {"questions": [
-            {"text": "选择最后一项", "format": "single_choice", "options": list("ABCDEFG")},
-        ]}, sessionmaker=factory)
+    invalid = await create_coach_question_set(ids["u1"], conv_id, "turn-qset-1", {"questions": [
+        {"text": "选择最后一项", "format": "single_choice", "options": list("ABCDEFG")},
+    ]}, sessionmaker=factory)
+    assert invalid["status"] == "needs_refinement" and "questions[0].options" in invalid["message"]
 
     tool_result = await create_coach_question_set(
         ids["u1"],
@@ -164,10 +164,10 @@ async def test_coach_present_question_set_mixed_formats_and_project_conv_allowed
                                            selected_skill=None, search_settings=None, search_allowed=False)
     args = {"questions": [{"text": "请解释特征向量。", "binding": {"kind": "formal_outcome"}}, {"text": "未作答题干"}]}
     created = await dispatch("present_question_set", args)
-    assert created == await dispatch("present_question_set", args)
+    assert created == tool_result == await dispatch("present_question_set", args)
     detail = await client.get(f"/api/conversations/{conv_id}", headers=_auth(ids["u1"]))
     blocks = detail.json()["messages"][0]["ui_blocks"]
-    assert len(blocks) == 2 and all(b["version"] == 2 and b["action"] == "submit_inline" for b in blocks)
+    assert blocks == [payload] and payload["version"] == 2 and payload["action"] == "submit_inline"
     calls = []
 
     class Provider:
@@ -187,6 +187,7 @@ async def test_coach_present_question_set_mixed_formats_and_project_conv_allowed
     item, = submit.json()["results"]
     assert "非零向量" in item["feedback_text"] and item["binding_kind"] == "free_ai" and not item["l2_credited"]
     assert len(calls) == 1 and "方向不变" in calls[0] and "未作答题干" not in calls[0]
+    assert payload["questions"][1]["text"] not in calls[0]
 
 
 @pytest.mark.asyncio

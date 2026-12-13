@@ -6,7 +6,9 @@ from collections import defaultdict
 from datetime import datetime
 from hashlib import sha256
 import inspect
+import json
 import logging
+import re
 from typing import Annotated, Any, Awaitable, Callable, Literal, Sequence
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -16,8 +18,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.i18n import t
 from app.models.anki import AnkiCard
-from app.models.chat import ChatConversation, ChatMessage
+from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.chat_ui_block import ChatUIBlock
 from app.models.goal import Goal, Task
 from app.models.learning_event import LearningEvent
@@ -25,6 +28,7 @@ from app.models.material import Chapter, Material
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.models.question import Question, ReviewSchedule, WrongQuestion
+from app.services.chat_artifact_scope import ChatArtifactScope
 from app.services.coach_answer_feedback import (
     COACH_L1_EVIDENCE_TIER,
     build_open_scope_key,
@@ -42,6 +46,7 @@ from app.services.review_attempts import completed_opportunity
 from app.services.review_equivalence import claim_review_opportunity_once, update_review_opportunity_receipt
 from app.services.review_lineage_service import apply_recall_rating
 from app.services.review_scheduler import apply_review
+from app.services.tool_registry import PresentQuestionSetArguments, presentation_argument_refinement
 from app.services.transfer_verification_service import display_key, record_transfer_exposure
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.sync import _canonical_json
@@ -359,6 +364,106 @@ async def create_question_set(db: AsyncSession, user_id: int, conversation_id: i
     return result["message_id"]
 
 
+def coach_question_block_id(user_id: int, conversation_id: int, turn_id: str) -> UUID:
+    """One practice slot per owned turn, shared by bank, native and text candidates."""
+    return uuid5(NAMESPACE_URL, _canonical_json(["coach-question-set", user_id, conversation_id, turn_id]))
+
+
+def _refine(error: str, message: str) -> dict[str, str]:
+    return {"status": "needs_refinement", "error": error, "message": message}
+
+
+def _option_error(index: int, fmt: str, options: list[str]) -> dict[str, str] | None:
+    path = f"questions[{index}].options"
+    if fmt == "free_text" and options:
+        return _refine("unexpected_options", f"{path}：free_text 简答不能带选项，请核对 format。")
+    if fmt == "single_choice" and not 2 <= len(options) <= 6:
+        return _refine("invalid_option_count", f"{path}：single_choice 单选请提供 2–6 个不同的完整选项。")
+    if fmt == "boolean" and options and len(options) != 2:
+        return _refine("invalid_option_count", f"{path}：boolean 判断请提供正误两项，或省略 options 使用默认正误项。")
+    seen: dict[str, int] = {}
+    for i, option in enumerate(options):
+        # QuestionSetCard renders the letter separately; compare the visible choices.
+        label = re.sub(rf"^{chr(65 + i)}[.、:：)）．]\s*", "", option, flags=re.I) if fmt == "single_choice" else option
+        key = " ".join(label.split()).casefold()
+        if not key or len(option) > 240:
+            return _refine("invalid_option", f"{path}[{i}]：第 {i + 1} 个选项请填写 1–240 字非空内容。")
+        if key in seen:
+            return _refine("duplicate_option", f"{path}[{i}]：与第 {seen[key] + 1} 个选项重复，请改为不同内容。")
+        seen[key] = i
+    return None
+
+
+def _coach_prompts(
+    candidate: PresentQuestionSetArguments, expected_format: str | None, expected_count: int | None,
+) -> list[QuestionPromptV2] | dict[str, str]:
+    from app.services.question_action import QuestionAction, validate_question_values
+
+    if not candidate.title.strip():
+        return _refine("invalid_title", "title：请提供非空标题或省略此字段。")
+    if expected_count is not None and len(candidate.questions) != expected_count:
+        return _refine("question_count_mismatch", f"questions：请按要求一次提供 {expected_count} 道题，单卡限 1–5 题。")
+    questions = []
+    for i, item in enumerate(candidate.questions):
+        path = f"questions[{i}]"
+        text = item.text.strip()
+        if not text:
+            return _refine("invalid_text", f"{path}.text：请填写非空题干。")
+        fmt = item.format
+        options = [opt.strip() for opt in item.options]
+        if "format" not in item.model_fields_set and options:
+            if expected_format != "single_choice":
+                return _refine("format_required", f"{path}.format：有选项时请明确指定 single_choice 或 boolean。")
+            fmt = "single_choice"
+        if expected_format is not None and fmt != expected_format:
+            return _refine("format_mismatch", f"{path}.format：请按要求指定 {expected_format} 并提供匹配的选项。")
+        if error := _option_error(i, fmt, options):
+            return error
+        questions.append({"text": text, "format": fmt, "options": options})
+    # Native chat tools can be called outside an explicit action. Enforce the
+    # same content rules (answer markers, repeated stems, true/false pairs).
+    try:
+        validated = validate_question_values(
+            {"title": candidate.title, "questions": questions},
+            QuestionAction(format=expected_format, count=len(questions)),
+        )
+    except ValueError as exc:
+        return _refine("invalid_question_content", str(exc))
+    return [QuestionPromptV2(id=i, **item, binding=QuestionItemBinding(kind="free_ai"))
+            for i, item in enumerate(validated["questions"], 1)]
+
+
+async def _stored_coach_questions(
+    db: AsyncSession, user_id: int, conversation_id: int, message_id: int, block_id: UUID,
+) -> QuestionSetV2 | None:
+    row = await db.get(ChatUIBlock, (conversation_id, str(block_id)))
+    if row is None:
+        return None
+    if row.user_id != user_id or row.source_message_id != message_id or row.version != 2:
+        raise ValueError("question_set_identity_conflict")
+    try:
+        block = QuestionSetV2.model_validate(row.payload)
+    except ValidationError as exc:
+        raise ValueError("question_set_identity_conflict") from exc
+    if (block.block_id != block_id or block.action != "submit_inline"
+            or any(q.binding_kind not in (None, "free_ai", "summary_cited") or _option_error(i, q.format, q.options)
+                   for i, q in enumerate(block.questions))):
+        raise ValueError("question_set_identity_conflict")
+    return block
+
+
+async def _protected_question_error(db: AsyncSession, user_id: int, prompts: list[QuestionPromptV2]) -> dict | None:
+    from app.services.classroom_interleaving_service import reserved_question_content
+    from app.services.learning_closure import is_spoiler_leak
+
+    protected = (await reserved_question_content(db, user_id)).protected
+    for i, prompt in enumerate(prompts):
+        if (any(prompt.text.casefold() == value.strip().casefold() for value in protected)
+                or is_spoiler_leak("\n".join([prompt.text, *prompt.options]), protected)):
+            return _refine("reserved_question", f"questions[{i}]：请另拟一道同主题练习，不要复用保留题或解答。")
+    return None
+
+
 async def create_coach_question_set(
     user_id: int,
     conversation_id: int | None,
@@ -366,52 +471,17 @@ async def create_coach_question_set(
     values: dict,
     *,
     sessionmaker=None,
+    expected_format: str | None = None,
+    expected_count: int | None = None,
+    conversion_message_id: int | None = None,
+    scope: ChatArtifactScope | None = None,
 ) -> dict:
     """Attach an AI-authored interactive question form card to the active assistant reply."""
     if not settings.CHAT_QUESTION_SETS_ENABLED:
         return {"status": "disabled"}
     if not conversation_id or not turn_id or user_id <= 0:
         raise ValueError("owned_chat_turn_required")
-    raw_questions = values.get("questions") if isinstance(values, dict) else None
-    if not isinstance(raw_questions, list) or not raw_questions:
-        raise ValueError("questions_required")
-
-    prompts: list[QuestionPromptV2] = []
-    for idx, item in enumerate(raw_questions[:5], start=1):
-        if not isinstance(item, dict):
-            continue
-        text = str(item.get("text") or "").strip()
-        if not text:
-            continue
-        fmt = str(item.get("format") or "free_text").strip().lower()
-        if fmt not in ("free_text", "single_choice", "boolean"):
-            fmt = "free_text"
-        raw_options = item.get("options") if isinstance(item.get("options"), list) else []
-        options = [str(opt).strip() for opt in raw_options]
-        if fmt in ("single_choice", "boolean") and (
-            len(options) > (6 if fmt == "single_choice" else 2)
-            or any(not opt or len(opt) > 240 for opt in options)
-        ):
-            # Never discard an option or part of an answer to make the card fit.
-            raise ValueError("invalid_question_options")
-        if fmt == "single_choice":
-            if len(options) < 2:
-                fmt = "free_text"
-                options = []
-        elif fmt == "boolean":
-            options = options if len(options) == 2 else ["正确", "错误"]
-        else:
-            options = []
-        prompts.append(QuestionPromptV2(id=idx, text=text[:1200], format=fmt, options=options,
-                                        binding=QuestionItemBinding(kind="free_ai")))
-
-    if not prompts:
-        raise ValueError("questions_required")
-
-    title = str(values.get("title") or "随堂练习").strip()[:80] or "随堂练习"
-    block_id = uuid5(NAMESPACE_URL, _canonical_json([
-        "coach-question-set", user_id, conversation_id, turn_id, [q.model_dump() for q in prompts],
-    ]))
+    block_id = coach_question_block_id(user_id, conversation_id, turn_id)
 
     if sessionmaker is None:
         from app.database import async_session_maker
@@ -431,25 +501,60 @@ async def create_coach_question_set(
         ).order_by(ChatMessage.id.desc()))
         if assistant is None:
             raise ValueError("assistant_message_not_found")
-        for prompt in prompts:
-            prompt.binding.material_id = conv.material_id
-            prompt.binding.chapter_id = conv.chapter_id
-        existing = await db.get(ChatUIBlock, (conversation_id, str(block_id)))
-        if existing is None:
+        if conversion_message_id is not None:
+            # Re-check under the mutation lock. A history edit between the offer
+            # lookup and this transaction must invalidate the conversion.
+            from app.services.question_action import allows_text_card_offer, text_card_candidate
+            turn = await db.get(ChatTurn, turn_id)
+            original = await db.scalar(select(ChatMessage.content).where(
+                ChatMessage.conversation_id == conversation_id, ChatMessage.turn_id == turn_id,
+                ChatMessage.role == 'user', ChatMessage.status == 'completed'))
+            if (not turn or turn.user_id != user_id or turn.conversation_id != conversation_id
+                    or turn.status != 'completed' or assistant.status != 'completed'
+                    or not original or not allows_text_card_offer(original)
+                    or assistant.id != conversion_message_id
+                    or json.loads(turn.context_diagnostics or '{}').get('question_card_offer')
+                    != sha256(assistant.content.encode()).hexdigest()
+                    or text_card_candidate(assistant.content) != values):
+                raise HTTPException(409, '这条消息不能转换为练习题卡')
+            other = await db.scalar(select(ChatUIBlock.block_id).where(
+                ChatUIBlock.user_id == user_id, ChatUIBlock.conversation_id == conversation_id,
+                ChatUIBlock.source_message_id == assistant.id, ChatUIBlock.block_id != str(block_id)))
+            if other:
+                raise HTTPException(409, '这条消息不能转换为练习题卡')
+        existing = await _stored_coach_questions(db, user_id, conversation_id, assistant.id, block_id)
+        if existing is not None:
+            if ((expected_count is not None and len(existing.questions) != expected_count)
+                    or (expected_format and any(q.format != expected_format for q in existing.questions))):
+                return {"status": "conflict", "error": "question_set_target_conflict",
+                        "message": "本轮已有不同题型或题数的题卡，请保留原题与原答，另起一轮出题。"}
+            title, prompts = existing.title, existing.questions
+        else:
+            try:
+                candidate = PresentQuestionSetArguments.model_validate(values)
+            except ValidationError as exc:
+                return presentation_argument_refinement("present_question_set", exc)
+            prompts = _coach_prompts(candidate, expected_format, expected_count)
+            if isinstance(prompts, dict):
+                return prompts
+            if error := await _protected_question_error(db, user_id, prompts):
+                return error
+            title = candidate.title.strip()
+            if scope is not None:
+                await scope.verify(db, conv)
+            for prompt in prompts:
+                prompt.binding.material_id = scope.material_id if scope is not None else conv.material_id
+                prompt.binding.chapter_id = scope.chapter_id if scope is not None else conv.chapter_id
             await create_submittable_question_set(db, user_id, conversation_id, title=title, questions=prompts,
                                                   source_message_id=assistant.id, block_id=block_id)
-        elif existing.source_message_id != assistant.id or existing.user_id != user_id:
-            raise ValueError("question_set_identity_conflict")
-        else:
-            title = existing.payload["title"]
-        await db.commit()
+            await db.commit()
 
     return {
         "status": "presented",
         "block_id": str(block_id),
         "title": title,
         "question_count": len(prompts),
-        "instruction": "本轮题卡已展示。正文仅简短引导作答，不再复述题目，不增加追问或透露答案。",
+        "instruction": "本轮题卡已生成。正文仅简短引导作答，不再重复出题、增加追问或透露答案。",
     }
 
 
@@ -598,6 +703,16 @@ def _bank_prompt(local_id: int, question: Question) -> QuestionPrompt:
         raise HTTPException(409, "题源不适合在题卡中完整展示") from exc
 
 
+def _question_set_result(block: QuestionSetV2, conversation_id: int, message_id: int) -> dict[str, Any]:
+    return {
+        "block_id": str(block.block_id),
+        "message_id": int(message_id),
+        "conversation_id": int(conversation_id),
+        "version": 2,
+        "block": block.public_dump(),
+    }
+
+
 async def create_submittable_question_set(
     db: AsyncSession,
     user_id: int,
@@ -656,6 +771,21 @@ async def create_submittable_question_set(
         )
         if message is None:
             raise HTTPException(404, "来源消息不存在")
+        if message.turn_id and bid == coach_question_block_id(uid, conversation_id, message.turn_id):
+            # A local bank selection can race the tool path. Only ordinary inline
+            # practice may use this slot; formal/review bindings have their own flow.
+            if not settings.CHAT_QUESTION_SETS_ENABLED:
+                raise HTTPException(404, "题卡功能未开启")
+            if action != "submit_inline" or any(
+                q.binding_kind not in (None, "free_ai", "summary_cited") for q in block.questions
+            ):
+                raise HTTPException(409, "本轮练习题卡不能替代正式核验或到期复习")
+            existing = await _stored_coach_questions(db, uid, conversation_id, message.id, bid)
+            if existing is not None:
+                return _question_set_result(existing, conversation_id, message.id)
+            for i, prompt in enumerate(block.questions):
+                if error := _option_error(i, prompt.format, prompt.options):
+                    raise HTTPException(422, error["message"])
     else:
         fallback = f"**{block.title}**\n\n" + "\n\n".join(
             f"{idx}. {q.text}" for idx, q in enumerate(block.questions, 1)
@@ -677,13 +807,7 @@ async def create_submittable_question_set(
     conversation.updated_at = utc_now_db()
     await db.flush()
 
-    return {
-        "block_id": str(block.block_id),
-        "message_id": int(message.id),
-        "conversation_id": int(conversation_id),
-        "version": 2,
-        "block": block.public_dump(),
-    }
+    return _question_set_result(block, conversation_id, message.id)
 
 
 def _attempt_dedupe_key(attempt_id: str) -> str:
@@ -825,50 +949,55 @@ async def record_question_display(db: AsyncSession, uid: int, request: DisplayQu
     return {"ok": True}
 
 
-def _default_item_feedback(receipt: dict[str, Any]) -> str:
+def _default_item_feedback(receipt: dict[str, Any], locale: str = 'zh-CN') -> str:
     route = receipt.get("route")
     if route == "formal_outcome":
         if receipt.get("passed") is True:
             credited = receipt.get("credited_review_event_ids") or []
             if credited:
-                return f"独立核验通过，已同步核销 {len(credited)} 项等价到期复习。"
-            return "独立核验通过，结果已记入正式能力记录。"
+                return t("独立核验通过，已同步核销 {count} 项等价到期复习。", locale, count=len(credited))
+            return t("独立核验通过，结果已记入正式能力记录。", locale)
         if receipt.get("passed") is False:
-            return "与题库标准答案不一致，请核对关键判断并重试或查看补学建议。"
-        return "作答已提交，当前处于待核验状态（含提示或非客观题不授予独立通过）。"
+            return t("与题库标准答案不一致，请核对关键判断并重试或查看补学建议。", locale)
+        return t("作答已提交，当前处于待核验状态（含提示或非客观题不授予独立通过）。", locale)
     if route in ("ordinary_anki_card", "ordinary_wrong_question"):
         if receipt.get("already_scheduled"):
-            return "该复习机会已调度完成，本次保留原到期计划，不重复更新。"
-        return "已完成本项复习并按你的自评更新下次复习间隔。"
-    return "本题只作随堂练习。"
+            return t("该复习机会已调度完成，本次保留原到期计划，不重复更新。", locale)
+        return t("已完成本项复习并按你的自评更新下次复习间隔。", locale)
+    return t("本题只作随堂练习。", locale)
 
 
-def _targeted_feedback(data: dict) -> str:
+def _targeted_feedback(data: dict, locale: str = 'zh-CN') -> str:
     answer = data["user_answer"][:100]
     if data["reference"]:
-        comparison = f"请对照原题要点：{data['reference'][:240]}"
+        comparison = t("请对照原题要点：{reference}", locale, reference=data['reference'][:240])
     elif data["options"]:
-        comparison = "对照题干的限定条件，检查你的选项与其他选项的关键差别。"
+        comparison = t("对照题干的限定条件，检查你的选项与其他选项的关键差别。", locale)
     else:
-        comparison = f"回看「{data['question'][:80]}」，检查这句话是否说明了成立条件和理由。"
-    return f"第 {data['question_index']} 题：你答「{answer}」。{comparison} {_default_item_feedback(data)}"
+        comparison = t("回看「{question}」，检查这句话是否说明了成立条件和理由。", locale,
+                       question=data['question'][:80])
+    return t("第 {question_index} 题：你答「{answer}」。{comparison} {feedback}", locale,
+             question_index=data['question_index'], answer=answer, comparison=comparison,
+             feedback=_default_item_feedback(data, locale))
 
 
-def coach_feedback_generator(db: AsyncSession, uid: int):
+def coach_feedback_generator(db: AsyncSession, uid: int, locale: str = 'zh-CN'):
     """Lazy: provider lookup and network I/O both happen after the answers have committed."""
     async def generate(data: dict) -> str:
         from app.services.practice_coaching import review_answer
 
         if data["route"] == "formal_outcome":
-            return _targeted_feedback(data)
+            return _targeted_feedback(data, locale)
         try:
             result = await review_answer(db, uid, question=data['question'], user_answer=data['user_answer'],
                                          reference=data['reference'], options=data['options'])
         except ValueError:
             await db.rollback()
-            return _targeted_feedback(data)
+            return _targeted_feedback(data, locale)
         data['teaching_move'] = result['move']
-        return f"第 {data['question_index']} 题：{result['feedback']} {_default_item_feedback(data)}"
+        return t("第 {question_index} 题：{feedback} {status}", locale,
+                 question_index=data['question_index'], feedback=result['feedback'],
+                 status=_default_item_feedback(data, locale))
     return generate
 
 
@@ -904,6 +1033,7 @@ async def submit_question_set_answers(
     *,
     now: datetime | None = None,
     feedback_generator: Callable[[dict[str, Any]], Awaitable[str] | str] | None = None,
+    locale: str = 'zh-CN',
 ) -> dict[str, Any]:
     """One-click versioned inline QuestionSet submission with 3-way dispatch & fault isolation.
 
@@ -1548,7 +1678,7 @@ async def submit_question_set_answers(
     deadline = asyncio.get_running_loop().time() + 10
     for results_idx, receipt_event_id, receipt in newly_committed:
         context = {**receipt, **feedback_inputs[receipt["question_id"]]}
-        fallback_text = _targeted_feedback(context)
+        fallback_text = _targeted_feedback(context, locale)
         if feedback_generator is not None:
             try:
                 remaining = deadline - asyncio.get_running_loop().time()
@@ -1569,7 +1699,7 @@ async def submit_question_set_answers(
                 )
                 receipt["feedback_text"] = fallback_text
                 receipt["feedback_status"] = "degraded"
-                receipt["feedback_error"] = "反馈生成暂时失败，你的作答已安全保存"
+                receipt["feedback_error"] = t("反馈生成暂时失败，你的作答已安全保存", locale)
                 await db.rollback()
         else:
             receipt["feedback_text"] = fallback_text

@@ -15,6 +15,8 @@ import type { SendMessageStreamParams } from '../../services/chatApi'
 
 const api = vi.hoisted(() => ({
   stream: vi.fn(),
+  convert: vi.fn(),
+  openDraft: vi.fn(),
   steer: vi.fn(),
   get: vi.fn(),
   create: vi.fn(),
@@ -29,6 +31,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../../services/chatApi', () => ({
   sendMessageStream: api.stream,
+  convertMessageToQuestionCard: api.convert,
   steerActiveTurn: api.steer,
 }))
 vi.mock('../../services/conversationApi', async original => ({
@@ -67,6 +70,16 @@ function Harness() {
           <CoachTurn
             key={i}
             content={m.content}
+            conversationId={Number(params.id)}
+            messageId={m.id}
+            runId={m.turn_id}
+            blockSync={m.block_sync}
+            onReadBlocks={() => chat.readBlocks([m])}
+            onConvertQuestionCard={m.question_card_available ? () => chat.convertQuestionCard(m) : undefined}
+            roadmapPreviewPath={m.roadmap_preview_path}
+            onOpenRoadmapDraft={api.openDraft}
+            questionSets={m.id ? { userId: 1, messageId: m.id, blocks: m.ui_blocks, onAppend: () => false } : undefined}
+            context={m.process?.length ? { ...chat.turn, process: m.process, timeline: m.timeline } : undefined}
             status={m.status}
             failure={m.failure}
             failureProvider={m.failure_provider}
@@ -77,6 +90,7 @@ function Harness() {
           <p key={i}>{m.content}</p>
         ),
       )}
+      {chat.busy && <CoachTurn content={chat.streaming} streaming context={chat.turn} />}
     </>
   )
 }
@@ -116,6 +130,284 @@ afterEach(() => {
   localStorage.removeItem(CHAT_MODEL_STORAGE_KEY)
   vi.clearAllMocks(); setApiSessionUser(null)
 })
+
+const card = {
+  version: 2, kind: 'question_set' as const, action: 'submit_inline', title: '随堂练习',
+  block_id: '11111111-2222-4333-8444-555555555555',
+  questions: [{ id: 7, text: '哪个是质数？', format: 'single_choice', binding_kind: 'free_ai', options: ['4', '5', '6'] }],
+}
+const turn = { conversation_id: 1, turn_id: 'turn-test-1' }
+const offer = { ...turn, message_id: 42 }
+const created = { ...turn, block_id: card.block_id, kind: card.kind }
+const saved = { id: 42, role: 'assistant', turn_id: turn.turn_id, content: '', ui_blocks: [card] }
+const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes(label))
+
+it('hydrates a block-only reply once and keeps it through an overlapping send and its completion', async () => {
+  await render()
+  await act(async () => { await chat.send('考考我', { skillId: 'quiz' }) })
+  expect(lastStreamParams.skillId).toBe('quiz')
+  const { callbacks } = lastStreamParams
+  act(() => callbacks.onActionProgress?.('正在出题…'))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('正在出题…')
+  expect(chat.streaming).toBe('')
+  let resolve!: (result: unknown) => void
+  api.get.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+  await act(async () => {
+    callbacks.onUiBlockCreated?.(created)
+    callbacks.onUiBlockCreated?.(created)
+    callbacks.onDone()
+  })
+  expect(chat.busy).toBe(false)
+  expect(host.textContent).not.toContain('正在出题')
+  await act(async () => { await chat.send('下一轮') })
+  act(() => lastStreamParams.callbacks.onChunk('下一轮的回复'))
+  await act(async () => resolve({ id: 1, messages: [
+    { ...saved, turn_id: 'wrong-turn', id: 43 }, { ...saved, ui_blocks: [card, card] },
+  ] }))
+  expect(host.querySelectorAll('[role="radiogroup"]')).toHaveLength(1)
+  expect(chat.messages[1]).toMatchObject({ content: '', id: 42, status: 'completed' })
+  expect(chat.streaming).toBe('下一轮的回复')
+  act(() => lastStreamParams.callbacks.onDone())
+  expect(chat.messages.map(m => m.content)).toEqual(['考考我', '', '下一轮', '下一轮的回复'])
+  expect(host.querySelectorAll('button[role="radio"]')).toHaveLength(3)
+  expect(host.textContent).not.toMatch(/正在思考|未能生成正文/)
+  expect(api.get).toHaveBeenCalledTimes(2)
+})
+
+it('reconciles a lost notification after interruption and foregrounding, without replaying a send', async () => {
+  await render()
+  await act(async () => { await chat.send('考考我') })
+  api.get.mockRejectedValueOnce(new Error('offline'))
+  await act(async () => {
+    lastStreamParams.callbacks.onChunk('保留这段')
+    lastStreamParams.callbacks.onError('断开连接')
+  })
+  expect(api.get).toHaveBeenCalledTimes(2)
+  api.get.mockResolvedValueOnce({ id: 1, messages: [saved] })
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(chat.messages[1]).toMatchObject({ id: 42, content: '保留这段', status: 'interrupted', failure: '断开连接' })
+  expect(host.querySelectorAll('[role="radiogroup"]')).toHaveLength(1)
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(api.get).toHaveBeenCalledTimes(3)
+  expect(api.stream).toHaveBeenCalledOnce()
+})
+
+it('recovers a committed mindmap after reattaching to a background stream', async () => {
+  await render()
+  await act(async () => { await chat.send('为《今天的计划》整理核心知识思维导图', { action: 'mindmap', materialIds: [3] }) })
+  expect(lastStreamParams).toMatchObject({ action: 'mindmap', materialIds: [3] })
+  expect(api.draftWrite).not.toHaveBeenCalled()
+  await act(async () => root.unmount())
+  const map = { kind: 'mindmap' as const, block_id: 'mm', title: '知识结构', mermaid_source: 'mindmap\n  root',
+    root: { id: 'root', label: '知识结构', depth: 0, children: [] }, relations: [] }
+  act(() => lastStreamParams.callbacks.onUiBlockCreated?.({ ...turn, kind: map.kind, block_id: map.block_id }))
+  root = createRoot(host)
+  await render()
+  api.get.mockResolvedValueOnce({ id: 1, messages: [{ ...saved, ui_blocks: [map, map] }] })
+  await act(async () => lastStreamParams.callbacks.onDone())
+  expect(host.querySelectorAll('[data-mindmap-block]')).toHaveLength(1)
+  expect(host.textContent).not.toContain('正在思考')
+  expect(chat.messages).toHaveLength(2)
+})
+
+it('retains the reader action and original material on an explicit retry', async () => {
+  await render()
+  await act(async () => { await chat.send('画导图', { action: 'mindmap', materialIds: [3] }) })
+  await act(async () => lastStreamParams.callbacks.onError('连接中断'))
+  await act(async () => { void chat.regenerate(1, { materialIds: [6] }) })
+  expect(api.stream).toHaveBeenCalledTimes(2)
+  expect(lastStreamParams).toMatchObject({ action: 'mindmap', materialIds: [3] })
+})
+
+it('ignores wrong-turn and foreign events and drops a delayed history read after navigation', async () => {
+  await render()
+  await act(async () => { await chat.send('第一轮') })
+  await act(async () => {
+    const { callbacks } = lastStreamParams
+    callbacks.onUiBlockCreated?.({ ...created, conversation_id: 3 })
+    callbacks.onQuestionCardAvailable?.({ ...offer, turn_id: 'another' })
+    callbacks.onRoadmapDraftReady?.({ turn_id: 'another', preview_path: '/roadmap?goal_id=2&draft=3' })
+    callbacks.onChunk('A. 4 B. 5')
+    callbacks.onDone()
+  })
+  expect(api.get).toHaveBeenCalledOnce()
+  expect(button('转成题卡')).toBeUndefined()
+  expect(button('检查 AI 修改')).toBeUndefined()
+  let resolve!: (value: unknown) => void
+  api.get.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+  await act(async () => { await chat.send('第二轮') })
+  await act(async () => lastStreamParams.callbacks.onDone())
+  await act(async () => { await router.navigate('/conversations/3') })
+  await act(async () => resolve({ id: 1, messages: [{ ...saved, turn_id: 'turn-test-2' }] }))
+  expect(chat.messages).toEqual([])
+  expect(host.querySelector('[role="radiogroup"]')).toBeNull()
+})
+
+it('only offers conversion on completion and loads the committed card in place without double posting', async () => {
+  await render()
+  await act(async () => { await chat.send('考考我') })
+  const { callbacks } = lastStreamParams
+  act(() => {
+    callbacks.onChunk('质数是哪一个？ A. 4 B. 5 C. 6')
+    callbacks.onQuestionCardAvailable?.(offer)
+    callbacks.onQuestionCardAvailable?.(offer)
+  })
+  expect(button('转成题卡')).toBeUndefined()
+  act(() => callbacks.onDone())
+  expect(api.convert).not.toHaveBeenCalled()
+  const convert = button('转成题卡')!
+  api.convert.mockResolvedValueOnce({ status: 'presented', block_id: card.block_id })
+  api.get.mockResolvedValueOnce({ id: 1, messages: [saved] })
+  await act(async () => { convert.click(); convert.click() })
+  expect(api.convert).toHaveBeenCalledExactlyOnceWith(42)
+  expect(button('转成题卡')).toBeUndefined()
+  expect(host.querySelectorAll('[role="radiogroup"]')).toHaveLength(1)
+  expect(chat.messages).toHaveLength(2)
+  expect(chat.messages[1].content).toContain('质数是哪一个')
+})
+
+it('only retries the read on an uncertain conversion and never treats a missing card as success', async () => {
+  await render()
+  await act(async () => { await chat.send('考考我') })
+  act(() => {
+    lastStreamParams.callbacks.onChunk('质数是哪一个？ A. 4 B. 5 C. 6')
+    lastStreamParams.callbacks.onQuestionCardAvailable?.(offer)
+    lastStreamParams.callbacks.onDone()
+  })
+  api.convert.mockRejectedValueOnce(new Error('转卡时连接中断'))
+  await act(async () => button('转成题卡')!.click())
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('转卡时连接中断')
+  expect(button('转成题卡')).toBeUndefined()
+  api.get.mockResolvedValueOnce({ id: 1, messages: [saved] })
+  await act(async () => button('重新加载')!.click())
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+  expect(host.querySelectorAll('[role="radiogroup"]')).toHaveLength(1)
+  expect(api.convert).toHaveBeenCalledOnce()
+})
+
+it('ignores a conversion response after changing accounts', async () => {
+  await render()
+  await act(async () => { await chat.send('考考我') })
+  act(() => {
+    lastStreamParams.callbacks.onChunk('质数是哪一个？ A. 4 B. 5 C. 6')
+    lastStreamParams.callbacks.onQuestionCardAvailable?.(offer)
+    lastStreamParams.callbacks.onDone()
+  })
+  let resolve!: (value: unknown) => void
+  api.convert.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+  await act(async () => button('转成题卡')!.click())
+  await act(async () => {
+    setApiSessionUser(2)
+    resolve({ status: 'presented', block_id: card.block_id })
+  })
+  expect(api.get).toHaveBeenCalledOnce()
+  expect(host.querySelector('[role="radiogroup"]')).toBeNull()
+})
+
+it('suppresses the text offer for interrupted or already delivered exercises', async () => {
+  await render()
+  await act(async () => { await chat.send('考考我') })
+  await act(async () => {
+    lastStreamParams.callbacks.onChunk('A. 4 B. 5')
+    lastStreamParams.callbacks.onQuestionCardAvailable?.(offer)
+    lastStreamParams.callbacks.onError('中断')
+  })
+  expect(button('转成题卡')).toBeUndefined()
+  await act(async () => { await chat.send('继续') })
+  const turn_id = 'turn-test-2'
+  api.get.mockResolvedValueOnce({ id: 1, messages: [{ ...saved, turn_id }] })
+  await act(async () => {
+    lastStreamParams.callbacks.onChunk('A. 4 B. 5')
+    lastStreamParams.callbacks.onUiBlockCreated?.({ ...created, turn_id })
+    lastStreamParams.callbacks.onQuestionCardAvailable?.({ ...offer, turn_id })
+    lastStreamParams.callbacks.onDone()
+  })
+  expect(button('转成题卡')).toBeUndefined()
+  expect(host.querySelectorAll('[role="radiogroup"]')).toHaveLength(1)
+})
+
+it('shows a single versioned roadmap preview even without a text link', async () => {
+  await render()
+  await act(async () => { await chat.send('调整路线') })
+  act(() => {
+    lastStreamParams.callbacks.onRoadmapDraftReady?.({ ...turn, preview_path: '/roadmap?goal_id=3&draft=7' })
+    lastStreamParams.callbacks.onRoadmapDraftReady?.({ ...turn, preview_path: 'https://example.org/roadmap?goal_id=3&draft=8' })
+    lastStreamParams.callbacks.onDone()
+  })
+  expect(host.textContent).not.toMatch(/正在思考|未能生成正文/)
+  await act(async () => button('检查 AI 修改的路线草案')!.click())
+  expect(api.openDraft).toHaveBeenCalledExactlyOnceWith('/roadmap?goal_id=3&draft=7')
+})
+
+it('restores conversion offers and validated roadmap previews on both open and refresh', async () => {
+  const exercise = { id: 42, role: 'assistant', status: 'completed', content: 'A. 4 B. 5', turn_id: 'q', question_card_available: true }
+  const draft = { id: 43, role: 'assistant', status: 'completed', turn_id: 'r', content: '请校对', roadmap_preview_path: '/roadmap?goal_id=3&draft=7' }
+  api.get.mockResolvedValue({ id: 1, messages: [exercise, draft,
+    { ...exercise, id: 44, turn_id: 'stop', status: 'interrupted' },
+    { ...draft, id: 45, turn_id: 'external', roadmap_preview_path: 'https://example.org/roadmap?goal_id=3&draft=9' },
+  ] })
+  await render()
+  expect(host.querySelector('[data-message-id="42"]')?.textContent).toContain('转成题卡')
+  expect(host.querySelector('[data-message-id="43"]')?.textContent).toContain('检查 AI 修改的路线草案')
+  expect(host.querySelector('[data-message-id="44"]')?.textContent).not.toContain('转成题卡')
+  expect(host.querySelector('[data-message-id="45"]')?.textContent).not.toContain('检查 AI 修改的路线草案')
+  api.get.mockResolvedValue({ id: 1, messages: [{ ...exercise, id: 46, turn_id: 'q2' }, { ...draft, roadmap_preview_path: '/roadmap?goal_id=3&draft=8' }] })
+  await act(async () => chat.refreshConversation())
+  expect(host.querySelector('[data-message-id="46"]')?.textContent).toContain('转成题卡')
+  await act(async () => button('检查 AI 修改的路线草案')!.click())
+  expect(api.openDraft).toHaveBeenCalledExactlyOnceWith('/roadmap?goal_id=3&draft=8')
+  expect(api.convert).not.toHaveBeenCalled()
+})
+
+it.each(['帮我记一条笔记：积分要换上下限', '记个笔记：积分换元要改上下限', '记住：我喜欢先看今天的计划',
+  'Please create a note: Vector spaces', '查我的笔记：今天的任务'])('sends the literal command %s through server-side action checks', async text => {
+  await render()
+  await act(async () => { await chat.send(text) })
+  expect(lastStreamParams.message).toBe(text)
+  expect(api.apiFetch.mock.calls.some(([path]) => path.startsWith('/api/chat/tool-support'))).toBe(false)
+  expect(api.draftWrite).not.toHaveBeenCalled()
+  expect(api.executeWrite).not.toHaveBeenCalled()
+})
+
+it('does not call a turn with only an unverified tool receipt completed', async () => {
+  await render()
+  await act(async () => { await chat.send('出题') })
+  await act(async () => {
+    lastStreamParams.callbacks.onToolProcess?.({ type: 'tool_call_finished', tool: 'present_question_set', call_id: 'c1', status: 'ok' })
+    lastStreamParams.callbacks.onDone()
+  })
+  expect(host.querySelector('[role="alert"]')).not.toBeNull()
+  expect(host.textContent).not.toMatch(/正在思考|已完成|步完成/)
+})
+
+it('keeps a persisted failed-action explanation complete without reporting a delivered card', async () => {
+  await render()
+  await act(async () => { await chat.send('给我一道单选题') })
+  await act(async () => {
+    const { callbacks } = lastStreamParams
+    callbacks.onChunk('没有生成题卡，请换个主题再试。')
+    callbacks.onActionResult?.({ tool: 'present_question_set', status: 'not_delivered' })
+    callbacks.onExecutionEvent?.({ type: 'run_failed', run_id: turn.turn_id, seq: 2, event_id: 'failure', timestamp: '2026-12-13T00:00:00Z' })
+    callbacks.onDone()
+  })
+  expect(chat.messages[1].status).toBe('completed')
+  expect(chat.messages[1].content).toContain('没有生成题卡')
+})
+
+it('does not treat a failed run followed by DONE as a completed exercise', async () => {
+  await render()
+  await act(async () => { await chat.send('考考我') })
+  await act(async () => {
+    const { callbacks } = lastStreamParams
+    callbacks.onChunk('A. 4 B. 5')
+    callbacks.onQuestionCardAvailable?.(offer)
+    callbacks.onExecutionEvent?.({ type: 'run_failed', run_id: turn.turn_id, seq: 2, event_id: 'failure', timestamp: '2026-12-13T00:00:00Z' })
+    callbacks.onDone()
+  })
+  expect(chat.messages[1].status).toBe('interrupted')
+  expect(button('转成题卡')).toBeUndefined()
+})
+
 it('keeps streamed text after stop and marks it incomplete in the actual turn UI', async () => {
   await render()
   await act(async () => { await chat.send('解释一下极限') })
@@ -372,7 +664,7 @@ it('confirmWrite in a new conversation appends messages before navigating, skips
   })
 
   await render('/')
-  await act(async () => { await chat.send('记个笔记：积分换元要改上下限') })
+  await act(async () => { await chat.send('记个笔记，积分换元要改上下限') })
   expect(chat.writeDraft?.intent).toBe('create_note')
   const draft = chat.writeDraft!
 
@@ -392,7 +684,7 @@ it('confirmWrite in a new conversation appends messages before navigating, skips
   // Must NOT trigger getConversation on the newly created conversation and wipe the appended messages
   expect(api.get).not.toHaveBeenCalled()
   expect(chat.messages).toEqual([
-    { role: 'user', content: '记个笔记：积分换元要改上下限' },
+    { role: 'user', content: '记个笔记，积分换元要改上下限' },
     { role: 'assistant', content: '已创建笔记：积分要点' },
   ])
   expect(api.syncAll).toHaveBeenCalledTimes(1)

@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { modelRequestError } from '../../services/modelFailure'
+import { tr } from '../../i18n'
 import { toast } from '../../ui'
 import {
   sendMessageStream,
   steerActiveTurn,
+  convertMessageToQuestionCard,
+  type ChatBlockRef,
   type ChatMessage,
   type ChatStreamErrorMeta,
   type ConsultedSources,
@@ -24,13 +27,14 @@ import {
   forkConversation,
   getConversation,
   truncateConversation,
+  type ConversationMessage,
   type ConversationStudyMode,
 } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { draftAgentWrite, executeAgentWrite, type AgentWriteDraftResponse } from '../../services/agentApi'
 import { detectCoachChatEvent, evaluateCoach, recordOpeningProbeAnswer, type OpeningProbeAnswerPayload } from '../../services/coachApi'
 import { getStoredWebSearchMode, getStoredWebSearchProviderName, type AIProvider } from '../../services/aiSettingsApi'
-import { apiFetch } from '../../services/apiClient'
+import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import { syncEngine } from '../../sync/SyncEngine'
 import { captureApiSession } from '../../services/sessionScope'
 import { qk } from '../../app/queryClient'
@@ -52,6 +56,8 @@ import {
   type BackgroundStreamEntry,
 } from './backgroundStreamStore'
 import { getCurrentStudySession } from '../../services/studySessionApi'
+import { readQuestionSets } from './QuestionSetCard'
+import { readMindmapBlocks } from './MindmapBlockCard'
 
 /*
  * Chat controller: one conversation's messages, streaming, branching and the
@@ -64,6 +70,7 @@ export interface TurnContext {
   web: WebSearchResult[]
   materials: DetectedMaterial[]
   notice?: string
+  actionProgress?: string
   process: ToolProcessEntry[]
   timeline?: TurnTimelineItem[]
   execution?: ExecutionRunState
@@ -164,6 +171,20 @@ const EMPTY_CTX: TurnContext = {
 
 const convKey = (id: number | null) => (id !== null ? String(id) : 'new')
 
+function roadmapPreview(path?: string): string | undefined {
+  return path && /^\/roadmap\?goal_id=\d+&draft=\d+$/.test(path) ? path : undefined
+}
+
+function fromHistory(m: ConversationMessage): ChatMessage {
+  return {
+    id: m.id, ui_blocks: m.ui_blocks, role: m.role, content: m.content, image_data: m.image_data || undefined,
+    status: m.status, turn_id: m.turn_id, process: m.process, timeline: m.timeline, consulted: m.consulted,
+    stop_reason: m.stop_reason, memory_events: m.memory_events, drafts: m.drafts,
+    question_card_available: m.turn_id && !m.stop_reason ? m.question_card_available : undefined,
+    roadmap_preview_path: roadmapPreview(m.roadmap_preview_path),
+  }
+}
+
 const WRITE_TRIGGERS = [
   '记个笔记', '记一条笔记', '记一个笔记', '记个灵感', '记一个灵感', '记录一下', '写入笔记', '存到笔记', '保存到笔记', '记到笔记', '记进笔记', '突然有个想法', '临时有个想法', '有个想法', '有一个想法', '我想到',
   '今天的任务', '今天任务', '今日任务', '今天的计划', '今天计划', '今日计划', '今天待办', '今日待办', '加入今天计划', '加到今天计划', '写到今天计划', '安排到今天',
@@ -171,7 +192,16 @@ const WRITE_TRIGGERS = [
   'create a note', 'make a note', 'save as a note', 'add to my notes', 'remember this',
   'add to today', 'add to tomorrow', 'plan for', 'make a plan', 'create a task', 'add a task', 'create a goal', 'my goal is', 'remind me',
 ]
-export const shouldCheckAgentWrite = (text: string) => WRITE_TRIGGERS.some(t => text.toLocaleLowerCase().includes(t))
+// Leave literal colon commands intact for explicit_coach_action; only the server
+// interprets the argument, checks permissions and decides whether to draft or write.
+const DIRECT_COMMAND = /^(?:记住|remember|(?:记|写|创建)(?:一条|一篇|个)?笔记|(?:take|create|save|write) a note|在我的(?:笔记|资料)[中里]搜索|(?:查|搜索)(?:我的)?(?:笔记|资料)|search my (?:notes|(?:study )?materials)|联网搜索|上网搜索|search the web|web search)$/
+export function shouldCheckAgentWrite(text: string) {
+  const clean = text.trim().toLocaleLowerCase()
+  const command = /^([^：:\r\n]+)[:：][ \t]*\S[^\r\n]*$/.exec(clean)?.[1]
+    .replace(/^(?:请帮我|请你?|麻烦你?|帮我|你帮我|please +)/, '').trim()
+  if (command && DIRECT_COMMAND.test(command)) return false
+  return WRITE_TRIGGERS.some(t => clean.includes(t))
+}
 
 export type OpeningProbeAttribution = Omit<OpeningProbeAnswerPayload, 'conversation_id' | 'turn_id'>
 
@@ -196,6 +226,7 @@ export interface SendOptions {
   studyMode?: ConversationStudyMode | null
   conversationTitle?: string
   skillId?: string
+  action?: 'mindmap'
   steerRedirect?: boolean
   openingProbe?: OpeningProbeAttribution
 }
@@ -270,6 +301,104 @@ export function useChatController(conversationId: number | null, options: ChatCo
   const draftsRef = useRef<ChatActionDraft[]>([])
   const consultedRef = useRef<ConsultedSources>({ materials: [], notes: [], memories: [], web: [] })
   messagesRef.current = messages
+
+  // A read can outlive a send, an edit or even a round trip through another route.
+  // Only patch the message we started with, including the next stream's history snapshot.
+  const patchReply = useCallback((original: ChatMessage, patch: Partial<ChatMessage>) => {
+    const current = messagesRef.current
+    const index = current.indexOf(original)
+    if (index < 0) return
+    const next = [...current]
+    next[index] = { ...original, ...patch }
+    const bg = getBackgroundStream(convRef.current)
+    if (bg && bg.outgoing === current) bg.outgoing = next
+    messagesRef.current = next
+    setMessages(next)
+  }, [])
+
+  const readingBlocks = useRef(new Set<ChatMessage>())
+  const readBlocks = useCallback(async (targets: ChatMessage[]) => {
+    const id = convRef.current
+    const pending = targets.filter(m => m.turn_id && !readingBlocks.current.has(m))
+    if (!id || !pending.length) return
+    const scope = captureApiSession()
+    pending.forEach(m => readingBlocks.current.add(m))
+    try {
+      const detail = await getConversation(id).catch(() => null)
+      if (!mounted.current || scope.signal.aborted || convRef.current !== id) return
+      const replies = detail && (detail.id == null || detail.id === id) ? detail.messages : []
+      for (const message of pending) {
+        const saved = replies.find(m =>
+          m.role === 'assistant' && m.turn_id === message.turn_id && m.id && (!message.id || message.id === m.id))
+        const blocks = saved?.ui_blocks
+        const questions = readQuestionSets(blocks)
+        const maps = readMindmapBlocks(blocks)
+        const check = message.block_sync
+        const preview = roadmapPreview(saved?.roadmap_preview_path) ?? message.roadmap_preview_path
+        const missing = check?.expected.some(ref => (ref.kind === 'question_set' ? questions : maps)
+          .every(block => block.block_id !== ref.block_id))
+        if (saved && (questions.length || maps.length || preview)) {
+          patchReply(message, {
+            id: saved.id, ui_blocks: blocks, question_card_available: false,
+            roadmap_preview_path: preview,
+            block_sync: missing && check ? { ...check, state: 'missing' } : undefined,
+          })
+        } else if (saved?.question_card_available && !check?.error && !missing && saved.status === 'completed'
+          && message.status === 'completed' && saved.content === message.content && !message.stop_reason) {
+          patchReply(message, { id: saved.id, question_card_available: true, block_sync: undefined })
+        } else if (check?.state === 'pending') {
+          const required = missing || check.error || (!message.content.trim() && message.status === 'completed'
+            && !message.roadmap_preview_path && !message.drafts?.length)
+          patchReply(message, {
+            ...(saved?.status === 'interrupted' ? { id: saved.id } : {}),
+            block_sync: required ? { ...check, state: 'missing' } : undefined,
+          })
+        }
+      }
+    } finally {
+      pending.forEach(m => readingBlocks.current.delete(m))
+    }
+  }, [patchReply])
+
+  useEffect(() => {
+    void readBlocks(messagesRef.current.filter(m => m.block_sync?.state === 'pending'))
+  }, [messages, readBlocks])
+
+  useEffect(() => {
+    const recover = () => {
+      if (document.visibilityState === 'hidden') return
+      const bg = getBackgroundStream(convRef.current)
+      if (bg) bg.checkBlocksOnFinish = true
+      void readBlocks(messagesRef.current.filter(m => {
+        const incomplete = m.status === 'streaming' || (m.status === 'interrupted' && !m.id)
+        const hasBlocks = Array.isArray(m.ui_blocks) && m.ui_blocks.length
+        return m.role === 'assistant' && (m.block_sync || (incomplete && !hasBlocks))
+      }))
+    }
+    document.addEventListener('visibilitychange', recover)
+    window.addEventListener('online', recover)
+    return () => {
+      document.removeEventListener('visibilitychange', recover)
+      window.removeEventListener('online', recover)
+    }
+  }, [readBlocks])
+
+  const convertQuestionCard = useCallback(async (message: ChatMessage) => {
+    const id = convRef.current
+    if (!id || !message.id || !message.turn_id || !message.question_card_available || !messagesRef.current.includes(message)) return
+    const scope = captureApiSession()
+    const check: NonNullable<ChatMessage['block_sync']> = { state: 'pending', expected: [] }
+    try {
+      const receipt = await convertMessageToQuestionCard(message.id)
+      if (receipt?.status !== 'presented' || !receipt.block_id) throw new Error(tr('题卡加载失败，请重试'))
+      check.expected.push({ kind: 'question_set', block_id: receipt.block_id })
+    } catch (error) {
+      // The write may have committed despite a lost response. Retry the read only.
+      check.error = getApiErrorMessage(error, tr('题卡加载失败，请重试'))
+    }
+    if (!mounted.current || scope.signal.aborted || convRef.current !== id) return
+    patchReply(message, { question_card_available: false, block_sync: check })
+  }, [patchReply])
 
   const updateQueues = useCallback((updater: (prev: Record<string, QueuedMessage[]>) => Record<string, QueuedMessage[]>) => {
     const next = updater(queuesRef.current)
@@ -357,6 +486,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
     // Reattach seamlessly if this conversation is still streaming in the background.
     const existingBg = getBackgroundStream(conversationId)
     if (existingBg && !existingBg.finished) {
+      existingBg.checkBlocksOnFinish = true
       abortRef.current = existingBg.controller
       streamPromiseRef.current = existingBg.promise
       activeTurnIdRef.current = existingBg.turnId ?? null
@@ -420,7 +550,8 @@ export function useChatController(conversationId: number | null, options: ChatCo
           studyMode: (detail.study_mode as ConversationStudyMode | null) ?? null,
         })
         setQuestionSetConversationId(detail.question_sets_available ? conversationId : null)
-        setMessages(detail.messages.map(m => ({ id: m.id, ui_blocks: m.ui_blocks, role: m.role, content: m.content, image_data: m.image_data || undefined, status: m.status, turn_id: m.turn_id, process: m.process, timeline: m.timeline, consulted: m.consulted, stop_reason: m.stop_reason, memory_events: m.memory_events, drafts: m.drafts })))
+        messagesRef.current = detail.messages.map(fromHistory)
+        setMessages(messagesRef.current)
         if (optionsRef.current.embedded) return
         try {
           localStorage.setItem('chat_activeConversationId', String(conversationId))
@@ -524,11 +655,19 @@ export function useChatController(conversationId: number | null, options: ChatCo
       consultedRef.current = { materials: [], notes: [], memories: [], web: [] }
       let acc = ''
       let delivered = false
+      let explicitActionFailed = false
       let turnId: string | undefined
+      const createdBlocks = new Map<string, ChatBlockRef>()
+      let blockMessageId: number | undefined
+      let questionMessageId: number | undefined
+      let roadmapPath: string | undefined
       let lastErrorMeta: ChatStreamErrorMeta | undefined
       let bgEntry: BackgroundStreamEntry | null = null
       let settled = false
       const user: ChatMessage = { role: 'user', content: text, image_data: opts.images?.length ? opts.images : undefined }
+      if (opts.action || opts.skillId === 'quiz') {
+        user.retry_action = { action: opts.action, skillId: opts.skillId, materialIds: opts.materialIds }
+      }
       const outgoing = [...(opts.replace ?? messagesRef.current), user]
       messagesRef.current = outgoing
       setMessages(outgoing)
@@ -648,11 +787,22 @@ export function useChatController(conversationId: number | null, options: ChatCo
       const failure = !needsAI && !controller.signal.aborted && !wasSoftSteer ? error : undefined
       const failureProvider = errorMeta?.providerName || opts.providerName
       const failureModel = errorMeta?.model || opts.model
-      const next = acc || (status === 'interrupted' && !wasSoftSteer) ? [...outgoing, {
+      const history = bgEntry?.outgoing ?? messagesRef.current
+      const expected = [...createdBlocks.values()]
+      const empty = !acc.trim() && !roadmapPath && !rawDrafts.length
+      const checkBlocks = turnId && !needsAI && (expected.length || status === 'interrupted' || empty
+        || bgEntry?.checkBlocksOnFinish || opts.action || opts.skillId === 'quiz'
+        || process.some(step => step.tool === 'present_question_set' || step.tool === 'present_mindmap'))
+      const canConvert = questionMessageId && !expected.length && !roadmapPath && !rawStopReason && acc.trim() && status === 'completed'
+      const next: ChatMessage[] = acc || !wasSoftSteer || expected.length || roadmapPath ? [...history, {
         role: 'assistant' as const,
         content: acc,
         turn_id: turnId,
         status: replyStatus,
+        ...(blockMessageId ? { id: blockMessageId } : {}),
+        ...(canConvert ? { id: questionMessageId, question_card_available: true } : {}),
+        ...(roadmapPath ? { roadmap_preview_path: roadmapPath } : {}),
+        ...(checkBlocks ? { block_sync: { state: 'pending' as const, expected } } : {}),
         failure,
         ...(failure ? { failure_provider: failureProvider, failure_model: failureModel } : {}),
         process,
@@ -661,7 +811,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         execution,
         stop_reason: rawStopReason,
         drafts: [...rawDrafts],
-      }] : outgoing
+      }] : history
       const wasAttached = attached()
       if (bgEntry) {
         bgEntry.finished = true
@@ -673,6 +823,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         bgEntry.stopReason = rawStopReason
         bgEntry.turn = {
           ...bgEntry.turn,
+          actionProgress: undefined,
           process,
           timeline,
           execution,
@@ -684,14 +835,13 @@ export function useChatController(conversationId: number | null, options: ChatCo
         messagesRef.current = next
         setMessages(next)
         setStreaming('')
+        setTurn(t => t.actionProgress ? { ...t, actionProgress: undefined } : t)
         busyRef.current = false
         setBusy(false)
         sendingRef.current = false
         abortRef.current = null
       }
       refreshLists()
-      const emittedStructuredBlock = process.some(step => step.tool === 'present_question_set' || step.tool === 'present_mindmap')
-        || timeline.some(item => item.type === 'tools' && item.steps.some(st => st.tool === 'present_question_set' || st.tool === 'present_mindmap'))
       const completedConvId = bgEntry ? bgEntry.conversationId : convRef.current
       if (status === 'completed' && !scope.signal.aborted) {
         void qc.invalidateQueries({ queryKey: ['auto-daily-handoff'] })
@@ -706,18 +856,6 @@ export function useChatController(conversationId: number | null, options: ChatCo
               void qc.invalidateQueries({ queryKey: ['coach', 'focus'] })
             })
         }
-      }
-      if (status === 'completed' && wasAttached && !wasSoftSteer && emittedStructuredBlock && completedConvId) {
-        void getConversation(completedConvId).then(detail => {
-          if (!mounted.current || convRef.current !== completedConvId || busyRef.current) return
-          setConversationTitle(detail.title?.trim() || null)
-          setQuestionSetConversationId(detail.question_sets_available ? completedConvId : null)
-          setMessages(detail.messages.map(m => ({
-            id: m.id, ui_blocks: m.ui_blocks, role: m.role, content: m.content, image_data: m.image_data || undefined,
-            status: m.status, turn_id: m.turn_id, process: m.process, timeline: m.timeline, consulted: m.consulted,
-            stop_reason: m.stop_reason, memory_events: m.memory_events, drafts: m.drafts,
-          })))
-        }).catch(() => undefined)
       }
       if (failure && (
         errorMeta?.upstreamStatus === 404
@@ -771,7 +909,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         controller,
         turnId,
         softSteerAbort: false,
-        outgoing,
+        outgoing: messagesRef.current,
         acc: '',
         streaming: '',
         turn: { ...EMPTY_CTX },
@@ -826,6 +964,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         studySessionId: activeSessionId,
         chatMode: 'normal',
         skillId: opts.skillId,
+        action: opts.action,
         providerName: opts.providerName,
         model: opts.model,
         reasoningEffort: opts.reasoningEffort,
@@ -848,13 +987,37 @@ export function useChatController(conversationId: number | null, options: ChatCo
             void qc.invalidateQueries({ queryKey: ['conversations'] })
           },
           onDone: () => {
-            if (alive()) delivered = true
-            finish('completed')
+            if (!alive()) return
+            const run = bgEntry?.execution?.status
+            delivered = run !== 'interrupted' && (run !== 'failed' || explicitActionFailed)
+            finish(delivered ? 'completed' : 'interrupted')
+          },
+          onActionResult: result => {
+            if (alive()) explicitActionFailed = result.status === 'not_delivered'
           },
           onErrorDetail: meta => {
             if (alive()) lastErrorMeta = meta
           },
           onError: error => finish('interrupted', error, lastErrorMeta),
+          onUiBlockCreated: event => {
+            if (!alive() || event.conversation_id !== convId || event.turn_id !== turnId) return
+            if (event.message_id && Number.isSafeInteger(event.message_id)) blockMessageId ??= event.message_id
+            createdBlocks.set(event.block_id, { kind: event.kind, block_id: event.block_id })
+          },
+          onQuestionCardAvailable: event => {
+            if (!alive() || event.conversation_id !== convId || event.turn_id !== turnId) return
+            questionMessageId ??= event.message_id
+          },
+          onRoadmapDraftReady: event => {
+            if (!alive() || event.turn_id !== turnId) return
+            roadmapPath = roadmapPreview(event.preview_path) ?? roadmapPath
+          },
+          onActionProgress: actionProgress => {
+            if (!alive() || !bgEntry) return
+            bgEntry.turn = { ...bgEntry.turn, actionProgress }
+            if (attached()) setTurn(t => ({ ...t, actionProgress }))
+            else syncBg()
+          },
           onMaterialsDetected: materials => {
             if (!alive()) return
             if (bgEntry) {
@@ -1100,7 +1263,8 @@ export function useChatController(conversationId: number | null, options: ChatCo
     try {
       recordCoachActivity(scope.userId)
       let supportsTools = false
-      if (!opts.skillId && !opts.images?.length && shouldCheckAgentWrite(clean)) {
+      const checkWrite = !opts.action && !opts.skillId && !opts.images?.length && shouldCheckAgentWrite(clean)
+      if (checkWrite) {
         try {
           const params = new URLSearchParams()
           if (opts.providerName) params.set('provider_name', opts.providerName)
@@ -1113,7 +1277,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         }
       }
       if (!inSameConversation()) return false
-      if (!opts.skillId && !opts.images?.length && shouldCheckAgentWrite(clean) && !supportsTools) {
+      if (checkWrite && !supportsTools) {
         const opId = ++writeOpRef.current
         writeBusyRef.current = true
         setWriteBusy(true)
@@ -1237,7 +1401,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
     }
     // Phase A: try true mid-loop steering while backend tool loop is active (preserves all tool results).
     const activeTurnId = activeTurnIdRef.current
-    if (activeTurnId && !opts.images?.length && !opts.skillId) {
+    if (activeTurnId && !opts.images?.length && !opts.skillId && !opts.action) {
       try {
         const result = await steerActiveTurn(activeTurnId, clean, targetConvId)
         if (!mounted.current || convRef.current !== targetConvId) return false
@@ -1339,7 +1503,6 @@ export function useChatController(conversationId: number | null, options: ChatCo
     let userIndex = -1
     for (let i = assistantIndex - 1; i >= 0; i--) if (list[i].role === 'user') { userIndex = i; break }
     if (userIndex < 0) return
-    const prefix = list.slice(0, userIndex)
     const prompt = list[userIndex].content
     const promptImages = list[userIndex].image_data
     const scope = captureApiSession()
@@ -1351,9 +1514,10 @@ export function useChatController(conversationId: number | null, options: ChatCo
       if (targetConvId != null) {
         await truncateConversation(targetConvId, userIndex)
       }
-      if (!mounted.current || scope.signal.aborted) return
+      if (!mounted.current || scope.signal.aborted || convRef.current !== requestedConvId) return
       handedOff = true
       const currentModel = getStoredChatModelSelection()
+      const prefix = messagesRef.current.slice(0, userIndex)
       await stream(prompt, {
         conversationId: targetConvId,
         history: prefix,
@@ -1364,6 +1528,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         providerName: currentModel.providerName,
         model: currentModel.model,
         ...overrideOpts,
+        ...list[userIndex].retry_action,
       })
     } catch (err) {
       if (mounted.current && !scope.signal.aborted) {
@@ -1383,7 +1548,6 @@ export function useChatController(conversationId: number | null, options: ChatCo
   ) => {
     const clean = next.trim()
     if (!clean || loadingRef.current || busyRef.current || writeBusyRef.current || sendingRef.current) return
-    const prefix = messagesRef.current.slice(0, index)
     const promptImages = messagesRef.current[index]?.image_data
     const scope = captureApiSession()
     const requestedConvId = convRef.current
@@ -1394,9 +1558,10 @@ export function useChatController(conversationId: number | null, options: ChatCo
       if (targetConvId != null) {
         await truncateConversation(targetConvId, index)
       }
-      if (!mounted.current || scope.signal.aborted) return
+      if (!mounted.current || scope.signal.aborted || convRef.current !== requestedConvId) return
       handedOff = true
       const currentModel = getStoredChatModelSelection()
+      const prefix = messagesRef.current.slice(0, index)
       await stream(clean, {
         conversationId: targetConvId,
         history: prefix,
@@ -1487,16 +1652,15 @@ export function useChatController(conversationId: number | null, options: ChatCo
 
   const refreshConversation = useCallback(async () => {
     const id = convRef.current
-    if (!id) return
+    if (!id || busyRef.current) return
+    const before = messagesRef.current
+    const scope = captureApiSession()
     const detail = await getConversation(id)
-    if (!mounted.current || convRef.current !== id) return
+    if (!mounted.current || scope.signal.aborted || convRef.current !== id || busyRef.current || messagesRef.current !== before) return
     setConversationTitle(detail.title?.trim() || null)
     setQuestionSetConversationId(detail.question_sets_available ? id : null)
-    setMessages(detail.messages.map(m => ({
-      id: m.id, ui_blocks: m.ui_blocks, role: m.role, content: m.content, image_data: m.image_data || undefined,
-      status: m.status, turn_id: m.turn_id, process: m.process, timeline: m.timeline, consulted: m.consulted,
-      stop_reason: m.stop_reason, memory_events: m.memory_events, drafts: m.drafts,
-    })))
+    messagesRef.current = detail.messages.map(fromHistory)
+    setMessages(messagesRef.current)
     refreshLists()
   }, [refreshLists])
 
@@ -1533,6 +1697,8 @@ export function useChatController(conversationId: number | null, options: ChatCo
     confirmWrite,
     cancelWrite,
     refreshConversation,
+    convertQuestionCard,
+    readBlocks,
     questionSetsAvailable: conversationId != null && questionSetConversationId === conversationId,
   }
 }

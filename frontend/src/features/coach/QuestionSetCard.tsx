@@ -5,7 +5,7 @@ import { Button, Textarea } from '../../ui'
 import { clearChatBlockDragState, formatQuestionSetAsMarkdown, requestInsertBlockToNotes, writeChatBlockDragData } from '../../lib/chatBlockDrag'
 import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import { appendQuestionSet } from '../../services/conversationApi'
-import { tr } from '../../i18n'
+import { tr, trf } from '../../i18n'
 import s from './coach.module.css'
 
 type PromptFormat = 'free_text' | 'single_choice' | 'boolean'
@@ -115,14 +115,16 @@ function isQuestionSet(value: unknown): value is QuestionSet {
     })
     && new Set(questions.map(q => q.id)).size === questions.length
     && Array.isArray(refs) && (refs.length === 0 || (refs.length === questions.length
-      && refs.every((ref, i) => isRecord(ref) && ref.question_id === questions[i].id
+      // Source IDs refer to the question bank, while prompt IDs are local to the block.
+      && refs.every(ref => isRecord(ref) && positiveInt(ref.question_id)
         && positiveInt(ref.material_id) && positiveInt(ref.chapter_id)
         && typeof ref.revision === 'string' && /^[a-f\d]{16}$/.test(ref.revision))))
 }
 
 export function readQuestionSets(raw: unknown): QuestionSet[] {
   if (!Array.isArray(raw)) return []
-  return raw.slice(0, 4).filter(isQuestionSet).map(item => ({
+  const unique = new Map(raw.slice(0, 4).filter(isQuestionSet).map(item => [item.block_id, item]))
+  return [...unique.values()].map(item => ({
     ...item,
     version: item.version === 2 ? 2 : 1,
     action: item.action === 'submit_inline' ? 'submit_inline' : 'append_to_draft',
@@ -395,15 +397,20 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         }),
       })
       if (activeSource.current !== storageKey) return
+      if ((response.conversation_id != null && response.conversation_id !== conversationId)
+        || (response.message_id != null && response.message_id !== messageId)
+        || (response.block_id != null && response.block_id !== block.block_id)) {
+        throw new Error(tr('提交失败，请重试失败项'))
+      }
       const nextResults: Record<number, QuestionSetItemResult> = {}
       const nextCommitted: Record<number, string> = {}
       const attempts = { ...attemptsRef.current }
       const failures: Record<number, string> = {}
-      for (const res of response.results ?? []) {
-        if (attempts[res.question_id]?.attemptId !== res.attempt_id) continue
-        if (res.status === 'failed') {
-          failures[res.question_id] = res.feedback_error || '请重试本题'
-          delete nextResults[res.question_id]
+      for (const item of itemsToSubmit) {
+        if (attempts[item.question_id]?.attemptId !== item.attempt_id) continue
+        const res = response.results?.find(r => r.question_id === item.question_id && r.attempt_id === item.attempt_id)
+        if (!res || (res.status !== 'needs_self_rating' && (res.status !== 'submitted' || res.committed !== true || response.committed_count === 0))) {
+          failures[item.question_id] = tr(res?.feedback_error || '提交失败，请重试失败项')
           continue
         }
         nextResults[res.question_id] = res
@@ -418,14 +425,17 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
       setItemResults(prev => ({ ...prev, ...nextResults }))
       setCommittedSignatures(prev => ({ ...prev, ...nextCommitted }))
       if (background) return
+      const committed = Object.keys(nextCommitted).length
       if (Object.keys(failures).length) {
-        setFeedback(`已保存 ${response.committed_count} 题，重试只会提交未保存的回答。`)
-      } else if (response.pending_rating_count > 0) {
+        if (committed) setFeedback(trf('已保存 {0} 题，重试只会提交未保存的回答。', [committed]))
+      } else if (Object.values(nextResults).some(result => result.status === 'needs_self_rating')) {
         setFeedback('部分绑定复习项需先选择自评熟悉度后再提交。')
+      } else if (!committed) {
+        setFeedback(tr('提交失败，请重试失败项'))
       } else if (block.natural_interleave) {
         setFeedback('已完成这次回想，继续原来的问题。')
       } else if (block.questions.some(q => !attempts[q.id]?.result)) {
-        setFeedback(`已提交 ${response.committed_count} 题，未答题目仍保留可继续作答。`)
+        setFeedback(trf('已提交 {0} 题，未答题目仍保留可继续作答。', [committed]))
       } else {
         setFeedback('已提交并生成对应反馈。')
       }

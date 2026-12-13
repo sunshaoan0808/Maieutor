@@ -77,6 +77,33 @@ async function key(key: string, options: KeyboardEventInit = {}) {
   })
 }
 
+it('keeps /quiz structured with a topic or the current context, without a planning prompt', async () => {
+  skills.getChatSkills.mockResolvedValueOnce({ items: [{ id: 'quiz', command: '/quiz', name: '递进自测', enabled: true }] })
+  await render()
+  await type('/quiz 一道质数单选题')
+  await key('Enter')
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ skillId: 'quiz', text: '一道质数单选题' }))
+  await key('Enter')
+  expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ skillId: 'quiz', text: expect.stringContaining('出题') }))
+})
+
+it('sends /mindmap as a product action instead of a missing skill', async () => {
+  await render()
+  await type('/mindmap 质数')
+  await key('Enter')
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ action: 'mindmap', text: '质数' }))
+  expect(onSubmit.mock.calls[0][0].skillId).toBeUndefined()
+})
+
+it('keeps the owner’s custom /mindmap command separate from the local shortcut', async () => {
+  skills.getChatSkills.mockResolvedValueOnce({ items: [{ id: 'custom:8', command: '/mindmap', name: '自选方法', enabled: true }] })
+  await render()
+  await type('/mindmap 质数')
+  await key('Enter')
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ skillId: 'custom:8', text: '质数' }))
+  expect(onSubmit.mock.calls[0][0].action).toBeUndefined()
+})
+
 it('navigates the picker, blocks composing Enter and sends the selected Skill once', async () => {
   await render()
   await type('/')

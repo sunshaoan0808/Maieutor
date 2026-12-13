@@ -1,6 +1,7 @@
 """对话管理路由"""
 from app.services.chat_titles import is_placeholder_title
 from app.utils.utc import to_utc_iso, utc_now_db
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -521,6 +522,8 @@ async def get_conversation(
     stopped = {}
     timelines = {}
     consulted_by_turn = {}
+    conversion_offers = {}
+    roadmap_previews = {}
     if turn_ids:
         turns = (await db.scalars(select(ChatTurn).where(
             ChatTurn.user_id == current_user.id, ChatTurn.conversation_id == conversation_id,
@@ -534,6 +537,11 @@ async def get_conversation(
                 diag = json.loads(item.context_diagnostics)
             except (ValueError, TypeError):
                 continue
+            if isinstance(diag, dict):
+                if item.status == 'completed' and diag.get('question_card_offer'):
+                    conversion_offers[item.id] = diag['question_card_offer']
+                if diag.get('roadmap_preview_path'):
+                    roadmap_previews[item.id] = diag['roadmap_preview_path']
             raw_consulted = diag.get("consulted") if isinstance(diag, dict) else None
             if not isinstance(raw_consulted, dict):
                 continue
@@ -566,6 +574,12 @@ async def get_conversation(
                 "image_data": _parse_message_image_data(m.image_data),
                 "status": m.status, "turn_id": m.turn_id,
                 **({"ui_blocks": blocks_by_message[m.id]} if m.id in blocks_by_message else {}),
+                **({'question_card_available': True} if settings.CHAT_QUESTION_SETS_ENABLED and not conv.is_archived
+                   and m.role == 'assistant' and m.status == 'completed' and m.id not in blocks_by_message
+                   and m.turn_id in conversion_offers and conversion_offers[m.turn_id] ==
+                   hashlib.sha256(m.content.encode()).hexdigest() else {}),
+                **({'roadmap_preview_path': roadmap_previews[m.turn_id]}
+                   if m.role == 'assistant' and m.turn_id in roadmap_previews else {}),
                 "process": process_by_message.get(m.id, []),
                 **({
                     "timeline": hydrated,

@@ -75,7 +75,7 @@ function isMindmapBlock(v: unknown): v is MindmapBlockPayload {
 
 export function readMindmapBlocks(raw: unknown): MindmapBlockPayload[] {
   if (!Array.isArray(raw)) return []
-  return raw.filter(isMindmapBlock)
+  return [...new Map(raw.filter(isMindmapBlock).map(item => [item.block_id, item])).values()]
 }
 
 function isDarkMode(): boolean {

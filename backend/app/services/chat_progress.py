@@ -15,7 +15,10 @@ from app.utils.utc import utc_now_db
 
 def chat_request_hash(body) -> str:
     """Identity of one turn request; stable across retries of the same turn."""
-    return hashlib.sha256(json.dumps(body.model_dump(mode="json"), sort_keys=True,
+    payload = body.model_dump(mode="json")
+    if payload.get('action') is None:  # compatibility with turns created before explicit actions
+        payload.pop('action', None)
+    return hashlib.sha256(json.dumps(payload, sort_keys=True,
                                      ensure_ascii=False).encode()).hexdigest()
 
 
@@ -42,7 +45,7 @@ def _merge_consulted_diagnostics(raw_json: str | None, consulted: dict | None) -
 
 async def save_chat_progress(*, body, user_id: int, content=None, status="streaming", sessionmaker=None,
                              request_hash: str | None = None, context_diagnostics=None, timeline=None,
-                             consulted=None):
+                             consulted=None, action_status: str | None = None):
     if not (body.conversation_id or body.study_session_id):
         return None
     if sessionmaker is None:
@@ -126,6 +129,17 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             turn.timeline = json.dumps(timeline, ensure_ascii=False)
         if content is not None and turn.status == "streaming":
             turn.status, turn.updated_at = status, now
+            offer = getattr(body, '_offer_question_card', False)
+            preview = getattr(body, '_roadmap_preview_path', None)
+            if (status == 'completed' and offer) or preview or action_status:
+                metadata = json.loads(turn.context_diagnostics or '{}')
+                if action_status and metadata.get('requested_action'):
+                    metadata['action_status'] = action_status
+                if offer and status == 'completed':
+                    metadata['question_card_offer'] = hashlib.sha256(content.encode()).hexdigest()
+                if preview:
+                    metadata['roadmap_preview_path'] = preview
+                turn.context_diagnostics = json.dumps(metadata, ensure_ascii=False)
         # Intermediate checkpoints only touch the reply; the conversation row is
         # updated when the turn starts and when it reaches a terminal status.
         should_auto_title = False

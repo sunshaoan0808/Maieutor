@@ -1,8 +1,49 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { continueExecutionFromCheckpoint, sendMessageStream } from './chatApi'
+import { continueExecutionFromCheckpoint, convertMessageToQuestionCard, sendMessageStream } from './chatApi'
 import { setApiSessionUser } from './sessionScope'
 
 afterEach(() => { vi.unstubAllGlobals(); setApiSessionUser(null) })
+
+it('sends the reader action and handles committed artifacts separately from visible text and tool steps', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(new Response([
+    'data: {"type":"action_progress","message":"正在梳理","content":"not prose"}',
+    'data: {"type":"action_result","tool":"present_mindmap","status":"not_delivered"}',
+    'data: {"type":"ui_block_created","turn_id":"t","conversation_id":4,"kind":"mindmap","block_id":"b"}',
+    'data: {"type":"question_card_available","turn_id":"t","conversation_id":4,"message_id":6}',
+    'data: {"type":"roadmap_draft_ready","turn_id":"t","preview_path":"/roadmap?goal_id=2&draft=3"}',
+    'data: [DONE]',
+  ].join('\r\n\r\n'))).mockResolvedValueOnce(new Response('data: [DONE]'))
+  vi.stubGlobal('fetch', fetch)
+  const callbacks = {
+    onChunk: vi.fn(), onDone: vi.fn(), onError: vi.fn(), onToolProcess: vi.fn(), onActionProgress: vi.fn(),
+    onUiBlockCreated: vi.fn(), onQuestionCardAvailable: vi.fn(), onRoadmapDraftReady: vi.fn(),
+    onActionResult: vi.fn(),
+  }
+  await sendMessageStream({ message: '为《向量》整理核心知识思维导图', conversationId: 4, materialIds: [8], action: 'mindmap', callbacks })
+  const request = JSON.parse(fetch.mock.calls[0][1].body)
+  expect(request).toMatchObject({ action: 'mindmap', material_ids: [8], message: '为《向量》整理核心知识思维导图' })
+  expect(request).not.toHaveProperty('skill_id')
+  expect(callbacks.onActionProgress).toHaveBeenCalledWith('正在梳理')
+  expect(callbacks.onActionResult).toHaveBeenCalledWith({ tool: 'present_mindmap', status: 'not_delivered' })
+  expect(callbacks.onUiBlockCreated).toHaveBeenCalledWith(expect.objectContaining({ conversation_id: 4, turn_id: 't', block_id: 'b', kind: 'mindmap' }))
+  expect(callbacks.onQuestionCardAvailable).toHaveBeenCalledWith(expect.objectContaining({ message_id: 6 }))
+  expect(callbacks.onRoadmapDraftReady).toHaveBeenCalledWith(expect.objectContaining({ preview_path: '/roadmap?goal_id=2&draft=3' }))
+  expect(callbacks.onDone).toHaveBeenCalledOnce()
+  expect(callbacks.onToolProcess).not.toHaveBeenCalled()
+  expect(callbacks.onChunk).not.toHaveBeenCalled()
+  await sendMessageStream({ message: '向量', skillId: 'quiz', callbacks })
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ message: '向量', skill_id: 'quiz' })
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).not.toHaveProperty('action')
+})
+
+it('asks to convert the saved message without resending text or model parameters', async () => {
+  const receipt = { status: 'presented', block_id: 'b' }
+  const fetch = vi.fn().mockResolvedValue(Response.json(receipt))
+  vi.stubGlobal('fetch', fetch)
+  await expect(convertMessageToQuestionCard(6)).resolves.toEqual(receipt)
+  expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/chat/messages/6/question-card', expect.objectContaining({ method: 'POST' }))
+  expect(fetch.mock.calls[0][1].body).toBeUndefined()
+})
 
 it('only reports success after the explicit server completion marker', async () => {
   const onChunk = vi.fn(), onDone = vi.fn(), onError = vi.fn()
