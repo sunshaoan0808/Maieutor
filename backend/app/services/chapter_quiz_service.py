@@ -225,6 +225,12 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
             "concepts": linked, "followup": followup,
             "rubric_version": "chapter-quiz-v1",
         }
+        from app.services.textbook_exercises import reading_source
+        exercises, _ = await reading_source(db, uid, chapter.material_id, chapter_id)
+        if exercises:
+            source_payload['textbook_exercises'] = [
+                {'question': item.prompt, 'line': item.line} for item in exercises[:5]
+            ]
         if exam_reference:
             source_payload["exam_reference"] = exam_reference
         if anchor_case_snapshot:

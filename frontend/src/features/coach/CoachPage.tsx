@@ -470,7 +470,7 @@ export function CoachPage() {
     const wantReader = searchParams.get('reader') === '1'
     const sourceId = Number(searchParams.get('material_id'))
     const hasAsk = Boolean(searchParams.get('ask'))
-    if (!wantReader || hasAsk) return
+    if (!wantReader || hasAsk || searchParams.has('probe')) return
     openReaderWithMaterial(Number.isSafeInteger(sourceId) && sourceId > 0 ? sourceId : null)
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
@@ -481,14 +481,22 @@ export function CoachPage() {
   }, [searchParams, setSearchParams])
 
   // Ephemeral read-only opening probe (zero DB writes before user's first original answer): /?probe=…
+  const handledProbe = useRef<string | null>(null)
   useEffect(() => {
     const probe = searchParams.get('probe')
-    if (!probe) return
+    if (!probe) { handledProbe.current = null; return }
     if (projectId !== null && !searchParams.get('project_id')) {
       setProjectId(null)
       return
     }
+    const probeKey = searchParams.toString()
+    if (handledProbe.current === probeKey) return
+    handledProbe.current = probeKey
     const hookId = searchParams.get('probe_hook_id') || undefined
+    const materialId = Number(searchParams.get('material_id'))
+    if (searchParams.get('reader') === '1' && Number.isSafeInteger(materialId) && materialId > 0) {
+      openReaderWithMaterial(materialId)
+    }
     const noteMatch = hookId?.match(/^chk:note_diag:([1-9]\d*)$/)
     const title = searchParams.get('probe_title') || ''
     const badge = searchParams.get('probe_badge') || tr('1 分钟回想')
@@ -511,6 +519,8 @@ export function CoachPage() {
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('probe')
+      next.delete('reader')
+      next.delete('material_id')
       next.delete('probe_hook_id')
       next.delete('probe_title')
       next.delete('probe_badge')
@@ -523,7 +533,7 @@ export function CoachPage() {
       return next
     }, { replace: true })
     composerRef.current?.focus()
-  }, [projectId, searchParams, setSearchParams])
+  }, [projectId, searchParams, setSearchParams, openReaderWithMaterial])
 
   // Handoff from other pages / command palette: prefill into composer instead of auto-sending behind the user's back.
   const lastHandledAsk = useRef<string | null>(null)

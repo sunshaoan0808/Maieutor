@@ -83,6 +83,7 @@ const MarkdownLiveEditor = lazy(() =>
 const RENDER_CHUNK = 60_000
 
 interface LessonEntry {
+  exercise?: { question: string; line: number }
   chapter_id: number | null
   chapter_title: string | null
   excerpt: string
@@ -1258,6 +1259,10 @@ export const MaterialReader = memo(function MaterialReader({
                         label={lesson.data?.action?.kind === 'resume_chapter' ? '继续学习' : lesson.data && !lesson.data.action ? '直接提问' : '开始学这份资料'}
                         onClick={() => {
                           const cid = lesson.data?.action && lesson.data.chapter_id
+                          if (!cid && lesson.data?.action) {
+                            ask(lesson.data.action.prompt_preview, true)
+                            return
+                          }
                           navigate(cid ? `/?material_id=${material.id}&chapter_id=${cid}` : `/?material_id=${material.id}&reader=1`)
                         }}
                         menu={{
@@ -1295,6 +1300,11 @@ export const MaterialReader = memo(function MaterialReader({
                   <strong>{lesson.data.chapter_title}{lesson.data.source_position?.page_start ? ` · 第 ${lesson.data.source_position.page_start} 页` : ''}</strong>
                   <p>{lesson.data.excerpt}</p>
                   <small>{lesson.data.action.prompt_preview}</small>
+                  {lesson.data.exercise && <Button size="sm" variant="secondary" onClick={() => {
+                    const probe = lesson.data!.exercise!.question
+                    navigate('/?' + new URLSearchParams({ probe, probe_badge: tr('课后练习'), context: title,
+                      material_id: String(material.id), reader: '1' }))
+                  }}>{tr('试做课后习题')}</Button>}
                 </section>
               )}
               {!editing && kind !== 'image' && (lesson.isError || (lesson.data && !lesson.data.action)) && (

@@ -22,6 +22,7 @@ from app.utils.file_extract import (
     split_long_chapter_sections,
 )
 from app.services.chapter_mindmap_service import build_book_outline_mindmap
+from app.services.textbook_exercises import prepare_exercises
 from app.services.doc_role_service import classify_doc_role, normalize_doc_role
 from app.services.project_folder_service import sync_material_to_bound_project_folders
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -318,6 +319,7 @@ class MaterialService:
         await self.db.commit()
         await self.db.refresh(material)
         material_id = int(material.id)
+        prepare_exercises(user_id, material_id, material.content, title=material.title)
 
         try:
             projection = await self._ingest_new_material(
@@ -443,6 +445,8 @@ class MaterialService:
         await self.projections.prepare_refresh(material, user_id=int(user_id))
         await self.db.commit()
         await self.db.refresh(material)
+        if content is not None:
+            prepare_exercises(user_id, material_id, material.content, title=material.title)
         try:
             await self.projections.refresh(
                 material,
@@ -968,6 +972,7 @@ class MaterialService:
                         )
                 await checkpoint()
                 await self.db.commit()
+                prepare_exercises(user_id, material_id, next_content, cid=chapter_id, title=ch_title)
                 ch_title = str(chapter.title or "")
                 ch_page_start, ch_page_end = chapter.page_start, chapter.page_end
                 ch_status = str(chapter.content_status or "ready")

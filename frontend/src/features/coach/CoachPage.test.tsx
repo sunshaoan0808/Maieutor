@@ -249,6 +249,13 @@ it('prioritizes ?probe= over stale localStorage chat_activeProjectId and clears 
   )
 })
 
+it('presents the extracted exercise next to its source without sending a message', async () => {
+  await renderPage('/?material_id=3&reader=1&probe=' + encodeURIComponent('为什么需要重排？'))
+  expect(host.querySelector('[data-mock-reader="true"]')).not.toBeNull()
+  expect(host.textContent).toContain('为什么需要重排？')
+  expect(mocks.sendDraft).not.toHaveBeenCalled()
+})
+
 it('clears stale localStorage chat_activeProjectId on ?ask= without explicit project_id and prefills composer', async () => {
   localStorage.setItem('chat_activeProjectId', '7')
   await renderPage('/?ask=%E5%B8%AE%E6%88%91%E6%9F%A5%E7%9C%8B%E4%BB%8A%E5%A4%A9%E8%AE%A1%E5%88%92')

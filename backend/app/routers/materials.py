@@ -1164,8 +1164,14 @@ async def material_first_lesson(
     from app.services.chapter_prep_service import resolve_first_lesson_entry
 
     try:
-        return await resolve_first_lesson_entry(db, material_id, user_id=current_user.id,
-                                                requested_chapter_id=chapter_id)
+        entry = await resolve_first_lesson_entry(db, material_id, user_id=current_user.id,
+                                                 requested_chapter_id=chapter_id)
+        if entry.get('action'):
+            from app.services.textbook_exercises import reading_source
+            items, _ = await reading_source(db, current_user.id, material_id, entry.get('chapter_id'))
+            if items:
+                entry['exercise'] = {'question': items[0].prompt, 'line': items[0].line}
+        return entry
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="资料或章节不存在") from exc
 
