@@ -16,9 +16,9 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, Sequence
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, Select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.material import Material
@@ -29,6 +29,7 @@ SOURCE_TYPES = ("material", "note", "memory")
 L0, L1, L2 = 0, 1, 2
 _EXCERPT_CHARS = 200
 _NOTE_CANDIDATE_LIMIT = 80
+SourceIds = Sequence[int] | Select
 _NOTE_WORD_RE = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{2,}")
 _CJK_BIGRAM_RE = re.compile(r"^[\u4e00-\u9fff]{2}$")
 _NOTE_MARKDOWN_RE = re.compile(
@@ -66,6 +67,7 @@ class ContextStore(Protocol):
         *,
         top_k: int = 5,
         source_types: tuple[str, ...] = SOURCE_TYPES,
+        source_ids: SourceIds | None = None,
     ) -> list[ContextItem]:
         """混合召回：返回按相关度排序的上下文条目（L1 粒度摘录）。"""
         ...
@@ -178,14 +180,17 @@ class KeywordContextStore:
         *,
         top_k: int = 5,
         source_types: tuple[str, ...] = SOURCE_TYPES,
+        source_ids: SourceIds | None = None,
     ) -> list[ContextItem]:
+        if source_ids is not None and source_types not in (("material",), ("note",)):
+            raise ValueError("A selection must apply to a single material or note source")
         top_k = max(1, min(int(top_k or 5), 20))
         keyword = str(query or "").strip()
         items: list[ContextItem] = []
         if "material" in source_types:
-            items.extend(await self._retrieve_materials(db, user_id, keyword, top_k))
+            items.extend(await self._retrieve_materials(db, user_id, keyword, top_k, source_ids))
         if "note" in source_types:
-            items.extend(await self._retrieve_notes(db, user_id, keyword, top_k))
+            items.extend(await self._retrieve_notes(db, user_id, keyword, top_k, source_ids))
         if "memory" in source_types:
             items.extend(await self._retrieve_memories(db, user_id, keyword, top_k))
         items.sort(key=lambda item: item.score, reverse=True)
@@ -240,9 +245,11 @@ class KeywordContextStore:
         return None
 
     async def _retrieve_materials(
-        self, db: AsyncSession, user_id: int, keyword: str, limit: int
+        self, db: AsyncSession, user_id: int, keyword: str, limit: int, source_ids: SourceIds | None = None,
     ) -> list[ContextItem]:
         stmt = select(Material).where(Material.user_id == user_id)
+        if source_ids is not None:
+            stmt = stmt.where(Material.id.in_(source_ids))
         if keyword:
             like = f"%{keyword}%"
             stmt = stmt.where(or_(Material.title.ilike(like), Material.content.ilike(like)))
@@ -259,13 +266,15 @@ class KeywordContextStore:
         ]
 
     async def _retrieve_notes(
-        self, db: AsyncSession, user_id: int, query: str, limit: int
+        self, db: AsyncSession, user_id: int, query: str, limit: int, source_ids: SourceIds | None = None,
     ) -> list[ContextItem]:
+        stmt = select(Note).where(Note.user_id == user_id)
+        if source_ids is not None:
+            stmt = stmt.where(Note.id.in_(source_ids))
         tokens = _note_query_tokens(query)
         if not tokens:
             result = await db.execute(
-                select(Note)
-                .where(Note.user_id == user_id)
+                stmt
                 .order_by(Note.updated_at.desc(), Note.created_at.desc(), Note.id.desc())
                 .limit(limit)
             )
@@ -287,8 +296,7 @@ class KeywordContextStore:
             ]
 
         result = await db.execute(
-            select(Note)
-            .where(Note.user_id == user_id)
+            stmt
             .order_by(Note.updated_at.desc(), Note.created_at.desc(), Note.id.desc())
             .limit(_NOTE_CANDIDATE_LIMIT)
         )

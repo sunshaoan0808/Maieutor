@@ -399,12 +399,14 @@ class MaterialServiceHybridContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("BELL_OFFSET_9000", context)
                 self.assertIn("local hidden variable", context)
 
-                # End-to-end ask_question_about_material check.
+                # The read-only QA request closes its DB transaction before inference.
+                mid, uid = int(material.id), int(user.id)
                 reply = await service.ask_question_about_material(
-                    int(material.id),
+                    mid,
                     "What does BELL_OFFSET_9000 prove about quantum entanglement?",
-                    user_id=int(user.id),
+                    user_id=uid,
                 )
+                self.assertFalse(db.in_transaction())
                 self.assertIn("BELL_OFFSET_9000", reply)
                 sent_prompt = fake_provider.chat.await_args.kwargs["messages"][0]["content"]
                 self.assertIn("BELL_OFFSET_9000", sent_prompt)
@@ -417,10 +419,10 @@ class MaterialServiceHybridContextTests(unittest.IsolatedAsyncioTestCase):
                     wraps=service._retrieve_material_context,
                 ) as spy_ctx:
                     outline = await service.generate_chapter_outline(
-                        int(material.id),
-                        user_id=int(user.id),
+                        mid,
+                        user_id=uid,
                     )
-                self.assertEqual(outline["material_id"], int(material.id))
+                self.assertEqual(outline["material_id"], mid)
                 self.assertEqual(spy_ctx.await_args.kwargs["top_k"], 12)
                 self.assertEqual(spy_ctx.await_args.kwargs["max_chars"], 10000)
 

@@ -72,12 +72,17 @@ class ChatAgent(BaseAgent):
         source_type: str,
         route: str,
     ) -> dict:
-        hits = await RetrievalRouter(ctx.db).search(
+        response = await RetrievalRouter(ctx.db).search_with_diagnostics(
             query,
             user_id=ctx.user_id,
             source_types=(source_type,),
             top_k=limit,
+            project_id=ctx.payload.get('project_id') if source_type in ('material', 'note') else None,
+            material_ids=ctx.payload.get('material_ids') if source_type in ('material', 'note') else None,
         )
+        hits = response.hits
+        if not hits and source_type in response.diagnostics.degraded_sources:
+            return {"tool": tool, "query": query, "items": [], "status": "failed", "error": "retrieval_unavailable"}
         items = []
         for hit in hits:
             item = hit.to_dict()
@@ -104,7 +109,11 @@ class ChatAgent(BaseAgent):
                     }
                 )
             items.append(item)
-        return {"tool": tool, "query": query, "items": items}
+        result = {"tool": tool, "query": query, "items": items}
+        if source_type in response.diagnostics.degraded_sources:
+            result["degraded"] = True
+            result["retrieval_mode"] = response.diagnostics.fallback_sources.get(source_type)
+        return result
 
     async def _search_notes(self, ctx: AgentRunContext, query: str, limit: int) -> dict:
         return await self._router_search(

@@ -55,6 +55,66 @@ class _ResponsesEndpoint:
 
 
 class AutoSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ordinary_hosted_search_reports_only_completed_provider_sources(self):
+        provider = ResponsesAdapter(api_key='test', model='gpt-4o')
+        provider.configure_web_search({'coach_web_search_enabled': True}, hosted=True)
+        url = 'https://example.org/guide'
+        item = NS(type='web_search_call', status='completed', action=NS(
+            type='search', sources=[NS(url=url), NS(url='not a web link')]))
+        answer = NS(type='response.output_text.delta', delta='See https://example.com/unverified')
+        done = NS(type='response.completed', response=NS(output=[item]))
+        receipt = NS(type='response.output_item.done', item=item)
+        provider.client.responses = _ResponsesEndpoint(
+            [receipt, answer, done], [answer, NS(type='response.completed', response=NS(output=[]))], [receipt, answer])
+        try:
+            chunks = [part async for part in provider.chat_stream_auto_web_search(self.messages)]
+            self.assertEqual(chunks[0], answer.delta)
+            self.assertEqual(chunks[1]['type'], 'web_search_results')
+            self.assertEqual([source['url'] for source in chunks[1]['results']], [url])
+            for _ in range(2):
+                self.assertEqual([part async for part in provider.chat_stream_auto_web_search(self.messages)],
+                                 [answer.delta])
+        finally:
+            await provider.aclose()
+
+    async def test_hosted_mode_does_not_substitute_an_application_search(self):
+        async def plain(*args, **kwargs):
+            yield 'plain'
+
+        for adapter in (ChatCompletionsAdapter, MessagesAdapter):
+            provider = adapter(api_key='test', model='no-hosted-search')
+            provider.configure_web_search({'coach_web_search_enabled': True}, hosted=True)
+            provider.chat_stream = plain
+            try:
+                with patch('app.services.web_search.search_web', new=AsyncMock()) as search:
+                    chunks = [part async for part in provider.chat_stream_auto_web_search(self.messages)]
+                    self.assertEqual(chunks[0]['type'], 'web_search_notice')
+                    self.assertEqual(chunks[-1], 'plain')
+                    search.assert_not_awaited()
+            finally:
+                await provider.aclose()
+
+    async def test_hosted_sources_require_completed_search_not_answer_prose(self):
+        provider = ResponsesAdapter(api_key='test', model='gpt-4o')
+        url = 'https://example.org/guide'
+        item = {'type': 'web_search_call', 'status': 'completed',
+                'action': {'type': 'search', 'sources': [{'url': url}, {'url': url}]}}
+        endpoint = _ResponsesEndpoint(
+            [{'type': 'response.output_item.done', 'item': item},
+             {'type': 'response.completed', 'response': {'output': [item]}}],
+            [{'type': 'response.completed', 'response': {'output': [{'type': 'message', 'content': url}]}}],
+            [{'type': 'response.output_item.done', 'item': item}],
+        )
+        provider.client.responses = endpoint
+        try:
+            self.assertEqual([row['url'] for row in await provider.search_sources('topic', limit=5)], [url])
+            self.assertEqual(endpoint.requests[0]['tool_choice'], 'required')
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, 'search_not_verified'):
+                    await provider.search_sources('topic', limit=5)
+        finally:
+            await provider.aclose()
+
     def setUp(self):
         _TOOL_UNSUPPORTED.clear()
         self.messages = [{"role": "user", "content": "Explain Python decorators"}]
@@ -99,8 +159,10 @@ class AutoSearchTests(unittest.IsolatedAsyncioTestCase):
         provider = ChatCompletionsAdapter(api_key="test", model="relay-custom",
                                           base_url="https://relay.example/v1")
         provider.configure_web_search({"coach_web_search_enabled": True})
+        request = httpx.Request('POST', provider.base_url)
+        response = httpx.Response(400, request=request, json={'error': {'param': 'tools', 'code': 'unsupported_parameter'}})
         create = AsyncMock(side_effect=[
-            ValueError("unsupported parameter: tools"),
+            httpx.HTTPStatusError('bad request', request=request, response=response),
             _Stream([_chat_chunk(text="plain")]),
             _Stream([_chat_chunk(text="cached")]),
         ])

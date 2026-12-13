@@ -3,13 +3,27 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+import re
 from typing import Iterable
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 import xml.etree.ElementTree as ET
 
 import httpx
 
 from app.services.search_quality import enhance_search_results
+
+
+def citation_url(url: object) -> str:
+    """Accept only complete web links that can be displayed as a single citation."""
+    if not isinstance(url, str) or len(url) > 1500 or re.search(r'[\s\x00-\x1f<>\\]', url):
+        return ''
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme in ('http', 'https') and parsed.hostname and parsed.username is None:
+            return url
+    except ValueError:
+        pass
+    return ''
 
 
 @dataclass
