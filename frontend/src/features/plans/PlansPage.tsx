@@ -6,8 +6,6 @@ import { Button, Notice, ProgressBar, ProgressRing, Skeleton, Textarea, toast } 
 import {
   generatePeriodPlan,
   getPeriodOverview,
-  type PlanContextSources,
-  type PlanSaveSource,
   type PlanScope,
 } from '../../services/planApi'
 import { generateDailyPlan } from '../../services/learningApi'
@@ -20,7 +18,6 @@ import { getApiErrorMessage } from '../../services/apiClient'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { formatMonth, localDay } from '../../lib/dates'
 import { tr, trf } from '../../i18n'
-import type { MarkdownLiveEditorHandle } from '../../ui/MarkdownLiveEditor'
 import {
   dayTitle,
   formatDateRange,
@@ -141,11 +138,8 @@ export function PlansPage() {
   const [scrolled, setScrolled] = useState(false)
   const [attribution, setAttribution] = useState<AiAttributionInfo | null>(null)
   const [dismissedBriefKeys, setDismissedBriefKeys] = useState<Record<string, boolean>>({})
-  const editorRef = useRef<MarkdownLiveEditorHandle | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const activeTargetId = `${scope}:${activeDocKey}`
-  const activeTargetRef = useRef(activeTargetId)
-  activeTargetRef.current = activeTargetId
 
   // Reset scroll glass & dismiss stale AI attribution when switching period.
   useEffect(() => {
@@ -443,27 +437,42 @@ export function PlansPage() {
     else goDay(today)
   }
 
-  const setDoc = (next: string, source: PlanSaveSource = 'manual') => {
-    doc.setContent(next, source)
-    editorRef.current?.setMarkdown(next)
-  }
-
-  const adoptRollingBrief = () => {
-    if (!matchingRollingBrief || doc.state === 'conflict') return
-    const before = doc.content
-    const formatted = `- [ ] ${matchingRollingBrief.text}`
-    const { content: next, added } = mergeGenerated(before, formatted)
+  const applyPlan = async (generated: string, info?: AiAttributionInfo) => {
+    if (!doc.canApply()) return
+    const before = doc.current()
+    const { content: next, added } = mergeGenerated(before, generated)
     if (added === 0) {
-      toast.info('这条建议已经在计划里了', {
-        description: '保留已有内容，不重复添加任务。',
-      })
+      if (mergeGenerated('', generated).added === 0) toast.warning('没有生成可用的待办清单，请重试')
+      else toast.info('没有新的事项', { description: '生成的要点都已经在这份计划里了。' })
       return
     }
-    setDoc(next, 'ai_apply')
-    toast.success('已采纳到计划正文', {
-      description: '已按版本校验合并，可随时修改或撤销。',
-      actions: [{ label: '撤销', onClick: () => setDoc(before) }],
+    // Let the editor's controlled value sync suppress WYSIWYG change events.
+    doc.setContent(next, 'ai_apply')
+    const saved = await doc.flush()
+    if (!doc.isActive()) return
+    if (!saved) {
+      toast.warning('尚未确认计划保存成功，请核对编辑器中的草稿并重试')
+      return
+    }
+    // Edits during the save have their own acknowledgement; never count or
+    // undo them as part of this import.
+    if (doc.current() !== next) return
+    if (info) setAttribution(info)
+    const undo = () => {
+      if (!doc.canApply() || doc.current() !== next) return
+      doc.setContent(before)
+      setAttribution(null)
+    }
+    toast.success(`计划正文已保存，新增 ${added} 项`, {
+      description: '这些是计划清单项，没有新建目标任务。',
+      actions: [{ label: '撤销', onClick: undo }],
     })
+  }
+
+  const adoptRollingBrief = async () => {
+    if (!matchingRollingBrief || !(await doc.flush()) || !doc.canApply()) return
+    const text = matchingRollingBrief.text.replace(/<!--.*?-->/gs, '').replace(/\s+/g, ' ').trim()
+    await applyPlan(`- [ ] ${text}`)
   }
 
   const dismissRollingBrief = () => {
@@ -472,65 +481,34 @@ export function PlansPage() {
   }
 
   const generate = async () => {
-    const requestTarget = activeTargetId
     setGenerating(true)
+    setAttribution(null)
     try {
-      if (!(await doc.flush())) return
-      let generatedContent = ''
-      let generator = 'llm'
-      let fallbackReason: string | null = null
-      let contextSources: PlanContextSources | undefined
-
-      if (scope === 'month') {
-        const r = await generatePeriodPlan('month', activeMonthKey)
-        generatedContent = r.content || ''
-        generator = r.generator
-        fallbackReason = r.fallback_reason
-        contextSources = r.context_sources
-      } else if (scope === 'week') {
-        const r = await generatePeriodPlan('week', activeWeekKey)
-        generatedContent = r.content || ''
-        generator = r.generator
-        fallbackReason = r.fallback_reason
-        contextSources = r.context_sources
-      } else {
-        const r = await generateDailyPlan(day)
-        generatedContent = r.content || ''
-        generator = r.generator ?? 'llm'
-        fallbackReason = r.fallback_reason ?? null
-        contextSources = r.context_sources
-      }
-
-      if (activeTargetRef.current !== requestTarget) return
-
-      const before = doc.current()
-      const { content: next, added } = mergeGenerated(before, generatedContent)
-
-      setAttribution({
-        scope,
-        key: activeDocKey,
-        generator,
-        fallbackReason,
-        contextSources,
-      })
-
-      if (added === 0) {
-        toast.info('没有新的事项', { description: '生成的要点都已经在这份计划里了。' })
+      if (!(await doc.flush()) || !doc.canApply()) return
+      const requestedVersion = doc.version()
+      const r = scope === 'day' ? await generateDailyPlan(day) : await generatePeriodPlan(scope, activeDocKey)
+      if (!doc.isActive()) return
+      const matches = 'date' in r
+        ? scope === 'day' && r.date === day
+        : r.period_type === scope && r.period_key === activeDocKey
+      if (!matches) {
+        toast.warning('生成结果与当前计划日期不符，请重试')
         return
       }
-      setDoc(next, 'ai_apply')
-      if (before.trim()) {
-        toast.success(`已补充 ${added} 项`, {
-          description: '加在原有内容后面，你写的笔记和勾选都保留着。',
-          actions: [{ label: '撤销', onClick: () => setDoc(before) }],
-        })
-      } else {
-        toast.success(`已生成 ${added} 项计划`, {
-          description: '已自动保留在编辑器中，可按你的节奏随时调整。',
-        })
+      if (r.base_version != null && r.base_version !== requestedVersion) {
+        void qc.invalidateQueries({ queryKey: ['plans', 'overview'] })
+        toast.warning('计划版本已变化，请核对后重新生成')
+        return
       }
+      await applyPlan(r.content || '', {
+        scope,
+        key: activeDocKey,
+        generator: r.generator ?? 'llm',
+        fallbackReason: r.fallback_reason,
+        contextSources: r.context_sources,
+      })
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '生成计划失败'))
+      if (doc.isActive()) toast.error(getApiErrorMessage(error, '生成计划失败'))
     } finally {
       setGenerating(false)
     }
@@ -561,14 +539,22 @@ export function PlansPage() {
     if (!coachNudge || !coachAttempt) return
     setConfirming(true)
     try {
+      if (!(await doc.flush()) || !doc.canApply()) return
       const r = await confirmCoachNudgeDraft(coachNudge, coachAttempt)
-      if (!r) throw new Error('草案确认失败，请刷新后重试')
-      toast.success(r.result.message || '已加入计划')
-      const planDate = String(r.result.created?.plan?.date || draft.data?.draft.date || day)
+      const created = r?.result?.created
+      if (!r?.ok || !created || !Array.isArray(created.items)) throw new Error('草案确认失败，请刷新后重试')
+      if (!created.items.length && created.skipped_items?.length) {
+        toast.info('没有新的事项', { description: '生成的要点都已经在这份计划里了。' })
+      } else if (created.plan?.id && created.items.length && created.items.every((item: { id?: number }) => item?.id)) {
+        toast.success(r.result.message || '已加入计划')
+      } else {
+        throw new Error('暂时无法确认任务是否已加入计划，请刷新核对')
+      }
+      const planDate = String(created.plan?.date || draft.data?.draft.date || day)
       void qc.invalidateQueries({ queryKey: ['plans'] })
       void syncEngine.syncAll()
       void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
-      goDay(isPlainDay(planDate) ? planDate : day)
+      if (doc.isActive()) goDay(isPlainDay(planDate) ? planDate : day)
     } catch (error) {
       toast.error(getApiErrorMessage(error, '确认失败'))
     } finally {
@@ -693,10 +679,7 @@ export function PlansPage() {
                     <Textarea aria-label="服务器最新计划" readOnly value={doc.conflict.content} rows={5} />
                     <Button
                       size="sm"
-                      onClick={() => {
-                        doc.keepBoth()
-                        editorRef.current?.setMarkdown(doc.current())
-                      }}
+                      onClick={doc.keepBoth}
                     >
                       保留两份并继续编辑
                     </Button>
@@ -926,7 +909,6 @@ export function PlansPage() {
                   <Suspense fallback={<Skeleton height={260} radius={10} />}>
                     <MarkdownLiveEditor
                       key={activeTargetId}
-                      ref={editorRef}
                       value={doc.content}
                       onChange={next => doc.setContent(next)}
                       height="auto"

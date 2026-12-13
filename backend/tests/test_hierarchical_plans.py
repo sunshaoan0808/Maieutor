@@ -527,6 +527,60 @@ class HierarchicalPlansTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("矩阵秩证明", month_prompt)
         self.assertIn("重视证明推导", month_prompt)
 
+    async def test_long_prose_and_empty_checks_fall_back_before_marker_repair(self):
+        async with self.factory.begin() as db:
+            db.add(Goal(id=43, user_id=1, title="线代", status="active"))
+            db.add(Task(id=61, goal_id=43, title="复习矩阵乘法", status="pending", planned_date=date(2026, 12, 11)))
+        for url in ("/api/plans/periods/generate/month/2026-12", "/api/plans/periods/generate/week/2026-W50",
+                    "/api/plans/generate/2026-12-11"):
+            provider = _FakeStreamingProvider([
+                "这是一篇很长的散文，讲述了坚持学习的意义，但没有给任何待办。\n"
+                "- [ ] <!-- task:61:v1 -->\n- [x] 复习矩阵乘法 <!-- task:61:v1 -->\n"
+                "- [ ] ...\n```text\n- [ ] 仅为示例\n```",
+            ], db_holder=self.active_sessions)
+            with patch("app.services.hierarchical_plan_service.AIProviderFactory.create_provider", return_value=provider):
+                res = await self.client.post(url)
+            self.assertEqual(res.status_code, 200, res.text)
+            body = res.json()
+            self.assertEqual(body["generator"], "rules")
+            self.assertIn("待办清单", body["fallback_reason"])
+            self.assertFalse(body["saved"])
+            self.assertNotIn("散文", body["content"])
+            self.assertIn("- [ ] ", body["content"])
+        self.assertEqual(body["content"].count("<!-- task:61:v1 -->"), 1)
+        async with self.factory() as db:
+            self.assertIsNone(await db.scalar(select(PeriodPlan)))
+            self.assertIsNone(await db.scalar(select(DailyPlan)))
+            self.assertEqual((await db.get(Task, 61)).status, "pending")
+
+    async def test_only_usable_unique_items_survive_and_generated_ticks_cannot_complete_tasks(self):
+        async with self.factory.begin() as db:
+            db.add(Goal(id=43, user_id=1, title="线代", status="active"))
+            db.add(Task(id=61, goal_id=43, title="复习矩阵乘法", task_type="review", status="pending",
+                        planned_date=date(2026, 12, 11)))
+        provider = _FakeStreamingProvider([
+            "- [x] 复习矩阵乘法 <!-- task:61:v1 -->\n- [ ] 读  书\n* [ ] 读 书\n- [ ] <!-- task:66:v1 -->\n"
+            "- [ ] 复习矩阵乘法 <!-- task:61:v99 -->\n- [ ] 再次复习矩阵乘法 <!-- task:61:v99 -->",
+        ], db_holder=self.active_sessions)
+        with patch("app.services.hierarchical_plan_service.AIProviderFactory.create_provider", return_value=provider):
+            res = await self.client.post("/api/plans/generate/2026-12-11")
+        self.assertEqual(res.json()["generator"], "llm")
+        content = res.json()["content"]
+        self.assertEqual(content, "- [ ] 读  书\n- [ ] 复习矩阵乘法 <!-- task:61:v1 -->")
+        with patch("app.services.understanding_runtime.enqueue_understanding", new=AsyncMock()):
+            saved = await self.client.put("/api/plans/2026-12-11", json={"content": content, "expected_version": 0})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual((await self.client.get("/api/plans/2026-12-11")).json()["content"], content)
+        async with self.factory() as db:
+            self.assertEqual((await db.scalars(select(Task))).one().status, "pending")
+
+    async def test_cold_start_prose_yields_a_checkable_rule_step(self):
+        provider = _FakeStreamingProvider(["需要考虑学习目标。" * 20], db_holder=self.active_sessions)
+        with patch("app.services.hierarchical_plan_service.AIProviderFactory.create_provider", return_value=provider):
+            res = await self.client.post("/api/plans/generate/2026-12-11")
+        self.assertEqual(res.json()["generator"], "rules")
+        self.assertIn("- [ ] ", res.json()["content"])
+
     # ------------------------------------------------------------------
     # 5. Cold Start (0 History) & Graceful Fallback (No API Key / LLM Error)
     # ------------------------------------------------------------------

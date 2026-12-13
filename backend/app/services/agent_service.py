@@ -20,6 +20,7 @@ from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.user_today import user_today
+from app.services import agent_action_preview as previews
 from app.models.agent import AgentExecutionLog
 from app.models.daily_plan import DailyPlan
 from app.services.plan_integrity_service import render_plan
@@ -38,6 +39,7 @@ from app.i18n import language_instruction, t, user_locale
 from app.i18n.agent_copy import translate_agent_explanation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.error_safety import safe_exception_summary
+from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_utc_iso, utc_now_db, utc_today
 
 logger = logging.getLogger(__name__)
@@ -1538,6 +1540,13 @@ def _task_draft_from_action(brief: dict[str, Any], action: dict[str, Any]) -> di
     active_goals = tasks.get("active_goals") or []
     target = action.get("target") or {}
     goal_id = target.get("goal_id") or target.get("id")
+    # The planner may reuse a rule ID, but it cannot select a goal outside
+    # this user's active context or invent the goal title shown in the draft.
+    if action.get("source") == "llm":
+        target_goal = next((g for g in active_goals if g.get("id") == goal_id), None)
+        goal_id = target_goal["id"] if target_goal else None
+        if action.get("id") == "make_today_minimum_plan":
+            target = target_goal or {}
     if action.get("id") in {"weakness_drill", "reduce_distraction", "maintain_rhythm"} and active_goals:
         goal_id = active_goals[0].get("id")
 
@@ -1578,24 +1587,56 @@ def _task_draft_from_action(brief: dict[str, Any], action: dict[str, Any]) -> di
     }
 
 
+def _action_draft(brief: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
+    executable_ids = {"make_today_minimum_plan", "weakness_drill", "reduce_distraction", "maintain_rhythm"}
+    if action["id"].startswith("llm_action_") or action["id"] in executable_ids:
+        return _task_draft_from_action(brief, action)
+    return {"operation": "navigate", "route": action.get("route") or "/agent", "planned_date": brief["date"]}
+
+
+async def snapshot_planner_actions(db: AsyncSession, user_id: int, brief: dict[str, Any]) -> None:
+    """Bind the advanced brief to its actions before returning it to the page."""
+    await lock_user_mutation(db, user_id)
+    actions = []
+    for action in brief["next_actions"]:
+        row = await previews.store_preview(
+            db, user_id, action, _action_draft(brief, action), use_llm=True, suggested=True,
+        )
+        actions.append({**action, "preview_id": row.id})
+    brief["next_actions"] = actions
+
+
 async def build_agent_action_draft(
     db: AsyncSession,
     user_id: int,
     action_id: str,
     use_llm: bool = False,
+    preview_id: str | None = None,
 ) -> dict[str, Any]:
-    brief = await build_agent_brief(db, user_id, use_llm=use_llm)
-    action = _find_action(brief, action_id)
-    if not action:
-        raise ValueError("行动建议已变化，请刷新 Agent 简报后重试")
-
-    executable_ids = {"make_today_minimum_plan", "weakness_drill", "reduce_distraction", "maintain_rhythm"}
-    if str(action_id).startswith("llm_action_") or action_id in executable_ids:
-        draft = _task_draft_from_action(brief, action)
+    if preview_id is None and use_llm:
+        suggestion = await previews.latest_suggestion(db, user_id, action_id)
+        if suggestion is not None:
+            preview_id = suggestion.id
+    if preview_id is None:
+        brief = await build_agent_brief(db, user_id, use_llm=use_llm)
+        action = _find_action(brief, action_id)
+        if not action:
+            raise ValueError("行动建议已变化，请刷新 Agent 简报后重试")
+        await lock_user_mutation(db, user_id)
+        row = await previews.store_preview(db, user_id, action, _action_draft(brief, action), use_llm=use_llm)
     else:
-        draft = {"operation": "navigate", "route": action.get("route") or "/agent"}
-
-    return {"action": action, "draft": draft, "requires_confirmation": draft.get("operation") == "create_task"}
+        await lock_user_mutation(db, user_id)
+        row = await previews.get_preview(db, user_id, action_id, preview_id)
+    await previews.validate_preview(db, row)
+    if row.status == "suggested":
+        row.status = "prepared"
+        await db.flush()
+    if row.status not in {"prepared", "completed"}:
+        raise previews.PreviewConflict("行动草案不可用，请重新预览")
+    return {
+        "preview_id": row.id, "action": row.action_snapshot, "draft": row.draft,
+        "requires_confirmation": row.draft["operation"] == "create_task",
+    }
 
 
 async def execute_agent_action(
@@ -1603,42 +1644,57 @@ async def execute_agent_action(
     user_id: int,
     action_id: str,
     use_llm: bool = False,
+    preview_id: str | None = None,
 ) -> dict[str, Any]:
-    payload = await build_agent_action_draft(db, user_id, action_id, use_llm=use_llm)
-    action = payload["action"]
-    draft = payload["draft"]
-    if draft.get("operation") != "create_task":
-        await remember_agent_feedback(db, user_id, action_id, "navigated", "用户选择跳转执行 Agent 建议", None, action)
-        return {"status": "navigated", "action": action, "draft": draft, "created_task": None, "route": draft.get("route")}
+    # Only the historical, rule-only direct endpoint can lack any preview.
+    # Do its read-side work before the short mutation lock (never call the planner).
+    if preview_id is None and not use_llm and await previews.legacy_preview(db, user_id, action_id, False) is None:
+        await build_agent_action_draft(db, user_id, action_id, use_llm=False)
 
-    goal_id = draft.get("goal_id")
-    goal_result = await db.execute(select(Goal).where(Goal.id == goal_id, Goal.user_id == user_id, Goal.status == "active"))
-    if not goal_result.scalar_one_or_none():
-        raise ValueError("目标不存在或已不可用，请刷新 Agent 简报后重试")
+    await lock_user_mutation(db, user_id)
+    if preview_id is not None:
+        row = await previews.get_preview(db, user_id, action_id, preview_id)
+    else:
+        row = await previews.legacy_preview(db, user_id, action_id, use_llm)
+    if row is None or row.status not in {"prepared", "completed"}:
+        raise previews.PreviewConflict("请先预览这条行动再确认")
+    if row.status == "completed":
+        return {**row.result, "idempotent": True}
 
-    task = Task(
-        goal_id=goal_id,
-        title=draft["title"],
-        description=draft.get("description"),
-        task_type=draft.get("task_type") or "learn",
-        planned_date=date.fromisoformat(draft["planned_date"]),
-        status="pending",
-    )
-    db.add(task)
-    await db.flush()
-    await db.refresh(task)
-    created = {
-        "id": task.id,
-        "goal_id": task.goal_id,
-        "title": task.title,
-        "description": task.description,
-        "task_type": task.task_type,
-        "planned_date": task.planned_date.isoformat() if task.planned_date else None,
-        "status": task.status,
-        "route": "/goals",
+    await previews.validate_preview(db, row)
+    action, draft = row.action_snapshot, row.draft
+    result = {
+        "preview_id": row.id, "idempotent": False, "action": action, "draft": draft,
+        "status": "navigated", "created_task": None, "route": draft["route"],
     }
-    await remember_agent_feedback(db, user_id, action_id, "accepted", f"已创建任务：{task.title}", 0.8, action)
-    return {"status": "created", "action": action, "draft": draft, "created_task": created, "route": "/goals"}
+    if draft["operation"] == "create_task":
+        planned_date = date.fromisoformat(draft["planned_date"])
+        existing = await db.scalar(select(Task.id).where(
+            Task.goal_id == draft["goal_id"], Task.title == draft["title"], Task.planned_date == planned_date,
+        ).limit(1))
+        if existing is not None:
+            result.update(status="skipped_duplicate", route="/goals")
+        else:
+            task = Task(
+                goal_id=draft["goal_id"], title=draft["title"], description=draft["description"],
+                task_type=draft["task_type"], planned_date=planned_date, status="pending",
+                estimated_minutes=draft["estimated_minutes"], estimate_source="agent",
+            )
+            db.add(task)
+            await db.flush()
+            result.update(status="created", route="/goals", created_task={
+                "id": task.id, "goal_id": task.goal_id, "title": task.title, "description": task.description,
+                "task_type": task.task_type, "planned_date": task.planned_date.isoformat(),
+                "estimated_minutes": task.estimated_minutes, "status": task.status, "route": "/goals",
+            })
+            await remember_agent_feedback(db, user_id, action_id, "accepted", f"已创建任务：{task.title}", 0.8, action)
+    else:
+        await remember_agent_feedback(db, user_id, action_id, "navigated", "用户选择跳转执行 Agent 建议", None, action)
+    row.status = "completed"
+    row.confirmed_at = utc_now_db()
+    row.result = result
+    await db.flush()
+    return result
 
 
 def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
@@ -2060,7 +2116,6 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         # Confirmed coach plans create actual Tasks; Markdown is only a view.
         # This whole operation is in the caller's transaction so a failed
         # plan update cannot leave behind orphaned tasks.
-        from app.utils.mutation_lock import lock_user_mutation
         from app.services.plan_integrity_service import save_plan, render_plan
         from app.services.learning_event_service import record_learning_event
         from types import SimpleNamespace
@@ -2071,13 +2126,13 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         raw_items = (draft.get("items") if isinstance(draft.get("items"), list) else [])[:12]
         request_items = []
         for raw in raw_items:
-            if not isinstance(raw, dict):
+            if not isinstance(raw, dict) or not isinstance(raw.get("title"), str):
                 continue
             title = _compact_text(raw.get("title"), 120)
             # Markdown checklist markers have a defined meaning. The user's
             # draft title cannot supply an alternate forged task ID.
             title = re.sub(r"<!--.*?-->", "", title, flags=re.S).replace("\n", " ").strip()
-            if not title:
+            if not any(c.isalnum() for c in title):
                 continue
             planned = _parse_agent_date(raw.get("planned_date") or draft.get("date"), today)
             task_type = str(raw.get("task_type") or "learn")
@@ -2095,6 +2150,8 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
                 "goal_id": goal_id, "duplicate": bool(raw.get("duplicate")),
             })
 
+        if not request_items:
+            raise ValueError("计划草案没有有效的待办事项，请重新预览")
         days = {item["planned_date"] for item in request_items}
         existing_tasks = (await db.scalars(
             select(Task).join(Goal, Goal.id == Task.goal_id).where(

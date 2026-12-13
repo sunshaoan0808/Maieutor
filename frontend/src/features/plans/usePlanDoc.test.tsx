@@ -317,3 +317,20 @@ it('keeps failed saves durable and isolates scoped drafts across accounts', asyn
   expect(readPlanDraft(day)?.content).toBe('账号一的草稿')
   expect(readScopedPlanDraft('week', '2026-W50')?.content).toBe('账号一周草稿')
 })
+
+it.each([
+  { date: '2026-09-30', version: 4, content: '- [ ] 新项' },
+  { date: day, version: 4, content: '原文' },
+  { date: day, version: 3, content: '- [ ] 新项' },
+  { date: day, content: '- [ ] 新项' },
+])('keeps a generated draft on an unverified success response: %o', async response => {
+  vi.stubGlobal('fetch', vi.fn(async () => json(response)))
+  render()
+  act(() => doc.setContent('- [ ] 新项', 'ai_apply'))
+  await act(async () => {
+    expect(await doc.flush()).toBe(false)
+  })
+  expect(doc.state).toBe('error')
+  expect(readPlanDraft(day)).toEqual({ content: '- [ ] 新项', version: 3 })
+  expect(client.getQueryData(rangeKey)).toBeUndefined()
+})

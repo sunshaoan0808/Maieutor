@@ -35,6 +35,10 @@ export interface PlanDocConflict {
 
 const AUTOSAVE_MS = 900
 
+// A manual tick can advance a linked task's version on the server. Its ID,
+// checkbox and the rest of the submitted document must still match.
+const withoutLinkVersions = (text: string) => text.replace(/(<!-- task:\d+:v)\d+( -->)/g, '$1$2')
+
 function extractInlineConflict(error: unknown): PlanDocConflict | null {
   const detail = (error as { detail?: unknown } | null)?.detail
   if (!detail || typeof detail !== 'object') return null
@@ -200,10 +204,21 @@ export function usePlanDoc(
               ? await savePlan(doc.key, content, doc.version)
               : await savePeriodPlan(doc.planScope, doc.key, content, doc.version, saveSource)
           doc.session.assertActive()
-          const nextVersion = saved.version ?? 0
+          const nextVersion = saved.version
+          const sameTarget = 'date' in saved
+            ? doc.planScope === 'day' && saved.date === doc.key
+            : saved.period_type === doc.planScope && saved.period_key === doc.key
+          const sameContent = saved.content === content || (
+            saveSource === 'manual' && doc.planScope === 'day' && typeof saved.content === 'string' &&
+            withoutLinkVersions(saved.content) === withoutLinkVersions(content)
+          )
+          if (!sameTarget || !sameContent || typeof nextVersion !== 'number' || !Number.isSafeInteger(nextVersion) ||
+              nextVersion < Math.max(1, doc.version) || (saveSource === 'ai_apply' && nextVersion === doc.version)) {
+            throw new Error('未能核实计划保存结果，请核对草稿并重试')
+          }
           doc.version = nextVersion
-          doc.source = 'manual'
           if (doc.content === content) {
+            doc.source = 'manual'
             doc.content = saved.content
             doc.dirty = false
             doc.restored = false
@@ -269,6 +284,7 @@ export function usePlanDoc(
     doc.ready = true
     const content = serverPlan?.content ?? ''
     const version = serverPlan?.version ?? 0
+    if (!doc.restored && version < doc.version) return // stale overview after a successful PUT
     if (!doc.dirty || doc.content === content) {
       doc.content = content
       doc.version = version
@@ -346,6 +362,9 @@ export function usePlanDoc(
     conflict: doc.conflict,
     restored: doc.restored,
     current: () => doc.content,
+    version: () => doc.version,
+    isActive: () => active.current === doc && !doc.session.signal.aborted,
+    canApply: () => active.current === doc && !doc.session.signal.aborted && doc.ready && doc.state !== 'conflict',
     setContent,
     flush,
     keepBoth,

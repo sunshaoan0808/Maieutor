@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { TooltipProvider } from '../../ui'
+import { toast, TooltipProvider } from '../../ui'
 import { setApiSessionUser } from '../../services/sessionScope'
 import { ApiRequestError } from '../../services/apiClient'
 import type { PeriodOverviewResponse } from '../../services/planApi'
@@ -12,6 +12,9 @@ import { GoalWindows, PlansPage } from './PlansPage'
 
 const mocks = vi.hoisted(() => ({
   getPeriodOverview: vi.fn(),
+  getTodayPrimaryAction: vi.fn(),
+  getCoachNudgeDraft: vi.fn(),
+  confirmCoachNudgeDraft: vi.fn(),
   savePlan: vi.fn(),
   savePeriodPlan: vi.fn(),
   generatePeriodPlan: vi.fn(),
@@ -22,6 +25,11 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../../app/shell/shellStore', () => ({ usePageChrome: () => undefined }))
+vi.mock('../../services/todayApi', () => ({ getTodayPrimaryAction: mocks.getTodayPrimaryAction }))
+vi.mock('../../services/coachApi', () => ({
+  getCoachNudgeDraft: mocks.getCoachNudgeDraft,
+  confirmCoachNudgeDraft: mocks.confirmCoachNudgeDraft,
+}))
 vi.mock('../../services/planApi', async importOriginal => {
   const actual = await importOriginal<typeof import('../../services/planApi')>()
   return {
@@ -195,6 +203,7 @@ beforeEach(() => {
   mocks.goalTasks = []
   mocks.triggerEditorChange = null
   mocks.getPeriodOverview.mockReset().mockResolvedValue(buildOverview())
+  mocks.getTodayPrimaryAction.mockReset().mockResolvedValue(null)
   mocks.savePlan.mockReset().mockImplementation(async (date: string, content: string, version: number) => ({
     date,
     content,
@@ -224,6 +233,8 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   client.clear()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
   setApiSessionUser(null)
 })
 
@@ -236,7 +247,7 @@ it('shows only scoped next steps for unknown budgets and counts shared minutes o
   await act(async () => root.render(<GoalWindows budget={budget} goalId={null} />))
   expect(host.textContent).toContain('听写')
   expect(host.textContent).not.toContain('分钟')
-  await act(async () => root.render(<GoalWindows budget={{ ...budget, allocated_minutes: 15, shared_free_minutes: 30 }} goalId={1} />))
+  await act(async () => root.render(<GoalWindows budget={{ ...budget, goal_id: 1, allocated_minutes: 15, shared_free_minutes: 30 }} goalId={1} />))
   expect(host.textContent).toContain('共享 30 分钟')
   expect(host.textContent).toContain('可另排 15 分钟')
   expect(host.textContent).not.toContain('听写')
@@ -363,6 +374,8 @@ it('falls back to Monthly direction in Day view when Week plan is empty', async 
 })
 
 it('invokes Month / Week / Day AI endpoints and shows dismissible habit_notes attribution banner', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 11, 11, 10))
   const blankOverview = buildOverview({
     month_plan: {
       period_type: 'month',
@@ -417,8 +430,8 @@ it('invokes Month / Week / Day AI endpoints and shows dismissible habit_notes at
     },
   }))
 
-  mocks.generateDailyPlan.mockResolvedValue({
-    date: '2026-12-11',
+  mocks.generateDailyPlan.mockImplementation(async (date: string) => ({
+    date,
     content: '- [ ] 复习 10 张到期卡片',
     item_count: 1,
     base_version: 0,
@@ -434,7 +447,7 @@ it('invokes Month / Week / Day AI endpoints and shows dismissible habit_notes at
       has_due_reviews: true,
       habit_notes: [],
     },
-  })
+  }))
 
   // 1. Month AI generation
   await mountPlans('/plans?scope=month&period=2026-12')
@@ -447,6 +460,7 @@ it('invokes Month / Week / Day AI endpoints and shows dismissible habit_notes at
   await settle()
 
   expect(mocks.generatePeriodPlan).toHaveBeenCalledWith('month', '2026-12')
+  expect(mocks.savePeriodPlan).toHaveBeenCalledWith('month', '2026-12', '- [ ] 夯实系统设计基础', 0, 'ai_apply')
   expect(host.querySelector('[data-mock-editor="true"]')?.textContent).toContain('夯实系统设计基础')
   expect(host.textContent).toContain('按近期 25–40 分钟番茄节律拆解')
 
@@ -471,6 +485,7 @@ it('invokes Month / Week / Day AI endpoints and shows dismissible habit_notes at
   })
   await settle()
   expect(mocks.generatePeriodPlan).toHaveBeenCalledWith('week', '2026-W50')
+  expect(mocks.savePeriodPlan).toHaveBeenCalledWith('week', '2026-W50', '- [ ] 周内完成 3 节精读', 0, 'ai_apply')
   expect(host.querySelector('[data-mock-editor="true"]')?.textContent).toContain('周内完成 3 节精读')
 
   // 3. Day AI generation (rules fallback)
@@ -489,7 +504,93 @@ it('invokes Month / Week / Day AI endpoints and shows dismissible habit_notes at
   const now = new Date()
   const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
   expect(mocks.generateDailyPlan).toHaveBeenCalledWith(localToday)
+  expect(mocks.savePlan).toHaveBeenCalledWith(localToday, '- [ ] 复习 10 张到期卡片', 0)
   expect(host.textContent).toContain('已基于当前目标与到期项生成本地草案')
+})
+
+it('does not save or claim delivery for prose, duplicate-only or wrong-day drafts', async () => {
+  const success = vi.spyOn(toast, 'success')
+  const info = vi.spyOn(toast, 'info')
+  const warn = vi.spyOn(toast, 'warning')
+  await mountPlans()
+  const ai = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('AI 补充这一天'))!
+  for (const response of [
+    { date: '2026-12-11', content: '非常长的建议而没有任何清单'.repeat(10) },
+    { date: '2026-12-11', content: '- [ ] 完成第二章agent的学习' },
+    { date: '2026-12-10', content: '- [ ] 其他日期' },
+    { date: '2026-12-11', content: '- [ ] 其他版本', base_version: 99 },
+  ]) {
+    mocks.generateDailyPlan.mockResolvedValueOnce(response)
+    await act(async () => ai.click())
+  }
+  expect(mocks.savePlan).not.toHaveBeenCalled()
+  expect(info).toHaveBeenCalledTimes(1)
+  expect(warn).toHaveBeenCalledTimes(3)
+  expect(success).not.toHaveBeenCalled()
+  expect(host.querySelector('[data-generator]')).toBeNull()
+})
+
+it('holds success until the save reply and keeps the draft when the reply cannot prove persistence', async () => {
+  const success = vi.spyOn(toast, 'success')
+  mocks.generateDailyPlan.mockResolvedValue({ date: '2026-12-11', content: '- [ ] 新增练习', generator: 'llm' })
+  let reply!: (response: unknown) => void
+  mocks.savePlan.mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+  await mountPlans()
+  const ai = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('AI 补充这一天'))!
+  await act(async () => ai.click())
+  expect(success).not.toHaveBeenCalled()
+  expect(host.querySelector('[data-generator]')).toBeNull()
+  await act(async () => reply({ date: '2026-12-11', content: '保存缺项', version: 2 }))
+  expect(host.querySelector('[data-state="error"]')).toBeTruthy()
+  expect(host.querySelector('[data-mock-editor]')?.textContent).toContain('新增练习')
+  expect(host.querySelector('[data-generator]')).toBeNull()
+  expect(success).not.toHaveBeenCalled()
+})
+
+it('a rolling suggestion remains editable without a success toast on save failure', async () => {
+  const success = vi.spyOn(toast, 'success')
+  mocks.getTodayPrimaryAction.mockResolvedValue({ rolling_brief: { day: '精读一段课文' } })
+  mocks.savePlan.mockRejectedValue(new Error('离线'))
+  await mountPlans('/plans')
+  await settle()
+  const adopt = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('采纳到正文'))!
+  await act(async () => adopt.click())
+  expect(mocks.savePlan).toHaveBeenCalledTimes(1)
+  expect(host.querySelector('[data-state="error"]')).toBeTruthy()
+  expect(host.querySelector('[data-mock-editor]')?.textContent).toContain('精读一段课文')
+  expect(success).not.toHaveBeenCalled()
+})
+
+it('merges into edits made during generation and does not undo a later edit', async () => {
+  const success = vi.spyOn(toast, 'success')
+  let finish!: (response: unknown) => void
+  mocks.generateDailyPlan.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await mountPlans()
+  const ai = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('AI 补充这一天'))!
+  await act(async () => ai.click())
+  await act(async () => mocks.triggerEditorChange!('- [x] 读书\n手写备注'))
+  await act(async () => finish({ date: '2026-12-11', content: '- [ ] 读书\n- [ ] 复盘\n- [ ] 复盘', generator: 'llm' }))
+  expect(mocks.savePlan).toHaveBeenCalledWith('2026-12-11', '- [x] 读书\n- [ ] 复盘\n手写备注', 1)
+  expect(success).toHaveBeenCalledWith('计划正文已保存，新增 1 项', expect.anything())
+  await act(async () => mocks.triggerEditorChange!('后续编辑'))
+  const undo = success.mock.calls[0][1]?.actions?.[0]
+  expect(undo?.label).toBe('撤销')
+  await act(async () => { undo?.onClick() })
+  expect(host.querySelector('[data-mock-editor]')?.textContent).toBe('后续编辑')
+})
+
+it('reports no new tasks for a duplicate-only Coach confirmation', async () => {
+  const success = vi.spyOn(toast, 'success')
+  const info = vi.spyOn(toast, 'info')
+  mocks.getCoachNudgeDraft.mockResolvedValue({ nudge: { title: '教练草案' }, draft: { items: [{ title: '复盘' }] } })
+  mocks.confirmCoachNudgeDraft.mockResolvedValue({
+    ok: true, result: { created: { items: [], skipped_items: [{ title: '复盘' }] } },
+  })
+  await mountPlans('/plans?date=2026-12-11&coach_nudge=n1&coach_attempt=a1')
+  const confirm = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('确认加入'))!
+  await act(async () => confirm.click())
+  expect(info).toHaveBeenCalledTimes(1)
+  expect(success).not.toHaveBeenCalled()
 })
 
 it('autosaves period edits via savePeriodPlan and handles 409 conflict safely', async () => {

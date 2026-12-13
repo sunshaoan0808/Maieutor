@@ -859,7 +859,7 @@ function Drafts({ data, onCite, compact = false }: { data: Data; onCite: (n: num
 
   const confirm = async (d: DraftCard) => {
     setState(p => ({ ...p, [d.id]: 'busy' }))
-    const res = await executeAgentAction(d.actionId)
+    const res = await executeAgentAction(d.actionId, false, d.response.preview_id)
     if (!res) {
       setState(p => {
         const n = { ...p }
