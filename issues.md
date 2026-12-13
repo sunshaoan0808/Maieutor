@@ -366,3 +366,34 @@
 - 现象：手机瘦壳里输入账号密码，登录页拿到登录码后跳到「请回到桌面 App 完成登录」，用户回不去，登录永远不完成。
 - 病根：`LoginPage` 用 `isNativeShell()` 判断是否做桌面交接；Android 瘦壳与网页同进程共享 CookieManager，本不需要交接。`/auth/desktop` 页再去开 `maieutor-thin://signin` 深链，壳内无法回到自身，用户被卡在交接页。
 - 修法：交接条件改为仅 Electron 桌面宿主（`isDesktopAuthAvailable()`）成立时才走；瘦壳内登录直接落地并跳目的地。新增 `LoginPage.handoff.test.tsx` 覆盖「有 MaieutorThin/原生桥但没有 Electron 桥」的场景。
+
+## 2026-12-13 检索重复命中：同一段资料在上下文里出现两次（已修，CB2-P0-3）
+
+- 现象：容器内实测 `RetrievalRouter.search('再流焊 温度曲线', user_id=2, top_k=3)` 返回 3 条，第 1 条 `material_id=9` 走 Chroma（`metadata.backend`），第 3 条 `material_id=9` 走关键词（`metadata.retrieval_backend`），**excerpt 逐字相同**，`chunk_index` 不同。
+- 病根：向量路与关键词路各自返回 chunk 后按分数融合，融合阶段没有按文本去重；同一 chunk 被两条路都命中就进两次上下文。
+- 影响：`RAG_TOP_K=5` 时有效证据从 5 条降到 4 条；模型会重复表述同一段。
+- 修法（待）：`services/retrieval_router.py` 融合返回前按 `sha1(去空白 excerpt)` 去重，保留分数高/来源完整的一条，`metadata.duplicate_of` 记原 chunk。
+- 验收：该 query 3 条 → 2 条且无重复文本；10 条随机 query 前后命中页集合不减。
+- 验证（2026-12-13，主 agent 复跑）：`tests/test_retrieval_router_dedupe.py` 3 passed，检索相关回归 91 passed / 4 skipped / 0 failed；真实 `top_k=5 → 5 变 4`、`top_k=3 → 3 变 2`，去空白后无重复 excerpt。实现见 `services/retrieval_router.py` `_dedupe_fused_hits`（融合后、截断前，保留高分条并记 `duplicate_of`/`dup_count`，页码取并集）。
+
+## 2026-12-13 回答里的页码引用是模型自由发挥：无 page 字段、无格式约定、无校验、前端 `Cite` 零调用（已修，CB2-P0-2）
+
+- 现象：全库 `chat_messages` 仅 1 条 assistant 内容含 `[P.`；检索 excerpt 里页码只是文本标记 `[第 254 页]`；`frontend/src/ui/controls.tsx` 导出了 `Cite` 组件但全仓零引用。
+- 病根：`RetrievalHit` 无 `page` 字段（只有 `material_id/chunk_index/excerpt`），prompt 未规定引用格式，生成后无校验，前端没接渲染。
+- 修法（待）：检索时从 chunk 文本解析页码跨度写入 `metadata.page_from/page_to`；prompt 约定 `[[P.n]]` 且只能引用给定页；生成后按本次 contexts 页码集合校验，越界降级；`Cite` 接进消息渲染并跳 `/materials/<id>?page=n`。
+- 验收：20 个真实问答引用页码 100% 落在本次 contexts 内；伪造 `[[P.999]]` 被降级；点 pill 阅读器页码变化。
+- 验证（2026-12-13，主 agent 复跑）：`tests/test_page_citation_contract.py` 9 passed（子代理在容器内另跑 11 passed）；`npm run build` ✓ 7.96s；向后兼容 `[P.n]` 与 `【资料 m9 · 第 254 页】` 两种写法。**端到端点 pill 跳页需部署后才可验**（线上容器仍是旧代码）。
+
+## 2026-12-13 PDF 表格只剩纯文本行（已修，CB2-P1-1）
+
+- 现象：`file_extract.py` 的 PDF 分支走 `page.extract_text()`，有框线表格抽出来是散行；全仓只有 docx 侧有 `from docx.table import Table`，PDF 侧零表格逻辑。
+- 病根：无表格结构识别，`backend/requirements.txt` 也没有 `pdfplumber`。
+- 修法：新增 `_pdf_page_tables/_pdf_tables_gfm/_pdf_page_text_without_tables`，表格行从正文剔除后以 `[表格 N]` + GFM 输出；`pdfplumber==0.11.11` 钉在 `Dockerfile:14`（`requirements.lock` 走 `--require-hashes` 未动）；`_pdfplumber_is_affordable` 抽样测速，超预算自动退回 pypdf-only。
+- 验证（2026-12-13，主 agent 复跑）：`tests/test_file_extract*.py` 8 passed（含新增 4 个）。真实主教材 460 页 17.29s → 20.35s（1.18x）；75 页书 pdfplumber 慢 7 倍 → 守卫退回；FR4 层压板表抽成三列 GFM。
+
+## 2026-12-13 双栏改造引入 CJK 空格与侧栏注记混排（发现并已修，CB2-P1-2b）
+
+- 现象（主 agent 逐页对比真实教材抓到）：改后 `2006 年 7 月 1 日， RoHS （ Restriction of Hazardous Substances ）`、`（ 1 ）能够承受`、`1 ）有铅工艺`——CJK 标点两侧被塞空格；第 23 页左侧竖排注记「片式元件（Chip）类封装」被逐行插进正文（`片式 2．耐焊接性` / `元件 根据 PCBA 组装…`）。子代理自述「off 与旧输出逐字一致」与实测不符。
+- 病根：拼接同一行内多个 rect 时无条件加空格；竖排窄条每个字符各自成 line，按 y 对齐就被并入正文行。
+- 修法：`_needs_separator` 只在两侧都是拉丁字母/数字时插空格；窄条带（宽 < 12% 且贴边）整体成段，不参与行合并。
+- 验证（2026-12-13，主 agent 复跑）：第 57 页输出与改前逐字一致（无 `， RoHS`/`（ 1 ）`）；第 23 页注记在第 31 行整段出现、正文无混排；`tests/test_pdf_reading_order.py` 6 passed，5 个新单合计 29 passed。

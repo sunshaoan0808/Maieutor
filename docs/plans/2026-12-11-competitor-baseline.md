@@ -137,3 +137,104 @@ APK 结论：**Kotlin 原生壳 + 远程 Web 应用**（`app.socratopia.app`）�
 1. 每拿到新竞品实测（APK/仓库），先在本文件「§1/§0」追加证据，再改 §3 排期；**不允许只在聊天里得结论**。
 2. 每条 CB-* 完成后在此标注 `已上线 <commit>` 并写明验收命令，未跑验证不得标完成。
 3. 本文件与 `docs/roadmap.md` §0.4 必须同步；冲突以本文件为准，roadmap 只留摘要。
+
+---
+
+# 第二轮对标（2026-12-13）：问答可信度 / 资料结构 / 多源检索
+
+## 7.0 对象与证据强度
+
+| 对象 | 仓库与版本 | 许可 | 证据来源 | 规模 |
+| --- | --- | --- | --- | --- |
+| paper-qa | `future-house/paper-qa` @`c692d0d`（2026-10-25） | Apache-2.0 | 源码通读 `src/paperqa` | 11,745 行 Python |
+| docling | `docling-project/docling` v2.158.0 @`8020a63` | MIT | 源码结构 + 分阶段实现 | 361 个 .py / 134,904 行 |
+| open-notebook | `lfnovo/open-notebook` v1.16.0 @`214788a` | MIT | 源码 + 官方概念文档 | 45,596 行 Python |
+
+三者许可均允许吸收实现思路；仍按老规矩执行：**只吸收机制，不整包引入、不复制代码片段**。
+
+## 7.1 三条可借机制（带源码位置）
+
+**A. paper-qa：证据先够，再允许作答**
+
+- `src/paperqa/settings.py:95-165`：`evidence_k=10`、`evidence_relevance_score_cutoff=1`（0-10 分制）、`answer_max_sources=5`、`get_evidence_if_no_contexts=True`。
+- `src/paperqa/agents/tools.py:218-311`：`gather_evidence` 工具，按子问题追加证据；`:323-390` `gen_answer` 的工具描述里写死「至少有 5 条来自多个来源的证据再调用」。
+- `settings.py:1180-1200`：拼上下文时按分数 cutoff 过滤，低分证据**根本不进 prompt**。
+- 价值：把「答不出」变成「先去补证据」，而不是让模型拿 5 条弱证据硬编。
+
+**B. docling：版面是分层流水线，不是一步到位**
+
+- `docling/models/stages/`：`layout` → `reading_order`（`readingorder_model.py` 1,250 行）→ `table_structure`（`table_structure_model.py` 505 行 / `_v2.py` 577 行）→ `page_assemble` → `heading_hierarchy`。
+- 每层可单独替换；代价是 torch + `docling-ibm-models`（整包 361 文件、13.5 万行）。
+- 价值：**借分层与「表格独立成阶段」的思路**，不借它的运行时（我方后端不装 torch）。
+
+**C. open-notebook：一问多搜 + 产物挂在资料上**
+
+- `docs/2-CORE-CONCEPTS/chat-vs-transformations.md`：Ask = 策略模型先拆多条搜索词 → 逐条检索 → 合成一条带引用答案；Transformations = 对单份 source 跑模板，结果存成 `SourceInsight` 挂在 source 下（`open_notebook/domain/notebook.py:359`），下次直接读，不重算。
+- 价值：把「检索」和「一次性生成」从问答主链路里解耦，两个都能省 token。
+
+## 7.2 我方现状（2026-12-13 实测，仓库当前 HEAD）
+
+| 维度 | 实测证据 | 结论 |
+| --- | --- | --- |
+| 混合检索 | `services/material_retrieval_backend.py:859-863` 向量 + 关键词双路，融合取 top；`services/rag_rerank_service.py` 可插拔 rerank（`RAG_EMRANK_ENABLED=False` 默认关） | **已具备**，paper-qa 的 hybrid 不是缺口 |
+| 检索参数 | `app/config.py:127-128`：`RAG_TOP_K=5`、`RAG_SIMILARITY_THRESHOLD=0.3`，runtime 可覆盖 | 可调，但一次定生死 |
+| 查询改写/分解 | 全仓 grep `rewrite_query\|sub_query\|decompose\|multi_query\|expand_query` 命中 7 处**全是 SQLAlchemy `.subquery()`**，无任何检索改写逻辑；`services/material_service.py:676` 单次 `backend.search` | **真缺口**：一问一检索 |
+| 引用校验 | **实测否掉了原判断**：`chat_messages` 全库仅 1 条 assistant 含 `[P.`；检索 `excerpt` 里带的是 `[第 N 页]` 文本标记（`retrieval_router.py` 的 `RetrievalHit` 无 page 字段），前端 `ui/controls.tsx` 的 `Cite` 组件**导出但零调用** | **真缺口**：没有引用契约（页码/校验/可点） |
+| PDF 表格 | `utils/file_extract.py` 中 `table` 仅 1 处命中（docx 的 `from docx.table import Table`），PDF 侧零逻辑 | **真缺口**：表格进 chunk 变乱序文本 |
+| 阅读顺序 | 按 pypdf 抽取顺序拼接，无列切分、无 bbox | **真缺口**：双栏必串栏 |
+| 记忆调度 | `fsrs>=5.0.0` 已在 `requirements.txt:35`，调度器已接 | **已具备**，不再立项 |
+| 证据门槛 | 有 0.3 相似度硬阈值，但无「证据是否够答」的判断 | 半具备 → 见 CB2-P0-1 |
+
+## 7.3 排期条目
+
+### CB2-P0-1 证据不足 → 自动补检索一轮（借鉴 paper-qa `gather_evidence` + open-notebook Ask）
+
+- **机制**：先出 1 条主查询检索；若命中 chunk 数 < 3、或最高分 < 0.45、或问题含「对比/分别/为什么」等复合结构，则由**同一次调用**的轻量 prompt 拆出 2-3 条子查询，再检索一轮，按 `chunk_key` 去重合并，取 `top_k*2` 重排后进上下文。
+- **落点**：`app/services/chat_stream_pump.py`（问答检索入口）+ `services/material_service.py:676` 附近抽 `retrieve_multi(question, scope)`；参数走 runtime settings，默认对「长答/课程答疑」开启，快速问答保持单次。
+- **代价**：复合问题多 1 次小模型调用（约 200 token 输入 / 80 输出），非每题都触发。
+- **验收**：固定 12 题跨章题集，对比改动前后「首答引用条数 / 命中页覆盖率 / P95 延迟」；给出数字才算完成，主观「感觉好点」不算。
+
+### CB2-P0-2 建立引用契约：hits 带页码 → 只许引用给定页 → 前端可点
+
+- **病根（实测）**：`RetrievalHit` 只有 `material_id / chunk_index / excerpt`，页码只以 `[第 N 页]` 文本混在 excerpt 里；prompt 没给引用格式；`Cite` 组件零调用；全库仅 1 条回答出现过 `[P.`。所以「引用」目前是模型自由发挥，无法核验也无法跳转。
+- **机制**：检索命中时从 chunk 文本解析 `[第 N 页]`（多页 chunk 取跨度 `第 a-b 页`）写入 `metadata["page_from"/"page_to"]`；system prompt 规定引用格式 `[[P.n]]` 且「只能引用给定页码」；生成后按本次 contexts 页码集合校验，越界引用降级为纯文本并计数。
+- **落点**：`services/retrieval_router.py`（解析页码）、`services/material_retrieval_backend.py`（chunk 若已有 page 字段优先用）、prompt 组装处、前端 `ui/controls.tsx` 的 `Cite` 接进消息渲染并跳 `/materials/<id>?page=n`。
+- **验收**：抽 20 个真实问答，引用页码必须全部落在本次 contexts 内（100%）；点 pill 跳到对应页（headless 断言 reader 页码变化）；伪造 `[[P.999]]` 被降级。
+
+### CB2-P0-3 检索结果去重（实测缺陷）
+
+- **病根（实测）**：`search('再流焊 温度曲线', user_id=2)` 返回 3 条，其中 `material_id=9` 的第 1、3 条 **excerpt 完全相同**（一条走 Chroma `backend`、一条走关键词 `retrieval_backend`，`chunk_index` 不同但文本一致）→ 5 条上下文里 2 条是同一段，实际有效证据只剩 4 条，还会让模型重复表述。
+- **机制**：合并阶段按 `sha1(去空白 excerpt)` 去重，保留分数更高/来源更完整的一条，并把 `metadata.duplicate_of` 记原 chunk 便于排查。
+- **落点**：`services/retrieval_router.py` 双路融合处（`_search_materials` 返回前）。
+- **验收**：上述 query 复跑从 3 条变 2 条且无重复文本；随机 10 条 query 前后对比，命中页集合不减（只删重复）。
+
+### CB2-P1-1 PDF 规则表格 → GFM 表格（借鉴 docling `table_structure` 独立性）
+
+- **机制**：解析阶段识别有框线表格（`pdfplumber`，MIT），按单元格还原成 GFM 表格并**保留表头**写进 chunk；无框线表格先不动（后续用 LLM 兜底，仅对「多列对齐检测命中」的页触发 1 次）。
+- **落点**：`app/utils/file_extract.py` PDF 分支、`services/material_service.py` 分块前。
+- **验收**：5 份含表资料（教材/工艺单/参数表），表格单元格还原率 + 20 个「查表类」问答抽查；表格 chunk 必须能被子问题正确命中。
+
+### CB2-P1-2 双栏阅读顺序（借鉴 docling `reading_order` 阶段）
+
+- **机制**：用 pypdfium2 文本块坐标做列切分，仅处理「列间隙 > 页宽 8%」的明显双栏页，按列优先重排后再拼文本。
+- **落点**：`app/utils/file_extract.py` PDF 分支（复用已有 pypdfium2 依赖，不新增重依赖）。
+- **验收**：3 份双栏论文/讲义，前 2,000 字无串栏；单栏文档输出与改动前逐字节一致（防回归）。
+
+### CB2-P2-1 资料 insight 落库复用（借鉴 open-notebook `SourceInsight`）
+
+- **机制**：deepread/海报等一次性产物落库（`material_id + kind + prompt_version + content`），阅读器二次打开命中缓存直接返回；用户手改后写 `edited_at`，不再被自动覆盖。
+- **落点**：新增迁移 + `services/material_service.py`；前端 `features/materials` 详情区。
+- **验收**：同资料二次打开日志显示缓存命中且无模型调用；手改内容在重新生成后仍保留。
+
+## 7.4 明确不做
+
+- **整包 docling**：torch + 13.5 万行，后端镜像 +2.5GB，手机端收益不成比例 → 只借分层与表格阶段。
+- **paper-qa 完整 ReAct agent**：每题 3-5 轮 LLM，成本翻倍 → 只借「补检索一次」。
+- **open-notebook 的双人对谈播客**：现阶段手机端朗读（PlaybackService）已够 → 不排期。
+
+## 7.5 已具备（复核过，不再立项）
+
+- 混合检索（向量 + 关键词融合）与可插拔 rerank —— 见 §7.2 第 1 行。
+- FSRS 记忆调度。
+- `[第 N 页]` 页码标记在 chunk 文本里（实测 `retrieval_router.py` 返回的 excerpt 含此标记），**但没有结构化 page 字段、没有引用格式约定、没有校验、`Cite` 组件零调用** → 见 CB2-P0-2，这是「缺链路」不是「缺校验」。
+- 单包学习数据导出（`study_vault`，account.py）。
