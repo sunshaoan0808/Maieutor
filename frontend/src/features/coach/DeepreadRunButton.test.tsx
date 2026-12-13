@@ -91,3 +91,38 @@ it('流里报错要显示原因，不假装成功', async () => {
   act(() => button(/开始精读/)!.click())
   await waitFor(() => (host!.textContent || '').includes('模型没有返回内容'), '错误提示')
 })
+
+it('打开面板命中缓存时只发 GET，不触发 SSE 重跑', async () => {
+  const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+    if (init?.method === 'GET') {
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          note_id: 42,
+          title: '《SMT》精读笔记（concat）',
+          content: '# 已生成成品\n\n直接复用，不重跑模型。',
+          mode: 'concat',
+          created_at: '2026-12-10T10:00:00Z',
+          calls: 9,
+          failed: 0,
+          stale: false,
+        }),
+      })
+    }
+    return Promise.resolve({ ok: true, body: sseBody([]) })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  mount(<DeepreadRunButton materialId={9} title="SMT 主教材" />)
+  act(() => button(/全书精读/)!.click())
+  await waitFor(() => (host!.textContent || '').includes('直接复用，不重跑模型'), '缓存正文')
+
+  expect(host!.textContent).toContain('重新生成')
+  expect(host!.textContent).toContain('复制')
+  const methods = fetchMock.mock.calls.map(call => call[1]?.method ?? 'GET')
+  expect(methods).toEqual(['GET'])
+  expect(fetchMock).not.toHaveBeenCalledWith(
+    expect.stringContaining('/api/deepread/9?mode='),
+    expect.objectContaining({ method: 'POST' }),
+  )
+})

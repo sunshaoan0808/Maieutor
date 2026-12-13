@@ -29,8 +29,10 @@ from app.ai.factory import AIProviderFactory
 from app.auth import get_current_user
 from app.database import get_db
 from app.models.material import Chapter, Material
+from app.models.note import Note
 from app.services.deepread_pipeline import MODES, build_note, run_deepread
 from app.services.deepread_sections import split_sections
+from app.utils.utc import to_utc, to_utc_iso
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +107,96 @@ async def _deepread_events(db: AsyncSession, user_id: int, material_id: int, mod
         if not task.done():
             task.cancel()
     yield "data: [DONE]\n\n"
+
+
+def _parse_tags(raw: str | None) -> list[str]:
+    try:
+        tags = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+
+
+def _tag_int(tags: list[str], prefix: str) -> int | None:
+    for tag in tags:
+        if tag.startswith(f"{prefix}:"):
+            try:
+                return int(tag.split(":", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
+def _is_stale(note_updated_at, material_updated_at) -> bool:
+    if note_updated_at is None or material_updated_at is None:
+        return False
+    return to_utc(note_updated_at) < to_utc(material_updated_at)
+
+
+_EMPTY_CACHE = {
+    "note_id": None,
+    "title": None,
+    "content": None,
+    "mode": None,
+    "created_at": None,
+    "calls": None,
+    "failed": None,
+    "stale": False,
+}
+
+
+@router.get("/{material_id}")
+async def deepread_cache(
+    material_id: int,
+    mode: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """只读复用成品：返回当前用户在该资料上最近一条精读笔记。
+
+    tags 是 JSON 字符串，先 LIKE 粗筛含 deepread 的行，再在 Python 里精确解析，
+    避免 `%concat%` 把 `concat2` 也匹配进来。没有成品时返回空壳 + 200，
+    让前端据此决定是否提示生成。
+    """
+    rows = (
+        await db.execute(
+            select(Note)
+            .where(
+                Note.user_id == int(user.id),
+                Note.material_id == material_id,
+                Note.note_type == "summary",
+                Note.tags.like("%deepread%"),
+            )
+            .order_by(Note.created_at.desc(), Note.id.desc())
+        )
+    ).scalars().all()
+
+    material_updated_at = (
+        await db.execute(
+            select(Material.updated_at).where(
+                Material.id == material_id, Material.user_id == int(user.id)
+            )
+        )
+    ).scalar_one_or_none()
+
+    for note in rows:
+        tags = _parse_tags(note.tags)
+        if "deepread" not in tags:
+            continue
+        if mode and mode not in tags:
+            continue
+        return {
+            "note_id": note.id,
+            "title": note.title,
+            "content": note.content,
+            "mode": next((tag for tag in tags if tag in MODES), None),
+            "created_at": to_utc_iso(note.created_at) if note.created_at else None,
+            "calls": _tag_int(tags, "calls"),
+            "failed": _tag_int(tags, "failed"),
+            "stale": _is_stale(note.updated_at, material_updated_at),
+        }
+
+    return dict(_EMPTY_CACHE)
 
 
 @router.post("/{material_id}")

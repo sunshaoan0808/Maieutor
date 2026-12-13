@@ -12,6 +12,32 @@ export interface DeepreadEvent {
   message?: string
 }
 
+export interface DeepreadCache {
+  note_id: number | null
+  title: string | null
+  content: string | null
+  mode: DeepreadMode | null
+  created_at: string | null
+  calls: number | null
+  failed: number | null
+  stale: boolean
+}
+
+/** 读取已落库的精读成品；没有成品时后端返回 note_id=null 的空壳（200）。 */
+export async function fetchDeepreadCache(opts: {
+  materialId: number
+  mode?: DeepreadMode
+}): Promise<DeepreadCache> {
+  const query = opts.mode ? `?mode=${opts.mode}` : ''
+  const res = await fetch(`/api/deepread/${opts.materialId}${query}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: { Accept: 'application/json' },
+  })
+  if (!res.ok) throw new Error(`精读成品读取失败（${res.status}）`)
+  return (await res.json()) as DeepreadCache
+}
+
 /** 逐章精读是 SSE 长流：按段推 done/total，最后给成品正文与落库的笔记 id。 */
 export async function streamDeepread(opts: {
   materialId: number

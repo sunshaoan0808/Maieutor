@@ -397,3 +397,9 @@
 - 病根：拼接同一行内多个 rect 时无条件加空格；竖排窄条每个字符各自成 line，按 y 对齐就被并入正文行。
 - 修法：`_needs_separator` 只在两侧都是拉丁字母/数字时插空格；窄条带（宽 < 12% 且贴边）整体成段，不参与行合并。
 - 验证（2026-12-13，主 agent 复跑）：第 57 页输出与改前逐字一致（无 `， RoHS`/`（ 1 ）`）；第 23 页注记在第 31 行整段出现、正文无混排；`tests/test_pdf_reading_order.py` 6 passed，5 个新单合计 29 passed。
+
+## 2026-12-13 全书精读每次打开都整本重跑 LLM（已修，CB2-P2-1）
+- 现象：`POST /api/deepread/{id}` 无条件重跑，一本书几十次调用、几分钟；而 `build_note()` 其实已经把成品落成 `Note(note_type=summary, tags=["deepread", mode, ...])`，DB 里已有 3 条（material 9，最新 2026-12-10），却没有任何读取路径。
+- 病根：只写了落库、没写复用，成本随打开次数线性上涨。
+- 修法：新增只读 `GET /api/deepread/{id}?mode=`（按 user_id + material_id + note_type + tags 过滤，LIKE 粗筛后 Python 精确匹配 mode，避免 `%concat%` 串 `concat2`；无成品返回 200 空壳；note.updated_at < material.updated_at 时 `stale=true`）；前端打开面板只发 GET，命中直接渲染成品并给「重新生成/复制」，未命中保持原流程。无迁移、无新依赖。
+- 验证（2026-12-13，主 agent 复跑）：`tests/test_deepread_cache.py` + 既有精读流水线 `14 passed`；真实库 `mode=None → note_id=3 (single)`、`mode=concat → note_id=2`、`mode=concat2 → None` 不串配；`vitest DeepreadRunButton 3 passed`（命中缓存时 fetch 方法集合只有 `GET`）；`npm run build` ✓ 5.89s。
