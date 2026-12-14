@@ -12,6 +12,8 @@ Maieutor is for learners and self-managers who move continuously between source 
 
 Maieutor helps the Agent organize the next learning step from traceable evidence instead of acting like a generic chat assistant. Success means the user can see the current goal, the evidence behind recommendations, what will be written only after confirmation, and which memories or preferences are shaping the Agent's behavior.
 
+Self-directed learners often have to be the student, teacher, teaching assistant and study planner at once. The coach takes on preparation and coordination so learners can reason, practice and check their own work. For the rationale, examples and the distinction between current capabilities and design goals, see [启问的核心竞争力与设计理由](docs/product-advantages.md).
+
 ## Brand Personality
 
 Calm, evidence-led, capable. The interface should feel like a focused study cockpit: quiet enough for repeated daily use, precise about provenance, and confident without turning learning into noisy gamification.

@@ -1,6 +1,6 @@
 # 文档导航
 
-> 更新日期：2026-12-13
+> 更新日期：2026-12-14
 
 > 2026-10-11 起项目更名为**启问 Maieutor**；此前历史文档中的 Mnemox 指同一项目。
 
@@ -10,6 +10,7 @@
 
 | 文档 | 用途 |
 | --- | --- |
+| [启问的核心竞争力与设计理由](product-advantages.md) | 从自学者的四个角色理解产品优势、学习方法和用户痛点；含后台备课、诊断式出题、能力边界与验证案例，供产品、宣传与 AI 阅读 |
 | [需求基线](requirements.md) | 产品定位、北极星指标、范围、非目标和验收边界 |
 | [路线图](roadmap.md) | 阶段顺序、完成标准、当前检查点和冻结清单的唯一权威来源 |
 | [技术基线](technical.md) | 当前代码实现、数据边界、运行约定和技术债 |
@@ -20,6 +21,16 @@
 | [数据库升级演练报告](database-rehearsal-2026-08-05.md) | SQLite/PostgreSQL 计数、SHA256、恢复验证和回滚预案 |
 
 根目录的 [README](../README.md) 是项目总览，[PRODUCT.md](../PRODUCT.md) 是产品说明；Windows 本地启动请看 [启动指南](../启动指南.md)。
+
+## 2026-12-14 教练备课与理解判断
+
+- **[本次网页端更新与体验方法](updates/2026/2026-12-14-coach-lessons-release.md)** · [真实模型与浏览器验收](evaluation/2026-12-14-lesson-live-acceptance.md)。
+- [静默备课首版范围、实施顺序与验收](superpowers/specs/2026-12-14-lesson-prep-v1.md)：第七轮收口方案，含空闲生成额度与纠正后立即续学的两组实测及回归记录。
+- [资料路线与静默备课](superpowers/specs/2026-12-14-material-teaching-mainline.md) · [上下文与差异传递实验](evaluation/2026-12-14-lesson-prep-context.md)：首版行为、选材与上下文限制。
+- 设计研讨：[诊断式备问](superpowers/specs/2026-12-14-diagnostic-question-design.md) · [从独立表现倒推备课](superpowers/specs/2026-12-14-lesson-prep-quality.md) · [这次答对，究竟证明了什么？](superpowers/specs/2026-12-14-lesson-prep-evidence.md)。
+- [如何发现误解，又能及时放下误判](superpowers/specs/2026-12-14-lesson-prep-misconceptions.md)：第四轮整体设计方向已采纳，含引语、算错、同章不同命题与撤回后再备课的隔离对照。
+- [此刻怎么教，哪一步留给学生？](superpowers/specs/2026-12-14-teaching-method-selection.md)：第五轮整体设计方向已获认可，含教法选择、四组离线对照与后测依据。
+- [一门课怎样连起来，又允许学生随时改道？](superpowers/specs/2026-12-14-course-pacing.md)：第六轮整体设计方向已获认可，含跨章教学节奏、路线与练习衔接实测、静默实现和减负边界。
 
 ## 2026-12-13 跨模型功能一致性检查
 
