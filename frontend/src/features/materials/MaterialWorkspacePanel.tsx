@@ -26,6 +26,7 @@ import {
 import { getApiErrorMessage } from '../../services/apiClient'
 import type { scheduleMaterialRoute } from '../../services/learningApi'
 import { PlanProposalSheet } from '../learning/PlanProposalSheet'
+import { QUESTION_TYPES } from '../wrong/wrongModel'
 import { getNote } from '../../services/noteApi'
 import { adoptServerNote } from '../../sync/adoptServerNote'
 import { syncEngine } from '../../sync/SyncEngine'
@@ -56,14 +57,42 @@ function chapterMetaText(ch: MaterialChapter): string {
   return parts.join(' · ')
 }
 
+function ChapterHighlights({ chapters }: { chapters: MaterialChapter[] }) {
+  const hasPoints = chapters.some(ch => ch.ai_summary?.key_points.length)
+  return (
+    <details className={s.highlights}>
+      <summary>{hasPoints ? tr('本章要点') : tr('练习方向')}</summary>
+      {chapters.map(ch => {
+        const summary = ch.ai_summary!
+        const practice = summary.question_types.map(kind => {
+          const type = QUESTION_TYPES.find(item => item.value === kind)
+          return type ? tr(type.label) : kind
+        })
+        return (
+          <div key={ch.id}>
+            {ch.parent_id != null && <strong>{ch.title}</strong>}
+            {summary.key_points.length > 0 && (
+              <ul>{summary.key_points.map((point, i) => <li key={i}>{point}</li>)}</ul>
+            )}
+            {practice.length > 0 && <p>{trf('可以练习：{0}', [practice.join(' · ')])}</p>}
+          </div>
+        )
+      })}
+      <small>{tr('AI 整理，请以原文为准。')}</small>
+    </details>
+  )
+}
+
 export function MaterialWorkspacePanel({
   materialId,
   view,
+  analyzedChapters,
   onSchedule,
   onDiscuss,
 }: {
   materialId: number
   view: 'mindmap' | 'roadmap'
+  analyzedChapters?: MaterialChapter[]
   onSchedule?: (ids: number[]) => ReturnType<typeof scheduleMaterialRoute>
   onDiscuss?: () => void
 }) {
@@ -94,7 +123,7 @@ export function MaterialWorkspacePanel({
 
   const applyWorkspace = useCallback((prepared: MaterialWorkspace) => {
     qc.setQueryData(['material', 'workspace', materialId], prepared)
-    void qc.invalidateQueries({ queryKey: ['material', materialId, 'chapters'] })
+    void qc.invalidateQueries({ queryKey: ['materials', materialId, 'chapters'] })
     void qc.invalidateQueries({ predicate: q => q.queryKey[0] === 'material-first-lesson' && q.queryKey[2] === materialId })
     setPlanned(false)
   }, [materialId, qc])
@@ -123,6 +152,23 @@ export function MaterialWorkspacePanel({
     for (const ch of workspace?.chapters ?? []) map.set(ch.id, ch)
     return map
   }, [workspace?.chapters])
+
+  // The reader's chapter query carries the analysis; route steps use top-level IDs
+  // and may be reordered, so never attach notes by position or title alone.
+  const highlights = useMemo(() => {
+    const groups = new Map<number, MaterialChapter[]>()
+    for (const chapter of analyzedChapters ?? []) {
+      const summary = chapter.ai_summary
+      if (!summary || !(summary.key_points.length || summary.question_types.length)) continue
+      const current = chapterMap.get(chapter.id)
+      if (!current || current.title !== chapter.title) continue
+      const id = current.parent_id ?? current.id
+      const group = groups.get(id) ?? []
+      group.push(chapter)
+      groups.set(id, group)
+    }
+    return groups
+  }, [analyzedChapters, chapterMap])
 
   const handleReprepare = async (forceRefresh: boolean) => {
     if (preparing) return
@@ -374,6 +420,7 @@ export function MaterialWorkspacePanel({
             <ol className={s.routeList}>
               {workspace.dynamic_roadmap.steps.map(step => {
                 const ch = chapterMap.get(step.chapter_id)
+                const notes = highlights.get(step.chapter_id)
                 const prereqNames = step.prerequisites
                   .map(pid => chapterMap.get(pid)?.title)
                   .filter(Boolean) as string[]
@@ -405,6 +452,7 @@ export function MaterialWorkspacePanel({
                           {tr('建议前置：')} {prereqNames.join(' · ')}
                         </p>
                       )}
+                      {notes && <ChapterHighlights chapters={notes} />}
                     </div>
                     <Button
                       size="sm"

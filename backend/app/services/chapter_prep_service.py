@@ -252,16 +252,14 @@ def _chapter_field(ch: Any, name: str, default: Any = None) -> Any:
 
 
 def _normalize_excerpt(content: str, *, max_chars: int = 280) -> str:
-    paragraphs = [
-        " ".join(part.split()).strip()
-        for part in re.split(r"\n\s*\n+", content or "")
-        if " ".join(part.split()).strip()
-    ]
-    if not paragraphs:
-        return ""
+    # Line breaks end Markdown headings and indentation carries list structure.
+    # Only use blank lines to choose the preview boundary; keep the source inside it.
+    text = (content or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    paragraphs = re.split(r"\n(?:[ \t]*\n)+", text, maxsplit=2)
     out = paragraphs[0]
-    if len(out) < 80 and len(paragraphs) > 1:
+    if len(out.strip()) < 80 and len(paragraphs) > 1:
         out = f"{out}\n\n{paragraphs[1]}"
+    out = out.rstrip()
     if len(out) <= max_chars:
         return out
     return out[: max_chars - 1].rstrip() + "…"

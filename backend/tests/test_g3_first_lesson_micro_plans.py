@@ -392,6 +392,12 @@ async def test_c11_seven_day_return_with_backlog_shows_single_primary_action(sit
 # First Lesson Locator (D11)
 # ---------------------------------------------------------------------------
 
+def test_first_lesson_preserves_markdown_blocks_in_the_excerpt():
+    body = '## 上下文：让模型能力用于具体任务\r\n设想一位**工程师**接手项目。\r\n\r\n- 查看 `配置`\r\n  - 确认来源'
+    entry = select_first_lesson_entry([{'id': 9, 'title': '上下文：让模型能力用于具体任务', 'content': body}])
+    assert entry['excerpt'] == body.replace('\r\n', '\n')
+
+
 def test_d11_first_lesson_skips_copyright_toc_preface_appendix_and_picks_body():
     chapters = [
         {"id": 1, "material_id": 10, "order_index": 0, "title": "空白页", "content": "   ", "content_status": "ready"},

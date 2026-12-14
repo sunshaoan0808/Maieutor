@@ -109,7 +109,7 @@ function scrollToOutlineEntry(
   } else {
     const expected = normalizeMatchText(entry.text)
     if (expected) {
-      const blocks = root.querySelectorAll<HTMLElement>('article p, article li, article h1, article h2, article h3, article h4')
+      const blocks = root.querySelectorAll<HTMLElement>('[data-material-prose-body="true"] :is(p, li, h1, h2, h3, h4)')
       for (const el of blocks) {
         const candidate = normalizeMatchText(el.textContent ?? '')
         if (candidate === expected || candidate.startsWith(expected)) {
@@ -363,6 +363,7 @@ export const MaterialReader = memo(function MaterialReader({
     && (draftTitle.trim() !== lastSyncedTitleRef.current || draftContent !== lastSyncedRawRef.current)
   // The page title already names the material; skip a first heading that repeats it.
   const isMarkdown = kind === 'md' || kind === 'html' || kind === 'docx' || kind === 'pptx' || kind === 'epub'
+  const previewHeading = isMarkdown && lesson.data?.excerpt?.match(/^ {0,3}#{1,6}[ \t]+([^\r\n]+)/)?.[1].trim()
   const content = useMemo(() => (isMarkdown ? stripLeadingTitle(raw, material.title) : raw), [isMarkdown, raw, material.title])
   // Prefer the continuously polled retrieval_projection from the shelf list so
   // indexing progress and completion reflect immediately instead of waiting on
@@ -1243,9 +1244,18 @@ export const MaterialReader = memo(function MaterialReader({
 
               {!editing && readerView === 'read' && kind !== 'image' && lesson.data?.action && (
                 <details className={s.lessonStart}>
-                  <summary>{tr('本次学习起点')} · {lesson.data.chapter_title}{lesson.data.source_position?.page_start ? ` · 第 ${lesson.data.source_position.page_start} 页` : ''}</summary>
-                  <p>{lesson.data.excerpt}</p>
-                  <small>{lesson.data.action.prompt_preview}</small>
+                  <summary>
+                    {tr('本次学习起点')}
+                    {lesson.data.chapter_title && (
+                      <span className={previewHeading === lesson.data.chapter_title ? s.repeatedTitle : undefined}> · {lesson.data.chapter_title}</span>
+                    )}
+                    {lesson.data.source_position?.page_start ? ` · 第 ${lesson.data.source_position.page_start} 页` : ''}
+                  </summary>
+                  {lesson.data.excerpt && (isMarkdown ? (
+                    <Prose className={s.lessonExcerpt} resolveImageSrc={src => materialAssetUrl(material.id, src)}>
+                      {lesson.data.excerpt}
+                    </Prose>
+                  ) : <p className={s.lessonExcerpt}>{lesson.data.excerpt}</p>)}
                   {lesson.data.exercise && <Button size="sm" variant="secondary" onClick={() => {
                     const probe = lesson.data!.exercise!.question
                     navigate('/?' + new URLSearchParams({ probe, probe_badge: tr('课后练习'), context: title,
@@ -1271,29 +1281,9 @@ export const MaterialReader = memo(function MaterialReader({
               />
             )}
 
-            {!editing && readerView === 'read' && (chapters.data ?? []).some(ch =>
-              (ch.ai_summary?.key_points.length ?? 0) > 0 || (ch.ai_summary?.question_types.length ?? 0) > 0,
-            ) && (
-              <section className={s.aiSummarySection} aria-label={`${tr('AI 生成')} · ${tr('未验证')}`}>
-                <h2>{tr('AI 生成')} · {tr('未验证')}</h2>
-                {(chapters.data ?? []).filter(ch =>
-                  (ch.ai_summary?.key_points.length ?? 0) > 0 || (ch.ai_summary?.question_types.length ?? 0) > 0,
-                ).map(ch => (
-                  <details key={ch.id}>
-                    <summary>{ch.title}</summary>
-                    {!!ch.ai_summary?.key_points.length && (
-                      <ul>{ch.ai_summary.key_points.map((point, index) => <li key={`${index}-${point}`}>{point}</li>)}</ul>
-                    )}
-                    {!!ch.ai_summary?.question_types.length && (
-                      <p>{tr('题型：')}{ch.ai_summary.question_types.join(' · ')}</p>
-                    )}
-                  </details>
-                ))}
-              </section>
-            )}
-
             {!editing && readerView !== 'read' ? (
               <MaterialWorkspacePanel key={material.id} materialId={material.id}
+                analyzedChapters={chapters.data}
                 view={urlView === 'roadmap' ? 'roadmap' : 'mindmap'}
                 onSchedule={ids => onStartLearning(material, ids)} onDiscuss={discussPlan} />
             ) : editing ? (

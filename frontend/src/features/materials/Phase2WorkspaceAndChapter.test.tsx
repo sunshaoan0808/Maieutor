@@ -198,6 +198,29 @@ it('renders AI reordered dynamic roadmap with skippable badges and zero approval
   expect(host.textContent).toContain('查看学习任务')
 })
 
+it('offers existing study highlights only inside the corresponding reordered route step', async () => {
+  const analyzed = [
+    { ...sampleWorkspace.chapters[0], ai_summary: { source: 'ai_unverified' as const, key_points: [], question_types: ['short_answer'] } },
+    { ...sampleWorkspace.chapters[1], ai_summary: { source: 'ai_unverified' as const, key_points: ['梯度决定更新方向'], question_types: ['场景应用'] } },
+  ]
+  await act(async () => {
+    root.render(<MemoryRouter><QueryClientProvider client={qc}>
+      <MaterialWorkspacePanel materialId={12} view="mindmap" analyzedChapters={analyzed} />
+    </QueryClientProvider></MemoryRouter>)
+  })
+  await settle()
+  const [first, second] = host.querySelectorAll('ol > li')
+  expect(first.querySelector('details')?.open).toBe(false)
+  expect(first.querySelector('summary')?.textContent).toBe('本章要点')
+  await act(async () => first.querySelector('summary')!.click())
+  expect(first.textContent).toContain('梯度决定更新方向')
+  expect(first.textContent).toContain('可以练习：场景应用')
+  expect(first.textContent).toContain('AI 整理，请以原文为准。')
+  expect(second.querySelector('summary')?.textContent).toBe('练习方向')
+  expect(second.textContent).toContain('简答题')
+  expect(second.textContent).not.toContain('梯度决定更新方向')
+})
+
 it('keeps the goal form and existing route when the refresh produced no replacement', async () => {
   mocks.prepareMaterialWorkspace.mockResolvedValue({ ...sampleWorkspace, roadmap_status: 'retained' })
   const success = vi.spyOn(toast, 'success')

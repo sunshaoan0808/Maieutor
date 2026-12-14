@@ -236,6 +236,24 @@
   color: var(--mx-text-3);
 }
 
+.highlights {
+  margin-top: 0.4rem;
+  font-size: var(--mx-type-meta);
+  color: var(--mx-text-2);
+  line-height: 1.65;
+}
+.highlights summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+.highlights summary:hover, .highlights[open] summary { color: var(--mx-text); }
+.highlights ul { margin: 0.35rem 0; padding-inline-start: 1.2rem; list-style: disc; }
+.highlights p, .highlights > div { margin: 0.4rem 0; }
+.highlights small { color: var(--mx-text-3); font-size: var(--mx-type-caption); }
+.routeStep:has(.highlights[open]) { align-items: flex-start; }
+
 @media (max-width: 540px) {
   .routeStep { flex-wrap: wrap; align-items: flex-start; }
   .stepBody { flex-basis: calc(100% - 3rem); }

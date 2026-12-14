@@ -98,17 +98,36 @@ it('opens scanned PDFs as originals without first presenting an empty-text error
   expect(host.textContent).toContain('提取文本')
 })
 
-it('shows model notes separately and labels them unverified', async () => {
+it('renders the lesson excerpt as Markdown and keeps chapter analysis out of the source view', async () => {
+  const title = '上下文：让模型能力用于具体任务'
+  const excerpt = `## ${title}\n设想一位**工程师**接手项目。\n\n- 查看 \`配置\`\n- 确认来源`
+  data.lesson = { chapter_id: 7, chapter_title: title, excerpt,
+    action: { kind: 'start_first_lesson', prompt_preview: '用通俗例子讲清核心概念并给一个关键判断问题。' } }
   data.chapters = [{
-    id: 7, title: 'Chapter A', mastery_level: 0,
+    id: 7, title, mastery_level: 0,
     ai_summary: { source: 'ai_unverified', key_points: ['Candidate explanation'], question_types: ['short_answer'] },
   }]
-  await show(material(8))
-  const summarySection = host.querySelector('section[aria-label="AI 生成 · 未验证"]')!
-  expect(summarySection.querySelector('details summary')?.textContent).toBe('Chapter A')
-  expect(host.querySelector('[data-material-prose-body="true"]')?.textContent).not.toContain('Candidate explanation')
-  expect(summarySection.textContent).toContain('Candidate explanation')
-  expect(summarySection.textContent).toContain('short_answer')
+  await show(material(8, 'md', excerpt + '\n\n## 第二节\n原文继续。'))
+  const preview = host.querySelector('header details')!
+  await act(async () => preview.querySelector('summary')!.click())
+  expect(preview.querySelector('h2')?.textContent).toBe(title)
+  expect(preview.querySelector('p strong')?.textContent).toBe('工程师')
+  expect(preview.querySelector('li code')?.textContent).toBe('配置')
+  expect(preview.textContent).not.toContain('##')
+  expect(preview.textContent).not.toContain('关键判断问题')
+  expect(preview.querySelector('h2[id]')).toBeNull()
+  expect(host.querySelectorAll('[data-material-prose-body="true"] h2[id]')).toHaveLength(2)
+  expect(host.textContent).not.toContain('Candidate explanation')
+  expect(host.textContent).not.toContain('short_answer')
+  expect(host.textContent).not.toContain('AI 生成 · 未验证')
+})
+
+it('keeps a plain text chapter preview literal', async () => {
+  const excerpt = '## 配置示例\n**原样保留**'
+  data.lesson = { chapter_id: 5, chapter_title: '配置示例', excerpt, action: { kind: 'resume_chapter' } }
+  await show(material(9, 'txt', excerpt))
+  expect(host.querySelector('header details p')?.textContent).toBe(excerpt)
+  expect(host.querySelector('header details h2')).toBeNull()
 })
 
 it('scopes explicit view choices to each material and restores text for text-bearing PDFs', async () => {
