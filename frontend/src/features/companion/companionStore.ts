@@ -141,6 +141,9 @@ interface CompanionState {
   mode: CompanionMode
   sideThreadId: number | null
   context: string | null
+  /** 当前正在看的章节，供教练抽屉的锦囊使用；离开课时也保留到下次覆盖。 */
+  chapterId: number | null
+  setChapterId: (id: number | null) => void
   speech: Utterance | null
   /** Important nudges that arrived while another bubble/chat was already active. */
   queue: Utterance[]
@@ -166,7 +169,7 @@ interface CompanionState {
   hush: () => void
   setPosition: (p: OrbPosition) => void
   /** Open the chat about something specific, e.g. the nudge in the bubble. */
-  askAbout: (topic: string) => void
+  askAbout: (topic: string, chapterId?: number | null) => void
 }
 
 export const useCompanion = create<CompanionState>((set, get) => ({
@@ -175,6 +178,7 @@ export const useCompanion = create<CompanionState>((set, get) => ({
   mode: 'quick',
   sideThreadId: null,
   context: null,
+  chapterId: null,
   speech: null,
   queue: [],
   userId: null,
@@ -270,7 +274,15 @@ export const useCompanion = create<CompanionState>((set, get) => ({
     set({ position: p })
   },
   // The current bubble is consumed by this explicit action. Other queued nudges wait until chat closes.
-  askAbout: topic => set({ open: true, mode: 'quick', speech: null, context: topic }),
+  setChapterId: id => set({ chapterId: id }),
+  askAbout: (topic, chapterId) =>
+    set(state => ({
+      open: true,
+      mode: 'quick',
+      speech: null,
+      context: topic,
+      chapterId: chapterId === undefined ? state.chapterId : chapterId,
+    })),
 }))
 
 /** Keep simple device-level orb preferences in sync across tabs. */

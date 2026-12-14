@@ -731,3 +731,87 @@
     animation: none !important;
   }
 }
+
+
+/* 卡住了 → 三条主意（仅课时内有章节上下文时出现） */
+.stuckBar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.5rem 0.75rem 0;
+}
+
+.stuckToggle {
+  align-self: flex-start;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px dashed var(--mx-border-strong);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+
+.stuckToggle:hover:not(:disabled) {
+  border-color: var(--mx-ink-line);
+  color: var(--mx-text);
+  background: var(--mx-ink-soft);
+}
+
+.stuckToggle:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.stuckList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.stuckCard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  text-align: left;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-md);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  cursor: pointer;
+}
+
+.stuckCard:hover {
+  border-color: var(--mx-ink-line);
+  background: var(--mx-ink-soft);
+}
+
+.stuckTitle {
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  color: var(--mx-text);
+}
+
+.stuckWhy {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-2);
+  overflow-wrap: anywhere;
+}
+
+.stuckStarter {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+  overflow-wrap: anywhere;
+}
+
+.stuckSpin {
+  animation: spin 1.25s linear infinite;
+}

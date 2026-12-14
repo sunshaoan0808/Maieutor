@@ -117,6 +117,8 @@ function AccountOrb({
   const covered = useShell(st => st.settingsOpen || st.onboardingOpen || st.conflictsOpen || st.commandOpen || st.mobileNavOpen)
   const createdAt = useAuthStore(st => st.user?.created_at)
   const { enabled, open, mode, speech, position, orbName, orbAvatarUrl, orbStyle, setUser, setOpen, setMode, hush, setPosition, askAbout, setAppearance } = useCompanion()
+  // 课时页走路由，结课复盘后跳到 '/' 仍要靠 store 记住上一章。
+  const storedChapterId = useCompanion(st => st.chapterId)
   const [avatarFailed, setAvatarFailed] = useState(false)
   const vp = useViewport()
   const box = orbBox(position, vp)
@@ -454,7 +456,7 @@ function AccountOrb({
           {mode === 'side' || inCoach ? (
             <CoachSidePanel
               conversationId={routeConversationId}
-              chapterId={chapterId}
+              chapterId={chapterId ?? storedChapterId ?? undefined}
               style={panelStyle}
               showQuickSwitch={!inCoach}
               onSwitchToQuick={() => setMode('quick')}

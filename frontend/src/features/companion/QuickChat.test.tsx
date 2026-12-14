@@ -19,6 +19,10 @@ const chat = vi.hoisted(() => ({
     turn: undefined as any,
   },
 }))
+const stuckHints = vi.hoisted(() => ({
+  fetchStuckHints: vi.fn(),
+}))
+vi.mock('../../services/stuckHintsApi', () => stuckHints)
 const conversations = vi.hoisted(() => ({
   listConversations: vi.fn(async () => [] as any[]),
 }))
@@ -72,7 +76,8 @@ beforeEach(() => {
   conversations.listConversations.mockReset()
   conversations.listConversations.mockResolvedValue([])
   onClose.mockClear()
-  useCompanion.setState({ context: null })
+  useCompanion.setState({ context: null, chapterId: null })
+  stuckHints.fetchStuckHints.mockReset()
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
 afterEach(() => { act(() => root.unmount()); host.remove() })
@@ -260,4 +265,35 @@ it('forwards historical drafts, streaming drafts, and turn context to CoachTurn'
   }
   await render()
   expect(host.textContent).toContain('流式笔记草案')
+})
+
+
+it('课时上下文里给三条主意，点一条只把半句填进输入框、不替他发送', async () => {
+  stuckHints.fetchStuckHints.mockResolvedValue({
+    chapter_id: 39,
+    hints: [
+      { title: '理解偏了', why: '把评价和检查混成一件事了。', starter: '我理解是：' },
+      { title: '还缺一块', why: '课里没讲回温时间。', starter: '这里是不是还缺：' },
+      { title: '考考它', why: '试着讲清印刷压力。', starter: '如果让我讲印刷压力，我会说：' },
+    ],
+  })
+  useCompanion.setState({ chapterId: 39 })
+  await render()
+
+  const toggle = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('卡住了'))
+  expect(toggle).toBeTruthy()
+  await act(async () => { toggle!.click(); await new Promise(r => setTimeout(r, 20)) })
+  expect(stuckHints.fetchStuckHints).toHaveBeenCalledWith(39)
+  expect(host.textContent).toContain('理解偏了')
+  expect(host.textContent).toContain('把评价和检查混成一件事了。')
+
+  const card = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('考考它'))
+  await act(async () => { card!.click(); await new Promise(r => setTimeout(r, 30)) })
+  expect(host.querySelector('textarea')!.value).toBe('如果让我讲印刷压力，我会说：')
+  expect(chat.send).not.toHaveBeenCalled()
+})
+
+it('没有章节上下文时不出现卡住了的入口', async () => {
+  await render()
+  expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('卡住了'))).toBe(false)
 })

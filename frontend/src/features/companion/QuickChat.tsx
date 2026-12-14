@@ -7,8 +7,10 @@ import { qk } from '../../app/queryClient'
 import { getCurrentStudySession } from '../../services/studySessionApi'
 import { getLocale } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
-import { Maximize2, SlidersHorizontal, X } from 'lucide-react'
-import { IconButton } from '../../ui'
+import { Lightbulb, Loader2, Maximize2, SlidersHorizontal, X } from 'lucide-react'
+import { IconButton, toast } from '../../ui'
+import { getApiErrorMessage } from '../../services/apiClient'
+import { fetchStuckHints, type StuckHint } from '../../services/stuckHintsApi'
 import { listConversations } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
 import { CoachTurn, UserTurn } from '../coach/Turns'
@@ -73,6 +75,34 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
   const orbName = useCompanion(st => st.orbName)
   const orbAvatarUrl = useCompanion(st => st.orbAvatarUrl)
   const orbStyle = useCompanion(st => st.orbStyle)
+  const chapterId = useCompanion(st => st.chapterId)
+  const [stuckOpen, setStuckOpen] = useState(false)
+  const [stuckLoading, setStuckLoading] = useState(false)
+  const [stuckHints, setStuckHints] = useState<StuckHint[]>([])
+
+  async function toggleStuckHints() {
+    if (chapterId == null || stuckLoading) return
+    if (stuckOpen) {
+      setStuckOpen(false)
+      return
+    }
+    setStuckLoading(true)
+    try {
+      const res = await fetchStuckHints(chapterId)
+      setStuckHints(res.hints)
+      setStuckOpen(true)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '锦囊生成失败，请再点一次'))
+    } finally {
+      setStuckLoading(false)
+    }
+  }
+
+  function applyStuckHint(starter: string) {
+    // 半句留着后半句给学生自己补，不替他发送。
+    composerRef.current?.fill(starter)
+    composerRef.current?.focus()
+  }
   const displayName = orbName?.trim() || '教练'
   const composerRef = useRef<ComposerHandle>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -236,6 +266,37 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
           />
         )}
       </div>
+
+      {chapterId != null && (
+        <div className={s.stuckBar}>
+          <button
+            type="button"
+            className={s.stuckToggle}
+            disabled={stuckLoading}
+            aria-expanded={stuckOpen}
+            onClick={() => void toggleStuckHints()}
+          >
+            {stuckLoading ? <Loader2 size={12} className={s.stuckSpin} aria-hidden /> : <Lightbulb size={12} aria-hidden />}
+            {stuckOpen ? '收起主意' : '卡住了，给我三条主意'}
+          </button>
+          {stuckOpen && stuckHints.length > 0 && (
+            <div className={s.stuckList}>
+              {stuckHints.map((hint, idx) => (
+                <button
+                  key={`${hint.title}-${idx}`}
+                  type="button"
+                  className={s.stuckCard}
+                  onClick={() => applyStuckHint(hint.starter)}
+                >
+                  <span className={s.stuckTitle}>{hint.title}</span>
+                  <span className={s.stuckWhy}>{hint.why}</span>
+                  <span className={s.stuckStarter}>「{hint.starter}」</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <footer className={s.panelFoot}>
         {sessionId && !detached && <span className={s.chip} role="status">

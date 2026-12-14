@@ -673,7 +673,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   }, [coachInfo, visiblePage, selection])
 
   const onAskCoachFloating = useCallback(() => {
-    askCoach(buildLessonContext())
+    askCoach(buildLessonContext(), chapter?.id ?? null)
   }, [askCoach, buildLessonContext])
 
   // 监听正文选区：≥2 字、在正文容器内才浮出气泡。
@@ -812,7 +812,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             </Button>
             <Button
               variant="primary"
-              onClick={() => askCoach(buildReviewContext(coachInfo))}
+              onClick={() => askCoach(buildReviewContext(coachInfo), chapter?.id ?? null)}
             >
               {tr('找教练复盘')}
             </Button>
@@ -1266,7 +1266,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
               const where = visiblePage != null
                 ? `${coachInfo.materialTitle} ${coachInfo.chapterTitle} 第 ${visiblePage} 页`
                 : `${coachInfo.materialTitle} ${coachInfo.chapterTitle}`
-              askCoach(`关于这段内容：${target.text}\n（来源：${where}）`)
+              askCoach(`关于这段内容：${target.text}\n（来源：${where}）`, chapter?.id ?? null)
               setSelTarget(null)
             },
           },
