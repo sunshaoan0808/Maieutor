@@ -222,7 +222,8 @@ async def _prepare_question(db, uid, row, body):
         if pair:
             material, chapter = pair
             text = await chapter_source_text(db, material, chapter)
-            row.chapter_outline = await lesson_context(db, uid, material, chapter, text, brief=True)
+            row.chapter_outline = await lesson_context(db, uid, material, chapter, text, brief=True,
+                                                       current_message=question)
     return None
 
 

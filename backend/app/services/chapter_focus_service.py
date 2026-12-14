@@ -5,23 +5,23 @@ Guarantees:
      lazily extracting its PDF page range on demand (< 3s) without loading the whole book.
   2. Global orientation anchor: prepends a <= 350-char whole-book positioning anchor
      (book title, chapter index, previous/next chapter names, AI route rationale).
-  3. Dual-entry teaching strategy:
-     - ``guided``: build/show fine-grained chapter mindmap + start plain-language node #1.
-     - ``diagnostic``: immediately emit a 2-3 question ``present_question_set`` form card
-       to skip mastered points and focus strictly on gaps.
+  3. Separate chapter evidence from optional study-mode defaults and lesson notes.
 """
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.material import Chapter, Material
-from app.services.chapter_source import chapter_source_text
+from app.models.chat import ChatConversation, ChatMessage
+from app.models.learning_event import LearningEvent
+from app.models.material import Chapter, ChapterLearningState, Material
+from app.services.chapter_source import chapter_source_text, focused_chapter_excerpt
+from app.services.learning_intent import is_resume_utterance
 from app.services.material_service import MaterialService
+from app.services.material_workspace_service import material_route, next_route_chapter
 from app.utils.error_safety import safe_exception_summary
 from app.utils.prompt_safety import wrap_untrusted_context
 
@@ -30,22 +30,48 @@ logger = logging.getLogger(__name__)
 _MAX_CHAPTER_CONTEXT_CHARS = 18_000
 
 
-def _route_note_for_chapter(material: Material, chapter_id: int) -> str:
-    if not material.dynamic_roadmap_json:
-        return ""
-    try:
-        route = json.loads(material.dynamic_roadmap_json)
-        steps = route.get("steps") if isinstance(route, dict) else None
-        if not isinstance(steps, list):
-            return ""
-        for step in steps:
-            if isinstance(step, dict) and step.get("chapter_id") == chapter_id:
-                reason = str(step.get("reason") or "").strip()
-                if reason:
-                    return reason[:120]
-    except Exception:
-        return ""
-    return ""
+async def _answered_point(db, uid, chapter, text, move):
+    """Carry one grounded distinction into teaching, never a missing solution or raw answer."""
+    if (not isinstance(move, dict) or move.get('evidence_tier') != 'L1'
+            or not isinstance(move.get('basis_event_id'), int) or move.get('needs_clarification')):
+        return None
+    disputed = move.get('target_contradicted_points') or []
+    if move.get('move') == 'fade_support' and move.get('target_uncovered_points'):
+        status = 'covered'
+    elif move.get('move') in ('contrastive_examples', 'prerequisite_probe') and disputed:
+        status = 'contradicted'
+    else:
+        return None
+    from app.services.chapter_lesson import lesson_personalization_enabled
+    if not await lesson_personalization_enabled(db, uid):
+        return None
+    event = await db.scalar(select(LearningEvent.event_data).where(
+        LearningEvent.user_id == uid, LearningEvent.id == move['basis_event_id'],
+        LearningEvent.source == 'coach_chat', LearningEvent.event_type == 'practice.answered',
+        LearningEvent.chapter_id == chapter.id, LearningEvent.material_id == chapter.material_id))
+    if (not isinstance(event, dict) or event.get('revoked') or event.get('retracted')
+            or not event.get('durable_diagnostic_allowed')
+            or event.get('concept_id') != move.get('concept_id')
+            or not all(isinstance(event.get(k), int) for k in ('user_message_id', 'conversation_id'))
+            or not all(isinstance(event.get(k), str) and event[k] for k in ('user_answer', 'reference_quote'))
+            or event['reference_quote'] not in text):
+        return None
+    original = await db.scalar(select(ChatMessage.content).join(ChatConversation).where(
+        ChatMessage.id == event['user_message_id'], ChatMessage.role == 'user', ChatMessage.status == 'completed',
+        ChatConversation.id == event['conversation_id'], ChatConversation.user_id == uid,
+        ChatConversation.is_archived.is_(False), ChatConversation.project_id.is_(None),
+        ChatConversation.chapter_id == chapter.id, ChatConversation.material_id == chapter.material_id))
+    if not original or event['user_answer'] not in ' '.join(original.split()):
+        return None
+    for point in event.get('rubric_points') or ():
+        if not isinstance(point, dict) or point.get('status') != status or point.get('downgraded_reason'):
+            continue
+        if status == 'contradicted' and point.get('point_id') not in disputed:
+            continue
+        label = point.get('label')
+        if isinstance(label, str) and 2 <= len(label) <= 100 and label in event['reference_quote']:
+            return status, label
+    return None
 
 
 async def build_chapter_focus_context(
@@ -55,6 +81,9 @@ async def build_chapter_focus_context(
     chapter_id: int,
     study_mode: Optional[str] = None,
     is_opening_turn: bool = False,
+    focus_query: str = '',
+    include_teaching: bool = True,
+    teaching_move: dict | None = None,
 ) -> Optional[dict[str, Any]]:
     """Load strictly focused context for one chapter bound to a conversation."""
     owned = (select(Chapter, Material)
@@ -66,14 +95,14 @@ async def build_chapter_focus_context(
 
     chapter, material = row
     sibling_query = (
-        select(Chapter)
+        select(Chapter.id, Chapter.title, Chapter.parent_id)
         .where(
             Chapter.material_id == int(material.id),
             Chapter.parent_id == chapter.parent_id,
         )
         .order_by(Chapter.order_index.asc(), Chapter.id.asc())
     )
-    siblings = list((await db.scalars(sibling_query)).all())
+    siblings = list((await db.execute(sibling_query)).all())
     pos_idx = next((i for i, ch in enumerate(siblings) if int(ch.id) == int(chapter.id)), 0)
     prev_title = siblings[pos_idx - 1].title if pos_idx > 0 else "无（本书起始章）"
     next_title = siblings[pos_idx + 1].title if pos_idx + 1 < len(siblings) else "无（本书末章）"
@@ -125,41 +154,41 @@ async def build_chapter_focus_context(
         if chapter.page_start and chapter.page_end
         else ""
     )
-    route_reason = _route_note_for_chapter(material, int(chapter.id))
     anchor_lines = [
         f"所属资料：《{material.title}》（第 {pos_idx + 1}/{max(1, len(siblings))} 节）",
         f"当前聚焦章节：{chapter.title}{page_span}",
-        f"上一章：{prev_title} ｜ 下一章：{next_title}",
+        f"原书目录（非学习记录）上一章：{prev_title} ｜ 下一章：{next_title}",
     ]
-    if route_reason:
-        anchor_lines.append(f"路线定位：{route_reason}")
+    if chapter.parent_id is None:
+        route = material_route(material, siblings)
+        successor = next_route_chapter(material, siblings, chapter.id, route=route)
+        anchor_lines.append(f'学习路线下一主干：{successor.title if successor else "无"}')
+        if route['generated_by'] == 'ai':
+            reason = next((s['reason'] for s in route['steps'] if s['chapter_id'] == chapter.id), '')
+            if reason:
+                anchor_lines.append(f'路线定位：{reason[:120]}')
     book_anchor = "\n".join(anchor_lines)[:350]
 
-    # 2. Study-mode instruction.
+    # Defaults never spend a second question or imply a completed assessment.
     mode = (study_mode or "free").strip().lower()
-    if not chapter_text.strip():
-        mode_instruction = "[本章没有可读正文] 不要按章节标题、摘要或导图推测原文或出题。"
+    if not chapter_text.strip() or not include_teaching:
+        mode_instruction = ''
     elif mode == "guided":
         mode_instruction = (
             "【当前模式：从头带我学（零基础）】\n"
             + (
-                "- 这是本章开场：先调用 `present_mindmap` 工具输出一张**细粒度本章思维导图**（传入当前 material_id 与 chapter_id）："
-                "① 必须展开到第 3~4 层，把每个小节下的具体核心知识点与机制拆解出来（严禁只抄小节标题或写“概念介绍/基本原理/概述”等空泛词）；"
-                "② 涉及原文图表时，严禁只写“图2-1”等编号，优先从上下文配图清单或 `list_material_images` 挂载真实站内 `image_url` 并补充 `detail` 图解，最差也要用文字把图的核心结构写清楚；"
-                "③ 若不同分支的知识点之间有因果/依赖/对比联系，务必通过 `relations` 标出跨分支关联。"
-                "调用完工具后，正文不再重复贴 Mermaid 源码，直接用 ≤200 字大白话 + 现实小例子开讲第 1 个核心知识点，并在末尾抛 1 个小步反问。\n"
+                "本章开场可用细粒度导图梳理结构，再用大白话和一个例子讲第一个核心关系。"
                 if is_opening_turn
-                else "- 按本章细粒度节点循序推进：每轮只聚焦 1 个小节点，大白话讲透后用小步反问或 `present_question_set` 检验，严禁跑偏去讲其他章节。\n"
+                else "从当前节点继续，一次用大白话讲透一个关系。"
             )
         )
     elif mode == "diagnostic":
         mode_instruction = (
             "【当前模式：我学过，直接测漏】\n"
             + (
-                "- 这是本章测漏开场：**必须立即调用 `present_question_set` 工具**向用户发出 2~3 道覆盖本章核心重点与高频易错点的表单题目"
-                "（建议混合 `single_choice` / `boolean` / `free_text`），正文只用 1~2 句话说明“先用这几道小题定位掌握盲区”，不要提前剧透答案。\n"
+                "如需测漏，可就本章一个关键区别出一道题，等学员作答再讲评。"
                 if is_opening_turn
-                else "- 根据用户提交的表单作答逐题判别：答对的知识点直接标为已过关并跳过，集中精力精讲暴露出的薄弱缺口，并给出对比总结。\n"
+                else "先回应实际作答，跳过已经说清的步骤，针对有依据的缺口作对比讲解。"
             )
         )
     else:
@@ -174,10 +203,15 @@ async def build_chapter_focus_context(
         "[全书定位锚点]",
         book_anchor,
         "[/全书定位锚点]",
-        mode_instruction.strip(),
     ]
-    if chapter_text.strip():
-        sections.append(
+    if not chapter_text.strip():
+        sections.append('[本章没有可读正文] 不要按章节标题、摘要或导图推测原文或出题。')
+    cue = None
+    notes: list[str] = []
+    if chapter_text.strip() and include_teaching:
+        # Put the evidence before optional maps and lesson notes: the chapter
+        # fragment may be clipped from the end under a small system budget.
+        notes.append(
             '课堂主线：从最近停点接续，一次讲透一个关系。学员正常作答、查词和阻塞理解的前置问题要当场回应。'
             '非必要且跨度大的追问，说明为什么可以稍后再讲，点明与后续内容的关系，带回刚才这一步；'
             '没有真实标记不要声称已记录。用户明确要转向或现在深入时尊重选择。'
@@ -187,31 +221,31 @@ async def build_chapter_focus_context(
             from app.services.chapter_lesson import lesson_context
             from app.services.side_thread_service import parked_for_chapter
             async with db.begin_nested():
-                lesson = await lesson_context(db, user_id, material, chapter, chapter_text)
+                cue = await _answered_point(db, user_id, chapter, chapter_text, teaching_move)
+                lesson = await lesson_context(db, user_id, material, chapter, chapter_text, current_message=focus_query)
                 parked = await parked_for_chapter(db, user_id, chapter) if is_opening_turn else ''
             if lesson:
-                sections.extend([
-                    '按以下提纲选择本轮的一步；讲到相关结构时用预备图解（导图工具或 Mermaid，二选一），'
-                    '用教材核对，避免整份照抄、重复出图或把预设检验当成绩。', lesson,
+                notes.extend([
+                    '只选仍适用的一步，用教材核对。可省略预备问题和图解，不重复出图或把预设检验当成绩。', lesson,
                 ])
             if parked:
-                sections.extend(['下面是以前暂缓的问题，讲到对应概念时用作例子，自然接回，不另加任务。', parked])
+                notes.extend(['下面是以前暂缓的问题，讲到对应概念时用作例子，自然接回，不另加任务。', parked])
         except Exception as exc:
             logger.warning('Chapter teaching notes unavailable: %s', type(exc).__name__)
-    if chapter.mindmap_source and chapter.mindmap_source.strip():
-        sections.append(
+    if include_teaching and chapter.mindmap_source and chapter.mindmap_source.strip():
+        notes.append(
             "[本章已有细粒度思维导图]\n"
             + wrap_untrusted_context(
                 "本章导图源码", chapter.mindmap_source[:3000], source=f"chapter:{chapter.id}:mindmap"
             )
             + "\n[/本章已有细粒度思维导图]"
         )
-    if subchapters:
+    if include_teaching and subchapters:
         sub_list = "\n".join(
             f"- {sub['title']}" + (f" (P.{sub['page_start']}-{sub['page_end']})" if sub.get("page_start") else "")
             for sub in subchapters[:12]
         )
-        sections.append(f"[本章已自动拆分的子小节]\n{sub_list}\n[/本章已自动拆分的子小节]")
+        notes.append(f"[本章已自动拆分的子小节]\n{sub_list}\n[/本章已自动拆分的子小节]")
 
     if is_scanned and not chapter_text.strip():
         sections.append(
@@ -223,11 +257,37 @@ async def build_chapter_focus_context(
         if is_ocr and (ocr_status == "partial" or chapter.content_status == "partial"
                        or chapter_text != chapter.content):
             sections.append("[仅部分页面识别成功] 限于所列页码讲解，不要推断缺页内容；可重试识别缺页。")
+        query = focus_query
+        if len(chapter_text) > 2000 and is_resume_utterance(query):
+            from app.services.chapter_lesson import lesson_personalization_enabled
+            if await lesson_personalization_enabled(db, user_id):
+                state = ChapterLearningState
+                active_source = select(ChatConversation.id).where(
+                    ChatConversation.id == state.last_conversation_id, ChatConversation.user_id == user_id,
+                    ChatConversation.chapter_id == chapter.id, ChatConversation.material_id == material.id,
+                    ChatConversation.project_id.is_(None), ChatConversation.is_archived.is_(False)).exists()
+                stop = await db.scalar(select(state.current_stop_point).where(
+                    state.user_id == user_id, state.chapter_id == chapter.id,
+                    state.last_conversation_id.is_(None) | active_source))
+                if stop:
+                    query = stop[:300]
+        excerpt = focused_chapter_excerpt(chapter_text, query, max_chars=2000,
+                                          overview_chars=_MAX_CHAPTER_CONTEXT_CHARS)
+        if excerpt != chapter_text:
+            sections.append('以下为本章局部摘录，不能据此推断未包含的内容。')
+        if cue and cue[1] in excerpt:
+            if cue[0] == 'covered':
+                sections.append('先前回答已涉及所标要点，避免重复索取；未提及不代表不会。以本轮纠正为准。')
+                marker = '已涉及的教材要点'
+            else:
+                sections.append('先前回答与所标要点可能有分歧。只对照这一处，若本轮已说清则跳过，不当作成绩。')
+                marker = '待辨别的教材要点'
+            excerpt = f'{marker}：{cue[1]}\n原文：\n{excerpt}'
         sections.append(
             f"[{label}]\n"
             + wrap_untrusted_context(
                 f"{label}：{chapter.title}",
-                chapter_text[:_MAX_CHAPTER_CONTEXT_CHARS],
+                excerpt,
                 source=f"material:{material.id}#chapter:{chapter.id}",
                 max_chars=_MAX_CHAPTER_CONTEXT_CHARS,
             )
@@ -235,7 +295,13 @@ async def build_chapter_focus_context(
         )
     else:
         sections.append("[缺少可读章节原文] 请提示补充本章正文，勿把导图或摘要当作原文引用或出题。")
-    sections.append("[/单章聚焦学习上下文]")
+    source_block = '\n'.join([*sections, '[/单章聚焦学习上下文]'])
+    # Standalone callers retain the combined block. Chat budgets each part
+    # separately and only names tools actually enabled on that provider.
+    default_mode = mode_instruction.strip()
+    if default_mode and is_opening_turn and mode in ('guided', 'diagnostic'):
+        tool = 'present_mindmap' if mode == 'guided' else 'present_question_set'
+        default_mode += f'工具可用时可调用 `{tool}`。'
 
     return {
         "material_id": int(material.id),
@@ -245,7 +311,10 @@ async def build_chapter_focus_context(
         "page_start": chapter.page_start,
         "page_end": chapter.page_end,
         "is_scanned": is_scanned,
-        "prompt_block": "\n".join(sections),
+        "source_block": source_block,
+        "mode_block": mode_instruction.strip(),
+        "lesson_block": "\n".join(notes),
+        "prompt_block": "\n".join(filter(None, [source_block, default_mode, *notes])),
         "detected_material": {
             "id": int(material.id),
             "title": material.title,
