@@ -263,7 +263,7 @@ export function CoachSection() {
                   : orbStyle === 'seal'
                     ? '已装裱为东方圆角方印，保留呼吸与思考动效'
                     : '已装裱为墨玉金丝圆章，保留呼吸与思考动效'
-                : '提醒气泡会自动停在伙伴左侧，绝不遮挡形象'}
+                : `${ORB_STYLES.find(o => o.value === orbStyle)?.hint ?? '内置立绘'} · 气泡停在伙伴对侧，不压本体`}
             </span>
           </div>
         </div>

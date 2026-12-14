@@ -159,7 +159,9 @@
   border-top: 1px solid var(--mx-border);
 }
 .rowText {
-  flex: 1;
+  /* 必须有非 0 的 flex-basis：wrap 容器里 flex:1(=basis 0) 会先和宽控件挤在同一行，
+     把说明文字压成一字一行的竖排条。basis 12rem 保证装不下时整体换行。 */
+  flex: 1 1 12rem;
   min-width: 0;
 }
 .rowLabel {
@@ -640,7 +642,7 @@
   .grid2, .prompts, .routeRow { grid-template-columns:minmax(0,1fr); }
   .promptList { flex-direction:row; flex-wrap:wrap; gap:0.375rem; }
   .promptItem { height:auto; min-height:2rem; }
-  .row { flex-wrap:wrap; }
+  .row { flex-wrap:wrap; align-items:flex-start; row-gap:0.5rem; }
   .rowControl { flex-wrap:wrap; max-width:100%; min-width:0; }
 }
 @container settings-content (max-width: 400px) {

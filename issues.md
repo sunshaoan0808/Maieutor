@@ -709,3 +709,17 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 
 **质量门**：前端 `tsc=0` `eslint=0`，全量 vitest **212 files / 1285 passed / 6 skipped**（与基线一致，无回归）；
 后端 `test_chat_stream_persistence` + `test_insights_and_cards` + `test_highlights` **34 passed**；`vite build=0`。
+
+## 2026-12-14 手机端「教练与提醒」名称行文字被压成竖排条
+
+**现象**：390px 手机设置页，`伙伴名称` 下方的说明文字「将显示在悬停铭牌、侧边气泡和随手问标题里（最多 24 字），失焦或按回车立即保存。」被压成每行 1～2 个字的竖条，后半句「…多 24 字），失焦或按回车立即保存」被 `overflow:hidden` 直接裁掉。
+
+**根因**：`settings.module.css` 在 `@container settings-content (max-width:640px)` 里给 `.row` 加了 `flex-wrap:wrap`，但 `.rowText` 是 `flex:1`（等价 `flex:1 1 0%`）。basis=0 让 `.rowText` 和宽控件 `.rowControl`（固定 180px 输入框 + 保存名称按钮 ≈ 258px）被算法排进同一行，再用剩余空间（≈42px）去撑文字 → 一字一行；行高被撑到 300px。**只有窄屏触发**，桌面端不换行所以看不出来。
+
+**修法**：
+- `.rowText` 改 `flex:1 1 12rem`（非 0 basis，装不下时整体换行）。
+- 容器查询里 `.row` 补 `align-items:flex-start; row-gap:0.5rem`。
+- 同页 `大胡子前辈` 卡片副文案分支修错：内置立绘没有 `orbAvatarUrl`，原来走 else 分支讲气泡位置且说「停在伙伴左侧」（实际是停在**对侧**，靠右停左、靠左停右）。改为按 `ORB_STYLES` 取当前外观 hint + 「气泡停在伙伴对侧，不压本体」。
+- 加源契约测试 `settings.styles.test.ts`：`.rowText` 必须是非 0 长度的 flex-basis。
+
+**验证**：390px 修复前 rowText `42×300`（竖排）→ 修复后 `316×58`（正常两行）；360px `286×58`、300px（vp 321）`247×58`；9 个设置分组 × 300/360/390/1280 全量扫描无坍缩行、无横向溢出；768/1024/1280 仍是单行布局；`tsc=0`；`vitest src/features/settings src/features/companion` 15 files / 106 passed。
