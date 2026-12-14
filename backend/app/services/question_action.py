@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import re
+from math import isqrt
 from typing import Literal
 import unicodedata
 
@@ -53,7 +54,7 @@ def question_guidance(action: QuestionAction) -> str:
         'hard': '进阶：改变关键条件，让学员独立选方法或定位故障，不用冷知识和冗长措辞增加难度。',
     }.get(action.difficulty, '')
     return (level + '让正确理解和一种常见误解产生不同预测；错项来自真实误解或漏掉的条件，'
-            '与正确项同类且同样可信，不能靠常识、语气或选项外观猜中。'
+            '与正确项同类且同样可信，不能靠常识、语气或选项外观猜中。逐项核算；发现多解要更换选项，不要写编辑备注。'
             + ('请换条件或情境，避免重复。' if action.avoid_stems else ''))
 
 
@@ -289,6 +290,30 @@ _FORMATS = {"single_choice", "boolean", "free_text"}
 _UNFOUNDED_CHOICE = re.compile(
     r'(?:随意|随便|凭空|胡乱|随机)(?:地)?(?:编|捏造|猜|选一个)|假装(?:已经|已|知道|查过)|'
     r'\b(?:pretend (?:to have|you)|make (?:it|something) up|guess randomly)\b')
+_EDITOR_NOTE = re.compile(
+    r'(?:此|该|本)选项(?:不可用|不能用|不使用|待替换|需删除)|(?:不能使用|请勿使用|请删除|请替换|不要选)(?:此|该|本)选项'
+    r'|\b(?:do not use|remove|replace) this option\b', re.I)
+
+
+def _prime_choice_error(text: str, options: list[str]) -> bool:
+    """Recompute only unambiguous numeric exercises; never infer a general math grader."""
+    stem = _plain(text).replace('素数', '质数')
+    if '质数' not in stem:
+        return False
+    numbers = [_option_key(option) for option in options]
+    if not all(re.fullmatch(r'[0-9]{1,8}', n) for n in numbers):
+        return False
+    direct = re.fullmatch(r'(?:下列|以下|下面)?(?:各数中|数字中)?哪(?:一)?个数?是质数[?。]?', stem)
+    counterexample = re.search(r'大于\s*1\s*(?:且|并且)是奇数.{0,10}(?:就是|是)质数', stem) and re.search(
+        r'(?:哪一个数|哪个数|哪一项)(?:可以|能)?(?:作为|是)(?:一个)?反例', stem)
+    if not (direct or counterexample):
+        return False
+
+    def matches(n: int) -> bool:
+        prime = n >= 2 and all(n % d for d in range(2, isqrt(n) + 1))
+        return prime if direct else n > 1 and n % 2 == 1 and not prime
+
+    return sum(matches(int(n)) for n in numbers) != 1
 
 
 def _plain(value: str) -> str:
@@ -374,8 +399,12 @@ def _validate_item(raw: dict, index: int, action: QuestionAction) -> dict:
             raise ValueError(f"{label}第 {n} 个选项为空或重复，请提供不同的完整选项。")
         if re.search(r"\*\*[^*]+\*\*|__[^_]+__", option):
             raise ValueError(f"{label}的选项请用纯文本，不要突出显示答案。")
+        if _EDITOR_NOTE.search(option):
+            raise ValueError(f'{label}选项里有编辑备注，请换成有效选项并检查答案唯一。')
         seen.add(key)
         cleaned.append(option)
+    if fmt == 'single_choice' and _prime_choice_error(text, cleaned):
+        raise ValueError(f'{label}不满足唯一解，请逐项核对是否符合题干条件。')
     if fmt == 'single_choice' and len(cleaned) >= 3 and sum(
         bool(_UNFOUNDED_CHOICE.search(_plain(option))) for option in cleaned
     ) >= 2:

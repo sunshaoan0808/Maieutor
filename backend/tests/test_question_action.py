@@ -126,6 +126,16 @@ def test_multiple_throwaway_distractors_need_a_new_candidate():
     assert validate_question_values({'questions': [question]}, action)['questions'] == [question]
 
 
+@pytest.mark.parametrize('bad', ['15不能使用此选项', '15', '１５'])
+def test_counterexample_needs_one_valid_witness_not_author_notes(bad):
+    stem = '小明认为：“只要一个自然数大于 1 且是奇数，它就是质数。”下面哪一个数能作为反例，说明他的说法不成立？'
+    q = dict(CHOICE, text=stem, options=['2', '9', '11', bad])
+    with pytest.raises(ValueError, match='编辑备注|唯一解'):
+        validate_question_values({'questions': [q]}, resolve_question_action(PRIMES))
+    q['options'][-1] = '13'
+    assert validate_question_values({'questions': [q]}, resolve_question_action(PRIMES))['questions'] == [q]
+
+
 @pytest.mark.parametrize("message", [
     "请出零道单选题", "请出 6 道单选题", "请出十一道单选题", "/quiz 100 题", "Give me seven MCQs",
     "请给我一道填空题", "出两道多选题", "Create one multi-select question", "帮我出一道单选题和两道判断题",
