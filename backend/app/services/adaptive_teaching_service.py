@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import load_only
 
-from app.models.chat import ChatConversation
+from app.models.chat import ChatConversation, ChatMessage
 from app.models.concept import Concept
 from app.models.goal import Goal, Task
 from app.models.learner_model import LearnerEvidence
@@ -36,6 +36,7 @@ from app.services.open_learning_evidence import (
     OpenEvidenceRecord,
     OpenOutcome,
     derive_open_teaching_signal,
+    grounded_observations,
 )
 from app.utils.utc import to_db_utc, to_utc
 
@@ -197,6 +198,11 @@ def _event_in_open_scope(
     ev_ch = event.chapter_id if event.chapter_id is not None else data.get("chapter_id")
     ev_conv = data.get("conversation_id")
 
+    if effective_chapter_id is not None and ev_ch is not None and ev_ch != effective_chapter_id:
+        return False
+    if effective_material_id is not None and ev_mat is not None and ev_mat != effective_material_id:
+        return False
+
     if goal_id is not None:
         if ev_goal is not None:
             if int(ev_goal) != int(goal_id):
@@ -227,6 +233,46 @@ def _event_in_open_scope(
     return True
 
 
+async def validated_practice_events(db, uid, events):
+    """Batch recheck original coach answers and their textbook source, not copies in summaries."""
+    structured = [e for e in events if (e.event_data or {}).get('assessment_version') == 'coach-practice-v3'
+                  and e.event_data.get('concept_id')]
+    if not structured:
+        return events
+    message_ids = {ev.event_data.get(field) for ev in structured
+                   for field in ('user_message_id', 'question_message_id')}
+    messages = {m.id: m for m in await db.execute(select(
+        ChatMessage.id, ChatMessage.content, ChatMessage.role, ChatMessage.conversation_id, ChatMessage.turn_id,
+        ChatConversation.chapter_id, ChatConversation.material_id,
+    ).join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id).where(
+        ChatConversation.user_id == uid, ChatConversation.is_archived.is_(False), ChatConversation.project_id.is_(None),
+        ChatMessage.id.in_(message_ids), ChatMessage.status == 'completed'))}
+    chapters = {c.id: (c.material_id, ' '.join((c.content or '').split())) for c in await db.execute(
+        select(Chapter.id, Chapter.material_id, Chapter.content).join(Material, Material.id == Chapter.material_id)
+        .where(Material.user_id == uid, Chapter.id.in_({ev.chapter_id for ev in structured})))}
+    invalid = set()
+    for ev in structured:
+        data = ev.event_data
+        answer = messages.get(data.get('user_message_id'))
+        prompt = messages.get(data.get('question_message_id'))
+        material, text = chapters.get(ev.chapter_id, (None, ''))
+        if (not answer or not prompt or answer.role != 'user' or prompt.role != 'assistant'
+                or answer.id <= prompt.id or answer.turn_id != ev.session_id
+                or answer.conversation_id != prompt.conversation_id or answer.conversation_id != data.get('conversation_id')
+                or material != ev.material_id or ev.chapter_id != data.get('chapter_id')
+                or answer.chapter_id not in (None, ev.chapter_id) or answer.material_id not in (None, material)
+                or not data.get('user_answer') or data['user_answer'] not in ' '.join((answer.content or '').split())
+                or not data.get('reference_quote') or data['reference_quote'] not in text):
+            invalid.add(ev.id)
+        elif not data.get('question') or data['question'] not in ' '.join((prompt.content or '').split()):
+            from app.services.chat_question_sets import free_practice_prompts
+
+            prompts = await free_practice_prompts(db, uid, prompt.conversation_id, prompt.id)
+            if not data.get('question') or not any(data['question'] in ' '.join(p.split()) for p in prompts):
+                invalid.add(ev.id)
+    return [e for e in events if e.id not in invalid]
+
+
 async def _load_scoped_l1_records(
     db,
     uid: int,
@@ -244,6 +290,12 @@ async def _load_scoped_l1_records(
 ) -> tuple[list[OpenEvidenceRecord], dict[str, int], dict[str, str]]:
     """Load recent 14-day reversible L1/L1.5 teaching evidence strictly within scope."""
     window_floor_db = to_db_utc(now_utc - timedelta(days=_OPEN_WINDOW_DAYS + 1))
+    from app.models.coach import CoachPreference
+
+    prefs = await db.get(CoachPreference, uid)
+    same_conversation_only = prefs is not None and not prefs.cross_conversation_enabled
+    if same_conversation_only and conversation_id is None:
+        return [], {}, {}
 
     material_chapter_ids: set[int] = set()
     if goal_id is None and effective_material_id is not None:
@@ -276,8 +328,9 @@ async def _load_scoped_l1_records(
     attempt_to_event_id: dict[str, int] = {}
     attempt_to_dim: dict[str, str] = {}
 
-    for ev in events:
-        if not _event_in_open_scope(
+    scoped = [ev for ev in events
+        if (not same_conversation_only or (ev.event_data or {}).get('conversation_id') == conversation_id)
+        and _event_in_open_scope(
             ev,
             goal_id=goal_id,
             task_id=task_id,
@@ -287,8 +340,8 @@ async def _load_scoped_l1_records(
             effective_chapter_id=effective_chapter_id,
             conversation_id=conversation_id,
             material_chapter_ids=material_chapter_ids,
-        ):
-            continue
+        )]
+    for ev in await validated_practice_events(db, uid, scoped):
         data = ev.event_data or {}
         raw_cid = data.get("concept_id")
         if not isinstance(raw_cid, int):
@@ -299,7 +352,7 @@ async def _load_scoped_l1_records(
         eval_dt = _parse_iso_utc(data.get("evaluated_at"), obs_dt)
         criterion_version = str(data.get("criterion_version") or "l1-open-v1")
         hint = _safe_hint(data.get("hint_exposure"))
-        revoked = bool(data.get("revoked", False))
+        revoked = bool(data.get("revoked") or data.get('retracted'))
         outcome = _extract_outcome(data)
         dim = str(data.get("dimension") or "default").strip() or "default"
         facets = _extract_learner_facets(
@@ -331,6 +384,9 @@ async def _load_scoped_l1_records(
                 misconception_key=data.get("misconception_key"),
                 covered_points=covered_pts,
                 omitted_points=omitted_pts,
+                points=grounded_observations(data, ev.id),
+                task_id=ev.task_id,
+                chapter_id=ev.chapter_id,
                 l2_passed=None,
             )
         )
@@ -356,7 +412,12 @@ async def _load_scoped_l1_records(
     ).all()
     for ev_row, linked_event in indirect_rows:
         data = ev_row.payload or {}
+        if same_conversation_only and data.get('conversation_id') != conversation_id:
+            continue
         if linked_event is not None:
+            # A derived copy cannot resurrect a withdrawn, edited or out-of-scope original.
+            if linked_event.user_id != uid or linked_event.source in COACH_PRACTICE_SOURCES:
+                continue
             if not _event_in_open_scope(
                 linked_event,
                 goal_id=goal_id,
@@ -369,6 +430,8 @@ async def _load_scoped_l1_records(
                 material_chapter_ids=material_chapter_ids,
             ):
                 continue
+        elif ev_row.source_event_id is not None:
+            continue
         else:
             ev_goal = data.get("goal_id")
             if goal_id is not None:
@@ -431,6 +494,22 @@ async def _load_scoped_l1_records(
     return records, attempt_to_event_id, attempt_to_dim
 
 
+def _rubric_context(signal):
+    points = signal.merged_state.current_points
+    if not points or signal.needs_clarification:
+        return {}
+    # Keep the actual assessed text attached to its original event. The ID
+    # alone may be reused for a completely different criterion next turn.
+    relevant = sorted(reversed(points), key=lambda pt: {'contradicted': 0, 'omitted': 1, 'covered': 2}[pt.status])
+    return {
+        **({'basis_event_id': relevant[0].event_id} if relevant[0].status == 'contradicted' else {}),
+        'target_covered_points': list(dict.fromkeys(pt.point_id for pt in relevant if pt.status == 'covered'))[:6],
+        'target_contradicted_points': list(dict.fromkeys(pt.point_id for pt in relevant if pt.status == 'contradicted'))[:6],
+        'rubric_evidence': [dict(point_id=pt.point_id, status=pt.status, label=pt.label[:120],
+                                 source_ref=pt.source_ref, basis_event_id=pt.event_id) for pt in relevant[:3]],
+    }
+
+
 async def teaching_move(
     db,
     uid,
@@ -461,6 +540,13 @@ async def teaching_move(
         return {"move": "short_example", "questions": 0, "minutes": turn.available_minutes}
     if turn.intent == "explicit_topic" and turn.no_quiz:
         return {"move": "worked_example", "questions": 0}
+
+    from app.services.session_settlement_service import _SELF_RESOLVED, _USER_CORRECTION
+
+    if _USER_CORRECTION.search(text) or _SELF_RESOLVED.search(text):
+        # Give the current correction priority before a new evaluation exists.
+        # This is a one-turn abstention, never a grade or a retraction.
+        return {"move": "worked_example", "questions": 0, "reason": "learner_correction"}
 
     now_utc = to_utc(now)
     now_db = to_db_utc(now)
@@ -715,7 +801,8 @@ async def teaching_move(
                 "consecutive_contradictions": combined_signal.consecutive_contradictions,
                 "last_hint_exposure": combined_signal.last_hint_exposure,
                 "shift_to_uncovered_boundary": combined_signal.shift_to_uncovered_boundary,
-                "target_uncovered_points": list(combined_signal.target_uncovered_points),
+                "target_uncovered_points": list(combined_signal.target_uncovered_points[:6]),
+                **_rubric_context(combined_signal),
                 "target_uncovered_facets": list(combined_signal.target_uncovered_facets),
                 "needs_clarification": combined_signal.needs_clarification,
                 "preserves_l2_result": combined_signal.preserves_l2_result,
@@ -736,7 +823,8 @@ async def teaching_move(
                 "consecutive_contradictions": l1_signal.consecutive_contradictions,
                 "last_hint_exposure": l1_signal.last_hint_exposure,
                 "shift_to_uncovered_boundary": l1_signal.shift_to_uncovered_boundary,
-                "target_uncovered_points": list(l1_signal.target_uncovered_points),
+                "target_uncovered_points": list(l1_signal.target_uncovered_points[:6]),
+                **_rubric_context(l1_signal),
                 "target_uncovered_facets": list(l1_signal.target_uncovered_facets),
                 "needs_clarification": l1_signal.needs_clarification,
                 "preserves_l2_result": l1_signal.preserves_l2_result,

@@ -376,8 +376,9 @@ async def capture_realtime_self_reported_gaps(
                     "topic": t_name,
                     "conversation_id": conversation_id,
                     "message_ids": evidence_ids,
+                    "review_refs": [f"card:{card_id}"],
                 }
-                for t_name in captured_topics
+                for t_name, card_id in zip(captured_topics, created_ids, strict=True)
             ]
             await upsert_chapter_learning_state(
                 db,

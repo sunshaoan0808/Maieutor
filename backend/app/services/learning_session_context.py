@@ -358,6 +358,9 @@ async def build_learning_session_context(
             if not turn_intent.allow_questions or turn_intent.skip_review_today:
                 move["questions"] = 0
 
+    # Do not serialize rubric answers into the shared chat/MCP snapshot. The
+    # chapter renderer can retrieve one covered cue from its scoped event.
+    move.pop('rubric_evidence', None)
     # Explicit questions retain their own context; only a request for a default
     # next action should ever rank tasks, reviews or retests.
     if projected:

@@ -697,6 +697,31 @@ EvidenceSourceType = Literal["l1_open", "l2_verified"]
 
 
 @dataclass(frozen=True)
+class RubricObservation:
+    """An assessed textbook fragment. Model-generated IDs are local to an answer."""
+
+    point_id: str
+    label: str
+    status: str
+    source_ref: str
+    event_id: int
+
+
+def grounded_observations(data: dict, event_id: int) -> tuple[RubricObservation, ...]:
+    if data.get('durable_diagnostic_allowed') is not True or not data.get('chapter_id'):
+        return ()
+    source = f"chapter:{data['chapter_id']}"
+    quote = data.get('reference_quote') or ''
+    return tuple(
+        RubricObservation(pt['point_id'], pt['label'], pt['status'], source, event_id)
+        for pt in data.get('rubric_points') or ()
+        if isinstance(pt, dict) and pt.get('point_id') and pt.get('source_ref') == source
+        and pt.get('status') in ('covered', 'omitted', 'contradicted') and not pt.get('downgraded_reason')
+        and isinstance(pt.get('label'), str) and pt['label'] and pt['label'] in quote
+    )
+
+
+@dataclass(frozen=True)
 class OpenEvidenceRecord:
     """Canonical open or verified evidence event for chronological watermark merging."""
 
@@ -716,6 +741,13 @@ class OpenEvidenceRecord:
     covered_points: tuple[str, ...] = ()
     omitted_points: tuple[str, ...] = ()
     l2_passed: bool | None = None
+    points: tuple[RubricObservation, ...] = ()
+    task_id: int | None = None
+    chapter_id: int | None = None
+
+    @property
+    def rubric_scope(self):
+        return self.concept_id, self.scope_key, self.task_id, self.chapter_id, self.criterion_version
 
 
 @dataclass(frozen=True)
@@ -734,6 +766,32 @@ class MergedEvidenceState:
     needs_clarification: bool
     l15_summary: L15FacetSummary
     does_not_alter_l2_or_fsrs: bool = True
+    current_points: tuple[RubricObservation, ...] = ()
+    contradiction_streak: int = 0
+
+
+def _current_points(records: list[OpenEvidenceRecord]) -> tuple[tuple[RubricObservation, ...], int]:
+    """Keep each assertion until answered again; silence isn't counterevidence."""
+    if not records:
+        return (), 0
+    latest = records[-1]
+    current = {}
+    failures = {}
+    for rec in records:
+        if rec.rubric_scope != latest.rubric_scope:
+            continue
+        for pt in rec.points:
+            key = (pt.source_ref, pt.label)
+            if pt.status == 'omitted' and key in current:
+                continue
+            current.pop(key, None)
+            current[key] = pt
+            if pt.status == 'contradicted':
+                failures.setdefault(key, set()).add(rec.attempt_id)
+            elif pt.status == 'covered':
+                failures.pop(key, None)
+    by_streak = sorted(current, key=lambda key: len(failures.get(key, ())))
+    return tuple(current[key] for key in by_streak), max(map(len, failures.values()), default=0)
 
 
 def _effective_l2_outcome(record: OpenEvidenceRecord) -> OpenOutcome:
@@ -823,6 +881,7 @@ def merge_evidence_events(
 
     watermark_turn = ordered[-1].turn_seq if ordered else None
     watermark_obs = to_utc(ordered[-1].observed_at) if ordered else None
+    current_points, streak = _current_points([r for r in l1_records if r.outcome != 'unknown'])
 
     return MergedEvidenceState(
         active_records=tuple(ordered),
@@ -836,6 +895,8 @@ def merge_evidence_events(
         authoritative_l2_outcome=auth_l2_outcome,
         needs_clarification=needs_clarification,
         l15_summary=l15_summary,
+        current_points=current_points,
+        contradiction_streak=streak,
         does_not_alter_l2_or_fsrs=True,
     )
 
@@ -874,7 +935,7 @@ def derive_open_teaching_signal(
     Progression (D06, D07):
     - No usable evidence -> ``worked_example``
     - 1 consecutive contradiction -> ``contrastive_examples``
-    - >= 2 consecutive same-concept contradictions -> ``prerequisite_probe``
+    - >= 2 contradictions of the same scoped assertion -> ``prerequisite_probe``
     - Clear coverage -> resets streak and shifts to uncovered boundary/condition
       (``fade_support`` or ``spaced_transfer`` when all core facets are covered)
     - L2 verified pass -> resets streak; L2 conflict preserves L2 and flags
@@ -978,6 +1039,15 @@ def derive_open_teaching_signal(
         if latest_sub.source_type == "l2_verified"
         else latest_sub.outcome
     )
+    uncovered_points = latest_sub.omitted_points
+    if latest_sub.source_type == 'l1_open' and latest_sub.points:
+        consecutive_contradictions = merged.contradiction_streak
+        uncovered_points = tuple(pt.point_id for pt in merged.current_points if pt.status == 'omitted')
+    elif latest_sub.source_type == 'l1_open':
+        # Compatibility with records carrying only stable point IDs.
+        covered = {pid for r in substantive if r.source_type == 'l1_open'
+                   and r.rubric_scope == latest_sub.rubric_scope for pid in r.covered_points}
+        uncovered_points = tuple(pid for pid in uncovered_points if pid not in covered)
 
     if consecutive_contradictions >= 2:
         return OpenTeachingSignal(
@@ -1018,7 +1088,6 @@ def derive_open_teaching_signal(
         )
 
     if latest_eff == "covered":
-        uncovered_points = latest_sub.omitted_points
         uncovered_facets = merged.l15_summary.uncovered_facets
         has_uncovered_boundary = bool(uncovered_points) or bool(uncovered_facets)
         next_move = "fade_support" if has_uncovered_boundary else "spaced_transfer"
@@ -1057,8 +1126,8 @@ def derive_open_teaching_signal(
         basis_attempt_ids=basis_ids,
         needs_clarification=False,
         preserves_l2_result=merged.latest_l2_record is not None,
-        shift_to_uncovered_boundary=bool(latest_sub.omitted_points or merged.l15_summary.uncovered_facets),
-        target_uncovered_points=latest_sub.omitted_points,
+        shift_to_uncovered_boundary=bool(uncovered_points or merged.l15_summary.uncovered_facets),
+        target_uncovered_points=uncovered_points,
         target_uncovered_facets=merged.l15_summary.uncovered_facets,
         reduce_hint_trial=reduce_hint_trial,
         can_claim_independent=False,
@@ -1281,6 +1350,8 @@ class ReviewTriageEvent:
     user_corrected_override: bool = False
     revoked: bool = False
     turn_seq: int = 0
+    relation: tuple = ()
+    explicit_criterion: bool = False
 
 
 @dataclass(frozen=True)
@@ -1369,6 +1440,27 @@ def classify_review_triage(
             scope_key=scope_key,
         )
 
+    # Only an explanation of the disputed relation can clear it. Dedicated
+    # server overrides retain their explicit whole-concept scope.
+    relations = {ev.relation for ev in ordered if ev.relation}
+    if relations:
+        groups = {key: [] for key in relations}
+        groups[()] = []
+        for ev in ordered:
+            if not ev.relation and (ev.user_corrected_override or ev.repaired_explained_difference):
+                for bucket in groups.values():
+                    bucket.append(ev)
+            else:
+                groups[ev.relation].append(ev)
+        outcomes = [(_triage_group(group, concept_id, scope_key, tz, now_local_date), group[-1])
+                    for group in groups.values() if group]
+        priority = {'normal': 0, 'keep_review_assisted': 1, 'repair': 2}
+        return max(outcomes, key=lambda pair: (priority[pair[0].triage], pair[1].turn_seq,
+                                                to_utc(pair[1].observed_at)))[0]
+    return _triage_group(ordered, concept_id, scope_key, tz, now_local_date)
+
+
+def _triage_group(ordered, concept_id, scope_key, tz, now_local_date) -> ReviewTriageDecision:
     # 3. Walk chronologically, resetting accumulated misconception evidence whenever
     #    repair completes or user explicitly overrides.
     misconception_attempts: dict[str, list[ReviewTriageEvent]] = {}
@@ -1457,7 +1549,9 @@ def classify_review_triage(
             key = ev.mechanism_misconception_key.strip()
             if not key:
                 continue
-            bucket = misconception_attempts.setdefault(key, [])
+            # Explicit criteria identify the relation even if the model changes
+            # its short name. Implicit 'core' assessments retain the old guard.
+            bucket = misconception_attempts.setdefault('' if ev.explicit_criterion else key, [])
             bucket.append(ev)
             if len(bucket) >= 2:
                 repair_triggered_at = to_utc(ev.observed_at)
@@ -1551,6 +1645,8 @@ __all__ = [
     "assess_l15_l2_orthogonality",
     # Async watermark merge & teaching signal
     "EvidenceSourceType",
+    "RubricObservation",
+    "grounded_observations",
     "OpenEvidenceRecord",
     "MergedEvidenceState",
     "merge_evidence_events",

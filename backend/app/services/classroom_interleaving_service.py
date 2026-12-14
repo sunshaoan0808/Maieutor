@@ -43,6 +43,7 @@ from app.services.open_learning_evidence import (
     ReviewTriageDecision,
     ReviewTriageEvent,
     classify_review_triage,
+    grounded_observations,
 )
 from app.services.review_due_count import due_reviews_where
 from app.utils.mutation_lock import lock_user_mutation
@@ -153,6 +154,8 @@ def _learning_event_to_triage_event(
     # Only dedicated server observations can directly assert a triage decision.
     # For coach answers derive both the trigger and the reset from grounded L1.5.
     signal = event.event_type == REVIEW_TRIAGE_SIGNAL_EVENT and event.source == "classroom_interleaving"
+    relation = ()
+    explicit_criterion = False
     if signal:
         explained_conditions = data.get("explained_conditions") is True
         recalled_after_light_hint = data.get("recalled_after_light_hint") is True
@@ -192,6 +195,16 @@ def _learning_event_to_triage_event(
             and outcome in ("covered", "partial") and hint_exposure in ("none", "light")
             and not recalled_after_light_hint
         )
+        if wrong_mechanism or repaired:
+            status = 'contradicted' if wrong_mechanism else 'covered'
+            matches = [p for p in grounded_observations(data, event.id) if p.status == status]
+            # One facet quote cannot disambiguate multiple mechanism claims.
+            if len(matches) != 1:
+                return None
+            point = matches[0]
+            relation = (event.task_id, data.get('dimension'), data.get('criterion_version'),
+                        point.source_ref, point.label)
+            explicit_criterion = point.point_id != 'core'
     else:
         # A recall rating without a learner explanation cannot diagnose or clear a mechanism.
         return None
@@ -222,6 +235,8 @@ def _learning_event_to_triage_event(
         user_corrected_override=signal and data.get("user_corrected_override") is True,
         revoked=bool(data.get("revoked") or data.get("retracted")),
         turn_seq=turn_seq,
+        relation=relation,
+        explicit_criterion=explicit_criterion,
     )
 
 
@@ -351,8 +366,10 @@ async def evaluate_concept_review_triage(
         )
     ).all()
 
+    from app.services.adaptive_teaching_service import validated_practice_events
+
     triage_events: list[ReviewTriageEvent] = []
-    for row in reversed(rows):
+    for row in reversed(await validated_practice_events(db, uid, rows)):
         converted = _learning_event_to_triage_event(row, concept_id=cid, scope_key=scope_key)
         if converted is not None:
             triage_events.append(converted)

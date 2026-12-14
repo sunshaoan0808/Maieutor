@@ -72,6 +72,32 @@ def _view(row):
             "version": row.version, "updated_at": to_utc_iso(row.updated_at), **row.content}
 
 
+async def _missing_card_source(db, uid, card):
+    refs = {r['id'] for r in card.get('evidence_refs') or []
+            if isinstance(r, dict) and r.get('kind') == 'anki_card' and isinstance(r.get('id'), int)}
+    return bool(refs and refs != set(await db.scalars(select(AnkiCard.id).where(
+        AnkiCard.user_id == uid, AnkiCard.id.in_(refs), AnkiCard.retracted_at.is_(None)))))
+
+
+async def refresh_withdrawn_handoff(db, uid, view, evidence):
+    """Read-only reprojection for automatic snapshots; user edits retain priority."""
+    card = view.get('handoff')
+    if not card or view.get('generated_by') == 'saved':
+        return
+    withdrawn = evidence.get('last_review_withdrawal')
+    stamp = view.get('updated_at')
+    stale = withdrawn and (not stamp or to_db_utc(datetime.fromisoformat(withdrawn)) >= to_db_utc(datetime.fromisoformat(stamp)))
+    if not stale and not await _missing_card_source(db, uid, card):
+        return
+    live = _build_heuristic_handoff(evidence, card)
+    view['auto_next_step'] = live['next_step']
+    if not view.get('is_today', True):
+        live['completed'] = card.get('completed', [])
+    if view.get('next_step_overridden'):
+        live['next_step'] = card['next_step']
+    view['handoff'] = live
+
+
 async def _project_saved_handoff(
     db: AsyncSession,
     uid: int,
@@ -103,10 +129,24 @@ async def _project_saved_handoff(
     ):
         moment = now or utc_now_db()
         effective_tz = timezone or (job.payload or {}).get("timezone")
-        _, local_day, _, _ = await resolve_handoff_day(db, uid, effective_tz, moment)
+        _, local_day, start, end = await resolve_handoff_day(db, uid, effective_tz, moment)
         checked = await valid_scope_directives(db, uid, scope, raw_directives)
         display = select_display_directive(checked, local_day, now=moment, scope=scope)
         auto_step = data.get("auto_next_step") or data.get("automatic_step") or card["next_step"]
+        # Legacy handoffs have no wrong-question references. A recent withdrawal
+        # is a reason to re-check scope, not permission to discard unrelated work.
+        if data.get('generated_by') != 'saved' and (await _missing_card_source(db, uid, card)
+                or await db.scalar(select(WrongQuestion.id).where(
+                    WrongQuestion.user_id == uid, WrongQuestion.retracted_at >= row.updated_at).limit(1))):
+            goal = await db.scalar(_active_handoff_goals(uid).where(Goal.id == row.goal_id))
+            if goal:
+                evidence = await _collect_daily_study_evidence(db, uid, goal=goal, conversation_id=None,
+                                                               start=start, end=end, include_answers=True)
+                view = {'handoff': card, 'updated_at': card['updated_at'], 'is_today': False}
+                await refresh_withdrawn_handoff(db, uid, view, evidence)
+                if 'auto_next_step' in view:
+                    card.update(view['handoff'])
+                    auto_step = view['auto_next_step']
         card["next_step"] = (
             (display.get("clause_text") or display.get("raw_text"))
             if display is not None
@@ -619,6 +659,9 @@ async def _collect_daily_study_evidence(
 
     conv_digests: list[dict[str, Any]] = []
     if conv_rows:
+        from app.services.chapter_continuation_service import withdrawn_review_sources
+
+        withdrawn = await withdrawn_review_sources(db, uid, {c.id for c in conv_rows})
         summary_rows = await db.scalars(select(ConversationSummary).where(
             ConversationSummary.user_id == uid,
             ConversationSummary.conversation_id.in_([c.id for c in conv_rows]),
@@ -626,7 +669,7 @@ async def _collect_daily_study_evidence(
         summary_by_cid = {s.conversation_id: s for s in summary_rows}
         for c in conv_rows:
             srow = summary_by_cid.get(int(c.id))
-            if srow and srow.last_message_at and not start <= srow.last_message_at < end:
+            if c.id in withdrawn or (srow and srow.last_message_at and not start <= srow.last_message_at < end):
                 srow = None
             summary_snippet = ""
             if srow and (srow.summary or "").strip():
@@ -717,6 +760,14 @@ async def _collect_daily_study_evidence(
         return or_(linked, source.is_(None) & from_chapter)
 
     # Today's newly captured Anki cards & wrong questions (concise fronts/topics only)
+    withdrawals = select(AnkiCard.retracted_at.label('at')).where(
+        AnkiCard.user_id == uid, AnkiCard.retracted_at.is_not(None),
+        captured_in_scope(AnkiCard.source_conversation_id, AnkiCard.chapter_id),
+    ).union_all(select(WrongQuestion.retracted_at).join(Question, Question.id == WrongQuestion.question_id).where(
+        WrongQuestion.user_id == uid, Question.user_id == uid, WrongQuestion.retracted_at.is_not(None),
+        captured_in_scope(WrongQuestion.source_conversation_id, Question.chapter_id),
+    )).subquery()
+    last_withdrawal = await db.scalar(select(func.max(withdrawals.c.at)))
     card_rows = (
         await db.execute(
             select(AnkiCard.id, AnkiCard.front, AnkiCard.category)
@@ -762,7 +813,9 @@ async def _collect_daily_study_evidence(
 
     chapter_payload: Optional[dict[str, Any]] = None
     if chapter_state is not None:
-        unresolved = chapter_state.unresolved_confusions or []
+        from app.services.chapter_continuation_service import active_chapter_checks
+
+        unresolved, checks = await active_chapter_checks(db, chapter_state)
         linked_ids = {c["conversation_id"] for c in unresolved
                       if isinstance(c, dict) and isinstance(c.get("conversation_id"), int)}
         valid_ids = set(await db.scalars(source_ids.where(
@@ -779,6 +832,9 @@ async def _collect_daily_study_evidence(
                 confusions.append(conf.strip()[:80])
             if len(confusions) == 4:
                 break
+        # A mirrored check must not bypass the confusion's conversation scope.
+        linked_topics = {c.get('topic') for c in unresolved if isinstance(c, dict) and c.get('conversation_id')}
+        checks = [s for s in checks if s not in linked_topics or s[:80] in confusions]
         chapter_payload = {
             "chapter_id": chapter_state.chapter_id,
             "chapter_title": (chapter_title or "")[:80],
@@ -786,7 +842,7 @@ async def _collect_daily_study_evidence(
             "stop_point": str(chapter_state.current_stop_point or "").strip()[:140],
             # Settlement summaries and self-reports are not independently verified answers.
             "mastered": [],
-            "pending_checks": [str(x).strip()[:80] for x in (chapter_state.pending_checks or [])[:4] if str(x).strip()],
+            "pending_checks": [str(x).strip()[:80] for x in checks[:4] if str(x).strip()],
             "confusions": confusions,
             "updated_at": to_utc_iso(chapter_state.updated_at) if chapter_state.updated_at else "",
         }
@@ -822,6 +878,7 @@ async def _collect_daily_study_evidence(
         and (chapter_payload["stop_point"] or chapter_payload["pending_checks"] or chapter_payload["confusions"])
     )
     evidence = {
+        'last_review_withdrawal': to_utc_iso(last_withdrawal) if last_withdrawal else None,
         "goal_title": (goal.title or "").strip()[:120] if goal is not None else None,
         "next_task_title": next_task.title.strip() if next_task else None,
         "chapter_title": chapter_title,
@@ -884,7 +941,8 @@ def _build_heuristic_handoff(
     ch = evidence.get("chapter_state") or {}
     convs = evidence.get("conversations") or []
     completed: list[str] = []
-    pending: list[str] = list(prev.get("pending_verification") or [])
+    # Previous automatic prose has no independent provenance. Rebuild from live sources.
+    pending: list[str] = []
 
     # Conversation titles, generated summaries and timers are resume context,
     # never accomplishments. Only the separately validated answer may be shown.
@@ -910,7 +968,6 @@ def _build_heuristic_handoff(
         (evidence.get("material_title") or "").strip()
         or (evidence.get("chapter_title") or "").strip()
         or (evidence.get("goal_title") or "").strip()
-        or (prev.get("stage") or "").strip()
         or (convs[0]["title"] if convs and convs[0].get("title") else "")
         or "当前学习阶段"
     )[:180]
@@ -919,7 +976,6 @@ def _build_heuristic_handoff(
         or (evidence.get("next_task_title") or "").strip()
         or (evidence.get("chapter_title") or "").strip()
         or (convs[0]["title"] if convs and convs[0].get("title") else "")
-        or (prev.get("next_lesson") or "").strip()
         or (evidence.get("goal_title") or "").strip()
         or "继续当前学习主题"
     )[:180]
@@ -933,7 +989,7 @@ def _build_heuristic_handoff(
     elif stop_point:
         next_step = f"直接从断点「{stop_point[:120]}」继续往下学"
     else:
-        next_step = (prev.get("next_step") or "").strip() or f"回到「{next_lesson[:120]}」继续下一小步"
+        next_step = f"回到「{next_lesson[:120]}」继续下一小步"
 
     return {
         "stage": stage,
@@ -984,15 +1040,6 @@ async def _synthesize_handoff_with_ai(
             "evaluations": evidence.get("evaluations"),
             "new_flashcards": evidence.get("cards"),
             "wrong_questions": evidence.get("wrong_questions"),
-            "previous_handoff": (
-                {
-                    "stage": previous_card.get("stage"),
-                    "next_lesson": previous_card.get("next_lesson"),
-                    "pending_verification": (previous_card.get("pending_verification") or [])[:3],
-                }
-                if previous_card
-                else None
-            ),
         }
         user_payload = wrap_untrusted_context(
             "daily_study_evidence",

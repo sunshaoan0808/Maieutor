@@ -19,12 +19,14 @@ import logging
 import re
 from typing import Any, Optional
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.anki import AnkiCard
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.material import Chapter, ChapterLearningState
 from app.models.memory import ConversationSummary
+from app.models.question import Question, WrongQuestion
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_utc_iso, utc_now_db
 
@@ -58,14 +60,13 @@ def _merge_confusions(
     limit: int = 12,
 ) -> list[dict[str, Any]]:
     merged: list[dict[str, Any]] = []
-    index_by_key: dict[str, int] = {}
+    index_by_key = {}
     for entry in (existing or []) + (incoming or []):
         if not isinstance(entry, dict):
             continue
         topic = str(entry.get("topic") or "").strip()[:200]
         if not topic:
             continue
-        key = re.sub(r"\s+", "", topic.lower())
         conv_id = entry.get("conversation_id")
         raw_ids = entry.get("message_ids") or []
         msg_ids = sorted({int(m) for m in raw_ids if isinstance(m, int) or str(m).isdigit()})
@@ -74,26 +75,125 @@ def _merge_confusions(
             "conversation_id": int(conv_id) if conv_id is not None else None,
             "message_ids": msg_ids,
         }
+        # Two identical descriptions can come from independent learner turns.
+        key = (topic, record['conversation_id'], tuple(msg_ids))
+        if entry.get('review_refs'):
+            record['review_refs'] = entry['review_refs']
+        if 'mirrors_check' in entry:
+            record['mirrors_check'] = entry['mirrors_check']
         if key in index_by_key:
-            merged[index_by_key[key]] = record
+            merged[index_by_key[key]].update(record)
         else:
             index_by_key[key] = len(merged)
             merged.append(record)
     return merged[-limit:]
 
 
+async def active_chapter_checks(
+    db: AsyncSession, state: ChapterLearningState | None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Project review-backed gaps without modifying the chapter on read.
+
+    A message coordinate is required even for legacy rows. Topic words only
+    disambiguate receipts *within* that message, never across learner turns.
+    """
+    if state is None:
+        return [], []
+    gaps = list(state.unresolved_confusions or [])
+    checks = list(state.pending_checks or [])
+    sources = {g['conversation_id'] for g in gaps if isinstance(g, dict)
+               and g.get('message_ids') and isinstance(g.get('conversation_id'), int)}
+    if not sources:
+        return gaps, checks
+    from app.services.session_settlement_service import _review_terms
+
+    message_ids = {mid for g in gaps if isinstance(g, dict) for mid in g.get('message_ids') or []
+                   if isinstance(mid, int)}
+    learner_turns = set((await db.execute(select(ChatMessage.conversation_id, ChatMessage.id)
+        .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id).where(
+            ChatConversation.user_id == state.user_id, ChatConversation.chapter_id == state.chapter_id,
+            ChatConversation.is_archived.is_(False), ChatConversation.project_id.is_(None),
+            ChatMessage.id.in_(message_ids), ChatMessage.role == 'user',
+            ChatMessage.status.in_(('completed', 'interrupted'))))).all())
+    cards = select(literal('card'), AnkiCard.id, AnkiCard.source_conversation_id,
+                   AnkiCard.evidence_message_ids, AnkiCard.retracted_at, AnkiCard.front, AnkiCard.back).where(
+        AnkiCard.user_id == state.user_id, AnkiCard.chapter_id == state.chapter_id,
+        AnkiCard.source_conversation_id.in_(sources), AnkiCard.source == 'ai')
+    wrong = select(literal('wrong'), WrongQuestion.id, WrongQuestion.source_conversation_id,
+                   WrongQuestion.evidence_message_ids, WrongQuestion.retracted_at, Question.content,
+                   WrongQuestion.knowledge_point).join(Question, Question.id == WrongQuestion.question_id).where(
+        WrongQuestion.user_id == state.user_id, Question.user_id == state.user_id,
+        Question.chapter_id == state.chapter_id, WrongQuestion.source_conversation_id.in_(sources))
+    receipts = {}
+    for kind, rid, cid, ids, withdrawn, front, detail in await db.execute(union_all(cards, wrong)):
+        for mid in ids or []:
+            receipts.setdefault((cid, mid), {})[f'{kind}:{rid}'] = (withdrawn, f'{front} {detail or ""}')
+
+    active, removed = [], set()
+    for gap in gaps:
+        if not isinstance(gap, dict) or not gap.get('message_ids') or not gap.get('conversation_id'):
+            active.append(gap)
+            continue
+        cid, topic = gap.get('conversation_id'), gap.get('topic', '')
+        terms = _review_terms(topic)
+        linked = set(gap.get('review_refs') or [])
+        kept_ids, refs = [], set()
+        for mid in gap['message_ids']:
+            if (cid, mid) not in learner_turns:
+                continue
+            candidates = receipts.get((cid, mid), {})
+            if linked:
+                matching = linked.intersection(candidates)
+            else:
+                scores = {ref: len(terms & _review_terms(text)) for ref, (_, text) in candidates.items()}
+                best = max(scores.values(), default=0)
+                matching = {ref for ref, score in scores.items() if score and score == best}
+            live = {ref for ref in matching if not candidates[ref][0]}
+            if live or (not matching and (not linked or len(gap['message_ids']) > 1)):
+                kept_ids.append(mid)
+                refs.update(live)
+        if kept_ids:
+            item = {**gap, 'message_ids': kept_ids}
+            if refs:
+                item['review_refs'] = sorted(refs)
+            else:
+                item.pop('review_refs', None)
+            active.append(item)
+        elif gap.get('mirrors_check', True):
+            # Realtime capture also wrote the topic verbatim as a pending check.
+            removed.add(topic)
+    removed.difference_update(g.get('topic') for g in active if isinstance(g, dict))
+    return active, [s for s in checks if s not in removed]
+
+
+async def withdrawn_review_sources(db: AsyncSession, uid: int, conversation_ids: set[int]) -> set[int]:
+    """Opaque digests cannot separate a withdrawn attribution from other notes."""
+    if not conversation_ids:
+        return set()
+    return set(await db.scalars(union_all(*(
+        select(model.source_conversation_id).where(
+            model.user_id == uid, model.source_conversation_id.in_(conversation_ids), model.retracted_at.is_not(None))
+        for model in (AnkiCard, WrongQuestion)
+    ))))
+
+
 def serialize_chapter_learning_state(
     state: ChapterLearningState,
     *,
     last_conversation_title: str | None = None,
+    active_checks: tuple[list[dict[str, Any]], list[str]] | None = None,
 ) -> dict[str, Any]:
+    gaps, checks = active_checks or (state.unresolved_confusions, state.pending_checks)
     return {
         "id": int(state.id),
         "chapter_id": int(state.chapter_id),
         "mastered_points": list(state.mastered_points or []),
         "current_stop_point": state.current_stop_point or "",
-        "unresolved_confusions": list(state.unresolved_confusions or []),
-        "pending_checks": list(state.pending_checks or []),
+        "unresolved_confusions": [
+            {k: g[k] for k in ('topic', 'conversation_id', 'message_ids') if k in g} if isinstance(g, dict) else g
+            for g in gaps or []
+        ],
+        "pending_checks": list(checks or []),
         "preferred_example_style": state.preferred_example_style or "",
         "last_conversation_id": int(state.last_conversation_id) if state.last_conversation_id else None,
         "last_conversation_title": last_conversation_title,
@@ -121,6 +221,17 @@ async def upsert_chapter_learning_state(
         )
     )
     now = utc_now_db()
+    if unresolved_confusions:
+        # A pre-existing standalone check with the same wording isn't owned
+        # by this new receipt. Preserve it when the receipt is withdrawn.
+        existing_checks = set(state.pending_checks or []) if state else set()
+        existing_mirrors = {c.get('topic') for c in (state.unresolved_confusions or [])
+                            if isinstance(c, dict) and c.get('mirrors_check', True)} if state else set()
+        unresolved_confusions = [
+            {**c, 'mirrors_check': c.get('topic') in existing_mirrors or (
+                c.get('topic') in (pending_checks or []) and c.get('topic') not in existing_checks)}
+            for c in unresolved_confusions if isinstance(c, dict)
+        ]
     if state is None:
         state = ChapterLearningState(
             user_id=user_id,
@@ -134,7 +245,6 @@ async def upsert_chapter_learning_state(
             updated_at=now,
         )
         db.add(state)
-        await db.flush()
     else:
         if mastered_points is not None:
             state.mastered_points = _dedupe_str_list(
@@ -155,7 +265,9 @@ async def upsert_chapter_learning_state(
         if last_conversation_id is not None:
             state.last_conversation_id = int(last_conversation_id)
         state.updated_at = now
-        await db.flush()
+    with db.no_autoflush:
+        state.unresolved_confusions, state.pending_checks = await active_chapter_checks(db, state)
+    await db.flush()
 
     last_title = None
     if state.last_conversation_id:
@@ -189,7 +301,8 @@ async def get_chapter_learning_state(
                 ChatConversation.user_id == user_id,
             )
         )
-    return serialize_chapter_learning_state(state, last_conversation_title=last_title)
+    return serialize_chapter_learning_state(state, last_conversation_title=last_title,
+                                           active_checks=await active_chapter_checks(db, state))
 
 
 async def _find_previous_chapter_conversation_id(
@@ -209,6 +322,8 @@ async def _find_previous_chapter_conversation_id(
             select(ChatConversation.id).where(
                 ChatConversation.id == state.last_conversation_id,
                 ChatConversation.user_id == user_id,
+                ChatConversation.chapter_id == chapter_id,
+                ChatConversation.is_archived.is_(False),
             )
         )
         if exists_id:
@@ -219,6 +334,7 @@ async def _find_previous_chapter_conversation_id(
         .where(
             ChatConversation.user_id == user_id,
             ChatConversation.chapter_id == chapter_id,
+            ChatConversation.is_archived.is_(False),
         )
         .order_by(desc(ChatConversation.updated_at), desc(ChatConversation.id))
         .limit(1)
@@ -267,15 +383,17 @@ async def build_chapter_continuation_context(
                     ChatConversation.user_id == user_id,
                 )
             )
-        handoff_dict = serialize_chapter_learning_state(state, last_conversation_title=last_title)
+        gaps, checks = await active_chapter_checks(db, state)
+        handoff_dict = serialize_chapter_learning_state(state, last_conversation_title=last_title,
+                                                       active_checks=(gaps, checks))
         card_lines: list[str] = []
         if state.current_stop_point:
             card_lines.append(f"- 当前停点：{state.current_stop_point}")
         if state.mastered_points:
             card_lines.append(f"- 已掌握要点：{'；'.join(str(x) for x in state.mastered_points[:8])}")
-        if state.unresolved_confusions:
+        if gaps:
             conf_strs = []
-            for item in state.unresolved_confusions[:6]:
+            for item in gaps[:6]:
                 if not isinstance(item, dict):
                     continue
                 topic = str(item.get("topic") or "").strip()
@@ -290,8 +408,8 @@ async def build_chapter_continuation_context(
                     conf_strs.append(f"{topic}{coord}")
             if conf_strs:
                 card_lines.append(f"- 未解疑惑：{'；'.join(conf_strs)}")
-        if state.pending_checks:
-            card_lines.append(f"- 待验证/复测点：{'；'.join(str(x) for x in state.pending_checks[:6])}")
+        if checks:
+            card_lines.append(f"- 待验证/复测点：{'；'.join(str(x) for x in checks[:6])}")
         if state.preferred_example_style:
             card_lines.append(f"- 用户偏好的讲解/举例风格：{state.preferred_example_style}")
         if card_lines:
@@ -363,6 +481,8 @@ async def build_chapter_continuation_context(
             )
         )
         summary_body = (prev_summary.summary or "").strip() if prev_summary else ""
+        if summary_body and await withdrawn_review_sources(db, user_id, {source_conv_id}):
+            summary_body = ''
         if summary_body or early_span_hint:
             has_cited_summary = True
             layer3_parts: list[str] = []

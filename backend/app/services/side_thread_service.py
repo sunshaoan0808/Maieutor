@@ -851,9 +851,15 @@ async def build_side_thread_context_block(
             )
 
     # 2. Recent cross-conversation blindspots that still need recall reinforcement
+    from app.models.coach import CoachPreference
+
+    prefs = await db.get(CoachPreference, user_id)
+    if prefs and not prefs.cross_conversation_enabled:
+        return "\n".join(sections)
     cutoff = utc_now_db() - timedelta(days=14)
     cross_query = select(ChatSideThread).where(
         ChatSideThread.user_id == user_id,
+        ChatSideThread.inject_main_context.is_(True),
         ChatSideThread.status == "needs_review",
         ChatSideThread.updated_at >= cutoff,
     )

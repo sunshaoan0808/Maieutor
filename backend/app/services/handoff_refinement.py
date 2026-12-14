@@ -50,6 +50,7 @@ from app.services.learning_handoff_service import (
     _synthesize_handoff_with_ai,
     assessment_bank_chapters,
     handoff_material_ids,
+    refresh_withdrawn_handoff,
     resolve_handoff_day,
     resolve_handoff_scope,
     save_handoff,
@@ -361,6 +362,7 @@ async def _snapshot(db, uid, *, goal_id=None, conversation_id=None, timezone=Non
     checked = await valid_scope_directives(db, uid, scope, raw) if isinstance(raw, list) else None
     view = _view(row, saved, today, scope, goal, evidence["continue_route"], moment=moment,
                  validated_directives=checked)
+    await refresh_withdrawn_handoff(db, uid, view, evidence)
     if not view['next_step_overridden'] and view['generated_by'] != 'saved':
         if evidence.get('practice_route'):
             view['continue_route'] = evidence['practice_route']

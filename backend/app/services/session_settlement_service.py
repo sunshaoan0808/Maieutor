@@ -36,6 +36,7 @@ from app.models.chat import ChatConversation, ChatMessage
 from app.models.material import Chapter
 from app.models.memory import ConversationSummary
 from app.models.question import Question, WrongQuestion
+from app.services.learning_intent import _QUOTED_SPAN_RE
 from app.services.side_thread_service import _topic_tokens
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -94,7 +95,18 @@ def _wake_after_settlement_commit(db: AsyncSession) -> None:
 _USER_CORRECTION = re.compile(
     r"你.{0,6}(?:误解|误判|理解错|搞错|说错|弄反)|我(?:并)?没(?:有)?(?:说|弄错|搞错|混淆|弄混|搞混|记反|忘记|答错)|"
     r"我(?:其实|一直|本来)(?:一直|很|都)?(?:明白|清楚|知道)|不是我的意思|我的意思是|我说的是|"
-    r"撤回|误判|别记错|不要记错|you misunderstood|i didn['’]t say|i meant|i was right", re.I,
+    r"撤回|误判|别记错|不要记错|我(?:只是|是在|只是在)?(?:转述|引用)|不是我(?:的观点|的看法)|"
+    r"you misunderstood|i didn['’]t say|i meant|i was right", re.I,
+)
+_NOT_LEARNER_GAP = re.compile(
+    r'假设|假如|如果我|(?:同事|同学|朋友|别人|老师|对方|他|她)(?:说|觉得|认为|把)|翻译|译成|'
+    r'(?:并没(?:有)?|不是|并非|没有).{0,25}(?:搞混|弄混|忘记|记反|混淆|不懂|不明白)|'
+    r'(?:论文|图注|报告|文中).{0,40}(?:统计|口径|写明|写清|注明|提及)|'
+    r'\b(?:suppose|imagine|translate|if i|(?:he|she|they) said)\b', re.I,
+)
+_SELF_RESOLVED = re.compile(
+    r'(?:现在|后来|刚才|已经)(?:我)?(?:已经|才|终于)?(?:知道了|明白了|懂了|想明白|搞清楚|弄清楚|发现)|'
+    r'我(?:想明白了|弄明白了|搞清楚了|弄清楚了|改一下|更正一下|刚才说错了)'
 )
 _RETRACTION_VETO = re.compile(
     r'(?:别|不要|不用|无需|禁止|不想|不需要).{0,8}(?:撤回|删除|移出)|(?:不是|并非|没有)误判|'
@@ -142,15 +154,45 @@ def _gap_topics(ids: list[int], user_messages: dict[int, str], subject: str) -> 
     topics = {}
     for mid in ids:
         text = user_messages.get(mid)
-        if not text or _USER_CORRECTION.search(text):
+        if not text:
             continue
-        if _FOLLOWUP_RE.search(text) and not _EXPLICIT_SELF_REPORT_RE.search(text):
+        # A different, genuine difficulty may follow a correction in the same turn.
+        if _USER_CORRECTION.search(text) or _NOT_LEARNER_GAP.search(text):
+            clauses = re.split(r'[。；;！!\n]|但是|不过', text)
+            text = ' '.join(s for s in clauses if _EXPLICIT_SELF_REPORT_RE.search(s)
+                            and not _USER_CORRECTION.search(s) and not _NOT_LEARNER_GAP.search(s))
+        # Quoting a term is fine; quoting someone else's uncertainty isn't.
+        text = _QUOTED_SPAN_RE.sub(lambda m: '' if _EXPLICIT_SELF_REPORT_RE.search(m[0]) else m[0], text)
+        if _SELF_RESOLVED.search(text):
+            text = _SELF_RESOLVED.split(text)[-1]
+            if not _EXPLICIT_SELF_REPORT_RE.search(text):
+                continue
+        if _EXPLICIT_SELF_REPORT_RE.search(text):
+            text = ' '.join(s for s in re.split(r'[，,。；;！!\n]|只是|但是', text)
+                            if _EXPLICIT_SELF_REPORT_RE.search(s))
+        elif _FOLLOWUP_RE.search(text):
             continue
         shared = terms & _review_terms(text)
-        if shared and not any(later > mid and _USER_CORRECTION.search(msg) and shared & _review_terms(msg)
+        if shared and not any(later > mid and (_USER_CORRECTION.search(msg) or _SELF_RESOLVED.search(msg))
+                              and shared & _review_terms(msg)
                               for later, msg in user_messages.items()):
             topics[mid] = shared
     return topics
+
+
+def _confusion_sources(ids: list[int], user_messages: dict[int, str], topic: str) -> list[int]:
+    """Keep original learner coordinates, checking the clause for risky attributions."""
+    sources = []
+    for mid in ids:
+        text = user_messages.get(mid)
+        if not text:
+            continue
+        if any(pattern.search(text) for pattern in (
+            _USER_CORRECTION, _NOT_LEARNER_GAP, _SELF_RESOLVED, _EXPLICIT_SELF_REPORT_RE,
+        )) and not _gap_topics([mid], user_messages, topic):
+            continue
+        sources.append(mid)
+    return sources
 
 
 def _supported_retractions(requested: list[int], existing: list[dict], window: list[SimpleNamespace]) -> set[int]:
@@ -781,6 +823,9 @@ async def settle_conversation_session(
                 sched.status = "skipped"
 
     complete &= set(applied_retract_cards) == retract_card_ids and set(applied_retract_wqs) == retract_wq_ids
+    if applied_retract_cards or applied_retract_wqs:
+        # Readers of receipts must see retractions even with autoflush disabled.
+        await db.flush()
 
     # 2. Prioritize Tier-1 explicit self-report cards first, enforce strict provenance + dedup + cap <= 3
     merged_cards.sort(key=lambda c: 0 if c.distill_tier == "explicit_self_report" else 1)
@@ -967,6 +1012,32 @@ async def settle_conversation_session(
             if existing_sched.scheduled_date is None or existing_sched.scheduled_date > due_48h:
                 existing_sched.scheduled_date = due_48h
 
+    if chapter_id and applied_retract_cards:
+        # Realtime capture creates a chapter reminder only if there was none.
+        # Match its exact clock pair, never a pre-existing, touched or shared schedule.
+        from app.models.question import ReviewSchedule
+
+        due_dates = [c.due_at + timedelta(days=2) for c in rows_to_retract
+                     if c.id in applied_retract_cards and c.chapter_id == chapter_id
+                     and c.distill_tier == 'explicit_self_report' and c.last_review_at is None
+                     and '实时薄弱点识别' in (c.note or '')]
+        if due_dates:
+            reminder = await db.scalar(select(ReviewSchedule).where(
+                ReviewSchedule.user_id == user_id, ReviewSchedule.item_type == 'chapter',
+                ReviewSchedule.item_id == chapter_id, ReviewSchedule.status == 'pending',
+                ReviewSchedule.is_archived.is_(False), ReviewSchedule.scheduled_date.in_(due_dates),
+                ReviewSchedule.repetitions == 0, ReviewSchedule.interval_days == 2,
+                ReviewSchedule.fsrs_state.is_(None), ReviewSchedule.last_review_at.is_(None),
+                ReviewSchedule.completed_at.is_(None), ReviewSchedule.last_quality.is_(None),
+                ~select(AnkiCard.id).where(AnkiCard.user_id == user_id, AnkiCard.chapter_id == chapter_id,
+                                           AnkiCard.retracted_at.is_(None)).exists(),
+                ~select(WrongQuestion.id).join(Question, Question.id == WrongQuestion.question_id).where(
+                    WrongQuestion.user_id == user_id, Question.user_id == user_id,
+                    Question.chapter_id == chapter_id, WrongQuestion.retracted_at.is_(None)).exists(),
+            ))
+            if reminder:
+                reminder.status, reminder.is_archived = 'skipped', True
+
     changed = bool(created_cards or created_wqs or applied_retract_cards or applied_retract_wqs)
     result = {
         "status": "settled" if complete else ("partial" if changed or already_saved else "inconclusive"),
@@ -986,6 +1057,15 @@ async def settle_conversation_session(
     if not complete:
         # Keep the entire overlapping range available. A fragment must not
         # publish a chapter conclusion, case revision or handoff checkpoint.
+        if chapter_id and (applied_retract_cards or applied_retract_wqs):
+            from app.models.material import ChapterLearningState
+            from app.services.chapter_continuation_service import active_chapter_checks
+
+            state = await db.scalar(select(ChapterLearningState).where(
+                ChapterLearningState.user_id == user_id, ChapterLearningState.chapter_id == chapter_id))
+            if state:
+                state.unresolved_confusions, state.pending_checks = await active_chapter_checks(db, state)
+                await db.flush()
         return result
 
     if summary_locked is None:
@@ -1002,6 +1082,25 @@ async def settle_conversation_session(
 
         confusions_payload = None
         if merged_chapter_state is not None:
+            # A clarification is not a new source for the diagnosis it rejects.
+            rejected_topics = set()
+            valid = []
+            for item in merged_chapter_state.unresolved_confusions:
+                item.message_ids = _confusion_sources(item.message_ids, user_messages, item.topic)
+                if item.message_ids:
+                    valid.append(item)
+                else:
+                    rejected_topics.add(item.topic)
+            merged_chapter_state.unresolved_confusions = valid
+            rejected_topics.difference_update(item.topic for item in valid)
+            merged_chapter_state.pending_checks = [s for s in merged_chapter_state.pending_checks
+                                                   if s not in rejected_topics]
+            if (applied_retract_cards or applied_retract_wqs) and all(
+                    _USER_CORRECTION.search(text) for text in user_messages.values()):
+                # Clarification alone supplies neither a pass nor a new retest.
+                merged_chapter_state.mastered_points = []
+                merged_chapter_state.pending_checks = [s for s in merged_chapter_state.pending_checks
+                                                       if any(s == item.topic for item in valid)]
             confusions_payload = [
                 {
                     "topic": item.topic,
@@ -1026,6 +1125,17 @@ async def settle_conversation_session(
                 merged_chapter_state.preferred_example_style if merged_chapter_state else None
             ),
         )
+
+        if merged_chapter_state is not None:
+            # A receipt may have been withdrawn while the model was running.
+            active = chapter_state_out['unresolved_confusions']
+            merged_chapter_state.unresolved_confusions = [
+                item for item in merged_chapter_state.unresolved_confusions
+                if any(g['conversation_id'] == conversation_id and g['topic'] == item.topic
+                       and set(g['message_ids']).intersection(item.message_ids) for g in active)
+            ]
+            merged_chapter_state.pending_checks = [s for s in merged_chapter_state.pending_checks
+                                                   if s in chapter_state_out['pending_checks']]
 
         if material_id and user_messages:
             try:
