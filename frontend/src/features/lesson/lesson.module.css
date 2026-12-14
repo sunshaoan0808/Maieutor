@@ -297,7 +297,66 @@
 /* 正文末尾的记忆卡次级入口：自带底色与文字色，浅/深主题都可读。 */
 .cardEntryRow {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
+  gap: 0.5rem;
+}
+/* 制卡张数选择：自带宽高与配色，浅色/深色主题都不依赖父级底色 */
+.countPicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.5rem 0.25rem 0.25rem;
+  border: 1px solid var(--mx-border, #d8d8d4);
+  border-radius: var(--mx-r-full, 999px);
+  background: var(--mx-surface, #ffffff);
+  color: var(--mx-text, #1f1f1d);
+}
+.countBtn {
+  width: 1.75rem;
+  height: 1.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--mx-border, #d8d8d4);
+  border-radius: var(--mx-r-full, 999px);
+  background: var(--mx-sunken, #f4f4f1);
+  color: var(--mx-text, #1f1f1d);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--mx-t-fast, 120ms) var(--mx-ease, ease);
+}
+.countBtn:hover:not(:disabled) {
+  border-color: var(--mx-border-strong, #bdbdb7);
+  background: var(--mx-surface, #ffffff);
+}
+.countBtn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.countBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color, var(--mx-ink));
+  outline-offset: 1px;
+}
+.countValue {
+  min-width: 2.5rem;
+  text-align: center;
+  font-size: var(--mx-type-caption, 0.8125rem);
+  font-variant-numeric: tabular-nums;
+  color: var(--mx-text, #1f1f1d);
+}
+.countHint {
+  font-size: var(--mx-type-meta, 0.75rem);
+  color: var(--mx-text-3, #8a8a84);
+  white-space: nowrap;
+}
+@media (max-width: 30rem) {
+  .countHint {
+    display: none;
+  }
 }
 .cardEntry {
   display: inline-flex;

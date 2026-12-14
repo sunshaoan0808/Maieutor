@@ -185,6 +185,25 @@ class M3ReviewTests(unittest.IsolatedAsyncioTestCase):
             chapter.lesson_json = LESSON_JSON
             await db.flush()
 
+    # ---- Test 1b: count 参数控制张数 ----
+    async def test_create_cards_respects_count(self):
+        material_id, chapters = await self.create_material(
+            self.user_id, "SMT", [("第 1 章", 0, "内容")],
+        )
+        chapter_id = chapters[0]
+        await self._ensure_lesson_json(chapter_id)
+
+        with self.stub_provider():
+            resp = await self.client.post(
+                f"/api/lessons/chapters/{chapter_id}/cards?count=1", headers=self.auth
+            )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body["created"], 1)
+        self.assertEqual(len(body["cards"]), 1)
+        # 3 个 term + 可能的错题/key_points 都算「能出」，但这次只落 1 张
+        self.assertGreaterEqual(body["available"], 3)
+
     # ---- Test 1: 制卡去重 ----
     async def test_create_cards_deduplicates(self):
         material_id, chapters = await self.create_material(
@@ -213,6 +232,9 @@ class M3ReviewTests(unittest.IsolatedAsyncioTestCase):
         second = resp.json()
         self.assertEqual(second["created"], 0)
         self.assertEqual(len(second["cards"]), 0)
+        # 三个候选全被去重跳过，且再没有可出的
+        self.assertEqual(second["skipped"], 3)
+        self.assertEqual(second["available"], 0)
 
         # 验证数据库里只有 3 张卡
         async with self.factory.begin() as db:

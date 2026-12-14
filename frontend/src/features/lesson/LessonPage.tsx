@@ -160,6 +160,42 @@ function buildReviewContext(
   ].filter(Boolean).join('\n')
 }
 
+/** 制卡张数选择：本地拼装不花算力，只限制一次落几张，避免卡片过载。 */
+function CardCountPicker({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: number
+  onChange: (next: number) => void
+  disabled?: boolean
+}) {
+  return (
+    <span className={s.countPicker}>
+      <button
+        type="button"
+        className={s.countBtn}
+        aria-label={tr('少一张')}
+        disabled={disabled || value <= 1}
+        onClick={() => onChange(value - 1)}
+      >
+        −
+      </button>
+      <span className={s.countValue}>{trf('{0} 张', [value])}</span>
+      <button
+        type="button"
+        className={s.countBtn}
+        aria-label={tr('多一张')}
+        disabled={disabled || value >= 5}
+        onClick={() => onChange(value + 1)}
+      >
+        +
+      </button>
+      <span className={s.countHint}>{tr('最多 5 张，已出过的不会重复')}</span>
+    </span>
+  )
+}
+
 export function LessonPage() {
   const { goalId, chapterId } = useParams()
   const chapter = Number(chapterId)
@@ -208,13 +244,19 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
       void qc.invalidateQueries({ queryKey: qk.courses })
     },
   })
+  const [cardCount, setCardCount] = useState(3)
   const generateCards = useMutation({
-    mutationFn: () => generateChapterCards(chapterId),
+    mutationFn: () => generateChapterCards(chapterId, cardCount),
     onSuccess: res => {
       if (res.created > 0) {
-        toast.success(trf('已生成 {0} 张记忆卡', [res.created]))
+        const rest = (res.available ?? 0) - res.created
+        if (rest > 0) {
+          toast.success(trf('已生成 {0} 张记忆卡，本章还能出 {1} 张', [res.created, rest]))
+        } else {
+          toast.success(trf('已生成 {0} 张记忆卡', [res.created]))
+        }
       } else {
-        toast.info(tr('这些卡片已经生成过了'))
+        toast.info(tr('本章该出的卡都已经出过了'))
       }
       qc.setQueryData<LessonDetail>(qk.lesson(chapterId), previous => {
         if (!previous) return previous
@@ -766,6 +808,11 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             )}
           </div>
           <div className={s.doneActions} style={{ marginTop: '1rem' }}>
+            <CardCountPicker
+              value={cardCount}
+              onChange={setCardCount}
+              disabled={generateCards.isPending}
+            />
             <Button
               variant="editorial"
               loading={generateCards.isPending}
@@ -1063,14 +1110,21 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                   {trf('查看记忆卡（{0}）', [existingCards])}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className={s.cardEntry}
-                  disabled={generateCards.isPending}
-                  onClick={() => generateCards.mutate()}
-                >
-                  {generateCards.isPending ? tr('生成中…') : tr('生成记忆卡')}
-                </button>
+                <>
+                  <CardCountPicker
+                    value={cardCount}
+                    onChange={setCardCount}
+                    disabled={generateCards.isPending}
+                  />
+                  <button
+                    type="button"
+                    className={s.cardEntry}
+                    disabled={generateCards.isPending}
+                    onClick={() => generateCards.mutate()}
+                  >
+                    {generateCards.isPending ? tr('生成中…') : tr('生成记忆卡')}
+                  </button>
+                </>
               )}
             </div>
           )}

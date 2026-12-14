@@ -288,10 +288,14 @@ async def complete_lesson(
 @router.post("/chapters/{chapter_id}/cards", response_model=LessonCardsResult)
 async def create_lesson_cards(
     chapter_id: int,
+    count: int = Query(3, ge=1, le=5),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """学完一课一键制卡：从 terms、错题、key_points 生成 3-5 张卡片。"""
+    """学完一课一键制卡：从 terms、错题、key_points 里挑 count 张（默认 3，上限 5）。
+
+    纯本地拼装，不调模型，所以没有算力成本；限制张数只是为了让卡片别过载。
+    """
     user_id = int(current_user.id)
     chapter, _material = await _owned_chapter(db, user_id, chapter_id)
     
@@ -339,13 +343,18 @@ async def create_lesson_cards(
         )
         existing_fronts = {row[0] for row in result.all()}
     
-    # 顺序：terms -> wrong -> key_points，截断到 3-5 张
+    # 顺序：terms -> wrong -> key_points，截断到 count 张
     created_cards = []
+    skipped = 0
+    available = 0
     now = _next_cards_due_at()
     for source, front, back in candidates:
-        if len(created_cards) >= 5:
-            break
         if front in existing_fronts:
+            skipped += 1
+            existing_fronts.add(front)
+            continue
+        available += 1
+        if len(created_cards) >= count:
             continue
         card = AnkiCard(
             user_id=user_id,
@@ -365,6 +374,8 @@ async def create_lesson_cards(
     return LessonCardsResult(
         created=len(created_cards),
         cards=[{"id": c.id, "front": c.front, "back": c.back} for c in created_cards],
+        available=available,
+        skipped=skipped,
     )
 
 

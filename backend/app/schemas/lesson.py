@@ -93,6 +93,10 @@ class CardItem(BaseModel):
 class LessonCardsResult(BaseModel):
     created: int
     cards: list[CardItem]
+    # 本次真正能出几张（已去重、已按 count 上限截断前），前端用它决定要不要禁掉 +
+    available: int = 0
+    # 因「同一用户已有相同正面」被跳过的候选数
+    skipped: int = 0
 
 
 class LessonWrapupGroupLine(BaseModel):

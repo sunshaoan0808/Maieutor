@@ -150,6 +150,27 @@ describe('LessonPage', () => {
     expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull()
   })
 
+  it('制卡张数可选：默认 3 张，点 + 后按 4 张发请求', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson, existing_cards: 0 })
+    mocks.generateChapterCards.mockResolvedValue({ created: 1, cards: [], available: 3 })
+    await renderPage()
+    await settle()
+
+    const picker = host.querySelector('[class*="countPicker"]')
+    expect(picker).not.toBeNull()
+    expect(picker!.textContent).toContain('3 张')
+    expect(picker!.textContent).toContain('最多 5 张')
+
+    const plus = picker!.querySelector('button[aria-label="多一张"]') as HTMLButtonElement
+    await act(async () => plus.click())
+    await settle()
+    expect(picker!.textContent).toContain('4 张')
+
+    await act(async () => buttonWithText('生成记忆卡').click())
+    await settle()
+    expect(mocks.generateChapterCards).toHaveBeenCalledWith(10, 4)
+  })
+
   it('offers generation when the chapter has no lesson pack', async () => {
     mocks.generateLesson.mockResolvedValue({ lesson, cached: false })
 

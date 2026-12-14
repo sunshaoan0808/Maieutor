@@ -97,15 +97,24 @@ export async function completeLesson(chapterId: number): Promise<LessonCompleteR
 export interface ChapterCardsResult {
   created: number
   cards: Array<{ id: number; front: string; back: string }>
+  /** 本章还能出几张（去掉已存在的正面之后） */
+  available?: number
+  /** 因正面重复被跳过的候选数 */
+  skipped?: number
 }
 
 /**
  * Generate Anki cards from a completed chapter.
- * Contract: POST /api/lessons/chapters/{chapterId}/cards
+ * Contract: POST /api/lessons/chapters/{chapterId}/cards?count=N
+ * count 1..5，默认 3。制卡纯本地拼装、不调模型，没有算力成本。
  */
-export async function generateChapterCards(chapterId: number): Promise<ChapterCardsResult> {
+export async function generateChapterCards(
+  chapterId: number,
+  count = 3,
+): Promise<ChapterCardsResult> {
+  const qs = count === 3 ? '' : `?count=${count}`
   return await apiFetch<ChapterCardsResult>(
-    `/api/lessons/chapters/${chapterId}/cards`,
+    `/api/lessons/chapters/${chapterId}/cards${qs}`,
     { method: 'POST' },
   )
 }
