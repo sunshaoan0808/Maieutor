@@ -16,7 +16,17 @@ branch_labels = None
 depends_on = None
 
 
+def _dialect_defaults() -> tuple:
+    """SQLite 不认 '[]'::jsonb 和 now()：同一份 DDL 必须按方言给默认值，
+    否则全量 alembic 建库测试会在这一条迁移上直接炸掉。"""
+    name = op.get_bind().dialect.name
+    if name in ("postgresql", "postgres"):
+        return sa.text("'[]'::jsonb"), sa.text("now()")
+    return sa.text("'[]'"), sa.text("CURRENT_TIMESTAMP")
+
+
 def upgrade() -> None:
+    json_default, now_default = _dialect_defaults()
     op.create_table(
         "lesson_wrapups",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -25,18 +35,22 @@ def upgrade() -> None:
         sa.Column("chapter_id", sa.Integer(), nullable=False, comment="所属章节"),
         sa.Column("diary_md", sa.Text(), server_default="", nullable=False,
                   comment="第一人称错因自传"),
-        sa.Column("group_lines", postgresql.JSONB(astext_type=sa.Text()),
-                  server_default=sa.text("'[]'::jsonb"), nullable=False,
-                  comment="同伴群聊 [{speaker,text}]"),
+        sa.Column(
+            "group_lines",
+            sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), "postgresql"),
+            server_default=json_default,
+            nullable=False,
+            comment="同伴群聊 [{speaker,text}]",
+        ),
         sa.Column("next_hook", sa.String(length=120), server_default="", nullable=False,
                   comment="下回续接点"),
         sa.Column("model", sa.String(length=120), server_default="", nullable=False,
                   comment="生成所用模型"),
         sa.Column("degraded", sa.Boolean(), server_default=sa.text("false"), nullable=False,
                   comment="续接点未能锚定到本课内容时为 true"),
-        sa.Column("created_at", sa.DateTime(), server_default=sa.text("now()"), nullable=False,
+        sa.Column("created_at", sa.DateTime(), server_default=now_default, nullable=False,
                   comment="创建时间"),
-        sa.Column("updated_at", sa.DateTime(), server_default=sa.text("now()"), nullable=False,
+        sa.Column("updated_at", sa.DateTime(), server_default=now_default, nullable=False,
                   comment="更新时间"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["material_id"], ["materials.id"], ondelete="CASCADE"),

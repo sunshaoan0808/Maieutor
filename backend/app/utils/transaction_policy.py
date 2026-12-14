@@ -26,6 +26,14 @@ class TransactionOwner:
 
 
 TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
+    "app.services.lesson_wrapup_service.generate_wrapup": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "结课行是一次生成、多处读的产物（刷新、另一标签页、GET 探活）：生成成功即独立提交，失败不落半行。",
+    ),
+    "app.services.insight_service.capture_turn_insight": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "对话后的旁路补写：在独立会话里提交洞见行，失败只记一条 warning 日志，绝不回滚已经落地的对话轮次。",
+    ),
     "app.services.chat_turn_persistence.enrich_streamed_chat_turn": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns the independent post-turn session; commits compaction, evidence-backed mistake proposals and learning-event checkpoints separately after the core message is durable.",

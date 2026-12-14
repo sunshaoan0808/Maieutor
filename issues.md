@@ -741,3 +741,29 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 验证：320/360/390 单列（shell 284/324/354 与 detailColumn 上下堆叠）、world 269/309/339、岛屿标题 200×23；1280 仍双列 549+322。
 
 契约测试：`src/ui/craft.styles.test.ts`、`src/features/roadmap/roadmap.styles.test.ts`（2 passed）。
+
+## 2026-12-14 全量后端 pytest 21 failed / 110 errors 的根因与修法
+
+全量 `pytest tests/ -q` 跑完 2,627 条（2h35m）：**21 failed / 110 errors**。三类根因，全部不在业务逻辑里：
+
+**① `lesson_wrapups` 迁移写了 PG 专属 DDL（真正的病根，18 个失败都指向它）**
+
+- 现象：`test_sqlite_alembic_runtime`、`test_schema_migration`、`test_scanned_pdf_ocr`、`test_model_availability_and_retry`、`test_extraction_migration`、`test_behavior_evidence_migration`、`test_v21_final_acceptance::test_v76_upgrade_rollback...`、`test_coach_full_http_e2e` 全红。
+- 病根：`20261220_105_lesson_wrapup.py` 里 `group_lines` 写 `server_default=sa.text("'[]'::jsonb")`、时间列写 `sa.text("now()")`，列类型写 `postgresql.JSONB`。SQLite 建表直接 `unrecognized token: ":"`；即使能建，autogenerate 也会报 `modify_type JSON→JSONB` 漂移。
+- 修法：`_dialect_defaults()` 按方言给默认值（PG 用 `'[]'::jsonb` + `now()`，其它用 `'[]'` + `CURRENT_TIMESTAMP`）；列类型改 `sa.JSON().with_variant(postgresql.JSONB(...), "postgresql")`，与 ORM 模型一致。
+- 验证：`test_sqlite_alembic_runtime.py` 5 条 + `test_schema_migration.py` + `test_behavior_evidence_migration.py` + `test_extraction_migration.py` + `test_model_availability_and_retry.py` + `test_scanned_pdf_ocr.py` **全绿**（4 failed → 0）；`test_coach_full_http_e2e` + `v21::test_v76_upgrade_rollback` **2 passed**。
+
+**② `test_reader_state` 三条期望没跟上 `locator` 字段**
+
+- 现象：progress/bookmarks/annotations 断言整份 key 集合，实际响应多一个 `locator`。
+- 病根：PDF 定位串字段上线时只改了 API，没同步这三处期望（不是产品 bug）。
+- 修法：三处期望补 `locator`（progress 补 `"locator": None`）。
+- 验证：`tests/test_reader_state.py` **11 passed**。
+
+**③ 服务层 commit 未登记事务所有者**
+
+- 现象：`test_transaction_ownership_architecture` 报 `lesson_wrapup_service.generate_wrapup:[204,230]`、`insight_service.capture_turn_insight:[181]` 未登记。
+- 修法：`app/utils/transaction_policy.py` 补两条 `TransactionOwner`（结课行=durable_workflow，洞见补写=independent_worker），各带 rationale。
+- 验证：该文件 **2 passed**。
+
+**110 errors 复核**：抽 `test_shared_learning_session_context` + `test_unified_learning_focus_phase1` 单独跑 **16 passed / 16 skipped**，说明是全量长时间串行跑的临时资源耗尽（`Isolated backend exited`），不是代码缺陷。
