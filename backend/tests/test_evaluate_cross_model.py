@@ -46,6 +46,17 @@ def test_default_preflight_is_offline_and_verifies_real_chapter_replay(tmp_path)
     assert path.stat().st_mode & 0o077 == 0
 
 
+def test_lesson_preflight_keeps_new_synthetic_cases_offline(tmp_path):
+    path = tmp_path / 'lessons.json'
+    isolated(tmp_path, BACKEND / 'scripts/evaluate_cross_model.py', '--lesson-cases', '--report', path.name)
+    report = json.loads(path.read_text())
+    assert not report['requests']
+    for name in ('guided_demo', 'guided_direct'):
+        case = report['cases'][name]
+        assert case['chapter_text_fixture'] and not case['expects_card']
+        assert case['status'] == 'fixture_only' and case['provider_creations'] == 0
+
+
 def wire_events(protocol, text):
     if protocol == "messages":
         return [{"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}},
@@ -66,11 +77,11 @@ def wire_events(protocol, text):
              "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}]
 
 
-def offline_sdk_check(protocol, cap):
+def offline_sdk_check(protocol, cap, *flags):
     # Run as a child so no application singleton, environment or working directory
     # from the parent test suite can reach the fixture, or vice versa.
     args = evaluation.arguments(["--protocol", protocol, "--window", "32000", "--max-requests", cap,
-                                 "--input-price-per-million", "1", "--output-price-per-million", "2"])
+                                 "--input-price-per-million", "1", "--output-price-per-million", "2", *flags])
     args.live, args.model, args.key = True, "synthetic-model", "synthetic-key"
     args.base_url = "https://model.invalid"
     report = {"mode": "offline_transport_test"}
@@ -94,6 +105,10 @@ def offline_sdk_check(protocol, cap):
                 text = json.dumps({"questions": [{"text": "哪个是质数？", "format": "single_choice", "options": ["4", "5"]}]})
             else:
                 assert "present_question_set" not in tools
+                payload = json.dumps(data, ensure_ascii=False)
+                if '青桥线' in payload:
+                    assert '17 分钟和 26 分钟' in payload
+                    text = '43' if '只给数字' in payload else '两段共 17 + 26 = 43 分钟。'
             wire = "".join(f"data: {json.dumps(event)}\n\n" for event in wire_events(protocol, text))
             return http.Response(200, headers={"content-type": "text/event-stream"}, text=wire)
 
@@ -109,16 +124,17 @@ def offline_sdk_check(protocol, cap):
 
 @pytest.mark.parametrize("protocol", evaluation.PROTOCOLS)
 def test_sdk_streams_through_real_router_with_no_network(tmp_path, protocol):
-    text = isolated(tmp_path, Path(__file__).resolve(), protocol, "3")
+    text = isolated(tmp_path, Path(__file__).resolve(), protocol, "5", "--lesson-cases")
     assert not any(s in text for s in ("private reply", "synthetic-key", "model.invalid", "哪个是质数"))
     report = json.loads(text)
     assert report["summary"]["failed"] == 0, json.dumps({
         name: case for name, case in report["cases"].items() if case["status"] == "failed"
     })
-    assert [c["case"] for c in report["requests"]] == ["generated_prime", "explicit_negation", "question_discussion"]
+    assert [c["case"] for c in report["requests"]] == ["generated_prime", "explicit_negation", "question_discussion",
+                                                    'guided_direct', 'guided_demo']
     assert report["window"] == 32000 and all(c["protocol"] == protocol for c in report["requests"])
-    assert report["summary"]["reported_tokens"] == {"input_tokens": 30, "output_tokens": 15, "total_tokens": 45}
-    assert report["summary"]["estimated_cost_usd"] == 0.00006
+    assert report["summary"]["reported_tokens"] == {"input_tokens": 50, "output_tokens": 25, "total_tokens": 75}
+    assert report["summary"]["estimated_cost_usd"] == 0.0001
     assert report["summary"]["delivery_rate"] == 1 and report["summary"]["false_triggers"] == 0
     assert all(c["same_saved_turn"] and c["progress_unchanged"] for c in report["cases"].values())
 

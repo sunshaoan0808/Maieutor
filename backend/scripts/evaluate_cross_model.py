@@ -6,6 +6,8 @@
 
 Default/--preflight: no DNS, network or model credentials. Exercises the real
 chapter turn and its replay; other cases only check fixtures and local intent.
+Add --lesson-cases to include a long guided chapter, a short demonstration and
+a direct question. Both require a synthetic fact beyond the old prefix cutoff.
 For --live set EVAL_BASE_URL (HTTPS API root), EVAL_API_KEY and EVAL_MODEL in
 the environment. Repeat with a new report for each configuration. Use the same
 limits for comparisons. Prices are optional USD per million input/output tokens;
@@ -46,6 +48,10 @@ CASES = {
     "question_discussion": "怎么出一道好的单选题？",
 }
 CARD_CASES = {"chapter_source", "generated_prime"}
+LESSON_CASES = {
+    'guided_direct': '直接告诉我 3.2.4 中，青桥线从起点到终点要多少分钟？只给数字，不用追问。',
+    'guided_demo': '我只有两分钟，用 3.2.4 的青桥线举个例子，演示一下怎样计算总耗时，别考我。',
+}
 STEM, OPTIONS = "下列哪个数是质数？", ["4", "5", "6"]
 
 
@@ -54,6 +60,7 @@ def arguments(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preflight", action="store_true", help="offline (default)")
     mode.add_argument("--live", action="store_true")
+    parser.add_argument('--lesson-cases', action='store_true', help='also check grounded guided answers')
     parser.add_argument("--report", type=Path, help="new JSON file (default: stdout)")
     parser.add_argument("--protocol", choices=(*PROTOCOLS, "gemini"), default="chat_completions")
     parser.add_argument("--window", type=int, help="omit to use the model profile")
@@ -239,23 +246,39 @@ async def seed(case):
                     cross_conversation_enabled=False, persona_id="kind-mentor"),
                     m.AISearchSettings(user_id=uid, coach_web_search_enabled=False, fallback_enabled=False)])
         await db.flush()
-        if case == "chapter_source":
+        if case == "chapter_source" or case in LESSON_CASES:
             text = "质数只有两个正因数，2 是最小的质数。"
-            book = m.Material(user_id=uid, title="数论.md", content=text, file_type="md", content_status="extracted",
+            title = '质数'
+            if case in LESSON_CASES:
+                conversation.study_mode = 'guided'
+                conversation.title = goal.title = title = '校园导航'
+                text = ('学习路线与路段。\n' * 2300 + '\n### 3.2.4 通行时间\n'
+                        '青桥线只有两段，分别耗时 17 分钟和 26 分钟，中途没有等待。请按顺序相加。\n\n'
+                        + '其他路线。\n' * 1200)
+            book = m.Material(user_id=uid, title=goal.title + '.md', content=text, file_type="md", content_status="extracted",
                               created_at=NOW, updated_at=NOW)
             db.add(book)
             await db.flush()
-            chapter = m.Chapter(material_id=book.id, title="质数", content=text, source_start=0, source_end=len(text),
+            chapter = m.Chapter(material_id=book.id, title=title, content=text, source_start=0, source_end=len(text),
                                 order_index=1, mastery_level=12, created_at=NOW)
             db.add(chapter)
             await db.flush()
             conversation.material_id, conversation.chapter_id = book.id, chapter.id
             goal.material_id = book.id
-            db.add(m.Question(user_id=uid, chapter_id=chapter.id, question_type="choice", content=STEM,
-                              options=OPTIONS, answer="B", explanation="hidden-fixture-solution", created_at=NOW))
-        db.add(m.Task(goal_id=goal.id, chapter_id=conversation.chapter_id, title="整数性质", status="in_progress",
+            if case == 'chapter_source':
+                db.add(m.Question(user_id=uid, chapter_id=chapter.id, question_type="choice", content=STEM,
+                                  options=OPTIONS, answer="B", explanation="hidden-fixture-solution", created_at=NOW))
+        task_title = '通行时间' if case in LESSON_CASES else '整数性质'
+        db.add(m.Task(goal_id=goal.id, chapter_id=conversation.chapter_id, title=task_title, status="in_progress",
                       planned_date=NOW.date(), created_at=NOW, updated_at=NOW))
-        return uid, conversation.id
+        cid, chapter_id = conversation.id, conversation.chapter_id
+    if case in LESSON_CASES:
+        # First opening can split a long text into children. Establish the
+        # full outline before comparing chapter IDs and mastery across turns.
+        from app.services.material_service import MaterialService
+        async with async_session_maker() as db:
+            await MaterialService(db).ensure_chapter_content(book.id, chapter_id, user_id=uid)
+    return uid, cid
 
 
 async def progress():
@@ -358,6 +381,13 @@ async def send_and_read(client, headers, body, meter, result):
     else:
         result["false_trigger"] = bool(rows or blocks or ids or offer or actions)
         artifact = not result["false_trigger"] and bool(content.strip())
+        if meter.case in LESSON_CASES:
+            result['expected_total_present'] = bool(re.search(r'(?<!\d)43(?!\d)|四十三', content))
+            if meter.case == 'guided_direct':
+                result['answer_format_ok'] = content.strip() in ('43', '四十三')
+            else:
+                result['answer_format_ok'] = all(re.search(p, content) for p in (r'(?<!\d)17(?!\d)|十七', r'(?<!\d)26(?!\d)|二十六'))
+            artifact = artifact and result['expected_total_present'] and result['answer_format_ok']
     result["contract_ok"] = bool(
         response.status_code == 200 and response.headers.get("content-type", "").startswith("text/event-stream")
         and result["done"] and result["completed"] and result["history_matches"] and result["storage_matches"]
@@ -373,12 +403,12 @@ async def exercise(client, meter, result):
 
     case = meter.case
     uid, cid = await seed(case)
-    message = CASES[case]
+    message = LESSON_CASES[case] if case in LESSON_CASES else CASES[case]
     action, blocked, offer = question_intent(message)
     result["intent_ok"] = (bool(action and not action.error and action.count == 1 and action.format == "single_choice")
-                           if case in CARD_CASES else action is None and blocked and not offer)
+                           if case in CARD_CASES else action is None and not offer and (blocked or case in LESSON_CASES))
     result["question_bank_fixture"] = "one_owned_question" if case == "chapter_source" else "empty"
-    result["chapter_text_fixture"] = case == "chapter_source"
+    result["chapter_text_fixture"] = case == "chapter_source" or case in LESSON_CASES
     if not meter.args.live and case != "chapter_source":
         result["status"] = "fixture_only" if result["intent_ok"] else "failed"
         return
@@ -389,7 +419,9 @@ async def exercise(client, meter, result):
     try:
         first = result["first"] = {}
         original = await send_and_read(client, headers, body, meter, first)
-        result["progress_unchanged"] = baseline == await progress()
+        latest = await progress()
+        result['changed_tables'] = [k for k in baseline if baseline[k] != latest[k]]
+        result["progress_unchanged"] = not result['changed_tables']
         calls = len(meter.calls)
         if not first["history_matches"]:
             return  # Never issue another potential generation after an unacknowledged failure.
@@ -472,7 +504,7 @@ async def run(args, folder, report):
             stack.enter_context(patch.object(agent_execution_stream, "utc_now_iso", new=lambda: NOW.isoformat() + "Z"))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://eval.invalid",
                                          trust_env=False) as client:
-                for case in CASES:
+                for case in (CASES | LESSON_CASES if args.lesson_cases else CASES):
                     meter.case, meter.replay = case, False
                     start, offset, factories, denied = time.monotonic(), len(meter.calls), meter.factories, len(meter.denied)
                     result = cases[case] = dict(status="failed", expects_card=case in CARD_CASES,
