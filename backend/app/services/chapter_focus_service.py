@@ -14,8 +14,10 @@ from typing import Any, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models.chat import ChatConversation, ChatMessage
+from app.models.concept import Concept, ConceptEdge, ConceptLink
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, ChapterLearningState, Material
 from app.services.chapter_source import chapter_source_text, focused_chapter_excerpt
@@ -28,6 +30,30 @@ from app.utils.prompt_safety import wrap_untrusted_context
 logger = logging.getLogger(__name__)
 
 _MAX_CHAPTER_CONTEXT_CHARS = 18_000
+
+
+async def _chapter_connection(db, uid, chapter_id, concept_id, excerpt, query):
+    """One confirmed relationship in this passage, not an inference about mastery."""
+    if not isinstance(concept_id, int) or not excerpt:
+        return ''
+    prior = aliased(Concept)
+    rows = await db.execute(select(Concept.name, prior.name, ConceptEdge.edge_type)
+        .select_from(Concept).join(ConceptLink, ConceptLink.concept_id == Concept.id)
+        .join(ConceptEdge, ConceptEdge.to_concept_id == Concept.id)
+        .join(prior, prior.id == ConceptEdge.from_concept_id)
+        .where(Concept.id == concept_id, Concept.user_id == uid, Concept.review_status == 'confirmed',
+               ConceptLink.user_id == uid, ConceptLink.target_type == 'chapter', ConceptLink.target_id == chapter_id,
+               ConceptEdge.user_id == uid, ConceptEdge.review_status == 'confirmed',
+               ConceptEdge.edge_type.in_(('prerequisite_of', 'related_to')),
+               prior.user_id == uid, prior.review_status == 'confirmed', prior.id != concept_id)
+        .order_by(ConceptEdge.edge_type, ConceptEdge.confidence.desc(), ConceptEdge.id).limit(8))
+    candidates = [(target, name, kind) for target, name, kind in rows
+                  if target in excerpt and name in excerpt and len(name) <= 48 and len(target) <= 48]
+    if not candidates:
+        return ''
+    target, name, kind = next((r for r in candidates if r[1] in query), candidates[0])
+    relation = '是以下概念的前提' if kind == 'prerequisite_of' else '与以下概念相关'
+    return f'{name} {relation}：{target}'
 
 
 async def _answered_point(db, uid, chapter, text, move):
@@ -84,6 +110,7 @@ async def build_chapter_focus_context(
     focus_query: str = '',
     include_teaching: bool = True,
     teaching_move: dict | None = None,
+    explanation_scope: str = '',
 ) -> Optional[dict[str, Any]]:
     """Load strictly focused context for one chapter bound to a conversation."""
     owned = (select(Chapter, Material)
@@ -177,7 +204,7 @@ async def build_chapter_focus_context(
         mode_instruction = (
             "【当前模式：从头带我学（零基础）】\n"
             + (
-                "本章开场可用细粒度导图梳理结构，再用大白话和一个例子讲第一个核心关系。"
+                "用大白话讲清眼前的关系；只有需要看整体结构时才用导图，不因开场而展示。"
                 if is_opening_turn
                 else "从当前节点继续，一次用大白话讲透一个关系。"
             )
@@ -275,6 +302,19 @@ async def build_chapter_focus_context(
                                           overview_chars=_MAX_CHAPTER_CONTEXT_CHARS)
         if excerpt != chapter_text:
             sections.append('以下为本章局部摘录，不能据此推断未包含的内容。')
+        annotations = []
+        if (isinstance(teaching_move, dict) and teaching_move.get('concept_id')
+                and explanation_scope in ('connect', 'repair', 'deep')
+                and teaching_move.get('move') not in ('independent_check', 'pause', 'spaced_transfer')):
+            link = ''
+            try:
+                async with db.begin_nested():
+                    link = await _chapter_connection(db, user_id, chapter.id, teaching_move['concept_id'], excerpt, query)
+            except Exception as exc:
+                logger.warning('Chapter connection unavailable: %s', type(exc).__name__)
+            if link:
+                sections.append('下列关联仅供选用。若能解释当前疑问，说明前后两步怎样相连；不能据此推断学员不会。')
+                annotations.append(f'知识关联（非原文）：{link}')
         if cue and cue[1] in excerpt:
             if cue[0] == 'covered':
                 sections.append('先前回答已涉及所标要点，避免重复索取；未提及不代表不会。以本轮纠正为准。')
@@ -282,7 +322,9 @@ async def build_chapter_focus_context(
             else:
                 sections.append('先前回答与所标要点可能有分歧。只对照这一处，若本轮已说清则跳过，不当作成绩。')
                 marker = '待辨别的教材要点'
-            excerpt = f'{marker}：{cue[1]}\n原文：\n{excerpt}'
+            annotations.append(f'{marker}：{cue[1]}')
+        if annotations:
+            excerpt = '\n'.join([*annotations, '原文：', excerpt])
         sections.append(
             f"[{label}]\n"
             + wrap_untrusted_context(

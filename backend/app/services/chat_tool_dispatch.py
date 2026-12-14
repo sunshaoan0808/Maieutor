@@ -35,6 +35,8 @@ def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
             'search_materials', 'read_material', 'list_material_images', 'inspect_material_image',
             'search_notes', 'search_conversations', 'read_conversation', 'get_tool_result',
             'web_search', 'fetch_url', 'get_anchor_case')}
+        if policy.get('explanation_scope') in ('connect', 'repair', 'deep'):
+            enabled.update({name: tools[name] for name in ('trace_concept_graph', 'concept_neighborhood') if name in tools})
     if not policy['allow_questions'] or policy.get('block_questions'):
         enabled.pop('present_question_set', None)
     if move == 'answer_directly' or policy.get('review_reserved'):

@@ -66,6 +66,7 @@ from app.services.context_builder import (
 )
 from app.services.learning_session_context import build_learning_session_context
 from app.services.learning_intent import parse_turn_intent
+from app.services.explanation_scope import SCOPE_PROMPTS, explanation_scope, visual_worth_considering
 from app.services.g7_chat_service import ChatTeachingTurn, prepare_feedback, record_chat_receipt, turn_metadata
 from app.services.prompt_assembler import (
     DEFAULT_SESSION_CONTEXT_BYTE_BUDGET,
@@ -1131,6 +1132,7 @@ def _may_interrupt(message: str, veto: bool) -> bool:
     """Skip optional detours and review lookup before building the lesson snapshot."""
     intent = parse_turn_intent(message)
     return bool(not veto and intent.allow_questions and not intent.skip_review_today
+                and explanation_scope(intent) not in ('brief', 'repair')
                 and (intent.available_minutes is None or intent.available_minutes > 10)
                 and turn_metadata(None, intent.cleaned_text).override == 'keep_current'
                 and not _DEMO_FIRST.search(intent.cleaned_text) and not _SELF_DIRECTED.search(intent.cleaned_text))
@@ -1160,12 +1162,20 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
     demo = move == 'short_example' or (move == 'worked_example' and turn.override == 'worked_example_first')
     veto = block_questions or bool(parts and parts.block_questions)
     requested = parts.requested_practice if parts else None
+    scope = ''
+    if (parts and parts.chat_mode in ('normal', 'coach', 'explain') and parts.project_id is None
+            and not requested and not (session or {}).get('skill') and move not in ('pause', 'independent_check')):
+        scope = explanation_scope(intent)
+    if scope == 'brief' and _OTHER_OPERATION.search(intent.cleaned_text):
+        scope = ''
+    if scope == 'brief':
+        move, demo = 'answer_directly', False
     self_directed = bool(not requested and move not in ('pause', 'independent_check')
                          and _SELF_DIRECTED.search(intent.cleaned_text))
     if self_directed:
         move, demo = 'fade_support', False
         policy.update(hint_limit=0, scope_label=None, checkpoint_summary=None, user_intent_summary=None)
-    can_ask = (move not in RESTRICTED_TOOL_MOVES and not demo and intent.allow_questions
+    can_ask = (move not in RESTRICTED_TOOL_MOVES and not demo and intent.allow_questions and scope != 'repair'
                and not self_directed and not intent.skip_review_today and not veto and not requested
                and turn.override == 'keep_current')
     # prepare_lesson_pause debits the prose allowance when it reserves a card.
@@ -1173,14 +1183,17 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
     lesson = (session or {}).get('teaching_move')
     explanation_only = bool(parts and parts.chat_mode in ('normal', 'coach') and parts.project_id is None
                             and not requested and not (session or {}).get('skill')
-                            and (demo or _EXPLANATION_ONLY.search(intent.cleaned_text))
+                            and (demo or scope in ('brief', 'repair') or _EXPLANATION_ONLY.search(intent.cleaned_text)
+                                 or (scope in ('connect', 'deep') and move == 'worked_example'
+                                     and not (isinstance(lesson, dict) and lesson.get('basis_event_id'))))
                             and not _OTHER_OPERATION.search(intent.cleaned_text)
                             and not intent.requests_practice)
     reserved = bool(can_ask and parts and parts.classroom_review and isinstance(lesson, dict)
                     and lesson.get('followup'))
     policy.update(teaching_move=move, allow_questions=int(bool(can_ask and not reserved and policy['allow_questions'])),
                   review_reserved=reserved, demonstration=demo, block_questions=veto, self_directed=self_directed,
-                  explanation_only=explanation_only)
+                  explanation_only=explanation_only, explanation_scope=scope if not self_directed else '',
+                  visual_candidate=not requested and not self_directed and visual_worth_considering(intent))
     if move == 'independent_check':
         policy.update(hint_limit=0, scope_label=None, checkpoint_summary=None, user_intent_summary=None)
     if parts:
@@ -1628,9 +1641,11 @@ def assemble_chat_prompt_with_budget(
             '这是明确请求，不占主动追问额度。不要额外提问、提前揭答或声称已生成题卡。'
             + question_guidance(q)
         ))
+    elif inferred['explanation_scope']:
+        meta_lines.insert(0, SCOPE_PROMPTS[inferred['explanation_scope']])
     elif (inferred['explanation_only'] and effective_move not in RESTRICTED_TOOL_MOVES
           and not inferred['self_directed'] and re.search(r'只(?:讲|解释)(?:一下)?(?:这个)?概念', parts.message)):
-        meta_lines.insert(0, '只讲所问概念：先给定义，用一个例子说明关键边界就停。不要扩成相关术语清单。')
+        meta_lines.insert(0, '只讲所问概念：先给定义，能用一句话讲清就停。必要时只补一个能看出边界的例子。')
     if meta_lines:
         fragments.append(
             PromptFragment(
@@ -1697,7 +1712,7 @@ def assemble_chat_prompt_with_budget(
             )
 
     if parts.tool_guidance_block and parts.tool_guidance_block.strip():
-        if supports_tools and not restricted_move and effective_allow_q:
+        if supports_tools and not restricted_move and effective_allow_q and not inferred['explanation_only']:
             fragments.append(
                 PromptFragment(
                     name="tool_guidance",
@@ -1919,7 +1934,7 @@ def assemble_chat_prompt_with_budget(
             )
         )
 
-    if (effective_move == 'exploratory_discussion' and parts.chat_mode in ('coach', 'normal')
+    if (effective_move == 'exploratory_discussion' and not inferred['explanation_scope'] and parts.chat_mode in ('coach', 'normal')
             and parts.project_id is None and not parts.skill_appendix and not parts.is_custom_mode_prompt):
         fragments.append(PromptFragment(
             name='discussion_pacing', tier=3, source='policy:discussion_pacing',
@@ -2396,6 +2411,7 @@ async def chat_send(
             focus_query=body.message,
             teaching_move=(prompt_parts.session_context or {}).get('teaching_move') if prompt_parts else None,
             include_teaching=bool(move['allow_questions']),
+            explanation_scope=move['explanation_scope'],
         )
         await db.refresh(conv_obj)
         if live_session is not None:
@@ -2432,7 +2448,7 @@ async def chat_send(
                     system_prompt += "\n" + chapter_cont["prompt_block"]
         except Exception:
             logger.debug("跳过章节跨窗口续接上下文组装")
-    if not is_project_scope and not independent:
+    if not is_project_scope and not independent and move['explanation_scope'] != 'brief':
         try:
             from app.services.anchor_case_service import build_anchor_case_hot_card
 
@@ -3260,6 +3276,7 @@ async def chat_send_sync(
             focus_query=body.message,
             teaching_move=(prompt_parts_sync.session_context or {}).get('teaching_move') if prompt_parts_sync else None,
             include_teaching=bool(move['allow_questions']),
+            explanation_scope=move['explanation_scope'],
         )
         await db.refresh(conv_obj_sync)
         if chapter_focus:
@@ -3288,7 +3305,7 @@ async def chat_send_sync(
                     system_prompt += "\n" + chapter_cont["prompt_block"]
         except Exception:
             logger.debug("跳过同步章节跨窗口续接上下文组装")
-    if not is_project_scope_sync and not independent:
+    if not is_project_scope_sync and not independent and move['explanation_scope'] != 'brief':
         try:
             from app.services.anchor_case_service import build_anchor_case_hot_card
 
