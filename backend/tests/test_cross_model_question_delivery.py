@@ -323,6 +323,69 @@ async def bind_chapter(replay):
         conversation.chapter_id = 18
 
 
+async def test_another_question_avoids_previous_card_without_revealing_it(replay):
+    await bind_chapter(replay)
+    _, first = await replay.send('给我一道本章单选题')
+    assert first['ui_blocks'][0]['questions'][0]['text'] == STEM
+    async with replay.sessions.begin() as db:
+        uid = (await db.get(ChatConversation, replay.conversation_id)).user_id
+        db.add(Question(id=20, user_id=uid, chapter_id=18, content='哪个数是最小的质数？',
+                        question_type='choice', options=['1', '2', '3'], answer='B'))
+    for index, (message, expected) in enumerate([('再给我一道本章单选题', '哪个数是最小的质数？'),
+                                                   ('给我一道本章单选题，重做原题', STEM)], 1):
+        response = await replay.client.post('/api/chat/send', json={
+            'message': message, 'conversation_id': replay.conversation_id, 'history': [],
+            'chat_mode': 'normal', 'web_search_enabled': False, 'turn_id': f'{TURN_ID[:-1]}{index}',
+        })
+        assert response.status_code == 200, response.text
+        history = await replay.client.get(f'/api/conversations/{replay.conversation_id}')
+        item = history.json()['messages'][-1]['ui_blocks'][0]['questions'][0]
+        assert item['text'] == expected and 'answer' not in item
+    assert replay.model.calls == 0
+
+
+@pytest.mark.parametrize('native', [False, True])
+async def test_diagnostic_candidate_repaired_before_any_write(replay, native):
+    weak = dict(QUESTION, text='Agent 调用遇到问题，该怎么做？',
+                options=['随意编一个结果', '核实返回值', '假装已经查询过'])
+    good = dict(QUESTION, text='两个同名调用乱序完成，Agent 应如何匹配返回值？',
+                options=['按发起顺序', '按工具名称', '按对应的调用标识'])
+    if native:
+        replay.model.native = (weak,)
+        replay.model.structured_text = candidate(good)
+    else:
+        replies = iter([candidate(weak), candidate(good)])
+        async def respond(**kwargs):
+            replay.model.calls += 1
+            return next(replies)
+        chat.AIProviderFactory.create_provider.return_value.chat = respond
+    _, reply = await replay.send('请出一道关于 Agent 的单选题，难一点。')
+    assert replay.model.calls == 2
+    assert reply['ui_blocks'][0]['questions'][0]['text'] == good['text']
+    assert '假装' not in str(reply)
+
+
+async def test_direct_answer_receives_the_requested_section_even_after_the_old_cutoff(replay):
+    await bind_chapter(replay)
+    rule = '所有路段通行时间相同时才比较路段数。'
+    text = '目录与前文。\n' * 3000 + '\n### 3.2.4 路段与耗时\n' + rule + '\n\n' + '下一小节。\n' * 3000
+    async with replay.sessions.begin() as db:
+        (await db.get(ChatConversation, replay.conversation_id)).study_mode = 'guided'
+        chapter = await db.get(Chapter, 18)
+        chapter.title, chapter.content, chapter.source_end = '导航', text, len(text)
+        (await db.get(Material, 17)).content = text
+    captured = []
+
+    async def receive(**kwargs):
+        captured.append(kwargs['system_prompt'])
+        yield '各段耗时相同时可以。'
+
+    chat.AIProviderFactory.create_provider.return_value.chat_stream = receive
+    _, reply = await replay.send('直接告诉我 3.2.4 里什么时候可以只比较路段数，不用追问。')
+    assert len(captured) == 1 and rule in captured[0]
+    assert not reply.get('ui_blocks')
+
+
 @pytest.mark.parametrize('local', [True, False])
 async def test_show_submit_and_reopen_once_without_grading(replay, monkeypatch, local):
     message = '请给我一道本章单选题' if local else REQUEST

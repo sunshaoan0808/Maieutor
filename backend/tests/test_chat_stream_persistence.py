@@ -341,7 +341,8 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_held_text_is_released_when_the_provider_pauses(self):
         user_id, conversation_id = await self._create_conversation()
-        body = ChatRequest(message="pause", conversation_id=conversation_id)
+        # The provider pauses mid-stream; the learner is not asking to end the lesson.
+        body = ChatRequest(message="Explain how rain forms", conversation_id=conversation_id)
         resume = asyncio.Event()
 
         class Provider:

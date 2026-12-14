@@ -51,21 +51,20 @@ MOVE_POLICY_MODULES: dict[str, str] = {
         "不催促复习或测验，不修改正式计划，不制造内疚或紧迫感。"
     ),
     "short_example": (
-        "【本轮教法】严格贴合当前短时段：只讲核心要点并配一个紧扣主题的简短具体例子或单步微练习；"
+        "【本轮教法】严格贴合当前短时段：只讲核心要点并配一个紧扣主题的简短具体例子；"
         "保持低认知负荷，不展开整套课堂流程，严格遵守本轮追问上限。"
     ),
     "worked_example": (
-        "【本轮教法】先用通俗语言给出核心结论（1~3 句）并配一个贴切具体示范；"
-        "新术语先说实际作用再给外文/缩写，若学习者用大白话表达出洞见则顺手提炼为标准概念；"
-        "层层推进不一次倾倒细节，复用学习者已有输出，按预算最多提出 1 个聚焦检查问题。"
+        "【本轮教法】用大白话给出核心结论和一个贴切示范，讲完整关键步骤。"
+        "先说术语的作用再给名称；复用已有回答，逐步展开细节。"
     ),
     "contrastive_examples": (
         "【本轮教法】给出一组易混正反对照实例，精准定位关键区分条件与逻辑缺口；"
-        "将错因作为假设引导辨析，最多提 1 个聚焦问题；若连续两轮仍卡住，直接讲清原理与推导，不无限追问。"
+        "将错因作为假设引导辨析；若连续两轮仍卡住，直接讲清原理与推导，不无限追问。"
     ),
     "prerequisite_probe": (
         "【本轮教法】只检查最可能薄弱的 1 个前置知识；若该前置已理解则立即换假设与表示方式"
-        "（图示、案例或分步演算），不重复照念原定义；最多 1 个聚焦追问，不将当前卡壳记为长期失败。"
+        "（图示、案例或分步演算），不重复照念原定义，不将当前卡壳记为长期失败。"
     ),
     "fade_support": (
         "【本轮教法】逐步撤除支架。结合原答先说明判断为什么成立或不成立，答对但理由有误要指出区别。"
@@ -97,12 +96,12 @@ MOVE_POLICY_MODULES: dict[str, str] = {
 TOOL_POLICY_MODULES: dict[str, str] = {
     "question_set": (
         "【交互题卡工具】学习者明确要求出题或自测且允许练习时，按指定主题、题型和题数调用 present_question_set，"
-        "本轮共用一张可提交题卡（1–5 题）。逐题填写 format：single_choice 单选需 2–6 个非空且不同的选项，"
+        "普通课堂只可用一道题，题卡与正文二选一。逐题填写 format：single_choice 单选需 2–6 个非空且不同的选项，"
         "boolean 判断用正误两项，free_text 简答不带选项。不得换题型、提前揭答或替代独立核验。"
         "仅在返回 presented 和 block_id 后简短引导作答，不重复题目；若需修正，按字段提示修正一次，未生成则如实说明。"
     ),
     "mindmap": (
-        "【思维导图工具】梳理知识框架、章节结构或单章精读开场时优先调用 present_mindmap；"
+        "【思维导图工具】需要梳理知识框架或章节结构时可调用 present_mindmap；"
         "展开 3~4 层核心概念、机制与权衡，剔除非知识点，仅对约 20%~30% 关键难懂节点写 detail，"
         "标出跨分支 relations，涉及配图先用 list_material_images 取真实站内链接。"
         "本轮只生成一张；按提示修正过浅或空泛的分支，仅返回 presented 和 block_id 后才可声称已生成。"
@@ -549,6 +548,7 @@ def _strip_restricted_session_fields(
     session_context: dict[str, Any],
     teaching_move: str,
     budget_tokens: int,
+    allow_questions: int = 1,
 ) -> tuple[dict[str, Any], list[TrimDiagnostic]]:
     """Remove session fields disallowed by the active teaching_move before trimming."""
     cleaned = deepcopy(session_context)
@@ -570,6 +570,8 @@ def _strip_restricted_session_fields(
                 )
             )
 
+    if not allow_questions:
+        drop_key(cleaned, 'optional_counterexample', 'session.optional_counterexample', 3, 'excluded_for_teaching_move')
     if teaching_move in ("answer_directly", "pause"):
         for key in (
             "optional_counterexample",
@@ -597,6 +599,14 @@ def _strip_restricted_session_fields(
             drop_key(cleaned, key, f"session.{key}", 3, "excluded_for_independent_check")
 
     return cleaned, policy_diags
+
+
+def retest_route(snapshot: dict[str, Any]) -> str | None:
+    route = snapshot.get('action_route')
+    if (isinstance(route, str) and (snapshot.get('recommended_next_step') or {}).get('kind') == 'take_retest'
+            and re.fullmatch(r'/(?:practice/\d+\?evaluation=\d+|roadmap\?goal_id=\d+)&retest_id=\d+', route)):
+        return route
+    return None
 
 
 def _render_session_fragments(
@@ -658,9 +668,7 @@ def _render_session_fragments(
         if isinstance(kind, str) and kind.strip():
             human_kind = _NEXT_STEP_LABELS.get(kind.strip(), "当前主线学习")
             t1_lines.append(f"建议主行动：{human_kind}")
-            route = snapshot.get('action_route')
-            if (kind == 'take_retest' and teaching_move == 'independent_check' and isinstance(route, str)
-                    and re.fullmatch(r'/(?:practice/\d+\?evaluation=\d+|roadmap\?goal_id=\d+)&retest_id=\d+', route)):
+            if teaching_move == 'independent_check' and (route := retest_route(snapshot)):
                 t1_lines.append(f"仅引导学习者点击[开始独立复测]({route})，不要自行出题或索取题面")
     lesson = snapshot.get('teaching_move')
     if isinstance(lesson, dict) and lesson.get('followup') and teaching_move not in RESTRICTED_TOOL_MOVES:
@@ -820,6 +828,8 @@ def build_safe_fallback_prompt(
     user_intent_summary: str | None = None,
     checkpoint_summary: str | None = None,
     token_budget: int = 256,
+    self_directed: bool = False,
+    requested_practice: bool = False,
 ) -> str:
     """Build a compact, deterministic, contradiction-free fallback prompt.
 
@@ -827,12 +837,16 @@ def build_safe_fallback_prompt(
     invariant checks detect a violation.
     """
     effective_q = 0 if teaching_move in ("answer_directly", "pause") else max(0, int(allow_questions))
-    if teaching_move == "answer_directly":
-        move_line = "直接简洁回答当前问题，不追问（追问上限 0）。"
-    elif teaching_move == "pause":
+    if teaching_move == "pause":
         move_line = "一句平静收尾并保留当前断点，不提问（追问上限 0）。"
     elif teaching_move == "independent_check":
         move_line = "请学习者先独立完成当前指定题目；不给提示、示范、线索或答案。"
+    elif self_directed:
+        move_line = '只给可查的记录，留给学习者自行判断，不点明解法或故障位置。'
+    elif requested_practice:
+        move_line = '仅按明确请求出题，缺少题源则说明，不额外追问或揭答。'
+    elif teaching_move == "answer_directly":
+        move_line = "直接简洁回答当前问题，不追问（追问上限 0）。"
     elif teaching_move == "exploratory_discussion":
         move_line = "跟随学习者开放探讨假设、依据与取舍，不强套要点打分。"
     else:
@@ -890,6 +904,8 @@ class PromptAssembler:
         *,
         teaching_move: str,
         allow_questions: int = 1,
+        requested_practice: bool = False,
+        self_directed: bool = False,
         hint_limit: str | int | None = None,
         enabled_tools: Iterable[str] = (),
         fragments: Sequence[PromptFragment] = (),
@@ -927,7 +943,7 @@ class PromptAssembler:
 
         if session_context is not None:
             filtered_ctx, filter_diags = _strip_restricted_session_fields(
-                session_context, teaching_move, total_budget
+                session_context, teaching_move, total_budget, effective_allow_questions
             )
             diagnostics.extend(filter_diags)
             trim_res = trim_session_context(filtered_ctx, byte_budget=local_budget)
@@ -969,6 +985,15 @@ class PromptAssembler:
             )
 
         constraint_parts = [f"本轮追问上限：{effective_allow_questions}"]
+        if self_directed and teaching_move not in RESTRICTED_TOOL_MOVES:
+            constraint_parts.append('只给可查事实与记录，把判断留给学习者；不在标题、图示或措辞中点明解法、故障位置或答案')
+        elif requested_practice and teaching_move not in ('pause', 'independent_check'):
+            constraint_parts.append('仅提供明确请求的练习，不追加追问、提示或答案')
+        elif teaching_move not in RESTRICTED_TOOL_MOVES:
+            constraint_parts.append(
+                '追问可省，正文和题卡共用额度' if effective_allow_questions else
+                '讲到当前一步就停，不主动出题、反问或要求作答；缺必要条件先查已有依据，再按条件说明或只澄清该条件'
+            )
         if hint_limit is not None:
             constraint_parts.append(f"提示上限：{hint_limit}")
         elif teaching_move == "independent_check":
@@ -993,6 +1018,12 @@ class PromptAssembler:
 
         # 3. Build Tier 1 active move policy.
         move_rule = MOVE_POLICY_MODULES.get(teaching_move)
+        if self_directed and teaching_move not in RESTRICTED_TOOL_MOVES:
+            move_rule = '【本轮教法】由学习者自行定位和验证。记录不足时说明缺少什么，不代做、不提示、不判分。'
+        elif requested_practice and teaching_move not in ('pause', 'independent_check'):
+            move_rule = '【本轮教法】按指定范围、题量和题型出题，作答前不示范解法。'
+        elif not effective_allow_questions and teaching_move in ('active_recall', 'spaced_transfer', 'prerequisite_probe'):
+            move_rule = '【本轮教法】复用学习者已有输出，简明讲清当前一步，到自然停顿即止。'
         if move_rule is None:
             diagnostics.append(
                 TrimDiagnostic(
@@ -1041,7 +1072,7 @@ class PromptAssembler:
                     )
                 )
                 continue
-            if teaching_move in RESTRICTED_TOOL_MOVES:
+            if teaching_move in RESTRICTED_TOOL_MOVES or (not effective_allow_questions and tool_name == 'question_set'):
                 diagnostics.append(
                     TrimDiagnostic(
                         field=f"tool_policy:{tool_name}",
@@ -1095,6 +1126,8 @@ class PromptAssembler:
             fallback_text = build_safe_fallback_prompt(
                 teaching_move=teaching_move,
                 allow_questions=effective_allow_questions,
+                self_directed=self_directed,
+                requested_practice=requested_practice,
                 scope_label=resolved_scope,
                 user_intent_summary=resolved_intent,
                 checkpoint_summary=resolved_checkpoint,
@@ -1164,6 +1197,8 @@ class PromptAssembler:
             fallback_text = build_safe_fallback_prompt(
                 teaching_move=teaching_move,
                 allow_questions=effective_allow_questions,
+                self_directed=self_directed,
+                requested_practice=requested_practice,
                 scope_label=resolved_scope,
                 user_intent_summary=resolved_intent,
                 checkpoint_summary=resolved_checkpoint,

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import logging
@@ -28,7 +28,7 @@ from app.services.chat_progress import chat_request_hash, save_chat_progress
 from app.services.chat_tool_dispatch import build_coach_tool_dispatcher
 from app.services.question_action import (
     QuestionAction, generate_question_values, local_question_values, question_intent,
-    text_card_candidate, validate_question_values,
+    question_guidance, text_card_candidate, validate_question_values, with_recent_stems,
 )
 from app.services.tool_registry import coach_tools_for_skill
 from app.utils.mutation_lock import lock_user_mutation
@@ -48,6 +48,11 @@ class ChatAction:
         return {'present_question_set': 'question_set', 'present_mindmap': 'mindmap'}.get(self.name)
 
 
+def _mindmap_request(message: str) -> str:
+    # A separate no-quiz clause is neither a topic nor a refusal of a map.
+    return re.sub(r'[,，;；。]\s*(?:请)?(?:别|不要|不用|无需)再?(?:考我|出题|追问|提问)[。！!\s]*$', '', message)
+
+
 def requested_action(body, skill, question: QuestionAction | None) -> ChatAction | None:
     if body._resume_source_turn_id or body.image_data or not body.conversation_id:
         return None
@@ -62,9 +67,10 @@ def requested_action(body, skill, question: QuestionAction | None) -> ChatAction
         if is_roadmap_edit(body.message, skill):
             return ChatAction('prepare_roadmap_changes')
     if not skill:
+        map_request = _mindmap_request(body.message)
         if (re.fullmatch(r'\s*(?:请|麻烦)?你?(?:帮我|给我|为我)?(?:画|做|生成|绘制|整理)(?:一[张幅份个])?'
-                         r'[^，,；;。！？?\n]{0,60}思维导图[。！!\s]*', body.message)
-                and not re.search(r'不要|不想|不用|别|禁止|怎么|如何|示例|翻译|["“”‘’`]', body.message)):
+                         r'[^，,；;。！？?\n]{0,60}思维导图[。！!\s]*', map_request)
+                and not re.search(r'不要|不想|不用|别|禁止|怎么|如何|示例|翻译|["“”‘’`]', map_request)):
             return ChatAction('present_mindmap')
         from app.services.explicit_coach_action import explicit_coach_action
         if request := explicit_coach_action(body.message):
@@ -76,8 +82,69 @@ def offer_candidate(body, skill, move, reply, eligible):
     return bool(settings.CHAT_QUESTION_SETS_ENABLED and body.conversation_id and not skill
                 and not body._resume_source_turn_id and not body.image_data
                 and move['teaching_move'] not in ('independent_check', 'pause', 'answer_directly')
+                and move.get('allow_questions', 1) > 0
                 and eligible
                 and text_card_candidate(reply))
+
+
+_EXTRA_REQUEST = re.compile(
+    r'(?<=[。！？!?.\n])\s*(?:\*\*)?(?:现在|接下来|最后|那么)?[，,：:]?\s*'
+    r'(?:(?:你(?:觉得|认为|能否|能不能|会怎么|会选|选|猜)|what do you think\b|can you\b)[^\n。！？!?]{0,180}[？?]'
+    r'|(?:(?:请你?|试着|你来)(?:再|先)?(?:回答|判断|说说|算|解释|举例|选择|选出|预测|写出|试试)'
+    r'|想一想|猜一猜|自己试试|轮到你了|考考你|小测验|your turn\b|(?:please|try to) '
+    r'(?:explain|answer|choose|predict|solve|give)\b)[^\n。！？!?]{0,180}[。！？!?]?)'
+    r'[\s*]*\Z', re.I,
+)
+
+
+def without_extra_request(text: str) -> str:
+    """Only cut a distinct, trailing invitation to answer, never a bare question mark."""
+    match = _EXTRA_REQUEST.search(text, max(0, len(text) - 256))
+    if (match and text[:match.start()].strip() and not re.search(r'补充|澄清|题设|原文|缺少|provide|clarify', match[0], re.I)
+            and not re.search(r'(?:原题|题面|原文|例句|引文)[：:]?\s*$', text[:match.start()])):
+        return text[:match.start()].rstrip()
+    return text
+
+
+async def guard_lesson_stream(stream, *, no_followup, records):
+    """Hold only a short sentence tail, before both the durable pump and SSE."""
+    from app.utils.async_cleanup import close_stream
+
+    tail = ''
+    prefix = ''
+    seen = 0
+    try:
+        async for chunk in stream:
+            if not chunk:
+                continue
+            if not isinstance(chunk, str):
+                if tail and chunk.get('type') != 'heartbeat':
+                    yield tail
+                    prefix = tail = ''
+                yield chunk
+                continue
+            if not no_followup and len(records) > seen:
+                no_followup = any(r.get('tool_name') == 'present_question_set' and r.get('status') == 'ok'
+                                  for r in records[seen:])
+                seen = len(records)
+            if not no_followup:
+                yield chunk
+                continue
+            tail += chunk
+            # Stream the initial answer immediately. Keep only the possible
+            # added sentence, plus already-emitted context for classification.
+            boundary = max((m.end() for m in re.finditer(r'[。！？!?.\n](?=[\s*]*[^\s*])', tail)), default=0)
+            if not boundary and (not prefix or not re.search(r'[。！？!?.\n]\s*$', prefix)):
+                boundary = len(tail)
+            cut = max(boundary, len(tail) - 256)
+            if cut:
+                yield tail[:cut]
+                prefix = (prefix + tail[:cut])[-16:]
+                tail = tail[cut:]
+        if tail:
+            yield without_extra_request(prefix + tail)[len(prefix):]
+    finally:
+        await close_stream(stream)
 
 
 async def delivery_events(uid: int, conversation_id: int, turn_id: str) -> list[dict]:
@@ -162,10 +229,12 @@ async def _local_card(db, uid, body, question, material_ids, task_id):
     cid, tid = body.conversation_id, str(body.turn_id)
     async with db.begin():
         await lock_user_mutation(db, uid)
+        if not re.search(r'重做|再做一遍|再来一次原题|\b(?:repeat|redo|same question)\b', body.message, re.I):
+            question = await with_recent_stems(db, uid, cid, question)
         values = await local_question_values(db, user_id=uid, conversation_id=cid, action=question,
                                              message=body.message, material_ids=material_ids, task_id=task_id)
         if not values:
-            return None
+            return None, question
         source_id = await db.scalar(select(ChatMessage.id).where(
             ChatMessage.conversation_id == cid, ChatMessage.turn_id == tid, ChatMessage.role == 'assistant'))
         if not source_id:
@@ -182,7 +251,7 @@ async def _local_card(db, uid, body, question, material_ids, task_id):
                                              question_id=qid, revision=revision[:16]))
         result = await cards.create_submittable_question_set(db, uid, cid, title=values['title'], questions=prompts,
             source_refs=refs, source_message_id=source_id, block_id=cards.coach_question_block_id(uid, cid, tid))
-        return {'status': 'presented', 'block_id': result['block_id'], 'question_count': len(prompts)}
+        return {'status': 'presented', 'block_id': result['block_id'], 'question_count': len(prompts)}, question
 
 
 async def _generated_values(provider, action, skill, message, context, uid):
@@ -198,6 +267,7 @@ async def _generated_values(provider, action, skill, message, context, uid):
         instructions = f'只调用 {spec.name} 一次，按用户语言生成内容。不要输出答案、解析或已完成声明。'
         if q:
             instructions += f'请在一张卡里提供恰好 {q.count} 题，题型：{q.format or "自选"}。多题须逐步深入。'
+            instructions += question_guidance(q)
         else:
             instructions += '只提供标题、分支和节点内容，至少展开三层。不要添加资料编号或图片链接。'
         if context:
@@ -224,7 +294,7 @@ async def _generated_values(provider, action, skill, message, context, uid):
 async def _generation_context(db, uid, body, material_ids, chapter_id):
     """Read only after a local miss. Never substitute an image inventory or a book for a chapter."""
     if chapter_id:
-        from app.services.chapter_source import chapter_source_text
+        from app.services.chapter_source import chapter_source_text, focused_chapter_excerpt
         row = (await db.execute(select(Chapter, Material).join(Material).where(
             Chapter.id == chapter_id, Material.id.in_(material_ids), Material.user_id == uid))).one_or_none()
         if not row:
@@ -234,7 +304,8 @@ async def _generation_context(db, uid, body, material_ids, chapter_id):
                 or chapter.content_status in {'image', 'failed', 'error', 'scanned'}):
             return ''
         text = (await chapter_source_text(db, material, chapter)).strip()
-        return f'{chapter.title}\n{text}'[:6000] if text else ''
+        excerpt = focused_chapter_excerpt(text, body.message, max_chars=6000)
+        return f'{chapter.title}\n{excerpt}'[:6000] if excerpt else ''
     if re.search(r'本章|这一?章|当前章|\bthis chapter\b', body.message, re.I):
         return ''
     if material_ids:
@@ -279,12 +350,14 @@ async def _deliver_block(db, uid, body, action, skill, material_ids, task_id, ch
     q = action.question
     values = None
     if q:
-        result = await _local_card(db, uid, body, q, material_ids, task_id)
+        result, q = await _local_card(db, uid, body, q, material_ids, task_id)
         if result:
             return result
+        action = replace(action, question=q)
     else:
+        map_request = _mindmap_request(body.message)
         values = await prepare_mindmap_values(db, user_id=uid, material_ids=material_ids,
-                                              conversation_id=cid, message=body.message, chapter_id=chapter_id)
+                                              conversation_id=cid, message=map_request, chapter_id=chapter_id)
         await db.rollback()
     if not values:
         # A standalone subject does not need unrelated prior conversation text.
@@ -293,7 +366,7 @@ async def _deliver_block(db, uid, body, action, skill, material_ids, task_id, ch
         else:
             references_source = re.search(r'《|本章|这一?章|当前章|资料|刚才|\bthis (?:chapter|topic|material)\b',
                                           body.message, re.I)
-            has_topic = not references_source and bool(mindmap_topic(body.message))
+            has_topic = not references_source and bool(mindmap_topic(map_request))
         standalone = has_topic and not material_ids and not chapter_id
         context = '' if standalone else await _generation_context(db, uid, body, material_ids, chapter_id)
         if not context and not standalone:
@@ -412,7 +485,7 @@ def sse(data: dict) -> str:
 
 
 async def action_response(*, uid, body, action, skill, material_ids, task_id, chapter_id, materials,
-                          session_event=None, locale='zh-CN', teaching_move=None):
+                          session_event=None, locale='zh-CN', teaching_move=None, allow_questions=None):
     """Reserve the durable turn before generation, including provider-free local actions."""
     from contextlib import aclosing
     from app.database import async_session_maker
@@ -420,8 +493,11 @@ async def action_response(*, uid, body, action, skill, material_ids, task_id, ch
 
     cid, tid = body.conversation_id, str(body.turn_id)
     identity = dict(body=body, user_id=uid, request_hash=chat_request_hash(body))
+    if teaching_move in ('independent_check', 'pause'):
+        materials = []
     progress = await save_chat_progress(**identity, context_diagnostics={'requested_action': action.name,
-                                                                         'teaching_move': teaching_move},
+                                                                         'teaching_move': teaching_move,
+                                                                         'allow_questions': allow_questions},
                                         consulted={'materials': materials})
 
     async def frames():

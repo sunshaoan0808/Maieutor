@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Awaitable, Callable, Optional
 
 
@@ -16,6 +17,35 @@ class TurnToolCapabilities:
     system_prompt: str
 
 
+def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
+    """Intersect provider/skill permissions with the resolved lesson, never grant tools."""
+    enabled = dict(tools)
+    if policy is None:
+        return enabled
+    move = policy['teaching_move']
+    if move in ('independent_check', 'pause'):
+        return {}
+    if policy.get('self_directed'):
+        return {name: spec for name, spec in enabled.items() if name in (
+            'search_materials', 'list_material_images', 'inspect_material_image', 'read_conversation')}
+    if not policy['allow_questions'] or policy.get('block_questions'):
+        enabled.pop('present_question_set', None)
+    if move == 'answer_directly' or policy.get('review_reserved'):
+        enabled.pop('present_mindmap', None)
+    if move == 'answer_directly' or policy.get('demonstration'):
+        enabled.pop('record_practice_result', None)
+    return enabled
+
+
+def learner_turn_used(reply: str) -> bool:
+    """Check prose and complete option lists, excluding clearly quoted exercises."""
+    from app.services.classroom_lesson import reply_requests_answer
+    from app.services.question_action import text_card_candidate
+
+    prose = re.sub(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"', '引文', reply)
+    return reply_requests_answer(prose) or bool(text_card_candidate(prose))
+
+
 def resolve_turn_tool_capabilities(
     *,
     provider: Any,
@@ -25,6 +55,7 @@ def resolve_turn_tool_capabilities(
     resume_source_turn_id: Optional[str],
     resume_context_prompt: Optional[str],
     system_prompt: str,
+    lesson_policy: dict | None = None,
 ) -> TurnToolCapabilities:
     """Resolve effective search policy, enabled tools, and provider declarations.
 
@@ -43,7 +74,10 @@ def resolve_turn_tool_capabilities(
     # Default main-coach chat (selected_skill is None) and the built-in /roadmap
     # workflow can prepare a pending route draft; never activate a version.
     # User-defined Skills never gain extra write/draft tools.
-    enabled_tools = dict(coach_tools_for_skill(selected_skill))
+    enabled_tools = lesson_tools(coach_tools_for_skill(selected_skill), lesson_policy)
+    if lesson_policy and (lesson_policy['teaching_move'] in ('independent_check', 'pause')
+                          or lesson_policy.get('self_directed')):
+        search_allowed = False
     updated_prompt = system_prompt
 
     if resume_source_turn_id:
@@ -105,6 +139,9 @@ def build_coach_tool_dispatcher(
     primary_supports_images: bool = True,
     primary_provider_name: Optional[str] = None,
     primary_model: Optional[str] = None,
+    enabled_tools: dict[str, Any] | None = None,
+    question_limit: int | None = None,
+    collected_reply: list[str] | None = None,
 ) -> Callable[..., Awaitable[Any]]:
     """Create the owner-scoped tool dispatcher passed into ``run_turn``."""
     from app.services.coach_drafts import create_action_draft
@@ -112,12 +149,15 @@ def build_coach_tool_dispatcher(
     from app.services.tool_registry import COACH_DRAFT_TOOLS, COACH_ROADMAP_TOOLS
 
     turn_id_str = str(turn_id)
+    allowed = frozenset(enabled_tools) if enabled_tools is not None else None
     effective_search_settings = {
         **(search_settings or {}),
         "coach_web_search_enabled": search_allowed,
     }
 
     async def dispatch_coach_tool(name: str, args: dict, *, call_id: Optional[str] = None):
+        if allowed is not None and name not in allowed:
+            raise ValueError('unsupported_tool')
         if name == "record_practice_result":
             from app.services.coach_answer_feedback import execute_coach_practice_tool
 
@@ -132,7 +172,9 @@ def build_coach_tool_dispatcher(
             )
         if name == "present_question_set":
             from app.services.chat_question_sets import create_coach_question_set
-
+            if question_limit is not None and (question_limit <= 0 or len(args.get('questions', ())) > question_limit
+                    or (collected_reply and learner_turn_used(''.join(collected_reply)))):
+                return {'status': 'disabled', 'error': 'question_budget_exceeded'}
             return await create_coach_question_set(
                 user_id, conversation_id, turn_id_str, args
             )
