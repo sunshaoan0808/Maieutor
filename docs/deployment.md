@@ -38,6 +38,12 @@ example.com {
 
 ## 启动和更新
 
+### 从干净的发布副本构建
+
+先比对实际运行的前后端镜像版本，再从已提交的目标版本创建独立发布副本，构建时将 `MNEMOX_REVISION` 设为该提交的完整 SHA。沿用生产 Compose 项目名 `mnemox`，用 `--env-file` 引用服务器已有的环境文件；备份脚本使用 `COMPOSE_PROJECT_NAME` 和 `COMPOSE_ENV_FILES`。在副本中运行 `python3 scripts/verify_deployment.py --expected-revision <完整 SHA>` 核对部署。
+
+若发布进程的 `umask` 为 `077`，新检出的文件可能只有属主可读。Vite 复制 `frontend/public/` 时会保留权限，导致 Nginx 返回 403；恢复演练中的只读挂载也可能使 UID 10001 无法读取 `backend/app/config.py`。在权限受限的父目录下，以 `umask 022` 创建只含 Git 跟踪文件的发布副本。若已有副本，仅在副本中对 `frontend/public`、`backend/app`、`backend/alembic`、`backend/alembic.ini`、`backend/run_migrations.py` 补齐 `a+rX`，然后重建并复验。切换前以 `nginx` 用户检查镜像中静态文件可读，切换后核对公网 `/theme-init.js`、`/favicon.svg` 和实际构建资源。不要对服务器 `.env`、工作目录或数据卷递归放宽权限。
+
 公网环境使用专用 Compose 覆盖文件，它会：
 
 - 将前端加入 `web` 网络并固定别名为 `mnemox-frontend`；
