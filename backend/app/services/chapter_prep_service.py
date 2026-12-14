@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.material import Chapter, ChapterLearningState, ChapterPrepJob, Material
 from app.models.progress import MaterialProfile
 from app.services.chapter_source import is_legacy_summary, looks_like_summary, profile_chapters, source_slice
+from app.services.material_workspace_service import is_reference_heading, material_route
 from app.utils.dialect import conflict_insert
 from app.utils.utc import utc_now_db
 
@@ -37,25 +38,34 @@ def wake_chapter_prep_workers() -> None:
         event.set()
 
 
-def chapter_prefetch_order(material: Material, chapters: list[Chapter], current_id: int) -> list[Chapter]:
-    """Follow the saved route, falling back to physical order on an invalid route."""
-    by_id = {int(ch.id): ch for ch in chapters}
-    route, skip = [], set()
+def _entry_steps(material, chapters) -> list[dict]:
+    """Use validated routes. Only entry and PDF warmup also accept legacy TOC hints."""
     try:
-        value = json.loads(material.dynamic_roadmap_json or "{}")
-        steps = value.get("steps", []) if isinstance(value, dict) else []
-        for step in steps if isinstance(steps, list) else []:
-            if not isinstance(step, dict):
-                continue
-            cid = int(step.get("chapter_id") or 0)
-            if cid not in by_id:
-                continue
-            if step.get("skippable") is True:
-                skip.add(cid)
-            if cid not in route:
-                route.append(cid)
+        value = json.loads(material.dynamic_roadmap_json or 'null')
     except (ValueError, TypeError):
-        route = []
+        value = None
+    if isinstance(value, dict) and value.keys() == {'steps'} and isinstance(value['steps'], list):
+        titles = {ch.id: ch.title for ch in chapters}
+        seen = set()
+        for step in value['steps']:
+            cid = step.get('chapter_id') if isinstance(step, dict) else None
+            if (type(cid) is not int or cid not in titles or cid in seen
+                    or step.get('title', titles[cid]) != titles[cid]
+                    or not isinstance(step.get('skippable', False), bool)):
+                break
+            seen.add(cid)
+        else:
+            if seen:
+                return value['steps']
+    return material_route(material, chapters)['steps']
+
+
+def chapter_prefetch_order(material: Material, chapters: list[Chapter], current_id: int) -> list[Chapter]:
+    """Follow the same backbone as the workspace; children stay with their siblings."""
+    by_id = {int(ch.id): ch for ch in chapters}
+    steps = _entry_steps(material, chapters)
+    route = [step['chapter_id'] for step in steps]
+    skip = {step['chapter_id'] for step in steps if step.get('skippable')}
     if current_id in route:
         successors = [by_id[cid] for cid in route[route.index(current_id) + 1:]]
     else:
@@ -238,10 +248,6 @@ _PREFACE_TOC_RE = re.compile(
     r"(?:^|\b)(?:前言|序言|自序|再版序|译者序|导读|目录|总目录|内容简介|作者简介|致谢|鸣谢|献词|preface|foreword|table\s+of\s+contents|contents|acknowledg(?:e)?ments|about\s+the\s+author)(?:\b|$)",
     re.IGNORECASE,
 )
-_APPENDIX_RE = re.compile(
-    r"(?:^|\b)(?:附录|后记|参考文献|参考书目|索引|术语表|appendix|references|bibliography|index|glossary|afterword)(?:\b|$)",
-    re.IGNORECASE,
-)
 _TOC_LINE_RE = re.compile(r"^.{1,60}(?:\.{2,}|…+|\s{2,})\s*\d+\s*$")
 
 
@@ -296,7 +302,7 @@ def _classify_section_role(title: str, content: str) -> str:
         r"^(?:第[一二三四五六七八九十\d]+版|新版|原书|译者)?(?:前言|序言|自序|致谢|目录)", clean_title,
     ):
         return "preface"
-    if _APPENDIX_RE.search(clean_title) or clean_title.startswith(("附录", "参考文献")):
+    if is_reference_heading(clean_title):
         return "appendix"
     return "body"
 
@@ -414,29 +420,20 @@ def select_first_lesson_entry(
     chosen: Any = None
     selection_reason = ""
 
-    # 1. Explicit learner chapter choice always takes precedence.
-    if requested_chapter_id is not None:
-        req = by_id.get(int(requested_chapter_id))
-        if req is not None:
-            if _has_readable_text(req, strict_substantive=False):
-                chosen = req
-                selection_reason = "requested_chapter"
-            else:
-                ch_status = str(_chapter_field(req, "content_status", norm_status) or norm_status).casefold()
-                return _build_recovery_entry(
-                    parse_status=ch_status if ch_status in {"scanned", "failed"} else norm_status,
-                    selection_reason="requested_chapter_unreadable",
-                    material_id=resolved_material_id,
-                    chapter_id=int(requested_chapter_id),
-                    chapter_title=str(_chapter_field(req, "title", "") or "") or None,
-                )
-
-    # 2. Existing progress takes precedence over default first-lesson scan.
-    if chosen is None and existing_chapter_id is not None:
-        existing = by_id.get(int(existing_chapter_id))
-        if existing is not None and _has_readable_text(existing, strict_substantive=False):
-            chosen = existing
-            selection_reason = "existing_progress"
+    # A missing source must not silently move a selected chapter or a personal stop.
+    for cid, reason in ((requested_chapter_id, 'requested_chapter'), (existing_chapter_id, 'existing_progress')):
+        if cid is None or int(cid) not in by_id:
+            continue
+        chosen = by_id[int(cid)]
+        if not _has_readable_text(chosen, strict_substantive=False):
+            ch_status = str(_chapter_field(chosen, 'content_status') or norm_status).casefold()
+            return _build_recovery_entry(
+                parse_status=ch_status if ch_status in {'scanned', 'failed', 'error'} else 'unreadable',
+                selection_reason=f'{reason}_unreadable', material_id=resolved_material_id,
+                chapter_id=int(cid), chapter_title=_chapter_field(chosen, 'title'),
+            )
+        selection_reason = reason
+        break
 
     # 3. Scan for first substantive body chapter (skipping empty, copyright, preface/TOC, appendix).
     if chosen is None:
@@ -567,7 +564,7 @@ async def resolve_first_lesson_entry(
         raise ValueError("资料不存在")
 
     chapters = (await db.execute(select(
-        Chapter.id, Chapter.material_id, Chapter.order_index, Chapter.title, Chapter.content_status,
+        Chapter.id, Chapter.material_id, Chapter.parent_id, Chapter.order_index, Chapter.title, Chapter.content_status,
         Chapter.source_start, Chapter.source_end, Chapter.page_start, Chapter.page_end,
         func.substr(Chapter.content, 1, 1600).label("content"),
     ).where(
@@ -576,24 +573,29 @@ async def resolve_first_lesson_entry(
 
     # Check legacy notes against their old serializer and OCR against the cache.
     suspected = {ch.id for ch in chapters if looks_like_summary(ch.content)}
+    slices = [ch for ch in chapters if not (ch.content or '').strip()
+              and ch.source_start is not None and ch.source_end is not None]
     is_pdf = (material.file_type or "").lower().lstrip(".") == "pdf"
-    ocr = {ch.id for ch in chapters if is_pdf and (ch.content or "").startswith("[P.")}
     clean = {}
-    if suspected:
+    if suspected or slices:
         parent = await db.get(Material, material_id)
+        clean.update({ch.id: source_slice(parent, ch) for ch in slices})
+    if suspected:
         rows = (await db.scalars(select(Chapter).where(
             Chapter.material_id == material_id, Chapter.id.in_(suspected),
         ))).all()
         raw = await db.scalar(select(MaterialProfile.structure_json).where(MaterialProfile.material_id == material_id))
         summaries = profile_chapters(raw, parent)
-        clean = {ch.id: source_slice(parent, ch)[:1600] for ch in rows
-                 if is_legacy_summary(ch, parent, summaries.get(ch.title, {}))}
+        clean.update({ch.id: source_slice(parent, ch) for ch in rows
+                      if is_legacy_summary(ch, parent, summaries.get(ch.title, {}))})
     ocr_statuses = {}
+    ocr = {ch.id for ch in chapters if is_pdf and (clean.get(ch.id, ch.content) or "").startswith("[P.")}
     if ocr:
         from app.services.pdf_ocr_service import filtered_ocr_bodies, ocr_projection_status
         bodies = dict((await db.execute(select(Chapter.id, Chapter.content).where(
             Chapter.material_id == material_id, Chapter.id.in_(ocr),
         ))).all())
+        bodies.update({cid: clean[cid] for cid in ocr if cid in clean})
         clean_ocr = await filtered_ocr_bodies(db, material, bodies)
         clean.update(clean_ocr)
         page_ranges = {ch.id: (ch.page_start, ch.page_end) for ch in chapters if ch.id in ocr}
@@ -660,24 +662,24 @@ async def resolve_first_lesson_entry(
         if entry:
             return entry
 
-    # A saved roadmap may reorder readable body chapters, never front matter.
+    # Resolve the required step before testing readability, never substituting a
+    # later chapter just because it already has a cached body.
     roadmap_reason = None
     if not existing_chapter_id and not requested_chapter_id and material.dynamic_roadmap_json:
-        try:
-            data = json.loads(material.dynamic_roadmap_json)
-        except (TypeError, ValueError):
-            data = None
-        steps = data.get("steps") if isinstance(data, dict) else None
         by_id = {ch.id: ch for ch in chapters}
-        for step in steps if isinstance(steps, list) else ():
-            if isinstance(step, dict) and step.get('skippable') is True:
+        steps = _entry_steps(material, chapters)
+        for step in steps:
+            if step.get('skippable'):
                 continue
-            cid = step.get("chapter_id") if isinstance(step, dict) else None
-            ch = by_id.get(cid) if type(cid) is int else None
-            if ch and _has_readable_text(ch, strict_substantive=False) and _classify_section_role(ch.title, ch.content) == "body":
+            ch = by_id[step['chapter_id']]
+            if _classify_section_role(ch.title, ch.content) == "body":
                 requested_chapter_id = ch.id
                 roadmap_reason = str(step.get("reason") or "按推荐顺序从这一节开始。")
                 break
+        else:
+            # A route of optional references is not an instruction to start one.
+            optional = {step['chapter_id'] for step in steps if step.get('skippable')}
+            chapters = [ch for ch in chapters if ch.id not in optional and ch.parent_id not in optional]
     entry = select_first_lesson_entry(
         chapters,
         existing_chapter_id=int(existing_chapter_id) if existing_chapter_id is not None else None,
@@ -687,6 +689,8 @@ async def resolve_first_lesson_entry(
         material_title=material.title,
         goal_title=goal_title,
     )
-    if roadmap_reason:
+    if roadmap_reason and entry['action']:
         entry.update(selection_reason="saved_roadmap", roadmap_reason=roadmap_reason)
+    elif roadmap_reason:
+        entry['selection_reason'] = 'saved_roadmap_unreadable'
     return entry

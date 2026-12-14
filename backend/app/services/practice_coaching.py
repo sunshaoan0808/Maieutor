@@ -7,17 +7,19 @@ import json
 import re
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.models.concept import ConceptLink
 from app.models.chat_ui_block import ChatUIBlock
-from app.models.goal import Task
+from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.learning_event import LearningEvent
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.services.background_runner import chat_turn_enrichment_runner
+from app.services.chapter_source import chapter_source_text, looks_like_summary
+from app.services.material_workspace_service import next_route_chapter
 from app.services.outcome_question_service import FIRST_PARTY_OUTCOME
 from app.services.textbook_exercises import reading_source
 from app.utils.utc import utc_now_db
@@ -151,6 +153,37 @@ def practice_move(outcomes):
     return 'contrast'
 
 
+async def _chapter_bridge(db, uid, chapter_id):
+    material = (await db.execute(select(Material.id, Material.title, Material.dynamic_roadmap_json)
+        .join(Chapter, Chapter.material_id == Material.id).where(
+            Chapter.id == chapter_id, Material.user_id == uid))).first()
+    if not material:
+        return {}
+    outline = (await db.execute(select(Chapter.id, Chapter.title, Chapter.parent_id).where(
+        Chapter.material_id == material.id).order_by(Chapter.order_index, Chapter.id))).all()
+    target = next_route_chapter(material, outline, chapter_id)
+    if target is None:
+        return {}
+    # Pick the required chapter before checking its source: a scan or a missing
+    # prerequisite is a gap to explain, not permission to jump to the next page.
+    chapter = await db.scalar(select(Chapter).where(
+        Chapter.material_id == material.id, Chapter.id == target.id))
+    if not chapter:
+        return {}
+    title = _compact(chapter.title)
+    text = chapter.content or ''
+    if (not text.strip() and chapter.source_start is not None) or looks_like_summary(text) or text.startswith('[P.'):
+        source = await db.scalar(select(Material).where(Material.id == material.id, Material.user_id == uid))
+        if not source:
+            return {}
+        text = await chapter_source_text(db, source, chapter)
+    if chapter.content_status in ('scanned', 'failed', 'error') or len(text.strip()) < 6:
+        return {'guidance': f'路线下一章「{title}」还没有可读正文。请先在资料中补充原文或重新识别。'}
+    return {'move': 'bridge', 'question_id': None,
+            'route': f'/?material_id={material.id}&chapter_id={chapter.id}',
+            'guidance': f'改变刚才的条件，接着看「{title}」解决了什么新问题。'}
+
+
 async def next_practice(db, uid, task, latest, questions):
     """Rank unseen questions within the active chapter; never offer a reserved retest."""
     prior = list(await db.scalars(select(OutputEvaluation).where(
@@ -197,24 +230,25 @@ async def next_practice(db, uid, task, latest, questions):
     followup = {'move': move, 'guidance': LEARNER_GUIDANCE[move],
                 'question_id': candidates[0].question.id if candidates else None}
     if latest.passed and (not candidates or move == 'bridge'):
-        upcoming = (await db.execute(select(Task.id, Task.title).where(Task.goal_id == task.goal_id,
-            Task.id > task.id, Task.status == 'pending', Task.planner_origin.is_distinct_from('remediation'),
-            Task.date_locked.is_not(True))
+        # A task can be rescheduled after creation. Dates order planned work;
+        # keep the existing ID tie-breaker for the same day and undated tasks.
+        day = getattr(task, 'planned_date', None)
+        after = Task.id > task.id
+        if day:
+            after = or_(Task.planned_date > day,
+                        and_(after, or_(Task.planned_date == day, Task.planned_date.is_(None))))
+        upcoming = (await db.execute(select(Task.id, Task.title).join(Goal, Goal.id == Task.goal_id)
+            .outerjoin(Chapter, Chapter.id == Task.chapter_id).outerjoin(Material, Material.id == Chapter.material_id)
+            .where(Goal.user_id == uid, Goal.status == 'active', Task.goal_id == task.goal_id,
+                   after, Task.status == 'pending', Task.planner_origin.is_distinct_from('remediation'),
+                   Task.date_locked.is_not(True), or_(Task.chapter_id.is_(None), and_(
+                       Material.user_id == uid, or_(Goal.material_id.is_(None), Goal.material_id == Material.id))))
             .order_by(Task.planned_date.asc().nullslast(), Task.id).limit(1))).first()
         if upcoming:
             followup.update(move='bridge', question_id=None, route=f'/practice/{upcoming.id}',
                             guidance=f'把刚才的条件用到「{_compact(upcoming.title)}」里，看看需要增加什么新知识。')
         elif task.chapter_id:
-            current = await db.get(Chapter, task.chapter_id)
-            if current:
-                chapter = (await db.execute(select(Chapter.id, Chapter.title).join(Material).where(
-                    Material.id == current.material_id, Material.user_id == uid,
-                    Chapter.order_index > (current.order_index or 0), Chapter.content_status == 'ready')
-                    .order_by(Chapter.order_index, Chapter.id).limit(1))).first()
-                if chapter:
-                    followup.update(move='bridge', question_id=None,
-                                    route=f'/?material_id={current.material_id}&chapter_id={chapter.id}',
-                                    guidance=f'改变刚才的条件，接着看「{_compact(chapter.title)}」解决了什么新问题。')
+            followup.update(await _chapter_bridge(db, uid, task.chapter_id))
     return followup
 
 

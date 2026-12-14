@@ -43,13 +43,20 @@ from app.utils.utc import to_utc_iso, utc_now_db
 logger = logging.getLogger(__name__)
 
 _SKIPPABLE_INTRO_RE = re.compile(
-    r"(?:前言|序言|自序|导言|导论|绪论|引言|目录|preface|foreword|introduction|overview)",
+    r"(?:前言(?:与导论)?|序言|自序|导言|导论|绪论|引言|目录|preface|foreword|introduction|overview)",
     re.I,
 )
 _SKIPPABLE_TAIL_RE = re.compile(
-    r"(?:附录|参考文献|索引|习题解答|致谢|后记|appendix|references|bibliography|index|acknowledg)",
+    r"(?:附录.*|appendix\b.*|参考文献|参考书目|习题解答|致谢|后记|术语表|glossary|afterword"
+    r"|references|bibliography|acknowledg(?:e)?ments?"
+    r"|(?:书末|主题|人名|术语|关键词)?索引|(?:(?:subject|author|name)\s+)?index)",
     re.I,
 )
+
+
+def is_reference_heading(title: str) -> bool:
+    """Only demote recognizable back matter, never a topic such as 'Index Structures'."""
+    return bool(_SKIPPABLE_TAIL_RE.fullmatch(title.strip()))
 
 
 class _Step(BaseModel):
@@ -133,9 +140,9 @@ def _build_deterministic_dynamic_roadmap(
     tail_items: list[Chapter] = []
     for idx, ch in enumerate(top_chapters):
         title = (ch.title or "").strip()
-        if idx == 0 and len(top_chapters) >= 3 and _SKIPPABLE_INTRO_RE.search(title):
+        if idx == 0 and len(top_chapters) >= 3 and _SKIPPABLE_INTRO_RE.fullmatch(title):
             intro_items.append(ch)
-        elif _SKIPPABLE_TAIL_RE.search(title):
+        elif is_reference_heading(title):
             tail_items.append(ch)
         else:
             core_items.append(ch)
@@ -210,8 +217,36 @@ def _build_deterministic_dynamic_roadmap(
 
 def material_route(material: Material, chapters: list[Chapter]) -> dict:
     """One validated sequence for the workspace, scheduling and lesson preparation."""
-    return (_saved_route(material.dynamic_roadmap_json, chapters)
-            or _build_deterministic_dynamic_roadmap(material.title, chapters))
+    saved = _saved_route(material.dynamic_roadmap_json, chapters)
+    # Old rules cached substring matches as optional. Correct those on read without
+    # rewriting a saved AI choice or triggering a new generation.
+    if not saved:
+        return _build_deterministic_dynamic_roadmap(material.title, chapters)
+    if saved["generated_by"] == "rules" and any(
+        step["skippable"] and step["stage"] in ("查阅与拓展", "背景速览")
+        and not is_reference_heading(step["title"]) and not _SKIPPABLE_INTRO_RE.fullmatch(step["title"])
+        for step in saved["steps"]
+    ):
+        return _build_deterministic_dynamic_roadmap(material.title, chapters, user_intent=saved["user_intent"])
+    return saved
+
+
+def next_route_chapter(material: Material, chapters: list[Chapter], current_id: int, *, route=None) -> Chapter | None:
+    """Next required step in a book-ordered outline (or siblings), even if its text is missing."""
+    by_id = {ch.id: ch for ch in chapters}
+    current = by_id.get(current_id)
+    if current is None:
+        return None
+    if current.parent_id is None:
+        steps = (route or material_route(material, chapters))["steps"]
+        order = [step["chapter_id"] for step in steps
+                 if not step["skippable"] or step["chapter_id"] == current_id]
+    else:
+        order = [ch.id for ch in chapters if ch.parent_id == current.parent_id]
+    if current_id not in order:
+        return None
+    index = order.index(current_id) + 1
+    return by_id[order[index]] if index < len(order) else None
 
 
 def _build_compact_book_digest(material: Material, chapters: list[Chapter], *, max_chars: int = 5800) -> str:
