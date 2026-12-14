@@ -39,6 +39,8 @@ import {
   type MaterialBookmark,
 } from '../../services/readerStateApi'
 import { blockOffsets, findQuoteRange, nearestBlock, withinChapter } from './chapterMarks'
+import { CompleteWaiting } from './CompleteWaiting'
+import { LessonWrapup } from './LessonWrapup'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
@@ -776,6 +778,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
               {tr('回到今天')}
             </Link>
           </div>
+          <LessonWrapup chapterId={chapter.id} />
         </section>
       </div>
     )
@@ -1144,6 +1147,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                 >
                   {complete.isPending ? tr('正在完成…') : tr('完成本课')}
                 </Button>
+                {complete.isPending && <CompleteWaiting />}
                 <Button
                   size="sm"
                   loading={generate.isPending}

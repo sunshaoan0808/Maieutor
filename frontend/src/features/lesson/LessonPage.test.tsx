@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   getChapterQuiz: vi.fn(),
   createNote: vi.fn(),
   generateChapterCards: vi.fn(),
+  getChapterWrapup: vi.fn(),
+  generateChapterWrapup: vi.fn(),
 }))
 
 vi.mock('../../services/lessonApi', () => ({
@@ -24,6 +26,11 @@ vi.mock('../../services/lessonApi', () => ({
   generateLesson: mocks.generateLesson,
   completeLesson: mocks.completeLesson,
   generateChapterCards: mocks.generateChapterCards,
+}))
+
+vi.mock('../../services/wrapupApi', () => ({
+  getChapterWrapup: mocks.getChapterWrapup,
+  generateChapterWrapup: mocks.generateChapterWrapup,
 }))
 
 vi.mock('../../services/chapterQuizApi', () => ({
@@ -110,6 +117,7 @@ beforeEach(() => {
   qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   vi.clearAllMocks()
   mocks.getLesson.mockResolvedValue(detail)
+  mocks.getChapterWrapup.mockResolvedValue(null)
 })
 
 afterEach(async () => {
