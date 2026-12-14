@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -381,12 +381,14 @@ async def create_lesson_cards(
 
 def _wrapup_out(row) -> LessonWrapupOut:
     return LessonWrapupOut(
+        id=int(row.id),
         chapter_id=int(row.chapter_id),
         diary_md=row.diary_md or "",
         group_lines=[line for line in (row.group_lines or []) if isinstance(line, dict)],
         next_hook=row.next_hook or "",
         degraded=bool(row.degraded),
         created_at=row.created_at,
+        updated_at=row.updated_at,
     )
 
 
@@ -408,13 +410,19 @@ async def get_chapter_wrapup(
 @router.post("/chapters/{chapter_id}/wrapup", response_model=LessonWrapupOut, status_code=201)
 async def create_chapter_wrapup(
     chapter_id: int,
+    response: Response,
     force: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """生成结课三件套。已有则直接返回，force=true 原地重生成（id 不变）。"""
+    """生成结课三件套。已有则直接返回，force=true 原地重生成（id 不变）。
+
+    新建返回 201，已有/重生成返回 200 —— 状态码本身就是"这次有没有建"的信号。
+    """
     user_id = int(current_user.id)
-    row = await lesson_wrapup_service.generate_wrapup(
+    row, created = await lesson_wrapup_service.generate_wrapup(
         db, user_id, chapter_id, force=bool(force)
     )
+    if not created:
+        response.status_code = 200
     return _wrapup_out(row)

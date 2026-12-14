@@ -11,6 +11,7 @@ export interface WrapupGroupLine {
  * 一份数据一次生成，同一章同一用户只有一份（重生成原地覆盖）。
  */
 export interface LessonWrapup {
+  id: number
   chapter_id: number
   diary_md: string
   group_lines: WrapupGroupLine[]
@@ -18,6 +19,7 @@ export interface LessonWrapup {
   /** 续接点没在原始材料里找到出处时为 true（内容仍可用，只是标注）。 */
   degraded: boolean
   created_at: string | null
+  updated_at: string | null
 }
 
 /** 没生成过时后端返回 404，这里翻译成 null，由界面决定要不要提示生成。 */

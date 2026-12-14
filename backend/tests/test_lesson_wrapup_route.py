@@ -124,6 +124,7 @@ class LessonWrapupRouteTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(response.status_code, 201, response.text)
         body = response.json()
+        self.assertGreater(body["id"], 0)
         self.assertEqual(body["chapter_id"], self.chapter)
         self.assertEqual(len(body["group_lines"]), 5)
         self.assertEqual(body["next_hook"], "下回从 g(x) 的定义域接着问")
@@ -146,7 +147,9 @@ class LessonWrapupRouteTests(unittest.IsolatedAsyncioTestCase):
                 f"/api/lessons/chapters/{self.chapter}/wrapup", headers={"x-user": str(self.uid)}
             )
         self.assertEqual(first.status_code, 201)
-        self.assertEqual(second.status_code, 201)
+        # 已存在 -> 200，并且回的是同一行
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.json()["id"], second.json()["id"])
         self.assertEqual(await self._count(), 1)
         self.assertEqual(calls["n"], 1, "已有记录时不应再次调用模型")
 
@@ -169,7 +172,9 @@ class LessonWrapupRouteTests(unittest.IsolatedAsyncioTestCase):
                 headers={"x-user": str(self.uid)},
             )
         self.assertEqual(first.status_code, 201)
-        self.assertEqual(regenerated.status_code, 201)
+        self.assertEqual(regenerated.status_code, 200, "原地重生成不该报 201")
+        self.assertEqual(first.json()["id"], regenerated.json()["id"], "重生成必须原地更新")
+        self.assertEqual(first.json()["created_at"], regenerated.json()["created_at"])
         self.assertNotEqual(first.json()["diary_md"], regenerated.json()["diary_md"])
         self.assertEqual(seen["n"], 2)
         self.assertEqual(await self._count(), 1)

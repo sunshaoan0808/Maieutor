@@ -190,11 +190,12 @@ def _model_name(provider) -> str:
 
 async def generate_wrapup(
     db: AsyncSession, user_id: int, chapter_id: int, *, force: bool = False
-) -> LessonWrapup:
+) -> tuple[LessonWrapup, bool]:
+    """返回 (结课行, 是否本次新建)。"""
     chapter, material = await owned_chapter(db, user_id, chapter_id)
     existing = await get_wrapup(db, user_id, chapter_id)
     if existing is not None and not force:
-        return existing
+        return existing, False
 
     evidence = await _evidence(db, user_id, chapter, material)
     provider = await AIProviderFactory.create_provider(db=db, scenario="review", user_id=user_id)
@@ -233,6 +234,6 @@ async def generate_wrapup(
         row = await get_wrapup(db, user_id, chapter_id)
         if row is None:
             raise HTTPException(502, "结课产物生成失败，请重试")
-        return row
+        return row, False
     await db.refresh(row)
-    return row
+    return row, created
