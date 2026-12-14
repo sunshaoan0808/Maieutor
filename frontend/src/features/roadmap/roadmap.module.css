@@ -495,3 +495,12 @@
   .executionHeader{align-items:center;}
   .executionCard{padding:.85rem;}
 }
+
+/* 级联修正：上面 @media(max-width:920px){.columns{grid-template-columns:1fr}} 会被本文件后段
+   （约 309 行）的双列规则覆盖 —— 同为单类选择器，后出现者胜出。移动端右列 minmax(300px,…)
+   吃掉几乎全部宽度，左列只剩 ~23px，路线版图里的岛屿标题被压成一字一行。
+   这里必须在文件末尾重新声明单列，别再把它挪到中间。 */
+@media (max-width:920px){
+  .columns{grid-template-columns:minmax(0,1fr);}
+}
+

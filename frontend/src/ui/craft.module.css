@@ -214,6 +214,7 @@
   --strip-bg: var(--mx-surface);
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
   width: 100%;
@@ -287,7 +288,8 @@
 }
 .stripBody {
   display: flex;
-  flex: 1;
+  /* basis 非 0：窄容器里宁可整体换行，也不要被压缩成一字一行的竖条 */
+  flex: 1 1 12rem;
   flex-direction: column;
   gap: 0.1875rem;
   min-width: 0;
@@ -341,6 +343,7 @@
   flex: none;
   align-items: center;
   gap: 0.375rem;
+  margin-left: auto;
 }
 .stripArrow {
   flex: none;

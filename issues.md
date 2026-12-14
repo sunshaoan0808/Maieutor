@@ -723,3 +723,21 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 加源契约测试 `settings.styles.test.ts`：`.rowText` 必须是非 0 长度的 flex-basis。
 
 **验证**：390px 修复前 rowText `42×300`（竖排）→ 修复后 `316×58`（正常两行）；360px `286×58`、300px（vp 321）`247×58`；9 个设置分组 × 300/360/390/1280 全量扫描无坍缩行、无横向溢出；768/1024/1280 仍是单行布局；`tsc=0`；`vitest src/features/settings src/features/companion` 15 files / 106 passed。
+
+## 2026-12-14 同类盘点：两处“文字被挤成竖排条”
+
+用 CDP 在 320/390 宽度遍历 18 条路由实测（脚本 `srlab/audit_layout_runtime.py`），除已修的设置页 `.rowText` 外还命中两处：
+
+**① /today「今日学习交接」ActionStrip（≤360px 命中，320 实测 13px 宽 × 261px 高）**
+
+- 根因：`.strip`（`ui/craft.module.css`）是不换行的 `display:flex`，`.stripBody{flex:1}` basis 0，右侧 `.stripAction` 固定 195px。320 视口 strip 只有 284px → 22(icon)+13(body)+195(action)。
+- 修法：`.strip` 加 `flex-wrap:wrap`，`.stripBody` 改 `flex:1 1 12rem`，`.stripAction` 加 `margin-left:auto`。
+- 验证（dev 5200）：320 body 220×39 / detail 单行 17px、action 换到下一行、strip 高 115；1280 仍单行 887×59。
+
+**② /roadmap 路线版图（≤920px 命中，390 实测世界宽 23px、岛屿标题 46×252）**
+
+- 根因：`roadmap.module.css` 的 `@media(max-width:920px){.columns{grid-template-columns:1fr}}`（142 行）被同文件 309 行的 `.columns{… minmax(0,1.45fr) minmax(300px,0.85fr)}` 覆盖——同为单类选择器，后出现者胜出。右列 `minmax(300px,…)` 吃掉几乎全部宽度，左列只剩 ~23px。
+- 修法：文件末尾重新声明 `@media(max-width:920px){.columns{grid-template-columns:minmax(0,1fr)}}`。
+- 验证：320/360/390 单列（shell 284/324/354 与 detailColumn 上下堆叠）、world 269/309/339、岛屿标题 200×23；1280 仍双列 549+322。
+
+契约测试：`src/ui/craft.styles.test.ts`、`src/features/roadmap/roadmap.styles.test.ts`（2 passed）。
