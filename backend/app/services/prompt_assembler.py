@@ -992,7 +992,7 @@ class PromptAssembler:
         elif teaching_move not in RESTRICTED_TOOL_MOVES:
             constraint_parts.append(
                 '追问可省，正文和题卡共用额度' if effective_allow_questions else
-                '讲到当前一步就停，不主动出题、反问或要求作答；缺必要条件先查已有依据，再按条件说明或只澄清该条件'
+                '本轮直接讲清所问内容，不只确认要求或预告打算怎么讲。讲到当前一步就停，不主动出题、反问或要求作答；缺必要条件先查已有依据，再按条件说明或只澄清该条件'
             )
         if hint_limit is not None:
             constraint_parts.append(f"提示上限：{hint_limit}")

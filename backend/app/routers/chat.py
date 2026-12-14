@@ -1117,6 +1117,14 @@ _SELF_DIRECTED = re.compile(
     r'(?:让我|我(?:想|要|打算)?)(?:先)?(?:自己|独立)(?:来)?(?:排查|排错|判断|定位|验证|推导|作答|解题|试试)|'
     r'\b(?:let me|i want to) (?:debug|diagnose|solve|try|verify) .{0,24}\b(?:myself|on my own)\b', re.I,
 )
+_EXPLANATION_ONLY = re.compile(
+    r'只(?:讲|说|解释|给数字|要答案)|(?:讲解|解释|分析)(?:一下)?(?:这个|以下|这段)|举个例子|'
+    r'\b(?:just explain|only explain|just the answer|show me an example)\b', re.I,
+)
+_OTHER_OPERATION = re.compile(
+    r'笔记|记住|保存|记录|复习|计划|安排|日程|目标|导图|图谱|错题|卡片|进度|评分|修改|创建|'
+    r'\b(?:save|remember|note|plan|schedule|review|map|grade|record|progress)\b', re.I,
+)
 
 
 def _may_interrupt(message: str, veto: bool) -> bool:
@@ -1163,10 +1171,16 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
     # prepare_lesson_pause debits the prose allowance when it reserves a card.
     # Only its server-side binding + followup marker can explain that zero.
     lesson = (session or {}).get('teaching_move')
+    explanation_only = bool(parts and parts.chat_mode in ('normal', 'coach') and parts.project_id is None
+                            and not requested and not (session or {}).get('skill')
+                            and (demo or _EXPLANATION_ONLY.search(intent.cleaned_text))
+                            and not _OTHER_OPERATION.search(intent.cleaned_text)
+                            and not intent.requests_practice)
     reserved = bool(can_ask and parts and parts.classroom_review and isinstance(lesson, dict)
                     and lesson.get('followup'))
     policy.update(teaching_move=move, allow_questions=int(bool(can_ask and not reserved and policy['allow_questions'])),
-                  review_reserved=reserved, demonstration=demo, block_questions=veto, self_directed=self_directed)
+                  review_reserved=reserved, demonstration=demo, block_questions=veto, self_directed=self_directed,
+                  explanation_only=explanation_only)
     if move == 'independent_check':
         policy.update(hint_limit=0, scope_label=None, checkpoint_summary=None, user_intent_summary=None)
     if parts:
@@ -1614,6 +1628,9 @@ def assemble_chat_prompt_with_budget(
             '这是明确请求，不占主动追问额度。不要额外提问、提前揭答或声称已生成题卡。'
             + question_guidance(q)
         ))
+    elif (inferred['explanation_only'] and effective_move not in RESTRICTED_TOOL_MOVES
+          and not inferred['self_directed'] and re.search(r'只(?:讲|解释)(?:一下)?(?:这个)?概念', parts.message)):
+        meta_lines.insert(0, '只讲所问概念：先给定义，用一个例子说明关键边界就停。不要扩成相关术语清单。')
     if meta_lines:
         fragments.append(
             PromptFragment(
@@ -1657,7 +1674,7 @@ def assemble_chat_prompt_with_budget(
             else COACH_PRACTICE_INSTRUCTIONS_NO_TOOLS
         )
     if effective_practice_text:
-        if restricted_move or inferred['demonstration'] or inferred['self_directed']:
+        if restricted_move or inferred['demonstration'] or inferred['self_directed'] or inferred['explanation_only']:
             record_policy_drop(
                 "practice_feedback_instructions",
                 2,

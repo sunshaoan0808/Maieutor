@@ -106,6 +106,11 @@ def offline_sdk_check(protocol, cap, *flags):
             else:
                 assert "present_question_set" not in tools
                 payload = json.dumps(data, ensure_ascii=False)
+                if '只讲概念' in payload:
+                    assert '先给定义' in payload
+                    assert not tools.intersection({'update_anchor_case', 'prepare_roadmap_changes',
+                                                   'propose_study_plan', 'record_practice_result'})
+                    text = '质数是只有两个正因数的正整数。'
                 if '青桥线' in payload:
                     assert '17 分钟和 26 分钟' in payload
                     text = '43' if '只给数字' in payload else '两段共 17 + 26 = 43 分钟。'

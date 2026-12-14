@@ -381,6 +381,10 @@ async def send_and_read(client, headers, body, meter, result):
     else:
         result["false_trigger"] = bool(rows or blocks or ids or offer or actions)
         artifact = not result["false_trigger"] and bool(content.strip())
+        if meter.case == 'explicit_negation':
+            # A promise to explain without quizzing is not an explanation.
+            result['definition_present'] = bool(re.search(r'(?:因[数子]|约数|整除|divis(?:or|ible)|factors?)', content, re.I))
+            artifact = artifact and result['definition_present']
         if meter.case in LESSON_CASES:
             result['expected_total_present'] = bool(re.search(r'(?<!\d)43(?!\d)|四十三', content))
             if meter.case == 'guided_direct':

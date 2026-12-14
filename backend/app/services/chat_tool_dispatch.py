@@ -27,7 +27,14 @@ def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
         return {}
     if policy.get('self_directed'):
         return {name: spec for name, spec in enabled.items() if name in (
-            'search_materials', 'list_material_images', 'inspect_material_image', 'read_conversation')}
+            'search_materials', 'read_material', 'list_material_images', 'inspect_material_image', 'read_conversation')}
+    if policy.get('explanation_only'):
+        # No grades, plan drafts or preference writes for a one-off explanation.
+        # Preserve primary sources, including an explicitly selected web source.
+        enabled = {name: spec for name, spec in enabled.items() if name in (
+            'search_materials', 'read_material', 'list_material_images', 'inspect_material_image',
+            'search_notes', 'search_conversations', 'read_conversation', 'get_tool_result',
+            'web_search', 'fetch_url', 'get_anchor_case')}
     if not policy['allow_questions'] or policy.get('block_questions'):
         enabled.pop('present_question_set', None)
     if move == 'answer_directly' or policy.get('review_reserved'):

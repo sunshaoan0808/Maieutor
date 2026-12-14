@@ -207,6 +207,24 @@ async def test_requested_mindmap_survives_no_quiz(replay):
     assert not reply.get('question_card_available')
 
 
+@pytest.mark.parametrize('text,compact', [
+    ('不要给我出关于质数的单选题，只讲概念。', True),
+    ('我只有两分钟，用本章举个例子，别考我。', True),
+    ('只讲一个例子，帮我保存成笔记。', False),
+    ('举个例子，然后帮我安排复习计划。', False),
+    ('请根据我的学习进度生成新路线。', False),
+])
+async def test_limit_unrelated_operations_only_for_simple_explanations(text, compact):
+    from app.services.chat_tool_dispatch import lesson_tools
+    from app.services.tool_registry import coach_tools_for_skill
+
+    policy = chat._lesson_turn_policy(text, chat._ChatPromptParts(message=text))
+    allowed = lesson_tools(coach_tools_for_skill(None), policy)
+    assert {'read_material', 'inspect_material_image', 'search_notes'} <= set(allowed)
+    assert ('create_note' not in allowed) == compact
+    assert ('propose_study_plan' not in allowed) == compact
+
+
 async def test_sync_explicit_count_overrides_diagnostic_opening(replay, monkeypatch):
     await chapter(replay, 'diagnostic')
     provider = replay.model.provider()
