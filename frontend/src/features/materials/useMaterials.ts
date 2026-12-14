@@ -16,7 +16,7 @@ import {
 } from '../../services/materialApi'
 import { batchUpdateProjectMaterials, listProjects } from '../../services/conversationApi'
 import { retryRetrievalProjection } from '../../services/aiSettingsApi'
-import { startLearningPipeline } from '../../services/learningApi'
+import { scheduleMaterialRoute } from '../../services/learningApi'
 import { getRagHealth } from '../../services/ragApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { toast } from '../../ui'
@@ -863,15 +863,8 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
   )
 
   const startLearning = useCallback(
-    async (m: MaterialItem) => {
-      const r = await startLearningPipeline(m.id)
-      // Chapter metadata changes after analysis. Only confirmation changes
-      // goals/tasks; PlanProposalSheet invalidates those after explicit accept.
-      void qc.invalidateQueries({ queryKey: chaptersKey(m.id) })
-      void qc.invalidateQueries({ queryKey: ['review'] })
-      return r
-    },
-    [qc],
+    (m: MaterialItem, chapterIds: number[]) => scheduleMaterialRoute(m.id, chapterIds),
+    [],
   )
 
   const importUrl = useCallback(

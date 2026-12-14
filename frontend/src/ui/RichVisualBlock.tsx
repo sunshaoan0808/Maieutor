@@ -183,6 +183,7 @@ export function RichVisualBlock({
   onRequestExternalEdit,
   onRequestSourceEdit,
   embeddedInEditor,
+  compactMindmap,
   onDraftCodeChange,
   children,
 }: {
@@ -199,6 +200,7 @@ export function RichVisualBlock({
   onRequestExternalEdit?: () => void
   onRequestSourceEdit?: () => void
   embeddedInEditor?: boolean
+  compactMindmap?: { title: ReactNode; actions: ReactNode }
   onDraftCodeChange?: (nextCode: string) => void
   children: ReactNode
 }) {
@@ -206,6 +208,7 @@ export function RichVisualBlock({
   const [mode, setMode] = useState<'preview' | 'code'>(autoPreview ? 'preview' : 'code')
   const [copied, setCopied] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
   const canvasRef = useRef<{ fitView: () => void }>(null)
   const [svg, setSvg] = useState<string>('')
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
@@ -470,6 +473,8 @@ export function RichVisualBlock({
       }
     : { kind: 'html', markdown: `\`\`\`${lang || 'visual-html'}\n${effectiveCode.trim()}\n\`\`\`` }
   const drag = useBlockHeaderDrag(streaming ? null : block)
+  const compact = compactMindmap && parsedMindmap && !expanded
+  const showTools = !compact || toolsOpen || editingMindmap
 
   return (
     <>
@@ -480,9 +485,9 @@ export function RichVisualBlock({
           onClick={() => setExpanded(false)}
         />
       )}
-      <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-no-recall-hotkeys="">
+      <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-compact={compact || undefined} data-no-recall-hotkeys="">
       <div className={s.toolbar} {...drag}>
-        <span className={s.badge}>{badgeLabel}</span>
+        {compactMindmap?.title ?? <span className={s.badge}>{badgeLabel}</span>}
         {streaming && (
           <span className={s.status}>
             <Loader2 size={12} className={s.spinner} aria-hidden />
@@ -491,6 +496,12 @@ export function RichVisualBlock({
         )}
         {renderError && <span className={s.error}>{renderError}</span>}
         <div className={s.actions}>
+          {compact && !editingMindmap && (
+            <button type="button" className={s.toolBtn} aria-expanded={toolsOpen} data-active={toolsOpen || undefined}
+              onClick={() => setToolsOpen(open => !open)}>{tr('导图工具')}</button>
+          )}
+          {showTools && <>
+          {compactMindmap?.actions}
           {parsedMindmap ? (
             <MindmapLayoutSwitch mode={mindmapMode} onChange={setMindmapMode} />
           ) : onRequestSourceEdit ? (
@@ -596,6 +607,7 @@ export function RichVisualBlock({
             aria-label={copied ? tr('已复制') : tr('复制源码')} onClick={copySource}>
             {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
           </button>
+          </>}
           <button type="button" className={s.iconBtn} title={expanded ? tr('退出全屏') : tr('全屏查看')}
             aria-label={expanded ? tr('退出全屏') : tr('全屏查看')} onClick={() => setExpanded(v => !v)}>
             {expanded ? <Minimize2 size={13} aria-hidden /> : <Maximize2 size={13} aria-hidden />}

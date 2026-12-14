@@ -155,6 +155,8 @@ it('renders merged full-book mindmap view and exports merged mindmap to note', a
   await settle()
 
   expect(host.textContent).toContain('全书知识导图')
+  expect(host.textContent).not.toContain('导出总导图到笔记')
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === '导图工具')!.click())
   expect(host.textContent).toContain('全书合并总导图')
   expect(host.textContent).toContain('P.9–40')
 
@@ -174,11 +176,12 @@ it('renders merged full-book mindmap view and exports merged mindmap to note', a
 })
 
 it('renders AI reordered dynamic roadmap with skippable badges and zero approval wall', async () => {
+  const onSchedule = vi.fn().mockResolvedValue({ status: 'already_planned', proposal_id: null })
   await act(async () => {
     root.render(
       <MemoryRouter>
         <QueryClientProvider client={qc}>
-          <MaterialWorkspacePanel materialId={12} view="roadmap" />
+          <MaterialWorkspacePanel materialId={12} view="roadmap" onSchedule={onSchedule} />
         </QueryClientProvider>
       </MemoryRouter>,
     )
@@ -188,6 +191,11 @@ it('renders AI reordered dynamic roadmap with skippable badges and zero approval
   expect(host.textContent).toContain('已按知识依赖重排')
   expect(host.textContent).toContain('核心概念起点')
   expect(host.textContent).toContain('可跳过')
+  expect([...host.querySelectorAll('section')].map(el => el.getAttribute('aria-label'))).toEqual(['全书知识导图', 'AI 推荐学习路线'])
+  expect(onSchedule).not.toHaveBeenCalled()
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('按路线排期'))!.click())
+  expect(onSchedule).toHaveBeenCalledWith([102])
+  expect(host.textContent).toContain('查看学习任务')
 })
 
 it('keeps the goal form and existing route when the refresh produced no replacement', async () => {
@@ -204,7 +212,7 @@ it('keeps the goal form and existing route when the refresh produced no replacem
   })
   await settle()
   const button = (text: string) => [...host.querySelectorAll('button')].find(b => b.textContent?.includes(text))!
-  await act(async () => { button('调整顺序').click() })
+  await act(async () => { button('调整路线').click() })
   await act(async () => { button('按目标重排').click() })
   await settle()
   expect(host.textContent).toContain('已保留原路线')
@@ -235,8 +243,7 @@ it('does not render or export a placeholder-only map after preparation', async (
   expect(mocks.prepareMaterialWorkspace).toHaveBeenCalledTimes(1)
   expect(host.textContent).toContain('暂无可用的导图分支')
   expect(host.textContent).not.toContain('待拆解章节')
-  const button = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('导出总导图到笔记'))!
-  expect(button.disabled).toBe(true)
+  expect(host.textContent).not.toContain('导出总导图到笔记')
 })
 
 it('renders ChapterFocusHero dual entry buttons (guided vs diagnostic) and triggers chosen study mode', async () => {

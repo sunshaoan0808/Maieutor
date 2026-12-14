@@ -114,10 +114,13 @@ def proposal_dict(proposal: StudyPlanProposal) -> dict[str,Any]:
 
 async def create_material_proposal(
     db: AsyncSession, user_id: int, material_id: int,
+    *, route_ids: list[int] | None = None,
 ) -> tuple[str, StudyPlanProposal | None, dict | None]:
     """Must only run after a successful outline analysis, inside a short write transaction."""
     await lock_user_mutation(db, user_id)
     material, chapters = await _load_source(db, user_id, material_id)
+    if route_ids is not None:
+        _verify_route(material, chapters, route_ids)
     if not chapters:
         return "no_chapters",None,None
     goal = await _matching_goal(db,user_id,material_id)
@@ -132,7 +135,9 @@ async def create_material_proposal(
             "id":int(t.id), "title":t.title,
             "planned_date":t.planned_date.isoformat() if t.planned_date else None,
         } for t in previous if t.status!="completed"), None)
-    unplanned=[ch for ch in chapters if ch.id not in scheduled_ids]
+    by_id = {ch.id: ch for ch in chapters}
+    unplanned = [by_id[cid] for cid in (route_ids if route_ids is not None else by_id)
+                 if cid not in scheduled_ids]
     if not unplanned:
         return "already_planned",None,{"goal_id":goal.id if goal else None,
                                        "next_task":next_task}
@@ -150,6 +155,8 @@ async def create_material_proposal(
     outline_revision=chapter_snapshot(chapters)
     content_hash=_content_revision(material)
     payload=_proposal_payload(material,unplanned,options,goal)
+    if route_ids is not None:
+        payload['route_ids'] = route_ids
     if locale=="en-US" and goal is None:
         payload["goal_title"]="Study: "+material.title
     existing = await db.scalar(select(StudyPlanProposal).where(
@@ -164,6 +171,8 @@ async def create_material_proposal(
         await db.flush()
     if existing:
         if (existing.outline_revision!=outline_revision
+                or (existing.payload or {}).get('route_ids') != route_ids
+                or (existing.payload or {}).get('chapters') != payload['chapters']
                 or existing.material_content_hash!=content_hash
                 or existing.goal_id!=(goal.id if goal else None)
                 or existing.goal_sync_version!=(goal.sync_version if goal else None)):
@@ -190,6 +199,14 @@ async def create_material_proposal(
     await db.flush()
     await db.refresh(row)
     return "pending",row,None
+
+
+def _verify_route(material, chapters, route_ids):
+    from app.services.material_workspace_service import material_route
+
+    steps = material_route(material, chapters)['steps']
+    if not route_ids or route_ids != [step['chapter_id'] for step in steps if not step['skippable']]:
+        raise PlanConflict('PROPOSAL_STALE', '学习路线已变化，请刷新后按新路线排期。')
 
 
 async def _load_folder_goal_source(db: AsyncSession, user_id: int, goal: Goal):
@@ -246,6 +263,8 @@ async def _verified_source(db: AsyncSession, user_id: int, proposal: StudyPlanPr
         raise PlanConflict("PROPOSAL_STALE","资料正文已更新，请重新分析")
     if chapter_snapshot(chapters)!=proposal.outline_revision:
         raise PlanConflict("PROPOSAL_STALE","章节已变化，请重新分析")
+    if 'route_ids' in (proposal.payload or {}):
+        _verify_route(material, chapters, proposal.payload['route_ids'])
     if proposal.goal_id is None:
         if await _matching_goal(db, user_id, proposal.material_id):
             raise PlanConflict("PROPOSAL_STALE", "这份资料已建立其他学习目标，请重新生成方案")
@@ -282,7 +301,8 @@ def _resolved_preview(
 ) -> tuple[dict[str,Any],dict[str,Any]]:
     raw=(proposal.payload or {}).get("chapters",[])
     selected={int(item["id"]) for item in raw}
-    chapter_by_id={int(ch.id):ch for ch in chapters if ch.id in selected}
+    by_id = {int(ch.id): ch for ch in chapters}
+    chapter_by_id = {item['id']: by_id[item['id']] for item in raw}
     options=default_options(list(chapter_by_id.values()),today,locale=locale)
     deadline=_date_value(adjustments.get("deadline"),"deadline")
     if deadline:

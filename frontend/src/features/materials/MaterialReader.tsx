@@ -17,7 +17,6 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
   BookOpenText,
-  CalendarDays,
   Check,
   ChevronDown,
   CircleAlert,
@@ -49,7 +48,6 @@ import {
   Notice,
   Segmented,
   Skeleton,
-  SplitAction,
   Tooltip,
   toast,
 } from '../../ui'
@@ -63,10 +61,9 @@ import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
 import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
-import type { ChapterProgressSnapshot, LearningAnalysisResponse } from '../../services/learningApi'
+import type { ChapterProgressSnapshot, scheduleMaterialRoute } from '../../services/learningApi'
 import { ConceptDotsMini, useSinceLastVisit } from '../../ui/ConceptProgress'
 import { useAuthStore } from '../../stores/authStore'
-import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import { StudyBar } from './StudyBar'
 import { getLocale } from '../../i18n'
 import { shortDate } from '../../lib/dates'
@@ -238,7 +235,7 @@ interface ReaderProps {
   onRemove: (m: MaterialItem) => Promise<void>
   onRetryIndex: (m: MaterialItem) => Promise<void>
   onSetProjects: (m: MaterialItem, ids: number[]) => Promise<void>
-  onStartLearning: (m: MaterialItem) => Promise<LearningAnalysisResponse>
+  onStartLearning: (m: MaterialItem, chapterIds: number[]) => ReturnType<typeof scheduleMaterialRoute>
   onSave?: (m: MaterialItem, data: { title?: string; content?: string }) => Promise<MaterialItem>
   onConsumedInitialEdit?: () => void
   onSearchContent?: (query: string) => void
@@ -270,27 +267,19 @@ export const MaterialReader = memo(function MaterialReader({
   const [readingChapterId, setReadingChapterId] = useState<number | null>(null)
   const currentStudy = useQuery({queryKey: qk.currentStudySession, queryFn: getCurrentStudySession})
   const [projectsOpen, setProjectsOpen] = useState(false)
-  const [learning, setLearning] = useState(false)
-  const [proposalId, setProposalId] = useState<number | null>(null)
-  const [savedProposalId, setSavedProposalId] = useState<number | null>(null)
-  const [studyResult, setStudyResult] = useState<LearningAnalysisResponse | null>(null)
-  const [alreadyPlanned, setAlreadyPlanned] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
   const [currentPdfPage, setCurrentPdfPage] = useState(1)
   const [docRoleChoice, setDocRoleChoice] = useState<{ materialId: number; role: MaterialDocRole } | null>(null)
   const [updatingRole, setUpdatingRole] = useState(false)
   const urlView = routeParams.get('view')
-  const [readerViewChoice, setReaderViewChoice] = useState<{ materialId: number; view: 'read' | 'mindmap' | 'roadmap' } | null>(null)
-  const defaultReaderView: 'read' | 'mindmap' | 'roadmap' =
-    urlView === 'mindmap' || urlView === 'roadmap'
-      ? urlView
-      : (material.content_status === 'partial' && (material.outline_status === 'ready' || material.outline_status === 'scanned')
-        ? 'mindmap'
-        : 'read')
-  const readerView: 'read' | 'mindmap' | 'roadmap' =
+  const [readerViewChoice, setReaderViewChoice] = useState<{ materialId: number; view: 'read' | 'overview' } | null>(null)
+  const defaultReaderView = kindOf(material) !== 'image' && (urlView === 'mindmap' || urlView === 'roadmap' || urlView === 'overview'
+    || (material.content_status === 'partial' && (material.outline_status === 'ready' || material.outline_status === 'scanned')))
+    ? 'overview' : 'read'
+  const readerView =
     readerViewChoice && readerViewChoice.materialId === material.id ? readerViewChoice.view : defaultReaderView
-  const setReaderView = useCallback((nextView: 'read' | 'mindmap' | 'roadmap') => {
+  const setReaderView = useCallback((nextView: 'read' | 'overview') => {
     setReaderViewChoice({ materialId: material.id, view: nextView })
   }, [material.id])
   const [pdfChoice, setPdfChoice] = useState<{ materialId: number; mode: 'text' | 'pdf' } | null>(null)
@@ -962,53 +951,11 @@ export const MaterialReader = memo(function MaterialReader({
     navigate('/?' + new URLSearchParams({ ask, context: title, material_id: String(material.id) }))
   }
 
-  const learn = async () => {
-    if (alreadyPlanned) {
-      navigate('/goals')
-      return
-    }
-    if (savedProposalId) {
-      setProposalId(savedProposalId)
-      return
-    }
-    setLearning(true)
-    try {
-      const r = await onStartLearning(material)
-      setStudyResult(r)
-      if (r.status === 'already_planned') {
-        setAlreadyPlanned(true)
-        toast.info('这份资料已经安排过学习任务', {
-          description: '前往目标页，继续完成尚未学完的任务。',
-          actions: [{ label: '查看目标', onClick: () => navigate('/goals') }],
-        })
-      } else if (r.status === 'no_text') {
-        toast.warning('这份资料里没有能识别的文字', {
-          description: '可能是扫描版 PDF。请尝试上传带有文字的文件。',
-        })
-      } else if (r.status === 'no_chapters') {
-        toast.warning('没能识别出这份资料的章节', {
-          description: '可以重试，或者手动添加章节后再开始学习。',
-          actions: [{ label: '重试', onClick: () => void learn() }],
-        })
-      } else if (r.proposal?.id) {
-        setSavedProposalId(r.proposal.id)
-        setProposalId(r.proposal.id)
-      } else {
-        toast.warning('学习方案暂时不可用，请重新分析资料。')
-      }
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, '没能开始学习，请稍后重试'))
-    } finally {
-      setLearning(false)
-    }
-  }
-
-  const hasInlineProjects = myProjects.length > 0 || projects.length > 0
   const menu = [
-    ...(!hasInlineProjects
-      ? [{ key: 'projects', label: '归入项目…', icon: <FolderKanban />, onSelect: () => setProjectsOpen(true) }]
-      : []),
+    ...(kind !== 'image' ? [{ key: 'read', label: '对话精读', icon: <BookOpenText />,
+      onSelect: () => navigate(`/?material_id=${material.id}&reader=1`) }] : []),
     { key: 'note', label: '写一篇读书笔记', icon: <NotebookPen />, onSelect: () => navigate('/notes?new=1') },
+    { key: 'projects', label: '归入项目…', icon: <FolderKanban />, onSelect: () => setProjectsOpen(true) },
     ...(ready.canRetry
       ? [
           {
@@ -1093,7 +1040,7 @@ export const MaterialReader = memo(function MaterialReader({
               <span className={s.savedPill}>已保存</span>
             )
           )}
-          {kind === 'pdf' && (
+          {kind === 'pdf' && readerView === 'read' && (
             <Segmented
               size="sm"
               ariaLabel="PDF 阅读模式"
@@ -1159,6 +1106,11 @@ export const MaterialReader = memo(function MaterialReader({
                 />
                 {isEditableDoc && !editing && parsedPath.folder && (
                   <span className={s.kickerFolder}>{parsedPath.folder}</span>
+                )}
+                {myProjects.length > 0 && (
+                  <span className={s.kickerFolder} title={myProjects.map(p => p.name).join(' · ')}>
+                    {myProjects[0].name}{myProjects.length > 1 && ` +${myProjects.length - 1}`}
+                  </span>
                 )}
                 <span>{shortDate(material.created_at)} 加入</span>
                 {content && (
@@ -1251,12 +1203,11 @@ export const MaterialReader = memo(function MaterialReader({
                     </Button>
                   ) : (
                     <>
-                      <SplitAction
-                        tone="ink"
+                      <Button
+                        variant="hero"
                         accent="live"
                         icon={<GraduationCap strokeWidth={1.6} />}
-                        loading={learning || lesson.isLoading}
-                        label={lesson.data?.action?.kind === 'resume_chapter' ? '继续学习' : lesson.data && !lesson.data.action ? '直接提问' : '开始学这份资料'}
+                        loading={lesson.isLoading}
                         onClick={() => {
                           const cid = lesson.data?.action && lesson.data.chapter_id
                           if (!cid && lesson.data?.action) {
@@ -1265,15 +1216,9 @@ export const MaterialReader = memo(function MaterialReader({
                           }
                           navigate(cid ? `/?material_id=${material.id}&chapter_id=${cid}` : `/?material_id=${material.id}&reader=1`)
                         }}
-                        menu={{
-                          ariaLabel: '更多学习方式',
-                          items: [
-                            { key: 'proposal', label: alreadyPlanned ? '查看学习任务' : savedProposalId ? '查看学习方案' : '分析整书并拟定方案', icon: <GraduationCap />, onSelect: () => void learn() },
-                            { key: 'plan', label: '排学习计划', icon: <CalendarDays strokeWidth={1.5} />, onSelect: discussPlan },
-                            { key: 'note', label: '写一篇读书笔记', icon: <NotebookPen strokeWidth={1.5} />, onSelect: () => navigate('/notes?new=1') },
-                          ],
-                        }}
-                      />
+                      >
+                        {lesson.data?.action?.kind === 'resume_chapter' ? '继续学习' : lesson.data && !lesson.data.action ? '直接提问' : '开始学习'}
+                      </Button>
                       <Button
                         variant="secondary"
                         className={s.quizActionBtn}
@@ -1283,21 +1228,22 @@ export const MaterialReader = memo(function MaterialReader({
                       >
                         从资料出题
                       </Button>
-                      <Button
-                        variant="secondary"
-                        icon={<BookOpenText strokeWidth={1.5} />}
-                        onClick={() => navigate(`/?material_id=${material.id}&reader=1`)}
-                      >
-                        对话精读
-                      </Button>
+                      <div className={s.viewSwitch}>
+                        <Segmented size="sm" ariaLabel={tr('资料视图切换')} value={readerView} onChange={setReaderView}
+                          options={[
+                            { value: 'read', label: tr('原文阅读') },
+                            { value: 'overview', label: tr('导图与路线') },
+                          ]}
+                        />
+                      </div>
                     </>
                   )}
                 </div>
               )}
 
-              {!editing && kind !== 'image' && lesson.data?.action && (
-                <section className={s.lessonStart} aria-label={tr('本次学习起点')}>
-                  <strong>{lesson.data.chapter_title}{lesson.data.source_position?.page_start ? ` · 第 ${lesson.data.source_position.page_start} 页` : ''}</strong>
+              {!editing && readerView === 'read' && kind !== 'image' && lesson.data?.action && (
+                <details className={s.lessonStart}>
+                  <summary>{tr('本次学习起点')} · {lesson.data.chapter_title}{lesson.data.source_position?.page_start ? ` · 第 ${lesson.data.source_position.page_start} 页` : ''}</summary>
                   <p>{lesson.data.excerpt}</p>
                   <small>{lesson.data.action.prompt_preview}</small>
                   {lesson.data.exercise && <Button size="sm" variant="secondary" onClick={() => {
@@ -1305,7 +1251,7 @@ export const MaterialReader = memo(function MaterialReader({
                     navigate('/?' + new URLSearchParams({ probe, probe_badge: tr('课后练习'), context: title,
                       material_id: String(material.id), reader: '1' }))
                   }}>{tr('试做课后习题')}</Button>}
-                </section>
+                </details>
               )}
               {!editing && kind !== 'image' && (lesson.isError || (lesson.data && !lesson.data.action)) && (
                 <Notice tone="ink" title={tr('暂未定位到可读章节')} actions={
@@ -1314,40 +1260,6 @@ export const MaterialReader = memo(function MaterialReader({
                   {tr('可在原文中选段追问、识别扫描页，或直接向教练提问。')}
                   <Button size="sm" variant="ghost" onClick={() => { setReaderView('read'); if (kind === 'pdf') setPdfViewMode('pdf') }}>{tr('查看原文选段')}</Button>
                 </Notice>
-              )}
-              {!editing && (kind !== 'image' || hasInlineProjects) && (
-                <div className={s.headFoot}>
-                  {kind !== 'image' && (
-                    <Segmented
-                      size="sm"
-                      ariaLabel={tr('资料视图切换')}
-                      value={readerView}
-                      onChange={setReaderView}
-                      options={[
-                        { value: 'read', label: tr('原文阅读') },
-                        { value: 'mindmap', label: tr('全书知识导图') },
-                        { value: 'roadmap', label: tr('AI 推荐学习路线') },
-                      ]}
-                    />
-                  )}
-                  {hasInlineProjects && (
-                    <div className={s.projects}>
-                      <span>项目</span>
-                      {myProjects.length === 0 ? (
-                        <button type="button" className={s.projectChip} onClick={() => setProjectsOpen(true)}>
-                          未归入项目
-                        </button>
-                      ) : (
-                        myProjects.map(p => (
-                          <button key={p.id} type="button" className={s.projectChip} onClick={() => setProjectsOpen(true)} style={{ '--dot': p.color } as CSSProperties}>
-                            <i aria-hidden />
-                            {p.name}
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  )}
-                </div>
               )}
             </header>
 
@@ -1381,7 +1293,9 @@ export const MaterialReader = memo(function MaterialReader({
             )}
 
             {!editing && readerView !== 'read' ? (
-              <MaterialWorkspacePanel materialId={material.id} view={readerView} />
+              <MaterialWorkspacePanel key={material.id} materialId={material.id}
+                view={urlView === 'roadmap' ? 'roadmap' : 'mindmap'}
+                onSchedule={ids => onStartLearning(material, ids)} onDiscuss={discussPlan} />
             ) : editing ? (
               <div className={`${s.editorHost} mx-md`}>
                 <Suspense fallback={<Skeleton height={320} radius={10} />}>
@@ -1512,18 +1426,6 @@ export const MaterialReader = memo(function MaterialReader({
       />
 
       {quizChapterId != null && <ChapterQuizDialog open onOpenChange={value => !value && setQuizChapterId(null)} chapterId={quizChapterId} studySessionId={currentStudy.data?.session?.chapter_id === quizChapterId ? currentStudy.data.session.id : undefined} />}
-      <PlanProposalSheet
-        key={proposalId ?? 'closed'}
-        proposalId={proposalId}
-        analysis={studyResult ? {
-          status: studyResult.status, ai: studyResult.ai,
-          chapterCount: studyResult.chapter_count,
-          withoutPoints: studyResult.coverage.chapters - studyResult.coverage.chapters_with_points,
-        } : null}
-        onClose={() => setProposalId(null)}
-        onDiscuss={discussPlan}
-        onConfirmed={() => setAlreadyPlanned(true)}
-      />
 
       <SelectionPopover
         target={selectionTarget}

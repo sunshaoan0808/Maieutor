@@ -1215,46 +1215,21 @@
   color: var(--mx-evidence);
 }
 .lessonStart {
-  display: grid;
-  justify-items: start;
-  gap: 0.5rem;
-  margin-top: 1.25rem;
+  margin-top: 0.85rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
   overflow-wrap: anywhere;
 }
-.headFoot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-top: 1.25rem;
-  padding-top: 0.9375rem;
-  border-top: 0.5px solid var(--mx-hairline);
-}
-.projects {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
+.lessonStart summary {
+  cursor: pointer;
   color: var(--mx-text-3);
-  font-size: var(--mx-type-caption);
 }
-.projectChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  height: 1.5rem;
-  padding: 0 0.5rem;
-  border: 1px solid var(--mx-border);
-  border-radius: var(--mx-r-full);
-  background: var(--mx-surface);
-  color: var(--mx-text-2);
-}
-.projectChip i {
-  width: 0.4375rem;
-  height: 0.4375rem;
-  border-radius: 50%;
-  background: var(--dot, var(--mx-text-4));
+.lessonStart summary:hover { color: var(--mx-text); }
+.lessonStart p { margin: 0.6rem 0 0; line-height: var(--mx-leading-read); }
+.lessonStart small { display: block; margin: 0.5rem 0; }
+.viewSwitch { margin-inline-start: auto; }
+@media (max-width: 640px) {
+  .viewSwitch { flex-basis: 100%; margin-top: 0.3rem; }
 }
 
 .text {

@@ -672,6 +672,8 @@ async def resolve_first_lesson_entry(
         steps = data.get("steps") if isinstance(data, dict) else None
         by_id = {ch.id: ch for ch in chapters}
         for step in steps if isinstance(steps, list) else ():
+            if isinstance(step, dict) and step.get('skippable') is True:
+                continue
             cid = step.get("chapter_id") if isinstance(step, dict) else None
             ch = by_id.get(cid) if type(cid) is int else None
             if ch and _has_readable_text(ch, strict_substantive=False) and _classify_section_role(ch.title, ch.content) == "body":

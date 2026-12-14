@@ -208,6 +208,12 @@ def _build_deterministic_dynamic_roadmap(
     }
 
 
+def material_route(material: Material, chapters: list[Chapter]) -> dict:
+    """One validated sequence for the workspace, scheduling and lesson preparation."""
+    return (_saved_route(material.dynamic_roadmap_json, chapters)
+            or _build_deterministic_dynamic_roadmap(material.title, chapters))
+
+
 def _build_compact_book_digest(material: Material, chapters: list[Chapter], *, max_chars: int = 5800) -> str:
     """Assemble <= 6,000-char TOC + short opening/closing excerpts without reading the full PDF."""
     top_chapters = [ch for ch in chapters if ch.parent_id is None] or list(chapters)
@@ -583,9 +589,7 @@ async def get_material_workspace(
         .where(Goal.user_id == int(user_id), Goal.material_id == int(material_id))
         .order_by(Goal.id.desc())
     )
-    dynamic_roadmap = _saved_route(material.dynamic_roadmap_json, chapters)
-    if dynamic_roadmap is None:
-        dynamic_roadmap = _build_deterministic_dynamic_roadmap(material.title, chapters)
+    dynamic_roadmap = material_route(material, chapters)
 
     return await _serialize_workspace(
         db, int(user_id), material, chapters, int(goal.id) if goal else None, dynamic_roadmap

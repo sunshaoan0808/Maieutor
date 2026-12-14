@@ -1,5 +1,6 @@
 """D1 multi-chapter proposal HTTP gates: preview is not a write, confirm is exact and once."""
 import tempfile
+import json
 import unittest
 import uuid
 from datetime import timedelta
@@ -79,6 +80,42 @@ class PlanProposalHttpTests(unittest.IsolatedAsyncioTestCase):
         return await self.client.post(f'/api/plan-proposals/{proposal_id}/preview',
             json={'revision':info.json()['revision'],'option_key':'steady',
                   'adjustments':args},headers=self.headers)
+
+    async def test_route_schedule_reuses_order_omits_skips_and_invalidates_old_previews(self):
+        from app.services.material_workspace_service import _build_deterministic_dynamic_roadmap
+        async with self.factory.begin() as db:
+            mat = await db.get(Material, self.material_id)
+            a, b, c = (await db.scalars(select(Chapter).order_by(Chapter.id))).all()
+            c.title = '附录'
+            route = _build_deterministic_dynamic_roadmap(mat.title, [b, a, c])
+            route['generated_by'] = 'ai'
+            mat.dynamic_roadmap_json = json.dumps(route)
+        url = f'/api/learning/materials/{self.material_id}/route-schedule'
+        payload = {'chapter_ids': [b.id, a.id]}
+        denied = await self.client.post(url, json=payload, headers=self.auth(self.other))
+        self.assertEqual(denied.status_code, 404)
+        wrong = await self.client.post(url, json={'chapter_ids': [a.id, b.id, c.id]}, headers=self.headers)
+        self.assertEqual(wrong.status_code, 409)
+        draft = await self.client.post(url, json=payload, headers=self.headers)
+        self.assertEqual(draft.status_code, 200, draft.text)
+        pid = draft.json()['proposal_id']
+        preview = (await self.preview(pid)).json()
+        self.assertEqual([t['chapter_id'] for t in preview['tasks']], [b.id, a.id])
+        self.assertEqual(await self.counts(), (0, 0))
+        async with self.factory.begin() as db:
+            (await db.get(Material, self.material_id)).dynamic_roadmap_json = None
+        endpoint = f'/api/plan-proposals/{pid}/confirm'
+        async def confirm(data):
+            return await self.client.post(endpoint, json={'revision': data['revision'], 'preview_hash': data['preview_hash']},
+                headers={**self.headers, 'Idempotency-Key': str(uuid.uuid4())})
+        self.assertEqual((await confirm(preview)).status_code, 409)
+        async with self.factory.begin() as db:
+            (await db.get(Material, self.material_id)).dynamic_roadmap_json = json.dumps(route)
+        response = await confirm(preview)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([t['chapter_id'] for t in response.json()['tasks']], [b.id, a.id])
+        self.assertEqual((await self.client.post(url, json=payload, headers=self.headers)).json()['status'], 'already_planned')
+        self.assertEqual(await self.counts(), (1, 2))
 
     async def test_preview_then_confirm_creates_only_visible_tasks_once(self):
         status,pid=await self.create()

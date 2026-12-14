@@ -1,7 +1,7 @@
 .viewport {
   position: relative;
   width: 100%;
-  height: clamp(360px, 58vh, 540px);
+  height: var(--mx-mindmap-height, clamp(360px, 58vh, 540px));
   overflow: hidden;
   background-color: var(--mx-surface);
   background-image: radial-gradient(var(--mx-hairline) 1px, transparent 1px);

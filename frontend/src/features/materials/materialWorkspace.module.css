@@ -9,6 +9,20 @@
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
+  min-width: 0;
+  scroll-margin-top: 5rem;
+}
+
+.section + .section {
+  margin-top: 0.6rem;
+  padding-top: 1.3rem;
+  border-top: 1px solid var(--mx-hairline);
+}
+
+.sectionHead > :first-child {
+  flex: 1 1 15rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .sectionHead {
@@ -21,6 +35,7 @@
 
 .sectionTitle {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.45rem;
   margin: 0;
@@ -162,6 +177,7 @@
 .stepBody {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .stepTitleRow {
@@ -220,80 +236,10 @@
   color: var(--mx-text-3);
 }
 
-.chapterGridWrap {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.gridLabel {
-  margin: 0;
-  font-size: var(--mx-type-caption);
-  font-weight: 600;
-  color: var(--mx-text-3);
-}
-
-.chapterGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 0.55rem;
-}
-
-.chapterCard {
-  display: flex;
-  flex-direction: column;
-  gap: 0.28rem;
-  padding: 0.7rem 0.85rem;
-  border: 1px solid var(--mx-border);
-  border-radius: var(--mx-r-card);
-  background: var(--mx-surface);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.chapterCard:hover {
-  border-color: var(--mx-border-strong);
-  background: var(--mx-raised);
-}
-
-.chapterCardTop {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-}
-
-.chapterIndex {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--mx-sunken);
-  color: var(--mx-text-3);
-  font-size: 11px;
-  font-weight: 600;
-  flex: none;
-}
-
-.chapterTitle {
-  flex: 1;
-  min-width: 0;
-  font-size: 0.88rem;
-  font-weight: 560;
-  color: var(--mx-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chapterArrow {
-  flex: none;
-  color: var(--mx-text-3);
-}
-
-.chapterMeta {
-  font-size: 11.5px;
-  color: var(--mx-text-3);
-  padding-left: 1.65rem;
+@media (max-width: 540px) {
+  .routeStep { flex-wrap: wrap; align-items: flex-start; }
+  .stepBody { flex-basis: calc(100% - 3rem); }
+  .routeStep > button { margin-inline-start: auto; }
+  .intentBox { flex-wrap: wrap; }
+  .intentInput { flex-basis: 12rem; }
 }

@@ -16,6 +16,11 @@
   transition: box-shadow var(--mx-t-base) var(--mx-ease);
 }
 
+.card[data-compact='true'] {
+  --mx-mindmap-height: clamp(12rem, 27vh, 18rem);
+  margin: 0;
+}
+
 .card:hover {
   box-shadow:
     inset 0 1px 0 var(--mx-bezel-top),

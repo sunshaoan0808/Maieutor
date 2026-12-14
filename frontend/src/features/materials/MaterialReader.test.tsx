@@ -252,17 +252,19 @@ it('shows an empty-document prompt with start editing action for blank markdown 
   expect(host.querySelector('[data-testid="md-editor"]')).toBeTruthy()
 })
 
-it('streamlines visible material actions to core learning, quiz, and close-read buttons', async () => {
+it('keeps one learning action, a quiz and a single combined overview', async () => {
   await show(material(12, 'md', '# 第一节\n\n内容'))
 
   const labels = [...host.querySelectorAll('button')].map(el => el.textContent?.trim() ?? '')
-  expect(labels).toContain('开始学这份资料')
+  expect(labels).toContain('开始学习')
   expect(labels).toContain('从资料出题')
-  expect(labels).toContain('对话精读')
+  expect(labels).not.toContain('对话精读')
+  expect(labels).toContain('导图与路线')
+  expect(labels).not.toContain('AI 推荐学习路线')
   expect(labels).not.toContain('问教练')
   expect(labels).not.toContain('排学习计划')
   expect(labels).not.toContain('出题考我')
-  expect(host.querySelector('button[aria-label="更多学习方式"]')).toBeTruthy()
+  expect(host.querySelector('button[aria-label="更多学习方式"]')).toBeNull()
 })
 
 it('starts the located lesson with its source, without creating a proposal or sending a question', async () => {
@@ -273,7 +275,8 @@ it('starts the located lesson with its source, without creating a proposal or se
   await show(material(12, 'md', '# 前言\n\n致谢'))
   expect(host.textContent).toContain('复制与日志 · 第 6 页')
   expect(host.textContent).toContain('状态机按相同顺序执行操作。')
-  await act(async () => click('开始学这份资料'))
+  expect(host.querySelector('details')?.open).toBe(false)
+  await act(async () => click('开始学习'))
   expect(host.querySelector('[data-route]')?.getAttribute('data-route')).toBe('/?material_id=12&chapter_id=19')
   expect(callbacks.onStartLearning).not.toHaveBeenCalled()
 })

@@ -422,6 +422,24 @@ async def start_learning_pipeline(
     return await analyze_material(db, int(current_user.id), material_id)
 
 
+class RouteScheduleRequest(BaseModel):
+    chapter_ids: list[int] = Field(min_length=1)
+
+
+@router.post('/materials/{material_id}/route-schedule')
+async def schedule_material_route(
+    material_id: int, body: RouteScheduleRequest,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Preview the visible route without re-extracting chapters or invoking another model."""
+    from app.services.study_plan_proposals import create_material_proposal
+
+    status, proposal, _ = await create_material_proposal(
+        db, int(current_user.id), material_id, route_ids=body.chapter_ids,
+    )
+    return {'status': status, 'proposal_id': proposal.id if proposal else None}
+
+
 @router.put("/materials/{material_id}/classification")
 async def set_material_classification(
     material_id: int,

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
   BookmarkPlus,
+  CalendarDays,
   CheckCircle2,
   Compass,
   FileWarning,
@@ -23,6 +24,8 @@ import {
   type MaterialWorkspace,
 } from '../../services/materialApi'
 import { getApiErrorMessage } from '../../services/apiClient'
+import type { scheduleMaterialRoute } from '../../services/learningApi'
+import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import { getNote } from '../../services/noteApi'
 import { adoptServerNote } from '../../sync/adoptServerNote'
 import { syncEngine } from '../../sync/SyncEngine'
@@ -50,16 +53,19 @@ function chapterMetaText(ch: MaterialChapter): string {
   else if (ch.page_start) parts.push(`P.${ch.page_start}`)
   if (ch.content_status === 'pending') parts.push(tr('点击按需提取'))
   else if (ch.content_status === 'scanned') parts.push(tr('扫描页'))
-  if (ch.has_mindmap) parts.push(tr('已沉淀细粒度导图'))
   return parts.join(' · ')
 }
 
 export function MaterialWorkspacePanel({
   materialId,
   view,
+  onSchedule,
+  onDiscuss,
 }: {
   materialId: number
   view: 'mindmap' | 'roadmap'
+  onSchedule?: (ids: number[]) => ReturnType<typeof scheduleMaterialRoute>
+  onDiscuss?: () => void
 }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -68,6 +74,10 @@ export function MaterialWorkspacePanel({
   const [userIntent, setUserIntent] = useState('')
   const [preparing, setPreparing] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [scheduling, setScheduling] = useState(false)
+  const [proposalId, setProposalId] = useState<number | null>(null)
+  const [planned, setPlanned] = useState(false)
+  const routeRef = useRef<HTMLElement>(null)
   const autoPreparedRef = useRef<number | null>(null)
 
   const workspaceQuery = useQuery<MaterialWorkspace>({
@@ -77,6 +87,17 @@ export function MaterialWorkspacePanel({
   })
 
   const workspace = workspaceQuery.data
+  const loaded = Boolean(workspace)
+  useEffect(() => {
+    if (loaded && view === 'roadmap') routeRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [loaded, view])
+
+  const applyWorkspace = useCallback((prepared: MaterialWorkspace) => {
+    qc.setQueryData(['material', 'workspace', materialId], prepared)
+    void qc.invalidateQueries({ queryKey: ['material', materialId, 'chapters'] })
+    void qc.invalidateQueries({ predicate: q => q.queryKey[0] === 'material-first-lesson' && q.queryKey[2] === materialId })
+    setPlanned(false)
+  }, [materialId, qc])
 
   // Zero-approval-wall auto-prepare: when opening workspace on a material whose route/outline
   // hasn't been prepared yet, prepare it automatically once without blocking forms or draft walls.
@@ -90,26 +111,18 @@ export function MaterialWorkspacePanel({
     autoPreparedRef.current = materialId
     setPreparing(true)
     void prepareMaterialWorkspace(materialId)
-      .then(prepared => {
-        qc.setQueryData(['material', 'workspace', materialId], prepared)
-        void qc.invalidateQueries({ queryKey: ['material', materialId, 'chapters'] })
-      })
+      .then(applyWorkspace)
       .catch(err => {
         toast.error(getApiErrorMessage(err, tr('资料准备失败，请稍后重试')))
       })
       .finally(() => setPreparing(false))
-  }, [materialId, preparing, qc, workspace])
+  }, [applyWorkspace, materialId, preparing, workspace])
 
   const chapterMap = useMemo(() => {
     const map = new Map<number, MaterialChapter>()
     for (const ch of workspace?.chapters ?? []) map.set(ch.id, ch)
     return map
   }, [workspace?.chapters])
-
-  const topChapters = useMemo(
-    () => (workspace?.chapters ?? []).filter(ch => ch.parent_id == null),
-    [workspace?.chapters],
-  )
 
   const handleReprepare = async (forceRefresh: boolean) => {
     if (preparing) return
@@ -119,8 +132,7 @@ export function MaterialWorkspacePanel({
         user_intent: userIntent.trim() || undefined,
         force_refresh: forceRefresh,
       })
-      qc.setQueryData(['material', 'workspace', materialId], prepared)
-      void qc.invalidateQueries({ queryKey: ['material', materialId, 'chapters'] })
+      applyWorkspace(prepared)
       if (!prepared.dynamic_roadmap.steps.length) {
         toast.warning(tr('暂无可用章节，未生成学习路线。请检查资料正文或重新提取。'))
         return
@@ -203,6 +215,26 @@ export function MaterialWorkspacePanel({
 
   const hasStudiedMaps = workspace.chapters_with_mindmap > 0
   const hasRoute = workspace.dynamic_roadmap.steps.length > 0
+  const routeIds = workspace.dynamic_roadmap.steps.filter(step => !step.skippable).map(step => step.chapter_id)
+  const schedule = async () => {
+    if (!onSchedule || scheduling || preparing) return
+    if (planned) return navigate('/goals')
+    setScheduling(true)
+    try {
+      const result = await onSchedule(routeIds)
+      if (result.status === 'already_planned') {
+        setPlanned(true)
+        toast.info(tr('这份资料已经安排过学习任务'))
+      } else if (result.proposal_id) {
+        setProposalId(result.proposal_id)
+      }
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, tr('排期失败，请稍后重试')))
+      void workspaceQuery.refetch()
+    } finally {
+      setScheduling(false)
+    }
+  }
   const aiRoute = hasRoute && workspace.dynamic_roadmap.generated_by === 'ai'
   const routeTitle = aiRoute ? tr('AI 推荐学习路线') : hasRoute ? tr('目录学习路线') : tr('学习路线')
   const activeMindmapSource =
@@ -210,6 +242,32 @@ export function MaterialWorkspacePanel({
       ? workspace.merged_mindmap_source
       : workspace.book_mindmap_source
   const showMap = hasMapNodes(activeMindmapSource)
+  const mapTitle = (
+    <h2 className={s.sectionTitle}>
+      <GitBranch size={16} aria-hidden />
+      {tr('全书知识导图')}
+      {hasStudiedMaps && mindmapMode === 'merged' && (
+        <span className={s.sectionSub}>{trf('已合并 {0} 章的学习导图', [workspace.chapters_with_mindmap])}</span>
+      )}
+    </h2>
+  )
+  const mapActions = (
+    <>
+      {hasStudiedMaps && (
+        <Segmented size="sm" ariaLabel={tr('导图视图切换')} value={mindmapMode} onChange={setMindmapMode}
+          options={[
+            { value: 'merged', label: tr('全书合并总导图') },
+            { value: 'outline', label: tr('原始大纲骨架') },
+          ]}
+        />
+      )}
+      <Button size="sm" variant="secondary" disabled={exporting || !hasMapNodes(workspace.merged_mindmap_source)}
+        onClick={() => void handleExportMergedNote()}>
+        {exporting ? <Loader2 size={14} className={s.spin} aria-hidden /> : <BookmarkPlus size={14} aria-hidden />}
+        {tr('导出总导图到笔记')}
+      </Button>
+    </>
+  )
 
   return (
     <div className={s.wrap}>
@@ -228,93 +286,23 @@ export function MaterialWorkspacePanel({
         </Notice>
       )}
 
-      {view === 'mindmap' ? (
-        <section className={s.section} aria-label={tr('全书知识导图')}>
-          <div className={s.sectionHead}>
-            <div>
-              <h2 className={s.sectionTitle}>
-                <GitBranch size={16} aria-hidden />
-                <span>{tr('全书知识导图')}</span>
-              </h2>
-              {showMap && (
-                <p className={s.sectionSub}>
-                  {hasStudiedMaps && mindmapMode === 'merged'
-                    ? trf('已自动合并 {0} 个已学章节的细粒度导图，其余章节保持大纲骨架（点击任意章节直接精讲或测漏）。', [workspace.chapters_with_mindmap])
-                    : tr('按资料原书结构生成的静态全书骨架，学完各章并保存细粒度导图后将自动拼接到此处。')}
-                </p>
-              )}
-            </div>
-            <div className={s.headActions}>
-              {hasStudiedMaps && (
-                <Segmented
-                  size="sm"
-                  ariaLabel={tr('导图视图切换')}
-                  value={mindmapMode}
-                  onChange={setMindmapMode}
-                  options={[
-                    { value: 'merged', label: tr('全书合并总导图') },
-                    { value: 'outline', label: tr('原始大纲骨架') },
-                  ]}
-                />
-              )}
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={exporting || !hasMapNodes(workspace.merged_mindmap_source)}
-                onClick={() => void handleExportMergedNote()}
-              >
-                {exporting ? <Loader2 size={14} className={s.spin} aria-hidden /> : <BookmarkPlus size={14} aria-hidden />}
-                <span>{tr('导出总导图到笔记')}</span>
-              </Button>
-            </div>
-          </div>
-
-          {showMap ? (
-            <RichVisualBlock lang="mindmap" kind="mermaid" autoPreview code={activeMindmapSource}>
-              <pre>{activeMindmapSource}</pre>
-            </RichVisualBlock>
-          ) : preparing ? (
-            <p role="status">{tr('正在提取章节…')}</p>
-          ) : (
-            <Notice tone="warning" title={tr('暂无可用的导图分支')}>
-              <p>{tr('请检查资料正文或重新提取章节。')}</p>
-              <Button size="sm" variant="secondary" onClick={() => void handleReprepare(false)}>{tr('重试')}</Button>
-            </Notice>
-          )}
-
-          {topChapters.length > 0 && (
-            <div className={s.chapterGridWrap}>
-              <p className={s.gridLabel}>
-                {trf('按章聚焦学习（共 {0} 章{1}）', [
-                  topChapters.length,
-                  workspace.page_count ? ` · ${workspace.page_count} ${tr('页')}` : '',
-                ])}
-              </p>
-              <div className={s.chapterGrid}>
-                {topChapters.map((ch, idx) => {
-                  const meta = chapterMetaText(ch)
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      className={s.chapterCard}
-                      onClick={() => openChapterCoach(ch.id)}
-                    >
-                      <div className={s.chapterCardTop}>
-                        <span className={s.chapterIndex}>{idx + 1}</span>
-                        <span className={s.chapterTitle}>{ch.title}</span>
-                        <ArrowRight size={14} className={s.chapterArrow} aria-hidden />
-                      </div>
-                      {meta && <span className={s.chapterMeta}>{meta}</span>}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-        </section>
-      ) : (
-        <section className={s.section} aria-label={routeTitle}>
+      <section className={s.section} aria-label={tr('全书知识导图')}>
+        {showMap ? (
+          <RichVisualBlock lang="mindmap" kind="mermaid" autoPreview code={activeMindmapSource}
+            compactMindmap={{ title: mapTitle, actions: mapActions }}>
+            <pre>{activeMindmapSource}</pre>
+          </RichVisualBlock>
+        ) : preparing ? (
+          <p role="status">{tr('正在提取章节…')}</p>
+        ) : (
+          <Notice tone="warning" title={tr('暂无可用的导图分支')}>
+            <p>{tr('请检查资料正文或重新提取章节。')}</p>
+            <Button size="sm" variant="secondary" onClick={() => void handleReprepare(false)}>{tr('重试')}</Button>
+          </Notice>
+        )}
+      </section>
+      {(hasRoute || showMap) && (
+        <section ref={routeRef} className={s.section} aria-label={routeTitle}>
           <div className={s.sectionHead}>
             <div>
               <h2 className={s.sectionTitle}>
@@ -335,11 +323,18 @@ export function MaterialWorkspacePanel({
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={preparing || scheduling}
                 onClick={() => setIntentOpen(v => !v)}
               >
                 <SlidersHorizontal size={14} aria-hidden />
-                <span>{tr('调整顺序 / 补充目标')}</span>
+                <span>{tr('调整路线')}</span>
               </Button>
+              {onSchedule && routeIds.length > 0 && (
+                <Button size="sm" variant="secondary" disabled={preparing} loading={scheduling} onClick={() => void schedule()}>
+                  <CalendarDays size={14} aria-hidden />
+                  {planned ? tr('查看学习任务') : tr('按路线排期')}
+                </Button>
+              )}
             </div>
           </div>
 
@@ -402,9 +397,7 @@ export function MaterialWorkspacePanel({
                             {tr('已有导图')}
                           </span>
                         )}
-                        {ch?.page_start && ch?.page_end && (
-                          <span className={s.stepPages}>P.{ch.page_start}–{ch.page_end}</span>
-                        )}
+                        {ch && <span className={s.stepPages}>{chapterMetaText(ch)}</span>}
                       </div>
                       <p className={s.stepReason}>{step.skip_reason || step.reason}</p>
                       {prereqNames.length > 0 && (
@@ -428,6 +421,8 @@ export function MaterialWorkspacePanel({
           )}
         </section>
       )}
+      {proposalId !== null && <PlanProposalSheet proposalId={proposalId} onClose={() => setProposalId(null)}
+        onConfirmed={() => setPlanned(true)} onDiscuss={onDiscuss} routeSchedule />}
     </div>
   )
 }

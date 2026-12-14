@@ -362,6 +362,13 @@ export async function startLearningPipeline(materialId: number): Promise<Learnin
   return apiFetch<LearningAnalysisResponse>(`/api/learning/materials/${materialId}/start-learning`, { method: 'POST' })
 }
 
+export function scheduleMaterialRoute(materialId: number, chapterIds: number[]) {
+  return apiFetch<{ status: 'pending' | 'already_planned'; proposal_id: number | null }>(
+    `/api/learning/materials/${materialId}/route-schedule`,
+    { method: 'POST', body: JSON.stringify({ chapter_ids: chapterIds }) },
+  )
+}
+
 // Batch endpoint only analyzes materials and returns drafts. Creating goals/tasks
 // requires explicit per-proposal confirmation; it does NOT auto-create tasks.
 export type BatchLearningResult = Partial<LearningAnalysisResponse> & {
