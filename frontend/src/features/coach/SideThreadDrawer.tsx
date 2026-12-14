@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUp, Check, Layers, Loader2, MessageCircleQuestion, Plus, Sparkles, Square, Trash2, X } from 'lucide-react'
+import { ArrowUp, Check, Layers, Lightbulb, Loader2, MessageCircleQuestion, Plus, Sparkles, Square, Trash2, X } from 'lucide-react'
 import { tr } from '../../i18n'
 import {
   askSideThreadStream,
@@ -8,6 +8,7 @@ import {
   settleSideThread,
   type SideThreadItem,
 } from '../../services/sideThreadsApi'
+import { fetchStuckHints, type StuckHint } from '../../services/stuckHintsApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { Badge, Button, IconButton, toast } from '../../ui'
 import { Prose } from '../../ui/Prose'
@@ -17,6 +18,7 @@ import s from './sideThread.module.css'
 interface SideThreadDrawerProps {
   open: boolean
   active: SideThreadItem | null
+  chapterId?: number
   threads: SideThreadItem[]
   onSelect: (thread: SideThreadItem) => void
   onUpdated: (thread: SideThreadItem) => void
@@ -36,6 +38,7 @@ const QUICK_PROMPTS = [
 export function SideThreadDrawer({
   open,
   active,
+  chapterId,
   threads,
   onSelect,
   onUpdated,
@@ -55,6 +58,9 @@ export function SideThreadDrawer({
   const [settling, setSettling] = useState(false)
   const [converting, setConverting] = useState(false)
   const [showList, setShowList] = useState(false)
+  const [stuckOpen, setStuckOpen] = useState(false)
+  const [stuckLoading, setStuckLoading] = useState(false)
+  const [stuckHints, setStuckHints] = useState<StuckHint[]>([])
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -223,6 +229,35 @@ export function SideThreadDrawer({
     } catch (error) {
       toast.error(getApiErrorMessage(error, '删除失败'))
     }
+  }
+
+  const toggleStuckHints = async () => {
+    if (chapterId == null || stuckLoading) return
+    if (stuckOpen) {
+      setStuckOpen(false)
+      return
+    }
+    setStuckLoading(true)
+    try {
+      const res = await fetchStuckHints(chapterId)
+      setStuckHints(res.hints)
+      setStuckOpen(true)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '锦囊生成失败，请再点一次'))
+    } finally {
+      setStuckLoading(false)
+    }
+  }
+
+  const applyStuckHint = (starter: string) => {
+    setQuestion(starter)
+    requestAnimationFrame(() => {
+      const el = inputRef.current
+      if (!el) return
+      el.focus()
+      const pos = el.value.length
+      el.setSelectionRange(pos, pos)
+    })
   }
 
   const submitQuickCreate = async () => {
@@ -448,6 +483,41 @@ export function SideThreadDrawer({
           </div>
 
           <footer className={s.foot}>
+            {chapterId != null && (
+              <div className={s.stuckBar}>
+                <button
+                  type="button"
+                  className={s.stuckToggle}
+                  disabled={stuckLoading}
+                  aria-expanded={stuckOpen}
+                  onClick={() => void toggleStuckHints()}
+                >
+                  {stuckLoading ? (
+                    <Loader2 size={12} className={s.spinner} aria-hidden />
+                  ) : (
+                    <Lightbulb size={12} aria-hidden />
+                  )}
+                  {stuckOpen ? tr('收起主意') : tr('卡住了，给我三条主意')}
+                </button>
+                {stuckOpen && stuckHints.length > 0 && (
+                  <div className={s.stuckList}>
+                    {stuckHints.map((hint, idx) => (
+                      <button
+                        key={`${hint.title}-${idx}`}
+                        type="button"
+                        className={s.stuckCard}
+                        onClick={() => applyStuckHint(hint.starter)}
+                      >
+                        <span className={s.stuckTitle}>{tr(hint.title)}</span>
+                        <span className={s.stuckWhy}>{hint.why}</span>
+                        <span className={s.stuckStarter}>「{hint.starter}」</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {active.messages.length > 0 && active.status === 'open' && (
               <div className={s.settleBar}>
                 <Button

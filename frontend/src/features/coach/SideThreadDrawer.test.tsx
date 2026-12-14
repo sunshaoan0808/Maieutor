@@ -13,6 +13,11 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../../services/sideThreadsApi', () => api)
 
+const stuckApi = vi.hoisted(() => ({
+  fetchStuckHints: vi.fn(),
+}))
+vi.mock('../../services/stuckHintsApi', () => stuckApi)
+
 import { SideThreadDrawer } from './SideThreadDrawer'
 import type { AskSideThreadStreamCallbacks, SideThreadItem } from '../../services/sideThreadsApi'
 
@@ -57,6 +62,7 @@ beforeEach(() => {
     card: { id: 88, front: 'KV Cache 缓存了哪两个矩阵？', back: 'Key 和 Value 矩阵', tags: '概念盲点', note: '' },
     thread: { ...baseThread, status: 'needs_review', resolution_summary: '缓存 K/V 矩阵', anki_card_id: 88 },
   })
+  stuckApi.fetchStuckHints.mockReset()
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -233,5 +239,64 @@ it('uses an auto-growing textarea up to 3 lines and respects Enter / Shift+Enter
   await act(async () => {
     textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
   })
+  expect(api.askSideThreadStream).not.toHaveBeenCalled()
+})
+
+it('shows stuck hints entry only when chapterId is provided, loads three hints, and fills starter into textarea', async () => {
+  const hints = [
+    { title: '理解偏了', why: '你把注意力权重和值向量混在一起了。', starter: '我理解是：' },
+    { title: '还缺一块', why: '还没讲到缩放点积里的缩放因子。', starter: '这里是不是还缺：' },
+    { title: '考考它', why: '试着用自己的话讲清 softmax 在做什么。', starter: '如果让我讲 softmax，我会说：' },
+  ]
+  stuckApi.fetchStuckHints.mockResolvedValue({ chapter_id: 42, hints })
+
+  const render = async (chapterId?: number) => {
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <SideThreadDrawer
+            open
+            active={baseThread}
+            chapterId={chapterId}
+            threads={[baseThread]}
+            onSelect={vi.fn()}
+            onUpdated={vi.fn()}
+            onDeleted={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </TooltipProvider>,
+      )
+    })
+  }
+
+  await render()
+  expect(host.textContent).not.toContain('卡住了')
+  expect(host.querySelector('button[aria-expanded]')).toBeNull()
+
+  await render(42)
+  const toggle = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.includes('卡住了'))!
+  expect(toggle).toBeTruthy()
+
+  await act(async () => {
+    toggle.click()
+    await Promise.resolve()
+    await new Promise(r => setTimeout(r, 20))
+  })
+  expect(stuckApi.fetchStuckHints).toHaveBeenCalledWith(42)
+  expect(host.textContent).toContain('理解偏了')
+  expect(host.textContent).toContain('你把注意力权重和值向量混在一起了。')
+  expect(host.textContent).toContain('「我理解是：」')
+  expect(host.textContent).toContain('还缺一块')
+  expect(host.textContent).toContain('考考它')
+
+  const hintCard = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.includes('还缺一块'))!
+  await act(async () => {
+    hintCard.click()
+    await new Promise(r => setTimeout(r, 20))
+  })
+  const textarea = host.querySelector<HTMLTextAreaElement>('textarea')!
+  expect(textarea.value).toBe('这里是不是还缺：')
   expect(api.askSideThreadStream).not.toHaveBeenCalled()
 })

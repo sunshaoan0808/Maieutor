@@ -81,13 +81,33 @@ function parseRouteConversationId(pathname: string): number | null {
   return m ? parseConversationRouteId(m[1]) : null
 }
 
-export function CoachOrb({ ready, hideLauncher = false }: { ready: boolean; hideLauncher?: boolean }) {
+export function CoachOrb({
+  ready,
+  hideLauncher = false,
+  chapterId,
+}: {
+  ready: boolean
+  hideLauncher?: boolean
+  chapterId?: number
+}) {
   const userId = useAuthStore(st => st.user?.id)
   // A new instance per account: its chat, speech and requests never cross accounts.
-  return userId ? <AccountOrb key={userId} userId={userId} ready={ready} hideLauncher={hideLauncher} /> : null
+  return userId ? (
+    <AccountOrb key={userId} userId={userId} ready={ready} hideLauncher={hideLauncher} chapterId={chapterId} />
+  ) : null
 }
 
-function AccountOrb({ userId, ready, hideLauncher = false }: { userId: number; ready: boolean; hideLauncher?: boolean }) {
+function AccountOrb({
+  userId,
+  ready,
+  hideLauncher = false,
+  chapterId,
+}: {
+  userId: number
+  ready: boolean
+  hideLauncher?: boolean
+  chapterId?: number
+}) {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { pathname } = useLocation()
@@ -434,6 +454,7 @@ function AccountOrb({ userId, ready, hideLauncher = false }: { userId: number; r
           {mode === 'side' || inCoach ? (
             <CoachSidePanel
               conversationId={routeConversationId}
+              chapterId={chapterId}
               style={panelStyle}
               showQuickSwitch={!inCoach}
               onSwitchToQuick={() => setMode('quick')}

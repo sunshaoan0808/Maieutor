@@ -416,3 +416,86 @@
   color: var(--mx-text-3);
   font-size: var(--mx-type-meta);
 }
+
+.stuckBar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.stuckToggle {
+  align-self: flex-start;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px dashed var(--mx-border-strong);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+
+.stuckToggle:hover:not(:disabled) {
+  border-color: var(--mx-ink-line);
+  color: var(--mx-text);
+  background: var(--mx-ink-soft);
+}
+
+.stuckToggle:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.stuckList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.stuckCard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-raised);
+  color: var(--mx-text-2);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.stuckCard:hover {
+  border-color: var(--mx-ink-line);
+  background: var(--mx-ink-soft);
+}
+
+.stuckTitle {
+  font-size: var(--mx-type-caption);
+  font-weight: 650;
+  color: var(--mx-ink-text);
+}
+
+.stuckWhy {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-2);
+  line-height: 1.45;
+}
+
+.stuckStarter {
+  font-size: var(--mx-type-caption);
+  color: var(--mx-text-3);
+}

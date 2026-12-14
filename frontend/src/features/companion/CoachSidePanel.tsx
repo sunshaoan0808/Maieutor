@@ -12,12 +12,14 @@ import s from './companion.module.css'
 
 export function CoachSidePanel({
   conversationId,
+  chapterId,
   style,
   showQuickSwitch,
   onSwitchToQuick,
   onClose,
 }: {
   conversationId: number | null
+  chapterId?: number
   style?: CSSProperties
   showQuickSwitch?: boolean
   onSwitchToQuick?: () => void
@@ -128,6 +130,7 @@ export function CoachSidePanel({
         open
         embedded
         active={active}
+        chapterId={chapterId}
         threads={threads}
         onSelect={thread => setSideThreadId(thread.id)}
         onCreateQuick={createQuick}

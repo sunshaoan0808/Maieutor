@@ -254,6 +254,8 @@ export function AppShell() {
 
   const hasAside = Boolean(chrome.aside)
   const showRightRail = !mobile && !immersive
+  const coachChapterMatch = /^\/lesson\/\d+\/(\d+)/.exec(location.pathname)
+  const coachChapterId = coachChapterMatch ? Number(coachChapterMatch[1]) : undefined
   return (
     <RDialog.Root open={navOpen} onOpenChange={setMobileNav}>
     <div
@@ -289,7 +291,11 @@ export function AppShell() {
 
       <div className={s.companionRegion} data-nav-background>
         {/* 课时页隐藏启动球（悬浮教练球会压住正文），但保留抽屉/通知/口型逻辑 */}
-        <CoachOrb ready={ready} hideLauncher={location.pathname.startsWith('/lesson')} />
+        <CoachOrb
+          ready={ready}
+          hideLauncher={location.pathname.startsWith('/lesson')}
+          chapterId={coachChapterId}
+        />
         {ready && <DayCompletionFeedback />}
       </div>
 
