@@ -46,6 +46,7 @@ import { invalidateToday, qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { createNote } from '../../services/noteApi'
+import { getChapterWrapup } from '../../services/wrapupApi'
 import { useCompanion } from '../companion/companionStore'
 import {
   startChapterQuiz,
@@ -242,8 +243,18 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
     onSuccess: () => {
       void invalidateToday(qc)
       void qc.invalidateQueries({ queryKey: qk.courses })
+      void qc.invalidateQueries({ queryKey: ['lesson-wrapup', chapterId] })
     },
   })
+  // complete.data 只活在这一次会话里：刷新页面后它没了，用户就再也看不到
+  // 已经生成过的自传/群聊/续接点。结课行是"本课已完成"的持久证据，用它兜底。
+  const wrapupPeek = useQuery({
+    queryKey: ['lesson-wrapup', chapterId],
+    queryFn: () => getChapterWrapup(chapterId),
+    staleTime: 60_000,
+    retry: false,
+  })
+  const [peekLesson, setPeekLesson] = useState(false)
   const [cardCount, setCardCount] = useState(3)
   const generateCards = useMutation({
     mutationFn: () => generateChapterCards(chapterId, cardCount),
@@ -763,8 +774,15 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const chapterNumber = data.progress.position || 1
   const existingCards = data.existing_cards ?? 0
 
-  if (complete.data) {
-    const result = complete.data
+  // complete.data 优先（本次会话刚点完）；否则用已存在的结课行把完成态还原出来。
+  const doneResult = complete.data
+    ? { nextChapter: complete.data.next_chapter, progress: complete.data.progress }
+    : wrapupPeek.data
+      ? { nextChapter: data.neighbors.next, progress: data.progress }
+      : null
+
+  if (doneResult && !peekLesson) {
+    const result = { next_chapter: doneResult.nextChapter, progress: doneResult.progress }
     return (
       <div className={s.page}>
         <div className={s.topBar}>
@@ -772,6 +790,9 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             <ArrowLeft size={14} aria-hidden />
             {tr('返回课程')}
           </Link>
+          <button type="button" className={s.back} onClick={() => setPeekLesson(true)}>
+            {tr('重看课文')}
+          </button>
         </div>
         <section className={`${s.card} ${s.doneCard}`} aria-label={tr('本课完成')}>
           <p className={s.quizCounter}>{trf('第 {0}/{1} 章', [chapterNumber, data.progress.total])}</p>
@@ -872,6 +893,11 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             {data.progress.goal_title ? ` · ${data.progress.goal_title}` : ''}
           </p>
         </div>
+        {doneResult && (
+          <button type="button" className={s.back} onClick={() => setPeekLesson(false)}>
+            {tr('回到结课回顾')}
+          </button>
+        )}
       </div>
       <div
         className={s.progressTrack}

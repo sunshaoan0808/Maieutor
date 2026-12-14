@@ -221,6 +221,31 @@ describe('LessonPage', () => {
     expect(host.textContent).toContain('找教练复盘')
   })
 
+  it('已完成过的课时刷新进来直接给结课回顾，不用再点一次完成', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    mocks.getChapterWrapup.mockResolvedValue({
+      chapter_id: 10,
+      diary_md: '我原来以为印刷只是刮一刀。',
+      group_lines: [{ speaker: '温和前辈', text: '他这次总算把刮刀角度记住了。' }],
+      next_hook: '下回先接住：黏度和脱模的关系。',
+      degraded: false,
+      created_at: '2026-12-13T00:00:00Z',
+    })
+
+    await renderPage()
+    await settle()
+
+    expect(mocks.completeLesson).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('这一课学完了')
+    expect(host.textContent).toContain('重看课文')
+    expect(host.textContent).toContain('我原来以为印刷只是刮一刀。')
+
+    await act(async () => buttonWithText('重看课文').click())
+    await settle()
+    expect(host.textContent).toContain('本课原文')
+    expect(host.textContent).toContain('回到结课回顾')
+  })
+
   it('asks the coach in place with lesson context instead of navigating', async () => {
     mocks.getLesson.mockResolvedValue({ ...detail, lesson })
 
