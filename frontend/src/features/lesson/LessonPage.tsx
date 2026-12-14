@@ -40,6 +40,7 @@ import {
 } from '../../services/readerStateApi'
 import { blockOffsets, findQuoteRange, nearestBlock, withinChapter } from './chapterMarks'
 import { CompleteWaiting } from './CompleteWaiting'
+import { GeneratingStages } from './GeneratingStages'
 import { LessonWrapup } from './LessonWrapup'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
@@ -1211,6 +1212,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                 >
                   {generate.isPending ? tr('正在生成…') : tr('生成本课讲解')}
                 </Button>
+                {generate.isPending && <GeneratingStages />}
               </div>
             </section>
           )}

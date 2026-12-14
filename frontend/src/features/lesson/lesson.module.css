@@ -658,3 +658,43 @@
   display: flex;
   gap: 0.5rem;
 }
+
+/* 开课空窗期：阶段文案 + 秒表。只在生成中显示，不参与布局占位。 */
+.genStage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+  font-size: 0.85rem;
+  color: var(--mx-fg-muted);
+}
+
+.genDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: genPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes genPulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+.genStageClock {
+  font-variant-numeric: tabular-nums;
+}
+
+.genStageHint {
+  flex-basis: 100%;
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .genDot {
+    animation: none;
+    opacity: 0.7;
+  }
+}

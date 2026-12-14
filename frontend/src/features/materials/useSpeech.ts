@@ -3,6 +3,8 @@ import { splitSentences, type SpeechSentence } from './speechSentences'
 
 export interface SpeechControls {
   supported: boolean
+  /** 浏览器有语音引擎但可能一个 voice 都没有（无头/精简系统），这种环境不要留朗读按钮。 */
+  voiceAvailable: boolean
   speaking: boolean
   speak: (text: string) => void
   speakFrom: (text: string, sentenceIndex: number) => void
@@ -56,6 +58,17 @@ export function useSpeech(lang?: string): SpeechControls {
     setCurrentSentence('')
     setCurrentIndex(-1)
   }, [])
+
+  const [voiceCount, setVoiceCount] = useState(0)
+  useEffect(() => {
+    if (!supported) return
+    const synth = window.speechSynthesis
+    const sync = () => setVoiceCount(synth.getVoices().length)
+    sync()
+    // Chrome 首帧常返回空列表，voiceschanged 之后才可用。
+    synth.addEventListener?.('voiceschanged', sync)
+    return () => synth.removeEventListener?.('voiceschanged', sync)
+  }, [supported])
 
   const stop = useCallback(() => {
     if (!supported) return
@@ -156,5 +169,5 @@ export function useSpeech(lang?: string): SpeechControls {
     setCurrentIndex(-1)
   }, [supported])
 
-  return { supported, speaking, speak, speakFrom, stop, currentSentence, currentIndex }
+  return { supported, voiceAvailable: supported && voiceCount > 0, speaking, speak, speakFrom, stop, currentSentence, currentIndex }
 }

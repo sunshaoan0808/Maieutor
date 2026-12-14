@@ -227,6 +227,11 @@
   font-weight: 640;
   line-height: 1.15;
 }
+.overallNote {
+  font-size: 0.72rem;
+  color: var(--mx-text-3);
+}
+
 .overallLabel {
   color: var(--mx-text-3);
   font-size: var(--mx-type-caption);

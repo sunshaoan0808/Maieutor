@@ -258,7 +258,7 @@ export function CardsPage() {
         <Empty
           icon={<Layers />}
           title="还没有记忆卡"
-          body="好的卡片一张只考一件事。可以自己写，也可以把讲义贴给 AI，让它按这个原则出卡。"
+          body="好的卡片一张只考一件事。可以自己写，也可以把讲义贴给 AI，让它按这个原则出卡。这里没有排期，也没有连续天数——想起来才复习，也是正常节奏。"
           actions={
             <>
               <Button variant="primary" icon={<Plus />} onClick={() => setEditing({ card: null })}>

@@ -356,6 +356,7 @@ function MaterialCard({ material: m, onChanged, onReplan, onProposal }: {
             {m.overall_progress != null && <small>%</small>}
           </span>
           <span className={s.overallLabel}>资料进度</span>
+          <span className={s.overallNote}>阅读位置不等于掌握</span>
         </div>
       </header>
 

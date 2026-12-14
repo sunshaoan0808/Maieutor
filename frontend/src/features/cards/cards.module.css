@@ -134,6 +134,12 @@
 .progressBar {
   flex: 1;
 }
+.speechTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
 .progressLabel {
   flex: none;
   color: var(--mx-text-3);
