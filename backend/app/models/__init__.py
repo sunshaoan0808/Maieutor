@@ -129,3 +129,4 @@ def _require_row_owner(session, _flush_context, _instances) -> None:
             raise ValueError(f"{type(instance).__name__}.user_id is required")
 
 from app.models.understanding import UnderstandingPreference, Experience, BehavioralHypothesis, HypothesisRevision  # noqa: F401
+from app.models.lesson_wrapup import LessonWrapup  # noqa: F401

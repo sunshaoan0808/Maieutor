@@ -93,3 +93,19 @@ class CardItem(BaseModel):
 class LessonCardsResult(BaseModel):
     created: int
     cards: list[CardItem]
+
+
+class LessonWrapupGroupLine(BaseModel):
+    speaker: str
+    text: str
+
+
+class LessonWrapupOut(BaseModel):
+    """结课三件套：自传 + 同伴群聊 + 下回续接点。"""
+
+    chapter_id: int
+    diary_md: str
+    group_lines: list[LessonWrapupGroupLine] = []
+    next_hook: str = ""
+    degraded: bool = False
+    created_at: UtcDateTime

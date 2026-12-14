@@ -29,9 +29,11 @@ from app.schemas.lesson import (
     LessonNeighbors,
     LessonPack,
     LessonProgress,
+    LessonWrapupOut,
 )
 from app.services.chapter_text import resolve_chapter_span
 from app.services.pdf_figures import chapter_figures
+from app.services import lesson_wrapup_service
 from app.services.lesson_pack import generate_lesson_pack
 from app.services.task_completion import complete_task
 from app.services.user_today import user_today
@@ -364,3 +366,44 @@ async def create_lesson_cards(
         created=len(created_cards),
         cards=[{"id": c.id, "front": c.front, "back": c.back} for c in created_cards],
     )
+
+
+def _wrapup_out(row) -> LessonWrapupOut:
+    return LessonWrapupOut(
+        chapter_id=int(row.chapter_id),
+        diary_md=row.diary_md or "",
+        group_lines=[line for line in (row.group_lines or []) if isinstance(line, dict)],
+        next_hook=row.next_hook or "",
+        degraded=bool(row.degraded),
+        created_at=row.created_at,
+    )
+
+
+@router.get("/chapters/{chapter_id}/wrapup", response_model=LessonWrapupOut)
+async def get_chapter_wrapup(
+    chapter_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """本课结课三件套；没生成过返回 404，由前端决定是否生成。"""
+    user_id = int(current_user.id)
+    await _owned_chapter(db, user_id, chapter_id)
+    row = await lesson_wrapup_service.get_wrapup(db, user_id, chapter_id)
+    if row is None:
+        raise HTTPException(404, "Wrapup not found")
+    return _wrapup_out(row)
+
+
+@router.post("/chapters/{chapter_id}/wrapup", response_model=LessonWrapupOut, status_code=201)
+async def create_chapter_wrapup(
+    chapter_id: int,
+    force: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """生成结课三件套。已有则直接返回，force=true 原地重生成（id 不变）。"""
+    user_id = int(current_user.id)
+    row = await lesson_wrapup_service.generate_wrapup(
+        db, user_id, chapter_id, force=bool(force)
+    )
+    return _wrapup_out(row)
