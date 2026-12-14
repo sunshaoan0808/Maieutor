@@ -20,8 +20,23 @@ const ARABIC_SUB = /^\d{1,2}\s*[）)]/
 const CN_SUB = /^（\s*\d{1,2}\s*）/
 const FIGURE_CAPTION = /^图\s*\d{1,3}\s*[-–—]\s*\d{1,3}/
 
+/** 折行标题碎片：PDF 文本层被硬切成 2–6 字的短行，如「焊膏的 / 性能 / 评价」。 */
+const SHARD_MAX = 8
+const isShardLine = (line: string): boolean =>
+  line.length > 0 &&
+  line.length <= SHARD_MAX &&
+  !SENTENCE_END.test(line) &&
+  !PAGE_MARK.test(line) &&
+  !FIGURE_CAPTION.test(line) &&
+  !/^[\d（(]/.test(line)
+
+const MD_HEADING = /^(#{1,6})\s+/
+
 function headingLevel(line: string): number | null {
-  if (!line || line.length > 40) return null
+  if (!line) return null
+  const md = MD_HEADING.exec(line)
+  if (md) return Math.min(md[1].length - 1, 2)
+  if (line.length > 40) return null
   if (SENTENCE_END.test(line)) return null
   if (FIGURE_CAPTION.test(line)) return 2
   const dotted = DOTTED.exec(line)
@@ -59,8 +74,19 @@ export function parsePdfBlocks(content: string): PdfBlock[] {
   let para: string[] = []
   let paraOffset = 0
   let paraPage: number | null = null
+  // 尚未定性的折行碎片，遇到正文长行时升格为标题，否则回落进段落
+  let shards: string[] = []
+  let shardOffset = 0
 
   const flush = () => {
+    if (shards.length > 0) {
+      if (para.length === 0) {
+        paraOffset = shardOffset
+        paraPage = pageNo
+      }
+      para.push(...shards)
+      shards = []
+    }
     if (para.length === 0) return
     blocks.push({
       kind: 'para',
@@ -114,13 +140,38 @@ export function parsePdfBlocks(content: string): PdfBlock[] {
           flush()
           blocks.push({
             kind: 'heading',
-            text,
+            text: text.replace(MD_HEADING, ''),
             offset: lineStart + (raw.length - raw.trimStart().length),
             pageNo,
             level,
-            numbered: true,
+            numbered: !MD_HEADING.test(text),
           })
+        } else if (isShardLine(text)) {
+          if (shards.length === 0) shardOffset = lineStart + (raw.length - raw.trimStart().length)
+          shards.push(text)
         } else {
+          if (shards.length > 0) {
+            const joined = shards.join('')
+            // 碎片紧接正文长行、且自身不成句 → 判为被折行的无编号标题
+            if (para.length === 0 && joined.length <= 24 && text.length >= 12) {
+              blocks.push({
+                kind: 'heading',
+                text: joined,
+                offset: shardOffset,
+                pageNo,
+                level: 2,
+                numbered: false,
+              })
+              shards = []
+            } else {
+              if (para.length === 0) {
+                paraOffset = shardOffset
+                paraPage = pageNo
+              }
+              para.push(...shards)
+              shards = []
+            }
+          }
           if (para.length === 0) {
             paraOffset = lineStart + (raw.length - raw.trimStart().length)
             paraPage = pageNo

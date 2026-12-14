@@ -517,3 +517,28 @@
 **已部署并复验**（2026-12-13）：`docker cp backend/app/services/reading_state_service.py maieutor-backend-1:/app/...` + `docker restart`（旧文件备份 `/tmp/reading_state_service.py.bak`）。重启后容器日志 `Application startup complete`，`/api/materials/21/progress` 带 token 回 401（=服务在）。再跑一遍 CDP：翻两节 → `5/14`，后端 **`mode=epub, offset=4, percent=35.7`**；清 localStorage 重开 → 仍 `5/14`、`offset=4`。完整闭环。
 
 ---
+
+## 2026-12-13 PDF 重排把折行标题吞进正文（已修）
+
+**现象**：材料 11《SMT 核心工艺解析与案例分析（第 4 版）》第 80 页，PDF 重排视图显示
+「焊膏的性能评价对一款焊膏进行评价，一般应包括……」——标题和正文粘成一句，没有断行。
+
+**病根**：两层叠加，跟 OCR 无关，纯排版链路。
+1. PDF 文本层把无编号标题「焊膏的性能评价」硬切成三行：`焊膏的` / `性能` / `评价`。
+2. `pdfText.ts` 的 `reflowPdfText()` 把"上一行结尾没有句末标点"当成段落续行，
+   于是 `焊膏的` + `性能` + `评价` + 正文首行一次拼成一行；
+   `parsePdfBlocks()` 再收到这份已合并的文本，标题信息已经丢了。
+
+**修法**：
+- `pdfText.ts`：新增 `isFragment()`（≤8 字、无句末标点、无数字、不是序号）。
+  碎片后面接正文长行时，碎片收口成 `###### 焊膏的性能评价` 独立块，不再 joinLines。
+- `pdfBlocks.ts`：`headingLevel()` 认 markdown `#` 前缀（level = #数-1，上限 2），
+  heading 文本剥掉前缀；另加碎片行缓冲，未 reflow 的原文也能合并成标题。
+
+**验证**：
+- 新增 `pdfBlocks.shard.test.ts`（真实文本层片段）：
+  `reflowPdfText` 输出独立块；`parsePdfBlocks` 得到
+  `heading:"焊膏的性能评价"` + `para:"对一款焊膏进行评价，……」`
+- `materials` 域 **162 passed / 6 skipped**；`tsc --noEmit` 0；`eslint --max-warnings 0` 0。
+- 真机（dev 5199，material 11）DOM：`H5 data-level=2 焊膏的性能评价` 与
+  `P 对一款焊膏进行评价……」` 已分离。

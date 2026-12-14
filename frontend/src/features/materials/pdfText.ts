@@ -25,6 +25,17 @@ const HEADING_LINE = /^(?:第\s*[0-9一二三四五六七八九十百]+\s*[章�
 const NUM_HEADING = /^(?:\d{1,2}[．.、）)]|[一二三四五六七八九十]{1,3}[、．.]|（\d{1,2}）)\s*[^\s。！？；：][^。！？；：]{0,19}$/;
 /** 单独占一行的列表序号：`（1）`、`1）`、`1．` —— 它后面那行才是列表正文 */
 const BARE_ENUM = /^(?:（\d{1,2}）|\d{1,2}[）)．.]|[①-⑩]|[一二三四五六七八九十]{1,3}[、．.])$/;
+/**
+ * 折行标题碎片：PDF 把一行标题硬切成 2–6 字（`焊膏的` / `性能` / `评价`）。
+ * 它们没有编号也没有句末标点，必须攒成独立块，否则会被 joinLines 拼进正文。
+ */
+const isFragment = (line: string): boolean =>
+  line.length > 0 &&
+  line.length <= 8 &&
+  !SENTENCE_END.test(line) &&
+  !/[\d０-９]/.test(line) &&
+  !BARE_ENUM.test(line)
+
 /** 页眉：章名后面挂一个孤零零的页码，属于重复噪声（页码已有正式标记） */
 const RUNNING_HEADER = /^第\s*[0-9一二三四五六七八九十百]+\s*[章节篇].{0,40}?\s\d{1,3}$/;
 
@@ -129,6 +140,12 @@ export function reflowPdfText(raw: string): string {
       continue;
     }
     if (!para) {
+      para = line;
+      continue;
+    }
+    // 上一段还是碎片、这一行已是正文 → 碎片是被折行的无编号标题，独立成块
+    if (isFragment(para) && !isFragment(line)) {
+      blocks.push(`###### ${para.trim()}`);
       para = line;
       continue;
     }
