@@ -1,10 +1,11 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
-import { Bookmark, Highlighter, Pencil, StickyNote, Trash2, X } from 'lucide-react'
+import { Bookmark, Highlighter, Pencil, Quote, Sparkles, StickyNote, Trash2, X } from 'lucide-react'
 import type { MaterialHighlight } from '../../services/highlightApi'
+import { quoteCardUrl, type MaterialInsight } from '../../services/insightApi'
 import type { MaterialAnnotation, MaterialBookmark } from '../../services/readerStateApi'
 import s from './ReaderMarksPanel.module.css'
 
-export type MarksTab = 'bookmarks' | 'highlights' | 'annotations'
+export type MarksTab = 'bookmarks' | 'highlights' | 'annotations' | 'insights'
 
 interface ReaderMarksPanelProps {
   open: boolean
@@ -18,6 +19,11 @@ interface ReaderMarksPanelProps {
   onDeleteHighlight: (highlightId: number) => void | Promise<void>
   onDeleteAnnotation: (annotationId: number) => void | Promise<void>
   onUpdateAnnotation: (annotationId: number, body: string) => void | Promise<void>
+  /** 问答洞见（可选）：给了才显示「洞见」页签，课时页不传即不出现。 */
+  insights?: MaterialInsight[]
+  onDeleteInsight?: (insightId: number) => void | Promise<void>
+  /** 点洞见里的页码，跳到 PDF 对应页。 */
+  onJumpPage?: (page: number) => void
   initialTab?: MarksTab
 }
 
@@ -52,6 +58,9 @@ export function ReaderMarksPanel({
   onDeleteHighlight,
   onDeleteAnnotation,
   onUpdateAnnotation,
+  insights,
+  onDeleteInsight,
+  onJumpPage,
   initialTab = 'bookmarks',
 }: ReaderMarksPanelProps) {
   const [tab, setTab] = useState<MarksTab>(initialTab)
@@ -89,6 +98,9 @@ export function ReaderMarksPanel({
     { key: 'highlights', label: '高亮', count: highlights.length, icon: <Highlighter aria-hidden="true" /> },
     { key: 'annotations', label: '批注', count: annotations.length, icon: <StickyNote aria-hidden="true" /> },
   ]
+  if (insights) {
+    tabs.push({ key: 'insights', label: '洞见', count: insights.length, icon: <Sparkles aria-hidden="true" /> })
+  }
 
   return (
     <div className={s.sheet}>
@@ -174,6 +186,17 @@ export function ReaderMarksPanel({
                         </span>
                       </span>
                     </button>
+                    <a
+                      className={s.iconBtn}
+                      href={quoteCardUrl(highlight.id, highlight.color)}
+                      target="_blank"
+                      rel="noreferrer"
+                      download={`quote-${highlight.id}.png`}
+                      aria-label="生成金句卡"
+                      title="生成金句卡"
+                    >
+                      <Quote aria-hidden="true" />
+                    </a>
                     <button
                       type="button"
                       className={s.delete}
@@ -251,6 +274,51 @@ export function ReaderMarksPanel({
                           </button>
                         </span>
                       </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )
+          )}
+
+          {tab === 'insights' && insights && (
+            insights.length === 0 ? (
+              <p className={s.empty}>问过的问题里值得留下的结论，会自动出现在这里</p>
+            ) : (
+              <ul className={s.list}>
+                {insights.map(insight => (
+                  <li key={insight.id} className={s.item}>
+                    <div className={s.row}>
+                      <span className={s.rowMain}>
+                        {insight.question && (
+                          <span className={s.rowQuote} data-clamp="two">{insight.question}</span>
+                        )}
+                        <span className={s.rowTitle} data-clamp="three">{insight.answer}</span>
+                        {insight.pages.length > 0 && onJumpPage && (
+                          <span className={s.pageChips}>
+                            {insight.pages.map(pageNo => (
+                              <button
+                                key={pageNo}
+                                type="button"
+                                className={s.pageChip}
+                                onClick={() => onJumpPage(pageNo)}
+                              >
+                                第 {pageNo} 页
+                              </button>
+                            ))}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    {onDeleteInsight && (
+                      <button
+                        type="button"
+                        className={s.delete}
+                        aria-label="删除洞见"
+                        onClick={() => void onDeleteInsight(insight.id)}
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </button>
                     )}
                   </li>
                 ))}

@@ -351,6 +351,18 @@ class MaterialService:
                 await self._apply_pdf_health_report(material, file_path)
             except Exception as exc:
                 logger.warning("PDF 文字层体检降级: %s", safe_exception_summary(exc))
+            try:
+                from app.utils import pdf_crop
+
+                if pdf_crop.page_crops_enabled():
+                    abs_crop_path = from_repo_relative(file_path) if file_path else None
+                    if abs_crop_path and abs_crop_path.is_file():
+                        crops = await asyncio.to_thread(pdf_crop.detect_page_crops, abs_crop_path)
+                        serialized = pdf_crop.serialize_crops(crops)
+                        if serialized:
+                            material.page_crop_json = serialized
+            except Exception as exc:
+                logger.warning("PDF 裁边计算降级: %s", safe_exception_summary(exc))
         if is_image_material:
             await self.db.commit()
             await self.db.refresh(material)

@@ -5,7 +5,7 @@ ENV MNEMOX_DATA_DIR=/app/data
 
 # Install system dependencies for psycopg/asyncpg and lightweight PDF rasterization (pdftoppm)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc libpq-dev poppler-utils && \
+    gcc libpq-dev poppler-utils fonts-noto-cjk && \
     rm -rf /var/lib/apt/lists/*
 
 COPY requirements.lock .

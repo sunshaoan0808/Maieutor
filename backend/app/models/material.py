@@ -39,6 +39,11 @@ class Material(Base):
         nullable=True,
         comment="解析体检报告(JSON): 坏字率/图像页/字体嵌入状态与建议动作",
     )
+    page_crop_json = Column(
+        Text,
+        nullable=True,
+        comment="PDF 每页正文包围盒（归一化 0..1）JSON，用于阅读器自动裁边",
+    )
     parse_error = Column(Text, nullable=True, comment="解析失败原因(截断)")
     parse_attempts = Column(
         Integer, nullable=False, default=0, server_default="0", comment="解析尝试次数"

@@ -80,6 +80,7 @@ import type { EpubMarkPaint } from './epub/epubMarks'
 import type { PdfPageMark } from './PdfCanvasViewer'
 import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { MaterialSearchHit } from '../../services/materialSearchApi'
+import { deleteInsight, listInsights, type MaterialInsight } from '../../services/insightApi'
 import { MaterialSearchPanel } from './MaterialSearchPanel'
 import type { ChatProject } from '../../services/conversationApi'
 import { getApiErrorMessage } from '../../services/apiClient'
@@ -586,6 +587,7 @@ export const MaterialReader = memo(function MaterialReader({
   const [epubSelection, setEpubSelection] = useState<EpubSelection | null>(null)
   const epubLocationRef = useRef<EpubLocation>({ spine: 0, fraction: 0, cfi: null })
   /** Page to reopen at when the last write came from the PDF viewer. */
+  const [insights, setInsights] = useState<MaterialInsight[]>([])
   const [pdfResumePage, setPdfResumePage] = useState<number | null>(null)
   const [pdfResumeKey, setPdfResumeKey] = useState(0)
   const pdfProgressTimerRef = useRef(0)
@@ -1554,6 +1556,34 @@ export const MaterialReader = memo(function MaterialReader({
   }, [highlights, annotations])
 
   /** 标记面板跳转：按 locator 分派到 EPUB / PDF 画布 / 文字偏移。 */
+  const insightsLoadedRef = useRef(false)
+  useEffect(() => {
+    if (!marksOpen || insightsLoadedRef.current) return
+    insightsLoadedRef.current = true
+    let cancelled = false
+    void listInsights(material.id)
+      .then(res => { if (!cancelled) setInsights(res.items) })
+      .catch(() => { insightsLoadedRef.current = false })
+    return () => { cancelled = true }
+  }, [marksOpen, material.id])
+
+  const jumpToPdfPage = (pageNo: number) => {
+    if (!Number.isFinite(pageNo) || pageNo < 1) return
+    setMarksOpen(false)
+    setPdfResumePage(pageNo)
+    setPdfResumeKey(key => key + 1)
+  }
+
+  const handleRemoveInsight = async (insightId: number) => {
+    const previous = insights
+    setInsights(list => list.filter(item => item.id !== insightId))
+    try {
+      await deleteInsight(insightId)
+    } catch {
+      setInsights(previous)
+    }
+  }
+
   const handleMarkJump = (target: { offset: number; locator?: string | null }) => {
     const loc = parseLocator(target.locator)
     if (loc?.k === 'epub') {
@@ -2297,6 +2327,9 @@ export const MaterialReader = memo(function MaterialReader({
         onDeleteHighlight={highlightId => void handleRemoveHighlight(highlightId)}
         onDeleteAnnotation={annotationId => void handleRemoveAnnotation(annotationId)}
         onUpdateAnnotation={(annotationId, body) => handleUpdateAnnotation(annotationId, body)}
+        insights={insights}
+        onDeleteInsight={insightId => void handleRemoveInsight(insightId)}
+        onJumpPage={jumpToPdfPage}
       />
 
       <ExtractionReportPanel

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, FileText, Loader2, Maximize2, Minimize2, Search, Sparkles, Square, Volume2, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Crop, FileText, Loader2, Maximize2, Minimize2, Search, Sparkles, Square, Volume2, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { materialFileUrl } from '../../services/materialApi'
+import { getPageCrops, type PageCropBox } from '../../services/insightApi'
 import { captureApiSession } from '../../services/sessionScope'
 import { Button } from '../../ui'
 import { matchPage, normalizeSearchText, SEARCH_HIT_LIMIT, type PdfSearchHit } from './pdfSearch'
@@ -63,6 +64,9 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   const [capturing, setCapturing] = useState(false)
   const [error, setError] = useState('')
   const [stageWidth, setStageWidth] = useState(0)
+  const [frameSize, setFrameSize] = useState({ w: 0, h: 0 })
+  const [pageCrops, setPageCrops] = useState<Record<string, PageCropBox>>({})
+  const [cropEnabled, setCropEnabled] = useState(true)
   const [blankSkipped, setBlankSkipped] = useState(0)
   const [immersive, setImmersive] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -78,6 +82,16 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     stop: stopSpeech,
     currentSentence: speechSentence,
   } = useSpeech()
+
+  // PDF 每页正文包围盒：服务端算过一次就落库，这里只取不算。
+  useEffect(() => {
+    let cancelled = false
+    setPageCrops({})
+    void getPageCrops(materialId)
+      .then(res => { if (!cancelled && res.enabled) setPageCrops(res.pages ?? {}) })
+      .catch(() => { /* 裁边是增强，取不到就按整页显示 */ })
+    return () => { cancelled = true }
+  }, [materialId])
 
   // 翻页或换材料时停止朗读，避免继续读上一页。
   useEffect(() => {
@@ -280,6 +294,7 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
         w: Math.floor(viewport.width),
         h: Math.floor(viewport.height),
       }
+      setFrameSize({ w: Math.floor(viewport.width), h: Math.floor(viewport.height) })
       paintMarksRef.current()
 
       // 很多扫描版教材第 1 页是空白封面（SMT 那本 460 页，第 1 页就是白页）。
@@ -488,6 +503,9 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
     )
   }
 
+  const activeCrop = cropEnabled ? (pageCrops[String(page)] ?? null) : null
+  const hasCrops = Object.keys(pageCrops).length > 0
+
   return (
     <div className={s.wrap} data-embedded={embedded || undefined} data-immersive={immersive || undefined}>
       <div className={s.bar}>
@@ -559,6 +577,19 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
           >
             <ZoomIn size={14} aria-hidden />
           </button>
+          {hasCrops && (
+            <button
+              type="button"
+              className={s.btn}
+              data-active={cropEnabled ? 'true' : undefined}
+              aria-pressed={cropEnabled}
+              aria-label={cropEnabled ? tr('关闭自动裁边') : tr('开启自动裁边')}
+              title={tr('自动裁边：去掉扫描页四周空白')}
+              onClick={() => setCropEnabled(v => !v)}
+            >
+              <Crop size={14} aria-hidden />
+            </button>
+          )}
         </div>
         {rendering && <span className={s.hint}>{trf('第 {0} 页渲染中…', [page])}</span>}
         {!rendering && blankSkipped > 0 && (
@@ -679,7 +710,18 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
       )}
 
       <div className={s.stage} ref={stageRef} onMouseUp={reportSelection}>
-        <div className={s.pageFrame}>
+        <div
+          className={s.cropViewport}
+          data-cropped={activeCrop ? 'true' : undefined}
+          style={activeCrop ? { width: frameSize.w, height: frameSize.h } : undefined}
+        >
+        <div
+          className={s.pageFrame}
+          style={activeCrop ? {
+            transform: `scale(${1 / activeCrop[2]}) translate(${-activeCrop[0] * 100}%, ${-activeCrop[1] * 100}%)`,
+            transformOrigin: '0 0',
+          } : undefined}
+        >
           <canvas ref={canvasRef} className={s.canvas} />
           <div ref={textLayerRef} className={s.textLayer} data-pdf-text-layer="true" />
           <div ref={marksLayerRef} className={s.marksLayer} aria-hidden />
@@ -688,6 +730,7 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
           {rendering && (
             <div className={s.loadingOverlay}>{trf('正在加载第 {0} 页…', [page])}</div>
           )}
+        </div>
         </div>
       </div>
     </div>

@@ -7,6 +7,7 @@ import logging
 import re
 from typing import Any, Awaitable, Callable, Optional
 
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -187,6 +188,23 @@ async def persist_streamed_chat_turn_once(
         kwargs["consulted"] = consulted
     await saver(**kwargs)
 
+    # 洞见沉淀：这一轮问的是哪份资料，只有这里还看得见（会话上不一定绑了 material_id）。
+    material_id = getattr(body, "material_id", None)
+    if material_id and getattr(body, "conversation_id", None):
+        try:
+            from app.services import insight_service
+
+            await insight_service.capture_turn_insight(
+                sessionmaker=sessionmaker,
+                user_id=user_id,
+                material_id=int(material_id),
+                question=str(getattr(body, "message", "") or ""),
+                answer=full_reply,
+                conversation_id=int(body.conversation_id),
+            )
+        except Exception as exc:
+            logger.warning("问答洞见落库失败: %s", safe_exception_summary(exc))
+
 
 async def enrich_streamed_chat_turn(
     *,
@@ -244,6 +262,27 @@ async def enrich_streamed_chat_turn(
             except Exception as e:
                 await enrich_db.rollback()
                 logger.warning("错题自动检测失败: %s", safe_exception_summary(e))
+
+            try:
+                from app.models.chat import ChatConversation
+                from app.services import insight_service
+
+                _conv = await enrich_db.scalar(
+                    select(ChatConversation).where(ChatConversation.id == conversation_id)
+                )
+                _material_id = getattr(_conv, "material_id", None) if _conv else None
+                if _material_id:
+                    await insight_service.capture_turn_insight(
+                        sessionmaker=sessionmaker,
+                        user_id=user_id,
+                        material_id=int(_material_id),
+                        question=message,
+                        answer=full_reply,
+                        conversation_id=conversation_id,
+                    )
+            except Exception as e:
+                await enrich_db.rollback()
+                logger.warning("问答洞见落库失败: %s", safe_exception_summary(e))
 
             try:
                 from app.models.learning_event import EventType as _EVT

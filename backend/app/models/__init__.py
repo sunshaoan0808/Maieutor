@@ -31,6 +31,7 @@ from app.models.reading_state import (  # noqa: F401
     MaterialReadingProgress,
 )
 from app.models.highlight import MaterialHighlight  # noqa: F401
+from app.models.insight import MaterialInsight  # noqa: F401
 from app.models.learning_handoff import LearningHandoff  # noqa: F401
 from app.models.goal import Goal, Task  # noqa: F401
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest  # noqa: F401
@@ -117,7 +118,7 @@ OWNER_REQUIRED_MODELS = (
     OutputEvaluation, ChapterQuizAttempt, DayCompletionAck, DiagnosticRun, LearningRoadmapVersion,
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,
     ConnectorConnection, ExternalEventInbox, ObsidianSyncSchedule, ChatUIBlock, ChatSideThread,
-    AiPendingAction, AiActionLog,
+    AiPendingAction, AiActionLog, MaterialInsight,
 )
 
 

@@ -11,7 +11,7 @@ import zipfile
 logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse, Response
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Any, List, Optional
 from pydantic import BaseModel, Field, model_validator
@@ -2306,3 +2306,158 @@ async def delete_material_annotation(
     if not deleted:
         raise HTTPException(status_code=404, detail="批注不存在")
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------
+# 问答洞见 / PDF 裁边数据 / 金句卡
+# ---------------------------------------------------------------------------
+from ..models.insight import MaterialInsight  # noqa: E402
+from ..models.highlight import MaterialHighlight  # noqa: E402
+from ..services import insight_service  # noqa: E402
+from ..services import quote_card as quote_card_service  # noqa: E402
+from ..utils import pdf_crop  # noqa: E402
+
+
+class InsightCreate(BaseModel):
+    """手动沉淀一条洞见：答案必填，问题可选。"""
+
+    answer: str = Field(min_length=1, max_length=8000)
+    question: Optional[str] = Field(default=None, max_length=2000)
+    chapter_id: Optional[int] = None
+
+
+async def _owned_material(db: AsyncSession, material_id: int, user_id: int) -> Material:
+    """按 owner 取资料，别人的资料按不存在处理（404）。"""
+    return await get_owned_row(
+        db, Material, material_id, user_id, not_found_detail="资料不存在"
+    )
+
+
+@router.get("/{material_id}/insights")
+async def list_material_insights(
+    material_id: int,
+    limit: int = 50,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """本资料下的问答洞见，按时间倒序。"""
+    await _owned_material(db, material_id, int(current_user.id))
+    rows = await insight_service.list_insights(
+        db, user_id=int(current_user.id), material_id=material_id, limit=limit
+    )
+    return {"items": [insight_service.insight_to_dict(row) for row in rows], "total": len(rows)}
+
+
+@router.post("/{material_id}/insights", status_code=201)
+async def create_material_insight(
+    material_id: int,
+    body: InsightCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """把一段回答手动沉淀成洞见（同一段内容重复提交不会产生第二条）。"""
+    await _owned_material(db, material_id, int(current_user.id))
+    row = await insight_service.save_insight(
+        db,
+        user_id=int(current_user.id),
+        material_id=material_id,
+        answer=body.answer,
+        question=body.question,
+        chapter_id=body.chapter_id,
+        kind="manual",
+    )
+    if row is None:
+        raise HTTPException(status_code=400, detail="内容为空")
+    await db.commit()
+    return insight_service.insight_to_dict(row)
+
+
+@router.delete("/insights/{insight_id}", status_code=204)
+async def delete_material_insight(
+    insight_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """删除一条洞见；别人的洞见按不存在处理（404）。"""
+    deleted = await insight_service.delete_insight(
+        db, user_id=int(current_user.id), insight_id=insight_id
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="洞见不存在")
+    await db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/{material_id}/page-crops")
+async def get_material_page_crops(
+    material_id: int,
+    refresh: bool = False,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """PDF 每页裁边框；首次请求时算一次并落库，之后直接读缓存。"""
+    material = await _owned_material(db, material_id, int(current_user.id))
+    if not pdf_crop.page_crops_enabled():
+        return {"enabled": False, "pages": {}}
+
+    crops = {} if refresh else pdf_crop.parse_crops(material.page_crop_json)
+    if refresh or not crops:
+        if (material.file_type or "").lower() != "pdf":
+            return {"enabled": True, "pages": {}}
+        path = from_repo_relative(material.file_path) if material.file_path else None
+        if path is None or not path.is_file():
+            return {"enabled": True, "pages": {}}
+        crops = await asyncio.to_thread(pdf_crop.detect_page_crops, path)
+        serialized = pdf_crop.serialize_crops(crops)
+        if serialized:
+            material.page_crop_json = serialized
+            await db.commit()
+    return {"enabled": True, "pages": crops, "page_count": material.page_count}
+
+
+@router.get("/highlights/{highlight_id}/card.png")
+async def get_highlight_quote_card(
+    highlight_id: int,
+    theme: str = "amber",
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """把一条高亮渲染成 1080×1440 金句卡 PNG。"""
+    highlight = await db.scalar(
+        select(MaterialHighlight).where(
+            MaterialHighlight.id == highlight_id,
+            MaterialHighlight.user_id == int(current_user.id),
+        )
+    )
+    if highlight is None:
+        raise HTTPException(status_code=404, detail="高亮不存在")
+    material = await db.get(Material, highlight.material_id)
+    source = (material.title if material else "") or "《未命名资料》"
+    page_label = ""
+    locator = highlight.locator
+    if locator:
+        try:
+            payload = json.loads(locator)
+            page_no = payload.get("p")
+            if isinstance(page_no, int) and page_no > 0:
+                page_label = f"第 {page_no} 页"
+        except (ValueError, TypeError):
+            page_label = ""
+    if not page_label:
+        page_label = (highlight.note or "").strip()[:24]
+
+    try:
+        png = await asyncio.to_thread(
+            quote_card_service.render_quote_card,
+            quote=highlight.quote,
+            source=f"《{source}》{(' · ' + page_label) if page_label else ''}",
+            theme=theme,
+            date_label=highlight.created_at.strftime("%Y-%m-%d") if highlight.created_at else "",
+        )
+    except ValueError:
+        raise HTTPException(status_code=400, detail="高亮内容为空，无法生成卡片")
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )

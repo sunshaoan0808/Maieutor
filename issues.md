@@ -684,3 +684,28 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 
 **未做**：`scrollContainerToCharOffset` 没上单测（依赖真实 DOM 文本节点），只靠真机验收；
 高亮密集的长文里每点一次要遍历 30 万字文本节点，暂未加缓存。
+
+## 2026-12-14 竞品审计三缺口补齐（洞见 / PDF 裁边 / 金句卡）
+
+**背景**：`docs/plans/2026-12-11-competitor-baseline.md` 11 条对照后剩 3 个真缺口；本轮补齐。
+
+1. **问答洞见落库（对标 open-notebook SourceInsight）**
+   - 病根：问答结论只存在于 `chat_messages`，不可检索、不可回看。
+   - 修法：`material_insights` 表（user/material/chapter/question/answer/pages/digest），`(user_id, digest)` 幂等；
+     `chat_turn_persistence.persist_streamed_chat_turn_once` 落库后按 `body.material_id` 沉淀 ——
+     会话表 `material_id` 实测全为 NULL，只靠会话取不到资料，所以必须在能看见 `body` 的这一层做。
+   - 验证：真实 SSE 一问一答（`/api/chat/send`，material 9）→ 自动产生 `kind=qa` 洞见，answer 517 字、出处 `[107,113,253]`。
+2. **PDF 页级自动裁边（对标 leeef）**
+   - 病根：只有配图 `image-crop`，扫描页四周大片白边不裁。
+   - 修法：`utils/pdf_crop.py` 按文字框算每页归一化包围盒，落 `materials.page_crop_json`；保守策略 ——
+     无文字（扫描页）不裁、框覆盖近整页当页框忽略、裁剪收益小于阈值不裁。
+   - 前端：`PdfCanvasViewer` 只加 `.cropViewport` 取景框 + 内层 `scale/translate`，
+     **画布仍按整页渲染**，所以文字层与高亮矩形坐标不需要重算。工具条有开关。
+   - 验证：材料 9 第 2 页 `[0.0999,0.0938,0.8069,0.838]` → 前端 `scale(1.23931) translate(-9.99%,-9.38%)`；开关双向可切。
+3. **金句卡（对标 leeef）**
+   - 修法：`services/quote_card.py` 服务端 Pillow 出 1080×1440 PNG，Noto Sans CJK 优先、缺字回退即测试跳过。
+   - 环境：后端容器原本 0 个 CJK 字体（只有 dejavu），`Dockerfile` 加 `fonts-noto-cjk`，运行中容器已补字体到 `/usr/local/share/fonts/`。
+   - 验证：`GET /api/materials/highlights/17/card.png` → 200 `image/png` 50767 B，PNG 头 + 1080×1440，`cjk_supported=True`。
+
+**质量门**：前端 `tsc=0` `eslint=0`，全量 vitest **212 files / 1285 passed / 6 skipped**（与基线一致，无回归）；
+后端 `test_chat_stream_persistence` + `test_insights_and_cards` + `test_highlights` **34 passed**；`vite build=0`。

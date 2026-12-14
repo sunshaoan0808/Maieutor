@@ -283,6 +283,18 @@
   align-items: flex-start;
 }
 
+/* 自动裁边的取景框：画布仍按整页画，这里只负责剪掉四周白边。 */
+.cropViewport {
+  position: relative;
+  overflow: hidden;
+  margin-inline: auto;
+  border-radius: 4px;
+}
+
+.cropViewport[data-cropped='true'] {
+  box-shadow: var(--mx-shadow-md);
+}
+
 .pageFrame {
   position: relative;
   background: #fff;

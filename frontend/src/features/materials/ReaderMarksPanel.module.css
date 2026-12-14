@@ -194,6 +194,33 @@
   line-clamp: 2;
 }
 
+.rowTitle[data-clamp='three'] {
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.pageChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.125rem;
+}
+
+.pageChip {
+  padding: 0.0625rem 0.4375rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: transparent;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.pageChip:active {
+  background: var(--mx-surface-2);
+}
+
 .rowQuote {
   display: -webkit-box;
   overflow: hidden;
