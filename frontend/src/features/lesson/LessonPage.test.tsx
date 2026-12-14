@@ -321,6 +321,49 @@ describe('LessonPage', () => {
     expect(host.textContent).not.toContain('pdf_images')
   })
 
+  it('正文段落末尾有问教练锚点：带本段最多 300 字和章节 id，标题/表格不挂', async () => {
+    const longBody = '甲乙丙丁'.repeat(80)
+    mocks.getLesson.mockResolvedValue({
+      ...detail,
+      lesson,
+      chapter: {
+        ...detail.chapter,
+        content: [
+          '1.1 电子封装工程',
+          '短段落正文。',
+          longBody,
+          '| 列一 | 列二 |\n| --- | --- |',
+        ].join('\n\n'),
+      },
+    })
+
+    await renderPage()
+    await settle()
+
+    const anchors = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="就这一段问教练"]')]
+    expect(anchors).toHaveLength(2)
+    const shortAnchor = anchors[0]
+    const longAnchor = anchors[1]
+
+    await act(async () => shortAnchor.click())
+    await settle()
+    const state = useCompanion.getState()
+    expect(state.open).toBe(true)
+    expect(state.context).toContain('短段落正文。')
+    expect(state.context).toContain('第 2 章 印刷工艺')
+    expect(state.chapterId).toBe(10)
+
+    await act(async () => longAnchor.click())
+    await settle()
+    const longState = useCompanion.getState()
+    const sent = longState.context ?? ''
+    const body = sent.slice(sent.indexOf('关于这段内容：') + '关于这段内容：'.length).split('\n（来源：')[0]
+    expect(body).toBe(`${'甲乙丙丁'.repeat(75)}…`)
+    expect(body.replace(/…$/, '')).toHaveLength(300)
+    expect(sent).not.toContain(longBody)
+    expect(longState.chapterId).toBe(10)
+  })
+
   it('offers to generate memory cards when none are recorded', async () => {
     mocks.getLesson.mockResolvedValue({ ...detail, lesson })
 

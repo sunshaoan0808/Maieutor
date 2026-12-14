@@ -139,6 +139,23 @@ function newAttemptId(): string {
 /** 划词问教练时选中文本最多带 500 字，反馈摘要最多 300 字。 */
 const SELECTION_CLIP = 500
 const FEEDBACK_CLIP = 300
+/** 段落末尾「问教练」锚点只带本段正文，最多 300 字。 */
+const ASK_ANCHOR_CLIP = 300
+
+function clipAskAnchor(text: string): string {
+  const trimmed = text.trim()
+  return trimmed.length > ASK_ANCHOR_CLIP ? `${trimmed.slice(0, ASK_ANCHOR_CLIP)}…` : trimmed
+}
+
+/** 标题、代码块、表格、图片等非正文段落不挂锚点。 */
+function askAnchorBody(text: string): string | null {
+  const trimmed = text.trim()
+  if (!trimmed || headingText(trimmed) || figureLabelOf(trimmed)) return null
+  if (/^(```|~~~)/.test(trimmed)) return null
+  if (trimmed.startsWith('|')) return null
+  if (/^(!\[|<img\b)/i.test(trimmed)) return null
+  return trimmed
+}
 
 interface LessonCoachInfo {
   materialTitle: string
@@ -998,6 +1015,8 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                   }
                   const label = figureLabelOf(block.text)
                   const figure = label ? figureByLabel.get(label) : undefined
+                  const isHeading = headingText(block.text)
+                  const askBody = askAnchorBody(block.text)
                   return (
                     <Fragment key={`text-${index}`}>
                       {figure && (
@@ -1018,12 +1037,35 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                           </button>
                         </figure>
                       )}
-                      <p
-                        id={`blk-${index}`}
-                        className={headingText(block.text) ? `${s.paragraph} ${s.paragraphHeading}` : s.paragraph}
-                      >
-                        {block.text}
-                      </p>
+                      <div className={s.paragraphBlock}>
+                        <p
+                          id={`blk-${index}`}
+                          className={isHeading ? `${s.paragraph} ${s.paragraphHeading}` : s.paragraph}
+                        >
+                          {block.text}
+                        </p>
+                        {askBody && (
+                          <div className={s.paragraphAskRow}>
+                            <button
+                              type="button"
+                              className={s.paragraphAsk}
+                              aria-label={tr('就这一段问教练')}
+                              onClick={() => {
+                                const where = [coachInfo.materialTitle, coachInfo.chapterTitle]
+                                  .filter(Boolean)
+                                  .join(' ')
+                                askCoach(
+                                  `关于这段内容：${clipAskAnchor(askBody)}\n（来源：${where || tr('本课原文')}）`,
+                                  chapter?.id ?? null,
+                                )
+                              }}
+                            >
+                              <MessageCircle size={12} aria-hidden />
+                              <span>{tr('问教练')}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </Fragment>
                   )
                 })}
