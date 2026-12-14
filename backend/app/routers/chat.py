@@ -17,6 +17,7 @@ from typing import Any, Iterable, List, Optional, Literal, Sequence
 
 from app.services.chat_skill_service import resolve_chat_skill_for_user, selected_skill_system_appendix
 from app.services.chat_progress import chat_request_hash, save_chat_progress
+from app.services.teaching_demo import PROMPTS as DEMO_PROMPTS, DemoTail, candidate as demo_candidate
 from app.services.chapter_mainline import main_detour
 from app.services.chat_delivery import (
     action_response, convert_offered_question, delivery_events, guard_lesson_stream,
@@ -870,6 +871,7 @@ class ChatRequest(BaseModel):
     _resume_context_prompt: str | None = PrivateAttr(default=None)
     _classroom_review: dict | None = PrivateAttr(default=None)
     _offer_question_card: bool = PrivateAttr(default=False)
+    _teaching_demo: dict | None = PrivateAttr(default=None)
     _roadmap_preview_path: str | None = PrivateAttr(default=None)
     turn_id: UUID = Field(default_factory=uuid4)
     message: str
@@ -1083,6 +1085,7 @@ class _ChatPromptParts:
     lesson_policy: dict[str, Any] | None = None
     block_questions: bool = False
     classroom_review: dict[str, Any] | None = None
+    teaching_scene: str | None = None
     classroom_continuation: str = ''
     chapter_focus_block: str = ""
     chapter_mode_block: str = ""
@@ -1190,7 +1193,13 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
                             and not intent.requests_practice)
     reserved = bool(can_ask and parts and parts.classroom_review and isinstance(lesson, dict)
                     and lesson.get('followup'))
+    # An explicit demonstration can accompany a direct answer without enabling tools or follow-up questions.
+    direct_demo = bool(move == 'answer_directly' and not requested and not intent.requests_practice
+                       and not intent.is_translation_or_quote and 'direct_explain_requested' in intent.reason_codes
+                       and 'direct_answer_requested' not in intent.reason_codes
+                       and re.search(r'直接(?:给我)?(?:演示|展示)', intent.cleaned_text))
     policy.update(teaching_move=move, allow_questions=int(bool(can_ask and not reserved and policy['allow_questions'])),
+                  direct_demo=direct_demo,
                   review_reserved=reserved, demonstration=demo, block_questions=veto, self_directed=self_directed,
                   explanation_only=explanation_only, explanation_scope=scope if not self_directed else '',
                   visual_candidate=not requested and not self_directed and visual_worth_considering(intent))
@@ -1941,6 +1950,11 @@ def assemble_chat_prompt_with_budget(
             content='本轮是和同伴讨论，不是编写教材。若未要求详解，首答只写三个短段落，合计约 300 字：判断、反例、如何验证。不要目录、表格或章节标题，讲到关键分歧就停。',
         ))
 
+    if parts.teaching_scene and ((not restricted_move and inferred['visual_candidate'])
+                                 or (effective_move == 'answer_directly' and inferred.get('direct_demo'))):
+        fragments.append(PromptFragment(name='teaching_demo', tier=3, source='presentation:teaching_demo',
+                                        content=DEMO_PROMPTS[parts.teaching_scene], truncatable=False, required=False))
+
     assembler = PromptAssembler(
         default_token_budget=system_budget,
         default_session_byte_budget=session_byte_budget,
@@ -2675,6 +2689,11 @@ async def chat_send(
             prompt_parts.language_line = language_line
             prompt_parts.persona_prompt = persona_prompt
             prompt_parts.skill_appendix = skill_appendix
+            if (request and settings.CHAT_QUESTION_SETS_ENABLED and body.conversation_id
+                and body.chat_mode in ('normal', 'coach') and not is_project_scope and not selected_skill
+                and not (question or body.image_data or body._resume_source_turn_id or body.steer_redirect
+                         or prompt_parts.opening_chapter or prompt_parts.is_custom_mode_prompt)):
+                prompt_parts.teaching_scene = demo_candidate(body.message, move, request.headers.get('X-Mnemox-Teaching-Demo'))
             effective_tools_active = bool(supports_tools and runtime_route.use_tools)
             effective_declarations = declarations if effective_tools_active else []
             assembled_prompt_text, context_bundle, _ = assemble_chat_prompt_with_budget(
@@ -2921,7 +2940,9 @@ async def chat_send(
                     stream_method, provider, messages, system_prompt, 0.7,
                     **({"reasoning_effort": body.reasoning_effort} if body.reasoning_effort is not None else {}))
             await db.rollback()
-            guarded = guard_lesson_stream(stream, records=runtime_records,
+            scene = prompt_parts.teaching_scene if prompt_parts else None
+            demo = DemoTail(scene) if scene and DEMO_PROMPTS[scene] in system_prompt else None
+            guarded = guard_lesson_stream(demo.extract(stream) if demo else stream, records=runtime_records,
                 no_followup=not move['allow_questions'] and not move['review_reserved'] and not question)
             async for chunk in pump_durable_chunks(
                 guarded,
@@ -3024,6 +3045,11 @@ async def chat_send(
                                     or r.get('draft_id') for r in runtime_records)
                         and not learner_turn_used(full_reply)):
                     body._classroom_review = prompt_parts.classroom_review
+                if (demo and demo.spec and not has_block_tool and not runtime_stop_reason
+                        and not body._offer_question_card and not body._classroom_review
+                        and not getattr(provider, 'last_response_truncated', False)
+                        and not any(r.get('tool_name') == 'user_steer' or r.get('draft_id') for r in runtime_records)):
+                    body._teaching_demo = demo.spec
                 # Only the G7 receipt records the planned policy. Legacy
                 # ai.question.asked metrics cannot verify strategy execution.
                 await _persist_streamed_chat_turn(
@@ -3037,7 +3063,7 @@ async def chat_send(
                 await persist_tool_receipts(user_id, body.conversation_id,
                                              str(body.turn_id), runtime_records,
                                              stop_reason=runtime_stop_reason)
-                if body.conversation_id and (has_block_tool or body._classroom_review or body._offer_question_card):
+                if body.conversation_id and (has_block_tool or body._classroom_review or body._offer_question_card or body._teaching_demo):
                     for event in await delivery_events(user_id, body.conversation_id, turn_id_str):
                         yield sse(event)
             except Exception:

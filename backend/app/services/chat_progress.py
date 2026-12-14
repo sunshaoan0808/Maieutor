@@ -128,6 +128,10 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             if content is not None and turn.status == "streaming":
                 message.content = content
                 message.status = status
+                demo = getattr(body, '_teaching_demo', None)
+                if model is ChatMessage and status == 'completed' and demo:
+                    from app.services.teaching_demo import demo_block
+                    db.add(demo_block(user_id, parent_id, turn_id, message.id, demo))
                 if (model is ChatMessage and status == 'completed' and content.strip() and not parking
                         and conv.chapter_id and conv.material_id and not conv.is_archived and not conv.project_id
                         and getattr(body, 'chat_mode', 'normal') in ('normal', 'coach') and not action_status):

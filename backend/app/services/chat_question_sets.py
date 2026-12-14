@@ -224,6 +224,12 @@ async def blocks_for_messages(
         if row.version not in (1, 2) or not isinstance(row.payload, dict):
             continue
         kind = row.payload.get("kind")
+        if row.version == 1 and kind == 'teaching_demo':
+            from app.services.teaching_demo import valid_demo
+            spec = row.payload.get('spec')
+            if row.payload.get('block_id') == row.block_id and row.payload.get('version') == 1 and valid_demo(spec):
+                blocks[row.source_message_id].append(dict(kind=kind, version=1, block_id=row.block_id, spec=spec))
+            continue
         if row.version == 1 and kind == "mindmap":
             from app.services.chat_mindmaps import MindmapBlock
             try:

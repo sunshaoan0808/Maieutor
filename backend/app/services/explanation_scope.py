@@ -14,7 +14,7 @@ _EXAMPLE = re.compile(r'举例|例子|示范|演示|\bexample\b', re.I)
 _QUANTITY = re.compile(r'(?:一共|总共|合计|总耗时|总用时|总时间|共需).{0,8}(?:多久|多少|几秒|几分钟)|\bhow long (?:in total|does it take)\b', re.I)
 _VISUAL = re.compile(r'(?:画(?:一下|个|出|图|一)|图解|配图|动画|动态演示|交互演示|拖动|滑块|演示一下|可视化|\b(?:draw|animate|interactive|visuali[sz]e)\b)', re.I)
 _NO_VISUAL = re.compile(r'(?:不要|别|不用|不需要|只用|无需)(?:再|给我)?(?:画|图|配图|看图|动画|演示|教具)|只用文字|纯文字|纯文本|口头解释|\b(?:text only|no (?:diagram|animation|visual))\b', re.I)
-_CHANGE = re.compile(r'改变|变化|调整|增加|减少|加速|缩短|变快|变慢|反超|临界|拐点|翻转|瓶颈|\b(?:change|vary|threshold|bottleneck)\b', re.I)
+_CHANGE = re.compile(r'改变|变化|调整|增加|减少|加速|缩短|变快|变慢|反超|临界|拐点|翻转|瓶颈|逼近|趋近|平移|斜切|松弛|逐步交换|第一次(?:发现|找到|搜到)终点|\b(?:change|vary|threshold|bottleneck)\b', re.I)
 
 
 def explanation_scope(turn: TurnIntent) -> str:
