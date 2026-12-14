@@ -706,6 +706,24 @@ async def _resolve_materials_and_build_prompt(
     except Exception as exc:
         logger.warning("阶段性理解上下文暂不可用: %s", safe_exception_summary(exc))
 
+    # 跨章长期记忆：翻这本书已学章节的结课记录（无记录时提示词要求直说还没细讲）
+    if teaching:
+        from app.services.lesson_memory_service import (
+            LESSON_MEMORY_INSTRUCTION, lesson_memory_item,
+        )
+        system_prompt += "\n\n" + LESSON_MEMORY_INSTRUCTION
+        try:
+            async with db.begin_nested():
+                memory_item = await lesson_memory_item(
+                    db, user_id, message, material_ids=all_ids or None,
+                )
+            if memory_item:
+                source, content, version = memory_item
+                context_builder.add(source, "lesson_memory", content,
+                                    version=version, priority=74)
+        except Exception as exc:
+            logger.warning("本书课时记录上下文暂不可用: %s", safe_exception_summary(exc))
+
     if not shared_context:
         bundle = context_builder.build()
         system_prompt += "\n\n" + bundle.render()
