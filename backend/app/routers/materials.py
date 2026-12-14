@@ -1198,6 +1198,18 @@ async def material_first_lesson(
         raise HTTPException(status_code=404, detail="资料或章节不存在") from exc
 
 
+@router.post("/{material_id}/first-lesson/start")
+async def start_material_lesson(
+    material_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.material_workspace_service import prepare_text_lesson
+
+    await prepare_text_lesson(db, int(current_user.id), material_id)
+    return await material_first_lesson(material_id, chapter_id=None, db=db, current_user=current_user)
+
+
 @router.get("/{material_id}/chapters", response_model=List[MaterialChapterResponse])
 async def list_material_chapters(
     material_id: int,

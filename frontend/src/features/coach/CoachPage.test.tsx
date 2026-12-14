@@ -62,6 +62,9 @@ vi.mock('../../services/conversationApi', () => ({
 vi.mock('../../services/materialApi', () => ({
   listMaterials: vi.fn(async () => []),
   uploadMaterial: vi.fn(),
+  getMaterialWorkspace: vi.fn(async () => ({
+    title: 'Python 教程', chapters: [{ id: 14, title: '异常的处理', content_status: 'ready' }],
+  })),
 }))
 vi.mock('../../services/coachApi', () => ({
   getLearningFocus: vi.fn(async () => ({ starter_hooks: [] })),
@@ -234,6 +237,18 @@ it('waits for the chapter lookup before consuming a resume link and never sends 
   await act(async () => finish([{ id: 99, chapter_id: 14, material_id: 20 }]))
   expect(currentPath).toBe('/conversations/99')
   expect(mocks.sendDraft).not.toHaveBeenCalled()
+})
+
+it('starts a guided lesson on the first idea without requesting a diagram on behalf of the learner', async () => {
+  await renderPage('/?material_id=20&chapter_id=14&fresh=1')
+  await settle()
+  const open = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('从头带我学'))
+  expect(open).toBeDefined()
+  await act(async () => open!.click())
+  expect(mocks.sendDraft).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining('异常的处理'), expect.objectContaining({ materialId: 20, chapterId: 14, studyMode: 'guided' }),
+  )
+  expect(mocks.sendDraft.mock.calls[0] as unknown[]).not.toContainEqual(expect.stringContaining('导图'))
 })
 
 it('prioritizes ?probe= over stale localStorage chat_activeProjectId and clears active project', async () => {

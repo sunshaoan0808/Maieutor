@@ -272,6 +272,7 @@ export const MaterialReader = memo(function MaterialReader({
   const [currentPdfPage, setCurrentPdfPage] = useState(1)
   const [docRoleChoice, setDocRoleChoice] = useState<{ materialId: number; role: MaterialDocRole } | null>(null)
   const [updatingRole, setUpdatingRole] = useState(false)
+  const [startingLesson, setStartingLesson] = useState(false)
   const urlView = routeParams.get('view')
   const [readerViewChoice, setReaderViewChoice] = useState<{ materialId: number; view: 'read' | 'overview' } | null>(null)
   const defaultReaderView = kindOf(material) !== 'image' && (urlView === 'mindmap' || urlView === 'roadmap' || urlView === 'overview'
@@ -856,6 +857,33 @@ export const MaterialReader = memo(function MaterialReader({
     navigate(`/?${query.toString()}`)
   }
 
+  const startLesson = async () => {
+    let entry = lesson.data
+    if (entry?.action && !entry.chapter_id && (kind === 'md' || kind === 'txt')) {
+      setStartingLesson(true)
+      try {
+        entry = await apiFetch<LessonEntry>(`/api/materials/${material.id}/first-lesson/start`, { method: 'POST' })
+        if (!mountedRef.current || activeMaterialIdRef.current !== material.id) return
+        if (entry.chapter_id) {
+          void queryClient.invalidateQueries({ queryKey: ['materials', material.id, 'chapters'] })
+          void queryClient.invalidateQueries({ queryKey: ['material', 'workspace', material.id] })
+          void queryClient.invalidateQueries({ queryKey: ['material-first-lesson', owner, material.id] })
+        }
+      } catch (error) {
+        if (mountedRef.current && activeMaterialIdRef.current === material.id) {
+          toast.error(getApiErrorMessage(error, tr('资料准备失败，请稍后重试')))
+        }
+        return
+      } finally {
+        if (mountedRef.current) setStartingLesson(false)
+      }
+    }
+    if (entry?.action && !entry.chapter_id) return ask(entry.action.prompt_preview, true)
+    navigate(entry?.action && entry.chapter_id
+      ? `/?material_id=${material.id}&chapter_id=${entry.chapter_id}`
+      : `/?material_id=${material.id}&reader=1`)
+  }
+
   const activeDocRole: MaterialDocRole =
     docRoleChoice?.materialId === material.id
       ? docRoleChoice.role
@@ -1208,15 +1236,8 @@ export const MaterialReader = memo(function MaterialReader({
                         variant="hero"
                         accent="live"
                         icon={<GraduationCap strokeWidth={1.6} />}
-                        loading={lesson.isLoading}
-                        onClick={() => {
-                          const cid = lesson.data?.action && lesson.data.chapter_id
-                          if (!cid && lesson.data?.action) {
-                            ask(lesson.data.action.prompt_preview, true)
-                            return
-                          }
-                          navigate(cid ? `/?material_id=${material.id}&chapter_id=${cid}` : `/?material_id=${material.id}&reader=1`)
-                        }}
+                        loading={lesson.isLoading || startingLesson}
+                        onClick={() => void startLesson()}
                       >
                         {lesson.data?.action?.kind === 'resume_chapter' ? '继续学习' : lesson.data && !lesson.data.action ? '直接提问' : '开始学习'}
                       </Button>

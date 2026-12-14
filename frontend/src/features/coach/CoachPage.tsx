@@ -15,7 +15,7 @@ import { createNote, dismissNoteDiagnosisProbe, suggestNoteMetadata } from '../.
 import { adoptServerNote } from '../../sync/adoptServerNote'
 import { mergeQuoteMetadata, type QuoteDraft } from './quoteMetadata'
 import { formatMonthDay, localDay } from '../../lib/dates'
-import { tr, trf } from '../../i18n'
+import { getLocale, tr, trf } from '../../i18n'
 import { getCurrentStudySession } from '../../services/studySessionApi'
 import { usePageChrome, useRightRailObstruction, useShell } from '../../app/shell/shellStore'
 import { useAuthStore } from '../../stores/authStore'
@@ -803,9 +803,12 @@ export function CoachPage() {
     if (!pendingChapterFocus) return
     const { materialId, chapterId } = pendingChapterFocus
     const sel = getStoredChatModelSelection()
+    const en = getLocale() === 'en-US'
     const openingText = mode === 'guided'
-      ? `请先为「${meta.chapterTitle}」画出细粒度思维导图，然后从第 1 个核心知识点开始，用大白话和现实小例子带我学。`
-      : `「${meta.chapterTitle}」我之前学过，请直接用交互表单题卡给我出 2–3 道核心测漏题，我提交后你再针对薄弱点精讲。`
+      ? (en ? `Teach me “${meta.chapterTitle}” from the beginning, starting with the first key idea.`
+        : `请从头带我学「${meta.chapterTitle}」，先用大白话讲清第一个关键点。`)
+      : (en ? 'Give me two interactive questions on this chapter. Wait for my answers before explaining.'
+        : '我学过本章，请给我一张题卡，共两题。检查容易混淆的关键点，等我提交后再讲解。')
     setPendingChapterFocus(null)
     void chat.send(openingText, {
       materialId,

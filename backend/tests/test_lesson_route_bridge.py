@@ -3,12 +3,12 @@ import json
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 from test_first_party_outcome_loop import (  # noqa: F401
     BASE, bank, isolated_database_url, migrated_database, migrated_database_url, site, submission,
 )
 
-from app.models.goal import Task
+from app.models.goal import Goal, Task
 from app.models.material import Chapter, ChapterLearningState, Material
 from app.models.question import Question
 from app.services import material_workspace_service as workspace
@@ -20,6 +20,33 @@ def _save_route(material, chapters):
     route = workspace._build_deterministic_dynamic_roadmap(material.title, chapters)
     route.update(generated_by='ai', reordered=True)
     material.dynamic_roadmap_json = json.dumps(route)
+
+
+@pytest.mark.asyncio
+async def test_first_click_binds_real_text_chapter_without_planning_or_duplicates(site):
+    source = '# 异常的处理\n如果发生异常，则跳过该子句中剩下的部分，执行匹配的处理器。\n\n' \
+             '# 触发异常\n使用 raise 语句可强制触发指定的异常，未处理异常会向外传播。\n\n' \
+             '# 定义清理操作\nfinally 子句用于清理，通常无论是否触发异常都会执行。'
+    async with site.sessions.begin() as db:
+        book = Material(user_id=1, title='Python 教程', file_type='md', content=source, content_status='extracted')
+        db.add(book)
+        await db.flush()
+        mid = book.id
+    url = f'/api/materials/{mid}/first-lesson'
+    assert (await site.request('GET', url)).json()['chapter_id'] is None
+    assert (await site.request('POST', url + '/start', user_id=2)).status_code == 404
+    async with site.sessions() as db:
+        assert not await db.scalar(select(Chapter.id).where(Chapter.material_id == mid))
+    first = await site.request('POST', url + '/start')
+    assert first.status_code == 200, first.text
+    entry = first.json()
+    assert entry['chapter_id'] and entry['chapter_title'] == '异常的处理'
+    assert not entry['auto_send_prompt']
+    assert (await site.request('POST', url + '/start')).json()['chapter_id'] == entry['chapter_id']
+    async with site.sessions() as db:
+        assert await db.scalar(select(func.count(Chapter.id)).where(Chapter.material_id == mid)) == 3
+        assert not await db.scalar(select(Goal.id).where(Goal.material_id == mid))
+        assert (await db.get(Material, mid)).dynamic_roadmap_json is None
 
 
 @pytest.mark.parametrize('title', ['倒排索引原理', '数据库索引优化', 'Database Index Optimization', 'Index Structures'])

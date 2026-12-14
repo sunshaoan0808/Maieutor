@@ -13,6 +13,7 @@ import json
 import logging
 import re
 from typing import Any, Literal, Optional
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -420,22 +421,11 @@ async def _ensure_material_chapters(db: AsyncSession, material: Material) -> lis
     if text.strip() and material.content_status not in ("image", "failed", "error") and material.outline_status != "scanned":
         outline = find_outline(material)
         if outline.chapters:
-            for idx, item in enumerate(outline.chapters):
-                body = text[item.start : item.end].strip()
-                ch = Chapter(
-                    material_id=int(material.id),
-                    title=item.title[:200],
-                    content=body or None,
-                    source_start=item.start,
-                    source_end=item.end,
-                    content_status="ready",
-                    order_index=idx,
-                )
-                db.add(ch)
-                chapters.append(ch)
-            material.outline_status = "ready"
-            await db.flush()
-            return chapters
+            await lock_user_mutation(db, material.user_id)
+            existing = await _load_chapters(db, material.id)
+            if existing:
+                return existing
+            return await _store_outline(db, material, outline)
 
         # Single flat document fallback so workspace & chapter focus always work.
         single = Chapter(
@@ -453,6 +443,45 @@ async def _ensure_material_chapters(db: AsyncSession, material: Material) -> lis
         chapters.append(single)
 
     return chapters
+
+
+async def _store_outline(db, material, outline) -> list[Chapter]:
+    chapters = [
+        Chapter(material_id=material.id, title=item.title[:200],
+                content=material.content[item.start:item.end].strip() or None,
+                source_start=item.start, source_end=item.end, content_status='ready', order_index=idx)
+        for idx, item in enumerate(outline.chapters)
+    ]
+    material.outline_status = 'ready'
+    db.add_all(chapters)
+    await db.flush()
+    return chapters
+
+
+async def prepare_text_lesson(db: AsyncSession, user_id: int, material_id: int) -> None:
+    """Bind a first click to real text headings, without creating a goal or running a model."""
+    owned = select(Material).where(Material.user_id == user_id, Material.id == material_id)
+    material = await db.scalar(owned)
+    if not material:
+        raise HTTPException(404, '资料不存在')
+    if ((material.file_type or '').lower().lstrip('.') not in ('md', 'markdown', 'txt')
+            or material.content_status != 'extracted' or not material.content):
+        return
+    if await db.scalar(select(Chapter.id).where(Chapter.material_id == material_id).limit(1)):
+        return
+    text = material.content
+    # Never hand a session-bound ORM instance to a worker thread. For text
+    # formats the stored body is the source; no file access is necessary.
+    source = SimpleNamespace(content=text, file_type=material.file_type, file_path=None)
+    outline = await asyncio.to_thread(find_outline, source)
+    if not outline.chapters or outline.truncated:
+        return
+    await lock_user_mutation(db, user_id)
+    material = await db.scalar(owned.with_for_update().execution_options(populate_existing=True))
+    if not material or material.content != text or material.content_status != 'extracted':
+        raise HTTPException(409, '资料已更新，请刷新后重试')
+    if not await db.scalar(select(Chapter.id).where(Chapter.material_id == material_id).limit(1)):
+        await _store_outline(db, material, outline)
 
 
 async def _ensure_active_material_goal(db: AsyncSession, user_id: int, material: Material) -> int:

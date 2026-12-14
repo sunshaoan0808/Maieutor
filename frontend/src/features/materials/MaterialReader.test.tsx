@@ -5,6 +5,7 @@ import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { MaterialChapter, MaterialItem } from '../../services/materialApi'
 import { useShell } from '../../app/shell/shellStore'
+import * as api from '../../services/apiClient'
 
 const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>(), lesson: null as unknown, chapters: [] as MaterialChapter[] }))
 vi.mock('./useMaterials', () => ({
@@ -298,6 +299,24 @@ it('starts the located lesson with its source, without creating a proposal or se
   await act(async () => click('开始学习'))
   expect(host.querySelector('[data-route]')?.getAttribute('data-route')).toBe('/?material_id=12&chapter_id=19')
   expect(callbacks.onStartLearning).not.toHaveBeenCalled()
+})
+
+it('binds a newly uploaded text to its first chapter on click and ignores a late response after switching books', async () => {
+  data.lesson = { chapter_id: null, action: { kind: 'start_first_lesson', prompt_preview: '读原文' } }
+  let resolve!: (value: unknown) => void
+  const pending = new Promise(r => { resolve = r })
+  const start = vi.spyOn(api, 'apiFetch').mockReturnValueOnce(pending)
+  try {
+    await show(material(12, 'md', '# 异常的处理\n\n正文'))
+    expect(start).not.toHaveBeenCalled()
+    await act(async () => click('开始学习'))
+    expect(start).toHaveBeenCalledWith('/api/materials/12/first-lesson/start', { method: 'POST' })
+    await show(material(13, 'md', '另一份资料'))
+    await act(async () => resolve({ chapter_id: 5, action: { kind: 'start_first_lesson' } }))
+    expect(host.querySelector('[data-route]')?.getAttribute('data-route')).toBe('/materials')
+  } finally {
+    start.mockRestore()
+  }
 })
 
 it('uses a segmented control for PDF reading mode toggle', async () => {
