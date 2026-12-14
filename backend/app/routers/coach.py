@@ -709,3 +709,46 @@ async def delete_journal_entry(
     await db.delete(row)
     await db.commit()
     return {"deleted": True}
+
+
+class StuckHintsRequest(BaseModel):
+    chapter_id: int = Field(gt=0)
+    situation: str = Field(default="", max_length=300)
+
+
+class StuckHintOut(BaseModel):
+    title: str
+    why: str
+    starter: str
+
+
+class StuckHintsResponse(BaseModel):
+    chapter_id: int
+    hints: list[StuckHintOut]
+
+
+@router.post("/stuck-hints", response_model=StuckHintsResponse)
+async def create_stuck_hints(
+    body: StuckHintsRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """卡住时给三条可执行的主意：为什么这样判断 + 一句话开头半句。"""
+    from app.services.coach_hints_service import generate_hints, payload_to_json
+    from app.services.lesson_wrapup_service import owned_chapter
+
+    try:
+        await owned_chapter(db, current_user.id, body.chapter_id)
+    except Exception as exc:  # 越权/不存在统一 404，不暴露其它章节是否存在
+        raise HTTPException(status_code=404, detail="章节不存在") from exc
+
+    try:
+        payload = await generate_hints(db, current_user.id, body.chapter_id, body.situation)
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail="锦囊生成失败，请再点一次") from exc
+    except Exception as exc:
+        logger.warning("stuck hints failed: %s", safe_exception_summary(exc))
+        raise HTTPException(status_code=502, detail="锦囊生成失败，请再点一次") from exc
+
+    data = payload_to_json(payload)
+    return StuckHintsResponse(chapter_id=body.chapter_id, hints=data["hints"])
