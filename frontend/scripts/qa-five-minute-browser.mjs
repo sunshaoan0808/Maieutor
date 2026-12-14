@@ -52,7 +52,9 @@ async function measure(scenario) {
           '## 课后习题\n1. 候选中没有手册，重排能找回吗？\n参考答案：不能，因为集合不变。\n2. 请解释召回与重排的区别。',
         ),
       })
-      await button(page, '试做课后习题').click()
+      const start = page.locator('details').filter({ has: page.locator('summary', { hasText: '本次学习起点' }) })
+      await start.locator('summary').click()
+      await button(start, '试做课后习题').click()
       const probe = page.getByRole('region', { name: '教练开场微探针' })
       await probe.getByText('候选中没有手册，重排能找回吗？', { exact: true }).waitFor()
       assert.doesNotMatch(await probe.innerText(), /因为集合不变/)
