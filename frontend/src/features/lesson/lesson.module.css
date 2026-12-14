@@ -470,3 +470,132 @@
     height: 40px;
   }
 }
+
+/* 本课原文的标记工具条 / 列表 / 批注草稿 */
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.cardHead .cardTitle {
+  margin: 0;
+}
+.markBar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.markBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: var(--mx-r-full);
+  border: 1px solid var(--mx-hairline);
+  background: var(--mx-surface);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption, 0.8125rem);
+  cursor: pointer;
+  transition: color 0.15s var(--mx-ease), border-color 0.15s var(--mx-ease);
+}
+.markBtn:hover:not(:disabled) {
+  color: var(--mx-text);
+  border-color: var(--mx-border-strong);
+}
+.markBtn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.markList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--mx-hairline);
+}
+.markItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+}
+.markMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.4rem 0.5rem;
+  border-radius: var(--mx-r-sm);
+  border: none;
+  background: transparent;
+  color: var(--mx-text);
+  text-align: left;
+  cursor: pointer;
+}
+.markMain:hover {
+  background: var(--mx-sunken);
+}
+.markChip {
+  flex: none;
+  padding: 0.05rem 0.4rem;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-sunken);
+  color: var(--mx-text-2);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+.markText {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  font-size: var(--mx-type-caption, 0.8125rem);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.markQuote {
+  color: var(--mx-text-2);
+}
+.markBody {
+  color: var(--mx-text);
+}
+.markDel {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--mx-r-sm);
+  border: none;
+  background: transparent;
+  color: var(--mx-text-2);
+  cursor: pointer;
+}
+.markDel:hover {
+  color: var(--mx-danger, #c0392b);
+  background: var(--mx-sunken);
+}
+.draftCard {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border-radius: var(--mx-r-md);
+  background: var(--mx-sunken);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.draftQuote {
+  margin: 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption, 0.8125rem);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.draftActions {
+  display: flex;
+  gap: 0.5rem;
+}

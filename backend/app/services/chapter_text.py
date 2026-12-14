@@ -87,3 +87,47 @@ def resolve_chapter_text(
 
     # Nothing matched: keep the stub rather than showing a different chapter's body.
     return own, False
+
+
+def locate_in_content(material_content: str | None, text: str | None) -> int | None:
+    """Return the character offset of ``text`` inside ``material_content``.
+
+    ``resolve_chapter_text`` returns a contiguous slice of the material body, so a
+    plain ``find`` recovers the real offset. Long texts are probed by a prefix
+    (``MAX_RESOLVED_CHARS`` may have truncated the tail) and whitespace-trimmed
+    retries cover stripped edges.
+    """
+    raw = material_content or ""
+    body = text or ""
+    if not raw or not body.strip():
+        return None
+    for probe in (body, body.strip(), body[:120], body[:120].strip()):
+        if not probe:
+            continue
+        index = raw.find(probe)
+        if index >= 0:
+            return index
+    return None
+
+
+def resolve_chapter_span(
+    material_content: str | None,
+    chapter: Any,
+) -> tuple[str, bool, int | None]:
+    """Like :func:`resolve_chapter_text`, plus the offset inside the material body.
+
+    The offset lets a lesson view map a selection back onto the material-wide
+    character offsets used by highlights, annotations and bookmarks.
+    """
+    text, derived = resolve_chapter_text(material_content, chapter)
+    offset = locate_in_content(material_content, text)
+    if offset is None:
+        # 兜底：切章时记下的 source_start。先确认它真的指向本章正文再采用，
+        # 空指针或错位宁可给 None，让前端退回「不能标」而不是标到别处。
+        stored = getattr(chapter, "source_start", None)
+        raw = material_content or ""
+        head = (text or "").strip()[:40]
+        if stored is not None and head and 0 <= int(stored) < len(raw):
+            if raw[int(stored):int(stored) + len(head)] == head:
+                offset = int(stored)
+    return text, derived, offset

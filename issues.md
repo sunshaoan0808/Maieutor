@@ -622,3 +622,65 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 备份 `/root/backups/frontend-html-004620`、`005354`、`010053`。
 
 **未做**：Chromium <105 的老 Android WebView 高亮不可用（仅 `supportsHighlights()` 提示），未真机验。
+
+## 课时页「本课原文」接标记（书签 / 断点 / 批注 / 高亮）
+
+课时页原先只有阅读器有标记能力，本课原文没有高亮层、没有工具栏、也没有标记面板，
+书签/断点只取 `visiblePage` 喂给教练上下文，不落库。本轮把课时页接到同一套
+`material_bookmarks` / `material_highlights` / `material_annotations` 三表与
+`/materials/{id}/...` 端点上，坐标用「材料全文偏移」：`章首 source_start + 章内偏移`。
+
+### 断点从来没存过：滚动监听挂错了对象
+
+**现象**：滚到第 40 段再刷新，回到章首；库里一条 `material_reading_progress` 都没有。
+
+**病根**：阅读区滚动发生在一个内层 `div._scroll_`（`scrollHeight 98032 / clientHeight 761`），
+`window.scrollY` 恒为 0，而课时页挂的是 `window.addEventListener('scroll')`，回调永不触发。
+
+**修法**：改挂 `document.addEventListener('scroll', onScroll, { capture: true })`，
+捕获阶段能收到内层容器冒泡上来的 scroll 事件。
+
+**验证**：滚到 `blk-40`（`scrollTop 4609`）→ 落库 `offset 11003 percent 3.7`；
+刷新后回到 `blk-39`（`scrollTop 4142`），差一段是比对容差。
+
+### 两个视图的进度百分比口径不一致
+
+**现象**：同一条 `material_reading_progress` 会被两个视图交替写，同一次阅读能写出
+`0.2%` 和 `6%` 两个值，切换视图时进度条来回跳。
+
+**病根**：阅读器用 `scrollTop / scrollHeight`，课时页用「第几章 / 总章数」。
+
+**修法**：课时页改成 `(章首偏移 + 章内偏移) / 材料全文长度`，与阅读器一致；
+`LessonChapter` 新增 `material_length`（后端 `len(material.content)`），不需要迁移。
+
+**验证**：`GET /api/lessons/chapters/38` → `source_start 8646`、`material_length 301120`；
+断点落库 `offset 11003 percent 3.7`（11003/301120 = 3.65%）。
+
+### 首屏撑开会把断点定位顶偏
+
+**现象**：断点恢复时偶尔只滚到 209px（`blk-28`），而不是记录的 `blk-40`。
+
+**病根**：定位只等 260ms，图片和字体还在撑高正文，目标段的位置一直在动。
+
+**修法**：改成 260 / 900 / 1800ms 三次机会，每次都先查目标段是否真的进了视口，
+进视口就不再动，避免和用户滚动抢。
+
+**验证**：连续两轮 CDP 恢复都是 `4609 → 4142 / blk-40 → blk-39`。
+
+### 阅读器按比例跳转会偏到别处（图多的章节尤其明显）
+
+**现象**：在阅读器「标记」面板点一条高亮/书签，滚动位置对不上，落点离目标很远。
+
+**病根**：`scrollReaderToOffset` 用 `offset / contentLength * scrollHeight` 估算像素，
+假设字符和像素线性对应。SMT 这种插图密集的书里图占像素不占字符，3% 的字符能落在
+15% 的像素高度上（实测 offset 9106 的高亮停在 17896px，`scrollHeight` 115473）。
+
+**修法**：`HighlightLayer` 导出 `scrollContainerToCharOffset(container, position)`，
+复用高亮层自己的文本节点分段表，先 `Range.getBoundingClientRect()` 量真实位置再滚；
+量不到才退回原来的比例估算。
+
+**验证**：点书签行（`offset 11003`）→ `_readerScroll_` 从 0 滚到 3350（平滑动画中）；
+未复验最终落点与高亮是否同屏（见下「未做」）。
+
+**未做**：`scrollContainerToCharOffset` 没上单测（依赖真实 DOM 文本节点），只靠真机验收；
+高亮密集的长文里每点一次要遍历 30 万字文本节点，暂未加缓存。

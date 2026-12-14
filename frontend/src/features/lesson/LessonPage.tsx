@@ -4,17 +4,41 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
   ArrowRight,
+  Bookmark as BookmarkIcon,
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  Highlighter,
   ListTree,
   MessageCircle,
   RefreshCw,
   Sparkles,
+  StickyNote,
+  Trash2,
 } from 'lucide-react'
 import { Button, Notice, Skeleton, Textarea, toast } from '../../ui'
 import { ImageLightbox } from '../../ui/ImageLightbox'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
+import { HighlightLayer } from '../materials/HighlightLayer'
+import {
+  createHighlight,
+  deleteHighlight,
+  listHighlights,
+  type MaterialHighlight,
+} from '../../services/highlightApi'
+import {
+  createAnnotation,
+  createBookmark,
+  deleteAnnotation,
+  deleteBookmark,
+  getReadingProgress,
+  listAnnotations,
+  listBookmarks,
+  saveReadingProgress,
+  type MaterialAnnotation,
+  type MaterialBookmark,
+} from '../../services/readerStateApi'
+import { blockOffsets, findQuoteRange, nearestBlock, withinChapter } from './chapterMarks'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
@@ -231,6 +255,357 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
     chapterNumber: (data?.progress.position || 1),
     chapterTotal: data?.progress.total ?? 0,
   }), [data?.progress.goal_title, data?.progress.position, data?.progress.total, chapter?.title])
+
+
+  // ── 本课原文的标记：高亮 / 批注 / 书签 / 阅读断点 ─────────────────────────
+  // 课时页渲染的是「本章正文」，而标记都落在「材料全文偏移」上。后端给的
+  // chapter.source_start 就是本章正文在全文里的起点，chapterMarks 负责把章内
+  // 引文换算成 source_start + 章内偏移，于是课时页与阅读器共用同一批记录。
+  const materialId = chapter?.material_id ?? null
+  const chapterBase = chapter?.source_start ?? null
+  const chapterText = chapter?.content ?? ''
+  const currentChapterId = chapter?.id ?? null
+  const hasAnchor = chapterBase != null && chapterText.length > 0
+  const marksKey = useCallback(
+    (kind: 'highlights' | 'annotations' | 'bookmarks') =>
+      ['lesson-marks', kind, materialId] as const,
+    [materialId],
+  )
+  const highlightsQuery = useQuery({
+    queryKey: marksKey('highlights'),
+    queryFn: () => listHighlights(materialId as number),
+    enabled: materialId != null,
+    staleTime: 30_000,
+  })
+  const annotationsQuery = useQuery({
+    queryKey: marksKey('annotations'),
+    queryFn: () => listAnnotations(materialId as number),
+    enabled: materialId != null,
+    staleTime: 30_000,
+  })
+  const bookmarksQuery = useQuery({
+    queryKey: marksKey('bookmarks'),
+    queryFn: () => listBookmarks(materialId as number),
+    enabled: materialId != null,
+    staleTime: 30_000,
+  })
+
+  const belongsToChapter = useCallback(
+    (mark: { chapter_id?: number | null; start_offset?: number | null; locator?: string | null }) => {
+      if (currentChapterId != null && mark.chapter_id != null) return mark.chapter_id === currentChapterId
+      if (chapterBase != null && typeof mark.start_offset === 'number') {
+        return withinChapter(mark.start_offset, chapterBase, chapterText.length)
+      }
+      if (mark.locator && currentChapterId != null) return mark.locator.includes(`"c":${currentChapterId}`)
+      return false
+    },
+    [chapterBase, currentChapterId, chapterText.length],
+  )
+
+  const chapterHighlights = useMemo<MaterialHighlight[]>(
+    () => (highlightsQuery.data?.items ?? []).filter(item => belongsToChapter(item)),
+    [belongsToChapter, highlightsQuery.data],
+  )
+  const chapterAnnotations = useMemo<MaterialAnnotation[]>(
+    () => (annotationsQuery.data?.items ?? []).filter(item => belongsToChapter(item)),
+    [annotationsQuery.data, belongsToChapter],
+  )
+  const chapterBookmarks = useMemo<MaterialBookmark[]>(
+    () => (bookmarksQuery.data?.items ?? []).filter(item => belongsToChapter(item)),
+    [belongsToChapter, bookmarksQuery.data],
+  )
+  const blockOffsetList = useMemo(
+    () => blockOffsets(blocks.map(block => (block.page === null ? block.text : '')), chapterText),
+    [blocks, chapterText],
+  )
+
+  const [marksOpen, setMarksOpen] = useState(false)
+  const [markBusy, setMarkBusy] = useState(false)
+  const [draft, setDraft] = useState<{ quote: string; start: number; end: number; body: string } | null>(null)
+
+  const flashBlock = useCallback((index: number) => {
+    const el = document.getElementById(`blk-${index}`)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.animate?.(
+      [{ backgroundColor: 'rgba(224, 175, 76, 0.35)' }, { backgroundColor: 'transparent' }],
+      { duration: 1400 },
+    )
+  }, [])
+
+  const jumpToLocalOffset = useCallback(
+    (local: number) => {
+      if (blockOffsetList.length === 0) return
+      flashBlock(nearestBlock(blockOffsetList, Math.max(0, local)))
+    },
+    [blockOffsetList, flashBlock],
+  )
+
+  const jumpToQuote = useCallback(
+    (quote: string) => {
+      const hit = chapterText ? findQuoteRange(chapterText, quote) : null
+      if (!hit) return
+      jumpToLocalOffset(hit.start)
+    },
+    [chapterText, jumpToLocalOffset],
+  )
+
+  const resolveRange = useCallback(
+    (quote: string) => {
+      if (!hasAnchor || chapterBase == null) return null
+      const hit = findQuoteRange(chapterText, quote)
+      if (!hit) return null
+      return { start: chapterBase + hit.start, end: chapterBase + hit.end }
+    },
+    [chapterBase, chapterText, hasAnchor],
+  )
+
+  const refreshMarks = useCallback(async () => {
+    await qc.invalidateQueries({ queryKey: ['lesson-marks'] })
+  }, [qc])
+
+  const handleChapterHighlight = useCallback(
+    async (quote: string) => {
+      const range = resolveRange(quote)
+      if (!range || materialId == null || currentChapterId == null) {
+        toast.error(tr('这一段没在原文里定位到，换一段再试'))
+        return
+      }
+      setMarkBusy(true)
+      try {
+        await createHighlight(materialId, {
+          quote,
+          start_offset: range.start,
+          end_offset: range.end,
+          color: 'yellow',
+          chapter_id: currentChapterId,
+          locator: JSON.stringify({ k: 'text', m: materialId, c: currentChapterId }),
+        })
+        await refreshMarks()
+        toast.success(tr('已高亮'))
+      } catch (err) {
+        toast.error(getApiErrorMessage(err, tr('高亮没存上')))
+      } finally {
+        setMarkBusy(false)
+      }
+    },
+    [currentChapterId, materialId, refreshMarks, resolveRange],
+  )
+
+  const handleChapterAnnotate = useCallback(
+    (quote: string) => {
+      const range = resolveRange(quote)
+      if (!range || currentChapterId == null) {
+        toast.error(tr('这一段没在原文里定位到，换一段再试'))
+        return
+      }
+      setDraft({ quote, start: range.start, end: range.end, body: '' })
+    },
+    [currentChapterId, resolveRange],
+  )
+
+  const saveDraft = useCallback(async () => {
+    if (!draft || materialId == null || currentChapterId == null) return
+    const body = draft.body.trim()
+    if (!body) {
+      toast.error(tr('批注还没写内容'))
+      return
+    }
+    setMarkBusy(true)
+    try {
+      await createAnnotation(materialId, {
+        quote: draft.quote,
+        body,
+        start_offset: draft.start,
+        end_offset: draft.end,
+        chapter_title: chapter?.title ?? null,
+        locator: JSON.stringify({ k: 'text', m: materialId, c: currentChapterId }),
+      })
+      setDraft(null)
+      await refreshMarks()
+      toast.success(tr('批注已保存'))
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, tr('批注没存上')))
+    } finally {
+      setMarkBusy(false)
+    }
+  }, [chapter?.title, currentChapterId, draft, materialId, refreshMarks])
+
+  const currentBlockIndex = useCallback(() => {
+    for (let index = 0; index < blocks.length; index += 1) {
+      const el = document.getElementById(`blk-${index}`)
+      if (!el) continue
+      if (el.getBoundingClientRect().bottom > 132) return index
+    }
+    return Math.max(0, blocks.length - 1)
+  }, [blocks])
+
+  // 和阅读器同一口径：全文百分比 = 全文偏移 / 材料全文长度。
+  // 阅读器按滚动比例算，两处共用一行进度记录，公式不一致就会互相跳数字。
+  const chapterPercent = useCallback(
+    (index: number) => {
+      const length = chapter?.material_length ?? 0
+      if (length <= 0 || chapterBase == null) return 0
+      const offset = chapterBase + (blockOffsetList[index] ?? 0)
+      return Math.min(100, Math.round((offset / length) * 1000) / 10)
+    },
+    [chapter?.material_length, chapterBase, blockOffsetList],
+  )
+
+  const addChapterBookmark = useCallback(async () => {
+    if (!hasAnchor || chapterBase == null || materialId == null || currentChapterId == null) {
+      toast.error(tr('本章原文还没定位到，先存不了书签'))
+      return
+    }
+    const index = currentBlockIndex()
+    const local = blockOffsetList[index] ?? 0
+    const quote = blocks[index]?.text?.slice(0, 80) ?? null
+    setMarkBusy(true)
+    try {
+      await createBookmark(materialId, {
+        offset: chapterBase + local,
+        percent: chapterPercent(index),
+        label: quote ?? chapter?.title ?? null,
+        chapter_title: chapter?.title ?? null,
+        quote,
+        locator: JSON.stringify({ k: 'chapter', m: materialId, c: currentChapterId, o: local }),
+      })
+      await refreshMarks()
+      toast.success(tr('已加书签'))
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, tr('书签没存上')))
+    } finally {
+      setMarkBusy(false)
+    }
+  }, [
+    blockOffsetList,
+    blocks,
+    chapter?.title,
+    chapterBase,
+    currentChapterId,
+    chapterPercent,
+    currentBlockIndex,
+    hasAnchor,
+    materialId,
+    refreshMarks,
+  ])
+
+  const removeHighlightById = useCallback(
+    async (highlightId: number) => {
+      try {
+        await deleteHighlight(highlightId)
+        await refreshMarks()
+      } catch (err) {
+        toast.error(getApiErrorMessage(err, tr('删除失败')))
+      }
+    },
+    [refreshMarks],
+  )
+
+  const removeAnnotationById = useCallback(
+    async (annotationId: number) => {
+      try {
+        await deleteAnnotation(annotationId)
+        await refreshMarks()
+      } catch (err) {
+        toast.error(getApiErrorMessage(err, tr('删除失败')))
+      }
+    },
+    [materialId, refreshMarks],
+  )
+
+  const removeBookmarkById = useCallback(
+    async (bookmarkId: number) => {
+      try {
+        await deleteBookmark(bookmarkId)
+        await refreshMarks()
+      } catch (err) {
+        toast.error(getApiErrorMessage(err, tr('删除失败')))
+      }
+    },
+    [materialId, refreshMarks],
+  )
+
+  // 阅读断点：课上滚到哪儿就存到哪儿（字符偏移），回到这一章时接着上次的位置。
+  const savedOffsetRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (materialId == null || !hasAnchor || blockOffsetList.length === 0) return
+    let timer = 0
+    const flush = () => {
+      const index = currentBlockIndex()
+      const local = blockOffsetList[index] ?? 0
+      const offset = (chapterBase ?? 0) + local
+      if (savedOffsetRef.current === offset) return
+      savedOffsetRef.current = offset
+      void saveReadingProgress(materialId, {
+        offset,
+        percent: chapterPercent(index),
+        mode: 'text',
+        chapter_title: chapter?.title ?? null,
+        quote: blocks[index]?.text?.slice(0, 80) ?? null,
+        locator: JSON.stringify({ k: 'chapter', m: materialId, c: currentChapterId, o: local }),
+      }).catch(() => undefined)
+    }
+    const onScroll = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(flush, 900)
+    }
+    // 壳层把滚动放在内层 div 上（window.scrollY 恒为 0），
+    // 所以用捕获阶段监听 document，才能收到内层容器的 scroll。
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('scroll', onScroll, { capture: true })
+    }
+  }, [
+    blockOffsetList,
+    blocks,
+    chapter?.title,
+    chapterBase,
+    currentChapterId,
+    chapterPercent,
+    currentBlockIndex,
+    hasAnchor,
+    materialId,
+  ])
+
+  const restoredChapterRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (materialId == null || !hasAnchor || currentChapterId == null) return
+    if (blockOffsetList.length === 0) return
+    if (restoredChapterRef.current === currentChapterId) return
+    restoredChapterRef.current = currentChapterId
+    let cancelled = false
+    let clearTimers: (() => void) | null = null
+    void getReadingProgress(materialId)
+      .then(progress => {
+        if (cancelled || chapterBase == null) return
+        if ((progress.mode ?? 'text') !== 'text') return
+        if (!withinChapter(progress.offset, chapterBase, chapterText.length)) return
+        const local = progress.offset - chapterBase
+        const target = nearestBlock(blockOffsetList, Math.max(0, local))
+        const inView = () => {
+          const el = document.getElementById(`blk-${target}`)
+          if (!el) return false
+          const rect = el.getBoundingClientRect()
+          return rect.top > 60 && rect.bottom < window.innerHeight - 80
+        }
+        // 首屏图片和字体撑开高度会把第一次定位顶偏，目标段没进视口就再定一次。
+        const timers = [260, 900, 1800].map(delay =>
+          window.setTimeout(() => {
+            if (!inView()) jumpToLocalOffset(local)
+          }, delay),
+        )
+        clearTimers = () => timers.forEach(window.clearTimeout)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+      clearTimers?.()
+    }
+  }, [blockOffsetList.length, chapterBase, currentChapterId, chapterText.length, hasAnchor, jumpToLocalOffset, materialId])
+
+  const markCount = chapterHighlights.length + chapterAnnotations.length + chapterBookmarks.length
 
   const buildLessonContext = useCallback(() => {
     const lines: string[] = []
@@ -499,10 +874,34 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             </section>
           )}
           <section className={s.card} aria-label={tr('本课原文')}>
-            <h2 className={s.cardTitle}>
-              <BookOpen size={15} aria-hidden style={{ verticalAlign: '-2px', marginRight: '0.375rem' }} />
-              {tr('本课原文')}
-            </h2>
+            <div className={s.cardHead}>
+              <h2 className={s.cardTitle}>
+                <BookOpen size={15} aria-hidden style={{ verticalAlign: '-2px', marginRight: '0.375rem' }} />
+                {tr('本课原文')}
+              </h2>
+              {hasAnchor && (
+                <div className={s.markBar}>
+                  <button
+                    type="button"
+                    className={s.markBtn}
+                    onClick={() => void addChapterBookmark()}
+                    disabled={markBusy}
+                  >
+                    <BookmarkIcon size={14} aria-hidden />
+                    {tr('加书签')}
+                  </button>
+                  <button
+                    type="button"
+                    className={s.markBtn}
+                    aria-expanded={marksOpen}
+                    onClick={() => setMarksOpen(open => !open)}
+                  >
+                    <StickyNote size={14} aria-hidden />
+                    {markCount > 0 ? trf('标记 {0}', [markCount]) : tr('标记')}
+                  </button>
+                </div>
+              )}
+            </div>
             {blocks.length === 0 ? (
               <p className={s.cardMuted}>{tr('本章还没有可阅读的原文。')}</p>
             ) : (
@@ -551,6 +950,95 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                     </Fragment>
                   )
                 })}
+                <HighlightLayer
+                  containerRef={contentRef}
+                  highlights={chapterHighlights}
+                  onRemove={highlightId => void removeHighlightById(highlightId)}
+                />
+              </div>
+            )}
+            {marksOpen && (
+              <div className={s.markList}>
+                {markCount === 0 ? (
+                  <p className={s.cardMuted}>{tr('还没有标记。划词选一段，点「高亮」或「批注」。')}</p>
+                ) : (
+                  <>
+                    {chapterBookmarks.map(bookmark => (
+                      <div key={`bookmark-${bookmark.id}`} className={s.markItem}>
+                        <button
+                          type="button"
+                          className={s.markMain}
+                          onClick={() => jumpToLocalOffset(bookmark.offset - (chapterBase ?? 0))}
+                        >
+                          <span className={s.markChip}>{tr('书签')}</span>
+                          <span className={s.markText}>{bookmark.quote || bookmark.label || tr('本章开头')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={s.markDel}
+                          aria-label={tr('删除书签')}
+                          onClick={() => void removeBookmarkById(bookmark.id)}
+                        >
+                          <Trash2 size={14} aria-hidden />
+                        </button>
+                      </div>
+                    ))}
+                    {chapterAnnotations.map(annotation => (
+                      <div key={`annotation-${annotation.id}`} className={s.markItem}>
+                        <button type="button" className={s.markMain} onClick={() => jumpToQuote(annotation.quote)}>
+                          <span className={s.markChip}>{tr('批注')}</span>
+                          <span className={s.markText}>
+                            <span className={s.markQuote}>{annotation.quote}</span>
+                            <span className={s.markBody}>{annotation.body}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={s.markDel}
+                          aria-label={tr('删除批注')}
+                          onClick={() => void removeAnnotationById(annotation.id)}
+                        >
+                          <Trash2 size={14} aria-hidden />
+                        </button>
+                      </div>
+                    ))}
+                    {chapterHighlights.map(highlight => (
+                      <div key={`highlight-${highlight.id}`} className={s.markItem}>
+                        <button type="button" className={s.markMain} onClick={() => jumpToQuote(highlight.quote)}>
+                          <span className={s.markChip}>{tr('高亮')}</span>
+                          <span className={s.markText}>{highlight.quote}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={s.markDel}
+                          aria-label={tr('删除高亮')}
+                          onClick={() => void removeHighlightById(highlight.id)}
+                        >
+                          <Trash2 size={14} aria-hidden />
+                        </button>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+            {draft && (
+              <div className={s.draftCard}>
+                <p className={s.draftQuote}>{draft.quote}</p>
+                <Textarea
+                  value={draft.body}
+                  rows={3}
+                  placeholder={tr('写点批注…')}
+                  onChange={event => setDraft({ ...draft, body: event.target.value })}
+                />
+                <div className={s.draftActions}>
+                  <Button size="sm" onClick={() => void saveDraft()} disabled={markBusy}>
+                    {tr('保存批注')}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
+                    {tr('取消')}
+                  </Button>
+                </div>
               </div>
             )}
           </section>
@@ -682,13 +1170,41 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
       {/* 划词气泡 */}
       <SelectionPopover
         target={selTarget}
-        onAskCoach={(_term, text) => {
-          const where = visiblePage != null
-            ? `${coachInfo.materialTitle} ${coachInfo.chapterTitle} 第 ${visiblePage} 页`
-            : `${coachInfo.materialTitle} ${coachInfo.chapterTitle}`
-          askCoach(`关于这段内容：${text}\n（来源：${where}）`)
-          setSelTarget(null)
-        }}
+        actions={[
+          {
+            key: 'askCoach',
+            label: tr('问教练'),
+            tone: 'ink',
+            icon: <MessageCircle size={14} aria-hidden />,
+            onSelect: target => {
+              const where = visiblePage != null
+                ? `${coachInfo.materialTitle} ${coachInfo.chapterTitle} 第 ${visiblePage} 页`
+                : `${coachInfo.materialTitle} ${coachInfo.chapterTitle}`
+              askCoach(`关于这段内容：${target.text}\n（来源：${where}）`)
+              setSelTarget(null)
+            },
+          },
+          {
+            key: 'highlight',
+            label: tr('高亮'),
+            tone: 'evidence',
+            icon: <Highlighter size={14} aria-hidden />,
+            onSelect: target => {
+              setSelTarget(null)
+              void handleChapterHighlight(target.text)
+            },
+          },
+          {
+            key: 'annotate',
+            label: tr('批注'),
+            tone: 'live',
+            icon: <StickyNote size={14} aria-hidden />,
+            onSelect: target => {
+              setSelTarget(null)
+              handleChapterAnnotate(target.text)
+            },
+          },
+        ]}
         onDismiss={() => setSelTarget(null)}
         ariaLabel={tr('划词快捷操作')}
       />

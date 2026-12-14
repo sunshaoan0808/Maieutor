@@ -89,6 +89,34 @@ function boundaryAt(segments: TextSegment[], position: number): { node: Text; of
   return null
 }
 
+/** 把「正文字符偏移」落到真实像素位置：先在渲染出来的文本节点里定位，
+ *  量不到再退回比例估算。单纯按 offset/contentLength*scrollHeight 估在图多的章节会偏
+ *  （图占像素不占字符），书签、标记、续读跳转都得用文本定位才对得上。 */
+export function scrollContainerToCharOffset(
+  container: HTMLElement | null,
+  position: number,
+): boolean {
+  if (!container) return false
+  try {
+    const segments = collectTextSegments(container)
+    const hit = boundaryAt(segments, Math.max(0, position))
+    if (!hit) return false
+    const length = hit.node.nodeValue?.length ?? 0
+    const range = document.createRange()
+    range.setStart(hit.node, Math.min(hit.offset, length))
+    range.setEnd(hit.node, Math.min(hit.offset + 1, length))
+    // jsdom 没有 Range.getBoundingClientRect，量不到就交给比例估算兜底。
+    const rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null
+    if (!rect) return false
+    const box = container.getBoundingClientRect()
+    if (!rect.height && !rect.top && !rect.bottom) return false
+    container.scrollTop += rect.top - box.top - Math.max(56, box.height * 0.16)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function applyMark(range: Range, highlight: MaterialHighlight): void {
   const mark = document.createElement('mark')
   mark.setAttribute(MARK_ATTRIBUTE, 'true')

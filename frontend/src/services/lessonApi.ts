@@ -22,7 +22,12 @@ export interface LessonChapterRef {
 
 export interface LessonChapter {
   id: number
+  /** 本章所属材料；高亮 / 批注 / 书签都按材料落库。 */
+  material_id?: number | null
   title: string
+  /** 本章正文在材料全文里的起始字符偏移（后端解析出来的定位锚点）。 */
+  source_start?: number | null
+  material_length?: number | null
   order_index?: number | null
   content: string
   page_count?: number | null

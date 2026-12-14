@@ -4,7 +4,11 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
-from app.services.chapter_text import resolve_chapter_text
+from app.services.chapter_text import (
+    locate_in_content,
+    resolve_chapter_span,
+    resolve_chapter_text,
+)
 
 
 def _chapter(title: str, content: str = "", order_index: int = 0):
@@ -42,6 +46,30 @@ class ChapterTextTests(unittest.TestCase):
         self.assertGreater(text.count("焊点形成"), 200)
         self.assertNotIn("焊膏。焊膏。", text)
 
+    def test_span_offset_points_at_the_resolved_body(self):
+        """章内 offset + source_start 必须正好落回材料全文的正文起点。"""
+        content = (
+            "第 1 章 表面组装技术基础\n" + ("焊点形成与金相组织。" * 60)
+            + "[第 9 页]\n第 2 章 工艺辅料\n" + ("焊膏与助焊剂。" * 60)
+        )
+        text, derived, start = resolve_chapter_span(content, _chapter("第2 章 工艺辅料", "梗概", order_index=1))
+        self.assertTrue(derived)
+        assert start is not None and start > 0
+        self.assertEqual(content[start : start + len(text)], text)
+
+    def test_span_offset_for_own_chapter_content(self):
+        own = "本章自有正文。" * 60
+        content = "目录\n" + own + "\n第 2 章 别的"
+        text, derived, start = resolve_chapter_span(content, _chapter("第 1 章", own))
+        self.assertFalse(derived)
+        assert start is not None
+        self.assertEqual(content[start : start + len(own)], own)
+
+    def test_locate_returns_none_when_text_is_absent(self):
+        self.assertIsNone(locate_in_content(BODY, "这段话根本不在正文里"))
+        self.assertIsNone(locate_in_content(None, "任意"))
+        self.assertIsNone(locate_in_content(BODY, "   "))
+
     def test_matches_by_order_index_when_titles_differ(self):
         content = BODY + "\n第 2 章 工艺辅料\n" + ("焊膏与助焊剂。" * 120)
         text, derived = resolve_chapter_text(content, _chapter("章节二", "", order_index=1))
@@ -51,3 +79,4 @@ class ChapterTextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

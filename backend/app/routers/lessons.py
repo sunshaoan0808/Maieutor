@@ -30,7 +30,7 @@ from app.schemas.lesson import (
     LessonPack,
     LessonProgress,
 )
-from app.services.chapter_text import resolve_chapter_text
+from app.services.chapter_text import resolve_chapter_span
 from app.services.pdf_figures import chapter_figures
 from app.services.lesson_pack import generate_lesson_pack
 from app.services.task_completion import complete_task
@@ -143,7 +143,7 @@ async def get_lesson(
 ):
     user_id = int(current_user.id)
     chapter, material = await _owned_chapter(db, user_id, chapter_id)
-    text, _derived = resolve_chapter_text(material.content, chapter)
+    text, _derived, source_start = resolve_chapter_span(material.content, chapter)
     ordered = await _ordered_chapters(db, int(chapter.material_id))
     goal = await _goal_for_chapter(db, user_id, int(chapter.material_id), chapter_id)
     latest_attempt_id = await db.scalar(
@@ -181,10 +181,15 @@ async def get_lesson(
     return LessonDetail(
         chapter=LessonChapter(
             id=chapter.id,
+            material_id=int(chapter.material_id),
             title=chapter.title,
             order_index=chapter.order_index,
             content=text,
             page_count=_page_count(text),
+            source_start=source_start,
+            # 材料全文长度：前端用它把「章内偏移」换算成和阅读器一致的百分比，
+            # 两个视图共用同一行 material_reading_progress 时不至于互相跳数字。
+            material_length=len(material.content or ""),
         ),
         lesson=pack,
         neighbors=_neighbors(ordered, chapter_id),
@@ -212,7 +217,7 @@ async def generate_lesson(
         provider = await AIProviderFactory.create_provider(db=db, scenario="review", user_id=user_id)
         language = language_instruction(await user_locale(db, user_id))
         await db.commit()
-        text, _derived = resolve_chapter_text(material.content, chapter)
+        text, _derived, _source_start = resolve_chapter_span(material.content, chapter)
         pack = await generate_lesson_pack(provider, chapter, material, language, chapter_text=text)
     except HTTPException:
         raise

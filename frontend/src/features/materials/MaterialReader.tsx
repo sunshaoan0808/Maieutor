@@ -72,7 +72,7 @@ import { useSpeech } from './useSpeech'
 import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
 import { ExtractionReportPanel } from './ExtractionReportPanel'
 import { PosterPreviewDialog } from './PosterPreviewDialog'
-import { HighlightLayer } from './HighlightLayer'
+import { HighlightLayer, scrollContainerToCharOffset } from './HighlightLayer'
 import { ReaderMarksPanel } from './ReaderMarksPanel'
 import { encodeLocator, normalizeRects, parseLocator } from './readerLocator'
 import type { EpubJumpTarget, EpubLocation, EpubSelection } from './epub/EpubReader'
@@ -1060,7 +1060,10 @@ export const MaterialReader = memo(function MaterialReader({
       setPendingOffset({ offset: target, nonce: ++offsetNonceRef.current })
       return
     }
-    scrollReaderToOffset(scrollRef.current, target, content.length)
+    const el = scrollRef.current
+    if (!scrollContainerToCharOffset(el, target)) {
+      scrollReaderToOffset(el, target, content.length)
+    }
   }, [content.length, limit])
 
   useEffect(() => {
@@ -1068,7 +1071,10 @@ export const MaterialReader = memo(function MaterialReader({
     if (content.length > limit && pendingOffset.offset >= limit - 180) return
     const target = pendingOffset.offset
     const frame = requestAnimationFrame(() => {
-      scrollReaderToOffset(scrollRef.current, target, content.length)
+      const el = scrollRef.current
+      if (!scrollContainerToCharOffset(el, target)) {
+        scrollReaderToOffset(el, target, content.length)
+      }
       setPendingOffset(current => (current?.nonce === pendingOffset.nonce ? null : current))
     })
     return () => cancelAnimationFrame(frame)

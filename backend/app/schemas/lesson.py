@@ -30,10 +30,15 @@ class LessonChapterRef(BaseModel):
 
 class LessonChapter(BaseModel):
     id: int
+    material_id: Optional[int] = None
     title: str
     order_index: Optional[int] = None
     content: str = ""
     page_count: Optional[int] = None
+    # 本章正文在材料全文里的起始字符偏移；前端据此把本课原文的划线换算成
+    # 与阅读器共用的一套 locator（高亮 / 批注 / 书签）。
+    source_start: Optional[int] = None
+    material_length: Optional[int] = None
 
 
 class LessonNeighbors(BaseModel):
