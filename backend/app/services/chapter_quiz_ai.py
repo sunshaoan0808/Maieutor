@@ -70,6 +70,8 @@ concept_id must be null unless this question specifically tests one of the suppl
 If followup.focus_concepts is nonempty, test at least one of those weak concepts.
 When textbook_exercises are present, prefer an unused original question. Vary one condition
 or the application context for the next. Introduce a new prerequisite before testing it.
+Choose a condition where a plausible misconception and the correct rule make different predictions.
+Ask for the decisive reason or an observable outcome, not a giveaway or a restatement of the prompt.
 Use a DIFFERENT angle or application; never repeat followup.avoid_questions.
 Previous feedback is only for choosing topics, never evidence of the current answer.
 Return JSON: {{"questions":[{{"index":0,"question":"...","reference_answer":"...","concept_id":null}}, ...]}}.
@@ -88,8 +90,11 @@ Return JSON: {{"questions":[{{"index":0,"question":"...","reference_answer":"...
     followup = source.get("followup") or {}
     normalize = lambda value: re.sub(r"\W+", "", value.casefold())
     old = {normalize(q) for q in followup.get("avoid_questions", [])}
-    if any(normalize(q["question"]) in old for q in rows):
-        raise ValueError("Follow-up quiz repeats the previous question")
+    for row in rows:
+        key = normalize(row['question'])
+        if not key or key in old:
+            raise ValueError("Follow-up quiz repeats the previous question")
+        old.add(key)
     targets = {c["id"] for c in followup.get("focus_concepts", [])}
     if targets and not targets.intersection(q["concept_id"] for q in rows):
         raise ValueError("Follow-up quiz did not test a requested weak concept")

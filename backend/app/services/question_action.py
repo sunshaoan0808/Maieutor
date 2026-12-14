@@ -31,6 +31,30 @@ class QuestionAction:
     error: str | None = None
     needs_context: bool = False
     topic: str | None = None
+    difficulty: Literal['easy', 'medium', 'hard'] | None = None
+    avoid_stems: tuple[str, ...] = ()
+
+
+# Only interpret clear request modifiers, not parts of a subject such as
+# “基础代谢”, “简单随机抽样” or “hard disk”. Remove them before parsing the count.
+_DIFFICULTY = re.compile(
+    r'(?P<easy>简单(?:一?点|些)?|容易(?:一?点|些)?|基础级?|入门级?|低难度|'
+    r'\b(?:easy|easier|beginner(?:-level)?)\b)'
+    r'|(?P<medium>中等(?:难度)?|难度适中|\b(?:medium|intermediate)\b)'
+    r'|(?P<hard>难一点|难些|更难|进阶级?|高难度|困难|挑战性|\b(?:hard|harder|difficult|advanced|challenging)\b)'
+)
+_DIFFICULTY_BANDS = {'easy': (1, 2), 'medium': (3, 3), 'hard': (4, 5)}
+
+
+def question_guidance(action: QuestionAction) -> str:
+    level = {
+        'easy': '基础：只需独立判断一个关键条件。',
+        'medium': '中等：辨别相近机制并应用。',
+        'hard': '进阶：改变关键条件，让学员独立选方法或定位故障，不用冷知识和冗长措辞增加难度。',
+    }.get(action.difficulty, '')
+    return (level + '让正确理解和一种常见误解产生不同预测；错项来自真实误解或漏掉的条件，'
+            '与正确项同类且同样可信，不能靠常识、语气或选项外观猜中。'
+            + ('请换条件或情境，避免重复。' if action.avoid_stems else ''))
 
 
 _PRODUCT = re.compile(
@@ -73,6 +97,8 @@ _WITHHOLD = re.compile(
     r"(?:先|暂时)?(?:不要|别|勿|不用|不必|不|无需)[^题考测问]{0,12}?(?:答案|解析|解答|揭答)|"
     r"\b(?:do not|don't|no|without|never)\b(?:(?!quiz|questions?).){0,32}?\b(?:answers?|solutions?|explanations?)\b"
 )
+_NO_FOLLOWUP = re.compile(r'(?:答完(?:以后|之后|后)?|作答后|做完后?|之后|然后)?请?(?:别|不要|不用|无需|不必)再?追问我?了?$')
+_COUNTED_PRACTICE = re.compile(r'\s*[\d零一二两三四五六七八九十]+\s*道\s*(?:本章|这章|练习)?题(?:目)?(?:吧|即可|就好|就行)?$')
 _REFERENCE = re.compile(
     r"刚才|刚刚|之前学|上次学|刚学|前面|上述|上面|(?:本|这(?:一)?|当前)(?:章|节|课|段|部分|篇|个主题|份资料|资料|内容)|"
     r"所学|学过的|所选|刚讲|\b(?:this (?:chapter|lesson|topic|material)|just (?:learned|learnt|studied|covered)|above)\b"
@@ -123,6 +149,22 @@ def _topic(clause: str, *, quiz: bool) -> str | None:
     return part
 
 
+def _extract_difficulty(clause: str, levels: set[str]) -> str:
+    def strip_modifier(match: re.Match) -> str:
+        before, after = clause[:match.start()], clause[match.end():].lstrip()
+        if re.search(r'(?:不要|别|不用|不想|\b(?:not|no)\b)\s*$', before):
+            return match[0]
+        if after and not re.match(r'(?:的|关于|有关|一些|一点|单选|多选|判断|简答|选择题|题卡|'
+                                  r'(?:multiple|single|true|short|mcqs?|quiz|questions?)\b)', after):
+            return match[0]
+        if re.search(r'(?:关于|围绕|针对|\b(?:on|about))\s*$', before) and not after.startswith('的'):
+            return match[0]
+        levels.add(match.lastgroup)
+        return ' '
+
+    return _DIFFICULTY.sub(strip_modifier, clause).strip()
+
+
 def _parse(message: str, *, quiz: bool = False) -> tuple[QuestionAction | None, bool, bool]:
     """Return the explicit action, veto and practice cue from the same clauses."""
     raw = unicodedata.normalize("NFKC", message).casefold()
@@ -146,10 +188,13 @@ def _parse(message: str, *, quiz: bool = False) -> tuple[QuestionAction | None, 
     requested: list[str] = []
     excluded: set[str] = set()
     counts: set[int] = set()
+    levels: set[str] = set()
     topic = None
     for clause in clauses:
         # Withholding the solution is independent of declining a question.
         clause = _WITHHOLD.sub("", clause).strip()
+        if ask and _NO_FOLLOWUP.fullmatch(clause):
+            continue  # Asking for a card does not imply consent to a second prompt.
         if not clause:
             continue
         intent = parse_turn_intent(clause)
@@ -165,7 +210,10 @@ def _parse(message: str, *, quiz: bool = False) -> tuple[QuestionAction | None, 
                 return None, True, False
             veto |= bool(products or _PRACTICE.search(clause) or re.search(r"\bquiz\b", clause) or quiz or quoted)
             continue
+        clause = _extract_difficulty(clause, levels)
         request = _REQUEST.search(clause)
+        if request and not products and _COUNTED_PRACTICE.fullmatch(clause[request.end():]):
+            products = ['card']
         practice |= bool(intent.requests_practice or _PRACTICE.search(clause))
         # Format/count-only modifiers cannot themselves create an action.
         modifier = bool(re.match(r"^(?:题型(?:是|为|:)?|(?:共|一共)?\s*(?:[\d一二两三四五六七八九十]+\s*[道题]))", clause))
@@ -196,7 +244,8 @@ def _parse(message: str, *, quiz: bool = False) -> tuple[QuestionAction | None, 
     elif len(counts) > 1 or not 1 <= count <= 5:
         error = _COUNT_ERROR
     offer = not error and count == 1 and fmt in (None, "single_choice")
-    return QuestionAction(fmt, count, error, bool(_REFERENCE.search(clean)), topic), False, offer
+    difficulty = next(iter(levels)) if len(levels) == 1 else None
+    return QuestionAction(fmt, count, error, bool(_REFERENCE.search(clean)), topic, difficulty), False, offer
 
 
 def question_intent(message: str, selected_skill: dict | None = None) -> tuple[QuestionAction | None, bool, bool]:
@@ -237,6 +286,9 @@ _MULTIPLE = re.compile(
 _OPTION_PREFIX = re.compile(r"^(?:\([a-f]\)|[a-f][.、:)])\s*")
 _HIDDEN = re.compile(r"[\u200b-\u200f\u2060\ufeff\u00ad]")
 _FORMATS = {"single_choice", "boolean", "free_text"}
+_UNFOUNDED_CHOICE = re.compile(
+    r'(?:随意|随便|凭空|胡乱|随机)(?:地)?(?:编|捏造|猜|选一个)|假装(?:已经|已|知道|查过)|'
+    r'\b(?:pretend (?:to have|you)|make (?:it|something) up|guess randomly)\b')
 
 
 def _plain(value: str) -> str:
@@ -250,6 +302,20 @@ def _option_key(option: str) -> str:
 def _stem_key(text: str) -> str:
     text = re.sub(r"^(?:(?:第\s*\d+\s*题|q?\d+[.):、])\s*[:.]?)", "", _plain(text))
     return re.sub(r"[\s?!.。]+", "", text)
+
+
+async def with_recent_stems(db, user_id: int, conversation_id: int, action: QuestionAction) -> QuestionAction:
+    """Exclude recent stems locally, without sending previous cards or bindings to a model."""
+    from app.models.chat_ui_block import ChatUIBlock
+
+    blocks = await db.scalars(select(ChatUIBlock.payload).where(
+        ChatUIBlock.user_id == user_id, ChatUIBlock.conversation_id == conversation_id,
+        ChatUIBlock.version == 2, ChatUIBlock.payload['kind'].as_string() == 'question_set',
+    ).order_by(ChatUIBlock.source_message_id.desc()).limit(5))
+    stems = tuple(_stem_key(item['text']) for block in blocks if isinstance(block.get('questions'), list)
+                  for item in block['questions']
+                  if isinstance(item, dict) and isinstance(item.get('text'), str))
+    return replace(action, avoid_stems=stems)
 
 
 def _matches_topic(topic: str | None, text: str) -> bool:
@@ -277,6 +343,8 @@ def _validate_item(raw: dict, index: int, action: QuestionAction) -> dict:
     text = _display_text(raw.get("text"), f"{label}题干", 1200)
     if not _stem_key(text):
         raise ValueError(f"{label}请给出独立、完整的题干。")
+    if _stem_key(text) in action.avoid_stems:
+        raise ValueError(f"{label}与最近的练习重复，请换一个条件或情境。")
     fmt = raw.get("format", "single_choice" if action.format == "single_choice" else None)
     if not isinstance(fmt, str) or fmt not in _FORMATS or action.format and fmt != action.format:
         required = action.format or "single_choice、boolean 或 free_text"
@@ -308,6 +376,10 @@ def _validate_item(raw: dict, index: int, action: QuestionAction) -> dict:
             raise ValueError(f"{label}的选项请用纯文本，不要突出显示答案。")
         seen.add(key)
         cleaned.append(option)
+    if fmt == 'single_choice' and len(cleaned) >= 3 and sum(
+        bool(_UNFOUNDED_CHOICE.search(_plain(option))) for option in cleaned
+    ) >= 2:
+        raise ValueError(f'{label}有多个编造或乱猜的选项，请改用同一情境下容易混淆的真实做法。')
     if fmt == "boolean" and seen not in (
         {"正确", "错误"}, {"对", "错"}, {"是", "否"}, {"true", "false"}, {"yes", "no"}, {"t", "f"},
     ):
@@ -480,9 +552,14 @@ async def local_question_values(
             .where(*scope, Material.user_id == user_id, Question.user_id == user_id,
                    Question.question_type.in_(types), ~withdrawn.exists(),
                    func.length(func.trim(Question.content)).between(1, 1200))
-            .order_by(case((Question.question_type.in_(("choice", "single_choice")), 0),
-                           (Question.question_type.in_(("boolean", "true_false")), 1), else_=2), Question.id)
         )
+        if action.difficulty:
+            # Never call a default level-1 question an upgrade. An incomplete
+            # matching set falls through to the existing bounded generator.
+            query = query.where(Question.difficulty.between(*_DIFFICULTY_BANDS[action.difficulty]))
+            query = query.order_by(Question.difficulty.desc() if action.difficulty == 'hard' else Question.difficulty)
+        query = query.order_by(case((Question.question_type.in_(("choice", "single_choice")), 0),
+                                    (Question.question_type.in_(("boolean", "true_false")), 1), else_=2), Question.id)
         if reserved.concepts:
             protected = select(ConceptLink.target_id).where(
                 ConceptLink.user_id == user_id, ConceptLink.target_type == "question",
@@ -531,6 +608,7 @@ async def generate_question_values(
     fmt = action.format or "single_choice、boolean 或 free_text"
     prompt = (
         f"生成恰好 {action.count} 道独立练习，format 为 {fmt}。遵循用户的主题和语言，题干明确体现主题。"
+        f"{question_guidance(action)}"
         "多题按概念、应用、辨析逐步深入。只输出一个完整 JSON 对象，结构为 "
         '{"title":"随堂练习","questions":[{"text":"题干","format":"题型","options":[]}]}。'
         "单选题 single_choice 必须有 2–6 个互不相同、仅一个正确的纯文本选项；"

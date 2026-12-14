@@ -100,6 +100,32 @@ def test_builtin_quiz_only_and_explicit_override():
     assert resolve_question_action(PRIMES, {"source": "custom", "command": "/quiz", "id": "quiz"}) is None
 
 
+@pytest.mark.parametrize('message,level,topic,count', [
+    ('请出一道关于 Agent 的单选题，简单一点。', 'easy', 'agent', 1),
+    ('请出一道关于 Agent 的单选题，难一点。', 'hard', 'agent', 1),
+    ('给我两道进阶单选题', 'hard', None, 2),
+    ('请给我一道题，答完别再追问。', None, None, 1),
+    ('Give me two difficult MCQs on vectors.', 'hard', 'vectors', 2),
+    ('请出一道关于基础代谢的单选题', None, '基础代谢', 1),
+    ('请出一道关于 Agent 难点的单选题', None, 'agent 难点', 1),
+    ('Give me a multiple-choice question about hard disks.', None, 'hard disks', 1),
+])
+def test_level_does_not_replace_topic_or_count(message, level, topic, count):
+    action = resolve_question_action(message)
+    assert action and (action.difficulty, action.topic, action.count) == (level, topic, count)
+
+
+def test_multiple_throwaway_distractors_need_a_new_candidate():
+    action = resolve_question_action('请出一道关于 Agent 的单选题，难一点。')
+    question = dict(CHOICE, text='Agent 要获取实时天气，以下哪种做法最合适？',
+                    options=['随意编一个结果', '调用天气工具', '删除提问', '假装已经查询过'])
+    with pytest.raises(ValueError, match='真实做法'):
+        validate_question_values({'questions': [question]}, action)
+    question.update(text='Agent 发起两次同名调用，结果乱序返回，用什么配对？',
+                    options=['按发起顺序', '用每次调用的唯一标识查找对应的原始请求', '按工具名称'])
+    assert validate_question_values({'questions': [question]}, action)['questions'] == [question]
+
+
 @pytest.mark.parametrize("message", [
     "请出零道单选题", "请出 6 道单选题", "请出十一道单选题", "/quiz 100 题", "Give me seven MCQs",
     "请给我一道填空题", "出两道多选题", "Create one multi-select question", "帮我出一道单选题和两道判断题",
@@ -218,9 +244,10 @@ async def bank():
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all, tables=tables)
         async with async_sessionmaker(engine, expire_on_commit=False)() as db:
-            def choice(qid, text, chapter_id=1, user_id=1, options=None, answer="B"):
+            def choice(qid, text, chapter_id=1, user_id=1, options=None, answer="B", difficulty=1):
                 return Question(id=qid, user_id=user_id, chapter_id=chapter_id, question_type="choice", content=text,
-                                options=options or ["4", "5", "6"], answer=answer, explanation="private explanation")
+                                difficulty=difficulty, options=options or ["4", "5", "6"], answer=answer,
+                                explanation="private explanation")
 
             db.add_all([
                 Material(id=1, user_id=1, title="数学"), Material(id=2, user_id=2, title="别人"),
@@ -241,6 +268,10 @@ async def bank():
                 choice(12, "哪个质数是偶数？", chapter_id=4),
                 choice(13, "哪个是偶数？", options=["4", "5"], answer="6"),
                 choice(14, "哪个也是偶数？", options=["A. 4", "A. 5"], answer="A"),
+                choice(40, 'Agent 如何识别工具调用？', difficulty=1),
+                choice(41, 'Agent 怎样处理两次同名调用的乱序返回？', difficulty=5),
+                choice(42, 'Agent 怎样定位结果错配？', difficulty=4),
+                choice(43, 'Agent 怎样检查一次调用？', difficulty=2),
                 Question(id=15, user_id=1, chapter_id=1, question_type="boolean", content="三是奇数。"),
                 Question(id=16, user_id=1, chapter_id=1, question_type="boolean", content="五是奇数。", answer="未知"),
                 Question(id=17, user_id=1, chapter_id=1, question_type="true_false", content="九是奇数。", answer="正确"),
@@ -265,6 +296,15 @@ async def bank():
 async def _local(db, conversation=1, materials=(), task=None, message=PRIMES):
     return await local_question_values(db, user_id=1, conversation_id=conversation, action=resolve_question_action(message),
                                        message=message, material_ids=materials, task_id=task)
+
+
+@pytest.mark.asyncio
+async def test_explicit_level_filters_bank_before_counting_candidates(bank):
+    request = '请出一道关于 Agent 的单选题，'
+    assert (await _local(bank, message=request + '简单一点。'))['_question_ids'] == [40]
+    assert (await _local(bank, message=request + '难一点。'))['_question_ids'] == [41]
+    assert await _local(bank, message=request + '中等难度。') is None
+    assert await _local(bank, message='请出三道关于 Agent 的单选题，难一点。') is None
 
 
 @pytest.mark.asyncio
