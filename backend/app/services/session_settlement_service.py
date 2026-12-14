@@ -323,6 +323,7 @@ async def _load_unsettled_raw_messages(
     conversation_id: int,
 ) -> tuple[ConversationSummary | None, int, list[ChatMessage]]:
     """Load raw uncompressed ChatMessage rows strictly beyond ``settled_until_message_id``."""
+    from app.services.chapter_mainline import teaching_message
     summary = await db.scalar(
         select(ConversationSummary).where(
             ConversationSummary.user_id == user_id,
@@ -337,6 +338,7 @@ async def _load_unsettled_raw_messages(
                 .where(
                     ChatMessage.conversation_id == conversation_id,
                     ChatMessage.id > watermark,
+                    teaching_message(),
                     ChatMessage.role.in_(("user", "assistant")),
                     ChatMessage.status.in_(("completed", "interrupted")),
                 )
@@ -1024,6 +1026,17 @@ async def settle_conversation_session(
                 merged_chapter_state.preferred_example_style if merged_chapter_state else None
             ),
         )
+
+        if material_id and user_messages:
+            try:
+                from app.services.chapter_lesson import queue_chapter_lesson
+                async with db.begin_nested():
+                    queued = await queue_chapter_lesson(db, user_id, material_id, chapter_id, conversation_id,
+                                                        latest_msg_id, session_patch=merged_chapter_state)
+                if queued:
+                    _wake_after_settlement_commit(db)
+            except Exception as exc:
+                logger.warning('Chapter lesson scheduling skipped: %s', type(exc).__name__)
 
     # 6. Optional P0-b linkage: record AnchorCase evolution / deepening idempotently without ever breaking settlement
     anchor_case_settlement_out = None

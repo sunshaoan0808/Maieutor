@@ -45,7 +45,7 @@ def _merge_consulted_diagnostics(raw_json: str | None, consulted: dict | None) -
 
 async def save_chat_progress(*, body, user_id: int, content=None, status="streaming", sessionmaker=None,
                              request_hash: str | None = None, context_diagnostics=None, timeline=None,
-                             consulted=None, action_status: str | None = None):
+                             consulted=None, action_status: str | None = None, parking: dict | None = None):
     if not (body.conversation_id or body.study_session_id):
         return None
     if sessionmaker is None:
@@ -80,6 +80,17 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
         existed = turn is not None
         if turn and (turn.user_id != user_id or turn.request_hash != digest):
             raise HTTPException(409, "本次消息标识已用于其他请求")
+        if parking and not existed:
+            # Commit the marker and the promise to revisit it together, once per turn.
+            from app.services.side_thread_service import park_side_question
+            if (not body.conversation_id or conv.chapter_id != parking['source_chapter_id']
+                    or conv.material_id != parking['material_id'] or conv.is_archived or conv.project_id):
+                raise HTTPException(409, '学习章节已变化，请重新提问。')
+            await park_side_question(db, user_id, question=body.message, conversation_id=conv.id,
+                main_question_id=parking['anchor'], return_checkpoint=parking['checkpoint'],
+                marker=parking, force_park=True)
+        elif parking and turn.status != 'completed':
+            raise HTTPException(409, '该请求已提交但回复未完成，请查看历史记录后发起新的提问。')
         now = utc_now_db()
         if not turn:
             if body.conversation_id:
@@ -100,6 +111,9 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             await db.flush()
         if context_diagnostics is not None and turn.status == "streaming" and not existed:
             turn.context_diagnostics = json.dumps(context_diagnostics, ensure_ascii=False)
+        if parking and not existed:
+            from app.services.chapter_mainline import PARKED_TURN
+            turn.context_diagnostics = PARKED_TURN
         if consulted is not None and turn.status == "streaming":
             merged_diag = _merge_consulted_diagnostics(turn.context_diagnostics, consulted)
             if merged_diag is not None:
@@ -114,6 +128,16 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             if content is not None and turn.status == "streaming":
                 message.content = content
                 message.status = status
+                if (model is ChatMessage and status == 'completed' and content.strip() and not parking
+                        and conv.chapter_id and conv.material_id and not conv.is_archived and not conv.project_id
+                        and getattr(body, 'chat_mode', 'normal') in ('normal', 'coach') and not action_status):
+                    from app.services.chapter_lesson import queue_chapter_lesson
+                    try:
+                        async with db.begin_nested():
+                            await queue_chapter_lesson(db, user_id, conv.material_id, conv.chapter_id,
+                                                       conv.id, message.id, after_turn=True)
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning('Lesson signal skipped: %s', type(exc).__name__)
                 review = getattr(body, "_classroom_review", None)
                 if model is ChatMessage and status == "completed" and review:
                     from app.services.classroom_interleaving_service import attach_natural_interleave_question_set

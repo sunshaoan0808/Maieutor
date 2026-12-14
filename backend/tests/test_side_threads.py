@@ -75,6 +75,60 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
         self.temp.cleanup()
 
+    async def test_classroom_detours_are_bound_to_future_chapters_across_chat_and_drawer(self):
+        from uuid import uuid4
+        from app.models.material import Chapter, Material
+        from app.models.side_thread import ChatSideThread
+        from app.routers.chat import router as chat_router
+        from app.services.chapter_mainline import chapter_detour
+        from app.services.chapter_focus_service import build_chapter_focus_context
+
+        self.app.include_router(chat_router, prefix='/api/chat')
+        async with self.factory.begin() as db:
+            book = Material(user_id=self.uid, title='深入理解 Agent', file_type='md')
+            db.add(book)
+            await db.flush()
+            a = Chapter(material_id=book.id, title='第一章 消息角色', content='用户和工具发送不同消息。', order_index=1)
+            b = Chapter(material_id=book.id, title='第二章 KV Cache', content='缓存可复用的键和值。', order_index=2)
+            db.add_all([a, b])
+            await db.flush()
+            for conv_id, chapter in [(self.c1_id, a), (self.c2_id, b)]:
+                conv = await db.get(ChatConversation, conv_id)
+                conv.chapter_id, conv.material_id = chapter.id, book.id
+            db.add(ChatMessage(conversation_id=self.c1_id, role='assistant', content='工具结果是哪条消息？'))
+            for text in ['顺便问下 KV Cache 是什么？', '这一步卡住了，详细讲讲 KV Cache',
+                         '我现在就要详细讲 KV Cache', '顺便把消息角色讲透', '应该是 tool。']:
+                assert await chapter_detour(db, self.uid, book.id, a.id, text) is None
+        question = '顺便展开讲讲 KV Cache 的全部优化吧'
+        message = dict(conversation_id=self.c1_id, message=question, turn_id=str(uuid4()))
+        with patch('app.database.async_session_maker', self.factory), patch('app.ai.factory.AIProviderFactory.create_provider') as create:
+            for _ in range(2):
+                response = await self.client.post('/api/chat/send', json=message)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn('第二章 KV Cache', response.text)
+                self.assertIn('工具结果是哪条消息？', response.text)
+                self.assertIn('[DONE]', response.text)
+            async with self.factory() as db:
+                self.assertEqual(await db.scalar(select(func.count(ChatSideThread.id))), 1)
+                self.assertEqual(await db.scalar(select(func.count(ChatMessage.id))), 3)
+                from app.services.session_settlement_service import _load_unsettled_raw_messages
+                _, _, evidence = await _load_unsettled_raw_messages(db, self.uid, self.c1_id)
+                self.assertEqual([r.content for r in evidence], ['工具结果是哪条消息？'])
+            base = '/api/side-threads'
+            thread = (await self.client.post(base, json={'term': 'tool', 'conversation_id': self.c1_id})).json()
+            reply = await self.client.post(f"{base}/{thread['id']}/messages", json={'question': question})
+            self.assertEqual(reply.json()['status'], 'parked')
+            self.assertIn('第二章 KV Cache', reply.json()['parking_note'])
+            create.assert_not_called()
+        for conv_id, count in [(self.c1_id, 0), (self.c2_id, 1)]:
+            items = (await self.client.get(f'{base}/relevant?conversation_id={conv_id}')).json()['items']
+            self.assertEqual(len(items), count)
+        async with self.factory() as db:
+            ctx = await build_chapter_focus_context(db, user_id=self.uid, chapter_id=b.id, is_opening_turn=True)
+            self.assertIn(question, ctx['prompt_block'])
+            ctx = await build_chapter_focus_context(db, user_id=self.uid, chapter_id=a.id, is_opening_turn=True)
+            self.assertNotIn(question, ctx['prompt_block'])
+
     async def test_full_side_thread_lifecycle_context_toggle_and_idempotent_anki(self):
         self.uid = self.u1_id
         # 1. Create side thread anchored to conversation c1

@@ -308,6 +308,7 @@ async def run_idle_digest_iteration(session_factory, *, now: datetime | None = N
 
 async def idle_settlement_candidates(db, *, now: datetime | None = None, limit: int = 8) -> list[tuple[int, int]]:
     """Find idle conversations (default >= 30 min) with raw messages beyond settled_until_message_id."""
+    from app.services.chapter_mainline import teaching_message
     now = now or utc_now_db()
     idle_minutes = max(1, int(getattr(settings, "COACH_IDLE_DIGEST_MINUTES", 30)))
     settled_sub = select(ConversationSummary.settled_until_message_id).where(
@@ -316,6 +317,7 @@ async def idle_settlement_candidates(db, *, now: datetime | None = None, limit: 
     ).scalar_subquery()
     has_unsettled = exists(select(ChatMessage.id).where(
         ChatMessage.conversation_id == ChatConversation.id,
+        teaching_message(),
         ChatMessage.role.in_(("assistant", "user")),
         ChatMessage.status.in_(("completed", "interrupted")),
         func.trim(ChatMessage.content) != "",
@@ -517,6 +519,9 @@ class CoachIdleDigestWorker:
                 self.last_handoff_summary = await run_due_handoffs(
                     self.session_factory, limit=min(2, self.batch_size),
                 )
+            if not self._stopping.is_set():
+                from app.services.chapter_lesson import run_due_chapter_lessons
+                await run_due_chapter_lessons(self.session_factory, limit=min(2, self.batch_size))
         except asyncio.CancelledError:
             raise
         except Exception as exc:

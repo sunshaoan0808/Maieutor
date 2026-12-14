@@ -28,6 +28,7 @@ export interface SideThreadItem {
   return_checkpoint?: string | null
   return_route?: string | null
   parked_question?: string | null
+  parking_note?: string | null
   inject_main_context: boolean
   anki_card_id: number | null
   anki_dismissed: boolean

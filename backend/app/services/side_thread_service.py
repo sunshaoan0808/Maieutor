@@ -253,6 +253,7 @@ def serialize_side_thread(row: ChatSideThread) -> dict[str, Any]:
         "return_checkpoint": checkpoint["return_checkpoint"],
         "return_route": checkpoint["return_route"],
         "parked_question": checkpoint["parked_question"],
+        "parking_note": _checkpoint_meta(row.messages_json).get('parking_note') if row.status == 'parked' else None,
         "confusion_point": row.confusion_point,
         "resolution_summary": row.resolution_summary,
         "review_prompt": row.review_prompt,
@@ -329,6 +330,9 @@ async def _prepare_side_reply_context(
         raise ValueError("AI Provider 未配置或不可用，请先在 AI 设置中连接模型")
 
     context_lines = [f"当前聚焦概念/术语：{thread.term}"]
+    if getattr(thread, 'chapter_outline', ''):
+        context_lines.append('这是主课的范围。只解答当前疑点，说明它与主课的关系，不另起课程或改变进度。')
+        context_lines.append(thread.chapter_outline)
     if thread.source_excerpt:
         context_lines.append(
             wrap_untrusted_context("原段摘录", thread.source_excerpt[:1200], source="side_thread_excerpt")
@@ -556,6 +560,7 @@ async def park_side_question(
     now: datetime | None = None,
     force_park: bool = False,
     thread: ChatSideThread | None = None,
+    marker: dict | None = None,
 ) -> dict[str, Any]:
     """Cognitive Parking Lot entry point (C19).
 
@@ -607,7 +612,7 @@ async def park_side_question(
     )
     row.status = "parked"
     row.updated_at = moment
-    row.inject_main_context = False
+    row.inject_main_context = bool(marker and marker['target_chapter_id'] and (thread is None or row.inject_main_context))
     attach_return_checkpoint(
         row,
         main_question_id=main_question_id,
@@ -616,6 +621,12 @@ async def park_side_question(
         parked_question=cleaned[:2000],
         now=moment,
     )
+    if marker:
+        row.material_id = marker['material_id']
+        meta, *messages = row.messages_json
+        row.messages_json = [{**meta, 'source_chapter_id': marker['source_chapter_id'],
+                              'target_chapter_id': marker['target_chapter_id'],
+                              'target_title': marker['target_title'], 'parking_note': marker['note']}, *messages]
     db.add(row)
     await db.flush()
     return {
@@ -628,6 +639,24 @@ async def park_side_question(
     }
 
 
+async def parked_for_chapter(db, uid, chapter):
+    """Only a previously identified destination may introduce a question into a new lesson."""
+    from app.models.coach import CoachPreference
+    prefs = await db.get(CoachPreference, uid)
+    if prefs and not prefs.cross_conversation_enabled:
+        return ''
+    rows = await db.scalars(select(ChatSideThread).where(
+        ChatSideThread.user_id == uid, ChatSideThread.material_id == chapter.material_id,
+        ChatSideThread.status == 'parked', ChatSideThread.inject_main_context.is_(True),
+        ChatSideThread.messages_json[0]['target_chapter_id'].as_integer() == chapter.id,
+    ).order_by(ChatSideThread.updated_at.desc()).limit(2))
+    for row in rows:
+        meta = _checkpoint_meta(row.messages_json)
+        if meta.get('target_title') == chapter.title:
+            return wrap_untrusted_context('本章关联追问', meta['parked_question'], source=f'parked:{row.id}', max_chars=360)
+    return ''
+
+
 async def list_relevant_parked_tangents(
     db: AsyncSession,
     user_id: int,
@@ -637,6 +666,12 @@ async def list_relevant_parked_tangents(
     limit: int = 3,
 ) -> list[dict[str, Any]]:
     """Surface parked tangents ONLY when relevant to the current conversation or topic."""
+    from app.models.chat import ChatConversation
+    from app.models.material import Chapter
+    focus = (await db.execute(select(ChatConversation.material_id, ChatConversation.chapter_id, Chapter.title)
+        .join(Chapter, Chapter.id == ChatConversation.chapter_id).where(ChatConversation.user_id == user_id,
+            ChatConversation.id == conversation_id, ChatConversation.project_id.is_(None),
+            Chapter.material_id == ChatConversation.material_id))).first() if conversation_id else None
     rows = (
         await db.scalars(
             select(ChatSideThread)
@@ -652,9 +687,19 @@ async def list_relevant_parked_tangents(
     matched: list[dict[str, Any]] = []
     for row in rows:
         same_conv = conversation_id is not None and row.conversation_id == conversation_id
-        row_tokens = _topic_tokens(_checkpoint_meta(row.messages_json).get("parked_question") or row.term)
+        meta = _checkpoint_meta(row.messages_json)
+        if meta.get('source_chapter_id'):
+            if not focus or row.material_id != focus.material_id or focus.chapter_id == meta['source_chapter_id']:
+                continue
+            if meta.get('target_chapter_id'):
+                if focus.chapter_id == meta['target_chapter_id'] and focus.title == meta['target_title']:
+                    matched.append(serialize_side_thread(row))
+                    if len(matched) >= max(1, int(limit)):
+                        break
+                continue
+        row_tokens = _topic_tokens(meta.get("parked_question") or row.term)
         topic_match = bool(topic_tokens and row_tokens and not topic_tokens.isdisjoint(row_tokens))
-        if topic_match or (same_conv and not current_topic.strip()):
+        if topic_match or (same_conv and not current_topic.strip() and not focus):
             matched.append(serialize_side_thread(row))
             if len(matched) >= max(1, int(limit)):
                 break

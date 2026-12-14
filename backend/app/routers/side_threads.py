@@ -16,6 +16,7 @@ from app.models.chat import ChatConversation, ChatMessage
 from app.models.material import Chapter, Material
 from app.models.side_thread import ChatSideThread
 from app.models.user import User
+from app.services.chapter_mainline import chapter_detour, side_chapter
 from app.services.side_thread_service import (
     MAX_SIDE_MESSAGES,
     SIDE_KIND_PARKED_TANGENT,
@@ -88,8 +89,8 @@ async def relevant_parked(
         ChatMessage.conversation_id == conversation_id, ChatMessage.role == "user",
     ).order_by(ChatMessage.id.desc()).limit(1))
     items = await list_relevant_parked_tangents(
-        db, uid, conversation_id=conversation_id, current_topic=topic[:1200], limit=1,
-    ) if topic else []
+        db, uid, conversation_id=conversation_id, current_topic=(topic or '')[:1200], limit=1,
+    )
     return {"items": items}
 
 
@@ -168,8 +169,13 @@ async def create_side_thread(
     )
     kind = classify_side_question(term, main_context=checkpoint)
     attach_return_checkpoint(row, main_question_id=anchor, return_checkpoint=checkpoint, side_kind=kind, now=now)
-    if kind == SIDE_KIND_PARKED_TANGENT:
-        await park_side_question(db, uid, question=term, thread=row, force_park=True, now=now)
+    mid, cid = await side_chapter(db, uid, row)
+    marker = await chapter_detour(db, uid, mid, cid, term)
+    if cid and not marker:
+        kind = 'quick_lookup' if kind == SIDE_KIND_PARKED_TANGENT else kind
+        attach_return_checkpoint(row, side_kind=kind, now=now)
+    if marker or kind == SIDE_KIND_PARKED_TANGENT:
+        await park_side_question(db, uid, question=term, thread=row, force_park=True, now=now, marker=marker)
     else:
         db.add(row)
     await db.commit()
@@ -199,12 +205,24 @@ async def _prepare_question(db, uid, row, body):
     if not question:
         raise HTTPException(status_code=422, detail="提问内容不能为空")
     kind = classify_side_question(question, main_context=row.source_excerpt or row.term)
-    if kind == SIDE_KIND_PARKED_TANGENT and not body.deepen:
-        parked = await park_side_question(db, uid, question=question, thread=row, force_park=True)
+    mid, cid = await side_chapter(db, uid, row)
+    marker = await chapter_detour(db, uid, mid, cid, question) if not body.deepen else None
+    if marker or (not cid and kind == SIDE_KIND_PARKED_TANGENT and not body.deepen):
+        parked = await park_side_question(db, uid, question=question, thread=row, force_park=True, marker=marker)
         await db.commit()
         return parked["thread"]
     if len(serialize_side_thread(row)["messages"]) >= MAX_SIDE_MESSAGES:
         raise HTTPException(status_code=400, detail="当前临时小窗轮数已达上限，请沉淀总结或新开一个小窗")
+    row.chapter_outline = ''
+    if cid and mid:
+        from app.services.chapter_lesson import lesson_context
+        from app.services.chapter_source import chapter_source_text
+        pair = (await db.execute(select(Material, Chapter).join(Chapter, Chapter.material_id == Material.id)
+            .where(Material.user_id == uid, Material.id == mid, Chapter.id == cid))).first()
+        if pair:
+            material, chapter = pair
+            text = await chapter_source_text(db, material, chapter)
+            row.chapter_outline = await lesson_context(db, uid, material, chapter, text, brief=True)
     return None
 
 
@@ -274,6 +292,7 @@ async def ask_side_thread_stream(
 
     thread_snapshot = SimpleNamespace(
         id=int(row.id),
+        chapter_outline=row.chapter_outline,
         term=row.term,
         source_excerpt=row.source_excerpt,
         status=row.status,

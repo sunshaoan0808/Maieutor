@@ -406,6 +406,7 @@ export function SideThreadDrawer({
             {active.status === 'parked' && !sending && (
               <div className={s.starters}>
                 <p>{tr('已暂存：')}{active.parked_question || active.term}</p>
+                {active.parking_note && <p>{active.parking_note}</p>}
                 <Button size="sm" variant="secondary" onClick={() => void sendQuestion(active.parked_question || active.term, true)}>
                   {tr('现在深入')}
                 </Button>

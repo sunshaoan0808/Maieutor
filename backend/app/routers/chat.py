@@ -16,6 +16,7 @@ from typing import Any, Iterable, List, Optional, Literal, Sequence
 
 from app.services.chat_skill_service import resolve_chat_skill_for_user, selected_skill_system_appendix
 from app.services.chat_progress import chat_request_hash, save_chat_progress
+from app.services.chapter_mainline import main_detour
 from app.services.chat_delivery import (
     action_response, convert_offered_question, delivery_events, offer_candidate, requested_action, sse,
 )
@@ -2088,6 +2089,17 @@ async def chat_send(
         raise HTTPException(409, '请先恢复该对话')
     if action and conv_obj.material_id and not conv_obj.chapter_id and not manual_ids and action.kind:
         manual_ids.append(conv_obj.material_id)
+    marker = None if action else await main_detour(db, user_id, conv_obj, body, selected_skill, manual_ids)
+    if marker:
+        await db.rollback()
+        progress = await save_chat_progress(body=body, user_id=user_id, status='completed',
+                                            content=marker['note'], parking=marker)
+        events = []
+        if requested_session is not None:
+            events.append(sse({'type': 'study_session', 'session': (
+                {'id': int(body.study_session_id), 'task': session_task} if body.study_session_id else None)}))
+        events.extend([sse({'content': progress['content']}), 'data: [DONE]\n\n'])
+        return StreamingResponse(iter(events), media_type='text/event-stream')
     runtime_route = RuntimeRouteDecision(auto_retrieve=False, source='explicit') if action else await plan_runtime_route(
         db, user_id=user_id, user_message=body.message,
         tool_names=list(coach_tools_for_skill(selected_skill)),
@@ -2996,6 +3008,13 @@ async def chat_send_sync(
         manual_ids.append(body.material_id)
     if conv_obj_sync and conv_obj_sync.chapter_id and conv_obj_sync.material_id:
         manual_ids = [mid for mid in manual_ids if int(mid) != int(conv_obj_sync.material_id)]
+
+    marker = await main_detour(db, user_id, conv_obj_sync, body, selected_skill, manual_ids)
+    if marker:
+        from app.services.side_thread_service import park_side_question
+        await park_side_question(db, user_id, question=body.message, conversation_id=conv_obj_sync.id,
+            main_question_id=marker['anchor'], return_checkpoint=marker['checkpoint'], marker=marker, force_park=True)
+        return ChatResponse(reply=marker['note'])
 
     context_builder = ContextBuilder()
     system_prompt, detected, auto_selected = await _resolve_materials_and_build_prompt(

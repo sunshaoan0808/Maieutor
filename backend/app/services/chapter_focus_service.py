@@ -176,6 +176,28 @@ async def build_chapter_focus_context(
         "[/全书定位锚点]",
         mode_instruction.strip(),
     ]
+    if chapter_text.strip():
+        sections.append(
+            '课堂主线：从最近停点接续，一次讲透一个关系。学员正常作答、查词和阻塞理解的前置问题要当场回应。'
+            '非必要且跨度大的追问，说明为什么可以稍后再讲，点明与后续内容的关系，带回刚才这一步；'
+            '没有真实标记不要声称已记录。用户明确要转向或现在深入时尊重选择。'
+            '临时小窗不代表主课换题。教案只是建议，最新断点、时间限制、暂停、直接回答和复测约束优先。'
+        )
+        try:
+            from app.services.chapter_lesson import lesson_context
+            from app.services.side_thread_service import parked_for_chapter
+            async with db.begin_nested():
+                lesson = await lesson_context(db, user_id, material, chapter, chapter_text)
+                parked = await parked_for_chapter(db, user_id, chapter) if is_opening_turn else ''
+            if lesson:
+                sections.extend([
+                    '按以下提纲选择本轮的一步；讲到相关结构时用预备图解（导图工具或 Mermaid，二选一），'
+                    '用教材核对，避免整份照抄、重复出图或把预设检验当成绩。', lesson,
+                ])
+            if parked:
+                sections.extend(['下面是以前暂缓的问题，讲到对应概念时用作例子，自然接回，不另加任务。', parked])
+        except Exception as exc:
+            logger.warning('Chapter teaching notes unavailable: %s', type(exc).__name__)
     if chapter.mindmap_source and chapter.mindmap_source.strip():
         sections.append(
             "[本章已有细粒度思维导图]\n"

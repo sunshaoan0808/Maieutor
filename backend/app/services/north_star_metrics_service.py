@@ -312,7 +312,7 @@ async def learning_quality(db, uid, start, end, events):
     reservations = tokens = reconciled = 0
     cost = 0.0
     jobs = await db.scalars(select(AgentJob.result).where(AgentJob.user_id == uid,
-        AgentJob.agent.in_(("daily_handoff_gen", "study_brief_gen", "proactive_ai")),
+        AgentJob.agent.in_(("daily_handoff_gen", "study_brief_gen", "chapter_lesson_gen", "proactive_ai")),
         AgentJob.started_at.between(start, end)))
     for result in jobs:
         calls, estimated = _job_run_usage(result)
