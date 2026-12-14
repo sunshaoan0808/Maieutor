@@ -21,6 +21,35 @@ afterEach(() => {
   host.remove()
 })
 
+it('renders only committed scenes in the coach reply and quotes the current geometry without sending', async () => {
+  const block = {block_id:'d43eb08c-01a1-443a-820a-393070de37a0',version:1,kind:'teaching_demo',
+    spec:{v:2,scene:'section',half:[1,1,1],normal:[1,1,1],t:-2}}
+  let draft = ''
+  const questionSets={userId:1,messageId:42,blocks:[block],onAppend:(text:string)=>{draft=text;return true}}
+  const render=(streaming:boolean)=>act(async()=>root.render(<MemoryRouter><TooltipProvider>
+    <CoachTurn conversationId={1} messageId={42} status="completed" streaming={streaming}
+      content="平移截面，比较边长。" questionSets={questionSets} />
+  </TooltipProvider></MemoryRouter>))
+  await render(true)
+  expect(host.querySelector('section[data-scene]')).toBeNull()
+  await render(false)
+  const card=host.querySelector<HTMLElement>('section[data-scene=section]')!
+  expect(card.textContent).toContain('等边三角形')
+  const move=(value:string)=>act(()=>{
+    const slider=card.querySelector('input')!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(slider,value)
+    slider.dispatchEvent(new Event('input',{bubbles:true}))
+  })
+  move('-0.5')
+  expect(card.textContent).toContain('三条短边同时出现')
+  expect(draft).toBe('')
+  act(()=>Array.from(card.querySelectorAll('button')).find(b=>b.textContent?.includes('引用这一步'))!.click())
+  move('0')
+  expect(card.textContent).toContain('正六边形')
+  expect(draft).toContain('t = -0.5')
+  expect(draft).toContain('内角 120°')
+})
+
 it('renders interleaved thinking, intermediate text, tools, and final answer in exact chronological order without AI badge', async () => {
   const context: TurnContext = {
     memories: [],

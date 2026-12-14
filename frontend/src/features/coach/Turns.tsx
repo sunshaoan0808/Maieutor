@@ -13,6 +13,8 @@ import { ThinkingStep, TurnProcess } from './TurnProcess'
 import { MemoryChips } from './MemoryChips'
 import { QuestionSetCard, readQuestionSets } from './QuestionSetCard'
 import { MindmapBlockCard, readMindmapBlocks } from './MindmapBlockCard'
+import { readTeachingDemo } from './teachingDemo'
+import { TeachingDemoCard } from './TeachingDemoCard'
 import { requestInsertBlockToNotes } from '../../lib/chatBlockDrag'
 import { ActionDraftCards } from './ActionDraftCards'
 import { PracticeFeedback, type CoachPracticeFeedback } from './PracticeFeedback'
@@ -425,7 +427,9 @@ export const CoachTurn = memo(function CoachTurn({
   const hasInterleavedTimeline = Boolean(timeline && timeline.some(item => item.type === 'tools' || item.type === 'thinking'))
   const blocks = !streaming && questionSets && conversationId ? readQuestionSets(questionSets.blocks) : []
   const mindmapBlocks = !streaming && questionSets ? readMindmapBlocks(questionSets.blocks) : []
-  const hasArtifact = Boolean(blocks.length || mindmapBlocks.length || draftPreviewPath || drafts?.length || context?.drafts?.length)
+  const demo = !streaming && status === 'completed' && !failure && !context?.stopReason && !blocks.length && !mindmapBlocks.length
+    ? readTeachingDemo(questionSets?.blocks) : null
+  const hasArtifact = Boolean(blocks.length || mindmapBlocks.length || demo || draftPreviewPath || drafts?.length || context?.drafts?.length)
   const canConvert = !streaming && status === 'completed' && !failure && !hasArtifact && !blockSync
     && !!content.trim() && !!conversationId && !!messageId && !!questionSets
   const standaloneQuestionSet = blocks.length > 0 && !runId && !hasInterleavedTimeline && blocks.every(b => b.source_refs.length > 0)
@@ -604,6 +608,10 @@ export const CoachTurn = memo(function CoachTurn({
               </div>
             ))}
           </div>
+        )}
+        {demo && questionSets && conversationId && (
+          <TeachingDemoCard key={`${conversationId}:${demo.block_id}`} spec={demo.spec}
+            onQuote={text => questionSets.onAppend(text, `demo:${conversationId}:${demo.block_id}`)} />
         )}
         {context && !streaming && <Consulted context={context} content={content} onOpenMaterial={onOpenMaterial} />}
         {!streaming && mindmapBlocks.length > 0 && (

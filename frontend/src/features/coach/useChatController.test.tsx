@@ -142,6 +142,33 @@ const created = { ...turn, block_id: card.block_id, kind: card.kind }
 const saved = { id: 42, role: 'assistant', turn_id: turn.turn_id, content: '', ui_blocks: [card] }
 const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes(label))
 
+it('hydrates a teaching demo alongside streamed prose and adjusts it locally', async () => {
+  const demo = { version: 1, kind: 'teaching_demo' as const, block_id: card.block_id,
+    spec: { v: 1, label: '烘烤用时', unit: 'min', x: [1,12,4], names: ['甲','乙'],
+      plans: [['seq',['和面',2],['all',['烘烤','x'],['备包装',6]],['打包',1]],['乙的工艺',10]] } }
+  await render()
+  await act(async () => { await chat.send('演示一下并行的耗时变化') })
+  expect(lastStreamParams.teachingDemo).toBe(true)
+  const { callbacks } = lastStreamParams
+  const content = '两项都完成后，才能开始打包。'
+  api.get.mockResolvedValueOnce({ id: 1, messages: [{ ...saved, content, ui_blocks: [demo] }] })
+  await act(async () => {
+    callbacks.onChunk(content)
+    callbacks.onUiBlockCreated?.({ ...created, kind: demo.kind })
+    callbacks.onDone()
+  })
+  expect(host.textContent).toContain(content)
+  expect(host.textContent).toContain('甲 快 1 分钟')
+  const slider = host.querySelector<HTMLInputElement>('input[type=range]')!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider, '7.3')
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(host.textContent).toContain('乙 快 0.3 分钟')
+  expect(host.textContent).toContain('「备包装」完成后，还要等 1.3 分钟')
+  expect(api.stream).toHaveBeenCalledOnce()
+})
+
 it('hydrates a block-only reply once and keeps it through an overlapping send and its completion', async () => {
   await render()
   await act(async () => { await chat.send('考考我', { skillId: 'quiz' }) })

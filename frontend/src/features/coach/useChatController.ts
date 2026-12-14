@@ -58,6 +58,7 @@ import {
 import { getCurrentStudySession } from '../../services/studySessionApi'
 import { readQuestionSets } from './QuestionSetCard'
 import { readMindmapBlocks } from './MindmapBlockCard'
+import { readTeachingDemo } from './teachingDemo'
 
 /*
  * Chat controller: one conversation's messages, streaming, branching and the
@@ -333,11 +334,12 @@ export function useChatController(conversationId: number | null, options: ChatCo
         const blocks = saved?.ui_blocks
         const questions = readQuestionSets(blocks)
         const maps = readMindmapBlocks(blocks)
+        const demo = readTeachingDemo(blocks)
         const check = message.block_sync
         const preview = roadmapPreview(saved?.roadmap_preview_path) ?? message.roadmap_preview_path
-        const missing = check?.expected.some(ref => (ref.kind === 'question_set' ? questions : maps)
-          .every(block => block.block_id !== ref.block_id))
-        if (saved && (questions.length || maps.length || preview)) {
+        const missing = check?.expected.some(ref => ref.kind === 'teaching_demo' ? demo?.block_id !== ref.block_id
+          : (ref.kind === 'question_set' ? questions : maps).every(block => block.block_id !== ref.block_id))
+        if (saved && (questions.length || maps.length || demo || preview)) {
           patchReply(message, {
             id: saved.id, ui_blocks: blocks, question_card_available: false,
             roadmap_preview_path: preview,
@@ -958,6 +960,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
       if (!alive()) return false
       await sendMessageStream({
         message: text,
+        teachingDemo: !optionsRef.current.embedded,
         conversationId: convId,
         materialIds: opts.materialIds,
         imageData: opts.images?.length ? opts.images : undefined,
