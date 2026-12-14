@@ -290,3 +290,27 @@ async def test_only_blockers_hold_the_route_and_revoked_sources_expire(db_factor
     async with sessions.begin() as db:
         (await db.get(AnkiCard, card.id)).retracted_at = utc_now_db()
     assert not await context(db_factory)
+
+
+@pytest.mark.parametrize('target,accepted', [
+    ('理解 finally 的执行顺序', False), ('理解 except 的执行顺序', True),
+    ('判断 int("abc") 抛出异常时是否执行 except', True),
+    ('判断 int("abc") 失败后 finally 的行为', False),
+])
+async def test_exact_quote_does_not_authorize_a_different_topic(db_factory, monkeypatch, target, accepted):
+    sessions, uid, mid, cid = db_factory
+    conv = await window(db_factory)
+    quote = '如果 int 没有触发异常，则跳过 except 子句，try 语句执行完毕。'
+    async with sessions.begin() as db:
+        (await db.get(Chapter, cid)).content = quote
+    await save(db_factory, conv, '我知道 int("abc") 失败后 except 是做什么的，先告诉我 finally 是什么？')
+    provider = FakeProvider(lambda *_: {'lessons': [dict(
+        chapter_id=cid, quote=quote, goal=target, bridge='回到处理器', steps=['条件', '顺序'],
+        example='输入无效', stop_when='能判断执行顺序', visual='flow',
+        links=[dict(source='异常', relation='进入', target='处理器')])]})
+    monkeypatch.setattr(prep.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
+    job = await drain(sessions)
+    assert (target in await context(db_factory)) is accepted
+    if not accepted:
+        assert job.result['excluded_lessons'][str(cid)] == 'unsupported_topic'
+        assert job.result['lessons'][str(cid)]['generated_by'] == 'rules'
