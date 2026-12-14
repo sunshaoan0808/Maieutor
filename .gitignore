@@ -103,3 +103,6 @@ tools/fast-search-mcp/
 frontend/.feedback-selftest-*/
 .env.bak*
 .env.backup*
+
+# TS incremental build cache
+*.tsbuildinfo

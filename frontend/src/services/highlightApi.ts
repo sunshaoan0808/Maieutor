@@ -8,6 +8,8 @@ export interface MaterialHighlight {
   color: string
   note?: string | null
   chapter_id?: number | null
+  /** 跨视图定位：EPUB 用 CFI/spine，PDF 用页码与归一化矩形（JSON 字符串）。 */
+  locator?: string | null
   created_at: string
 }
 
@@ -22,6 +24,7 @@ export interface CreateHighlightInput {
   color?: string
   note?: string | null
   chapter_id?: number | null
+  locator?: string | null
 }
 
 export interface UpdateHighlightInput {

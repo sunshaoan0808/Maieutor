@@ -173,3 +173,28 @@ class HighlightApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_chapter_must_belong_to_the_material(self):
         response = await self.create(chapter_id=999999)
         self.assertEqual(response.status_code, 404, response.text)
+
+    async def test_locator_round_trips_and_is_optional(self):
+        """EPUB/PDF 画布用 locator 定位，字符偏移留给文字重排视图。"""
+        cfi = '{"v":1,"k":"epub","s":3,"c":"epubcfi(/6/8!/4/2,/1:0,/1:12)"}'
+        created = await self.create(
+            quote="EPUB 里的一句话。", start_offset=-1, end_offset=-1, locator=cfi
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        row = created.json()
+        self.assertEqual(row["locator"], cfi)
+        self.assertEqual(row["start_offset"], -1)
+
+        legacy = await self.create(quote="纯文字视图的一句话。", start_offset=1, end_offset=9)
+        self.assertEqual(legacy.status_code, 201, legacy.text)
+        self.assertIsNone(legacy.json()["locator"])
+
+        listing = await self.client.get(self.url(), headers=self.auth)
+        by_quote = {item["quote"]: item for item in listing.json()["items"]}
+        self.assertEqual(by_quote["EPUB 里的一句话。"]["locator"], cfi)
+        self.assertIsNone(by_quote["纯文字视图的一句话。"]["locator"])
+
+    async def test_locator_longer_than_column_is_rejected(self):
+        """超长 locator 宁可 422 拒掉，也不要静默截断成错位置。"""
+        created = await self.create(quote="超长定位。", locator="x" * 4000)
+        self.assertEqual(created.status_code, 422, created.text)

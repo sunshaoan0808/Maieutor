@@ -74,6 +74,10 @@ import { ExtractionReportPanel } from './ExtractionReportPanel'
 import { PosterPreviewDialog } from './PosterPreviewDialog'
 import { HighlightLayer } from './HighlightLayer'
 import { ReaderMarksPanel } from './ReaderMarksPanel'
+import { encodeLocator, normalizeRects, parseLocator } from './readerLocator'
+import type { EpubJumpTarget, EpubLocation, EpubSelection } from './epub/EpubReader'
+import type { EpubMarkPaint } from './epub/epubMarks'
+import type { PdfPageMark } from './PdfCanvasViewer'
 import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { MaterialSearchHit } from '../../services/materialSearchApi'
 import { MaterialSearchPanel } from './MaterialSearchPanel'
@@ -574,6 +578,13 @@ export const MaterialReader = memo(function MaterialReader({
     setEpubSection(readEpubSection(material.id))
   }, [material.id])
   const [currentPdfPage, setCurrentPdfPage] = useState(1)
+  // EPUB / PDF 画布的跨视图定位：书签、高亮、批注在 iframe 与画布里没有
+  // 「字符偏移」这回事，统一走 locator（EPUB CFI/spine、PDF 页码+矩形）。
+  const [epubTotal, setEpubTotal] = useState(0)
+  const [pdfTotal, setPdfTotal] = useState(0)
+  const [epubJump, setEpubJump] = useState<EpubJumpTarget | null>(null)
+  const [epubSelection, setEpubSelection] = useState<EpubSelection | null>(null)
+  const epubLocationRef = useRef<EpubLocation>({ spine: 0, fraction: 0, cfi: null })
   /** Page to reopen at when the last write came from the PDF viewer. */
   const [pdfResumePage, setPdfResumePage] = useState<number | null>(null)
   const [pdfResumeKey, setPdfResumeKey] = useState(0)
@@ -599,6 +610,8 @@ export const MaterialReader = memo(function MaterialReader({
     top: number
     left: number
     placement: 'top' | 'bottom'
+    /** EPUB/PDF 画布场景没有字符偏移，批注定位走 locator */
+    locator?: string | null
   } | null>(null)
   const [annotationBody, setAnnotationBody] = useState('')
   const [annotationSaving, setAnnotationSaving] = useState(false)
@@ -1100,6 +1113,7 @@ export const MaterialReader = memo(function MaterialReader({
   const handlePdfPageChange = useCallback(
     (pageNumber: number, total: number) => {
       setCurrentPdfPage(pageNumber)
+      setPdfTotal(total || 0)
       if (!total || pageNumber < 1) return
       window.clearTimeout(pdfProgressTimerRef.current)
       pdfProgressTimerRef.current = window.setTimeout(() => {
@@ -1235,8 +1249,49 @@ export const MaterialReader = memo(function MaterialReader({
     }
   }
 
+  /** PDF 画布选中矩形（归一化到本页渲染尺寸）；取不到返回 null。 */
+  const pdfSelectionRects = (): [number, number, number, number][] | null => {
+    const layer = document.querySelector('[data-pdf-text-layer="true"]') as HTMLElement | null
+    const sel = typeof window === 'undefined' ? null : window.getSelection()
+    if (!layer || !sel || sel.isCollapsed || sel.rangeCount === 0) return null
+    const anchor = sel.anchorNode
+    if (!anchor || !layer.contains(anchor)) return null
+    const box = layer.getBoundingClientRect()
+    const rects = normalizeRects(sel.getRangeAt(0).getClientRects(), box.width, box.height, {
+      left: box.left,
+      top: box.top,
+    })
+    return rects.length > 0 ? rects.map(r => [r[0], r[1], r[2], r[3]]) : null
+  }
+
   const handleSelectionHighlight = async (excerpt: string) => {
     const quote = excerpt.slice(0, 2000)
+
+    // PDF 画布：字符偏移没有意义，改存页码 + 归一化矩形
+    if (kind === 'pdf' && pdfViewMode === 'pdf') {
+      const rects = pdfSelectionRects()
+      if (!rects) {
+        toast.error('没取到这一页的文字位置，请重新选中后再试')
+        return
+      }
+      try {
+        const created = await createHighlight(material.id, {
+          quote,
+          start_offset: -1,
+          end_offset: -1,
+          color: 'amber',
+          locator: encodeLocator({ v: 1, k: 'pdf', p: currentPdfPage, r: rects }),
+        })
+        setHighlights(current => (
+          current.some(item => item.id === created.id) ? current : [...current, created]
+        ))
+        toast.success('已高亮')
+      } catch (error) {
+        toast.error(getApiErrorMessage(error, '高亮保存失败，请稍后重试'))
+      }
+      return
+    }
+
     const rawIndex = raw.indexOf(quote)
     const contentIndex = rawIndex >= 0 ? rawIndex : content.indexOf(quote)
     try {
@@ -1271,8 +1326,49 @@ export const MaterialReader = memo(function MaterialReader({
   }
 
   const handleAddBookmark = async () => {
-    const position = measureReadingPosition(scrollRef.current, content.length, outline)
     try {
+      // EPUB：spine 序号 + 章节内比例 + 章节 CFI；PDF 画布：页码。
+      // 其他类型沿用字符偏移（locator 为 null），老逻辑不变。
+      if (kind === 'epub') {
+        const here = epubLocationRef.current
+        const created = await createBookmark(material.id, {
+          offset: here.spine,
+          percent: Math.round((((here.spine + here.fraction) / Math.max(epubTotal, 1)) * 1000)) / 10,
+          label: `第 ${here.spine + 1} 节`,
+          chapter_title: null,
+          quote: epubSelection?.text ?? '这一节的阅读位置',
+          locator: encodeLocator({
+            v: 1,
+            k: 'epub',
+            s: here.spine,
+            f: Math.round(here.fraction * 1000) / 1000,
+            ...(here.cfi ? { c: here.cfi } : {}),
+          }),
+        })
+        setBookmarks(current => (
+          current.some(item => item.id === created.id) ? current : [created, ...current]
+        ))
+        toast.success('已加书签')
+        return
+      }
+
+      if (kind === 'pdf' && pdfViewMode === 'pdf') {
+        const total = Math.max(pdfTotal, 1)
+        const created = await createBookmark(material.id, {
+          offset: currentPdfPage,
+          percent: Math.round((currentPdfPage / total) * 1000) / 10,
+          label: `第 ${currentPdfPage} 页`,
+          chapter_title: null,
+          locator: encodeLocator({ v: 1, k: 'pdf', p: currentPdfPage }),
+        })
+        setBookmarks(current => (
+          current.some(item => item.id === created.id) ? current : [created, ...current]
+        ))
+        toast.success('已加书签')
+        return
+      }
+
+      const position = measureReadingPosition(scrollRef.current, content.length, outline)
       const anchor = buildReadingAnchor(content, position.offset)
       const created = await createBookmark(material.id, {
         offset: position.offset,
@@ -1355,6 +1451,25 @@ export const MaterialReader = memo(function MaterialReader({
     const contentIndex = rawIndex >= 0 ? rawIndex : content.indexOf(quote)
     setAnnotationSaving(true)
     try {
+      // EPUB / PDF 画布：定位靠 locator，字符偏移留 -1 不参与跳转
+      if (draft.locator) {
+        const created = await createAnnotation(material.id, {
+          quote,
+          start_offset: -1,
+          end_offset: -1,
+          body,
+          color: 'amber',
+          chapter_title: null,
+          locator: draft.locator,
+        })
+        setAnnotations(current => (
+          current.some(item => item.id === created.id) ? current : [created, ...current]
+        ))
+        toast.success('已记下批注')
+        setAnnotationDraft(null)
+        setAnnotationBody('')
+        return
+      }
       const startIndex = contentIndex >= 0 ? contentIndex : -1
       const anchor = startIndex >= 0 ? buildReadingAnchor(content, startIndex) : null
       const chapterTitle = startIndex >= 0
@@ -1386,6 +1501,110 @@ export const MaterialReader = memo(function MaterialReader({
     } finally {
       setAnnotationSaving(false)
     }
+  }
+
+  /** EPUB 高亮/批注 → iframe 内的绘制清单（跨章节，按 spine 分发）。 */
+  const epubMarkList = useMemo<EpubMarkPaint[]>(() => {
+    const out: EpubMarkPaint[] = []
+    for (const item of highlights) {
+      const loc = parseLocator(item.locator)
+      if (loc?.k !== 'epub') continue
+      out.push({
+        id: item.id,
+        spine: loc.s,
+        cfi: loc.c ?? null,
+        color: item.color || 'amber',
+        quote: item.quote,
+      })
+    }
+    for (const item of annotations) {
+      const loc = parseLocator(item.locator)
+      if (loc?.k !== 'epub') continue
+      out.push({
+        id: 100000 + item.id,
+        spine: loc.s,
+        cfi: loc.c ?? null,
+        color: item.color || 'amber',
+        quote: item.quote,
+      })
+    }
+    return out
+  }, [highlights, annotations])
+
+  /** PDF 画布高亮/批注 → 按页分发的矩形清单。 */
+  const pdfMarkList = useMemo<PdfPageMark[]>(() => {
+    const out: PdfPageMark[] = []
+    for (const item of highlights) {
+      const loc = parseLocator(item.locator)
+      if (loc?.k !== 'pdf' || !loc.r?.length) continue
+      out.push({ id: item.id, page: loc.p, rects: loc.r, color: item.color || 'amber' })
+    }
+    for (const item of annotations) {
+      const loc = parseLocator(item.locator)
+      if (loc?.k !== 'pdf' || !loc.r?.length) continue
+      out.push({ id: 100000 + item.id, page: loc.p, rects: loc.r, color: item.color || 'amber' })
+    }
+    return out
+  }, [highlights, annotations])
+
+  /** 标记面板跳转：按 locator 分派到 EPUB / PDF 画布 / 文字偏移。 */
+  const handleMarkJump = (target: { offset: number; locator?: string | null }) => {
+    const loc = parseLocator(target.locator)
+    if (loc?.k === 'epub') {
+      setEpubJump({ spine: loc.s, fraction: loc.f ?? 0, cfi: loc.c ?? null })
+    } else if (loc?.k === 'pdf') {
+      setPdfResumePage(loc.p)
+      setPdfResumeKey(key => key + 1)
+    } else {
+      jumpToOffset(target.offset)
+    }
+    setMarksOpen(false)
+  }
+
+  /** EPUB iframe 选中的文字：单独一条操作条，因为 popover 挂在正文容器上，够不到 iframe。 */
+  const handleEpubHighlight = async () => {
+    const sel = epubSelection
+    if (!sel) return
+    try {
+      const created = await createHighlight(material.id, {
+        quote: sel.text,
+        start_offset: -1,
+        end_offset: -1,
+        color: 'amber',
+        locator: encodeLocator({
+          v: 1,
+          k: 'epub',
+          s: sel.spine,
+          ...(sel.cfi ? { c: sel.cfi } : {}),
+        }),
+      })
+      setHighlights(current => (
+        current.some(item => item.id === created.id) ? current : [...current, created]
+      ))
+      setEpubSelection(null)
+      toast.success('已高亮')
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '高亮保存失败，请稍后重试'))
+    }
+  }
+
+  const handleEpubAnnotate = () => {
+    const sel = epubSelection
+    if (!sel) return
+    setAnnotationBody('')
+    setAnnotationDraft({
+      quote: sel.text,
+      top: Math.max(80, window.innerHeight * 0.28),
+      left: Math.max(16, window.innerWidth / 2 - 170),
+      placement: 'bottom',
+      locator: encodeLocator({
+        v: 1,
+        k: 'epub',
+        s: sel.spine,
+        ...(sel.cfi ? { c: sel.cfi } : {}),
+      }),
+    })
+    setEpubSelection(null)
   }
 
   const selectionActions: SelectionPopoverAction[] = [
@@ -1930,11 +2149,33 @@ export const MaterialReader = memo(function MaterialReader({
                   materialId={material.id}
                   title={title}
                   initialSectionIndex={epubSection}
+                  locationRef={epubLocationRef}
+                  marks={epubMarkList}
+                  jumpTarget={epubJump}
+                  onJumped={() => setEpubJump(null)}
+                  onSelect={setEpubSelection}
                   onRelocated={(payload) => {
                     setEpubSection(payload.sectionIndex)
+                    setEpubTotal(payload.total ?? 0)
                     writeEpubSection(material.id, payload.sectionIndex)
                   }}
                 />
+                {epubSelection && (
+                  <div className={s.epubSelectionBar} data-testid="epub-selection-bar">
+                    <span className={s.epubSelectionText}>
+                      “{epubSelection.text.slice(0, 40)}{epubSelection.text.length > 40 ? '…' : ''}”
+                    </span>
+                    <button type="button" className={s.epubSelectionAction} onClick={() => void handleEpubHighlight()}>
+                      高亮
+                    </button>
+                    <button type="button" className={s.epubSelectionAction} onClick={handleEpubAnnotate}>
+                      批注
+                    </button>
+                    <button type="button" className={s.epubSelectionGhost} onClick={() => setEpubSelection(null)}>
+                      取消
+                    </button>
+                  </div>
+                )}
               </div>
             ) : kind === 'pdf' && pdfViewMode === 'pdf' ? (
               <div className={s.pdfOriginal} data-material-prose-body="true">
@@ -1947,6 +2188,7 @@ export const MaterialReader = memo(function MaterialReader({
                   onPageChange={handlePdfPageChange}
                   onFallbackText={() => setPdfViewMode('text')}
                   onAskCurrentPage={handleAskCurrentPdfPage}
+                  marks={pdfMarkList}
                 />
               </div>
             ) : detail.isLoading ? (
@@ -2044,10 +2286,7 @@ export const MaterialReader = memo(function MaterialReader({
         highlights={highlights}
         annotations={annotations}
         onClose={() => setMarksOpen(false)}
-        onJump={offset => {
-          jumpToOffset(offset)
-          setMarksOpen(false)
-        }}
+        onJump={handleMarkJump}
         onDeleteBookmark={bookmarkId => void handleRemoveBookmark(bookmarkId)}
         onDeleteHighlight={highlightId => void handleRemoveHighlight(highlightId)}
         onDeleteAnnotation={annotationId => void handleRemoveAnnotation(annotationId)}

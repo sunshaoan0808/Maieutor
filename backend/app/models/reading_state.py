@@ -45,9 +45,13 @@ class MaterialReadingProgress(Base):
     content_hash = Column(
         String(MAX_CONTENT_HASH), nullable=True, comment="写入时正文指纹，用于判断偏移是否失效"
     )
+    locator = Column(
+        Text, nullable=True,
+        comment="跨视图定位（JSON）：EPUB 的 CFI/spine 或 PDF 的页码与归一化矩形",
+    )
     device_id = Column(String(64), nullable=True, comment="最近写入的设备标识，便于排查多端覆盖")
     mode = Column(
-        String(16), nullable=True, comment="最近写入的阅读模式：text（正文偏移）/ pdf（页码）"
+        String(16), nullable=True, comment="最近写入的阅读模式：text（正文偏移）/ pdf（页码）/ epub（章节序号）"
     )
     updated_at = Column(
         DateTime, server_default=func.now(), onupdate=func.now(), nullable=False, comment="更新时间"
@@ -86,6 +90,10 @@ class MaterialBookmark(Base):
     content_hash = Column(
         String(MAX_CONTENT_HASH), nullable=True, comment="写入时正文指纹，用于判断偏移是否失效"
     )
+    locator = Column(
+        Text, nullable=True,
+        comment="跨视图定位（JSON）：EPUB 的 spine+CFI 或 PDF 的页码与归一化矩形",
+    )
     created_at = Column(DateTime, server_default=func.now(), nullable=False, comment="创建时间")
 
 
@@ -117,6 +125,10 @@ class MaterialAnnotation(Base):
     quote_suffix = Column(String(MAX_ANCHOR_AFFIX), nullable=True, comment="摘录后文，用于消歧")
     content_hash = Column(
         String(MAX_CONTENT_HASH), nullable=True, comment="写入时正文指纹，用于判断偏移是否失效"
+    )
+    locator = Column(
+        Text, nullable=True,
+        comment="跨视图定位（JSON）：EPUB 的 spine+CFI 或 PDF 的页码与归一化矩形",
     )
     created_at = Column(DateTime, server_default=func.now(), nullable=False, comment="创建时间")
     updated_at = Column(

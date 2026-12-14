@@ -1,12 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, FileText, Loader2, Maximize2, Minimize2, Search, Sparkles, Square, Volume2, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { materialFileUrl } from '../../services/materialApi'
 import { captureApiSession } from '../../services/sessionScope'
 import { Button } from '../../ui'
 import { matchPage, normalizeSearchText, SEARCH_HIT_LIMIT, type PdfSearchHit } from './pdfSearch'
+import { normalizeRects } from './readerLocator'
 import { useSpeech } from './useSpeech'
 import s from './pdfViewer.module.css'
+
+export interface PdfPageMark {
+  id: number
+  page: number
+  /** 归一化矩形（0..1），相对本页渲染宽高 */
+  rects: readonly (readonly [number, number, number, number])[]
+  color: string
+}
 
 interface PdfViewerProps {
   materialId: number
@@ -15,6 +24,10 @@ interface PdfViewerProps {
   onPageChange?: (page: number, total: number) => void
   onFallbackText?: () => void
   onSelection?: (text: string, page: number) => void
+  /** 本页要高亮的矩形（父级已按页过滤） */
+  marks?: PdfPageMark[]
+  /** 选区带矩形时优先走它，父级据此写 locator */
+  onSelectRange?: (payload: { page: number; text: string; rects: [number, number, number, number][] }) => void
   onAskCurrentPage?: (payload: { blob: Blob; page: number; totalPages: number }) => void | Promise<void>
   /** Let the material reader own vertical scrolling; side panels keep an internal stage. */
   embedded?: boolean
@@ -39,7 +52,7 @@ async function loadPdfjs(): Promise<PdfModule> {
   return pdfjsPromise
 }
 
-export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, onAskCurrentPage, embedded = false }: PdfViewerProps) {
+export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageChange, onFallbackText, onSelection, marks, onSelectRange, onAskCurrentPage, embedded = false }: PdfViewerProps) {
   const [doc, setDoc] = useState<PdfDocumentProxy | null>(null)
   const [numPages, setNumPages] = useState(0)
   const [page, setPage] = useState(1)
@@ -74,9 +87,11 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   const stageRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const textLayerRef = useRef<HTMLDivElement | null>(null)
+  const marksLayerRef = useRef<HTMLDivElement | null>(null)
   const docMaterialRef = useRef<number | null>(null)
   const renderSettledRef = useRef<Promise<void>>(Promise.resolve())
   const autoSkipRef = useRef(0)
+  const viewportSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
 
   // 全屏沉浸时锁住背后的页面滚动，退出时还原（手机上尤其重要，否则滑动会带动整页）。
   useEffect(() => {
@@ -258,6 +273,14 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
       })
       textLayerCancel = () => textLayer.cancel()
       await textLayer.render()
+      if (cancelled) return
+
+      // 高亮覆盖层交给 paintMarks：marks 变化不重渲染 canvas，只重画这些小块。
+      viewportSizeRef.current = {
+        w: Math.floor(viewport.width),
+        h: Math.floor(viewport.height),
+      }
+      paintMarksRef.current()
 
       // 很多扫描版教材第 1 页是空白封面（SMT 那本 460 页，第 1 页就是白页）。
       // 停在纯白页会让人以为「加载失败」，所以首屏若既没文字也没墨迹，
@@ -298,6 +321,39 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
       try { textLayerCancel?.() } catch { /* ignore */ }
     }
   }, [doc, page, scale, stageWidth, materialId])
+
+  /**
+   * 归一化矩形 × 本页渲染尺寸 = 绝对定位小块。只操作覆盖层，不动 textLayer，
+   * 所以字符位置与命中测试都不受影响；marks 变化时独立重画，不必重渲染 canvas。
+   */
+  const paintMarks = useCallback(() => {
+    const overlay = marksLayerRef.current
+    const { w, h } = viewportSizeRef.current
+    if (!overlay || !w || !h) return
+    overlay.style.width = `${w}px`
+    overlay.style.height = `${h}px`
+    overlay.replaceChildren()
+    for (const mark of (marks ?? []).filter(m => m.page === page)) {
+      for (const [x, y, rectW, rectH] of mark.rects) {
+        const tile = document.createElement('div')
+        tile.className = `pdfMark pdfMark-${/^[a-z]{2,16}$/i.test(mark.color) ? mark.color.toLowerCase() : 'amber'}`
+        tile.style.left = `${x * 100}%`
+        tile.style.top = `${y * 100}%`
+        tile.style.width = `${rectW * 100}%`
+        tile.style.height = `${rectH * 100}%`
+        overlay.appendChild(tile)
+      }
+    }
+  }, [marks, page])
+
+  const paintMarksRef = useRef(paintMarks)
+  useEffect(() => {
+    paintMarksRef.current = paintMarks
+  }, [paintMarks])
+
+  useEffect(() => {
+    paintMarks()
+  }, [paintMarks])
 
   const goTo = (nextPage: number) => {
     if (!numPages) return
@@ -373,13 +429,27 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
   }
 
   const reportSelection = () => {
-    if (!onSelection || !textLayerRef.current) return
+    const layer = textLayerRef.current
+    if (!layer || (!onSelection && !onSelectRange)) return
     const sel = window.getSelection()
     if (!sel || sel.isCollapsed) return
     const anchor = sel.anchorNode
-    if (!anchor || !textLayerRef.current.contains(anchor)) return
+    if (!anchor || !layer.contains(anchor)) return
     const picked = sel.toString().replace(/\s+/g, ' ').trim()
-    if (picked.length >= 2) onSelection(picked.slice(0, 1200), page)
+    if (picked.length < 2) return
+
+    if (onSelectRange) {
+      const box = layer.getBoundingClientRect()
+      const rects = normalizeRects(sel.getRangeAt(0).getClientRects(), box.width, box.height, {
+        left: box.left,
+        top: box.top,
+      })
+      if (rects.length > 0) {
+        onSelectRange({ page, text: picked.slice(0, 1200), rects: rects.map(r => [r[0], r[1], r[2], r[3]]) })
+        return
+      }
+    }
+    onSelection?.(picked.slice(0, 1200), page)
   }
 
   const handleAskCurrentPage = async () => {
@@ -611,7 +681,8 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
       <div className={s.stage} ref={stageRef} onMouseUp={reportSelection}>
         <div className={s.pageFrame}>
           <canvas ref={canvasRef} className={s.canvas} />
-          <div ref={textLayerRef} className={s.textLayer} />
+          <div ref={textLayerRef} className={s.textLayer} data-pdf-text-layer="true" />
+          <div ref={marksLayerRef} className={s.marksLayer} aria-hidden />
           {/* 扫描版教材首页常常是白页，加上弱网，纯白画布会被当成“加载失败”。
               渲染期间给一层明确的进度遮罩，白页不再等于坏掉。 */}
           {rendering && (

@@ -36,6 +36,10 @@ class MaterialHighlight(Base):
     color = Column(
         String(16), nullable=False, default="amber", server_default="amber", comment="高亮颜色"
     )
+    locator = Column(
+        Text, nullable=True,
+        comment="跨视图定位（JSON）：EPUB 的 CFI/spine 或 PDF 的页码与归一化矩形",
+    )
     note = Column(Text, nullable=True, comment="备注")
     created_at = Column(DateTime, server_default=func.now(), nullable=False, comment="创建时间")
     updated_at = Column(

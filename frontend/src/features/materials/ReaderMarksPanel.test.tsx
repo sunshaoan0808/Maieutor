@@ -14,6 +14,7 @@ function bookmark(overrides: Partial<MaterialBookmark>): MaterialBookmark {
     offset: 0,
     percent: 0,
     label: null,
+    locator: null,
     created_at: '2026-12-11T00:00:00Z',
     ...overrides,
   }
@@ -149,7 +150,7 @@ it('jumps to a bookmark and deletes it', async () => {
   await mount({ bookmarks: [bookmark({ id: 7, offset: 420, percent: 21, label: null })] })
 
   await act(async () => rowButton('约 21%').click())
-  expect(callbacks.onJump).toHaveBeenCalledWith(420)
+  expect(callbacks.onJump).toHaveBeenCalledWith(expect.objectContaining({ offset: 420 }))
 
   await act(async () => button('删除书签').click())
   expect(callbacks.onDeleteBookmark).toHaveBeenCalledWith(7)
@@ -160,10 +161,18 @@ it('lists highlights and jumps to their offset', async () => {
 
   await act(async () => tab('高亮').click())
   await act(async () => rowButton('选中的正文').click())
-  expect(callbacks.onJump).toHaveBeenCalledWith(88)
+  expect(callbacks.onJump).toHaveBeenCalledWith(expect.objectContaining({ offset: 88 }))
 
   await act(async () => button('删除高亮').click())
   expect(callbacks.onDeleteHighlight).toHaveBeenCalledWith(9)
+})
+
+it('passes the locator through so cross-view jumps keep their target', async () => {
+  const locator = '{"v":1,"k":"epub","s":4}'
+  await mount({ bookmarks: [bookmark({ id: 8, offset: -1, percent: 30, label: '第 5 节', locator })] })
+
+  await act(async () => rowButton('第 5 节').click())
+  expect(callbacks.onJump).toHaveBeenCalledWith({ offset: -1, locator })
 })
 
 it('edits an annotation body in place', async () => {
@@ -192,7 +201,7 @@ it('jumps to an annotation and deletes it', async () => {
 
   await act(async () => tab('批注').click())
   await act(async () => rowButton('想法').click())
-  expect(callbacks.onJump).toHaveBeenCalledWith(55)
+  expect(callbacks.onJump).toHaveBeenCalledWith(expect.objectContaining({ offset: 55 }))
 
   await act(async () => button('删除批注').click())
   expect(callbacks.onDeleteAnnotation).toHaveBeenCalledWith(12)

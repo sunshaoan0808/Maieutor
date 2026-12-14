@@ -2589,3 +2589,52 @@
   font-size: var(--mx-type-xs);
   line-height: 1.45;
 }
+
+
+/* EPUB iframe 选中的文字操作条：popover 进不去 iframe，所以在阅读区下方给一条固定条 */
+.epubSelectionBar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--mx-surface-raised, #fff);
+  box-shadow: 0 6px 22px rgba(15, 23, 42, 0.18);
+  border: 1px solid var(--mx-border, rgba(15, 23, 42, 0.12));
+}
+
+.epubSelectionText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: var(--mx-text-muted, rgba(15, 23, 42, 0.65));
+}
+
+.epubSelectionAction,
+.epubSelectionGhost {
+  flex: none;
+  border: none;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.epubSelectionAction {
+  background: var(--mx-accent, #f59e0b);
+  color: #1f2937;
+  font-weight: 600;
+}
+
+.epubSelectionGhost {
+  background: transparent;
+  color: var(--mx-text-muted, rgba(15, 23, 42, 0.6));
+}

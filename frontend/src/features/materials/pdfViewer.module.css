@@ -315,7 +315,9 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
-  opacity: 0.28;
+  /* pdf.js 的 span 本身 color: transparent，层不需要再压 alpha：
+     压到 0.28 会让 ::selection 的高亮底色淡到看不清。 */
+  opacity: 1;
   line-height: 1;
   text-size-adjust: none;
   forced-color-adjust: none;
@@ -334,6 +336,30 @@
 .textLayer ::selection {
   background: var(--mx-evidence-mark);
 }
+
+/* 高亮覆盖层：命令式创建（见 PdfCanvasViewer 渲染流程），所以走全局类名。
+   用绝对定位小块复刻归一化矩形，不往 textLayer 里插节点，避免打乱命中测试。 */
+.marksLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+:global(.pdfMark) {
+  position: absolute;
+  border-radius: 2px;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+
+:global(.pdfMark-amber) { background: rgba(255, 196, 60, 0.42); }
+:global(.pdfMark-green) { background: rgba(86, 200, 130, 0.36); }
+:global(.pdfMark-blue) { background: rgba(90, 160, 255, 0.34); }
+:global(.pdfMark-pink) { background: rgba(255, 120, 180, 0.32); }
+:global(.pdfMark-purple) { background: rgba(170, 130, 255, 0.32); }
+:global(.pdfMark-red) { background: rgba(255, 110, 100, 0.32); }
+
 
 .state {
   display: flex;

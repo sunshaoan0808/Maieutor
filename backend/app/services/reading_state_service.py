@@ -150,6 +150,7 @@ async def upsert_progress(
     content_hash: Optional[str] = None,
     device_id: Optional[str] = None,
     mode: Optional[str] = None,
+    locator: Optional[str] = None,
 ) -> MaterialReadingProgress:
     """先查后写：已有记录就地更新，没有则插入一条。"""
     normalized_offset = _offset(offset, default=0)
@@ -161,6 +162,7 @@ async def upsert_progress(
     normalized_hash = _content_hash(content_hash)
     normalized_device = _device_id(device_id)
     normalized_mode = _mode(mode)
+    normalized_locator = (locator or None) and str(locator)[:2048]
 
     row = await get_progress(db, user_id=user_id, material_id=material_id)
     if row is None:
@@ -176,6 +178,7 @@ async def upsert_progress(
             content_hash=normalized_hash,
             device_id=normalized_device,
             mode=normalized_mode,
+            locator=normalized_locator,
         )
         db.add(row)
     else:
@@ -188,6 +191,7 @@ async def upsert_progress(
         row.content_hash = normalized_hash
         row.device_id = normalized_device
         row.mode = normalized_mode
+        row.locator = normalized_locator
     await db.flush()
     await db.refresh(row)
     return row
@@ -223,6 +227,7 @@ async def create_bookmark(
     quote_prefix: Optional[str] = None,
     quote_suffix: Optional[str] = None,
     content_hash: Optional[str] = None,
+    locator: Optional[str] = None,
 ) -> MaterialBookmark:
     row = MaterialBookmark(
         user_id=int(user_id),
@@ -235,6 +240,7 @@ async def create_bookmark(
         quote_prefix=_affix(quote_prefix),
         quote_suffix=_affix(quote_suffix),
         content_hash=_content_hash(content_hash),
+        locator=(locator or None) and str(locator)[:2048],
     )
     db.add(row)
     await db.flush()
@@ -289,6 +295,7 @@ async def create_annotation(
     quote_prefix: Optional[str] = None,
     quote_suffix: Optional[str] = None,
     content_hash: Optional[str] = None,
+    locator: Optional[str] = None,
 ) -> MaterialAnnotation:
     row = MaterialAnnotation(
         user_id=int(user_id),
@@ -302,6 +309,7 @@ async def create_annotation(
         quote_prefix=_affix(quote_prefix),
         quote_suffix=_affix(quote_suffix),
         content_hash=_content_hash(content_hash),
+        locator=(locator or None) and str(locator)[:2048],
     )
     db.add(row)
     await db.flush()

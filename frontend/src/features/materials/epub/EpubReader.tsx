@@ -2,7 +2,10 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { tr, trf } from '../../../i18n'
 import { materialFileUrl } from '../../../services/materialApi'
 import { getReadingProgress, saveReadingProgress } from '../../../services/readerStateApi'
+import { parseLocator } from '../readerLocator'
 import { flattenToc, openEpub } from './epubZip'
+import { paintHighlights, readSelection, supportsHighlights } from './epubMarks'
+import type { EpubMarkPaint, EpubSelection } from './epubMarks'
 import type { EPUB, EpubTocItem } from '../../../../vendor/foliate-js/epub.js'
 import s from './epubReader.module.css'
 
@@ -24,10 +27,23 @@ p { margin: 0 0 1em; }
 a { color: #9a6b1f; }
 blockquote { margin: 1em 0; padding: 0.2em 0 0.2em 14px; border-left: 3px solid rgba(0,0,0,0.14); color: #4a4a4a; }
 ::selection { background: rgba(255, 200, 90, 0.55); }
+/* 高亮底色：按颜色分组注册（见 epubMarks.ts） */
+::highlight(material-marks-amber) { background-color: rgba(255, 196, 60, 0.42); }
+::highlight(material-marks-green) { background-color: rgba(86, 200, 130, 0.36); }
+::highlight(material-marks-blue) { background-color: rgba(90, 160, 255, 0.34); }
+::highlight(material-marks-pink) { background-color: rgba(255, 120, 180, 0.32); }
+::highlight(material-marks-purple) { background-color: rgba(170, 130, 255, 0.32); }
+::highlight(material-marks-red) { background-color: rgba(255, 110, 100, 0.32); }
 @media (prefers-color-scheme: dark) {
   body { color: #e6e1d8; background: #161615; }
   a { color: #d9a55a; }
   blockquote { border-left-color: rgba(255,255,255,0.2); color: #b8b2a8; }
+  ::highlight(material-marks-amber) { background-color: rgba(255, 196, 60, 0.3); }
+  ::highlight(material-marks-green) { background-color: rgba(86, 200, 130, 0.26); }
+  ::highlight(material-marks-blue) { background-color: rgba(90, 160, 255, 0.26); }
+  ::highlight(material-marks-pink) { background-color: rgba(255, 120, 180, 0.26); }
+  ::highlight(material-marks-purple) { background-color: rgba(170, 130, 255, 0.26); }
+  ::highlight(material-marks-red) { background-color: rgba(255, 110, 100, 0.26); }
 }
 `
 
@@ -35,15 +51,42 @@ export interface EpubRelocation {
   sectionIndex: number
   total: number
   href: string
-  /** foliate 的章节基准 CFI，B3 用它存 reading_state */
+  /** foliate 的章节基准 CFI */
   baseCfi: string | null
 }
+
+/** 当前停驻位置：spine 序号 + 章节内滚动比例 + 章节内 CFI（可能为空）。 */
+export interface EpubLocation {
+  spine: number
+  fraction: number
+  cfi: string | null
+}
+
+export interface EpubJumpTarget {
+  spine: number
+  cfi?: string | null
+  fraction?: number
+}
+
+export type { EpubSelection } from './epubMarks'
 
 export interface EpubReaderProps {
   materialId: number
   title?: string
   initialSectionIndex?: number
+  /** 首屏要在章节内滚到的比例（续读断点） */
+  initialFraction?: number
+  /** 本章的高亮（父级已按 locator 过滤好） */
+  marks?: EpubMarkPaint[]
+  /** EpubReader 持续写入当前位置，父级点「书签」时读它 */
+  locationRef?: React.MutableRefObject<EpubLocation>
+  /** 父级要求跳转（书签/批注定位）；处理完回调 onJumped */
+  jumpTarget?: EpubJumpTarget | null
+  onJumped?: () => void
   onRelocated?: (payload: EpubRelocation) => void
+  onSelect?: (selection: EpubSelection) => void
+  /** 一次性提示（如浏览器不支持高亮） */
+  onNotice?: (text: string) => void
 }
 
 type Status = 'loading' | 'ready' | 'error'
@@ -52,7 +95,14 @@ export const EpubReader = memo(function EpubReader({
   materialId,
   title,
   initialSectionIndex = 0,
+  initialFraction = 0,
+  marks,
+  locationRef,
+  jumpTarget,
+  onJumped,
   onRelocated,
+  onSelect,
+  onNotice,
 }: EpubReaderProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const bookRef = useRef<EPUB | null>(null)
@@ -64,11 +114,13 @@ export const EpubReader = memo(function EpubReader({
   const [tocOpen, setTocOpen] = useState(false)
   const [sectionLabel, setSectionLabel] = useState('')
 
-  // B3：进度落库（mode='epub'，offset 存 spine 序号）。localStorage 由上层兜底，
-  // 这里只做跨设备同步；未登录或离线时静默失败，不影响阅读。
+  // B3：进度落库（mode='epub'，offset 存 spine 序号，locator 存章节内位置）。
   const quoteRef = useRef('')
+  const fractionRef = useRef(initialFraction)
+  const cfiRef = useRef<string | null>(null)
   const saveTimer = useRef<number | null>(null)
   const canSave = useRef(false)
+  const warnedScheme = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -76,9 +128,13 @@ export const EpubReader = memo(function EpubReader({
     void getReadingProgress(materialId)
       .then((progress) => {
         if (cancelled) return
-        // mode 为空说明后端还没认识 epub（旧版本白名单），此时 offset 只可能来自 EPUB 自己的写入
         if ((progress.mode === 'epub' || progress.mode == null) && progress.offset > 0) {
           setSectionIndex((current) => (progress.offset === current ? current : progress.offset))
+        }
+        const locator = parseLocator(progress.locator)
+        if (locator?.k === 'epub' && typeof locator.f === 'number') {
+          fractionRef.current = locator.f
+          cfiRef.current = locator.c ?? null
         }
       })
       .catch(() => {
@@ -105,13 +161,21 @@ export const EpubReader = memo(function EpubReader({
       if (saveTimer.current !== null) window.clearTimeout(saveTimer.current)
       saveTimer.current = window.setTimeout(() => {
         saveTimer.current = null
-        const percent = Math.round(((index + 1) / total) * 1000) / 10
+        const fraction = Math.min(1, Math.max(0, fractionRef.current))
+        const percent = Math.round(((index + fraction) / total) * 1000) / 10
         void saveReadingProgress(materialId, {
           offset: index,
           percent,
           chapter_title: sectionLabel || null,
           quote: quoteRef.current || null,
           mode: 'epub',
+          locator: JSON.stringify({
+            v: 1,
+            k: 'epub',
+            s: index,
+            f: Math.round(fraction * 1000) / 1000,
+            ...(cfiRef.current ? { c: cfiRef.current } : {}),
+          }),
         }).catch(() => {
           /* 进度写失败不该打断阅读 */
         })
@@ -158,6 +222,24 @@ export const EpubReader = memo(function EpubReader({
     }
   }, [materialId])
 
+  /** 把父级请求的跳转应用到一个刚渲染好的 document。 */
+  const applyJump = useCallback(
+    (doc: Document, jump: EpubJumpTarget | null | undefined): boolean => {
+      if (!jump) return false
+      const fraction = Math.min(1, Math.max(0, jump.fraction ?? 0))
+      const target = doc.scrollingElement ?? doc.documentElement
+      if (!target) return false
+      // 章节比视口短时不滚，避免「点了书签没反应」的困惑
+      const max = Math.max(0, target.scrollHeight - target.clientHeight)
+      const top = Math.round(max * fraction)
+      if (max > 0 && top > 0) target.scrollTop = top
+      fractionRef.current = fraction
+      cfiRef.current = jump.cfi ?? null
+      return true
+    },
+    [],
+  )
+
   // 渲染当前章节到 iframe
   useEffect(() => {
     const book = bookRef.current
@@ -181,11 +263,54 @@ export const EpubReader = memo(function EpubReader({
         const style = target.createElement('style')
         style.textContent = CONTENT_CSS
         target.head.appendChild(style)
+
         // 章节标题：优先 nav 里的 label，其次 h1
         const heading = target.querySelector('h1, h2, h3')?.textContent?.trim()
         // 存一节开头正文，书换版本后可据此重新定位（与 text 模式同一套字段）
         quoteRef.current = (target.body?.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 240)
         setSectionLabel(toc.find((item) => section.resolveHref(item.href) === section.id)?.label || heading || '')
+
+        // 高亮：只画本章的
+        const visible = (marks ?? []).filter((m) => m.spine == null || m.spine === index)
+        if (visible.length > 0) {
+          if (!supportsHighlights(target)) {
+            if (!warnedScheme.current) {
+              warnedScheme.current = true
+              onNotice?.(tr('当前浏览器不支持文字高亮，批注仍可在右侧列表查看'))
+            }
+          } else {
+            paintHighlights(target, visible)
+          }
+        }
+
+        // 续读：首屏或书签跳转落到章节内位置
+        const jump = jumpTarget && jumpTarget.spine === index ? jumpTarget : null
+        const applied = applyJump(target, jump)
+        if (!applied && initialFraction > 0 && index === initialSectionIndex) {
+          applyJump(target, { spine: index, fraction: initialFraction, cfi: cfiRef.current })
+        }
+        if (applied) onJumped?.()
+
+        // 位置跟踪：滚动比例 + 选区
+        const scroller = target.scrollingElement ?? target.documentElement
+        const syncLocation = () => {
+          const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+          fractionRef.current = max > 0 ? Math.min(1, scroller.scrollTop / max) : 0
+          if (locationRef) locationRef.current = { spine: index, fraction: fractionRef.current, cfi: cfiRef.current }
+        }
+        syncLocation()
+        if (locationRef) locationRef.current = { spine: index, fraction: fractionRef.current, cfi: cfiRef.current }
+        scroller?.addEventListener('scroll', syncLocation, { passive: true })
+
+        const emitSelection = () => {
+          const selection = readSelection(target, index)
+          if (!selection) return
+          cfiRef.current = selection.cfi ?? cfiRef.current
+          onSelect?.(selection)
+        }
+        target.addEventListener('pointerup', () => window.setTimeout(emitSelection, 60))
+        target.addEventListener('keyup', emitSelection)
+
         onRelocated?.({ sectionIndex: index, total: book.sections.length, href: section.id, baseCfi: section.cfi ?? null })
       })
       .catch((cause: unknown) => {
@@ -197,12 +322,31 @@ export const EpubReader = memo(function EpubReader({
     return () => {
       cancelled = true
     }
-  }, [status, sectionIndex])
+  }, [status, sectionIndex, marks, jumpTarget])
+
+  // 跨章节跳转：父级给的 spine 不是当前节就切过去，渲染完成后再由上面的 effect 落到节内位置
+  useEffect(() => {
+    if (!jumpTarget) return
+    if (jumpTarget.spine === sectionIndex) return
+    const last = Math.max(total - 1, 0)
+    if (jumpTarget.spine < 0 || jumpTarget.spine > last) return
+    setSectionIndex(jumpTarget.spine)
+  }, [jumpTarget, sectionIndex, total])
+
+  // 父级改 jumpTarget 但章节没变时，直接在当前 document 上滚
+  useEffect(() => {
+    if (!jumpTarget) return
+    if (jumpTarget.spine !== sectionIndex) return
+    const doc = frameRef.current?.contentDocument
+    if (!doc) return
+    if (applyJump(doc, jumpTarget)) onJumped?.()
+  }, [jumpTarget, sectionIndex, applyJump, onJumped])
 
   const go = useCallback(
     (delta: number) => {
       const next = Math.min(Math.max(sectionIndex + delta, 0), Math.max(total - 1, 0))
       if (next === sectionIndex) return
+      fractionRef.current = 0
       setSectionIndex(next)
       persist(next)
     },
@@ -218,6 +362,7 @@ export const EpubReader = memo(function EpubReader({
       (item) => item.id === href || item.id.endsWith(`/${href}`) || item.id.endsWith(href),
     )
     const next = index >= 0 ? index : 0
+    fractionRef.current = 0
     setSectionIndex(next)
     persist(next)
     setTocOpen(false)
@@ -299,4 +444,3 @@ export const EpubReader = memo(function EpubReader({
     </section>
   )
 })
-

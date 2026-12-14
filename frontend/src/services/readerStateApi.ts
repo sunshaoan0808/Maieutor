@@ -20,6 +20,8 @@ export interface MaterialProgress {
   device_id?: string | null
   /** 最近写入的阅读模式：text=字符偏移，pdf=offset 存页码，epub=offset 存章节序号。 */
   mode?: 'text' | 'pdf' | 'epub' | null
+  /** 章节内/页内更精确的位置（JSON），配合 mode 使用。 */
+  locator?: string | null
   updated_at: string
 }
 
@@ -33,6 +35,7 @@ export interface SaveProgressInput {
   content_hash?: string | null
   device_id?: string | null
   mode?: 'text' | 'pdf' | 'epub' | null
+  locator?: string | null
 }
 
 export interface MaterialBookmark {
@@ -45,6 +48,8 @@ export interface MaterialBookmark {
   quote_prefix?: string | null
   quote_suffix?: string | null
   content_hash?: string | null
+  /** 跨视图定位：EPUB 用 CFI/spine，PDF 用页码与归一化矩形（JSON 字符串）。 */
+  locator?: string | null
   created_at: string
 }
 
@@ -61,6 +66,7 @@ export interface CreateBookmarkInput {
   quote_prefix?: string | null
   quote_suffix?: string | null
   content_hash?: string | null
+  locator?: string | null
 }
 
 export interface MaterialAnnotation {
@@ -74,6 +80,7 @@ export interface MaterialAnnotation {
   quote_prefix?: string | null
   quote_suffix?: string | null
   content_hash?: string | null
+  locator?: string | null
   created_at: string
   updated_at: string
 }
@@ -92,6 +99,7 @@ export interface CreateAnnotationInput {
   quote_prefix?: string | null
   quote_suffix?: string | null
   content_hash?: string | null
+  locator?: string | null
 }
 
 export interface UpdateAnnotationInput {

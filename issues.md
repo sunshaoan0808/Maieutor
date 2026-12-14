@@ -542,3 +542,83 @@
 - `materials` 域 **162 passed / 6 skipped**；`tsc --noEmit` 0；`eslint --max-warnings 0` 0。
 - 真机（dev 5199，material 11）DOM：`H5 data-level=2 焊膏的性能评价` 与
   `P 对一款焊膏进行评价……」` 已分离。
+
+## 2026-12-14 阅读标记接线（书签/断点/批注/高亮）四个真缺陷（已修并上线）
+
+EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验收暴露四个缺陷，
+其中三个只有真机点击才能发现——单测与 tsc 全绿时它们全部潜伏。
+
+### 1. locator 列只加进一半模型，加书签 500（已修）
+
+**现象**：EPUB 里点工具栏「书签」，前端提示已加，`GET /highlights`、`/bookmarks` 却一直空。
+
+**病根**：`models/reading_state.py` 里 `locator` 被 patch 重复插进
+`MaterialReadingProgress` **三次**，而 `MaterialBookmark`、`MaterialAnnotation`
+一列都没加；迁移把六张表的列都建好了，ORM 却对不上，INSERT 直接 500。
+
+**修法**：删掉重复声明，给书签与批注各补一列 `locator`（`Text`、可空，≤2048）。
+容器内 `docker cp` + 重启后：
+
+- `POST /api/materials/21/bookmarks` → **201**，`locator={"v":1,"k":"epub","s":4,"f":0}`，`percent=28.6`
+- 批注 → **201**，`locator={"v":1,"k":"epub","s":4,"c":"epubcfi(/4/2[pgepubid00005]/6,/1:0,/1:28)"}`
+
+### 2. PDF 高亮块永不出现：绘制写在 canvas 渲染 effect 里（已修）
+
+**现象**：高亮已落库，`marksLayer` 子节点数恒为 0；刷新也不出现。
+
+**病根**：绘制代码在 pdf 渲染 effect 尾部，依赖数组
+`[doc, page, scale, stageWidth, materialId]` **不含 `marks`**，
+高亮数据变化不会重跑 effect，画布又是整套重渲染，不能简单把 marks 塞进去。
+
+**修法**：抽出 `paintMarks()`（`useCallback`，依赖 `marks`/`page`），
+主 effect 渲染完只记录 `viewportSizeRef` 并调 `paintMarksRef.current()`，
+新增独立 effect 响应 marks 变化，只重画覆盖层不动 canvas。
+
+**验证**：第 80 页 `marksLayer` 出现 1 个块，
+`left=27.33% top=95.76% w=6.88% h=2.02%`，与落库矩形逐位一致。
+
+### 3. EPUB 书签跨节跳转不跳（已修）
+
+**现象**：点「第 5 节」书签，页码纹丝不动，仍停在第 1 节。
+
+**病根**：`jumpTarget.spine !== sectionIndex` 时直接 `return`，
+全文件没有任何一处 `setSectionIndex(jumpTarget.spine)`——同节内滚动可用，
+跨节永远不动。
+
+**修法**：补一个 effect，spine 不同且越界检查通过就切节，落位交给已有的
+「渲染完成后 applyJump」逻辑。
+
+**验证**：`2/14 CHAPTER I` → 点书签 → **`5/14 CHAPTER III`**；移动端 390×844
+`1/14` → `5/14 CHAPTER III`。
+
+### 4. `normalizeRects` 当作容器坐标，PDF 选区归一化全错（已修）
+
+**现象**：桌面选字点「高亮」→ toast「没取到这一页的文字位置」，一条不落库。
+
+**病根**：`getRange().getClientRects()` 给的是**视口坐标**，函数直接除以页面宽高：
+桌面 `left=340 / 282 > 1`，clamp 后宽高归零被丢弃 → 返回空 → 上层判空报错；
+移动端坐标偶然落在 0..1 之间，存进去的是错位矩形（`y=95.76%` 直接落到页底）。
+
+**修法**：`normalizeRects(rects, width, height, origin?)` 增加原点参数，
+先减 `left/top` 再裁视口、归一化；`MaterialReader.pdfSelectionRects()` 与
+`PdfCanvasViewer.reportSelection()` 两处都传 `{left: box.left, top: box.top}`。
+补两条单测：原点偏移归一化、原点偏移不丢矩形。
+
+**验证**：第 81 页选「焊膏的活性，是一种通」→ 落库
+`{"k":"pdf","p":81,"r":[[0.224,0.1217,0.1945,0.0204]]}`，
+`marksLayer` 同步 `left=22.4% top=12.17% w=19.45% h=2.04%`。
+移动端第 84 页 POST **201**，`r=[[0.1818,0.034,0.0904,0.0202]]`。
+
+### 顺带修的两处
+
+- `ReaderMarksPanel` 的 `onJump` 改成 `{offset, locator}` 后，
+  旧测试断言 `toHaveBeenCalledWith(420)` 全部失败（3 例）；
+  改用 `objectContaining({offset})` 并补一条「locator 原样透传」用例，**7 passed**。
+- `.textLayer` 的 `opacity: 0.28` 让 `::selection` 底色淡到看不清；
+  span 本身已 `color: transparent`，层不需要压 alpha，改回 `1`。
+
+**部署**：后端 `reading_state.py` docker cp + 重启；前端入口
+`index-CuWvphLS.js` → `index-BBPw4hHt.js` → `index-BptnEvA6.js`；
+备份 `/root/backups/frontend-html-004620`、`005354`、`010053`。
+
+**未做**：Chromium <105 的老 Android WebView 高亮不可用（仅 `supportsHighlights()` 提示），未真机验。

@@ -15,6 +15,7 @@ class HighlightCreate(BaseModel):
     color: str = Field(default="amber", max_length=16)
     note: Optional[str] = None
     chapter_id: Optional[int] = None
+    locator: Optional[str] = Field(default=None, max_length=2048, description="跨视图定位（JSON）")
 
 
 class HighlightUpdate(BaseModel):
@@ -32,6 +33,7 @@ class HighlightItem(BaseModel):
     color: str
     note: Optional[str] = None
     chapter_id: Optional[int] = None
+    locator: Optional[str] = None
     created_at: UtcDateTime
 
 

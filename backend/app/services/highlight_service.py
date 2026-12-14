@@ -48,6 +48,7 @@ async def create_highlight(
     color: str = "amber",
     note: Optional[str] = None,
     chapter_id: Optional[int] = None,
+    locator: Optional[str] = None,
 ) -> MaterialHighlight:
     row = MaterialHighlight(
         user_id=int(user_id),
@@ -58,6 +59,7 @@ async def create_highlight(
         end_offset=_offset(end_offset),
         color=(color or "amber")[:16],
         note=note,
+        locator=(locator or None) and str(locator)[:2048],
     )
     # 合并重复选区：新范围被已有高亮完整覆盖时直接复用，避免同一句划两次出现两条。
     # （思路对齐 Torto 的 normalize/contained 去重，实现自写。）

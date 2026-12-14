@@ -12,7 +12,8 @@ interface ReaderMarksPanelProps {
   highlights: MaterialHighlight[]
   annotations: MaterialAnnotation[]
   onClose: () => void
-  onJump: (offset: number) => void
+  /** 跳转目标：纯字符偏移，或带 locator（EPUB spine / PDF 页码） */
+  onJump: (target: { offset: number; locator?: string | null }) => void
   onDeleteBookmark: (bookmarkId: number) => void | Promise<void>
   onDeleteHighlight: (highlightId: number) => void | Promise<void>
   onDeleteAnnotation: (annotationId: number) => void | Promise<void>
@@ -130,7 +131,7 @@ export function ReaderMarksPanel({
               <ul className={s.list}>
                 {bookmarks.map(bookmark => (
                   <li key={bookmark.id} className={s.item}>
-                    <button type="button" className={s.row} onClick={() => onJump(bookmark.offset)}>
+                    <button type="button" className={s.row} onClick={() => onJump({ offset: bookmark.offset, locator: bookmark.locator })}>
                       <span className={s.rowMain}>
                         <span className={s.rowTitle}>{bookmarkTitle(bookmark)}</span>
                         <span className={s.rowMeta}>
@@ -160,7 +161,7 @@ export function ReaderMarksPanel({
               <ul className={s.list}>
                 {highlights.map(highlight => (
                   <li key={highlight.id} className={s.item}>
-                    <button type="button" className={s.row} onClick={() => onJump(highlight.start_offset)}>
+                    <button type="button" className={s.row} onClick={() => onJump({ offset: highlight.start_offset, locator: highlight.locator })}>
                       <span className={s.rowMain}>
                         <span className={s.rowTitle} data-clamp="one">{highlight.quote}</span>
                         <span className={s.rowMeta}>
@@ -220,7 +221,7 @@ export function ReaderMarksPanel({
                       </div>
                     ) : (
                       <>
-                        <button type="button" className={s.row} onClick={() => onJump(annotation.start_offset)}>
+                        <button type="button" className={s.row} onClick={() => onJump({ offset: annotation.start_offset, locator: annotation.locator })}>
                           <span className={s.rowMain}>
                             <span className={s.rowTitle} data-clamp="two">{annotation.body}</span>
                             <span className={s.rowQuote} data-clamp="one">{annotation.quote}</span>
