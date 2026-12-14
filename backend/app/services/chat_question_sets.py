@@ -967,8 +967,36 @@ def _default_item_feedback(receipt: dict[str, Any], locale: str = 'zh-CN') -> st
     return t("本题只作随堂练习。", locale)
 
 
+def _bank_choice_feedback(question: Question, prompt: QuestionPrompt, answer: str) -> dict:
+    """Only a unique keyed selection can use the bank's public explanation."""
+    from app.services.outcome_question_service import public_explanation
+    from app.services.outcome_service import objective_answer_matches
+
+    if (prompt.format != 'single_choice' or prompt.options != question.options or not question.answer
+            or question.question_type not in ('choice', 'single_choice')):
+        return {}
+    explanation = (public_explanation(question) or '').strip()
+    if not explanation or len(explanation) > 500:
+        return {}
+    probe = Question(question_type='choice', options=prompt.options, answer=question.answer)
+    expected = [opt for opt in prompt.options if objective_answer_matches(probe, opt)]
+    # Match exactly what the UI renders, including its normalized prefix for legacy banks.
+    selected = []
+    for i, opt in enumerate(prompt.options):
+        letter = chr(65 + i)
+        label = re.sub(rf'^{letter}[.、:：)）．]\s*', '', opt, flags=re.I)
+        if answer in (opt, label, f'{letter}. {label}', letter):
+            selected.append(opt)
+    if len(expected) != 1 or len(selected) != 1:
+        return {}
+    return dict(choice_match=expected == selected, bank_explanation=explanation)
+
+
 def _targeted_feedback(data: dict, locale: str = 'zh-CN') -> str:
     answer = data["user_answer"][:100]
+    if data.get('choice_match') is not None and data.get('bank_explanation'):
+        verdict = t("这次选对了。" if data['choice_match'] else "这次选择与题库答案不符。", locale)
+        return f"{verdict}{data['bank_explanation']} {_default_item_feedback(data, locale)}"
     if data["reference"]:
         comparison = t("请对照原题要点：{reference}", locale, reference=data['reference'][:240])
     elif data["options"]:
@@ -986,7 +1014,7 @@ def coach_feedback_generator(db: AsyncSession, uid: int, locale: str = 'zh-CN'):
     async def generate(data: dict) -> str:
         from app.services.practice_coaching import review_answer
 
-        if data["route"] == "formal_outcome":
+        if data["route"] == "formal_outcome" or (data.get('choice_match') is not None and data.get('bank_explanation')):
             return _targeted_feedback(data, locale)
         try:
             result = await review_answer(db, uid, question=data['question'], user_answer=data['user_answer'],
@@ -1127,6 +1155,7 @@ async def submit_question_set_answers(
         clean_answer = item.answer_text.strip()
         aid = item.attempt_id.strip()
         reference = ""
+        bank_feedback = {}
 
         # ---------------- Route 1: Free AI / Summary-cited -> L1 ONLY ----------------
         if binding.kind in ("free_ai", "summary_cited"):
@@ -1136,6 +1165,7 @@ async def submit_question_set_answers(
                         or prompt.text != question.content.strip()):
                     raise HTTPException(409, "原题已更新，请重新出题")
                 reference = question.answer or ""
+                bank_feedback = _bank_choice_feedback(question, prompt, clean_answer)
             scope_key = build_open_scope_key(
                 goal_id=binding.goal_id,
                 material_id=binding.material_id,
@@ -1630,7 +1660,7 @@ async def submit_question_set_answers(
         if isinstance(prompt, QuestionPromptV2):
             unit, entry = await _record_execution(db, uid, request, source_message, prompt, now=now_db,
                                                   attempt_id=aid, hint=effective_hint)
-        feedback_inputs[qid] = {"question": prompt.text, "options": prompt.options,
+        feedback_inputs[qid] = {**bank_feedback, "question": prompt.text, "options": prompt.options,
                                 "user_answer": clean_answer, "reference": reference.strip()[:500]}
         # Persist idempotency receipt inside Phase 1 transaction.
         stored_receipt_event = await record_learning_event(

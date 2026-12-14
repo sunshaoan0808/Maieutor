@@ -386,6 +386,29 @@ async def test_direct_answer_receives_the_requested_section_even_after_the_old_c
     assert not reply.get('ui_blocks')
 
 
+@pytest.mark.parametrize(('answer', 'verdict'), [('B. 5', '选对了'), ('A. 4', '不符')])
+async def test_keyed_practice_explains_the_reason_without_a_second_model_call(replay, monkeypatch, answer, verdict):
+    from app.services.outcome_question_service import encode_question_transfer_metadata
+
+    await bind_chapter(replay)
+    explanation = '五只有一和五两个正因数。'
+    async with replay.sessions.begin() as db:
+        (await db.get(Question, 19)).explanation = encode_question_transfer_metadata({}, explanation=explanation)
+    review = AsyncMock(side_effect=AssertionError('already has a keyed explanation'))
+    monkeypatch.setattr('app.services.practice_coaching.review_answer', review)
+    events, reply = await replay.send('给我一道本章单选题')
+    assert explanation not in str((reply, events))
+    card, = reply['ui_blocks']
+    response = await replay.client.post('/api/coach/question-sets/submit', json=dict(
+        message_id=reply['id'], conversation_id=replay.conversation_id, block_id=card['block_id'],
+        version=card['version'], items=[dict(question_id=card['questions'][0]['id'], attempt_id='keyed-1', answer_text=answer)]))
+    assert response.is_success, response.text
+    result, = response.json()['results']
+    assert verdict in result['feedback_text'] and explanation in result['feedback_text']
+    assert 'metadata_source' not in response.text and not result['l2_credited'] and not result['schedule_updated']
+    review.assert_not_awaited()
+
+
 @pytest.mark.parametrize('local', [True, False])
 async def test_show_submit_and_reopen_once_without_grading(replay, monkeypatch, local):
     message = '请给我一道本章单选题' if local else REQUEST
@@ -420,6 +443,8 @@ async def test_show_submit_and_reopen_once_without_grading(replay, monkeypatch, 
         (result,) = response.json()['results']
         assert result['committed'] and result['idempotent_replay'] is retry
         assert result['verification'] == 'unverified' and not result['schedule_updated'] and not result['l2_credited']
+        if local:
+            assert '选对了' in result['feedback_text'] and 'only after answering' in result['feedback_text']
     async with replay.sessions() as db:
         assert (await db.execute(evidence)).scalar_one()['learner_attempted'] is True
         answered = select(LearningEvent.event_data).where(LearningEvent.event_type == 'practice.answered')
@@ -428,6 +453,8 @@ async def test_show_submit_and_reopen_once_without_grading(replay, monkeypatch, 
     (restored,) = again['ui_blocks']
     assert restored['block_id'] == card['block_id']
     assert restored['saved_practice'][0]['answer'] == '5'
+    if local:
+        assert 'only after answering' in restored['saved_practice'][0]['feedback_text']
 
 
 async def test_reader_action_and_lost_ack_restore_same_map(replay):

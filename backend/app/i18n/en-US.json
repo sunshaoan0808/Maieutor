@@ -293,6 +293,8 @@
   "第 {question_index} 题：{feedback} {status}": "Question {question_index}: {feedback} {status}",
   "反馈生成暂时失败，你的作答已安全保存": "Feedback is temporarily unavailable. Your answer has been saved.",
   "本题只作随堂练习。": "This question is for practice only.",
+  "这次选对了。": "Correct choice. ",
+  "这次选择与题库答案不符。": "This choice does not match the answer key. ",
   "独立核验通过，已同步核销 {count} 项等价到期复习。": "Independent assessment passed. Equivalent due reviews also completed: {count}.",
   "独立核验通过，结果已记入正式能力记录。": "Independent assessment passed. The result has been added to your formal skills record.",
   "与题库标准答案不一致，请核对关键判断并重试或查看补学建议。": "Your answer differs from the answer key. Review your reasoning and try again, or see the suggested practice.",
