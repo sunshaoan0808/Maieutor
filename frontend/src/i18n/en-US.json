@@ -7219,5 +7219,8 @@
   "仅限原范围": "Keep original scope",
   "收窄范围失败，请稍后重试": "Could not narrow scope. Please try again later.",
   "已收窄为原章节范围，后续不再自动泛化": "Narrowed to the original chapter scope and pinned against re-generalization.",
-  "半自动模式会静默合并高把握重复、细节补充与可迁移的章节偏好（可随时一键还原或收窄范围），冲突或弱点演进会先交给你拍板；手动锁定的记忆永远不动。": "Semi-auto quietly merges high-confidence duplicates, detail enrichments, and reusable chapter preferences (with one-click undo or scope narrowing), while conflicts and weakness evolutions ask you first. Manually locked memories are never touched."
+  "半自动模式会静默合并高把握重复、细节补充与可迁移的章节偏好（可随时一键还原或收窄范围），冲突或弱点演进会先交给你拍板；手动锁定的记忆永远不动。": "Semi-auto quietly merges high-confidence duplicates, detail enrichments, and reusable chapter preferences (with one-click undo or scope narrowing), while conflicts and weakness evolutions ask you first. Manually locked memories are never touched.",
+  "任务短练": "Quick practice",
+  "回到主教练对话": "Back to Coach chat",
+  "当前方向": "Current track"
 }

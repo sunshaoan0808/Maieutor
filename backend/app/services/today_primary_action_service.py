@@ -4,11 +4,105 @@ from __future__ import annotations
 from datetime import datetime
 import re
 from typing import Any
+from urllib.parse import quote
 
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.learning_decision_kernel import project_today_primary_action
 from app.services.learning_focus_service import resolve_learning_focus
+
+
+async def _resolve_task_coach_route(
+    db: AsyncSession,
+    user_id: int,
+    *,
+    goal_id: int | None,
+    task_title: str,
+) -> tuple[str, int | None]:
+    """Resolve the best Coach conversation route to continue studying a task."""
+    from app.models.chat import ChatConversation, ChatMessage, ChatProjectMaterial
+    from app.models.goal import Goal
+    from app.services.learning_handoff_service import handoff_material_ids
+
+    msg_activity = (
+        select(
+            ChatMessage.conversation_id.label("cid"),
+            func.max(ChatMessage.created_at).label("last_msg_at"),
+        )
+        .group_by(ChatMessage.conversation_id)
+        .subquery()
+    )
+
+    material_ids: list[int] = []
+    if goal_id is not None:
+        goal = await db.scalar(
+            select(Goal).where(Goal.id == goal_id, Goal.user_id == user_id)
+        )
+        if goal is not None:
+            try:
+                material_ids = await handoff_material_ids(db, user_id, goal)
+            except Exception:
+                material_ids = [goal.material_id] if goal.material_id is not None else []
+
+    if material_ids:
+        proj_ids = list(
+            (
+                await db.scalars(
+                    select(ChatProjectMaterial.project_id).where(
+                        ChatProjectMaterial.material_id.in_(material_ids)
+                    )
+                )
+            ).all()
+        )
+        match_conds = [ChatConversation.material_id.in_(material_ids)]
+        if proj_ids:
+            match_conds.append(ChatConversation.project_id.in_(proj_ids))
+        matched_cid = await db.scalar(
+            select(ChatConversation.id)
+            .join(msg_activity, msg_activity.c.cid == ChatConversation.id)
+            .where(
+                ChatConversation.user_id == user_id,
+                ChatConversation.is_archived.is_(False),
+                or_(*match_conds),
+            )
+            .order_by(msg_activity.c.last_msg_at.desc(), ChatConversation.id.desc())
+            .limit(1)
+        )
+        if matched_cid is not None:
+            return f"/conversations/{int(matched_cid)}", int(matched_cid)
+
+    # Check recent non-archived conversations with messages: match title keywords first,
+    # otherwise fall back to the learner's latest active Coach conversation.
+    recent_rows = (
+        await db.execute(
+            select(ChatConversation.id, ChatConversation.title)
+            .join(msg_activity, msg_activity.c.cid == ChatConversation.id)
+            .where(
+                ChatConversation.user_id == user_id,
+                ChatConversation.is_archived.is_(False),
+            )
+            .order_by(msg_activity.c.last_msg_at.desc(), ChatConversation.id.desc())
+            .limit(12)
+        )
+    ).all()
+    if recent_rows:
+        tokens = [
+            tok.lower()
+            for tok in re.findall(r"[a-z0-9]{2,}|[\u4e00-\u9fff]{2,}", task_title or "", re.I)
+            if tok not in {"完成", "学习", "任务", "继续", "章节"}
+        ]
+        if tokens:
+            for cid, ctitle in recent_rows:
+                low = (ctitle or "").lower()
+                if any(tok in low for tok in tokens):
+                    return f"/conversations/{int(cid)}", int(cid)
+        if not material_ids:
+            latest_cid = int(recent_rows[0][0])
+            return f"/conversations/{latest_cid}", latest_cid
+
+    prompt = f"继续学习任务「{task_title}」" if task_title else "继续今天的学习任务"
+    return f"/?ask={quote(prompt)}", None
 
 
 async def resolve_today_primary_action(
@@ -35,6 +129,24 @@ async def resolve_today_primary_action(
     if result["primary_focus"].get("review_group"):
         action["meta"]["review_group"] = result["primary_focus"]["review_group"]
         action["badge"] = result["primary_focus"]["evidence_label"]
+    # For routine study tasks ("继续学习"), take the learner back into the main Coach
+    # conversation while keeping the standalone practice/submission form one click away.
+    if (
+        decision.primary.kind in ("continue_task", "prepare_task")
+        and isinstance(action.get("route"), str)
+        and action["route"].startswith("/practice/")
+    ):
+        practice_route = action["route"]
+        coach_route, conv_id = await _resolve_task_coach_route(
+            db,
+            user_id,
+            goal_id=decision.primary.goal_id,
+            task_title=decision.primary.title,
+        )
+        action["meta"]["practice_route"] = practice_route
+        if conv_id is not None:
+            action["meta"]["conversation_id"] = conv_id
+        action["route"] = coach_route
     brief = result["rolling_brief"]
     fallback = bool(excluded and decision.action_id == excluded)
     note = "当前没有其他合适的替代学习项，仍保留原推荐；原项目未被永久跳过。" if fallback else ""

@@ -424,4 +424,41 @@ describe('TodayPage redesigned cockpit', () => {
       3,
     )
   })
+
+  it('shows secondary quick-practice button alongside Continue Studying when practice_route is present', async () => {
+    mocks.getTodayPrimaryAction.mockResolvedValue({
+      primary_action: {
+        kind: 'next_roadmap_step',
+        badge: '学习任务',
+        title: '完成第二章Agent学习',
+        handoff: '继续当前任务「完成第二章Agent学习」。',
+        cta: '继续学习',
+        route: '/conversations/42',
+        estimated_minutes: 25,
+        meta: {
+          action_kind: 'continue_task',
+          conversation_id: 42,
+          practice_route: '/practice/9',
+        },
+      },
+      counts: { due_retests: 0, due_reviews: 0, due_anki: 0, total_due: 0 },
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    const hero = host.querySelector('section[aria-label="今日唯一主行动"]')!
+    expect(hero.textContent).toContain('继续学习')
+    expect(hero.textContent).toContain('任务短练')
+  })
 })

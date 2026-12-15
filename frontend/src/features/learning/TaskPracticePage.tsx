@@ -169,6 +169,9 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
       another(firstId)
     }} />
     <nav aria-label={tr('练习相关入口')} className={s.actions}>
+      <Link to={`/?${new URLSearchParams({ ask: `继续学习任务「${data.task_title}」` }).toString()}`}>
+        {tr('回到主教练对话')}
+      </Link>
       <Link to={material}>{tr('查看题源资料')}</Link><Link to={settings}>{tr('目标验收设置')}</Link>
       <Link to={'/goals?goal=' + data.goal_id}>{tr('返回学习目标')}</Link>
     </nav>

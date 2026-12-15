@@ -108,12 +108,16 @@ let root: Root
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  if (!HTMLElement.prototype.hasPointerCapture) HTMLElement.prototype.hasPointerCapture = () => false
+  if (!HTMLElement.prototype.releasePointerCapture) HTMLElement.prototype.releasePointerCapture = () => undefined
+  if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => undefined
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
 })
 afterEach(() => {
   act(() => root.unmount())
+  document.querySelectorAll('[data-radix-portal]').forEach(node => node.remove())
   host.remove()
   vi.unstubAllGlobals()
 })
@@ -129,21 +133,36 @@ async function click(label: string) {
   expect(button, `Missing button: ${label}`).toBeTruthy()
   await act(async () => {button!.click()})
 }
-async function select(value: string) {
-  const input = host.querySelector('select')!
+async function openRoutePicker() {
+  const trigger = host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="切换目标或方向"]')!
+  expect(trigger, 'Missing custom route Select trigger').toBeTruthy()
   await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
-    setter.call(input, value)
-    input.dispatchEvent(new Event('change', { bubbles: true }))
+    trigger.focus()
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+}
+async function selectOption(label: string) {
+  await openRoutePicker()
+  const option = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    el => el.textContent?.includes(label),
+  )
+  expect(option, `Missing option: ${label}`).toBeTruthy()
+  await act(async () => {
+    option!.click()
   })
 }
 
 it('shows the same route shell with an honest unknown state and visible next node', async () => {
   await render()
+  expect(host.querySelector('select')).toBeNull()
   expect(host.textContent).toContain('AI 应用开发 / Agent / RAG')
-  const options = [...host.querySelectorAll('select option')].map(item => item.textContent)
-  expect(options).not.toContain('查看 AI 应用开发试点')
-  expect(options).not.toContain('查看英语学习试点')
+  await openRoutePicker()
+  const options = [...document.body.querySelectorAll('[role="option"]')].map(item => item.textContent ?? '')
+  expect(options.some(t => t.includes('查看 AI 应用开发试点'))).toBe(false)
+  expect(options.some(t => t.includes('查看英语学习试点'))).toBe(false)
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
   expect(host.textContent).toContain('Tool Calling / Schema')
   expect(host.textContent).toContain('0/1')
   expect(host.textContent).toContain('待诊断')
@@ -155,8 +174,9 @@ it('shows the same route shell with an honest unknown state and visible next nod
 
 it('uses the identical page for an English goal but changes nodes', async () => {
   await render()
-  await select('goal:4')
-  expect(host.textContent).toContain('英语学习与表达')
+  await selectOption('英语听说')
+  expect(host.textContent).toContain('英语听说')
+  expect(host.textContent).toContain('理解与表达')
   expect(host.textContent).toContain('基础句型与语法')
   expect(host.textContent).not.toContain('Tool Calling / Schema 校验')
 })
@@ -164,8 +184,10 @@ it('uses the identical page for an English goal but changes nodes', async () => 
 it('ignores obsolete pilot-direction links instead of rendering sample roadmaps', async () => {
   await render('/roadmap?view=english')
   expect(host.textContent).toContain('AI 应用开发 / Agent / RAG')
-  expect(host.querySelector('option[value="english"]')).toBeNull()
-  expect(host.querySelector('option[value="ai_application"]')).toBeNull()
+  await openRoutePicker()
+  const options = [...document.body.querySelectorAll('[role="option"]')].map(item => item.textContent ?? '')
+  expect(options.some(t => t.includes('查看英语学习试点'))).toBe(false)
+  expect(options.some(t => t.includes('查看 AI 应用开发试点'))).toBe(false)
 })
 
 it('shows a real empty state without a goal instead of sample nodes', async () => {

@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarDays, CalendarRange, Check, Layers, Sparkles } from 'lucide-react'
-import { Button, Notice, ProgressBar, ProgressRing, Skeleton, Textarea, toast } from '../../ui'
+import { Button, Notice, ProgressBar, ProgressRing, Select, Skeleton, Textarea, toast } from '../../ui'
 import {
   generatePeriodPlan,
   getPeriodOverview,
@@ -252,17 +252,23 @@ export function PlansPage() {
   const goalWindows = (
     <>
       {activeGoals.data && activeGoals.data.length > 1 && (
-        <label>
-          {tr('建议范围')}
-          <select value={activeGoalId ?? ''} onChange={event => {
-            const p = new URLSearchParams(params)
-            if (event.target.value) p.set('goal_id', event.target.value)
-            else p.delete('goal_id')
-            setParams(p)
-          }}>
-            <option value="">{tr('自动选择')}</option>
-            {activeGoals.data.map(goal => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
-          </select>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+          <span>{tr('建议范围')}</span>
+          <Select
+            size="sm"
+            ariaLabel={tr('建议范围')}
+            value={activeGoalId ? String(activeGoalId) : '__auto__'}
+            onValueChange={v => {
+              const p = new URLSearchParams(params)
+              if (v && v !== '__auto__') p.set('goal_id', v)
+              else p.delete('goal_id')
+              setParams(p)
+            }}
+            options={[
+              { value: '__auto__', label: tr('自动选择') },
+              ...activeGoals.data.map(goal => ({ value: String(goal.id), label: goal.title })),
+            ]}
+          />
         </label>
       )}
       {scope === 'day' && <GoalWindows budget={currentBudget} goalId={activeGoalId} />}

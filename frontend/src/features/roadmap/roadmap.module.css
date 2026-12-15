@@ -404,27 +404,53 @@
 }
 
 .routeTitleSelect {
-  max-width: min(26rem, 100%);
-  padding: 0.3rem 0.65rem 0.3rem 0.45rem;
+  width: auto;
+  max-width: min(28rem, 100%);
+  height: auto;
+  min-height: 2.35rem;
+  padding: 0.35rem 0.7rem 0.35rem 0.6rem;
+  gap: 0.5rem;
   border: 1px solid transparent;
-  border-radius: var(--mx-r-sm);
+  border-radius: 10px;
   background: transparent;
+  box-shadow: none;
   color: var(--mx-text);
   font-family: var(--mx-font-serif);
   font-size: 1.15rem;
   font-weight: 620;
+  letter-spacing: -0.01em;
   cursor: pointer;
-  transition: background var(--mx-t-fast) var(--mx-ease), border-color var(--mx-t-fast) var(--mx-ease);
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease);
 }
 
-.routeTitleSelect:hover {
+.routeTitleSelect:hover,
+.routeTitleSelect[data-state='open'] {
   background: var(--mx-sunken);
-  border-color: var(--mx-hairline);
+  border-color: var(--mx-border);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top, rgba(255, 255, 255, 0.45));
 }
 
-.routeTitleSelect:focus-visible {
-  outline: 2px solid var(--mx-focus-color);
-  outline-offset: 2px;
+.routeTitleSelect:focus-visible,
+.routeTitleSelect:focus-within {
+  outline: none;
+  border-color: var(--mx-border-strong);
+  background: var(--mx-raised);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--mx-ink) 12%, transparent),
+    inset 0 1px 0 var(--mx-bezel-top, rgba(255, 255, 255, 0.45));
+}
+
+.routeSelectContent {
+  min-width: max(var(--radix-select-trigger-width), 18rem);
+  max-width: min(34rem, calc(100vw - 2rem));
+}
+
+.routeSelectContent [role='option'] {
+  font-family: var(--mx-font-serif);
+  font-size: 0.96rem;
 }
 
 .routeVersionTag {

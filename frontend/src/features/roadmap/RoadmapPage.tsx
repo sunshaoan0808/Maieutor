@@ -8,7 +8,7 @@ import {
   CircleHelp, ClipboardCheck, Compass, Grid3x3, LockKeyhole,
   Network, RefreshCcw, Route as RouteIcon, ChevronDown, Settings2, Timer,
 } from 'lucide-react'
-import { Button, Dialog, Empty, Notice, Page, Segmented, Tabs } from '../../ui'
+import { Button, Dialog, Empty, Notice, Page, Segmented, Select, Tabs } from '../../ui'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
@@ -221,6 +221,21 @@ function RoadmapContent() {
   })
   const data = query.data
   const activeNode = useMemo(() => findRoadmapNode(data, selected), [data, selected])
+  const routeOptions = useMemo(() => {
+    if (!data) return []
+    return [
+      {
+        value: 'auto',
+        label: data.direction.title,
+        hint: tr('当前方向'),
+      },
+      ...data.goal_options.map(goal => ({
+        value: `goal:${goal.id}`,
+        label: goal.title,
+        hint: goal.id === data.goal?.id && confirmedAiCourseV2(data) ? tr('课程 V2') : undefined,
+      })),
+    ]
+  }, [data])
 
   const pickChoice = (value: RoadmapChoice) => {
     setParams(value === 'auto' ? {} : { view: value })
@@ -235,19 +250,15 @@ function RoadmapContent() {
           <div className={s.compactLeft}>
             {data && activeTab === 'route' ? (
               <div className={s.routePickerWrap}>
-                <select
+                <Select
+                  ariaLabel={tr('切换目标或方向')}
                   className={s.routeTitleSelect}
-                  aria-label={tr('切换目标或方向')}
+                  contentClassName={s.routeSelectContent}
+                  align="start"
                   value={choice}
-                  onChange={event => pickChoice(event.target.value as RoadmapChoice)}
-                >
-                  <option value="auto">{data.direction.title}</option>
-                  {data.goal_options.map(goal => (
-                    <option key={goal.id} value={`goal:${goal.id}`}>
-                      {goal.title}{goal.id === data.goal?.id && confirmedAiCourseV2(data) ? ' · ' + tr('课程 V2') : ''}
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={v => pickChoice(v as RoadmapChoice)}
+                  options={routeOptions}
+                />
                 <span className={s.routeVersionTag}>
                   {data.confirmed && data.active_version
                     ? `${tr('已确认')} v${data.active_version.version}`

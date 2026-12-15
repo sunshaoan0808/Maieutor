@@ -354,3 +354,52 @@ async def test_t42_today_primary_action_strict_priority_and_auto_handoff(db_fact
         assert res_due["primary_action"]["cta"] == "用 3 分钟完成复测"
         assert res_due["primary_action"]["route"] == f"/review?start=1&task_id={res_due['primary_action']['meta']['review_id']}"
         assert "可变默认参数和闭包晚绑定" in res_due["primary_action"]["handoff"]
+
+
+@pytest.mark.asyncio
+async def test_today_continue_task_routes_to_coach_and_preserves_practice_route(db_factory):
+    factory, _ = db_factory
+    now = utc_now_db()
+    async with factory() as db:
+        user = User(username="today_task_coach", email="today_task_coach@example.com", hashed_password="x")
+        db.add(user)
+        await db.flush()
+        mat = Material(user_id=user.id, title="深入理解 Agent", file_type="md", content="# 第2章")
+        db.add(mat)
+        await db.flush()
+        goal = Goal(user_id=user.id, material_id=mat.id, title="完成深入理解Agent学习", status="active")
+        db.add(goal)
+        await db.flush()
+        task = Task(
+            goal_id=goal.id, title="完成第二章Agent学习", status="in_progress",
+            planned_date=now.date(),
+        )
+        db.add(task)
+        await db.commit()
+        uid, mid, tid = user.id, mat.id, task.id
+
+    # Case 1: No conversation yet -> opens Coach home with task prompt while keeping practice_route.
+    async with factory() as db:
+        res_no_conv = await resolve_today_primary_action(db, uid, now=now)
+        action = res_no_conv["primary_action"]
+        assert action["cta"] == "继续学习"
+        assert action["route"].startswith("/?ask=")
+        assert action["meta"]["practice_route"] == f"/practice/{tid}"
+
+    # Case 2: Related Coach conversation exists -> jumps directly back to /conversations/{cid}.
+    async with factory() as db:
+        conv = ChatConversation(user_id=uid, material_id=mid, title="第二章 Agent 主教练课堂")
+        db.add(conv)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=conv.id, role="user", content="我们开始学第二章吧", created_at=now))
+        await db.commit()
+        cid = conv.id
+
+    async with factory() as db:
+        res_with_conv = await resolve_today_primary_action(db, uid, now=now)
+        action = res_with_conv["primary_action"]
+        assert action["cta"] == "继续学习"
+        assert action["route"] == f"/conversations/{cid}"
+        assert action["meta"]["conversation_id"] == cid
+        assert action["meta"]["practice_route"] == f"/practice/{tid}"
+

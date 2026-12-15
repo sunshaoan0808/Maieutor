@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, FileInput, Plus, Save, Trash2 } from 'lucide-react'
-import { Button, Confirm, Notice } from '../../ui'
+import { Button, Confirm, Notice, Select } from '../../ui'
 import { tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
@@ -256,9 +256,12 @@ export function RoadmapCanvas({
       {!draft ? (
         <div className={s.importPanel}>
           <label>学习目标
-            <select value={goalId} onChange={event => setGoalId(Number(event.target.value))}>
-              {roadmap.goal_options.map(goal => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
-            </select>
+            <Select
+              ariaLabel="学习目标"
+              value={goalId ? String(goalId) : undefined}
+              onValueChange={v => setGoalId(Number(v))}
+              options={roadmap.goal_options.map(goal => ({ value: String(goal.id), label: goal.title }))}
+            />
           </label>
           <label>粘贴其他平台整理的路线（可选）
             <textarea rows={9} value={source} maxLength={80000} placeholder={'## 阶段一：工程基础\n- Python async\n- FastAPI\n\n## 阶段二：Agent\n- Tool Calling\n- Checkpoint\n\n也支持包含 stages / nodes 的 JSON'}
