@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { HighlightLayer } from './HighlightLayer'
+import { HighlightLayer, scrollContainerToCharOffset } from './HighlightLayer'
 import type { MaterialHighlight } from '../../services/highlightApi'
 
 let root: Root
@@ -91,4 +91,39 @@ it('marks each occurrence of repeated quotes and removes them on rerender', asyn
   })
   expect(container.querySelectorAll('mark[data-material-highlight-mark]')).toHaveLength(0)
   expect(container.textContent).toContain('重复 重复')
+})
+
+it('scrolls to the measured character offset inside the prose body', () => {
+  container.innerHTML =
+    '<div data-material-prose-body="true"><p>封面</p><p>你好世界</p><p>结束</p></div>'
+  container.getBoundingClientRect = () =>
+    ({ top: 100, height: 1000, bottom: 1100, left: 0, right: 400, width: 400, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect
+  container.scrollTop = 30
+
+  const setStart = vi.fn()
+  const setEnd = vi.fn()
+  const range = {
+    setStart,
+    setEnd,
+    getBoundingClientRect: () =>
+      ({ top: 500, height: 20, bottom: 520, left: 0, right: 100, width: 100, x: 0, y: 500, toJSON: () => ({}) }) as DOMRect,
+  } as unknown as Range
+  const createRange = vi.spyOn(document, 'createRange').mockReturnValue(range)
+
+  expect(scrollContainerToCharOffset(container, 4)).toBe(true)
+  const secondParagraphText = container.querySelectorAll('p')[1].firstChild
+  expect(setStart).toHaveBeenCalledWith(secondParagraphText, 2)
+  expect(setEnd).toHaveBeenCalledWith(secondParagraphText, 3)
+  expect(container.scrollTop).toBe(270)
+  createRange.mockRestore()
+})
+
+it('returns false without touching scrollTop when the offset or layout is unavailable', () => {
+  container.innerHTML = '<p data-material-prose-body="true">短文本</p>'
+  container.scrollTop = 40
+
+  expect(scrollContainerToCharOffset(null, 0)).toBe(false)
+  expect(scrollContainerToCharOffset(container, 99)).toBe(false)
+  expect(scrollContainerToCharOffset(container, 1)).toBe(false)
+  expect(container.scrollTop).toBe(40)
 })

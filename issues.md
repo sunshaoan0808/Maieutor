@@ -682,8 +682,7 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 **验证**：点书签行（`offset 11003`）→ `_readerScroll_` 从 0 滚到 3350（平滑动画中）；
 未复验最终落点与高亮是否同屏（见下「未做」）。
 
-**未做**：`scrollContainerToCharOffset` 没上单测（依赖真实 DOM 文本节点），只靠真机验收；
-高亮密集的长文里每点一次要遍历 30 万字文本节点，暂未加缓存。
+**补充（2026-12-15）**：已补 `scrollContainerToCharOffset` 单测（`HighlightLayer.test.tsx` 覆盖分段偏移定位、像素换算、空容器/越界/无布局指标安全退出，5 passed）；高亮密集的长文里每点一次要遍历 30 万字文本节点，暂未加缓存。
 
 ## 2026-12-14 竞品审计三缺口补齐（洞见 / PDF 裁边 / 金句卡）
 
