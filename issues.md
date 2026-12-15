@@ -767,3 +767,10 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 验证：该文件 **2 passed**。
 
 **110 errors 复核**：抽 `test_shared_learning_session_context` + `test_unified_learning_focus_phase1` 单独跑 **16 passed / 16 skipped**，说明是全量长时间串行跑的临时资源耗尽（`Isolated backend exited`），不是代码缺陷。
+
+## 2026-12-15 讨论课手机端悬浮教练球压住发送按钮
+
+- 现象：412px 真机 UA 验收时，悬浮教练球（48px）浮在底部 composer 上，遮住“发送”按钮。
+- 病根：`AppShell` 只对 `/lesson*` 隐藏启动球；讨论课 `/recess/group` 新加底部输入栏后未处理，两者在手机端重叠。
+- 修法：`frontend/src/app/shell/AppShell.tsx` 把 `/recess/group` 也纳入 `hideLauncher`（与课时页一致，保留抽屉/通知/口型逻辑）。
+- 验证（生产部署后真实 CDP 412px Android UA）：`data-coach-orb-trigger` 数量 1→0；发送按钮中心 `elementFromPoint` 命中按钮自身；输入框 314×70、按钮 62×44 完整；`docW=412=vw` 无横向溢出；11 个引用 chip 均无裁切；真实提交问题 SSE 成功（`伙伴们在翻书` → 3 条回复 → 新增引用，今日算力 8,967→12,860）。`tsc=0`、`eslint=0`、`vite build=0`、`CoachOrb.test.tsx` 21 passed。验证用的 3 条讨论课测试记录已清理，库中 `lesson_discussion_turns=0`。
