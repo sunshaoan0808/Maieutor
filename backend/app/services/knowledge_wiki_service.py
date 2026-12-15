@@ -40,7 +40,7 @@ def slugify(text: str) -> str:
     # NFC normalization
     normalized = unicodedata.normalize("NFC", text)
     # Keep Unicode letters/digits (incl. CJK), dash, underscore, dot
-    result = "".join(ch if (ch.isalnum() or ch in "-_.") else "-" for ch in normalized)
+    result = "".join(ch if (ch.isalnum() or ch in "-_") else "-" for ch in normalized)
     # Collapse consecutive dashes
     result = re.sub(r"-+", "-", result)
     # Trim leading/trailing dashes
@@ -52,15 +52,63 @@ def slugify(text: str) -> str:
 
 
 def escape_wikilink_title(title: str) -> str:
-    """Escape title for wikilink display part - replace pipe, brackets, newlines."""
+    """Escape title for the wikilink display part.
+
+    Pipes/brackets become full-width characters, line breaks and tabs become
+    spaces, and other control/format characters are dropped so a title cannot
+    break a wikilink or the Markdown line it lives on.
+    """
     if not title:
         return ""
-    return title.replace("|", "｜").replace("[", "［").replace("]", "］").replace("\n", " ").replace("\r", " ")
+    normalized = unicodedata.normalize("NFC", title)
+    chars: list[str] = []
+    for ch in normalized:
+        if ch in "|[]":
+            chars.append({"|": "｜", "[": "［", "]": "］"}[ch])
+        elif ch in "\n\r\t":
+            chars.append(" ")
+        elif unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"}:
+            chars.append(" ")
+        else:
+            chars.append(ch)
+    return "".join(chars)
 
 
 def safe_frontmatter_value(value: Any) -> str:
-    """Return a JSON-safe string for YAML frontmatter values."""
-    return json.dumps(value, ensure_ascii=False)
+    """Return JSON for a frontmatter value that stays on one physical line.
+
+    ``json.dumps`` escapes C0 controls and quotes, but U+2028/U+2029, C1
+    controls and literal ``[[``/``]]`` remain in the output.  Escape those
+    inside JSON string literals while keeping the decoded value identical.
+    """
+    encoded = json.dumps(value, ensure_ascii=False)
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    for ch in encoded:
+        if in_string:
+            if escaped:
+                out.append(ch)
+                escaped = False
+                continue
+            if ch == "\\":
+                out.append(ch)
+                escaped = True
+                continue
+            if ch == '"':
+                out.append(ch)
+                in_string = False
+                continue
+            code = ord(ch)
+            if ch in "[]" or code < 0x20 or 0x7F <= code <= 0x9F or code in (0x2028, 0x2029):
+                out.append(f"\\u{code:04x}")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_string = True
+            out.append(ch)
+    return "".join(out)
 
 
 def compute_sha256(content: bytes) -> str:
@@ -211,7 +259,7 @@ class KnowledgeWikiBuilder:
                     if material:
                         mat_stem = self.material_stems.get(current_material_id)
                         if mat_stem:
-                            lines.append(f"\n### [[{mat_stem}|{escape_wikilink_title(material.title)}]]")
+                            lines.append(f"\n### {escape_wikilink_title(material.title)}")
                 stem = self.chapter_stems.get(c.id)
                 if stem:
                     lines.append(f"- [[{stem}|{escape_wikilink_title(c.title)}]]")
@@ -293,10 +341,11 @@ class KnowledgeWikiBuilder:
                 lines.append("## 原文高亮")
                 for h in highlights:
                     color = h.color or "amber"
-                    quote = h.quote.replace("\n", " ").strip()
+                    quote = h.quote.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ").strip()
                     lines.append(f"> [!quote|{color}] {quote}")
                     if h.note:
-                        lines.append(f"> {h.note.replace(chr(10), chr(10) + '> ')}")
+                        note = h.note.replace("\r\n", "\n").replace("\r", "\n")
+                        lines.append(f"> {note.replace(chr(10), chr(10) + '> ')}")
                     lines.append("")
                 lines.append("")
 
@@ -453,10 +502,11 @@ class KnowledgeWikiBuilder:
                 lines.append("## 原文高亮")
                 for h in highlights:
                     color = h.color or "amber"
-                    quote = h.quote.replace("\n", " ").strip()
+                    quote = h.quote.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ").strip()
                     lines.append(f"> [!quote|{color}] {quote}")
                     if h.note:
-                        lines.append(f"> {h.note.replace(chr(10), chr(10) + '> ')}")
+                        note = h.note.replace("\r\n", "\n").replace("\r", "\n")
+                        lines.append(f"> {note.replace(chr(10), chr(10) + '> ')}")
                     lines.append("")
                 lines.append("")
 
@@ -522,7 +572,8 @@ class KnowledgeWikiBuilder:
 
             fm = {
                 "title": n.title or "无标题",
-                "type": n.note_type or "general",
+                "type": "note",
+                "note_type": n.note_type or "general",
                 "id": n.id,
                 "tags": tags,
                 "created_at": n.created_at.isoformat() if n.created_at else None,
@@ -621,7 +672,7 @@ class KnowledgeWikiBuilder:
                 WrongQuestion.user_id == self.user_id,
                 Question.user_id == self.user_id,
                 WrongQuestion.retracted_at.is_(None)
-            ).order_by(WrongQuestion.last_wrong_at.desc())
+            ).order_by(WrongQuestion.last_wrong_at.desc(), WrongQuestion.id.desc())
         )).all()
 
         lines = ["# 错题复习", ""]

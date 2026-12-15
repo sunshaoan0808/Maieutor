@@ -742,6 +742,8 @@ app.include_router(daily_feedback.router, prefix="/api/learning", tags=["学习�
 app.include_router(plan_proposals.router, prefix="/api/plan-proposals", tags=["学习方案"])
 app.include_router(images.router, prefix="/api/images", tags=["图片上传"])
 app.include_router(obsidian_import.router, prefix="/api/obsidian", tags=["Obsidian 导入"])
+from app.routers import knowledge_wiki_vault
+app.include_router(knowledge_wiki_vault.router, prefix="/api/knowledge-wiki", tags=["知识 Wiki"])
 app.include_router(motivation.router, prefix="/api/motivation", tags=["今日激励"])
 app.include_router(interventions.router, prefix="/api/interventions", tags=["主动干预"])
 app.include_router(agent.router, prefix="/api/agent", tags=["自主学习 Agent"])
