@@ -800,3 +800,10 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 现象：对抗用例暴露路径逃逸（`.md` 后缀/路径 `.` 被 slugify 当作合法字符）、wikilink 标题控制字符、frontmatter `[[` / U+2028 注入、错题排序缺次级键、高亮备注 `\r` 未归一化。
 - 修法：`knowledge_wiki_service.py` 收窄 slug 允许字符并归一化控制字符与 `\r`，补齐错题排序次级键、转义 wikilink/frontmatter 内容。
 - 验证：`test_knowledge_wiki_vault.py` + `test_knowledge_wiki_hardening.py` + `test_knowledge_wiki.py` 合计 **32 passed**（`7d45f66`，已上线）。
+
+## 2026-12-15 全量回归暴露事务提交所有权登记缺失
+
+- 现象：后端全量回归 `3339 passed / 1 failed`，`test_transaction_ownership_architecture.py::test_every_service_commit_has_an_explicit_owner_and_rationale` 失败，报 7 个未登记的 service commit 所有者（`lesson_discussion_service.stream_discussion`、`nuwa_service.run_nuwa`，以及 `world_service` 的 `ensure_worlds`/`create_world`/`update_world`/`update_companion`/`activate_world`）。
+- 病根：讨论课、女娲编辑、世界/伙伴管理的新增服务方法确实有意的提交检查点，但未同步登记进 `backend/app/utils/transaction_policy.py` 的 `TRANSACTION_OWNERS`，架构守卫测试据此判定为隐含提交。
+- 修法：为上述 7 个真实提交点补登记（均为 `DURABLE_WORKFLOW`，逐条写明提交边界与理由），不改业务逻辑。
+- 验证：`pytest tests/test_transaction_ownership_architecture.py -q` **2 passed**；`tests/test_chapter_prep.py -q` **30 passed, 8 skipped**；全量其余 3339 项已通过（`867b42d`）。
