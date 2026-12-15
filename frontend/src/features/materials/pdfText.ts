@@ -11,7 +11,7 @@ const IMAGE_LINE = /^!\[[^\]]*\]\([^)]*\)$/;
 /** 页码装饰行：·III· / ·12· / 12 / III */
 const PAGE_NUMBER_JUNK = /^[·•\s]*(?:[IVXivx]+|\d{1,3})[·•\s]*$/;
 /** 句末标点：命中即认为段落可以结束 */
-const SENTENCE_END = /[。！？；：…‥”』」）)\]】]$/;
+const SENTENCE_END = /[。！？；：…‥”』」）)\]\】]$|[.!?]$/;
 /** 行首缩进（中文全角空格）通常意味着新段落 */
 const INDENT_START = /^[\u3000\u00a0]{1,}/;
 /** 章节/小节/图表标题：必须独立成段，否则会被拼进上一段 */
@@ -38,20 +38,79 @@ const isFragment = (line: string): boolean =>
 
 /** 页眉：章名后面挂一个孤零零的页码，属于重复噪声（页码已有正式标记） */
 const RUNNING_HEADER = /^第\s*[0-9一二三四五六七八九十百]+\s*[章节篇].{0,40}?\s\d{1,3}$/;
+/** 期刊版式的刊头/卷期行：即使只出现一次也不是正文 */
+const JOURNAL_HEADER = /^(?:电子信息|集\s*成\s*技\s*术|\d{1,3}\s*期|第\s*\d+\s*卷|.*(?:Vol\.\s*\d+|JOURNAL OF INTEGRATION TECHNOLOGY).*|20\d{2}\s*年(?:\s*\d{1,2}\s*月)?)$/i;
+/** 期刊首页的著录标签：这些行即使没有句末标点也必须从上一段断开 */
+const FRONT_LABEL = /^(?:引文格式|摘\s*要|关键词|中图分类号|文献标志码|CSTR|DOI|Abstract|Keywords|Funding|收稿日期|修回日期|基金项目|作者简介|引用格式)(?:\s|[：:])/i;
+const FRONT_LABEL_ONLY = /^(?:引文格式|摘\s*要|关键词|中图分类号|文献标志码|CSTR|DOI|Abstract|Keywords|Funding|收稿日期|修回日期|基金项目|作者简介|引用格式)\s*[：:]?\s*$/i;
+/** 单独一行的「1 引言」式一级标题（数字和标题之间用空格，而非 1.1） */
+const SECTION_HEADING = /^\d{1,2}\s+[\u4e00-\u9fff][^。！？；：]{0,28}$/;
 
-/** 页眉/页脚噪声行的归一化：去掉行首页码，压掉空白 */
+/** 中文作者行：`刘克 洪佑承 李文杰 刘志权*` / `刘　克　洪佑承　...` */
+function normalizeCnAuthorLine(raw: string): string | null {
+  if (/[，,。；：:]/.test(raw)) return null;
+  const parts = raw.trim().split(/[ \t\u3000]+/).filter(Boolean);
+  if (parts.length < 2 || parts.length > 10) return null;
+  if (!parts.every((part) => /^[\u4e00-\u9fff]{1,6}[*＊]?$/.test(part))) return null;
+  if (parts.filter((part) => part.replace(/[*＊]/g, '').length >= 2).length < 2) return null;
+  const names: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const current = parts[i];
+    const next = parts[i + 1];
+    // 两字姓名常被排成「刘　克」；相邻两个单字合成一个姓名
+    if (current.replace(/[*＊]/g, '').length === 1 && next && next.replace(/[*＊]/g, '').length === 1) {
+      names.push(`${current}${next}`);
+      i += 1;
+    } else {
+      names.push(current);
+    }
+  }
+  return names.join('　');
+}
+
+/** 英文作者行：`LIU Ke, HONG Youcheng, ...` / `LIU Ke　HONG Youcheng　...` */
+function normalizeEnAuthorLine(raw: string): string | null {
+  if (!/[a-z]/.test(raw)) return null;
+  const parts = raw.trim().split(/[,\u3000]+/).map((part) => part.trim()).filter(Boolean);
+  const nameToken = /^[A-Z][A-Za-z'’\-]*(?:\s+[A-Z][A-Za-z'’\-]*){0,2}\*?$/;
+  if (parts.length < 2 || parts.length > 10) return null;
+  if (!parts.every((part) => nameToken.test(part))) return null;
+  return parts.join(', ');
+}
+
+function normalizeAuthorLine(raw: string): string | null {
+  return normalizeCnAuthorLine(raw) ?? normalizeEnAuthorLine(raw);
+}
+
+/** 作者行上方、没有句末标点的短行：题名（中英文题名可能折成 2–3 行） */
+function isTitleCandidate(line: string): boolean {
+  if (!line || line.length > 120) return false;
+  if (SENTENCE_END.test(line) || /[:：;；,，]|https?:|doi|\[J\]/i.test(line)) return false;
+  if (FRONT_LABEL.test(line) || PAGE_MARK.test(line)) return false;
+  return true;
+}
+
+/** 页眉/页脚噪声行的归一化：去掉行首页码、期号、行尾页码，压掉空白 */
 function normHeaderLine(line: string): string {
-  return line.replace(/^\s*\d{1,3}\s+/, '').replace(/\s+/g, ' ').trim();
+  return line
+    .replace(/^\s*\d{1,3}\s*期?\s*/, '')
+    .replace(/\s*\d{1,3}\s*$/, '')
+    .replace(/\u3000/g, ' ')
+    .replace(/\s+/g, '')
+    .trim();
 }
 function isCjk(ch: string): boolean {
   return /[\u3000-\u9fff\uff00-\uffef]/.test(ch);
 }
 
-/** 拼接两行：中文之间不加空格，西文之间补一个空格 */
+/** 拼接两行：中文之间不加空格，西文之间补一个空格，断行连字符直接接上 */
 function joinLines(prev: string, next: string): string {
   if (!prev) return next;
   const a = prev.slice(-1);
   const b = next.charAt(0);
+  if (a === '-' || a === '‐') {
+    if (/[A-Za-z0-9]/.test(b)) return prev + next;
+  }
   if (isCjk(a) || isCjk(b)) return prev + next;
   return `${prev} ${next}`;
 }
@@ -66,8 +125,19 @@ function squeezeCjkSpaces(line: string): string {
     .trim();
 }
 
+/** 判断已重排文本块是不是作者行（中英文姓名，多作者以空白/逗号分隔） */
+export function isPaperAuthorLine(text: string): boolean {
+  return normalizeAuthorLine(text) !== null;
+}
+
+/** 判断已重排文本块是不是论文题名（短、无句读、非标签行） */
+export function isPaperTitleLine(text: string): boolean {
+  return isTitleCandidate(text);
+}
+
 export function reflowPdfText(raw: string): string {
-  const lines = raw.split(/\r?\n/);
+  const rawLines = raw.split(/\r?\n/);
+  const lines = rawLines.map((rawLine) => squeezeCjkSpaces(rawLine));
   const blocks: string[] = [];
   let para = '';
 
@@ -81,7 +151,7 @@ export function reflowPdfText(raw: string): string {
       if (key.length >= 4 && key.length <= 40) freq.set(key, (freq.get(key) ?? 0) + 1);
     }
   }
-  const headerThreshold = Math.max(3, Math.ceil(pageTotal * 0.5));
+  const headerThreshold = Math.max(3, Math.ceil(pageTotal * 0.3));
   const isRepeatedHeader = (line: string): boolean => {
     if (pageTotal < 3) return false;
     const key = normHeaderLine(line);
@@ -89,13 +159,33 @@ export function reflowPdfText(raw: string): string {
     return (freq.get(key) ?? 0) >= headerThreshold;
   };
 
+  // 先找出作者行，再把紧挨在作者上方、没有句末标点的短行当作题名。
+  // 题名/作者常被 PDF 抽成一视觉行一段，若不先认出来，joinLines 会把
+  // 「题名 + 作者 + 单位」拼成一大坨没有标点的长句。
+  const authors = new Map<number, string>();
+  rawLines.forEach((rawLine, index) => {
+    const author = normalizeAuthorLine(rawLine);
+    if (author) authors.set(index, author);
+  });
+  const titleLines = new Set<number>();
+  for (const index of authors.keys()) {
+    let cursor = index - 1;
+    let count = 0;
+    while (cursor >= 0 && count < 3 && !authors.has(cursor) && isTitleCandidate(lines[cursor])) {
+      titleLines.add(cursor);
+      cursor -= 1;
+      count += 1;
+    }
+  }
+
   const flush = () => {
     if (para.trim()) blocks.push(para.trim());
     para = '';
   };
 
-  for (const rawLine of lines) {
-    const line = squeezeCjkSpaces(rawLine);
+  for (let index = 0; index < lines.length; index += 1) {
+    const rawLine = rawLines[index];
+    const line = lines[index];
 
     if (!line) {
       flush();
@@ -103,6 +193,7 @@ export function reflowPdfText(raw: string): string {
     }
     if (PAGE_NUMBER_JUNK.test(line)) continue;
     if (RUNNING_HEADER.test(line)) continue;
+    if (JOURNAL_HEADER.test(line)) continue;
     if (isRepeatedHeader(line)) continue;
 
     const pageMark = line.match(PAGE_MARK);
@@ -117,12 +208,40 @@ export function reflowPdfText(raw: string): string {
       blocks.push(line);
       continue;
     }
+    if (titleLines.has(index)) {
+      flush();
+      let title = line;
+      let cursor = index;
+      while (cursor + 1 < lines.length && titleLines.has(cursor + 1)) {
+        cursor += 1;
+        title = joinLines(title, lines[cursor]);
+      }
+      blocks.push(title.trim());
+      index = cursor;
+      continue;
+    }
+    const author = authors.get(index);
+    if (author) {
+      flush();
+      blocks.push(author);
+      continue;
+    }
+    if (FRONT_LABEL_ONLY.test(line)) {
+      flush();
+      blocks.push(line);
+      continue;
+    }
+    if (FRONT_LABEL.test(line)) {
+      flush();
+      para = line;
+      continue;
+    }
     if (INDENT_START.test(rawLine)) {
       flush();
       para = line;
       continue;
     }
-    if (HEADING_LINE.test(line) && !(para && BARE_ENUM.test(para))) {
+    if ((HEADING_LINE.test(line) || SECTION_HEADING.test(line)) && !(para && BARE_ENUM.test(para))) {
       flush();
       blocks.push(line);
       continue;

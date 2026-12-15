@@ -64,12 +64,14 @@ import {
   type LessonDetail,
   type LessonFigure,
 } from '../../services/lessonApi'
-import { reflowPdfText } from '../materials/pdfText'
+import { isPaperAuthorLine, isPaperTitleLine, reflowPdfText } from '../materials/pdfText'
 import s from './lesson.module.css'
 
 interface ContentBlock {
   page: number | null
   text: string
+  /** 论文首页的题名/作者行：不做首行缩进，题名加大加粗 */
+  kind?: 'title' | 'byline'
 }
 
 const PAGE_BLOCK = /^######\s*第\s*(\d+)\s*页$/
@@ -89,11 +91,29 @@ function contentBlocks(content: string): ContentBlock[] {
       blocks.push({ page: null, text })
     }
   }
+  // 题名后面紧跟作者行：据此给首页题名/作者行打上版式标记
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]
+    if (block.page !== null) continue
+    if (isPaperAuthorLine(block.text)) {
+      block.kind = 'byline'
+      continue
+    }
+    const next = blocks[i + 1]
+    if (
+      next &&
+      next.page === null &&
+      isPaperAuthorLine(next.text) &&
+      isPaperTitleLine(block.text)
+    ) {
+      block.kind = 'title'
+    }
+  }
   return blocks
 }
 
 /** 目录用：小节标题形如「1.1 电子封装工程」「第 2 章 …」 */
-const OUTLINE_HEADING = /^(第\s*\d+\s*章|\d+(?:\.\d+){1,2})[\s\u3000]/
+const OUTLINE_HEADING = /^(第\s*\d+\s*章|\d+(?:\.\d+)*)[\s\u3000]/;
 /** 图注：独占一段的「图 1-1 电子封装工程」 */
 const FIGURE_CAPTION = /^图\s*(\d+)\s*[-－—]\s*(\d+)/
 
@@ -1040,7 +1060,14 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                       <div className={s.paragraphBlock}>
                         <p
                           id={`blk-${index}`}
-                          className={isHeading ? `${s.paragraph} ${s.paragraphHeading}` : s.paragraph}
+                          className={[
+                            s.paragraph,
+                            isHeading ? s.paragraphHeading : '',
+                            block.kind === 'title' ? s.paragraphTitle : '',
+                            block.kind === 'byline' ? s.paragraphByline : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
                         >
                           {block.text}
                         </p>

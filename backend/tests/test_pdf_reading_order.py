@@ -61,6 +61,22 @@ def test_spanning_title_is_its_own_block_between_bands():
 
 
 
+def test_full_width_row_split_into_fragments_stays_one_line():
+    # Page 3 of a two-column journal: full-width abstract rows are split by the
+    # PDF into a left fragment, a rect crossing the gutter, and a right fragment.
+    rects = [
+        _r("Full width ", 84, 705, 236, 714),
+        _r("row spanning the gutter ", 237, 705, 482, 714),
+        _r("stays whole", 483, 705, 528, 714),
+        _r("L1", 62, 650, 290, 662),
+        _r("R1", 316, 650, 550, 662),
+        _r("L2", 62, 630, 290, 642),
+        _r("R2", 316, 630, 550, 642),
+    ]
+    rendered = order_rects(rects, 612.0, 800.0)
+    assert rendered.splitlines()[0] == "Full width row spanning the gutter stays whole"
+
+
 def test_shuffled_input_still_sorts_reading_order():
     rects = [
         _r("second-line", 100, 680, 220, 700),

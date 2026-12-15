@@ -261,7 +261,6 @@ export function GroupChatPage({ chapterId }: Props) {
       window.clearInterval(timer)
       window.clearTimeout(finish)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- lines.length 已编码在 linesKey 里
   }, [linesKey])
 
   // 新 turn 回来后按同样的节奏重播，兜底 2.5s 全显。
@@ -293,7 +292,6 @@ export function GroupChatPage({ chapterId }: Props) {
       window.clearInterval(timer)
       window.clearTimeout(finish)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在开始重播时建定时器，visible 只由定时器推进
   }, [replay?.id, replay?.nonce])
 
   const revealing = lines.length > 0 && visible < lines.length

@@ -24,7 +24,7 @@ import {
 } from '../../ui'
 import { MotivationQuoteContent } from '../../ui/MotivationQuoteContent'
 import { useAuthStore } from '../../stores/authStore'
-import { formatFullDay } from '../../lib/dates'
+import { formatFullDay, parseServerTime } from '../../lib/dates'
 import { executeAgentAction, recordAgentActionFeedback } from '../../services/agentApi'
 import { listProjects } from '../../services/conversationApi'
 import { listGoals, updateGoalTask } from '../../services/goalApi'
@@ -588,8 +588,8 @@ function TodayTasksCard({
           // 复盘入口：只认「今天」完成的章节任务（东八区口径），隔天不再挂
           const cstDay = (raw: string | null | undefined) => {
             if (!raw) return ''
-            const ts = new Date(raw).getTime()
-            if (Number.isNaN(ts)) return ''
+            const ts = parseServerTime(raw)?.getTime()
+            if (!ts || Number.isNaN(ts)) return ''
             return new Date(ts + 8 * 3600_000).toISOString().slice(0, 10)
           }
           const todayCst = cstDay(new Date().toISOString())

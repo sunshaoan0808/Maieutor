@@ -84,4 +84,27 @@ describe('reflowPdfText', () => {
     const item = blocks.find((b) => b.startsWith('（1）'));
     expect(item).toContain('全 SMD 布局设计');
   });
+
+  it('期刊题名、作者、单位独立成块，不被拼成一行', () => {
+    const raw = [
+      '[第 2 页]',
+      '引文格式：',
+      '刘克, 洪佑承, 李文杰, 等. 电子元件焊点可靠性寿命预测模型研究进展 [J]. 集成技术, 2026, 15(6): 37-56.',
+      '电子元件焊点可靠性寿命预测模型研究进展',
+      '刘　克　洪佑承　李文杰　刘志权*',
+      '(南方科技大学　半导体学院(国家卓越工程师学院)　深圳　518055)',
+      '摘　要　随着电子设备向高功率密度与微型化方向发展，焊点可靠性问题日益凸显。',
+      '关键词　焊点可靠性；寿命预测；热疲劳',
+      '1 引 言',
+      '电子元器件焊点作为微电子封装中的核心互连结构，承担着电气连接、机械支撑与散热等多重功能。',
+    ].join('\n');
+    const blocks = reflowPdfText(raw).split('\n\n');
+    expect(blocks).toContain('电子元件焊点可靠性寿命预测模型研究进展');
+    expect(blocks).toContain('刘克　洪佑承　李文杰　刘志权*');
+    expect(blocks).toContain('(南方科技大学　半导体学院(国家卓越工程师学院)　深圳　518055)');
+    expect(blocks).toContain('1 引言');
+    expect(blocks).toContain('关键词　焊点可靠性；寿命预测；热疲劳');
+    expect(blocks.join('\n')).not.toContain('研究进展刘克');
+    expect(blocks.join('\n')).not.toContain('研究进展刘　克');
+  });
 });

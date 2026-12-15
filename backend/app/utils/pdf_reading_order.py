@@ -423,6 +423,45 @@ def _order_body(rects: list[TextRect], page_width: float) -> str:
                 _Line(items, max(item.y1 for item in items), min(item.y0 for item in items))
             )
 
+    # A full-width row is often split by the PDF into a left fragment, a
+    # crossing fragment (one rect spans the gutter) and/or a right fragment.
+    # Merge any touching pieces on the same visual row; adjacent columns with a
+    # real gutter are farther apart than min_gutter and stay separate.
+    def merge_adjacent(line: _Line) -> tuple[_Line, bool]:
+        merged = False
+        while True:
+            found = False
+            for pieces in (remaining_left, remaining_right):
+                for candidate in list(pieces):
+                    first, second = (line, candidate) if line.x0 <= candidate.x0 else (candidate, line)
+                    center_gap = abs(line.center_y - candidate.center_y)
+                    vertical_limit = max(line.height, candidate.height, 1.0) * 0.5
+                    horizontal_gap = second.x0 - first.x1
+                    if center_gap <= vertical_limit and -tolerance <= horizontal_gap < min_gutter:
+                        items = line.items + candidate.items
+                        line = _Line(
+                            items,
+                            max(item.y1 for item in items),
+                            min(item.y0 for item in items),
+                        )
+                        pieces.remove(candidate)
+                        merged = True
+                        found = True
+                        break
+                if found:
+                    break
+            if not found:
+                return line, merged
+
+    merged_spans: list[_Line] = []
+    for span in spanning_lines:
+        while True:
+            span, changed = merge_adjacent(span)
+            if not changed:
+                break
+        merged_spans.append(span)
+    spanning_lines = merged_spans
+
     spanning_lines.sort(key=lambda line: -line.center_y)
 
     def band(rect: TextRect) -> int:

@@ -142,6 +142,21 @@
   letter-spacing: -0.01em;
   text-indent: 0;
 }
+.paragraphTitle {
+  margin: 0.75rem 0 0.4rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
+  text-indent: 0;
+}
+.paragraphByline {
+  margin: 0 0 0.4rem;
+  color: var(--mx-text-2);
+  font-size: 0.95rem;
+  line-height: 1.6;
+  text-indent: 0;
+}
 
 /* 段落末尾轻量「问教练」锚点：默认低对比，跟随段落，不悬浮不抢正文 */
 .paragraphBlock {

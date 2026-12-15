@@ -36,7 +36,6 @@ describe('折行标题（无编号）在重排链路里的处理', () => {
   it('parsePdfBlocks 把折行标题识别为 heading', () => {
     const blocks = parsePdfBlocks(reflowPdfText(RAW))
     const dump = blocks.map((b) => `${b.kind}:${JSON.stringify(b.text)}`).join('\n')
-    // eslint-disable-next-line no-console
     console.log(dump)
 
     const headingTexts = blocks.filter((b) => b.kind === 'heading').map((b) => b.text)
