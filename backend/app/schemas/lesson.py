@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.utils.utc import UtcDateTime
 
@@ -131,3 +131,55 @@ class ChapterGroupChatOut(BaseModel):
     ready: bool
     lines: list[ChapterGroupChatLine] = []
     generated_at: Optional[UtcDateTime] = None
+
+
+class LessonDiscussionLine(BaseModel):
+    speaker: str
+    text: str
+    kind: str = Field("speech", max_length=24)
+
+
+class LessonDiscussionCitation(BaseModel):
+    kind: str
+    title: str
+    quote: str
+    material_id: Optional[int] = None
+    page_no: Optional[int] = None
+    url: Optional[str] = None
+
+
+class LessonDiscussionTurnOut(BaseModel):
+    id: int
+    question: str
+    lines: list[LessonDiscussionLine] = []
+    citations: list[LessonDiscussionCitation] = []
+    tokens_used: int = 0
+    model: str = ""
+    created_at: UtcDateTime
+
+
+class LessonDiscussionOut(BaseModel):
+    """讨论课首屏：闲聊开场（来自结课群聊）+ 历史 turns + 今日算力。"""
+
+    chapter_id: int
+    title: str
+    ready: bool
+    lines: list[LessonDiscussionLine] = []
+    turns: list[LessonDiscussionTurnOut] = []
+    today_tokens: int = 0
+    today: str
+    generated_at: Optional[UtcDateTime] = None
+
+
+class LessonDiscussionQuestionIn(BaseModel):
+    """POST /discussion 请求体：strip 后 1–500 字，否则 422。"""
+
+    question: str
+
+    @field_validator("question")
+    @classmethod
+    def _validate_question(cls, value: str) -> str:
+        text = str(value or "").strip()
+        if len(text) < 1 or len(text) > 500:
+            raise ValueError("question must be 1-500 characters after strip")
+        return text

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +28,8 @@ from app.schemas.lesson import (
     LessonChapterRef,
     LessonCompleteResult,
     LessonDetail,
+    LessonDiscussionOut,
+    LessonDiscussionQuestionIn,
     LessonGenerateResult,
     LessonNeighbors,
     LessonPack,
@@ -35,7 +38,7 @@ from app.schemas.lesson import (
 )
 from app.services.chapter_text import resolve_chapter_span
 from app.services.pdf_figures import chapter_figures
-from app.services import lesson_wrapup_service
+from app.services import lesson_discussion_service, lesson_wrapup_service
 from app.services.lesson_pack import generate_lesson_pack
 from app.services.task_completion import complete_task
 from app.services.user_today import user_today
@@ -457,3 +460,33 @@ async def create_chapter_wrapup(
     if not created:
         response.status_code = 200
     return _wrapup_out(row)
+
+
+@router.get("/chapters/{chapter_id}/discussion", response_model=LessonDiscussionOut)
+async def get_chapter_discussion(
+    chapter_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """讨论课首屏：入群闲聊 + 历史 turns + 今日（UTC+8）算力；不触发生成。"""
+    user_id = int(current_user.id)
+    return await lesson_discussion_service.get_discussion(db, user_id, chapter_id)
+
+
+@router.post("/chapters/{chapter_id}/discussion")
+async def post_chapter_discussion(
+    chapter_id: int,
+    payload: LessonDiscussionQuestionIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """向同伴提问：SSE 推送翻书/联网阶段与最终结果；先落库再发结果帧。"""
+    user_id = int(current_user.id)
+    _chapter, material = await _owned_chapter(db, user_id, chapter_id)
+    return StreamingResponse(
+        lesson_discussion_service.stream_discussion(
+            db, user_id, chapter_id, int(material.id), payload.question
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

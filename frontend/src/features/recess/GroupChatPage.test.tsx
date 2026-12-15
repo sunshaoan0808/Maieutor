@@ -1,17 +1,19 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseServerTime } from '../../lib/dates'
 import GroupChatPage from './GroupChatPage'
+import type { AskDiscussionHandlers, ChapterDiscussion, DiscussionTurn } from './groupChatApi'
 
 const mocks = vi.hoisted(() => ({
-  apiFetch: vi.fn(),
+  getChapterDiscussion: vi.fn(),
+  askDiscussion: vi.fn(),
 }))
 
-vi.mock('../../services/apiClient', () => ({
-  apiFetch: mocks.apiFetch,
-  getApiErrorMessage: (_error: unknown, fallback: string) => fallback,
+vi.mock('./groupChatApi', () => ({
+  getChapterDiscussion: mocks.getChapterDiscussion,
+  askDiscussion: mocks.askDiscussion,
 }))
 
 const chapterId = 39
@@ -28,23 +30,19 @@ async function settle() {
   }
 }
 
-async function wait(ms: number) {
-  await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, ms))
-  })
-}
-
 function renderPage(id: number = chapterId) {
   return act(async () => {
     root.render(
       <QueryClientProvider client={qc}>
-        <GroupChatPage chapterId={id} />
+        <MemoryRouter>
+          <GroupChatPage chapterId={id} />
+        </MemoryRouter>
       </QueryClientProvider>,
     )
   })
 }
 
-function sampleChat(overrides: Record<string, unknown> = {}) {
+function sampleDiscussion(overrides: Partial<ChapterDiscussion> = {}): ChapterDiscussion {
   return {
     chapter_id: chapterId,
     title: '第 2 章 印刷工艺',
@@ -54,9 +52,48 @@ function sampleChat(overrides: Record<string, unknown> = {}) {
       { speaker: '老王', text: '第二条：印刷参数这块容易踩坑。' },
       { speaker: '小陈', text: '第三条：下回加个专项练习。' },
     ],
+    turns: [],
+    today_tokens: 1234,
+    today: '2026-12-11',
     generated_at: '2026-12-11T06:32:00Z',
     ...overrides,
   }
+}
+
+function sampleTurn(): DiscussionTurn {
+  return {
+    id: 7,
+    question: '回流焊温度曲线怎么定？',
+    lines: [
+      { speaker: '老周', text: '先把四个温区的目标温度定下来，再按实测曲线微调。' },
+      { speaker: '小满', text: '峰值温度别贴着上限走，给器件留一点余量。' },
+    ],
+    citations: [
+      {
+        kind: 'book',
+        title: 'SMT 核心工艺解析',
+        quote: '预热区升温速率控制在 1–3℃/s',
+        material_id: 12,
+        page_no: 45,
+        url: null,
+      },
+      { kind: 'web', title: 'IPC-7530 指南', quote: '...', url: 'https://example.com/ipc' },
+    ],
+    tokens_used: 266,
+    created_at: '2026-12-11T07:00:00Z',
+  }
+}
+
+function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+  setter.call(textarea, value)
+  textarea.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function pressEnter(textarea: HTMLTextAreaElement, shiftKey = false) {
+  textarea.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', shiftKey, bubbles: true, cancelable: true }),
+  )
 }
 
 beforeEach(() => {
@@ -67,6 +104,16 @@ beforeEach(() => {
   qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   vi.clearAllMocks()
   window.history.replaceState({}, '', '/')
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query.includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia
 })
 
 afterEach(async () => {
@@ -76,115 +123,145 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-describe('GroupChatPage', () => {
-  it('未就绪时显示空态，顶栏有「群聊」且只读无输入框', async () => {
-    mocks.apiFetch.mockResolvedValue(sampleChat({ ready: false, lines: [], generated_at: null }))
-
+describe('GroupChatPage（讨论课）', () => {
+  it('未就绪时显示空态、今日算力 0，并有可提问输入框', async () => {
+    mocks.getChapterDiscussion.mockResolvedValue(
+      sampleDiscussion({ ready: false, lines: [], turns: [], today_tokens: 0, generated_at: null }),
+    )
     await renderPage()
     await settle()
 
-    expect(mocks.apiFetch).toHaveBeenCalledWith(`/api/lessons/chapters/${chapterId}/groupchat`)
-    expect(host.textContent).toContain('群聊')
     expect(host.textContent).toContain('这里很安静。同伴们下课后才会来。')
-    expect(host.querySelector('input, textarea, [contenteditable="true"]')).toBeNull()
-    expect(host.querySelector('time')).toBeNull()
+    expect(host.textContent).toContain('今日算力 0')
+    expect(host.querySelector('textarea')).not.toBeNull()
+    expect(host.textContent).not.toContain('参考：《')
   })
 
-  it('加载中先显示「同伴们正在回话…」，随后逐条浮现', async () => {
-    let resolveFetch!: (value: unknown) => void
-    mocks.apiFetch.mockImplementation(
-      () =>
-        new Promise(resolve => {
-          resolveFetch = resolve
-        }),
+  it('渲染闲聊、历史提问、参考出处和千分位今日算力', async () => {
+    const turn = sampleTurn()
+    mocks.getChapterDiscussion.mockResolvedValue(
+      sampleDiscussion({ turns: [turn], today_tokens: 1234 }),
     )
-
     await renderPage()
-    await act(async () => {
-      await Promise.resolve()
-    })
-
-    expect(host.textContent).toContain('同伴们正在回话…')
-    expect(host.querySelectorAll('li')).toHaveLength(0)
-
-    await act(async () => {
-      resolveFetch(sampleChat())
-    })
     await settle()
 
-    // 第一条出现，后两条还没出现
     expect(host.textContent).toContain('第一条：这一课的刮刀角度要点没记牢。')
-    expect(host.querySelectorAll('li')).toHaveLength(1)
-    expect(host.textContent).not.toContain('第三条：下回加个专项练习。')
-
-    await wait(170)
-    expect(host.textContent).toContain('第二条：印刷参数这块容易踩坑。')
-
-    await wait(170)
-    expect(host.textContent).toContain('第三条：下回加个专项练习。')
-    expect(host.querySelectorAll('li')).toHaveLength(3)
-    expect(host.textContent).not.toContain('同伴们正在回话…')
-  })
-
-  it('action 行渲染成斜体 span，头像取名字首字，时间取 generated_at 的 HH:MM', async () => {
-    mocks.apiFetch.mockResolvedValue(
-      sampleChat({
-        lines: [
-          { speaker: '小陈', text: '推了推眼镜，看着错题本。', kind: 'action' },
-          { speaker: '老王', text: '这段参数下回再讲一遍。' },
-        ],
-      }),
+    expect(host.textContent).toContain('回流焊温度曲线怎么定？')
+    expect(host.textContent).toContain('先把四个温区的目标温度定下来')
+    expect(host.textContent).toContain('参考：《SMT 核心工艺解析》')
+    expect(host.textContent).toContain('今日算力 1,234')
+    expect(host.querySelector('time')?.textContent).toMatch(/^\d{2}:\d{2}$/)
+    const web = host.querySelector('a[href="https://example.com/ipc"]')
+    expect(web?.getAttribute('target')).toBe('_blank')
+    const bookChip = Array.from(host.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('参考：《SMT 核心工艺解析》'),
     )
-
-    await renderPage()
-    await settle()
-    await wait(170)
-
-    const action = host.querySelector('[data-kind="action"]')
-    expect(action).toBeTruthy()
-    expect(action?.tagName).toBe('SPAN')
-    expect(action?.textContent).toBe('推了推眼镜，看着错题本。')
-    expect(host.querySelectorAll('li')).toHaveLength(2)
-
-    const avatars = host.querySelectorAll('[data-tone]')
-    expect(avatars).toHaveLength(2)
-    expect(avatars[0].textContent).toBe('小')
-
-    const expected = parseServerTime('2026-12-11T06:32:00Z')!
-    const expectedTime = `${String(expected.getHours()).padStart(2, '0')}:${String(
-      expected.getMinutes(),
-    ).padStart(2, '0')}`
-    expect(host.querySelector('time')?.textContent).toBe(expectedTime)
-    expect(host.querySelector('input, textarea, [contenteditable="true"]')).toBeNull()
+    expect(bookChip).toBeTruthy()
   })
 
-  it('prefers-reduced-motion 时直接全部显示，不逐条等待', async () => {
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: true,
-      media: query,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }))
-    mocks.apiFetch.mockResolvedValue(sampleChat())
-
+  it('提交问题展示真实阶段文案，结果回来后追加新 turn 并更新今日算力', async () => {
+    mocks.getChapterDiscussion.mockResolvedValue(sampleDiscussion())
+    let handlers: AskDiscussionHandlers | undefined
+    let finish: (() => void) | undefined
+    mocks.askDiscussion.mockImplementation(
+      (_chapterId: number, _question: string, nextHandlers: AskDiscussionHandlers) => {
+        handlers = nextHandlers
+        handlers.onStage?.('reading_books')
+        return new Promise<void>(resolve => {
+          finish = resolve
+        })
+      },
+    )
     await renderPage()
     await settle()
 
-    expect(host.querySelectorAll('li')).toHaveLength(3)
-    expect(host.textContent).not.toContain('同伴们正在回话…')
-  })
+    const textarea = host.querySelector('textarea')!
+    await act(async () => {
+      setTextareaValue(textarea, '回流焊温度曲线怎么定？')
+    })
+    await act(async () => {
+      pressEnter(textarea)
+    })
 
-  it('props 无效时用 URL query ?chapter= 兜底', async () => {
-    window.history.replaceState({}, '', '/recess/group?chapter=39')
-    mocks.apiFetch.mockResolvedValue(sampleChat())
+    expect(host.textContent).toContain('伙伴们在翻书…')
+    expect(host.textContent).toContain('回流焊温度曲线怎么定？')
+    expect(textarea.disabled).toBe(true)
 
-    await renderPage(Number.NaN)
+    // pending 时重复 Enter 不应再发一次
+    await act(async () => {
+      pressEnter(textarea)
+    })
+    expect(mocks.askDiscussion).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      handlers?.onStage?.('searching_web')
+    })
+    expect(host.textContent).toContain('伙伴们在上网查…')
+
+    await act(async () => {
+      handlers?.onResult?.({ turn: sampleTurn(), today_tokens: 1500 })
+      finish?.()
+    })
     await settle()
 
-    expect(mocks.apiFetch).toHaveBeenCalledWith(`/api/lessons/chapters/${chapterId}/groupchat`)
+    expect(host.textContent).toContain('今日算力 1,500')
+    expect(host.textContent).toContain('参考：《SMT 核心工艺解析》')
+    expect(host.querySelector('[data-turn-id="7"]')).not.toBeNull()
+  })
+
+  it('Shift+Enter 只换行不发送；接近上限时显示剩余字数', async () => {
+    mocks.getChapterDiscussion.mockResolvedValue(sampleDiscussion())
+    mocks.askDiscussion.mockResolvedValue(undefined)
+    await renderPage()
+    await settle()
+
+    const textarea = host.querySelector('textarea')!
+    await act(async () => {
+      setTextareaValue(textarea, '问'.repeat(430))
+    })
+    expect(host.textContent).toContain('还可输入 70 字')
+
+    await act(async () => {
+      pressEnter(textarea, true)
+    })
+    expect(mocks.askDiscussion).not.toHaveBeenCalled()
+
+    await act(async () => {
+      setTextareaValue(textarea, '问'.repeat(500))
+    })
+    expect(host.textContent).toContain('已达 500 字上限')
+  })
+
+  it('流内 error 事件时提示错误并恢复输入', async () => {
+    mocks.getChapterDiscussion.mockResolvedValue(sampleDiscussion())
+    let handlers: AskDiscussionHandlers | undefined
+    let finish: (() => void) | undefined
+    mocks.askDiscussion.mockImplementation(
+      (_chapterId: number, _question: string, nextHandlers: AskDiscussionHandlers) => {
+        handlers = nextHandlers
+        return new Promise<void>(resolve => {
+          finish = resolve
+        })
+      },
+    )
+    await renderPage()
+    await settle()
+
+    const textarea = host.querySelector('textarea')!
+    await act(async () => {
+      setTextareaValue(textarea, '帮我查一下最新工艺')
+    })
+    await act(async () => {
+      pressEnter(textarea)
+    })
+    await act(async () => {
+      handlers?.onError?.('同伴们没能答上来，请再试一次')
+      finish?.()
+    })
+    await settle()
+
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('同伴们没能答上来')
+    expect(textarea.disabled).toBe(false)
+    expect(textarea.value).toBe('帮我查一下最新工艺')
   })
 })

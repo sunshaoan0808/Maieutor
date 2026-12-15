@@ -153,3 +153,15 @@ class FailoverAIProvider:
         closer = getattr(self._primary, "close_extraction", None)
         if closer is not None:
             await closer()
+
+    # ---- 用量统计转发 --------------------------------------------------
+    def clear_last_usage(self) -> None:
+        clearer = getattr(self._primary, "clear_last_usage", None)
+        if callable(clearer):
+            clearer()
+
+    def get_last_usage(self) -> dict:
+        getter = getattr(self._primary, "get_last_usage", None)
+        if callable(getter):
+            return dict(getter() or {})
+        return {}
