@@ -124,6 +124,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+  text-indent: 2em;
 }
 .pageMark {
   margin: 0.5rem 0 0.25rem;
@@ -139,6 +140,7 @@
   font-size: 1.0625rem;
   font-weight: 650;
   letter-spacing: -0.01em;
+  text-indent: 0;
 }
 
 /* 段落末尾轻量「问教练」锚点：默认低对比，跟随段落，不悬浮不抢正文 */

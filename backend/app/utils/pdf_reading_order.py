@@ -23,10 +23,12 @@ _MIN_COLUMN_LINES = 3
 _MIN_GUTTER_POINTS = 6.0
 _GUTTER_WIDTH_RATIO = 0.015
 _MIN_NON_OVERLAP_RATIO = 0.60
+_MIN_COLUMN_BALANCE = 0.5
 _SIDEBAR_WIDTH_RATIO = 0.12
 _SIDEBAR_LEFT_EDGE_RATIO = 0.18
 _SIDEBAR_RIGHT_EDGE_RATIO = 0.92
 _SIDEBAR_MIN_CHARS = 3
+_AMBIGUOUS_FRAGMENT_THRESHOLD = 40
 
 
 def _is_latin_alnum(char: str) -> bool:
@@ -106,23 +108,43 @@ class _Line:
         return max(item.x1 for item in self.items)
 
     def render(self) -> str:
-        fragments: list[str] = []
+        pieces: list[tuple[str, float, float, float]] = []
         for item in sorted(self.items, key=lambda rect: rect.x0):
-            text = item.text
+            text = item.text.replace("\ufffe", "-").replace("\x02", "-")
             if not text.strip():
                 continue
-            if fragments:
-                previous = fragments[-1]
-                # Adjacent pypdfium2 rects can share a boundary character.
+            if pieces:
+                previous, _prev_x0, _prev_x1, _prev_height = pieces[-1]
+                # Adjacent pypdfium2 rects can share a boundary character, or
+                # split one Latin word at a font/style boundary.
                 limit = min(len(previous), len(text), 8)
                 for overlap in range(limit, 0, -1):
                     if previous[-overlap:] == text[:overlap]:
-                        fragments[-1] = previous + text[overlap:]
+                        pieces[-1] = (
+                            previous + text[overlap:],
+                            _prev_x0,
+                            max(_prev_x1, item.x1),
+                            max(_prev_height, item.height),
+                        )
                         text = ""
                         break
             if text:
-                fragments.append(text)
-        return re.sub(r"\s+", " ", _join_fragments(fragments)).strip()
+                pieces.append((text, item.x0, item.x1, item.height))
+
+        merged = ""
+        previous_x1 = 0.0
+        previous_height = 0.0
+        for text, x0, x1, height in pieces:
+            if merged and _needs_separator(merged, text):
+                gap = x0 - previous_x1
+                # Fragments split by style/font stay inside the same word;
+                # only a real horizontal gap is a word space.
+                if gap >= max(1.5, min(previous_height, height) * 0.25):
+                    merged += " "
+            merged += text
+            previous_x1 = x1
+            previous_height = height
+        return re.sub(r"\s+", " ", merged).strip()
 
 
 def reading_order_enabled() -> bool:
@@ -162,7 +184,15 @@ def _group_lines(rects: list[TextRect]) -> list[_Line]:
 
 
 def _column_split(rects: list[TextRect], page_width: float) -> float | None:
-    """Return the gutter x-coordinate when the page looks like two columns."""
+    """Return the gutter x-coordinate when the page looks like two columns.
+
+    pypdfium2 frequently exposes a single visual column as many text fragments
+    (one per style/font run), so clustering rect centres is unreliable: the
+    centres are dense inside a column and the largest centre gap can sit inside
+    a column.  Instead, score candidate x positions by how many text rects
+    cross them.  A real gutter is a clear vertical channel; only spanning
+    blocks (titles, abstracts, headings) cross it.
+    """
     if page_width <= 0 or len(rects) < _MIN_COLUMN_LINES * 2:
         return None
     spanning_floor = page_width * _SPANNING_WIDTH_RATIO
@@ -170,37 +200,81 @@ def _column_split(rects: list[TextRect], page_width: float) -> float | None:
     if len(candidates) < _MIN_COLUMN_LINES * 2:
         return None
 
-    centers = sorted(rect.center_x for rect in candidates)
-    min_gap = max(_MIN_GUTTER_POINTS, page_width * _GUTTER_WIDTH_RATIO)
-    best_gap = 0.0
-    split = None
-    for previous, current in zip(centers, centers[1:]):
-        gap = current - previous
-        if gap > best_gap:
-            best_gap = gap
-            split = (previous + current) / 2.0
-    if split is None or best_gap < min_gap:
+    min_gutter = max(_MIN_GUTTER_POINTS, page_width * _GUTTER_WIDTH_RATIO)
+    start = page_width * 0.25
+    end = page_width * 0.75
+    step = 1.0
+    samples: list[tuple[float, int]] = []
+    x = start
+    while x <= end:
+        crossing = sum(1 for rect in candidates if rect.x0 < x < rect.x1)
+        samples.append((x, crossing))
+        x += step
+    if not samples:
         return None
 
-    left = [rect for rect in candidates if rect.center_x < split]
-    right = [rect for rect in candidates if rect.center_x >= split]
-    if not left or not right:
+    lowest = min(crossing for _x, crossing in samples)
+    # Prefer the middle of the widest clear channel; tie-break towards page
+    # centre so equal gutters on a noisy page still pick the central one.
+    runs: list[list[tuple[float, int]]] = []
+    current: list[tuple[float, int]] = []
+    for sample in samples:
+        if sample[1] == lowest:
+            current.append(sample)
+        else:
+            if current:
+                runs.append(current)
+                current = []
+    if current:
+        runs.append(current)
+    if not runs:
+        return None
+    widest = max(runs, key=lambda run: (run[-1][0] - run[0][0], -abs((run[0][0] + run[-1][0]) / 2 - page_width / 2)))
+    split = (widest[0][0] + widest[-1][0]) / 2.0
+    if abs(split - page_width / 2) > page_width * 0.25:
         return None
 
-    left_min = min(rect.x0 for rect in left)
-    left_max = max(rect.x1 for rect in left)
-    right_min = min(rect.x0 for rect in right)
-    right_max = max(rect.x1 for rect in right)
-    if left_max > right_min:
+    # Only rects wholly on one side participate in column geometry; anything
+    # crossing the gutter is a spanning block handled separately.
+    tolerance = 0.5
+    left = [rect for rect in candidates if rect.x1 <= split + tolerance]
+    right = [rect for rect in candidates if rect.x0 >= split - tolerance]
+    if len(left) < _MIN_COLUMN_LINES or len(right) < _MIN_COLUMN_LINES:
+        return None
+    if len(left) + len(right) < len(candidates) * 0.60:
         return None
 
+    left_x0s = sorted(rect.x0 for rect in left)
+    left_x1s = sorted(rect.x1 for rect in left)
+    right_x0s = sorted(rect.x0 for rect in right)
+    right_x1s = sorted(rect.x1 for rect in right)
+
+    def quantile(values: list[float], fraction: float) -> float:
+        return values[int((len(values) - 1) * fraction)]
+
+    # Use robust extents instead of raw min/max: a single full-width abstract
+    # fragment or table cell sitting near the gutter must not make a real
+    # two-column page look like one column.
+    left_min = quantile(left_x0s, 0.05)
+    left_max = quantile(left_x1s, 0.95)
+    right_min = quantile(right_x0s, 0.05)
+    right_max = quantile(right_x1s, 0.95)
+    if left_max > split or right_min < split:
+        return None
+    if right_min - left_max < min_gutter:
+        return None
+
+    left_width = left_max - left_min
+    right_width = right_max - right_min
     union_span = max(left_max, right_max) - min(left_min, right_min)
-    non_overlap = (left_max - left_min) + (right_max - right_min)
+    non_overlap = left_width + right_width
     if union_span <= 0 or non_overlap / page_width < _MIN_NON_OVERLAP_RATIO:
         return None
 
     min_width = page_width * _MIN_COLUMN_WIDTH_RATIO
-    if left_max - left_min < min_width or right_max - right_min < min_width:
+    if left_width < min_width or right_width < min_width:
+        return None
+    if min(left_width, right_width) / max(left_width, right_width) < _MIN_COLUMN_BALANCE:
         return None
 
     left_lines = _group_lines(left)
@@ -247,10 +321,25 @@ def _split_sidebar(rects: list[TextRect], page_width: float) -> tuple[list[TextR
     """
     if page_width <= 0:
         return [], rects
+    # Estimate the body column edges from wide text rects (sidebar notes are
+    # narrow).  A fragment that merely starts near the left margin, like a
+    # short first word of a body line, must not be mistaken for a sidebar.
+    wide = [
+        rect
+        for rect in rects
+        if page_width * 0.15 <= rect.width <= page_width * 0.95
+    ]
+    if wide:
+        edge_slop = page_width * 0.003
+        left_edge = min(rect.x0 for rect in wide) - edge_slop
+        right_edge = max(rect.x1 for rect in wide) + edge_slop
+    else:
+        left_edge = page_width * _SIDEBAR_LEFT_EDGE_RATIO
+        right_edge = page_width * _SIDEBAR_RIGHT_EDGE_RATIO
     narrow = [rect for rect in rects if rect.width < page_width * _SIDEBAR_WIDTH_RATIO]
     margin_groups = [
-        [rect for rect in narrow if rect.x0 < page_width * _SIDEBAR_LEFT_EDGE_RATIO],
-        [rect for rect in narrow if rect.x1 > page_width * _SIDEBAR_RIGHT_EDGE_RATIO],
+        [rect for rect in narrow if rect.x0 < left_edge],
+        [rect for rect in narrow if rect.x1 > right_edge],
     ]
     sidebar: list[TextRect] = []
     for group in margin_groups:
@@ -290,24 +379,60 @@ def _order_body(rects: list[TextRect], page_width: float) -> str:
     if split is None:
         return "\n".join(_render_lines(_group_lines(rects)))
 
-    spanning_floor = page_width * _SPANNING_WIDTH_RATIO
-    spanning = [rect for rect in rects if rect.width > spanning_floor]
-    body = [rect for rect in rects if rect.width <= spanning_floor]
-    left = [rect for rect in body if rect.center_x < split]
-    right = [rect for rect in body if rect.center_x >= split]
+    # Partition before grouping: grouping the whole page first lets a tall
+    # right-column formula/table rect vertically overlap several left-column
+    # text lines and merge them into one row.
+    tolerance = 0.5
+    left_rects: list[TextRect] = []
+    right_rects: list[TextRect] = []
+    crossing_rects: list[TextRect] = []
+    for rect in rects:
+        if rect.x1 <= split + tolerance:
+            left_rects.append(rect)
+        elif rect.x0 >= split - tolerance:
+            right_rects.append(rect)
+        else:
+            crossing_rects.append(rect)
 
-    left_lines = _group_lines(left)
-    right_lines = _group_lines(right)
-    spanning_lines = sorted(_group_lines(spanning), key=lambda line: -line.center_y)
+    left_lines = _group_lines(left_rects)
+    right_lines = _group_lines(right_rects)
+    spanning_lines = _group_lines(crossing_rects)
+    min_gutter = max(_MIN_GUTTER_POINTS, page_width * _GUTTER_WIDTH_RATIO)
+
+    # Re-join fragments of a full-width line (title, abstract, caption) only
+    # when both halves sit at the same height and the gap is smaller than a
+    # real column gutter.  Normal left/right body lines at the same y have a
+    # wide gutter and stay separate.
+    remaining_left: list[_Line] = []
+    remaining_right = list(right_lines)
+    for left in left_lines:
+        match: _Line | None = None
+        for candidate in remaining_right:
+            center_gap = abs(left.center_y - candidate.center_y)
+            vertical_limit = max(left.height, candidate.height, 1.0) * 0.5
+            horizontal_gap = candidate.x0 - left.x1
+            if center_gap <= vertical_limit and -tolerance <= horizontal_gap < min_gutter:
+                match = candidate
+                break
+        if match is None:
+            remaining_left.append(left)
+        else:
+            remaining_right.remove(match)
+            items = left.items + match.items
+            spanning_lines.append(
+                _Line(items, max(item.y1 for item in items), min(item.y0 for item in items))
+            )
+
+    spanning_lines.sort(key=lambda line: -line.center_y)
 
     def band(rect: TextRect) -> int:
         return sum(1 for line in spanning_lines if line.center_y > rect.center_y)
 
     left_bands: dict[int, list[_Line]] = {}
     right_bands: dict[int, list[_Line]] = {}
-    for line in left_lines:
+    for line in remaining_left:
         left_bands.setdefault(band(line.items[0]), []).append(line)
-    for line in right_lines:
+    for line in remaining_right:
         right_bands.setdefault(band(line.items[0]), []).append(line)
 
     output: list[str] = []
@@ -370,6 +495,25 @@ def pdf_page_ordered_text(page, max_seconds: float = DEFAULT_MAX_PAGE_SECONDS) -
             if text and text.strip():
                 rects.append(TextRect(text, left, bottom, right, top))
         width, _height = page.get_size()
+        cleaned = [
+            TextRect(
+                text=rect.text,
+                x0=min(rect.x0, rect.x1),
+                y0=min(rect.y0, rect.y1),
+                x1=max(rect.x0, rect.x1),
+                y1=max(rect.y0, rect.y1),
+            )
+            for rect in rects
+            if rect.text and rect.text.strip()
+        ]
+        _sidebar, body = _split_sidebar(cleaned, float(width))
+        # Complex pages with figures/tables can hide the column gutter from the
+        # candidate scan (e.g. page 11 of the solder-joint review: only a few
+        # body lines around full-width figures).  If the page has many text
+        # fragments but no confident column split, let the caller fall back to
+        # the PDF content-stream order instead of interleaving columns.
+        if len(cleaned) >= _AMBIGUOUS_FRAGMENT_THRESHOLD and _column_split(body, float(width)) is None:
+            raise ReadingOrderUnavailable("ambiguous multi-column layout")
         ordered = order_rects(rects, float(width), float(_height))
         if time.monotonic() - started > max_seconds:
             raise ReadingOrderUnavailable("page reading order exceeded the time budget")

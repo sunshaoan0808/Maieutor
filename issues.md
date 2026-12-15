@@ -774,3 +774,10 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 病根：`AppShell` 只对 `/lesson*` 隐藏启动球；讨论课 `/recess/group` 新加底部输入栏后未处理，两者在手机端重叠。
 - 修法：`frontend/src/app/shell/AppShell.tsx` 把 `/recess/group` 也纳入 `hideLauncher`（与课时页一致，保留抽屉/通知/口型逻辑）。
 - 验证（生产部署后真实 CDP 412px Android UA）：`data-coach-orb-trigger` 数量 1→0；发送按钮中心 `elementFromPoint` 命中按钮自身；输入框 314×70、按钮 62×44 完整；`docW=412=vw` 无横向溢出；11 个引用 chip 均无裁切；真实提交问题 SSE 成功（`伙伴们在翻书` → 3 条回复 → 新增引用，今日算力 8,967→12,860）。`tsc=0`、`eslint=0`、`vite build=0`、`CoachOrb.test.tsx` 21 passed。验证用的 3 条讨论课测试记录已清理，库中 `lesson_discussion_turns=0`。
+
+## 2026-12-15 PDF 双栏抽取交错、控制符与课时原文不全
+
+- 现象：论文课程「本课原文」出现跨栏拼接（如 `Coffin-Manson (C\x02` 后接另一栏文字）、字体子集控制符 `\x02/\ufffe`、英文词被拆成 `Norri s`；课程章节只覆盖 PDF 第 2–16 页，P.1 封面与 P.17–21（第 5 节总结/参考文献）缺失；课时页段落无首行缩进。
+- 根因：`_column_split` 被离群 rect 破坏切点（P.2/P.11 误判单栏）；`_order_body` 整页先聚行，右栏高公式矩形跨越多个左栏行导致左右栏合并；`_split_sidebar` 固定 18% 阈值把行首短片段当边栏抽走；pypdf/pdfium 未清洗控制符；`CHAPTER_SPECS` 只切到 P.16；`lesson.module.css` 的 `.paragraph` 没有 `text-indent`。
+- 修法：`pdf_reading_order.py` 分位数栏校验、入口坐标钳制、按正文宽 rect 推算边栏边界、按栏先切分再聚行（仅同高且 gap < gutter 的碎片拼回跨栏行）、空格阈值收紧、`TextRect.render` 清理控制符与空白归一化；`file_extract.py` 增加 `_sanitize_extracted_text`、空页回退 pypdf；`lesson.module.css` 正文 `text-indent: 2em`、标题 `0`。
+- 验证：`pytest tests/test_pdf_reading_order.py` 6 passed；全篇 21 页抽取 41,194 字符、控制字符合计 0；逐页字符数与 pypdf 比值 0.99–1.02，P.4/P.12 错行已消失。

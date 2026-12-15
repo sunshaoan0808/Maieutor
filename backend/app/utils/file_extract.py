@@ -581,6 +581,16 @@ def _open_pdfium_document(file_path: Path):
         return None
 
 
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _sanitize_extracted_text(text: str) -> str:
+    """Replace font-subset control glyphs with spaces (falls back to pypdf too)."""
+    if not text:
+        return text
+    return _CONTROL_CHARS_RE.sub(" ", text)
+
+
 def _ordered_pdf_page_text(document, page_index: int) -> Optional[str]:
     if document is None:
         return None
@@ -603,6 +613,7 @@ def _extract_pdf_text_pypdf(file_path: Path, max_chars: int) -> Optional[str]:
             for page_no, page in enumerate(reader.pages, start=1):
                 ordered = _ordered_pdf_page_text(ordered_document, page_no - 1)
                 t = ordered if ordered is not None else (page.extract_text() or "")
+                t = _sanitize_extracted_text(t)
                 if t.strip():
                     remaining = max_chars - total
                     if remaining <= 0:
@@ -656,6 +667,11 @@ def _extract_pdf_text_pdfplumber(file_path: Path, max_chars: int, pdfplumber: An
                     ordered = _ordered_pdf_page_text(ordered_document, page_no - 1)
                     if ordered is not None:
                         body = ordered.strip()
+                if not body and not table_bboxes and pypdf_pages is not None and page_no <= len(pypdf_pages):
+                    try:
+                        body = (pypdf_pages[page_no - 1].extract_text() or "").strip()
+                    except Exception:
+                        body = ""
                 if not body:
                     body = _pdf_page_text_without_tables(page, table_bboxes).strip()
                 if not body and not gfm_blocks and pypdf_pages is not None and page_no <= len(pypdf_pages):
@@ -665,6 +681,7 @@ def _extract_pdf_text_pdfplumber(file_path: Path, max_chars: int, pdfplumber: An
                         body = ""
                 if not body and not gfm_blocks:
                     continue
+                body = _sanitize_extracted_text(body)
 
                 remaining = max_chars - total
                 if remaining <= 0:
