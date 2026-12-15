@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect } from 'react'
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { Spinner, Toaster, TooltipProvider, toast } from './ui'
 import { queryClient } from './app/queryClient'
@@ -50,6 +50,43 @@ const KnowledgeLabPage = lazy(() => import('./features/knowledgeLab/KnowledgeLab
 const ConsentPage = lazy(() => import('./features/oauth/ConsentPage').then(m => ({ default: m.ConsentPage })))
 const PrivacyPage = lazy(() => import('./features/legal/PrivacyPage').then(m => ({ default: m.PrivacyPage })))
 const LandingPage = lazy(() => import('./features/landing/LandingPage').then(m => ({ default: m.LandingPage })))
+const GroupChatPage = lazy(() => import('./features/recess/GroupChatPage').then(m => ({ default: m.GroupChatPage })))
+const WorldsPage = lazy(() => import('./features/worlds/WorldsPage'))
+const NuwaPage = lazy(() => import('./features/worlds/NuwaPage'))
+
+function GroupChatRoute() {
+  const location = useLocation()
+  const chapterId = Number(new URLSearchParams(location.search).get('chapter') || '0')
+  return <GroupChatPage chapterId={Number.isFinite(chapterId) ? chapterId : 0} />
+}
+
+function WorldsRoute() {
+  const navigate = useNavigate()
+  return <WorldsPage onOpenNuwa={worldId => navigate(`/worlds/${worldId}/nuwa`)} />
+}
+
+function NuwaRoute() {
+  const { worldId } = useParams()
+  const id = Number(worldId)
+  if (!Number.isFinite(id) || id <= 0) return <Navigate to="/worlds" replace />
+  return (
+    <>
+      <Link
+        to="/worlds"
+        style={{
+          display: 'inline-block',
+          margin: '16px 0 0 20px',
+          fontSize: 13,
+          color: 'var(--mx-text-3)',
+          textDecoration: 'none',
+        }}
+      >
+        ← 世界
+      </Link>
+      <NuwaPage worldId={id} />
+    </>
+  )
+}
 
 // Route services' notifications into the new toast system.
 setNotifySink((level, text) => {
@@ -213,6 +250,9 @@ function App() {
                 <Route path="/anki" element={<CardsPage />} />
                 <Route path="/plans" element={<PlansPage />} />
                 <Route path="/knowledge-lab" element={<KnowledgeLabPage />} />
+                <Route path="/recess/group" element={<GroupChatRoute />} />
+                <Route path="/worlds" element={<WorldsRoute />} />
+                <Route path="/worlds/:worldId/nuwa" element={<NuwaRoute />} />
               </Route>
               <Route path="*" element={<Navigate to="/today" replace />} />
             </Routes>

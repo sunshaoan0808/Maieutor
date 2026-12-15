@@ -1,6 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LessonWrapup } from './LessonWrapup'
 
@@ -44,7 +45,9 @@ function renderWrapup() {
   return act(async () => {
     root.render(
       <QueryClientProvider client={qc}>
-        <LessonWrapup chapterId={chapterId} />
+        <MemoryRouter initialEntries={['/lesson/7/10']}>
+          <LessonWrapup chapterId={chapterId} />
+        </MemoryRouter>
       </QueryClientProvider>,
     )
   })
@@ -86,6 +89,12 @@ describe('LessonWrapup', () => {
     expect(host.textContent).toContain('下回从这里接着问')
     expect(host.textContent).toContain('我这一课')
     expect(host.textContent).toContain('他们下课后聊你')
+
+    // 群聊块标题旁有「单独看」链接指向独立群聊页
+    const standalone = [...host.querySelectorAll('a')].find(
+      link => link.textContent?.includes('单独看'),
+    )
+    expect(standalone?.getAttribute('href')).toBe(`/recess/group?chapter=${chapterId}`)
   })
 
   it('后端 404 时出现「生成结课回顾」按钮；点击后调用 generateChapterWrapup(chapterId, false) 并渲染返回内容', async () => {

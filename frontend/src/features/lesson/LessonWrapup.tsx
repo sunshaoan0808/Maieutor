@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Quote, Sparkles } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { Button, Notice } from '../../ui'
 import { tr } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
@@ -105,7 +106,25 @@ export function LessonWrapup({ chapterId }: Props) {
 
       {wrapup.group_lines.length > 0 && (
         <div className={s.block} aria-label={tr('同伴下课后')}>
-          <h3 className={s.blockTitle}>{tr('他们下课后聊你')}</h3>
+          <h3 className={s.blockTitle}>
+            <span>{tr('他们下课后聊你')}</span>
+            <Link
+              to={`/recess/group?chapter=${chapterId}`}
+              style={{
+                marginLeft: 'auto',
+                flex: 'none',
+                color: 'var(--mx-text-3)',
+                fontSize: 'var(--mx-type-caption)',
+                letterSpacing: 0,
+                textTransform: 'none',
+                textDecoration: 'underline',
+                textDecorationColor: 'var(--mx-border-strong)',
+                textUnderlineOffset: '3px',
+              }}
+            >
+              {tr('单独看')}
+            </Link>
+          </h3>
           <ul className={s.chat} aria-readonly="true">
             {wrapup.group_lines.map((line, index) => (
               <li key={`${line.speaker}-${index}`} className={s.line}>

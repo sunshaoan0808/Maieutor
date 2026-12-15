@@ -20,6 +20,8 @@ from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.user import User
 from app.schemas.lesson import (
+    ChapterGroupChatLine,
+    ChapterGroupChatOut,
     LessonCardsResult,
     LessonChapter,
     LessonChapterRef,
@@ -389,6 +391,35 @@ def _wrapup_out(row) -> LessonWrapupOut:
         degraded=bool(row.degraded),
         created_at=row.created_at,
         updated_at=row.updated_at,
+    )
+
+
+@router.get("/chapters/{chapter_id}/groupchat", response_model=ChapterGroupChatOut)
+async def get_chapter_groupchat(
+    chapter_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """按章节读群聊记录：只读 lesson_wrapups，不触发生成；无记录则 ready=false。"""
+    user_id = int(current_user.id)
+    chapter, _material = await _owned_chapter(db, user_id, chapter_id)
+    row = await lesson_wrapup_service.get_wrapup(db, user_id, chapter_id)
+    raw_lines = row.group_lines if row is not None and isinstance(row.group_lines, list) else []
+    lines = [
+        ChapterGroupChatLine(
+            speaker=str(line.get("speaker") or ""),
+            text=str(line.get("text") or ""),
+            kind=str(line.get("kind") or "speech"),
+        )
+        for line in raw_lines
+        if isinstance(line, dict)
+    ]
+    return ChapterGroupChatOut(
+        chapter_id=chapter_id,
+        title=str(chapter.title or ""),
+        ready=bool(lines),
+        lines=lines,
+        generated_at=row.updated_at if row is not None else None,
     )
 
 

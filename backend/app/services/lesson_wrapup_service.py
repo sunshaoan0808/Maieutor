@@ -15,6 +15,7 @@ from app.ai.factory import AIProviderFactory
 from app.i18n import language_instruction, user_locale
 from app.models.chapter_quiz import ChapterQuizAttempt
 from app.models.coach_persona import CoachPersona
+from app.models.world import World, WorldCompanion
 from app.models.highlight import MaterialHighlight
 from app.models.lesson_wrapup import LessonWrapup
 from app.models.material import Chapter, Material
@@ -60,21 +61,39 @@ async def get_wrapup(db: AsyncSession, user_id: int, chapter_id: int) -> LessonW
 
 
 async def _roster(db: AsyncSession, user_id: int) -> list[str]:
-    """The two companions who will talk behind the student's back: real persona names."""
-    people = list(
-        (
+    """当前激活世界的三位同伴优先，不足再补真实 persona 名 / 兜底名单。"""
+    names: list[str] = []
+
+    def add(value: object) -> None:
+        cleaned = str(value or "").strip()
+        if cleaned and cleaned not in names:
+            names.append(cleaned)
+
+    active_world_id = await db.scalar(
+        select(World.id)
+        .where(World.user_id == user_id, World.is_active.is_(True))
+        .order_by(World.id.desc())
+        .limit(1)
+    )
+    if active_world_id is not None:
+        rows = await db.scalars(
+            select(WorldCompanion.name)
+            .where(WorldCompanion.world_id == active_world_id)
+            .order_by(WorldCompanion.slot.asc())
+        )
+        for name in rows.all():
+            add(name)
+    if len(names) < 3:
+        people = (
             await db.scalars(
                 select(CoachPersona.name).where(accessible_personas(user_id)).limit(3)
             )
         ).all()
-    )
-    names: list[str] = []
-    for name in people:
-        cleaned = str(name or "").strip()
-        if cleaned and cleaned not in names:
-            names.append(cleaned)
+        for name in people:
+            add(name)
     if len(names) < 2:
-        names = [*names, *(name for name in FALLBACK_ROSTER if name not in names)]
+        for name in FALLBACK_ROSTER:
+            add(name)
     return names[:3]
 
 

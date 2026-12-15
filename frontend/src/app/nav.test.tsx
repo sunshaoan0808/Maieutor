@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { ALL_NAV, EXTRA_DESTINATIONS, MORE_NAV, PAGE_DESTINATIONS, findActiveEntry, findActiveTab } from './nav'
 
 it('exposes the four daily tabs followed by the more group', () => {
-  expect(ALL_NAV.map(entry => entry.label)).toEqual(['今天', '课程', '资料', '复习', '教练对话', '番茄钟', '学习路线', '计划', '洞察'])
+  expect(ALL_NAV.map(entry => entry.label)).toEqual(['今天', '课程', '资料', '复习', '教练对话', '世界', '番茄钟', '学习路线', '计划', '洞察'])
   expect(findActiveEntry('/courses')?.key).toBe('courses')
   expect(findActiveEntry('/pomodoro')?.key).toBe('focus')
   expect(findActiveEntry('/roadmap')?.key).toBe('roadmap')

@@ -115,3 +115,19 @@ class LessonWrapupOut(BaseModel):
     degraded: bool = False
     created_at: UtcDateTime
     updated_at: UtcDateTime
+
+
+class ChapterGroupChatLine(BaseModel):
+    speaker: str
+    text: str
+    kind: str = Field("speech", max_length=24)
+
+
+class ChapterGroupChatOut(BaseModel):
+    """按章节读群聊记录：只读 lesson_wrapups，不触发生成。"""
+
+    chapter_id: int
+    title: str
+    ready: bool
+    lines: list[ChapterGroupChatLine] = []
+    generated_at: Optional[UtcDateTime] = None

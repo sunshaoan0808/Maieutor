@@ -14,6 +14,8 @@ import {
   Library,
   Lightbulb,
   MessageSquareText,
+  MessagesSquare,
+  Sparkles,
   Route,
   NotebookPen,
   Sunrise,
@@ -84,6 +86,13 @@ export const PRIMARY_NAV: NavEntry[] = [
 /** Secondary entries live under the sidebar's "更多" group, not in the main tabs. */
 export const MORE_NAV: NavEntry[] = [
   { key: 'coach', path: '/coach', get label() { return tr('教练对话') }, icon: <MessageSquareText />, match: ['/conversations'] },
+  {
+    key: 'worlds', path: '/worlds', get label() { return tr('世界') }, icon: <Sparkles />,
+    tabs: [
+      { path: '/worlds', get label() { return tr('世界与同伴') }, icon: <Sparkles />, keywords: 'world 世界 同伴 女娲 nuwa 设定' },
+      { path: '/recess/group', get label() { return tr('下课后群聊') }, icon: <MessagesSquare />, match: ['/recess'], keywords: 'group chat 群聊 同伴 下课' },
+    ],
+  },
   { key: 'focus', path: '/pomodoro', get label() { return tr('番茄钟') }, icon: <Timer /> },
   { key: 'roadmap', path: '/roadmap', get label() { return tr('学习路线') }, icon: <Route />, match: ['/progress'] },
   {
