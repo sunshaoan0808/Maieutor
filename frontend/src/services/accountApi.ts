@@ -27,6 +27,9 @@ export const accountApi = {
   startStudyVaultExport: () => apiFetch<AccountExportJob>('/api/account/export', {
     method: 'POST', body: JSON.stringify({ kind: 'study_vault' }),
   }),
+  startKnowledgeWikiExport: () => apiFetch<AccountExportJob>('/api/account/export', {
+    method: 'POST', body: JSON.stringify({ kind: 'knowledge_wiki' }),
+  }),
   async downloadExport(jobId: number, filenamePrefix = 'maieutor-export'): Promise<void> {
     const response = await fetch('/api/account/export/' + encodeURIComponent(jobId) + '/download', {
       credentials: 'include', cache: 'no-store',

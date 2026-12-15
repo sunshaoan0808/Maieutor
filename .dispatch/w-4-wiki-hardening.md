@@ -1,5 +1,7 @@
 # w-4 后端加固：知识 Wiki 服务契约审计 + 对抗测试
 
+**工具硬约束：只有 `shell` / `edit` / `write` / `tree` 等工具；禁止调用 `bash`、`read`（会报错）。读文件用 `shell` 执行 `sed -n`/`cat`，改文件用 `write`/`edit`。**
+
 仓库：`/root/Maieutor`。先读 `.dispatch/w-1-wiki-export.md`、`docs/plans/2026-12-15-knowledge-wiki-export.md`、`backend/app/services/knowledge_wiki_service.py`、`backend/tests/test_knowledge_wiki.py` 和 `backend/app/models/{material,note,highlight,question}.py`。
 
 ## 只改这些文件

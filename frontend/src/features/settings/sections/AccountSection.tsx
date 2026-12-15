@@ -33,6 +33,8 @@ export function AccountSection() {
   const [exportBusy, setExportBusy] = useState(false)
   const [studyVaultBusy, setStudyVaultBusy] = useState(false)
   const [studyVaultJobId, setStudyVaultJobId] = useState<number | null>(null)
+  const [knowledgeWikiBusy, setKnowledgeWikiBusy] = useState(false)
+  const [knowledgeWikiJobId, setKnowledgeWikiJobId] = useState<number | null>(null)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deletePassword, setDeletePassword] = useState('')
   const [deleteConfirmation, setDeleteConfirmation] = useState('')
@@ -56,6 +58,13 @@ export function AccountSection() {
   const studyVaultActive = studyVaultBusy
     || studyVaultExport?.status === 'pending'
     || studyVaultExport?.status === 'running'
+  const knowledgeWikiExport = useMemo(
+    () => exports.data?.find(item => item.id === knowledgeWikiJobId),
+    [exports.data, knowledgeWikiJobId],
+  )
+  const knowledgeWikiActive = knowledgeWikiBusy
+    || knowledgeWikiExport?.status === 'pending'
+    || knowledgeWikiExport?.status === 'running'
 
   const closeDelete = () => {
     setDeleteOpen(false)
@@ -118,6 +127,23 @@ export function AccountSection() {
 
   const downloadStudyVault = async (id: number) => {
     try { await accountApi.downloadExport(id, 'maieutor-study-vault') }
+    catch (error) { toast.error(getApiErrorMessage(error, '下载失败')) }
+  }
+
+  const beginKnowledgeWikiExport = async () => {
+    setKnowledgeWikiBusy(true)
+    try {
+      const job = await accountApi.startKnowledgeWikiExport()
+      setKnowledgeWikiJobId(job.id)
+      toast.success(tr('正在打包知识 Wiki…完成后会通知你。'))
+      await queryClient.invalidateQueries({ queryKey: ['account', 'exports', user?.id] })
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, '无法开始知识 Wiki 导出'))
+    } finally { setKnowledgeWikiBusy(false) }
+  }
+
+  const downloadKnowledgeWiki = async (id: number) => {
+    try { await accountApi.downloadExport(id, 'maieutor-knowledge-wiki') }
     catch (error) { toast.error(getApiErrorMessage(error, '下载失败')) }
   }
 
@@ -273,6 +299,28 @@ export function AccountSection() {
           {studyVaultExport?.status === 'failed' && (
             <Row label={tr('学习数据包状态')}>
               <span>{tr('上次学习数据包导出失败')}</span>
+            </Row>
+          )}
+          <Row label={tr('导出知识 Wiki')}
+            hint={tr('导出 Obsidian / Markdown Wiki 可直接导入的 ZIP：资料、章节、笔记、错题总索引与双链。')}>
+            {knowledgeWikiExport?.status === 'ready' && knowledgeWikiExport.expires_at ? (
+              <Button size="sm" variant="primary" onClick={() => void downloadKnowledgeWiki(knowledgeWikiExport.id)}>
+                {trf('下载知识 Wiki（{0}）', [knowledgeWikiExport.size_bytes
+                  ? (knowledgeWikiExport.size_bytes / 1024 / 1024).toFixed(1) + ' MB' : 'ZIP'])}
+              </Button>
+            ) : (
+              <Button size="sm" loading={knowledgeWikiActive}
+                disabled={knowledgeWikiExport?.status === 'pending' || knowledgeWikiExport?.status === 'running'}
+                onClick={() => void beginKnowledgeWikiExport()}>
+                {tr(knowledgeWikiActive
+                  ? '正在打包知识 Wiki…'
+                  : knowledgeWikiExport?.status === 'failed' ? '重试' : '导出知识 Wiki')}
+              </Button>
+            )}
+          </Row>
+          {knowledgeWikiExport?.status === 'failed' && (
+            <Row label={tr('知识 Wiki 状态')}>
+              <span>{tr('上次知识 Wiki 导出失败')}</span>
             </Row>
           )}
           {latestExport?.status === 'failed' && (

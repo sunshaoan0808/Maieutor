@@ -1,5 +1,7 @@
 # w-3 后端：知识 Wiki 增量回写 Obsidian Vault
 
+**工具硬约束：只有 `shell` / `edit` / `write` / `tree` 等工具；禁止调用 `bash`、`read`（会报错）。读文件用 `shell` 执行 `sed -n`/`cat`，改文件用 `write`/`edit`。**
+
 仓库：`/root/Maieutor`。先读 `backend/app/services/knowledge_wiki_service.py`、`backend/app/services/obsidian_sync_service.py`（`validate_vault_path`）、`backend/app/routers/obsidian_import.py`（capabilities/is_local_request 用法）、`backend/tests/test_obsidian_vault_sync.py`。
 
 ## 只改这些文件
