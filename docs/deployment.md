@@ -56,6 +56,20 @@ docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build
 
 更新代码后重复同一命令即可。数据保存在 Docker 命名卷中；更新前应对 PostgreSQL 卷做可恢复备份。
 
+### 仅更新宣传页等前端内容
+
+先核对线上容器的真实版本和源码，从同一基线提交需要的前端改动，在干净发布副本构建、验收。保留旧前端镜像、静态资源和容器信息。切换只使用 `up -d --no-deps --no-build frontend`，不重启后端、不执行迁移、不变更数据库。
+
+前后端版本不同时，显式提供保留的后端提交：
+
+```bash
+python3 scripts/verify_deployment.py \
+  --expected-revision <前端完整提交SHA> \
+  --expected-backend-revision <保留的后端完整提交SHA>
+```
+
+后端仍按当前发布副本逐文件核对，因此这个选项不能掩盖混入的后端代码。前端私有清单、构建资源和 Nginx 配置照常验证。保留旧版带哈希的静态资源可避免已打开页面在切换时加载旧分块失败；新增的保留资源也必须写入镜像私有清单。回退只切回旧前端镜像，后端与数据保持原状。
+
 ## PostgreSQL 备份
 
 每次发布前和定期运维时，使用仓库提供的只创建、不清理历史文件的脚本。备份目录必须是服务器上的绝对路径，且不应位于仓库中：
