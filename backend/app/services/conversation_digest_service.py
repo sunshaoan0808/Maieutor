@@ -62,6 +62,8 @@ class MemoryCandidate(BaseModel):
     kind: Literal['stated', 'inferred', 'plan'] = 'inferred'
     importance: Literal['low', 'high'] = 'low'
     sensitive: bool = False
+    scope: Literal['global', 'material', 'chapter_ephemeral'] = 'global'
+    generalized_from: str = Field(default='', max_length=200)
     evidence_message_ids: list[StrictInt] = Field(default_factory=list)
     evidence_text: str = Field(default='', max_length=1000)
 
@@ -138,6 +140,61 @@ def _grounded_statement(value: str, evidence: str, text: str) -> bool:
             continue
         if not evidence or any(quote.start() < end and quote.end() > start
                                for quote in re.finditer(re.escape(evidence), text)):
+            return True
+    return False
+
+
+def _extract_core_tokens(text: str) -> set[str]:
+    cleaned = _CHAPTER.sub('', text or '')
+    cleaned = re.sub(r'本章|这一章|这章|本节|这一节|这节课', '', cleaned)
+    cleaned = re.sub(r'希望|帮我|给我|请|可以|能够|想要|获得|查看|一下|以及|和|与|的|用|来|做|进行', ' ', cleaned)
+    tokens: set[str] = set()
+    for part in re.findall(r'[a-z0-9_]{2,}|[\u4e00-\u9fff]{2,}', cleaned.casefold()):
+        if re.fullmatch(r'[\u4e00-\u9fff]+', part):
+            if len(part) <= 3:
+                tokens.add(part)
+            else:
+                tokens.update(part[i:i + 2] for i in range(len(part) - 1))
+        else:
+            tokens.add(part)
+    return tokens
+
+
+def _grounded_generalized_preference(candidate: MemoryCandidate, rows: list) -> bool:
+    """Allow evidence-backed decontextualization of chapter-bound preferences/styles.
+
+    ``evidence_text`` must appear verbatim in an unambiguous user message, while
+    ``value`` may strip an incidental chapter/section binding (e.g. "第二章") so
+    a reusable presentation/learning preference applies to future chapters.
+    """
+    if candidate.kind != 'stated' or candidate.category not in ('preference', 'style'):
+        return False
+    evidence = candidate.evidence_text.strip()
+    value = candidate.value.strip()
+    if len(evidence) < 6 or len(value) < 6:
+        return False
+    stripped_chapter = bool(_CHAPTER.search(evidence) and not _CHAPTER.search(value))
+    if not stripped_chapter and not candidate.generalized_from.strip():
+        return False
+    from app.services.memory_compaction_service import _hard_numbers, _polarity_tokens
+    if _polarity_tokens(evidence) != _polarity_tokens(value):
+        return False
+    ev_nums = set(_hard_numbers(evidence, ignore_chapter_ordinals=True))
+    val_nums = set(_hard_numbers(value, ignore_chapter_ordinals=True))
+    if not val_nums.issubset(ev_nums):
+        return False
+    ev_tokens = _extract_core_tokens(evidence)
+    if not ev_tokens:
+        return False
+    val_lower = value.casefold()
+    matched = sum(1 for tok in ev_tokens if tok in val_lower)
+    if matched / len(ev_tokens) < 0.35:
+        return False
+    for row in rows:
+        text = row.content or ''
+        if _UNCERTAIN.search(text) or _NO_MEMORY.search(text) or _MEMORY_CORRECTION.search(text):
+            continue
+        if evidence in text:
             return True
     return False
 
@@ -291,6 +348,10 @@ def _salvage_memory_candidates(raw: Any) -> list[MemoryCandidate]:
             sensitive = bool(raw_sensitive)
         raw_evidence_text = item.get("evidence_text", "")
         evidence_text = raw_evidence_text.strip()[:1000] if isinstance(raw_evidence_text, str) else ""
+        raw_scope = str(item.get("scope") or "global").strip().lower()
+        scope = raw_scope if raw_scope in ("global", "material", "chapter_ephemeral") else "global"
+        raw_gen = item.get("generalized_from", "")
+        generalized_from = raw_gen.strip()[:200] if isinstance(raw_gen, str) else ""
         try:
             salvaged.append(MemoryCandidate.model_validate({
                 "key": cleaned_key,
@@ -299,6 +360,8 @@ def _salvage_memory_candidates(raw: Any) -> list[MemoryCandidate]:
                 "kind": kind,
                 "importance": importance,
                 "sensitive": sensitive,
+                "scope": scope,
+                "generalized_from": generalized_from,
                 "evidence_message_ids": _coerce_message_ids(item.get("evidence_message_ids")),
                 "evidence_text": evidence_text,
             }))
@@ -626,7 +689,8 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         and any(_grounded_statement(value, evidence, row.content or '') for row in valid_rows)
     )
     progress = _stated_learning_progress(candidate, valid_rows)
-    explicitly_stated = explicitly_stated or progress
+    generalized_pref = _grounded_generalized_preference(candidate, valid_rows)
+    explicitly_stated = explicitly_stated or progress or generalized_pref
     if candidate.category == 'weakness' and not re.search(r'经常|总是|老是|一直|长期|反复|常常|often|always|regularly', value, re.I):
         explicitly_stated = False
     # An existing goal can corroborate a direction, never invent one. Keep the
@@ -694,6 +758,23 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
     # High importance does not veto an explicit, nonsensitive user-stated fact.
     expiry = (now + timedelta(days=21)) if candidate.category == 'goal' and \
         any(token in value for token in ('这周', '本周', '今天', '当前正在')) else None
+    memory_type = 'semantic'
+    if candidate.scope == 'chapter_ephemeral':
+        memory_type = 'episodic'
+        if expiry is None:
+            expiry = now + timedelta(days=14)
+    evidence_entry: dict[str, Any] = {
+        'kind': 'chat_turn',
+        'conversation_id': conversation_id,
+        'evidence_message_ids': ids,
+    }
+    if candidate.scope != 'global':
+        evidence_entry['scope'] = candidate.scope
+    if candidate.generalized_from.strip():
+        evidence_entry['generalized_from'] = candidate.generalized_from.strip()[:120]
+    if generalized_pref and evidence:
+        evidence_entry['quote'] = evidence[:300]
+    evidence_json = json.dumps([evidence_entry], ensure_ascii=False)
     if silently_archived:
         row = UserMemory(
             user_id=user_id, memory_key=key, memory_value=value,
@@ -702,12 +783,11 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
             review_status='ignored',
             confirmed_by=None,
             memory_kind=candidate.kind, importance=candidate.importance,
+            memory_type=memory_type,
             source_conversation_id=conversation_id,
             source_type='conversation_digest',
             source_id=f'digest:{conversation_id}:{key}'[:100],
-            evidence=json.dumps([{
-                'kind': 'chat_turn', 'conversation_id': conversation_id,
-                'evidence_message_ids': ids}], ensure_ascii=False),
+            evidence=evidence_json,
             expires_at=expiry,
             is_locked=0, last_seen_at=now,
         )
@@ -727,12 +807,11 @@ async def _apply_memory_candidate(db: AsyncSession, *, user_id: int, conversatio
         review_status='confirmed' if auto else 'staged',
         confirmed_by='auto' if auto else None,
         memory_kind=candidate.kind, importance=candidate.importance,
+        memory_type=memory_type,
         source_conversation_id=conversation_id,
         source_type='auto_policy' if auto else 'conversation_digest',
         source_id=f'digest:{conversation_id}:{key}'[:100],
-        evidence=json.dumps([{
-            'kind': 'chat_turn', 'conversation_id': conversation_id,
-            'evidence_message_ids': ids}], ensure_ascii=False),
+        evidence=evidence_json,
         expires_at=expiry,
         is_locked=0, last_seen_at=now,
     )
@@ -882,8 +961,16 @@ async def run_conversation_digest(db: AsyncSession, user_id: int,
                     + 'memory_candidates 每项字段：'
                     'key,value,category(preference|goal|weakness|style),'
                     'kind(stated|inferred|plan),importance(low|high),sensitive(boolean),'
+                    'scope(global|material|chapter_ephemeral),generalized_from(可选,被剥离的偶然章节/场景),'
                     'evidence_message_ids(仅user消息ID),evidence_text(必须逐字摘录自user消息)。'
-                    'stated 的 value 必须逐字来自同一条用户原话，保留否定、范围和条件，不以引文替代事实。'
+                    '一般 stated 的 value 必须逐字来自同一条用户原话，保留否定、范围和条件，不以引文替代事实。'
+                    '【偏好去情境与规律思考】提取 preference/style 时务必多想一步：用户提到的具体章节或题目（如“第二章思维导图、知识框架与已学/未学状态”）'
+                    '是硬性范围限定，还是因为此刻正好学到这一章而体现出的可迁移通用展示/学习偏好？'
+                    '若是可复用到后续各章的通用偏好，请剥离具体章号，把 value 写成跨章节通用的稳定偏好表述'
+                    '（使用稳定可复用的 snake_case key，如 preferred_chapter_visual_format），设 kind="stated"、scope="global"，'
+                    '把含章号的用户原话逐字填入 evidence_text，并把被剥离的章号填入 generalized_from；'
+                    '若用户明确限定了学科或条件（如“只有算法题才先给提示”），则原样保留边界；'
+                    '若纯属单次章节动作且无复用偏好，请勿写成 preference，可归为进展或标记 scope="chapter_ephemeral"。'
                     '【终态覆写与防误判】务必通读整段新增消息终态：若前文 AI 误判用户答错、后文用户澄清且 AI 认可，'
                     '严禁将该点写入 misconceptions、confusions 或 memory_candidates。'
                     '【禁止单次失误写长期弱项】严禁把单次做题偶然失误或首次概念混淆写成 category="weakness" 的长期记忆'

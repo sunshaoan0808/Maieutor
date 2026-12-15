@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { ArrowRight, CheckCheck, ChevronDown, ChevronRight, Layers, Lock, Sparkles, Undo2 } from 'lucide-react'
+import { ArrowRight, CheckCheck, ChevronDown, ChevronRight, Layers, Lock, Minimize2, Sparkles, Undo2 } from 'lucide-react'
 import { Badge, Button, toast } from '../../ui'
 import { tr, trf } from '../../i18n'
 import { formatStamp } from '../../lib/dates'
 import {
   applyMemoryCompaction,
   dismissMemoryCompaction,
+  narrowMemoryCompaction,
   undoMemoryCompaction,
   type MemoryCompactionHistoryItem,
   type MemoryCompactionOverview,
@@ -18,11 +19,23 @@ import s from './memory.module.css'
 const TYPE_META: Record<string, { label: string; tone: 'ink' | 'evidence' | 'warning' | 'neutral' }> = {
   dedupe: { label: '同类压缩', tone: 'ink' },
   enrich: { label: '细节补充', tone: 'evidence' },
+  abstract: { label: '规律提炼', tone: 'evidence' },
   evolve: { label: '状态演进', tone: 'warning' },
+}
+
+const SCOPE_LABELS: Record<string, string> = {
+  global: '适用全部章节',
+  material: '适用当前资料各章',
+  chapter: '仅限原章节范围',
 }
 
 function compactionTypeMeta(type: string) {
   return TYPE_META[type] ?? { label: '精简合并', tone: 'neutral' as const }
+}
+
+function scopeLabel(scope: string | null | undefined): string | null {
+  if (!scope) return null
+  return SCOPE_LABELS[scope] ?? null
 }
 
 export interface MemoryCompactionPanelProps {
@@ -47,7 +60,8 @@ export function MemoryCompactionPanel({
   const [busyId, setBusyId] = useState<string | null>(null)
   const [batchBusy, setBatchBusy] = useState(false)
   const [undoBusyId, setUndoBusyId] = useState<string | null>(null)
-  const [historyOpen, setHistoryOpen] = useState(false)
+  const [narrowBusyId, setNarrowBusyId] = useState<string | null>(null)
+  const [historyToggled, setHistoryToggled] = useState<boolean | null>(null)
 
   const proposals: MemoryCompactionProposal[] = (overview?.proposals ?? []).filter(
     p => p.status === 'pending',
@@ -55,8 +69,10 @@ export function MemoryCompactionPanel({
   const activeHistory: MemoryCompactionHistoryItem[] = (overview?.history ?? []).filter(
     h => !h.reverted,
   )
+  const autoAppliedHistoryCount = activeHistory.filter(h => h.auto_applied).length
   const hasDetails = proposals.length > 0 || activeHistory.length > 0 || Boolean(scanSummary)
   const showBody = expanded && hasDetails
+  const historyOpen = historyToggled ?? (proposals.length === 0 && Boolean(scanSummary?.auto_merged_groups))
 
   const applyOne = async (proposal: MemoryCompactionProposal) => {
     setBusyId(proposal.id)
@@ -119,6 +135,21 @@ export function MemoryCompactionPanel({
     }
   }
 
+  const narrowOne = async (item: MemoryCompactionHistoryItem) => {
+    setNarrowBusyId(item.merge_group_id)
+    try {
+      const res = await narrowMemoryCompaction(item.merge_group_id)
+      if (!res?.ok) {
+        toast.error(tr('收窄范围失败，请稍后重试'))
+        return
+      }
+      toast.success(tr('已收窄为原章节范围，后续不再自动泛化'))
+      onMutated()
+    } finally {
+      setNarrowBusyId(null)
+    }
+  }
+
   // Graceful degradation: when the compaction endpoint returns null (e.g. 404 before backend rollout)
   // and no scan summary exists, hide passively without noise.
   if (overview === null && !scanSummary) return null
@@ -133,12 +164,15 @@ export function MemoryCompactionPanel({
             {proposals.length > 0 && (
               <Badge tone="evidence">{trf('{0} 条待确认', [proposals.length])}</Badge>
             )}
-            {proposals.length === 0 && activeHistory.length > 0 && (
+            {proposals.length === 0 && autoAppliedHistoryCount > 0 && (
+              <Badge tone="neutral">{trf('已自动整理 {0} 组 · 可撤销', [autoAppliedHistoryCount])}</Badge>
+            )}
+            {proposals.length === 0 && autoAppliedHistoryCount === 0 && activeHistory.length > 0 && (
               <Badge tone="neutral">{trf('{0} 条可撤销记录', [activeHistory.length])}</Badge>
             )}
           </div>
           <div className={s.compactionSub}>
-            <span>手动锁定的记忆会自动跳过</span>
+            <span>高把握重复与可迁移偏好会自动整理 · 手动锁定的记忆会自动跳过</span>
             {overview?.last_scanned_at && (
               <span>· {trf('上次扫描 {0}', [formatStamp(overview.last_scanned_at)])}</span>
             )}
@@ -184,12 +218,20 @@ export function MemoryCompactionPanel({
           {scanSummary && (
             <div className={s.scanBanner} role="status">
               {scanSummary.auto_merged_groups > 0 || scanSummary.pending_proposals > 0
-                ? trf('已扫描 {0} 条记忆：后台自动精简 {1} 组，生成 {2} 条待确认提案，共减少 {3} 条冗余。', [
-                  scanSummary.scanned_memories,
-                  scanSummary.auto_merged_groups,
-                  scanSummary.pending_proposals,
-                  scanSummary.reduced_entries,
-                ])
+                ? (scanSummary.auto_abstracted_groups ?? 0) > 0
+                  ? trf('已扫描 {0} 条记忆：后台自动整理 {1} 组（含 {2} 条规律提炼），生成 {3} 条待确认提案，共减少 {4} 条冗余。', [
+                    scanSummary.scanned_memories,
+                    scanSummary.auto_merged_groups,
+                    scanSummary.auto_abstracted_groups ?? 0,
+                    scanSummary.pending_proposals,
+                    scanSummary.reduced_entries,
+                  ])
+                  : trf('已扫描 {0} 条记忆：后台自动精简 {1} 组，生成 {2} 条待确认提案，共减少 {3} 条冗余。', [
+                    scanSummary.scanned_memories,
+                    scanSummary.auto_merged_groups,
+                    scanSummary.pending_proposals,
+                    scanSummary.reduced_entries,
+                  ])
                 : trf('已扫描 {0} 条记忆，当前内容已足够精简，暂未发现重复或需合并项。', [
                   scanSummary.scanned_memories,
                 ])}
@@ -201,11 +243,13 @@ export function MemoryCompactionPanel({
               {proposals.map(proposal => {
                 const typeMeta = compactionTypeMeta(proposal.compaction_type)
                 const isBusy = batchBusy || busyId === proposal.id
+                const pScope = proposal.compaction_type === 'abstract' ? scopeLabel(proposal.generalized_scope) : null
                 return (
                   <article key={proposal.id} className={s.proposalCard} aria-label={proposal.title}>
                     <div className={s.proposalHead}>
                       <Badge tone={typeMeta.tone}>{tr(typeMeta.label)}</Badge>
                       <h3 className={s.proposalTitle}>{proposal.title}</h3>
+                      {pScope && <Badge tone="neutral">{tr(pScope)}</Badge>}
                       {typeof proposal.merged_evidence_count === 'number' && proposal.merged_evidence_count > 0 && (
                         <span className={s.proposalMeta}>
                           {trf('整合 {0} 条线索', [proposal.merged_evidence_count])}
@@ -237,7 +281,9 @@ export function MemoryCompactionPanel({
                       </span>
 
                       <div className={s.diffPane} data-side="merged">
-                        <span className={s.diffLabel}>合并后核心表述</span>
+                        <span className={s.diffLabel}>
+                          {proposal.compaction_type === 'abstract' ? tr('提炼后通用偏好') : tr('合并后核心表述')}
+                        </span>
                         <p className={s.proposedValue}>{proposal.proposed_value}</p>
                         <span className={s.sideMeta}>
                           {categoryLabel(proposal.proposed_category)}
@@ -283,7 +329,7 @@ export function MemoryCompactionPanel({
                 type="button"
                 className={s.historyToggle}
                 aria-expanded={historyOpen}
-                onClick={() => setHistoryOpen(v => !v)}
+                onClick={() => setHistoryToggled(!historyOpen)}
               >
                 {historyOpen ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />}
                 <span>最近合并记录（可一键撤销）</span>
@@ -294,6 +340,12 @@ export function MemoryCompactionPanel({
                 <div className={s.historyList}>
                   {activeHistory.map(item => {
                     const typeMeta = compactionTypeMeta(item.compaction_type)
+                    const hScope = item.compaction_type === 'abstract' ? scopeLabel(item.generalized_scope) : null
+                    const sourceRows = (item.original_memories && item.original_memories.length > 0)
+                      ? item.original_memories
+                      : item.merged_memories
+                    const anyRowBusy = (undoBusyId !== null && undoBusyId !== item.merge_group_id)
+                      || (narrowBusyId !== null && narrowBusyId !== item.merge_group_id)
                     return (
                       <article key={item.merge_group_id} className={s.historyCard}>
                         <div className={s.historyContent}>
@@ -302,27 +354,45 @@ export function MemoryCompactionPanel({
                               {item.auto_applied ? tr('后台自动合并') : tr('手动确认')}
                             </Badge>
                             <Badge tone={typeMeta.tone}>{tr(typeMeta.label)}</Badge>
+                            {hScope && <Badge tone="neutral">{tr(hScope)}</Badge>}
                             <span>{formatStamp(item.applied_at)}</span>
                           </div>
                           <p className={s.historyValue}>{item.resulting_value}</p>
-                          {item.merged_memories.length > 0 && (
+                          {item.reason && (
+                            <p className={s.historyReason}>{item.reason}</p>
+                          )}
+                          {sourceRows.length > 0 && (
                             <ul className={s.historySources}>
-                              {item.merged_memories.map(src => (
+                              {sourceRows.map(src => (
                                 <li key={src.id}>{src.memory_value}</li>
                               ))}
                             </ul>
                           )}
                         </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          icon={<Undo2 />}
-                          loading={undoBusyId === item.merge_group_id}
-                          disabled={undoBusyId !== null && undoBusyId !== item.merge_group_id}
-                          onClick={() => void undoOne(item)}
-                        >
-                          一键还原
-                        </Button>
+                        <div className={s.historyActions}>
+                          {item.can_narrow && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={<Minimize2 />}
+                              loading={narrowBusyId === item.merge_group_id}
+                              disabled={anyRowBusy || undoBusyId === item.merge_group_id}
+                              onClick={() => void narrowOne(item)}
+                            >
+                              仅限原范围
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon={<Undo2 />}
+                            loading={undoBusyId === item.merge_group_id}
+                            disabled={anyRowBusy || narrowBusyId === item.merge_group_id}
+                            onClick={() => void undoOne(item)}
+                          >
+                            一键还原
+                          </Button>
+                        </div>
                       </article>
                     )
                   })}

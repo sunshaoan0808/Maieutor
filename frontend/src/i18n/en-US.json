@@ -7207,5 +7207,17 @@
   "已有手动编辑或导入的草案，请先到路线画布核对并处理这份草案。": "Review the existing edited or imported draft on the roadmap canvas first.",
   "草案和正式路线版本不一致，请先到路线画布核对。": "The draft and active roadmap versions differ. Check the roadmap canvas first.",
   "路线内容没有变化，请说明具体要修改的地方。": "The roadmap hasn’t changed. Specify what you’d like to edit.",
-  "AI 暂不可用，请稍后重试或手动编辑": "AI is temporarily unavailable. Try again later or edit manually."
+  "AI 暂不可用，请稍后重试或手动编辑": "AI is temporarily unavailable. Try again later or edit manually.",
+  "规律提炼": "Pattern abstraction",
+  "适用全部章节": "Applies across chapters",
+  "适用当前资料各章": "Applies across this material",
+  "仅限原章节范围": "Original chapter only",
+  "已自动整理 {0} 组 · 可撤销": "{0} auto-organized · Undoable",
+  "高把握重复与可迁移偏好会自动整理 · 手动锁定的记忆会自动跳过": "High-confidence merges and reusable preferences apply automatically · Manually locked memories are always skipped",
+  "已扫描 {0} 条记忆：后台自动整理 {1} 组（含 {2} 条规律提炼），生成 {3} 条待确认提案，共减少 {4} 条冗余。": "Scanned {0} memories: auto-organized {1} groups ({2} generalized patterns), created {3} pending proposals, reduced {4} redundant entries.",
+  "提炼后通用偏好": "Generalized durable preference",
+  "仅限原范围": "Keep original scope",
+  "收窄范围失败，请稍后重试": "Could not narrow scope. Please try again later.",
+  "已收窄为原章节范围，后续不再自动泛化": "Narrowed to the original chapter scope and pinned against re-generalization.",
+  "半自动模式会静默合并高把握重复、细节补充与可迁移的章节偏好（可随时一键还原或收窄范围），冲突或弱点演进会先交给你拍板；手动锁定的记忆永远不动。": "Semi-auto quietly merges high-confidence duplicates, detail enrichments, and reusable chapter preferences (with one-click undo or scope narrowing), while conflicts and weakness evolutions ask you first. Manually locked memories are never touched."
 }

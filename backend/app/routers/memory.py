@@ -108,6 +108,17 @@ async def undo_compaction_group(
     return {"ok": True, "merge_group_id": merge_group_id, "restored_ids": ids}
 
 
+@router.post("/compaction/{merge_group_id}/narrow")
+async def narrow_compaction_group(
+    merge_group_id: str,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.memory_compaction_service import narrow_compaction_scope
+    result = await narrow_compaction_scope(db, int(current_user.id), merge_group_id)
+    await db.commit()
+    return result
+
+
 def _safe_json_loads(text: str | None, fallback):
     if not text:
         return fallback

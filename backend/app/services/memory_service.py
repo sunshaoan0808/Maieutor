@@ -158,7 +158,9 @@ async def _extract_facts_with_llm(
         "要求：\n"
         "1) memory_key 用 snake_case，语义稳定且可覆盖更新，如 preferred_explanation_style。\n"
         "2) 仅提取明确事实，不要猜测。\n"
-        "3) 最多输出 5 条。\n\n"
+        "3) 提取 preference/style 时，若用户仅因当下学到某章而提出可复用的展示或学习方式（如用思维导图梳理第二章知识点），"
+        "请剥离偶然章号，提炼为跨章节通用的偏好表述；若用户明确限定了学科/条件边界，则保留该边界。\n"
+        "4) 最多输出 5 条。\n\n"
         f"{safe_user_message}\n"
         f"{safe_assistant_reply}\n"
     )

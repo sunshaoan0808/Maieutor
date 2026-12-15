@@ -846,3 +846,79 @@ async def test_digest_post_failure_diagnostic_probe_triage(fixture, monkeypatch)
         ))
         assert pref.availability_status == 'unavailable'
         assert pref.availability_reason == 'model_not_found'
+
+
+@pytest.mark.asyncio
+async def test_digest_generalized_preference_auto_remembers_and_blocks_hallucination(fixture):
+    from app.services.conversation_digest_service import MemoryCandidate, _apply_memory_candidate
+
+    factory, uid, cid, ids = fixture
+    async with factory() as db:
+        user = await db.get(ChatMessage, ids[0])
+        user.content = '希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态'
+        candidate = MemoryCandidate(
+            key='preferred_chapter_visual_format',
+            value='学习或梳理章节时，偏好使用 Mermaid 思维导图展示知识点及已学/未学状态',
+            category='preference',
+            kind='stated',
+            scope='global',
+            generalized_from='第二章',
+            evidence_message_ids=[user.id],
+            evidence_text='希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态',
+        )
+        action = await _apply_memory_candidate(
+            db, user_id=uid, conversation_id=cid,
+            user_rows={user.id: user}, assistant_id=ids[0] + 1, candidate=candidate,
+        )
+        assert action == 'auto_remembered'
+        saved = await db.scalar(select(UserMemory).where(
+            UserMemory.user_id == uid, UserMemory.memory_key == 'preferred_chapter_visual_format',
+        ))
+        assert saved is not None and saved.status == 'active' and saved.review_status == 'confirmed'
+        assert '第二章' not in saved.memory_value and 'Mermaid 思维导图' in saved.memory_value
+        evidence = json.loads(saved.evidence)
+        assert evidence[0]['generalized_from'] == '第二章'
+        assert '第二章' in evidence[0]['quote']
+
+        # Hallucinated hard number or polarity flip must NEVER auto-remember.
+        bad_num = MemoryCandidate(
+            key='bad_pref_num',
+            value='每章用 Mermaid 思维导图复习 45 分钟并标注已学/未学状态',
+            category='preference', kind='stated', scope='global', generalized_from='第二章',
+            evidence_message_ids=[user.id],
+            evidence_text='希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态',
+        )
+        assert await _apply_memory_candidate(
+            db, user_id=uid, conversation_id=cid,
+            user_rows={user.id: user}, assistant_id=ids[0] + 1, candidate=bad_num,
+        ) == 'needs_confirmation'
+
+        bad_pol = MemoryCandidate(
+            key='bad_pref_pol',
+            value='学习章节时不要使用 Mermaid 思维导图展示知识点及已学/未学状态',
+            category='preference', kind='stated', scope='global', generalized_from='第二章',
+            evidence_message_ids=[user.id],
+            evidence_text='希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态',
+        )
+        assert await _apply_memory_candidate(
+            db, user_id=uid, conversation_id=cid,
+            user_rows={user.id: user}, assistant_id=ids[0] + 1, candidate=bad_pol,
+        ) == 'needs_confirmation'
+
+        # Ephemeral chapter-scoped candidate gets episodic type + expiry.
+        ephemeral = MemoryCandidate(
+            key='ch2_oneoff_order',
+            value='希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态',
+            category='preference', kind='stated', scope='chapter_ephemeral',
+            evidence_message_ids=[user.id],
+            evidence_text='希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态',
+        )
+        assert await _apply_memory_candidate(
+            db, user_id=uid, conversation_id=cid,
+            user_rows={user.id: user}, assistant_id=ids[0] + 1, candidate=ephemeral,
+        ) == 'auto_remembered'
+        eph_row = await db.scalar(select(UserMemory).where(
+            UserMemory.user_id == uid, UserMemory.memory_key == 'ch2_oneoff_order',
+        ))
+        assert eph_row is not None and eph_row.memory_type == 'episodic' and eph_row.expires_at is not None
+

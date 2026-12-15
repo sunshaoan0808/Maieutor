@@ -197,7 +197,7 @@ export async function batchDeleteMemories(
   }
 }
 
-export type MemoryCompactionType = 'dedupe' | 'enrich' | 'evolve'
+export type MemoryCompactionType = 'dedupe' | 'enrich' | 'abstract' | 'evolve'
 
 export interface CompactionSourceMemory {
   id: number
@@ -223,6 +223,8 @@ export interface MemoryCompactionProposal {
   proposed_category: string
   proposed_confidence?: number
   merged_evidence_count?: number
+  generalized_scope?: 'global' | 'material' | 'chapter' | string | null
+  llm_confidence?: number | null
   merge_group_id?: string | null
   created_at?: string | null
   applied_at?: string | null
@@ -237,6 +239,10 @@ export interface MemoryCompactionHistoryItem {
   resulting_memory_id: number
   resulting_value: string
   merged_memories: CompactionSourceMemory[]
+  original_memories?: CompactionSourceMemory[]
+  generalized_scope?: 'global' | 'material' | 'chapter' | string | null
+  narrowed?: boolean
+  can_narrow?: boolean
   applied_at: string
   reverted: boolean
 }
@@ -250,6 +256,7 @@ export interface MemoryCompactionOverview {
 export interface MemoryCompactionScanResponse extends MemoryCompactionOverview {
   scanned_memories: number
   auto_merged_groups: number
+  auto_abstracted_groups?: number
   pending_proposals: number
   reduced_entries: number
 }
@@ -306,6 +313,35 @@ export async function undoMemoryCompaction(
   try {
     return await apiFetch<{ ok: boolean; merge_group_id: string; restored_ids: number[] }>(
       `/api/memory/compaction/${encodeURIComponent(mergeGroupId)}/undo`,
+      {
+        method: 'POST',
+      },
+    )
+  } catch {
+    return null
+  }
+}
+
+export async function narrowMemoryCompaction(
+  mergeGroupId: string,
+): Promise<{
+  ok: boolean
+  merge_group_id: string
+  reverted: boolean
+  restored_ids: number[]
+  target_memory_id?: number | null
+  memory_value?: string
+} | null> {
+  try {
+    return await apiFetch<{
+      ok: boolean
+      merge_group_id: string
+      reverted: boolean
+      restored_ids: number[]
+      target_memory_id?: number | null
+      memory_value?: string
+    }>(
+      `/api/memory/compaction/${encodeURIComponent(mergeGroupId)}/narrow`,
       {
         method: 'POST',
       },

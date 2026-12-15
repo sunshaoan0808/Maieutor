@@ -1075,3 +1075,235 @@ async def test_llm_semantic_memory_compaction_creates_pending_proposal_and_respe
         assert locked_id not in prop["source_memory_ids"]
         assert "两份缓存" in prop["proposed_value"]
 
+
+@pytest.mark.asyncio
+async def test_llm_high_confidence_abstract_auto_merges_neutral_bipolar_and_narrows(env):
+    from app.models.memory import MemoryDeclaration
+    from app.services.memory_compaction_service import scan_memory_compaction
+
+    async with env.factory() as db:
+        m1 = UserMemory(
+            user_id=env.owner, memory_key="ch2_mindmap_status",
+            memory_value="希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态",
+            category="preference", confidence=0.85, status="active",
+            review_status="confirmed", is_locked=0, material_id=10,
+            evidence=json.dumps([{"kind": "chat_turn", "conversation_id": 1}], ensure_ascii=False),
+        )
+        m2 = UserMemory(
+            user_id=env.owner, memory_key="ch2_mindmap_roadmap",
+            memory_value="希望获得第二章思维导图、知识框架图与学习路线",
+            category="preference", confidence=0.85, status="active",
+            review_status="confirmed", is_locked=0, material_id=10,
+            evidence=json.dumps([{"kind": "chat_turn", "conversation_id": 2}], ensure_ascii=False),
+        )
+        db.add_all([m1, m2])
+        await db.flush()
+        id1, id2 = m1.id, m2.id
+        db.add_all([
+            MemoryDeclaration(
+                user_id=env.owner, memory_id=id1, subject="learner",
+                predicate="preference", fact_key="ch2_mindmap_status",
+                value=m1.memory_value, valid_from=env.now, observed_at=env.now,
+                confidence=0.85, review_status="confirmed", source_type="chat_turn",
+            ),
+            MemoryDeclaration(
+                user_id=env.owner, memory_id=id2, subject="learner",
+                predicate="preference", fact_key="ch2_mindmap_roadmap",
+                value=m2.memory_value, valid_from=env.now, observed_at=env.now,
+                confidence=0.85, review_status="confirmed", source_type="chat_turn",
+            ),
+        ])
+        await db.commit()
+
+    fake = _ScriptedFakeProvider([
+        json.dumps({"groups": [{
+            "source_ids": [id1, id2],
+            "compaction_type": "abstract",
+            "confidence": 0.93,
+            "risk_level": "low",
+            "has_true_conflict": False,
+            "generalized_scope": "global",
+            "title": "章节思维导图与学习路线偏好",
+            "reason": f"两条均为章节可视化梳理偏好，{id2} 补充了知识框架图与学习路线，剥离第二章后可复用于后续章节。",
+            "proposed_value": "学习或梳理章节时，偏好使用 Mermaid 思维导图、知识框架图与学习路线，并标注已学/未学状态",
+            "narrow_value": "希望用 Mermaid 思维导图、知识框架图与学习路线查看第二章知识点及已学/未学状态",
+        }]}, ensure_ascii=False),
+        json.dumps({"groups": [{
+            "source_ids": [id1],
+            "compaction_type": "abstract",
+            "confidence": 0.95,
+            "risk_level": "low",
+            "has_true_conflict": False,
+            "generalized_scope": "global",
+            "title": "不应再次泛化",
+            "reason": "已收窄范围的记忆不能被再次自动泛化",
+            "proposed_value": "学习各章时都用思维导图",
+        }]}, ensure_ascii=False),
+    ])
+
+    async with env.factory() as db:
+        result = await scan_memory_compaction(
+            db, env.owner, apply_safe_auto=True, now=env.now, provider=fake,
+        )
+        await db.commit()
+    assert result["auto_merged_groups"] == 1
+    assert result["auto_abstracted_groups"] == 1
+    assert result["pending_proposals"] == 0
+    assert result["reduced_entries"] == 1
+    hist = result["history"][0]
+    group_id = hist["merge_group_id"]
+    assert hist["auto_applied"] is True
+    assert hist["compaction_type"] == "abstract"
+    assert hist["generalized_scope"] == "global"
+    assert hist["can_narrow"] is True
+    assert str(id2) not in hist["reason"]
+    assert "第二章" not in hist["resulting_value"]
+    assert "；" not in hist["resulting_value"]
+
+    async with env.factory() as db:
+        target = await db.get(UserMemory, id1)
+        source = await db.get(UserMemory, id2)
+        assert target.material_id is None
+        assert "Mermaid 思维导图" in target.memory_value and "第二章" not in target.memory_value
+        assert source.status == "merged" and source.merged_into_id == id1
+        decls = {d.memory_id: d for d in (await db.scalars(select(MemoryDeclaration).where(
+            MemoryDeclaration.user_id == env.owner,
+        ))).all()}
+        assert decls[id1].value == target.memory_value
+        assert decls[id2].review_status == "superseded"
+
+    # Narrow scope back to Chapter 2 + original material_id, keeping the merge.
+    narrow_res = await env.client.post(f"/api/memory/compaction/{group_id}/narrow")
+    assert narrow_res.status_code == 200
+    assert narrow_res.json()["ok"] is True
+    assert narrow_res.json()["reverted"] is False
+    assert "第二章" in narrow_res.json()["memory_value"]
+    async with env.factory() as db:
+        target = await db.get(UserMemory, id1)
+        assert target.material_id == 10
+        assert "第二章" in target.memory_value
+        # Re-scanning must respect the user's explicit scope narrowing.
+        rescan = await scan_memory_compaction(
+            db, env.owner, apply_safe_auto=True, now=env.now + timedelta(minutes=5), provider=fake,
+        )
+        await db.commit()
+    assert rescan["auto_merged_groups"] == 0 and rescan["pending_proposals"] == 0
+
+    # Full undo still restores BOTH original UserMemory and MemoryDeclaration rows losslessly.
+    undo_res = await env.client.post(f"/api/memory/compaction/{group_id}/undo")
+    assert undo_res.status_code == 200
+    assert sorted(undo_res.json()["restored_ids"]) == sorted([id1, id2])
+    async with env.factory() as db:
+        m1_restored = await db.get(UserMemory, id1)
+        m2_restored = await db.get(UserMemory, id2)
+        assert m1_restored.memory_value == "希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态"
+        assert m2_restored.status == "active" and m2_restored.merged_into_id is None
+        decls = {d.memory_id: d for d in (await db.scalars(select(MemoryDeclaration).where(
+            MemoryDeclaration.user_id == env.owner,
+        ))).all()}
+        assert decls[id1].value == m1_restored.memory_value
+        assert decls[id2].review_status == "confirmed" and decls[id2].valid_to is None
+
+
+@pytest.mark.asyncio
+async def test_cross_chapter_cross_material_preferences_abstract_and_guardrails_hold(env):
+    from app.services.memory_compaction_service import _conflicting, scan_memory_compaction
+
+    async with env.factory() as db:
+        p1 = UserMemory(
+            user_id=env.owner, memory_key="pref_ch2",
+            memory_value="第2章希望先看思维导图再看例题",
+            category="preference", confidence=0.85, status="active",
+            review_status="confirmed", is_locked=0, material_id=1,
+        )
+        p2 = UserMemory(
+            user_id=env.owner, memory_key="style_ch3",
+            memory_value="第3章也希望先看思维导图和知识框架",
+            category="style", confidence=0.85, status="active",
+            review_status="confirmed", is_locked=0, material_id=2,
+        )
+        c1 = UserMemory(
+            user_id=env.owner, memory_key="pref_mindmap_yes",
+            memory_value="喜欢用思维导图复习",
+            category="preference", confidence=0.85, status="active",
+            review_status="confirmed", is_locked=0, material_id=None,
+        )
+        c2 = UserMemory(
+            user_id=env.owner, memory_key="pref_mindmap_no",
+            memory_value="不喜欢用思维导图复习",
+            category="preference", confidence=0.85, status="active",
+            review_status="confirmed", is_locked=0, material_id=None,
+        )
+        f1 = UserMemory(
+            user_id=env.owner, memory_key="habit_pace_a",
+            memory_value="偏好短时段专注学习",
+            category="habit", confidence=0.85, status="active",
+            review_status="confirmed", is_locked=0, material_id=None,
+        )
+        f2 = UserMemory(
+            user_id=env.owner, memory_key="habit_pace_b",
+            memory_value="喜欢拆成短块来学",
+            category="habit", confidence=0.85, status="active",
+            review_status="confirmed", is_locked=0, material_id=None,
+        )
+        assert _conflicting(p1, p2, allow_preference_family=True) is False
+        assert _conflicting(c1, c2, allow_preference_family=True) is True
+        db.add_all([p1, p2, c1, c2, f1, f2])
+        await db.commit()
+        p1_id, p2_id, c1_id, c2_id, f1_id, f2_id = p1.id, p2.id, c1.id, c2.id, f1.id, f2.id
+
+    fake = _ScriptedFakeProvider([
+        json.dumps({"groups": [
+            {
+                "source_ids": [p1_id, p2_id],
+                "compaction_type": "abstract",
+                "confidence": 0.91,
+                "risk_level": "low",
+                "has_true_conflict": False,
+                "generalized_scope": "global",
+                "title": "跨章节思维导图学习偏好",
+                "reason": "不同章节与资料都提出了先看思维导图的需求，提炼为通用偏好。",
+                "proposed_value": "学习新章节时，偏好先看思维导图与知识框架，再结合例题展开",
+            },
+            {
+                "source_ids": [c1_id, c2_id],
+                "compaction_type": "dedupe",
+                "confidence": 0.95,
+                "risk_level": "low",
+                "has_true_conflict": False,
+                "title": "冲突偏好测试",
+                "reason": "护栏应识别真正极性冲突并阻止自动合并",
+                "proposed_value": "喜欢用思维导图复习",
+            },
+            {
+                "source_ids": [f1_id, f2_id],
+                "compaction_type": "enrich",
+                "confidence": 0.95,
+                "risk_level": "low",
+                "has_true_conflict": False,
+                "title": "编造硬数字测试",
+                "reason": "护栏应拦截无根据的新硬数字",
+                "proposed_value": "偏好每次 25 分钟的短时段专注学习",
+            },
+        ]}, ensure_ascii=False),
+    ])
+
+    async with env.factory() as db:
+        result = await scan_memory_compaction(
+            db, env.owner, apply_safe_auto=True, now=env.now, provider=fake,
+        )
+        await db.commit()
+    assert result["auto_merged_groups"] == 1
+    assert result["auto_abstracted_groups"] == 1
+    assert result["pending_proposals"] == 2
+    async with env.factory() as db:
+        merged_p1 = await db.get(UserMemory, p1_id)
+        assert merged_p1.material_id is None
+        assert "思维导图" in merged_p1.memory_value and "第2章" not in merged_p1.memory_value
+        # Conflict & fabricated-number proposals remain untouched active rows.
+        assert (await db.get(UserMemory, c1_id)).status == "active"
+        assert (await db.get(UserMemory, c2_id)).status == "active"
+        assert (await db.get(UserMemory, f1_id)).status == "active"
+        assert (await db.get(UserMemory, f2_id)).status == "active"
+
+

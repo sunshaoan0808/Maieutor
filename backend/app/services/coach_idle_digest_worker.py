@@ -245,6 +245,28 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
                 conversation_id,
                 classify_ai_failure(settle_exc).code,
             )
+        # Best-effort prompt memory compaction right after new active memories land,
+        # so high-confidence merges and preference abstractions take effect smoothly.
+        if isinstance(result, dict) and "auto_remembered" in (result.get("new_memories") or []):
+            try:
+                from app.services.memory_compaction_service import scan_memory_compaction
+
+                async with session_factory() as compact_db:
+                    await asyncio.wait_for(
+                        scan_memory_compaction(
+                            compact_db, user_id, background=True, now=now or utc_now_db(),
+                        ),
+                        timeout=_TIMEOUT,
+                    )
+                    await compact_db.commit()
+            except asyncio.CancelledError:
+                raise
+            except Exception as compact_exc:
+                logger.debug(
+                    "Post-digest memory compaction skipped/failed conv=%s err=%s",
+                    conversation_id,
+                    type(compact_exc).__name__,
+                )
         return result["status"]
     except asyncio.CancelledError:
         # A restart recovers the durable reservation after its lease expires.

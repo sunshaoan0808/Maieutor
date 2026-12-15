@@ -18,6 +18,7 @@ const memoryApi = vi.hoisted(() => ({
   applyMemoryCompaction: vi.fn(),
   dismissMemoryCompaction: vi.fn(),
   undoMemoryCompaction: vi.fn(),
+  narrowMemoryCompaction: vi.fn(),
 }))
 
 const coachApi = vi.hoisted(() => ({
@@ -159,6 +160,80 @@ describe('MemoryCompactionPanel', () => {
     await settle()
     expect(memoryApi.undoMemoryCompaction).toHaveBeenCalledWith('mg_auto_1')
     expect(onMutated).toHaveBeenCalledTimes(2)
+  })
+
+  it('renders auto-abstracted cross-chapter preference with scope badge and supports narrowing scope', async () => {
+    memoryApi.narrowMemoryCompaction.mockResolvedValue({
+      ok: true,
+      merge_group_id: 'mg_abstract_1',
+      reverted: false,
+      restored_ids: [],
+      target_memory_id: 301,
+      memory_value: '希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态',
+    })
+    const onMutated = vi.fn()
+    const abstractedOverview: MemoryCompactionOverview = {
+      proposals: [],
+      history: [{
+        merge_group_id: 'mg_abstract_1',
+        compaction_type: 'abstract',
+        auto_applied: true,
+        title: '章节思维导图与学习路线偏好',
+        reason: '两条线索均体现章节可视化梳理习惯，已提炼为跨章节通用偏好。',
+        resulting_memory_id: 301,
+        resulting_value: '学习或梳理章节时，偏好使用 Mermaid 思维导图、知识框架图与学习路线，并标注已学/未学状态',
+        merged_memories: [
+          { id: 302, memory_key: 'p2', memory_value: '希望获得第二章思维导图、知识框架图与学习路线', category: 'preference' },
+        ],
+        original_memories: [
+          { id: 301, memory_key: 'p1', memory_value: '希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态', category: 'preference' },
+          { id: 302, memory_key: 'p2', memory_value: '希望获得第二章思维导图、知识框架图与学习路线', category: 'preference' },
+        ],
+        generalized_scope: 'global',
+        narrowed: false,
+        can_narrow: true,
+        applied_at: '2026-12-15T12:00:00Z',
+        reverted: false,
+      }],
+      last_scanned_at: '2026-12-15T12:00:00Z',
+    }
+    const autoScanSummary: MemoryCompactionScanResponse = {
+      scanned_memories: 10,
+      auto_merged_groups: 1,
+      auto_abstracted_groups: 1,
+      pending_proposals: 0,
+      reduced_entries: 1,
+      ...abstractedOverview,
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <TooltipProvider>
+            <MemoryCompactionPanel
+              overview={abstractedOverview}
+              scanning={false}
+              scanSummary={autoScanSummary}
+              expanded
+              onExpandedChange={vi.fn()}
+              onScan={vi.fn()}
+              onMutated={onMutated}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+
+    expect(host.textContent).toContain('已自动整理 1 组 · 可撤销')
+    expect(host.textContent).toContain('含 1 条规律提炼')
+    expect(host.textContent).toContain('规律提炼')
+    expect(host.textContent).toContain('适用全部章节')
+    expect(host.textContent).toContain('希望用 Mermaid 思维导图查看第二章知识点及已学/未学状态')
+
+    await act(async () => { findBtn('仅限原范围').click() })
+    await settle()
+    expect(memoryApi.narrowMemoryCompaction).toHaveBeenCalledWith('mg_abstract_1')
+    expect(onMutated).toHaveBeenCalledTimes(1)
   })
 
   it('degrades silently to null when compaction endpoint is unavailable', async () => {

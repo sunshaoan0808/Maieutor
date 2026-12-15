@@ -244,7 +244,7 @@ export function CoachSection() {
           <div className={s.stack} style={{ flex: 1 }}>
             <Field
               label="记忆自动精简合并"
-              hint="半自动模式会静默合并纯重复与细节补充（可随时一键撤销），冲突或弱点演进会先交给你拍板；手动锁定的记忆永远不动。"
+              hint="半自动模式会静默合并高把握重复、细节补充与可迁移的章节偏好（可随时一键还原或收窄范围），冲突或弱点演进会先交给你拍板；手动锁定的记忆永远不动。"
             >
               <Segmented
                 ariaLabel="记忆自动精简合并"
