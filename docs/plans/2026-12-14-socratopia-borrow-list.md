@@ -16,7 +16,7 @@
 | 7 | 卡住时「苏格拉底锦囊」：三条主意，每条给「做什么 + 课上看到什么 + 开头半句」，点一条只填半句 | `features/coach/SideThreadDrawer.tsx:361` 只有「选一个快捷追问」静态列表 | **真缺口 → T2** |
 | 8 | 卡片可朗读 / 循环（Play · Loop） | `features/cards/*` 无朗读；`useSpeech` 只在 `features/materials` | **真缺口 → T3** |
 | 9 | 反打卡叙事：「No schedule, no streaks, no pressure」「Reading position is not a measure of mastery」 | `features/progress`、`features/mastery` 无任何声明文案 | **真缺口 → T3** |
-| 10 | 课文里内嵌【查证】段，假定读者身边有 AI | 课时页有悬浮「问教练」(`LessonPage.tsx:1248`)，但正文内无「此处可查证」锚点 | **真缺口 → T4（缓）** |
+| 10 | 课文里内嵌【查证】段，假定读者身边有 AI | 课时页有悬浮「问教练」(`LessonPage.tsx:1248`)，但正文内无「此处可查证」锚点 | **已落地（T4，`20fbebf`）** |
 | 11 | 长期记忆：翻这本书每节课记录，缺了就直说「还没细讲」 | 无跨章记忆检索；`degraded` 只标「没找到出处」 | **缓**（独立立项） |
 | 12 | 消息级 Roll back / Edit dialogue | 我们课时页无对话层，只有 coach 侧栏 | **不采纳** |
 | 13 | 手办 / 抽签 / 荣誉等级 / 结课证书 / 宠物孵化 | 无 | **不采纳**（与学习工具定位无关） |
@@ -80,7 +80,9 @@ POST /api/coach/hints {"chapter_id": 39, "situation": "可选，学生原话"}
 
 **要求:** 朗读在 `speechSynthesis` 不可用时按钮**隐藏**（不要在无头/无语音环境留下死按钮）；循环开关默认关；两处文案走 `tr()`。
 
-## Task 4: 课文【查证】锚点（T4，缓）
+## Task 4: 课文【查证】锚点（T4，已落地 `20fbebf`）
+
+> 2026-12-15 复核：`LessonPage.tsx` 正文段落末尾已有轻量按钮「问教练」，复用 `askCoach` 并只带本段最多 300 字 + 章节 id；`LessonPage.test.tsx` 覆盖。生产 CDP 1280/390 真点通过（123 个锚点，面板打开，上下文标签正确，无横向溢出）。
 
 正文段落末尾给一个轻量「这里可以去问教练」的小按钮，文案不说教，点击走现成 `askCoach`。**本任务最后做，T1–T3 落地后再评估是否值得。**
 
