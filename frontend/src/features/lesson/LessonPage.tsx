@@ -43,6 +43,7 @@ import { CompleteWaiting } from './CompleteWaiting'
 import { GeneratingStages } from './GeneratingStages'
 import { LessonWrapup } from './LessonWrapup'
 import { LessonTutorCard } from './LessonTutorCard'
+import { LessonQuickChecks } from './LessonQuickChecks'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
@@ -1234,6 +1235,12 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                 <h2 className={s.cardTitle}>{tr('本课目标')}</h2>
                 <p className={s.cardMuted}>{lesson.objective}</p>
               </section>
+              {lesson.mental_model && lesson.mental_model.trim() && (
+                <section className={s.card} aria-label={tr('一句话心智模型')}>
+                  <h2 className={s.cardTitle}>{tr('一句话心智模型')}</h2>
+                  <p className={s.cardMuted}>{lesson.mental_model}</p>
+                </section>
+              )}
               <section className={s.card} aria-label={tr('三个要点')}>
                 <h2 className={s.cardTitle}>{tr('3 个要点')}</h2>
                 <ul className={s.points}>
@@ -1242,6 +1249,9 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                   ))}
                 </ul>
               </section>
+              {lesson.quick_checks && lesson.quick_checks.length > 0 && (
+                <LessonQuickChecks quickChecks={lesson.quick_checks} />
+              )}
               <section className={s.card} aria-label={tr('关键术语')}>
                 <h2 className={s.cardTitle}>{tr('关键术语')}</h2>
                 <div className={s.terms}>

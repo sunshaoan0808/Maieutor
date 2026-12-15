@@ -14,6 +14,11 @@ class LessonTerm(BaseModel):
     page: Optional[int] = None
 
 
+class LessonQuickCheck(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    answer: str = Field(min_length=1, max_length=2000)
+
+
 class LessonPack(BaseModel):
     objective: str
     key_points: list[str] = Field(min_length=3, max_length=3)
@@ -21,6 +26,8 @@ class LessonPack(BaseModel):
     summary: str
     generated_at: UtcDateTime
     provider_model: Optional[str] = None
+    mental_model: Optional[str] = None
+    quick_checks: list[LessonQuickCheck] = Field(default_factory=list, max_length=3)
 
 
 class LessonChapterRef(BaseModel):

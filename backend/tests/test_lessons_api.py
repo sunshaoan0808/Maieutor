@@ -29,6 +29,12 @@ LESSON_JSON = {
         {"term": "回流", "definition": "加热熔化焊料的工序。", "page": 3},
     ],
     "summary": "本章讲清了印刷与回流的关键控制点。",
+    "mental_model": "刮刀角度和压力控制锡膏转移量，黏度与脱模速度决定成型，回流曲线决定焊点可靠性。",
+    "quick_checks": [
+        {"question": "刮刀角度变小会怎样影响锡膏量？", "answer": "角度越小，开口内停留越久，转移量越多。"},
+        {"question": "锡膏黏度偏高会导致什么问题？", "answer": "脱模不良、拉丝，缺陷率上升。"},
+        {"question": "回流峰值温度过高有什么风险？", "answer": "热应力过大，可能虚焊或损伤元件。"},
+    ],
 }
 
 
@@ -247,6 +253,24 @@ class LessonsApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lesson["objective"], LESSON_JSON["objective"])
         self.assertEqual(len(lesson["key_points"]), 3)
         self.assertEqual(len(lesson["terms"]), 3)
+        self.assertEqual(lesson["mental_model"], LESSON_JSON["mental_model"])
+        self.assertEqual(len(lesson["quick_checks"]), 3)
+        self.assertEqual(lesson["quick_checks"][0]["question"], LESSON_JSON["quick_checks"][0]["question"])
+
+    async def test_old_lesson_json_without_new_fields_still_loads(self):
+        _material_id, chapters = await self.create_material(
+            self.user_id, "SMT 核心工艺解析", [("第 2 章 印刷", 0, "[第 2 页]\n印刷内容")],
+        )
+        old_lesson = {k: v for k, v in LESSON_JSON.items() if k not in {"mental_model", "quick_checks"}}
+        old_lesson.update(generated_at=utc_now_db().isoformat(), provider_model="old-model")
+        async with self.factory.begin() as db:
+            chapter = await db.get(Chapter, chapters[0])
+            chapter.lesson_json = old_lesson
+        response = await self.client.get(f"/api/lessons/chapters/{chapters[0]}", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        lesson = response.json()["lesson"]
+        self.assertIsNone(lesson["mental_model"])
+        self.assertEqual(lesson["quick_checks"], [])
 
     async def test_complete_advances_progress_and_completes_today_tasks(self):
         material_id, chapters = await self.create_material(

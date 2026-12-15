@@ -6,6 +6,11 @@ export interface LessonTerm {
   page?: number | null
 }
 
+export interface LessonQuickCheck {
+  question: string
+  answer: string
+}
+
 export interface LessonPack {
   objective: string
   key_points: string[]
@@ -13,6 +18,8 @@ export interface LessonPack {
   summary: string
   generated_at: string
   provider_model?: string | null
+  mental_model?: string | null
+  quick_checks?: LessonQuickCheck[]
 }
 
 export interface LessonChapterRef {

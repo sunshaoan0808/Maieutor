@@ -718,6 +718,84 @@
   gap: 0.5rem;
 }
 
+/* 心智模型与先答后揭晓卡片 */
+.quickChecks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.quickCheckItem {
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-md);
+  padding: 0.875rem 1rem;
+  background: var(--mx-sunken);
+}
+
+.quickCheckQuestion {
+  margin: 0 0 0.625rem;
+  color: var(--mx-text);
+  font-size: var(--mx-type-ui);
+  font-weight: 560;
+  line-height: 1.6;
+}
+
+.quickCheckToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-surface);
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+.quickCheckToggle:hover:not(:disabled) {
+  border-color: var(--mx-border-strong);
+  background: var(--mx-surface-2);
+  color: var(--mx-text);
+}
+.quickCheckToggle:focus-visible {
+  outline: 2px solid var(--mx-focus-color, var(--mx-ink));
+  outline-offset: 2px;
+}
+.quickCheckToggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.quickCheckChevron,
+.quickCheckChevronOpen {
+  flex: none;
+  color: var(--mx-text-3);
+  transition: transform var(--mx-t-fast) var(--mx-ease);
+}
+.quickCheckChevronOpen {
+  transform: rotate(180deg);
+}
+
+.quickCheckAnswer {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--mx-hairline);
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  line-height: 1.65;
+}
+.quickCheckAnswer[hidden] {
+  display: none;
+}
+
 /* 开课空窗期：阶段文案 + 秒表。只在生成中显示，不参与布局占位。 */
 .genStage {
   display: flex;

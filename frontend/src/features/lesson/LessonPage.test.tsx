@@ -59,6 +59,12 @@ const lesson: LessonPack = {
   summary: '本章讲清了印刷与回流的关键控制点。',
   generated_at: '2026-12-11T00:00:00Z',
   provider_model: 'stub-model',
+  mental_model: '印刷工艺的核心是刮刀角度与压力控制锡膏量，黏度与脱模速度决定成型质量，回流曲线则定焊点可靠性。',
+  quick_checks: [
+    { question: '为什么刮刀角度对锡膏量影响这么大？', answer: '刮刀角度越小，锡膏在钢网开口内的停留时间越长，带走的锡膏就越多。原文第 2 段指出角度从 60° 降到 45° 时锡膏量增加约 15%。' },
+    { question: '锡膏黏度高了会发生什么？', answer: '黏度过高会导致脱模不良，锡膏拉丝甚至崩坏。原文第 3 段实验数据显示黏度超过 1200 Pa·s 时脱模缺陷率显著上升。' },
+    { question: '回流曲线的峰值温度偏高会有什么后果？', answer: '峰值温度过高会导致元件热应力过大、焊点粗糙甚至虚焊。原文第 4 段建议峰值控制在 240–250°C 之间。' },
+  ],
 }
 
 const detail: LessonDetail = {
@@ -372,5 +378,75 @@ describe('LessonPage', () => {
 
     expect(host.textContent).toContain('生成记忆卡')
     expect(host.textContent).not.toContain('查看记忆卡')
+  })
+
+  it('renders mental_model card after objective when present', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('一句话心智模型')
+    expect(host.textContent).toContain('印刷工艺的核心是刮刀角度与压力控制锡膏量')
+  })
+
+  it('renders quick_checks card after key points with 3 items, questions visible, answers hidden', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('先答后揭晓')
+    // Three questions should be visible
+    expect(host.textContent).toContain('为什么刮刀角度对锡膏量影响这么大？')
+    expect(host.textContent).toContain('锡膏黏度高了会发生什么？')
+    expect(host.textContent).toContain('回流曲线的峰值温度偏高会有什么后果？')
+    // Answers should be in DOM but hidden (not visible)
+    const answerDivs = host.querySelectorAll('[id^="quick-check-answer-"]')
+    expect(answerDivs.length).toBe(3)
+    answerDivs.forEach(div => {
+      expect((div as HTMLElement).hidden).toBe(true)
+    })
+  })
+
+  it('reveals answer on click and hides again on second click', async () => {
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+
+    await renderPage()
+    await settle()
+
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')].filter(btn =>
+      btn.textContent?.includes('先想一想，揭晓答案')
+    )
+    expect(buttons.length).toBe(3)
+
+    // Click first button to reveal
+    await act(async () => buttons[0].click())
+    await settle()
+    expect(buttons[0].getAttribute('aria-expanded')).toBe('true')
+    const answerDiv = host.querySelector('#quick-check-answer-0') as HTMLElement
+    expect(answerDiv.hidden).toBe(false)
+    expect(host.textContent).toContain('刮刀角度越小，锡膏在钢网开口内的停留时间越长')
+
+    // Click again to hide
+    await act(async () => buttons[0].click())
+    await settle()
+    expect(buttons[0].getAttribute('aria-expanded')).toBe('false')
+    expect(answerDiv.hidden).toBe(true)
+  })
+
+  it('does not render mental_model or quick_checks cards for old lesson pack without fields', async () => {
+    const oldLesson: LessonPack = {
+      ...lesson,
+      mental_model: undefined,
+      quick_checks: undefined,
+    }
+    mocks.getLesson.mockResolvedValue({ ...detail, lesson: oldLesson })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).not.toContain('一句话心智模型')
+    expect(host.textContent).not.toContain('先答后揭晓')
   })
 })
