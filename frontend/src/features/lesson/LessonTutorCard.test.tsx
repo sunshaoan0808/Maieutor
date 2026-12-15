@@ -331,6 +331,16 @@ describe('LessonTutorCard', () => {
     // 显示错误 + 重试
     expect(host.textContent).toContain('教练暂时没接上，请稍后再试')
     expect(host.textContent).toContain('重试')
+    expect(mocks.postLessonTutorAction).toHaveBeenCalledTimes(1)
+
+    // 点击重试应重发上一次回答
+    await act(async () => buttonWithText('重试').click())
+    await settle()
+    expect(mocks.postLessonTutorAction).toHaveBeenCalledTimes(2)
+    expect(mocks.postLessonTutorAction.mock.calls[1][1]).toMatchObject({
+      action: 'answer',
+      answer: '测试答案',
+    })
   })
 
   it('首次 GET 失败也可重试', async () => {

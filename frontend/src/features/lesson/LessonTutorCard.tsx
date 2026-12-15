@@ -117,7 +117,6 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
             onError: (message) => {
               setError(message)
               setSubmitting(false)
-              setPendingAction(null)
             },
           },
         )
@@ -125,7 +124,6 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
         const msg = err instanceof Error ? err.message : tr('教练暂时没接上，请稍后再试')
         setError(msg)
         setSubmitting(false)
-        setPendingAction(null)
       }
     },
     [chapterId],
