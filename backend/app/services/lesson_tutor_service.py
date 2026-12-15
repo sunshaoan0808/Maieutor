@@ -419,6 +419,13 @@ async def stream_tutor(
                 tokens_used = _provider_tokens(provider)
                 model_name = _model_name(provider)
 
+                next_q = (eval_payload.next_question or "").strip()
+                if eval_payload.verdict == "pass":
+                    if step < TOTAL_STEPS and not next_q:
+                        raise ValueError("tutor eval missing next_question for next step")
+                elif not next_q:
+                    raise ValueError("tutor eval missing follow-up question")
+
                 await lock_user_mutation(db, user_id)
 
                 # 1) user answer
