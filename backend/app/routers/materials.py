@@ -1891,8 +1891,6 @@ async def generate_outline(
 # ---------------------------------------------------------------------------
 # Reader highlights (owner-scoped)
 # ---------------------------------------------------------------------------
-from sqlalchemy import select as _select  # noqa: E402
-
 from ..models.highlight import MaterialHighlight  # noqa: E402
 from ..schemas.highlight import (  # noqa: E402
     HighlightCreate,
@@ -1932,7 +1930,7 @@ async def create_material_highlight(
         from ..models.material import Chapter
 
         chapter_id = await db.scalar(
-            _select(Chapter.id).where(
+            select(Chapter.id).where(
                 Chapter.id == body.chapter_id,
                 Chapter.material_id == material_id,
             )

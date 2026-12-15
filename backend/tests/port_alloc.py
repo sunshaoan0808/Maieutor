@@ -28,6 +28,14 @@ _LOCK_PATH = os.path.join(tempfile.gettempdir(), "maieutor-test-ports.lock")
 _REGISTRY_PATH = os.path.join(tempfile.gettempdir(), "maieutor-test-ports.registry")
 _RESERVED_TTL = 180.0
 _ATTEMPTS = 60
+# This host's ephemeral range is only 43000-43999 (1000 ports).  Under xdist
+# the suite can hold every ephemeral port in TIME_WAIT, so bind(..., 0) keeps
+# failing with EADDRINUSE even though a dedicated test port would be free.
+# After a few normal probes, fall back to an explicit range outside the
+# ephemeral range (still serialized by flock + registry).
+_EPHEMERAL_PROBES = 8
+_FALLBACK_PORT_START = 45000
+_FALLBACK_PORT_END = 45999
 
 
 def _load_recent(now: float) -> dict[int, float]:
@@ -69,16 +77,37 @@ def allocate_port(host: str = "127.0.0.1") -> int:
             try:
                 now = time.time()
                 recent = _load_recent(now)
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                try:
-                    sock.bind((host, 0))
-                    port = sock.getsockname()[1]
-                except OSError as exc:
-                    last_error = exc
-                    port = None
-                finally:
-                    sock.close()
+                port = None
+                if attempt < _EPHEMERAL_PROBES:
+                    candidates: tuple[int, ...] = (0,)
+                else:
+                    # Scan from a pid-derived offset so concurrent workers do
+                    # not all retry the same candidate after an EADDRINUSE.
+                    start = _FALLBACK_PORT_START + (os.getpid() % 997)
+                    candidates = tuple(
+                        _FALLBACK_PORT_START
+                        + (offset % (_FALLBACK_PORT_END - _FALLBACK_PORT_START + 1))
+                        for offset in range(
+                            start - _FALLBACK_PORT_START,
+                            start - _FALLBACK_PORT_START
+                            + (_FALLBACK_PORT_END - _FALLBACK_PORT_START + 1),
+                        )
+                    )
+                for candidate in candidates:
+                    if candidate and candidate in recent:
+                        continue
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    try:
+                        sock.bind((host, candidate))
+                        port = sock.getsockname()[1]
+                    except OSError as exc:
+                        last_error = exc
+                        port = None
+                    finally:
+                        sock.close()
+                    if port is not None:
+                        break
                 if port is not None and port not in recent:
                     recent[port] = now
                     _store_recent(recent)

@@ -807,3 +807,18 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 病根：讨论课、女娲编辑、世界/伙伴管理的新增服务方法确实有意的提交检查点，但未同步登记进 `backend/app/utils/transaction_policy.py` 的 `TRANSACTION_OWNERS`，架构守卫测试据此判定为隐含提交。
 - 修法：为上述 7 个真实提交点补登记（均为 `DURABLE_WORKFLOW`，逐条写明提交边界与理由），不改业务逻辑。
 - 验证：`pytest tests/test_transaction_ownership_architecture.py -q` **2 passed**；`tests/test_chapter_prep.py -q` **30 passed, 8 skipped**；全量其余 3339 项已通过（`867b42d`）。
+
+## 2026-12-15 输入性能体检（M4，未复现宽样式重算）
+
+- 现象（待验证假设）：Socratopia 借鉴清单怀疑「样式写得太宽导致每键重算几万节点」，造成输入卡顿。
+- 测量（生产 1440 浅色 + CDP `Performance.enable` / `Performance.getMetrics`，每次 `Input.insertText` 打 1 个中文字符，间隔 50ms，连打 20 个字符取均值；脚本 `/root/srlab/perf_input.py`，结果 `/root/srlab/perf_input_result.json`）：
+  - 课时页 Tutor 回答框：`RecalcStyleDuration` 均值 **0.12ms**（p95 0.29ms，max 0.56ms），`RecalcStyleCount` 均值 **1.1**（max 4），`LayoutDuration` 均值 1.43ms，`ScriptDuration` 均值 2.49ms，`TaskDuration` 均值 22.8ms（p95 44.65ms）。
+  - 课时页「问教练」QuickChat：`RecalcStyleDuration` 均值 **2.00ms**（p95 5.09ms，max 6.18ms），`RecalcStyleCount` 均值 **5.8**（max 13），`LayoutDuration` 均值 2.09ms，`ScriptDuration` 均值 4.5ms，`TaskDuration` 均值 26.26ms（p95 106.08ms）。
+- 结论：样式重算时长与节点数均远低于判定阈值（单键 16ms / 300 节点），未复现「每键重算几万节点」；不新增 CSS 修复。`TaskDuration` 单键偏高含无头渲染、rAF/轮询与后台任务开销，且 `ScriptDuration`/`LayoutDuration` 都很低；若后续真机实际输入卡顿，再按长任务火焰图排查，而不是按宽选择器猜改。
+
+## 2026-12-15 全量回归端口分配 flake（测试夹具，非产品缺陷）
+
+- 现象：全量 `pytest -n 4` 跑到 `test_account_u2_smtp.py::LocalSmtpTests::test_smtp_sends_localized_plain_and_html_with_trusted_link` 时，`tests/port_alloc.py` 连续 60 次探针都报 `[Errno 98] Address already in use`，28s 后失败；同一用例单独跑 **1 passed**。
+- 病根：本机 `net.ipv4.ip_local_port_range = 43000 43999` 只有 1000 个临时端口，全量并发测试会把临时端口耗尽进入 TIME_WAIT；`port_alloc.allocate_port()` 只会 `bind(host, 0)`，60 次重试仍在同一枯竭池里打转。
+- 修法：前 8 次仍走系统临时端口；之后回退到 `45000–45999` 专用测试端口池（在临时端口段之外），仍用 `flock` + registry 跨 worker 去重，先探测可 bind 再登记。
+- 验证：强制跳过临时端口探测，连续分配 50 个端口均落在 `45000–45999` 且互不重复（`ok 50 50 45278 45327 True`）；`tests/test_account_u2_smtp.py + tests/test_reader_state.py` **12 passed**。
