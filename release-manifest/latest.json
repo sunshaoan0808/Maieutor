@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.3.0",
-  "release_notes": "启问 Maieutor v2.3.0：月/周/日三层学习计划与习惯感知 AI 分层规划器、统一资料库与笔记文件树及 Obsidian 风格无工具栏实时 Markdown 编辑器、XMind 风格零弹窗画布思维导图与文件夹级导图、长 PDF P0/P1/P2 章节优先预处理与扫描版懒视觉 OCR、AI 静默自动分类打标与夜间笔记诊断、长期记忆治理与教练自主调优、流式会话摘要三段超时与前测/反测分诊，以及 PostgreSQL 单一存储收敛（移除 ChromaDB/Neo4j/Graphiti，102 版迁移）。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.3.0",
-  "published_at": "2026-12-11T06:50:00Z",
+  "latest_version": "2.4.0",
+  "release_notes": "启问 Maieutor v2.4.0：课后静默备课与单一路线章节教学、基于回忆与错因的随堂练习反馈及学习成长闭环 1.2、教材课后习题提取与直达、5 类可引用步骤的交互式教学教具、跨模型四协议可靠性加固与用户级能力拒绝隔离（迁移 103）、分屏笔记拖拽与表格/图表高亮、桌面端锁屏/休眠自动唤醒续接，以及全新双语真实界面宣传页。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.4.0",
+  "published_at": "2026-12-15T11:05:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.3.0/Maieutor-Setup-2.3.0.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.4.0/Maieutor-Setup-2.4.0.exe"
   }
 }
