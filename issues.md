@@ -788,3 +788,10 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 根因：①前端 `reflowPdfText` 只在中文句号/分号断段，题名/作者/著录标签无句末标点被当同段拼接；`squeezeCjkSpaces` 抹掉作者名间空格；`1 引言` 未被章节标题正则识别；重复页眉阈值 50% 对 8/21 页重复的期刊页眉不生效。②后端 `_order_body` 把跨栏全宽行拆成左碎片 + 跨界 rect + 右碎片，只合并 left/right、漏掉 crossing 碎片。③章节 54 从 PDF 第 1 页广告封面开始。
 - 修法：`pdfText.ts` 增加题名/作者行识别与独立成块、著录标签/摘要/关键词/Abstract/Keywords/Funding 强制断段、刊头卷期过滤与 30% 重复页眉阈值、断行连字符直接连接、单独编号项断段，并导出 `isPaperAuthorLine/isPaperTitleLine`；`LessonPage.tsx` 识别题名/作者块并加 `paragraphTitle/paragraphByline` 样式，章节大纲识别 `1 引言` 式编号；`lesson.module.css` 题名 21.6px/700/无缩进、作者 15.2px/无缩进；`pdf_reading_order.py` 的 `_order_body` 把 crossing 碎片与同高相邻的 left/right 碎片合并为同一全宽行；章节 54 改为 P.2–3（任务 18 同步改「读 PDF 第 2–3 页」）；顺手修复 4 个既有 eslint 报错（`TodayPage` 用 `parseServerTime`）。
 - 验证：备份 `/root/backups/maieutor_pre_layout_fix_20261215_052452.sql.gz`；重新构建并重建容器，站点 200、入口 `index-CDNr5Nnf.js`；`test_pdf_reading_order.py` 7 passed（新增全宽行碎片回归）；前端 `tsc=0`、`eslint=0`、material 相关 vitest 17 passed；重解析 material 22 得 42,024 字、控制字符 0，DB 直读 P.1 题名/作者/英文题名/英文作者已分行、P.3 英文摘要完整连续；章节 54–59 重写、任务 18 描述更正，6 讲 `lesson_json` 全部重新生成（HTTP 200，54 5,154 / 55 4,431 / 56 4,523 / 57 5,162 / 58 4,498 / 59 6,162 字符）；CDP 桌面 1440 与 Android 412px 实测题名 `21.6px/700/indent 0`、作者 `15.2px/indent 0`、正文 `indent 2em`（34px/32px），`docW=vw` 无横向溢出。
+
+## 2026-12-15 账号导出被审计拦截（tokens_used 字段）
+
+- 现象：`test_account_export_u3.py` 的账号导出全部失败（3 failed），错误 `OwnershipError: sensitive export fields missing policy`，下载 404。
+- 病根：上一轮讨论课/教练新增 `lesson_discussion_turns.tokens_used`、`lesson_tutor_turns.tokens_used`，列名含 `token`，但未登记到 `account_data_graph.SAFE_SENSITIVE_COLUMNS`，`write_zip` 的敏感列审计直接拒绝导出。
+- 修法：两列登记进 `SAFE_SENSITIVE_COLUMNS`（只是 token 计数，非凭据）。
+- 验证：`pytest tests/test_account_export_u3.py tests/test_account_export_study_vault.py -q` **8 passed**。
