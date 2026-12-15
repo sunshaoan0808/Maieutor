@@ -15,6 +15,7 @@ let root: Root
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
     unobserve() {}
@@ -31,9 +32,10 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   useLocaleStore.getState().setLocale('zh-CN')
-  localStorage.removeItem('mx_locale')
+  window.localStorage?.removeItem('mx_locale')
   useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: false })
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 async function renderLanding() {
@@ -46,6 +48,10 @@ async function renderLanding() {
   })
 }
 
+async function clickButton(text: string) {
+  await act(async () => findButton(text, true).click())
+}
+
 function findButton(text: string, exact = false): HTMLButtonElement {
   const btn = [...host.querySelectorAll('button')].find(b => {
     const content = (b.textContent ?? '').trim()
@@ -56,48 +62,165 @@ function findButton(text: string, exact = false): HTMLButtonElement {
 }
 
 describe('LandingPage', () => {
-  it('renders Chinese by default and switches cleanly to English', async () => {
+  it('shows the workspace and coach evidence without any setup, including in English', async () => {
     await renderLanding()
-    expect(host.textContent).toContain('不替你学，教会学。'.replace('教会学', '教你会学'))
-    expect(host.textContent).toContain('为什么不是又一个 AI 聊天框')
+    expect(host.querySelector('h1')?.textContent).toContain('自己做，第一步呢？')
+    const roles = host.querySelector('#study-roles')!
+    expect(roles.textContent).toContain('身兼四职')
     expect(host.textContent).toContain('登录 / 开始')
+    expect(host.querySelector('#workspace img')?.getAttribute('alt')).toContain('分栏笔记')
+    const highlights = host.querySelector('#compare')!
+    expect(highlights.querySelectorAll('img')).toHaveLength(4)
+    expect(highlights.querySelector('details')).toBeNull()
+    expect(highlights.textContent).toContain('误判')
+    expect(highlights.textContent).toContain('换道题再试试')
+    expect(highlights.querySelector('img[alt*="延迟复测"]')).not.toBeNull()
 
     const localeToggle = host.querySelector<HTMLButtonElement>('button[aria-label="切换到英文"]')!
     await act(async () => localeToggle.click())
 
-    expect(host.textContent).toContain('Learn how to learn')
-    expect(host.textContent).toContain('Not passive Q&A—a proactive study coach Agent')
-    expect(host.textContent).toContain('Why not another AI chat box')
-    expect(host.textContent).toContain('Cognitive science built into the system')
-    expect(host.textContent).toContain('Open-source, self-hosted—full control over your data & models')
+    expect(host.querySelector('h1')?.textContent).toContain('step one')
+    expect(roles.textContent).toContain('page 42')
+    expect(roles.textContent).not.toMatch(/[\u3400-\u9fff]/)
+    expect(host.querySelector('#workspace img')?.getAttribute('alt')).toContain('notes')
+    expect(highlights.textContent).toContain('a new problem')
+    expect(highlights.querySelector('img[alt*="retest"]')).not.toBeNull()
+    expect(highlights.textContent).not.toMatch(/[\u3400-\u9fff]/)
   })
 
-  it('renders proactive study coach Agent orbital radar and allows satellite selection', async () => {
+  it('opens the full workspace image and returns to the inline preview', async () => {
     await renderLanding()
-    expect(host.textContent).toContain('不只是被动问答，一位会主动思考的学习教练 Agent')
-    expect(host.textContent).toContain('后台主动巡检 · 四档克制决策')
+    const image = host.querySelector<HTMLImageElement>('#workspace img')!
+    await act(async () => image.click())
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.querySelector('img')?.src).toBe(image.src)
+    await act(async () => dialog.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!.click())
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.querySelector('#workspace img')).toBe(image)
+  })
 
-    await act(async () => findButton('静默备课').click())
-    expect(host.textContent).toContain('静默备课 · 零打扰预热')
+  it('exposes both lesson decisions and all demos on the first read, before the supporting tools', async () => {
+    await renderLanding()
+    const order = [...host.querySelectorAll('main > section[id]')].map(el => el.id)
+    expect(order).toEqual(expect.arrayContaining(['coach-agent', 'explore', 'rag', 'showcase', 'strategies', 'practice', 'systems', 'deploy']))
+    expect(order.indexOf('coach-agent')).toBeLessThan(order.indexOf('systems'))
+    expect(order.indexOf('practice')).toBeLessThan(order.indexOf('systems'))
+    expect(host.querySelector('main details')).toBeNull()
+    const lesson = host.querySelector('#next-lesson')!
+    expect(lesson.textContent).toContain('因为正方体有六个面')
+    expect(lesson.textContent).toContain('因为这一刀切到了六个面')
+    expect(host.querySelector('#practice img[alt*="答错"]')).not.toBeNull()
+    expect(host.querySelector('#practice img[alt*="答对"]')).not.toBeNull()
+    expect(host.querySelector('#systems')?.textContent).toContain('墨砚日晷')
+  })
+
+  it('keeps the route and the matching question available when changing language and opening the full map', async () => {
+    await renderLanding()
+    const route = host.querySelector('#roadmap')!
+    const progress = route.querySelector('progress')!
+    expect([progress.value, progress.max]).toEqual([4, 8])
+    expect(route.querySelector('[aria-current="step"]')?.textContent).toContain('判断截面形状')
+    const question = host.querySelector(route.querySelector('a')!.hash)!
+    expect(question.querySelector('img')?.alt).toContain('四长两短')
+    const zhImages = [route, question].map(section => section.querySelector('img')!.src)
+    await clickButton('中 / EN')
+    for (const [i, section] of [route, question].entries()) {
+      expect(section.querySelector('img')!.src).not.toBe(zhImages[i])
+      expect(section.textContent).not.toMatch(/[\u3400-\u9fff]/)
+    }
+    expect(route.querySelector('[aria-current="step"]')?.textContent).toContain('Cross sections')
+    const map = route.querySelector('img')!
+    await act(async () => map.click())
+    expect(document.querySelector<HTMLImageElement>('[role="dialog"] img')?.src).toBe(map.src)
+  })
+
+  it('stretches only the four sloping sides as the learner adjusts the height', async () => {
+    await renderLanding()
+    const figure = host.querySelector('#questions figure')!
+    const slider = figure.querySelector('input')!
+    // Measure the face-on drawing independently of the numeric readout.
+    const lengths = () => {
+      const points = [...figure.querySelectorAll('circle')].slice(-6).map(point =>
+        [Number(point.getAttribute('cx')), Number(point.getAttribute('cy'))])
+      return points.map(([x, y], i) => {
+        const [nextX, nextY] = points[(i + 1) % points.length]
+        return Math.hypot(nextX - x, nextY - y)
+      }).sort((a, b) => a - b)
+    }
+    const adjust = async (height: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider, height)
+      slider.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(slider.value).toBe('2')
+    expect(slider.getAttribute('aria-valuetext')).toContain('四长两短')
+    const doubled = lengths()
+    await adjust('1')
+    const original = lengths()
+    expect(original[0]).toBeCloseTo(original[5])
+    expect(slider.getAttribute('aria-valuetext')).toContain('六条等长')
+    await adjust('1.5')
+    const partial = lengths()
+    for (const i of [0, 1, 2, 3, 4, 5]) {
+      expect(partial[i] / original[i]).toBeCloseTo(i < 2 ? 1 : 1.27)
+      expect(doubled[i] / original[i]).toBeCloseTo(i < 2 ? 1 : 1.58)
+    }
+    expect(slider.getAttribute('aria-valuetext')).toContain('1.27')
+  })
+
+  it('keeps a quoted step when the learner moves on, and clears it for another example', async () => {
+    await renderLanding()
+    const demo = host.querySelector('#explore')!
+    await clickButton('引用这一步')
+    const quote = demo.querySelector('blockquote')!.textContent
+    expect(quote).toContain('3 分钟')
+    const slider = demo.querySelector('input[type=range]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider, '6')
+      slider.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(demo.textContent).toContain('6 分钟')
+    expect(demo.querySelector('blockquote')?.textContent).toBe(quote)
+    await act(async () => findButton('两点重合了').click())
+    expect(demo.querySelector('blockquote')).toBeNull()
+    expect(demo.querySelector('[data-scene=curve]')).not.toBeNull()
+  })
+
+  it('switches the next step and withdraws the worked answer when the learner wants to try', async () => {
+    await renderLanding()
+    const story = host.querySelector('#compare')!
+    await clickButton('还是没看懂')
+    expect(story.querySelector('[aria-current=step]')?.textContent).toBe('分清两条线')
+    expect(story.textContent).toContain('换成考试想想')
+    await clickButton('我想自己试')
+    expect(story.querySelector('[aria-current=step]')?.textContent).toBe('换个场景独立选')
+    expect(story.textContent).not.toContain('换成考试想想')
+    expect(story.textContent).toContain('拿什么数据')
+  })
+
+  it('renders the coach orbit and allows satellite selection', async () => {
+    await renderLanding()
+    expect(host.textContent).toContain('你在专注，先不打扰')
+    await clickButton('提醒我')
+    expect(host.textContent).toContain('合上书再讲一遍')
   })
 
   it('supports interactive pedagogy lab (Feynman, FSRS, Pomodoro) and RAG/Nebula sections', async () => {
     await renderLanding()
-    expect(host.textContent).toContain('私有 RAG 知识库，句句都能跳回原书那一页')
-    expect(host.textContent).toContain('把零散概念织成网')
+    expect(host.textContent).toContain('优先处理 · 3.2')
+    await act(async () => findButton('点引用回到书里').click())
+    expect(host.textContent).toContain('查看原文 · 第 4 页')
+    expect(host.querySelector('#systems svg[role=group]')).not.toBeNull()
 
     // Switch to Feynman strategy and toggle critique -> passed
-    await act(async () => findButton('费曼学习法检验').click())
-    expect(host.textContent).toContain('黑盒词揪出')
+    expect(host.textContent).toContain('考试也一定更好')
     await act(async () => findButton('查看补齐漏洞后').click())
-    expect(host.textContent).toContain('费曼检验通过')
+    expect(host.textContent).toContain('要看没练过的题')
 
     // Switch to FSRS strategy
-    await act(async () => findButton('FSRS 间隔练习与记忆卡').click())
+    await clickButton('记忆卡')
     expect(host.textContent).toContain('90% TARGET')
 
     // Switch to Pomodoro dial and stamp seal
-    await act(async () => findButton('番茄钟专注与节律画像').click())
     expect(host.textContent).toContain('墨砚日晷')
     await act(async () => findButton('模拟落印 +1').click())
     expect(host.textContent).toContain('今日专注印记')
@@ -107,28 +230,30 @@ describe('LandingPage', () => {
     await renderLanding()
 
     // Act 1: toggle side-thread concept drawer
-    expect(host.textContent).toContain('划词术语：点积方差随维度增长')
+    expect(host.textContent).toContain('「方差」是什么？')
     await act(async () => findButton('方差会怎么变化').click())
     expect(host.textContent).toContain('小窗已收起')
 
     // Act 2: switch PDF citation to [P.7]
-    await act(async () => findButton('原文证据定位').click())
+    await act(async () => findButton('对照原文').click())
     expect(host.textContent).toContain('Page 4 / 15')
     await act(async () => findButton('[P.7]').click())
     expect(host.textContent).toContain('Page 7 / 15')
     expect(host.textContent).toContain('Multi-Head Attention')
 
     // Act 3: approve draft before write
-    await act(async () => findButton('草稿确认写入').click())
+    await act(async () => findButton('留下笔记').click())
     expect(host.textContent).toContain('待你确认')
     await act(async () => findButton('确认写入', true).click())
     expect(host.textContent).toContain('已确认写入')
 
-    // Act 4: reveal FSRS recall answer and grade mastery
-    await act(async () => findButton('今日行动与复习').click())
+    // Act 4: self-rating changes the example interval, not an independent retest result.
+    await act(async () => findButton('过几天再练').click())
     await act(async () => findButton('我已试着复述，核对要点').click())
-    await act(async () => findButton('清楚掌握 · 11 天').click())
-    expect(host.textContent).toContain('已排期：11 天后复测')
+    await clickButton('记得很清楚 · 11 天')
+    expect(host.textContent).toContain('示例：11 天后复习')
+    await clickButton('中 / EN')
+    expect(host.textContent).toContain('Example: review in 11 days')
   })
 
   it('switches deployment tabs and adapts CTA when authenticated', async () => {
@@ -139,9 +264,13 @@ describe('LandingPage', () => {
     })
     await renderLanding()
     expect(host.textContent).toContain('进入学习舱')
-    expect(host.textContent).toContain('docker-compose.prebuilt.yml')
+    expect(host.querySelector('main a')?.getAttribute('href')).toBe('/today')
+    expect(host.textContent).not.toContain('docker-compose.prebuilt.yml')
+    await clickButton('查看部署命令')
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('docker-compose.prebuilt.yml')
 
-    await act(async () => findButton('本地源码构建').click())
-    expect(host.textContent).toContain('up -d --build')
+    await act(async () => dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1].click())
+    expect(dialog.textContent).toContain('up -d --build')
   })
 })

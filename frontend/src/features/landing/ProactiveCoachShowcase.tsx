@@ -17,56 +17,56 @@ type OrbitNodeId = 'materials' | 'wrong' | 'due' | 'silent' | 'suggest' | 'plan'
 
 export function ProactiveCoachShowcase() {
   useLocaleStore(st => st.locale)
-  const [selected, setSelected] = useState<OrbitNodeId>('suggest')
+  const [selected, setSelected] = useState<OrbitNodeId>('silent')
 
   const innerSatellites: Array<{ id: OrbitNodeId; angle: number; label: string }> = [
-    { id: 'materials', angle: 20, label: tr('资料索引') },
-    { id: 'wrong', angle: 140, label: tr('错题盲点') },
-    { id: 'due', angle: 260, label: tr('到期复习') },
+    { id: 'materials', angle: 0, label: tr('教材') },
+    { id: 'wrong', angle: 120, label: tr('错题') },
+    { id: 'due', angle: 240, label: tr('复习') },
   ]
 
   const outerSatellites: Array<{ id: OrbitNodeId; angle: number; label: string }> = [
-    { id: 'silent', angle: 45, label: tr('静默备课') },
-    { id: 'suggest', angle: 135, label: tr('温和轻推') },
-    { id: 'plan', angle: 225, label: tr('方案提案') },
-    { id: 'sleep', angle: 315, label: tr('睡眠整理') },
+    { id: 'silent', angle: 45, label: tr('备下一课') },
+    { id: 'suggest', angle: 135, label: tr('提醒我') },
+    { id: 'plan', angle: 225, label: tr('调计划') },
+    { id: 'sleep', angle: 315, label: tr('看笔记') },
   ]
 
   const detailMap: Record<OrbitNodeId, { tag: string; headline: string; body: string }> = {
     materials: {
-      tag: 'INPUT · RAG',
-      headline: tr('感知资料进度与未读断点'),
-      body: tr('持续追踪你在 PDF 资料与专题文件夹中的阅读页码和未消化段落，关联出最需要巩固的原书依据 [P.4]。'),
+      tag: tr('回到原书'),
+      headline: tr('「书上也是这么说的吗？」'),
+      body: tr('点开讲解里的页码，把第 86 页的原话和你的理解放在一起看。'),
     },
     wrong: {
-      tag: 'INPUT · MISTAKES',
-      headline: tr('捕捉重复混淆与薄弱盲点'),
-      body: tr('识别 48 小时前在对话或划词小窗中暴露的「√d_k 方差缩放」盲点，避免错一次就石沉大海。'),
+      tag: tr('回看原答'),
+      headline: tr('「我当时为什么选了最后一轮？」'),
+      body: tr('上次的答案和讲评都在。先分清你看的是哪条线，再决定要不要重做。'),
     },
     due: {
-      tag: 'INPUT · FSRS',
-      headline: tr('监测即将跌破 90% 的记忆曲线'),
-      body: tr('发现 3 张 FSRS 记忆卡即将进入遗忘临界点，结合你的高效时段安排低压力复测。'),
+      tag: tr('到期复习'),
+      headline: tr('「这道题我不是刚做过吗？」'),
+      body: tr('如果到期的错题和记忆卡来自同一道原题，独立答对一次，可以一起记上。'),
     },
     silent: {
-      tag: 'TIER 02 · PREPARE SILENTLY',
-      headline: tr('静默备课 · 零打扰预热'),
-      body: tr('在后台提前备好复习热身题与原文线索，不弹任何打断提示，等你进入学习舱即刻可用。'),
+      tag: tr('课后备课'),
+      headline: tr('下次换一张图，不能光记着「第 8 轮」。'),
+      body: tr('教练可以沿用昨天的例子，换一组曲线。最低点挪到第 5 轮，你还会选第 8 轮吗？'),
     },
     suggest: {
-      tag: 'TIER 03 · GENTLE NUDGE',
-      headline: tr('“48h 前卡住的 √d_k 推导已到黄金复测点，花 3 分钟闭卷复述一遍？”'),
-      body: tr('策略门控核验通过：证据链完整且处于晚间专注窗口，由悬浮伙伴球弹出克制气泡，附「开始 / 稍后 / 不用」反馈闭环。'),
+      tag: tr('学习提醒'),
+      headline: tr('「上次那两条线，要不要合上书再讲一遍？」'),
+      body: tr('收到提醒时，可以现在开始，也可以稍后再学，或者告诉教练这次不用了。'),
     },
     plan: {
-      tag: 'TIER 04 · PROPOSE PLAN',
-      headline: tr('进度停滞时主动起草调整方案'),
-      body: tr('当连续数日未推进路线节点时，教练起草轻量化的节奏调整草案，经你预览拍板后才生效。'),
+      tag: tr('调整安排'),
+      headline: tr('「这周很忙，能少排一点吗？」'),
+      body: tr('教练可以先起草新安排。你看过、点头了，再改原来的计划。'),
     },
     sleep: {
-      tag: 'IDLE · CONSOLIDATION',
-      headline: tr('夜间睡眠记忆整理'),
-      body: tr('空闲时段自动提炼你的高效时段、顺手专注块长与易错习惯；涉及方向改变或冲突时必先请你确认。'),
+      tag: tr('核对笔记'),
+      headline: tr('「训练越久，效果一定越好。」'),
+      body: tr('对照教材，教练可以拿第 8 轮之后那段曲线，请你再想想笔记里的「一定」。怎么改，由你决定。'),
     },
   }
 
@@ -76,26 +76,26 @@ export function ProactiveCoachShowcase() {
     {
       num: '01',
       icon: <Radio size={16} aria-hidden />,
-      title: tr('后台主动巡检 · 四档克制决策'),
-      desc: tr('教练定期评估你的到期复习、断点进度与错题风险，严格依据可核验证据在「忽略 / 静默备课 / 温和轻推 / 方案提案」间选择，遵守免打扰时段与每日预算红线。'),
+      title: tr('你在专注，先不打扰'),
+      desc: tr('开启主动教练后，有复习到期可以提醒。正读到关键处，提醒就先等等。'),
     },
     {
       num: '02',
       icon: <Wrench size={16} aria-hidden />,
-      title: tr('多工具自主编排 · 实时插队纠偏'),
-      desc: tr('回答前自主检索资料库、错题本、掌握度与联网搜索，思考与工具轨迹全程可视化；执行中途支持 Ctrl+Enter 实时插队纠偏与中断续跑。'),
+      title: tr('讲到一半，发现方向偏了'),
+      desc: tr('不用等长答案写完。补一句「公式我懂，讲讲为什么」，教练就能换个方向讲。'),
     },
     {
       num: '03',
       icon: <Bot size={16} aria-hidden />,
-      title: tr('全站随行教练伙伴球 & 定制人设'),
-      desc: tr('悬浮随行于每一页的教练伙伴球，可自由拖拽吸附、定制形象与专属语录人设；学习中途随时点开侧边快聊，不跳离当前资料或番茄钟。'),
+      title: tr('突然想到后面几章的问题'),
+      desc: tr('能对上后面章节的疑问，可以留到那一章再讲。想现在弄懂，也可以直接问。'),
     },
     {
       num: '04',
       icon: <MoonStar size={16} aria-hidden />,
-      title: tr('夜间睡眠记忆整理 · 越用越懂你'),
-      desc: tr('空闲或夜间自动沉淀你的高效时段、专注块长与易错习惯；常规偏好静默生效，涉及长期方向变动或冲突时必先请你拍板。'),
+      title: tr('你的笔记，也能变成下一道题'),
+      desc: tr('比如你写了「训练越久越好」。教练可以对照教材，找个反例请你再想想，原笔记留给你改。'),
     },
   ]
 
@@ -105,17 +105,17 @@ export function ProactiveCoachShowcase() {
       <div
         className={`${s.orbitConsole} ${s.spotCard}`}
         role="region"
-        aria-label={tr('主动性学习教练 Agent 实时运转演示')}
+        aria-label={tr('教练怎样跟进这节课')}
         onPointerMove={handleSpotlightMove}
       >
         <div className={s.agentConsoleTop}>
           <div className={s.agentStatus}>
             <span className={s.agentStatusPulse} aria-hidden="true" />
-            <span>{tr('主动教练双环轨道 · 悬停或点击卫星查看')}</span>
+            <span>{tr('教练怎样跟进这节课')}</span>
           </div>
           <span className={s.orbSafetyTag}>
             <ShieldCheck size={13} aria-hidden />
-            <span>{tr('不自动改写数据')}</span>
+            <span>{tr('提醒可调整')}</span>
           </span>
         </div>
 
@@ -137,6 +137,7 @@ export function ProactiveCoachShowcase() {
                   type="button"
                   className={s.orbitSatOuter}
                   data-selected={selected === sat.id || undefined}
+                  aria-pressed={selected === sat.id}
                   style={{ '--mx-sat-angle': `${-sat.angle}deg` } as React.CSSProperties}
                   onMouseEnter={() => setSelected(sat.id)}
                   onClick={() => setSelected(sat.id)}
@@ -160,6 +161,7 @@ export function ProactiveCoachShowcase() {
                   type="button"
                   className={s.orbitSatInner}
                   data-selected={selected === sat.id || undefined}
+                  aria-pressed={selected === sat.id}
                   style={{ '--mx-sat-angle': `${-sat.angle}deg` } as React.CSSProperties}
                   onMouseEnter={() => setSelected(sat.id)}
                   onClick={() => setSelected(sat.id)}
@@ -185,13 +187,13 @@ export function ProactiveCoachShowcase() {
         </div>
 
         {/* Active Satellite Readout Bubble */}
-        <div key={selected} className={s.orbitReadout}>
+        <div key={selected} className={s.orbitReadout} aria-live="polite">
           <div className={s.orbBubbleTop}>
             <span className={s.orbBubbleTag}>
               <BellRing size={12} aria-hidden />
               <span>{activeDetail.tag}</span>
             </span>
-            <span className={s.miniHint}>{tr('悬停或点击轨道节点切换')}</span>
+            <span className={s.miniHint}>{tr('点上面的词看看')}</span>
           </div>
           <div className={s.orbitReadoutTitle}>{activeDetail.headline}</div>
           <p className={s.orbitReadoutBody}>{activeDetail.body}</p>

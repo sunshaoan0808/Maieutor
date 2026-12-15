@@ -1,20 +1,35 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, ArrowUpRight, Check, Copy, Moon, Play, Sun } from 'lucide-react'
-import { Button, Wordmark, toast } from '../../ui'
+import { ArrowDown, ArrowRight, ArrowUpRight, BookOpen, Check, Code2, Copy, MessagesSquare, Moon, Orbit, Play, Server, Sun } from 'lucide-react'
+import { BrandMark, Button, Dialog, Wordmark, cx, toast } from '../../ui'
+import controls from '../../ui/controls.module.css'
 import { tr, useLocaleStore } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { useSourceCodeUrl } from '../../app/useSourceCodeUrl'
 import { InteractiveShowcase, type ShowcaseActId } from './InteractiveShowcase'
+import { PracticePreview, ProductHighlights, WorkspacePreview } from './ProductShowcase'
+import { GeometryLesson } from './GeometryLesson'
+import { StudyRoles } from './StudyRoles'
+import { NextLesson } from './NextLesson'
+import { LearningRoute, QuestionDesign } from './CourseStory'
+import { HandsOnLesson } from './HandsOnLesson'
 import { ProactiveCoachShowcase } from './ProactiveCoachShowcase'
 import { StrategyLab } from './StrategyLab'
-import { RagAndNebula } from './RagAndNebula'
+import { BookTour, KnowledgeTour } from './RagAndNebula'
+import { TourSection } from './TourSection'
 import { AmbientParticles } from './AmbientParticles'
 import { handleTiltLeave, handleTiltMove } from './useSpotlight'
 import s from './landing.module.css'
 
 const DEFAULT_REPO_URL = 'https://github.com/wlohf/Maieutor'
+
+function focusVideo() {
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  const video = document.querySelector<HTMLVideoElement>('#showcase video')
+  video?.focus({ preventScroll: true })
+  video?.scrollIntoView({ behavior: reduce ? 'instant' : 'smooth', block: 'center' })
+}
 
 const PREBUILT_CMD = `git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
 cp .env.example .env && nano .env
@@ -40,22 +55,48 @@ export function LandingPage() {
   const [activeAct, setActiveAct] = useState<ShowcaseActId>('socratic')
   const [videoOpen, setVideoOpen] = useState(false)
   const [deployMode, setDeployMode] = useState<'prebuilt' | 'build'>('prebuilt')
+  const [showInstall, setShowInstall] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [scrollPct, setScrollPct] = useState(0)
+  const progressRef = useRef<HTMLDivElement>(null)
 
   const currentCommand = deployMode === 'prebuilt' ? PREBUILT_CMD : BUILD_CMD
+  const navigation = [
+    ['next-lesson', tr('教练备课'), tr('备课')], ['roadmap', tr('学习路线'), tr('路线')],
+    ['questions', tr('怎么出题'), tr('出题')], ['workspace', tr('学习工作台'), tr('工作台')],
+    ['compare', tr('如何续学'), tr('续学')], ['explore', tr('动手试试'), tr('演示')],
+    ['practice', tr('练完以后'), tr('练习')], ['deploy', tr('开源自部署'), tr('开源')],
+  ]
 
-  // Live top reading progress hairline
+  // Screenshots, language changes and interactive examples can change the reading length.
   useEffect(() => {
+    const root = pageRef.current
+    if (!root) return
     const onScroll = () => {
-      const el = document.documentElement
-      const max = Math.max(1, el.scrollHeight - window.innerHeight)
-      setScrollPct(Math.min(100, Math.max(0, (window.scrollY / max) * 100)))
+      const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
+      if (progressRef.current) progressRef.current.style.width = `${Math.min(100, Math.max(0, (window.scrollY / max) * 100))}%`
     }
+    const revealAnchor = () => {
+      const target = document.getElementById(window.location.hash.slice(1))
+      if (!target || !root.contains(target)) return
+      target.closest<HTMLElement>('[data-reveal]')?.setAttribute('data-visible', 'true')
+      target.scrollIntoView({ block: 'start' })
+    }
+    revealAnchor()
     onScroll()
+    const observer = new ResizeObserver(onScroll)
+    observer.observe(root)
+    window.addEventListener('hashchange', revealAnchor)
     window.addEventListener('scroll', onScroll, { passive: true })
-    return () => window.removeEventListener('scroll', onScroll)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('hashchange', revealAnchor)
+      window.removeEventListener('scroll', onScroll)
+    }
   }, [])
+
+  useEffect(() => {
+    if (videoOpen) focusVideo()
+  }, [videoOpen])
 
   // Gentle scroll-triggered reveal for sections
   useEffect(() => {
@@ -76,7 +117,7 @@ export function LandingPage() {
           }
         }
       },
-      { threshold: 0.08, rootMargin: '0px 0px -40px 0px' },
+      { threshold: 0, rootMargin: '0px 0px 120px 0px' },
     )
     nodes.forEach(n => io.observe(n))
     return () => io.disconnect()
@@ -84,7 +125,7 @@ export function LandingPage() {
 
   const copyCommand = async () => {
     try {
-      await navigator.clipboard?.writeText(currentCommand)
+      await navigator.clipboard.writeText(currentCommand)
       setCopied(true)
       toast.success(tr('已复制部署命令'))
       window.setTimeout(() => setCopied(false), 1800)
@@ -93,54 +134,45 @@ export function LandingPage() {
     }
   }
 
-  const featurePills: Array<{ label: string; href: string }> = [
-    { label: tr('主动学习教练 Agent'), href: '#coach-agent' },
-    { label: tr('混合 RAG 知识库'), href: '#rag' },
-    { label: tr('苏格拉底 / 费曼学习法'), href: '#strategies' },
-    { label: tr('FSRS 间隔记忆卡'), href: '#strategies' },
-    { label: tr('主动回忆与复测'), href: '#strategies' },
-    { label: tr('墨砚日晷番茄钟'), href: '#strategies' },
-    { label: tr('知识星图 & 学习路线'), href: '#systems' },
-  ]
-
   const marqueeTop = [
-    tr('主动学习教练 Agent'),
-    tr('混合 RAG 知识库'),
-    tr('苏格拉底追问 /socratic'),
-    tr('费曼学习法 /feynman'),
-    tr('FSRS 间隔记忆卡'),
-    tr('主动回忆与延迟复测'),
-    tr('墨砚日晷番茄钟'),
-    tr('知识星图 Knowledge Nebula'),
+    tr('没听懂，换个例子'),
+    tr('先别告诉我答案'),
+    tr('把这一步画出来'),
+    tr('今天只有十分钟'),
+    tr('换道题让我试试'),
+    tr('为什么不能反过来？'),
+    tr('用我的教材讲'),
+    tr('我想自己推一遍'),
   ]
 
   const marqueeBottom = [
-    tr('划词临时追问小窗'),
-    tr('PDF [P.N] 页码溯源'),
-    tr('先草稿后确认写入'),
-    tr('学习路线画布 /roadmap'),
-    tr('ChatGPT MCP 协同'),
-    tr('Obsidian 定时同步'),
-    tr('本地 Ollama / LM Studio'),
-    tr('10+ 内置学习 Skill'),
+    tr('昨天卡在哪儿了？'),
+    tr('这句话在书里哪一页？'),
+    tr('听听我讲得对不对'),
+    tr('只给一点提示'),
+    tr('帮我理一张导图'),
+    tr('从上次那道题接着讲'),
+    tr('能不能演示一下？'),
+    tr('我刚才不是这个意思'),
   ]
 
   return (
     <div ref={pageRef} className={s.page} id="top">
       <AmbientParticles />
       <header className={s.header}>
-        <div className={s.scrollProgress} style={{ width: `${scrollPct}%` }} aria-hidden="true" />
+        <div ref={progressRef} className={s.scrollProgress} aria-hidden="true" />
         <div className={`${s.container} ${s.headerInner}`}>
           <a href="#top" className={s.brandLink} aria-label={tr('启问 Maieutor 首页')}>
             <Wordmark tile={26} variant="lockup" />
           </a>
 
           <nav className={s.nav} aria-label={tr('页面导航')}>
-            <a href="#coach-agent" className={s.navLink}>{tr('主动教练')}</a>
-            <a href="#strategies" className={s.navLink}>{tr('学习策略')}</a>
-            <a href="#rag" className={s.navLink}>{tr('RAG 知识库')}</a>
-            <a href="#systems" className={s.navLink}>{tr('核心系统')}</a>
-            <a href="#deploy" className={s.navLink}>{tr('开源自部署')}</a>
+            {navigation.map(([id, label, compact]) => <a key={id} href={`#${id}`} className={s.navLink}>
+              <span>{label}</span><span>{compact}</span>
+            </a>)}
+            <a href={repoUrl} aria-label="GitHub" target="_blank" rel="noopener noreferrer" className={s.navLink}>
+              <span>GitHub <ArrowUpRight size={13} aria-hidden /></span><span><Code2 size={16} aria-hidden /></span>
+            </a>
           </nav>
 
           <div className={s.headerActions}>
@@ -161,106 +193,80 @@ export function LandingPage() {
             >
               中 / EN
             </Button>
-            {isAuthenticated ? (
-              <Link to="/today">
-                <Button size="sm" variant="primary" iconRight={<ArrowRight size={14} />}>
-                  {tr('进入学习舱')}
-                </Button>
-              </Link>
-            ) : (
-              <Link to="/login">
-                <Button size="sm" variant="primary">
-                  {tr('登录 / 开始')}
-                </Button>
-              </Link>
-            )}
+            <Link to={isAuthenticated ? '/today' : '/login'} className={cx(controls.btn, controls.sm, controls.primary)}>
+              {isAuthenticated ? tr('进入学习舱') : tr('登录 / 开始')}
+              {isAuthenticated && <ArrowRight size={14} aria-hidden />}
+            </Link>
           </div>
         </div>
       </header>
 
       <main className={s.mainLayer}>
-        {/* 1. Hero & Interactive 4-Act Stage */}
         <section className={s.hero}>
           <div className={s.heroBackdrop} aria-hidden="true" />
-          <div className={s.container}>
+          <div className={`${s.container} ${s.lessonHero}`}>
             <div className={s.heroCopy}>
               <span className={`${s.eyebrow} ${s.enter1}`}>
                 <span className={s.liveDot} aria-hidden="true" />
-                <span>{tr('开源 · 可自部署 AI 学习教练')}</span>
+                <span>{tr('你的 AI 学习教练')}</span>
               </span>
 
               <h1 className={`${s.heroTitle} ${s.enter2}`}>
                 {locale === 'en-US' ? (
-                  <>
-                    Learn <mark>how to learn</mark>,
-                    <br />
-                    not just get answers.
-                  </>
+                  <>I get every step.<br />Until I try <mark>step one</mark>.</>
                 ) : (
-                  <>
-                    不替你学，教你<mark>会学</mark>。
-                  </>
+                  <>看答案，步步都懂。<br />自己做，<mark>第一步</mark>呢？</>
                 )}
               </h1>
 
-              <p className={`${s.heroLead} ${s.enter3}`}>
-                {tr(
-                  '把私有 RAG 知识库、苏格拉底追问、费曼检验、主动回忆、FSRS 间隔记忆卡、墨砚番茄钟与知识星图融为一体——不只替你回答问题，更陪你把知识真正学透、记住。',
-                )}
-              </p>
+              <div className={`${s.heroLead} ${s.enter3}`}>
+                <p>{tr('只想偷看一步，一翻页，整道题都看完了。')}</p>
+                <p>{tr('跟启问说：「给个提示，剩下的我来。」')}</p>
+                <p className={s.firstHint}>
+                  <BrandMark size={22} sparkTone="live" />
+                  <span>{tr('先看橙色切面上的一条边。')}<br />{tr('它落在正方体的哪个面上？')}</span>
+                </p>
+              </div>
 
               <div className={`${s.heroCtas} ${s.enter4}`}>
-                <Link to={isAuthenticated ? '/today' : '/login'}>
-                  <Button variant="primary" size="lg" iconRight={<ArrowRight size={16} />}>
-                    {isAuthenticated ? tr('进入我的学习舱') : tr('开始使用')}
-                  </Button>
+                <Link to={isAuthenticated ? '/today' : '/login'} className={cx(controls.btn, controls.lg, controls.primary)}>
+                  {isAuthenticated ? tr('进入我的学习舱') : tr('开始使用')}
+                  <ArrowRight size={16} aria-hidden />
                 </Link>
                 <Button
                   variant="secondary"
                   size="lg"
                   icon={<Play size={15} />}
-                  onClick={() => {
-                    setVideoOpen(true)
-                    document.getElementById('showcase')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                  }}
+                  onClick={() => videoOpen ? focusVideo() : setVideoOpen(true)}
                 >
-                  {tr('观看 60s 概念短片')}
+                  {tr('看 60 秒短片')}
                 </Button>
-                <a href="#deploy">
-                  <Button variant="ghost" size="lg">
-                    {tr('5 分钟自己部署')}
-                  </Button>
-                </a>
-                <a
-                  href={repoUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={s.githubLink}
-                >
-                  <span>GitHub</span>
-                  <ArrowUpRight size={15} aria-hidden />
-                </a>
               </div>
-
-              <div className={`${s.pillRail} ${s.enter4}`} aria-label={tr('核心功能快速导航')}>
-                {featurePills.map(pill => (
-                  <a key={pill.label} href={pill.href} className={s.featurePill}>
-                    {pill.label}
-                  </a>
-                ))}
-              </div>
+              <a className={`${s.nextLink} ${s.enter5}`} href="#study-roles">
+                {tr('备课、挑题、盯进度，哪些能交给教练？')}<ArrowDown size={15} aria-hidden />
+              </a>
             </div>
-
-            <div className={`${s.stageWrap} ${s.enter5}`} id="showcase">
-              <InteractiveShowcase
-                activeAct={activeAct}
-                onSelectAct={setActiveAct}
-                videoOpen={videoOpen}
-                onVideoOpenChange={setVideoOpen}
-              />
-            </div>
+            <div className={s.enter3}><GeometryLesson /></div>
           </div>
         </section>
+
+        <StudyRoles />
+        <NextLesson />
+        <LearningRoute />
+        <QuestionDesign />
+        <WorkspacePreview />
+        <ProductHighlights />
+
+        <TourSection id="strategies" label={tr('学习方法')} icon={MessagesSquare}
+          title={tr('说「我懂了」很容易。讲一遍呢？')}
+          summary={tr('把你理解的讲给教练听。哪一句跳过了关键一步，哪一句已经讲得很清楚，一起对照着看。')}>
+          <StrategyLab />
+        </TourSection>
+        <TourSection id="coach-agent" label={tr('主动教练')} icon={Orbit}
+          title={tr('教练有准备，你随时能改主意。')}
+          summary={tr('赶时间就挑一个重点，想深挖就顺着问题讲。就算已经备好了课，也先听你现在想学什么。')}>
+          <ProactiveCoachShowcase />
+        </TourSection>
 
         {/* Dual-track reverse marquee ribbon */}
         <div className={s.marqueeBand} aria-hidden="true">
@@ -286,79 +292,61 @@ export function LandingPage() {
           </div>
         </div>
 
-        {/* 2. Proactive Study Coach Agent */}
-        <section className={s.section} id="coach-agent" data-reveal="true">
-          <div className={s.container}>
-            <div className={s.sectionHead}>
-              <span className={s.sectionIndex}>01 · PROACTIVE AGENT COACH</span>
-              <h2 className={s.sectionTitle}>{tr('不只是被动问答，一位会主动思考的学习教练 Agent')}</h2>
-              <p className={s.sectionLead}>
-                {tr('它会在后台结合你的资料、错题、复习欠债与专注节律自主巡检、调取工具并做分级决策——在恰当的时机通过悬浮伙伴球轻推你一步，但绝不越权改写你的任何数据。')}
-              </p>
-            </div>
-
-            <ProactiveCoachShowcase />
-          </div>
-        </section>
-
-        {/* 3. Interactive Pedagogy & Strategy Lab */}
-        <section className={s.section} id="strategies" data-reveal="true">
-          <div className={s.container}>
-            <div className={s.sectionHead}>
-              <span className={s.sectionIndex}>02 · PEDAGOGY ENGINE</span>
-              <h2 className={s.sectionTitle}>{tr('把认知科学写进系统机制，而不只是写进提示词')}</h2>
-              <p className={s.sectionLead}>
-                {tr('点选下方 6 种经过验证的学习策略，看启问如何把它们拆解为真实交互、算法排程与证据闭环。')}
-              </p>
-            </div>
-
-            <StrategyLab />
-          </div>
-        </section>
-
-        {/* 3, 4, 5. RAG Knowledge Base, Complete Cockpit Bento & Comparison */}
-        <RagAndNebula />
-
-        {/* 6. Self-host & Ecosystem */}
-        <section className={s.section} id="deploy" data-reveal="true">
-          <div className={s.container}>
-            <div className={s.sectionHead}>
-              <span className={s.sectionIndex}>06 · SELF-HOST & STACK</span>
-              <h2 className={s.sectionTitle}>{tr('开源、自部署，数据与模型完全由你掌控')}</h2>
-              <p className={s.sectionLead}>
-                {tr('MIT 开源许可，5 分钟即可在个人电脑或私有服务器上跑起来；不锁定厂商、不上传隐私。')}
-              </p>
-            </div>
-
-            <div className={s.deployGrid}>
+        <HandsOnLesson />
+        <PracticePreview signedIn={isAuthenticated} />
+        <BookTour />
+        <TourSection id="showcase" label={tr('精读一篇论文')} icon={BookOpen}
+          title={tr('临时问个词，不打断整堂课。')}
+          summary={tr('生词在旁边问，原文点一下就能核对。值得再想的那一句，可以留下做成复习卡。')}>
+          <InteractiveShowcase
+            activeAct={activeAct}
+            onSelectAct={setActiveAct}
+            videoOpen={videoOpen}
+            onVideoOpenChange={setVideoOpen}
+          />
+        </TourSection>
+        <KnowledgeTour />
+        <TourSection id="deploy" label={tr('开源自部署')} icon={Server}
+          title={tr('用你喜欢的 AI，留下自己的笔记。')}
+          summary={tr('用网页版就能开始。想自己保管学习资料，也可以把启问装在自己的电脑或服务器上。')} bodyClassName={s.deployGrid}>
               <div className={s.capabilityList}>
                 <div className={s.capabilityRow}>
                   <h3 className={s.capabilityTitle}>{tr('自由选择云端或本地模型')}</h3>
                   <p className={s.capabilityBody}>
-                    {tr('网页内直接配置 DeepSeek、OpenAI、Claude、硅基流动，或接入本机 Ollama / LM Studio，并支持按对话、摘要、重排场景分别路由模型。')}
+                    {tr('用你熟悉的 AI 来上课。可以选在线服务，也能在自己的电脑上运行。')}
                   </p>
                 </div>
 
                 <div className={s.capabilityRow}>
-                  <h3 className={s.capabilityTitle}>{tr('也能与 ChatGPT 协同（MCP）')}</h3>
+                  <h3 className={s.capabilityTitle}>{tr('在 ChatGPT 里学的，也能带回来')}</h3>
                   <p className={s.capabilityBody}>
-                    {tr('通过 MCP 与 OAuth 连接 ChatGPT，让日常对话沉淀为启问中的待确认学习记忆与复习线索，不必重复配置模型 Key。')}
+                    {tr('连接后，可把 ChatGPT 里的学习内容带回启问，作为待确认的学习记录。')}
                   </p>
                 </div>
 
                 <div className={s.capabilityRow}>
-                  <h3 className={s.capabilityTitle}>{tr('数据可导出、可离线、可同步 Obsidian')}</h3>
+                  <h3 className={s.capabilityTitle}>{tr('学习档案能导出，笔记能同步到 Obsidian')}</h3>
                   <p className={s.capabilityBody}>
-                    {tr('所有资料、笔记、错题与 FSRS 记忆卡均保存在你自己的数据库与存储卷中，支持一键导出完整学习档案与定时 Obsidian 同步。')}
+                    {tr('换个工具，也不用把花了几个月整理的内容留在原地。')}
                   </p>
                 </div>
               </div>
 
               <div
-                className={`${s.deployCard} ${s.spotCard} ${s.tiltCard}`}
+                className={`${s.openSource} ${s.spotCard} ${s.tiltCard}`}
                 onPointerMove={e => handleTiltMove(e, 3.5)}
                 onPointerLeave={handleTiltLeave}
               >
+                <BrandMark size={52} sparkTone="live" />
+                <strong>Maieutor</strong>
+                <span>{tr('开源 · 可自部署 AI 学习教练')}</span>
+                <div>
+                  <a className={cx(controls.btn, controls.secondary)} target="_blank" rel="noopener noreferrer" href={repoUrl}>GitHub <ArrowUpRight size={15} aria-hidden /></a>
+                  <Button variant="primary" onClick={() => setShowInstall(true)} aria-haspopup="dialog">{tr('查看部署命令')}</Button>
+                </div>
+              </div>
+              <Dialog open={showInstall} onOpenChange={setShowInstall} title={tr('开源自部署')} width={44}>
+              <div className={s.deployCard}>
                 <div className={s.deployHeader}>
                   <div className={s.deployTabs} role="tablist" aria-label={tr('部署方式')}>
                     <button
@@ -398,26 +386,24 @@ export function LandingPage() {
                   </p>
                 </div>
               </div>
-            </div>
-          </div>
-        </section>
+              </Dialog>
+        </TourSection>
 
-        {/* 7. Closing */}
         <section className={s.closing} data-reveal="true">
           <div className={`${s.container} ${s.closingInner}`}>
+            <span className={s.sectionIndex}>{tr('不替你学，教你会学。')}</span>
+            <h2 className={s.sectionTitle}>{tr('翻到上次没读懂的那一页。')}</h2>
             <p className={s.etymology}>
               {tr('「启」来自《论语》“不愤不启”；Maieutor 源自苏格拉底产婆术——用提问帮助你把知识真正想明白。')}
             </p>
             <div className={s.heroCtas} style={{ marginTop: 0 }}>
-              <Link to={isAuthenticated ? '/today' : '/login'}>
-                <Button variant="primary" size="lg" iconRight={<ArrowRight size={16} />}>
-                  {isAuthenticated ? tr('回到学习舱') : tr('立即体验启问')}
-                </Button>
+              <Link to={isAuthenticated ? '/today' : '/login'} className={cx(controls.btn, controls.lg, controls.primary)}>
+                {isAuthenticated ? tr('回到学习舱') : tr('立即体验启问')}
+                <ArrowRight size={16} aria-hidden />
               </Link>
-              <a href={repoUrl} target="_blank" rel="noopener noreferrer">
-                <Button variant="secondary" size="lg" iconRight={<ArrowUpRight size={15} />}>
-                  {tr('查看 GitHub 仓库')}
-                </Button>
+              <a href={repoUrl} target="_blank" rel="noopener noreferrer" className={cx(controls.btn, controls.lg, controls.secondary)}>
+                {tr('查看 GitHub 仓库')}
+                <ArrowUpRight size={15} aria-hidden />
               </a>
             </div>
           </div>

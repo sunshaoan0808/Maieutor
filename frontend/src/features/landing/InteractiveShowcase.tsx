@@ -16,11 +16,6 @@ export type ShowcaseActId = 'socratic' | 'evidence' | 'draft' | 'review'
 
 const ACT_ORDER: ShowcaseActId[] = ['socratic', 'evidence', 'draft', 'review']
 
-/**
- * Drop a rendered showcase video at `frontend/public/demo/maieutor-demo.mp4`
- * and flip this path when the animation reel is ready; the stage will surface
- * a native video view without changing page structure.
- */
 const DEMO_VIDEO_URL = '/demo/maieutor-demo.mp4?v=3'
 const DEMO_POSTER_URL = '/demo/maieutor-demo-poster.jpg?v=3'
 
@@ -41,13 +36,13 @@ export function InteractiveShowcase({
 
   const [sideThreadOpen, setSideThreadOpen] = useState(true)
   const [selectedPage, setSelectedPage] = useState<'p4' | 'p7'>('p4')
-  const [draftState, setDraftState] = useState<Record<'wrong' | 'card', 'pending' | 'confirmed' | 'discarded'>>({
-    wrong: 'pending',
+  const [draftState, setDraftState] = useState<Record<'note' | 'card', 'pending' | 'confirmed' | 'discarded'>>({
+    note: 'pending',
     card: 'pending',
   })
   const [answerRevealed, setAnswerRevealed] = useState(false)
-  const [masteryLevel, setMasteryLevel] = useState<number>(3)
-  const [nextIntervalLabel, setNextIntervalLabel] = useState<string | null>(null)
+  const [intervalDays, setIntervalDays] = useState<2 | 11 | null>(null)
+  const nextIntervalLabel = intervalDays === 2 ? tr('示例：2 天后复习') : intervalDays === 11 ? tr('示例：11 天后复习') : null
   const [localVideoOpen, setLocalVideoOpen] = useState(false)
   const videoOpen = controlledVideoOpen ?? localVideoOpen
   const setVideoOpen = (next: boolean) => {
@@ -59,10 +54,10 @@ export function InteractiveShowcase({
   const progressPct = ((actIndex + 1) / ACT_ORDER.length) * 100
 
   const acts: Array<{ id: ShowcaseActId; num: string; label: string }> = [
-    { id: 'socratic', num: '01', label: tr('追问与划词小窗') },
-    { id: 'evidence', num: '02', label: tr('原文证据定位') },
-    { id: 'draft', num: '03', label: tr('草稿确认写入') },
-    { id: 'review', num: '04', label: tr('今日行动与复习') },
+    { id: 'socratic', num: '01', label: tr('划词追问') },
+    { id: 'evidence', num: '02', label: tr('对照原文') },
+    { id: 'draft', num: '03', label: tr('留下笔记') },
+    { id: 'review', num: '04', label: tr('过几天再练') },
   ]
 
   const selectAct = (id: ShowcaseActId) => {
@@ -128,19 +123,18 @@ export function InteractiveShowcase({
             <div className={s.stageSplit}>
               <div className={s.stagePane}>
                 <div className={s.paneHeader}>
-                  <span>{tr('主线对话 · 苏格拉底追问')}</span>
-                  <span className={s.paneTag}>/socratic</span>
+                  <span>{tr('正在读 · 注意力机制')}</span>
                 </div>
                 <div className={s.bubbleUser}>
-                  {tr('看懂了点积注意力，但还是不理解为什么要除以 √d_k，直接做 Softmax 不行吗？')}
+                  {tr('论文里这一步，为什么要除以一个平方根？')}
                 </div>
                 <div className={s.bubbleCoach}>
                   <span className={s.coachLabel}>
                     <Sparkles size={13} aria-hidden />
-                    <span>{tr('启问教练 · 先不给结论')}</span>
+                    <span>{tr('启问教练')}</span>
                   </span>
                   <p>
-                    {tr('先想一个边界情况：假设 q 和 k 的每个分量都是均值为 0、方差为 1 的独立随机变量，当维度 d_k 扩大到 512 时，它们点积的')}
+                    {tr('为了不让分数忽高忽低。想想看，如果把 512 个相互独立、方差都是 1 的随机变量加起来，')}
                     <button
                       type="button"
                       className={`${s.inlineTermBtn} ${s.termPulse}`}
@@ -148,12 +142,12 @@ export function InteractiveShowcase({
                     >
                       {tr('方差会怎么变化')}
                     </button>
-                    {tr('？这又会把 Softmax 的梯度推向哪里？')}
+                    {tr('？')}
                     <span className={s.liveCaret} aria-hidden="true" />
                   </p>
                 </div>
                 <p className={s.miniHint}>
-                  {tr('点击上方高亮短语，体验在不打断主线的情况下开启「临时概念追问小窗」。')}
+                  {tr('点一下高亮的词。问完这句，回来接着读。')}
                 </p>
               </div>
 
@@ -165,14 +159,14 @@ export function InteractiveShowcase({
                 {sideThreadOpen ? (
                   <div className={s.sideThreadCard}>
                     <div className={s.sideThreadTitle}>
-                      <span>{tr('划词术语：点积方差随维度增长')}</span>
-                      <span className={s.sideThreadBadge}>{tr('不污染主线')}</span>
+                      <span>{tr('「方差」是什么？')}</span>
+                      <span className={s.sideThreadBadge}>{tr('临时追问')}</span>
                     </div>
                     <p className={s.sideThreadBody}>
-                      {tr('两个独立标准随机变量的乘积方差为 1；512 项相加后，点积方差线性膨胀到 512，标准差达到 √512 ≈ 22.6。除以 √d_k 恰好把方差拉回 1，避免 Softmax 进入梯度接近 0 的饱和区。')}
+                      {tr('方差衡量一组数有多分散。两班平均分都是 80 分，一班人人 80，另一班一半 60、一半 100。第二班的方差就更大。')}
                     </p>
                     <div className={s.sideThreadFoot}>
-                      <span>{tr('快模型已提炼为 1 条待确认记忆卡线索')}</span>
+                      <span>{tr('想把刚才的解释留下来？')}</span>
                       <Button size="sm" variant="ghost" onClick={() => selectAct('draft')}>
                         {tr('查看草稿 →')}
                       </Button>
@@ -181,7 +175,7 @@ export function InteractiveShowcase({
                 ) : (
                   <div className={s.sideThreadCard}>
                     <p className={s.sideThreadBody}>
-                      {tr('小窗已收起。划词任意生僻术语即可随时唤出独立追问，主线记录始终保持清晰。')}
+                      {tr('小窗已收起。刚才读到的那一句还在。')}
                     </p>
                     <div>
                       <Button size="sm" variant="secondary" onClick={() => setSideThreadOpen(true)}>
@@ -196,8 +190,7 @@ export function InteractiveShowcase({
             <div className={s.stageSplit}>
               <div className={s.stagePane}>
                 <div className={s.paneHeader}>
-                  <span>{tr('循证回答 · 可点击页码引用')}</span>
-                  <span className={s.paneTag}>/deepread</span>
+                  <span>{tr('点页码，核对作者的原话')}</span>
                 </div>
                 <div className={s.bubbleCoach}>
                   <span className={s.coachLabel}>
@@ -205,7 +198,7 @@ export function InteractiveShowcase({
                     <span>{tr('基于已导入 PDF 资料')}</span>
                   </span>
                   <p>
-                    {tr('作者在缩放点积注意力一节明确指出：当 d_k 较大时，点积量级过大，会把 Softmax 推入梯度极小的区域，因此引入 1/√d_k 缩放因子')}
+                    {tr('作者担心点积太大，让模型难以继续学习，所以先把分数缩小')}
                     <button
                       type="button"
                       className={s.citeBtn}
@@ -214,7 +207,7 @@ export function InteractiveShowcase({
                     >
                       [P.4]
                     </button>
-                    {tr('；而在多头注意力中，每个头被投影到更低维度 d_k = d_model / h，使总计算成本与单头相近')}
+                    {tr('。后面还解释了为什么用多个头，计算量仍然可以和单个头差不多')}
                     <button
                       type="button"
                       className={s.citeBtn}
@@ -227,7 +220,7 @@ export function InteractiveShowcase({
                   </p>
                 </div>
                 <p className={s.miniHint}>
-                  {tr('点击 [P.4] 或 [P.7]，右侧原文分栏将直接跳转到对应页并高亮依据段落。')}
+                  {tr('试试两个页码，看看每一句的出处。')}
                 </p>
               </div>
 
@@ -235,7 +228,7 @@ export function InteractiveShowcase({
                 <div className={s.paneHeader}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                     <FileText size={13} aria-hidden />
-                    <span>Attention_Is_All_You_Need.pdf</span>
+                    <span>{tr('注意力机制 · 示例讲义')}</span>
                   </span>
                   <span className={s.paneTag}>{selectedPage === 'p4' ? 'Page 4 / 15' : 'Page 7 / 15'}</span>
                 </div>
@@ -267,46 +260,46 @@ export function InteractiveShowcase({
             </div>
           ) : activeAct === 'draft' ? (
             <div className={s.draftGrid}>
-              <div className={s.draftCard} data-status={draftState.wrong}>
+              <div className={s.draftCard} data-status={draftState.note}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                   <div className={s.draftTop}>
-                    <span className={s.draftKind}>{tr('错题与盲点草稿')}</span>
+                    <span className={s.draftKind}>{tr('按你的要求起草笔记')}</span>
                     <span
                       className={`${s.statusPill} ${
-                        draftState.wrong === 'confirmed'
+                        draftState.note === 'confirmed'
                           ? s.statusConfirmed
-                          : draftState.wrong === 'discarded'
+                          : draftState.note === 'discarded'
                             ? s.statusDiscarded
                             : s.statusPending
                       }`}
                     >
-                      {draftState.wrong === 'confirmed'
+                      {draftState.note === 'confirmed'
                         ? tr('已确认写入')
-                        : draftState.wrong === 'discarded'
-                          ? tr('已撤回')
+                        : draftState.note === 'discarded'
+                          ? tr('未保存')
                           : tr('待你确认')}
                     </span>
                   </div>
-                  <div className={s.draftTitle}>{tr('混淆 Softmax 数值溢出与梯度消失原因')}</div>
+                  <div className={s.draftTitle}>{tr('为什么要缩小分数？')}</div>
                   <p className={s.draftBody}>
-                    {tr('依据：刚才对话与 [P.4] 原文。缩放因子 1/√d_k 主要为了抑制高维点积导致的 Softmax 饱和与梯度极小，而非单纯归一化输出范围。')}
+                    {tr('对照第 4 页：分数差得太远，模型容易把注意力几乎全给一个位置，很难再调回来。')}
                   </p>
                 </div>
                 <div className={s.draftActions}>
-                  {draftState.wrong === 'pending' ? (
+                  {draftState.note === 'pending' ? (
                     <>
                       <Button
                         size="sm"
                         variant="primary"
                         icon={<Check size={14} />}
-                        onClick={() => setDraftState(prev => ({ ...prev, wrong: 'confirmed' }))}
+                        onClick={() => setDraftState(prev => ({ ...prev, note: 'confirmed' }))}
                       >
                         {tr('确认写入')}
                       </Button>
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => setDraftState(prev => ({ ...prev, wrong: 'discarded' }))}
+                        onClick={() => setDraftState(prev => ({ ...prev, note: 'discarded' }))}
                       >
                         {tr('暂不保存')}
                       </Button>
@@ -316,7 +309,7 @@ export function InteractiveShowcase({
                       size="sm"
                       variant="ghost"
                       icon={<RotateCcw size={13} />}
-                      onClick={() => setDraftState(prev => ({ ...prev, wrong: 'pending' }))}
+                      onClick={() => setDraftState(prev => ({ ...prev, note: 'pending' }))}
                     >
                       {tr('重置状态')}
                     </Button>
@@ -327,7 +320,7 @@ export function InteractiveShowcase({
               <div className={s.draftCard} data-status={draftState.card}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                   <div className={s.draftTop}>
-                    <span className={s.draftKind}>{tr('FSRS 记忆卡草稿')}</span>
+                  <span className={s.draftKind}>{tr('记忆卡草稿')}</span>
                     <span
                       className={`${s.statusPill} ${
                         draftState.card === 'confirmed'
@@ -340,13 +333,13 @@ export function InteractiveShowcase({
                       {draftState.card === 'confirmed'
                         ? tr('已加入复习队列')
                         : draftState.card === 'discarded'
-                          ? tr('已撤回')
+                          ? tr('未保存')
                           : tr('待你确认')}
                     </span>
                   </div>
-                  <div className={s.draftTitle}>{tr('问：为什么点积注意力要除以 √d_k，而不是 d_k？')}</div>
+                  <div className={s.draftTitle}>{tr('那 512 个数加起来，要除以多少？')}</div>
                   <p className={s.draftBody}>
-                    {tr('答：独立分量点积的方差与 d_k 成正比，标准差与 √d_k 成正比。除以 √d_k 才能使缩放后方差稳定在 1；除以 d_k 会过度压缩方差。')}
+                    {tr('每一项方差为 1，彼此独立，和的方差就是 512。要把它还原到 1，得除以 √512。')}
                   </p>
                 </div>
                 <div className={s.draftActions}>
@@ -390,14 +383,14 @@ export function InteractiveShowcase({
                 </div>
                 <div className={s.focusHero}>
                   <span className={s.focusKicker}>{tr('今日推荐下一步')}</span>
-                  <h4 className={s.focusGoal}>{tr('独立复述：缩放点积注意力的方差推导')}</h4>
+                  <h4 className={s.focusGoal}>{tr('合上书，讲讲那个平方根')}</h4>
                   <p className={s.miniHint}>
-                    {tr('来自你 3 天前的划词盲点与 [P.4] 原文批注，预计 5 分钟完成一次延迟主动回忆。')}
+                    {tr('还记得第 4 页吗？上次你在这里停下来，问了「方差」的意思。')}
                   </p>
                 </div>
                 <div className={s.masteryRow}>
-                  <span className={s.miniHint}>{tr('当前概念掌握度')}</span>
-                  <div className={s.masteryDots} aria-label={`Mastery ${masteryLevel}/5`}>
+                  <span className={s.miniHint}>{tr('回忆自评示例 · 不计入独立复测')}</span>
+                  <div className={s.masteryDots} aria-hidden="true">
                     {[1, 2, 3, 4, 5].map(level => (
                       <span
                         key={level}
@@ -411,7 +404,7 @@ export function InteractiveShowcase({
                                 : level === 4
                                   ? s.m4
                                   : s.m5
-                        } ${level > masteryLevel ? s.masteryDotDim : ''}`}
+                        } ${level > (intervalDays === 11 ? 5 : intervalDays === 2 ? 3 : 0) ? s.masteryDotDim : ''}`}
                       />
                     ))}
                   </div>
@@ -420,40 +413,34 @@ export function InteractiveShowcase({
 
               <div className={`${s.stagePane} ${s.stagePaneSunken}`}>
                 <div className={s.paneHeader}>
-                  <span>{tr('FSRS 主动回忆卡')}</span>
+                  <span>{tr('记忆卡')}</span>
                   <span className={s.paneTag}>
                     {nextIntervalLabel ? nextIntervalLabel : tr('等待作答')}
                   </span>
                 </div>
                 <div className={s.recallCard}>
                   <p className={s.recallPrompt}>
-                    {tr('不看公式，请用自己的话解释：为什么高维点积会让 Softmax 难以训练？')}
+                    {tr('这次换成 100 项，每项方差是 1，彼此独立。总和该除以几，才能让方差回到 1？')}
                   </p>
                   {answerRevealed ? (
                     <>
                       <div className={s.recallAnswer}>
-                        {tr('维度越高，点积结果的离散程度按 √d_k 放大，Softmax 输出会迅速趋近 one-hot，导致大部分位置梯度接近 0。')}
+                        {tr('除以 10。总和的方差是 100，数值除以 10，方差就要除以 10 的平方。')}
                       </div>
                       <div className={s.recallRatings}>
                         <Button
                           size="sm"
                           variant="secondary"
-                          onClick={() => {
-                            setMasteryLevel(3)
-                            setNextIntervalLabel(tr('已排期：2 天后复测'))
-                          }}
+                          onClick={() => setIntervalDays(2)}
                         >
                           {tr('还有些模糊 · 2 天')}
                         </Button>
                         <Button
                           size="sm"
                           variant="primary"
-                          onClick={() => {
-                            setMasteryLevel(5)
-                            setNextIntervalLabel(tr('已排期：11 天后复测'))
-                          }}
+                          onClick={() => setIntervalDays(11)}
                         >
-                          {tr('清楚掌握 · 11 天')}
+                          {tr('记得很清楚 · 11 天')}
                         </Button>
                       </div>
                     </>
@@ -474,7 +461,7 @@ export function InteractiveShowcase({
       <div className={s.stageFooter}>
         <span className={s.videoPlaceholderNote}>
           <Film size={13} aria-hidden />
-          <span>{tr('60 秒 1080p 功能概念短片已上线，点击右上角可随时切换观看。')}</span>
+          <span>{tr('60 秒概念短片 · 中文')}</span>
         </span>
         <a href={DEMO_VIDEO_URL} target="_blank" rel="noopener noreferrer" className={s.videoDirectLink}>
           {tr('新窗口打开高清原片 (MP4) ↗')}
