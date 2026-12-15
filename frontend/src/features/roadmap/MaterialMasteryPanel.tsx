@@ -10,6 +10,7 @@ import { tr, trf } from '../../i18n'
 import {
   LEVEL_LABEL,
   RECOMMENDATION_META,
+  type Level,
   chapterMatrix,
   levelColor,
   overviewOf,
@@ -193,14 +194,19 @@ export function MaterialMasteryPanel() {
           {matrix.map(m => {
             const totalConcepts = m.chapters.reduce((acc, c) => acc + (c.projection?.total_concepts ?? 0), 0)
             const observedConcepts = m.chapters.reduce((acc, c) => acc + (c.projection?.observed_concepts ?? 0), 0)
+            const recentMissed = m.chapters.reduce((acc, c) => acc + (c.projection?.recent_missed_concepts ?? 0), 0)
             const coveragePct = totalConcepts > 0 ? Math.round((observedConcepts / totalConcepts) * 100) : null
             const avg = m.average
-            const meterPct = avg ?? coveragePct ?? 0
+            const meterPct =
+              avg ??
+              (recentMissed > 0
+                ? Math.max(18, Math.round((recentMissed / Math.max(1, totalConcepts)) * 100))
+                : coveragePct ?? 0)
             const spineTone =
               avg != null
                 ? avg >= 75 ? 'sage' : avg < 55 ? 'live' : 'amber'
-                : coveragePct != null && coveragePct > 0
-                  ? coveragePct >= 80 ? 'sage' : coveragePct >= 45 ? 'amber' : 'live'
+                : recentMissed > 0
+                  ? 'live'
                   : 'neutral'
             return (
               <article key={m.id} className={s.bookCard}>
@@ -212,7 +218,11 @@ export function MaterialMasteryPanel() {
                   </div>
                   <div className={s.bookMeta}>
                     {totalConcepts > 0 && (
-                      <span>{trf('已验证 {0}/{1} 个知识点', [observedConcepts, totalConcepts])}</span>
+                      <span>
+                        {recentMissed > 0
+                          ? trf('已测 {0}/{1} · 最近答错 {2}', [observedConcepts, totalConcepts, recentMissed])
+                          : trf('已测 {0}/{1} 个知识点', [observedConcepts, totalConcepts])}
+                      </span>
                     )}
                     <span className={s.bookMeter} aria-hidden="true">
                       <i data-tone={spineTone} style={{ width: `${meterPct}%` }} />
@@ -220,9 +230,11 @@ export function MaterialMasteryPanel() {
                     <strong className={s.bookAvg}>
                       {avg != null
                         ? trf('平均 {0}', [avg])
-                        : coveragePct != null && coveragePct > 0
-                          ? `${coveragePct}%`
-                          : tr('待验证')}
+                        : recentMissed > 0
+                          ? trf('最近答错 {0}', [recentMissed])
+                          : observedConcepts > 0
+                            ? tr('证据积累中')
+                            : tr('待验证')}
                     </strong>
                   </div>
                 </header>
@@ -232,18 +244,29 @@ export function MaterialMasteryPanel() {
                     const score = c.mastery
                     const obs = c.projection?.observed_concepts ?? 0
                     const tot = c.projection?.total_concepts ?? 0
+                    const missed = c.projection?.recent_missed_concepts ?? 0
                     const ratioPct = tot > 0 ? Math.round((obs / tot) * 100) : 0
-                    const effectivePct = score ?? ratioPct
+                    const effectivePct = score ?? (missed > 0 ? 18 : ratioPct)
                     const tileTone =
                       score != null
                         ? c.level >= 4 ? 'solid' : c.level <= 2 ? 'weak' : 'mid'
-                        : obs > 0
-                          ? ratioPct >= 85 ? 'solid' : ratioPct >= 50 ? 'mid' : 'weak'
+                        : missed > 0
+                          ? 'weak'
                           : 'unverified'
-                    const effectiveLevel =
+                    const effectiveLevel: Level =
                       score != null
                         ? c.level
-                        : obs === 0 ? 0 : ratioPct >= 90 ? 5 : ratioPct >= 75 ? 4 : ratioPct >= 50 ? 3 : 2
+                        : missed > 0
+                          ? 1
+                          : 0
+                    const tileAriaLabel =
+                      score != null
+                        ? `${c.title}：${score}，${tr(LEVEL_LABEL[c.level])}${missed > 0 ? `，${trf('最近答错 {0} 项', [missed])}` : ''}`
+                        : missed > 0
+                          ? trf('{0}：已测 {1}/{2}，最近答错 {3} 项，尚未掌握', [c.title, obs, tot, missed])
+                          : obs > 0
+                            ? trf('{0}：已测 {1}/{2}，证据积累中，暂未评定掌握度', [c.title, obs, tot])
+                            : `${c.title}：${tr('待验证')}，${tr(LEVEL_LABEL[0])}`
                     return (
                       <div key={c.id} className={s.chapterTileWrap} data-tone={tileTone}>
                         <button
@@ -252,18 +275,29 @@ export function MaterialMasteryPanel() {
                           data-level={effectiveLevel}
                           data-tone={tileTone}
                           style={{ '--c': levelColor(effectiveLevel) } as CSSProperties}
-                          aria-label={`${c.title}：${score == null ? (obs > 0 ? `${obs}/${tot}` : tr('待验证')) : score}，${tr(LEVEL_LABEL[effectiveLevel])}`}
+                          aria-label={tileAriaLabel}
                           title={
                             c.projection
-                              ? trf('已验证 {0}/{1} 个知识点；概念置信度 {2}%；做题 {3}，复习 {4}，应用 {5}，讲解 {6}', [
-                                  c.projection.observed_concepts,
-                                  c.projection.total_concepts,
-                                  pct(c.projection.confidence * 100),
-                                  c.projection.source_counts.quiz,
-                                  c.projection.source_counts.review,
-                                  c.projection.source_counts.application,
-                                  c.projection.source_counts.explanation,
-                                ])
+                              ? missed > 0
+                                ? trf('已测 {0}/{1} 个知识点（最近答错 {2} 项）；概念置信度 {3}%；做题 {4}，复习 {5}，应用 {6}，讲解 {7}', [
+                                    c.projection.observed_concepts,
+                                    c.projection.total_concepts,
+                                    missed,
+                                    pct(c.projection.confidence * 100),
+                                    c.projection.source_counts.quiz,
+                                    c.projection.source_counts.review,
+                                    c.projection.source_counts.application,
+                                    c.projection.source_counts.explanation,
+                                  ])
+                                : trf('已测 {0}/{1} 个知识点；概念置信度 {2}%；做题 {3}，复习 {4}，应用 {5}，讲解 {6}', [
+                                    c.projection.observed_concepts,
+                                    c.projection.total_concepts,
+                                    pct(c.projection.confidence * 100),
+                                    c.projection.source_counts.quiz,
+                                    c.projection.source_counts.review,
+                                    c.projection.source_counts.application,
+                                    c.projection.source_counts.explanation,
+                                  ])
                               : undefined
                           }
                           onClick={() =>
@@ -278,7 +312,13 @@ export function MaterialMasteryPanel() {
                           <span className={s.chapterTop}>
                             <span className={s.chapterNo}>Ch.{String(idx + 1).padStart(2, '0')}</span>
                             <span className={s.chapterScore} data-tone={tileTone}>
-                              {score != null ? `${score}` : obs > 0 ? `${obs}/${tot}` : tr('待验证')}
+                              {score != null
+                                ? `${score}`
+                                : missed > 0
+                                  ? trf('答错 {0}', [missed])
+                                  : obs > 0
+                                    ? `${obs}/${tot}`
+                                    : tr('待验证')}
                             </span>
                           </span>
                           <span className={s.chapterName}>{c.title}</span>
@@ -288,10 +328,14 @@ export function MaterialMasteryPanel() {
                           <span className={s.chapterFoot}>
                             <span>
                               {score != null
-                                ? tr(LEVEL_LABEL[c.level])
-                                : obs > 0
-                                  ? trf('已验证 {0}%', [ratioPct])
-                                  : tr('点击让教练摸底')}
+                                ? missed > 0
+                                  ? trf('{0} · 最近答错 {1}', [tr(LEVEL_LABEL[c.level]), missed])
+                                  : tr(LEVEL_LABEL[c.level])
+                                : missed > 0
+                                  ? trf('已测 {0} · 最近答错 {1}', [obs, missed])
+                                  : obs > 0
+                                    ? trf('已测 {0} · 证据积累中', [obs])
+                                    : tr('点击让教练摸底')}
                             </span>
                             {c.projection && (
                               <small>{obs}/{tot}</small>

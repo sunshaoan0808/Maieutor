@@ -56,6 +56,7 @@ export interface ChapterMasteryProjection extends Partial<ChapterProgressSnapsho
   confidence: number
   observed_concepts: number
   total_concepts: number
+  recent_missed_concepts?: number
   source_counts: { quiz: number; review: number; application: number; explanation: number }
   model_version: string
   evidence_insufficient: boolean

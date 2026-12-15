@@ -25,6 +25,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   const [apiKey, setApiKey] = useState('')
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl)
   const [providerHint, setProviderHint] = useState('')
+  const [manualModel, setManualModel] = useState('')
   const [advanced, setAdvanced] = useState(!!initialBaseUrl)
   const [connecting, setConnecting] = useState(false)
   const [connectRequested, setConnectRequested] = useState(false)
@@ -37,7 +38,10 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   const qc = useQueryClient()
   const revision = useRef(0)
   const handled = useRef('')
-  const signature = useMemo(() => JSON.stringify([apiKey.trim(), baseUrl.trim(), providerHint]), [apiKey, baseUrl, providerHint])
+  const signature = useMemo(
+    () => JSON.stringify([apiKey.trim(), baseUrl.trim(), providerHint, manualModel.trim()]),
+    [apiKey, baseUrl, providerHint, manualModel],
+  )
   const providerOptions = useMemo(
     () => [
       { value: AUTO_PROVIDER, label: '自动识别' },
@@ -62,6 +66,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
         const connected = await quickConnectAI({
           api_key: apiKey.trim(), base_url: baseUrl.trim() || undefined,
           provider_hint: providerHint || undefined,
+          model: manualModel.trim() || undefined,
         })
         if (current !== revision.current) return
         setResult(connected)
@@ -72,7 +77,10 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
         notifyAIProvidersUpdated({ providerName: connected.provider_name, model: connected.model, resetChatModel: true })
       } catch (reason) {
         if (current !== revision.current) return
-        if (reason instanceof ApiRequestError && reason.code === 'unknown_provider') {
+        if (
+          reason instanceof ApiRequestError &&
+          (reason.code === 'unknown_provider' || reason.code === 'model_required')
+        ) {
           setShowProviderChoice(true)
         }
         setError(modelRequestError(reason))
@@ -81,7 +89,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
       }
     }, 600)
     return () => { clearTimeout(timer); revision.current++ }
-  }, [signature, apiKey, baseUrl, providerHint, qc, result, connectRequested])
+  }, [signature, apiKey, baseUrl, providerHint, manualModel, qc, result, connectRequested])
 
   const chooseModel = async (chosen: string) => {
     if (!result || !chosen || chosen === model) return
@@ -143,7 +151,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
               data-open={showAdvanced || undefined}
               aria-hidden="true"
             />
-            <span>高级：中转 Base URL / 手动选供应商</span>
+            <span>高级：中转 Base URL / 供应商 / 手填模型 ID</span>
           </button>
           {showAdvanced && (
             <div className={s.connectAdvanced}>
@@ -163,6 +171,13 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
                   handled.current = ''
                 }}
                 options={providerOptions}
+              />
+              <Input
+                id="connect-ai-model-id"
+                aria-label="模型 ID"
+                placeholder="模型 ID（可选，列表为空或无 /models 接口时填写，如 gpt-4o-mini）"
+                value={manualModel}
+                onChange={event => { setManualModel(event.target.value); handled.current = '' }}
               />
             </div>
           )}

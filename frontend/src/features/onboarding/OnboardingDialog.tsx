@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Check, Sparkles } from 'lucide-react'
+import { ArrowRight, Check, Sparkles, Upload } from 'lucide-react'
 import { ConnectAIPanel } from './ConnectAIPanel'
 import { startSamplePractice } from '../../services/outcomeApi'
 import { getApiErrorMessage } from '../../services/apiClient'
@@ -136,6 +136,14 @@ export function OnboardingDialog() {
                   }}
                 >
                   从这个目标开始
+                </Button>
+                <Button
+                  variant="secondary"
+                  icon={<Upload />}
+                  disabled={openingPractice || seeding}
+                  onClick={() => finish('/materials?upload=1')}
+                >
+                  {tr('用我的教材')}
                 </Button>
               </div>
             </section>

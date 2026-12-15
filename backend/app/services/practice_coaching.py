@@ -292,7 +292,7 @@ def enqueue_coaching(bind, uid, evaluation_id, question, answer, reference):
     chat_turn_enrichment_runner.submit(('practice', uid, evaluation_id), run)
 
 
-async def classroom_continuation(db, uid, conversation_id):
+async def classroom_continuation(db, uid, conversation_id, *, review_only: bool = False):
     """Use only the latest still-valid response per item; a delayed review never wins by finish time."""
     data = LearningEvent.event_data
     rows = await db.scalars(select(data).where(
@@ -333,6 +333,12 @@ async def classroom_continuation(db, uid, conversation_id):
     if not content:
         return ''
     from app.utils.prompt_safety import wrap_untrusted_context
+    if review_only:
+        return (
+            '仅在学生追问刚才这道随堂题或相关概念时使用以下提交记录，不作正式判分、不重新评分、也不再追问或出题。'
+            '先核对学生实际提交的原答，结合原题数字或条件讲清该选择在哪一步成立或失效，讲完即止。'
+            '\n' + wrap_untrusted_context('随堂练习（仅讲解不追问）', json.dumps(content, ensure_ascii=False))
+        )
     return ('仅在继续同一题或主题时使用以下练习记录，不作正式判分。综合已答项，优先解决一个关键卡点。'
             '不同题的错误不能相加认定同一误区，后续纠正优先。最近一题的建议：' + MOVE_GUIDANCE.get(moves[0], '')
             + '\n' + wrap_untrusted_context('随堂练习', json.dumps(content, ensure_ascii=False)))

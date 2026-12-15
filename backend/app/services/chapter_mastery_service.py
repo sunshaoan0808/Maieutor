@@ -108,7 +108,13 @@ async def get_chapter_masteries(db, user_id: int, chapter_ids=None, *, include_c
         sources = {key: set() for key in ("quiz", "review", "application", "explanation")}
         observed = {cid for cid in concept_ids if evidence_by_concept[cid]}
         latest = None
+        recent_missed = 0
         for cid in observed:
+            latest_for_concept = max(
+                evidence_by_concept[cid], key=lambda item: (item.observed_at, item.id)
+            )
+            if float(latest_for_concept.score) < _MISSED_BELOW:
+                recent_missed += 1
             for evidence in evidence_by_concept[cid]:
                 # Multiple concept rows from one attempt are still one source.
                 sources[_SOURCE_GROUPS[evidence.evidence_type]].add(evidence.source_event_id)
@@ -128,6 +134,7 @@ async def get_chapter_masteries(db, user_id: int, chapter_ids=None, *, include_c
             "confidence": round(sum(float(s.confidence) for s in current_states) / len(current_states), 4) if current_states else 0.0,
             "coverage": round(len(observed) / len(concept_ids), 4) if concept_ids else 0.0,
             "observed_concepts": len(observed), "total_concepts": len(concept_ids),
+            "recent_missed_concepts": recent_missed,
             "forgetting_risk": round(sum(float(s.forgetting_risk) for s in current_states) / len(current_states), 4) if current_states else None,
             "source_counts": {key: len(ids) for key, ids in sources.items()},
             "model_version": CHAPTER_MASTERY_MODEL_VERSION,

@@ -217,6 +217,9 @@ function RetestForm({ value, onChange, onUnavailable }: RetestProps) {
         </Button>
       </div>)}
       {due && !answered && value.suggested_question && <p className={s.note}>{tr('题库有可用的新题，请按当前题面作答。')}</p>}
+      {!answered && value.status === 'needs_question' && !value.suggested_question && value.source_ref?.concept_alignment === 'unmapped' && (
+        <p className={s.note}>{tr('原错题尚未匹配已确认知识点，题库中的其他题仍可普通练习核对答案，但不会自动作为原薄弱点的复测题。')}</p>
+      )}
       {(due || answered) && prompt && <p ref={display.ref}>{prompt}</p>}
       {!answered && due && (
         <>

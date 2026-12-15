@@ -1159,20 +1159,47 @@ async def quick_connect_provider(
     models: List[str] = []
     selected_model = ''
     metadata: dict[str, dict[str, int]] = {}
+    manual_model = (body.model or '').strip()
+    last_code = 'connection_failed'
     last_reason = '连接失败，请检查 Key 和 Base URL'
+
+    def _is_auth_error(exc: Exception, text: str) -> bool:
+        status = getattr(exc, 'status_code', None)
+        if status in (401, 403):
+            return True
+        low = text.lower()
+        return any(k in low for k in ('401', '403', 'unauthorized', 'invalid_api_key', 'invalid api key', 'authentication', '鉴权', '凭据', 'apikey', 'api key 无效', '无效的 api'))
+
     for protocol in protocols:
         metadata = {}
         try:
             models = await _fetch_model_catalog(protocol, api_key, base_url,
-                                                (body.model or '').strip(), metadata_out=metadata)
+                                                manual_model, metadata_out=metadata)
         except Exception as exc:
-            last_reason = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
-            continue
+            err_text = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
+            if _is_auth_error(exc, err_text):
+                last_code = 'connection_failed'
+                last_reason = err_text
+                break
+            if manual_model:
+                # Custom gateways may return 404 on /models while still serving chat for an explicit model ID.
+                models = [manual_model]
+            else:
+                status = getattr(exc, 'status_code', None)
+                if status == 404 or '404' in err_text or 'not found' in err_text.lower():
+                    last_code = 'model_required'
+                    last_reason = '该服务未开放模型列表接口，请在高级选项中填写模型 ID 后重试'
+                else:
+                    last_reason = err_text
+                continue
         cleaned = list(dict.fromkeys(item.strip() for item in models
                        if isinstance(item, str) and item.strip() and api_key not in item))
-        selected_model = choose_chat_model(cleaned, body.model or '')
+        if manual_model and manual_model not in cleaned:
+            cleaned = [manual_model, *cleaned]
+        selected_model = choose_chat_model(cleaned, manual_model)
         if not selected_model:
-            last_reason = '无法取得可用聊天模型，请在高级选项中填写模型名称后重试'
+            last_code = 'model_required'
+            last_reason = '无法取得可用聊天模型，请在高级选项中填写模型 ID 后重试'
             continue
         try:
             provider = AIProviderFactory.create_provider_from_settings(
@@ -1185,7 +1212,11 @@ async def quick_connect_provider(
                 last_reason = '模型没有返回内容，请换个模型重试'
                 continue
         except Exception as exc:
-            last_reason = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
+            err_text = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
+            last_code = 'connection_failed'
+            last_reason = err_text
+            if _is_auth_error(exc, err_text):
+                break
             continue
         selected_protocol = protocol
         models = cleaned
@@ -1193,7 +1224,7 @@ async def quick_connect_provider(
 
     if selected_protocol is None:
         raise HTTPException(status_code=400, detail={
-            'code': 'connection_failed', 'message': last_reason})
+            'code': last_code, 'message': last_reason})
 
     name = await _unique_provider_name(db, current_user.id, candidate.name)
     row = AIProviderSetting(

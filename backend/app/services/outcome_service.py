@@ -209,6 +209,8 @@ async def schedule_bounded_remediation(
                 evaluation_id=evaluation.id,
             )
             source_ref = {"flow": FIRST_PARTY_OUTCOME}
+            if not meta.get("concept_ids"):
+                source_ref["concept_alignment"] = "unmapped"
             question = None
             if chosen:
                 source, concept_ids = chosen
@@ -523,7 +525,7 @@ async def _available_variants(db: AsyncSession, uid: int, rows: Sequence[Outcome
                 continue
             direct = links["question", qid]
             fallback = links["chapter", chapter]
-            if not required or required.intersection(direct or (fallback if len(fallback) == 1 else ())):
+            if required and required.intersection(direct or (fallback if len(fallback) == 1 else ())):
                 live.add(r.id)
                 break
     return live

@@ -501,6 +501,6 @@ async def retest_question(
         ):
             continue
         matched = sorted(set(original_concepts).intersection(await question_concepts(db, user_id, source)))
-        if matched or not original_concepts:
+        if matched:
             return source, matched
     return None

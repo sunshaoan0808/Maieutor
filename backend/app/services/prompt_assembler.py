@@ -806,6 +806,11 @@ def _is_disallowed_caller_fragment(frag: PromptFragment, teaching_move: str) -> 
     if name_cf == 'g7_feedback' and teaching_move in RESTRICTED_TOOL_MOVES:
         return 'excluded_for_teaching_move'
     if teaching_move in ("answer_directly", "pause"):
+        # Review-only submitted-answer recall is explicitly safe on answer_directly
+        # (it carries zero follow-up quiz prompts and lets the coach explain the
+        # learner's chosen option), while pause still drops all classroom records.
+        if teaching_move == "answer_directly" and source_cf == "practice:submitted_answer_review":
+            return None
         if any(
             marker in name_cf or marker in source_cf
             for marker in ("counterexample", "mindmap", "anchor_case", "roadmap_draft", "question_set", "classroom")

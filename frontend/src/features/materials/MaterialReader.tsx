@@ -33,6 +33,7 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react'
 import {
   ActionStrip,
@@ -241,6 +242,44 @@ interface ReaderProps {
   onSearchContent?: (query: string) => void
 }
 
+function isOutlineSkeletonOnly(text: string): boolean {
+  const lines = text
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+  if (lines.length === 0) return true
+  if (lines[0] !== '## 目录骨架') return false
+  return lines.slice(1).every(line => /^[-*]\s+.+\(P\.\d+[–-]\d+\)$/.test(line))
+}
+
+function matchOutlineChapter(
+  entry: OutlineEntry,
+  outlineIndex: number,
+  outlineItems: OutlineEntry[],
+  list: MaterialChapter[] | undefined,
+): MaterialChapter | null {
+  if (!list || list.length === 0) return null
+  const needle = entry.text.trim()
+  const exact = list.filter(ch => ch.title.trim() === needle)
+  if (exact.length === 1) return exact[0]
+  if (exact.length > 1) {
+    let rank = 0
+    for (let i = 0; i < outlineIndex && i < outlineItems.length; i += 1) {
+      if (outlineItems[i].text.trim() === needle) rank += 1
+    }
+    if (rank < exact.length) return exact[rank]
+    const targetRatio = outlineItems.length > 1 ? outlineIndex / (outlineItems.length - 1) : 0
+    return exact.reduce((best, ch) => {
+      const chIdx = list.indexOf(ch)
+      const bestIdx = list.indexOf(best)
+      const chRatio = list.length > 1 ? chIdx / (list.length - 1) : 0
+      const bestRatio = list.length > 1 ? bestIdx / (list.length - 1) : 0
+      return Math.abs(chRatio - targetRatio) < Math.abs(bestRatio - targetRatio) ? ch : best
+    })
+  }
+  return null
+}
+
 export const MaterialReader = memo(function MaterialReader({
   material,
   projects,
@@ -275,8 +314,10 @@ export const MaterialReader = memo(function MaterialReader({
   const [startingLesson, setStartingLesson] = useState(false)
   const urlView = routeParams.get('view')
   const [readerViewChoice, setReaderViewChoice] = useState<{ materialId: number; view: 'read' | 'overview' } | null>(null)
-  const defaultReaderView = kindOf(material) !== 'image' && (urlView === 'mindmap' || urlView === 'roadmap' || urlView === 'overview'
-    || (material.content_status === 'partial' && (material.outline_status === 'ready' || material.outline_status === 'scanned')))
+  const defaultReaderView = kindOf(material) !== 'image' && (
+    urlView === 'mindmap' || urlView === 'roadmap' || urlView === 'overview'
+    || (material.content_status === 'partial' && material.outline_status === 'ready')
+  )
     ? 'overview' : 'read'
   const readerView =
     readerViewChoice && readerViewChoice.materialId === material.id ? readerViewChoice.view : defaultReaderView
@@ -284,6 +325,7 @@ export const MaterialReader = memo(function MaterialReader({
     setReaderViewChoice({ materialId: material.id, view: nextView })
   }, [material.id])
   const [pdfChoice, setPdfChoice] = useState<{ materialId: number; mode: 'text' | 'pdf' } | null>(null)
+  const [clickedOutline, setClickedOutline] = useState<{ materialId: number; entry: OutlineEntry; index: number } | null>(null)
   const [limit, setLimit] = useState(RENDER_CHUNK)
   const [pendingJump, setPendingJump] = useState<{ entry: OutlineEntry; nonce: number } | null>(null)
   const jumpNonceRef = useRef(0)
@@ -453,14 +495,21 @@ export const MaterialReader = memo(function MaterialReader({
     }
   }, [isEditableDoc, material, onSave, raw])
   // No extraction is not a failure to read the original (e.g. scanned PDFs).
-  // Scope explicit choices to their source so a new material never inherits them.
+  // Pure bookmarkless scanned PDFs only carry a placeholder "## 目录骨架" until OCR runs,
+  // so default them directly to the original PDF view where single-page OCR & visual capture work immediately.
+  const isPureScannedWithoutText =
+    kind === 'pdf' &&
+    (detail.data?.outline_status ?? material.outline_status) === 'scanned' &&
+    isOutlineSkeletonOnly(content)
   const pdfViewMode = pdfChoice?.materialId === material.id
     ? pdfChoice.mode
-    : detail.isLoading && material.content_status !== 'failed'
-      ? 'text'
-      : content.trim()
+    : isPureScannedWithoutText
+      ? 'pdf'
+      : detail.isLoading && material.content_status !== 'failed'
         ? 'text'
-        : 'pdf'
+        : content.trim()
+          ? 'text'
+          : 'pdf'
   const setPdfViewMode = (mode: 'text' | 'pdf') => setPdfChoice({ materialId: material.id, mode })
   const canAdjustReading = !editing && readerView === 'read' && kind !== 'image' && !(kind === 'pdf' && pdfViewMode === 'pdf')
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
@@ -1284,15 +1333,99 @@ export const MaterialReader = memo(function MaterialReader({
                   }}>{tr('试做课后习题')}</Button>}
                 </details>
               )}
-              {!editing && kind !== 'image' && (lesson.isError || (lesson.data && !lesson.data.action)) && (
-                <Notice tone="ink" title={tr('暂未定位到可读章节')} actions={
-                  <Button size="sm" variant="secondary" loading={lesson.isFetching} onClick={() => void lesson.refetch()}>{tr('重试定位')}</Button>
-                }>
-                  {tr('可在原文中选段追问、识别扫描页，或直接向教练提问。')}
-                  <Button size="sm" variant="ghost" onClick={() => { setReaderView('read'); if (kind === 'pdf') setPdfViewMode('pdf') }}>{tr('查看原文选段')}</Button>
-                </Notice>
-              )}
+              {!editing && kind !== 'image' && (lesson.isError || (lesson.data && !lesson.data.action)) && (() => {
+                const isPendingOutlinePdf =
+                  kind === 'pdf' &&
+                  (detail.data?.outline_status ?? material.outline_status) === 'ready' &&
+                  (detail.data?.content_status ?? material.content_status) === 'partial' &&
+                  (chapters.data?.length ?? 0) > 0
+                if (isPendingOutlinePdf) {
+                  return (
+                    <Notice
+                      tone="ink"
+                      title={tr('已找到目录，选章后按需读取正文')}
+                      actions={
+                        readerView === 'read' ? (
+                          <Button size="sm" variant="secondary" onClick={() => setReaderView('overview')}>
+                            {tr('去导图选章')}
+                          </Button>
+                        ) : undefined
+                      }
+                    >
+                      {tr('目录与页码已就绪，点击任意章节即可按需读取该章正文并开始学习，无需等待整本提取。')}
+                    </Notice>
+                  )
+                }
+                return (
+                  <Notice tone="ink" title={tr('暂未定位到可读章节')} actions={
+                    <Button size="sm" variant="secondary" loading={lesson.isFetching} onClick={() => void lesson.refetch()}>{tr('重试定位')}</Button>
+                  }>
+                    {tr('可在原文中选段追问、识别扫描页，或直接向教练提问。')}
+                    <Button size="sm" variant="ghost" onClick={() => { setReaderView('read'); if (kind === 'pdf') setPdfViewMode('pdf') }}>{tr('查看原文选段')}</Button>
+                  </Notice>
+                )
+              })()}
             </header>
+
+            {!editing && readerView === 'read' && clickedOutline && clickedOutline.materialId === material.id && (() => {
+              const targetChapter = matchOutlineChapter(
+                clickedOutline.entry,
+                clickedOutline.index,
+                outline,
+                chapters.data,
+              )
+              const sectionTitle = clickedOutline.entry.text.trim()
+              const shortTitle = sectionTitle.length > 18 ? `${sectionTitle.slice(0, 18)}…` : sectionTitle
+              const sectionExcerpt = content.slice(clickedOutline.entry.offset, clickedOutline.entry.offset + 420).trim()
+              return (
+                <div className={s.outlineActionStrip} role="region" aria-label={tr('选中目录章节操作')}>
+                  <span className={s.outlineActionLabel}>
+                    {trf('已定位到「{0}」', [shortTitle])}
+                  </span>
+                  <div className={s.outlineActionBtns}>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        if (targetChapter) {
+                          navigate(`/?material_id=${material.id}&chapter_id=${targetChapter.id}`)
+                          return
+                        }
+                        ask(
+                          sectionExcerpt
+                            ? `请直接从《${title}》的「${sectionTitle}」开始讲起，带我先弄懂这一节的核心问题。\n\n原文节选：\n${sectionExcerpt}`
+                            : `请直接从《${title}》的「${sectionTitle}」开始讲起。`,
+                          true,
+                        )
+                      }}
+                    >
+                      {trf('从「{0}」讲', [shortTitle])}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        if (targetChapter) {
+                          setQuizChapterId(targetChapter.id)
+                          return
+                        }
+                        ask(`请围绕《${title}》的「${sectionTitle}」出 2 道检验题考考我。`, true)
+                      }}
+                    >
+                      {tr('测这一章')}
+                    </Button>
+                    <button
+                      type="button"
+                      className={s.outlineActionClose}
+                      aria-label={tr('收起章节快捷条')}
+                      onClick={() => setClickedOutline(null)}
+                    >
+                      <X size={13} aria-hidden />
+                    </button>
+                  </div>
+                </div>
+              )
+            })()}
 
             {!editing && readerView === 'read' && kind === 'pdf' && (
               <ScannedPdfOcrBar
@@ -1411,6 +1544,7 @@ export const MaterialReader = memo(function MaterialReader({
               chapters={chapters.data}
               onJump={(entry, idx) => {
                 setActiveOutlineIdx(idx)
+                setClickedOutline({ materialId: material.id, entry, index: idx })
                 handleOutlineJump(entry)
               }}
               onStudyChapter={chapterId => navigate(`/?material_id=${material.id}&chapter_id=${chapterId}`)}

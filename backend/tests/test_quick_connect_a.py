@@ -101,6 +101,56 @@ class QuickConnectTests(unittest.IsolatedAsyncioTestCase):
             assert context.exception.status_code == 400
             fetch.assert_not_awaited()
 
+    async def test_custom_endpoint_404_models_requests_model_id_and_succeeds_with_manual_model(self):
+        not_found = RuntimeError('404 Not Found: /v1/models')
+        not_found.status_code = 404
+        # Without manual model ID -> returns model_required so UI expands Model ID input
+        with patch('app.routers.ai_settings.validate_ai_provider_url', new=AsyncMock(return_value='https://relay.example.com/v1')), \
+             patch('app.routers.ai_settings._fetch_model_catalog', new=AsyncMock(side_effect=not_found)):
+            with self.assertRaises(Exception) as context:
+                await quick_connect_provider(
+                    QuickConnectRequest(api_key='sk-custom-relay-123456', base_url='https://relay.example.com/v1'),
+                    self.db,
+                    self.user,
+                )
+            assert context.exception.status_code == 400
+            assert context.exception.detail['code'] == 'model_required'
+
+        # With manual model ID -> falls back to direct chat verification and succeeds!
+        fake = SimpleNamespace(chat=AsyncMock(return_value='ok'))
+        with patch('app.routers.ai_settings.validate_ai_provider_url', new=AsyncMock(return_value='https://relay.example.com/v1')), \
+             patch('app.routers.ai_settings._fetch_model_catalog', new=AsyncMock(side_effect=not_found)), \
+             patch('app.ai.factory.AIProviderFactory.create_provider_from_settings', return_value=fake):
+            result = await quick_connect_provider(
+                QuickConnectRequest(
+                    api_key='sk-custom-relay-123456',
+                    base_url='https://relay.example.com/v1',
+                    model='my-private-chat',
+                ),
+                self.db,
+                self.user,
+            )
+            assert result.connected is True
+            assert result.model == 'my-private-chat'
+
+    async def test_auth_failure_does_not_ask_user_to_guess_model_id(self):
+        unauth = RuntimeError('401 Unauthorized: invalid_api_key')
+        unauth.status_code = 401
+        with patch('app.routers.ai_settings.validate_ai_provider_url', new=AsyncMock(return_value='https://relay.example.com/v1')), \
+             patch('app.routers.ai_settings._fetch_model_catalog', new=AsyncMock(side_effect=unauth)):
+            with self.assertRaises(Exception) as context:
+                await quick_connect_provider(
+                    QuickConnectRequest(
+                        api_key='sk-bad-auth-123456',
+                        base_url='https://relay.example.com/v1',
+                        model='my-private-chat',
+                    ),
+                    self.db,
+                    self.user,
+                )
+            assert context.exception.status_code == 400
+            assert context.exception.detail['code'] == 'connection_failed'
+
 
 @pytest.mark.asyncio
 async def test_unknown_key_prefix_cannot_trigger_remote_discovery():

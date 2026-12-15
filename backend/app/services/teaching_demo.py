@@ -86,6 +86,53 @@ def _valid_scene(spec):
     return len(seen) == len(nodes)
 
 
+_EARLY_STOP_Q = re.compile(
+    r'(?:第一次|首次|刚)(?:看到|发现|遇到|标(?:记|上)?|到达).{0,12}(?:终点|目标)?.{0,8}(?:不能|为什么|为何).{0,6}停'
+    r'|\b(?:early[- ]stop|stop(?:ping)? on first (?:discover|visit|see))\b',
+    re.I,
+)
+_USER_EDGE_WEIGHT = re.compile(
+    r'(?<![A-Za-z])[A-Z]\s*(?:[-–—]|->|→)\s*[A-Z](?![A-Za-z])\s*(?:[:：=为(（]|\s*(?:耗时|用时|权(?:重|值)?)\s*[:：=为]?\s*)\d+'
+)
+
+
+def needs_early_stop_counterexample(message: str) -> bool:
+    """True when the learner asks why Dijkstra cannot stop on first target discovery without supplying a custom graph."""
+    if not message or not _EARLY_STOP_Q.search(message):
+        return False
+    # Preserve learner-supplied graphs untouched rather than discarding them.
+    return len(_USER_EDGE_WEIGHT.findall(message)) < 2
+
+
+def path_refutes_early_stop(spec: dict) -> bool:
+    """Verify via exact frontend-identical Dijkstra trace that target's first finite distance > final shortest distance."""
+    if not isinstance(spec, dict) or spec.get('scene') != 'path' or not _valid_scene(spec):
+        return False
+    nodes: list[str] = spec['nodes']
+    edges: list[list] = spec['edges']
+    target = nodes[-1]
+    dist: dict[str, float] = {n: (0.0 if i == 0 else float('inf')) for i, n in enumerate(nodes)}
+    done: set[str] = set()
+    first_seen_target: float | None = None
+    while True:
+        remaining = [n for n in nodes if n not in done and dist[n] < float('inf')]
+        if not remaining:
+            break
+        u = min(remaining, key=lambda n: (dist[n], nodes.index(n)))
+        done.add(u)
+        if u == target:
+            break
+        for a, b, w in edges:
+            v = b if a == u else (a if b == u else None)
+            if v is None or v in done or dist[u] + w >= dist[v]:
+                continue
+            dist[v] = dist[u] + w
+            if v == target and first_seen_target is None:
+                first_seen_target = dist[v]
+    final_dist = dist[target]
+    return first_seen_target is not None and final_dist < float('inf') and first_seen_target > final_dist
+
+
 def _number(value):
     return type(value) is int and 1 <= value <= 100
 
@@ -133,8 +180,9 @@ class DemoTail:
     """Split a final fenced payload even when its marker is delivered one character at a time."""
     marker = '```teach-demo'
 
-    def __init__(self, scene='flow'):
+    def __init__(self, scene='flow', *, require_early_stop_counterexample: bool = False):
         self.scene = scene
+        self.require_early_stop_counterexample = require_early_stop_counterexample
         self.spec = None
 
     async def extract(self, stream):
@@ -185,6 +233,8 @@ class DemoTail:
                 try:
                     spec = json.loads(match[1], object_pairs_hook=_unique)
                     if valid_demo(spec) and spec.get('scene', 'flow') == self.scene:
+                        if self.scene == 'path' and self.require_early_stop_counterexample and not path_refutes_early_stop(spec):
+                            return
                         self.spec = spec
                 except (ValueError, RecursionError):
                     pass

@@ -361,6 +361,11 @@
   background: var(--mx-evidence);
 }
 
+.bookMeter i[data-tone='neutral'] {
+  background: var(--mx-text-3);
+  opacity: 0.45;
+}
+
 .bookAvg {
   color: var(--mx-text);
   font-weight: 620;
@@ -483,6 +488,11 @@
 
 .chapterTile[data-tone='weak'] .chapterBar i {
   background: var(--mx-live);
+}
+
+.chapterTile[data-tone='unverified'] .chapterBar i {
+  background: var(--mx-text-3);
+  opacity: 0.4;
 }
 
 .chapterFoot {

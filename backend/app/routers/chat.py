@@ -17,7 +17,12 @@ from typing import Any, Iterable, List, Optional, Literal, Sequence
 
 from app.services.chat_skill_service import resolve_chat_skill_for_user, selected_skill_system_appendix
 from app.services.chat_progress import chat_request_hash, save_chat_progress
-from app.services.teaching_demo import PROMPTS as DEMO_PROMPTS, DemoTail, candidate as demo_candidate
+from app.services.teaching_demo import (
+    PROMPTS as DEMO_PROMPTS,
+    DemoTail,
+    candidate as demo_candidate,
+    needs_early_stop_counterexample,
+)
 from app.services.chapter_mainline import main_detour
 from app.services.chat_delivery import (
     action_response, convert_offered_question, delivery_events, guard_lesson_stream,
@@ -735,14 +740,24 @@ async def _resolve_materials_and_build_prompt(
                 inferred = _lesson_turn_policy(message, prompt_parts)
                 if inferred['teaching_move'] == 'independent_check':
                     prompt_parts.mode_prompt = ''
-                if inferred['allow_questions'] and not selected_skill:
+                can_read_classroom = (
+                    not selected_skill
+                    and inferred['teaching_move'] not in ('pause', 'independent_check')
+                    and not inferred['self_directed']
+                )
+                if can_read_classroom:
                     from app.services.practice_coaching import classroom_continuation, task_continuation
                     step = (session_context.get('recommended_next_step') or {}).get('kind')
                     active_task = (session_context.get('active_task') or {}).get('id')
                     async with db.begin_nested():
                         if thread_id:
-                            prompt_parts.classroom_continuation = await classroom_continuation(db, user_id, thread_id)
-                        if (not prompt_parts.classroom_continuation and active_task
+                            prompt_parts.classroom_continuation = await classroom_continuation(
+                                db,
+                                user_id,
+                                thread_id,
+                                review_only=not inferred['allow_questions'],
+                            )
+                        if (inferred['allow_questions'] and not prompt_parts.classroom_continuation and active_task
                                 and step in ('resume_handoff', 'continue_task') and not session_context.get('retest')):
                             prompt_parts.classroom_continuation = await task_continuation(db, user_id, active_task)
                 if (turn.concept_id and inferred['allow_questions'] and not selected_skill
@@ -1890,7 +1905,11 @@ def assemble_chat_prompt_with_budget(
     tier3_optional_blocks: tuple[tuple[str, str, str], ...] = (
         ('chapter_mode', 'chapter:mode', parts.chapter_mode_block),
         ('chapter_lesson', 'chapter:lesson', parts.chapter_lesson_block),
-        ('classroom_continuation', 'practice:continuation', parts.classroom_continuation if session_ctx and effective_allow_q else ''),
+        (
+            'classroom_continuation',
+            'practice:continuation' if effective_allow_q else 'practice:submitted_answer_review',
+            parts.classroom_continuation if session_ctx else '',
+        ),
         ("anchor_case_hot_card", "anchor_case:hot_card", parts.anchor_case_block),
         ("auto_activated_method", "prompt_intent:auto", parts.auto_appendix),
         ("transfer_bridges", "transfer:bridges", parts.transfer_prompt),
@@ -1905,8 +1924,13 @@ def assemble_chat_prompt_with_budget(
     for frag_name, frag_source, block_text in tier3_optional_blocks:
         if not block_text or not block_text.strip():
             continue
-        if restricted_move or inferred['self_directed'] or (
-                not effective_allow_q and frag_name not in ('side_thread_context', 'recent_conversations')):
+        allow_review_only_classroom = (
+            frag_name == 'classroom_continuation'
+            and effective_move not in ('pause', 'independent_check')
+            and not inferred['self_directed']
+        )
+        if (restricted_move and not allow_review_only_classroom) or inferred['self_directed'] or (
+                not effective_allow_q and frag_name not in ('side_thread_context', 'recent_conversations', 'classroom_continuation')):
             record_policy_drop(
                 frag_name,
                 3,
@@ -2361,8 +2385,20 @@ async def chat_send(
         note_context_hits = []
 
     from app.services.coach_chat_store import load_coach_history, prepare_context_window
+    include_last_exercise = bool(
+        move['allow_questions']
+        or (
+            not independent
+            and not move['self_directed']
+            and move['teaching_move'] not in ('pause', 'independent_check')
+            and (
+                bool(prompt_parts and prompt_parts.classroom_continuation)
+                or bool(re.search(r'刚才|上面|那道|这道|那题|这题|我选|选项|没听懂', body.message))
+            )
+        )
+    )
     history_rows = [] if action or independent else await load_coach_history(db, user_id, body.conversation_id,
-        exclude_turn_id=str(body.turn_id), include_last_exercise=bool(move['allow_questions']))
+        exclude_turn_id=str(body.turn_id), include_last_exercise=include_last_exercise)
     messages = [entry.wire() for entry in history_rows]
     is_project_scope = bool(
         (prompt_parts and (prompt_parts.project_id is not None or prompt_parts.chat_mode == "project"))
@@ -2941,7 +2977,16 @@ async def chat_send(
                     **({"reasoning_effort": body.reasoning_effort} if body.reasoning_effort is not None else {}))
             await db.rollback()
             scene = prompt_parts.teaching_scene if prompt_parts else None
-            demo = DemoTail(scene) if scene and DEMO_PROMPTS[scene] in system_prompt else None
+            demo = (
+                DemoTail(
+                    scene,
+                    require_early_stop_counterexample=(
+                        scene == 'path' and needs_early_stop_counterexample(body.message)
+                    ),
+                )
+                if scene and DEMO_PROMPTS[scene] in system_prompt
+                else None
+            )
             guarded = guard_lesson_stream(demo.extract(stream) if demo else stream, records=runtime_records,
                 no_followup=not move['allow_questions'] and not move['review_reserved'] and not question)
             async for chunk in pump_durable_chunks(

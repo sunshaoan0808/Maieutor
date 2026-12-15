@@ -22,7 +22,7 @@ export interface OutcomeRetest {
   status: 'scheduled' | 'needs_question' | 'awaiting_review' | 'passed' | 'failed'
   question_id: number | null
   question_text: string | null
-  source_ref: { flow?: string; type?: string; question_id?: number; revision?: string; trusted_answer_key?: boolean; options?: string[] | null; post_answer_explanation?: string } | null
+  source_ref: { flow?: string; type?: string; question_id?: number; revision?: string; trusted_answer_key?: boolean; options?: string[] | null; post_answer_explanation?: string; concept_alignment?: string } | null
   suggested_question?: PracticeQuestion
   response_text?: string | null
   response_score: number | null

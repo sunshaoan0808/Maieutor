@@ -295,25 +295,161 @@ _EDITOR_NOTE = re.compile(
     r'|\b(?:do not use|remove|replace) this option\b', re.I)
 
 
+def _is_prime_int(n: int) -> bool:
+    return n >= 2 and all(n % d for d in range(2, isqrt(n) + 1))
+
+
 def _prime_choice_error(text: str, options: list[str]) -> bool:
     """Recompute only unambiguous numeric exercises; never infer a general math grader."""
     stem = _plain(text).replace('素数', '质数')
-    if '质数' not in stem:
+    stem_lower = stem.lower()
+    if '质数' not in stem and 'prime' not in stem_lower and '合数' not in stem and 'composite' not in stem_lower:
         return False
     numbers = [_option_key(option) for option in options]
-    if not all(re.fullmatch(r'[0-9]{1,8}', n) for n in numbers):
+    if not numbers or not all(re.fullmatch(r'-?[0-9]{1,8}', n) for n in numbers):
         return False
-    direct = re.fullmatch(r'(?:下列|以下|下面)?(?:各数中|数字中)?哪(?:一)?个数?是质数[?。]?', stem)
-    counterexample = re.search(r'大于\s*1\s*(?:且|并且)是奇数.{0,10}(?:就是|是)质数', stem) and re.search(
-        r'(?:哪一个数|哪个数|哪一项)(?:可以|能)?(?:作为|是)(?:一个)?反例', stem)
-    if not (direct or counterexample):
+    # Skip multi-select, counting, arithmetic, or extremal questions where multiple primes are expected.
+    if re.search(r'哪些|多选|有几个|共几个|几个质数|的个数|多少|最大|最小|第\s*\d+\s*个|之和|乘积|相加|相减|相差|倍数|因数|分解|\b(?:how many|largest|smallest|sum|product|factor|multiple)\b', stem_lower):
+        return False
+    counterexample = bool(
+        re.search(r'大于\s*1\s*(?:且|并且)是奇数.{0,10}(?:就是|是)质数', stem)
+        and re.search(r'(?:哪一个数|哪个数|哪一项)(?:可以|能)?(?:作为|是)(?:一个)?反例', stem)
+    )
+    has_selector = bool(
+        re.search(r'哪(?:一|个|项|个数)|何者|下列|以下|下面|\b(?:which|following)\b', stem_lower)
+    )
+    composite_ask = has_selector and bool(
+        re.search(r'合数|\bcomposite\b', stem_lower)
+        and not re.search(r'不是合数|非合数|\bnot\s+(?:a\s+)?composite\b', stem_lower)
+    )
+    non_prime_ask = has_selector and bool(
+        re.search(r'(?:不是|并非|不属于|非)质数|\bnot\s+(?:a\s+)?prime\b', stem_lower)
+    )
+    direct = has_selector and not counterexample and not composite_ask and not non_prime_ask and bool(
+        re.search(r'(?:属于|是|为)\s*质数|质数的(?:是|为)|哪(?:一)?(?:个|项)?(?:数)?(?:属于|是)质数|\b(?:is|be)\s+(?:a\s+)?prime\b', stem_lower)
+    )
+    if not (direct or counterexample or non_prime_ask or composite_ask):
         return False
 
     def matches(n: int) -> bool:
-        prime = n >= 2 and all(n % d for d in range(2, isqrt(n) + 1))
-        return prime if direct else n > 1 and n % 2 == 1 and not prime
+        prime = _is_prime_int(n)
+        if counterexample:
+            return n > 1 and n % 2 == 1 and not prime
+        if composite_ask:
+            return n >= 4 and not prime
+        if non_prime_ask:
+            return not prime
+        return prime
 
     return sum(matches(int(n)) for n in numbers) != 1
+
+
+_EDGE_PAIR_RE = re.compile(
+    r'(?<![A-Za-z])([A-Z])\s*(?:(->|→|—>|–>)|[-–—]|到)\s*([A-Z])(?![A-Za-z])'
+    r'\s*(?:[:：=为(（]\s*|\s*(?:耗时|用时|权(?:重|值)?|距离|长度|边权|时间)?\s*[:：=为]?\s+)'
+    r'(-?\d{1,5})(?:\s*[)）]|\s*(?:分钟|秒|小时|min|ms|km|m))?(?![\d.])'
+)
+_EDGE_TUPLE_RE = re.compile(r'\(\s*([A-Z])\s*,\s*([A-Z])\s*,\s*(-?\d{1,5})\s*\)')
+_PATH_OPTION_RE = re.compile(r'^([A-Z](?:\s*(?:->|→|—>|–>|-|—|–)\s*[A-Z])+)[。.\s]*$')
+
+
+def _shortest_path_choice_error(text: str, options: list[str]) -> bool:
+    """Reject small non-negative weighted graph shortest-path MCQs without a unique optimal option."""
+    stem = _HIDDEN.sub('', text).replace('**', '').replace('__', '').strip()
+    stem_lower = stem.lower()
+    if not re.search(r'最短路|最短路径|最快路线|最快路径|用时最短|耗时最短|shortest\s+path', stem_lower):
+        return False
+    if re.search(r'(?<!非)负权|(?<!非)负边|最长|最大|\b(?:negative\s+(?:edge|weight)|longest|maximum)\b', stem_lower):
+        return False
+
+    directed = bool(re.search(r'有向图|有向边|单向|\bdirected\b', stem_lower))
+    edges: list[tuple[str, str, int, bool]] = []
+    for m in _EDGE_PAIR_RE.finditer(stem):
+        u, arrow, v, raw_w = m.group(1), m.group(2), m.group(3), int(m.group(4))
+        if raw_w < 0 or u == v:
+            return False
+        edges.append((u, v, raw_w, bool(arrow)))
+    for m in _EDGE_TUPLE_RE.finditer(stem):
+        u, v, raw_w = m.group(1), m.group(2), int(m.group(3))
+        if raw_w < 0 or u == v:
+            return False
+        edges.append((u, v, raw_w, directed))
+    if len(edges) < 2:
+        return False
+    is_directed = directed or any(has_arrow for _, _, _, has_arrow in edges)
+
+    adj: dict[str, dict[str, int]] = {}
+    for u, v, w, _ in edges:
+        adj.setdefault(u, {})
+        adj.setdefault(v, {})
+        if v not in adj[u] or w < adj[u][v]:
+            adj[u][v] = w
+        if not is_directed and (u not in adj[v] or w < adj[v][u]):
+            adj[v][u] = w
+
+    parsed_paths: list[tuple[str, ...] | None] = []
+    for option in options:
+        raw_opt = _HIDDEN.sub('', option).replace('**', '').replace('__', '').strip()
+        cleaned_opt = _OPTION_PREFIX.sub('', raw_opt).strip()
+        m = _PATH_OPTION_RE.fullmatch(cleaned_opt)
+        if not m:
+            parsed_paths.append(None)
+            continue
+        nodes = tuple(re.split(r'\s*(?:->|→|—>|–>|-|—|–)\s*', m.group(1)))
+        parsed_paths.append(nodes if len(nodes) >= 2 else None)
+
+    valid_nodes_list = [p for p in parsed_paths if p is not None]
+    if len(valid_nodes_list) < 2:
+        return False
+    starts = {p[0] for p in valid_nodes_list}
+    ends = {p[-1] for p in valid_nodes_list}
+    if len(starts) != 1 or len(ends) != 1:
+        return False
+    src, dst = next(iter(starts)), next(iter(ends))
+    if src not in adj or dst not in adj:
+        return False
+
+    # Exact Dijkstra from src to dst on non-negative weights.
+    import heapq
+    dist: dict[str, int] = {src: 0}
+    heap: list[tuple[int, str]] = [(0, src)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if d > dist.get(u, 10**18):
+            continue
+        for v, w in adj.get(u, {}).items():
+            nd = d + w
+            if nd < dist.get(v, 10**18):
+                dist[v] = nd
+                heapq.heappush(heap, (nd, v))
+    best_dist = dist.get(dst)
+    if best_dist is None:
+        return False
+
+    costs: list[int | None] = []
+    all_edges_known = True
+    for p in parsed_paths:
+        if p is None:
+            costs.append(None)
+            all_edges_known = False
+            continue
+        total = 0
+        ok = True
+        for a, b in zip(p, p[1:]):
+            w = adj.get(a, {}).get(b)
+            if w is None:
+                ok = False
+                all_edges_known = False
+                break
+            total += w
+        costs.append(total if ok else None)
+
+    best_matches = sum(c == best_dist for c in costs if c is not None)
+    if best_matches >= 2:
+        return True
+    if all_edges_known and best_matches != 1:
+        return True
+    return False
 
 
 def _plain(value: str) -> str:
@@ -405,6 +541,8 @@ def _validate_item(raw: dict, index: int, action: QuestionAction) -> dict:
         cleaned.append(option)
     if fmt == 'single_choice' and _prime_choice_error(text, cleaned):
         raise ValueError(f'{label}不满足唯一解，请逐项核对是否符合题干条件。')
+    if fmt == 'single_choice' and _shortest_path_choice_error(text, cleaned):
+        raise ValueError(f'{label}不满足唯一解，请核对各选项路径总权值是否存在并列最短路或计算偏差。')
     if fmt == 'single_choice' and len(cleaned) >= 3 and sum(
         bool(_UNFOUNDED_CHOICE.search(_plain(option))) for option in cleaned
     ) >= 2:

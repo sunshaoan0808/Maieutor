@@ -12,7 +12,7 @@ import {
   type MaterialItem,
   type MaterialOcrStatus,
 } from '../../services/materialApi'
-import { Button, toast } from '../../ui'
+import { Button, Select, toast } from '../../ui'
 import { kindOf } from './materialModel'
 import s from './materials.module.css'
 
@@ -25,6 +25,13 @@ export interface ScannedPdfOcrBarProps {
 }
 
 const POLL_INTERVAL_MS = 2500
+const MAX_CHAPTER_OCR_PAGES = 50
+const PLACEHOLDER_CHUNK_RE = /^(?:第\s*\d+\s*部分（第\s*\d+[–-]\d+\s*页）|全文（第\s*1[–-]\d+\s*页）)$/
+const NON_CONFIG_OCR_ERROR_RE = /最多支持\s*\d+\s*页|页码范围|分段识别|无效的页码|已取消|正在进行中|章节不存在|缺少页码范围/
+
+function isPlaceholderChunkTitle(title: string): boolean {
+  return PLACEHOLDER_CHUNK_RE.test(title.trim())
+}
 
 // OCR jobs can include several lines such as “P.3: RuntimeError: …”.
 function ocrErrorMessage(message: string) {
@@ -43,6 +50,8 @@ export function ScannedPdfOcrBar({
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [manualChapterId, setManualChapterId] = useState<number | null>(null)
+  const [rangeStart, setRangeStart] = useState<number>(1)
+  const [rangeEnd, setRangeEnd] = useState<number>(MAX_CHAPTER_OCR_PAGES)
 
   const wasRunningRef = useRef(false)
   const onOcrCompletedRef = useRef(onOcrCompleted)
@@ -139,6 +148,37 @@ export function ScannedPdfOcrBar({
   }, [selectableChapters, manualChapterId, currentPage])
 
   if (!isPdf) return null
+
+  const hasPlaceholderOnly = useMemo(
+    () => selectableChapters.length > 0 && selectableChapters.every(c => isPlaceholderChunkTitle(c.title)),
+    [selectableChapters],
+  )
+
+  const chapterSelectOptions = useMemo(
+    () =>
+      selectableChapters.map(ch => ({
+        value: String(ch.id),
+        label:
+          ch.page_start != null && ch.page_end != null
+            ? `${ch.title} (P.${ch.page_start}–${ch.page_end})`
+            : ch.title,
+      })),
+    [selectableChapters],
+  )
+
+  const selectedChapterSpan =
+    selectedChapter?.page_start != null && selectedChapter.page_end != null
+      ? Math.max(1, selectedChapter.page_end - selectedChapter.page_start + 1)
+      : 0
+  const selectedChapterNeedsRange = !hasPlaceholderOnly && selectedChapterSpan > MAX_CHAPTER_OCR_PAGES
+
+  useEffect(() => {
+    if (!selectedChapterNeedsRange || !selectedChapter?.page_start || !selectedChapter.page_end) return
+    const sPage = selectedChapter.page_start
+    const ePage = Math.min(selectedChapter.page_end, sPage + MAX_CHAPTER_OCR_PAGES - 1)
+    setRangeStart(sPage)
+    setRangeEnd(ePage)
+  }, [selectedChapter?.id, selectedChapter?.page_start, selectedChapter?.page_end, selectedChapterNeedsRange])
 
   const isVisible =
     material.outline_status === 'scanned' ||
@@ -284,10 +324,10 @@ export function ScannedPdfOcrBar({
               >
                 {trf('全文转为可搜索文本（{0} 页）', [pageCount])}
               </Button>
-            ) : selectableChapters.length === 0 ? (
+            ) : selectableChapters.length === 0 || hasPlaceholderOnly ? (
               <Button
                 size="sm"
-                variant="primary"
+                variant={currentPage != null && currentPage >= 1 && hasPlaceholderOnly ? 'secondary' : 'primary'}
                 disabled={busyAction !== null}
                 loading={busyAction === 'toc'}
                 onClick={() => void startJob('toc', { scope: 'toc' })}
@@ -297,23 +337,67 @@ export function ScannedPdfOcrBar({
             ) : (
               <>
                 {!compact && selectableChapters.length > 1 && selectedChapter && (
-                  <select
-                    className={s.ocrChapterSelect}
-                    aria-label={tr('选择要识别的章节')}
-                    value={selectedChapter.id}
-                    disabled={busyAction !== null}
-                    onChange={e => setManualChapterId(Number(e.target.value))}
-                  >
-                    {selectableChapters.map(ch => (
-                      <option key={ch.id} value={ch.id}>
-                        {ch.page_start != null && ch.page_end != null
-                          ? `${ch.title} (P.${ch.page_start}–${ch.page_end})`
-                          : ch.title}
-                      </option>
-                    ))}
-                  </select>
+                  <div className={s.ocrChapterSelectWrap}>
+                    <Select
+                      ariaLabel={tr('选择要识别的章节')}
+                      size="sm"
+                      value={String(selectedChapter.id)}
+                      disabled={busyAction !== null}
+                      onValueChange={val => setManualChapterId(Number(val))}
+                      options={chapterSelectOptions}
+                    />
+                  </div>
                 )}
-                {selectedChapter && (
+                {selectedChapter && selectedChapterNeedsRange ? (
+                  <div className={s.ocrRangeGroup} aria-label={tr('分段页码范围')}>
+                    <input
+                      type="number"
+                      className={s.ocrPageInput}
+                      aria-label={tr('起始页')}
+                      min={1}
+                      max={Math.max(1, pageCount)}
+                      value={rangeStart}
+                      disabled={busyAction !== null}
+                      onChange={e => {
+                        const next = Math.max(1, Math.min(pageCount || 9999, Number(e.target.value) || 1))
+                        setRangeStart(next)
+                        if (rangeEnd < next || rangeEnd - next + 1 > MAX_CHAPTER_OCR_PAGES) {
+                          setRangeEnd(Math.min(pageCount || next + MAX_CHAPTER_OCR_PAGES - 1, next + MAX_CHAPTER_OCR_PAGES - 1))
+                        }
+                      }}
+                    />
+                    <span className={s.ocrRangeSep} aria-hidden>–</span>
+                    <input
+                      type="number"
+                      className={s.ocrPageInput}
+                      aria-label={tr('结束页')}
+                      min={rangeStart}
+                      max={Math.min(Math.max(1, pageCount), rangeStart + MAX_CHAPTER_OCR_PAGES - 1)}
+                      value={rangeEnd}
+                      disabled={busyAction !== null}
+                      onChange={e => {
+                        const upper = Math.min(pageCount || 9999, rangeStart + MAX_CHAPTER_OCR_PAGES - 1)
+                        const next = Math.max(rangeStart, Math.min(upper, Number(e.target.value) || rangeStart))
+                        setRangeEnd(next)
+                      }}
+                    />
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busyAction !== null || rangeEnd < rangeStart || rangeEnd - rangeStart + 1 > MAX_CHAPTER_OCR_PAGES}
+                      loading={busyAction === 'range'}
+                      onClick={() =>
+                        void startJob('range', {
+                          scope: 'pages',
+                          start_page: rangeStart,
+                          end_page: rangeEnd,
+                        })
+                      }
+                    >
+                      {trf('识别第 {0}–{1} 页（共 {2} 页）', [rangeStart, rangeEnd, Math.max(1, rangeEnd - rangeStart + 1)])}
+                    </Button>
+                  </div>
+                ) : selectedChapter ? (
                   <Button
                     size="sm"
                     variant="primary"
@@ -328,14 +412,14 @@ export function ScannedPdfOcrBar({
                   >
                     {chapterButtonLabel}
                   </Button>
-                )}
+                ) : null}
               </>
             )}
 
             {currentPage != null && currentPage >= 1 && (
               <Button
                 size="sm"
-                variant="secondary"
+                variant={hasPlaceholderOnly ? 'primary' : 'secondary'}
                 disabled={busyAction !== null}
                 loading={busyAction === 'page'}
                 onClick={() =>
@@ -377,10 +461,12 @@ export function ScannedPdfOcrBar({
         <div className={s.ocrErrorRow} role="alert">
           <AlertCircle size={13} aria-hidden />
           <span className={s.ocrErrorText}>{errorMsg || latestFailedMsg}</span>
-          <button type="button" className={s.ocrConfigLink} onClick={openAiSettings}>
-            <Settings2 size={12} aria-hidden />
-            <span>{tr('去配置视觉 OCR 模型')}</span>
-          </button>
+          {!NON_CONFIG_OCR_ERROR_RE.test(errorMsg || latestFailedMsg || '') && (
+            <button type="button" className={s.ocrConfigLink} onClick={openAiSettings}>
+              <Settings2 size={12} aria-hidden />
+              <span>{tr('去配置视觉 OCR 模型')}</span>
+            </button>
+          )}
         </div>
       )}
     </div>
