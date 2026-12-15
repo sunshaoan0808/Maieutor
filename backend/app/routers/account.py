@@ -46,7 +46,7 @@ def _job(row: AccountExport) -> dict:
 
 
 class CreateExportRequest(BaseModel):
-    kind: Literal["account", "study_vault"] = "account"
+    kind: Literal["account", "study_vault", "knowledge_wiki"] = "account"
 
 
 @router.post("/export", status_code=202)
@@ -113,9 +113,13 @@ async def download_export(
     path = validated_export_file(int(current_user.id), int(row.id))
     if not path.is_file() or path.is_symlink():
         raise HTTPException(404, "导出文件不存在或已过期")
-    if export_archive_kind(path) == "study_vault":
+    archive_kind = export_archive_kind(path)
+    if archive_kind == "study_vault":
         safe_time = utc_now_db().strftime("%Y%m%d-%H%M")
         filename = f"maieutor-study-vault-{safe_time}.zip"
+    elif archive_kind == "knowledge_wiki":
+        safe_time = utc_now_db().strftime("%Y%m%d-%H%M")
+        filename = f"maieutor-knowledge-wiki-{safe_time}.zip"
     else:
         safe_date = utc_now_db().strftime("%Y%m%d")
         safe_name = "".join(c for c in current_user.username if c.isascii() and c.isalnum())[:35] or str(current_user.id)

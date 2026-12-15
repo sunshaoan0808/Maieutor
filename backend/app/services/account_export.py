@@ -33,6 +33,7 @@ from app.services.account_data_graph import (
     audit_ownership, audit_schema, classification_map, owner_predicate,
     redact_export_json, secret_columns_without_policy,
 )
+from app.services.knowledge_wiki_service import write_knowledge_wiki_zip
 from app.services.background_runner import BackgroundTaskRunner
 from app.services.notification_service import record_notification
 from app.utils.paths import from_repo_relative, get_data_dir, get_uploads_dir, get_user_images_dir
@@ -348,8 +349,12 @@ def export_archive_kind(path: Path) -> str:
     try:
         with zipfile.ZipFile(path) as archive:
             manifest = json.loads(archive.read("manifest.json"))
-        if isinstance(manifest, dict) and manifest.get("kind") == "study_vault":
-            return "study_vault"
+        if isinstance(manifest, dict):
+            kind = manifest.get("kind")
+            if kind == "study_vault":
+                return "study_vault"
+            if kind == "knowledge_wiki":
+                return "knowledge_wiki"
     except (KeyError, ValueError, OSError, zipfile.BadZipFile):
         pass
     return "account"
@@ -371,6 +376,8 @@ async def run_export_job(job_id: int, user_id: int, *, factory=None, kind: str =
             try:
                 if kind == "study_vault":
                     size, _ = await write_study_vault_zip(db, user_id, temp)
+                elif kind == "knowledge_wiki":
+                    size, _ = await write_knowledge_wiki_zip(db, user_id, temp)
                 else:
                     size, _ = await write_zip(db, user_id, temp)
             finally:
@@ -390,7 +397,12 @@ async def run_export_job(job_id: int, user_id: int, *, factory=None, kind: str =
             job.size_bytes = size
             job.finished_at = utc_now_db()
             job.expires_at = job.finished_at + timedelta(hours=settings.ACCOUNT_EXPORT_RETENTION_HOURS)
-            title = "学习数据包导出已完成" if kind == "study_vault" else "数据导出已完成"
+            if kind == "study_vault":
+                title = "学习数据包导出已完成"
+            elif kind == "knowledge_wiki":
+                title = "知识 Wiki 导出已完成"
+            else:
+                title = "数据导出已完成"
             await record_notification(
                 db, user_id, kind="account", title=title,
                 body=f"{settings.ACCOUNT_EXPORT_RETENTION_HOURS} 小时内可以在 设置 → 账号 里下载。",
