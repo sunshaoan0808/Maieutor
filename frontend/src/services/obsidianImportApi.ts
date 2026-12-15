@@ -96,6 +96,46 @@ export async function syncObsidianVault(vaultPath: string): Promise<ObsidianVaul
   }
 }
 
+export interface KnowledgeWikiVaultSyncRequest {
+  vault_path: string
+  subdir?: string
+  dry_run: boolean
+}
+
+export interface KnowledgeWikiVaultFileAction {
+  path: string
+  action: 'created' | 'updated' | 'skipped'
+}
+
+export interface KnowledgeWikiVaultSyncResult {
+  vault_dir: string
+  dry_run: boolean
+  created: number
+  updated: number
+  skipped: number
+  stale: number
+  files: KnowledgeWikiVaultFileAction[]
+}
+
+export async function syncKnowledgeWikiVault(
+  request: KnowledgeWikiVaultSyncRequest,
+): Promise<KnowledgeWikiVaultSyncResult | null> {
+  const payload: KnowledgeWikiVaultSyncRequest = {
+    vault_path: request.vault_path,
+    dry_run: request.dry_run,
+  }
+  const subdir = request.subdir?.trim()
+  if (subdir) payload.subdir = subdir
+  try {
+    return await apiFetch<KnowledgeWikiVaultSyncResult>('/api/knowledge-wiki/vault-sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  } catch {
+    return null
+  }
+}
+
 export async function resolveObsidianVaultConflict(
   noteId: number,
   strategy: 'keep_local' | 'use_vault',

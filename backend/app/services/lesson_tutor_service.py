@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
 from app.i18n import language_instruction, user_locale
+from app.models.anki import AnkiCard
 from app.models.lesson_tutor import LessonTutorTurn
 from app.models.material import Chapter
 from app.schemas.lesson import (
@@ -141,6 +142,79 @@ def _has_pending_question(turns: list[LessonTutorTurn]) -> bool:
         if row.kind == "answer":
             return False
     return True
+
+
+def _key_point_for_step(key_points: list[str], step: int) -> str:
+    """取当前 step 对应的核心要点；越界时回退到第一条。"""
+    clean = [str(item).strip() for item in (key_points or []) if str(item).strip()]
+    if not clean:
+        return ""
+    index = step - 1
+    if 0 <= index < len(clean):
+        return clean[index]
+    return clean[0]
+
+
+def _review_card_fields(
+    current_q: str | None,
+    feedback: str,
+    step: int,
+    key_points: list[str],
+) -> tuple[str, str]:
+    """构造复习卡 front/back（front <= 500，back <= 2000）。"""
+    key_point = _key_point_for_step(key_points, step)
+    question_text = (current_q or "").strip()
+    if question_text:
+        front = question_text[:500]
+    else:
+        front = f"第{step}步复习：{key_point[:80]}"
+
+    back = (feedback or "").strip()
+    if key_point:
+        back = f"{back}\n\n核心点：{key_point}" if back else f"核心点：{key_point}"
+    return front, back[:2000]
+
+
+async def _maybe_create_review_card(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    chapter_id: int,
+    current_q: str | None,
+    feedback: str,
+    step: int,
+    key_points: list[str],
+) -> None:
+    """partial/fail 时把薄弱题落成一张复习卡；同 user 同 front 未删除则跳过。"""
+    front, back = _review_card_fields(current_q, feedback, step, key_points)
+    if not front or not back:
+        return
+    existing = await db.scalar(
+        select(AnkiCard.id)
+        .where(
+            AnkiCard.user_id == user_id,
+            AnkiCard.front == front,
+            AnkiCard.retracted_at.is_(None),
+        )
+        .limit(1)
+    )
+    if existing is not None:
+        return
+    db.add(
+        AnkiCard(
+            user_id=user_id,
+            front=front,
+            back=back,
+            source="lesson",
+            tags=f"chapter:{chapter_id},lesson_tutor",
+            tags_source="auto",
+            chapter_id=chapter_id,
+            due_at=utc_now_db(),
+            interval_days=1,
+            ease_factor=250,
+            repetitions=0,
+        )
+    )
 
 
 # ---- GET 接口 -------------------------------------------------------------
@@ -487,7 +561,16 @@ async def stream_tutor(
                         # step == 3，completed，不落 question
                         pass
                 else:
-                    # partial/fail：留在当前 step，落追问
+                    # partial/fail：留在当前 step，落追问，并生成复习卡
+                    await _maybe_create_review_card(
+                        db,
+                        user_id=user_id,
+                        chapter_id=chapter_id,
+                        current_q=current_q,
+                        feedback=eval_payload.feedback,
+                        step=step,
+                        key_points=key_points,
+                    )
                     if eval_payload.next_explain and eval_payload.next_explain.strip():
                         db.add(LessonTutorTurn(
                             user_id=user_id,

@@ -795,3 +795,9 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 病根：上一轮讨论课/教练新增 `lesson_discussion_turns.tokens_used`、`lesson_tutor_turns.tokens_used`，列名含 `token`，但未登记到 `account_data_graph.SAFE_SENSITIVE_COLUMNS`，`write_zip` 的敏感列审计直接拒绝导出。
 - 修法：两列登记进 `SAFE_SENSITIVE_COLUMNS`（只是 token 计数，非凭据）。
 - 验证：`pytest tests/test_account_export_u3.py tests/test_account_export_study_vault.py -q` **8 passed**。
+
+## 2026-12-15 知识 Wiki 加固测试暴露路径与注入缺陷
+
+- 现象：对抗用例暴露路径逃逸（`.md` 后缀/路径 `.` 被 slugify 当作合法字符）、wikilink 标题控制字符、frontmatter `[[` / U+2028 注入、错题排序缺次级键、高亮备注 `\r` 未归一化。
+- 修法：`knowledge_wiki_service.py` 收窄 slug 允许字符并归一化控制字符与 `\r`，补齐错题排序次级键、转义 wikilink/frontmatter 内容。
+- 验证：`test_knowledge_wiki_vault.py` + `test_knowledge_wiki_hardening.py` + `test_knowledge_wiki.py` 合计 **32 passed**（`7d45f66`，已上线）。

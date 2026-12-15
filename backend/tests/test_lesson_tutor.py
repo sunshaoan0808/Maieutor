@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import app.models  # noqa: F401  注册全部模型
 from app.auth import get_current_user
 from app.database import Base, get_db
+from app.models.anki import AnkiCard
 from app.models.lesson_tutor import LessonTutorTurn
 from app.models.material import Chapter, Material
 from app.models.user import User
@@ -161,6 +162,13 @@ class LessonTutorRouteTests(unittest.IsolatedAsyncioTestCase):
     async def _count_rows(self) -> int:
         async with self.factory() as db:
             return int(await db.scalar(select(func.count(LessonTutorTurn.id))) or 0)
+
+    async def _list_cards(self, user_id=None) -> list[AnkiCard]:
+        async with self.factory() as db:
+            query = select(AnkiCard).order_by(AnkiCard.id.asc())
+            if user_id is not None:
+                query = query.where(AnkiCard.user_id == user_id)
+            return list((await db.scalars(query)).all())
 
     async def _post_tutor(self, action: dict, user_id=None):
         return await self.client.post(
@@ -552,6 +560,138 @@ class LessonTutorRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(provider_eval.calls), 2)
         # 只剩 start 的 2 行，没有 answer/feedback 等
         self.assertEqual(await self._count_rows(), 2)
+
+    # --- partial/fail 自动生成复习卡 --------------------------------------------
+
+    async def test_answer_partial_creates_review_card(self):
+        question = "预热区升温过快会怎样？"
+        provider_start = StubProvider(
+            [_question_payload("预热区升温速率 1-3°C/s。", question)],
+            tokens=100,
+        )
+        with self._patch_provider(provider_start):
+            await self._post_tutor({"action": "start"})
+
+        feedback = "方向对，但缺关键条件：助焊剂挥发。"
+        provider_eval = StubProvider(
+            [_eval_payload("partial", f"  {feedback}  ", "预热区升温过快会让助焊剂过早挥发。", question)],
+            tokens=150,
+        )
+        with self._patch_provider(provider_eval):
+            response = await self._post_tutor({"action": "answer", "answer": "温度太高不好。"})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        cards = await self._list_cards(self.uid)
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card.front, question)
+        self.assertEqual(
+            card.back,
+            f"{feedback}\n\n核心点：预热区：升温速率 1-3°C/s，活化助焊剂",
+        )
+        self.assertEqual(card.source, "lesson")
+        self.assertEqual(card.chapter_id, self.chapter)
+        self.assertEqual(card.tags, f"chapter:{self.chapter},lesson_tutor")
+        self.assertEqual(card.tags_source, "auto")
+        self.assertEqual(card.interval_days, 1)
+        self.assertEqual(card.ease_factor, 250)
+        self.assertEqual(card.repetitions, 0)
+        self.assertIsNotNone(card.due_at)
+        self.assertIsNone(card.retracted_at)
+
+    async def test_answer_fail_creates_card_and_dedupes_repeat(self):
+        question = "预热区升温过快会怎样？"
+        provider_start = StubProvider(
+            [_question_payload("预热区升温速率 1-3°C/s。", question)],
+            tokens=100,
+        )
+        with self._patch_provider(provider_start):
+            await self._post_tutor({"action": "start"})
+
+        provider_fail = StubProvider(
+            [_eval_payload("fail", "答非所问，请关注升温速率对助焊剂的影响。", "预热区升温太快会让助焊剂来不及去氧化就挥发。", question)],
+            tokens=150,
+        )
+        with self._patch_provider(provider_fail):
+            response = await self._post_tutor({"action": "answer", "answer": "不知道。"})
+        self.assertEqual(response.status_code, 200, response.text)
+        cards = await self._list_cards(self.uid)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0].front, question)
+        self.assertIn("答非所问，请关注升温速率对助焊剂的影响。", cards[0].back)
+        self.assertIn("核心点：预热区：升温速率 1-3°C/s，活化助焊剂", cards[0].back)
+
+        # 再次 partial 回答同一个问题，不重复创建
+        provider_partial = StubProvider(
+            [_eval_payload("partial", "还是漏了助焊剂挥发。", "再想一下。", question)],
+            tokens=150,
+        )
+        with self._patch_provider(provider_partial):
+            response2 = await self._post_tutor({"action": "answer", "answer": "会挥发。"})
+        self.assertEqual(response2.status_code, 200, response2.text)
+        cards_after = await self._list_cards(self.uid)
+        self.assertEqual(len(cards_after), 1)
+        self.assertEqual(cards_after[0].id, cards[0].id)
+        # 不覆盖原卡内容
+        self.assertIn("答非所问，请关注升温速率对助焊剂的影响。", cards_after[0].back)
+
+    async def test_answer_pass_does_not_create_card(self):
+        provider_start = StubProvider(
+            [_question_payload("预热区升温速率 1-3°C/s。", "预热区升温过快会怎样？")],
+            tokens=100,
+        )
+        with self._patch_provider(provider_start):
+            await self._post_tutor({"action": "start"})
+
+        provider_eval = StubProvider(
+            [_eval_payload("pass", "正确。", "保温区。", "保温区问题？")],
+            tokens=150,
+        )
+        with self._patch_provider(provider_eval):
+            response = await self._post_tutor({"action": "answer", "answer": "助焊剂过早失活。"})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(await self._list_cards(), [])
+
+    async def test_review_card_user_isolation(self):
+        question = "预热区升温过快会怎样？"
+        # 另一用户已有一张同 front 的卡
+        async with self.factory.begin() as db:
+            db.add(
+                AnkiCard(
+                    user_id=self.other,
+                    front=question,
+                    back="他人卡片",
+                    source="manual",
+                    tags="manual",
+                    tags_source="manual",
+                )
+            )
+
+        provider_start = StubProvider(
+            [_question_payload("预热区升温速率 1-3°C/s。", question)],
+            tokens=100,
+        )
+        with self._patch_provider(provider_start):
+            await self._post_tutor({"action": "start"})
+
+        provider_eval = StubProvider(
+            [_eval_payload("partial", "不完整。", "预热区升温过快会让助焊剂过早挥发。", question)],
+            tokens=150,
+        )
+        with self._patch_provider(provider_eval):
+            response = await self._post_tutor({"action": "answer", "answer": "温度太高不好。"})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        owner_cards = await self._list_cards(self.uid)
+        other_cards = await self._list_cards(self.other)
+        self.assertEqual(len(owner_cards), 1)
+        self.assertEqual(owner_cards[0].user_id, self.uid)
+        self.assertIn("不完整。", owner_cards[0].back)
+        # 他人卡片保持不变，未被复用/覆盖
+        self.assertEqual(len(other_cards), 1)
+        self.assertEqual(other_cards[0].back, "他人卡片")
+        self.assertEqual(other_cards[0].source, "manual")
 
     # --- today_tokens 只统计今日（UTC+8） --------------------------------------
 

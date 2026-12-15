@@ -1,7 +1,15 @@
 # P2：知识 Wiki 导出（Markdown / index.md / [[双链]] / 哈希清单）
 
 日期：2026-12-15
-状态：并行派单中（w-2 前端 / w-3 增量回写 / w-4 加固测试）
+状态：已上线（2026-12-15，commit `7d45f66` / `a046b1b` / `7a76fa8`，已推送并部署）
+
+## 完成情况
+
+- 后端：`knowledge_wiki_service.py`（导出生成）、`knowledge_wiki_vault.py`（`/api/knowledge-wiki/vault-sync` 增量回写，原子写、只统计 stale 不删文件、拒符号链接和越界）、`account_export.py` / `routers/account.py` 复用导出任务，无迁移。
+- 前端：`AccountSection.tsx` 新增「导出知识 Wiki」入口，`accountApi.ts` 支持 `maieutor-knowledge-wiki` 下载。
+- 测试：`test_knowledge_wiki.py` 11 + `test_knowledge_wiki_vault.py` 8 + `test_knowledge_wiki_hardening.py` 13 = 32 passed；前端 AccountSection 2 passed、tsc=0、eslint=0。
+- 线上实测：`kind=knowledge_wiki` 导出 202 → ready、63,221 B、ZIP 72 条目（含 `index.md`、`manifest.json`）；`/api/knowledge-wiki/vault-sync` 已挂载且未认证 401；验收数据已清理。
+- 后续：w-5 给 Vault 弹窗补「预览回写 / 回写到 Vault」UI 入口。
 
 ## 目标
 

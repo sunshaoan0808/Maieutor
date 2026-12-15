@@ -6080,6 +6080,18 @@
   "加在原有内容后面，你写的笔记和勾选都保留着。": "Appended after your existing content; all your notes and checkmarks are preserved.",
   "已自动保留在编辑器中，可按你的节奏随时调整。": "Placed directly in the editor—adjust anytime at your own pace.",
   "任务还没有同步到本机": "Task not synced locally yet",
-  "正在同步，请稍后再勾选。": "Syncing now—please check it off in a moment."
-
+  "正在同步，请稍后再勾选。": "Syncing now—please check it off in a moment.",
+  "回写知识 Wiki": "Write back knowledge wiki",
+  "把知识 Wiki 增量写入 Vault 子目录，不会改动其他笔记。": "Incrementally write the knowledge wiki into a vault subfolder without changing other notes.",
+  "Wiki 子目录": "Wiki subfolder",
+  "留空则使用默认目录 Maieutor-Wiki": "Leave blank to use the default folder Maieutor-Wiki",
+  "预览回写": "Preview write-back",
+  "回写到 Vault": "Write back to Vault",
+  "预览结果（尚未写入）": "Preview result (not written yet)",
+  "已回写到 Vault": "Written back to Vault",
+  "未关联旧文件": "Unlinked old files",
+  "预览完成：新增 {0}，更新 {1}，跳过 {2}": "Preview complete: {0} added, {1} updated, {2} skipped",
+  "知识 Wiki 已回写：新增 {0}，更新 {1}，跳过 {2}": "Knowledge wiki written back: {0} added, {1} updated, {2} skipped",
+  "预览回写失败，请检查路径和后端连接": "Preview failed. Check the path and backend connection.",
+  "回写失败，请检查路径和后端连接": "Write-back failed. Check the path and backend connection."
 }
