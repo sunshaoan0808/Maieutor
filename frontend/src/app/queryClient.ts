@@ -32,6 +32,7 @@ export const qk = {
   goals: ['goals'] as const,
   courses: ['courses'] as const,
   lesson: (chapterId: number) => ['lesson', chapterId] as const,
+  lessonTutor: (chapterId: number) => ['lesson', 'tutor', chapterId] as const,
   latestQuiz: (chapterId: number) => ['lesson', 'latest-quiz', chapterId] as const,
   nextAction: ['next-action'] as const,
   currentStudySession: ['study-sessions', 'current'] as const,

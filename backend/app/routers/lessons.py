@@ -34,11 +34,13 @@ from app.schemas.lesson import (
     LessonNeighbors,
     LessonPack,
     LessonProgress,
+    LessonTutorActionIn,
+    LessonTutorOut,
     LessonWrapupOut,
 )
 from app.services.chapter_text import resolve_chapter_span
 from app.services.pdf_figures import chapter_figures
-from app.services import lesson_discussion_service, lesson_wrapup_service
+from app.services import lesson_discussion_service, lesson_tutor_service, lesson_wrapup_service
 from app.services.lesson_pack import generate_lesson_pack
 from app.services.task_completion import complete_task
 from app.services.user_today import user_today
@@ -486,6 +488,36 @@ async def post_chapter_discussion(
     return StreamingResponse(
         lesson_discussion_service.stream_discussion(
             db, user_id, chapter_id, int(material.id), payload.question
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/chapters/{chapter_id}/tutor", response_model=LessonTutorOut)
+async def get_chapter_tutor(
+    chapter_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """教练首屏：会话状态 + 历史 turns + 今日（UTC+8）算力。"""
+    user_id = int(current_user.id)
+    return await lesson_tutor_service.get_tutor_state(db, user_id, chapter_id)
+
+
+@router.post("/chapters/{chapter_id}/tutor")
+async def post_chapter_tutor(
+    chapter_id: int,
+    payload: LessonTutorActionIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """教练交互：start / answer / hint，SSE 推送。"""
+    user_id = int(current_user.id)
+    _chapter, material = await _owned_chapter(db, user_id, chapter_id)
+    return StreamingResponse(
+        lesson_tutor_service.stream_tutor(
+            db, user_id, chapter_id, int(material.id), payload
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

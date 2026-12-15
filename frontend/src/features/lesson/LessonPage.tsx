@@ -42,6 +42,7 @@ import { blockOffsets, findQuoteRange, nearestBlock, withinChapter } from './cha
 import { CompleteWaiting } from './CompleteWaiting'
 import { GeneratingStages } from './GeneratingStages'
 import { LessonWrapup } from './LessonWrapup'
+import { LessonTutorCard } from './LessonTutorCard'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
 import { tr, trf } from '../../i18n'
@@ -1286,6 +1287,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             </section>
           )}
 
+          <LessonTutorCard chapterId={chapter.id} />
           <SelfTest chapterId={chapter.id} latestAttemptId={data.latest_attempt_id ?? null} />
 
           {lesson && (

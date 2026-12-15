@@ -1,7 +1,7 @@
 """Response schemas for the lesson-page API."""
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -182,4 +182,46 @@ class LessonDiscussionQuestionIn(BaseModel):
         text = str(value or "").strip()
         if len(text) < 1 or len(text) > 500:
             raise ValueError("question must be 1-500 characters after strip")
+        return text
+
+
+class LessonTutorTurnOut(BaseModel):
+    id: int
+    role: str
+    kind: str
+    content: str
+    verdict: Optional[str] = None
+    step: int
+    tokens_used: int = 0
+    model: str = ""
+    created_at: UtcDateTime
+
+
+class LessonTutorOut(BaseModel):
+    """GET /tutor 响应：会话状态 + 历史 turns + 今日算力。"""
+
+    chapter_id: int
+    status: str  # idle / awaiting_answer / completed
+    step: int  # 1..3
+    total_steps: int = 3
+    question: Optional[str] = None  # 当前待回答的问题
+    turns: list[LessonTutorTurnOut] = Field(default_factory=list)
+    today_tokens: int = 0
+    today: str
+
+
+class LessonTutorActionIn(BaseModel):
+    """POST /tutor 请求体。"""
+
+    action: Literal["start", "answer", "hint"]
+    answer: Optional[str] = None
+
+    @field_validator("answer")
+    @classmethod
+    def _validate_answer(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if len(text) < 1 or len(text) > 500:
+            raise ValueError("answer must be 1-500 characters after strip")
         return text

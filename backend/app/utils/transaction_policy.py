@@ -30,6 +30,10 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "结课行是一次生成、多处读的产物（刷新、另一标签页、GET 探活）：生成成功即独立提交，失败不落半行。",
     ),
+    "app.services.lesson_tutor_service.stream_tutor": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns the independent tutor interaction session; commits question/answer/feedback/hint turns after each AI step, with read transaction committed before model I/O and write transaction under user mutation lock.",
+    ),
     "app.services.insight_service.capture_turn_insight": TransactionOwner(
         TransactionOwnerKind.INDEPENDENT_WORKER,
         "对话后的旁路补写：在独立会话里提交洞见行，失败只记一条 warning 日志，绝不回滚已经落地的对话轮次。",
