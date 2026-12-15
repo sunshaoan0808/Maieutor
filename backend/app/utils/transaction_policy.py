@@ -410,4 +410,32 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Commits the OCR job queue entry for a freshly uploaded scanned PDF before returning, so background extraction still starts if the upload request is aborted.",
     ),
+    "app.services.lesson_discussion_service.stream_discussion": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns the discussion SSE workflow: commits the pre-model read transaction before provider I/O, then persists the generated discussion turn under the user mutation lock.",
+    ),
+    "app.services.nuwa_service.run_nuwa": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns the Nuwa edit workflow: commits the pre-model read transaction before provider I/O, then locks the user and commits validated world edits atomically.",
+    ),
+    "app.services.world_service.ensure_worlds": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits lazily created default worlds and their initial active flag under the user mutation lock so later requests see stable owned world rows.",
+    ),
+    "app.services.world_service.create_world": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits a newly created user-owned world and its default companions under the user mutation lock before serializing the durable result.",
+    ),
+    "app.services.world_service.update_world": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits explicit user edits to a world's name, story, or learner profile as one durable update scoped to its owner.",
+    ),
+    "app.services.world_service.update_companion": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits explicit validated companion field edits for one owned world slot, so the updated companion survives the request.",
+    ),
+    "app.services.world_service.activate_world": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Deactivates the user's other worlds and activates the selected owned world in one locked transaction so only one active world remains.",
+    ),
 }
