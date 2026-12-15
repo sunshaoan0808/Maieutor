@@ -238,8 +238,8 @@ venv/bin/python evaluate_entity_resolution.py --summary-only
 
 | 事项 | 说明 |
 | --- | --- |
-| MCP Server | 按 [ChatGPT MCP 学习桥接方案](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md) 推进：先验证普通聊天模式 PoC，再暴露学习上下文并实现原生 Conversation “接触时补齐”（ChatGPT 只在 @Mnemox 的消息里调用，无法逐轮自动同步；每次 @ 时补齐之前的聊天，建议收尾 @ 一次）、宽容对齐与幂等去重、记忆来源二选一（默认 `internal` 由站内 AI 提炼；可选 `mcp` 由 ChatGPT 附带结构化 checkpoint，Mnemox 侧零模型调用，不自动生成错题）。服务端与自动化测试已完成（含 M1 后端，已本地提交 `be5c008`），真机“收尾 @”与 checkpoint 遵从实验待做；收尾 @ 不通过则改评估官方数据导出导入或浏览器扩展（需另行确认）。M2 后端（OAuth 与用户隔离，客户端白名单默认只有 ChatGPT，连接时长由用户选）已完成；开发阶段仍接受登录 JWT，`private_key_jwt` 与只认 OAuth 留待正式开放前。确认页与“已连接应用”页面也已完成（M2 于 2026-10-06 本地提交，未推送），临时 PoC 的 Web 入口已开启 OAuth，待真机连接测试。后续阶段各自先出设计、经确认再做：前端记忆来源开关与来源标签、写入类意图工具、技能包装；正式环境需要稳定域名。图谱 Widget 后置 |
-| 浏览器扩展（后置） | 在 MCP 主链路稳定后再评估，用于补足网页端显式交互：一键将选中内容/回答保存为笔记、知识点或错题，手动同步当前会话，并提供跳转 Mnemox Web 的快捷入口。插件是交互增强层，不替代 MCP、Memory / Learner State 与服务端事实源；当前仅记录待办，不进入近期实施范围 |
+| MCP Server | [ChatGPT MCP 学习桥接方案](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md)：已有原生对话“接触时补齐”、宽容对齐、幂等去重、用户隔离、连接时长与记忆来源设置（默认 `internal` 站内提炼，可选 `mcp` 由 ChatGPT 附带 checkpoint）。[当前鉴权](../backend/app/mcp/auth.py)使用 OAuth 或可撤销个人令牌，普通登录 JWT 不能用于 MCP；OAuth 客户端白名单默认只有 ChatGPT。短对话有实测，仍需验证收尾 `@` 补齐与 checkpoint 遵从；不承诺逐轮自动同步。正式远程入口需稳定域名。图谱 Widget 后置 |
+| Gemini 网页伴学与浏览器扩展（后置） | [插件优先设计](superpowers/specs/2026-12-10-web-companion-plugin-and-mcp-architecture.md)：Windows EXE + 扩展完成项目检索、教学规则带入、聊天及逐题原答与讲评回传、学习沉淀和跨日续接。先与普通网页和仅用 Skill 对照，站内主教练体验 80%–90% 为目标。导图优先网页展示，Gemini 原生 MCP 按需再评估。已做后端隔离验证，插件未排期、未验收 |
 | 语音 | TTS 朗读激励与提醒 → 按住说话 STT → 全双工对话（依次评估） |
 | AnkiConnect | 评估用真 Anki 承载复习界面 |
 | 一键 Demo | 示例数据 + 快速体验（沿用需求基线 P2） |
