@@ -290,10 +290,10 @@ export function AppShell() {
       </main>
 
       <div className={s.companionRegion} data-nav-background>
-        {/* 课时页隐藏启动球（悬浮教练球会压住正文），但保留抽屉/通知/口型逻辑 */}
+        {/* 课时页与讨论课隐藏启动球（悬浮教练球会压住正文或发送按钮），但保留抽屉/通知/口型逻辑 */}
         <CoachOrb
           ready={ready}
-          hideLauncher={location.pathname.startsWith('/lesson')}
+          hideLauncher={location.pathname.startsWith('/lesson') || location.pathname === '/recess/group'}
           chapterId={coachChapterId}
         />
         {ready && <DayCompletionFeedback />}
