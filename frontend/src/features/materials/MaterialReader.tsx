@@ -1570,6 +1570,7 @@ export const MaterialReader = memo(function MaterialReader({
   const jumpToPdfPage = (pageNo: number) => {
     if (!Number.isFinite(pageNo) || pageNo < 1) return
     setMarksOpen(false)
+    setPdfViewMode('pdf')
     setPdfResumePage(pageNo)
     setPdfResumeKey(key => key + 1)
   }
@@ -2263,7 +2264,7 @@ export const MaterialReader = memo(function MaterialReader({
                 />
               )
             ) : (
-              <MaterialText materialId={material.id} content={shown} markdown={isMarkdown} outlineCount={outline.length} pdf={kind === 'pdf'} pdfHeadingIds={pdfHeadingIds} />
+              <MaterialText materialId={material.id} content={shown} markdown={isMarkdown} outlineCount={outline.length} pdf={kind === 'pdf'} pdfHeadingIds={pdfHeadingIds} onOpenPdfPage={kind === 'pdf' ? jumpToPdfPage : undefined} />
             )}
 
             {!editing && !(kind === 'pdf' && pdfViewMode === 'pdf') && content.length > limit && (
@@ -2466,6 +2467,7 @@ function MaterialText({
   outlineCount,
   pdf = false,
   pdfHeadingIds,
+  onOpenPdfPage,
 }: {
   materialId: number
   content: string
@@ -2473,6 +2475,7 @@ function MaterialText({
   outlineCount: number
   pdf?: boolean
   pdfHeadingIds?: string[]
+  onOpenPdfPage?: (pageNo: number) => void
 }) {
   const ref = useRef<HTMLDivElement | null>(null)
 
@@ -2508,6 +2511,20 @@ function MaterialText({
       <div ref={ref} className={s.text} data-material-prose-body="true" data-pdf-blocks="true">
         {pdfBlocks.map((block, index) => {
           if (block.kind === 'page') {
+            const pageNo = block.pageNo
+            if (pageNo && onOpenPdfPage) {
+              return (
+                <button
+                  key={index}
+                  type="button"
+                  className={s.pdfPageMark}
+                  aria-label={`看第 ${pageNo} 页原页`}
+                  onClick={() => onOpenPdfPage(pageNo)}
+                >
+                  第 {pageNo} 页 · 看原页
+                </button>
+              )
+            }
             return <div key={index} className={s.pdfPageMark} aria-hidden="true">第 {block.pageNo ?? '?'} 页</div>
           }
           if (block.kind === 'heading') {

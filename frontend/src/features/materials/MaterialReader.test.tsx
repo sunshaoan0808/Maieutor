@@ -155,6 +155,13 @@ it('renders PDF reflow GFM tables and KaTeX instead of leaking markdown syntax',
   expect(host.textContent).not.toContain('$$')
 })
 
+it('jumps from a PDF reflow page marker to the original page in one click', async () => {
+  await show(material(32, 'pdf', '[第 13 页]\n\n正文段落。'))
+  expect(host.querySelector('[data-testid="pdf"]')).toBeNull()
+  await act(async () => click('看第 13 页原页'))
+  expect(host.querySelector('[data-testid="pdf"]')?.getAttribute('data-page')).toBe('13')
+})
+
 it('scopes explicit view choices to each material and restores text for text-bearing PDFs', async () => {
   await show(material(1))
   await act(async () => click('提取文本'))
