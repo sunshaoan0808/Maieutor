@@ -27,7 +27,11 @@ from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.user import User
 from app.routers.chapter_quiz import router
 from app.services import chapter_challenge_service as service
-from app.services.chapter_challenge_ai import is_outline_only_content, validate_generated_challenge
+from app.services.chapter_challenge_ai import (
+    _build_prompt,
+    is_outline_only_content,
+    validate_generated_challenge,
+)
 from app.utils.utc import to_utc_iso, utc_now_db
 
 TYPES = ("single_choice", "fill_blank", "ordering", "matching", "spot_error")
@@ -224,6 +228,20 @@ class ChapterChallengeTests(unittest.IsolatedAsyncioTestCase):
             f"/api/quiz/challenges/{challenge_id}/answer",
             headers=headers or self.headers,
             json={"index": index, "answer": answer},
+        )
+
+    async def answer_unknown(self, challenge_id, index, headers=None):
+        return await self.client.post(
+            f"/api/quiz/challenges/{challenge_id}/answer",
+            headers=headers or self.headers,
+            json={"index": index, "unknown": True},
+        )
+
+    async def save_wrong(self, challenge_id, index, headers=None):
+        return await self.client.post(
+            f"/api/quiz/challenges/{challenge_id}/wrong-question",
+            headers=headers or self.headers,
+            json={"index": index},
         )
 
     async def hidden_questions(self, challenge_id):
@@ -763,3 +781,128 @@ class ChapterChallengeTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaisesRegex(ValueError, "table-of-contents"):
             validate_generated_challenge(rephrased, source)
+
+    async def test_unknown_reveals_solution_records_zero_and_saves_real_wrong_id(self):
+        started = await self.start()
+        self.assertEqual(started.status_code, 200, started.text)
+        challenge_id = started.json()["id"]
+        hidden = await self.hidden_questions(challenge_id)
+
+        calls_before = self.provider.chat.await_count
+        unknown = await self.answer_unknown(challenge_id, 0)
+        self.assertEqual(unknown.status_code, 200, unknown.text)
+        feedback = unknown.json()["feedback"]
+        self.assertTrue(feedback["completed"])
+        self.assertFalse(feedback["correct"])
+        self.assertEqual(feedback["score"], 0)
+        self.assertEqual(feedback["user_answer"], "不会")
+        self.assertTrue(feedback["self_reported_unknown"])
+        self.assertIsNotNone(feedback["reference_answer"])
+        self.assertIsNotNone(feedback["explanation"])
+        self.assertEqual(self.provider.chat.await_count, calls_before)
+
+        replay = await self.answer_unknown(challenge_id, 0)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertTrue(replay.json()["feedback"]["self_reported_unknown"])
+
+        last = None
+        for index in range(1, 5):
+            last = await self.answer(challenge_id, index, self.correct_answer(hidden[index]))
+            self.assertEqual(last.status_code, 200, last.text)
+        attempt = last.json()["attempt"]
+        self.assertEqual(attempt["status"], "completed")
+        summary = attempt["summary"]
+        self.assertEqual(summary["score"], 80)
+        self.assertEqual(set(summary["wrong_question_ids"]), {"0"})
+        wrong_id = summary["wrong_question_ids"]["0"]
+        self.assertEqual(attempt["results"][0]["wrong_question_id"], wrong_id)
+        self.assertTrue(attempt["results"][0]["self_reported_unknown"])
+
+        async with self.factory() as db:
+            wrong = await db.get(WrongQuestion, wrong_id)
+            self.assertIsNotNone(wrong)
+            self.assertEqual(int(wrong.user_id), self.uid)
+            question = await db.get(Question, int(wrong.question_id))
+            self.assertEqual(question.content, hidden[0]["prompt"])
+
+    async def test_save_wrong_is_immediate_idempotent_and_not_duplicated_by_finalize(self):
+        started = await self.start()
+        self.assertEqual(started.status_code, 200, started.text)
+        challenge_id = started.json()["id"]
+        hidden = await self.hidden_questions(challenge_id)
+
+        first = await self.save_wrong(challenge_id, 0)
+        self.assertEqual(first.status_code, 200, first.text)
+        first_body = first.json()
+        self.assertTrue(first_body["saved"])
+        self.assertFalse(first_body["already_saved"])
+        wrong_id = int(first_body["wrong_question_id"])
+
+        second = await self.save_wrong(challenge_id, 0)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertTrue(second.json()["already_saved"])
+        self.assertEqual(second.json()["wrong_question_id"], wrong_id)
+
+        invalid = await self.save_wrong(challenge_id, 9)
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+
+        answered = await self.answer(challenge_id, 0, self.correct_answer(hidden[0]))
+        self.assertEqual(answered.status_code, 200, answered.text)
+        self.assertEqual(answered.json()["feedback"]["wrong_question_id"], wrong_id)
+
+        last = None
+        for index in range(1, 5):
+            last = await self.answer(challenge_id, index, self.correct_answer(hidden[index]))
+            self.assertEqual(last.status_code, 200, last.text)
+        summary = last.json()["attempt"]["summary"]
+        self.assertEqual(summary["wrong_question_ids"], {"0": wrong_id})
+
+        async with self.factory() as db:
+            self.assertEqual(
+                await db.scalar(select(func.count()).select_from(WrongQuestion).where(WrongQuestion.user_id == self.uid)),
+                1,
+            )
+            self.assertEqual(
+                await db.scalar(select(func.count()).select_from(Question).where(Question.user_id == self.uid)),
+                1,
+            )
+
+    def test_core_knowledge_prompt_and_low_value_gate(self):
+        source = {
+            "chapter_id": self.chapter,
+            "content": (
+                "Energy is conserved. Kinetic energy depends on mass and speed. "
+                "Energy disappears when used."
+            ),
+            "concepts": [{"id": self.concept, "name": "Energy"}],
+            "followup": None,
+        }
+        prompt = _build_prompt(source)
+        self.assertIn("CORE KNOWLEDGE RULE", prompt)
+        self.assertIn("must-memorize core knowledge point", prompt)
+        self.assertIn("must remain meaningful if the table of contents were removed", prompt)
+
+        trivia = copy.deepcopy(self.payload)
+        trivia["questions"][1].update(
+            prompt="本书共有多少页？",
+            sentence="本书共有____页。",
+            accepted_answers=["300"],
+            explanation="版权页写明本书共有300页。",
+        )
+        with self.assertRaisesRegex(ValueError, "core knowledge"):
+            validate_generated_challenge(trivia, source)
+
+        metadata = copy.deepcopy(self.payload)
+        metadata["questions"][1].update(
+            prompt="教材的出版社是哪一家？",
+            sentence="教材的出版社是____。",
+            accepted_answers=["示例出版社"],
+            explanation="版权页标明出版社。",
+        )
+        with self.assertRaisesRegex(ValueError, "core knowledge"):
+            validate_generated_challenge(metadata, source)
+
+        duplicate = copy.deepcopy(self.payload)
+        duplicate["questions"][1]["prompt"] = self.payload["questions"][0]["prompt"]
+        with self.assertRaisesRegex(ValueError, "distinct core knowledge"):
+            validate_generated_challenge(duplicate, source)

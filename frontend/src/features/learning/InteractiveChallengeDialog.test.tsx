@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { InteractiveChallengeDialog } from './InteractiveChallengeDialog'
 import * as chalApi from '../../services/interactiveChallengeApi'
+import * as memoryApi from '../../services/memoryApi'
 import type {
   ChallengeAttempt,
   ChallengeQuestion,
@@ -15,6 +16,11 @@ vi.mock('../../services/interactiveChallengeApi', () => ({
   startInteractiveChallenge: vi.fn(),
   getInteractiveChallenge: vi.fn(),
   answerInteractiveChallenge: vi.fn(),
+  saveInteractiveChallengeWrong: vi.fn(),
+}))
+
+vi.mock('../../services/memoryApi', () => ({
+  createMemory: vi.fn(),
 }))
 
 vi.mock('../../ui', () => ({
@@ -387,6 +393,63 @@ it('opens an AI discussion with the current question, options, and draft answer'
   } finally {
     useCompanion.setState({ askAbout: originalAskAbout })
   }
+})
+
+it('marks a question as unknown for zero points and saves it to long-term memory', async () => {
+  vi.mocked(chalApi.startInteractiveChallenge).mockResolvedValue(baseAttempt())
+  vi.mocked(chalApi.answerInteractiveChallenge).mockImplementation(async (_id, index) => {
+    const feedback = makeResult({
+      index,
+      completed: true,
+      correct: false,
+      score: 0,
+      user_answer: '不会',
+      reference_answer: 'Beta',
+      explanation: 'Alpha is a distractor.',
+      wrong_question_id: 501,
+      self_reported_unknown: true,
+    })
+    return { feedback, attempt: applyFeedback(baseAttempt(), feedback) }
+  })
+  vi.mocked(memoryApi.createMemory).mockResolvedValue({ id: 9 } as any)
+
+  await renderDialog()
+  await flush()
+  await click('不会')
+
+  expect(chalApi.answerInteractiveChallenge).toHaveBeenCalledWith(12, 0, '', true)
+  expect(host.textContent).toContain('回答错误')
+  expect(host.textContent).toContain('Beta')
+  expect(host.textContent).toContain('已存错题')
+
+  await click('长期记忆')
+  expect(memoryApi.createMemory).toHaveBeenCalledTimes(1)
+  const payload = vi.mocked(memoryApi.createMemory).mock.calls[0][0]
+  expect(payload.category).toBe('practice')
+  expect(payload.memory_key).toContain('Pick the right one')
+  expect(payload.memory_value).toContain('Beta')
+  expect(payload.memory_value).toContain('Alpha is a distractor.')
+  expect(host.textContent).toContain('已存长期记忆')
+})
+
+it('manually saves the current question as a wrong question and prevents duplicates', async () => {
+  vi.mocked(chalApi.startInteractiveChallenge).mockResolvedValue(baseAttempt())
+  vi.mocked(chalApi.saveInteractiveChallengeWrong).mockResolvedValue({
+    saved: true,
+    already_saved: false,
+    wrong_question_id: 601,
+    question_id: 701,
+  })
+
+  await renderDialog()
+  await flush()
+  await click('存为错题')
+
+  expect(chalApi.saveInteractiveChallengeWrong).toHaveBeenCalledWith(12, 0)
+  expect(host.textContent).toContain('已存错题')
+  const button = findButton('已存错题')
+  expect(button.disabled).toBe(true)
+  expect(chalApi.saveInteractiveChallengeWrong).toHaveBeenCalledTimes(1)
 })
 
 it('resumes a stored attempt at the first unfinished question and shows its retry hint', async () => {

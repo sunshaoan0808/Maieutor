@@ -182,6 +182,10 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Owns deterministic challenge grading checkpoints: stores each answer atomically and finalizes evidence, wrong questions and summary once.',
     ),
+    'app.services.chapter_challenge_service.save_challenge_wrong': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns explicit user-requested wrong-question saves: idempotently upserts the account-scoped wrong question and maps it back to the challenge.',
+    ),
     'app.services.coach_answer_feedback.execute_coach_practice_tool': TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Uses an independent owned session to persist conversation practice feedback and deduplicated learning evidence before returning the tool receipt.',

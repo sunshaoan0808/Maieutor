@@ -1003,6 +1003,16 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - **验证**：`pytest tests/test_chapter_challenge.py` **9 passed / EXIT=0**（新增纯目录与知识点提纲识别、422 拒绝且零模型调用、旧 attempt GET 422、目录题/目录引用/改头换面的目录题均被 validator 拦截）；`pytest tests/test_chapter_quiz.py` **9 passed / EXIT=0**。代码已本地提交，**未部署**。
 - **仍待处理**：`chapters.id=40` 等旧章节的正文需要从原始教材重新切分/修复（本轮只做质量兜底，不擅自改生产章节数据）；线上旧 attempt id 14 数据未删除。
 
+### 2026-12-16 挑战题核心知识门槛 + 不会 / 存为错题 / 长期记忆（功能扩展）
+
+- **需求**：AI 出题规矩必须立住：题目只考用户需要记忆掌握的核心知识和关键内容；同时每题增加「不会」「存为错题」按钮，并提供「长期记忆」用户选项。
+- **后端实现**：
+  - `chapter_challenge_ai.py`：prompt 增加 `CORE KNOWLEDGE RULE`（定义/原理/机制/参数阈值/流程步骤/安全质量判据/关键区别，去掉目录后仍须成立），禁止凑数的元数据与琐碎题；validator 新增 `_LOW_VALUE_QUESTION_PATTERNS` / `_is_low_value_question` 确定性门控（页码、ISBN、出版社、作者、图表情报、封面/版权页等），并要求 5 题核心知识点 prompt 去重（`Challenge questions must test five distinct core knowledge points`）。
+  - `chapter_challenge_service.py`：`answer_challenge(..., answer=None, unknown=False)` 支持自报「不会」，`score=0`、`self_reported_unknown=true` 并返回参考答案/解析；新增幂等 `_ensure_wrong_question` 写入错题本，`_finalize` 将错题映射落 `wrong_question_ids_json`；修复 feedback 取值误用空 dict 的问题；新增 `save_challenge_wrong` 手动存错题。
+  - `chapter_quiz.py`：答题入参 `answer` 可空 + `unknown` 开关；新增 `POST /api/quiz/challenges/{challenge_id}/wrong-question` 手动存错题端点。
+- **前端实现**：`interactiveChallengeApi.ts` 透传 `unknown` 并提供 `saveInteractiveChallengeWrong`；`InteractiveChallengeDialog.tsx` 在作答区新增「不会」「存为错题」，在反馈区新增「存为错题」「长期记忆」（调用现有 `createMemory` 保存题目+答案+解析+原文，已保存防重复并显示「✓ 已存…」可读状态），均使用主题变量适配亮/暗色。
+- **验证**：后端 `pytest tests/test_chapter_challenge.py tests/test_chapter_quiz.py tests/test_transaction_ownership_architecture.py` → **23 passed / EXIT=0**（包含新增 `unknown`、存错题幂等、核心知识门控、5 题去重测试）；前端 `npx vitest run` → **1402 passed | 6 skipped / EXIT=0**，`npx tsc --noEmit` / `npm run lint` / `npm run build` 全部 EXIT=0；本地 Vite 预览 + 真实 Chromium（桌面 1280×800、安卓 412×915 浅色主题）点「不会」→ 反馈显示参考答案/解析 → 点「长期记忆」→ 按钮变「✓ 已存长期记忆」，无横向溢出（412=412），AI 视觉复核布局/对比度通过。**未 push、未部署**。
+
 ---
 
 下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。

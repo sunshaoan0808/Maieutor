@@ -39,7 +39,12 @@ class ChallengeStart(BaseModel):
 
 class ChallengeAnswer(BaseModel):
     index: int
-    answer: str
+    answer: str | None = None
+    unknown: bool = False
+
+
+class ChallengeWrongSave(BaseModel):
+    index: int
 
 
 @router.post("/chapters/{chapter_id}/challenge")
@@ -55,7 +60,14 @@ async def get_challenge(challenge_id: int, db: AsyncSession = Depends(get_db), u
 
 @router.post("/challenges/{challenge_id}/answer")
 async def answer_challenge(challenge_id: int, body: ChallengeAnswer, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    return await challenge_service.answer_challenge(db, int(user.id), challenge_id, body.index, body.answer)
+    return await challenge_service.answer_challenge(
+        db, int(user.id), challenge_id, body.index, body.answer, unknown=body.unknown
+    )
+
+
+@router.post("/challenges/{challenge_id}/wrong-question")
+async def save_challenge_wrong(challenge_id: int, body: ChallengeWrongSave, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await challenge_service.save_challenge_wrong(db, int(user.id), challenge_id, body.index)
 
 
 @router.post("/chapters/{chapter_id}/start")

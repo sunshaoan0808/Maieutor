@@ -33,6 +33,24 @@ _META_QUESTION_PATTERNS = (
     re.compile(r"知识点\s*(?:列表|清单|中)"),
     re.compile(r"题型\s*(?:列表|清单|中)"),
 )
+# Core-knowledge gate: reject book metadata, layout trivia and bare lookup
+# questions that no learner needs to retain after studying the chapter.
+_LOW_VALUE_QUESTION_PATTERNS = (
+    re.compile(r"(?:本书|本章|该章|教材|全书)\s*(?:共|总共|一共)?\s*(?:有|分为|包含|收录)\s*(?:多少|几)?\s*(?:页|章|节|部分|单元)"),
+    re.compile(r"(?:页数|页码|章节号|ISBN|书号|出版社|出版日期|出版时间|出版年份|出版地|定价|版权页)\s*(?:是|为|哪|什么|多少|几)"),
+    re.compile(r"(?:作者|编写者|主编|译者)\s*(?:是谁|是哪|叫什么|为谁|哪位)"),
+    re.compile(r"(?:第几页|哪一页|哪一章节|哪一节|第几章|第几节)\s*(?:讲|写|是|有|介绍)"),
+    re.compile(r"(?:图|表)\s*\d+(?:[-—.]\d+)?\s*(?:的)?\s*(?:标题|名称|编号)\s*(?:是|为|是什么)"),
+    re.compile(r"(?:封面|封底|扉页|版权页|序言|致谢|参考文献列表)\s*(?:写着|写了|提到|共有|有多少)"),
+    re.compile(
+        r"\b(?:what|which|who)\b[^?]{0,40}\b(?:page|page number|chapter number|section number|"
+        r"publisher|author|isbn|edition|published)\b",
+        re.IGNORECASE,
+    ),
+)
+_PAGE_ONLY_QUOTE = re.compile(
+    r"(?:第\s*\d+\s*页|page\s+\d+|[-—–]\s*\d+\s*[-—–])", re.IGNORECASE
+)
 
 
 def is_outline_only_content(content: str) -> bool:
@@ -60,6 +78,19 @@ def _is_toc_or_meta_question(question: ChallengeQuestion) -> bool:
     for text in texts:
         normalized = _normalize_ws(text)
         if any(pattern.search(normalized) for pattern in _META_QUESTION_PATTERNS):
+            return True
+    return False
+
+
+def _is_low_value_question(question: ChallengeQuestion) -> bool:
+    """Reject peripheral trivia that fails the core-knowledge must-memorize bar."""
+    if _PAGE_ONLY_QUOTE.fullmatch(_normalize_ws(question.source_quote or "")):
+        return True
+    texts = [question.prompt, question.sentence or ""]
+    texts.extend(question.sentences or [])
+    for text in texts:
+        normalized = _normalize_ws(text)
+        if any(pattern.search(normalized) for pattern in _LOW_VALUE_QUESTION_PATTERNS):
             return True
     return False
 
@@ -116,6 +147,11 @@ def _validate_question(question: ChallengeQuestion, content: str, allowed_concep
     if _is_toc_or_meta_question(question):
         raise ValueError(
             f"Question {question.index} must test chapter knowledge, not table-of-contents metadata"
+        )
+    if _is_low_value_question(question):
+        raise ValueError(
+            f"Question {question.index} must test core knowledge the learner needs to memorize, "
+            "not peripheral metadata or low-value trivia"
         )
 
     row = {
@@ -192,6 +228,10 @@ def validate_generated_challenge(payload: dict, source: dict) -> list[dict]:
     if targets and not any(row["concept_id"] in targets for row in rows):
         raise ValueError("Challenge did not test a requested focus concept")
 
+    prompts = [_prompt_key(row["prompt"]) for row in rows]
+    if len(set(prompts)) != len(prompts):
+        raise ValueError("Challenge questions must test five distinct core knowledge points")
+
     old = {_prompt_key(prompt) for prompt in followup.get("avoid_questions", [])}
     if any(_prompt_key(row["prompt"]) in old for row in rows):
         raise ValueError("Challenge repeats a previous question")
@@ -226,8 +266,11 @@ The questions must appear in this fixed order and each index must match its type
 4 spot_error: four or five distinct sentences with exactly one wrong sentence and wrong_index inside the sentence list.
 Every question needs prompt, hint, explanation, source_quote and optional concept_id.
 Every source_quote must be copied verbatim from substantive chapter prose; it must be an exact substring after whitespace normalization. Never quote table-of-contents lines, section lists, page headers/footers, copyright pages, or a bare 知识点/题型 list.
+CORE KNOWLEDGE RULE (核心知识门槛): Each question must test one must-memorize core knowledge point and key takeaway from the chapter — a critical definition, principle, mechanism, parameter/threshold, process step, causal relationship, safety/quality criterion, or key distinction/trade-off that a learner must retain and be able to apply.
+The five questions should cover five distinct core points when the chapter allows, not five variations of the same trivial fact. Prioritize what the chapter itself emphasizes as key content; make the explanation state the key takeaway and why it matters, not just repeat the answer.
+Apply this test to every question: after removing the table of contents, page numbers and section titles, would this question still ask something a competent learner must remember and understand for real work or exams? If not, rewrite it around a core point. Do not fill the quota with trivia, author/book metadata, figure/table numbering, disclaimers, layout details, or bare word lookups.
 Every question must test real technical understanding from the chapter prose (definitions, mechanisms, parameters, causes, trade-offs, or procedures) and must remain meaningful if the table of contents were removed.
-Forbidden low-value questions: asking what the table of contents/section list says; asking for a section number, section title, or page number; asking "which process is section 3.6?"; matching or ordering bare section titles. Example of a forbidden question: "根据第3章目录，3.6节讲的是哪项工艺？".
+Forbidden low-value questions: asking what the table of contents/section list says; asking for a section number, section title, or page number; asking "which process is section 3.6?"; asking page counts, publisher, author, edition/ISBN, figure/table labels, or cover/copyright wording; matching or ordering bare section titles. Example of a forbidden question: "根据第3章目录，3.6节讲的是哪项工艺？".
 If the supplied chapter is only an outline/table of contents with no substantive prose, do not invent facts or quiz the outline.
 concept_id must be null unless the question specifically tests one of the supplied linked concepts.
 {focus_text}

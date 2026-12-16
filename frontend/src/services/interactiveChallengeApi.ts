@@ -33,6 +33,7 @@ export interface ChallengeResult {
   source_quote: string | null
   concept_id: number | null
   wrong_question_id: number | null
+  self_reported_unknown?: boolean
 }
 
 export interface ChallengeSummary {
@@ -95,9 +96,28 @@ export async function startInteractiveChallenge(
 export const getInteractiveChallenge = (challengeId: number) =>
   apiFetch<ChallengeAttempt>(`/api/quiz/challenges/${challengeId}`)
 
-export const answerInteractiveChallenge = (challengeId: number, index: number, answer: string) =>
+export interface ChallengeWrongSaveResponse {
+  saved: boolean
+  already_saved: boolean
+  wrong_question_id: number
+  question_id: number
+}
+
+export const answerInteractiveChallenge = (
+  challengeId: number,
+  index: number,
+  answer: string,
+  unknown = false,
+) =>
   apiFetch<ChallengeAnswerResponse>(`/api/quiz/challenges/${challengeId}/answer`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ index, answer }),
+    body: JSON.stringify(unknown ? { index, unknown: true } : { index, answer }),
+  })
+
+export const saveInteractiveChallengeWrong = (challengeId: number, index: number) =>
+  apiFetch<ChallengeWrongSaveResponse>(`/api/quiz/challenges/${challengeId}/wrong-question`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ index }),
   })

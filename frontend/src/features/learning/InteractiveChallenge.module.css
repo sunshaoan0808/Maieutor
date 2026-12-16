@@ -154,6 +154,30 @@
   gap: 0.375rem;
 }
 
+.helperActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.helperBtn {
+  flex: 1 1 7rem;
+}
+
+.helperBtn:disabled {
+  opacity: 1;
+  color: var(--mx-text-2);
+  cursor: default;
+}
+
+.actionMessage {
+  margin: 0.5rem 0 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  line-height: 1.5;
+}
+
 .options,
 .orderList,
 .sentences {

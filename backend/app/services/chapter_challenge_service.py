@@ -165,6 +165,7 @@ def _retry_result(index: int, record: dict, question: dict) -> dict:
         "source_quote": None,
         "concept_id": None,
         "wrong_question_id": None,
+        "self_reported_unknown": False,
     }
 
 
@@ -184,6 +185,7 @@ def _result_from_record(index: int, record: dict, question: dict) -> dict:
         "source_quote": question.get("source_quote"),
         "concept_id": question.get("concept_id"),
         "wrong_question_id": record.get("wrong_question_id"),
+        "self_reported_unknown": bool(record.get("self_reported_unknown")),
     }
 
 
@@ -476,6 +478,75 @@ def _is_correct(question: dict, parsed, answer: str) -> bool:
     return False
 
 
+async def _ensure_wrong_question(db, uid, row, question_data, concept_id=None, existing_id=None):
+    if existing_id is not None:
+        wrong = await db.get(WrongQuestion, int(existing_id))
+        if wrong is not None and int(wrong.user_id) == int(uid):
+            return wrong, True
+        # Older challenge records stored Question.id rather than WrongQuestion.id.
+        wrong = await db.scalar(
+            select(WrongQuestion)
+            .join(Question, Question.id == WrongQuestion.question_id)
+            .where(WrongQuestion.user_id == uid, Question.id == int(existing_id))
+        )
+        if wrong is not None:
+            return wrong, True
+    options = (
+        (question_data.get("payload") or {}).get("options")
+        if question_data["type"] == "single_choice"
+        else None
+    )
+    question = Question(
+        user_id=uid,
+        chapter_id=row.chapter_id,
+        question_type=question_data["type"],
+        content=question_data["prompt"],
+        options=options,
+        answer=question_data.get("reference_answer"),
+        explanation=question_data.get("explanation"),
+    )
+    db.add(question)
+    await db.flush()
+    concept_id = (
+        await db.scalar(
+            select(Concept.id).where(
+                Concept.id == concept_id,
+                Concept.user_id == uid,
+            )
+        )
+        if concept_id is not None
+        else None
+    )
+    next_review_at = _next_review_at()
+    wrong = WrongQuestion(
+        user_id=uid,
+        question_id=question.id,
+        first_wrong_at=utc_now_db(),
+        last_wrong_at=utc_now_db(),
+        wrong_count=1,
+        mastery_status="not_mastered",
+        next_review_at=next_review_at,
+        concept_id=concept_id,
+    )
+    db.add(wrong)
+    await db.flush()
+    from app.services.review_auto_tag_service import schedule_wrong_question_auto_tag
+
+    schedule_wrong_question_auto_tag(int(wrong.id), int(uid))
+    await ensure_review_schedule(
+        db,
+        user_id=uid,
+        item_type="question",
+        item_id=wrong.id,
+        scheduled_date=next_review_at,
+        interval_days=1,
+        ease_factor=250,
+        repetitions=0,
+        status="pending",
+    )
+    return wrong, False
+
+
 async def _finalize(db, uid, row):
     questions = {
         question["index"]: question
@@ -568,65 +639,17 @@ async def _finalize(db, uid, row):
         if not result.get("completed") or result.get("correct") is not False:
             continue
         key = str(result["index"])
-        if key in mapping:
-            records[key]["wrong_question_id"] = mapping[key]
-            continue
         question_data = questions[result["index"]]
-        options = (
-            (question_data.get("payload") or {}).get("options")
-            if question_data["type"] == "single_choice"
-            else None
-        )
-        question = Question(
-            user_id=uid,
-            chapter_id=row.chapter_id,
-            question_type=question_data["type"],
-            content=question_data["prompt"],
-            options=options,
-            answer=question_data.get("reference_answer"),
-            explanation=question_data.get("explanation"),
-        )
-        db.add(question)
-        await db.flush()
-        concept_id = (
-            await db.scalar(
-                select(Concept.id).where(
-                    Concept.id == result.get("concept_id"),
-                    Concept.user_id == uid,
-                )
-            )
-            if result.get("concept_id") is not None
-            else None
-        )
-        next_review_at = _next_review_at()
-        wrong = WrongQuestion(
-            user_id=uid,
-            question_id=question.id,
-            first_wrong_at=utc_now_db(),
-            last_wrong_at=utc_now_db(),
-            wrong_count=1,
-            mastery_status="not_mastered",
-            next_review_at=next_review_at,
-            concept_id=concept_id,
-        )
-        db.add(wrong)
-        await db.flush()
-        from app.services.review_auto_tag_service import schedule_wrong_question_auto_tag
-
-        schedule_wrong_question_auto_tag(int(wrong.id), int(uid))
-        await ensure_review_schedule(
+        wrong, _already_saved = await _ensure_wrong_question(
             db,
-            user_id=uid,
-            item_type="question",
-            item_id=wrong.id,
-            scheduled_date=next_review_at,
-            interval_days=1,
-            ease_factor=250,
-            repetitions=0,
-            status="pending",
+            uid,
+            row,
+            question_data,
+            result.get("concept_id"),
+            existing_id=mapping.get(key),
         )
-        mapping[key] = question.id
-        records[key]["wrong_question_id"] = question.id
+        mapping[key] = int(wrong.id)
+        records[key]["wrong_question_id"] = int(wrong.id)
 
     schedule = await _chapter_schedule(db, uid, row.chapter_id)
     summary = {
@@ -654,8 +677,8 @@ async def _finalize(db, uid, row):
     row.lease_token = None
 
 
-async def answer_challenge(db, uid, challenge_id, index, answer):
-    if not isinstance(answer, str):
+async def answer_challenge(db, uid, challenge_id, index, answer=None, unknown=False):
+    if not unknown and not isinstance(answer, str):
         raise HTTPException(422, "Answer must be a string")
     await lock_user_mutation(db, uid)
     row = await owned_challenge(db, uid, challenge_id)
@@ -669,12 +692,46 @@ async def answer_challenge(db, uid, challenge_id, index, answer):
     question = next((item for item in questions if item["index"] == index), None)
     if question is None:
         raise HTTPException(422, "Invalid question index")
+    mapping = dict(row.wrong_question_ids_json or {})
+    if unknown:
+        records = dict(row.answers_json or {})
+        record = records.get(str(index))
+        if record and record.get("completed"):
+            if record.get("self_reported_unknown"):
+                return {
+                    "feedback": _result_from_record(index, record, question),
+                    "attempt": await serialize_challenge(db, uid, row),
+                }
+            raise HTTPException(409, "Question already completed with an answer")
+        records[str(index)] = {
+            "index": index,
+            "attempts": (int(record.get("attempts") or 1) + 1) if record else 1,
+            "completed": True,
+            "correct": False,
+            "score": 0,
+            "user_answer": "不会",
+            "first_answer": record.get("first_answer") if record else "__unknown__",
+            "final_answer": "__unknown__",
+            "wrong_question_id": mapping.get(str(index)),
+            "self_reported_unknown": True,
+        }
+        row.answers_json = records
+        row.updated_at = utc_now_db()
+        if all((records.get(str(i)) or {}).get("completed") for i in range(TOTAL_QUESTIONS)):
+            await _finalize(db, uid, row)
+        await db.commit()
+        record = dict((row.answers_json or {}).get(str(index)) or {})
+        return {
+            "feedback": _result_from_record(index, record, question),
+            "attempt": await serialize_challenge(db, uid, row),
+        }
 
+    assert isinstance(answer, str)
     parsed = _parse_answer(question, answer)
     records = dict(row.answers_json or {})
     record = records.get(str(index))
     if record and record.get("completed"):
-        if record.get("final_answer") == answer:
+        if not record.get("self_reported_unknown") and record.get("final_answer") == answer:
             return {
                 "feedback": _result_from_record(index, record, question),
                 "attempt": await serialize_challenge(db, uid, row),
@@ -695,7 +752,8 @@ async def answer_challenge(db, uid, challenge_id, index, answer):
             "score": 60 if correct else 0,
             "user_answer": answer,
             "final_answer": answer,
-            "wrong_question_id": None,
+            "wrong_question_id": mapping.get(str(index)),
+            "self_reported_unknown": False,
         }
     else:
         correct = _is_correct(question, parsed, answer)
@@ -709,7 +767,8 @@ async def answer_challenge(db, uid, challenge_id, index, answer):
                 "user_answer": answer,
                 "first_answer": answer,
                 "final_answer": answer,
-                "wrong_question_id": None,
+                "wrong_question_id": mapping.get(str(index)),
+                "self_reported_unknown": False,
             }
         else:
             records[str(index)] = {
@@ -721,17 +780,61 @@ async def answer_challenge(db, uid, challenge_id, index, answer):
                 "user_answer": None,
                 "first_answer": answer,
                 "final_answer": None,
-                "wrong_question_id": None,
+                "wrong_question_id": mapping.get(str(index)),
+                "self_reported_unknown": False,
             }
     row.answers_json = records
     row.updated_at = utc_now_db()
     if all((records.get(str(i)) or {}).get("completed") for i in range(TOTAL_QUESTIONS)):
         await _finalize(db, uid, row)
     await db.commit()
-    record = (row.answers_json or {}).get(str(index))
+    record = dict((row.answers_json or {}).get(str(index)) or {})
     return {
         "feedback": _result_from_record(index, record, question),
         "attempt": await serialize_challenge(db, uid, row),
+    }
+
+
+async def save_challenge_wrong(db, uid, challenge_id, index):
+    await lock_user_mutation(db, uid)
+    row = await owned_challenge(db, uid, challenge_id)
+    if row.status not in ("ready", "completed"):
+        raise HTTPException(409, "Challenge is not ready")
+    questions = sorted(row.questions_json or [], key=lambda item: item["index"])
+    if not isinstance(index, int) or isinstance(index, bool) or not questions:
+        raise HTTPException(422, "Invalid question index")
+    question = next((item for item in questions if item["index"] == index), None)
+    if question is None:
+        raise HTTPException(422, "Invalid question index")
+    records = dict(row.answers_json or {})
+    mapping = dict(row.wrong_question_ids_json or {})
+    record = records.get(str(index)) or {}
+    wrong, already_saved = await _ensure_wrong_question(
+        db,
+        uid,
+        row,
+        question,
+        record.get("concept_id", question.get("concept_id")),
+        existing_id=mapping.get(str(index)),
+    )
+    mapping[str(index)] = int(wrong.id)
+    if str(index) in records:
+        records[str(index)]["wrong_question_id"] = int(wrong.id)
+    row.answers_json = records
+    row.wrong_question_ids_json = mapping
+    if row.status == "completed":
+        grade = dict(row.grade_json or {})
+        summary = dict(grade.get("summary") or {})
+        summary["wrong_question_ids"] = mapping
+        grade["summary"] = summary
+        row.grade_json = grade
+    row.updated_at = utc_now_db()
+    await db.commit()
+    return {
+        "saved": True,
+        "already_saved": already_saved,
+        "wrong_question_id": int(wrong.id),
+        "question_id": int(wrong.question_id),
     }
 
 

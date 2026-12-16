@@ -8,12 +8,14 @@ import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import {
   answerInteractiveChallenge,
   getInteractiveChallenge,
+  saveInteractiveChallengeWrong,
   startInteractiveChallenge,
   type ChallengeAttempt,
   type ChallengeQuestion,
   type ChallengeQuestionType,
   type ChallengeResult,
 } from '../../services/interactiveChallengeApi'
+import { createMemory } from '../../services/memoryApi'
 import s from './InteractiveChallenge.module.css'
 
 export interface InteractiveChallengeDialogProps {
@@ -272,6 +274,10 @@ export function InteractiveChallengeDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [showSummary, setShowSummary] = useState(false)
+  const [savedWrong, setSavedWrong] = useState<Set<number>>(new Set())
+  const [remembered, setRemembered] = useState<Set<number>>(new Set())
+  const [pendingAction, setPendingAction] = useState<'wrong' | 'memory' | null>(null)
+  const [actionMessage, setActionMessage] = useState('')
   const request = useRef(0)
   const submitting = useRef(false)
 
@@ -279,9 +285,24 @@ export function InteractiveChallengeDialog({
     storage.write(storageKey, { attemptId: value.attempt_id, challengeId: value.id })
   }
 
+  const seedSavedWrong = (value: ChallengeAttempt) => {
+    const ids = new Set<number>()
+    for (const result of value.results) {
+      if (result.wrong_question_id != null) ids.add(result.index)
+    }
+    for (const key of Object.keys(value.summary?.wrong_question_ids ?? {})) {
+      ids.add(Number(key))
+    }
+    return ids
+  }
+
   const accept = (value: ChallengeAttempt) => {
     setAttempt(value)
     persist(value)
+    setSavedWrong(seedSavedWrong(value))
+    setRemembered(new Set())
+    setPendingAction(null)
+    setActionMessage('')
     if (value.status === 'generating' || value.status === 'generation_failed') {
       setFeedback(null)
       setDraft(emptyDraft())
@@ -347,6 +368,10 @@ export function InteractiveChallengeDialog({
 
   useEffect(() => {
     if (!open) return
+    setSavedWrong(new Set())
+    setRemembered(new Set())
+    setPendingAction(null)
+    setActionMessage('')
     void load()
     return () => {
       request.current++
@@ -469,12 +494,16 @@ export function InteractiveChallengeDialog({
     submitting.current = true
     setBusy(true)
     setError('')
+    setActionMessage('')
     try {
       const response = await answerInteractiveChallenge(attempt.id, currentIndex, buildAnswer(question))
       if (version !== request.current) return
       setAttempt(response.attempt)
       persist(response.attempt)
       setFeedback(response.feedback)
+      if (response.feedback.wrong_question_id != null) {
+        setSavedWrong(current => new Set(current).add(currentIndex))
+      }
       if (!response.feedback.completed) setDraft(emptyDraft())
     } catch (err) {
       if (version === request.current) {
@@ -491,6 +520,7 @@ export function InteractiveChallengeDialog({
 
   const next = () => {
     if (!attempt) return
+    setActionMessage('')
     if (attempt.questions.every(q => q.state === 'completed')) {
       setShowSummary(true)
       setFeedback(null)
@@ -505,6 +535,89 @@ export function InteractiveChallengeDialog({
       ? attempt.results.find(result => result.index === target && !result.completed) ?? null
       : null)
     setDraft(emptyDraft())
+  }
+
+  const answerUnknown = async () => {
+    if (!attempt || !question || submitting.current || busy || feedback?.completed) return
+    const version = request.current
+    submitting.current = true
+    setBusy(true)
+    setError('')
+    setActionMessage('')
+    try {
+      const response = await answerInteractiveChallenge(attempt.id, currentIndex, '', true)
+      if (version !== request.current) return
+      setAttempt(response.attempt)
+      persist(response.attempt)
+      setFeedback(response.feedback)
+      if (response.feedback.wrong_question_id != null) {
+        setSavedWrong(current => new Set(current).add(currentIndex))
+      }
+    } catch (err) {
+      if (version === request.current) {
+        setError(getApiErrorMessage(
+          err,
+          en ? 'Could not mark this question. Please try again.' : '标记不会失败，请重试。',
+        ))
+      }
+    } finally {
+      submitting.current = false
+      if (version === request.current) setBusy(false)
+    }
+  }
+
+  const saveWrong = async () => {
+    if (!attempt || !question || savedWrong.has(currentIndex) || pendingAction || busy) return
+    const version = request.current
+    setPendingAction('wrong')
+    setActionMessage('')
+    try {
+      await saveInteractiveChallengeWrong(attempt.id, currentIndex)
+      if (version !== request.current) return
+      setSavedWrong(current => new Set(current).add(currentIndex))
+    } catch (err) {
+      if (version === request.current) {
+        setActionMessage(getApiErrorMessage(
+          err,
+          en ? 'Could not save to wrong-question book. Please retry.' : '存为错题失败，请重试。',
+        ))
+      }
+    } finally {
+      if (version === request.current) setPendingAction(null)
+    }
+  }
+
+  const rememberKnowledge = async () => {
+    if (!attempt || !question || !feedback?.completed || remembered.has(currentIndex) || pendingAction) return
+    if (!feedback.reference_answer && !feedback.explanation) {
+      setActionMessage(en ? 'No key knowledge to save yet.' : '暂无可保存的核心知识点。')
+      return
+    }
+    const version = request.current
+    setPendingAction('memory')
+    setActionMessage('')
+    try {
+      const chapter = chapterTitle || attempt.chapter_title || ''
+      const lines = [`题目：${question.prompt}`]
+      if (feedback.reference_answer) lines.push(`答案：${feedback.reference_answer}`)
+      if (feedback.explanation) lines.push(`解析：${feedback.explanation}`)
+      if (feedback.source_quote) lines.push(`原文：${feedback.source_quote}`)
+      const saved = await createMemory({
+        memory_key: `挑战核心知识｜${chapter}｜${question.prompt}`.slice(0, 100),
+        memory_value: lines.join('\n').slice(0, 2000),
+        category: 'practice',
+        confidence: 0.85,
+      })
+      if (version !== request.current) return
+      if (saved) {
+        setRemembered(current => new Set(current).add(currentIndex))
+        // Success is shown inline on the button; clear stale error text.
+      } else {
+        setActionMessage(en ? 'Could not save to long-term memory. Please retry.' : '存入长期记忆失败，请重试。')
+      }
+    } finally {
+      if (version === request.current) setPendingAction(null)
+    }
   }
 
   const toggleOrder = (displayIndex: number) => {
@@ -680,6 +793,8 @@ export function InteractiveChallengeDialog({
 
   const renderFeedback = (result: ChallengeResult) => {
     const correct = result.correct === true
+    const wrongSaved = savedWrong.has(currentIndex)
+    const memorySaved = remembered.has(currentIndex)
     return (
       <div className={s.feedback} data-feedback={correct ? 'correct' : 'incorrect'}>
         <span className={s.verdict} data-correct={correct || undefined} role="status">
@@ -692,9 +807,34 @@ export function InteractiveChallengeDialog({
           </p>
         )}
         {result.source_quote && <blockquote className={s.quote}>{result.source_quote}</blockquote>}
-        <div className={s.actions}>
-          <Button variant="primary" block onClick={next}>{en ? 'Next' : '下一题'}</Button>
+        <div className={s.helperActions}>
+          <Button
+            variant="soft"
+            size="sm"
+            className={s.helperBtn}
+            loading={pendingAction === 'wrong'}
+            disabled={busy || pendingAction !== null || wrongSaved}
+            onClick={() => void saveWrong()}
+          >
+            {wrongSaved ? (en ? '✓ Saved as wrong' : '✓ 已存错题') : (en ? 'Save as wrong' : '存为错题')}
+          </Button>
+          <Button
+            variant="soft"
+            size="sm"
+            className={s.helperBtn}
+            loading={pendingAction === 'memory'}
+            disabled={busy || pendingAction !== null || memorySaved}
+            onClick={() => void rememberKnowledge()}
+          >
+            {memorySaved ? (en ? '✓ In long-term memory' : '✓ 已存长期记忆') : (en ? 'Long-term memory' : '长期记忆')}
+          </Button>
         </div>
+        <div className={s.actions}>
+          <Button variant="primary" block disabled={busy || pendingAction !== null} onClick={next}>
+            {en ? 'Next' : '下一题'}
+          </Button>
+        </div>
+        {actionMessage && <p className={s.actionMessage} role="status">{actionMessage}</p>}
       </div>
     )
   }
@@ -815,14 +955,38 @@ export function InteractiveChallengeDialog({
                     </div>
                   )}
                   {renderQuestionInput(question)}
+                  <div className={s.helperActions}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={s.helperBtn}
+                      disabled={busy || pendingAction !== null}
+                      onClick={() => void answerUnknown()}
+                    >
+                      {en ? "I don't know" : '不会'}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={s.helperBtn}
+                      loading={pendingAction === 'wrong'}
+                      disabled={busy || pendingAction !== null || savedWrong.has(currentIndex)}
+                      onClick={() => void saveWrong()}
+                    >
+                      {savedWrong.has(currentIndex)
+                        ? (en ? 'Saved as wrong' : '已存错题')
+                        : (en ? 'Save as wrong' : '存为错题')}
+                    </Button>
+                  </div>
+                  {actionMessage && <p className={s.actionMessage} role="status">{actionMessage}</p>}
                   <div className={s.actions}>
                     {question.type === 'ordering' && (
-                      <Button variant="ghost" disabled={busy || draft.order.length === 0}
+                      <Button variant="ghost" disabled={busy || pendingAction !== null || draft.order.length === 0}
                         onClick={() => setDraft(value => ({ ...value, order: [] }))}>
                         {en ? 'Reset' : '重置'}
                       </Button>
                     )}
-                    <Button variant="primary" className={s.submitBtn} loading={busy} disabled={busy || !canSubmit}
+                    <Button variant="primary" className={s.submitBtn} loading={busy} disabled={busy || pendingAction !== null || !canSubmit}
                       onClick={() => void submit()}>
                       {en ? 'Submit' : '提交'}
                     </Button>
