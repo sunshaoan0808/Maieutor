@@ -1,11 +1,26 @@
 /* Phase 3: Session settlement bar & 3-layer chapter continuation banners */
 
 .settlementWrap {
-  margin: 1.5rem 0 0.75rem;
-  border: 1px solid var(--mx-border);
-  border-radius: 14px;
-  background: var(--mx-surface);
+  display: flex;
+  flex-direction: column;
+  max-height: min(44rem, 100dvh - 7rem);
+  min-height: 0;
   overflow: hidden;
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 0.75rem 0.5rem 1rem;
+  font-size: var(--mx-type-body);
+}
+.panelHead button { margin-inline-start: auto; }
+.scopes { padding: 0 0.75rem 0.75rem; }
+.empty {
+  margin: 1.5rem auto 2.25rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
 }
 
 .settlementBar {
@@ -16,25 +31,6 @@
   flex-wrap: wrap;
   padding: 0.65rem 0.9rem;
   background: color-mix(in srgb, var(--mx-sunken) 70%, var(--mx-surface));
-}
-
-.settlementLeft {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-  color: var(--mx-text-2);
-  font-size: 0.8125rem;
-}
-
-.settlementLeft svg {
-  color: var(--mx-ink-text);
-  flex: none;
-}
-
-.settlementNote {
-  color: var(--mx-text);
-  font-weight: 500;
 }
 
 .settlementMeta {
@@ -54,6 +50,9 @@
 }
 
 .settlementList {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   list-style: none;
   margin: 0;
   padding: 0.5rem 0.75rem 0.7rem;
@@ -65,28 +64,15 @@
 
 .settledCard {
   display: flex;
+  flex-direction: column;
+  flex: none;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.6rem 0.7rem;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+  padding: 0.875rem;
   border-radius: 10px;
   border: 1px solid var(--mx-border);
   background: var(--mx-raised);
-}
-
-.settledBody {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.settledTop {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex-wrap: wrap;
 }
 
 .settledTitle {
@@ -100,15 +86,12 @@
   margin: 0;
   font-size: 0.78rem;
   color: var(--mx-text-2);
-  line-height: 1.45;
+  line-height: 1.6;
   white-space: pre-line;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 .settledActions {
+  margin-top: 0.25rem;
   display: flex;
   align-items: center;
   gap: 0.35rem;

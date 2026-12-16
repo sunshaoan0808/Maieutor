@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { expect, it, vi } from 'vitest'
 import { toast } from '../../ui'
-import { SessionSettlementBar, useConversationSettlement } from './SessionSettlementBar'
+import { SettlementPanel, useConversationSettlement } from './SessionSettlementBar'
 
 const { settle, getSettlement } = vi.hoisted(() => ({ settle: vi.fn(), getSettlement: vi.fn() }))
 vi.mock('../../services/conversationApi', () => ({
@@ -17,7 +17,7 @@ function CoachSettlement() {
   const settlement = useConversationSettlement(props)
   return <>
     <button onClick={settlement.handleSettle}>手动小结</button>
-    <SessionSettlementBar {...props} settlement={settlement} hideIdleBar onJumpToMessage={vi.fn()} />
+    <SettlementPanel conversationId={9} chapterId={null} settlement={settlement} onClose={vi.fn()} onSource={vi.fn()} />
   </>
 }
 
@@ -28,6 +28,8 @@ it('keeps an inconclusive or partial check actionable and reports explicit zero 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const host = document.createElement('div')
   const root = createRoot(host)
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const retry = () => [...host.querySelectorAll('button')].find(button => button.textContent === '重新检查')!.click()
   const success = vi.spyOn(toast, 'success').mockReturnValue('success')
   const warning = vi.spyOn(toast, 'warning').mockReturnValue('warning')
   const info = vi.spyOn(toast, 'info').mockReturnValue('info')
@@ -41,10 +43,10 @@ it('keeps an inconclusive or partial check actionable and reports explicit zero 
     await act(async () => host.querySelector('button')!.click())
     expect(warning).toHaveBeenCalledWith(expect.stringContaining('未获得有效判断'))
     expect(host.textContent).toContain('重新检查')
-    await act(async () => host.querySelector<HTMLButtonElement>('section button')!.click())
+    await act(async () => retry())
     expect(warning).toHaveBeenLastCalledWith(expect.stringContaining('新增 1 条'))
     expect(host.textContent).toContain('部分内容未通过核对')
-    await act(async () => host.querySelector<HTMLButtonElement>('section button')!.click())
+    await act(async () => retry())
     expect(info).toHaveBeenCalledWith('已检查本节对话，没有新增复习卡或错题')
     expect(success).not.toHaveBeenCalled()
     expect(host.textContent).not.toContain('重新检查')
@@ -52,6 +54,7 @@ it('keeps an inconclusive or partial check actionable and reports explicit zero 
     await act(async () => root.unmount())
     client.clear()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     globals.IS_REACT_ACT_ENVIRONMENT = previous
   }
 })

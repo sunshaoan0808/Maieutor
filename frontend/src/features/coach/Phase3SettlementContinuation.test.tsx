@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SessionSettlementBar } from './SessionSettlementBar'
+import { SettlementPanel, useConversationSettlement } from './SessionSettlementBar'
 import { ChapterContinuationBanner } from './ChapterContinuationBanner'
 
 const mocks = vi.hoisted(() => ({
@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   continueChapterInNewWindow: vi.fn(),
   retractAnkiCard: vi.fn(),
   retractWrongQuestion: vi.fn(),
+  listAnkiCards: vi.fn(),
+  listWrongQuestions: vi.fn(),
 }))
 
 vi.mock('react-router-dom', async () => {
@@ -32,10 +34,12 @@ vi.mock('../../services/conversationApi', () => ({
 }))
 
 vi.mock('../../services/ankiApi', () => ({
+  listAnkiCards: mocks.listAnkiCards,
   retractAnkiCard: (...args: unknown[]) => mocks.retractAnkiCard(...args),
 }))
 
 vi.mock('../../services/wrongQuestionApi', () => ({
+  listWrongQuestions: mocks.listWrongQuestions,
   retractWrongQuestion: (...args: unknown[]) => mocks.retractWrongQuestion(...args),
 }))
 
@@ -72,10 +76,16 @@ function findButton(label: string): HTMLButtonElement {
   return match
 }
 
-describe('Phase 3 SessionSettlementBar & ChapterContinuationBanner', () => {
+function Panel({ chapterId = null, onSource }: { chapterId?: number | null; onSource: (id: number, msg: number) => void }) {
+  const settlement = useConversationSettlement({ conversationId: 42, messageCount: 6 })
+  return <SettlementPanel conversationId={42} chapterId={chapterId} settlement={settlement} onClose={vi.fn()} onSource={onSource} />
+}
+
+describe('SettlementPanel & ChapterContinuationBanner', () => {
   beforeEach(() => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     vi.clearAllMocks()
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   })
 
   afterEach(async () => {
@@ -85,6 +95,7 @@ describe('Phase 3 SessionSettlementBar & ChapterContinuationBanner', () => {
     }
     container?.remove()
     container = null
+    vi.unstubAllGlobals()
   })
 
   it('triggers lossless settlement, jumps to evidence message, and retracts misjudged card', async () => {
@@ -119,13 +130,9 @@ describe('Phase 3 SessionSettlementBar & ChapterContinuationBanner', () => {
     mocks.retractAnkiCard.mockResolvedValue({ ok: true })
 
     const onJump = vi.fn()
-    await renderWrapped(
-      <SessionSettlementBar
-        conversationId={42}
-        messageCount={6}
-        onJumpToMessage={onJump}
-      />,
-    )
+    await renderWrapped(<Panel onSource={onJump} />)
+    expect(mocks.listAnkiCards).not.toHaveBeenCalled()
+    expect(container!.textContent).not.toContain('本章')
 
     expect(container!.textContent).toContain('梯度消失与梯度爆炸有何区别？')
     expect(container!.textContent).toContain('自述误区对比')
@@ -134,11 +141,11 @@ describe('Phase 3 SessionSettlementBar & ChapterContinuationBanner', () => {
     await act(async () => {
       findButton('溯源原话').click()
     })
-    expect(onJump).toHaveBeenCalledWith(101)
+    expect(onJump).toHaveBeenCalledWith(42, 101)
 
     // Click manual settle button -> shows auto-retraction status banner
     await act(async () => {
-      findButton('本节学完了 · 生成小结').click()
+      findButton('更新本节小结').click()
       await new Promise(resolve => setTimeout(resolve, 10))
     })
     expect(mocks.settleConversation).toHaveBeenCalledWith(42)
@@ -152,25 +159,34 @@ describe('Phase 3 SessionSettlementBar & ChapterContinuationBanner', () => {
     expect(mocks.retractAnkiCard).toHaveBeenCalledWith(7, expect.any(String))
   })
 
-  it('hides the idle bottom settlement banner when hideIdleBar is set and no cards exist yet', async () => {
+  it('includes other conversations in this chapter, and only today’s active conversation items across chapters', async () => {
     mocks.getConversationSettlement.mockResolvedValue({
-      conversation_id: 99,
+      conversation_id: 42,
       settled_until_message_id: null,
       unsettled_message_count: 4,
       cards: [],
       wrong_questions: [],
     })
 
-    await renderWrapped(
-      <SessionSettlementBar
-        conversationId={99}
-        messageCount={4}
-        hideIdleBar
-        onJumpToMessage={vi.fn()}
-      />,
-    )
-
-    expect(container!.textContent).toBe('')
+    const today = new Date().toISOString()
+    const other = { source_conversation_id: 41, chapter_id: 9, created_at: today, evidence_message_ids: [87] }
+    mocks.listAnkiCards.mockResolvedValue([
+      { ...other, id: 1, front: '同章旧卡', created_at: '2025-01-01T00:00:00Z' },
+      { ...other, id: 2, front: '已移出', retracted_at: today },
+      { ...other, id: 3, front: '手工卡片', source_conversation_id: null },
+    ])
+    mocks.listWrongQuestions.mockResolvedValue([{ ...other, id: 1, chapter_id: 10, content: '今日错题' }])
+    const jump = vi.fn()
+    await renderWrapped(<Panel chapterId={9} onSource={jump} />)
+    expect(container!.textContent).toContain('同章旧卡')
+    expect(container!.textContent).not.toMatch(/今日错题|已移出|手工卡片/)
+    await act(async () => findButton('今天').click())
+    expect(container!.textContent).toContain('今日错题')
+    expect(container!.textContent).not.toMatch(/同章旧卡|已移出|手工卡片/)
+    await act(async () => findButton('溯源原话').click())
+    expect(jump).toHaveBeenCalledWith(41, 87)
+    await act(async () => findButton('当前对话').click())
+    expect(container!.textContent).toContain('暂无沉淀卡片')
   })
 
   it('shows collapsible handoff progress and opens fresh chapter window on long conversation', async () => {

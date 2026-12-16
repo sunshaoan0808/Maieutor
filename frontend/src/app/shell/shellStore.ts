@@ -195,6 +195,12 @@ export interface PageChrome {
   actions?: ReactNode
   /** Page-contextual tool icon pinned to the top cluster of the desktop right utility rail. */
   railAction?: RailAction
+  railPanel?: {
+    id: string
+    label: string
+    icon: ReactNode
+    render: (close: () => void) => ReactNode
+  }
   aside?: ReactNode
   asideLabel?: string
   /** Page manages its own scrolling (chat, editors). */
@@ -238,6 +244,7 @@ function sameChrome(a: PageChrome, b: PageChrome): boolean {
     && Object.is(a.titleActions, b.titleActions)
     && Object.is(a.actions, b.actions)
     && sameRailAction(a.railAction, b.railAction)
+    && Object.is(a.railPanel, b.railPanel)
     && Object.is(a.aside, b.aside)
     && Object.is(a.asideLabel, b.asideLabel)
     && Object.is(a.bare, b.bare)

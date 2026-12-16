@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type Reac
 import * as RDialog from '@radix-ui/react-dialog'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, NotebookPen, PanelLeft, PanelRight } from 'lucide-react'
-import { IconButton, Skeleton } from '../../ui'
+import { IconButton, Popover, Skeleton } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { useSyncStatus } from '../../sync/useSyncStatus'
@@ -105,6 +105,7 @@ function OfflinePill({ showOffline }: { showOffline: boolean }) {
 }
 
 function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOffline: boolean; showRail: boolean }) {
+  const [openPanel, setOpenPanel] = useState<string | null>(null)
   const chrome = useChrome()
   const { sidebarCollapsed, setSidebarCollapsed, setMobileNav, asideOpen, toggleAside, immersive, setImmersive, splitNotesOpen, setSplitNotesOpen } = useShell()
   return (
@@ -142,6 +143,13 @@ function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOf
             onClick={() => setSplitNotesOpen(!splitNotesOpen)}>
             <NotebookPen />
           </IconButton>
+        )}
+        {!showRail && chrome.railPanel && (
+          <Popover align="end" width="25rem" open={openPanel === chrome.railPanel.id}
+            onOpenChange={open => setOpenPanel(open ? chrome.railPanel?.id ?? null : null)}
+            trigger={<IconButton label={chrome.railPanel.label}>{chrome.railPanel.icon}</IconButton>}>
+            {chrome.railPanel.render(() => setOpenPanel(null))}
+          </Popover>
         )}
         {!showRail && chrome.railAction && (
           <IconButton

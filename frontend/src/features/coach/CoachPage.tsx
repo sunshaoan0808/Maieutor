@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BookOpen, Brain, Compass, Lightbulb, MessagesSquare, MoveHorizontal, X } from 'lucide-react'
+import { BookOpen, Brain, Compass, Layers, Lightbulb, MessagesSquare, MoveHorizontal, X } from 'lucide-react'
 import { BrandMark, Button, Dialog, Field, Input, Popover, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
 import { listConversations, listProjects, type ChatProject } from '../../services/conversationApi'
@@ -34,7 +34,7 @@ import { displayTitle } from '../materials/materialModel'
 import { WriteDraftDialog } from './WriteDraftDialog'
 import { ChapterFocusBanner, ChapterFocusHero } from './ChapterFocusHero'
 import { ChapterContinuationBanner } from './ChapterContinuationBanner'
-import { SessionSettlementBar, useConversationSettlement } from './SessionSettlementBar'
+import { SettlementPanel, useConversationSettlement } from './SessionSettlementBar'
 import { useChatController } from './useChatController'
 import { getStoredChatModelSelection, readStoredChatWebSearch, readStoredReasoningEffort } from './chatModelOptions'
 import s from './coach.module.css'
@@ -428,14 +428,14 @@ export function CoachPage() {
   useEffect(() => {
     const rawHighlight = Number(searchParams.get('highlight_msg'))
     if (!Number.isSafeInteger(rawHighlight) || rawHighlight <= 0) return
-    if (chat.loadingConversation || chat.messages.length === 0) return
+    if (chat.loadingConversation || !chat.messages.some(message => message.id === rawHighlight)) return
     jumpToMessage(rawHighlight)
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('highlight_msg')
       return next
     }, { replace: true })
-  }, [chat.loadingConversation, chat.messages.length, jumpToMessage, searchParams, setSearchParams])
+  }, [chat.loadingConversation, chat.messages, jumpToMessage, searchParams, setSearchParams])
 
   // Clear pending chapter focus once navigating into a concrete conversation.
   useEffect(() => {
@@ -620,6 +620,13 @@ export function CoachPage() {
     else openReaderWithMaterial()
   }, [readerOpen, openReaderWithMaterial])
 
+  const activeBinding = chat.conversationBinding
+  const sessionSettlement = useConversationSettlement({
+    conversationId: routeId,
+    messageCount: chat.messages.length,
+    disabled: chat.busy,
+  })
+
   usePageChrome({
     title: threadTitle ?? activeProject?.name ?? '教练对话',
     bare: true,
@@ -694,6 +701,20 @@ export function CoachPage() {
       active: readerOpen,
       onToggle: toggleReader,
     },
+    railPanel: routeId && !chat.loadingConversation ? {
+      id: `settlement-${routeId}`,
+      label: tr('沉淀卡片'),
+      icon: <Layers aria-hidden />,
+      render: close => (
+        <SettlementPanel key={routeId} conversationId={routeId} chapterId={activeBinding.chapterId}
+          settlement={sessionSettlement} disabled={chat.busy || chat.messages.length < 2} onClose={close}
+          onSource={(source, message) => {
+            close()
+            if (source === routeId) jumpToMessage(message)
+            else navigate(`${getConversationPath(source)}?highlight_msg=${message}`)
+          }} />
+      ),
+    } : undefined,
   })
 
   // Stick to bottom while streaming unless the learner scrolled up.
@@ -804,12 +825,6 @@ export function CoachPage() {
     return `${header}\n> ${text}\n\n`
   }
 
-  const activeBinding = chat.conversationBinding
-  const sessionSettlement = useConversationSettlement({
-    conversationId: routeId,
-    messageCount: chat.messages.length,
-    disabled: chat.busy,
-  })
   const handleSaveChapterMindmap = useMemo(() => {
     const matId = activeBinding?.materialId
     const chId = activeBinding?.chapterId
@@ -1144,16 +1159,6 @@ export function CoachPage() {
                 }}>
                   {tr('接上相关追问：')}{(parked.parked_question || parked.term).slice(0, 60)}
                 </Button>
-              )}
-              {routeId !== null && chat.messages.length >= 2 && !chat.busy && (
-                <SessionSettlementBar
-                  conversationId={routeId}
-                  messageCount={chat.messages.length}
-                  disabled={chat.busy}
-                  onJumpToMessage={jumpToMessage}
-                  settlement={sessionSettlement}
-                  hideIdleBar
-                />
               )}
               <SelectionPopover
                 target={selectionTarget}

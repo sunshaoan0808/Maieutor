@@ -1,19 +1,23 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, CornerUpLeft, Sparkles, X } from 'lucide-react'
+import { CheckCircle2, CornerUpLeft, X } from 'lucide-react'
 import { tr, trf } from '../../i18n'
-import { Badge, Button, toast } from '../../ui'
+import { Badge, Button, IconButton, Segmented, toast } from '../../ui'
+import { localDay, toLocalDay } from '../../lib/dates'
+import { qk } from '../../app/queryClient'
 import {
   getConversationSettlement,
   settleConversation,
   type ConversationSettlement,
   type SessionSettleResult,
 } from '../../services/conversationApi'
-import { retractAnkiCard } from '../../services/ankiApi'
-import { retractWrongQuestion } from '../../services/wrongQuestionApi'
+import { listAnkiCards, retractAnkiCard, type AnkiCardItem } from '../../services/ankiApi'
+import { listWrongQuestions, retractWrongQuestion, type WrongQuestionItem } from '../../services/wrongQuestionApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { syncEngine } from '../../sync/SyncEngine'
 import s from './settlement.module.css'
+
+const cardKey = ['settlement', 'cards'] as const
 
 export interface ConversationSettlementController {
   cards: ConversationSettlement['cards']
@@ -23,7 +27,9 @@ export interface ConversationSettlementController {
   lastResult: SessionSettleResult | null
   busyKey: string | null
   retractedCount: number
-  hasItems: boolean
+  loading: boolean
+  failed: boolean
+  reload: () => void
   handleSettle: () => Promise<void>
   handleRetractCard: (cardId: number) => Promise<void>
   handleRetractWrongQuestion: (wqId: number) => Promise<void>
@@ -58,15 +64,24 @@ export function useConversationSettlement({
   const wrongQuestions = data?.wrong_questions ?? []
   const unsettled = data?.unsettled_message_count ?? 0
 
+  const refresh = async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['conversation', 'settlement'] }),
+      qc.invalidateQueries({ queryKey: cardKey }),
+      qc.invalidateQueries({ queryKey: qk.wrongQuestions }),
+      qc.invalidateQueries({ queryKey: ['review'] }),
+    ])
+    void syncEngine.syncAll()
+  }
+
   const handleSettle = async () => {
     if (!activeConversationId || settling || disabled) return
     setSettling(true)
     try {
       const res = await settleConversation(activeConversationId)
       setLastResult(res)
-      await qc.invalidateQueries({ queryKey: ['conversation', 'settlement', activeConversationId] })
+      await refresh()
       await qc.invalidateQueries({ queryKey: ['conversation', 'chapter-handoff', activeConversationId] })
-      void syncEngine.syncAll()
 
       const createdTotal = (res.created_cards?.length ?? 0) + (res.created_wrong_questions?.length ?? 0)
       const retractedTotal = (res.retracted_card_ids?.length ?? 0) + (res.retracted_wrong_question_ids?.length ?? 0)
@@ -96,8 +111,7 @@ export function useConversationSettlement({
     setBusyKey(key)
     try {
       await retractAnkiCard(cardId, '会话沉淀条一键标记误判')
-      await qc.invalidateQueries({ queryKey: ['conversation', 'settlement', activeConversationId] })
-      void syncEngine.syncAll()
+      await refresh()
       toast.success(tr('已标记为误判并移出复习队列，后续不再重复沉淀'))
     } catch (error) {
       toast.error(getApiErrorMessage(error, tr('移出失败，请稍后重试')))
@@ -112,8 +126,7 @@ export function useConversationSettlement({
     setBusyKey(key)
     try {
       await retractWrongQuestion(wqId, '会话沉淀条一键标记误判')
-      await qc.invalidateQueries({ queryKey: ['conversation', 'settlement', activeConversationId] })
-      void syncEngine.syncAll()
+      await refresh()
       toast.success(tr('已标记为误判并移出错题队列，后续不再重复沉淀'))
     } catch (error) {
       toast.error(getApiErrorMessage(error, tr('移出失败，请稍后重试')))
@@ -123,7 +136,6 @@ export function useConversationSettlement({
   }
 
   const retractedCount = (lastResult?.retracted_card_ids?.length ?? 0) + (lastResult?.retracted_wrong_question_ids?.length ?? 0)
-  const hasItems = cards.length > 0 || wrongQuestions.length > 0
 
   return {
     cards,
@@ -133,83 +145,88 @@ export function useConversationSettlement({
     lastResult,
     busyKey,
     retractedCount,
-    hasItems,
+    loading: settlementQuery.isLoading,
+    failed: settlementQuery.isError,
+    reload: () => void settlementQuery.refetch(),
     handleSettle,
     handleRetractCard,
     handleRetractWrongQuestion,
   }
 }
 
-export function SessionSettlementBar({
+type Scope = 'session' | 'chapter' | 'today'
+type Takeaway = Pick<AnkiCardItem, 'id' | 'front' | 'back' | 'distill_tier' | 'source_conversation_id' | 'evidence_message_ids' | 'created_at'>
+  | Pick<WrongQuestionItem, 'id' | 'content' | 'answer' | 'source_conversation_id' | 'evidence_message_ids' | 'created_at'>
+
+export function SettlementPanel({
   conversationId,
-  messageCount,
+  chapterId,
   disabled,
-  onJumpToMessage,
-  settlement,
-  hideIdleBar = false,
+  onClose,
+  onSource,
+  settlement: ctrl,
 }: {
   conversationId: number
-  messageCount: number
+  chapterId: number | null
   disabled?: boolean
-  onJumpToMessage: (messageId: number) => void
-  settlement?: ConversationSettlementController
-  hideIdleBar?: boolean
+  onClose: () => void
+  onSource: (conversationId: number, messageId: number) => void
+  settlement: ConversationSettlementController
 }) {
-  const internal = useConversationSettlement({
-    conversationId: settlement ? null : conversationId,
-    messageCount: settlement ? 0 : messageCount,
-    disabled,
+  const [scope, setScope] = useState<Scope>(chapterId ? 'chapter' : 'session')
+  const cards = useQuery({
+    queryKey: cardKey,
+    queryFn: () => listAnkiCards('all', 0),
+    enabled: scope !== 'session',
   })
-  const ctrl = settlement ?? internal
-  const {
-    cards,
-    wrongQuestions,
-    unsettled,
-    settling,
-    lastResult,
-    busyKey,
-    retractedCount,
-    hasItems,
-    handleSettle,
-    handleRetractCard,
-    handleRetractWrongQuestion,
-  } = ctrl
+  const mistakes = useQuery({
+    queryKey: qk.wrongQuestions,
+    queryFn: () => listWrongQuestions(),
+    enabled: scope !== 'session',
+  })
+  const today = localDay()
+  const items: Takeaway[] = scope === 'session'
+    ? [...ctrl.cards, ...ctrl.wrongQuestions]
+    : [...(cards.data ?? []), ...(mistakes.data ?? [])].filter(item =>
+      item.source_conversation_id && !item.retracted_at && (scope === 'chapter'
+        ? item.chapter_id === chapterId
+        : toLocalDay(item.created_at) === today))
+  items.sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
+  const loading = scope === 'session' ? ctrl.loading : cards.isLoading || mistakes.isLoading
+  const failed = scope === 'session' ? ctrl.failed : cards.isError || mistakes.isError
+  const reload = () => {
+    if (scope === 'session') ctrl.reload()
+    else {
+      void cards.refetch()
+      void mistakes.refetch()
+    }
+  }
+  const { unsettled, settling, lastResult, retractedCount, handleSettle } = ctrl
 
   const retryNote = lastResult?.status === 'partial' ? tr('部分内容未通过核对')
     : lastResult?.status === 'inconclusive' ? tr('未获得有效判断') : null
   const retry = retryNote !== null
-  if (hideIdleBar && !hasItems && retractedCount === 0 && !retry) {
-    return null
-  }
-
   return (
-    <section className={s.settlementWrap} aria-label={tr('本节沉淀条')}>
-      {(!hideIdleBar || hasItems || retry) && (
+    <section className={s.settlementWrap} aria-label={tr('沉淀卡片')}>
+      <header className={s.panelHead}>
+        <strong>{tr('沉淀卡片')}</strong>
+        {!loading && !failed && <span className={s.settlementMeta}>{items.length}</span>}
+        <IconButton size="sm" label={tr('收起面板')} noTooltip onClick={onClose}><X /></IconButton>
+      </header>
+      <div className={s.scopes}>
+        <Segmented<Scope> size="sm" block value={scope} onChange={setScope} ariaLabel={tr('卡片范围')}
+          options={[
+            { value: 'session', label: tr('当前对话') },
+            ...(chapterId ? [{ value: 'chapter' as const, label: tr('本章') }] : []),
+            { value: 'today', label: tr('今天') },
+          ]} />
+      </div>
+      {scope === 'session' && (unsettled > 0 || retry) && (
         <div className={s.settlementBar}>
-          <div className={s.settlementLeft}>
-            <Sparkles size={15} aria-hidden />
-            <span className={s.settlementNote}>
-              {retryNote ?? (hasItems
-                ? trf('本节已沉淀 {0} 条错因/复习卡（默认已生效）', [cards.length + wrongQuestions.length])
-                : tr('学完这一小节后，可按完整终态整理真正需要复习的错因卡'))}
-            </span>
-            {unsettled > 0 && (
-              <span className={s.settlementMeta}>
-                {trf('{0} 条待整理', [unsettled])}
-              </span>
-            )}
-          </div>
-          {(!hideIdleBar || unsettled > 0 || retry) && (
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={settling}
-              disabled={disabled}
-              onClick={() => void handleSettle()}
-            >
-              {retry ? tr('重新检查') : hideIdleBar ? tr('更新本节小结') : tr('本节学完了 · 生成小结')}
-            </Button>
-          )}
+          <span className={s.settlementMeta}>{retryNote ?? trf('{0} 条待整理', [unsettled])}</span>
+          <Button size="sm" variant="secondary" loading={settling} disabled={disabled} onClick={() => void handleSettle()}>
+            {retry ? tr('重新检查') : tr('更新本节小结')}
+          </Button>
         </div>
       )}
 
@@ -223,27 +240,35 @@ export function SessionSettlementBar({
         </div>
       )}
 
-      {hasItems && (
-        <ul className={s.settlementList}>
-          {cards.map(card => {
-            const firstMsgId = card.evidence_message_ids?.[0]
+      {failed && (
+        <div className={s.settlementBar} role="alert">
+          <span className={s.settlementMeta}>{tr('卡片加载失败')}</span>
+          <Button size="sm" variant="secondary" onClick={reload}>{tr('重试')}</Button>
+        </div>
+      )}
+      {!items.length && !failed && (
+        <p role="status" className={s.empty}>{loading ? tr('正在加载…') : tr('暂无沉淀卡片')}</p>
+      )}
+      {items.length > 0 && (
+        <ul key={scope} className={s.settlementList}>
+          {items.map(item => {
+            const firstMsgId = item.evidence_message_ids?.[0]
+            const card = 'front' in item
+            const answer = card ? item.back : item.answer
+            const selfReported = card && item.distill_tier === 'explicit_self_report'
             return (
-              <li key={`card-${card.id}`} className={s.settledCard}>
-                <div className={s.settledBody}>
-                  <div className={s.settledTop}>
-                    <Badge tone={card.distill_tier === 'explicit_self_report' ? 'warning' : 'evidence'}>
-                      {card.distill_tier === 'explicit_self_report' ? tr('自述误区对比') : tr('复习卡')}
-                    </Badge>
-                    <span className={s.settledTitle}>{card.front}</span>
-                  </div>
-                  <p className={s.settledPreview}>{card.back}</p>
-                </div>
+              <li key={`${card ? 'card' : 'wq'}-${item.id}`} className={s.settledCard}>
+                <Badge tone={!card ? 'danger' : selfReported ? 'warning' : 'evidence'}>
+                  {!card ? tr('错题沉淀') : selfReported ? tr('自述误区对比') : tr('复习卡')}
+                </Badge>
+                <div className={s.settledTitle}>{card ? item.front : item.content}</div>
+                {answer && <p className={s.settledPreview}>{answer}</p>}
                 <div className={s.settledActions}>
                   {typeof firstMsgId === 'number' && (
                     <button
                       type="button"
                       className={s.inlineActionBtn}
-                      onClick={() => onJumpToMessage(firstMsgId)}
+                      onClick={() => onSource(item.source_conversation_id ?? conversationId, firstMsgId)}
                     >
                       <CornerUpLeft size={12} aria-hidden />
                       <span>{tr('溯源原话')}</span>
@@ -252,44 +277,8 @@ export function SessionSettlementBar({
                   <button
                     type="button"
                     className={`${s.inlineActionBtn} ${s.inlineDangerBtn}`}
-                    disabled={busyKey === `card:${card.id}`}
-                    onClick={() => void handleRetractCard(card.id)}
-                  >
-                    <X size={12} aria-hidden />
-                    <span>{tr('误判，移出')}</span>
-                  </button>
-                </div>
-              </li>
-            )
-          })}
-
-          {wrongQuestions.map(wq => {
-            const firstMsgId = wq.evidence_message_ids?.[0]
-            return (
-              <li key={`wq-${wq.id}`} className={s.settledCard}>
-                <div className={s.settledBody}>
-                  <div className={s.settledTop}>
-                    <Badge tone="danger">{tr('错题沉淀')}</Badge>
-                    <span className={s.settledTitle}>{wq.content}</span>
-                  </div>
-                  {wq.answer && <p className={s.settledPreview}>{wq.answer}</p>}
-                </div>
-                <div className={s.settledActions}>
-                  {typeof firstMsgId === 'number' && (
-                    <button
-                      type="button"
-                      className={s.inlineActionBtn}
-                      onClick={() => onJumpToMessage(firstMsgId)}
-                    >
-                      <CornerUpLeft size={12} aria-hidden />
-                      <span>{tr('溯源原话')}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className={`${s.inlineActionBtn} ${s.inlineDangerBtn}`}
-                    disabled={busyKey === `wq:${wq.id}`}
-                    onClick={() => void handleRetractWrongQuestion(wq.id)}
+                    disabled={ctrl.busyKey !== null}
+                    onClick={() => void (card ? ctrl.handleRetractCard(item.id) : ctrl.handleRetractWrongQuestion(item.id))}
                   >
                     <X size={12} aria-hidden />
                     <span>{tr('误判，移出')}</span>

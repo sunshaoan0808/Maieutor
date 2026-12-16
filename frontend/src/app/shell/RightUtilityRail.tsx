@@ -37,7 +37,7 @@ import { tr } from '../../i18n'
 import { useChrome, useShell } from './shellStore'
 import s from './rightRail.module.css'
 
-type RailTool = 'tasks' | 'progress'
+type RailTool = 'tasks' | 'progress' | 'context'
 
 interface UnifiedTask {
   key: string
@@ -254,7 +254,11 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
     navigate(path)
   }
 
-  const hasContextTool = Boolean(chrome.railAction || chrome.aside)
+  const panel = chrome.railPanel
+  useEffect(() => {
+    setActiveTool(current => current === 'context' ? null : current)
+  }, [panel?.id])
+  const hasContextTool = Boolean(chrome.railAction || chrome.aside || panel)
   const dueReviewCount = dueReviewQuery.data ?? 0
   const title = '当前学习路线'
   const roadmapTitle = roadmapQuery.data?.goal?.title || roadmapQuery.data?.direction?.title || title
@@ -274,12 +278,12 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                     aria-label={chrome.railAction.label}
                     aria-pressed={chrome.railAction.active}
                     data-active={chrome.railAction.active || undefined}
-                    onClick={chrome.railAction.onToggle}
+                    onClick={() => { setActiveTool(null); chrome.railAction?.onToggle() }}
                   >
                     {chrome.railAction.icon}
                   </button>
                 </Tooltip>
-              ) : (
+              ) : chrome.aside ? (
                 <Tooltip label={asideTitle} kbd={['Ctrl', '.']} side="left">
                   <button
                     type="button"
@@ -290,6 +294,15 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                     onClick={toggleAside}
                   >
                     <PanelRight aria-hidden />
+                  </button>
+                </Tooltip>
+              ) : null}
+              {panel && (
+                <Tooltip label={panel.label} side="left">
+                  <button type="button" className={s.railBtn} aria-label={panel.label}
+                    aria-expanded={activeTool === 'context'} data-active={activeTool === 'context' || undefined}
+                    onClick={() => handleToggleTool('context')}>
+                    {panel.icon}
                   </button>
                 </Tooltip>
               )}
@@ -362,14 +375,15 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
         </div>
       </aside>
 
-      {activeTool && (
+      {activeTool && (activeTool !== 'context' || panel) && (
         <div
           ref={popoverRef}
           className={s.popover}
           role="dialog"
-          aria-label={toolDialogLabel(activeTool)}
+          aria-label={activeTool === 'context' ? panel?.label : toolDialogLabel(activeTool)}
           data-tool={activeTool}
         >
+          {activeTool === 'context' && panel?.render(() => setActiveTool(null))}
           {activeTool === 'tasks' && (
             <>
               <header className={s.cardHead}>
