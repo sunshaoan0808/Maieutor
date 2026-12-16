@@ -1,9 +1,10 @@
 {
-  "latest_version": "2.14.0",
-  "release_notes": "Obsidian 定时同步与 Vault 实跑；MCP 教材域 5 工具；配图盘点拆分保护类（2.14.0）",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.14.0",
-  "published_at": "2026-12-16T17:56:25+08:00",
+  "latest_version": "2.14.1",
+  "release_notes": "MCP 每用户频率限流（默认 120/min）+ 全量回归 3395 passed 清零 + Android 瘦壳覆盖安装修复（2.14.1）",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.14.1",
+  "published_at": "2026-12-16T19:41:10+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.14.0/Maieutor-Setup-2.14.0.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.14.1/Maieutor-Setup-2.14.1.exe",
+    "android": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.14.1/maieutor-thin.apk"
   }
 }
