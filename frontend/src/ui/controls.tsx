@@ -50,7 +50,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       aria-busy={loading || rest['aria-busy']}
       aria-disabled={loading || rest['aria-disabled']}
       onClick={event => {
-        if (loading) {
+        if (loading || rest['aria-disabled'] === true || rest['aria-disabled'] === 'true') {
           // Keep focus while busy, but cancel native submit activation too.
           // Forms still need their own guard for other submission entry points.
           event.preventDefault()

@@ -2,7 +2,7 @@ import { Fragment, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, Command, Languages, LogOut, Moon, PanelLeft, RefreshCw, Rocket, Search, Settings, Sun, TriangleAlert, UserRound, X } from 'lucide-react'
+import { ChevronDown, Languages, LogOut, Moon, PanelLeft, RefreshCw, Rocket, Search, Settings, Sun, TriangleAlert, UserRound, X } from 'lucide-react'
 import { IconButton, Kbd, Menu, ProgressRing, Tooltip, Wordmark } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
@@ -15,6 +15,7 @@ import { getDailyStats } from '../../services/pomodoroApi'
 import { accountAgeDays } from './globalBehaviours'
 import { qk } from '../queryClient'
 import { useShell } from './shellStore'
+import { modKey } from './shortcutKey'
 import s from './shell.module.css'
 import { ChatSidebarSection } from './ChatSidebarSection'
 import { useThemeStore } from '../../stores/themeStore'
@@ -228,7 +229,7 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
           <Wordmark compact={collapsed} tile={28} variant="sidebar" />
         </button>
         <span className={`${s.brandToggle} ${s.desktopOnly}`}>
-          <IconButton label="收起侧栏" kbd={['Ctrl', '\\']} size="sm" onClick={toggleSidebar}>
+          <IconButton label="收起侧栏" kbd={[modKey, '\\']} size="sm" onClick={toggleSidebar}>
             <PanelLeft />
           </IconButton>
         </span>
@@ -242,12 +243,10 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
       <button type="button" className={s.search} onClick={() => setCommandOpen(true)} aria-label="搜索或跳转">
         <Search />
         <span className={s.searchText}>搜索或跳转…</span>
-        <span className={s.searchKeys}>
-          <Kbd>
-            <Command size={10} />
-          </Kbd>
+        {!mobile && <span className={s.searchKeys}>
+          <Kbd>{modKey}</Kbd>
           <Kbd>K</Kbd>
-        </span>
+        </span>}
       </button>
 
       <nav
@@ -362,7 +361,7 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
           ]}
         />
         <span className={s.accountTools}>
-          <IconButton label="设置" kbd={['Ctrl', ',']} size="sm" onClick={() => openSettings('home')}>
+          <IconButton label="设置" kbd={[modKey, ',']} size="sm" onClick={() => openSettings('home')}>
             <Settings />
           </IconButton>
         </span>

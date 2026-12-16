@@ -16,7 +16,7 @@
   border: 1px solid transparent;
   border-radius: var(--mx-r-full);
   font-size: var(--mx-type-meta);
-  font-weight: 560;
+  font-weight: 580;
   line-height: 1;
   white-space: nowrap;
   user-select: none;
@@ -30,7 +30,7 @@
     transform var(--mx-t-spring-snap) var(--mx-spring-snap),
     opacity var(--mx-t-fast) var(--mx-ease);
 }
-.btn:active:not(:disabled):not([aria-busy='true']) {
+.btn:active:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   transform: scale(0.972);
   transition-duration: var(--mx-t-instant);
 }
@@ -43,6 +43,7 @@
   cursor: progress;
 }
 .btn svg {
+  flex: none;
   width: 0.9375rem;
   height: 0.9375rem;
   stroke-width: 1.75;
@@ -50,6 +51,8 @@
 .btnLabel {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 0;
   gap: inherit;
 }
 .btnAccentDot {
@@ -98,11 +101,13 @@
   color: var(--mx-on-ink);
   box-shadow: var(--mx-btn-ink-shadow);
 }
-.primary:hover:not(:disabled):not([aria-busy='true']) {
+.primary:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-btn-ink-bg-hover);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-ink-top), var(--mx-shadow-sm), 0 4px 10px -5px var(--mx-ink-line);
 }
-.primary:active:not(:disabled):not([aria-busy='true']) {
+.primary:active:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-ink-press);
+  box-shadow: inset 0 2px 3px var(--mx-press), var(--mx-shadow-xs);
 }
 
 .secondary {
@@ -111,12 +116,19 @@
   color: var(--mx-text);
   box-shadow: var(--mx-btn-paper-shadow);
 }
-.secondary:hover:not(:disabled):not([aria-busy='true']) {
+.secondary:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-btn-paper-bg-hover);
   box-shadow: var(--mx-btn-paper-shadow-hover);
 }
-.secondary:active:not(:disabled):not([aria-busy='true']) {
+.secondary:active:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-sunken);
+  box-shadow: inset 0 1px 3px var(--mx-press), inset 0 0 0 1px var(--mx-border);
+}
+.secondary[aria-pressed='true'],
+.secondary[aria-expanded='true'] {
+  background: var(--mx-ink-soft);
+  box-shadow: inset 0 0 0 1px var(--mx-ink-line);
+  color: var(--mx-ink-text);
 }
 
 .hero {
@@ -129,12 +141,13 @@
   font-weight: 590;
   letter-spacing: -0.005em;
 }
-.hero:hover:not(:disabled):not([aria-busy='true']) {
+.hero:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-btn-ink-bg-hover);
   transform: translateY(-1px);
 }
-.hero:active:not(:disabled):not([aria-busy='true']) {
+.hero:active:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-ink-press);
+  box-shadow: inset 0 2px 3px var(--mx-press), var(--mx-shadow-xs);
   transform: scale(0.972);
 }
 
@@ -152,12 +165,12 @@
   color: var(--mx-text-2);
   font-weight: 520;
 }
-.editorial:hover:not(:disabled):not([aria-busy='true']) {
+.editorial:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background-image: linear-gradient(currentColor, currentColor);
   background-size: 100% 1px;
   color: var(--mx-text);
 }
-.editorial:active:not(:disabled):not([aria-busy='true']) {
+.editorial:active:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   color: var(--mx-ink);
 }
 
@@ -165,11 +178,11 @@
   background: transparent;
   color: var(--mx-text-2);
 }
-.ghost:hover:not(:disabled):not([aria-busy='true']) {
+.ghost:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-hover);
   color: var(--mx-text);
 }
-.ghost:active:not(:disabled):not([aria-busy='true']) {
+.ghost:active:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-press);
 }
 
@@ -177,7 +190,7 @@
   background: var(--mx-ink-soft);
   color: var(--mx-ink-text);
 }
-.soft:hover:not(:disabled):not([aria-busy='true']) {
+.soft:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   box-shadow: inset 0 0 0 1px var(--mx-ink-line);
 }
 
@@ -186,7 +199,7 @@
   background: var(--mx-evidence-soft);
   color: var(--mx-evidence);
 }
-.evidence:hover:not(:disabled):not([aria-busy='true']) {
+.evidence:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   border-color: var(--mx-evidence);
 }
 
@@ -194,15 +207,24 @@
   background: transparent;
   color: var(--mx-danger);
 }
-.danger:hover:not(:disabled):not([aria-busy='true']) {
+.danger:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-danger-soft);
 }
 .dangerSolid {
   background: var(--mx-danger);
   color: var(--mx-on-danger);
 }
-.dangerSolid:hover:not(:disabled):not([aria-busy='true']) {
+.dangerSolid:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
   background: var(--mx-danger-hover);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .btnLabel > svg[class~='lucide-arrow-right']:last-child {
+    transition: translate var(--mx-t-spring-snap) var(--mx-spring-snap);
+  }
+  .btn:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) .btnLabel > svg[class~='lucide-arrow-right']:last-child {
+    translate: 0.16rem 0;
+  }
 }
 
 /* ---------- IconButton ---------- */
@@ -224,7 +246,8 @@
   transition:
     background-color var(--mx-t-fast) var(--mx-ease),
     color var(--mx-t-fast) var(--mx-ease),
-    transform var(--mx-t-instant) var(--mx-ease);
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .iconBtn::after {
   /* keeps the touch target ≥ 40px without growing the glyph */
@@ -239,14 +262,18 @@
 .iconBtn:active:not(:disabled) {
   background: var(--mx-press);
   transform: scale(0.94);
+  transition-duration: var(--mx-t-instant);
 }
 .iconBtn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
-.iconBtn[data-active='true'] {
+.iconBtn[data-active='true'],
+.iconBtn[aria-expanded='true'],
+.iconBtn[aria-pressed='true'] {
   background: var(--mx-ink-soft);
   color: var(--mx-ink-text);
+  box-shadow: inset 0 0 0 1px var(--mx-border);
 }
 .iconBtn svg {
   display: block;
@@ -560,4 +587,3 @@ button.chip:hover {
 /* Editorial glass deployment adaptation */
 
 .badge,.chip { border-radius:999px; }
-.iconBtn:active:not(:disabled) { transform:scale(.94); }

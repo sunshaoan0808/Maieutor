@@ -120,6 +120,26 @@ it('supports plain Conversation[] arrays stored directly in the recent conversat
   expect(option!.textContent).toContain('数组缓存对话')
 })
 
+it('prioritizes exact destinations, leaves IME keys alone and offers a tappable draft fallback', async () => {
+  await renderPalette()
+  const input = document.querySelector<HTMLInputElement>('[role="combobox"]')!
+  await act(async () => setSearchInput('笔记'))
+  expect(input.getAttribute('aria-activedescendant')).toBe('cmd-p-/notes')
+  await act(async () => {
+    for (const key of ['ArrowDown', 'Enter']) {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, isComposing: true, bubbles: true }))
+    }
+  })
+  expect(useShell.getState().commandOpen).toBe(true)
+  expect(input.getAttribute('aria-activedescendant')).toBe('cmd-p-/notes')
+  await act(async () => setSearchInput('割线为什么会变成切线？'))
+  expect(input.getAttribute('aria-activedescendant')).toBe('cmd-draft')
+  expect(document.querySelector('button[role="option"]')?.textContent).toContain('带到教练输入框')
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="清除搜索"]')!.click())
+  expect(input.value).toBe('')
+  expect(document.activeElement).toBe(input)
+})
+
 it('matches English group names case-insensitively when searching', async () => {
   useLocaleStore.getState().setLocale('en-US')
   client.setQueryData<InfiniteData<Conversation[]>>(qk.sidebarRecentConversations, {

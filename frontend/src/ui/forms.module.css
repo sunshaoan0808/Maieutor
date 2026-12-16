@@ -69,8 +69,8 @@
   border-color: var(--mx-focus-color);
   background: var(--mx-raised);
   outline: 2px solid var(--mx-focus-color);
-  outline-offset: 2px;
-  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-sm);
+  outline-offset: -1px;
+  box-shadow: inset 0 1px 0 var(--mx-sheen), 0 0 0 4px var(--mx-live-soft);
 }
 .control[data-invalid='true'] {
   border-color: var(--mx-danger);
@@ -165,8 +165,8 @@
   border-color: var(--mx-focus-color);
   background: var(--mx-raised);
   outline: 2px solid var(--mx-focus-color);
-  outline-offset: 2px;
-  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-sm);
+  outline-offset: -1px;
+  box-shadow: inset 0 1px 0 var(--mx-sheen), 0 0 0 4px var(--mx-live-soft);
 }
 .textarea[data-invalid='true'] {
   border-color: var(--mx-danger);

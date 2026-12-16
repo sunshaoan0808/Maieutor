@@ -4,6 +4,8 @@ import { useNavigate } from 'react-router-dom'
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
   ArrowUpDown,
+  ArrowUpRight,
+  CircleX,
   CornerDownLeft,
   MessageSquarePlus,
   MessageSquareText,
@@ -24,6 +26,7 @@ import { getConversationPath } from '../../services/conversationRoute'
 import { EXTRA_DESTINATIONS, PAGE_DESTINATIONS } from '../nav'
 import { qk } from '../queryClient'
 import { useShell } from './shellStore'
+import { modKey } from './shortcutKey'
 import s from './command.module.css'
 
 interface Cmd {
@@ -75,6 +78,7 @@ export function CommandPalette() {
   const locale = useLocaleStore(st => st.locale)
   const [q, setQ] = useState('')
   const [idx, setIdx] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
 
   const cmds = useMemo<Cmd[]>(() => {
@@ -85,9 +89,9 @@ export function CommandPalette() {
       { id: 'a-focus', group: '操作', label: '开始 25 分钟专注', icon: <Timer />, keywords: 'pomodoro 番茄 focus', run: go('/pomodoro?quick=25') },
       { id: 'a-note', group: '操作', label: '新建笔记', icon: <Plus />, keywords: 'note 笔记', run: go('/notes?new=1') },
       { id: 'a-theme', group: '操作', label: dark ? tr('切换到浅色') : tr('切换到深色'), icon: dark ? <Sun /> : <Moon />, keywords: 'theme 主题 dark light', run: toggleTheme },
-      { id: 'a-side', group: '操作', label: '展开 / 收起侧栏', icon: <PanelLeft />, hint: 'Ctrl \\', keywords: 'sidebar', run: shell.toggleSidebar },
-      { id: 'a-aside', group: '操作', label: '打开 / 关闭上下文面板', icon: <PanelRight />, hint: 'Ctrl .', keywords: 'evidence 证据 panel', run: shell.toggleAside },
-      { id: 'a-settings', group: '操作', label: '打开设置', icon: <Settings />, hint: 'Ctrl ,', keywords: 'settings 设置 ai 模型', run: () => shell.openSettings('home') },
+      { id: 'a-side', group: '操作', label: '展开 / 收起侧栏', icon: <PanelLeft />, hint: `${modKey} \\`, keywords: 'sidebar', run: shell.toggleSidebar },
+      { id: 'a-aside', group: '操作', label: '打开 / 关闭上下文面板', icon: <PanelRight />, hint: `${modKey} .`, keywords: 'evidence 证据 panel', run: shell.toggleAside },
+      { id: 'a-settings', group: '操作', label: '打开设置', icon: <Settings />, hint: `${modKey} ,`, keywords: 'settings 设置 ai 模型', run: () => shell.openSettings('home') },
       { id: 'a-ai', group: '操作', label: 'AI 模型与联网搜索', icon: <Settings />, keywords: 'provider model 模型 api key 搜索', run: () => shell.openSettings('ai') },
       { id: 'a-prompts', group: '操作', label: '编辑提示词', icon: <Settings />, keywords: 'prompt 提示词 模板', run: () => shell.openSettings('prompts') },
     ]
@@ -109,27 +113,41 @@ export function CommandPalette() {
   }, [navigate, qc, toggleTheme, dark, open, locale])
 
   const filtered = useMemo(() => {
-    const k = q.trim().toLowerCase()
+    const text = q.trim()
+    const k = text.toLowerCase()
     if (!k) return cmds
-    return cmds.filter(c => c.label.toLowerCase().includes(k) || c.group.toLowerCase().includes(k) || (c.keywords ?? '').toLowerCase().includes(k))
-  }, [cmds, q])
+    const matches = cmds.filter(c => c.label.toLowerCase().includes(k) || c.group.toLowerCase().includes(k) || (c.keywords ?? '').toLowerCase().includes(k))
+    // An exact page name (e.g. 笔记) should win over a related action (新建笔记).
+    const exact = matches.find(c => c.label.toLowerCase() === k)
+    if (exact) {
+      const rank = (c: Cmd) => c === exact ? 0 : c.group === exact.group ? 1 : 2
+      matches.sort((a, b) => rank(a) - rank(b))
+    }
+    matches.push({
+      id: 'draft', group: matches.length ? tr('教练对话') : tr('没有匹配的页面、操作或对话'),
+      label: tr('带到教练输入框'), icon: <MessageSquarePlus />,
+      run: () => navigate(`/?ask=${encodeURIComponent(text)}`),
+    })
+    return matches
+  }, [cmds, q, navigate])
 
-  useEffect(() => setIdx(0), [q, open])
   useEffect(() => {
-    if (!open) setQ('')
+    if (!open) {
+      setQ('')
+      setIdx(0)
+    }
   }, [open])
   useEffect(() => {
-    listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' })
-  }, [idx])
+    const list = listRef.current
+    if (!list) return
+    if (idx === 0) list.scrollTop = 0
+    else list.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [idx, q])
 
   const run = (c?: Cmd) => {
-    if (!c) {
-      const text = q.trim()
-      if (text) navigate(`/?ask=${encodeURIComponent(text)}`)
-      setOpen(false)
-      return
-    }
+    if (!c) return
     setOpen(false)
+    useShell.getState().setMobileNav(false)
     // Let the dialog release focus before navigating / opening another layer.
     requestAnimationFrame(() => c.run())
   }
@@ -142,41 +160,45 @@ export function CommandPalette() {
         <RDialog.Content
           className={s.palette}
           aria-describedby={undefined}
-          onKeyDown={e => {
-            if (e.key === 'ArrowDown') {
-              e.preventDefault()
-              setIdx(i => Math.min(i + 1, filtered.length - 1))
-            } else if (e.key === 'ArrowUp') {
-              e.preventDefault()
-              setIdx(i => Math.max(i - 1, 0))
-            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              run(filtered[idx])
-            }
-          }}
+          onEscapeKeyDown={e => { if (e.isComposing) e.preventDefault() }}
         >
           <RDialog.Title className="mx-visually-hidden">命令面板</RDialog.Title>
           <div className={s.inputRow}>
             <Search aria-hidden />
             <input
               autoFocus
+              ref={inputRef}
+              aria-label={tr('搜索或跳转')}
               className={s.input}
               placeholder="搜索页面、对话，或输入一个问题…"
               value={q}
-              onChange={e => setQ(e.target.value)}
+              onChange={e => { setQ(e.target.value); setIdx(0) }}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  const delta = e.key === 'ArrowDown' ? 1 : -1
+                  setIdx(i => (i + delta + filtered.length) % filtered.length)
+                } else if (e.key === 'Enter') {
+                  e.preventDefault()
+                  run(filtered[idx])
+                }
+              }}
               role="combobox"
               aria-expanded
               aria-controls="mx-command-list"
               aria-activedescendant={filtered[idx] ? `cmd-${filtered[idx].id}` : undefined}
             />
-            <Kbd>Esc</Kbd>
+            {q && <button type="button" className={s.clear} aria-label={tr('清除搜索')} onClick={() => {
+              setQ('')
+              setIdx(0)
+              inputRef.current?.focus()
+            }}><CircleX size={16} aria-hidden /></button>}
+            <RDialog.Close className={s.close} aria-label={tr('关闭')}>
+              <Kbd>Esc</Kbd><span>{tr('取消')}</span>
+            </RDialog.Close>
           </div>
           <div className={s.list} role="listbox" id="mx-command-list" ref={listRef}>
-            {filtered.length === 0 && (
-              <div className={s.empty}>
-                没有匹配的页面或操作。按 <strong>Enter</strong> 把「{q}」发给教练。
-              </div>
-            )}
             {filtered.map((c, i) => {
               const header = c.group !== lastGroup ? (lastGroup = c.group) : null
               return (
@@ -185,6 +207,7 @@ export function CommandPalette() {
                   <button
                     id={`cmd-${c.id}`}
                     type="button"
+                    tabIndex={-1}
                     role="option"
                     aria-selected={i === idx}
                     className={s.item}
@@ -193,8 +216,9 @@ export function CommandPalette() {
                     onClick={() => run(c)}
                   >
                     {c.icon}
-                    <span className={s.itemLabel}>{highlight(c.label, q.trim())}</span>
+                    <span className={s.itemLabel}>{c.id === 'draft' ? c.label : highlight(c.label, q.trim())}</span>
                     {c.hint && <span className={s.hint}>{c.hint}</span>}
+                    {c.id === 'draft' && <ArrowUpRight aria-hidden />}
                   </button>
                 </div>
               )
@@ -209,7 +233,7 @@ export function CommandPalette() {
               <CornerDownLeft aria-hidden />
               打开
             </span>
-            <span style={{ marginLeft: 'auto' }}>Ctrl K 随时呼出</span>
+            <span className={s.shortcut}><Kbd>{modKey}</Kbd><Kbd>K</Kbd></span>
           </div>
         </RDialog.Content>
       </RDialog.Portal>

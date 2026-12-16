@@ -14,6 +14,7 @@ import { Sidebar } from './Sidebar'
 import { RightUtilityRail } from './RightUtilityRail'
 import { SplitNotesWorkspace } from './SplitNotesWorkspace'
 import { CommandPalette } from './CommandPalette'
+import { modKey } from './shortcutKey'
 import { BackendWaiting } from './BackendWaiting'
 import { useCoachNudges, useOnboardingAutoShow } from './globalBehaviours'
 import { NotificationBell } from '../../features/notifications/NotificationBell'
@@ -117,7 +118,7 @@ function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOf
       </span>
       {sidebarCollapsed && !immersive && (
         <span className={s.desktopOnly}>
-          <IconButton label="展开侧栏" kbd={['Ctrl', '\\']} onClick={() => setSidebarCollapsed(false)}>
+            <IconButton label="展开侧栏" kbd={[modKey, '\\']} onClick={() => setSidebarCollapsed(false)}>
             <PanelLeft />
           </IconButton>
         </span>
@@ -158,7 +159,7 @@ function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOf
             <span className={immersive ? s.vDivider : `${s.vDivider} ${s.mobileOnly}`} />
             <IconButton
               label={chrome.asideLabel ?? '上下文面板'}
-              kbd={['Ctrl', '.']}
+              kbd={[modKey, '.']}
               active={asideOpen}
               className={immersive ? undefined : s.mobileOnly}
               onClick={toggleAside}

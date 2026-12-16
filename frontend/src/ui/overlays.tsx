@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type ReactNode } from 'react'
+import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
 import * as RAlert from '@radix-ui/react-alert-dialog'
 import * as RPopover from '@radix-ui/react-popover'
@@ -7,6 +7,54 @@ import * as RTabs from '@radix-ui/react-tabs'
 import { CircleHelp, TriangleAlert, X } from 'lucide-react'
 import { Button, IconButton, cx } from './controls'
 import s from './overlays.module.css'
+
+const interactive = 'button, a, input, textarea, select, [role="button"], [contenteditable], [draggable="true"]'
+
+/** Move the actual sheet, independent of the transform used by Radix enter/exit. */
+function DialogHead({ children }: { children: ReactNode }) {
+  const grip = useRef<{ id: number; x: number; y: number } | null>(null)
+  return (
+    <div
+      className={s.dialogHead}
+      onPointerDown={e => {
+        if (e.button !== 0 || e.pointerType === 'touch' || (e.target as Element).closest(interactive)) return
+        const sheet = e.currentTarget.parentElement!
+        const rect = sheet.getBoundingClientRect()
+        e.preventDefault()
+        e.currentTarget.setPointerCapture(e.pointerId)
+        grip.current = { id: e.pointerId, x: e.clientX - rect.left - rect.width / 2, y: e.clientY - rect.top - rect.height / 2 }
+        sheet.dataset.moving = 'true'
+      }}
+      onPointerMove={e => {
+        const start = grip.current
+        if (start?.id !== e.pointerId) return
+        const sheet = e.currentTarget.parentElement!
+        const x = e.clientX - start.x - window.innerWidth / 2
+        const y = e.clientY - start.y - window.innerHeight / 2
+        sheet.style.setProperty('--move-x', `${x}px`)
+        sheet.style.setProperty('--move-y', `${y}px`)
+        sheet.toggleAttribute('data-center', Math.hypot(x, y) < 12)
+      }}
+      onLostPointerCapture={e => {
+        if (grip.current?.id !== e.pointerId) return
+        grip.current = null
+        const sheet = e.currentTarget.parentElement!
+        delete sheet.dataset.moving
+        if (sheet.hasAttribute('data-center')) {
+          sheet.style.removeProperty('--move-x')
+          sheet.style.removeProperty('--move-y')
+          sheet.removeAttribute('data-center')
+        }
+      }}
+      onDoubleClick={e => {
+        if ((e.target as Element).closest(interactive)) return
+        const sheet = e.currentTarget.parentElement!
+        sheet.style.removeProperty('--move-x')
+        sheet.style.removeProperty('--move-y')
+      }}
+    >{children}</div>
+  )
+}
 
 /* ==========================================================================
    Dialog
@@ -51,7 +99,7 @@ export function Dialog({
           onOpenAutoFocus={onOpenAutoFocus}
           onPointerDownOutside={preventOutsideClose ? e => e.preventDefault() : undefined}
         >
-          <div className={s.dialogHead}>
+          <DialogHead>
             <div className={s.dialogHeadText}>
               <RDialog.Title className={s.dialogTitle}>{title}</RDialog.Title>
               {description ? (
@@ -62,12 +110,12 @@ export function Dialog({
             </div>
             {!hideClose && (
               <RDialog.Close asChild>
-                <IconButton label="关闭" size="sm" noTooltip>
+                <IconButton label="关闭" className={s.closeButton} noTooltip>
                   <X />
                 </IconButton>
               </RDialog.Close>
             )}
-          </div>
+          </DialogHead>
           {children !== undefined && <div className={s.dialogBody}>{children}</div>}
           {footer && (
             <div className={s.dialogFoot} data-plain={plainFooter || undefined}>
@@ -116,7 +164,7 @@ export function Drawer({
               )}
             </div>
             <RDialog.Close asChild>
-              <IconButton label="关闭" size="sm" noTooltip>
+              <IconButton label="关闭" className={s.closeButton} noTooltip>
                 <X />
               </IconButton>
             </RDialog.Close>
@@ -170,7 +218,7 @@ export function Confirm({
       <RAlert.Portal>
         <RAlert.Overlay className={s.overlay} />
         <RAlert.Content className={s.dialog} style={{ '--dialog-w': '27rem' } as CSSProperties}>
-          <div className={s.dialogHead} style={{ paddingBottom: 0 }}>
+          <DialogHead>
             <span className={s.confirmIcon} data-tone={tone === 'danger' ? 'danger' : undefined} aria-hidden>
               {tone === 'danger' ? <TriangleAlert /> : <CircleHelp />}
             </span>
@@ -182,7 +230,7 @@ export function Confirm({
                 <RAlert.Description className="mx-visually-hidden">请确认此操作</RAlert.Description>
               )}
             </div>
-          </div>
+          </DialogHead>
           {children && <div className={s.dialogBody}>{children}</div>}
           <div className={s.dialogFoot} data-plain>
             <RAlert.Cancel asChild>
