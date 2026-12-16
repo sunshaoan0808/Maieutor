@@ -1,7 +1,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter, useNavigate } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useLocaleStore } from '../../i18n'
 import { RoadmapPage, findRoadmapNode, resolveRoadmapNodeActionPath } from './RoadmapPage'
 import type { LearningRoadmap, RoadmapNode } from '../../services/learningRoadmapApi'
 
@@ -309,9 +310,104 @@ it('normalizes new and legacy custom roadmap node routes to coach draft while pr
   })
   expect(legacyQueryPath).toBe('/?draft=%E9%97%AD%E5%8C%85')
 
+  // Renamed node whose saved snapshot still carries a stale hardcoded study draft self-heals to current title.
+  const renamedNode = {
+    ...baseNode,
+    title: '生成器与迭代器',
+    action: {
+      label: '进入教练学习',
+      path: '/?draft=' + encodeURIComponent('请带我学习「闭包里的变量」'),
+    },
+  }
+  const healedPath = resolveRoadmapNodeActionPath(renamedNode)
+  expect(decodeURIComponent(healedPath)).toBe('/?draft=请带我学习「生成器与迭代器」')
+
+  // Switching locale translates the study prompt while preserving the user's original node title.
+  useLocaleStore.getState().setLocale('en-US')
+  try {
+    const enPath = resolveRoadmapNodeActionPath(renamedNode)
+    expect(decodeURIComponent(enPath)).toBe('/?draft=Help me study “生成器与迭代器”')
+  } finally {
+    useLocaleStore.getState().setLocale('zh-CN')
+  }
+
+  const practicePath = resolveRoadmapNodeActionPath({
+    ...baseNode,
+    action: { label: '去做练习', path: '/agent' },
+  })
+  expect(practicePath).toBe('/agent')
+
   const duePath = resolveRoadmapNodeActionPath({
     ...baseNode,
     review_due: true,
   })
   expect(duePath).toBe('/review')
+})
+
+it('renders custom node action button in English and Chinese and navigates with locale-aware draft', async () => {
+  const customNode: RoadmapNode = {
+    key: 'custom_node_bilingual',
+    title: '生成器与迭代器',
+    required: true,
+    status: 'needs_diagnosis',
+    status_label: '待诊断',
+    why: '自定义知识点',
+    assessment_criteria: '独立写出生成器函数',
+    status_reason: '无独立验收证据',
+    action: { label: '进入教练学习', path: '/' },
+    suggested_prerequisites: [],
+    confirmed_prerequisites: [],
+    blocked: false,
+    dependency_warning: false,
+    review_due: false,
+    concept_ids: [],
+    dimensions: {},
+    evidence: [],
+    task_count: 0,
+    evidence_counts: { direct: 0, indirect_or_manual: 0, independent_high_confidence: 0 },
+  }
+  const origStages = ai.stages
+  ai.stages = [{ ...origStages[0], nodes: [customNode] }]
+  ai.summary = { ...ai.summary, next_node_key: customNode.key }
+
+  function RouteProbe() {
+    const loc = useLocation()
+    return <div data-testid="roadmap-loc">{loc.pathname + loc.search}</div>
+  }
+
+  try {
+    useLocaleStore.getState().setLocale('en-US')
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/roadmap']}>
+          <RoadmapPage />
+          <RouteProbe />
+        </MemoryRouter>,
+      )
+    })
+    const enBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Study with Coach'))
+    expect(enBtn).toBeTruthy()
+    expect(host.textContent).not.toContain('进入教练学习')
+    await act(async () => { enBtn!.click() })
+    expect(decodeURIComponent(host.querySelector('[data-testid="roadmap-loc"]')?.textContent ?? ''))
+      .toBe('/?draft=Help me study “生成器与迭代器”')
+
+    useLocaleStore.getState().setLocale('zh-CN')
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/roadmap']}>
+          <RoadmapPage />
+          <RouteProbe />
+        </MemoryRouter>,
+      )
+    })
+    const zhBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('进入教练学习'))
+    expect(zhBtn).toBeTruthy()
+    await act(async () => { zhBtn!.click() })
+    expect(decodeURIComponent(host.querySelector('[data-testid="roadmap-loc"]')?.textContent ?? ''))
+      .toBe('/?draft=请带我学习「生成器与迭代器」')
+  } finally {
+    useLocaleStore.getState().setLocale('zh-CN')
+    ai.stages = origStages
+  }
 })

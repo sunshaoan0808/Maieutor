@@ -90,3 +90,114 @@ it('uses Confirm dialog instead of window.confirm when logging out all devices',
 
   expect(logout).toHaveBeenCalledWith({ allDevices: true })
 })
+
+it('hides download button for already-expired exports and transitions automatically across expiry while open', async () => {
+  const { accountApi } = await import('../../../services/accountApi')
+  vi.useFakeTimers()
+  try {
+    const baseTime = new Date('2026-12-16T10:00:00Z')
+    vi.setSystemTime(baseTime)
+
+    const flushQuery = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    }
+
+    // Case 1: Backend still sent status='ready' with expires_at in the past -> must NOT show download button.
+    vi.mocked(accountApi.listExports).mockResolvedValueOnce([
+      {
+        id: 71,
+        status: 'ready',
+        size_bytes: 2 * 1024 * 1024,
+        error: null,
+        created_at: '2026-12-15T09:00:00Z',
+        finished_at: '2026-12-15T09:01:00Z',
+        expires_at: '2026-12-16T09:59:59Z',
+      },
+    ])
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <TooltipProvider>
+            <MemoryRouter>
+              <AccountSection />
+            </MemoryRouter>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await flushQuery()
+    expect(host.textContent).not.toContain('下载（')
+    expect(host.textContent).toContain('开始导出')
+    expect(host.textContent).toContain('上次导出文件已过期，请重新导出')
+
+    // Case 2: Valid export expires 2 seconds after opening the panel -> switches from Download to Re-export.
+    await act(async () => { root.unmount() })
+    root = createRoot(host)
+    client.clear()
+    vi.mocked(accountApi.listExports).mockResolvedValueOnce([
+      {
+        id: 72,
+        status: 'ready',
+        size_bytes: 1024 * 1024,
+        error: null,
+        created_at: '2026-12-16T09:59:00Z',
+        finished_at: '2026-12-16T09:59:30Z',
+        expires_at: new Date(baseTime.getTime() + 2000).toISOString(),
+      },
+    ])
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <TooltipProvider>
+            <MemoryRouter>
+              <AccountSection />
+            </MemoryRouter>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await flushQuery()
+    expect(host.textContent).toContain('下载（1.0 MB）')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2200)
+    })
+    expect(host.textContent).not.toContain('下载（')
+    expect(host.textContent).toContain('开始导出')
+    expect(host.textContent).toContain('上次导出文件已过期，请重新导出')
+
+    // Case 3: Failed export continues to show failure state and Retry button.
+    await act(async () => { root.unmount() })
+    root = createRoot(host)
+    client.clear()
+    vi.mocked(accountApi.listExports).mockResolvedValueOnce([
+      {
+        id: 73,
+        status: 'failed',
+        size_bytes: null,
+        error: 'RuntimeError',
+        created_at: '2026-12-16T10:00:00Z',
+        finished_at: '2026-12-16T10:00:01Z',
+        expires_at: null,
+      },
+    ])
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <TooltipProvider>
+            <MemoryRouter>
+              <AccountSection />
+            </MemoryRouter>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await flushQuery()
+    expect(host.textContent).toContain('上次导出失败')
+    expect(host.textContent).toContain('重试')
+  } finally {
+    vi.useRealTimers()
+  }
+})

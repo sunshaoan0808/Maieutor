@@ -447,3 +447,44 @@ it('supports customizable chat column width with drag resize, persistence, and r
   expect(localStorage.getItem('mx_chat_column_width_px')).toBe('768')
   expect(rootEl.style.getPropertyValue('--mx-chat-width')).toBe('768px')
 })
+
+it('does not inherit an unrelated active project on /?draft=... while keeping explicit project chats scoped', async () => {
+  localStorage.setItem('chat_activeProjectId', '123')
+  const interviewPrompt = '面试题 A01-01：int("123") 与 int("abc")'
+  await renderPage('/?draft=' + encodeURIComponent(interviewPrompt))
+
+  const input = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="mock-composer-input"]')!
+  expect(input.value).toBe(interviewPrompt)
+  expect(mocks.sendDraft).not.toHaveBeenCalled()
+  expect(mocks.lastComposerProps?.projectId).toBeNull()
+
+  const submitBtn = host.querySelector<HTMLButtonElement>('button[data-mock-submit="true"]')!
+  await act(async () => { submitBtn.click() })
+  await settle()
+  expect(mocks.sendDraft).toHaveBeenCalledWith(
+    interviewPrompt,
+    expect.objectContaining({ projectId: null }),
+  )
+
+  // Explicit project chat keeps its project_id, and later navigating to /?draft=... drops it back to null.
+  mocks.sendDraft.mockClear()
+  await act(async () => { navigateFn('/?project_id=123') })
+  await settle()
+  await settle()
+  expect(mocks.lastComposerProps?.projectId).toBe(123)
+  const projSubmitBtn = host.querySelector<HTMLButtonElement>('button[data-mock-submit="true"]')!
+  await act(async () => { projSubmitBtn.click() })
+  await settle()
+  expect(mocks.sendDraft).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ projectId: 123 }),
+  )
+
+  mocks.sendDraft.mockClear()
+  await act(async () => { navigateFn('/?draft=' + encodeURIComponent('请带我学习「闭包里的变量」')) })
+  await settle()
+  await settle()
+  expect(mocks.lastComposerProps?.projectId).toBeNull()
+  expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="mock-composer-input"]')?.value)
+    .toBe('请带我学习「闭包里的变量」')
+})

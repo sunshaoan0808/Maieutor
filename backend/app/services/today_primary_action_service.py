@@ -64,12 +64,16 @@ def _text_matches_topic(text: str | None, topic: str | None) -> bool:
     norm_text = _normalize_match_text(text)
     if not norm_text:
         return False
+    # Pure boilerplate/generic titles (e.g. "学习", "复习", "任务") carry no specific
+    # subject and must never match unrelated conversations such as "法语学习".
+    subject = _extract_task_subject(topic)
+    norm_subject = _normalize_match_text(subject)
+    if len(norm_subject) < 2:
+        return False
     norm_raw = _normalize_match_text(topic)
     if len(norm_raw) >= 2 and norm_raw in norm_text:
         return True
-    subject = _extract_task_subject(topic)
-    norm_subject = _normalize_match_text(subject)
-    if len(norm_subject) >= 2 and norm_subject in norm_text:
+    if norm_subject in norm_text:
         return True
     tokens = _extract_subject_tokens(subject)
     if len(tokens) >= 2:
@@ -160,18 +164,7 @@ async def _resolve_task_coach_route(
     # Load chapters belonging to the task's known materials to infer chapter scope
     # when the task title names one chapter and to reject sibling-chapter mismatches.
     sibling_chapter_titles: list[str] = []
-    material_titles_by_id: dict[int, str] = {}
     if known_material_ids:
-        mat_rows = (
-            await db.execute(
-                select(Material.id, Material.title).where(
-                    Material.user_id == user_id,
-                    Material.id.in_(known_material_ids),
-                )
-            )
-        ).all()
-        material_titles_by_id = {int(mid): (mtitle or "").strip() for mid, mtitle in mat_rows}
-
         ch_rows = (
             await db.execute(
                 select(Chapter.id, Chapter.title)
@@ -337,16 +330,15 @@ async def _resolve_task_coach_route(
                     cid = int(row.id)
                     return f"/conversations/{cid}", cid
 
-        # Tier 2: Direct material binding (or single-material project binding).
+        # Tier 2: Direct material binding or project binding still requires positive
+        # task/chapter/topic evidence — sharing a textbook or project alone cannot
+        # prove two study sessions belong to the same task.
         if known_material_ids:
             direct_mat_rows = [row for row in eligible if _conv_eff_material(row) in known_material_ids]
             for row in direct_mat_rows:
                 if _matches_target_text(row):
                     cid = int(row.id)
                     return f"/conversations/{cid}", cid
-            if resolved_chapter_id is None and direct_mat_rows:
-                cid = int(direct_mat_rows[0].id)
-                return f"/conversations/{cid}", cid
 
             project_rows = [
                 row
@@ -357,20 +349,9 @@ async def _resolve_task_coach_route(
             ]
             for row in project_rows:
                 pid = int(row.project_id)
-                pmats = project_materials.get(pid, set())
                 other_titles = project_other_material_titles.get(pid, [])
                 if _matches_target_text(row):
                     if not other_titles or not any(_text_matches_topic(row.title or "", ot) for ot in other_titles):
-                        cid = int(row.id)
-                        return f"/conversations/{cid}", cid
-                elif resolved_chapter_id is None and pmats and pmats.issubset(known_material_ids):
-                    cid = int(row.id)
-                    return f"/conversations/{cid}", cid
-                elif resolved_chapter_id is None and other_titles:
-                    target_titles = list(material_titles_by_id.values())
-                    if any(_text_matches_topic(row.title or "", tt) for tt in target_titles) and not any(
-                        _text_matches_topic(row.title or "", ot) for ot in other_titles
-                    ):
                         cid = int(row.id)
                         return f"/conversations/{cid}", cid
 

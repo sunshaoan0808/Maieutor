@@ -576,3 +576,63 @@ async def test_today_continue_task_s01_prevents_cross_course_and_cross_chapter_j
         assert action["route"] == f"/conversations/{c_deriv_id}"
         assert action["meta"]["conversation_id"] == c_deriv_id
         assert action["meta"]["practice_route"] == f"/practice/{t_deriv_id}"
+
+    # Case E (P1 review counterexample 1): Same textbook with multiple chapters, task bound to
+    # book WITHOUT chapter_id ("复习高数导数"), only an integrals conversation exists -> must NOT
+    # jump to integrals just because they share the same book.
+    async with factory() as db:
+        u4 = User(username="s01_same_book_no_ch", email="s01_same_book_no_ch@example.com", hashed_password="x")
+        db.add(u4)
+        await db.flush()
+        m_math = Material(user_id=u4.id, title="高等数学", file_type="md", content="# 导数与微分\n# 不定积分")
+        db.add(m_math)
+        await db.flush()
+        ch_d = Chapter(material_id=m_math.id, title="导数与微分", order_index=1, content="导数定义")
+        ch_i = Chapter(material_id=m_math.id, title="不定积分", order_index=2, content="积分定义")
+        db.add_all([ch_d, ch_i])
+        await db.flush()
+        g_m = Goal(user_id=u4.id, material_id=m_math.id, title="高数复习", status="active")
+        db.add(g_m)
+        await db.flush()
+        t_no_ch = Task(goal_id=g_m.id, chapter_id=None, title="复习高数导数", status="in_progress", planned_date=now.date())
+        db.add(t_no_ch)
+        c_only_integ = ChatConversation(user_id=u4.id, material_id=m_math.id, chapter_id=ch_i.id, title="不定积分例题")
+        db.add(c_only_integ)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=c_only_integ.id, role="user", content="请讲解分部积分", created_at=now))
+        await db.commit()
+        u4_id, g_m_id, t_no_ch_id = u4.id, g_m.id, t_no_ch.id
+
+    async with factory() as db:
+        res = await resolve_today_primary_action(db, u4_id, goal_id=g_m_id, now=now)
+        action = res["primary_action"]
+        assert action["route"].startswith("/?ask=")
+        assert "复习高数导数" in unquote(action["route"])
+        assert action["meta"].get("conversation_id") is None
+        assert action["meta"]["practice_route"] == f"/practice/{t_no_ch_id}"
+
+    # Case F (P1 review counterexample 2): Unbound generic-word task titled only "学习" must NOT
+    # match an unrelated conversation titled "法语学习" on the generic word "学习".
+    async with factory() as db:
+        u5 = User(username="s01_generic_word", email="s01_generic_word@example.com", hashed_password="x")
+        db.add(u5)
+        await db.flush()
+        g_gen = Goal(user_id=u5.id, title="日常计划", status="active")
+        db.add(g_gen)
+        await db.flush()
+        t_gen = Task(goal_id=g_gen.id, title="学习", status="in_progress", planned_date=now.date())
+        db.add(t_gen)
+        c_fr = ChatConversation(user_id=u5.id, title="法语学习")
+        db.add(c_fr)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=c_fr.id, role="user", content="法语动词变位", created_at=now))
+        await db.commit()
+        u5_id, g_gen_id, t_gen_id = u5.id, g_gen.id, t_gen.id
+
+    async with factory() as db:
+        res = await resolve_today_primary_action(db, u5_id, goal_id=g_gen_id, now=now)
+        action = res["primary_action"]
+        assert action["route"].startswith("/?ask=")
+        assert "学习" in unquote(action["route"])
+        assert action["meta"].get("conversation_id") is None
+        assert action["meta"]["practice_route"] == f"/practice/{t_gen_id}"

@@ -60,18 +60,32 @@ function StateTag({ node }: { node: RoadmapNode }) {
   )
 }
 
+const LEGACY_NODE_STUDY_DRAFT_PREFIXES = ['请带我学习「', 'Help me study “']
+
+function isDefaultCoachNodePath(raw: string): boolean {
+  if (!raw || raw === '/' || raw === '/coach') return true
+  if (/^\/(?:coach)?\?draft=/.test(raw)) {
+    try {
+      const url = new URL(raw, 'http://local.invalid')
+      const draft = url.searchParams.get('draft') ?? ''
+      return LEGACY_NODE_STUDY_DRAFT_PREFIXES.some(prefix => draft.startsWith(prefix))
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
 export function resolveRoadmapNodeActionPath(node: RoadmapNode): string {
   if (node.review_due) return '/review'
   const raw = (node.action?.path || '/').trim()
-  const normalized = raw === '/coach'
-    ? '/'
-    : raw.startsWith('/coach?')
-      ? `/?${raw.slice('/coach?'.length)}`
-      : raw
-  if (normalized === '/') {
+  if (isDefaultCoachNodePath(raw)) {
     return `/?draft=${encodeURIComponent(trf('请带我学习「{0}」', [node.title]))}`
   }
-  return normalized
+  if (raw.startsWith('/coach?')) {
+    return `/?${raw.slice('/coach?'.length)}`
+  }
+  return raw
 }
 
 function NodeDetails({ node, onNavigate }: { node: RoadmapNode; onNavigate: (path: string) => void }) {

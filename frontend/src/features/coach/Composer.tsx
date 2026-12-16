@@ -59,9 +59,18 @@ const CHAT_SKILLS = [
   { id: 'quiz', command: '/quiz', name: '递进自测', description: '出 3 道递进检验题并独立作答纠错' },
 ] as const
 
-function composerDraftKey(userId: number | undefined, conversationId: number | null | undefined, compact?: boolean): string {
+export function composerDraftKey(
+  userId: number | undefined,
+  conversationId: number | null | undefined,
+  compact?: boolean,
+  projectId?: number | null,
+): string {
   const scope = userId != null ? `u${userId}` : 'anon'
-  const conv = conversationId != null ? `c${conversationId}` : 'new'
+  const conv = conversationId != null
+    ? `c${conversationId}`
+    : projectId != null
+      ? `new:p${projectId}`
+      : 'new'
   return `mx_composer_draft:${scope}:${compact ? 'quick' : 'main'}:${conv}`
 }
 
@@ -110,7 +119,7 @@ export interface ComposerReplyQuote {
 }
 
 export interface ComposerHandle {
-  fill: (text: string) => void
+  fill: (text: string, options?: { preserveDraft?: boolean }) => void
   attachImages?: (dataUrls: string[]) => void
   appendDraft: (fragment: string, sourceId: string) => boolean
   focus: () => void
@@ -141,6 +150,7 @@ export const Composer = forwardRef<
     placeholder?: string
     onImportRoadmap?: (text: string) => void
     conversationId?: number | null
+    projectId?: number | null
     userId?: number
     compact?: boolean
     showFooterHint?: boolean
@@ -173,6 +183,7 @@ export const Composer = forwardRef<
     placeholder,
     onImportRoadmap,
     conversationId,
+    projectId,
     userId,
     compact,
     showFooterHint = true,
@@ -183,14 +194,25 @@ export const Composer = forwardRef<
   },
   ref,
 ) {
-  const draftKey = composerDraftKey(userId, conversationId, compact)
+  const draftKey = composerDraftKey(userId, conversationId, compact, projectId)
   const [text, setText] = useState(() => readComposerDraft(draftKey))
+  const [prefillActive, setPrefillActive] = useState(false)
+  const [stashedDraft, setStashedDraft] = useState<string | null>(null)
+  const prefillActiveRef = useRef(false)
+  const skipNextDraftWriteRef = useRef(false)
   useEffect(() => {
     onDraftChange?.(text.trim().length > 0)
+    // Ephemeral handoff prefills (e.g. from Roadmap / Interview practice) must not
+    // overwrite the user's unsent persisted draft in localStorage.
+    if (prefillActive) return
+    if (skipNextDraftWriteRef.current) {
+      skipNextDraftWriteRef.current = false
+      return
+    }
     writeComposerDraft(draftKey, text)
-  }, [draftKey, text, onDraftChange])
+  }, [draftKey, text, onDraftChange, prefillActive])
   const [activeSkillId, setActiveSkillId] = useState<string | null>(null)
-  const lastConversationId = useRef(conversationId)
+  const lastScopeRef = useRef({ conversationId, draftKey })
   const requestEpoch = useRef(0)
   const pending = useRef(false)
   const appended = useRef(new Map<string, string>())
@@ -251,24 +273,34 @@ export const Composer = forwardRef<
   const providers = useQuery({ queryKey: qk.providers, queryFn: getAllProviders, staleTime: 60_000 })
 
   useLayoutEffect(() => {
-    const previous = lastConversationId.current
-    lastConversationId.current = conversationId
-    if (previous === conversationId) return
-    if (previous == null && (pending.current || busy) && conversationId != null) {
-      // New conversation just got its ID while sending: clear the temporary 'new' draft key.
-      writeComposerDraft(composerDraftKey(userId, null, compact), '')
+    const previous = lastScopeRef.current
+    lastScopeRef.current = { conversationId, draftKey }
+    if (previous.draftKey === draftKey && previous.conversationId === conversationId) return
+    if (previous.conversationId == null && (pending.current || busy) && conversationId != null) {
+      // New conversation just got its ID while sending: clear the temporary 'new' draft key
+      // only when the sent prompt was the user's persisted draft (not an ephemeral handoff prefill).
+      if (!prefillActiveRef.current) {
+        writeComposerDraft(previous.draftKey, '')
+      }
+      prefillActiveRef.current = false
+      setPrefillActive(false)
+      setStashedDraft(null)
       return
     }
     requestEpoch.current += 1
     pending.current = false
     appended.current.clear()
     lastAppend.current = null
-    setText(readComposerDraft(composerDraftKey(userId, conversationId, compact)))
+    skipNextDraftWriteRef.current = false
+    prefillActiveRef.current = false
+    setPrefillActive(false)
+    setStashedDraft(null)
+    setText(readComposerDraft(draftKey))
     setImages([])
     setActiveSkillId(null)
     setActiveIndex(0)
     setPickerClosed(false)
-  }, [busy, compact, conversationId, userId])
+  }, [busy, conversationId, draftKey])
 
   useEffect(() => {
     if (compact) areaRef.current?.focus()
@@ -287,9 +319,21 @@ export const Composer = forwardRef<
   }, [focusQuote])
 
   useImperativeHandle(ref, () => ({
-    fill: v => {
+    fill: (v, options) => {
       setPickerClosed(false)
       setActiveIndex(0)
+      if (options?.preserveDraft) {
+        const existing = readComposerDraft(draftKey)
+        skipNextDraftWriteRef.current = false
+        prefillActiveRef.current = true
+        setPrefillActive(true)
+        setStashedDraft(existing && existing !== v ? existing : null)
+      } else {
+        skipNextDraftWriteRef.current = false
+        prefillActiveRef.current = false
+        setPrefillActive(false)
+        setStashedDraft(null)
+      }
       setText(v)
       requestAnimationFrame(() => {
         areaRef.current?.focus()
@@ -405,9 +449,14 @@ export const Composer = forwardRef<
   const canQueueOrSteer = streaming && Boolean(onEnqueue || onSteer)
 
   const clearDraft = (sentText: string, sentImages: string[]) => {
+    const wasPrefill = prefillActiveRef.current
+    if (wasPrefill) skipNextDraftWriteRef.current = true
+    prefillActiveRef.current = false
+    setPrefillActive(false)
+    setStashedDraft(null)
     setText(current => {
       const next = current === sentText ? '' : current
-      writeComposerDraft(draftKey, next)
+      if (!wasPrefill) writeComposerDraft(draftKey, next)
       return next
     })
     setImages(current => (current === sentImages ? [] : current.filter(image => !sentImages.includes(image))))
@@ -612,6 +661,27 @@ export const Composer = forwardRef<
         )}
         <button type="button" onClick={() => openSettings('skills')} className={s.skillManage}>管理 / 创建我的 Skill</button>
       </div>}
+      {prefillActive && stashedDraft && (
+        <div className={s.skillActive} role="status">
+          <span>{tr('已临时预填练习内容，原未发送草稿已保留')}</span>
+          <button
+            type="button"
+            onClick={() => {
+              const original = stashedDraft
+              prefillActiveRef.current = false
+              setPrefillActive(false)
+              setStashedDraft(null)
+              setText(original)
+              requestAnimationFrame(() => {
+                areaRef.current?.focus()
+                areaRef.current?.setSelectionRange(original.length, original.length)
+              })
+            }}
+          >
+            {tr('取消预填并恢复原草稿')}
+          </button>
+        </div>
+      )}
       {activeSkillId && <div className={s.skillActive}>
         <span>已启用 {availableSkills.find(skill => skill.id === activeSkillId)?.command ?? ('/' + activeSkillId)} · 多轮对话保持此模式</span>
         {activeSkillId === 'roadmap' && text.trim() && onImportRoadmap &&

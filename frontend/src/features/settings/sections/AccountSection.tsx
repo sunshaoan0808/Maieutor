@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge, Button, Confirm, Dialog, Field, Input, Notice, toast } from '../../../ui'
@@ -47,6 +47,28 @@ export function AccountSection() {
     ) ? 5000 : false,
   })
   const latestExport = exports.data?.[0]
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const expiresAtMs = latestExport?.expires_at ? Date.parse(latestExport.expires_at) : Number.NaN
+  const isExportDownloadable = Boolean(
+    latestExport?.status === 'ready'
+    && Number.isFinite(expiresAtMs)
+    && expiresAtMs > nowMs,
+  )
+  const isExportExpired = Boolean(
+    latestExport?.status === 'expired'
+    || (latestExport?.status === 'ready' && (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs)),
+  )
+
+  useEffect(() => {
+    if (latestExport?.status !== 'ready' || !Number.isFinite(expiresAtMs)) return
+    const remaining = expiresAtMs - Date.now()
+    if (remaining <= 0) {
+      setNowMs(Date.now())
+      return
+    }
+    const timer = window.setTimeout(() => setNowMs(Date.now()), Math.min(remaining + 50, 2_147_483_647))
+    return () => window.clearTimeout(timer)
+  }, [latestExport?.id, latestExport?.status, expiresAtMs])
 
   const closeDelete = () => {
     setDeleteOpen(false)
@@ -92,7 +114,10 @@ export function AccountSection() {
 
   const downloadExport = async (id: number) => {
     try { await accountApi.downloadExport(id) }
-    catch (error) { toast.error(getApiErrorMessage(error, '下载失败')) }
+    catch (error) {
+      toast.error(getApiErrorMessage(error, '下载失败'))
+      void queryClient.invalidateQueries({ queryKey: ['account', 'exports', user?.id] })
+    }
   }
 
 
@@ -207,7 +232,7 @@ export function AccountSection() {
         <Rows>
           <Row label={tr('导出全部数据')}
             hint={tr('打包你的学习记录、对话、笔记、资料文件等，生成后 24 小时内可以下载。不包含密码和 API Key。')}>
-            {latestExport?.status === 'ready' && latestExport.expires_at ? (
+            {isExportDownloadable && latestExport ? (
               <Button size="sm" variant="primary" onClick={() => void downloadExport(latestExport.id)}>
                 {trf('下载（{0}）', [latestExport.size_bytes
                   ? (latestExport.size_bytes / 1024 / 1024).toFixed(1) + ' MB' : 'ZIP'])}
@@ -222,9 +247,14 @@ export function AccountSection() {
               </Button>
             )}
           </Row>
-          {latestExport?.status === 'ready' && latestExport.expires_at && (
+          {isExportDownloadable && latestExport?.expires_at && (
             <Row label={tr('有效期')}>
               <span>{trf('{0} 前有效', [formatStamp(latestExport.expires_at)])}</span>
+            </Row>
+          )}
+          {isExportExpired && (
+            <Row label={tr('导出状态')}>
+              <span>{tr('上次导出文件已过期，请重新导出')}</span>
             </Row>
           )}
           {latestExport?.status === 'failed' && (

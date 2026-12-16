@@ -90,7 +90,10 @@ export function CoachPage() {
   const streamRef = useRef<HTMLDivElement | null>(null)
   const pinnedToBottom = useRef(true)
   const [projectId, setProjectId] = useState<number | null>(() => {
-    if ((searchParams.get('probe') || searchParams.get('ask')) && !searchParams.get('project_id')) {
+    if (
+      (searchParams.get('probe') || searchParams.get('ask') || searchParams.get('draft'))
+      && !searchParams.get('project_id')
+    ) {
       return null
     }
     const raw = localStorage.getItem('chat_activeProjectId')
@@ -453,17 +456,21 @@ export function CoachPage() {
     }, { replace: true })
   }, [routeId, searchParams, setSearchParams])
 
-  // Onboarding can prefill the first question without sending it.
+  // Onboarding / roadmap / interview practice can prefill the first question without sending it.
   useEffect(() => {
     const draft = searchParams.get('draft')
     if (!draft) return
-    composerRef.current?.fill(draft)
+    if (projectId !== null && !searchParams.get('project_id')) {
+      setProjectId(null)
+      return
+    }
+    composerRef.current?.fill(draft, { preserveDraft: true })
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('draft')
       return next
     }, { replace: true })
-  }, [searchParams, setSearchParams])
+  }, [projectId, searchParams, setSearchParams])
 
   // Open right-side source reader directly via /?material_id=123&reader=1
   useEffect(() => {
@@ -584,7 +591,7 @@ export function CoachPage() {
     if (handoffImages.length) {
       composerRef.current?.attachImages?.(handoffImages)
     }
-    composerRef.current?.fill(ask)
+    composerRef.current?.fill(ask, { preserveDraft: true })
     composerRef.current?.focus()
   }, [projectId, searchParams, setSearchParams])
 
@@ -842,6 +849,7 @@ export function CoachPage() {
   const sharedComposerProps = {
     userId: user?.id,
     conversationId: routeId,
+    projectId: effectiveProjectId,
     busy: chat.busy || chat.writeBusy,
     streaming: chat.busy,
     onStop: chat.stop,

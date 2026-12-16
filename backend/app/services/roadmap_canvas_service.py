@@ -5,7 +5,6 @@ import json
 import re
 from uuid import uuid4
 from typing import Any
-from urllib.parse import quote
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -33,8 +32,13 @@ def key(kind: str) -> str:
     return f"custom_{kind}_{uuid4().hex[:16]}"
 
 
-def _custom_node_coach_path(title: str) -> str:
-    return f"/?draft={quote(f'请带我学习「{title}」', safe='')}"
+def _normalize_coach_action(action: Any) -> None:
+    """Keep coach node actions locale-neutral ('/') so renames and locale switches stay fresh."""
+    if not isinstance(action, dict):
+        return
+    path = str(action.get("path") or "").strip()
+    if path in ("", "/", "/coach") or path.startswith(("/coach?", "/?draft=")):
+        action["path"] = "/"
 
 
 def new_node(title: str, original: dict | None = None,
@@ -44,11 +48,7 @@ def new_node(title: str, original: dict | None = None,
         node["title"], node["required"] = title, required
         if why: node["why"] = why
         if criteria: node["assessment_criteria"] = criteria
-        action = node.get("action")
-        if isinstance(action, dict):
-            path = str(action.get("path") or "").strip()
-            if path in ("", "/", "/coach") or path.startswith(("/coach?", "/?draft=")):
-                action["path"] = _custom_node_coach_path(title)
+        _normalize_coach_action(node.get("action"))
         return node
     return {
         "key": key("node"), "title": title, "required": required,
@@ -56,7 +56,7 @@ def new_node(title: str, original: dict | None = None,
         "why": why or "用户新增的学习节点，尚无相关学习证据。",
         "assessment_criteria": criteria or "独立解释原理并通过实践验证。",
         "status_reason": "无独立验收证据",
-        "action": {"label": "进入教练学习", "path": _custom_node_coach_path(title)},
+        "action": {"label": "进入教练学习", "path": "/"},
         "suggested_prerequisites": [], "confirmed_prerequisites": [],
         "blocked": False, "dependency_warning": False, "review_due": False,
         "concept_ids": [], "dimensions": {}, "evidence": [], "task_count": 0,
@@ -199,6 +199,8 @@ def edit_route(route: dict, op: dict) -> None:
                 if name == "title" and value != node["title"] and (node.get("evidence_counts") or {}).get("direct", 0):
                     raise RoadmapVersionConflict("EVIDENCED_NODE_RENAME", "该节点已有独立学习证据，不能直接改名成另一项技能。请新增节点保留历史证据。")
                 node[name] = value
+                if name == "title":
+                    _normalize_coach_action(node.get("action"))
         if "required" in op:
             node["required"] = bool(op["required"])
     elif action == "node_remove":

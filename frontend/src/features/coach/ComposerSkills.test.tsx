@@ -427,3 +427,81 @@ it('overwrites an existing QuestionSetCard draft in-place when answers change wi
   expect(input.value).toBe('附注：请重点看第 2 题\n\n1. A. 特征值')
   localStorage.removeItem('mx_composer_draft:anon:main:c1')
 })
+
+it('isolates unsent drafts per project and preserves original drafts across ephemeral handoff prefills', async () => {
+  const renderWithScope = async (projectId: number | null) => {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <Composer
+              ref={composer}
+              busy={false}
+              streaming={false}
+              onSubmit={onSubmit}
+              onStop={vi.fn()}
+              userId={7}
+              conversationId={null}
+              projectId={projectId}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      )
+    })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  }
+
+  // 1. User types an unsent draft inside project 123 ("法语发音").
+  await renderWithScope(123)
+  await type('我的法语笔记还没写完')
+  expect(localStorage.getItem('mx_composer_draft:u7:main:new:p123')).toBe('我的法语笔记还没写完')
+
+  // 2. Navigating from roadmap opens unscoped new chat (projectId=null) with ephemeral prefill.
+  await renderWithScope(null)
+  await act(async () => {
+    composer.current?.fill('请带我学习「闭包里的变量」', { preserveDraft: true })
+  })
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('请带我学习「闭包里的变量」')
+  expect(localStorage.getItem('mx_composer_draft:u7:main:new:p123')).toBe('我的法语笔记还没写完')
+
+  // 3. Returning to project 123 immediately restores the unsent French draft.
+  await renderWithScope(123)
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('我的法语笔记还没写完')
+
+  // 4. Same-scope (projectId=null) unsent draft is also preserved and never concatenated on prefill or send.
+  await renderWithScope(null)
+  await type('我的主聊天未发草稿')
+  expect(localStorage.getItem('mx_composer_draft:u7:main:new')).toBe('我的主聊天未发草稿')
+
+  await act(async () => {
+    composer.current?.fill('面试题 A01-01', { preserveDraft: true })
+  })
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('面试题 A01-01')
+  expect(localStorage.getItem('mx_composer_draft:u7:main:new')).toBe('我的主聊天未发草稿')
+
+  // Switching to another prefill replaces cleanly without concatenating old or stashed drafts.
+  await act(async () => {
+    composer.current?.fill('面试题 R04-01', { preserveDraft: true })
+  })
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('面试题 R04-01')
+
+  // Clicking cancel prefill restores the original unsent draft verbatim.
+  const restoreBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('取消预填并恢复原草稿'),
+  )
+  expect(restoreBtn).toBeTruthy()
+  await act(async () => { restoreBtn!.click() })
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('我的主聊天未发草稿')
+
+  // Manually sending a prefilled prompt sends ONLY the prefilled prompt (never concatenated).
+  await act(async () => {
+    composer.current?.fill('面试题 R04-01', { preserveDraft: true })
+  })
+  const sendBtn = host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!
+  await act(async () => {
+    sendBtn.click()
+    await new Promise(resolve => setTimeout(resolve, 25))
+  })
+  expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ text: '面试题 R04-01' }))
+  expect(localStorage.getItem('mx_composer_draft:u7:main:new')).toBe('我的主聊天未发草稿')
+})

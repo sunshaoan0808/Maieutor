@@ -7254,5 +7254,11 @@
   "模型 ID": "Model ID",
   "模型 ID（可选，列表为空或无 /models 接口时填写，如 gpt-4o-mini）": "Model ID (optional, fill in if the model list is empty or /models is unavailable, e.g. gpt-4o-mini)",
   "继续学习任务「{0}」": "Continue studying task “{0}”",
-  "请带我学习「{0}」": "Help me study “{0}”"
+  "请带我学习「{0}」": "Help me study “{0}”",
+  "进入教练学习": "Study with Coach",
+  "去做诊断": "Run diagnosis",
+  "去做练习": "Start practice",
+  "已临时预填练习内容，原未发送草稿已保留": "Prefilled practice prompt temporarily; your unsent draft is preserved",
+  "取消预填并恢复原草稿": "Cancel prefill & restore draft",
+  "上次导出文件已过期，请重新导出": "The previous export has expired. Start a new export."
 }
