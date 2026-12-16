@@ -273,6 +273,11 @@ class DiscoveryTests(OAuthCase):
             "create_anki_cards": [{"type": "oauth2", "scopes": ["mnemox.write"]}],
             "create_wrong_questions": [{"type": "oauth2", "scopes": ["mnemox.write"]}],
             "import_learning_roadmap": [{"type": "oauth2", "scopes": ["mnemox.write"]}],
+            "list_materials": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
+            "search_materials": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
+            "get_material_excerpts": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
+            "create_excerpt": [{"type": "oauth2", "scopes": ["mnemox.write"]}],
+            "get_reading_state": [{"type": "oauth2", "scopes": ["mnemox.read"]}],
         })
 
     async def test_without_a_public_base_url_oauth_is_simply_absent(self):
@@ -342,7 +347,7 @@ class SdkClientTests(OAuthCase):
                         provider.context.token_expiry_time = 1  # long past (0 means "no expiry"): refresh first
                         state = await session.call_tool("get_learning_state", {}, meta={"openai/session": "sdk-chat"})
 
-        self.assertEqual({tool.name for tool in listed.tools}, {"search_context", "get_learning_state", "get_learning_session_context", "get_today_brief", "get_due_reviews", "sync_conversation", "get_anki_cards", "create_anki_cards", "create_wrong_questions", "get_learning_roadmaps", "import_learning_roadmap", "get_learning_handoff", "save_learning_handoff"})
+        self.assertEqual({tool.name for tool in listed.tools}, {"search_context", "get_learning_state", "get_learning_session_context", "get_today_brief", "get_due_reviews", "sync_conversation", "get_anki_cards", "create_anki_cards", "create_wrong_questions", "get_learning_roadmaps", "import_learning_roadmap", "get_learning_handoff", "save_learning_handoff", "list_materials", "search_materials", "get_material_excerpts", "create_excerpt", "get_reading_state"})
         self.assertFalse(synced.is_error, synced)
         self.assertFalse(state.is_error, state)
         self.assertEqual(json.loads(state.content[0].text)["conversation_sync"]["stored_turns"], 1)
