@@ -144,7 +144,7 @@ class ChatAgent(BaseAgent):
 
     async def _search_concepts(self, ctx: AgentRunContext, query: str, limit: int) -> dict:
         return await self._router_search(
-            ctx, query, limit, tool="search_concepts", source_type="concept", route="/knowledge-graph"
+            ctx, query, limit, tool="search_concepts", source_type="concept", route="/graph"
         )
 
     async def _search_learner_state(self, ctx: AgentRunContext, query: str, limit: int) -> dict:

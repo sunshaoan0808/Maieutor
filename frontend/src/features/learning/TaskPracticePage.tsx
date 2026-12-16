@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { usePageChrome } from '../../app/shell/shellStore'
-import { getLocale, tr } from '../../i18n'
+import { getLocale, tr, trf } from '../../i18n'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { createBoundedRemediation, getTaskPractice, submitPractice, type TaskPractice } from '../../services/outcomeApi'
 import { useAuthStore } from '../../stores/authStore'
@@ -169,7 +169,7 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
       another(firstId)
     }} />
     <nav aria-label={tr('练习相关入口')} className={s.actions}>
-      <Link to={`/?${new URLSearchParams({ ask: `继续学习任务「${data.task_title}」` }).toString()}`}>
+      <Link to={`/?${new URLSearchParams({ ask: trf('继续学习任务「{0}」', [data.task_title]) }).toString()}`}>
         {tr('回到主教练对话')}
       </Link>
       <Link to={material}>{tr('查看题源资料')}</Link><Link to={settings}>{tr('目标验收设置')}</Link>

@@ -207,7 +207,7 @@ async def test_c12_micro_start_offers_real_content_first_and_timer_optional():
     assert empty_choice is not None
     assert empty_choice["source"] == "direct_question"
     assert empty_choice["timer_optional"] is True
-    assert empty_choice["route"] == "/coach"
+    assert empty_choice["route"] == "/"
     assert empty_choice["counts_as_verified_progress"] is False
 
     # Priority: valid checkpoint > learned_case > due_short_card > prepared_check

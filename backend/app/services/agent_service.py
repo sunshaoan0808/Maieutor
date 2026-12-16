@@ -2069,7 +2069,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
                 current_user=SimpleNamespace(id=user_id)))
         return {'status': 'created', 'intent': intent,
                 'created': {'cards': [{'id': c['id'], 'front': c['front']} for c in cards]},
-                'route': '/cards', 'message': f'已新增 {len(cards)} 张复习卡'}
+                'route': '/anki', 'message': f'已新增 {len(cards)} 张复习卡'}
 
     if intent == 'add_wrong_question':
         from app.routers.wrong_questions import WrongQuestionCreate, create_wrong_question

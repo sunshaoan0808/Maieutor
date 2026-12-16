@@ -147,8 +147,6 @@ export function ScannedPdfOcrBar({
     return selectableChapters[0]
   }, [selectableChapters, manualChapterId, currentPage])
 
-  if (!isPdf) return null
-
   const hasPlaceholderOnly = useMemo(
     () => selectableChapters.length > 0 && selectableChapters.every(c => isPlaceholderChunkTitle(c.title)),
     [selectableChapters],
@@ -173,17 +171,19 @@ export function ScannedPdfOcrBar({
   const selectedChapterNeedsRange = !hasPlaceholderOnly && selectedChapterSpan > MAX_CHAPTER_OCR_PAGES
 
   useEffect(() => {
-    if (!selectedChapterNeedsRange || !selectedChapter?.page_start || !selectedChapter.page_end) return
+    if (!isPdf || !selectedChapterNeedsRange || !selectedChapter?.page_start || !selectedChapter.page_end) return
     const sPage = selectedChapter.page_start
     const ePage = Math.min(selectedChapter.page_end, sPage + MAX_CHAPTER_OCR_PAGES - 1)
     setRangeStart(sPage)
     setRangeEnd(ePage)
-  }, [selectedChapter?.id, selectedChapter?.page_start, selectedChapter?.page_end, selectedChapterNeedsRange])
+  }, [isPdf, selectedChapter?.id, selectedChapter?.page_start, selectedChapter?.page_end, selectedChapterNeedsRange])
 
   const isVisible =
-    material.outline_status === 'scanned' ||
-    Boolean(ocrStatus?.is_scanned) ||
-    isRunning
+    isPdf && (
+      material.outline_status === 'scanned' ||
+      Boolean(ocrStatus?.is_scanned) ||
+      isRunning
+    )
 
   if (!isVisible) return null
 

@@ -15,7 +15,7 @@ import {
   getLearningRoadmap, type LearningRoadmap, type RoadmapChoice,
   type RoadmapNode, type RoadmapStatus,
 } from '../../services/learningRoadmapApi'
-import { tr } from '../../i18n'
+import { tr, trf } from '../../i18n'
 import s from './roadmap.module.css'
 import { RoadmapSetupPanel } from './RoadmapSetupPanel'
 import { RoadmapCanvas } from './RoadmapCanvas'
@@ -60,11 +60,25 @@ function StateTag({ node }: { node: RoadmapNode }) {
   )
 }
 
+export function resolveRoadmapNodeActionPath(node: RoadmapNode): string {
+  if (node.review_due) return '/review'
+  const raw = (node.action?.path || '/').trim()
+  const normalized = raw === '/coach'
+    ? '/'
+    : raw.startsWith('/coach?')
+      ? `/?${raw.slice('/coach?'.length)}`
+      : raw
+  if (normalized === '/') {
+    return `/?draft=${encodeURIComponent(trf('请带我学习「{0}」', [node.title]))}`
+  }
+  return normalized
+}
+
 function NodeDetails({ node, onNavigate }: { node: RoadmapNode; onNavigate: (path: string) => void }) {
   const dimEntries = Object.entries(node.dimensions ?? {})
   const provenDims = dimEntries.filter(([, d]) => d.direct_count > 0).length
   const primaryLabel = node.review_due ? tr('去复习') : tr(node.action.label)
-  const primaryPath = node.review_due ? '/review' : node.action.path
+  const primaryPath = resolveRoadmapNodeActionPath(node)
 
   return (
     <section className={s.details} aria-label={tr('节点详情')} key={node.key}>

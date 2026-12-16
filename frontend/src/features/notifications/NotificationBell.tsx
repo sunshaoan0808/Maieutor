@@ -51,7 +51,10 @@ function destination(item: UserNotification): string | null {
 
 const isCoachNudge = (item: UserNotification) => item.kind === 'coach' && item.source_type === 'coach_nudge' && !!item.source_id
 const isAIIssue = (item: UserNotification) => item.source_type === 'ai_issue'
-const canOpen = (item: UserNotification) => isAIIssue(item) || item.kind === 'app_update' || isCoachNudge(item) || destination(item) !== null
+const isAccountExport = (item: UserNotification) =>
+  item.source_type === 'account_export' || destination(item) === '/settings?section=account'
+const canOpen = (item: UserNotification) =>
+  isAIIssue(item) || isAccountExport(item) || item.kind === 'app_update' || isCoachNudge(item) || destination(item) !== null
 
 /**
  * The bell keeps every notification Mnemox sent on its own for 30 days. It never pops anything up:
@@ -120,6 +123,7 @@ function AccountNotificationBell({ userId, ready }: { userId: number; ready: boo
     if (item.kind === 'app_update') { useShell.getState().openSettings('system'); return }
     const route = destination(item)
     if (isAIIssue(item)) { useShell.getState().openSettings('ai', 'issues'); return }
+    if (isAccountExport(item)) { useShell.getState().openSettings('account'); return }
     if (isCoachNudge(item)) {
       // The same action the coach popup offers; an expired suggestion falls back to its page or the workbench.
       const started = await startCoachNudgeAction(item.source_id!)

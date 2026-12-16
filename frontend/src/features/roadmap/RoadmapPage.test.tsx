@@ -2,7 +2,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { RoadmapPage, findRoadmapNode } from './RoadmapPage'
+import { RoadmapPage, findRoadmapNode, resolveRoadmapNodeActionPath } from './RoadmapPage'
 import type { LearningRoadmap, RoadmapNode } from '../../services/learningRoadmapApi'
 
 vi.mock('../../app/shell/shellStore', () => ({ usePageChrome: () => undefined }))
@@ -267,4 +267,51 @@ it('shows clear guidance in the 验收方式 tab when no goal is bound instead o
   expect(dialog.textContent).toContain('请先选择或创建学习目标')
   expect(dialog.textContent).toContain('前往学习目标')
   document.querySelectorAll('[data-radix-portal]').forEach(node => node.remove())
+})
+
+it('normalizes new and legacy custom roadmap node routes to coach draft while preserving due review', () => {
+  const baseNode = {
+    key: 'custom_node_1',
+    title: '闭包里的变量',
+    required: true,
+    status: 'needs_diagnosis',
+    status_label: '待诊断',
+    why: '',
+    assessment_criteria: '',
+    status_reason: '',
+    action: { label: '进入教练学习', path: '/coach' },
+    suggested_prerequisites: [],
+    confirmed_prerequisites: [],
+    blocked: false,
+    dependency_warning: false,
+    review_due: false,
+    concept_ids: [],
+    dimensions: {},
+    evidence: [],
+    task_count: 0,
+    evidence_counts: { direct: 0, indirect_or_manual: 0, independent_high_confidence: 0 },
+  } as unknown as RoadmapNode
+
+  const legacyPath = resolveRoadmapNodeActionPath(baseNode)
+  expect(legacyPath.startsWith('/?draft=')).toBe(true)
+  expect(decodeURIComponent(legacyPath)).toContain('闭包里的变量')
+
+  const templatePath = resolveRoadmapNodeActionPath({
+    ...baseNode,
+    action: { label: '开始学习', path: '/' },
+  })
+  expect(templatePath.startsWith('/?draft=')).toBe(true)
+  expect(decodeURIComponent(templatePath)).toContain('闭包里的变量')
+
+  const legacyQueryPath = resolveRoadmapNodeActionPath({
+    ...baseNode,
+    action: { label: '进入教练学习', path: '/coach?draft=%E9%97%AD%E5%8C%85' },
+  })
+  expect(legacyQueryPath).toBe('/?draft=%E9%97%AD%E5%8C%85')
+
+  const duePath = resolveRoadmapNodeActionPath({
+    ...baseNode,
+    review_due: true,
+  })
+  expect(duePath).toBe('/review')
 })

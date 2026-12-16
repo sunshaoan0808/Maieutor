@@ -174,7 +174,7 @@ def _direct_question_candidate(*, topic_hint: str | None = None, read_only: bool
         "expected_output": "仅看一个最小例子，不强迫作答" if read_only else "一句你想弄清的问题或一小段材料",
         "feedback_mode": "none" if read_only else "direct_response",
         "stop_point": "看完这个最小例子就可以停" if read_only else "弄清这一个小问题后就可以直接停",
-        "route": "/coach",
+        "route": "/",
         "timer_optional": True,
         "chain_next_question": False,
         "read_only": bool(read_only),
@@ -264,7 +264,7 @@ def select_micro_start_candidate(
         elif chosen.get("task_id"):
             route = f"/practice/{chosen['task_id']}"
         else:
-            route = "/coach"
+            route = "/"
 
     return {
         "source": source,
@@ -352,7 +352,7 @@ def build_micro_start_from_snapshot(
                 "topic": next_lesson or None,
                 "prompt": next_step or _default_micro_prompt("checkpoint", next_lesson, read_only=read_only),
                 "min_minutes": 1,
-                "route": handoff.get("continue_route") or card.get("route") or "/coach",
+                "route": handoff.get("continue_route") or card.get("route") or "/",
                 "conversation_id": handoff.get("conversation_id"),
                 "retest_id": handoff.get("retest_id"),
                 "is_reserved_retest": bool(handoff.get("is_reserved_retest")),
@@ -368,7 +368,7 @@ def build_micro_start_from_snapshot(
                 "prompt": item.get("prompt"),
                 "read_only_prompt": item.get("read_only_prompt") or item.get("example"),
                 "min_minutes": int(item.get("min_minutes") or 1),
-                "route": item.get("route") or "/coach",
+                "route": item.get("route") or "/",
                 "retest_id": item.get("retest_id"),
                 "question_id": item.get("question_id"),
                 "is_reserved_retest": bool(item.get("is_reserved_retest")),
@@ -412,7 +412,7 @@ def build_micro_start_from_snapshot(
                 "topic": item.get("topic") or item.get("title"),
                 "prompt": item.get("prompt") or item.get("question"),
                 "min_minutes": int(item.get("min_minutes") or 1),
-                "route": item.get("route") or "/coach",
+                "route": item.get("route") or "/",
                 "question_id": item.get("question_id"),
                 "retest_id": item.get("retest_id"),
                 "is_reserved_retest": bool(item.get("is_reserved_retest")),
@@ -434,7 +434,7 @@ def build_micro_start_from_snapshot(
                 "topic": title,
                 "prompt": f"先用 1 分钟围绕「{title}」做一次简短回忆或补出关键一步（不要求开计时器，做完可停）。",
                 "min_minutes": 1,
-                "route": task.get("route") or (f"/practice/{tid}" if tid else "/coach"),
+                "route": task.get("route") or (f"/practice/{tid}" if tid else "/"),
                 "task_id": tid,
                 "retest_id": task.get("retest_id"),
                 "is_reserved_retest": bool(task.get("is_reserved_retest")),
@@ -665,7 +665,7 @@ async def evaluate_commitment_friction(db: AsyncSession, user_id: int, *,
             "title": title,
             "prompt": f"把「{title}」缩到 1 分钟：先不看资料，用一句话说说你现在卡在哪里或还记得什么？",
             "min_minutes": 1,
-            "route": primary.get("route") or "/coach",
+            "route": primary.get("route") or "/",
             "task_id": primary.get("task_id"),
         })
     micro_start = select_micro_start_candidate(

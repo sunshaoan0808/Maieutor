@@ -352,3 +352,41 @@ it('shows active model alerts on the notification bell badge and opens AI issue 
   expect(useShell.getState().settingsSection).toBe('ai')
   expect(useShell.getState().settingsArg).toBe('issues')
 })
+
+it('opens account settings modal for both ready and failed account export notifications without navigating to /settings', async () => {
+  auth.isAuthenticated = true
+  rows = [
+    {
+      ...makeItem(21),
+      kind: 'account',
+      title: '数据导出已完成',
+      body: '24 小时内可以在 设置 → 账号 里下载。',
+      route: '/settings?section=account',
+      action_label: '去下载',
+      source_type: 'account_export',
+      source_id: '21',
+    },
+    {
+      ...makeItem(22),
+      kind: 'account',
+      title: '数据导出失败，请稍后重试。',
+      body: '',
+      route: '/settings?section=account',
+      action_label: '',
+      source_type: 'account_export',
+      source_id: '22',
+    },
+  ]
+  await render()
+  await openBell()
+  await click('去下载')
+  expect(useShell.getState().settingsOpen).toBe(true)
+  expect(useShell.getState().settingsSection).toBe('account')
+  expect(host.querySelector('[data-testid="route"]')?.textContent ?? '/').not.toContain('/settings')
+
+  useShell.setState({ settingsOpen: false, settingsSection: 'ai', settingsArg: undefined })
+  await openBell()
+  await click('查看')
+  expect(useShell.getState().settingsOpen).toBe(true)
+  expect(useShell.getState().settingsSection).toBe('account')
+})

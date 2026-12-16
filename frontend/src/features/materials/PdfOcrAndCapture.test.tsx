@@ -331,6 +331,48 @@ describe('ScannedPdfOcrBar', () => {
     })
     expect(host.innerHTML).toBe('')
   })
+
+  it('keeps hook order stable when switching between non-PDF, scanned PDF, and normal PDF on the same instance', async () => {
+    const scannedStatus = makeStatus({ material_id: 61, page_count: 8, recognized_pages: 1 })
+    ocrMocks.getMaterialOcrStatus.mockImplementation(async (id: number) =>
+      id === 61 ? scannedStatus : makeStatus({ material_id: id, is_scanned: false, page_count: 8, recognized_pages: 0 }),
+    )
+    const mdMaterial: MaterialItem = {
+      ...makePdf(60, { title: '普通笔记.md', file_type: 'md', outline_status: 'ready', content: '# 标题' }),
+    }
+    const scannedPdf = makePdf(61, { outline_status: 'scanned', page_count: 8 })
+    const normalPdf = makePdf(62, { outline_status: 'ready', content: '已有正文', page_count: 8 })
+
+    // 1. Start on non-PDF (previously returned before hooks)
+    await act(async () => {
+      root.render(<ScannedPdfOcrBar material={mdMaterial} />)
+    })
+    expect(host.innerHTML).toBe('')
+
+    // 2. Switch in-place to scanned PDF -> bar appears with controls, no hook-order crash
+    await act(async () => {
+      root.render(<ScannedPdfOcrBar material={scannedPdf} currentPage={1} />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(host.textContent).toContain('扫描版 PDF')
+
+    // 3. Switch in-place to normal PDF -> bar hides cleanly
+    await act(async () => {
+      root.render(<ScannedPdfOcrBar material={normalPdf} currentPage={1} />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(host.innerHTML).toBe('')
+
+    // 4. Switch back to non-PDF -> stays hidden cleanly
+    await act(async () => {
+      root.render(<ScannedPdfOcrBar material={mdMaterial} />)
+    })
+    expect(host.innerHTML).toBe('')
+  })
 })
 
 describe('PdfCanvasViewer current-page capture', () => {

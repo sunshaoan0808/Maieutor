@@ -82,6 +82,12 @@ function ScrollReset() {
   return null
 }
 
+/** Legacy /coach deep links route cleanly to Coach home (/), preserving query params such as ?draft=... */
+export function CoachRedirect() {
+  const { search, hash } = useLocation()
+  return <Navigate to={`/${search}${hash}`} replace />
+}
+
 /** Legacy /mastery deep links route cleanly into Learning Map or Knowledge Nebula, while preserving guided practice flows. */
 export function MasteryRedirect() {
   const { search } = useLocation()
@@ -187,6 +193,7 @@ function App() {
                 <Route path="/today" element={<TodayPage />} />
                 <Route path="/dashboard" element={<Navigate to="/today" replace />} />
                 <Route path="/" element={<CoachPage />} />
+                <Route path="/coach" element={<CoachRedirect />} />
                 <Route path="/conversations/:conversationId" element={<CoachPage />} />
                 <Route path="/pomodoro" element={<FocusPage />} />
                 <Route path="/wrong-questions" element={<WrongQuestionsPage />} />

@@ -7249,5 +7249,10 @@
   "已定位到「{0}」": "Jumped to “{0}”",
   "从「{0}」讲": "Teach from “{0}”",
   "测这一章": "Quiz this chapter",
-  "收起章节快捷条": "Dismiss section bar"
+  "收起章节快捷条": "Dismiss section bar",
+  "高级：中转 Base URL / 供应商 / 手填模型 ID": "Advanced: custom Base URL / provider / manual model ID",
+  "模型 ID": "Model ID",
+  "模型 ID（可选，列表为空或无 /models 接口时填写，如 gpt-4o-mini）": "Model ID (optional, fill in if the model list is empty or /models is unavailable, e.g. gpt-4o-mini)",
+  "继续学习任务「{0}」": "Continue studying task “{0}”",
+  "请带我学习「{0}」": "Help me study “{0}”"
 }

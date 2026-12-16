@@ -461,4 +461,58 @@ describe('TodayPage redesigned cockpit', () => {
     expect(hero.textContent).toContain('继续学习')
     expect(hero.textContent).toContain('任务短练')
   })
+
+  it('navigates Continue Studying to task draft route without cross-course conversation while keeping quick-practice on /practice/:taskId', async () => {
+    const draftRoute = '/?ask=' + encodeURIComponent('继续学习任务「复习高数导数」')
+    mocks.getTodayPrimaryAction.mockResolvedValue({
+      primary_action: {
+        kind: 'next_roadmap_step',
+        badge: '学习任务',
+        title: '复习高数导数',
+        handoff: '继续当前任务「复习高数导数」。',
+        cta: '继续学习',
+        route: draftRoute,
+        estimated_minutes: 25,
+        meta: {
+          action_kind: 'continue_task',
+          practice_route: '/practice/17',
+        },
+      },
+      counts: { due_retests: 0, due_reviews: 0, due_anki: 0, total_due: 0 },
+    })
+
+    function LocationProbe() {
+      const location = useLocation()
+      return <div data-testid="today-route">{location.pathname + location.search}</div>
+    }
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/today']}>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+              <LocationProbe />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    const hero = host.querySelector('section[aria-label="今日唯一主行动"]')!
+    const quickPracticeBtn = [...hero.querySelectorAll('button')].find(b => b.textContent?.includes('任务短练'))
+    expect(quickPracticeBtn).toBeTruthy()
+    await act(async () => {
+      quickPracticeBtn!.click()
+    })
+    expect(host.querySelector('[data-testid="today-route"]')?.textContent).toBe('/practice/17')
+
+    const continueBtn = [...hero.querySelectorAll('button')].find(b => b.textContent?.includes('继续学习'))
+    expect(continueBtn).toBeTruthy()
+    await act(async () => {
+      continueBtn!.click()
+    })
+    expect(host.querySelector('[data-testid="today-route"]')?.textContent).toBe(draftRoute)
+  })
 })

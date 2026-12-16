@@ -153,3 +153,21 @@ async def test_pending_canvas_is_owner_scoped_and_reuses_existing_draft(tmp_path
             assert exc.value.status_code == 404
     finally:
         await engine.dispose()
+
+
+def test_custom_roadmap_node_action_routes_to_coach_draft():
+    from urllib.parse import unquote
+    from app.services.roadmap_canvas_service import new_node
+
+    created = new_node("闭包里的变量")
+    assert created["action"]["label"] == "进入教练学习"
+    assert created["action"]["path"].startswith("/?draft=")
+    assert "闭包里的变量" in unquote(created["action"]["path"])
+
+    legacy = {
+        **created,
+        "action": {"label": "进入教练学习", "path": "/coach"},
+    }
+    edited = new_node("闭包与作用域", original=legacy)
+    assert edited["action"]["path"].startswith("/?draft=")
+    assert "闭包与作用域" in unquote(edited["action"]["path"])

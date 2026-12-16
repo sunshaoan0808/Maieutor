@@ -6,11 +6,76 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.learning_decision_kernel import project_today_primary_action
 from app.services.learning_focus_service import resolve_learning_focus
+
+
+_TASK_BOILERPLATE_PREFIX_RE = re.compile(
+    r"^(?:继续学习任务|继续学习|继续|完成|复习|学习|准备|巩固|练习|预习|回顾|开始)+"
+)
+_TASK_BOILERPLATE_SUFFIX_RE = re.compile(
+    r"(?:学习任务|的任务|任务|学习|练习|复习|准备|巩固|主教练课堂|课堂|对话)+$"
+)
+_GENERIC_TASK_TOKENS = frozenset(
+    {
+        "完成", "学习", "任务", "继续", "章节", "复习", "准备", "练习",
+        "巩固", "预习", "回顾", "开始", "今天", "今日", "当前",
+    }
+)
+
+
+def _normalize_match_text(text: str | None) -> str:
+    return re.sub(
+        r"[\s「」『』《》【】\[\]()（）:：,，.。!！?？·\-_/\"'`]+",
+        "",
+        (text or "").strip().lower(),
+    )
+
+
+def _extract_task_subject(title: str | None) -> str:
+    cleaned = re.sub(r"[「」『』\"'`]", " ", (title or "").strip())
+    cleaned = " ".join(cleaned.split())
+    prev = None
+    while cleaned and cleaned != prev:
+        prev = cleaned
+        cleaned = _TASK_BOILERPLATE_PREFIX_RE.sub("", cleaned).strip()
+        cleaned = _TASK_BOILERPLATE_SUFFIX_RE.sub("", cleaned).strip()
+    return cleaned
+
+
+def _extract_subject_tokens(text: str | None) -> list[str]:
+    seen: set[str] = set()
+    tokens: list[str] = []
+    for raw in re.findall(r"[a-z0-9]{2,}|[\u4e00-\u9fff]{2,}", text or "", re.I):
+        tok = raw.lower()
+        if tok in _GENERIC_TASK_TOKENS or tok in seen:
+            continue
+        seen.add(tok)
+        tokens.append(tok)
+    return tokens
+
+
+def _text_matches_topic(text: str | None, topic: str | None) -> bool:
+    if not text or not topic:
+        return False
+    norm_text = _normalize_match_text(text)
+    if not norm_text:
+        return False
+    norm_raw = _normalize_match_text(topic)
+    if len(norm_raw) >= 2 and norm_raw in norm_text:
+        return True
+    subject = _extract_task_subject(topic)
+    norm_subject = _normalize_match_text(subject)
+    if len(norm_subject) >= 2 and norm_subject in norm_text:
+        return True
+    tokens = _extract_subject_tokens(subject)
+    if len(tokens) >= 2:
+        low_text = text.lower()
+        return all(tok in low_text for tok in tokens)
+    return False
 
 
 async def _resolve_task_coach_route(
@@ -19,11 +84,115 @@ async def _resolve_task_coach_route(
     *,
     goal_id: int | None,
     task_title: str,
+    task_id: int | None = None,
+    chapter_id: int | None = None,
+    material_id: int | None = None,
+    conversation_id: int | None = None,
 ) -> tuple[str, int | None]:
-    """Resolve the best Coach conversation route to continue studying a task."""
+    """Resolve the best Coach conversation route to continue studying a task.
+
+    Priority: explicit conversation / chapter binding > unambiguous material
+    binding > strict task/topic match. Conflicting material or chapter evidence
+    is never overridden by shared keywords or recency; when uncertain, fall
+    back to the Coach draft entry without auto-sending.
+    """
     from app.models.chat import ChatConversation, ChatMessage, ChatProjectMaterial
-    from app.models.goal import Goal
+    from app.models.goal import Goal, Task
+    from app.models.material import Chapter, ChapterLearningState, Material
     from app.services.learning_handoff_service import handoff_material_ids
+
+    resolved_goal_id = goal_id
+    resolved_chapter_id = chapter_id
+    resolved_title = (task_title or "").strip()
+
+    if task_id is not None:
+        task_row = await db.scalar(
+            select(Task)
+            .join(Goal, Goal.id == Task.goal_id)
+            .where(Task.id == task_id, Goal.user_id == user_id)
+        )
+        if task_row is not None:
+            if resolved_goal_id is None:
+                resolved_goal_id = int(task_row.goal_id)
+            if resolved_chapter_id is None and task_row.chapter_id is not None:
+                resolved_chapter_id = int(task_row.chapter_id)
+            if not resolved_title and task_row.title:
+                resolved_title = task_row.title.strip()
+
+    chapter_material_id: int | None = None
+    chapter_title = ""
+    if resolved_chapter_id is not None:
+        ch_row = (
+            await db.execute(
+                select(Chapter.id, Chapter.material_id, Chapter.title)
+                .join(Material, Material.id == Chapter.material_id)
+                .where(Chapter.id == resolved_chapter_id, Material.user_id == user_id)
+            )
+        ).first()
+        if ch_row is not None:
+            chapter_material_id = int(ch_row.material_id)
+            chapter_title = (ch_row.title or "").strip()
+        else:
+            resolved_chapter_id = None
+
+    material_ids: list[int] = []
+    if chapter_material_id is not None:
+        material_ids = [chapter_material_id]
+    else:
+        if resolved_goal_id is not None:
+            goal = await db.scalar(
+                select(Goal).where(Goal.id == resolved_goal_id, Goal.user_id == user_id)
+            )
+            if goal is not None:
+                try:
+                    material_ids = [int(mid) for mid in await handoff_material_ids(db, user_id, goal)]
+                except Exception:
+                    material_ids = [int(goal.material_id)] if goal.material_id is not None else []
+        if material_id is not None and int(material_id) not in material_ids:
+            owned_mid = await db.scalar(
+                select(Material.id).where(Material.id == material_id, Material.user_id == user_id)
+            )
+            if owned_mid is not None:
+                material_ids.append(int(owned_mid))
+
+    known_material_ids = set(material_ids)
+
+    # Load chapters belonging to the task's known materials to infer chapter scope
+    # when the task title names one chapter and to reject sibling-chapter mismatches.
+    sibling_chapter_titles: list[str] = []
+    material_titles_by_id: dict[int, str] = {}
+    if known_material_ids:
+        mat_rows = (
+            await db.execute(
+                select(Material.id, Material.title).where(
+                    Material.user_id == user_id,
+                    Material.id.in_(known_material_ids),
+                )
+            )
+        ).all()
+        material_titles_by_id = {int(mid): (mtitle or "").strip() for mid, mtitle in mat_rows}
+
+        ch_rows = (
+            await db.execute(
+                select(Chapter.id, Chapter.title)
+                .where(Chapter.material_id.in_(known_material_ids))
+                .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+            )
+        ).all()
+        if resolved_chapter_id is None and resolved_title and len(ch_rows) > 1:
+            matched_chapters = [
+                (int(cid), (ctitle or "").strip())
+                for cid, ctitle in ch_rows
+                if ctitle and _text_matches_topic(resolved_title, ctitle)
+            ]
+            if len(matched_chapters) == 1:
+                resolved_chapter_id, chapter_title = matched_chapters[0]
+        if resolved_chapter_id is not None:
+            sibling_chapter_titles = [
+                (ctitle or "").strip()
+                for cid, ctitle in ch_rows
+                if int(cid) != resolved_chapter_id and (ctitle or "").strip()
+            ]
 
     msg_activity = (
         select(
@@ -34,74 +203,193 @@ async def _resolve_task_coach_route(
         .subquery()
     )
 
-    material_ids: list[int] = []
-    if goal_id is not None:
-        goal = await db.scalar(
-            select(Goal).where(Goal.id == goal_id, Goal.user_id == user_id)
+    conv_rows = (
+        await db.execute(
+            select(
+                ChatConversation.id,
+                ChatConversation.title,
+                ChatConversation.material_id,
+                ChatConversation.chapter_id,
+                ChatConversation.project_id,
+                Chapter.material_id.label("chapter_material_id"),
+            )
+            .join(msg_activity, msg_activity.c.cid == ChatConversation.id)
+            .outerjoin(Chapter, Chapter.id == ChatConversation.chapter_id)
+            .where(
+                ChatConversation.user_id == user_id,
+                ChatConversation.is_archived.is_(False),
+            )
+            .order_by(msg_activity.c.last_msg_at.desc(), ChatConversation.id.desc())
+            .limit(200)
         )
-        if goal is not None:
-            try:
-                material_ids = await handoff_material_ids(db, user_id, goal)
-            except Exception:
-                material_ids = [goal.material_id] if goal.material_id is not None else []
+    ).all()
 
-    if material_ids:
-        proj_ids = list(
-            (
-                await db.scalars(
-                    select(ChatProjectMaterial.project_id).where(
-                        ChatProjectMaterial.material_id.in_(material_ids)
+    if conv_rows:
+        candidate_ids = [int(row.id) for row in conv_rows]
+        project_ids = {int(row.project_id) for row in conv_rows if row.project_id is not None}
+
+        project_materials: dict[int, set[int]] = {}
+        project_other_material_titles: dict[int, list[str]] = {}
+        if project_ids:
+            pm_rows = (
+                await db.execute(
+                    select(ChatProjectMaterial.project_id, Material.id, Material.title)
+                    .join(Material, Material.id == ChatProjectMaterial.material_id)
+                    .where(
+                        ChatProjectMaterial.project_id.in_(project_ids),
+                        Material.user_id == user_id,
                     )
                 )
             ).all()
-        )
-        match_conds = [ChatConversation.material_id.in_(material_ids)]
-        if proj_ids:
-            match_conds.append(ChatConversation.project_id.in_(proj_ids))
-        matched_cid = await db.scalar(
-            select(ChatConversation.id)
-            .join(msg_activity, msg_activity.c.cid == ChatConversation.id)
-            .where(
-                ChatConversation.user_id == user_id,
-                ChatConversation.is_archived.is_(False),
-                or_(*match_conds),
-            )
-            .order_by(msg_activity.c.last_msg_at.desc(), ChatConversation.id.desc())
-            .limit(1)
-        )
-        if matched_cid is not None:
-            return f"/conversations/{int(matched_cid)}", int(matched_cid)
+            for pid, mid, mtitle in pm_rows:
+                pid_i, mid_i = int(pid), int(mid)
+                project_materials.setdefault(pid_i, set()).add(mid_i)
+                if mid_i not in known_material_ids and (mtitle or "").strip():
+                    project_other_material_titles.setdefault(pid_i, []).append((mtitle or "").strip())
 
-    # Check recent non-archived conversations with messages: match title keywords first,
-    # otherwise fall back to the learner's latest active Coach conversation.
-    recent_rows = (
-        await db.execute(
-            select(ChatConversation.id, ChatConversation.title)
-            .join(msg_activity, msg_activity.c.cid == ChatConversation.id)
-            .where(
-                ChatConversation.user_id == user_id,
-                ChatConversation.is_archived.is_(False),
+        first_user_msg_subq = (
+            select(
+                ChatMessage.conversation_id.label("cid"),
+                func.min(ChatMessage.id).label("first_id"),
             )
-            .order_by(msg_activity.c.last_msg_at.desc(), ChatConversation.id.desc())
-            .limit(12)
+            .where(
+                ChatMessage.conversation_id.in_(candidate_ids),
+                ChatMessage.role == "user",
+            )
+            .group_by(ChatMessage.conversation_id)
+            .subquery()
         )
-    ).all()
-    if recent_rows:
-        tokens = [
-            tok.lower()
-            for tok in re.findall(r"[a-z0-9]{2,}|[\u4e00-\u9fff]{2,}", task_title or "", re.I)
-            if tok not in {"完成", "学习", "任务", "继续", "章节"}
-        ]
-        if tokens:
-            for cid, ctitle in recent_rows:
-                low = (ctitle or "").lower()
-                if any(tok in low for tok in tokens):
-                    return f"/conversations/{int(cid)}", int(cid)
-        if not material_ids:
-            latest_cid = int(recent_rows[0][0])
-            return f"/conversations/{latest_cid}", latest_cid
+        opening_rows = (
+            await db.execute(
+                select(ChatMessage.conversation_id, ChatMessage.content).join(
+                    first_user_msg_subq,
+                    ChatMessage.id == first_user_msg_subq.c.first_id,
+                )
+            )
+        ).all()
+        opening_by_cid = {int(cid): (content or "") for cid, content in opening_rows}
 
-    prompt = f"继续学习任务「{task_title}」" if task_title else "继续今天的学习任务"
+        def _conv_eff_material(row: Any) -> int | None:
+            if row.material_id is not None:
+                return int(row.material_id)
+            if row.chapter_material_id is not None:
+                return int(row.chapter_material_id)
+            return None
+
+        def _matches_target_text(row: Any) -> bool:
+            ctitle = row.title or ""
+            opening = opening_by_cid.get(int(row.id), "")
+            if resolved_title and (
+                _text_matches_topic(ctitle, resolved_title)
+                or _text_matches_topic(opening, resolved_title)
+            ):
+                return True
+            if chapter_title and (
+                _text_matches_topic(ctitle, chapter_title)
+                or _text_matches_topic(opening, chapter_title)
+            ):
+                return True
+            return False
+
+        def _matches_sibling_chapter(row: Any) -> bool:
+            if not sibling_chapter_titles:
+                return False
+            ctitle = row.title or ""
+            return any(_text_matches_topic(ctitle, sib) for sib in sibling_chapter_titles)
+
+        def _has_conflict(row: Any) -> bool:
+            eff_mat = _conv_eff_material(row)
+            if known_material_ids:
+                if eff_mat is not None and eff_mat not in known_material_ids:
+                    return True
+                if eff_mat is None and row.project_id is not None:
+                    pmats = project_materials.get(int(row.project_id), set())
+                    if pmats and pmats.isdisjoint(known_material_ids):
+                        return True
+            if resolved_chapter_id is not None:
+                if row.chapter_id is not None and int(row.chapter_id) != resolved_chapter_id:
+                    return True
+                if row.chapter_id is None and _matches_sibling_chapter(row) and not _matches_target_text(row):
+                    return True
+            return False
+
+        eligible = [row for row in conv_rows if not _has_conflict(row)]
+        eligible_by_id = {int(row.id): row for row in eligible}
+
+        # Tier 1: Explicit conversation or chapter binding.
+        if conversation_id is not None and int(conversation_id) in eligible_by_id:
+            cid = int(conversation_id)
+            return f"/conversations/{cid}", cid
+
+        if resolved_chapter_id is not None:
+            last_ch_cid = await db.scalar(
+                select(ChapterLearningState.last_conversation_id).where(
+                    ChapterLearningState.user_id == user_id,
+                    ChapterLearningState.chapter_id == resolved_chapter_id,
+                )
+            )
+            if last_ch_cid is not None and int(last_ch_cid) in eligible_by_id:
+                cid = int(last_ch_cid)
+                return f"/conversations/{cid}", cid
+
+            for row in eligible:
+                if row.chapter_id is not None and int(row.chapter_id) == resolved_chapter_id:
+                    cid = int(row.id)
+                    return f"/conversations/{cid}", cid
+
+        # Tier 2: Direct material binding (or single-material project binding).
+        if known_material_ids:
+            direct_mat_rows = [row for row in eligible if _conv_eff_material(row) in known_material_ids]
+            for row in direct_mat_rows:
+                if _matches_target_text(row):
+                    cid = int(row.id)
+                    return f"/conversations/{cid}", cid
+            if resolved_chapter_id is None and direct_mat_rows:
+                cid = int(direct_mat_rows[0].id)
+                return f"/conversations/{cid}", cid
+
+            project_rows = [
+                row
+                for row in eligible
+                if _conv_eff_material(row) is None
+                and row.project_id is not None
+                and not project_materials.get(int(row.project_id), set()).isdisjoint(known_material_ids)
+            ]
+            for row in project_rows:
+                pid = int(row.project_id)
+                pmats = project_materials.get(pid, set())
+                other_titles = project_other_material_titles.get(pid, [])
+                if _matches_target_text(row):
+                    if not other_titles or not any(_text_matches_topic(row.title or "", ot) for ot in other_titles):
+                        cid = int(row.id)
+                        return f"/conversations/{cid}", cid
+                elif resolved_chapter_id is None and pmats and pmats.issubset(known_material_ids):
+                    cid = int(row.id)
+                    return f"/conversations/{cid}", cid
+                elif resolved_chapter_id is None and other_titles:
+                    target_titles = list(material_titles_by_id.values())
+                    if any(_text_matches_topic(row.title or "", tt) for tt in target_titles) and not any(
+                        _text_matches_topic(row.title or "", ot) for ot in other_titles
+                    ):
+                        cid = int(row.id)
+                        return f"/conversations/{cid}", cid
+
+        # Tier 3: Unbound or cross-checked conversation with explicit task/topic match
+        # (never bypassing material/chapter conflict filtering above).
+        for row in eligible:
+            eff_mat = _conv_eff_material(row)
+            if not known_material_ids and eff_mat is not None:
+                # An unbound task only reuses a material-bound conversation when its
+                # title or opening message explicitly belongs to this task.
+                if _matches_target_text(row):
+                    cid = int(row.id)
+                    return f"/conversations/{cid}", cid
+                continue
+            if _matches_target_text(row):
+                cid = int(row.id)
+                return f"/conversations/{cid}", cid
+
+    prompt = f"继续学习任务「{resolved_title}」" if resolved_title else "继续今天的学习任务"
     return f"/?ask={quote(prompt)}", None
 
 
@@ -141,11 +429,17 @@ async def resolve_today_primary_action(
             db,
             user_id,
             goal_id=decision.primary.goal_id,
+            task_id=decision.primary.task_id,
             task_title=decision.primary.title,
+            chapter_id=decision.primary.chapter_id,
+            material_id=decision.primary.material_id,
+            conversation_id=decision.primary.conversation_id,
         )
         action["meta"]["practice_route"] = practice_route
         if conv_id is not None:
             action["meta"]["conversation_id"] = conv_id
+        else:
+            action["meta"].pop("conversation_id", None)
         action["route"] = coach_route
     brief = result["rolling_brief"]
     fallback = bool(excluded and decision.action_id == excluded)

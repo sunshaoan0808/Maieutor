@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import models  # noqa: F401
 from app.database import Base
 from app.models.anki import AnkiCard
-from app.models.chat import ChatConversation, ChatMessage
+from app.models.chat import ChatConversation, ChatMessage, ChatProject, ChatProjectMaterial
 from app.models.concept import Concept, ConceptEdge, ConceptLink
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, ChapterLearningState, Material
@@ -403,3 +403,176 @@ async def test_today_continue_task_routes_to_coach_and_preserves_practice_route(
         assert action["meta"]["conversation_id"] == cid
         assert action["meta"]["practice_route"] == f"/practice/{tid}"
 
+
+@pytest.mark.asyncio
+async def test_today_continue_task_s01_prevents_cross_course_and_cross_chapter_jump(db_factory):
+    """S01 regression matrix: never hijack an unrelated course, material, or chapter."""
+    from urllib.parse import unquote
+
+    factory, _ = db_factory
+    now = utc_now_db()
+
+    # Case A: Unbound task「复习高数导数」+ recent unrelated chat「法语发音」-> opens task draft, not French chat.
+    async with factory() as db:
+        u1 = User(username="s01_unbound", email="s01_unbound@example.com", hashed_password="x")
+        db.add(u1)
+        await db.flush()
+        g_math = Goal(user_id=u1.id, title="高数期末复习", status="active")
+        db.add(g_math)
+        await db.flush()
+        t_math = Task(goal_id=g_math.id, title="复习高数导数", status="in_progress", planned_date=now.date())
+        db.add(t_math)
+        c_french = ChatConversation(user_id=u1.id, title="法语发音练习")
+        db.add(c_french)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=c_french.id, role="user", content="法语小舌音怎么发", created_at=now))
+        await db.commit()
+        u1_id, g_math_id, t_math_id = u1.id, g_math.id, t_math.id
+
+    async with factory() as db:
+        res = await resolve_today_primary_action(db, u1_id, goal_id=g_math_id, now=now)
+        action = res["primary_action"]
+        assert action["cta"] == "继续学习"
+        assert action["route"].startswith("/?ask=")
+        assert "复习高数导数" in unquote(action["route"])
+        assert action["meta"].get("conversation_id") is None
+        assert action["meta"]["practice_route"] == f"/practice/{t_math_id}"
+
+    # Case B: Unbound task has an older matching conversation, later user chats French -> resumes original task chat.
+    async with factory() as db:
+        c_math = ChatConversation(user_id=u1_id, title="高数导数梳理")
+        db.add(c_math)
+        await db.flush()
+        db.add(ChatMessage(
+            conversation_id=c_math.id,
+            role="user",
+            content="继续学习任务「复习高数导数」",
+            created_at=now - timedelta(hours=3),
+        ))
+        await db.commit()
+        c_math_id = c_math.id
+
+    async with factory() as db:
+        res = await resolve_today_primary_action(db, u1_id, goal_id=g_math_id, now=now)
+        action = res["primary_action"]
+        assert action["route"] == f"/conversations/{c_math_id}"
+        assert action["meta"]["conversation_id"] == c_math_id
+        assert action["meta"]["practice_route"] == f"/practice/{t_math_id}"
+
+    # Archived matching conversation must never be re-selected.
+    async with factory() as db:
+        conv_row = await db.get(ChatConversation, c_math_id)
+        assert conv_row is not None
+        conv_row.is_archived = True
+        await db.commit()
+
+    async with factory() as db:
+        res = await resolve_today_primary_action(db, u1_id, goal_id=g_math_id, now=now)
+        action = res["primary_action"]
+        assert action["route"].startswith("/?ask=")
+        assert "复习高数导数" in unquote(action["route"])
+        assert action["meta"].get("conversation_id") is None
+
+    # Case C: Bound task「Python 列表」(Mat 1) vs another material's「Python 网络编程」(Mat 2) -> never cross material.
+    async with factory() as db:
+        u2 = User(username="s01_cross_mat", email="s01_cross_mat@example.com", hashed_password="x")
+        db.add(u2)
+        await db.flush()
+        m_py_basic = Material(user_id=u2.id, title="Python 基础教材", file_type="md", content="# 列表")
+        m_py_net = Material(user_id=u2.id, title="Python 网络编程", file_type="md", content="# Socket")
+        db.add_all([m_py_basic, m_py_net])
+        await db.flush()
+        g_py = Goal(user_id=u2.id, material_id=m_py_basic.id, title="掌握 Python 基础", status="active")
+        db.add(g_py)
+        await db.flush()
+        t_list = Task(goal_id=g_py.id, title="Python 列表", status="in_progress", planned_date=now.date())
+        db.add(t_list)
+        c_net = ChatConversation(user_id=u2.id, material_id=m_py_net.id, title="Python 网络编程")
+        db.add(c_net)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=c_net.id, role="user", content="讲一下 TCP socket", created_at=now))
+        # Also add an unbound conversation that only shares the word "Python".
+        c_unbound_net = ChatConversation(user_id=u2.id, title="Python 网络编程答疑")
+        db.add(c_unbound_net)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=c_unbound_net.id, role="user", content="HTTP 请求头", created_at=now))
+        await db.commit()
+        u2_id, g_py_id, t_list_id = u2.id, g_py.id, t_list.id
+
+    async with factory() as db:
+        res = await resolve_today_primary_action(db, u2_id, goal_id=g_py_id, now=now)
+        action = res["primary_action"]
+        assert action["route"].startswith("/?ask=")
+        assert "Python 列表" in unquote(action["route"])
+        assert action["meta"].get("conversation_id") is None
+        assert action["meta"]["practice_route"] == f"/practice/{t_list_id}"
+
+    # Case D: Multi-material project + multi-chapter book must respect material & chapter boundaries.
+    async with factory() as db:
+        u3 = User(username="s01_proj_chap", email="s01_proj_chap@example.com", hashed_password="x")
+        db.add(u3)
+        await db.flush()
+        m_calc = Material(user_id=u3.id, title="高等数学", file_type="md", content="# 导数\n# 积分")
+        m_linalg = Material(user_id=u3.id, title="线性代数", file_type="md", content="# 特征值")
+        db.add_all([m_calc, m_linalg])
+        await db.flush()
+        ch_deriv = Chapter(material_id=m_calc.id, title="导数与微分", order_index=1, content="导数定义")
+        ch_integ = Chapter(material_id=m_calc.id, title="不定积分", order_index=2, content="积分定义")
+        db.add_all([ch_deriv, ch_integ])
+        await db.flush()
+        proj = ChatProject(user_id=u3.id, name="考研数学")
+        db.add(proj)
+        await db.flush()
+        db.add_all([
+            ChatProjectMaterial(project_id=proj.id, material_id=m_calc.id),
+            ChatProjectMaterial(project_id=proj.id, material_id=m_linalg.id),
+        ])
+        g_calc = Goal(user_id=u3.id, material_id=m_calc.id, title="高数通关", status="active")
+        db.add(g_calc)
+        await db.flush()
+        t_deriv = Task(
+            goal_id=g_calc.id, chapter_id=ch_deriv.id, title="攻克导数与微分",
+            status="in_progress", planned_date=now.date(),
+        )
+        db.add(t_deriv)
+        # Same project, different material (linear algebra) AND same book, wrong chapter (integrals).
+        c_linalg = ChatConversation(user_id=u3.id, project_id=proj.id, title="线代特征值")
+        c_integ = ChatConversation(user_id=u3.id, material_id=m_calc.id, chapter_id=ch_integ.id, title="不定积分例题")
+        db.add_all([c_linalg, c_integ])
+        await db.flush()
+        db.add(ChatMessage(conversation_id=c_linalg.id, role="user", content="特征值怎么求", created_at=now))
+        db.add(ChatMessage(conversation_id=c_integ.id, role="user", content="分部积分法", created_at=now))
+        await db.commit()
+        u3_id, g_calc_id, m_calc_id, ch_deriv_id, t_deriv_id = (
+            u3.id, g_calc.id, m_calc.id, ch_deriv.id, t_deriv.id
+        )
+
+    # No matching chapter conversation yet -> falls back to task draft instead of jumping to integrals or linear algebra.
+    async with factory() as db:
+        res = await resolve_today_primary_action(db, u3_id, goal_id=g_calc_id, now=now)
+        action = res["primary_action"]
+        assert action["route"].startswith("/?ask=")
+        assert "攻克导数与微分" in unquote(action["route"])
+        assert action["meta"].get("conversation_id") is None
+        assert action["meta"]["practice_route"] == f"/practice/{t_deriv_id}"
+
+    # Once an older conversation exists for ch_deriv, it must be selected over the newer ch_integ conversation.
+    async with factory() as db:
+        c_deriv = ChatConversation(
+            user_id=u3_id, material_id=m_calc_id, chapter_id=ch_deriv_id, title="导数入门",
+        )
+        db.add(c_deriv)
+        await db.flush()
+        db.add(ChatMessage(
+            conversation_id=c_deriv.id, role="user", content="导数的几何意义是什么",
+            created_at=now - timedelta(hours=5),
+        ))
+        await db.commit()
+        c_deriv_id = c_deriv.id
+
+    async with factory() as db:
+        res = await resolve_today_primary_action(db, u3_id, goal_id=g_calc_id, now=now)
+        action = res["primary_action"]
+        assert action["route"] == f"/conversations/{c_deriv_id}"
+        assert action["meta"]["conversation_id"] == c_deriv_id
+        assert action["meta"]["practice_route"] == f"/practice/{t_deriv_id}"

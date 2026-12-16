@@ -20,7 +20,7 @@ export function InterviewPracticePanel({ nodeKey, nodeTitle }: Props) {
   const source = INTERVIEW_SOURCES[question.source]
   const startPractice = () => {
     const draft = buildInterviewPracticePrompt(nodeTitle, question)
-    navigate('/coach?draft=' + encodeURIComponent(draft))
+    navigate('/?draft=' + encodeURIComponent(draft))
   }
 
   return (

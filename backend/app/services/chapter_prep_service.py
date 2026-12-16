@@ -327,7 +327,7 @@ def _has_readable_text(ch: Any, *, strict_substantive: bool = True) -> bool:
 
 def _build_recovery_options(material_id: int | None) -> list[dict[str, str]]:
     mat_base = f"/materials/{material_id}" if material_id is not None else "/materials"
-    coach_route = f"/coach?material_id={material_id}" if material_id is not None else "/coach"
+    coach_route = f"/?material_id={material_id}" if material_id is not None else "/"
     return [
         {
             "id": "retry_parse",
@@ -485,7 +485,7 @@ def select_first_lesson_entry(
         "section_role": role,
     }
 
-    route = f"/materials/{effective_mid}?chapter_id={ch_id}" if effective_mid is not None else f"/coach?chapter_id={ch_id}"
+    route = f"/materials/{effective_mid}?chapter_id={ch_id}" if effective_mid is not None else f"/?chapter_id={ch_id}"
     if goal_title:
         prompt_preview = f"结合目标「{goal_title}」，先用一个短例子讲清「{ch_title}」的核心问题，再给一个可检验的小问题。"
     else:
