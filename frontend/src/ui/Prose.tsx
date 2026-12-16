@@ -361,7 +361,7 @@ function ProseLink({
             }
           }}
         >
-          <img src={resolvedHref} alt={label} className={s.figureHoverImg} />
+          <img src={resolvedHref} alt={label} className={s.figureHoverImg} loading="lazy" decoding="async" />
           <div className={s.figureHoverFoot}>
             <span className={s.figureHoverLabel}>{label}</span>
             <span className={s.figureHoverHint}>点击查看大图</span>
@@ -423,6 +423,7 @@ function ProseImage({
         src={resolved}
         alt={alt ?? ''}
         loading="lazy"
+        decoding="async"
         className={s.imgInteractive}
         title="点击放大查看原图"
         onClick={() => setLightboxOpen(true)}

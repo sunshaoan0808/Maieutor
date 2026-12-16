@@ -146,6 +146,7 @@ function CroppedRegionPreview({
         alt={alt}
         className={s.cropImage}
         loading="lazy"
+        decoding="async"
         style={{
           width: `${100 / w}%`,
           height: `${100 / h}%`,
@@ -277,6 +278,7 @@ export function FigureExplainBlock({
                 alt={spec.title || spec.caption || '资料原图'}
                 className={s.fullImage}
                 loading="lazy"
+                decoding="async"
                 onLoad={e => {
                   const el = e.currentTarget
                   if (el.naturalWidth > 0 && el.naturalHeight > 0) {
@@ -364,6 +366,7 @@ export function FigureExplainBlock({
               alt=""
               aria-hidden
               className={s.probeImg}
+              decoding="async"
               onLoad={e => {
                 const el = e.currentTarget
                 if (el.naturalWidth > 0 && el.naturalHeight > 0) {

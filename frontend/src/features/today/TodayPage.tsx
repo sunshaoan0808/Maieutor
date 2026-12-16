@@ -87,7 +87,7 @@ export function TodayPage() {
     queryKey: ['plans', 'day', data.today],
     queryFn: () => getPlan(data.today),
     enabled: userId != null,
-    staleTime: 30_000,
+    staleTime: 60_000,
   })
   const activeGoals = useQuery({
     queryKey: [...qk.goals, 'active'],
@@ -114,7 +114,7 @@ export function TodayPage() {
       return listCoachNudges(undefined, 30)
     },
     enabled: userId != null,
-    staleTime: 20_000,
+    staleTime: 60_000,
     refetchOnWindowFocus: true,
   })
   const hasCoachSuggestion = Boolean(todayCoachSuggestion(nudges.data ?? null))
@@ -124,7 +124,7 @@ export function TodayPage() {
     queryKey: ['review', 'summary'],
     queryFn: getReviewSummary,
     enabled: userId != null,
-    staleTime: 30_000,
+    staleTime: 60_000,
     refetchOnWindowFocus: true,
   })
 

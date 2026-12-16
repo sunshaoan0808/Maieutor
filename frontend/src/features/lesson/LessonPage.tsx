@@ -265,7 +265,7 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const query = useQuery({
     queryKey: qk.lesson(chapterId),
     queryFn: () => getLesson(chapterId),
-    staleTime: 30_000,
+    staleTime: 60_000,
   })
   const [noteSaved, setNoteSaved] = useState(false)
   const [savingNote, setSavingNote] = useState(false)
@@ -370,19 +370,19 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
     queryKey: marksKey('highlights'),
     queryFn: () => listHighlights(materialId as number),
     enabled: materialId != null,
-    staleTime: 30_000,
+    staleTime: 60_000,
   })
   const annotationsQuery = useQuery({
     queryKey: marksKey('annotations'),
     queryFn: () => listAnnotations(materialId as number),
     enabled: materialId != null,
-    staleTime: 30_000,
+    staleTime: 60_000,
   })
   const bookmarksQuery = useQuery({
     queryKey: marksKey('bookmarks'),
     queryFn: () => listBookmarks(materialId as number),
     enabled: materialId != null,
-    staleTime: 30_000,
+    staleTime: 60_000,
   })
 
   const belongsToChapter = useCallback(

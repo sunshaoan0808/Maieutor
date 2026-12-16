@@ -219,6 +219,11 @@ const BATCH_MAX_ITEMS = 30
 const BATCH_WINDOW_MS = 20
 const BATCH_OPTION_KEYS = new Set(['method', 'authRedirect', 'quiet', 'providerErrors'])
 
+interface BatchWaiter {
+  resolve: (value: any) => void
+  reject: (reason?: unknown) => void
+}
+
 interface BatchQueueItem {
   url: string
   authRedirect: boolean
@@ -226,8 +231,7 @@ interface BatchQueueItem {
   providerErrors: boolean
   session: ApiSessionScope
   headers: Headers
-  resolve: (value: any) => void
-  reject: (reason?: unknown) => void
+  waiters: BatchWaiter[]
 }
 
 let _batchEnabled = import.meta.env.MODE !== 'test'
@@ -256,7 +260,18 @@ function enqueueBatch<T>(
   headers: Headers,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    _batchQueue.push({ url, ...options, session, headers, resolve, reject })
+    const existing = _batchQueue.find(item =>
+      item.url === url
+      && item.authRedirect === options.authRedirect
+      && item.quiet === options.quiet
+      && item.providerErrors === options.providerErrors
+      && item.session.signal === session.signal,
+    )
+    if (existing) {
+      existing.waiters.push({ resolve, reject })
+      return
+    }
+    _batchQueue.push({ url, ...options, session, headers, waiters: [{ resolve, reject }] })
     if (_batchTimer !== null) return
     _batchTimer = setTimeout(() => {
       _batchTimer = null
@@ -264,7 +279,9 @@ function enqueueBatch<T>(
       for (let index = 0; index < items.length; index += BATCH_MAX_ITEMS) {
         const chunk = items.slice(index, index + BATCH_MAX_ITEMS)
         void sendBatchChunk(chunk).catch(err => {
-          for (const item of chunk) item.reject(err)
+          for (const item of chunk) {
+            for (const waiter of item.waiters) waiter.reject(err)
+          }
         })
       }
     }, _batchWindowMs)
@@ -292,7 +309,10 @@ function settleBatchItem(
     quiet: item.quiet,
     providerErrors: item.providerErrors,
     readSuccess,
-  }).then(item.resolve, item.reject)
+  }).then(
+    value => { for (const waiter of item.waiters) waiter.resolve(value) },
+    error => { for (const waiter of item.waiters) waiter.reject(error) },
+  )
 }
 
 function rejectBatchTransport(items: BatchQueueItem[], err: unknown): void {
@@ -307,10 +327,14 @@ function rejectBatchTransport(items: BatchQueueItem[], err: unknown): void {
       code: 'NETWORK_ERROR',
       detail: err.message,
     })
-    for (const item of items) item.reject(networkError)
+    for (const item of items) {
+      for (const waiter of item.waiters) waiter.reject(networkError)
+    }
     return
   }
-  for (const item of items) item.reject(err)
+  for (const item of items) {
+    for (const waiter of item.waiters) waiter.reject(err)
+  }
 }
 
 async function sendBatchChunk(items: BatchQueueItem[]): Promise<void> {
@@ -346,13 +370,17 @@ async function sendBatchChunk(items: BatchQueueItem[]): Promise<void> {
     payload = await res.json()
   } catch {
     const error = new ApiRequestError('批量接口响应格式异常', { status: 502, code: 'BATCH_BAD_RESPONSE' })
-    for (const item of items) item.reject(error)
+    for (const item of items) {
+      for (const waiter of item.waiters) waiter.reject(error)
+    }
     return
   }
   const results = payload?.results
   if (!Array.isArray(results) || results.length !== items.length) {
     const error = new ApiRequestError('批量接口返回条目不匹配', { status: 502, code: 'BATCH_BAD_RESPONSE' })
-    for (const item of items) item.reject(error)
+    for (const item of items) {
+      for (const waiter of item.waiters) waiter.reject(error)
+    }
     return
   }
   items.forEach((item, index) => {

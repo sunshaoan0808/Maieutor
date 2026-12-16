@@ -949,3 +949,11 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 单测：后端 `tests/test_api_batch.py` 5 passed（EXIT=0）；定向安全/版本回归 16 passed（EXIT=0）；前端 `apiClient.test.ts` 22 passed；`tsc` / `eslint` / `npm run build` 均 EXIT=0。
 - 线上验收（2.14.1 + 新镜像）：匿名 `POST /api/_batch` → 401；真实登录用户一次 POST 发起 22 个首屏接口 → HTTP/2 + gzip、单请求 wire 7,755 B、**22/22 200**（`day` 参数缺失时逐条返回 422，证明子请求错误隔离）；响应资产 `apiClient-ZU2zacpb.js` 含批量逻辑且 200。
 - 说明：单请求减少连接/请求开销并提升 gzip 压缩率；服务端并发墙钟约 0.5–0.8s（与逐个并发 0.48s 同量级）。后续可继续做 lesson bundle、次要面板懒加载与只读数据 staleTime 精确失效。
+
+## 2026-12-16 P1 后续：批量去重 + 缓存窗口 + 图片懒加载
+
+- 实测发现首屏同一批 GET 中出现重复 `/api/coach/preferences`；`apiClient` 批量队列对同 URL/同会话/同选项的排队项复用同一等待结果，只发送 1 个条目（单测新增 `coalesces duplicate GETs already queued in the same batch window`；`apiClient.test.ts` **23 passed**）。
+- 只读查询默认 `staleTime` 30s→60s、`gcTime` 10m→15m；`/today` 的今日计划、coach 建议、review summary 与 lesson 只读查询同步拉到 60s（写操作仍走既有 `invalidateToday`/显式失效）。
+- 图片补充 `loading="lazy"` / `decoding="async"`（FigureExplainBlock、Prose、Lesson 插图、Turns、SourceReaderPanel、MaterialReader 主图仅 async），不改动配图文件与视觉门限。
+- 验证：前端 `apiClient.test.ts` 23 passed；`tsc` / `eslint` / `npm run build` 均 EXIT=0；前端重建上线 `DEPLOY_EXIT=0`、`/health` 200。
+- 线上真实浏览器验收（Chromium 390×844，普通登录 Cookie，非授权头）：`/today` 首屏 **10 个 API 请求（6 个 `POST /api/_batch` + 4 个单请求）**，全部成功、无 ≥400；上次同法 11 个；批内重复请求消失；API 资源最大耗时 533ms；从 `/today` 点进 `/plans` 再 SPA 返回，仅 1 次批量 POST + 1 次通知未读 GET，缓存窗口内不重拉全套首屏。

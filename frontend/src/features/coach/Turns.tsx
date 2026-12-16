@@ -221,7 +221,7 @@ export const UserTurn = memo(function UserTurn({
         {message.image_data && message.image_data.length > 0 && (
           <div className={s.userImages}>
             {message.image_data.map((img, i) => (
-              <img key={i} src={imageSrc(img)} alt={`附图 ${i + 1}`} />
+              <img key={i} src={imageSrc(img)} alt={`附图 ${i + 1}`} loading="lazy" decoding="async" />
             ))}
           </div>
         )}

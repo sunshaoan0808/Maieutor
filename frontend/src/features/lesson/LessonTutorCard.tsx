@@ -68,7 +68,7 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
   const { data, isError, refetch } = useQuery({
     queryKey: qk.lessonTutor(chapterId),
     queryFn: () => getLessonTutor(chapterId),
-    staleTime: 30_000,
+    staleTime: 60_000,
     retry: false,
   })
 

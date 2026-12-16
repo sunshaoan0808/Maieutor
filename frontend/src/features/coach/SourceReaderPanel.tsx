@@ -515,6 +515,8 @@ export function SourceReaderPanel({
               src={materialFileUrl(material.id)}
               alt={displayTitle(material.title)}
               className={s.imagePreview}
+              loading="lazy"
+              decoding="async"
               title={tr('点击放大查看原图')}
               onClick={() => setImageLightboxOpen(true)}
             />

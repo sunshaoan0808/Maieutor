@@ -65,6 +65,26 @@ describe('apiFetch GET batching', () => {
     expect(JSON.parse(String(init.body))).toEqual({ requests: ['/api/one?x=1', '/api/two'] })
   })
 
+  it('coalesces duplicate GETs already queued in the same batch window', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({
+        results: [{ status: 200, json: { preferences: true } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const [first, second] = await Promise.all([
+      apiFetch<{ preferences: boolean }>('/api/coach/preferences'),
+      apiFetch<{ preferences: boolean }>('/api/coach/preferences'),
+    ])
+
+    expect(first).toEqual({ preferences: true })
+    expect(second).toEqual({ preferences: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const init = fetchMock.mock.calls[0][1] as RequestInit
+    expect(JSON.parse(String(init.body))).toEqual({ requests: ['/api/coach/preferences'] })
+  })
+
   it('surfaces per-item errors with their original status and detail', async () => {
     vi.stubGlobal('fetch', vi.fn(async () =>
       new Response(JSON.stringify({

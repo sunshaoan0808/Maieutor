@@ -2179,6 +2179,7 @@ export const MaterialReader = memo(function MaterialReader({
                   src={materialFileUrl(material.id)}
                   alt={title}
                   className={s.imageOriginal}
+                  decoding="async"
                   style={{ cursor: 'zoom-in' }}
                   title="点击放大查看原图"
                   onClick={() => setImageLightboxOpen(true)}

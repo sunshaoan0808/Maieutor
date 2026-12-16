@@ -58,7 +58,7 @@ export function CoachSuggestion() {
     queryKey: ['today', 'coach-suggestion', userId],
     queryFn: () => listCoachNudges(undefined, 30),
     enabled: userId != null,
-    staleTime: 20_000,
+    staleTime: 60_000,
     refetchOnWindowFocus: true,
   })
   const nudge = todayCoachSuggestion(list.data ?? null)
