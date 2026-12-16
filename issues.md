@@ -942,3 +942,10 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 改动：`/opt/1panel/www/conf.d/maieutor-310808.conf` 443 加 `http2 on;`；开启 `gzip on`（`gzip_proxied any`、`min_length 1024`、JSON/JS/CSS 等）；移除外层 `proxy_buffering off`（内层 frontend nginx 仍对 `/api/` 关闭以保 SSE）。
 - 备份：`/root/backups/maieutor-nginx-pre-p0-20261216T120526Z.conf`。
 - 验证：`nginx -t` 成功并 reload；`/`, `/health`, `/api/system/public-config`, OAuth 元数据 HTTP/2 + 200；roadmap JSON 22,436→3,911 B、brief 6,392→2,304 B（gzip）；22 并发 API 线字节 40,629→11,670（-71%），墙钟 0.48s→0.37s。
+
+## 2026-12-16 首屏加载 P1（GET 批量传输 `/api/_batch`）
+
+- 改动：后端新增 `POST /api/_batch`（需登录，1–30 条同源 `/api/` GET，内部 ASGI 并发执行并转发 Cookie/身份/语言/时区头，逐条返回 status/body）；前端 `apiClient` 对普通已登录 JSON GET 在 20ms 窗口内聚合成一次批量 POST，子请求错误/401/会话失效仍逐条按原逻辑处理；`/api/mcp`、SSE/stream/download、带 signal/headers/timeout 的请求不批量。
+- 单测：后端 `tests/test_api_batch.py` 5 passed（EXIT=0）；定向安全/版本回归 16 passed（EXIT=0）；前端 `apiClient.test.ts` 22 passed；`tsc` / `eslint` / `npm run build` 均 EXIT=0。
+- 线上验收（2.14.1 + 新镜像）：匿名 `POST /api/_batch` → 401；真实登录用户一次 POST 发起 22 个首屏接口 → HTTP/2 + gzip、单请求 wire 7,755 B、**22/22 200**（`day` 参数缺失时逐条返回 422，证明子请求错误隔离）；响应资产 `apiClient-ZU2zacpb.js` 含批量逻辑且 200。
+- 说明：单请求减少连接/请求开销并提升 gzip 压缩率；服务端并发墙钟约 0.5–0.8s（与逐个并发 0.48s 同量级）。后续可继续做 lesson bundle、次要面板懒加载与只读数据 staleTime 精确失效。
