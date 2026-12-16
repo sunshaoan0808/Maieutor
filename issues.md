@@ -929,3 +929,9 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - `pytest -q -n 4 -p no:cacheprovider` → **3395 passed / 186 skipped / 0 failed / 361 subtests passed / EXIT=0**（4742.66s，1:19:02，日志 `/tmp/full_backend_1216d.log`）
 - 新增 `tests/test_mcp_rate_limit.py` 2 passed；此前 4 failed 已清零。
 - APK 安装报「已安装更高版本」根因：设备旧壳 `MaieutorThin/2.11.4` 的 versionCode 为 `211040`；新包改为 **214041**（`/root/Maieutor-2.14.0-vc214041.apk`，versionName 2.14.0），build-apk.sh 默认同步改为 214041。
+
+## 2026-12-16 发布 2.14.1
+
+- 变更：MCP 每用户滑窗限流（默认 120/min）上线；修全量回归 4 failed；Android 壳 versionCode 214141（2.14.1）修复旧壳 211040 覆盖安装。
+- 验证：`/api/app/version` = 2.14.1 / version_code 21401 / download_url 指向 release 资产；`/health` 200；version 守卫 8 passed；全量 3395 passed / 186 skipped / 0 failed（EXIT=0）。
+- Release：https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.14.1 ，资产 `maieutor-thin.apk`（label `Maieutor-2.14.1.apk`，2,289,543 B，sha256 `1dfd7fb2ab85dd95def6f7d6712a7ad003b08455cd967dd897625094974c7e7d`）；manifest 增加 `downloads.android` 直链。
