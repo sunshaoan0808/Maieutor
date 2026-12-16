@@ -129,6 +129,32 @@ it('opens scanned PDFs as originals without first presenting an empty-text error
   expect(host.textContent).toContain('提取文本')
 })
 
+it('renders PDF reflow GFM tables and KaTeX instead of leaking markdown syntax', async () => {
+  const item = material(31, 'pdf', [
+    '[第 13 页]',
+    '',
+    '[表格 1]',
+    '| fatigue life cycle (FE model) |  | fatigue life cycle (test) |',
+    '| --- | --- | --- |',
+    '| 223 245 259 |  | 204 246 288 |',
+    '',
+    '公式 $E = mc^2$ 与展示式',
+    '$$',
+    '\\int_0^1 x^2 dx',
+    '$$',
+  ].join('\n'))
+  await show(item)
+  expect(host.querySelector('[data-pdf-blocks="true"] table')).toBeTruthy()
+  expect(host.querySelectorAll('[data-pdf-blocks="true"] th')).toHaveLength(3)
+  expect(host.querySelectorAll('[data-pdf-blocks="true"] td')).toHaveLength(3)
+  expect(host.textContent).toContain('fatigue life cycle (FE model)')
+  expect(host.textContent).toContain('223 245 259')
+  expect(host.textContent).not.toContain('| --- |')
+  expect(host.querySelectorAll('[data-pdf-blocks="true"] .katex').length).toBeGreaterThanOrEqual(2)
+  expect(host.querySelector('[data-pdf-blocks="true"] .katex-display')).toBeTruthy()
+  expect(host.textContent).not.toContain('$$')
+})
+
 it('scopes explicit view choices to each material and restores text for text-bearing PDFs', async () => {
   await show(material(1))
   await act(async () => click('提取文本'))

@@ -822,3 +822,10 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 病根：本机 `net.ipv4.ip_local_port_range = 43000 43999` 只有 1000 个临时端口，全量并发测试会把临时端口耗尽进入 TIME_WAIT；`port_alloc.allocate_port()` 只会 `bind(host, 0)`，60 次重试仍在同一枯竭池里打转。
 - 修法：前 8 次仍走系统临时端口；之后回退到 `45000–45999` 专用测试端口池（在临时端口段之外），仍用 `flock` + registry 跨 worker 去重，先探测可 bind 再登记。
 - 验证：强制跳过临时端口探测，连续分配 50 个端口均落在 `45000–45999` 且互不重复（`ok 50 50 45278 45327 True`）；`tests/test_account_u2_smtp.py + tests/test_reader_state.py` **12 passed**。
+
+## 2026-12-16 PDF 重排把 GFM 表格与 LaTeX 公式原文裸露
+
+- 现象：`materials.id=22`（《电子元件焊点可靠性寿命预测模型研究进展》）的「提取文本」把 `[表格 1]` 后的 GFM 表格显示成一行管道符原文（`| --- |`、`| fatigue life cycle ... |`），OCR 返回的 `$$...$$` 展示公式和单 `$...$` 内联公式也没有走 KaTeX 渲染。
+- 病根：两层都坏了。`pdfText.ts::reflowPdfText` 把表格逐行数据、分隔行和 `$$` 公式块当普通折行文本用 `joinLines` 拼成段落，重建时结构已经丢失；`MaterialReader.tsx` 的 `MaterialText` PDF 分支又固定用 `<p>{block.text}</p>`，没有走表格/公式渲染器 `Prose`（react-markdown + remark-gfm + remark-math + rehype-katex）。
+- 修法：`pdfText.ts` 在 `reflowPdfText` 中先识别并原样保留 GFM 表格块（表头+分隔行+连续数据行）与 `$$` 展示公式块，不再折行拼接；`pdfBlocks.ts` 新增 `isPdfTableDelimiter/isPdfTableRow`、`pdfBlockNeedsRichText`（只对含表格或公式的段落启用重渲染）、`pdfBlockMarkdown`（给紧跟段首标签的表格补空行）并让解析器识别 `$$` 公式围栏保持整块；`MaterialReader.tsx` 对富文本块渲染 `<Prose className={s.pdfRich}>`，纯文本段落仍走轻量 `<p className={s.pdfPara}>`；`materials.module.css` 补 `.pdfRich` 字体/首行缩进并保留 Prose 表格横向滚动容器。
+- 验证：`tsc=0`、`eslint=0`、`vite build` **BUILD_RC=0**（13.93s）；`pdfText/pdfBlocks/pdfBlocks.shard/MaterialReader` 相关 vitest **38 passed**（新增 PDF 表格 GFM + inline/display KaTeX jsdom 断言、reflow 结构保留断言）。本地 Vite 代理生产后端、真实 `materials.id=22` 的 CDP 双视口验收：桌面 1280 与 Android 390 均渲染 `<table>` **1 个、2 行 × 3 列**，表头 `fatigue life cycle (FE model)` / `fatigue life cycle (test)` 与数据 `223 245 259` / `204 246 288` 正确，`hasPipes=false`，`docW=1280/390` 与视口一致；移动端表格在 `tableWrap` 内 `overflow-x:auto`（`clientW=352/scrollW=503`），页面无横向溢出。公式渲染由 vitest 中 `.katex`、`.katex-display` DOM 断言覆盖（生产 10 份 PDF 当前没有公式页，未做真实公式视觉验收）。验证证据 `/tmp/inspect_table_scroll.out`、`/tmp/pdf_render_suite_final.log`、`/tmp/pdf_render_build.log`。未 push、未部署。

@@ -6,6 +6,8 @@
  * 把行拼回段落，并把 `[第 N 页]` 变成小标题、图片引用单独成块。
  */
 
+import { isPdfTableDelimiter, isPdfTableRow } from './pdfBlocks'
+
 const PAGE_MARK = /^\[\s*第\s*(\d+)\s*页\s*\]$/;
 const IMAGE_LINE = /^!\[[^\]]*\]\([^)]*\)$/;
 /** 页码装饰行：·III· / ·12· / 12 / III */
@@ -135,6 +137,15 @@ export function isPaperTitleLine(text: string): boolean {
   return isTitleCandidate(text);
 }
 
+function isPDFTableStart(lines: string[], index: number): boolean {
+  return (
+    index + 1 < lines.length &&
+    isPdfTableRow(lines[index]) &&
+    isPdfTableDelimiter(lines[index + 1]) &&
+    lines[index].includes('|')
+  );
+}
+
 export function reflowPdfText(raw: string): string {
   const rawLines = raw.split(/\r?\n/);
   const lines = rawLines.map((rawLine) => squeezeCjkSpaces(rawLine));
@@ -195,6 +206,39 @@ export function reflowPdfText(raw: string): string {
     if (RUNNING_HEADER.test(line)) continue;
     if (JOURNAL_HEADER.test(line)) continue;
     if (isRepeatedHeader(line)) continue;
+
+    // 展示公式块（$$ ... $$）原样保留，避免 joinLines 把公式与正文黏在一起。
+    if (line.trim().startsWith('$$')) {
+      flush()
+      const mathLines = [line.trim()]
+      let cursor = index
+      const opensAndClosesOnOneLine = line.trim().length > 2 && line.trim().endsWith('$$')
+      if (!opensAndClosesOnOneLine) {
+        cursor += 1
+        while (cursor < lines.length) {
+          mathLines.push(lines[cursor].trim())
+          if (lines[cursor].trim().endsWith('$$')) break
+          cursor += 1
+        }
+      }
+      blocks.push(mathLines.join('\n'))
+      index = cursor
+      continue
+    }
+
+    // GFM 表格必须保留逐行结构；否则 joinLines 会把表头、分隔行和数据挤成一团。
+    if (isPDFTableStart(lines, index)) {
+      flush();
+      const tableLines = [line, lines[index + 1]]
+      let cursor = index + 2;
+      while (cursor < lines.length && isPdfTableRow(lines[cursor])) {
+        tableLines.push(lines[cursor]);
+        cursor += 1;
+      }
+      blocks.push(tableLines.join('\n'));
+      index = cursor - 1;
+      continue;
+    }
 
     const pageMark = line.match(PAGE_MARK);
     if (pageMark) {

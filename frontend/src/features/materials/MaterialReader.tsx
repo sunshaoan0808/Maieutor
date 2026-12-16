@@ -11,7 +11,7 @@ import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { SelectionPopover, type SelectionPopoverAction, type SelectionTarget } from '../coach/SelectionPopover'
 import { reflowPdfText } from './pdfText'
 import { EpubReader } from './epub/EpubReader'
-import { parsePdfBlocks, pdfRunningHeaderBases, runningHeaderBase } from './pdfBlocks'
+import { parsePdfBlocks, pdfBlockMarkdown, pdfBlockNeedsRichText, pdfRunningHeaderBases, runningHeaderBase } from './pdfBlocks'
 import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -2530,6 +2530,13 @@ function MaterialText({
               <figure key={index} className={s.pdfFigure}>
                 <img src={materialAssetUrl(materialId, src)} alt="" loading="lazy" />
               </figure>
+            )
+          }
+          if (pdfBlockNeedsRichText(block.text)) {
+            return (
+              <Prose key={index} className={s.pdfRich} resolveImageSrc={src => materialAssetUrl(materialId, src)}>
+                {pdfBlockMarkdown(block.text)}
+              </Prose>
             )
           }
           return <p key={index} className={s.pdfPara}>{block.text}</p>

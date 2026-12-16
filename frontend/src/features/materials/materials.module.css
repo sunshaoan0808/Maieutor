@@ -1223,6 +1223,22 @@
   text-indent: 2em;
   overflow-wrap: anywhere;
 }
+.pdfRich {
+  margin: 0 0 0.9em;
+  color: var(--mx-text);
+  font-family: var(--mx-font-serif);
+  font-size: var(--mx-type-read);
+  line-height: var(--mx-leading-read);
+  overflow-wrap: anywhere;
+}
+.pdfRich.pdfRich :where(p) {
+  margin: 0 0 0.35em;
+  font: inherit;
+  text-indent: 2em;
+}
+.pdfRich.pdfRich :where(p:last-child) {
+  margin-bottom: 0;
+}
 .pdfPageMark {
   margin: 1.4rem 0 0.6rem;
   padding-top: 0.4rem;

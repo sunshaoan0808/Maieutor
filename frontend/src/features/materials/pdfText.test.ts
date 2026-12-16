@@ -85,6 +85,26 @@ describe('reflowPdfText', () => {
     expect(item).toContain('全 SMD 布局设计');
   });
 
+  it('保留 GFM 表格逐行结构与展示公式块', () => {
+    const raw = [
+      '[第 13 页]',
+      '[表格 1]',
+      '| fatigue life cycle (FE model) |  | fatigue life cycle (test) |',
+      '| --- | --- | --- |',
+      '| 223 245 259 |  | 204 246 288 |',
+      '',
+      '$$',
+      '\\int_0^1 x^2 dx',
+      '$$',
+    ].join('\n');
+    const out = reflowPdfText(raw);
+    expect(out).toContain(
+      '| fatigue life cycle (FE model) | | fatigue life cycle (test) |\n| --- | --- | --- |\n| 223 245 259 | | 204 246 288 |'
+    );
+    expect(out).toContain('$$\n\\int_0^1 x^2 dx\n$$');
+    expect(out).not.toContain('| --- | --- | --- | | 223');
+  });
+
   it('期刊题名、作者、单位独立成块，不被拼成一行', () => {
     const raw = [
       '[第 2 页]',

@@ -31,6 +31,48 @@ const isShardLine = (line: string): boolean =>
   !/^[\d（(]/.test(line)
 
 const MD_HEADING = /^(#{1,6})\s+/
+const TABLE_DELIMITER = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/
+const DISPLAY_MATH = /\$\$[\s\S]*?\$\$/
+const INLINE_MATH = /(?:^|[^\\])\$(?!\d)(?:[^$\\\r\n]|\\.)+\$(?!\d)/
+
+function isTableDelimiter(line: string): boolean {
+  return line.includes('|') && TABLE_DELIMITER.test(line)
+}
+
+export function isPdfTableRow(line: string): boolean {
+  return line.includes('|')
+}
+
+export function isPdfTableDelimiter(line: string): boolean {
+  return isTableDelimiter(line)
+}
+
+/** 仅把含表格/公式的 PDF 段落交给 Markdown 渲染，纯文本段落保持轻量 <p>。 */
+export function pdfBlockNeedsRichText(text: string): boolean {
+  return (
+    DISPLAY_MATH.test(text) ||
+    INLINE_MATH.test(text) ||
+    text.split('\n').some((line, index, lines) => index > 0 && isTableDelimiter(line) && lines[index - 1].includes('|'))
+  )
+}
+
+/** 段首标签（如「[表格 1]」）紧贴表格时补空行，避免 GFM 把表头并入标签段落。 */
+export function pdfBlockMarkdown(text: string): string {
+  const lines = text.split('\n')
+  const out: string[] = []
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    if (index > 0 && isTableDelimiter(line) && lines[index - 1].includes('|')) {
+      const header = out.pop()
+      if (header !== undefined) {
+        if (out.length > 0 && out[out.length - 1].trim() !== '') out.push('')
+        out.push(header)
+      }
+    }
+    out.push(line)
+  }
+  return out.join('\n')
+}
 
 function headingLevel(line: string): number | null {
   if (!line) return null
@@ -77,6 +119,7 @@ export function parsePdfBlocks(content: string): PdfBlock[] {
   // 尚未定性的折行碎片，遇到正文长行时升格为标题，否则回落进段落
   let shards: string[] = []
   let shardOffset = 0
+  let mathFence = false
 
   const flush = () => {
     if (shards.length > 0) {
@@ -109,6 +152,19 @@ export function parsePdfBlocks(content: string): PdfBlock[] {
 
     if (!text) {
       flush()
+    } else if (mathFence || text.startsWith('$$')) {
+      // 展示公式块整体保留给 Markdown 渲染，不能被标题/折行碎片规则拆散。
+      if (!mathFence) {
+        flush()
+        mathFence = true
+        paraOffset = lineStart + (raw.length - raw.trimStart().length)
+        paraPage = pageNo
+      }
+      para.push(text)
+      if (text.endsWith('$$') && (text !== '$$' || para.length > 1)) {
+        flush()
+        mathFence = false
+      }
     } else {
       const pageMark = PAGE_MARK.exec(text)
       const pageHeading = pageMark ? null : PAGE_HEADING.exec(text)
