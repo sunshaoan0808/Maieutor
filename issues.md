@@ -973,8 +973,8 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - **次要面板按需加载**：`TodayPage` 将 `StudyHeatmap` 延后到 `secondaryReady`、`EvidencePanel` 延后到 `asideOpen`（关闭时保留 hidden 占位以维持右栏「依据」按钮）、`EvalDialog` 仅在 `evalTask` 存在时挂载；不 lazy 首屏核心组件。`npm run build` 结果：`TodayPage` 41,352→37,588 B（gzip 12.60 kB），拆出 `StudyHeatmap` 2,546 B、`EvidencePanel` 6,052 B、`EvalDialog` 36,256 B（按需加载）。
 - **PUT 精准失效**：`TodayTasksCard.toggleGoalTask` 成功后 plans 失效从根 `['plans']` 收窄为 `['plans', 'day', data.today]`，保留 `dailyTasks(today)` / `dashboard` / `goalContext`；新增断言验证不再发出根 plans invalidate。全局 `invalidateToday` 未动。
 - **路由级代码分割**：代码核查 `frontend/src/App.tsx` 路由页面已使用 lazy/Suspense，现有路由本就按页拆包，无需新增改动。
-- **前端门禁**：`npx vitest run`（LessonPage + LessonWrapup + TodayPage）**31 passed / 3 files**；`tsc --noEmit` / `npm run lint` / `npm run build` 均 EXIT=0（日志 `/tmp/verify_fe_p2b.log`）。
-- **待补**：本轮尚未重建容器/上线，也未做线上真实浏览器 bundle 请求数与首屏对比；全量后端回归需在当前最新树重跑。前端/后端代码已本地修改，提交待收尾。
+- **前端门禁**：定向 `npx vitest run`（LessonPage + LessonWrapup + TodayPage）**31 passed / 3 files**；`tsc --noEmit` / `npm run lint` / `npm run build` 均 EXIT=0（日志 `/tmp/verify_fe_p2b.log`）。全量 `npx vitest run` 为 **1390 passed / 6 skipped / 2 failed**（`scripts/legacy-css-contract.test.mjs` 默认 5s 超时，单独执行脚本 `errors=[]`；`CardsPage.test.tsx` 并发下时序波动，隔离重跑 2 passed）；两处均与本次改动无关，未改测试。
+- **待补**：本轮尚未重建容器/上线，也未做线上真实浏览器 bundle 请求数与首屏对比；全量后端回归已于提交后后台启动（`/tmp/full_backend_p2.log`，最新树），结果待补。前端/后端代码已本地提交。
 
 ---
 
