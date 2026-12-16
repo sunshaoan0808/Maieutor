@@ -957,3 +957,15 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 图片补充 `loading="lazy"` / `decoding="async"`（FigureExplainBlock、Prose、Lesson 插图、Turns、SourceReaderPanel、MaterialReader 主图仅 async），不改动配图文件与视觉门限。
 - 验证：前端 `apiClient.test.ts` 23 passed；`tsc` / `eslint` / `npm run build` 均 EXIT=0；前端重建上线 `DEPLOY_EXIT=0`、`/health` 200。
 - 线上真实浏览器验收（Chromium 390×844，普通登录 Cookie，非授权头）：`/today` 首屏 **10 个 API 请求（6 个 `POST /api/_batch` + 4 个单请求）**，全部成功、无 ≥400；上次同法 11 个；批内重复请求消失；API 资源最大耗时 533ms；从 `/today` 点进 `/plans` 再 SPA 返回，仅 1 次批量 POST + 1 次通知未读 GET，缓存窗口内不重拉全套首屏。
+
+## 2026-12-16 P2 首屏核心优先：次要读取延后
+
+- 根因：旧实现把 `/today` 首屏 17 个读取与核心读取放进同一批，单批约 1s；任务卡 skeleton 还要等 `todayPlan`，整批结束才显示，实测任务区 ready 3280ms。
+- 改动：核心 `dashboard` / `goal-context` / `daily tasks` / `review tasks` 保持首批立即读取，首屏主列的 `courses` 与 `todayPlan` 也留在首批；新增 `useAfterPaint` hook（核心读取 settled → 两帧绘制 → 80ms）后才启用 heatmap、roadmap、activeGoals、projects、nudges、reviewSummary 及 brief/nextAction/week/motivation/core/memory candidates/drafts。`useTodayData` 的 daily tasks 默认 key 与 `RightUtilityRail` 对齐，共享同一 cache entry，避免重复请求。任务卡 skeleton 改为仅在确实无任务且 plan 仍在加载时展示。
+- 验证：`useAfterPaint.test.tsx` + `apiClient.test.ts` **24 passed**；`tsc` / `eslint` / `npm run build` 全 EXIT=0；前端重建上线 `DEPLOY_EXIT=0`、`/health` 200。
+- 线上真实浏览器（Chromium，390×844，Cookie 登录，同一份首屏脚本）：任务区 ready **3280ms → 2532ms（-748ms / -23%）**；API 资源最大耗时 **1162ms → 654ms（-44%）**；核心 `POST /api/_batch` n=6（dashboard、goal-context、daily tasks、review tasks、courses、plans）409ms，次要 n=12 493ms；全部 200。桌面 1280×800 复验：任务区 ready 2358ms、最大 API 517ms、29 个 batch items、控制台 0 error。
+- 全量后端回归（P1 后端新增 `/api/_batch` 后首次全量）已后台启动，结果待补。本地提交不 push。
+
+---
+
+下一阶段候选：lesson bundle、WebP/AVIF 图片变体、次级面板按需加载；P3 多 worker 须先迁移 MCP 限流。

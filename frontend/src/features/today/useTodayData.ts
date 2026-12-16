@@ -21,6 +21,7 @@ import { listReviewTasks, type ReviewTaskItem } from '../../services/reviewApi'
 import { qk } from '../../app/queryClient'
 import { formatMonthDay, parseServerTime } from '../../lib/dates'
 import { buildEvidence, citeFor, parseCoreProfile, type EvidenceSource } from './evidence'
+import { useAfterPaint } from '../../hooks/useAfterPaint'
 
 export function localDay(d = new Date()): string {
   const y = d.getFullYear()
@@ -128,20 +129,32 @@ export function useTodayData() {
     [userId],
   )
   const maxRoadmap = resolveMaxRoadmapParam(dailyLimit)
+  // The four reads below decide the first meaningful Today view. Everything
+  // else waits until these have painted so one slow panel cannot hold them up
+  // inside the same batch response.
   const dashboard = useQuery({ queryKey: qk.dashboard, queryFn: getDashboard })
   const ctx = useQuery({ queryKey: qk.goalContext(), queryFn: () => getAgentGoalContext() })
-  const brief = useQuery({ queryKey: qk.brief(false), queryFn: () => getAgentBrief(false), staleTime: 60_000 })
   const tasks = useQuery({
-    queryKey: [...qk.dailyTasks(today), dailyLimit],
+    // Keep the default key identical to RightUtilityRail so both views share
+    // one cache entry and one network read on the default "auto" limit.
+    queryKey: maxRoadmap == null ? qk.dailyTasks(today) : [...qk.dailyTasks(today), maxRoadmap],
     queryFn: () => listDailyTasks(today, maxRoadmap),
   })
   const reviews = useQuery({ queryKey: qk.reviewTasks('due', 'all'), queryFn: () => listReviewTasks('due', 'all') })
+  const criticalSettled = !dashboard.isLoading && !ctx.isLoading && !tasks.isLoading && !reviews.isLoading
+  const secondaryReady = useAfterPaint(criticalSettled)
+  const brief = useQuery({
+    queryKey: qk.brief(false),
+    queryFn: () => getAgentBrief(false),
+    enabled: secondaryReady,
+    staleTime: 60_000,
+  })
   const courses = useQuery({ queryKey: qk.courses, queryFn: getCourses, staleTime: 60_000 })
-  const nextAction = useQuery({ queryKey: qk.nextAction, queryFn: getNextAction, staleTime: 60_000 })
-  const week = useQuery({ queryKey: qk.pomodoroDaily(7), queryFn: () => getDailyStats(7), staleTime: 60_000 })
-  const quote = useQuery({ queryKey: qk.motivation, queryFn: () => getCurrentQuote(), staleTime: 30 * 60_000 })
-  const core = useQuery({ queryKey: qk.coreProfile, queryFn: getAgentCoreProfile, staleTime: 5 * 60_000 })
-  const candidates = useQuery({ queryKey: qk.memoryCandidates, queryFn: listAgentMemoryCandidates, staleTime: 60_000 })
+  const nextAction = useQuery({ queryKey: qk.nextAction, queryFn: getNextAction, enabled: secondaryReady, staleTime: 60_000 })
+  const week = useQuery({ queryKey: qk.pomodoroDaily(7), queryFn: () => getDailyStats(7), enabled: secondaryReady, staleTime: 60_000 })
+  const quote = useQuery({ queryKey: qk.motivation, queryFn: () => getCurrentQuote(), enabled: secondaryReady, staleTime: 30 * 60_000 })
+  const core = useQuery({ queryKey: qk.coreProfile, queryFn: getAgentCoreProfile, enabled: secondaryReady, staleTime: 5 * 60_000 })
+  const candidates = useQuery({ queryKey: qk.memoryCandidates, queryFn: listAgentMemoryCandidates, enabled: secondaryReady, staleTime: 60_000 })
 
   const writeActions = useMemo(
     () => (brief.data?.next_actions ?? []).filter(a => WRITE_ACTIONS.includes(a.id)).slice(0, 2),
@@ -151,6 +164,7 @@ export function useTodayData() {
     queries: writeActions.map(a => ({
       queryKey: ['agent', 'action-draft', a.id, brief.data?.generated_at],
       queryFn: () => getAgentActionDraft(a.id),
+      enabled: secondaryReady,
       staleTime: 5 * 60_000,
     })),
   })
@@ -222,6 +236,7 @@ export function useTodayData() {
     memories,
     dailyLimit,
     setDailyLimit,
+    secondaryReady,
     loading,
     error,
     criticalStates: availability.criticalStates,

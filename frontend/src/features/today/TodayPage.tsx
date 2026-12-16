@@ -80,7 +80,7 @@ export function TodayPage() {
   const heatmap = useQuery({
     queryKey: qk.pomodoroDaily(35),
     queryFn: () => getDailyStats(35),
-    enabled: userId != null,
+    enabled: userId != null && data.secondaryReady,
     staleTime: 60_000,
   })
   const todayPlan = useQuery({
@@ -92,19 +92,19 @@ export function TodayPage() {
   const activeGoals = useQuery({
     queryKey: [...qk.goals, 'active'],
     queryFn: () => listGoals('active'),
-    enabled: userId != null,
+    enabled: userId != null && data.secondaryReady,
     staleTime: 60_000,
   })
   const chatProjects = useQuery({
     queryKey: qk.projects,
     queryFn: () => listProjects(),
-    enabled: userId != null,
+    enabled: userId != null && data.secondaryReady,
     staleTime: 60_000,
   })
   const roadmap = useQuery({
     queryKey: ['learning-roadmap', 'auto'],
     queryFn: () => getLearningRoadmap('auto'),
-    enabled: userId != null,
+    enabled: userId != null && data.secondaryReady,
     staleTime: 60_000,
   })
   const nudges = useQuery({
@@ -113,7 +113,7 @@ export function TodayPage() {
       const { listCoachNudges } = await import('../../services/coachApi')
       return listCoachNudges(undefined, 30)
     },
-    enabled: userId != null,
+    enabled: userId != null && data.secondaryReady,
     staleTime: 60_000,
     refetchOnWindowFocus: true,
   })
@@ -123,7 +123,7 @@ export function TodayPage() {
   const reviewSummary = useQuery({
     queryKey: ['review', 'summary'],
     queryFn: getReviewSummary,
-    enabled: userId != null,
+    enabled: userId != null && data.secondaryReady,
     staleTime: 60_000,
     refetchOnWindowFocus: true,
   })
@@ -262,14 +262,14 @@ export function TodayPage() {
           <StudyHeatmap
             days={heatmap.data ?? []}
             today={data.today}
-            loading={heatmap.isLoading}
+            loading={!data.secondaryReady || heatmap.isLoading}
           />
           <ProjectProgressCard
             goals={activeGoals.data ?? []}
             projects={(chatProjects.data ?? []).filter(p => !p.is_archived)}
             roadmap={roadmap.data ?? null}
             activeGoalCtx={data.ctx.data?.active_goal ?? null}
-            loading={activeGoals.isLoading || chatProjects.isLoading}
+            loading={!data.secondaryReady || activeGoals.isLoading || chatProjects.isLoading}
           />
         </div>
       </div>
@@ -500,7 +500,7 @@ function TodayTasksCard({
           </button>
         </form>
 
-        {data.tasks.isLoading || planLoading ? (
+        {data.tasks.isLoading || (planLoading && totalCount === 0) ? (
           <div className={s.skelStack}>
             {[0, 1, 2].map(i => (
               <Skeleton key={i} height={38} radius={8} />
