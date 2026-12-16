@@ -3,12 +3,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { LessonDetail, LessonPack } from '../../services/lessonApi'
+import type { LessonBundleResponse, LessonDetail, LessonPack } from '../../services/lessonApi'
 import { LessonPage } from './LessonPage'
 import { useCompanion } from '../companion/companionStore'
 
 const mocks = vi.hoisted(() => ({
   getLesson: vi.fn(),
+  getLessonBundle: vi.fn(),
   generateLesson: vi.fn(),
   completeLesson: vi.fn(),
   startChapterQuiz: vi.fn(),
@@ -19,10 +20,22 @@ const mocks = vi.hoisted(() => ({
   generateChapterCards: vi.fn(),
   getChapterWrapup: vi.fn(),
   generateChapterWrapup: vi.fn(),
+  listHighlights: vi.fn(),
+  createHighlight: vi.fn(),
+  deleteHighlight: vi.fn(),
+  listAnnotations: vi.fn(),
+  createAnnotation: vi.fn(),
+  deleteAnnotation: vi.fn(),
+  listBookmarks: vi.fn(),
+  createBookmark: vi.fn(),
+  deleteBookmark: vi.fn(),
+  getReadingProgress: vi.fn(),
+  saveReadingProgress: vi.fn(),
 }))
 
 vi.mock('../../services/lessonApi', () => ({
   getLesson: mocks.getLesson,
+  getLessonBundle: mocks.getLessonBundle,
   generateLesson: mocks.generateLesson,
   completeLesson: mocks.completeLesson,
   generateChapterCards: mocks.generateChapterCards,
@@ -31,6 +44,23 @@ vi.mock('../../services/lessonApi', () => ({
 vi.mock('../../services/wrapupApi', () => ({
   getChapterWrapup: mocks.getChapterWrapup,
   generateChapterWrapup: mocks.generateChapterWrapup,
+}))
+
+vi.mock('../../services/highlightApi', () => ({
+  listHighlights: mocks.listHighlights,
+  createHighlight: mocks.createHighlight,
+  deleteHighlight: mocks.deleteHighlight,
+}))
+
+vi.mock('../../services/readerStateApi', () => ({
+  listAnnotations: mocks.listAnnotations,
+  createAnnotation: mocks.createAnnotation,
+  deleteAnnotation: mocks.deleteAnnotation,
+  listBookmarks: mocks.listBookmarks,
+  createBookmark: mocks.createBookmark,
+  deleteBookmark: mocks.deleteBookmark,
+  getReadingProgress: mocks.getReadingProgress,
+  saveReadingProgress: mocks.saveReadingProgress,
 }))
 
 vi.mock('../../services/chapterQuizApi', () => ({
@@ -81,6 +111,24 @@ const detail: LessonDetail = {
   latest_attempt_id: null,
 }
 
+function bundleOf(
+  lesson: LessonDetail,
+  overrides: Partial<LessonBundleResponse> = {},
+): LessonBundleResponse {
+  return {
+    lesson,
+    wrapup: null,
+    highlights: { items: [] },
+    annotations: { items: [] },
+    bookmarks: { items: [] },
+    ...overrides,
+  }
+}
+
+function setLesson(value: LessonDetail, overrides?: Partial<LessonBundleResponse>) {
+  mocks.getLessonBundle.mockResolvedValue(bundleOf(value, overrides))
+}
+
 let root: Root
 let host: HTMLDivElement
 let qc: QueryClient
@@ -122,8 +170,23 @@ beforeEach(() => {
   root = createRoot(host)
   qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   vi.clearAllMocks()
-  mocks.getLesson.mockResolvedValue(detail)
+  setLesson(detail)
   mocks.getChapterWrapup.mockResolvedValue(null)
+  mocks.listHighlights.mockResolvedValue({ items: [] })
+  mocks.listAnnotations.mockResolvedValue({ items: [] })
+  mocks.listBookmarks.mockResolvedValue({ items: [] })
+  mocks.getReadingProgress.mockResolvedValue({
+    material_id: 9,
+    offset: 0,
+    percent: 0,
+    updated_at: '2026-12-13T00:00:00Z',
+  })
+  mocks.saveReadingProgress.mockResolvedValue({
+    material_id: 9,
+    offset: 0,
+    percent: 0,
+    updated_at: '2026-12-13T00:00:00Z',
+  })
 })
 
 afterEach(async () => {
@@ -134,8 +197,124 @@ afterEach(async () => {
 })
 
 describe('LessonPage', () => {
+  it('首屏只发一次 bundle 请求，并预填 wrapup / marks 缓存，不再单独拉列表', async () => {
+    const withMaterial: LessonDetail = {
+      ...detail,
+      lesson,
+      chapter: {
+        ...detail.chapter,
+        material_id: 9,
+        source_start: 0,
+        material_length: 1000,
+      },
+    }
+    setLesson(withMaterial, {
+      highlights: {
+        items: [{
+          id: 1,
+          quote: '印刷工艺正文。',
+          start_offset: 0,
+          end_offset: 7,
+          color: 'yellow',
+          chapter_id: 10,
+          created_at: '2026-12-13T00:00:00Z',
+        }],
+      },
+      annotations: { items: [] },
+      bookmarks: { items: [] },
+    })
+
+    await renderPage()
+    await settle()
+
+    expect(mocks.getLessonBundle).toHaveBeenCalledTimes(1)
+    expect(mocks.getLessonBundle).toHaveBeenCalledWith(10)
+    expect(mocks.getLesson).not.toHaveBeenCalled()
+    expect(mocks.listHighlights).not.toHaveBeenCalled()
+    expect(mocks.listAnnotations).not.toHaveBeenCalled()
+    expect(mocks.listBookmarks).not.toHaveBeenCalled()
+    expect(mocks.getChapterWrapup).not.toHaveBeenCalled()
+    expect(qc.getQueryData(['lesson-wrapup', 10])).toBeNull()
+    expect(qc.getQueryData(['lesson-marks', 'highlights', 9])).toEqual({
+      items: [expect.objectContaining({ id: 1, quote: '印刷工艺正文。' })],
+    })
+  })
+
+  it('bundle 的 wrapup 为 null 时页面仍正常渲染', async () => {
+    setLesson({ ...detail, lesson }, { wrapup: null })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('本课原文')
+    expect(host.textContent).toContain(lesson.objective)
+    expect(mocks.getChapterWrapup).not.toHaveBeenCalled()
+  })
+
+  it('lesson 内容、marks、进度仍正常渲染', async () => {
+    const withMaterial: LessonDetail = {
+      ...detail,
+      lesson,
+      chapter: {
+        ...detail.chapter,
+        material_id: 9,
+        source_start: 0,
+        material_length: 1000,
+      },
+    }
+    setLesson(withMaterial, {
+      highlights: {
+        items: [{
+          id: 1,
+          quote: '印刷工艺正文。',
+          start_offset: 0,
+          end_offset: 7,
+          color: 'yellow',
+          chapter_id: 10,
+          created_at: '2026-12-13T00:00:00Z',
+        }],
+      },
+      annotations: {
+        items: [{
+          id: 2,
+          quote: '印刷工艺正文。',
+          start_offset: 0,
+          end_offset: 7,
+          body: '这里要记住。',
+          color: 'yellow',
+          created_at: '2026-12-13T00:00:00Z',
+          updated_at: '2026-12-13T00:00:00Z',
+        }],
+      },
+      bookmarks: {
+        items: [{
+          id: 3,
+          offset: 0,
+          percent: 0,
+          quote: '印刷工艺正文。',
+          created_at: '2026-12-13T00:00:00Z',
+        }],
+      },
+    })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('第 2/3 章')
+    expect(host.textContent).toContain(lesson.objective)
+    expect(host.textContent).toContain('印刷工艺正文。')
+
+    await act(async () => buttonWithText('标记').click())
+    await settle()
+
+    expect(host.textContent).toContain('这里要记住。')
+    expect(mocks.listHighlights).not.toHaveBeenCalled()
+    expect(mocks.listAnnotations).not.toHaveBeenCalled()
+    expect(mocks.listBookmarks).not.toHaveBeenCalled()
+  })
+
   it('本课原文插图走灯箱：是 button 不是 a[target=_blank]，点开有底部关闭', async () => {
-    mocks.getLesson.mockResolvedValue({
+    setLesson({
       ...detail,
       chapter: { ...detail.chapter, content: '[第 1 页]\n图 2-1 印刷原理示意图\n正文。' },
       figures: [{ label: '2-1', url: '/api/materials/9/assets/pdf_images/p2_img1.png', caption: '印刷原理示意图' }],
@@ -157,7 +336,7 @@ describe('LessonPage', () => {
   })
 
   it('制卡张数可选：默认 3 张，点 + 后按 4 张发请求', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson, existing_cards: 0 })
+    setLesson({ ...detail, lesson, existing_cards: 0 })
     mocks.generateChapterCards.mockResolvedValue({ created: 1, cards: [], available: 3 })
     await renderPage()
     await settle()
@@ -194,7 +373,7 @@ describe('LessonPage', () => {
   })
 
   it('renders objective, key points and expandable terms', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    setLesson({ ...detail, lesson })
 
     await renderPage()
     await settle()
@@ -207,7 +386,7 @@ describe('LessonPage', () => {
   })
 
   it('completes the lesson and shows the wrap-up actions', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    setLesson({ ...detail, lesson })
     mocks.completeLesson.mockResolvedValue({
       next_chapter: null,
       progress: { done: 3, total: 3, percent: 100, goal_title: 'SMT 工艺课' },
@@ -228,14 +407,17 @@ describe('LessonPage', () => {
   })
 
   it('已完成过的课时刷新进来直接给结课回顾，不用再点一次完成', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
-    mocks.getChapterWrapup.mockResolvedValue({
-      chapter_id: 10,
-      diary_md: '我原来以为印刷只是刮一刀。',
-      group_lines: [{ speaker: '温和前辈', text: '他这次总算把刮刀角度记住了。' }],
-      next_hook: '下回先接住：黏度和脱模的关系。',
-      degraded: false,
-      created_at: '2026-12-13T00:00:00Z',
+    setLesson({ ...detail, lesson }, {
+      wrapup: {
+        id: 1,
+        chapter_id: 10,
+        diary_md: '我原来以为印刷只是刮一刀。',
+        group_lines: [{ speaker: '温和前辈', text: '他这次总算把刮刀角度记住了。' }],
+        next_hook: '下回先接住：黏度和脱模的关系。',
+        degraded: false,
+        created_at: '2026-12-13T00:00:00Z',
+        updated_at: '2026-12-13T00:00:00Z',
+      },
     })
 
     await renderPage()
@@ -253,7 +435,7 @@ describe('LessonPage', () => {
   })
 
   it('asks the coach in place with lesson context instead of navigating', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    setLesson({ ...detail, lesson })
 
     await renderPage()
     await settle()
@@ -272,7 +454,7 @@ describe('LessonPage', () => {
   })
 
   it('sends a review prompt to the coach without leaving the lesson', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    setLesson({ ...detail, lesson })
     mocks.completeLesson.mockResolvedValue({
       next_chapter: null,
       progress: { done: 3, total: 3, percent: 100, goal_title: 'SMT 工艺课', position: 3 },
@@ -295,7 +477,7 @@ describe('LessonPage', () => {
   })
 
   it('shows existing memory cards and opens the cards page', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson, existing_cards: 4 })
+    setLesson({ ...detail, lesson, existing_cards: 4 })
 
     await renderPage()
     await settle()
@@ -310,7 +492,7 @@ describe('LessonPage', () => {
   })
 
   it('hides raw pdf image refs from the chapter body', async () => {
-    mocks.getLesson.mockResolvedValue({
+    setLesson({
       ...detail,
       chapter: {
         ...detail.chapter,
@@ -329,7 +511,7 @@ describe('LessonPage', () => {
 
   it('正文段落末尾有问教练锚点：带本段最多 300 字和章节 id，标题/表格不挂', async () => {
     const longBody = '甲乙丙丁'.repeat(80)
-    mocks.getLesson.mockResolvedValue({
+    setLesson({
       ...detail,
       lesson,
       chapter: {
@@ -371,7 +553,7 @@ describe('LessonPage', () => {
   })
 
   it('offers to generate memory cards when none are recorded', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    setLesson({ ...detail, lesson })
 
     await renderPage()
     await settle()
@@ -381,7 +563,7 @@ describe('LessonPage', () => {
   })
 
   it('renders mental_model card after objective when present', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    setLesson({ ...detail, lesson })
 
     await renderPage()
     await settle()
@@ -391,7 +573,7 @@ describe('LessonPage', () => {
   })
 
   it('renders quick_checks card after key points with 3 items, questions visible, answers hidden', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    setLesson({ ...detail, lesson })
 
     await renderPage()
     await settle()
@@ -410,7 +592,7 @@ describe('LessonPage', () => {
   })
 
   it('reveals answer on click and hides again on second click', async () => {
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson })
+    setLesson({ ...detail, lesson })
 
     await renderPage()
     await settle()
@@ -441,7 +623,7 @@ describe('LessonPage', () => {
       mental_model: undefined,
       quick_checks: undefined,
     }
-    mocks.getLesson.mockResolvedValue({ ...detail, lesson: oldLesson })
+    setLesson({ ...detail, lesson: oldLesson })
 
     await renderPage()
     await settle()

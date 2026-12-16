@@ -148,6 +148,7 @@ function buildTodayData(
     setDailyLimit: vi.fn(),
     loading: false,
     error: false,
+    secondaryReady: true,
     criticalStates: { dashboard: 'ready', goals: 'ready', tasks: 'ready', reviews: 'ready' },
     recommendationsReady: true,
     queueKnownEmpty: true,
@@ -162,9 +163,9 @@ let host: HTMLDivElement
 let qc: QueryClient
 
 async function settle() {
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 12; i++) {
     await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 0))
+      await new Promise(resolve => setTimeout(resolve, 10))
     })
   }
 }
@@ -505,6 +506,51 @@ describe('TodayPage redesigned cockpit', () => {
     expect(prompt).toContain('帮我复盘')
     expect(prompt).toContain('第 2 章 印刷工艺')
     expect(prompt).toContain('数据库系统概念.pdf')
+  })
+
+  it('invalidates only the today plan key after toggling a goal task', async () => {
+    const data = buildTodayData()
+    ;(data as unknown as { tasks: unknown }).tasks = {
+      data: [{
+        id: 99,
+        goal_id: 1,
+        title: '提交里程碑',
+        status: 'pending',
+        task_type: 'milestone',
+        chapter_id: null,
+        chapter_title: null,
+      }],
+      isLoading: false,
+      isError: false,
+    }
+    mocks.useTodayData.mockReturnValue(data)
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries')
+    const toggleBtn = host.querySelector<HTMLButtonElement>('button[aria-label="标记完成：提交里程碑"]')!
+    await act(async () => { toggleBtn.click() })
+    await settle()
+
+    const queryKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey)
+    expect(queryKeys).toContainEqual(['goals', 'daily', '2026-11-29'])
+    expect(queryKeys).toContainEqual(['learning', 'dashboard'])
+    expect(queryKeys).toContainEqual(['agent', 'goal-context', 'active'])
+    expect(queryKeys).not.toContainEqual(['plans'])
+    expect(queryKeys.filter(key => key?.[0] === 'plans')).toEqual([
+      ['plans', 'day', '2026-11-29'],
+    ])
   })
 
   it('drops the review chip once the chapter was finished on an earlier day', async () => {

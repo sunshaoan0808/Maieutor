@@ -1,4 +1,7 @@
 import { apiFetch } from './apiClient'
+import type { HighlightListResponse } from './highlightApi'
+import type { AnnotationListResponse, BookmarkListResponse } from './readerStateApi'
+import type { LessonWrapup } from './wrapupApi'
 
 export interface LessonTerm {
   term: string
@@ -82,8 +85,21 @@ export interface LessonCompleteResult {
   completed_task_ids: number[]
 }
 
+/** 课时页首屏一次拿齐：课文详情 + 结课回顾 + 该材料全部标记。 */
+export interface LessonBundleResponse {
+  lesson: LessonDetail
+  wrapup: LessonWrapup | null
+  highlights: HighlightListResponse
+  annotations: AnnotationListResponse
+  bookmarks: BookmarkListResponse
+}
+
 export async function getLesson(chapterId: number): Promise<LessonDetail> {
   return await apiFetch<LessonDetail>(`/api/lessons/chapters/${chapterId}`)
+}
+
+export async function getLessonBundle(chapterId: number): Promise<LessonBundleResponse> {
+  return await apiFetch<LessonBundleResponse>(`/api/lessons/chapters/${chapterId}/bundle`)
 }
 
 export async function generateLesson(chapterId: number, force = false): Promise<LessonGenerateResult> {

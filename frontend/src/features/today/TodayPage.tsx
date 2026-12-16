@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -37,15 +37,12 @@ import { ApiRequestError } from '../../services/apiClient'
 import { usePageChrome, useShell } from '../../app/shell/shellStore'
 import { qk, invalidateToday } from '../../app/queryClient'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
-import { EvalDialog } from '../learning/EvalDialog'
 import { asEvaluationTask, requiresTaskEvaluation } from '../learning/taskEvaluation'
 import { appendTasks, checklistOf, toggleLine } from '../plans/planModel'
 import { useCompanion } from '../companion/companionStore'
-import { EvidencePanel } from './EvidencePanel'
 import { TodayDataNotices } from './TodayDataNotices'
 import { CoachSuggestion, todayCoachSuggestion } from './CoachSuggestion'
 import { LearningHandoff } from './LearningHandoff'
-import { StudyHeatmap } from './StudyHeatmap'
 import { CourseCard, courseEntryPath } from '../courses/CourseCard'
 import { tr, trf } from '../../i18n'
 import {
@@ -59,7 +56,57 @@ import s from './today.module.css'
 
 const TASK_MARKER_RE = /<!--\s*task:(\d+):v\d+\s*-->/
 
+const LazyStudyHeatmap = lazy(() =>
+  import('./StudyHeatmap').then(module => ({ default: module.StudyHeatmap })),
+)
+const LazyEvidencePanel = lazy(() =>
+  import('./EvidencePanel').then(module => ({ default: module.EvidencePanel })),
+)
+const LazyEvalDialog = lazy(() =>
+  import('../learning/EvalDialog').then(module => ({ default: module.EvalDialog })),
+)
+
 type Data = ReturnType<typeof useTodayData>
+
+function StudyHeatmapFallback() {
+  return (
+    <section className={s.bentoCard} aria-label={tr('近一月学习热力图')}>
+      <div className={s.cardHead}>
+        <div className={s.cardTitleWrap}>
+          <h2 className={s.cardTitle}>{tr('近一月学习')}</h2>
+        </div>
+      </div>
+      <div className={s.heatmapBody} aria-hidden="true">
+        <div className={s.heatmapWeekdays} style={{ visibility: 'hidden' }}>
+          {Array.from({ length: 7 }, (_, i) => <span key={i}>·</span>)}
+        </div>
+        <div className={s.heatmapGrid}>
+          {Array.from({ length: 35 }, (_, i) => (
+            <span key={i} className={s.heatmapCell} data-level="0" />
+          ))}
+        </div>
+        <div className={s.heatmapLegend} style={{ visibility: 'hidden' }}>
+          <span>{tr('少')}</span>
+          {[0, 1, 2, 3, 4].map(lvl => (
+            <i key={lvl} className={s.heatmapLegendBox} data-level={lvl} />
+          ))}
+          <span>{tr('多')}</span>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function EvidencePanelFallback() {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}>
+      <Skeleton height={24} width="42%" radius={6} />
+      <Skeleton height={34} radius={999} />
+      <Skeleton height={82} radius={12} />
+      <Skeleton height={82} radius={12} />
+    </div>
+  )
+}
 
 /* ============================================================================
    Page
@@ -134,22 +181,29 @@ export function TodayPage() {
   )
 
   const setAsideOpen = useShell(st => st.setAsideOpen)
+  const asideOpen = useShell(st => st.asideOpen)
   const openCite = (n: number) => {
     setActiveCite(n)
     setAsideOpen(true)
   }
 
   const aside = useMemo(
-    () => (
-      <EvidencePanel
-        sources={data.sources}
-        active={activeCite}
-        onActive={setActiveCite}
-        memories={data.memories}
-        candidates={data.candidates.data ?? []}
-      />
-    ),
-    [data.sources, activeCite, data.memories, data.candidates.data],
+    () => (asideOpen ? (
+      <Suspense fallback={<EvidencePanelFallback />}>
+        <LazyEvidencePanel
+          sources={data.sources}
+          active={activeCite}
+          onActive={setActiveCite}
+          memories={data.memories}
+          candidates={data.candidates.data ?? []}
+        />
+      </Suspense>
+    ) : (
+      // 面板关闭时只保留占位节点：RightUtilityRail 靠 chrome.aside 显示「依据」按钮，
+      // 但不应在首屏就下载 EvidencePanel chunk。
+      <span hidden />
+    )),
+    [asideOpen, data.sources, activeCite, data.memories, data.candidates.data],
   )
 
   usePageChrome({
@@ -259,11 +313,17 @@ export function TodayPage() {
         </div>
 
         <div className={s.colSide}>
-          <StudyHeatmap
-            days={heatmap.data ?? []}
-            today={data.today}
-            loading={!data.secondaryReady || heatmap.isLoading}
-          />
+          {data.secondaryReady ? (
+            <Suspense fallback={<StudyHeatmapFallback />}>
+              <LazyStudyHeatmap
+                days={heatmap.data ?? []}
+                today={data.today}
+                loading={heatmap.isLoading}
+              />
+            </Suspense>
+          ) : (
+            <StudyHeatmapFallback />
+          )}
           <ProjectProgressCard
             goals={activeGoals.data ?? []}
             projects={(chatProjects.data ?? []).filter(p => !p.is_archived)}
@@ -433,7 +493,7 @@ function TodayTasksCard({
         qc.invalidateQueries({ queryKey: qk.dailyTasks(data.today) }),
         qc.invalidateQueries({ queryKey: qk.dashboard }),
         qc.invalidateQueries({ queryKey: qk.goalContext() }),
-        qc.invalidateQueries({ queryKey: ['plans'] }),
+        qc.invalidateQueries({ queryKey: ['plans', 'day', data.today] }),
       ])
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '更新任务失败')
@@ -444,17 +504,21 @@ function TodayTasksCard({
 
   return (
     <>
-      <EvalDialog
-        open={!!evalTask}
-        task={evalTask}
-        onOpenChange={open => { if (!open) setEvalTask(null) }}
-        onEvaluated={() => { void invalidateToday(qc) }}
-        onSkip={async () => {
-          if (evalTask?._serverId != null) {
-            await toggleGoalTask(evalTask._serverId, true)
-          }
-        }}
-      />
+      {evalTask && (
+        <Suspense fallback={null}>
+          <LazyEvalDialog
+            open
+            task={evalTask}
+            onOpenChange={open => { if (!open) setEvalTask(null) }}
+            onEvaluated={() => { void invalidateToday(qc) }}
+            onSkip={async () => {
+              if (evalTask._serverId != null) {
+                await toggleGoalTask(evalTask._serverId, true)
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       <section className={`${s.bentoCard} ${s.tasksCard}`} aria-label={tr('今日任务')}>
         <div className={s.cardHead}>

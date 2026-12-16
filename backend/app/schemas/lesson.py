@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.highlight import HighlightItem, HighlightList
 from app.utils.utc import UtcDateTime
 
 
@@ -122,6 +123,62 @@ class LessonWrapupOut(BaseModel):
     degraded: bool = False
     created_at: UtcDateTime
     updated_at: UtcDateTime
+
+
+class LessonAnnotationItem(BaseModel):
+    """与 GET /api/materials/{material_id}/annotations 的条目字段保持一致。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    quote: str
+    start_offset: int
+    end_offset: int
+    body: str
+    color: str
+    chapter_title: Optional[str] = None
+    quote_prefix: Optional[str] = None
+    quote_suffix: Optional[str] = None
+    content_hash: Optional[str] = None
+    locator: Optional[str] = None
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
+
+
+class LessonAnnotationList(BaseModel):
+    items: list[LessonAnnotationItem] = Field(default_factory=list)
+
+
+class LessonBookmarkItem(BaseModel):
+    """与 GET /api/materials/{material_id}/bookmarks 的条目字段保持一致。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    offset: int
+    percent: float
+    label: Optional[str] = None
+    chapter_title: Optional[str] = None
+    quote: Optional[str] = None
+    quote_prefix: Optional[str] = None
+    quote_suffix: Optional[str] = None
+    content_hash: Optional[str] = None
+    locator: Optional[str] = None
+    created_at: UtcDateTime
+
+
+class LessonBookmarkList(BaseModel):
+    items: list[LessonBookmarkItem] = Field(default_factory=list)
+
+
+class LessonBundleOut(BaseModel):
+    """课时页首屏聚合：单章详情 + 结课 + 当前资料下的全部划线/批注/书签。"""
+
+    lesson: LessonDetail
+    wrapup: Optional[LessonWrapupOut] = None
+    highlights: HighlightList
+    annotations: LessonAnnotationList
+    bookmarks: LessonBookmarkList
 
 
 class ChapterGroupChatLine(BaseModel):

@@ -964,8 +964,18 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 改动：核心 `dashboard` / `goal-context` / `daily tasks` / `review tasks` 保持首批立即读取，首屏主列的 `courses` 与 `todayPlan` 也留在首批；新增 `useAfterPaint` hook（核心读取 settled → 两帧绘制 → 80ms）后才启用 heatmap、roadmap、activeGoals、projects、nudges、reviewSummary 及 brief/nextAction/week/motivation/core/memory candidates/drafts。`useTodayData` 的 daily tasks 默认 key 与 `RightUtilityRail` 对齐，共享同一 cache entry，避免重复请求。任务卡 skeleton 改为仅在确实无任务且 plan 仍在加载时展示。
 - 验证：`useAfterPaint.test.tsx` + `apiClient.test.ts` **24 passed**；`tsc` / `eslint` / `npm run build` 全 EXIT=0；前端重建上线 `DEPLOY_EXIT=0`、`/health` 200。
 - 线上真实浏览器（Chromium，390×844，Cookie 登录，同一份首屏脚本）：任务区 ready **3280ms → 2532ms（-748ms / -23%）**；API 资源最大耗时 **1162ms → 654ms（-44%）**；核心 `POST /api/_batch` n=6（dashboard、goal-context、daily tasks、review tasks、courses、plans）409ms，次要 n=12 493ms；全部 200。桌面 1280×800 复验：任务区 ready 2358ms、最大 API 517ms、29 个 batch items、控制台 0 error。
-- 全量后端回归（P1 后端新增 `/api/_batch` 后首次全量）已后台启动，结果待补。本地提交不 push。
+- 全量后端回归（P1 后端新增 `/api/_batch` 后首次全量）跑到 45% 时，因本轮继续新增 backend 改动而主动停止（日志 `/tmp/full_backend_p1_2.log`，不作为最终验收）；合并后在最新树上重新跑全量。本地提交不 push。
+
+## 2026-12-16 P2 续：lesson bundle + 次要面板按需加载 + PUT 精准失效
+
+- **Lesson bundle 后端**：新增 `GET /api/lessons/chapters/{chapter_id}/bundle`，单请求返回 `{lesson, wrapup|null, highlights, annotations, bookmarks}`；复用 `_lesson_detail`、章节归属校验（越权/不存在 404）、结课与 marks 服务；marks 返回当前用户该 `material_id` 全量记录，前端按章过滤。定向单测 `backend/tests/test_lesson_bundle.py` **4 passed / EXIT=0**（覆盖正常聚合、已有 wrapup、越权 404、跨章节 marks 全量）。
+- **Lesson bundle 前端**：`lessonApi.getLessonBundle` + `LessonPage` 主查询改为 bundle，成功后用同一 `queryClient` 预填 `['lesson-wrapup', chapterId]` 与三个 `['lesson-marks', kind, materialId]`，`wrapupPeek` 延后到主查询成功；原 `getLesson` 与 mutation/失效逻辑保留。前端定向 `LessonPage.test.tsx + LessonWrapup.test.tsx` 22 passed；新增断言首屏 bundle 只调一次且 `getLesson` / 三个 list / `getChapterWrapup` 均未调用。
+- **次要面板按需加载**：`TodayPage` 将 `StudyHeatmap` 延后到 `secondaryReady`、`EvidencePanel` 延后到 `asideOpen`（关闭时保留 hidden 占位以维持右栏「依据」按钮）、`EvalDialog` 仅在 `evalTask` 存在时挂载；不 lazy 首屏核心组件。`npm run build` 结果：`TodayPage` 41,352→37,588 B（gzip 12.60 kB），拆出 `StudyHeatmap` 2,546 B、`EvidencePanel` 6,052 B、`EvalDialog` 36,256 B（按需加载）。
+- **PUT 精准失效**：`TodayTasksCard.toggleGoalTask` 成功后 plans 失效从根 `['plans']` 收窄为 `['plans', 'day', data.today]`，保留 `dailyTasks(today)` / `dashboard` / `goalContext`；新增断言验证不再发出根 plans invalidate。全局 `invalidateToday` 未动。
+- **路由级代码分割**：代码核查 `frontend/src/App.tsx` 路由页面已使用 lazy/Suspense，现有路由本就按页拆包，无需新增改动。
+- **前端门禁**：`npx vitest run`（LessonPage + LessonWrapup + TodayPage）**31 passed / 3 files**；`tsc --noEmit` / `npm run lint` / `npm run build` 均 EXIT=0（日志 `/tmp/verify_fe_p2b.log`）。
+- **待补**：本轮尚未重建容器/上线，也未做线上真实浏览器 bundle 请求数与首屏对比；全量后端回归需在当前最新树重跑。前端/后端代码已本地修改，提交待收尾。
 
 ---
 
-下一阶段候选：lesson bundle、WebP/AVIF 图片变体、次级面板按需加载；P3 多 worker 须先迁移 MCP 限流。
+下一阶段候选：WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。

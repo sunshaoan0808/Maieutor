@@ -20,9 +20,15 @@ from app.models.chapter_quiz import ChapterQuizAttempt
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.user import User
+from app.schemas.highlight import HighlightItem, HighlightList
 from app.schemas.lesson import (
     ChapterGroupChatLine,
     ChapterGroupChatOut,
+    LessonAnnotationItem,
+    LessonAnnotationList,
+    LessonBookmarkItem,
+    LessonBookmarkList,
+    LessonBundleOut,
     LessonCardsResult,
     LessonChapter,
     LessonChapterRef,
@@ -40,7 +46,13 @@ from app.schemas.lesson import (
 )
 from app.services.chapter_text import resolve_chapter_span
 from app.services.pdf_figures import chapter_figures
-from app.services import lesson_discussion_service, lesson_tutor_service, lesson_wrapup_service
+from app.services import (
+    highlight_service,
+    lesson_discussion_service,
+    lesson_tutor_service,
+    lesson_wrapup_service,
+    reading_state_service,
+)
 from app.services.lesson_pack import generate_lesson_pack
 from app.services.task_completion import complete_task
 from app.services.user_today import user_today
@@ -144,14 +156,13 @@ def _next_cards_due_at() -> datetime:
     return (next_six_cst - timedelta(hours=8)).replace(tzinfo=None)
 
 
-@router.get("/chapters/{chapter_id}", response_model=LessonDetail)
-async def get_lesson(
+async def _lesson_detail(
+    db: AsyncSession,
+    user_id: int,
     chapter_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    user_id = int(current_user.id)
-    chapter, material = await _owned_chapter(db, user_id, chapter_id)
+    chapter: Chapter,
+    material: Material,
+) -> LessonDetail:
     text, _derived, source_start = resolve_chapter_span(material.content, chapter)
     ordered = await _ordered_chapters(db, int(chapter.material_id))
     goal = await _goal_for_chapter(db, user_id, int(chapter.material_id), chapter_id)
@@ -206,6 +217,53 @@ async def get_lesson(
         latest_attempt_id=int(latest_attempt_id) if latest_attempt_id is not None else None,
         figures=figures,
         existing_cards=int(existing_cards or 0),
+    )
+
+
+@router.get("/chapters/{chapter_id}", response_model=LessonDetail)
+async def get_lesson(
+    chapter_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    user_id = int(current_user.id)
+    chapter, material = await _owned_chapter(db, user_id, chapter_id)
+    return await _lesson_detail(db, user_id, chapter_id, chapter, material)
+
+
+@router.get("/chapters/{chapter_id}/bundle", response_model=LessonBundleOut)
+async def get_lesson_bundle(
+    chapter_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """课时页首屏聚合读：单章详情 + 结课（可为空）+ 当前资料下全部划线/批注/书签。"""
+    user_id = int(current_user.id)
+    chapter, material = await _owned_chapter(db, user_id, chapter_id)
+    lesson = await _lesson_detail(db, user_id, chapter_id, chapter, material)
+    material_id = int(chapter.material_id)
+    wrapup = await lesson_wrapup_service.get_wrapup(db, user_id, chapter_id)
+    highlights = await highlight_service.list_highlights(
+        db, user_id=user_id, material_id=material_id
+    )
+    annotations = await reading_state_service.list_annotations(
+        db, user_id=user_id, material_id=material_id
+    )
+    bookmarks = await reading_state_service.list_bookmarks(
+        db, user_id=user_id, material_id=material_id
+    )
+    return LessonBundleOut(
+        lesson=lesson,
+        wrapup=_wrapup_out(wrapup) if wrapup is not None else None,
+        highlights=HighlightList(
+            items=[HighlightItem.model_validate(row) for row in highlights]
+        ),
+        annotations=LessonAnnotationList(
+            items=[LessonAnnotationItem.model_validate(row) for row in annotations]
+        ),
+        bookmarks=LessonBookmarkList(
+            items=[LessonBookmarkItem.model_validate(row) for row in bookmarks]
+        ),
     )
 
 

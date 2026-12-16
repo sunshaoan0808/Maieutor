@@ -62,7 +62,7 @@ import {
   completeLesson,
   generateLesson,
   generateChapterCards,
-  getLesson,
+  getLessonBundle,
   type LessonDetail,
   type LessonFigure,
 } from '../../services/lessonApi'
@@ -264,7 +264,19 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const qc = useQueryClient()
   const query = useQuery({
     queryKey: qk.lesson(chapterId),
-    queryFn: () => getLesson(chapterId),
+    queryFn: async () => {
+      const bundle = await getLessonBundle(chapterId)
+      const materialId = bundle.lesson.chapter.material_id
+      // 首屏只发 bundle 一个请求：把子组件 / marks 查询要用的缓存一次填好，
+      // 它们挂载时直接命中新鲜数据，不会再各发一次列表请求。
+      qc.setQueryData(['lesson-wrapup', chapterId], bundle.wrapup)
+      if (materialId != null) {
+        qc.setQueryData(['lesson-marks', 'highlights', materialId], bundle.highlights)
+        qc.setQueryData(['lesson-marks', 'annotations', materialId], bundle.annotations)
+        qc.setQueryData(['lesson-marks', 'bookmarks', materialId], bundle.bookmarks)
+      }
+      return bundle.lesson
+    },
     staleTime: 60_000,
   })
   const [noteSaved, setNoteSaved] = useState(false)
@@ -291,6 +303,8 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
   const wrapupPeek = useQuery({
     queryKey: ['lesson-wrapup', chapterId],
     queryFn: () => getChapterWrapup(chapterId),
+    // bundle 已经预填了这个 key，等主查询成功后再启用，避免首屏多打一次 wrapup。
+    enabled: query.isSuccess,
     staleTime: 60_000,
     retry: false,
   })
