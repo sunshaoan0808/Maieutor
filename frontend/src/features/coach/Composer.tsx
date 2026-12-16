@@ -16,7 +16,7 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import { IconButton, LiquidSlider, Popover, PopoverClose, toast } from '../../ui'
+import { IconButton, LiquidSlider, Popover, PopoverClose, prefersReducedMotion, toast } from '../../ui'
 import { tr, trf } from '../../i18n'
 import { useComposerDraft } from './useComposerDraft'
 import { getAllProviders, AI_PROVIDERS_UPDATED_EVENT, type AIProvidersUpdatedDetail } from '../../services/aiSettingsApi'
@@ -131,7 +131,7 @@ export const Composer = forwardRef<
     onResumeQueue?: () => void
     onClearQueue?: () => void
     quotes?: ComposerReplyQuote[]
-    focusQuote?: { id: string; nonce: number } | null
+    focusQuote?: { id: string; nonce: number; origin?: { x: number; y: number } } | null
     onUpdateQuoteComment?: (id: string, comment: string) => void
     onRemoveQuote?: (id: string) => void
     onClearQuotes?: () => void
@@ -271,14 +271,40 @@ export const Composer = forwardRef<
 
   useEffect(() => {
     if (!focusQuote) return
+    let slip: HTMLSpanElement | undefined
     const id = window.requestAnimationFrame(() => {
       const el = quoteInputRefs.current.get(focusQuote.id)
       if (!el) return
       el.focus()
       el.scrollIntoView?.({ block: 'nearest' })
       el.setSelectionRange(el.value.length, el.value.length)
+      if (prefersReducedMotion() || !el.animate) return
+      const card = el.parentElement
+      const excerpt = card?.querySelector('p')
+      if (!card || !excerpt) return
+      const from = focusQuote.origin
+      if (from) {
+        const to = excerpt.getBoundingClientRect()
+        slip = document.createElement('span')
+        slip.className = s.quoteSlip
+        slip.setAttribute('aria-hidden', 'true')
+        slip.textContent = excerpt.textContent?.slice(0, 48) ?? ''
+        document.body.append(slip)
+        const dx = Math.min(window.innerWidth - slip.offsetWidth - 8, Math.max(8, from.x - slip.offsetWidth / 2)) - to.left
+        const dy = from.y - to.top
+        slip.style.left = `${to.left}px`
+        slip.style.top = `${to.top}px`
+        const flight = slip.animate([
+          { transform: `translate(${dx}px, ${dy}px) scale(.88)`, opacity: .35 },
+          { transform: `translate(${dx * .58}px, ${dy * .75}px) rotate(-3deg)`, opacity: 1, offset: .35 },
+          { transform: 'translate(0, 0) scale(.94)', opacity: 0 },
+        ], { duration: 380, easing: 'cubic-bezier(.32,.03,.18,1)' })
+        flight.onfinish = () => slip?.remove()
+      }
+      card.animate([{ backgroundColor: 'var(--mx-evidence-soft)' }, { backgroundColor: 'var(--mx-evidence-mark)', offset: .22 }, {}],
+        { delay: from ? 230 : 0, duration: 485, easing: 'ease-out' })
     })
-    return () => window.cancelAnimationFrame(id)
+    return () => { window.cancelAnimationFrame(id); slip?.remove() }
   }, [focusQuote])
 
   useImperativeHandle(ref, () => ({
@@ -641,13 +667,22 @@ export const Composer = forwardRef<
             setDragging(true)
           }
         }}
-        onDragLeave={() => setDragging(false)}
+        onDragLeave={e => {
+          if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
+          setDragging(false)
+        }}
         onDrop={e => {
           e.preventDefault()
           setDragging(false)
           addFiles(e.dataTransfer.files)
+          if (Array.from(e.dataTransfer.files).some(file => IMAGE_TYPES.includes(file.type))) areaRef.current?.focus()
         }}
       >
+        {dragging && (
+          <div className={s.dropHint} role="status">
+            <ImagePlus size={20} aria-hidden />{tr('松开添加图片')}
+          </div>
+        )}
         {!compact && onStartResizeWidth && (
           <>
             <button
@@ -847,7 +882,7 @@ export const Composer = forwardRef<
             }
           }}
         />
-        <div className={s.bar}>
+        <div className={s.bar} data-queue-actions={(canQueueOrSteer && hasDraft) || undefined}>
           <input
             ref={fileRef}
             type="file"
@@ -855,11 +890,14 @@ export const Composer = forwardRef<
             multiple
             hidden
             onChange={e => {
-              if (e.target.files) addFiles(e.target.files)
+              if (e.target.files?.length) {
+                addFiles(e.target.files)
+                areaRef.current?.focus()
+              }
               e.target.value = ''
             }}
           />
-          <IconButton label="添加图片" size="sm" onClick={() => fileRef.current?.click()}>
+          <IconButton className={s.addImage} label="添加图片" onClick={() => fileRef.current?.click()}>
             <ImagePlus />
           </IconButton>
           <button
@@ -896,7 +934,7 @@ export const Composer = forwardRef<
                 <span>{modelLabel}</span>
                 <span className={s.editorialModelDot} aria-hidden>·</span>
                 <span className={s.editorialModelEffort}>{reasoningEffortOption.shortLabel}</span>
-                <ChevronDown aria-hidden />
+                <ChevronDown className={s.modelChevron} aria-hidden />
               </button>
             }
           >

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState, type PointerEvent } from 'react'
 import { tr } from '../../i18n'
 import { Kbd } from '../../ui'
 import { Prose } from '../../ui/Prose'
@@ -55,15 +55,70 @@ export function RecallGrades({
   disabled?: boolean
   label?: string
 }) {
+  const drag = useRef<number | null>(null)
+  const suppressClick = useRef(false)
+  const [picked, setPicked] = useState<number | null>(null)
+  const locate = (e: PointerEvent<HTMLDivElement>) => {
+    const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLButtonElement>('button[data-g]')
+    if (!hit || !e.currentTarget.contains(hit) || hit.disabled) return null
+    const rect = hit.getBoundingClientRect()
+    hit.style.setProperty('--glow-x', `${e.clientX - rect.left}px`)
+    hit.style.setProperty('--glow-y', `${e.clientY - rect.top}px`)
+    return RECALL_GRADES.find(g => g.key === hit.dataset.g)?.quality ?? null
+  }
+  const reset = () => {
+    drag.current = null
+    setPicked(null)
+  }
   return (
-    <div className={s.grades} role="group" aria-label={label}>
-      {RECALL_GRADES.map(g => (
-        <button key={g.key} type="button" className={s.grade} data-g={g.key} disabled={disabled} onClick={() => onGrade(g.quality)}>
+    <div className={s.grades} role="group" aria-label={label}
+      onPointerDown={e => {
+        if (e.button !== 0 || disabled || drag.current !== null) return
+        suppressClick.current = false
+        if (e.pointerType !== 'mouse') return
+        const hit = (e.target as Element).closest('button')
+        if (!hit) return
+        hit.setPointerCapture(e.pointerId)
+        drag.current = e.pointerId
+        suppressClick.current = true
+        setPicked(locate(e))
+      }}
+      onPointerMove={e => {
+        if (e.pointerType !== 'mouse' || disabled) return
+        const quality = locate(e)
+        if (drag.current === e.pointerId) setPicked(quality)
+      }}
+      onPointerUp={e => {
+        if (drag.current !== e.pointerId) return
+        const quality = locate(e)
+        reset()
+        if (quality !== null && !disabled) onGrade(quality)
+      }}
+      onLostPointerCapture={reset}
+      onKeyDown={e => {
+        if (e.key === 'Escape' && drag.current !== null) {
+          e.preventDefault()
+          reset()
+        }
+      }}
+    >
+      {RECALL_GRADES.map((g, index) => (
+        <button key={g.key} type="button" className={s.grade} data-g={g.key} disabled={disabled}
+          data-picked={picked === g.quality || undefined} aria-keyshortcuts={g.hotkey}
+          onClick={e => {
+            // A captured mouse release already selected the grade under the cursor.
+            if (!e.detail || !suppressClick.current) onGrade(g.quality)
+            suppressClick.current = false
+          }}>
           <span className={s.gradeTop}>
             {g.label}
             <Kbd>{g.hotkey}</Kbd>
           </span>
-          <span className={s.gradeBody}>{g.body}</span>
+          <span className={s.gradeBody}>{g.body}
+            <span className={s.signal} aria-hidden>
+              {[0, 1, 2, 3].map(i => <i key={i} data-lit={i <= index || undefined} style={{ height: 4 + i * 3 }} />)}
+            </span>
+          </span>
         </button>
       ))}
     </div>

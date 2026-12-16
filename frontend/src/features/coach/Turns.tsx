@@ -3,7 +3,7 @@ import { useShell } from '../../app/shell/shellStore'
 import { tr, trf, useLocaleStore } from '../../i18n'
 import { useNavigate } from 'react-router-dom'
 import { Brain, Check, Copy, FileInput, FileText, GitBranch, Globe, Library, Loader2, MessageCircleQuestion, MoreHorizontal, NotebookPen, Pencil, RefreshCw, Sparkles, X } from 'lucide-react'
-import { ActionStrip, BrandMark, Button, IconButton, Menu, Textarea, toast, type MenuEntry } from '../../ui'
+import { ActionStrip, BrandMark, Button, IconButton, Menu, Textarea, toast, prefersReducedMotion, type MenuEntry } from '../../ui'
 import { Prose } from '../../ui/Prose'
 import { materialAssetUrl } from '../../services/materialApi'
 import type { ChatMessage } from '../../services/chatApi'
@@ -659,21 +659,38 @@ export const CoachTurn = memo(function CoachTurn({
           </div>
         )}
         {!streaming && (content || incomplete) && (
-          <div className={s.coachTools} role="toolbar" aria-label={tr('回复操作')}>
+          <div className={s.coachTools} role="toolbar" aria-label={tr('回复操作')}
+            onPointerMove={event => {
+              if (event.pointerType !== 'mouse' || prefersReducedMotion()) return
+              const bar = event.currentTarget
+              const x = event.clientX - bar.getBoundingClientRect().left
+              // Enlarge glyphs, never the hit boxes: neighbouring actions stay put.
+              for (const item of bar.querySelectorAll('button')) {
+                const distance = Math.abs(item.offsetLeft + item.offsetWidth / 2 - x)
+                item.style.setProperty('--lift', Math.max(0, 1 - distance / 48).toFixed(2))
+              }
+            }}
+            onPointerLeave={e => {
+              for (const item of e.currentTarget.querySelectorAll('button')) item.style.removeProperty('--lift')
+            }}
+          >
             <IconButton
               label={copied ? tr('已复制') : tr('复制')}
               size="sm"
               className={s.toolBtn}
               data-copied={copied || undefined}
-              onClick={() => {
-                void navigator.clipboard?.writeText(content).then(() => {
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(content)
                   setCopied(true)
                   if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
                   copyTimerRef.current = window.setTimeout(() => {
                     setCopied(false)
                     copyTimerRef.current = null
                   }, 1600)
-                })
+                } catch {
+                  toast.error(tr('复制失败，请手动选中复制'))
+                }
               }}
             >
               <span className={s.copyMorph} data-copied={copied || undefined} aria-hidden="true">

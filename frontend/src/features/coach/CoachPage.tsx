@@ -145,7 +145,7 @@ export function CoachPage() {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [context, setContext] = useState<string | null>(null)
   const [replyQuotes, setReplyQuotes] = useState<ComposerReplyQuote[]>([])
-  const [focusQuote, setFocusQuote] = useState<{ id: string; nonce: number } | null>(null)
+  const [focusQuote, setFocusQuote] = useState<{ id: string; nonce: number; origin?: { x: number; y: number } } | null>(null)
   const [quote, setQuote] = useState<QuoteDraft | null>(null)
   const quoteSequence = useRef(0)
   const [connectAI, setConnectAI] = useState(false)
@@ -196,7 +196,8 @@ export function CoachPage() {
       ? crypto.randomUUID()
       : `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     setReplyQuotes(prev => [...prev.slice(-7), { id, excerpt: clean, comment: '' }])
-    setFocusQuote({ id, nonce: Date.now() })
+    const origin = selectionTarget ? { x: selectionTarget.left, y: selectionTarget.top } : undefined
+    setFocusQuote({ id, nonce: Date.now(), origin })
   }
 
   const [activeProbe, setActiveProbe] = useState<EphemeralOpeningProbe | null>(null)

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { GripVertical, NotebookPen } from 'lucide-react'
-import { Button, Textarea } from '../../ui'
+import { Check, GripVertical, NotebookPen } from 'lucide-react'
+import { Button, Spinner, Textarea, prefersReducedMotion } from '../../ui'
 import { clearChatBlockDragState, formatQuestionSetAsMarkdown, requestInsertBlockToNotes, writeChatBlockDragData } from '../../lib/chatBlockDrag'
 import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import { appendQuestionSet } from '../../services/conversationApi'
@@ -317,6 +317,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
 
   const persistAnswers = (next: Record<number, string>) => {
     setAnswers(next)
+    setItemErrors(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => next[Number(id)] === answers[Number(id)])))
     setFeedback('')
     try { sessionStorage.setItem(storageKey, JSON.stringify(next)) }
     catch { setFeedback('本次填写只能在当前页面保留。') }
@@ -470,27 +471,26 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
     title: block.title,
     questions: block.questions.map(q => ({ prompt: q.text, options: q.options })),
   })
+  const answered = block.questions.filter(q => answers[q.id]?.trim()).length
 
   if (skipped) return <Button size="sm" variant="ghost" onClick={() => setSkipped(false)}>已跳过，重新展开这道复习题</Button>
 
   return (
     <section ref={section} className={s.questionSet} aria-labelledby={titleId}>
-      <div className={s.questionSetHead}>
+      <div className={s.questionSetHead}
+        draggable
+        onDragStart={e => {
+          if ((e.target as Element).closest('button')) { e.preventDefault(); return }
+          writeChatBlockDragData(e.dataTransfer, { kind: 'question-set', markdown: questionMarkdown, title: block.title })
+        }}
+        onDragEnd={clearChatBlockDragState}
+      >
         <h3 id={titleId}>{block.title}</h3>
         <div className={s.questionSetTools} data-no-recall-hotkeys="">
           <span
             className={s.questionDragHandle}
-            draggable
             title={tr('拖拽到笔记')}
             aria-label={tr('拖拽题卡到笔记')}
-            onDragStart={e =>
-              writeChatBlockDragData(e.dataTransfer, {
-                kind: 'question-set',
-                markdown: questionMarkdown,
-                title: block.title,
-              })
-            }
-            onDragEnd={clearChatBlockDragState}
           >
             <GripVertical size={13} aria-hidden />
           </span>
@@ -510,7 +510,25 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
           </button>
         </div>
       </div>
-      {progressive && <small className={s.questionFeedback}>{tr('进入下一题时自动讲评上一题，答案可以修改。')}</small>}
+      {block.questions.length > 1 && <div className={s.questionNav}>
+        <span>{trf('已答 {0}/{1}', [answered, block.questions.length])}</span>
+        {block.questions.map((q, i) => {
+          const value = answers[q.id]?.trim()
+          const saved = value && committedSignatures[q.id] === itemSignature(value, selfRatings[q.id])
+          return <button key={q.id} type="button" disabled={submitting}
+            aria-label={trf('跳到第 {0} 题', [i + 1])} data-answered={!!value || undefined}
+            data-saved={saved || undefined} data-error={!!itemErrors[q.id] || undefined}
+            onClick={() => {
+              const prompt = section.current?.querySelector(`[data-prompt-id="${q.id}"]`)?.parentElement
+              const input = prompt?.querySelector<HTMLElement>('textarea, [role="radio"][tabindex="0"]')
+              input?.focus({ preventScroll: true })
+              prompt?.scrollIntoView?.({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+            }}>
+            {saved ? <Check size={13} aria-hidden /> : i + 1}
+          </button>
+        })}
+        {progressive && <small className={s.questionFeedback}>{tr('进入下一题时自动讲评上一题，答案可以修改。')}</small>}
+      </div>}
       {block.questions.map((question, index) => {
         const ref = block.source_refs[index]
         const selected = answers[question.id] ?? ''
@@ -527,6 +545,12 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
           || itemResult?.requires_self_rating === true
         )
         const currentRating = selfRatings[question.id]
+        const formattedOptions = choiceOptions.map((option, i) => {
+          const letter = OPTION_LETTERS[i]
+          const label = question.format === 'single_choice' ? option.replace(new RegExp(`^${letter}[.、:：)）．]\\s*`, 'i'), '') : option
+          return { label, formatted: question.format === 'single_choice' ? `${letter}. ${label}` : option }
+        })
+        const checkedIndex = formattedOptions.findIndex(o => o.formatted === selected)
         return (
           <div key={question.id} className={s.questionPrompt} onFocus={event => {
             if (progressive && index > 0 && !event.currentTarget.contains(event.relatedTarget)) {
@@ -538,21 +562,31 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
             {question.format === 'single_choice' || question.format === 'boolean' ? (
               <div
                 className={s.questionOptions}
+                data-short={formattedOptions.every(o => o.label.length <= 22) || undefined}
                 role="radiogroup"
                 aria-labelledby={`${titleId}-q${index}`}
               >
-                {choiceOptions.map((option, optIdx) => {
-                  const letter = OPTION_LETTERS[optIdx]
-                  const label = question.format === 'single_choice' ? option.replace(new RegExp(`^${letter}[.、:：)）．]\\s*`, 'i'), '') : option
-                  const formatted = question.format === 'single_choice'
-                    ? `${letter}. ${label}`
-                    : option
+                {formattedOptions.map(({ label, formatted }, optIdx) => {
                   const active = selected === formatted
                   return (
                     <button
                       key={`${question.id}-${optIdx}`}
                       type="button"
                       role="radio"
+                      tabIndex={optIdx === Math.max(0, checkedIndex) ? 0 : -1}
+                      onKeyDown={event => {
+                        if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
+                        const count = formattedOptions.length
+                        const directions: Record<string, number> = {
+                          ArrowRight: optIdx + 1, ArrowDown: optIdx + 1, ArrowLeft: optIdx - 1, ArrowUp: optIdx - 1,
+                          Home: 0, End: count - 1,
+                        }
+                        if (typeof directions[event.key] !== 'number') return
+                        event.preventDefault()
+                        const next = (directions[event.key] + count) % count
+                        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus()
+                        persistAnswers({ ...answers, [question.id]: formattedOptions[next].formatted })
+                      }}
                       disabled={submitting}
                       aria-checked={active}
                       data-selected={active || undefined}
@@ -570,6 +604,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
                         </span>
                       )}
                       <span>{label}</span>
+                      <Check className={s.choiceCheck} size={15} aria-hidden />
                     </button>
                   )
                 })}
@@ -592,13 +627,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
               <div
                 role="group"
                 aria-label={`第 ${index + 1} 题自评熟悉度`}
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  gap: 6,
-                  marginTop: 2,
-                }}
+                className={s.questionRating}
               >
                 <span className={s.questionFeedback}>自评：</span>
                 {SELF_RATING_OPTIONS.map(opt => {
@@ -611,12 +640,6 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
                       disabled={submitting}
                       data-rating-selected={active || undefined}
                       className={s.questionOptionBtn}
-                      style={{
-                        padding: '3px 9px',
-                        fontSize: 12,
-                        borderRadius: 6,
-                        opacity: active ? 1 : 0.82,
-                      }}
                       onClick={() => {
                         const next = { ...selfRatings }
                         if (active) delete next[question.id]
@@ -631,22 +654,13 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
               </div>
             )}
             {pending[question.id] === itemSignature(selected, selfRatings[question.id]) && (
-              <span className={s.questionFeedback}>{tr('正在讲评…')}</span>
+              <span className={s.questionWaiting} role="status"><Spinner size={13} />{tr('正在讲评…')}</span>
             )}
             {itemResult && (
               <div
                 role="status"
                 data-question-feedback={question.id}
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  fontSize: 12,
-                  lineHeight: 1.5,
-                  background: 'var(--mx-surface-2, rgba(0, 0, 0, 0.03))',
-                  border: '0.5px solid var(--mx-border, rgba(0, 0, 0, 0.08))',
-                  display: 'grid',
-                  gap: 2,
-                }}
+                className={s.questionResult}
               >
                 <strong>
                   Q{index + 1} · {resultBadge(itemResult)}
@@ -662,13 +676,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
               <div
                 role="alert"
                 data-question-error={question.id}
-                style={{
-                  padding: '6px 10px',
-                  borderRadius: 8,
-                  fontSize: 12,
-                  background: 'rgba(220, 38, 38, 0.06)',
-                  border: '0.5px solid rgba(220, 38, 38, 0.2)',
-                }}
+                className={s.questionResult}
               >
                 Q{index + 1} 提交未完成：{itemError}
               </div>
