@@ -44,6 +44,7 @@ import { TodayDataNotices } from './TodayDataNotices'
 import { CoachSuggestion, todayCoachSuggestion } from './CoachSuggestion'
 import { LearningHandoff } from './LearningHandoff'
 import { CourseCard, courseEntryPath } from '../courses/CourseCard'
+import { ChallengeEntryCard } from '../learning/ChallengeEntryCard'
 import { tr, trf } from '../../i18n'
 import {
   prioritizeDailyTasks,
@@ -122,6 +123,7 @@ export function TodayPage() {
   const primaryCourse = coursesData
     ? coursesData.courses.find(course => course.goal_id === coursesData.primary_goal_id) ?? coursesData.courses[0]
     : undefined
+  const challengeChapter = primaryCourse?.current_chapter ?? primaryCourse?.next_chapter ?? null
   const nextAction = data.nextAction?.data ?? null
 
   const heatmap = useQuery({
@@ -275,6 +277,14 @@ export function TodayPage() {
                 </Button>
               </section>
             )
+          )}
+
+          {challengeChapter && (
+            <ChallengeEntryCard
+              chapterId={challengeChapter.id}
+              chapterTitle={challengeChapter.title}
+              variant="today"
+            />
           )}
 
           <TodayTasksCard

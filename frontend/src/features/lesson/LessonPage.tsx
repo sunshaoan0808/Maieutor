@@ -43,6 +43,7 @@ import { CompleteWaiting } from './CompleteWaiting'
 import { GeneratingStages } from './GeneratingStages'
 import { LessonWrapup } from './LessonWrapup'
 import { LessonTutorCard } from './LessonTutorCard'
+import { ChallengeEntryCard } from '../learning/ChallengeEntryCard'
 import { LessonQuickChecks } from './LessonQuickChecks'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { invalidateToday, qk } from '../../app/queryClient'
@@ -1312,6 +1313,11 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
           )}
 
           <LessonTutorCard chapterId={chapter.id} />
+          <ChallengeEntryCard
+            chapterId={chapter.id}
+            chapterTitle={chapter.title ?? null}
+            variant="lesson"
+          />
           <SelfTest chapterId={chapter.id} latestAttemptId={data.latest_attempt_id ?? null} />
 
           {lesson && (

@@ -1,0 +1,390 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { InteractiveChallengeDialog } from './InteractiveChallengeDialog'
+import * as chalApi from '../../services/interactiveChallengeApi'
+import type {
+  ChallengeAttempt,
+  ChallengeQuestion,
+  ChallengeResult,
+  ChallengeSummary,
+} from '../../services/interactiveChallengeApi'
+import { useAuthStore } from '../../stores/authStore'
+
+vi.mock('../../services/interactiveChallengeApi', () => ({
+  startInteractiveChallenge: vi.fn(),
+  getInteractiveChallenge: vi.fn(),
+  answerInteractiveChallenge: vi.fn(),
+}))
+
+vi.mock('../../ui', () => ({
+  Dialog: ({ open, title, description, children }: any) => open
+    ? <section><h2>{title}</h2>{description && <p>{description}</p>}{children}</section>
+    : null,
+  Notice: ({ title, children, actions }: any) => <div role="alert"><h3>{title}</h3>{children}{actions}</div>,
+  Button: ({ children, loading, variant, block, icon, iconRight, ...props }: any) => (
+    <button type="button" {...props}>{children}</button>
+  ),
+  Input: ({ value, onChange, ...props }: any) => <input value={value ?? ''} onChange={onChange} {...props} />,
+}))
+
+const baseQuestions: ChallengeQuestion[] = [
+  {
+    index: 0, type: 'single_choice', prompt: 'Pick the right one',
+    payload: { options: ['Alpha', 'Beta', 'Gamma', 'Delta'] }, state: 'unanswered', attempts: 0,
+  },
+  {
+    index: 1, type: 'fill_blank', prompt: 'Fill it',
+    payload: { sentence: '____ is the answer' }, state: 'unanswered', attempts: 0,
+  },
+  {
+    index: 2, type: 'ordering', prompt: 'Order these',
+    payload: { items: ['Step B', 'Step A', 'Step C'] }, state: 'unanswered', attempts: 0,
+  },
+  {
+    index: 3, type: 'matching', prompt: 'Match these',
+    payload: { left: ['L0', 'L1', 'L2'], right: ['R2', 'R0', 'R1'] }, state: 'unanswered', attempts: 0,
+  },
+  {
+    index: 4, type: 'spot_error', prompt: 'Spot the error',
+    payload: { sentences: ['S0', 'S1', 'S2', 'S3'] }, state: 'unanswered', attempts: 0,
+  },
+]
+
+const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+
+const baseAttempt = (): ChallengeAttempt => ({
+  id: 12,
+  attempt_id: '00000000-0000-4000-8000-000000000012',
+  chapter_id: 59,
+  chapter_title: 'Chapter 59',
+  study_session_id: null,
+  status: 'ready',
+  error_code: null,
+  questions: clone(baseQuestions),
+  results: [],
+  progress: { answered: 0, total: 5 },
+  summary: null,
+})
+
+const makeResult = ({ index, ...overrides }: Partial<ChallengeResult> & { index: number }): ChallengeResult => ({
+  index,
+  attempts: 1,
+  completed: false,
+  correct: null,
+  score: null,
+  hint: null,
+  user_answer: null,
+  reference_answer: null,
+  explanation: null,
+  source_quote: null,
+  concept_id: null,
+  wrong_question_id: null,
+  ...overrides,
+})
+
+const applyFeedback = (attempt: ChallengeAttempt, feedback: ChallengeResult): ChallengeAttempt => {
+  const results = attempt.results
+    .filter(result => result.index !== feedback.index)
+    .concat(feedback)
+    .sort((a, b) => a.index - b.index)
+  const questions = attempt.questions.map(question => question.index === feedback.index
+    ? {
+      ...question,
+      state: feedback.completed ? 'completed' as const : 'retry' as const,
+      attempts: feedback.attempts,
+    }
+    : question)
+  return {
+    ...attempt,
+    questions,
+    results,
+    progress: { answered: results.filter(result => result.completed).length, total: 5 },
+  }
+}
+
+const summary: ChallengeSummary = {
+  score: 84,
+  correct_count: 4,
+  total: 5,
+  mastery_before: null,
+  mastery_after: null,
+  mastery_reason: null,
+  mastery: {},
+  next_review_at: null,
+  wrong_question_ids: { '2': 99 },
+}
+
+let root: Root
+let host: HTMLDivElement
+
+const flush = async () => {
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+}
+
+const findButton = (label: string) => {
+  const button = Array.from(host.querySelectorAll('button')).find(item => (item.textContent || '').includes(label))
+  expect(button, `button "${label}"`).toBeTruthy()
+  return button as HTMLButtonElement
+}
+
+const click = async (label: string) => {
+  const button = findButton(label)
+  await act(async () => { button.click() })
+  await flush()
+}
+
+const type = async (value: string) => {
+  const input = host.querySelector('input')!
+  expect(input).toBeTruthy()
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+const renderDialog = async (onOpenChange: (value: boolean) => void = () => {}) => {
+  await act(async () => {
+    root.render(
+      <InteractiveChallengeDialog
+        open
+        onOpenChange={onOpenChange}
+        chapterId={59}
+        chapterTitle="Chapter 59"
+        studySessionId={null}
+      />,
+    )
+  })
+}
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  localStorage.clear()
+  useAuthStore.setState({ user: { id: 7 } as any })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  vi.clearAllMocks()
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  localStorage.clear()
+  useAuthStore.setState({ user: null })
+  vi.resetAllMocks()
+})
+
+it('shows loading, walks the five question types with a hint retry, and reaches the summary', async () => {
+  let state = baseAttempt()
+  let resolveStart: ((value: ChallengeAttempt) => void) | null = null
+  vi.mocked(chalApi.startInteractiveChallenge).mockImplementation(() => new Promise<ChallengeAttempt>(resolve => {
+    resolveStart = resolve
+  }))
+  vi.mocked(chalApi.answerInteractiveChallenge).mockImplementation(async (_id, index, answer) => {
+    let feedback: ChallengeResult
+    if (index === 0 && state.results.every(result => result.index !== 0)) {
+      feedback = makeResult({ index, attempts: 1, hint: 'First hint' })
+      state = applyFeedback(state, feedback)
+      return { feedback, attempt: state }
+    }
+    const retry = state.results.find(result => result.index === index)?.attempts === 1
+    feedback = makeResult({
+      index,
+      attempts: retry ? 2 : 1,
+      completed: true,
+      correct: true,
+      score: retry ? 60 : 100,
+      user_answer: answer,
+      reference_answer: `Reference ${index}`,
+      explanation: `Explanation ${index}`,
+      source_quote: `Quote ${index}`,
+      concept_id: 1,
+    })
+    state = applyFeedback(state, feedback)
+    if (state.progress.answered === 5) {
+      state = {
+        ...state,
+        status: 'completed',
+        summary: {
+          ...summary,
+          score: 92,
+          correct_count: 5,
+          mastery_before: 50,
+          mastery_after: 58,
+          wrong_question_ids: {},
+        },
+      }
+    }
+    return { feedback, attempt: state }
+  })
+
+  await renderDialog()
+  expect(host.textContent).toContain('正在准备 5 道互动题…')
+
+  await act(async () => { resolveStart?.(state) })
+  await flush()
+  expect(host.textContent).toContain('Pick the right one')
+  expect(host.textContent).not.toContain('Fill it')
+  expect(host.textContent).toContain('约 3 分钟')
+
+  await click('Alpha')
+  await click('提交')
+  expect(host.textContent).toContain('First hint')
+  expect(host.textContent).not.toContain('回答正确')
+
+  await click('Beta')
+  await click('提交')
+  expect(host.textContent).toContain('回答正确')
+  expect(host.textContent).toContain('Explanation 0')
+  expect(host.textContent).toContain('Reference 0')
+  expect(host.textContent).toContain('Quote 0')
+  await click('下一题')
+  expect(host.textContent).toContain('Fill it')
+
+  await type('gradient')
+  await click('提交')
+  expect(host.textContent).toContain('Explanation 1')
+  await click('下一题')
+  expect(host.textContent).toContain('Order these')
+
+  await click('Step B')
+  expect(findButton('Step B').getAttribute('aria-pressed')).toBe('true')
+  await click('重置')
+  expect(findButton('Step B').getAttribute('aria-pressed')).toBe('false')
+  await click('Step A')
+  await click('Step C')
+  await click('Step B')
+  await click('提交')
+  expect(host.textContent).toContain('Explanation 2')
+  await click('下一题')
+  expect(host.textContent).toContain('Match these')
+
+  await click('L0')
+  await click('R0')
+  await click('L1')
+  await click('R1')
+  await click('L2')
+  await click('R2')
+  await click('提交')
+  expect(host.textContent).toContain('Explanation 3')
+  await click('下一题')
+  expect(host.textContent).toContain('Spot the error')
+
+  await click('S3')
+  await click('提交')
+  expect(host.textContent).toContain('Explanation 4')
+  await click('下一题')
+
+  expect(host.textContent).toContain('挑战完成')
+  expect(host.textContent).toContain('答对 5 / 5')
+  expect(host.textContent).toContain('92')
+  expect(host.textContent).toContain('掌握度 50% → 58%')
+  expect(host.textContent).toContain('错题 0 道')
+
+  expect(vi.mocked(chalApi.answerInteractiveChallenge).mock.calls).toEqual([
+    [12, 0, '0'],
+    [12, 0, '1'],
+    [12, 1, 'gradient'],
+    [12, 2, JSON.stringify([1, 2, 0])],
+    [12, 3, JSON.stringify({ '0': 1, '1': 2, '2': 0 })],
+    [12, 4, '3'],
+  ])
+})
+
+it('shows the completion summary and starts a fresh attempt on another round', async () => {
+  const completed = baseAttempt()
+  const completedQuestions = completed.questions.map(question => ({ ...question, state: 'completed' as const, attempts: 1 }))
+  const completedResults = completedQuestions.map(question => makeResult({
+    index: question.index,
+    completed: true,
+    correct: question.index !== 2,
+    score: question.index === 2 ? 0 : 100,
+    user_answer: 'x',
+    reference_answer: `Reference ${question.index}`,
+    explanation: `Explanation ${question.index}`,
+  }))
+  const completedAttempt: ChallengeAttempt = {
+    ...completed,
+    status: 'completed',
+    questions: completedQuestions,
+    results: completedResults,
+    progress: { answered: 5, total: 5 },
+    summary,
+  }
+  vi.mocked(chalApi.startInteractiveChallenge)
+    .mockResolvedValueOnce(completedAttempt)
+    .mockResolvedValueOnce(baseAttempt())
+
+  await renderDialog()
+  await flush()
+  expect(host.textContent).toContain('答对 4 / 5')
+  expect(host.textContent).toContain('84')
+  expect(host.textContent).toContain('错题 1 道')
+  expect(host.textContent).not.toContain('掌握度')
+
+  await click('再来一轮')
+  await flush()
+  expect(chalApi.startInteractiveChallenge).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(chalApi.startInteractiveChallenge).mock.calls[0][0]).toBe(59)
+  expect(vi.mocked(chalApi.startInteractiveChallenge).mock.calls[1][0]).toBe(59)
+  expect(vi.mocked(chalApi.startInteractiveChallenge).mock.calls[1][1])
+    .not.toBe(vi.mocked(chalApi.startInteractiveChallenge).mock.calls[0][1])
+  expect(host.textContent).toContain('Pick the right one')
+})
+
+it('retries a failed generation with the same attempt UUID', async () => {
+  const failed: ChallengeAttempt = {
+    ...baseAttempt(),
+    status: 'generation_failed',
+    error_code: 'generation_unavailable',
+    questions: [],
+    results: [],
+    progress: { answered: 0, total: 5 },
+    summary: null,
+  }
+  vi.mocked(chalApi.startInteractiveChallenge)
+    .mockImplementationOnce(async (_chapterId, attemptId) => ({ ...failed, attempt_id: attemptId }))
+    .mockResolvedValueOnce(baseAttempt())
+
+  await renderDialog()
+  await flush()
+  expect(host.textContent).toContain('题目暂时生成失败')
+  const firstAttemptId = vi.mocked(chalApi.startInteractiveChallenge).mock.calls[0][1]
+
+  await click('再试一次')
+  expect(chalApi.startInteractiveChallenge).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(chalApi.startInteractiveChallenge).mock.calls[1][1]).toBe(firstAttemptId)
+  expect(host.textContent).toContain('Pick the right one')
+})
+
+it('resumes a stored attempt at the first unfinished question and shows its retry hint', async () => {
+  const result0 = makeResult({
+    index: 0,
+    completed: true,
+    correct: true,
+    score: 100,
+    user_answer: '1',
+    reference_answer: 'Beta',
+    explanation: 'Explanation 0',
+  })
+  const result1 = makeResult({ index: 1, attempts: 1, hint: 'Retry hint' })
+  const resumed = applyFeedback(baseAttempt(), result0)
+  const withRetry = applyFeedback(resumed, result1)
+  localStorage.setItem(
+    'mnemox.interactive-challenge:user:7:chapter:59',
+    JSON.stringify({ attemptId: resumed.attempt_id, challengeId: resumed.id }),
+  )
+  vi.mocked(chalApi.getInteractiveChallenge).mockResolvedValue(withRetry)
+
+  await renderDialog()
+  await flush()
+  expect(chalApi.getInteractiveChallenge).toHaveBeenCalledWith(12)
+  expect(chalApi.startInteractiveChallenge).not.toHaveBeenCalled()
+  expect(host.textContent).toContain('Fill it')
+  expect(host.textContent).toContain('Retry hint')
+  expect(host.textContent).not.toContain('Pick the right one')
+})

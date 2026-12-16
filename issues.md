@@ -976,6 +976,13 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - **前端门禁**：定向 `npx vitest run`（LessonPage + LessonWrapup + TodayPage）**31 passed / 3 files**；`tsc --noEmit` / `npm run lint` / `npm run build` 均 EXIT=0（日志 `/tmp/verify_fe_p2b.log`）。全量 `npx vitest run` 为 **1390 passed / 6 skipped / 2 failed**（`scripts/legacy-css-contract.test.mjs` 默认 5s 超时，单独执行脚本 `errors=[]`；`CardsPage.test.tsx` 并发下时序波动，隔离重跑 2 passed）；两处均与本次改动无关，未改测试。
 - **待补**：本轮尚未重建容器/上线，也未做线上真实浏览器 bundle 请求数与首屏对比；全量后端回归已于提交后后台启动（`/tmp/full_backend_p2.log`，最新树），结果待补。前端/后端代码已本地提交。
 
+## 2026-12-16 3 分钟互动挑战 MVP（原生，不引入 H5P）
+
+- 后端：新增 `chapter_challenge_service.py` / `chapter_challenge_ai.py`，章节级 5 题（`single_choice` / `true_false` / `fill_blank` / `matching` / `ordering` / `spot_error`），全部校验原文引用、概念归属与题型载荷；`start_challenge` 持久化、重试、生成失败返回 503 保留 attempt；`answer_challenge` 支持首错提示一次 + 变式/二次作答幂等，结果回写 `Question`、错题本、FSRS、 mastery evidence；旧 `/api/quiz` 接口显式过滤 challenge attempt 保持兼容。`chapter_quiz.py` 新增 4 个接口，服务 commit 已登记 `transaction_policy.py`。
+- 前端：新增 `interactiveChallengeApi.ts`、`InteractiveChallengeDialog.tsx`（一次一题、类型化作答、反馈/解析/原文出处/进度/连击/总结，lazy 加载）、`ChallengeEntryCard.tsx` 双入口卡；已挂到 `TodayPage` 主列与 `LessonPage` 侧栏（章节读完入口），挑战失败提示与重试；样式走现有亮/暗主题变量。
+- 验证：后端定向 `tests/test_chapter_challenge.py + test_chapter_quiz.py + test_transaction_ownership_architecture.py` **18 passed / EXIT=0**；`test_m3_review.py` **4 passed / EXIT=0**；前端定向 4 文件全部通过，`tsc --noEmit` / `npm run lint` / `npm run build` **EXIT=0**（产物 `ChallengeEntryCard-*.js` 2.4K、`InteractiveChallengeDialog-*.js` 14K）；前端全量 `npx vitest run` **1398 passed / 6 skipped / 232 files（230 passed / 2 skipped）/ EXIT=0**（209.43s）。
+- 说明：此前 P2 后启动的后端全量回归（`/tmp/full_backend_p2.log`）结果为 **3405 passed / 186 skipped / 1 failed / 361 subtests passed / EXIT=1**，唯一失败是 `test_transaction_ownership_architecture` 未登记本次新服务 commit owner；已补登记并通过上述定向验证。尚未重新启动全量后端回归；未 push/未部署。
+
 ---
 
-下一阶段候选：WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。
+下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。

@@ -1,0 +1,679 @@
+"""Five-question interactive chapter challenge contract tests."""
+import copy
+import json
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import FastAPI, Header
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+import app.models
+from app.auth import get_current_user
+from app.database import Base, get_db
+from app.models.chapter_quiz import ChapterQuizAttempt
+from app.models.concept import Concept, ConceptLink
+from app.models.learner_model import LearnerEvidence
+from app.models.learning_event import LearningEvent
+from app.models.material import Chapter, Material
+from app.models.question import Question, ReviewSchedule, WrongQuestion
+from app.models.user import User
+from app.routers.chapter_quiz import router
+from app.services import chapter_challenge_service as service
+from app.services.chapter_challenge_ai import validate_generated_challenge
+from app.utils.utc import to_utc_iso, utc_now_db
+
+TYPES = ("single_choice", "fill_blank", "ordering", "matching", "spot_error")
+FORBIDDEN_KEYS = {
+    "correct_index",
+    "accepted_answers",
+    "steps",
+    "pairs",
+    "wrong_index",
+    "correct_order",
+    "correct_map",
+    "explanation",
+    "hint",
+    "source_quote",
+    "reference_answer",
+}
+
+
+def collect_keys(value, keys):
+    if isinstance(value, dict):
+        keys.update(value.keys())
+        for item in value.values():
+            collect_keys(item, keys)
+    elif isinstance(value, list):
+        for item in value:
+            collect_keys(item, keys)
+
+
+class ChapterChallengeTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.engine = create_async_engine(
+            "sqlite+aiosqlite:///" + str(Path(self.temp.name) / "challenge.db")
+        )
+        async with self.engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        self.factory = async_sessionmaker(self.engine, expire_on_commit=False)
+        app = FastAPI()
+        app.include_router(router)
+
+        async def db_dep():
+            async with self.factory() as db:
+                try:
+                    yield db
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+                    raise
+
+        async def user_dep(x_user: int = Header()):
+            return SimpleNamespace(id=x_user)
+
+        app.dependency_overrides[get_db] = db_dep
+        app.dependency_overrides[get_current_user] = user_dep
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        )
+
+        async with self.factory.begin() as db:
+            owner = User(
+                username="challenge-owner",
+                email="challenge-owner@example.test",
+                hashed_password="hash",
+            )
+            other = User(
+                username="challenge-other",
+                email="challenge-other@example.test",
+                hashed_password="hash",
+            )
+            db.add_all([owner, other])
+            await db.flush()
+            self.uid, self.other = owner.id, other.id
+            material = Material(user_id=owner.id, title="Physics")
+            db.add(material)
+            await db.flush()
+            self.material = material.id
+            chapter = Chapter(
+                material_id=material.id,
+                title="Energy",
+                content="Energy is conserved. Kinetic energy depends on mass and speed.",
+            )
+            db.add(chapter)
+            await db.flush()
+            self.chapter = chapter.id
+            concept = Concept(user_id=owner.id, name="Energy", name_normalized="energy")
+            db.add(concept)
+            await db.flush()
+            self.concept = concept.id
+            db.add(
+                ConceptLink(
+                    user_id=owner.id,
+                    concept_id=concept.id,
+                    target_type="chapter",
+                    target_id=chapter.id,
+                )
+            )
+
+        self.payload = {
+            "questions": [
+                {
+                    "index": 0,
+                    "type": "single_choice",
+                    "prompt": "Which statement matches the chapter?",
+                    "hint": "Recall the first sentence.",
+                    "explanation": "The chapter states energy is conserved.",
+                    "source_quote": "Energy is conserved.",
+                    "concept_id": self.concept,
+                    "options": [
+                        "Potential energy",
+                        "Mass",
+                        "Energy is conserved at all times",
+                        "Speed",
+                    ],
+                    "correct_index": 2,
+                },
+                {
+                    "index": 1,
+                    "type": "fill_blank",
+                    "prompt": "Complete the sentence.",
+                    "hint": "It starts with E.",
+                    "explanation": "Energy is the conserved quantity.",
+                    "source_quote": "Energy is conserved.",
+                    "concept_id": self.concept,
+                    "sentence": "____ is conserved according to the chapter.",
+                    "accepted_answers": ["Energy", "energy"],
+                },
+                {
+                    "index": 2,
+                    "type": "ordering",
+                    "prompt": "Order the quantities from base to derived.",
+                    "hint": "Mass and speed come before kinetic energy.",
+                    "explanation": "Kinetic energy depends on mass and speed.",
+                    "source_quote": "Kinetic energy depends on mass and speed.",
+                    "concept_id": self.concept,
+                    "steps": ["Mass", "Speed", "Kinetic energy"],
+                },
+                {
+                    "index": 3,
+                    "type": "matching",
+                    "prompt": "Match each idea with its description.",
+                    "hint": "Both phrases come from the second sentence.",
+                    "explanation": "Energy is conserved and kinetic energy depends on mass and speed.",
+                    "source_quote": "Kinetic energy depends on mass and speed.",
+                    "concept_id": self.concept,
+                    "pairs": [
+                        {"left": "Kinetic energy", "right": "depends on mass and speed"},
+                        {"left": "Energy", "right": "is conserved"},
+                        {"left": "Speed", "right": "influences motion"},
+                    ],
+                },
+                {
+                    "index": 4,
+                    "type": "spot_error",
+                    "prompt": "Find the incorrect statement.",
+                    "hint": "Look for destruction of energy.",
+                    "explanation": "Energy is not destroyed.",
+                    "source_quote": "Energy is conserved.",
+                    "concept_id": self.concept,
+                    "sentences": [
+                        "Energy is conserved.",
+                        "Kinetic energy depends on mass and speed.",
+                        "Energy disappears when used.",
+                        "Mass is a scalar.",
+                    ],
+                    "wrong_index": 2,
+                },
+            ]
+        }
+        self.provider = SimpleNamespace(model="test-model", chat=AsyncMock(side_effect=self._chat))
+        self.stub = patch.object(
+            service, "_provider", AsyncMock(return_value=(self.provider, "English"))
+        )
+        self.stub.start()
+        self.headers = {"x-user": str(self.uid)}
+
+    async def asyncTearDown(self):
+        self.stub.stop()
+        await self.client.aclose()
+        await self.engine.dispose()
+        self.temp.cleanup()
+
+    async def _chat(self, *args, **kwargs):
+        return json.dumps(copy.deepcopy(self.payload))
+
+    async def start(self, key=None, chapter_id=None):
+        return await self.client.post(
+            f"/api/quiz/chapters/{chapter_id or self.chapter}/challenge",
+            headers=self.headers,
+            json={"attempt_id": key or str(uuid4())},
+        )
+
+    async def answer(self, challenge_id, index, answer, headers=None):
+        return await self.client.post(
+            f"/api/quiz/challenges/{challenge_id}/answer",
+            headers=headers or self.headers,
+            json={"index": index, "answer": answer},
+        )
+
+    async def hidden_questions(self, challenge_id):
+        async with self.factory() as db:
+            row = await db.get(ChapterQuizAttempt, challenge_id)
+            return row.questions_json
+
+    def correct_answer(self, question):
+        kind = question["type"]
+        if kind == "single_choice":
+            return str(question["correct_index"])
+        if kind == "fill_blank":
+            return question["accepted_answers"][0]
+        if kind == "ordering":
+            return json.dumps(question["correct_order"])
+        if kind == "matching":
+            return json.dumps(question["correct_map"])
+        return str(question["wrong_index"])
+
+    def wrong_answer(self, question, variant=0):
+        kind = question["type"]
+        if kind == "single_choice":
+            return str((question["correct_index"] + 1 + variant) % 4)
+        if kind == "fill_blank":
+            return "Momentum"
+        if kind == "ordering":
+            return json.dumps(list(reversed(question["correct_order"])))
+        if kind == "matching":
+            mapping = dict(question["correct_map"])
+            mapping["0"], mapping["1"] = mapping["1"], mapping["0"]
+            return json.dumps(mapping)
+        count = len(question["payload"]["sentences"])
+        return str((question["wrong_index"] + 1 + variant) % count)
+
+    async def test_start_and_resume_are_idempotent_hide_answers_and_shuffle(self):
+        key = str(uuid4())
+        first = await self.start(key)
+        self.assertEqual(first.status_code, 200, first.text)
+        body = first.json()
+        self.assertEqual(body["status"], "ready")
+        self.assertEqual([q["type"] for q in body["questions"]], list(TYPES))
+        self.assertEqual([q["index"] for q in body["questions"]], list(range(5)))
+        self.assertEqual(body["results"], [])
+        self.assertEqual(body["progress"], {"answered": 0, "total": 5})
+        self.assertIsNone(body["summary"])
+        keys = set()
+        collect_keys(body["questions"], keys)
+        self.assertFalse(keys & FORBIDDEN_KEYS)
+        self.assertNotIn("answer", keys)
+        for question in body["questions"]:
+            self.assertEqual(question["state"], "unanswered")
+            self.assertEqual(question["attempts"], 0)
+
+        again = await self.start(key)
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["id"], body["id"])
+        self.assertEqual(again.json()["questions"], body["questions"])
+        self.assertEqual(self.provider.chat.await_count, 1)
+
+        got = await self.client.get(
+            f"/api/quiz/challenges/{body['id']}", headers=self.headers
+        )
+        self.assertEqual(got.json(), body)
+
+        hidden = await self.hidden_questions(body["id"])
+        ordering = next(q for q in hidden if q["type"] == "ordering")
+        matching = next(q for q in hidden if q["type"] == "matching")
+        self.assertNotEqual(ordering["correct_order"], [0, 1, 2])
+        self.assertNotEqual(
+            matching["correct_map"], {"0": 0, "1": 1, "2": 2}
+        )
+        displayed = body["questions"][2]["payload"]["items"]
+        self.assertEqual(
+            [displayed[i] for i in ordering["correct_order"]],
+            ["Mass", "Speed", "Kinetic energy"],
+        )
+
+        async with self.factory() as db:
+            self.assertEqual(await db.scalar(select(func.count(ChapterQuizAttempt.id))), 1)
+        latest = await self.client.get(
+            f"/api/quiz/chapters/{self.chapter}/latest", headers=self.headers
+        )
+        self.assertIsNone(latest.json()["attempt"])
+
+    async def test_retry_feedback_idempotency_scores_and_invalid_format(self):
+        body = (await self.start()).json()
+        challenge_id = body["id"]
+        hidden = await self.hidden_questions(challenge_id)
+        q0 = hidden[0]
+        first_wrong = self.wrong_answer(q0, 0)
+
+        first = await self.answer(challenge_id, 0, first_wrong)
+        self.assertEqual(first.status_code, 200, first.text)
+        feedback = first.json()["feedback"]
+        self.assertFalse(feedback["completed"])
+        self.assertIsNone(feedback["correct"])
+        self.assertIsNone(feedback["score"])
+        self.assertTrue(feedback["hint"])
+        self.assertIsNone(feedback["user_answer"])
+        self.assertIsNone(feedback["reference_answer"])
+        self.assertIsNone(feedback["explanation"])
+        self.assertIsNone(feedback["source_quote"])
+        self.assertEqual(feedback["attempts"], 1)
+        question = first.json()["attempt"]["questions"][0]
+        self.assertEqual(question["state"], "retry")
+        self.assertEqual(question["attempts"], 1)
+        self.assertEqual(first.json()["attempt"]["progress"]["answered"], 0)
+
+        repeated = await self.answer(challenge_id, 0, first_wrong)
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(repeated.json()["feedback"], feedback)
+        self.assertEqual(repeated.json()["attempt"]["questions"][0]["attempts"], 1)
+        self.assertEqual(self.provider.chat.await_count, 1)
+
+        second_wrong = self.wrong_answer(q0, 1)
+        finalized = await self.answer(challenge_id, 0, second_wrong)
+        self.assertEqual(finalized.status_code, 200, finalized.text)
+        result = finalized.json()["feedback"]
+        self.assertTrue(result["completed"])
+        self.assertFalse(result["correct"])
+        self.assertEqual(result["score"], 0)
+        self.assertEqual(result["attempts"], 2)
+        self.assertEqual(result["user_answer"], second_wrong)
+        self.assertTrue(result["explanation"])
+        self.assertTrue(result["reference_answer"])
+        self.assertTrue(result["source_quote"])
+        self.assertEqual(finalized.json()["attempt"]["questions"][0]["state"], "completed")
+
+        q1 = hidden[1]
+        correct = await self.answer(challenge_id, 1, self.correct_answer(q1))
+        self.assertEqual(correct.status_code, 200)
+        self.assertEqual(correct.json()["feedback"]["score"], 100)
+        self.assertTrue(correct.json()["feedback"]["correct"])
+
+        q2 = hidden[2]
+        retry = await self.answer(challenge_id, 2, self.wrong_answer(q2))
+        self.assertFalse(retry.json()["feedback"]["completed"])
+        recovered = await self.answer(challenge_id, 2, self.correct_answer(q2))
+        self.assertEqual(recovered.json()["feedback"]["score"], 60)
+        self.assertTrue(recovered.json()["feedback"]["correct"])
+        self.assertEqual(recovered.json()["feedback"]["attempts"], 2)
+
+        q3 = hidden[3]
+        invalid = await self.answer(challenge_id, 3, "not-json")
+        self.assertEqual(invalid.status_code, 422)
+        invalid_choice = await self.answer(challenge_id, 0, "not-an-index")
+        self.assertEqual(invalid_choice.status_code, 422)
+        state = (
+            await self.client.get(f"/api/quiz/challenges/{challenge_id}", headers=self.headers)
+        ).json()
+        self.assertEqual(state["questions"][3]["state"], "unanswered")
+        self.assertEqual(state["progress"]["answered"], 3)
+
+    async def test_full_completion_persists_wrong_items_event_evidence_and_mastery(self):
+        due = utc_now_db() + timedelta(days=2)
+        async with self.factory.begin() as db:
+            db.add(
+                ReviewSchedule(
+                    user_id=self.uid,
+                    item_type="chapter",
+                    item_id=self.chapter,
+                    scheduled_date=due,
+                    status="pending",
+                )
+            )
+        key = str(uuid4())
+        body = (await self.start(key)).json()
+        challenge_id = body["id"]
+        hidden = await self.hidden_questions(challenge_id)
+        for index in range(4):
+            response = await self.answer(
+                challenge_id, index, self.correct_answer(hidden[index])
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["attempt"]["status"], "ready")
+        final_wrong_one = self.wrong_answer(hidden[4], 0)
+        final_wrong_two = self.wrong_answer(hidden[4], 1)
+        first = await self.answer(challenge_id, 4, final_wrong_one)
+        self.assertEqual(first.status_code, 200)
+        last = await self.answer(challenge_id, 4, final_wrong_two)
+        self.assertEqual(last.status_code, 200, last.text)
+        final = last.json()["attempt"]
+        self.assertEqual(final["status"], "completed")
+        summary = final["summary"]
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["score"], 80.0)
+        self.assertEqual(summary["correct_count"], 4)
+        self.assertEqual(summary["total"], 5)
+        self.assertEqual(summary["mastery_reason"], "evidence_insufficient")
+        self.assertIsInstance(summary["mastery"], dict)
+        self.assertIsNone(summary["mastery_before"])
+        self.assertIsNone(summary["mastery_after"])
+        self.assertEqual(summary["next_review_at"], to_utc_iso(due))
+        self.assertEqual(set(summary["wrong_question_ids"]), {"4"})
+        question_id = summary["wrong_question_ids"]["4"]
+        self.assertEqual(
+            final["results"][4]["wrong_question_id"], question_id
+        )
+        self.assertIsNone(final["results"][0]["wrong_question_id"])
+        self.assertEqual(final["progress"], {"answered": 5, "total": 5})
+        self.assertEqual(
+            [question["state"] for question in final["questions"]],
+            ["completed"] * 5,
+        )
+
+        async with self.factory() as db:
+            questions = (await db.scalars(select(Question))).all()
+            self.assertEqual(len(questions), 1)
+            self.assertEqual(questions[0].question_type, "spot_error")
+            self.assertEqual(questions[0].content, hidden[4]["prompt"])
+            self.assertEqual(questions[0].answer, hidden[4]["reference_answer"])
+            self.assertTrue(questions[0].explanation)
+            wrong_rows = (await db.scalars(select(WrongQuestion))).all()
+            self.assertEqual(len(wrong_rows), 1)
+            self.assertEqual(wrong_rows[0].question_id, questions[0].id)
+            self.assertEqual(wrong_rows[0].concept_id, self.concept)
+            schedules = (await db.scalars(select(ReviewSchedule))).all()
+            question_schedules = [row for row in schedules if row.item_type == "question"]
+            self.assertEqual(len(question_schedules), 1)
+            self.assertEqual(
+                question_schedules[0].item_id, wrong_rows[0].id
+            )
+            self.assertEqual(
+                question_schedules[0].scheduled_date, wrong_rows[0].next_review_at
+            )
+            local = wrong_rows[0].next_review_at.replace(tzinfo=ZoneInfo("UTC")).astimezone(
+                ZoneInfo("Asia/Shanghai")
+            )
+            self.assertEqual((local.hour, local.minute), (6, 0))
+            events = (await db.scalars(select(LearningEvent))).all()
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].event_type, "practice.answered")
+            self.assertEqual(events[0].source, "chapter_quiz")
+            self.assertEqual(events[0].dedupe_key, f"chapter-challenge:{key}")
+            self.assertEqual(events[0].event_data["mode"], "challenge")
+            self.assertEqual(events[0].event_data["score"], 80.0)
+            evidence = (await db.scalars(select(LearnerEvidence))).all()
+            self.assertEqual(len(evidence), 1)
+            self.assertAlmostEqual(evidence[0].score, 0.8)
+            self.assertAlmostEqual(evidence[0].reliability, 0.6)
+            self.assertEqual(evidence[0].source_type, "chapter_quiz")
+            self.assertEqual(evidence[0].payload["mode"], "challenge")
+            self.assertEqual(evidence[0].payload["rubric_version"], "chapter-challenge-v1")
+
+        replay = await self.answer(challenge_id, 4, final_wrong_two)
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json()["attempt"]["summary"], summary)
+        conflict = await self.answer(challenge_id, 4, self.correct_answer(hidden[4]))
+        self.assertEqual(conflict.status_code, 409)
+        async with self.factory() as db:
+            self.assertEqual(await db.scalar(select(func.count(Question.id))), 1)
+            self.assertEqual(await db.scalar(select(func.count(WrongQuestion.id))), 1)
+            self.assertEqual(await db.scalar(select(func.count(LearningEvent.id))), 1)
+            self.assertEqual(await db.scalar(select(func.count(LearnerEvidence.id))), 1)
+        self.assertEqual(self.provider.chat.await_count, 1)
+
+    async def test_all_correct_creates_no_wrong_question(self):
+        body = (await self.start()).json()
+        challenge_id = body["id"]
+        hidden = await self.hidden_questions(challenge_id)
+        for index in range(5):
+            response = await self.answer(
+                challenge_id, index, self.correct_answer(hidden[index])
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+        final = response.json()["attempt"]
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["summary"]["score"], 100.0)
+        self.assertEqual(final["summary"]["correct_count"], 5)
+        self.assertEqual(final["summary"]["wrong_question_ids"], {})
+        async with self.factory() as db:
+            self.assertEqual(await db.scalar(select(func.count(Question.id))), 0)
+            self.assertEqual(await db.scalar(select(func.count(WrongQuestion.id))), 0)
+            self.assertEqual(
+                await db.scalar(
+                    select(func.count(ReviewSchedule.id)).where(
+                        ReviewSchedule.item_type == "question"
+                    )
+                ),
+                0,
+            )
+            self.assertEqual(await db.scalar(select(func.count(LearningEvent.id))), 1)
+            evidence = (await db.scalars(select(LearnerEvidence))).all()
+            self.assertEqual(len(evidence), 1)
+            self.assertAlmostEqual(evidence[0].score, 1.0)
+
+    async def test_generation_failure_and_invalid_output_are_persisted_and_retryable(self):
+        key = str(uuid4())
+        self.provider.chat.side_effect = [RuntimeError("unavailable")]
+        failed = await self.start(key)
+        self.assertEqual(failed.status_code, 503, failed.text)
+        body = failed.json()
+        self.assertEqual(body["status"], "generation_failed")
+        self.assertEqual(body["error_code"], "generation_unavailable")
+        self.assertEqual(body["questions"], [])
+        self.assertEqual(body["results"], [])
+        self.assertIsNone(body["summary"])
+        async with self.factory() as db:
+            row = await db.scalar(
+                select(ChapterQuizAttempt).where(ChapterQuizAttempt.attempt_id == key)
+            )
+            self.assertIsNotNone(row)
+            self.assertEqual(row.status, "generation_failed")
+            self.assertEqual(row.error_code, "generation_unavailable")
+
+        self.provider.chat.side_effect = [json.dumps(copy.deepcopy(self.payload))]
+        retried = await self.start(key)
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertEqual(retried.json()["id"], body["id"])
+        self.assertEqual(retried.json()["status"], "ready")
+        self.assertEqual(len(retried.json()["questions"]), 5)
+        calls_before = self.provider.chat.await_count
+
+        invalid_key = str(uuid4())
+        self.provider.chat.side_effect = ['{"questions": []}', '{"questions": []}']
+        invalid = await self.start(invalid_key)
+        self.assertEqual(invalid.status_code, 503, invalid.text)
+        self.assertEqual(invalid.json()["status"], "generation_failed")
+        self.assertEqual(self.provider.chat.await_count, calls_before + 2)
+
+        bad_quote = copy.deepcopy(self.payload)
+        bad_quote["questions"][0]["source_quote"] = "This quote is not in the chapter."
+        quote_key = str(uuid4())
+        self.provider.chat.side_effect = [json.dumps(bad_quote), json.dumps(bad_quote)]
+        rejected = await self.start(quote_key)
+        self.assertEqual(rejected.status_code, 503, rejected.text)
+        self.assertEqual(rejected.json()["status"], "generation_failed")
+
+    async def test_focus_avoid_and_grounding_validation(self):
+        source = {
+            "chapter_id": self.chapter,
+            "content": "Energy is conserved. Kinetic energy depends on mass and speed.",
+            "concepts": [{"id": self.concept, "name": "Energy"}],
+            "followup": None,
+        }
+        rows = validate_generated_challenge(copy.deepcopy(self.payload), source)
+        self.assertEqual([row["type"] for row in rows], list(TYPES))
+
+        no_concept = copy.deepcopy(self.payload)
+        for question in no_concept["questions"]:
+            question["concept_id"] = None
+        focused_source = {
+            **source,
+            "followup": {
+                "focus_concepts": [{"id": self.concept, "name": "Energy"}],
+                "avoid_questions": [],
+            },
+        }
+        with self.assertRaises(ValueError):
+            validate_generated_challenge(no_concept, focused_source)
+        focused_source_without_focus = {
+            **source,
+            "followup": {
+                "focus_concepts": [{"id": self.concept + 999, "name": "Missing"}],
+                "avoid_questions": [],
+            },
+        }
+        with self.assertRaises(ValueError):
+            validate_generated_challenge(copy.deepcopy(self.payload), focused_source_without_focus)
+
+        avoid_source = {
+            **source,
+            "followup": {
+                "focus_concepts": [],
+                "avoid_questions": [self.payload["questions"][0]["prompt"]],
+            },
+        }
+        with self.assertRaises(ValueError):
+            validate_generated_challenge(copy.deepcopy(self.payload), avoid_source)
+
+        ungrounded = copy.deepcopy(self.payload)
+        ungrounded["questions"][0]["source_quote"] = "A paraphrase not present."
+        with self.assertRaises(ValueError):
+            validate_generated_challenge(ungrounded, source)
+
+        bad_schema = copy.deepcopy(self.payload)
+        bad_schema["questions"][0]["options"] = ["A", "A", "B", "C"]
+        with self.assertRaises(ValueError):
+            validate_generated_challenge(bad_schema, source)
+
+    async def test_ownership_conflicts_legacy_latest_and_mode_rejection(self):
+        foreign = {"x-user": str(self.other)}
+        body = (await self.start()).json()
+        challenge_id = body["id"]
+
+        self.assertEqual(
+            (
+                await self.client.get(
+                    f"/api/quiz/challenges/{challenge_id}", headers=foreign
+                )
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            (await self.answer(challenge_id, 0, "0", headers=foreign)).status_code, 404
+        )
+        foreign_start = await self.client.post(
+            f"/api/quiz/chapters/{self.chapter}/challenge",
+            headers=foreign,
+            json={"attempt_id": str(uuid4())},
+        )
+        self.assertEqual(foreign_start.status_code, 404)
+
+        second_chapter = None
+        async with self.factory.begin() as db:
+            chapter = Chapter(
+                material_id=self.material, title="Other", content="Other content."
+            )
+            db.add(chapter)
+            await db.flush()
+            second_chapter = chapter.id
+        conflict = await self.start(body["attempt_id"], chapter_id=second_chapter)
+        self.assertEqual(conflict.status_code, 409)
+
+        legacy_key = str(uuid4())
+        async with self.factory.begin() as db:
+            legacy = ChapterQuizAttempt(
+                user_id=self.uid,
+                chapter_id=self.chapter,
+                attempt_id=legacy_key,
+                status="ready",
+                questions_json=[{"index": 0, "question": "Legacy question"}],
+                answers_json={},
+                source_json={"chapter_title": "Energy"},
+                wrong_question_ids_json={},
+            )
+            db.add(legacy)
+            await db.flush()
+            legacy_id = legacy.id
+        self.assertEqual(
+            (
+                await self.client.get(
+                    f"/api/quiz/challenges/{legacy_id}", headers=self.headers
+                )
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            (await self.answer(legacy_id, 0, "0")).status_code, 404
+        )
+        same_key_legacy = await self.client.post(
+            f"/api/quiz/chapters/{self.chapter}/challenge",
+            headers=self.headers,
+            json={"attempt_id": legacy_key},
+        )
+        self.assertEqual(same_key_legacy.status_code, 409)
+
+        latest = await self.client.get(
+            f"/api/quiz/chapters/{self.chapter}/latest", headers=self.headers
+        )
+        self.assertEqual(latest.status_code, 200, latest.text)
+        self.assertEqual(latest.json()["attempt"]["id"], legacy_id)
+        self.assertEqual(latest.json()["attempt"]["attempt_id"], legacy_key)

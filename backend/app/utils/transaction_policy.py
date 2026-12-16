@@ -166,6 +166,22 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Owns grading checkpoints: commits the reserved submission before model I/O and atomically saves feedback and evidence afterward.',
     ),
+    'app.services.chapter_challenge_service._provider': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Challenge workflow checkpoint persists any provider credential upgrade before releasing the transaction for external model I/O.',
+    ),
+    'app.services.chapter_challenge_service._failure': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Challenge workflow failure checkpoint durably records the retryable attempt state after a failed provider call.',
+    ),
+    'app.services.chapter_challenge_service.start_challenge': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns challenge generation checkpoints: reserves an account-scoped attempt before model I/O and saves validated questions afterward.',
+    ),
+    'app.services.chapter_challenge_service.answer_challenge': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns deterministic challenge grading checkpoints: stores each answer atomically and finalizes evidence, wrong questions and summary once.',
+    ),
     'app.services.coach_answer_feedback.execute_coach_practice_tool': TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Uses an independent owned session to persist conversation practice feedback and deduplicated learning evidence before returning the tool receipt.',

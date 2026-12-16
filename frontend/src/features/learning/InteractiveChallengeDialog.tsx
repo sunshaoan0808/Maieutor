@@ -1,0 +1,647 @@
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { Button, Dialog, Input, Notice } from '../../ui'
+import { getLocale } from '../../i18n'
+import { useAuthStore } from '../../stores/authStore'
+import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
+import {
+  answerInteractiveChallenge,
+  getInteractiveChallenge,
+  startInteractiveChallenge,
+  type ChallengeAttempt,
+  type ChallengeQuestion,
+  type ChallengeQuestionType,
+  type ChallengeResult,
+} from '../../services/interactiveChallengeApi'
+import s from './InteractiveChallenge.module.css'
+
+export interface InteractiveChallengeDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  chapterId: number
+  chapterTitle?: string | null
+  studySessionId?: number | null
+}
+
+interface StoredChallenge {
+  attemptId: string
+  challengeId?: number
+}
+
+interface Draft {
+  choice: number | null
+  text: string
+  order: number[]
+  leftPick: number | null
+  pairs: Record<number, number>
+  spot: number | null
+}
+
+const emptyDraft = (): Draft => ({
+  choice: null,
+  text: '',
+  order: [],
+  leftPick: null,
+  pairs: {},
+  spot: null,
+})
+
+const storage = {
+  read(key: string): StoredChallenge | null {
+    try {
+      const value = JSON.parse(localStorage.getItem(key) || 'null') as unknown
+      if (!value || typeof value !== 'object') return null
+      const record = value as Record<string, unknown>
+      if (typeof record.attemptId !== 'string') return null
+      return {
+        attemptId: record.attemptId,
+        challengeId: typeof record.challengeId === 'number' ? record.challengeId : undefined,
+      }
+    } catch {
+      return null
+    }
+  },
+  write(key: string, value: StoredChallenge) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value))
+    } catch {
+      /* server persistence remains authoritative */
+    }
+  },
+  clear(key: string) {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      /* storage may be unavailable */
+    }
+  },
+}
+
+const TYPE_LABELS: Record<ChallengeQuestionType, { zh: string; en: string }> = {
+  single_choice: { zh: '选择', en: 'Choice' },
+  fill_blank: { zh: '填空', en: 'Fill in' },
+  ordering: { zh: '排序', en: 'Order' },
+  matching: { zh: '配对', en: 'Match' },
+  spot_error: { zh: '挑错', en: 'Spot the error' },
+}
+
+export function InteractiveChallengeDialog({
+  open,
+  onOpenChange,
+  chapterId,
+  chapterTitle,
+  studySessionId,
+}: InteractiveChallengeDialogProps) {
+  const en = getLocale() === 'en-US'
+  const uid = useAuthStore(state => state.user?.id)
+  const storageKey = `mnemox.interactive-challenge:user:${uid ?? 'guest'}:chapter:${chapterId}`
+  const [attempt, setAttempt] = useState<ChallengeAttempt | null>(null)
+  const [currentIndex, setCurrentIndex] = useState(0)
+  const [feedback, setFeedback] = useState<ChallengeResult | null>(null)
+  const [draft, setDraft] = useState<Draft>(emptyDraft)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [showSummary, setShowSummary] = useState(false)
+  const request = useRef(0)
+  const submitting = useRef(false)
+
+  const persist = (value: ChallengeAttempt) => {
+    storage.write(storageKey, { attemptId: value.attempt_id, challengeId: value.id })
+  }
+
+  const accept = (value: ChallengeAttempt) => {
+    setAttempt(value)
+    persist(value)
+    if (value.status === 'generating' || value.status === 'generation_failed') {
+      setFeedback(null)
+      setDraft(emptyDraft())
+      return
+    }
+    if (value.status === 'completed' || value.questions.every(q => q.state === 'completed')) {
+      setShowSummary(true)
+      setFeedback(null)
+      setDraft(emptyDraft())
+      setCurrentIndex(Math.max(0, value.questions.length - 1))
+      return
+    }
+    const firstOpen = value.questions.findIndex(q => q.state !== 'completed')
+    const target = firstOpen < 0 ? Math.max(0, value.questions.length - 1) : firstOpen
+    setShowSummary(false)
+    setCurrentIndex(target)
+    setFeedback(value.results.find(result => result.index === target && !result.completed) ?? null)
+    setDraft(emptyDraft())
+  }
+
+  const load = async () => {
+    const version = ++request.current
+    setBusy(true)
+    setError('')
+    setAttempt(null)
+    setFeedback(null)
+    setDraft(emptyDraft())
+    setShowSummary(false)
+    setCurrentIndex(0)
+    const stored = storage.read(storageKey)
+    let attemptId = stored?.attemptId ?? crypto.randomUUID()
+    try {
+      if (stored?.challengeId != null) {
+        try {
+          const value = await getInteractiveChallenge(stored.challengeId)
+          if (version !== request.current) return
+          if (value.status !== 'completed') {
+            accept(value)
+            return
+          }
+          storage.clear(storageKey)
+        } catch (err) {
+          if (version !== request.current) return
+          if (!(err instanceof ApiRequestError && err.status === 404)) throw err
+          storage.clear(storageKey)
+        }
+        attemptId = crypto.randomUUID()
+      }
+      storage.write(storageKey, { attemptId })
+      const value = await startInteractiveChallenge(chapterId, attemptId, studySessionId ?? null)
+      if (version === request.current) accept(value)
+    } catch (err) {
+      if (version === request.current) {
+        setError(getApiErrorMessage(
+          err,
+          en ? 'Could not prepare the challenge. Please try again.' : '挑战加载失败，请重试。',
+        ))
+      }
+    } finally {
+      if (version === request.current) setBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return
+    void load()
+    return () => {
+      request.current++
+    }
+  // A new account or chapter invalidates every response from the previous attempt.
+  }, [open, storageKey])
+
+  useEffect(() => {
+    if (!open || !attempt || attempt.status !== 'generating') return
+    let cancelled = false
+    const timer = window.setInterval(() => {
+      void getInteractiveChallenge(attempt.id).then(value => {
+        if (cancelled) return
+        if (value.status === 'generating') setAttempt(value)
+        else accept(value)
+      }).catch(() => {
+        /* keep polling the durable attempt; manual retry remains available */
+      })
+    }, 2000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [open, attempt?.id, attempt?.status])
+
+  const retryGeneration = async () => {
+    if (!attempt || busy) return
+    const version = request.current
+    setBusy(true)
+    setError('')
+    try {
+      const value = await startInteractiveChallenge(
+        chapterId,
+        attempt.attempt_id,
+        studySessionId ?? attempt.study_session_id,
+      )
+      if (version === request.current) accept(value)
+    } catch (err) {
+      if (version === request.current) {
+        setError(getApiErrorMessage(
+          err,
+          en ? 'Could not prepare the challenge. Please try again.' : '挑战加载失败，请重试。',
+        ))
+      }
+    } finally {
+      if (version === request.current) setBusy(false)
+    }
+  }
+
+  const restart = async () => {
+    const version = ++request.current
+    storage.clear(storageKey)
+    setBusy(true)
+    setError('')
+    setAttempt(null)
+    setFeedback(null)
+    setDraft(emptyDraft())
+    setShowSummary(false)
+    setCurrentIndex(0)
+    try {
+      const value = await startInteractiveChallenge(chapterId, crypto.randomUUID(), studySessionId ?? null)
+      if (version === request.current) accept(value)
+    } catch (err) {
+      if (version === request.current) {
+        setError(getApiErrorMessage(
+          err,
+          en ? 'Could not prepare the challenge. Please try again.' : '挑战加载失败，请重试。',
+        ))
+      }
+    } finally {
+      if (version === request.current) setBusy(false)
+    }
+  }
+
+  const question = attempt?.questions[currentIndex]
+  const total = attempt?.progress?.total ?? attempt?.questions.length ?? 5
+  const answered = attempt?.progress?.answered ?? 0
+  const items = question?.payload.items ?? []
+  const left = question?.payload.left ?? []
+
+  const canSubmit = (() => {
+    if (!question) return false
+    switch (question.type) {
+      case 'single_choice':
+        return draft.choice !== null
+      case 'fill_blank':
+        return draft.text.trim().length > 0
+      case 'ordering':
+        return items.length > 0 && draft.order.length === items.length
+      case 'matching':
+        return left.length > 0 && left.every((_, index) => draft.pairs[index] !== undefined)
+      case 'spot_error':
+        return draft.spot !== null
+    }
+  })()
+
+  const buildAnswer = (current: ChallengeQuestion): string => {
+    switch (current.type) {
+      case 'single_choice':
+        return String(draft.choice ?? 0)
+      case 'fill_blank':
+        return draft.text
+      case 'ordering':
+        return JSON.stringify(draft.order)
+      case 'matching': {
+        const pairs: Record<string, number> = {}
+        ;(current.payload.left ?? []).forEach((_, index) => {
+          pairs[String(index)] = draft.pairs[index] ?? -1
+        })
+        return JSON.stringify(pairs)
+      }
+      case 'spot_error':
+        return String(draft.spot ?? 0)
+    }
+  }
+
+  const submit = async () => {
+    if (!attempt || !question || submitting.current || !canSubmit) return
+    const version = request.current
+    submitting.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const response = await answerInteractiveChallenge(attempt.id, currentIndex, buildAnswer(question))
+      if (version !== request.current) return
+      setAttempt(response.attempt)
+      persist(response.attempt)
+      setFeedback(response.feedback)
+      if (!response.feedback.completed) setDraft(emptyDraft())
+    } catch (err) {
+      if (version === request.current) {
+        setError(getApiErrorMessage(
+          err,
+          en ? 'Could not submit your answer. Your answer is kept; please try again.' : '提交失败，答案已保留，请重试。',
+        ))
+      }
+    } finally {
+      submitting.current = false
+      if (version === request.current) setBusy(false)
+    }
+  }
+
+  const next = () => {
+    if (!attempt) return
+    if (attempt.questions.every(q => q.state === 'completed')) {
+      setShowSummary(true)
+      setFeedback(null)
+      setDraft(emptyDraft())
+      return
+    }
+    const after = attempt.questions.findIndex((q, index) => index > currentIndex && q.state !== 'completed')
+    const any = attempt.questions.findIndex(q => q.state !== 'completed')
+    const target = after >= 0 ? after : any
+    if (target >= 0) setCurrentIndex(target)
+    setFeedback(target >= 0
+      ? attempt.results.find(result => result.index === target && !result.completed) ?? null
+      : null)
+    setDraft(emptyDraft())
+  }
+
+  const toggleOrder = (displayIndex: number) => {
+    setDraft(current => {
+      if (current.order.includes(displayIndex)) {
+        return { ...current, order: current.order.filter(index => index !== displayIndex) }
+      }
+      return { ...current, order: [...current.order, displayIndex] }
+    })
+  }
+
+  const pickLeft = (index: number) => {
+    setDraft(current => {
+      const pairs = { ...current.pairs }
+      if (pairs[index] !== undefined) delete pairs[index]
+      return { ...current, pairs, leftPick: index }
+    })
+  }
+
+  const pickRight = (index: number) => {
+    setDraft(current => {
+      const pairs = { ...current.pairs }
+      for (const key of Object.keys(pairs)) {
+        if (pairs[Number(key)] === index) delete pairs[Number(key)]
+      }
+      if (current.leftPick === null) return { ...current, pairs }
+      pairs[current.leftPick] = index
+      return { ...current, pairs, leftPick: null }
+    })
+  }
+
+  const renderSentence = (sentence: string) => {
+    const parts = sentence.split('____')
+    return parts.map((part, index) => (
+      <Fragment key={index}>
+        {part}
+        {index < parts.length - 1 && <span className={s.blank}>____</span>}
+      </Fragment>
+    ))
+  }
+
+  const renderQuestionInput = (current: ChallengeQuestion) => {
+    switch (current.type) {
+      case 'single_choice': {
+        const options = current.payload.options ?? []
+        return (
+          <div className={s.options} role="group" aria-label={en ? 'Answer options' : '答案选项'}>
+            {options.map((option, index) => (
+              <button
+                key={index}
+                type="button"
+                className={s.option}
+                data-selected={draft.choice === index || undefined}
+                aria-pressed={draft.choice === index}
+                disabled={busy}
+                onClick={() => setDraft(value => ({ ...value, choice: index }))}
+              >
+                <span className={s.optionKey}>{String.fromCharCode(65 + index)}</span>
+                <span>{option}</span>
+              </button>
+            ))}
+          </div>
+        )
+      }
+      case 'fill_blank':
+        return (
+          <div className={s.fillBlank}>
+            <p className={s.sentence}>{renderSentence(current.payload.sentence ?? '')}</p>
+            <Input
+              value={draft.text}
+              disabled={busy}
+              placeholder={en ? 'Type your answer' : '输入答案'}
+              aria-label={en ? 'Fill in the blank' : '填空答案'}
+              onChange={event => setDraft(value => ({ ...value, text: event.target.value }))}
+            />
+          </div>
+        )
+      case 'ordering':
+        return (
+          <div className={s.orderList} role="group" aria-label={en ? 'Ordering items' : '排序选项'}>
+            {items.map((item, index) => {
+              const position = draft.order.indexOf(index)
+              const selected = position >= 0
+              return (
+                <button
+                  key={index}
+                  type="button"
+                  className={s.orderItem}
+                  data-selected={selected || undefined}
+                  aria-pressed={selected}
+                  disabled={busy}
+                  onClick={() => toggleOrder(index)}
+                >
+                  {selected && <span className={s.orderBadge}>{position + 1}</span>}
+                  <span>{item}</span>
+                </button>
+              )
+            })}
+          </div>
+        )
+      case 'matching': {
+        const right = current.payload.right ?? []
+        const leftForRight = (rightIndex: number) =>
+          Object.keys(draft.pairs).map(Number).find(leftIndex => draft.pairs[leftIndex] === rightIndex)
+        return (
+          <div className={s.matchGrid}>
+            <div className={s.matchCol} role="group" aria-label={en ? 'Left column' : '左栏'}>
+              {left.map((item, index) => {
+                const paired = draft.pairs[index] !== undefined
+                const picked = draft.leftPick === index
+                return (
+                  <button
+                    key={index}
+                    type="button"
+                    className={s.matchItem}
+                    data-selected={picked || undefined}
+                    data-paired={paired || undefined}
+                    aria-pressed={picked || paired}
+                    disabled={busy}
+                    onClick={() => pickLeft(index)}
+                  >
+                    {paired && <span className={s.pairBadge}>{index + 1}</span>}
+                    <span>{item}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <div className={s.matchCol} role="group" aria-label={en ? 'Right column' : '右栏'}>
+              {right.map((item, index) => {
+                const pairedLeft = leftForRight(index)
+                return (
+                  <button
+                    key={index}
+                    type="button"
+                    className={s.matchItem}
+                    data-paired={pairedLeft !== undefined || undefined}
+                    aria-pressed={pairedLeft !== undefined}
+                    disabled={busy}
+                    onClick={() => pickRight(index)}
+                  >
+                    {pairedLeft !== undefined && <span className={s.pairBadge}>{pairedLeft + 1}</span>}
+                    <span>{item}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )
+      }
+      case 'spot_error': {
+        const sentences = current.payload.sentences ?? []
+        return (
+          <div className={s.sentences} role="group" aria-label={en ? 'Sentences' : '句子'}>
+            {sentences.map((sentence, index) => (
+              <button
+                key={index}
+                type="button"
+                className={s.sentenceBtn}
+                data-selected={draft.spot === index || undefined}
+                aria-pressed={draft.spot === index}
+                disabled={busy}
+                onClick={() => setDraft(value => ({ ...value, spot: index }))}
+              >
+                <span className={s.sentenceNum}>{index + 1}</span>
+                <span>{sentence}</span>
+              </button>
+            ))}
+          </div>
+        )
+      }
+    }
+  }
+
+  const renderFeedback = (result: ChallengeResult) => {
+    const correct = result.correct === true
+    return (
+      <div className={s.feedback} data-feedback={correct ? 'correct' : 'incorrect'}>
+        <span className={s.verdict} data-correct={correct || undefined} role="status">
+          {correct ? (en ? 'Correct' : '回答正确') : (en ? 'Incorrect' : '回答错误')}
+        </span>
+        {result.explanation && <p className={s.explanation}>{result.explanation}</p>}
+        {result.reference_answer && (
+          <p className={s.reference}>
+            <strong>{en ? 'Reference answer' : '参考答案'}：</strong>{result.reference_answer}
+          </p>
+        )}
+        {result.source_quote && <blockquote className={s.quote}>{result.source_quote}</blockquote>}
+        <div className={s.actions}>
+          <Button variant="primary" block onClick={next}>{en ? 'Next' : '下一题'}</Button>
+        </div>
+      </div>
+    )
+  }
+
+  const renderSummary = (value: ChallengeAttempt) => {
+    const summary = value.summary
+    if (!summary) return null
+    const wrongCount = Object.keys(summary.wrong_question_ids ?? {}).length
+    const summaryTotal = summary.total ?? 5
+    const hasMastery = typeof summary.mastery_before === 'number' && typeof summary.mastery_after === 'number'
+    return (
+      <div className={s.summary} data-feedback="summary">
+        <h3>{en ? 'Challenge complete' : '挑战完成'}</h3>
+        <p className={s.score}>{summary.score}<span> / 100</span></p>
+        <p className={s.correctLine}>{en ? `Correct ${summary.correct_count} / ${summaryTotal}` : `答对 ${summary.correct_count} / ${summaryTotal}`}</p>
+        {hasMastery && (
+          <p className={s.mastery}>
+            {en ? 'Mastery' : '掌握度'} {summary.mastery_before}% → {summary.mastery_after}%
+          </p>
+        )}
+        <p className={s.wrong}>{en ? `Wrong questions: ${wrongCount}` : `错题 ${wrongCount} 道`}</p>
+        <div className={s.summaryActions}>
+          <Button variant="primary" block loading={busy} disabled={busy} onClick={() => void restart()}>
+            {en ? 'Try another round' : '再来一轮'}
+          </Button>
+          <Button variant="secondary" block disabled={busy} onClick={() => onOpenChange(false)}>
+            {en ? 'Done' : '完成'}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  const title = chapterTitle || attempt?.chapter_title || undefined
+  const loading = !attempt && busy || attempt?.status === 'generating'
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      width={34}
+      title={en ? '3-Minute Challenge' : '3 分钟挑战'}
+      description={title}
+    >
+      <div className={s.wrap}>
+        {error && (
+          <Notice tone="danger" title={en ? 'Please retry' : '请重试'}>
+            {error}
+          </Notice>
+        )}
+
+        {loading && (
+          <div className={s.loading} role="status">
+            <p>{en ? 'Preparing 5 interactive questions…' : '正在准备 5 道互动题…'}</p>
+          </div>
+        )}
+
+        {attempt?.status === 'generation_failed' && (
+          <div className={s.errorCard} role="alert">
+            <h3>{en ? 'Challenge unavailable for now' : '题目暂时生成失败'}</h3>
+            <p>{en ? 'No questions or scores were fabricated. You can retry this attempt.' : '本次尚未生成有效题目或分数，可以重试。'}</p>
+            <Button variant="primary" loading={busy} disabled={busy} onClick={() => void retryGeneration()}>
+              {en ? 'Try again' : '再试一次'}
+            </Button>
+          </div>
+        )}
+
+        {attempt && (attempt.status === 'ready' || attempt.status === 'completed') && !showSummary && question && (
+          <>
+            <header className={s.head}>
+              <div className={s.metaRow}>
+                <span className={s.progress}>
+                  {en ? `Question ${currentIndex + 1} / ${total}` : `第 ${currentIndex + 1} / ${total} 题`}
+                  <span className={s.answered}> · {en ? `${answered} answered` : `已答 ${answered}`}</span>
+                </span>
+                <span className={s.badge}>{en ? 'About 3 min' : '约 3 分钟'}</span>
+              </div>
+              <div className={s.track} aria-hidden>
+                <div className={s.fill} style={{ width: `${total ? (answered / total) * 100 : 0}%` }} />
+              </div>
+            </header>
+
+            <div className={s.questionCard}>
+              <div className={s.qHead}>
+                <span className={s.qIndex}>{en ? `Question ${currentIndex + 1}` : `第 ${currentIndex + 1} 题`}</span>
+                <span className={s.qType}>{TYPE_LABELS[question.type][en ? 'en' : 'zh']}</span>
+              </div>
+              <h3 className={s.prompt}>{question.prompt}</h3>
+
+              {feedback?.completed ? renderFeedback(feedback) : (
+                <>
+                  {feedback?.hint && (
+                    <div className={s.hintBox} role="status">
+                      <strong>{en ? 'Hint' : '提示'}</strong>
+                      <p>{feedback.hint}</p>
+                    </div>
+                  )}
+                  {renderQuestionInput(question)}
+                  <div className={s.actions}>
+                    {question.type === 'ordering' && (
+                      <Button variant="ghost" disabled={busy || draft.order.length === 0}
+                        onClick={() => setDraft(value => ({ ...value, order: [] }))}>
+                        {en ? 'Reset' : '重置'}
+                      </Button>
+                    )}
+                    <Button variant="primary" className={s.submitBtn} loading={busy} disabled={busy || !canSubmit}
+                      onClick={() => void submit()}>
+                      {en ? 'Submit' : '提交'}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          </>
+        )}
+
+        {showSummary && attempt && renderSummary(attempt)}
+      </div>
+    </Dialog>
+  )
+}

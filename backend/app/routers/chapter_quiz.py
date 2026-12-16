@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user
 from app.database import get_db
 from app.models.user import User
+from app.services import chapter_challenge_service as challenge_service
 from app.services import chapter_quiz_service as service
 
 router = APIRouter(prefix="/api/quiz", tags=["chapter-quiz"])
@@ -29,6 +30,32 @@ class QuizAnswers(BaseModel):
 
 class QuizMistakes(BaseModel):
     indexes: list[int] = Field(min_length=1, max_length=3)
+
+
+class ChallengeStart(BaseModel):
+    attempt_id: UUID
+    study_session_id: int | None = None
+
+
+class ChallengeAnswer(BaseModel):
+    index: int
+    answer: str
+
+
+@router.post("/chapters/{chapter_id}/challenge")
+async def start_challenge(chapter_id: int, body: ChallengeStart, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return response(await challenge_service.start_challenge(
+        db, int(user.id), chapter_id, str(body.attempt_id), body.study_session_id))
+
+
+@router.get("/challenges/{challenge_id}")
+async def get_challenge(challenge_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await challenge_service.get_challenge(db, int(user.id), challenge_id)
+
+
+@router.post("/challenges/{challenge_id}/answer")
+async def answer_challenge(challenge_id: int, body: ChallengeAnswer, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await challenge_service.answer_challenge(db, int(user.id), challenge_id, body.index, body.answer)
 
 
 @router.post("/chapters/{chapter_id}/start")
@@ -62,7 +89,8 @@ async def latest(chapter_id: int, db: AsyncSession = Depends(get_db), user: User
     from app.models.chapter_quiz import ChapterQuizAttempt
     uid = int(user.id)
     await service.owned_chapter(db, uid, chapter_id)
-    row = await db.scalar(select(ChapterQuizAttempt).where(
+    rows = (await db.scalars(select(ChapterQuizAttempt).where(
         ChapterQuizAttempt.user_id == uid, ChapterQuizAttempt.chapter_id == chapter_id,
-    ).order_by(ChapterQuizAttempt.id.desc()).limit(1))
+    ).order_by(ChapterQuizAttempt.id.desc()).limit(50))).all()
+    row = next((item for item in rows if (item.source_json or {}).get("mode") != "challenge"), None)
     return {"attempt": await service.serialize(db, uid, row) if row else None}
