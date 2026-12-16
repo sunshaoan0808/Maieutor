@@ -13,8 +13,8 @@ import { adoptServerNote } from '../../sync/adoptServerNote'
 import { syncEngine } from '../../sync/SyncEngine'
 import { useReadingPrefs } from '../../ui/useReadingPrefs'
 import { ReadingPrefsPopover } from '../../ui/ReadingPrefsPopover'
-import { CompactOutlinePopover, DocumentOutlineRail, useOutlineScrollSpy } from '../../ui/DocumentOutline'
-import { formatCount, headingId, outlineOf, readingMinutes, textLength } from '../materials/materialModel'
+import { CompactOutlinePopover, DocumentOutlineRail, useNoteOutline } from '../../ui/DocumentOutline'
+import { formatCount, readingMinutes, textLength } from '../materials/materialModel'
 import { uploadImage } from '../../services/imageApi'
 import type { MarkdownLiveEditorHandle, MarkdownLiveEditorImageResult } from '../../ui/MarkdownLiveEditor'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -232,7 +232,6 @@ export function NotesPage() {
   const [listOpen, setListOpen] = useState(false)
   const editorRef = useRef<MarkdownLiveEditorHandle | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const editorHostRef = useRef<HTMLDivElement | null>(null)
   const titleAreaRef = useRef<HTMLTextAreaElement | null>(null)
   const progressBarRef = useRef<HTMLDivElement | null>(null)
   const lastNoteIdRef = useRef<string | null>(null)
@@ -247,27 +246,8 @@ export function NotesPage() {
     scrollRef.current?.scrollTo?.({ top: 0 })
   }, [activeNoteId])
 
-  const outline = useMemo(() => outlineOf(ed.content), [ed.content])
-  const hasOutlineRail = outline.length >= 2
-  const { active: activeOutlineIdx, setActive: setActiveOutlineIdx, progressPct } = useOutlineScrollSpy({
-    items: hasOutlineRail ? outline : [],
-    scrollRoot: scrollRef,
-    offsetPx: 96,
-  })
-
-  // Assign stable IDs to rendered headings inside the live editor for smooth outline jumps
-  useEffect(() => {
-    if (outline.length < 2) return
-    const frame = window.requestAnimationFrame(() => {
-      const host = editorHostRef.current
-      if (!host) return
-      const hs = host.querySelectorAll<HTMLElement>('.toastui-editor-contents h1, .toastui-editor-contents h2, .toastui-editor-contents h3, .toastui-editor-contents h4')
-      hs.forEach((h, i) => {
-        h.id = headingId(h.textContent ?? '', i)
-      })
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [ed.content, outline.length, activeNoteId])
+  const outline = useNoteOutline(ed.content, scrollRef)
+  const hasOutlineRail = outline.items.length >= 2
 
   // Auto-grow multi-line title textarea
   useLayoutEffect(() => {
@@ -308,23 +288,6 @@ export function NotesPage() {
       if (raf) window.cancelAnimationFrame(raf)
     }
   }, [activeNoteId])
-
-  const jumpToOutline = useCallback((entry: { headingIndex: number | null; offset: number }) => {
-    const root = scrollRef.current
-    if (!root) return
-    if (entry.headingIndex !== null) {
-      const hs = root.querySelectorAll<HTMLElement>('.toastui-editor-contents h1, .toastui-editor-contents h2, .toastui-editor-contents h3, .toastui-editor-contents h4')
-      const target = hs[entry.headingIndex]
-      if (target) {
-        target.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
-        return
-      }
-    }
-    if (ed.content.length > 0 && entry.offset >= 0) {
-      const top = (entry.offset / ed.content.length) * root.scrollHeight
-      root.scrollTo?.({ top, behavior: 'smooth' })
-    }
-  }, [ed.content.length])
 
   const dirty = ed.status === 'dirty' || ed.status === 'error'
   const lastToastedErrorRef = useRef<string | null>(null)
@@ -620,16 +583,7 @@ export function NotesPage() {
               </span>
               <span className={s.barSpacer} />
               {hasOutlineRail && (
-                <CompactOutlinePopover
-                  items={outline}
-                  active={activeOutlineIdx}
-                  progressPct={progressPct}
-                  className={s.compactOutlineTrigger}
-                  onSelect={(entry, idx) => {
-                    setActiveOutlineIdx(idx)
-                    jumpToOutline(entry)
-                  }}
-                />
+                <CompactOutlinePopover {...outline} className={s.compactOutlineTrigger} />
               )}
               <ReadingPrefsPopover
                 prefs={readingPrefs}
@@ -705,7 +659,7 @@ export function NotesPage() {
                     />
                   </div>
                 </header>
-                <div ref={editorHostRef} className={`${s.md} mx-md`}>
+                <div className={`${s.md} mx-md`}>
                   <Suspense fallback={<Skeleton height={320} radius={10} />}>
                     <MarkdownLiveEditor
                       key={ed.active._localId}
@@ -721,16 +675,7 @@ export function NotesPage() {
               </article>
 
               {hasOutlineRail && (
-                <DocumentOutlineRail
-                  items={outline}
-                  active={activeOutlineIdx}
-                  progressPct={progressPct}
-                  className={s.noteOutlineRail}
-                  onSelect={(entry, idx) => {
-                    setActiveOutlineIdx(idx)
-                    jumpToOutline(entry)
-                  }}
-                />
+                <DocumentOutlineRail {...outline} className={s.noteOutlineRail} />
               )}
             </div>
           </div>

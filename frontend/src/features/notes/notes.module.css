@@ -213,6 +213,9 @@
   justify-self: start;
   max-width: 14rem;
 }
+.md :where(h1, h2, h3, h4, p, li) {
+  scroll-margin-top: var(--reader-scroll-offset);
+}
 .noteBody[data-no-outline='true'] {
   grid-template-columns: minmax(0, var(--reader-measure));
   justify-content: center;

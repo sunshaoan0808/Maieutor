@@ -5,6 +5,7 @@ import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
 import { openNoteInSplitPanel } from '../notes/splitNoteEvents'
 import { uploadImage } from '../../services/imageApi'
 import { IconButton, Skeleton, toast } from '../../ui'
+import { CompactOutlinePopover, DocumentOutlineRail, useNoteOutline } from '../../ui/DocumentOutline'
 import type { MarkdownLiveEditorHandle, MarkdownLiveEditorImageResult } from '../../ui/MarkdownLiveEditor'
 import {
   readNoteDraftBackup,
@@ -66,6 +67,8 @@ export function EmbeddedNoteEditor({ note, onSave, onExpandShelf }: EmbeddedNote
 
   const [title, setTitle] = useState(() => initialBackup?.title ?? (note.title || ''))
   const [content, setContent] = useState(() => initialBackup?.content ?? (note.content || ''))
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const outline = useNoteOutline(content, scrollRef)
   const [tags, setTags] = useState<string[]>(() => initialBackup?.tags ?? (note.tags || []))
   const [tagDraft, setTagDraft] = useState('')
 
@@ -340,8 +343,9 @@ export function EmbeddedNoteEditor({ note, onSave, onExpandShelf }: EmbeddedNote
           </IconButton>
         </div>
       )}
-      <div className={s.embeddedNoteScroll}>
+      <div className={s.embeddedNoteScroll} ref={scrollRef}>
         <article className={s.embeddedNotePage}>
+          <CompactOutlinePopover {...outline} className={s.compactOutlineTrigger} />
           <textarea
             ref={titleRef}
             rows={1}
@@ -406,6 +410,7 @@ export function EmbeddedNoteEditor({ note, onSave, onExpandShelf }: EmbeddedNote
             </Suspense>
           </div>
         </article>
+        {outline.items.length >= 2 && <DocumentOutlineRail {...outline} className={s.outlineRail} />}
       </div>
     </section>
   )

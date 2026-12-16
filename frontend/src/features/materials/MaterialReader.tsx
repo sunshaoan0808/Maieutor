@@ -57,7 +57,7 @@ import { ImageLightbox } from '../../ui/ImageLightbox'
 import { Prose } from '../../ui/Prose'
 import { useReadingPrefs } from '../../ui/useReadingPrefs'
 import { ReadingPrefsPopover } from '../../ui/ReadingPrefsPopover'
-import { CompactOutlinePopover, DocumentOutlineRail, useOutlineScrollSpy } from '../../ui/DocumentOutline'
+import { CompactOutlinePopover, DocumentOutlineRail, scrollToOutlineEntry, useOutlineScrollSpy } from '../../ui/DocumentOutline'
 import { replaceMindmapBlockInMarkdown, sliceMarkdownSafely } from '../../lib/markdownVisuals'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { ReadingRuler } from './ReadingRuler'
@@ -93,45 +93,6 @@ interface LessonEntry {
 
 function normalizeMatchText(value: string): string {
   return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-}
-
-function scrollToOutlineEntry(
-  root: HTMLElement | null,
-  entry: OutlineEntry,
-  totalLength: number,
-  behavior: ScrollBehavior = 'smooth',
-): boolean {
-  if (!root) return false
-  if (entry.headingIndex !== null) {
-    const headings = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id], h4[id]')
-    const target = headings[entry.headingIndex]
-    if (target) {
-      target.scrollIntoView?.({ block: 'start', behavior })
-      return true
-    }
-  } else {
-    const expected = normalizeMatchText(entry.text)
-    if (expected) {
-      const blocks = root.querySelectorAll<HTMLElement>('[data-material-prose-body="true"] :is(p, li, h1, h2, h3, h4)')
-      for (const el of blocks) {
-        const candidate = normalizeMatchText(el.textContent ?? '')
-        if (candidate === expected || candidate.startsWith(expected)) {
-          el.scrollIntoView?.({ block: 'start', behavior })
-          return true
-        }
-      }
-    }
-  }
-  if (totalLength > 0 && entry.offset >= 0) {
-    const top = (entry.offset / totalLength) * root.scrollHeight
-    if (typeof root.scrollTo === 'function') {
-      root.scrollTo({ top, behavior })
-    } else {
-      root.scrollTop = top
-    }
-    return true
-  }
-  return false
 }
 
 function closestMaterialProseBody(node: Node | null, root: HTMLElement): HTMLElement | null {
@@ -331,8 +292,8 @@ export const MaterialReader = memo(function MaterialReader({
   const [pdfChoice, setPdfChoice] = useState<{ materialId: number; mode: 'text' | 'pdf' } | null>(null)
   const [clickedOutline, setClickedOutline] = useState<{ materialId: number; entry: OutlineEntry; index: number } | null>(null)
   const [limit, setLimit] = useState(RENDER_CHUNK)
-  const [pendingJump, setPendingJump] = useState<{ entry: OutlineEntry; nonce: number } | null>(null)
-  const jumpNonceRef = useRef(0)
+  const [pendingJump, setPendingJump] = useState<OutlineEntry | null>(null)
+  const manualChapter = useRef<number | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const articleRef = useRef<HTMLElement | null>(null)
 
@@ -872,29 +833,26 @@ export const MaterialReader = memo(function MaterialReader({
   }
 
   const handleOutlineJump = (entry: OutlineEntry) => {
+    manualChapter.current = linkedChapterId
     if (content.length > limit && entry.offset >= limit - 180) {
       setLimit(Math.min(content.length, entry.offset + RENDER_CHUNK))
-      setPendingJump({ entry, nonce: ++jumpNonceRef.current })
-      return
     }
-    scrollToOutlineEntry(scrollRef.current, entry, content.length, 'smooth')
+    setPendingJump(entry)
   }
 
-  useEffect(() => {
+  // Measure after the section actions and any newly revealed text are mounted.
+  useLayoutEffect(() => {
     if (!pendingJump) return
-    if (content.length > limit && pendingJump.entry.offset >= limit - 180) return
-    const target = pendingJump.entry
-    const frame = requestAnimationFrame(() => {
-      scrollToOutlineEntry(scrollRef.current, target, content.length, 'smooth')
-      setPendingJump(current => (current?.nonce === pendingJump.nonce ? null : current))
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [pendingJump, limit, content.length])
+    scrollToOutlineEntry(scrollRef.current, pendingJump, content.length)
+    setPendingJump(null)
+  }, [pendingJump, content.length])
+
+  useEffect(() => { manualChapter.current = null }, [material.id, linkedChapterId])
 
   // URL-bound chapter navigation is stable across reloads, not only on clicks
   // within the outline. Large sources reveal the relevant text chunk first.
   useEffect(() => {
-    if (!validLinkedChapter || !chapters.data || !content) return
+    if (!validLinkedChapter || !chapters.data || !content || manualChapter.current === linkedChapterId) return
     const chapter = chapters.data.find(item => item.id === linkedChapterId)
     if (!chapter) return
     const expected = normalizeMatchText(chapter.title)
@@ -909,7 +867,7 @@ export const MaterialReader = memo(function MaterialReader({
     }
     const frame = requestAnimationFrame(() => {
       const root = scrollRef.current
-      if (!root) return
+      if (!root || manualChapter.current === linkedChapterId) return
       if (entry) {
         scrollToOutlineEntry(root, entry, content.length, 'auto')
       } else if (sourcePosition >= 0 && content.length > 0) {

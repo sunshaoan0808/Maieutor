@@ -603,6 +603,8 @@ describe('MaterialReader outline alignment and long-document jump', () => {
       expect(coreBtn).toBeTruthy()
       act(() => coreBtn!.click())
       expect(scrolledTargets[scrolledTargets.length - 1]?.text).toBe('核心概念')
+      // A second scrollIntoView from the sticky navigation cancels the body scroll in Chromium.
+      expect(scrolledTargets.map(target => target.text)).toEqual(['核心概念'])
 
       // Clicking "终章总结" (beyond 60,000-char limit) expands rendered content and scrolls smoothly on next frame.
       const lateBtn = outlineButtons.find(b => b.textContent === '终章总结')
