@@ -175,12 +175,17 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
       # hkvps Obsidian Vault：OBSIDIAN_VAULT_ROOT 白名单指向挂载下的 Maieutor 子目录
       OBSIDIAN_VAULT_ROOT: ${OBSIDIAN_VAULT_ROOT:-/app/data/obsidian-vault/Maieutor}
+      # 定时自动导入：独立只读挂载根 + Maieutor/Inbox，避免与手动根嵌套
+      OBSIDIAN_SCHEDULE_ENABLED: ${OBSIDIAN_SCHEDULE_ENABLED:-true}
+      OBSIDIAN_SCHEDULE_ROOT: ${OBSIDIAN_SCHEDULE_ROOT:-/app/data/obsidian-auto/Maieutor/Inbox}
     volumes:
       - runtime_data:/app/data
       - uploads:/app/data/uploads
       - chromadb:/app/data/chromadb
       # hkvps Obsidian Vault（宿主机 sshfs 挂载，容器内 /app/data/obsidian-vault）
       - /root/hkvps-vault:/app/data/obsidian-vault:rw
+      # 同一 Vault 的第二条只读挂载，仅供定时同步根（OBSIDIAN_SCHEDULE_ROOT）
+      - /root/hkvps-vault:/app/data/obsidian-auto:ro
       # 壳版本接口要读的发布清单（只读挂载，容器内 /app/release-manifest）
       - ./release-manifest:/app/release-manifest:ro
 

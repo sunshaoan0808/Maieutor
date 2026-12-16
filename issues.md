@@ -880,3 +880,11 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 背景：Obsidian Vault 在 hkvps `/root/obsidian-vault`（公网可达，SSH 端口 36090）；Maieutor 后端运行在 1Panel 容器里访问不到，之前 `OBSIDIAN_VAULT_ROOT` 未配置导致 `/api/obsidian/capabilities` 返回 `vault_sync:false`。
 - 修法：宿主机安装 sshfs，`/etc/systemd/system/hkvps-vault.service`（oneshot + RemainAfterExit，带 reconnect / ServerAlive，uid=10001 allow_other）把 `hk-vps:/root/obsidian-vault` 挂在 `/root/hkvps-vault` 并 enable；`docker-compose.yml` backend 增加只读白名单环境 `OBSIDIAN_VAULT_ROOT=/app/data/obsidian-vault/Maieutor` 与 rw bind 挂载 `/root/hkvps-vault:/app/data/obsidian-vault`；vault 侧新建 `/root/obsidian-vault/Maieutor` (0777) 作为同步子目录，避免误碰整库。
 - 验证：容器内 uid 10001 能在 `/app/data/obsidian-vault/Maieutor` 建删文件且 hkvps 可见；`/api/obsidian/capabilities` → `vault_sync:true, file_import:true, vault_schedules:false`；非法路径 `/etc` 返回 400；`POST /api/obsidian/sync-vault` 传 `/app/data/obsidian-vault/Maieutor` 返回 `scanned:0` 正常。未启用定时同步（`OBSIDIAN_SCHEDULE_ENABLED=false`）。
+
+## 2026-12-16 Obsidian 打通实跑 + 发版尾巴
+
+- Vault→启问：hkvps `Maieutor/__sync_probe__.md` 经 `POST /api/obsidian/sync-vault` → `scanned:1, created:1`，notes 表生成 `__sync_probe__`（user 4）；探针后清理。
+- 启问→Vault：`POST /api/knowledge-wiki/vault-sync`（vault_path `/app/data/obsidian-vault/Maieutor`, subdir `Maieutor-Wiki`）→ `created:3`（index.md / manifest.json / review/wrong-questions.md），hkvps `/root/obsidian-vault/Maieutor/Maieutor-Wiki` 可见。
+- 定时同步已开：compose 增第二条只读挂载 `/root/hkvps-vault:/app/data/obsidian-auto:ro`、`OBSIDIAN_SCHEDULE_ENABLED=true`、`OBSIDIAN_SCHEDULE_ROOT=/app/data/obsidian-auto/Maieutor/Inbox`；vault 侧目录 `Maieutor/Inbox/4`（SCHEDULE_ROOT 需含 `<user_id>/` 层）。用户 4 enroll `vault_ref="."`、60min；放探针到 `Inbox/4/__auto_probe__.md` 15s 内调度器自动导入 `created:1`（connection `63eacbbf-52ff-4cea-9143-105b9ef3e0f7`），探针已清理。capabilities → `vault_schedules:true`。
+- APK 壳：`/root/maieutor-thin/tools/build-apk.sh` 默认版本 2.9.2→2.13.0（code 21300），离线构建 `maieutor-thin.apk` 2,289,543 B，badging 确认 `versionCode='21300' versionName='2.13.0'`。
+- Release manifest：`downloads.windows` 由不存在 exe 链接改为 release 页（`.../releases/tag/v2.13.0`），避免 404。
