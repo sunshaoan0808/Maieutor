@@ -143,6 +143,9 @@ interface CompanionState {
   context: string | null
   /** 当前正在看的章节，供教练抽屉的锦囊使用；离开课时也保留到下次覆盖。 */
   chapterId: number | null
+  /** 一次性自动发送的开场提问；QuickChat 消费后清空，避免下次打开时重复发送。 */
+  autoPrompt: string | null
+  setAutoPrompt: (v: string | null) => void
   setChapterId: (id: number | null) => void
   speech: Utterance | null
   /** Important nudges that arrived while another bubble/chat was already active. */
@@ -169,7 +172,7 @@ interface CompanionState {
   hush: () => void
   setPosition: (p: OrbPosition) => void
   /** Open the chat about something specific, e.g. the nudge in the bubble. */
-  askAbout: (topic: string, chapterId?: number | null) => void
+  askAbout: (topic: string, chapterId?: number | null, options?: { starter?: string }) => void
 }
 
 export const useCompanion = create<CompanionState>((set, get) => ({
@@ -179,6 +182,7 @@ export const useCompanion = create<CompanionState>((set, get) => ({
   sideThreadId: null,
   context: null,
   chapterId: null,
+  autoPrompt: null,
   speech: null,
   queue: [],
   userId: null,
@@ -197,12 +201,13 @@ export const useCompanion = create<CompanionState>((set, get) => ({
       open: false,
       mode: 'quick',
       sideThreadId: null,
+      autoPrompt: null,
       ...appearance,
     })
   },
   setEnabled: v => {
     try { localStorage.setItem(ENABLED_KEY, String(v)) } catch { /* session only */ }
-    set({ enabled: v, ...(v ? {} : { open: false, speech: null, queue: [] }) })
+    set({ enabled: v, ...(v ? {} : { open: false, speech: null, queue: [], autoPrompt: null }) })
   },
   setOpen: v => {
     const state = get()
@@ -212,11 +217,11 @@ export const useCompanion = create<CompanionState>((set, get) => ({
       return
     }
     if (!state.open || state.speech || state.queue.length === 0) {
-      set({ open: false })
+      set({ open: false, autoPrompt: null })
       return
     }
     const [next, ...queue] = state.queue
-    set({ open: false, speech: next, queue })
+    set({ open: false, speech: next, queue, autoPrompt: null })
   },
   setMode: mode => set({ mode }),
   setSideThreadId: sideThreadId => set({ sideThreadId }),
@@ -226,8 +231,10 @@ export const useCompanion = create<CompanionState>((set, get) => ({
       mode: 'side',
       sideThreadId: threadId !== undefined ? threadId : state.sideThreadId,
       speech: null,
+      autoPrompt: null,
     })),
-  setContext: v => set({ context: v }),
+  setContext: v => set(v === null ? { context: null, autoPrompt: null } : { context: v }),
+  setAutoPrompt: v => set({ autoPrompt: v }),
   setAppearance: (patch, ownerId) => {
     const state = get()
     const targetUser = ownerId !== undefined ? ownerId : state.userId
@@ -275,12 +282,13 @@ export const useCompanion = create<CompanionState>((set, get) => ({
   },
   // The current bubble is consumed by this explicit action. Other queued nudges wait until chat closes.
   setChapterId: id => set({ chapterId: id }),
-  askAbout: (topic, chapterId) =>
+  askAbout: (topic, chapterId, options) =>
     set(state => ({
       open: true,
       mode: 'quick',
       speech: null,
       context: topic,
+      autoPrompt: options?.starter ?? null,
       chapterId: chapterId === undefined ? state.chapterId : chapterId,
     })),
 }))

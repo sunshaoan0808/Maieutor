@@ -361,6 +361,34 @@ it('retries a failed generation with the same attempt UUID', async () => {
   expect(host.textContent).toContain('Pick the right one')
 })
 
+it('opens an AI discussion with the current question, options, and draft answer', async () => {
+  vi.mocked(chalApi.startInteractiveChallenge).mockResolvedValue(baseAttempt())
+  const { useCompanion } = await import('../companion/companionStore')
+  const originalAskAbout = useCompanion.getState().askAbout
+  const askAbout = vi.fn()
+  useCompanion.setState({ askAbout, autoPrompt: null, context: null, open: false })
+  try {
+    const onOpenChange = vi.fn()
+    await renderDialog(onOpenChange)
+    await flush()
+    await click('Alpha')
+    await click('和 AI 讨论')
+
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(askAbout).toHaveBeenCalledTimes(1)
+    const [label, chapterId, options] = askAbout.mock.calls[0]
+    expect(label).toBe('挑战第 1 题 · 选择')
+    expect(chapterId).toBe(59)
+    expect(options.starter).toContain('章节：Chapter 59')
+    expect(options.starter).toContain('Pick the right one')
+    expect(options.starter).toContain('A. Alpha')
+    expect(options.starter).toContain('我目前的想法：A. Alpha')
+    expect(options.starter).toContain('先别直接告诉我答案')
+  } finally {
+    useCompanion.setState({ askAbout: originalAskAbout })
+  }
+})
+
 it('resumes a stored attempt at the first unfinished question and shows its retry hint', async () => {
   const result0 = makeResult({
     index: 0,

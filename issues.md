@@ -983,6 +983,13 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 验证：后端定向 `tests/test_chapter_challenge.py + test_chapter_quiz.py + test_transaction_ownership_architecture.py` **18 passed / EXIT=0**；`test_m3_review.py` **4 passed / EXIT=0**；前端定向 4 文件全部通过，`tsc --noEmit` / `npm run lint` / `npm run build` **EXIT=0**（产物 `ChallengeEntryCard-*.js` 2.4K、`InteractiveChallengeDialog-*.js` 14K）；前端全量 `npx vitest run` **1398 passed / 6 skipped / 232 files（230 passed / 2 skipped）/ EXIT=0**（209.43s）。
 - 说明：此前 P2 后启动的后端全量回归（`/tmp/full_backend_p2.log`）结果为 **3405 passed / 186 skipped / 1 failed / 361 subtests passed / EXIT=1**，唯一失败是 `test_transaction_ownership_architecture` 未登记本次新服务 commit owner；已补登记并通过上述定向验证。尚未重新启动全量后端回归；未 push/未部署。
 
+### 2026-12-16 每题 AI 讨论入口（缺陷修复）
+
+- **现象**：挑战弹窗每道题只有作答与反馈，没有常驻 AI 入口，用户无法带着当前题目直接展开讨论。
+- **根因**：`InteractiveChallengeDialog` 未接入教练 QuickChat；QuickChat 的页面上下文只在手动输入后随问题注入，没有「点击后立即开聊」的一次性首问机制。
+- **修法**：每题题干下新增「和 AI 讨论」按钮，携带章节、题号/题型、完整题目载荷（选项/原句/排序项/配对项/句子）、当前草稿或已提交作答、参考答案/解析/原文；点击后关闭挑战弹窗并打开教练 QuickChat。`companionStore.askAbout` 增加 `starter` 选项，`QuickChat` 新增一次性 `autoPrompt` 自动发送首轮苏格拉底式引导提问并清空上下文，避免重复发送。挑战进度由服务端持久化，重新进入可继续未完成题目。
+- **验证**：定向 `npx vitest run src/features/learning/InteractiveChallengeDialog.test.tsx src/features/companion/QuickChat.test.tsx` **18 passed / 2 files / EXIT=0**；`npx tsc --noEmit` / `npm run lint` / `npm run build` 均 **EXIT=0**。代码已本地修复并验证，**待部署上线**。
+
 ---
 
 下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。

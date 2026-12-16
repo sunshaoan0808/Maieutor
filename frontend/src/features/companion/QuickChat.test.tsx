@@ -76,7 +76,7 @@ beforeEach(() => {
   conversations.listConversations.mockReset()
   conversations.listConversations.mockResolvedValue([])
   onClose.mockClear()
-  useCompanion.setState({ context: null, chapterId: null })
+  useCompanion.setState({ context: null, chapterId: null, autoPrompt: null, open: false })
   stuckHints.fetchStuckHints.mockReset()
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
@@ -152,6 +152,22 @@ it('resets the auto-grown textarea after a successful send', async () => {
   await act(async () => button('发送').click())
   expect(chat.send).toHaveBeenCalledWith('一段比较长的问题', { excludeStudySession: false, reasoningEffort: 'medium' })
   expect(input.style.height).toBe('auto')
+})
+
+it('auto-sends a one-click starter prompt once and clears it afterwards', async () => {
+  useCompanion.setState({
+    context: '挑战第 1 题 · 选择',
+    autoPrompt: '题目：Pick the right one\n先别直接告诉我答案。',
+  })
+  await render()
+  await settle()
+  expect(chat.send).toHaveBeenCalledTimes(1)
+  expect(chat.send).toHaveBeenCalledWith(
+    '关于「挑战第 1 题 · 选择」：题目：Pick the right one\n先别直接告诉我答案。',
+    { excludeStudySession: false, reasoningEffort: 'medium' },
+  )
+  expect(useCompanion.getState().autoPrompt).toBeNull()
+  expect(useCompanion.getState().context).toBeNull()
 })
 
 it('opens the conversation in the full coach page', async () => {

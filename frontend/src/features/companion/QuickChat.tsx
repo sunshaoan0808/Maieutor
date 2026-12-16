@@ -72,6 +72,8 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
   const [resolving, setResolving] = useState(conversationId === null)
   const context = useCompanion(st => st.context)
   const setContext = useCompanion(st => st.setContext)
+  const autoPrompt = useCompanion(st => st.autoPrompt)
+  const setAutoPrompt = useCompanion(st => st.setAutoPrompt)
   const orbName = useCompanion(st => st.orbName)
   const orbAvatarUrl = useCompanion(st => st.orbAvatarUrl)
   const orbStyle = useCompanion(st => st.orbStyle)
@@ -130,6 +132,28 @@ export function QuickChat({ userId, style, onBusy, onSwitchToSide, onClose }: {
   }, [resolving, userId])
   useEffect(() => { onBusy(chat.busy) }, [chat.busy, onBusy])
   useEffect(() => () => onBusy(false), [onBusy])
+
+  // A button that opens chat with a specific starter question gets one immediate discussion turn.
+  // Wait until the day's conversation is resolved so the message is not lost or duplicated.
+  const autoSent = useRef<string | null>(null)
+  useEffect(() => {
+    if (!autoPrompt) autoSent.current = null
+  }, [autoPrompt])
+  useEffect(() => {
+    if (!autoPrompt || autoSent.current === autoPrompt) return
+    if (resolving || chat.loadingConversation || chat.busy) return
+    autoSent.current = autoPrompt
+    pinnedToBottom.current = true
+    void chat.sendDraft(context ? `关于「${context}」：${autoPrompt}` : autoPrompt, {
+      excludeStudySession: detached,
+      reasoningEffort: 'medium',
+    })
+      .then(sent => {
+        if (sent && context) setContext(null)
+        setAutoPrompt(null)
+      })
+      .catch(() => { setAutoPrompt(null) })
+  }, [autoPrompt, resolving, chat.loadingConversation, chat.busy, chat, context, detached, setContext, setAutoPrompt])
   useEffect(() => {
     const el = body.current
     if (!el || !pinnedToBottom.current) return

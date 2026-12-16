@@ -1,7 +1,9 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
+import { Sparkles } from 'lucide-react'
 import { Button, Dialog, Input, Notice } from '../../ui'
 import { getLocale } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
+import { useCompanion } from '../companion/companionStore'
 import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import {
   answerInteractiveChallenge,
@@ -84,6 +86,174 @@ const TYPE_LABELS: Record<ChallengeQuestionType, { zh: string; en: string }> = {
   spot_error: { zh: '挑错', en: 'Spot the error' },
 }
 
+function parseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+function formatAnswer(question: ChallengeQuestion, raw: string, en: boolean): string {
+  const value = raw.trim()
+  if (!value) return ''
+  const { payload } = question
+  switch (question.type) {
+    case 'single_choice': {
+      const index = Number(value)
+      const options = payload.options ?? []
+      if (Number.isInteger(index) && index >= 0 && index < options.length) {
+        return `${String.fromCharCode(65 + index)}. ${options[index]}`
+      }
+      return value
+    }
+    case 'fill_blank':
+      return value
+    case 'ordering': {
+      const parsed = parseJson(value)
+      const items = payload.items ?? []
+      if (Array.isArray(parsed)) {
+        const ordered = parsed
+          .map(item => typeof item === 'number' && items[item] ? items[item] : null)
+          .filter((item): item is string => item !== null)
+        if (ordered.length) return ordered.join(' → ')
+      }
+      return value
+    }
+    case 'matching': {
+      const left = payload.left ?? []
+      const right = payload.right ?? []
+      const parsed = parseJson(value)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>
+        const pairs = left
+          .map((item, index) => {
+            const selected = Number(record[String(index)])
+            return Number.isInteger(selected) && right[selected]
+              ? `${item} → ${right[selected]}`
+              : null
+          })
+          .filter((item): item is string => item !== null)
+        if (pairs.length) return pairs.join(en ? '; ' : '；')
+      }
+      return value
+    }
+    case 'spot_error': {
+      const index = Number(value)
+      const sentences = payload.sentences ?? []
+      if (Number.isInteger(index) && index >= 0 && index < sentences.length) {
+        return en ? `Sentence ${index + 1}: ${sentences[index]}` : `第 ${index + 1} 句：${sentences[index]}`
+      }
+      return value
+    }
+  }
+}
+
+function formatDraft(question: ChallengeQuestion, draft: Draft, en: boolean): string {
+  const { payload } = question
+  switch (question.type) {
+    case 'single_choice': {
+      if (draft.choice === null) return ''
+      const option = payload.options?.[draft.choice]
+      return option ? `${String.fromCharCode(65 + draft.choice)}. ${option}` : ''
+    }
+    case 'fill_blank':
+      return draft.text.trim()
+    case 'ordering': {
+      if (draft.order.length === 0) return ''
+      const items = draft.order
+        .map(index => payload.items?.[index])
+        .filter((item): item is string => !!item)
+      return items.join(' → ')
+    }
+    case 'matching': {
+      const left = payload.left ?? []
+      const right = payload.right ?? []
+      const pairs = left
+        .map((item, index) => {
+          const selected = draft.pairs[index]
+          return selected !== undefined && right[selected] ? `${item} → ${right[selected]}` : null
+        })
+        .filter((item): item is string => item !== null)
+      return pairs.join(en ? '; ' : '；')
+    }
+    case 'spot_error': {
+      if (draft.spot === null) return ''
+      const sentence = payload.sentences?.[draft.spot]
+      return sentence ? (en ? `Sentence ${draft.spot + 1}: ${sentence}` : `第 ${draft.spot + 1} 句：${sentence}`) : ''
+    }
+  }
+}
+
+function buildQuestionDiscussion(
+  question: ChallengeQuestion,
+  index: number,
+  total: number,
+  chapterTitle: string | null | undefined,
+  result: ChallengeResult | null,
+  draft: Draft,
+  en: boolean,
+): { label: string; starter: string } {
+  const typeLabel = TYPE_LABELS[question.type][en ? 'en' : 'zh']
+  const label = en ? `Challenge Q${index + 1} · ${typeLabel}` : `挑战第 ${index + 1} 题 · ${typeLabel}`
+  const { payload } = question
+  const lines: string[] = []
+  if (chapterTitle) lines.push(en ? `Chapter: ${chapterTitle}` : `章节：${chapterTitle}`)
+  lines.push(en ? `Question ${index + 1} of ${total} (${typeLabel}).` : `第 ${index + 1}/${total} 题（${typeLabel}）。`)
+  lines.push(en ? `Question: ${question.prompt}` : `题目：${question.prompt}`)
+  switch (question.type) {
+    case 'single_choice': {
+      const options = payload.options ?? []
+      options.forEach((option, optionIndex) => {
+        lines.push(`${String.fromCharCode(65 + optionIndex)}. ${option}`)
+      })
+      break
+    }
+    case 'fill_blank':
+      if (payload.sentence) lines.push(en ? `Sentence: ${payload.sentence}` : `原句：${payload.sentence}`)
+      break
+    case 'ordering':
+      if (payload.items?.length) {
+        lines.push(en ? 'Items to order:' : '待排序项目：')
+        payload.items.forEach((item, itemIndex) => lines.push(`${itemIndex + 1}. ${item}`))
+      }
+      break
+    case 'matching':
+      if (payload.left?.length) lines.push(`${en ? 'Left: ' : '左侧：'}${payload.left.join(' / ')}`)
+      if (payload.right?.length) lines.push(`${en ? 'Right: ' : '右侧：'}${payload.right.join(' / ')}`)
+      break
+    case 'spot_error':
+      if (payload.sentences?.length) {
+        lines.push(en ? 'Sentences:' : '句子：')
+        payload.sentences.forEach((sentence, sentenceIndex) => lines.push(`${sentenceIndex + 1}. ${sentence}`))
+      }
+      break
+  }
+  if (result?.completed) {
+    const answer = result.user_answer ? formatAnswer(question, result.user_answer, en) : ''
+    if (answer) lines.push(en ? `My answer: ${answer}` : `我的作答：${answer}`)
+    if (result.reference_answer) lines.push(en ? `Reference answer: ${result.reference_answer}` : `参考答案：${result.reference_answer}`)
+    if (result.explanation) lines.push(en ? `Explanation: ${result.explanation}` : `解析：${result.explanation}`)
+    if (result.source_quote) lines.push(en ? `Source: ${result.source_quote}` : `原文：${result.source_quote}`)
+    const starter = result.correct === true
+      ? (en
+        ? 'Please use questions to help me think deeper about why this is the key idea and how to recognize it next time. Do not give me the full answer immediately.'
+        : '请用提问带我再想深一层：这题的关键逻辑是什么，下次怎么识别？先别直接给我完整答案。')
+      : (en
+        ? 'Please help me understand this question with guiding questions, using the explanation and the source quote. Do not give me the full answer immediately.'
+        : '我还是不太明白这道题，请结合解析和原文用提问帮我一步步弄懂；先别直接给我完整答案。')
+    lines.push(starter)
+    return { label, starter: lines.join('\n') }
+  }
+  const draftText = formatDraft(question, draft, en)
+  if (draftText) lines.push(en ? `My current thinking: ${draftText}` : `我目前的想法：${draftText}`)
+  const starter = en
+    ? 'Please do not give me the answer yet. Coach me with one key question at a time so I can reason it out from the clues in the question.'
+    : '先别直接告诉我答案。请像教练一样，一次问我一个关键问题，带我从题目线索出发自己想明白。'
+  lines.push(starter)
+  return { label, starter: lines.join('\n') }
+}
+
 export function InteractiveChallengeDialog({
   open,
   onOpenChange,
@@ -93,6 +263,7 @@ export function InteractiveChallengeDialog({
 }: InteractiveChallengeDialogProps) {
   const en = getLocale() === 'en-US'
   const uid = useAuthStore(state => state.user?.id)
+  const askAbout = useCompanion(state => state.askAbout)
   const storageKey = `mnemox.interactive-challenge:user:${uid ?? 'guest'}:chapter:${chapterId}`
   const [attempt, setAttempt] = useState<ChallengeAttempt | null>(null)
   const [currentIndex, setCurrentIndex] = useState(0)
@@ -612,6 +783,28 @@ export function InteractiveChallengeDialog({
                 <span className={s.qType}>{TYPE_LABELS[question.type][en ? 'en' : 'zh']}</span>
               </div>
               <h3 className={s.prompt}>{question.prompt}</h3>
+              <Button
+                variant="soft"
+                size="sm"
+                className={s.aiBtn}
+                disabled={busy}
+                onClick={() => {
+                  const discussion = buildQuestionDiscussion(
+                    question,
+                    currentIndex,
+                    total,
+                    title,
+                    feedback?.completed ? feedback : null,
+                    draft,
+                    en,
+                  )
+                  onOpenChange(false)
+                  askAbout(discussion.label, chapterId, { starter: discussion.starter })
+                }}
+              >
+                <Sparkles size={14} aria-hidden />
+                {en ? 'Discuss with AI' : '和 AI 讨论'}
+              </Button>
 
               {feedback?.completed ? renderFeedback(feedback) : (
                 <>
