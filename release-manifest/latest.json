@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.13.0",
-  "release_notes": "阅读统计上线（心跳上报 + 进度页今日/连续天数/高峰时段卡片）；扫描页自动裁边；剩余配图只读盘点（2.13.0）",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.13.0",
-  "published_at": "2026-12-16T16:00:14+08:00",
+  "latest_version": "2.14.0",
+  "release_notes": "Obsidian 定时同步与 Vault 实跑；MCP 教材域 5 工具；配图盘点拆分保护类（2.14.0）",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.14.0",
+  "published_at": "2026-12-16T17:56:25+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.13.0/Maieutor-Setup-2.13.0.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.14.0/Maieutor-Setup-2.14.0.exe"
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "mnemox-desktop",
-  "version": "2.13.0",
+  "version": "2.14.0",
   "license": "MIT",
   "description": "Mnemox desktop shell",
   "main": "src/main.js",
