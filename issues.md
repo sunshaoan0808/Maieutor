@@ -900,3 +900,8 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 
 - 新增：`backend/app/mcp/materials_domain.py`（owner-scoped 查询：`list_materials` / `search_materials`(RetrievalRouter source_types=["material"]) / `get_material_excerpts`(MaterialAnnotation) / `create_excerpt`(reading_state_service.create_annotation，quote 截 2000) / `get_reading_state`(阅读进度 + 今日 reading_stats)），`server.py` 注册 READ×4 + WRITE×1，foreign material 统一 `ToolError("material not found")`；仅新增 files，未开启 `MCP_ENABLED`。
 - 验证：`tests/test_mcp_materials_domain.py tests/test_mcp_bridge.py tests/test_mcp_today_brief.py` → **37 passed, 19 subtests passed, EXIT=0**；`test_mcp_bridge.py` 的工具集合断言同步加入 5 个新工具名。
+
+## 2026-12-16 配图复检口径澄清（1293 张并非都应清洗）
+
+- 抽样 400 张（`classify_figure` + 安全门限）：`color 334`（`too_dark 176` / `too_colorful 79` / 过门限 79）、`photo 30`、`text 36`；too_dark 亮度的中位分布 0~149.9（中位 92），too_colorful 的 chroma 可达 0.9~1.0。
+- 视觉抽查 `material 11/p247_img1.png`（median=149.9, white=0.0, chroma=1.0）→ vision 判定为金色饱和显微照片/实物图，不是该漂白的扫描页。结论：`audit_figures_readonly.py` 的 `needs_cleanup` 只按白底/灰边口径，会把暗底/真彩色照片误报为脏图；剩余 1279 张多数属应保护图像，**不放开 `COLOR_MIN_MEDIAN=150` / `COLOR_MAX_CHROMA=0.25` 门限**，清洗止步于已放行的 189 张（161 张此前已完成）。后续若再盘点，应把 `protected(color/photo)` 与 `cleanable(text)` 分开统计。
