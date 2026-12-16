@@ -850,3 +850,22 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 病根：① P1 新增的市集/学习档案服务方法直接 `await db.commit()`，但没登记进 `app/utils/transaction_policy.py::TRANSACTION_OWNERS`，架构测试直接报 7 个未登记的 owner；② `app/models/agora.py` 的 `owner_id` 既写了 `index=True`（SQLAlchemy 隐式建 `ix_agora_listings_owner_id`），`__table_args__` 里又显式建了 `ix_agora_owner`，迁移 `20261224_111_agora` 只建后者，SQLite autogenerate 于是报「New upgrade operations detected: add_index ix_agora_listings_owner_id」，连带 4 个漂移检测用例失败。
 - 修法：`transaction_policy.py` 末尾补齐 `agora_service.publish_world/delete_listing/copy_listing` 与 `learner_profile_service._ensure_default_profile/create_profile/update_profile/activate_profile` 共 7 条 `DURABLE_WORKFLOW` 带理由登记；`models/agora.py` 去掉 `owner_id` 列上重复的 `index=True`，保持模型与已写好的迁移一致。
 - 验证：定向跑 `tests/test_transaction_ownership_architecture.py tests/test_sqlite_alembic_runtime.py tests/test_schema_migration.py::test_alembic_upgrades_v13_rows_to_phase1_without_data_loss` → **10 passed in 55.53s**；全量后端套件复跑 `pytest -q -n 4 -p no:cacheprovider` → **3376 passed, 186 skipped, 0 failed** in 4673.33s (1:17:53)，日志 `/tmp/full_backend_1216b.log`，`EXIT=0`。未 push、未部署。
+
+## 2026-12-16 剩余配图只读盘点（HD-2，只盘点未修图）
+
+- 目的：此前配图评估只覆盖 `material 9`，其余目录脏度未知；在动清洗参数前先只读盘点全库。
+- 做法：新增 `backend/scripts/audit_figures_readonly.py`（只读 `material_assets`，仅写 JSON/MD 报告，不写不改不删图片；不调用任何写接口），对生产卷 `/var/lib/docker/volumes/maieutor_uploads/_data/material_assets` 全量扫描。
+- 结果（`docs/qa/figure-audit-20261216.{json,md}`）：6 个图目录共 **1826 张**（jpg 878 / png 948）；分类 text 134 / color 1556 / photo 136；需清洗 **1293 张（70.8%）**，不可读 0。按目录脏度：material 11 = 652 张（0.786）、material 9 = 612 张（0.666）、material 7 = 10 张；material 5/6 样本小但比例高。material 9 同时含 `pdf_images` 795 张与 `lesson_figures` 124 张。
+- 注意：① 数字目录是 6 个而非旧记的 7 个（另外 2 个是 manifest/索引非图文件）；② 本轮`--include-color` 恢复、`p32_img2` 整页灰底、`--restore` 权限仍待做；③ 未改任何图片，清洗属下一步待批。
+
+## 2026-12-16 扫描页自动裁边（RD-P1）
+
+- 现象：扫描件 PDF 的 OCR 前处理只做去噪/分块洗底，不裁掉扫描白边，导致 OCR 分辨率浪费、页面留白大。
+- 修法：`backend/app/services/scan_page_enhance.py` 新增 `detect_content_bbox(im, block=32, ink=190, min_ink_ratio=0.02, margin=8)`，`enhance_scan_page(..., crop=True)` 在洗底前后按 bbox 裁切并 `resize` 回目标尺寸；`crop=False` 保持旧行为；签名对 `pdf_ocr_service` 向后兼容。判据用「块内墨像素占比 ≥2%」而不是原先设想的高分位，因为真实正文细笔画单块覆盖率常低于 15%，高分位会漏检整页正文。
+- 验证：`tests/test_scan_page_enhance.py + tests/test_scanned_pdf_ocr.py` **30 passed in 79.73s**；补了真实稀疏正文页识别、纯噪点页不误裁、crop=False 不改动三条测试；手工合成 800×1100 扫描正文页 → 裁成 712×784。未在生产跑批量重 OCR。
+
+## 2026-12-16 阅读统计后端（RD-P3-BE：心跳 + 聚合 API）
+
+- 目的：补「今日阅读时长/连续天数/高峰时段」，与学习统计分表，不混 `user_profile`。
+- 修法：新增 `reading_sessions` 表（`backend/app/models/reading_session.py`，`user_id`/`material_id` 级联外键、`mode`、`started_at`、`ended_at`、`duration_seconds`、复合索引 `ix_reading_sessions_user_started`）与迁移 `backend/alembic/versions/20261225_112_reading_sessions.py`（`down_revision=20261224_111_agora`）；新增 `backend/app/services/reading_stats_service.py`（≤120s 间隔续接同一段、秒数累加；`build_reading_stats` 纯函数按用户时区把会话归到开始日的本地日期、窗口每日补零、`hourly[24]`、`peak_hour`、`streak_days` 今天无记录给一天宽限）；新增路由 `backend/app/routers/reading_stats.py`：`POST /api/reading/heartbeat`（`seconds` 1..180、资料归属校验）与 `GET /api/reading/stats?days=30`（1..90，响应模型固定结构）；`app/main.py` 注册 router，`app/models/__init__.py` 登记 `ReadingSession` 导入（否则单跑 alembic 漂移测试会报缺表）。
+- 验证：`tests/test_reading_stats.py`（心跳新建/续接/切换资料/422/统计聚合/跨日时区/连续天数宽限/空窗口/401/404）+ `tests/test_reader_state.py` + `tests/test_transaction_ownership_architecture.py` → 定向 **26 passed in 192.50s**；`tests/test_sqlite_alembic_runtime.py + tests/test_reading_stats.py` → **13 passed in 77.09s**。迁移未上生产库（等整体发版前备份再迁移）。
