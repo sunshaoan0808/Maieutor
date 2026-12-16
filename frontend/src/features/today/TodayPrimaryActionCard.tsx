@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, BookOpenCheck, Check, ChevronDown, Clock, Compass, History, RotateCcw, Shuffle, SlidersHorizontal, Sparkles, Target, Timer } from 'lucide-react'
 import { Badge, Button, Skeleton } from '../../ui'
@@ -129,8 +129,9 @@ export function TodayPrimaryActionCard({
       aria-busy={adjusting}
       aria-label={tr('今日唯一主行动')}
       onKeyDown={event => {
-        if (event.key !== 'Escape' || !adjustOpen) return
+        if (event.key !== 'Escape' || event.defaultPrevented || !adjustOpen) return
         event.preventDefault()
+        event.stopPropagation()
         if (basisOpen) {
           setBasisOpen(false)
           basisButton.current?.focus()
@@ -161,8 +162,6 @@ export function TodayPrimaryActionCard({
       <h2 className={s.primaryHeroTitle} aria-live="polite">{action.title}</h2>
       <p className={s.primaryHeroHandoff}>{action.handoff}</p>
 
-      {!adjustOpen && summary && <p role="status" className={s.adjustSummary}>{summary}</p>}
-
       <div className={s.primaryHeroActions}>
         <Button
           variant="primary"
@@ -189,17 +188,10 @@ export function TodayPrimaryActionCard({
         >
           {tr('调整')}
         </Button>
-
-        {!adjustOpen && reset}
       </div>
 
-      {adjustOpen && (
-        <div
-          id="today-primary-adjust-panel"
-          role="region"
-          aria-label={tr('快速调整今日主行动')}
-          className={s.adjustPanel}
-        >
+      <ActionDisclosure id="today-primary-adjust-panel" label={tr('快速调整今日主行动')} open={adjustOpen}>
+        <div className={s.adjustPanel}>
           <Button
             size="sm"
             variant={isTenMin ? 'soft' : 'secondary'}
@@ -260,7 +252,6 @@ export function TodayPrimaryActionCard({
           >
             {tr('改下次重点')}
           </Button>
-          {reset}
           <Button
             size="sm"
             ref={basisButton}
@@ -276,19 +267,45 @@ export function TodayPrimaryActionCard({
           >
             {basisOpen ? tr('收起依据') : tr('查看依据')}
           </Button>
-          {summary && <p role="status" className={s.adjustSummary}>{summary}</p>}
-          {basisOpen && (
-            <div id="today-primary-basis" role="region" aria-label={tr('主行动依据')} className={s.actionBasis}>
-              <p>{basisText}</p>
-              {briefFocus && briefFocus !== action.handoff && briefFocus !== basisText && <p>{briefFocus}</p>}
-              {counts && counts.total_due > 0 && (
-                <p>{trf('有 {0} 项待复习，今天可以先做这一件。', [counts.total_due])}</p>
-              )}
-            </div>
+        </div>
+      </ActionDisclosure>
+      <ActionDisclosure id="today-primary-basis" label={tr('主行动依据')} open={basisOpen}>
+        <div className={s.actionBasis}>
+          <p>{basisText}</p>
+          {briefFocus && briefFocus !== action.handoff && briefFocus !== basisText && <p>{briefFocus}</p>}
+          {counts && counts.total_due > 0 && (
+            <p>{trf('有 {0} 项待复习，今天可以先做这一件。', [counts.total_due])}</p>
           )}
+        </div>
+      </ActionDisclosure>
+      {(reset || summary) && (
+        <div className={s.adjustResult}>
+          {reset}
+          {summary && <p role="status" className={s.adjustSummary}>{summary}</p>}
         </div>
       )}
     </section>
+  )
+}
+
+// Keep the grid mounted so reversing a disclosure continues from its current height.
+function ActionDisclosure({ id, label, open, children }: {
+  id: string
+  label: string
+  open: boolean
+  children: ReactNode
+}) {
+  return (
+    <div
+      id={id}
+      role="region"
+      aria-label={label}
+      aria-hidden={!open}
+      ref={node => { if (node) node.inert = !open }}
+      className={s.actionDisclosure}
+    >
+      <div>{children}</div>
+    </div>
   )
 }
 

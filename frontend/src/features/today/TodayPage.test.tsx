@@ -5,6 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
 import type { CoachNudge } from '../../services/coachApi'
+import { StudyHeatmap } from './StudyHeatmap'
 import { TodayPage } from './TodayPage'
 
 const mocks = vi.hoisted(() => ({
@@ -234,6 +235,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  vi.unstubAllGlobals()
   sessionStorage.removeItem('mnemox.today.adjustment.1')
   host.remove()
   qc.clear()
@@ -290,6 +292,8 @@ describe('TodayPage redesigned cockpit', () => {
     const button = (name: string) => [...host.querySelectorAll('button')].find(b => b.textContent === name)!
     const adjust = button('调整')
     await act(async () => adjust.click())
+    const panel = host.querySelector<HTMLElement>('#today-primary-adjust-panel')!
+    expect(panel.inert).toBe(false)
     let finish!: (data: unknown) => void
     mocks.getTodayPrimaryAction.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const ten = button('只有 10 分钟')
@@ -308,9 +312,14 @@ describe('TodayPage redesigned cockpit', () => {
     const escape = () => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
     await act(async () => { button('收起依据').dispatchEvent(escape()) })
     expect(document.activeElement).toBe(button('查看依据'))
+    expect(host.querySelector<HTMLElement>('#today-primary-basis')!.inert).toBe(true)
     await act(async () => { document.activeElement?.dispatchEvent(escape()) })
     expect(document.activeElement).toBe(adjust)
     expect(adjust.getAttribute('aria-expanded')).toBe('false')
+    expect(panel.inert).toBe(true)
+    await act(async () => adjust.click())
+    expect(panel.inert).toBe(false)
+    expect(button('查看依据').getAttribute('aria-expanded')).toBe('false')
   })
 
   it('mounts CoachSuggestion and displays expanded Drafts that vanish cleanly after confirmation', async () => {
@@ -457,6 +466,63 @@ describe('TodayPage redesigned cockpit', () => {
     expect(host.querySelector('[data-testid="route"]')?.textContent).toBe('/roadmap')
   })
 
+  it('uses one heatmap tab stop, moving by day and week without entering future dates', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    await act(async () => root.render(
+      <MemoryRouter><TooltipProvider>
+        <StudyHeatmap days={[]} today="2026-12-02" />
+      </TooltipProvider></MemoryRouter>,
+    ))
+    const tabStops = () => [...host.querySelectorAll<HTMLButtonElement>('[role="gridcell"][tabindex="0"]')]
+    const move = async (key: string) => {
+      await act(async () => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      })
+      expect(tabStops()).toEqual([document.activeElement])
+      return document.activeElement?.getAttribute('data-day')
+    }
+    expect(tabStops()[0].getAttribute('aria-current')).toBe('date')
+    await act(async () => tabStops()[0].focus())
+    expect(await move('ArrowRight')).toBe('2026-12-02')
+    expect(await move('ArrowUp')).toBe('2026-11-25')
+    expect(await move('ArrowLeft')).toBe('2026-11-24')
+    expect(await move('ArrowDown')).toBe('2026-12-01')
+    expect(await move('Home')).toBe('2026-11-30')
+    expect(await move('End')).toBe('2026-12-02')
+  })
+
+  it('keeps each goal toggle locked until its own request settles, including out-of-order failures', async () => {
+    mocks.useTodayData.mockReturnValue({
+      ...buildTodayData(),
+      tasks: { data: [
+        { id: 11, task_type: 'review', title: '回顾索引', status: 'pending' },
+        { id: 12, task_type: 'review', title: '回顾事务', status: 'pending' },
+      ] },
+    })
+    let finish!: () => void
+    mocks.updateGoalTask.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+      .mockRejectedValueOnce(new Error('offline'))
+    await act(async () => root.render(
+      <MemoryRouter><QueryClientProvider client={qc}><TooltipProvider>
+        <TodayPage />
+      </TooltipProvider></QueryClientProvider></MemoryRouter>,
+    ))
+    await settle()
+    await act(async () => host.querySelector('summary')!.click())
+    const first = host.querySelector<HTMLButtonElement>('[aria-label="标记完成：回顾索引"]')!
+    const second = host.querySelector<HTMLButtonElement>('[aria-label="标记完成：回顾事务"]')!
+    await act(async () => { first.focus(); first.click() })
+    expect(document.activeElement).toBe(first)
+    await act(async () => second.click())
+    expect(first.getAttribute('aria-busy')).toBe('true')
+    expect(second.getAttribute('aria-busy')).toBe('false')
+    await act(async () => first.click())
+    expect(mocks.updateGoalTask).toHaveBeenCalledTimes(2)
+    await act(async () => finish())
+    await settle()
+    expect(first.getAttribute('aria-busy')).toBe('false')
+  })
+
   it('adds and toggles inline today tasks and syncs directly with calendar plans', async () => {
     mocks.getPlan.mockResolvedValue({
       date: '2026-11-29',
@@ -500,7 +566,8 @@ describe('TodayPage redesigned cockpit', () => {
 
     // Toggle existing task -> marks [x] in daily plan
     const toggleBtn = host.querySelector<HTMLButtonElement>('button[aria-label="标记完成：精读上下文工程第2章"]')!
-    await act(async () => { toggleBtn.click() })
+    const title = [...toggleBtn.querySelectorAll('span')].find(span => span.textContent === '精读上下文工程第2章')!
+    await act(async () => { title.click() })
     await settle()
 
     expect(mocks.savePlan).toHaveBeenLastCalledWith(

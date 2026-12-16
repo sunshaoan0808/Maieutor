@@ -1,10 +1,11 @@
 import {
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type FormEvent,
 } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -21,18 +22,18 @@ import {
   Route,
   X,
 } from 'lucide-react'
-import { Skeleton, Tooltip, toast } from '../../ui'
+import { Skeleton, Spinner, Tooltip, toast } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { qk } from '../queryClient'
 import { localDay } from '../../lib/dates'
 import { listDailyTasks, updateGoalTask } from '../../services/goalApi'
-import { getPlan, savePlan } from '../../services/planApi'
+import { getPlan } from '../../services/planApi'
 import { clearChatBlockDragState, hasChatBlockDragData, readChatBlockDragData, requestInsertBlockToNotes } from '../../lib/chatBlockDrag'
 import { getDueReviewCount } from '../../services/reviewApi'
 import { getDailyStats } from '../../services/pomodoroApi'
 import { getLearningRoadmap } from '../../services/learningRoadmapApi'
-import { ApiRequestError } from '../../services/apiClient'
-import { appendTasks, checklistOf, toggleLine } from '../../features/plans/planModel'
+import { checklistOf } from '../../features/plans/planModel'
+import { useDayChecklist } from '../../features/plans/useDayChecklist'
 import { tr } from '../../i18n'
 import { useChrome, useShell } from './shellStore'
 import s from './rightRail.module.css'
@@ -69,13 +70,12 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
   const [activeTool, setActiveTool] = useState<RailTool | null>(null)
   const railRef = useRef<HTMLElement | null>(null)
   const popoverRef = useRef<HTMLDivElement | null>(null)
+  const panelId = useId()
 
   const today = localDay()
   const queryEnabled = Boolean(ready && user?.id)
 
   // ---------- Tasks state & queries (shared cache keys with TodayPage) ----------
-  const [newTaskText, setNewTaskText] = useState('')
-  const [savingPlan, setSavingPlan] = useState(false)
   const [pendingTaskKey, setPendingTaskKey] = useState<string | null>(null)
   const [showCompleted, setShowCompleted] = useState(false)
 
@@ -94,6 +94,8 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
 
   const planContent = typeof todayPlanQuery.data?.content === 'string' ? todayPlanQuery.data.content : ''
   const planVersion = typeof todayPlanQuery.data?.version === 'number' ? todayPlanQuery.data.version : 0
+  const { planWrite, inputProps, taskInput, composing, addTask, toggleTask } = useDayChecklist(today, planContent, planVersion, todayPlanQuery.isLoading)
+  const savingPlan = planWrite !== null
 
   const { pendingTasks, completedTasks, totalTasks } = useMemo(() => {
     const goalTasks = Array.isArray(dailyTasksQuery.data) ? dailyTasksQuery.data : []
@@ -125,43 +127,6 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
     return { pendingTasks: pending, completedTasks: completed, totalTasks: unified.length }
   }, [dailyTasksQuery.data, planContent])
 
-  const persistPlanUpdate = useCallback(async (buildNext: (current: string) => string) => {
-    if (savingPlan) return
-    setSavingPlan(true)
-    const message = '同步今日任务失败'
-    try {
-      const saved = await savePlan(today, buildNext(planContent), planVersion)
-      qc.setQueryData(['plans', 'day', today], saved)
-      void qc.invalidateQueries({ queryKey: ['plans'] })
-      void qc.invalidateQueries({ queryKey: qk.dailyTasks(today) })
-    } catch (error) {
-      if (error instanceof ApiRequestError && error.status === 409) {
-        try {
-          const fresh = await getPlan(today)
-          const saved = await savePlan(today, buildNext(fresh.content), fresh.version ?? 0)
-          qc.setQueryData(['plans', 'day', today], saved)
-          void qc.invalidateQueries({ queryKey: ['plans'] })
-          void qc.invalidateQueries({ queryKey: qk.dailyTasks(today) })
-          return
-        } catch (retryErr) {
-          toast.error(retryErr instanceof Error ? retryErr.message : message)
-          return
-        }
-      }
-      toast.error(error instanceof Error ? error.message : message)
-    } finally {
-      setSavingPlan(false)
-    }
-  }, [planContent, planVersion, qc, savingPlan, today])
-
-  const handleAddTask = async (e: FormEvent) => {
-    e.preventDefault()
-    const clean = newTaskText.trim()
-    if (!clean || savingPlan) return
-    await persistPlanUpdate(current => appendTasks(current, [clean]))
-    setNewTaskText('')
-  }
-
   const handleToggleTask = async (item: UnifiedTask) => {
     if (pendingTaskKey) return
     setPendingTaskKey(item.key)
@@ -175,8 +140,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
           qc.invalidateQueries({ queryKey: ['plans'] }),
         ])
       } else if (item.kind === 'plan' && item.line != null) {
-        const targetLine = item.line
-        await persistPlanUpdate(current => toggleLine(current, targetLine))
+        await toggleTask(item.line)
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : tr('更新任务失败'))
@@ -230,20 +194,43 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
     return { minutes: 0, sessions: 0 }
   }, [pomodoroDailyQuery.data, today])
 
-  // ---------- Escape dismissal only (cards stay persistently hovering until toggled off) ----------
+  const dismissPanel = useCallback(() => {
+    if (popoverRef.current?.contains(document.activeElement)) {
+      railRef.current?.querySelector<HTMLButtonElement>('[aria-controls]')?.focus({ preventScroll: true })
+    }
+    setActiveTool(null)
+  }, [])
+
+  useLayoutEffect(() => {
+    const pane = popoverRef.current
+    if (!pane || !activeTool) return
+    const trigger = railRef.current?.querySelector<HTMLButtonElement>('[aria-controls]')
+    if (trigger) {
+      const box = trigger.getBoundingClientRect()
+      pane.style.setProperty('--rail-origin', `${box.top + box.height / 2 - pane.offsetTop}px`)
+    }
+    if (activeTool === 'tasks') taskInput.current?.focus({ preventScroll: true })
+    else if (trigger?.matches(':focus-visible')) {
+      pane.querySelector<HTMLElement>('[aria-checked="true"], button:not([aria-label])')?.focus({ preventScroll: true })
+    }
+  }, [activeTool, taskInput])
+
+  // Escape only dismisses the topmost interaction, never an IME candidate list.
   useEffect(() => {
     if (!activeTool) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setActiveTool(null)
-      }
+      if (event.key !== 'Escape' || event.isComposing || composing.current) return
+      // Radix also dismisses the trigger tooltip on Escape. Don't require a
+      // second press when focus is already in our panel; respect nested portals.
+      if (event.defaultPrevented && !popoverRef.current?.contains(event.target as Node)) return
+      event.preventDefault()
+      dismissPanel()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => {
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [activeTool])
+  }, [activeTool, composing, dismissPanel])
 
   const handleToggleTool = (tool: RailTool) => {
     setActiveTool(prev => (prev === tool ? null : tool))
@@ -266,7 +253,18 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
 
   return (
     <div className={s.railHost} data-nav-background>
-      <aside ref={railRef} className={s.rail} aria-label="快捷工具栏">
+      <aside ref={railRef} className={s.rail} aria-label="快捷工具栏" onKeyDown={event => {
+        if (event.altKey || event.metaKey || event.ctrlKey) return
+        const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+        const i = buttons.indexOf(event.target as HTMLButtonElement)
+        if (i < 0) return
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+          : event.key === 'ArrowDown' ? (i + 1) % buttons.length
+          : event.key === 'ArrowUp' ? (i + buttons.length - 1) % buttons.length : null
+        if (next === null) return
+        event.preventDefault()
+        buttons[next].focus({ preventScroll: true })
+      }}>
         {hasContextTool && (
           <>
             <div className={s.cluster}>
@@ -300,6 +298,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
               {panel && (
                 <Tooltip label={panel.label} side="left">
                   <button type="button" className={s.railBtn} aria-label={panel.label}
+                    aria-controls={activeTool === 'context' ? panelId : undefined}
                     aria-expanded={activeTool === 'context'} data-active={activeTool === 'context' || undefined}
                     onClick={() => handleToggleTool('context')}>
                     {panel.icon}
@@ -317,6 +316,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
               type="button"
               className={s.railBtn}
               aria-label="今日任务"
+              aria-controls={activeTool === 'tasks' ? panelId : undefined}
               aria-expanded={activeTool === 'tasks'}
               data-active={activeTool === 'tasks' || undefined}
               onClick={() => handleToggleTool('tasks')}
@@ -365,6 +365,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
               type="button"
               className={s.railBtn}
               aria-label="学习进度"
+              aria-controls={activeTool === 'progress' ? panelId : undefined}
               aria-expanded={activeTool === 'progress'}
               data-active={activeTool === 'progress' || undefined}
               onClick={() => handleToggleTool('progress')}
@@ -377,13 +378,15 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
 
       {activeTool && (activeTool !== 'context' || panel) && (
         <div
+          key={activeTool}
+          id={panelId}
           ref={popoverRef}
           className={s.popover}
           role="dialog"
           aria-label={activeTool === 'context' ? panel?.label : toolDialogLabel(activeTool)}
           data-tool={activeTool}
         >
-          {activeTool === 'context' && panel?.render(() => setActiveTool(null))}
+          {activeTool === 'context' && panel?.render(dismissPanel)}
           {activeTool === 'tasks' && (
             <>
               <header className={s.cardHead}>
@@ -409,7 +412,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                       type="button"
                       className={s.miniIconBtn}
                       aria-label="收起面板"
-                      onClick={() => setActiveTool(null)}
+                      onClick={dismissPanel}
                     >
                       <X aria-hidden />
                     </button>
@@ -417,23 +420,22 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                 </div>
               </header>
 
-              <form className={s.quickAddForm} onSubmit={e => void handleAddTask(e)}>
+              <form className={s.quickAddForm} onSubmit={addTask}>
                 <input
+                  {...inputProps}
                   type="text"
                   className={s.fieldInput}
-                  value={newTaskText}
-                  onChange={e => setNewTaskText(e.target.value)}
                   placeholder="添加今日待办，回车创建…"
                   aria-label="添加今日待办"
-                  disabled={savingPlan}
                 />
                 <button
                   type="submit"
                   className={s.quickAddSubmit}
                   aria-label="创建任务"
-                  disabled={!newTaskText.trim() || savingPlan}
+                  disabled={!inputProps.value.trim() || savingPlan || todayPlanQuery.isLoading}
+                  aria-busy={planWrite === 'add'}
                 >
-                  <Plus aria-hidden />
+                  {planWrite === 'add' ? <Spinner size={14} /> : <Plus aria-hidden />}
                 </button>
               </form>
 
@@ -462,10 +464,11 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                           role="checkbox"
                           aria-checked={false}
                           className={s.taskRow}
-                          disabled={pendingTaskKey === item.key || savingPlan}
+                          aria-busy={pendingTaskKey === item.key}
+                          disabled={pendingTaskKey !== null || savingPlan}
                           onClick={() => void handleToggleTask(item)}
                         >
-                          <span className={s.taskCheck} aria-hidden />
+                          <span className={s.taskCheck} aria-hidden>{pendingTaskKey === item.key ? <Spinner /> : <Check />}</span>
                           <span className={s.taskContent}>
                             <span className={s.taskText}>{item.title}</span>
                             {item.sub && <span className={s.taskSub}>{item.sub}</span>}
@@ -502,11 +505,12 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                               role="checkbox"
                               aria-checked={true}
                               className={s.taskRow}
-                              disabled={pendingTaskKey === item.key || savingPlan}
+                              aria-busy={pendingTaskKey === item.key}
+                              disabled={pendingTaskKey !== null || savingPlan}
                               onClick={() => void handleToggleTask(item)}
                             >
                               <span className={s.taskCheck} data-done="true" aria-hidden>
-                                <Check aria-hidden />
+                                {pendingTaskKey === item.key ? <Spinner /> : <Check aria-hidden />}
                               </span>
                               <span className={s.taskContent}>
                                 <span className={s.taskText} data-done="true">{item.title}</span>
@@ -542,7 +546,7 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                       type="button"
                       className={s.miniIconBtn}
                       aria-label="收起面板"
-                      onClick={() => setActiveTool(null)}
+                      onClick={dismissPanel}
                     >
                       <X aria-hidden />
                     </button>

@@ -17,6 +17,7 @@ import {
   IconButton,
   Notice,
   Skeleton,
+  Spinner,
   toast,
   useSoftReveal,
 } from '../../ui'
@@ -27,20 +28,20 @@ import { executeAgentAction, recordAgentActionFeedback } from '../../services/ag
 import { listProjects } from '../../services/conversationApi'
 import { listGoals, updateGoalTask } from '../../services/goalApi'
 import { getLearningRoadmap } from '../../services/learningRoadmapApi'
-import { getPlan, savePlan } from '../../services/planApi'
+import { getPlan } from '../../services/planApi'
 import { getDailyStats } from '../../services/pomodoroApi'
 import {
   getTodayPrimaryAction,
   type TodayPrimaryActionParams,
 } from '../../services/todayApi'
 import { studyTaskRoute } from '../../services/studyEntry'
-import { ApiRequestError } from '../../services/apiClient'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk, invalidateToday } from '../../app/queryClient'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
 import { EvalDialog } from '../learning/EvalDialog'
 import { asEvaluationTask, requiresTaskEvaluation } from '../learning/taskEvaluation'
-import { appendTasks, checklistOf, toggleLine } from '../plans/planModel'
+import { checklistOf } from '../plans/planModel'
+import { useDayChecklist } from '../plans/useDayChecklist'
 import { useCompanion } from '../companion/companionStore'
 import { TodayDataNotices } from './TodayDataNotices'
 import { CoachSuggestion, todayCoachInsight, todayCoachSuggestion } from './CoachSuggestion'
@@ -132,7 +133,6 @@ type Data = ReturnType<typeof useTodayData>
 export function TodayPage() {
   const userId = useAuthStore(st => st.user?.id)
   const todayKey = localDay()
-  const qc = useQueryClient()
   const [secondaryOpen, setSecondaryOpen] = useState(false)
   const [secondaryIdle, setSecondaryIdle] = useState(false)
   const [adjustment, setAdjustmentState] = useState<TodayPrimaryActionParams>(() =>
@@ -348,12 +348,6 @@ export function TodayPage() {
                 planContent={todayPlan.data?.content ?? ''}
                 planVersion={todayPlan.data?.version ?? 0}
                 planLoading={todayPlan.isLoading}
-                onPlanSaved={saved => {
-                  qc.setQueryData(['plans', 'day', data.today], saved)
-                  void qc.invalidateQueries({
-                    predicate: q => q.queryKey[0] === 'plans' && q.queryKey[1] !== 'day',
-                  })
-                }}
               />
 
               {(hasCoachSuggestion || data.draftCards.length > 0) && (
@@ -448,21 +442,17 @@ function TodayTasksCard({
   planContent,
   planVersion,
   planLoading,
-  onPlanSaved,
 }: {
   data: Data
   planContent: string
   planVersion: number
   planLoading: boolean
-  onPlanSaved: (saved: { date: string; content: string; version?: number }) => void
 }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const [newTask, setNewTask] = useState('')
-  const taskInput = useRef<HTMLInputElement>(null)
-  const [planWrite, setPlanWrite] = useState<'add' | 'toggle' | null>(null)
+  const { planWrite, inputProps, addTask, toggleTask } = useDayChecklist(data.today, planContent, planVersion, planLoading)
   const savingPlan = planWrite !== null
-  const [pendingTaskId, setPendingTaskId] = useState<number | null>(null)
+  const [pendingTaskIds, setPendingTaskIds] = useState(() => new Set<number>())
   const [evalTask, setEvalTask] = useState<OfflineGoalTaskItem | null>(null)
 
   const goalTasks = useMemo(
@@ -486,49 +476,15 @@ function TodayTasksCard({
     planTasks.filter(t => t.done).length
   const dueReviewCount = data.reviews.data?.length ?? data.dashboard.data?.due_review_count ?? 0
 
-  const persistPlanUpdate = async (kind: 'add' | 'toggle', buildNext: (currentContent: string) => string) => {
-    if (savingPlan) return false
-    setPlanWrite(kind)
-    try {
-      const saved = await savePlan(data.today, buildNext(planContent), planVersion)
-      onPlanSaved(saved)
-      return true
-    } catch (error) {
-      if (error instanceof ApiRequestError && error.status === 409) {
-        try {
-          const fresh = await getPlan(data.today)
-          const saved = await savePlan(data.today, buildNext(fresh.content), fresh.version ?? 0)
-          onPlanSaved(saved)
-          return true
-        } catch (retryErr) {
-          toast.error(retryErr instanceof Error ? retryErr.message : '同步今日任务失败')
-          return false
-        }
-      }
-      toast.error(error instanceof Error ? error.message : '同步今日任务失败')
-      return false
-    } finally {
-      setPlanWrite(null)
-    }
-  }
-
-  const handleAddTask = async () => {
-    const clean = newTask.trim()
-    if (!clean || savingPlan) return
-    taskInput.current?.focus()
-    const saved = await persistPlanUpdate('add', current => appendTasks(current, [clean]))
-    if (saved) setNewTask('')
-  }
-
   const toggleGoalTask = async (taskId: number, skipEvaluation = false) => {
     const task = goalTasks.find(t => t.id === taskId)
-    if (!task) return
+    if (!task || pendingTaskIds.has(taskId)) return
     const nextStatus = task.status === 'completed' ? 'pending' : 'completed'
     if (nextStatus === 'completed' && !skipEvaluation && requiresTaskEvaluation(task)) {
       setEvalTask(asEvaluationTask(task))
       return
     }
-    setPendingTaskId(taskId)
+    setPendingTaskIds(ids => new Set(ids).add(taskId))
     try {
       await updateGoalTask(taskId, { status: nextStatus })
       await Promise.all([
@@ -540,7 +496,11 @@ function TodayTasksCard({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '更新任务失败')
     } finally {
-      setPendingTaskId(null)
+      setPendingTaskIds(ids => {
+        const next = new Set(ids)
+        next.delete(taskId)
+        return next
+      })
     }
   }
 
@@ -563,7 +523,7 @@ function TodayTasksCard({
           <div className={s.cardTitleWrap}>
             <h2 className={s.cardTitle}>{tr('今日任务')}</h2>
             {totalCount > 0 && (
-              <span className={s.cardMeta}>
+              <span className={s.cardMeta} aria-live="polite" aria-atomic="true">
                 <span className="mx-num">{doneCount}</span> / <span className="mx-num">{totalCount}</span> {tr('已完成')}
               </span>
             )}
@@ -576,22 +536,16 @@ function TodayTasksCard({
 
         <form
           className={s.taskAddForm}
-          data-has-value={newTask.trim() ? 'true' : undefined}
-          onSubmit={e => {
-            e.preventDefault()
-            void handleAddTask()
-          }}
+          data-has-value={inputProps.value.trim() ? 'true' : undefined}
+          onSubmit={addTask}
         >
           <Plus size={15} className={s.taskAddIcon} aria-hidden />
           <input
-            ref={taskInput}
+            {...inputProps}
             type="text"
             className={s.taskAddInput}
             placeholder={tr('写下今天要做的事…')}
             aria-label={tr('新增今日任务')}
-            value={newTask}
-            readOnly={planWrite === 'add'}
-            onChange={e => setNewTask(e.target.value)}
           />
           <Button
             type="submit"
@@ -599,7 +553,7 @@ function TodayTasksCard({
             size="sm"
             className={s.taskAddSubmit}
             loading={planWrite === 'add'}
-            disabled={planWrite === 'toggle' || !newTask.trim()}
+            disabled={planLoading || typeof planWrite === 'number' || !inputProps.value.trim()}
             aria-label={tr('添加今日任务')}
           >
             {tr('添加')}
@@ -631,16 +585,13 @@ function TodayTasksCard({
             {goalTasks.map(task => {
               const done = task.status === 'completed'
               return (
-                <li key={`goal-${task.id}`} className={`${s.taskRow} ${s.taskRowInteractive}`} data-done={done || undefined}>
-                  <button
-                    type="button"
-                    className={s.taskCheck}
-                    aria-label={done ? trf('取消完成：{0}', [task.title]) : trf('标记完成：{0}', [task.title])}
-                    disabled={pendingTaskId === task.id}
-                    onClick={() => void toggleGoalTask(task.id)}
-                  >
-                    {done && <Check size={12} aria-hidden />}
-                  </button>
+                <li key={`goal-${task.id}`} className={s.taskRow} data-done={done || undefined}>
+                  <TaskToggle
+                    title={task.title}
+                    done={done}
+                    busy={pendingTaskIds.has(task.id)}
+                    onToggle={() => void toggleGoalTask(task.id)}
+                  />
                   <button
                     type="button"
                     className={s.taskRowMainBtn}
@@ -661,18 +612,14 @@ function TodayTasksCard({
 
             {planTasks.map(item => (
               <li key={`plan-${item.line}`} className={s.taskRow} data-done={item.done || undefined}>
-                <button
-                  type="button"
-                  className={s.taskCheck}
-                  aria-label={item.done ? trf('取消完成：{0}', [item.title]) : trf('标记完成：{0}', [item.title])}
-                  disabled={savingPlan}
-                  onClick={() => void persistPlanUpdate('toggle', current => toggleLine(current, item.line))}
-                >
-                  {item.done && <Check size={12} aria-hidden />}
-                </button>
-                <span className={s.taskBody}>
-                  <span className={s.taskTitle}>{item.title}</span>
-                </span>
+                <TaskToggle
+                  fullRow
+                  title={item.title}
+                  done={item.done}
+                  busy={planWrite === item.line}
+                  locked={savingPlan}
+                  onToggle={() => void toggleTask(item.line)}
+                />
               </li>
             ))}
           </ul>
@@ -692,6 +639,32 @@ function TodayTasksCard({
         )}
       </section>
     </>
+  )
+}
+
+function TaskToggle({ title, done, busy, locked, fullRow, onToggle }: {
+  title: string
+  done: boolean
+  busy: boolean
+  locked?: boolean
+  fullRow?: boolean
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={s.taskToggle}
+      data-full-row={fullRow}
+      aria-label={done ? trf('取消完成：{0}', [title]) : trf('标记完成：{0}', [title])}
+      aria-busy={busy}
+      aria-disabled={busy || locked}
+      onClick={busy || locked ? undefined : onToggle}
+    >
+      <span className={s.taskCheck} aria-hidden>
+        {busy ? <Spinner size={14} /> : done && <Check size={12} />}
+      </span>
+      {fullRow && <span className={s.taskTitle}>{title}</span>}
+    </button>
   )
 }
 

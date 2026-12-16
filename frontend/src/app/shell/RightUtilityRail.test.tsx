@@ -13,6 +13,7 @@ import { useChrome, useShell } from './shellStore'
 import { useAuthStore } from '../../stores/authStore'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { localDay } from '../../lib/dates'
+import { ApiRequestError } from '../../services/apiClient'
 
 const mocks = vi.hoisted(() => ({
   listDailyTasks: vi.fn(),
@@ -295,6 +296,54 @@ it('opens Today Tasks popover, toggles a task, adds a new plan task, expands com
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   })
   expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
+})
+
+it('keeps quick-add focus, failed drafts and the next edit while a save is in flight', async () => {
+  await mount()
+  const trigger = railButton('今日任务')!
+  await act(async () => trigger.click())
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="添加今日待办"]')!
+  const submit = () => input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  expect(document.activeElement).toBe(input)
+  await act(async () => setFieldValue(input, '先复习错题'))
+  await act(async () => {
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    submit()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }))
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+  })
+  expect(mocks.savePlan).not.toHaveBeenCalled()
+  expect(input.isConnected).toBe(true)
+  mocks.savePlan.mockRejectedValueOnce(new Error('请求失败'))
+  await act(async () => { submit() })
+  expect(input.value).toBe('先复习错题')
+
+  let complete!: () => void
+  mocks.savePlan.mockImplementationOnce((date: string, content: string) => new Promise(resolve => {
+    complete = () => resolve({ date, content, version: 3 })
+  }))
+  await act(async () => { submit() })
+  await act(async () => setFieldValue(input, '再整理笔记'))
+  await act(async () => complete())
+  expect(input.value).toBe('再整理笔记')
+  expect(document.activeElement).toBe(input)
+  await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  expect(document.activeElement).toBe(trigger)
+  await act(async () => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })) })
+  expect(document.activeElement).toBe(railButton('学习进度'))
+})
+
+it('refreshes a changed checklist instead of checking a different task at the old position', async () => {
+  await mount()
+  await act(async () => railButton('今日任务')!.click())
+  mocks.savePlan.mockRejectedValueOnce(new ApiRequestError('conflict', { status: 409 }))
+  mocks.getPlan.mockResolvedValueOnce({ date: localDay(), content: '- [ ] 新增任务\n- [ ] 整理实验笔记', version: 3 })
+  const task = [...host.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]')].find(el => el.textContent === '整理实验笔记')!
+  await act(async () => task.click())
+  await settle()
+  expect(mocks.savePlan).toHaveBeenCalledTimes(1)
+  expect(host.textContent).toContain('新增任务')
+  expect(host.textContent).toContain('整理实验笔记')
 })
 
 it('toggles a single split panel, preserves local drafts, and saves notes or materials', async () => {
