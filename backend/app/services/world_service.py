@@ -65,6 +65,25 @@ def _clean_name(value: str) -> str:
         raise HTTPException(422, "世界名称不能为空")
     return name
 
+def _validate_avatar_url(user_id: int, value: Any) -> str:
+    """同伴头像地址校验：空串/纯空白表示清除；其余必须是当前用户上传目录内的路径。
+
+    只认 /api/uploads/images/{user_id}/{filename}，文件名不含路径分隔符，
+    也不允许 .. 之类的目录穿越写法；不检查磁盘文件是否存在，不删除旧文件。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) > 500:
+        raise HTTPException(422, "头像地址无效")
+    pattern = re.compile(rf"^/api/uploads/images/{int(user_id)}/[A-Za-z0-9._-]+$")
+    if not pattern.match(text):
+        raise HTTPException(422, "头像地址无效")
+    filename = text.rsplit("/", 1)[-1]
+    if ".." in filename:
+        raise HTTPException(422, "头像地址无效")
+    return text
+
 
 def _sorted_companions(companions: list[WorldCompanion]) -> list[WorldCompanion]:
     order = {slot: index for index, slot in enumerate(DEFAULT_SLOTS)}
@@ -78,6 +97,7 @@ def serialize_companion(companion: WorldCompanion) -> dict:
         "bio": companion.bio or "",
         "pronoun": companion.pronoun or "",
         "personality": companion.personality or "",
+        "avatar_url": companion.avatar_url or "",
     }
 
 
@@ -244,6 +264,8 @@ async def update_companion(
         if key == "name":
             value = value.strip()
         setattr(companion, key, value)
+    if fields.get("avatar_url") is not None:
+        companion.avatar_url = _validate_avatar_url(user_id, fields["avatar_url"])
     await db.commit()
     world = await get_owned_world(db, user_id, world_id)
     companion = next(row for row in world.companions if row.slot == slot)
@@ -272,7 +294,15 @@ def world_snapshot(world: World) -> dict:
     }
     for slot in DEFAULT_SLOTS:
         companions.setdefault(
-            slot, {"slot": slot, "name": "", "bio": "", "pronoun": "", "personality": ""}
+            slot,
+            {
+                "slot": slot,
+                "name": "",
+                "bio": "",
+                "pronoun": "",
+                "personality": "",
+                "avatar_url": "",
+            },
         )
     return {
         "id": int(world.id),

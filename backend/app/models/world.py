@@ -1,7 +1,7 @@
 """世界与三位同伴：每个用户有若干世界，任一时刻只有一个激活。
 
 同伴固定占三个槽位（npc_a / npc_b / npc_c），每个槽位一份设定：
-name / bio / pronoun / personality。世界另带 story 与 learner_profile。
+name / bio / pronoun / personality / avatar_url。世界另带 story 与 learner_profile。
 """
 from datetime import datetime
 
@@ -55,5 +55,6 @@ class WorldCompanion(Base):
     bio: Mapped[str] = mapped_column(String(200), default="")
     pronoun: Mapped[str] = mapped_column(String(20), default="")
     personality: Mapped[str] = mapped_column(Text, default="")
+    avatar_url: Mapped[str] = mapped_column(String(500), default="", server_default="")
 
     world: Mapped[World] = relationship(back_populates="companions")

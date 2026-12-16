@@ -13,7 +13,12 @@ const api = vi.hoisted(() => ({
   talkToNuwa: vi.fn(),
 }))
 
+const imageApi = vi.hoisted(() => ({
+  uploadImageStrict: vi.fn(),
+}))
+
 vi.mock('../../services/worldsApi', () => api)
+vi.mock('../../services/imageApi', () => imageApi)
 
 let host: HTMLDivElement
 let root: Root
@@ -33,10 +38,26 @@ function makeWorld(id: number, name: string, isActive = false): World {
   }
 }
 
+function makeWorldWithAvatar(id: number, name: string, isActive = false): World {
+  return {
+    id,
+    name,
+    story: `${name}的故事`,
+    learner_profile: '喜欢从对话里学习',
+    is_active: isActive,
+    companions: [
+      { slot: 'npc_a', name: '苏格拉底', bio: '爱提问', pronoun: '他', personality: '耐心', avatar_url: '/api/uploads/images/1/face.png' },
+      { slot: 'npc_b', name: '邱灵霓', bio: '要求严格', pronoun: '她', personality: '直率' },
+      { slot: 'npc_c', name: '柏拉图', bio: '负责记录', pronoun: '他', personality: '温和' },
+    ],
+  }
+}
+
 async function settle() {
   await act(async () => {
     await Promise.resolve()
-    await Promise.resolve()
+  })
+  await act(async () => {
     await Promise.resolve()
   })
 }
@@ -188,5 +209,143 @@ describe('WorldsPage', () => {
     expect(host.querySelectorAll('[data-slot]')).toHaveLength(0)
     await click(entry)
     expect(onOpenNuwa).not.toHaveBeenCalled()
+  })
+
+  // --- companion avatar ---
+
+  it('shows custom avatar image when companion has avatar_url and falls back to initial otherwise', async () => {
+    api.listWorlds.mockResolvedValue({
+      worlds: [makeWorldWithAvatar(1, '雅典学园', true)],
+      active_world_id: 1,
+    })
+    await mount()
+
+    const cardA = host.querySelector('[data-slot="npc_a"]') as HTMLElement
+    const cardB = host.querySelector('[data-slot="npc_b"]') as HTMLElement
+
+    const imgA = cardA.querySelector('img[data-avatar="img"]') as HTMLImageElement
+    expect(imgA).toBeTruthy()
+    expect(imgA.alt).toBe('苏格拉底头像')
+    expect(imgA.src).toContain('/api/uploads/images/1/face.png')
+
+    const initialB = cardB.querySelector('[data-avatar="initial"]')
+    expect(initialB).toBeTruthy()
+    expect(initialB?.textContent).toBe('邱')
+  })
+
+  it('uploads an avatar and patches the companion with raw_url', async () => {
+    api.listWorlds.mockResolvedValue({
+      worlds: [makeWorld(1, '雅典学园', true)],
+      active_world_id: 1,
+    })
+    imageApi.uploadImageStrict.mockResolvedValue({
+      url: '/api/uploads/images/1/avatar.png',
+      raw_url: '/api/uploads/images/1/avatar.png',
+      filename: 'avatar.png',
+      original_name: 'avatar.png',
+      markdown: '![avatar](/api/uploads/images/1/avatar.png)',
+    })
+    const updated = makeWorld(1, '雅典学园', true)
+    updated.companions[0] = { ...updated.companions[0], avatar_url: '/api/uploads/images/1/avatar.png' }
+    api.updateCompanion.mockResolvedValue(updated)
+
+    await mount()
+
+    const cardA = host.querySelector('[data-slot="npc_a"]') as HTMLElement
+    const fileInput = cardA.querySelector('input[type="file"]') as HTMLInputElement
+    expect(fileInput).toBeTruthy()
+
+    const file = new File(['x'], 'avatar.png', { type: 'image/png' })
+    await act(async () => {
+      Object.defineProperty(fileInput, 'files', { value: [file] })
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await settle()
+
+    expect(imageApi.uploadImageStrict).toHaveBeenCalledWith(file)
+    expect(api.updateCompanion).toHaveBeenCalledWith(1, 'npc_a', {
+      avatar_url: '/api/uploads/images/1/avatar.png',
+    })
+    expect(fileInput.value).toBe('')
+  })
+
+  it('removes avatar with empty string', async () => {
+    api.listWorlds.mockResolvedValue({
+      worlds: [makeWorldWithAvatar(1, '雅典学园', true)],
+      active_world_id: 1,
+    })
+    const updated = makeWorld(1, '雅典学园', true)
+    api.updateCompanion.mockResolvedValue(updated)
+
+    await mount()
+
+    const cardA = host.querySelector('[data-slot="npc_a"]') as HTMLElement
+    const removeBtn = findButton(cardA, '移除头像')
+    await click(removeBtn)
+
+    expect(api.updateCompanion).toHaveBeenCalledWith(1, 'npc_a', { avatar_url: '' })
+  })
+
+  it('keeps remove available after avatar image fails to load', async () => {
+    api.listWorlds.mockResolvedValue({
+      worlds: [makeWorldWithAvatar(1, '雅典学园', true)],
+      active_world_id: 1,
+    })
+    const updated = makeWorld(1, '雅典学园', true)
+    api.updateCompanion.mockResolvedValue(updated)
+
+    await mount()
+
+    const cardA = host.querySelector('[data-slot="npc_a"]') as HTMLElement
+    const img = cardA.querySelector('img[data-avatar="img"]') as HTMLImageElement
+    await act(async () => {
+      img.dispatchEvent(new Event('error', { bubbles: false }))
+    })
+    await settle()
+
+    expect(cardA.querySelector('[data-avatar="initial"]')?.textContent).toBe('苏')
+    const removeBtn = findButton(cardA, '移除头像')
+    await click(removeBtn)
+    expect(api.updateCompanion).toHaveBeenCalledWith(1, 'npc_a', { avatar_url: '' })
+  })
+
+  it('shows fallback initial when no avatar', async () => {
+    api.listWorlds.mockResolvedValue({
+      worlds: [makeWorld(1, '雅典学园', true)],
+      active_world_id: 1,
+    })
+    await mount()
+
+    const cardA = host.querySelector('[data-slot="npc_a"]') as HTMLElement
+    const imgA = cardA.querySelector('img[data-avatar="img"]')
+    expect(imgA).toBeNull()
+    const initialA = cardA.querySelector('[data-avatar="initial"]')
+    expect(initialA).toBeTruthy()
+    expect(initialA?.textContent).toBe('苏')
+  })
+
+  it('upload failure shows an accessible error', async () => {
+    api.listWorlds.mockResolvedValue({
+      worlds: [makeWorld(1, '雅典学园', true)],
+      active_world_id: 1,
+    })
+    imageApi.uploadImageStrict.mockRejectedValue(new Error('upload failed'))
+
+    await mount()
+
+    const cardA = host.querySelector('[data-slot="npc_a"]') as HTMLElement
+    const fileInput = cardA.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File(['x'], 'avatar.png', { type: 'image/png' })
+    await act(async () => {
+      Object.defineProperty(fileInput, 'files', { value: [file] })
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await settle()
+
+    const errorAlert = host.querySelector('[role="alert"]')
+    expect(errorAlert).toBeTruthy()
+    // jsdom locale defaults to en-US; fallback message passes through
+    expect(errorAlert?.textContent).toMatch(/头像上传失败|upload failed/)
+    expect(api.updateCompanion).not.toHaveBeenCalled()
   })
 })

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Check, Loader2, Plus, RefreshCw, Save, Sparkles } from 'lucide-react'
-import { getApiErrorMessage } from '../../services/apiClient'
+import { getApiErrorMessage, withAuthQuery } from '../../services/apiClient'
 import {
   activateWorld,
   createWorld,
@@ -10,6 +10,7 @@ import {
   type World,
   type WorldCompanion,
 } from '../../services/worldsApi'
+import { uploadImageStrict } from '../../services/imageApi'
 import ProfileSwitcher from '../profiles/ProfileSwitcher'
 import styles from './WorldsPage.module.css'
 
@@ -49,6 +50,12 @@ function toDraft(companion: WorldCompanion | undefined): CompanionDraft {
   }
 }
 
+function getInitial(companion: WorldCompanion | undefined, slotLabel: string): string {
+  const name = companion?.name?.trim()
+  if (name) return Array.from(name)[0]
+  return Array.from(slotLabel)[0]
+}
+
 export default function WorldsPage({ onOpenNuwa }: { onOpenNuwa?: (worldId: number) => void }) {
   const [worlds, setWorlds] = useState<World[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
@@ -61,6 +68,8 @@ export default function WorldsPage({ onOpenNuwa }: { onOpenNuwa?: (worldId: numb
   const [newName, setNewName] = useState('')
   const [edits, setEdits] = useState<Record<string, CompanionDraft>>({})
   const [savedKey, setSavedKey] = useState<string | null>(null)
+  const [avatarFailed, setAvatarFailed] = useState<Record<string, string>>({})
+  const avatarInputs = useRef<Record<string, HTMLInputElement | null>>({})
 
   useEffect(() => {
     let alive = true
@@ -192,6 +201,51 @@ export default function WorldsPage({ onOpenNuwa }: { onOpenNuwa?: (worldId: numb
       setSavedKey(key)
     } catch (error) {
       setFormError(getApiErrorMessage(error, '同伴设定保存失败，请稍后再试'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleUploadAvatar = async (
+    worldId: number,
+    slot: CompanionSlot,
+    input: HTMLInputElement,
+  ) => {
+    const key = draftKey(worldId, slot)
+    const file = input.files?.[0]
+    if (!file) return
+    setBusy(`avatar-up:${key}`)
+    setFormError(null)
+    try {
+      const uploaded = await uploadImageStrict(file)
+      const updated = await updateCompanion(worldId, slot, { avatar_url: uploaded.raw_url })
+      setWorlds(prev => prev.map(world => (
+        world.id === worldId ? { ...world, ...updated } : world
+      )))
+      setAvatarFailed(prev => {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+    } catch (error) {
+      setFormError(getApiErrorMessage(error, '头像上传失败，请稍后再试'))
+    } finally {
+      setBusy(null)
+      input.value = ''
+    }
+  }
+
+  const handleRemoveAvatar = async (worldId: number, slot: CompanionSlot) => {
+    const key = draftKey(worldId, slot)
+    setBusy(`avatar-rm:${key}`)
+    setFormError(null)
+    try {
+      const updated = await updateCompanion(worldId, slot, { avatar_url: '' })
+      setWorlds(prev => prev.map(world => (
+        world.id === worldId ? { ...world, ...updated } : world
+      )))
+    } catch (error) {
+      setFormError(getApiErrorMessage(error, '头像移除失败，请稍后再试'))
     } finally {
       setBusy(null)
     }
@@ -390,6 +444,12 @@ export default function WorldsPage({ onOpenNuwa }: { onOpenNuwa?: (worldId: numb
                   const key = draftKey(selectedWorld.id, slot)
                   const draft = edits[key] ?? base
                   const saving = busy === `save:${key}`
+                  const avatarUrl = companion?.avatar_url?.trim() || ''
+                  const avatarBroken = avatarFailed[key] === avatarUrl
+                  const showAvatarImg = Boolean(avatarUrl) && !avatarBroken
+                  const companionName = companion?.name?.trim() || SLOT_LABEL[slot]
+                  const initial = getInitial(companion, SLOT_LABEL[slot])
+                  const avatarPending = busy === `avatar-up:${key}` || busy === `avatar-rm:${key}`
                   return (
                     <article
                       key={slot}
@@ -397,9 +457,59 @@ export default function WorldsPage({ onOpenNuwa }: { onOpenNuwa?: (worldId: numb
                       data-slot={slot}
                     >
                       <header className={styles.companionHead}>
+                        <span className={styles.companionAvatar} aria-hidden="true" data-avatar-type={showAvatarImg ? 'img' : 'initial'}>
+                          {showAvatarImg ? (
+                            <img
+                              className={styles.companionAvatarImg}
+                              src={withAuthQuery(avatarUrl)}
+                              alt={`${companionName}头像`}
+                              data-avatar="img"
+                              onError={() =>
+                                setAvatarFailed(prev => ({ ...prev, [key]: avatarUrl }))
+                              }
+                            />
+                          ) : (
+                            <span className={styles.companionAvatarInitial} data-avatar="initial">{initial}</span>
+                          )}
+                        </span>
                         <span className={styles.slotBadge}>{SLOT_LABEL[slot]}</span>
                         <span className={styles.slotId}>{slot}</span>
                       </header>
+
+                      <div className={styles.companionAvatarActions}>
+                        <input
+                          ref={el => (avatarInputs.current[key] = el)}
+                          type="file"
+                          accept="image/*,.svg"
+                          className={styles.avatarFileInput}
+                          aria-label={`为${companionName}上传头像`}
+                          onChange={event =>
+                            void handleUploadAvatar(selectedWorld.id, slot, event.currentTarget)
+                          }
+                        />
+                        <button
+                          type="button"
+                          className={styles.secondaryButton}
+                          onClick={() => avatarInputs.current[key]?.click()}
+                          disabled={avatarPending}
+                        >
+                          {busy === `avatar-up:${key}`
+                            ? <Loader2 className={styles.spinner} size={14} aria-hidden="true" />
+                            : '上传头像'}
+                        </button>
+                        {avatarUrl && (
+                          <button
+                            type="button"
+                            className={styles.secondaryButton}
+                            onClick={() => void handleRemoveAvatar(selectedWorld.id, slot)}
+                            disabled={avatarPending}
+                          >
+                            {busy === `avatar-rm:${key}`
+                              ? <Loader2 className={styles.spinner} size={14} aria-hidden="true" />
+                              : '移除头像'}
+                          </button>
+                        )}
+                      </div>
 
                       <label className={styles.field}>
                         <span className={styles.fieldLabel}>名字</span>

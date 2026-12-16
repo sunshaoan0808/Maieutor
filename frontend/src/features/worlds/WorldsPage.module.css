@@ -574,6 +574,54 @@
   margin-top: 0.15rem;
 }
 
+.companionAvatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  flex: 0 0 auto;
+  border-radius: var(--mx-r-full);
+  overflow: hidden;
+  border: 1px solid var(--mx-border-strong);
+  background: var(--mx-ink-soft);
+  color: var(--mx-text-2);
+  font-weight: 600;
+}
+
+.companionAvatarImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.companionAvatarInitial {
+  font-size: var(--mx-type-headline);
+  line-height: 1;
+}
+
+.companionAvatarActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+}
+
+.avatarFileInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .savedNote {
   display: inline-flex;
   align-items: center;

@@ -431,3 +431,94 @@ class WorldsNuwaRouteTests(unittest.IsolatedAsyncioTestCase):
             "/api/lessons/chapters/999999/groupchat", headers=self._headers()
         )
         self.assertEqual(missing.status_code, 404)
+
+    # --- companion avatar ------------------------------------------------
+
+    async def test_companion_avatar_url_set_clear_and_invalid_rejected(self):
+        world_id = (await self._get_worlds()).json()["active_world_id"]
+
+        # 默认序列化带上空 avatar_url
+        listing = (await self._get_worlds()).json()
+        self.assertTrue(
+            all(c["avatar_url"] == "" for c in listing["worlds"][0]["companions"])
+        )
+
+        ok = await self.client.patch(
+            f"/api/worlds/{world_id}/companions/npc_a",
+            json={"avatar_url": f"/api/uploads/images/{self.uid}/face-a1.png"},
+            headers=self._headers(),
+        )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(
+            ok.json()["avatar_url"], f"/api/uploads/images/{self.uid}/face-a1.png"
+        )
+
+        world = (await self._get_worlds()).json()["worlds"][0]
+        companions = {c["slot"]: c for c in world["companions"]}
+        self.assertEqual(companions["npc_a"]["avatar_url"], f"/api/uploads/images/{self.uid}/face-a1.png")
+
+        cleared = await self.client.patch(
+            f"/api/worlds/{world_id}/companions/npc_a",
+            json={"avatar_url": "   "},
+            headers=self._headers(),
+        )
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.json()["avatar_url"], "")
+
+        invalid_bodies = [
+            f"/api/uploads/images/{self.other}/steal.png",   # 别人的目录
+            "https://cdn.example.com/x.png",                  # 外链
+            "data:image/png;base64,AAAA",                     # data URL
+            f"/api/uploads/images/{self.uid}/../escape.png",  # 目录穿越
+            f"/api/uploads/images/{self.uid}/bad/name.png",   # 文件名带 /
+            "/api/uploads/images/" + str(self.uid) + "/" + "长" * 300 + ".png",  # 太长
+        ]
+        for body in invalid_bodies:
+            response = await self.client.patch(
+                f"/api/worlds/{world_id}/companions/npc_a",
+                json={"avatar_url": body},
+                headers=self._headers(),
+            )
+            self.assertEqual(response.status_code, 422, body)
+
+        # 校验失败不落库
+        world = (await self._get_worlds()).json()["worlds"][0]
+        companions = {c["slot"]: c for c in world["companions"]}
+        self.assertEqual(companions["npc_a"]["avatar_url"], "")
+
+        # 500 字符边界内可通过
+        prefix = f"/api/uploads/images/{self.uid}/"
+        max_name_len = 500 - len(prefix)
+        ok_long = prefix + "a" * max_name_len
+        self.assertEqual(len(ok_long), 500)
+        response = await self.client.patch(
+            f"/api/worlds/{world_id}/companions/npc_a",
+            json={"avatar_url": ok_long},
+            headers=self._headers(),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["avatar_url"], ok_long)
+
+    async def test_nuwa_cannot_edit_companion_avatar(self):
+        world_id = (await self._get_worlds()).json()["active_world_id"]
+        provider = StubProvider(
+            [
+                self._nuwa_response(
+                    "改头像。",
+                    [{"path": "npc_a.avatar_url", "value": f"/api/uploads/images/{self.uid}/x.png"}],
+                ),
+                self._nuwa_response(
+                    "再改。",
+                    [{"path": "npc_a.avatar_url", "value": f"/api/uploads/images/{self.uid}/x.png"}],
+                ),
+            ]
+        )
+        with self._provider_patch(provider):
+            response = await self.client.post(
+                f"/api/worlds/{world_id}/nuwa",
+                json={"message": "给同伴换个头像"},
+                headers=self._headers(),
+            )
+        self.assertEqual(response.status_code, 502)
+        world = (await self._get_worlds()).json()["worlds"][0]
+        self.assertEqual(world["companions"][0]["avatar_url"], "")

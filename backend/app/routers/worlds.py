@@ -28,6 +28,7 @@ class CompanionPatchRequest(BaseModel):
     bio: str | None = Field(None, max_length=200)
     pronoun: str | None = Field(None, max_length=20)
     personality: str | None = Field(None, max_length=800)
+    avatar_url: str | None = Field(None, max_length=500)
 
 
 class NuwaRequest(BaseModel):

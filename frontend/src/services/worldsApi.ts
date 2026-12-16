@@ -8,6 +8,8 @@ export interface WorldCompanion {
   bio: string
   pronoun: string
   personality: string
+  /** 自定义头像地址（限当前用户上传目录）；旧数据/未设置时为空或缺省 */
+  avatar_url?: string
 }
 
 export interface World {
@@ -35,6 +37,7 @@ export interface CompanionPatch {
   bio?: string
   pronoun?: string
   personality?: string
+  avatar_url?: string
 }
 
 export interface NuwaReply {
