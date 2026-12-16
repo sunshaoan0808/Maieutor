@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.12.0",
-  "release_notes": "学习档案切换、同伴头像上传与市集发布；PDF 重排跳原页、表格/公式与行内加粗修复（2.12.0）",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.12.0",
-  "published_at": "2026-12-16T15:14:37+08:00",
+  "latest_version": "2.13.0",
+  "release_notes": "阅读统计上线（心跳上报 + 进度页今日/连续天数/高峰时段卡片）；扫描页自动裁边；剩余配图只读盘点（2.13.0）",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.13.0",
+  "published_at": "2026-12-16T16:00:14+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.12.0/Maieutor-Setup-2.12.0.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.13.0/Maieutor-Setup-2.13.0.exe"
   }
 }
