@@ -94,6 +94,8 @@
 @media (max-width: 700px) {
   .mobileCloseBtn {
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 }
 

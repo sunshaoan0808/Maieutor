@@ -52,10 +52,14 @@
 
 .desktopShelfBtn {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .outlineRailToggle {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 @media (min-width: 821px) {
@@ -1481,6 +1485,8 @@
   }
   .compactOutlineTrigger {
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 }
 @media (max-width: 820px) {

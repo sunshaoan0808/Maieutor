@@ -410,6 +410,8 @@
   }
   .compactOutlineTrigger {
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 }
 @media (max-width: 1100px) {
