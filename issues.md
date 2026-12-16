@@ -888,3 +888,15 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 定时同步已开：compose 增第二条只读挂载 `/root/hkvps-vault:/app/data/obsidian-auto:ro`、`OBSIDIAN_SCHEDULE_ENABLED=true`、`OBSIDIAN_SCHEDULE_ROOT=/app/data/obsidian-auto/Maieutor/Inbox`；vault 侧目录 `Maieutor/Inbox/4`（SCHEDULE_ROOT 需含 `<user_id>/` 层）。用户 4 enroll `vault_ref="."`、60min；放探针到 `Inbox/4/__auto_probe__.md` 15s 内调度器自动导入 `created:1`（connection `63eacbbf-52ff-4cea-9143-105b9ef3e0f7`），探针已清理。capabilities → `vault_schedules:true`。
 - APK 壳：`/root/maieutor-thin/tools/build-apk.sh` 默认版本 2.9.2→2.13.0（code 21300），离线构建 `maieutor-thin.apk` 2,289,543 B，badging 确认 `versionCode='21300' versionName='2.13.0'`。
 - Release manifest：`downloads.windows` 由不存在 exe 链接改为 release 页（`.../releases/tag/v2.13.0`），避免 404。
+
+## 2026-12-16 配图清洗执行（material_assets）
+
+- 备份：`/root/backups/material_assets_pre_clean_20261216.tar.gz`（material_assets 全量 1826 张图，含目录结构）。
+- 执行：容器内 `python -m scripts.enhance_figure_assets --include-color` → `total 1702, applied 189, skipped_done 161, skipped_other 1352, failed 0`；跳过原因 top：`too_dark 829`、`too_colorful 333`、`no_gain 29`、`too_large 2`、`blank 13`。
+- 复检（只读 `audit_figures_readonly.py`）：`needs_cleanup 1293 → 1279`，`clean 547`（此前 533），`unreadable 0`；分资料：m11 652→639、m5 11→10、m9 仍 612、m7 仍 10、m6 仍 2。结论：当前增强门限只放行 189 张、仅净降 14 张脏图，其余 1104 张被门限拦截（偏暗/过彩），需单独调参方案，不能算完成全量清洗。
+- 视觉/接口抽查：`material 11 pdf_images/p103_img1.png` 增强后（173,281 B）与备份前（244,790 B）数值上白底 0.77→0.799；vision 读后确认示意图文字/配色/线条完好；token 属主 user2 经 `GET /api/materials/11/assets/pdf_images/p103_img1.png` 在桌面/Android UA 均 `HTTP=200 image/png`。未做浏览器端截图 UI 走查。
+
+## 2026-12-16 P4 MCP 教材域 5 工具
+
+- 新增：`backend/app/mcp/materials_domain.py`（owner-scoped 查询：`list_materials` / `search_materials`(RetrievalRouter source_types=["material"]) / `get_material_excerpts`(MaterialAnnotation) / `create_excerpt`(reading_state_service.create_annotation，quote 截 2000) / `get_reading_state`(阅读进度 + 今日 reading_stats)），`server.py` 注册 READ×4 + WRITE×1，foreign material 统一 `ToolError("material not found")`；仅新增 files，未开启 `MCP_ENABLED`。
+- 验证：`tests/test_mcp_materials_domain.py tests/test_mcp_bridge.py tests/test_mcp_today_brief.py` → **37 passed, 19 subtests passed, EXIT=0**；`test_mcp_bridge.py` 的工具集合断言同步加入 5 个新工具名。
