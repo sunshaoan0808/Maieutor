@@ -69,6 +69,7 @@ import { Prose } from '../../ui/Prose'
 import { createPortal } from 'react-dom'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { useSpeech } from './useSpeech'
+import { useReadingHeartbeat } from './useReadingHeartbeat'
 import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
 import { ExtractionReportPanel } from './ExtractionReportPanel'
 import { PosterPreviewDialog } from './PosterPreviewDialog'
@@ -733,6 +734,17 @@ export const MaterialReader = memo(function MaterialReader({
   useEffect(() => {
     stopSpeech()
   }, [material.id, pdfViewMode, editing, stopSpeech])
+
+  const readingMode: 'text' | 'pdf' | 'epub' =
+    kind === 'epub' ? 'epub' : kind === 'pdf' && pdfViewMode === 'pdf' ? 'pdf' : 'text'
+  const readingActive =
+    !parsing
+    && !editing
+    && (content.trim().length > 0
+      || kind === 'epub'
+      || kind === 'image'
+      || (kind === 'pdf' && pdfViewMode === 'pdf'))
+  useReadingHeartbeat(material.id, readingMode, readingActive)
 
   // Track manual scrolling so auto-following the spoken sentence does not
   // yank the page back within two seconds of the reader scrolling themselves.

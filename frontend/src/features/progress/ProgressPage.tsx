@@ -36,6 +36,7 @@ import { syncEngine } from '../../sync/SyncEngine'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { PlanProposalSheet } from '../learning/PlanProposalSheet'
+import { ReadingStatsCard } from './ReadingStatsCard'
 import {
   DEFAULT_WEIGHTS,
   METRICS,
@@ -109,6 +110,8 @@ export function ProgressPage() {
           </>
         }
       />
+
+      <ReadingStatsCard />
 
       <section className={s.summary} aria-label="总进度">
         <div className={s.total}>

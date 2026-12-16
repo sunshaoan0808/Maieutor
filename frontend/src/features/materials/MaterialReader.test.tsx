@@ -26,8 +26,13 @@ const readerStateApi = vi.hoisted(() => ({
   getReadingProgress: vi.fn(),
   saveReadingProgress: vi.fn(),
 }))
+const readingStatsApi = vi.hoisted(() => ({
+  sendReadingHeartbeat: vi.fn(),
+  fetchReadingStats: vi.fn(),
+}))
 vi.mock('../../services/highlightApi', () => highlightApi)
 vi.mock('../../services/readerStateApi', () => readerStateApi)
+vi.mock('../../services/readingStatsApi', () => readingStatsApi)
 vi.mock('../../services/materialSearchApi', () => contentSearchApi)
 vi.mock('./useMaterials', () => ({
   useMaterialDetail: (id: number) => ({
@@ -106,6 +111,12 @@ beforeEach(() => {
   readerStateApi.createAnnotation.mockReset()
   readerStateApi.updateAnnotation.mockReset()
   readerStateApi.deleteAnnotation.mockReset().mockResolvedValue(undefined)
+  readingStatsApi.sendReadingHeartbeat.mockReset().mockResolvedValue({
+    material_id: 0,
+    duration_seconds: 0,
+    started_at: '2026-12-16T08:00:00Z',
+    ended_at: '2026-12-16T08:00:00Z',
+  })
   scrolled = vi.fn()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
