@@ -990,6 +990,19 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - **修法**：每题题干下新增「和 AI 讨论」按钮，携带章节、题号/题型、完整题目载荷（选项/原句/排序项/配对项/句子）、当前草稿或已提交作答、参考答案/解析/原文；点击后关闭挑战弹窗并打开教练 QuickChat。`companionStore.askAbout` 增加 `starter` 选项，`QuickChat` 新增一次性 `autoPrompt` 自动发送首轮苏格拉底式引导提问并清空上下文，避免重复发送。挑战进度由服务端持久化，重新进入可继续未完成题目。
 - **验证**：定向 `npx vitest run src/features/learning/InteractiveChallengeDialog.test.tsx src/features/companion/QuickChat.test.tsx` **18 passed / 2 files / EXIT=0**；`npx tsc --noEmit` / `npm run lint` / `npm run build` 均 **EXIT=0**。代码已本地修复并验证，**待部署上线**。
 
+### 2026-12-16 挑战题出现「照目录抄答案」的弱智题（缺陷修复）
+
+- **现象**：用户实测第 3 章挑战 5 题全部是目录记忆题，例如 `fill_blank`：「根据第3章目录，3.6节讲的是哪项工艺？」提示「查看目录中3.6节」，题面直接给出「第3章目录中，3.6节标题是“____”」；其余 4 题也分别是「哪项不属于目录小节」「按目录排序」「目录编号与名称配对」「哪句与目录不符」。
+- **根因（两层，已核实数据）**：
+  1. 章节记录 `chapters.id=40` 的 `content` 只有 10 行目录（第 3 章 + 3.1–3.9）（`第 3 章 核心工艺 /74`、`3.1 钢网设计 /74` … `3.9 烙铁焊接 /130`），没有正文；旧章节切分把教材目录页切成了独立章节，导致生成器能引用的全部“原文”就是目录。
+  2. `chapter_challenge_ai.py` 的 prompt 只要求 JSON 字段和 `source_quote` 原文命中，没有禁止目录/标题索题型题；`validate_generated_challenge` 只校验结构、引用可定位和概念归属，未校验教学价值，于是 5 题全部通过校验并落库（attempt id 14 实测 5/5 均为目录题）。
+- **修法**：
+  1. `chapter_challenge_ai.py` 新增 `is_outline_only_content()`：识别「目录页/知识点+题型提纲」类无正文章节；prompt 明确禁止目录/节号/标题/页码/知识点清单类题，并要求题目去掉目录仍成立、原文引用不得是目录行。
+  2. `validate_generated_challenge` 增加确定性质量门：拦截引用目录页行（`第3章… /页码`、`3.6 … /120`）的 `source_quote`，以及「目录中」「第X章目录」「3.6节讲的是/标题是」「知识点列表/小节列表」等元问题文案；命中则拒绝生成并让生成流程重试/失败，不静默落库。
+  3. `chapter_challenge_service.py` 在新建挑战和读取已有挑战前检查章节内容：纯目录/提纲直接返回 422「本章只有目录或提纲，缺少正文，暂时无法生成有效的挑战题」，不再调用模型、也不让旧目录题继续展示。
+- **验证**：`pytest tests/test_chapter_challenge.py` **9 passed / EXIT=0**（新增纯目录与知识点提纲识别、422 拒绝且零模型调用、旧 attempt GET 422、目录题/目录引用/改头换面的目录题均被 validator 拦截）；`pytest tests/test_chapter_quiz.py` **9 passed / EXIT=0**。代码已本地提交，**未部署**。
+- **仍待处理**：`chapters.id=40` 等旧章节的正文需要从原始教材重新切分/修复（本轮只做质量兜底，不擅自改生产章节数据）；线上旧 attempt id 14 数据未删除。
+
 ---
 
 下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。

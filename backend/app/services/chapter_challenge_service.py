@@ -16,7 +16,7 @@ from app.models.concept import Concept, ConceptLink
 from app.models.material import Chapter, Material
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.session import StudySession
-from app.services.chapter_challenge_ai import generate_challenge
+from app.services.chapter_challenge_ai import generate_challenge, is_outline_only_content
 from app.services.chapter_mastery_service import get_chapter_mastery
 from app.services.chapter_quiz_service import _next_review_at, owned_chapter
 from app.services.learner_model_service import record_evidence
@@ -27,6 +27,7 @@ from app.utils.utc import to_utc_iso, utc_now_db
 
 LEASE_SECONDS = 180
 RUBRIC_VERSION = "chapter-challenge-v1"
+OUTLINE_ONLY_DETAIL = "本章只有目录或提纲，缺少正文，暂时无法生成有效的挑战题。"
 TOTAL_QUESTIONS = 5
 
 
@@ -287,6 +288,8 @@ async def start_challenge(db, uid, chapter_id, attempt_id, session_id=None):
 
     await lock_user_mutation(db, uid)
     chapter = await owned_chapter(db, uid, chapter_id)
+    if (chapter.content or "").strip() and is_outline_only_content(chapter.content):
+        raise HTTPException(422, OUTLINE_ONLY_DETAIL)
     if session_id is not None:
         session = await db.scalar(
             select(StudySession).where(
@@ -734,4 +737,7 @@ async def answer_challenge(db, uid, challenge_id, index, answer):
 
 async def get_challenge(db, uid, challenge_id):
     row = await owned_challenge(db, uid, challenge_id)
+    chapter = await db.get(Chapter, row.chapter_id)
+    if chapter is not None and (chapter.content or "").strip() and is_outline_only_content(chapter.content):
+        raise HTTPException(422, OUTLINE_ONLY_DETAIL)
     return await serialize_challenge(db, uid, row)

@@ -27,7 +27,7 @@ from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.user import User
 from app.routers.chapter_quiz import router
 from app.services import chapter_challenge_service as service
-from app.services.chapter_challenge_ai import validate_generated_challenge
+from app.services.chapter_challenge_ai import is_outline_only_content, validate_generated_challenge
 from app.utils.utc import to_utc_iso, utc_now_db
 
 TYPES = ("single_choice", "fill_blank", "ordering", "matching", "spot_error")
@@ -677,3 +677,89 @@ class ChapterChallengeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(latest.status_code, 200, latest.text)
         self.assertEqual(latest.json()["attempt"]["id"], legacy_id)
         self.assertEqual(latest.json()["attempt"]["attempt_id"], legacy_key)
+
+    async def test_outline_only_chapter_is_rejected_and_old_attempt_cannot_resume(self):
+        toc = (
+            "第 3 章　核心工艺 /74\n3.1　钢网设计 /74\n3.2　焊膏印刷 /80\n"
+            "3.6　选择性波峰焊接 /120\n3.7　通孔再流焊接 /126\n"
+        )
+        outline = "知识点:\n- 1.1 电子封装工程\n- 1.2 表面组装技术\n\n题型:\n- 材料特性判断题\n- 参数对比题\n"
+        self.assertTrue(is_outline_only_content(toc))
+        self.assertTrue(is_outline_only_content(outline))
+        self.assertFalse(
+            is_outline_only_content(
+                "Energy is conserved. Kinetic energy depends on mass and speed."
+            )
+        )
+
+        async with self.factory.begin() as db:
+            chapter = Chapter(material_id=self.material, title="第 3 章 核心工艺", content=toc)
+            db.add(chapter)
+            await db.flush()
+            outline_chapter = chapter.id
+            old = ChapterQuizAttempt(
+                user_id=self.uid,
+                chapter_id=outline_chapter,
+                attempt_id=str(uuid4()),
+                status="ready",
+                questions_json=[{"index": 0, "question": "Old outline question"}],
+                answers_json={},
+                source_json={"chapter_title": "old", "mode": "challenge"},
+                wrong_question_ids_json={},
+            )
+            db.add(old)
+            await db.flush()
+            old_id = old.id
+
+        calls_before = self.provider.chat.await_count
+        started = await self.start(chapter_id=outline_chapter)
+        self.assertEqual(started.status_code, 422, started.text)
+        self.assertIn("目录", started.json()["detail"])
+        self.assertEqual(self.provider.chat.await_count, calls_before)
+        resumed = await self.client.get(
+            f"/api/quiz/challenges/{old_id}", headers=self.headers
+        )
+        self.assertEqual(resumed.status_code, 422, resumed.text)
+        self.assertIn("目录", resumed.json()["detail"])
+        self.assertEqual(self.provider.chat.await_count, calls_before)
+
+    async def test_toc_lookup_and_outline_metadata_questions_are_rejected(self):
+        source = {
+            "chapter_id": self.chapter,
+            "content": (
+                "Energy is conserved. Kinetic energy depends on mass and speed.\n"
+                "第 3 章 核心工艺 /74\n3.6 选择性波峰焊接 /120\n"
+            ),
+            "concepts": [{"id": self.concept, "name": "Energy"}],
+            "followup": None,
+        }
+        meta = copy.deepcopy(self.payload)
+        meta["questions"][1].update(
+            prompt="根据第3章目录，3.6节讲的是哪项工艺？",
+            sentence="第3章目录中，3.6节标题是“____”。",
+            accepted_answers=["选择性波峰焊接"],
+            explanation="目录明确标注3.6为选择性波峰焊接。",
+        )
+        with self.assertRaisesRegex(ValueError, "table-of-contents"):
+            validate_generated_challenge(meta, source)
+
+        quoted_toc = copy.deepcopy(self.payload)
+        quoted_toc["questions"][1].update(
+            prompt="完成下面的填空。",
+            sentence="选择性波峰焊接的章节号是____。",
+            source_quote="3.6 选择性波峰焊接 /120",
+            accepted_answers=["3.6"],
+            explanation="3.6节是选择性波峰焊接。",
+        )
+        with self.assertRaisesRegex(ValueError, "table-of-contents"):
+            validate_generated_challenge(quoted_toc, source)
+
+        rephrased = copy.deepcopy(self.payload)
+        rephrased["questions"][1].update(
+            prompt="3.6节讲的是哪项工艺？",
+            sentence="第3章的小节列表显示3.6是____。",
+            accepted_answers=["选择性波峰焊接"],
+            explanation="小节列表写明3.6是选择性波峰焊接。",
+        )
+        with self.assertRaisesRegex(ValueError, "table-of-contents"):
+            validate_generated_challenge(rephrased, source)

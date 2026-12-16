@@ -1,4 +1,6 @@
 """Validated five-question interactive challenge generation. No fabricated fallback."""
+from __future__ import annotations
+
 import json
 import re
 from typing import Literal
@@ -9,6 +11,57 @@ from app.services.chapter_quiz_ai import parse_json
 from app.utils.prompt_safety import wrap_untrusted_context
 
 QUESTION_TYPES = ("single_choice", "fill_blank", "ordering", "matching", "spot_error")
+
+_OUTLINE_LINE = re.compile(
+    r"^(?:第\s*[0-9一二三四五六七八九十]+\s*章|\d+(?:\.\d+)+\s|附录\s*[A-Z]|"
+    r"知识点\s*[:：]|题型\s*[:：]|目录(?:\s+Contents)?\s*$|[-*•·]\s+)"
+)
+_PAGE_REF = re.compile(r"/\s*\d+\s*$")
+_PROSE_MARK = re.compile(r"[。；;！？!?]")
+_TOC_QUOTE_LINE = re.compile(
+    r"(?m)^\s*(?:第\s*[0-9一二三四五六七八九十]+\s*章|\d+(?:\.\d+)+\s|附录\s*[A-Z])"
+    r"[^\n]{0,160}?/\s*\d+\s*$"
+)
+_META_QUESTION_PATTERNS = (
+    re.compile(r"目录\s*(?:中|里|列出|显示|标注|顺序|的)"),
+    re.compile(r"(?:根据|查看|按照|按|参考|见)\s*[^\n]{0,12}目录"),
+    re.compile(r"第\s*\d+\s*章\s*(?:的)?\s*目录"),
+    re.compile(r"目录\s*第\s*\d+(?:\.\d+)?\s*节"),
+    re.compile(r"\d+(?:\.\d+)+\s*(?:节|小节)?\s*(?:讲的是|讲什么|主要讲|是什么|是哪|的标题|的名称)"),
+    re.compile(r"\d+(?:\.\d+)+\s*(?:节|小节)\s*(?:的)?\s*(?:标题|名称)"),
+    re.compile(r"(?:章节|小节|节)\s*(?:的)?\s*(?:标题|名称)\s*(?:是|为|是什么)"),
+    re.compile(r"知识点\s*(?:列表|清单|中)"),
+    re.compile(r"题型\s*(?:列表|清单|中)"),
+)
+
+
+def is_outline_only_content(content: str) -> bool:
+    """Detect TOC/outline-only chapter data that cannot support a real challenge."""
+    lines = [_normalize_ws(line) for line in str(content or "").splitlines()]
+    lines = [
+        line
+        for line in lines
+        if line and not re.fullmatch(r"(?:\[第\s*\d+\s*页\]|目录\s+Contents|·?[IVXLCDM]+·?)", line)
+    ]
+    if not lines:
+        return True
+    if any(len(line) >= 40 and _PROSE_MARK.search(line) for line in lines):
+        return False
+    page_refs = sum(1 for line in lines if _PAGE_REF.search(line))
+    outline_lines = sum(1 for line in lines if _OUTLINE_LINE.match(line) or _PAGE_REF.search(line))
+    return page_refs >= 3 or outline_lines >= max(3, int(len(lines) * 0.7))
+
+
+def _is_toc_or_meta_question(question: ChallengeQuestion) -> bool:
+    if _TOC_QUOTE_LINE.search(question.source_quote or ""):
+        return True
+    texts = [question.prompt, question.sentence or ""]
+    texts.extend(question.sentences or [])
+    for text in texts:
+        normalized = _normalize_ws(text)
+        if any(pattern.search(normalized) for pattern in _META_QUESTION_PATTERNS):
+            return True
+    return False
 
 
 class ChallengePair(BaseModel):
@@ -60,6 +113,10 @@ def _validate_question(question: ChallengeQuestion, content: str, allowed_concep
         raise ValueError(f"Question {question.index} source_quote is not grounded in the chapter")
     if question.concept_id is not None and question.concept_id not in allowed_concepts:
         raise ValueError(f"Question {question.index} concept is outside the chapter")
+    if _is_toc_or_meta_question(question):
+        raise ValueError(
+            f"Question {question.index} must test chapter knowledge, not table-of-contents metadata"
+        )
 
     row = {
         "index": question.index,
@@ -168,7 +225,10 @@ The questions must appear in this fixed order and each index must match its type
 3 matching: three or four pairs, each with a unique left and unique right value.
 4 spot_error: four or five distinct sentences with exactly one wrong sentence and wrong_index inside the sentence list.
 Every question needs prompt, hint, explanation, source_quote and optional concept_id.
-Every source_quote must be copied verbatim from the supplied chapter content; it must be an exact substring after whitespace normalization.
+Every source_quote must be copied verbatim from substantive chapter prose; it must be an exact substring after whitespace normalization. Never quote table-of-contents lines, section lists, page headers/footers, copyright pages, or a bare 知识点/题型 list.
+Every question must test real technical understanding from the chapter prose (definitions, mechanisms, parameters, causes, trade-offs, or procedures) and must remain meaningful if the table of contents were removed.
+Forbidden low-value questions: asking what the table of contents/section list says; asking for a section number, section title, or page number; asking "which process is section 3.6?"; matching or ordering bare section titles. Example of a forbidden question: "根据第3章目录，3.6节讲的是哪项工艺？".
+If the supplied chapter is only an outline/table of contents with no substantive prose, do not invent facts or quiz the outline.
 concept_id must be null unless the question specifically tests one of the supplied linked concepts.
 {focus_text}
 {avoid_text}
