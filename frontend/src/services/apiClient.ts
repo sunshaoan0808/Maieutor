@@ -157,6 +157,215 @@ export function isProviderUnauthorized(detail: unknown): boolean {
     || (typeof code === 'string' && /^(ai_)?(provider_(unauthorized|auth|forbidden|authentication|auth_failed)|invalid_(api_)?key|authentication_error)$/i.test(code))
 }
 
+async function processApiResult<T>(params: {
+  status: number
+  errorText: string
+  session: ApiSessionScope
+  authRedirect: boolean
+  quiet: boolean
+  providerErrors: boolean
+  readSuccess: () => Promise<T>
+}): Promise<T> {
+  const { status, errorText, session, authRedirect, quiet, providerErrors, readSuccess } = params
+  const publicRoute = ['/login', '/privacy', '/reset-password', '/verify-email'].some(
+    path => window.location.pathname === path
+  )
+  const parsed = parseErrorBody(errorText, status)
+  session.assertActive()
+  // A first-time guest (or a deliberate /me probe) has never had a known
+  // authenticated identity in this tab. Use AuthGate's client-side navigate;
+  // never flash 'session expired' or cause a full-page reload.
+  if (status === 401 && authRedirect && session.userId !== null && !publicRoute
+    && !(providerErrors && isProviderUnauthorized(parsed.detail))) {
+    invalidateApiSession()
+    if (!_redirecting) {
+      _redirecting = true
+      clearToken()
+      notify.warning('登录状态已过期，请重新登录')
+      if (!window.location.pathname.startsWith('/login')) {
+        window.location.href = loginUrlFor(window.location)
+      }
+      // Reset after a short delay so future real 401s still work
+      setTimeout(() => { _redirecting = false }, 2000)
+    }
+  }
+
+  if (status < 200 || status >= 300) {
+    if (parsed.code === 'SESSION_USER_MISMATCH') invalidateApiSession()
+    const error = new ApiRequestError(parsed.message || `HTTP ${status}`, {
+      status,
+      code: parsed.code,
+      detail: parsed.detail,
+      body: errorText,
+    })
+    if (!quiet && status >= 500) {
+      notify.error(`${error.message || '服务器错误'} (${status})`)
+    }
+    throw error
+  }
+
+  const result = status === 204 ? undefined : await readSuccess()
+  session.assertActive()
+  return result as T
+}
+
+// ── GET batching ──
+// First paint pages fan out to many independent JSON reads. Queue plain GETs
+// for a few milliseconds and execute them in one authenticated batch request;
+// every item still goes through the original backend route and error handling.
+
+const BATCH_PATH = '/api/_batch'
+const BATCH_MAX_ITEMS = 30
+const BATCH_WINDOW_MS = 20
+const BATCH_OPTION_KEYS = new Set(['method', 'authRedirect', 'quiet', 'providerErrors'])
+
+interface BatchQueueItem {
+  url: string
+  authRedirect: boolean
+  quiet: boolean
+  providerErrors: boolean
+  session: ApiSessionScope
+  headers: Headers
+  resolve: (value: any) => void
+  reject: (reason?: unknown) => void
+}
+
+let _batchEnabled = import.meta.env.MODE !== 'test'
+let _batchWindowMs = BATCH_WINDOW_MS
+const _batchQueue: BatchQueueItem[] = []
+let _batchTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Test hook: production enables batching automatically outside vitest. */
+export function setApiBatchForTests(enabled: boolean): void {
+  _batchEnabled = enabled
+  _batchWindowMs = 0
+}
+
+function canBatchRequest(url: string, options: ApiFetchOptions, session: ApiSessionScope): boolean {
+  if (!_batchEnabled || session.userId === null) return false
+  if (typeof url !== 'string' || !/^\/api\/(?!(?:_batch|mcp)(?:\/|$|\?))/.test(url)) return false
+  if (url.includes('#') || /\/(?:events|stream|download)(?:\/|$|\?)/.test(url)) return false
+  if (Object.keys(options).some(key => !BATCH_OPTION_KEYS.has(key))) return false
+  return (options.method || 'GET').toUpperCase() === 'GET'
+}
+
+function enqueueBatch<T>(
+  url: string,
+  options: { authRedirect: boolean; quiet: boolean; providerErrors: boolean },
+  session: ApiSessionScope,
+  headers: Headers,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    _batchQueue.push({ url, ...options, session, headers, resolve, reject })
+    if (_batchTimer !== null) return
+    _batchTimer = setTimeout(() => {
+      _batchTimer = null
+      const items = _batchQueue.splice(0, _batchQueue.length)
+      for (let index = 0; index < items.length; index += BATCH_MAX_ITEMS) {
+        const chunk = items.slice(index, index + BATCH_MAX_ITEMS)
+        void sendBatchChunk(chunk).catch(err => {
+          for (const item of chunk) item.reject(err)
+        })
+      }
+    }, _batchWindowMs)
+  })
+}
+
+function settleBatchItem(
+  item: BatchQueueItem,
+  result: { status: number; jsonPresent?: boolean; json?: unknown; bodyText?: string },
+): void {
+  const { status } = result
+  const jsonPresent = Boolean(result.jsonPresent)
+  const decodedText = jsonPresent ? JSON.stringify(result.json) : (result.bodyText ?? '')
+  const errorText = status >= 400 ? decodedText : ''
+  const readSuccess = async () => {
+    if (status === 204) return undefined as any
+    if (jsonPresent) return result.json as any
+    return JSON.parse(decodedText)
+  }
+  void processApiResult({
+    status,
+    errorText,
+    session: item.session,
+    authRedirect: item.authRedirect,
+    quiet: item.quiet,
+    providerErrors: item.providerErrors,
+    readSuccess,
+  }).then(item.resolve, item.reject)
+}
+
+function rejectBatchTransport(items: BatchQueueItem[], err: unknown): void {
+  if (err instanceof TypeError) {
+    _networkOnline = false
+    const now = Date.now()
+    if (items.some(item => !item.quiet) && now - _lastNetworkToastAt > 5000) {
+      _lastNetworkToastAt = now
+      notify.error('暂时连不上服务器，请稍后重试')
+    }
+    const networkError = new ApiRequestError('暂时连不上服务器，请稍后重试', {
+      code: 'NETWORK_ERROR',
+      detail: err.message,
+    })
+    for (const item of items) item.reject(networkError)
+    return
+  }
+  for (const item of items) item.reject(err)
+}
+
+async function sendBatchChunk(items: BatchQueueItem[]): Promise<void> {
+  const first = items[0]
+  const batchHeaders = new Headers(first.headers)
+  batchHeaders.delete('Accept')
+  batchHeaders.set('Content-Type', 'application/json')
+  let res: Response
+  try {
+    res = await fetch(BATCH_PATH, {
+      method: 'POST',
+      headers: batchHeaders,
+      body: JSON.stringify({ requests: items.map(item => item.url) }),
+      credentials: 'same-origin',
+      redirect: 'follow',
+    })
+    _networkOnline = true
+  } catch (err) {
+    rejectBatchTransport(items, err)
+    return
+  }
+
+  if (!res.ok) {
+    const errorText = await res.text()
+    for (const item of items) {
+      settleBatchItem(item, { status: res.status, bodyText: errorText })
+    }
+    return
+  }
+
+  let payload: { results?: Array<{ status: number; json?: unknown; text?: string }> }
+  try {
+    payload = await res.json()
+  } catch {
+    const error = new ApiRequestError('批量接口响应格式异常', { status: 502, code: 'BATCH_BAD_RESPONSE' })
+    for (const item of items) item.reject(error)
+    return
+  }
+  const results = payload?.results
+  if (!Array.isArray(results) || results.length !== items.length) {
+    const error = new ApiRequestError('批量接口返回条目不匹配', { status: 502, code: 'BATCH_BAD_RESPONSE' })
+    for (const item of items) item.reject(error)
+    return
+  }
+  items.forEach((item, index) => {
+    const result = results[index] || { status: 502, text: '批量接口缺少条目' }
+    settleBatchItem(item, {
+      status: result.status,
+      jsonPresent: Object.prototype.hasOwnProperty.call(result, 'json'),
+      json: result.json,
+      bodyText: typeof result.text === 'string' ? result.text : '',
+    })
+  })
+}
+
 export async function apiFetch<T = any>(
   url: string,
   options: ApiFetchOptions = {},
@@ -169,6 +378,10 @@ export async function apiFetch<T = any>(
   headers.set('X-Mnemox-Locale', localeTag())
   headers.set('X-Mnemox-Time-Zone', Intl.DateTimeFormat().resolvedOptions().timeZone)
   if (session.userId !== null) headers.set('X-Mnemox-User-Id', String(session.userId))
+
+  if (canBatchRequest(url, options, session)) {
+    return enqueueBatch<T>(url, { authRedirect, quiet, providerErrors }, session, headers)
+  }
 
   let timedOut = false
   let timeoutId: ReturnType<typeof setTimeout> | null = null
@@ -221,47 +434,16 @@ export async function apiFetch<T = any>(
   // Successful fetch means network is reachable
   _networkOnline = true
 
-  const publicRoute = ['/login', '/privacy', '/reset-password', '/verify-email'].some(
-    path => window.location.pathname === path
-  )
   const errorText = res.ok ? '' : await res.text()
-  const parsed = parseErrorBody(errorText, res.status)
-  session.assertActive()
-  // A first-time guest (or a deliberate /me probe) has never had a known
-  // authenticated identity in this tab. Use AuthGate's client-side navigate;
-  // never flash 'session expired' or cause a full-page reload.
-  if (res.status === 401 && authRedirect && session.userId !== null && !publicRoute
-    && !(providerErrors && isProviderUnauthorized(parsed.detail))) {
-    invalidateApiSession()
-    if (!_redirecting) {
-      _redirecting = true
-      clearToken()
-      notify.warning('登录状态已过期，请重新登录')
-      if (!window.location.pathname.startsWith('/login')) {
-        window.location.href = loginUrlFor(window.location)
-      }
-      // Reset after a short delay so future real 401s still work
-      setTimeout(() => { _redirecting = false }, 2000)
-    }
-  }
-
-  if (!res.ok) {
-    if (parsed.code === 'SESSION_USER_MISMATCH') invalidateApiSession()
-    const error = new ApiRequestError(parsed.message || `HTTP ${res.status}`, {
-      status: res.status,
-      code: parsed.code,
-      detail: parsed.detail,
-      body: errorText,
-    })
-    if (!quiet && res.status >= 500) {
-      notify.error(`${error.message || '服务器错误'} (${res.status})`)
-    }
-    throw error
-  }
-
-  const result = res.status === 204 ? undefined : await res.json()
-  session.assertActive()
-  return result as T
+  return processApiResult<T>({
+    status: res.status,
+    errorText,
+    session,
+    authRedirect,
+    quiet,
+    providerErrors,
+    readSuccess: () => res.json(),
+  })
 }
 
 /** Capture before any local I/O, so a delayed operation cannot use a new login. */

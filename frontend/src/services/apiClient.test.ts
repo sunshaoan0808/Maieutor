@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { apiFetch, getApiErrorMessage, loginUrlFor } from './apiClient'
+import { apiFetch, getApiErrorMessage, loginUrlFor, setApiBatchForTests } from './apiClient'
 import { getMe } from './authApi'
 import { setApiSessionUser, SESSION_INVALIDATED_EVENT } from './sessionScope'
 import { setNotifySink } from './notify'
@@ -25,6 +25,74 @@ function mockFetchResponse(status: number, body: unknown) {
     ),
   )
 }
+
+describe('apiFetch GET batching', () => {
+  beforeEach(() => {
+    setApiSessionUser(13)
+    setApiBatchForTests(true)
+    setNotifySink(null)
+    window.history.replaceState(null, '', '/')
+    useLocaleStore.getState().setLocale('zh-CN')
+  })
+
+  afterEach(() => {
+    setApiBatchForTests(false)
+    setApiSessionUser(null)
+  })
+
+  it('coalesces concurrent plain GETs into one authenticated batch request', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({
+        results: [
+          { status: 200, json: { first: 1 } },
+          { status: 200, json: { second: 2 } },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const [first, second] = await Promise.all([
+      apiFetch<{ first: number }>('/api/one?x=1'),
+      apiFetch<{ second: number }>('/api/two'),
+    ])
+
+    expect(first).toEqual({ first: 1 })
+    expect(second).toEqual({ second: 2 })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/_batch')
+    const init = fetchMock.mock.calls[0][1] as RequestInit
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ requests: ['/api/one?x=1', '/api/two'] })
+  })
+
+  it('surfaces per-item errors with their original status and detail', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({
+        results: [{ status: 400, json: { detail: { code: 'BAD_INPUT', message: '参数不对' } } }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    ))
+
+    await expect(apiFetch('/api/one')).rejects.toMatchObject({
+      status: 400,
+      code: 'BAD_INPUT',
+      message: '参数不对',
+    })
+  })
+
+  it('keeps excluded routes on the direct transport', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(apiFetch('/api/mcp')).resolves.toEqual({ ok: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/mcp')
+  })
+})
 
 describe('apiFetch error handling', () => {
   beforeEach(() => {
