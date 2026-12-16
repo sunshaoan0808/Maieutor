@@ -34,6 +34,10 @@
   transform: scale(0.972);
   transition-duration: var(--mx-t-instant);
 }
+.btn.block:active:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']) {
+  /* Full-width actions should depress, not pull away from the pointer. */
+  transform: translateY(1px);
+}
 .btn:disabled,
 .btn[aria-disabled='true']:not([aria-busy='true']) {
   opacity: 0.45;
@@ -54,6 +58,7 @@
   justify-content: center;
   min-width: 0;
   gap: inherit;
+  transition: opacity var(--mx-t-instant) var(--mx-ease);
 }
 .btnAccentDot {
   width: 0.3125rem;
@@ -63,15 +68,19 @@
   background: var(--mx-live);
   box-shadow: 0 0 0 2px var(--mx-live-soft);
 }
-.btn[aria-busy='true'] .btnLabel {
+.btn[aria-busy='true'] .btnLabel:has(+ .btnSpinner) {
   opacity: 0;
+  transition-delay: var(--mx-t-instant);
 }
 .btnSpinner {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
+  pointer-events: none;
+  animation: spinnerIn var(--mx-t-instant) var(--mx-ease) var(--mx-t-instant) backwards;
 }
+@keyframes spinnerIn { from { opacity: 0; } to { opacity: 1; } }
 
 .sm {
   --btn-h: 1.75rem;
@@ -255,16 +264,17 @@
   position: absolute;
   inset: -4px;
 }
-.iconBtn:hover:not(:disabled) {
+.iconBtn:hover:not(:disabled):not([aria-disabled='true']):not([aria-busy='true']) {
   background: var(--mx-hover);
   color: var(--mx-text);
 }
-.iconBtn:active:not(:disabled) {
+.iconBtn:active:not(:disabled):not([aria-disabled='true']):not([aria-busy='true']) {
   background: var(--mx-press);
   transform: scale(0.94);
   transition-duration: var(--mx-t-instant);
 }
-.iconBtn:disabled {
+.iconBtn:disabled,
+.iconBtn[aria-disabled='true'] {
   opacity: 0.4;
   cursor: not-allowed;
 }
@@ -289,6 +299,16 @@
 }
 .iconBtnSm::after {
   inset: -6px;
+}
+/* Adjacent touch extensions steal each other's edges in dense mouse toolbars. */
+@media (pointer: fine) {
+  .iconBtn::after { pointer-events: none; }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .iconBtn svg { transition: scale var(--mx-t-spring-snap) var(--mx-spring-snap); }
+  .iconBtn:hover:not(:disabled):not([aria-disabled='true']):not([aria-busy='true']) > svg {
+    scale: 1.06;
+  }
 }
 .iconBtnSm svg {
   width: 0.875rem;
@@ -338,7 +358,8 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  max-width: 18rem;
+  max-width: min(18rem, 100vw - 1rem);
+  overflow-wrap: anywhere;
   padding: 0.3125rem 0.5625rem;
   border-radius: 6px;
   background: oklch(0.22 0.02 264);
@@ -348,6 +369,11 @@
   box-shadow: var(--mx-shadow-md);
   transform-origin: var(--radix-tooltip-content-transform-origin);
   animation: tipIn var(--mx-t-fast) var(--mx-ease);
+}
+.tooltip[data-state='closed'] {
+  visibility: hidden;
+  pointer-events: none;
+  animation: none;
 }
 :global([data-mx-theme='dark']) .tooltip {
   background: oklch(0.32 0.014 264);
@@ -431,11 +457,17 @@
   transition:
     background-color var(--mx-t-fast) var(--mx-ease),
     border-color var(--mx-t-fast) var(--mx-ease),
-    color var(--mx-t-fast) var(--mx-ease);
+    color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 button.chip:hover {
   border-color: var(--mx-border-strong);
   color: var(--mx-text);
+}
+button.chip:active {
+  background: var(--mx-press);
+  transform: scale(0.97);
+  transition-duration: var(--mx-t-instant);
 }
 .chip[aria-pressed='true'],
 .chip[data-selected='true'] {
@@ -587,3 +619,11 @@ button.chip:hover {
 /* Editorial glass deployment adaptation */
 
 .badge,.chip { border-radius:999px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']),
+  .btn.hero:hover:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']),
+  .btn.block:active:not(:disabled):not([aria-busy='true']):not([aria-disabled='true']),
+  .iconBtn:active:not(:disabled):not([aria-disabled='true']):not([aria-busy='true']),
+  button.chip:active { transform: none; }
+}

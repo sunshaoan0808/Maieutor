@@ -3,8 +3,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
-  useState,
-  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
   type InputHTMLAttributes,
   type ReactNode,
   type TextareaHTMLAttributes,
@@ -346,6 +345,10 @@ export function RadioCards<T extends string>({
 }
 
 /* ---------- Segmented control ---------- */
+function segmentButtons(group: HTMLElement) {
+  return Array.from(group.querySelectorAll<HTMLButtonElement>('button[role="radio"]'))
+}
+
 export function Segmented<T extends string>({
   value,
   onChange,
@@ -362,16 +365,106 @@ export function Segmented<T extends string>({
   ariaLabel?: string
 }) {
   const wrap = useRef<HTMLDivElement | null>(null)
-  const [thumb, setThumb] = useState<{ x: number; w: number } | null>(null)
+  const thumb = useRef<HTMLSpanElement>(null)
+  const cancelDrag = useRef<(() => void) | null>(null)
+  const skipClick = useRef(false)
   useLayoutEffect(() => {
-    const el = wrap.current?.querySelector<HTMLElement>('[aria-checked="true"]')
-    if (!el || !wrap.current) return
-    const measure = () => setThumb({ x: el.offsetLeft, w: el.offsetWidth })
+    const group = wrap.current
+    const indicator = thumb.current
+    if (!group || !indicator) return
+    const measure = () => {
+      const el = group.querySelector<HTMLElement>('[aria-checked="true"]')
+      indicator.hidden = !el
+      if (!el) return
+      indicator.style.setProperty('--segment-x', `${el.offsetLeft}px`)
+      indicator.style.setProperty('--segment-w', `${el.offsetWidth}px`)
+    }
     measure()
     const ro = new ResizeObserver(measure)
-    ro.observe(wrap.current)
-    return () => ro.disconnect()
+    // A font or label can move an option without resizing the group.
+    segmentButtons(group).forEach(button => ro.observe(button))
+    return () => {
+      ro.disconnect()
+      cancelDrag.current?.()
+    }
   }, [value, options.length])
+
+  const beginDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const origin = (e.target as Element).closest<HTMLButtonElement>('button[role="radio"]')
+    if (!origin || e.button !== 0 || !e.isPrimary || cancelDrag.current) return
+    skipClick.current = false
+    const group = e.currentTarget
+    const buttons = segmentButtons(group)
+    const rect = group.getBoundingClientRect()
+    if (!rect.width || buttons.length < 2) return
+    const scale = group.offsetWidth / rect.width
+    const start = e.clientX
+    const id = e.pointerId
+    const stops = buttons.map(button => ({
+      button, width: button.offsetWidth, center: button.offsetLeft + button.offsetWidth / 2,
+    }))
+    const inside = (event: PointerEvent) => event.clientY >= rect.top - 12 && event.clientY <= rect.bottom + 12
+      && event.clientX >= rect.left - 8 && event.clientX <= rect.right + 8
+    const move = (event: PointerEvent) => {
+      if (event.pointerId !== id || (!skipClick.current && Math.abs(event.clientX - start) < 5)) return
+      skipClick.current = true
+      if (!inside(event)) {
+        delete group.dataset.dragging
+        return
+      }
+      // Interpolate the paper thumb between actual button centres. Keep React
+      // and the underlying view untouched until a release inside the track.
+      const x = Math.max(stops[0].center, Math.min(stops[stops.length - 1].center, (event.clientX - rect.left) * scale))
+      const right = stops.findIndex(stop => stop.center >= x)
+      const a = stops[Math.max(0, right - 1)]
+      const b = stops[right]
+      const fraction = (x - a.center) / (b.center - a.center || 1)
+      const width = a.width + (b.width - a.width) * fraction
+      group.dataset.dragging = 'true'
+      group.style.setProperty('--drag-x', `${x - width / 2}px`)
+      group.style.setProperty('--drag-w', `${width}px`)
+    }
+    const cleanup = () => {
+      cancelDrag.current = null
+      delete group.dataset.dragging
+      group.style.removeProperty('--drag-x')
+      group.style.removeProperty('--drag-w')
+      origin.removeEventListener('pointermove', move)
+      origin.removeEventListener('pointerup', finish)
+      origin.removeEventListener('lostpointercapture', cancel)
+      origin.removeEventListener('pointercancel', cancel)
+      window.removeEventListener('blur', cancel)
+      window.removeEventListener('keydown', onKey, true)
+    }
+    const cancel = () => {
+      skipClick.current = true
+      cleanup()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      cancel()
+    }
+    const finish = (event: PointerEvent) => {
+      if (event.pointerId !== id) return
+      if (!inside(event)) return cancel()
+      cleanup()
+      if (!skipClick.current) return // A tap uses native button activation.
+      const x = (event.clientX - rect.left) * scale
+      const nearest = stops.reduce((a, b) => Math.abs(x - a.center) <= Math.abs(x - b.center) ? a : b)
+      nearest.button.focus({ preventScroll: true })
+      if (nearest.button.getAttribute('aria-checked') !== 'true') nearest.button.click()
+    }
+    origin.setPointerCapture(id)
+    cancelDrag.current = cancel
+    origin.addEventListener('pointermove', move)
+    origin.addEventListener('pointerup', finish)
+    origin.addEventListener('lostpointercapture', cancel)
+    origin.addEventListener('pointercancel', cancel)
+    window.addEventListener('blur', cancel)
+    window.addEventListener('keydown', onKey, true)
+  }
   return (
     <div
       ref={wrap}
@@ -380,22 +473,26 @@ export function Segmented<T extends string>({
       className={s.segmented}
       data-size={size}
       data-block={block || undefined}
+      onPointerDown={beginDrag}
+      onClickCapture={e => {
+        if (!skipClick.current || e.detail === 0) return
+        e.preventDefault()
+        e.stopPropagation()
+      }}
       onKeyDown={e => {
-        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+        if (e.altKey || e.ctrlKey || e.metaKey || !options.length) return
+        const forward = e.key === 'ArrowRight' || e.key === 'ArrowDown'
+        const backward = e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+        if (!forward && !backward && e.key !== 'Home' && e.key !== 'End') return
         e.preventDefault()
         const i = options.findIndex(o => o.value === value)
-        const next = options[(i + (e.key === 'ArrowRight' ? 1 : options.length - 1)) % options.length]
-        onChange(next.value)
-        requestAnimationFrame(() => wrap.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus())
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? options.length - 1
+          : (i + (forward ? 1 : options.length - 1)) % options.length
+        segmentButtons(e.currentTarget)[next]?.focus({ preventScroll: true })
+        if (next !== i) onChange(options[next].value)
       }}
     >
-      {thumb && (
-        <span
-          aria-hidden
-          className={s.segmentThumb}
-          style={{ width: thumb.w, transform: `translateX(${thumb.x - 3}px)`, left: 3 } as CSSProperties}
-        />
-      )}
+      <span ref={thumb} aria-hidden className={s.segmentThumb} />
       {options.map(o => (
         <button
           key={o.value}

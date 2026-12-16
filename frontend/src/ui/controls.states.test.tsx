@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Button } from './controls'
 import { ActionStrip, ActionTile, GlassCapsule, InlineEditableTitle, SplitAction } from './craft'
-import { Input, Switch, Textarea } from './forms'
+import { Input, Segmented, Switch, Textarea } from './forms'
 
 let host: HTMLDivElement
 let root: Root
@@ -94,6 +94,50 @@ describe('Button loading activation contract', () => {
 })
 
 describe('form state semantics', () => {
+  it('previews a segment drag without changing the view, cancels on Escape and commits only once on release', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    const change = vi.fn()
+    function Switcher() {
+      const [value, setValue] = useState('a')
+      return <Segmented value={value} options={['a', 'b', 'c'].map(v => ({ value: v, label: v }))}
+        onChange={next => { change(next); setValue(next) }} />
+    }
+    try {
+      act(() => root.render(<Switcher />))
+      const group = host.querySelector<HTMLElement>('[role=radiogroup]')!
+      const buttons = [...group.querySelectorAll('button')]
+      vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 240, 32))
+      Object.defineProperty(group, 'offsetWidth', { value: 240 })
+      buttons.forEach((button, i) => {
+        Object.defineProperties(button, {
+          offsetLeft: { value: [0, 60, 160][i] }, offsetWidth: { value: [60, 100, 80][i] },
+          setPointerCapture: { value: vi.fn() },
+        })
+      })
+      const point = (type: string, x: number) => buttons[0].dispatchEvent(new PointerEvent(type, {
+        bubbles: true, isPrimary: true, pointerId: 7, clientX: x, clientY: 16,
+      }))
+      const release = () => {
+        point('pointerup', 190)
+        buttons[0].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      }
+      act(() => { point('pointerdown', 25); point('pointermove', 140) })
+      expect(change).not.toHaveBeenCalled()
+      expect(group.dataset.dragging).toBe('true')
+      act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); release() })
+      expect(change).not.toHaveBeenCalled()
+      act(() => { point('pointerdown', 25); point('pointermove', 110); release() })
+      expect(change).toHaveBeenCalledTimes(1)
+      expect(change).toHaveBeenCalledWith('c')
+      expect(document.activeElement).toBe(buttons[2])
+      act(() => { buttons[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })) })
+      expect(buttons[0].getAttribute('aria-checked')).toBe('true')
+      expect(document.activeElement).toBe(buttons[0])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('exposes invalid and disabled states without losing accessible names', () => {
     act(() => root.render(<>
       <Input aria-label="Title" invalid disabled />
