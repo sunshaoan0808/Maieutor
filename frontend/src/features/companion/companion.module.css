@@ -685,6 +685,8 @@
     width: 3.125rem;
     height: 3.125rem;
   }
+  .orb[data-peeking='right']:not(:focus-visible):not([data-dragging]) { transform: translateX(55%); }
+  .orb[data-peeking='left']:not(:focus-visible):not([data-dragging]) { transform: translateX(-55%); }
   .panel {
     right: 0 !important;
     bottom: 0 !important;

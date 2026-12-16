@@ -121,6 +121,48 @@ it('navigates the picker, blocks composing Enter and sends the selected Skill on
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ skillId: 'custom:7', text: '说说异常处理' }))
 })
 
+it('continues keyboard selection from the hovered command and ignores held Enter after selection', async () => {
+  await render()
+  await type('/')
+  const input = host.querySelector('textarea')!
+  const interview = [...host.querySelectorAll('button')].find(el => el.textContent?.includes('/interview'))!
+  await act(async () => {
+    input.focus()
+    interview.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }))
+  })
+  expect(host.querySelector('button[data-active]')).toBe(interview)
+  expect(document.activeElement).toBe(input)
+  await key('ArrowUp')
+  await key('Enter')
+  expect(host.textContent).toContain('已启用 /roadmap')
+  await key('Enter', { repeat: true })
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('opens the methods on Enter when every available command is collapsed', async () => {
+  skills.getChatSkills.mockResolvedValueOnce({ items: [] })
+  await render()
+  await type('/')
+  expect(host.textContent).not.toContain('/mindmap')
+  await key('Enter')
+  expect(host.querySelector('button[data-active]')?.textContent).toContain('/mindmap')
+  await key('Enter')
+  expect(host.textContent).toContain('已启用 /mindmap')
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('respects an active IME session even when keydown lacks the composing flag', async () => {
+  await render()
+  const input = host.querySelector('textarea')!
+  await act(async () => { input.dispatchEvent(new Event('compositionstart', { bubbles: true })) })
+  await type('拼音')
+  await key('Enter')
+  expect(onSubmit).not.toHaveBeenCalled()
+  await act(async () => { input.dispatchEvent(new Event('compositionend', { bubbles: true })) })
+  await key('Enter')
+  expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '拼音' }))
+})
+
 it('dismisses the picker with Escape without changing the query', async () => {
   await render()
   await type('/ro')
@@ -547,9 +589,19 @@ it('does not erase a newer edit when an earlier send resolves', async () => {
   onSubmit.mockImplementationOnce(() => new Promise(resolve => { accept = resolve }))
   await render(42)
   await type('第一句')
+  const send = host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!
+  await act(async () => { send.focus(); send.click() })
+  expect(document.activeElement).toBe(host.querySelector('textarea'))
+  expect(send.disabled).toBe(true)
+  expect(send.getAttribute('aria-busy')).toBe('true')
   await key('Enter')
+  expect(onSubmit).toHaveBeenCalledTimes(1)
   await type('发送中的下一句')
+  const toggle = host.querySelector<HTMLButtonElement>('button[aria-pressed]')!
+  await act(async () => { toggle.focus() })
   await act(async () => accept(true))
+  expect(document.activeElement).toBe(toggle)
+  expect(send.disabled).toBe(false)
   await render(43)
   await render(42)
   expect(host.querySelector('textarea')!.value).toBe('发送中的下一句')

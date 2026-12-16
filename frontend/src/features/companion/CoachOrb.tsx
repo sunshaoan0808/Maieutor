@@ -444,8 +444,9 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   if (hidden) return null
 
   const rightObstructed = !box.narrow && position.side === 'right' && (rightRailCount > 0 || asideOpen)
+  const editingOnPhone = box.narrow && inCoach && hasUnsubmittedInput
   const peekingSide: 'left' | 'right' | undefined =
-    !open && !prompt && !box.narrow && !live && (position.x === undefined || rightObstructed)
+    !open && !prompt && !live && (editingOnPhone || (!box.narrow && (position.x === undefined || rightObstructed)))
       ? position.side
       : undefined
   const effectiveLeft = peekingSide === 'right'

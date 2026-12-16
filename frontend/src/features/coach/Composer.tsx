@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CompositionEvent, type CSSProperties, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowUp,
@@ -10,6 +10,7 @@ import {
   Globe,
   ImagePlus,
   ListPlus,
+  LoaderCircle,
   MessageSquareQuote,
   Pencil,
   Play,
@@ -83,6 +84,16 @@ function previewStashedDraft(value: string, maxChars = 18): string {
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 // Formats every supported model provider accepts; the server checks the bytes too.
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
+
+// Fallback for browsers without intrinsic textarea sizing. Temporarily shrinking
+// a scrolled field to one row must not move the reader back to the first line.
+function fitTextarea(el: HTMLTextAreaElement) {
+  if (window.CSS?.supports?.('field-sizing', 'content')) return
+  const top = el.scrollTop
+  el.style.height = 'auto'
+  if (el.value) el.style.height = `${el.scrollHeight}px`
+  el.scrollTop = top
+}
 
 export interface ComposerSubmit {
   text: string
@@ -193,11 +204,14 @@ export const Composer = forwardRef<
   const lastScopeRef = useRef({ conversationId, draftKey })
   const requestEpoch = useRef(0)
   const pending = useRef(false)
+  const [pendingText, setPendingText] = useState<string | null>(null)
   const appended = useRef(new Map<string, string>())
   const lastAppend = useRef<{ source: string; before: string; after: string; prevFragment?: string } | null>(null)
   const [pickerClosed, setPickerClosed] = useState(false)
   const [showAdvancedSkills, setShowAdvancedSkills] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
+  const activeSkillRef = useRef<HTMLButtonElement>(null)
+  const revealSkill = useRef(false)
   const id = useId()
   const skillCatalog = useQuery({ queryKey: ['chat-skills', 'user-catalog', userId], queryFn: getChatSkills, staleTime: 15_000 })
   const catalog = skillCatalog.data?.items
@@ -225,6 +239,11 @@ export const Composer = forwardRef<
   const [dragging, setDragging] = useState(false)
   const pickerOpen = (matches.length > 0 || hiddenMethodCount > 0) && !pickerClosed
   const highlighted = matches.length > 0 ? Math.min(activeIndex, matches.length - 1) : 0
+  useLayoutEffect(() => {
+    if (!revealSkill.current) return
+    revealSkill.current = false
+    activeSkillRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [highlighted, pickerOpen, showAdvancedSkills, slashQuery])
   const [model, setModel] = useState(readStoredChatModelOverride)
   const selectModel = useCallback((next: string) => {
     setModel(next)
@@ -244,7 +263,9 @@ export const Composer = forwardRef<
       : effortIndex / Math.max(1, REASONING_EFFORT_OPTIONS.length - 1)
   const effortHeat = Math.pow(Math.max(0, Math.min(1, effortVisualFrac)), 1.35)
   const [webSearch, setWebSearch] = useState<boolean>(readStoredChatWebSearch)
+  const composerRef = useRef<HTMLDivElement>(null)
   const areaRef = useRef<HTMLTextAreaElement | null>(null)
+  const composing = useRef<HTMLTextAreaElement | null>(null)
   const quoteInputRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map())
   const fileRef = useRef<HTMLInputElement | null>(null)
   const openSettings = useShell(st => st.openSettings)
@@ -257,6 +278,8 @@ export const Composer = forwardRef<
     if (previous.conversationId == null && (pending.current || busy) && conversationId != null) return
     requestEpoch.current += 1
     pending.current = false
+    setPendingText(null)
+    composing.current = null
     appended.current.clear()
     lastAppend.current = null
     setImages([])
@@ -379,13 +402,23 @@ export const Composer = forwardRef<
     if (providers.data && !values.has(model)) selectModel('__route__')
   }, [model, providers.data, selectModel, values])
 
-  // Auto-grow
-  useEffect(() => {
-    const el = areaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    if (text) el.style.height = `${Math.min(el.scrollHeight, compact ? 112 : 240)}px`
+  useLayoutEffect(() => {
+    if (areaRef.current) fitTextarea(areaRef.current)
   }, [text, compact])
+
+  useLayoutEffect(() => {
+    const el = areaRef.current
+    if (!el || window.CSS?.supports?.('field-sizing', 'content') || typeof ResizeObserver === 'undefined') return
+    let width = el.offsetWidth
+    const observer = new ResizeObserver(() => {
+      if (width === el.offsetWidth) return
+      width = el.offsetWidth
+      fitTextarea(el)
+      quoteInputRefs.current.forEach(fitTextarea)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   const { providerName, model: modelName } = parseChatModelOverride(model)
   const modelLabel = model === '__route__' ? '自动选择模型' : modelName
@@ -425,6 +458,14 @@ export const Composer = forwardRef<
 
   const hasDraft = Boolean(text.trim() || activeSkillId || quotes.length > 0)
   const canQueueOrSteer = streaming && Boolean(onEnqueue || onSteer)
+  const submitting = pendingText !== null
+
+  const toggleMethods = () => {
+    revealSkill.current = true
+    setActiveIndex(showAdvancedSkills ? 0 : allMatches.findIndex(skill => HIDDEN_METHOD_SKILL_IDS.has(skill.id)))
+    setShowAdvancedSkills(prev => !prev)
+    areaRef.current?.focus({ preventScroll: true })
+  }
 
   const clearDraft = (sentImages: string[]) => {
     draft.commitSend()
@@ -453,14 +494,15 @@ export const Composer = forwardRef<
 
   const submit = async (mode: 'send' | 'queue' | 'steer' = 'send') => {
     if (pickerOpen) {
-      selectSkill(matches[highlighted].id)
+      if (matches.length) selectSkill(matches[highlighted].id)
+      else toggleMethods()
       return
     }
     const built = buildPayload()
     if (!built) return
 
     if (mode === 'queue') {
-      if (!onEnqueue) return
+      if (!onEnqueue || pendingText === text) return
       const ok = onEnqueue(built.payload)
       if (ok) {
         if (built.explicit) setActiveSkillId(built.explicit.id)
@@ -469,38 +511,73 @@ export const Composer = forwardRef<
       return
     }
 
-    if (mode === 'steer') {
-      if (!onSteer || pending.current) return
-      const epoch = requestEpoch.current
-      pending.current = true
-      try {
-        const ok = await onSteer(built.payload)
-        if (ok && epoch === requestEpoch.current) {
-          if (built.explicit) setActiveSkillId(built.explicit.id)
-          clearDraft(built.sentImages)
-        }
-      } catch {
-        toast.error('插队发送失败，请重试')
-      } finally {
-        if (epoch === requestEpoch.current) pending.current = false
-      }
-      return
-    }
-
-    if (busy || pending.current) return
+    const send = mode === 'steer' ? onSteer : onSubmit
+    if (!send || (mode === 'send' && busy) || pending.current) return
     const epoch = requestEpoch.current
     pending.current = true
+    setPendingText(text)
     try {
-      const ok = await onSubmit(built.payload)
+      const ok = await send(built.payload)
       if (ok && epoch === requestEpoch.current) {
         if (built.explicit) setActiveSkillId(built.explicit.id)
         clearDraft(built.sentImages)
       }
     } catch {
-      toast.error('发送失败，请重试')
+      toast.error(mode === 'steer' ? '插队发送失败，请重试' : '发送失败，请重试')
     } finally {
-      if (epoch === requestEpoch.current) pending.current = false
+      if (epoch === requestEpoch.current) {
+        pending.current = false
+        setPendingText(null)
+      }
     }
+  }
+
+  const submitFromButton = (mode: 'send' | 'queue' | 'steer') => {
+    // Restore before the button disappears, never when the network responds.
+    areaRef.current?.focus({ preventScroll: true })
+    void submit(mode)
+  }
+
+  const handleInputKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (composing.current === e.currentTarget || e.nativeEvent.isComposing || e.keyCode === 229) {
+      e.stopPropagation()
+      return
+    }
+    if (e.currentTarget === areaRef.current) {
+      const undo = lastAppend.current
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && undo?.after === text) {
+        e.preventDefault()
+        setText(undo.before)
+        if (undo.prevFragment) appended.current.set(undo.source, undo.prevFragment)
+        else appended.current.delete(undo.source)
+        lastAppend.current = null
+        return
+      }
+      if (pickerOpen && ['ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.key === 'Escape') setPickerClosed(true)
+        else if (!matches.length) toggleMethods()
+        else if (matches.length > 1) {
+          revealSkill.current = true
+          setActiveIndex((highlighted + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length)
+        }
+        return
+      }
+    }
+    if (e.key !== 'Enter') return
+    const steer = e.ctrlKey || e.metaKey
+    if (steer && !(streaming && onSteer && hasDraft)) return
+    if (!steer && e.shiftKey) return
+    e.preventDefault()
+    if (!e.repeat) void submit(steer ? 'steer' : streaming && onEnqueue ? 'queue' : 'send')
+  }
+
+  const inputEvents = {
+    onCompositionStart: (e: CompositionEvent<HTMLTextAreaElement>) => { composing.current = e.currentTarget },
+    onCompositionEnd: () => { composing.current = null },
+    onBlur: () => { composing.current = null },
+    onKeyDown: handleInputKey,
   }
 
   const editQueuedItem = (item: ComposerQueueItem) => {
@@ -605,22 +682,40 @@ export const Composer = forwardRef<
           </ol>
         </div>
       )}
-      {pickerOpen && <div id={id + '-skills'} className={s.skillPicker} role="group" aria-label="选择聊天 Skill">
+      {pickerOpen && <div
+        id={id + '-skills'} className={s.skillPicker} role="group" aria-label="选择聊天 Skill"
+        onKeyDown={e => {
+          if (e.key !== 'Escape') return
+          e.preventDefault()
+          e.stopPropagation()
+          setPickerClosed(true)
+          areaRef.current?.focus({ preventScroll: true })
+        }}
+      >
         {matches.map((skill, index) => <button
           type="button"
           key={skill.id}
+          ref={index === highlighted ? activeSkillRef : undefined}
+          id={`${id}-skill-${index}`}
           data-active={index === highlighted || undefined}
           aria-current={index === highlighted || undefined}
+          onPointerMove={e => {
+            if (e.pointerType !== 'touch' && index !== highlighted) setActiveIndex(index)
+          }}
+          onFocus={() => setActiveIndex(index)}
+          onMouseDown={e => { if (e.button === 0) e.preventDefault() }}
           onClick={() => selectSkill(skill.id)}
         >
           <strong>{skill.command} · {skill.name}</strong><small>{skill.description}</small>
+          {index === highlighted && <span aria-hidden="true">↵</span>}
         </button>)}
         {hiddenMethodCount > 0 && (
           <button
             type="button"
             className={s.skillManage}
             aria-expanded={showAdvancedSkills}
-            onClick={() => setShowAdvancedSkills(prev => !prev)}
+            data-active={!matches.length || undefined}
+            onClick={toggleMethods}
           >
             {showAdvancedSkills
               ? tr('收起高级学习方法指令')
@@ -659,6 +754,7 @@ export const Composer = forwardRef<
         <button type="button" onClick={() => setActiveSkillId(null)}>退出 Skill ×</button>
       </div>}
       <div
+        ref={composerRef}
         className={s.composer}
         data-dragging={dragging || undefined}
         onDragOver={e => {
@@ -771,30 +867,10 @@ export const Composer = forwardRef<
                       aria-label={`针对引用 ${idx + 1} 的补充说明`}
                       placeholder="针对这段补充说明（选填）…"
                       value={item.comment}
+                      {...inputEvents}
                       onChange={e => {
                         onUpdateQuoteComment(item.id, e.target.value)
-                        e.target.style.height = 'auto'
-                        if (e.target.value) {
-                          e.target.style.height = `${Math.min(e.target.scrollHeight, 96)}px`
-                        }
-                      }}
-                      onKeyDown={e => {
-                        if (e.nativeEvent.isComposing || e.keyCode === 229) {
-                          e.stopPropagation()
-                          return
-                        }
-                        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                          if (streaming && onSteer) {
-                            e.preventDefault()
-                            void submit('steer')
-                          }
-                          return
-                        }
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault()
-                          if (streaming && onEnqueue) void submit('queue')
-                          else void submit('send')
-                        }
+                        fitTextarea(e.currentTarget)
                       }}
                     />
                   )}
@@ -828,12 +904,15 @@ export const Composer = forwardRef<
           ref={areaRef}
           id={compact ? id : 'mnemox-chat-input'}
           aria-controls={pickerOpen ? id + '-skills' : undefined}
+          aria-describedby={pickerOpen && matches.length ? `${id}-skill-${highlighted}` : undefined}
           className={s.textarea}
           rows={1}
           value={text}
           aria-label="问教练"
           placeholder={effectivePlaceholder}
+          {...inputEvents}
           onChange={e => {
+            revealSkill.current = pickerOpen
             setText(e.target.value)
             setActiveIndex(0)
             setPickerClosed(false)
@@ -843,42 +922,6 @@ export const Composer = forwardRef<
             if (files.length) {
               e.preventDefault()
               addFiles(files)
-            }
-          }}
-          onKeyDown={e => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) {
-              e.stopPropagation()
-              return
-            }
-            const undo = lastAppend.current
-            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && undo?.after === text) {
-              e.preventDefault()
-              setText(undo.before)
-              if (undo.prevFragment) appended.current.set(undo.source, undo.prevFragment)
-              else appended.current.delete(undo.source)
-              lastAppend.current = null
-              return
-            }
-            if (pickerOpen && ['ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) {
-              e.preventDefault()
-              if (e.key === 'Escape') setPickerClosed(true)
-              else setActiveIndex((highlighted + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length)
-              return
-            }
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-              if (streaming && onSteer && hasDraft) {
-                e.preventDefault()
-                void submit('steer')
-              }
-              return
-            }
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault()
-              if (streaming && onEnqueue) {
-                void submit('queue')
-              } else {
-                void submit('send')
-              }
             }
           }}
         />
@@ -906,6 +949,10 @@ export const Composer = forwardRef<
             aria-pressed={webSearch}
             aria-label={webSearch ? tr('关闭本轮联网搜索') : tr('开启本轮联网搜索')}
             title={webSearch ? tr('本轮允许联网搜索（点击切换为仅查本地资料）') : tr('本轮仅查本地资料（点击开启联网搜索）')}
+            onMouseDown={e => {
+              const active = document.activeElement
+              if (e.button === 0 && active instanceof HTMLTextAreaElement && composerRef.current?.contains(active)) e.preventDefault()
+            }}
             onClick={() => {
               setWebSearch(prev => {
                 const next = !prev
@@ -1017,9 +1064,11 @@ export const Composer = forwardRef<
                   className={s.composerSteerBtn}
                   title="立即插队纠偏（Ctrl+Enter）"
                   aria-label="插队发送"
-                  onClick={() => void submit('steer')}
+                  disabled={submitting}
+                  aria-busy={submitting || undefined}
+                  onClick={() => submitFromButton('steer')}
                 >
-                  <CornerDownRight aria-hidden />
+                  {submitting ? <LoaderCircle className={s.submitSpinner} aria-hidden /> : <CornerDownRight aria-hidden />}
                   <span>插队</span>
                 </button>
               )}
@@ -1029,19 +1078,27 @@ export const Composer = forwardRef<
                   className={s.composerQueueBtn}
                   title="加入发送队列（Enter）"
                   aria-label="加入发送队列"
-                  onClick={() => void submit('queue')}
+                  disabled={pendingText === text}
+                  onClick={() => submitFromButton('queue')}
                 >
                   <ListPlus aria-hidden />
                   <span>排队</span>
                 </button>
               )}
-              <button type="button" className={s.send} data-stop="true" onClick={onStop} aria-label="停止生成">
+              <button type="button" className={s.send} data-stop="true" onClick={() => {
+                areaRef.current?.focus({ preventScroll: true })
+                onStop()
+              }} aria-label="停止生成">
                 <Square />
               </button>
             </div>
           ) : (
-            <button type="button" className={s.send} disabled={!hasDraft || busy} onClick={() => void submit('send')} aria-label="发送">
-              <ArrowUp />
+            <button
+              type="button" className={s.send} disabled={!hasDraft || busy || submitting}
+              aria-busy={submitting || undefined} aria-label="发送"
+              onClick={() => submitFromButton('send')}
+            >
+              {submitting ? <LoaderCircle className={s.submitSpinner} aria-hidden /> : <ArrowUp aria-hidden />}
             </button>
           )}
         </div>
