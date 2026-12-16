@@ -98,6 +98,24 @@ class LearnerProfilesRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(created["is_active"])
         self.assertEqual(state["active_profile_id"], state["profiles"][0]["id"])
 
+    async def test_create_before_first_get_bootstraps_default_then_adds_inactive(self):
+        response = await self.client.post(
+            "/api/profiles", json={"name": "先建档"}, headers=self._headers()
+        )
+        self.assertEqual(response.status_code, 201)
+        state = response.json()
+        self.assertEqual([p["name"] for p in state["profiles"]], ["学习者", "先建档"])
+        self.assertEqual(state["profiles"][0]["id"], state["active_profile_id"])
+        self.assertFalse(state["profiles"][1]["is_active"])
+
+    async def test_create_rejects_empty_string_with_chinese_message(self):
+        await self._state()
+        response = await self.client.post(
+            "/api/profiles", json={"name": ""}, headers=self._headers()
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("档案名称不能为空", response.text)
+
     async def test_create_rejects_blank_and_invalid_fields(self):
         await self._state()
         blank = await self.client.post(

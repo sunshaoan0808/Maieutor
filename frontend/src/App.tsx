@@ -53,6 +53,12 @@ const LandingPage = lazy(() => import('./features/landing/LandingPage').then(m =
 const GroupChatPage = lazy(() => import('./features/recess/GroupChatPage').then(m => ({ default: m.GroupChatPage })))
 const WorldsPage = lazy(() => import('./features/worlds/WorldsPage'))
 const NuwaPage = lazy(() => import('./features/worlds/NuwaPage'))
+const AgoraPage = lazy(() => import('./features/agora/AgoraPage'))
+
+function AgoraRoute() {
+  const navigate = useNavigate()
+  return <AgoraPage onOpenWorlds={() => navigate('/worlds')} />
+}
 
 function GroupChatRoute() {
   const location = useLocation()
@@ -252,6 +258,7 @@ function App() {
                 <Route path="/knowledge-lab" element={<KnowledgeLabPage />} />
                 <Route path="/recess/group" element={<GroupChatRoute />} />
                 <Route path="/worlds" element={<WorldsRoute />} />
+                <Route path="/agora" element={<AgoraRoute />} />
                 <Route path="/worlds/:worldId/nuwa" element={<NuwaRoute />} />
               </Route>
               <Route path="*" element={<Navigate to="/today" replace />} />

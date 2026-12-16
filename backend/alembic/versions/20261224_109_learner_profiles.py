@@ -1,12 +1,12 @@
 """学习者档案（learner_profiles），SQLite/PG 方言无关。
 
-Revision ID: 20261224_109_learner_profiles
+Revision ID: 20261224_109_profiles
 Revises: 20261223_108_lesson_tutor
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "20261224_109_learner_profiles"
+revision = "20261224_109_profiles"
 down_revision = "20261223_108_lesson_tutor"
 branch_labels = None
 depends_on = None

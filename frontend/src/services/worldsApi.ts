@@ -70,8 +70,8 @@ export function updateCompanion(
   id: number,
   slot: CompanionSlot,
   patch: CompanionPatch,
-): Promise<World> {
-  return apiFetch<World>(`${WORLDS_PATH}/${id}/companions/${slot}`, {
+): Promise<WorldCompanion> {
+  return apiFetch<WorldCompanion>(`${WORLDS_PATH}/${id}/companions/${slot}`, {
     method: 'PATCH',
     body: JSON.stringify(patch),
   })

@@ -17,8 +17,16 @@ const imageApi = vi.hoisted(() => ({
   uploadImageStrict: vi.fn(),
 }))
 
+const profilesApi = vi.hoisted(() => ({
+  listProfiles: vi.fn(),
+  createProfile: vi.fn(),
+  updateProfile: vi.fn(),
+  activateProfile: vi.fn(),
+}))
+
 vi.mock('../../services/worldsApi', () => api)
 vi.mock('../../services/imageApi', () => imageApi)
+vi.mock('../../services/profilesApi', () => profilesApi)
 
 let host: HTMLDivElement
 let root: Root
@@ -102,6 +110,13 @@ beforeEach(() => {
     worlds: [makeWorld(1, '雅典学园', true), makeWorld(2, '罗马广场', false)],
     active_world_id: 1,
   })
+  profilesApi.listProfiles.mockResolvedValue({
+    profiles: [
+      { id: 1, name: '默认档案', gender: 'unspecified', teaching_language: 'zh-CN', is_active: true },
+    ],
+    active_profile_id: 1,
+    max_profiles: 5,
+  })
 })
 
 afterEach(async () => {
@@ -168,7 +183,7 @@ describe('WorldsPage', () => {
       name: '苏格拉底二世',
       personality: '更严格',
     }
-    api.updateCompanion.mockResolvedValue(updated)
+    api.updateCompanion.mockResolvedValue(updated.companions[0])
     await mount()
 
     const card = host.querySelector('[data-slot="npc_a"]') as HTMLElement
@@ -185,6 +200,7 @@ describe('WorldsPage', () => {
       personality: '更严格',
     })
     expect(card.textContent).toContain('已保存')
+    expect(nameInput.value).toBe('苏格拉底二世')
   })
 
   it('opens Nuwa with the selected world id', async () => {
@@ -247,7 +263,7 @@ describe('WorldsPage', () => {
     })
     const updated = makeWorld(1, '雅典学园', true)
     updated.companions[0] = { ...updated.companions[0], avatar_url: '/api/uploads/images/1/avatar.png' }
-    api.updateCompanion.mockResolvedValue(updated)
+    api.updateCompanion.mockResolvedValue(updated.companions[0])
 
     await mount()
 
@@ -266,6 +282,7 @@ describe('WorldsPage', () => {
     expect(api.updateCompanion).toHaveBeenCalledWith(1, 'npc_a', {
       avatar_url: '/api/uploads/images/1/avatar.png',
     })
+    expect(cardA.querySelector('img[data-avatar="img"]')?.getAttribute('src')).toContain('/api/uploads/images/1/avatar.png')
     expect(fileInput.value).toBe('')
   })
 
@@ -275,7 +292,7 @@ describe('WorldsPage', () => {
       active_world_id: 1,
     })
     const updated = makeWorld(1, '雅典学园', true)
-    api.updateCompanion.mockResolvedValue(updated)
+    api.updateCompanion.mockResolvedValue({ ...updated.companions[0], avatar_url: '' })
 
     await mount()
 
@@ -284,6 +301,9 @@ describe('WorldsPage', () => {
     await click(removeBtn)
 
     expect(api.updateCompanion).toHaveBeenCalledWith(1, 'npc_a', { avatar_url: '' })
+    await settle()
+    expect(cardA.querySelector('img[data-avatar="img"]')).toBeNull()
+    expect(cardA.querySelector('[data-avatar="initial"]')?.textContent).toBe('苏')
   })
 
   it('keeps remove available after avatar image fails to load', async () => {
@@ -292,7 +312,7 @@ describe('WorldsPage', () => {
       active_world_id: 1,
     })
     const updated = makeWorld(1, '雅典学园', true)
-    api.updateCompanion.mockResolvedValue(updated)
+    api.updateCompanion.mockResolvedValue({ ...updated.companions[0], avatar_url: '' })
 
     await mount()
 
@@ -307,6 +327,9 @@ describe('WorldsPage', () => {
     const removeBtn = findButton(cardA, '移除头像')
     await click(removeBtn)
     expect(api.updateCompanion).toHaveBeenCalledWith(1, 'npc_a', { avatar_url: '' })
+    await settle()
+    expect(cardA.querySelector('img[data-avatar="img"]')).toBeNull()
+    expect(cardA.querySelector('[data-avatar="initial"]')?.textContent).toBe('苏')
   })
 
   it('shows fallback initial when no avatar', async () => {

@@ -110,16 +110,17 @@ async def create_profile(
     gender: str | None = None,
     teaching_language: str | None = None,
 ) -> dict[str, Any]:
+    cleaned_name = _validate_name(name)
+    cleaned_gender = _validate_gender(gender)
+    cleaned_language = _validate_language(teaching_language)
+
+    await _ensure_default_profile(db, user_id)
     await lock_user_mutation(db, user_id)
     profiles = await _load_profiles(db, user_id)
     if len(profiles) >= MAX_PROFILES:
         raise HTTPException(422, "最多只能有 5 个学习档案")
 
-    cleaned_name = _validate_name(name)
-    cleaned_gender = _validate_gender(gender)
-    cleaned_language = _validate_language(teaching_language)
-
-    # If this is the first profile, make it active
+    # 已有默认档案时新档案不抢当前激活位；仅在极端空状态才激活首份。
     is_active = len(profiles) == 0
 
     profile = LearnerProfile(

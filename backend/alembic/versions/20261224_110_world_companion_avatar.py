@@ -1,13 +1,13 @@
 """同伴自定义头像：world_companions.avatar_url，SQLite/PG 方言无关。
 
-Revision ID: 20261224_110_world_companion_avatar
-Revises: 20261224_109_learner_profiles
+Revision ID: 20261224_110_avatars
+Revises: 20261224_109_profiles
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "20261224_110_world_companion_avatar"
-down_revision = "20261224_109_learner_profiles"
+revision = "20261224_110_avatars"
+down_revision = "20261224_109_profiles"
 branch_labels = None
 depends_on = None
 

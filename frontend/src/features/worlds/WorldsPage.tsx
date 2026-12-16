@@ -40,6 +40,24 @@ const EMPTY_COMPANION: CompanionDraft = {
 
 const draftKey = (worldId: number, slot: CompanionSlot) => `${worldId}:${slot}`
 
+function applyCompanionUpdate(
+  worlds: World[],
+  worldId: number,
+  slot: CompanionSlot,
+  updated: WorldCompanion,
+): World[] {
+  return worlds.map(world => (
+    world.id === worldId
+      ? {
+          ...world,
+          companions: (world.companions ?? []).map(companion => (
+            companion.slot === slot ? updated : companion
+          )),
+        }
+      : world
+  ))
+}
+
 function toDraft(companion: WorldCompanion | undefined): CompanionDraft {
   if (!companion) return { ...EMPTY_COMPANION }
   return {
@@ -190,9 +208,7 @@ export default function WorldsPage({ onOpenNuwa }: { onOpenNuwa?: (worldId: numb
     setSavedKey(null)
     try {
       const updated = await updateCompanion(worldId, slot, payload)
-      setWorlds(prev => prev.map(world => (
-        world.id === worldId ? { ...world, ...updated } : world
-      )))
+      setWorlds(prev => applyCompanionUpdate(prev, worldId, slot, updated))
       setEdits(prev => {
         const next = { ...prev }
         delete next[key]
@@ -219,9 +235,7 @@ export default function WorldsPage({ onOpenNuwa }: { onOpenNuwa?: (worldId: numb
     try {
       const uploaded = await uploadImageStrict(file)
       const updated = await updateCompanion(worldId, slot, { avatar_url: uploaded.raw_url })
-      setWorlds(prev => prev.map(world => (
-        world.id === worldId ? { ...world, ...updated } : world
-      )))
+      setWorlds(prev => applyCompanionUpdate(prev, worldId, slot, updated))
       setAvatarFailed(prev => {
         const next = { ...prev }
         delete next[key]
@@ -241,9 +255,7 @@ export default function WorldsPage({ onOpenNuwa }: { onOpenNuwa?: (worldId: numb
     setFormError(null)
     try {
       const updated = await updateCompanion(worldId, slot, { avatar_url: '' })
-      setWorlds(prev => prev.map(world => (
-        world.id === worldId ? { ...world, ...updated } : world
-      )))
+      setWorlds(prev => applyCompanionUpdate(prev, worldId, slot, updated))
     } catch (error) {
       setFormError(getApiErrorMessage(error, '头像移除失败，请稍后再试'))
     } finally {

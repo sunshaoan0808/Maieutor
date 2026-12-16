@@ -106,6 +106,8 @@ from app.models.chat_ui_block import ChatUIBlock  # noqa: F401
 from app.models.side_thread import ChatSideThread  # noqa: F401
 
 from app.models.world import World, WorldCompanion  # noqa: F401
+from app.models.learner_profile import LearnerProfile  # noqa: F401
+from app.models.agora import AgoraListing  # noqa: F401
 
 from sqlalchemy import event as _event
 from sqlalchemy.orm import Session as _Session
@@ -120,7 +122,7 @@ OWNER_REQUIRED_MODELS = (
     OutputEvaluation, ChapterQuizAttempt, DayCompletionAck, DiagnosticRun, LearningRoadmapVersion,
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,
     ConnectorConnection, ExternalEventInbox, ObsidianSyncSchedule, ChatUIBlock, ChatSideThread,
-    AiPendingAction, AiActionLog, MaterialInsight, World,
+    AiPendingAction, AiActionLog, MaterialInsight, World, LearnerProfile,
 )
 
 

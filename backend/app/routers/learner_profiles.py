@@ -14,13 +14,13 @@ router = APIRouter(prefix="/api/profiles", tags=["学习档案"])
 
 
 class ProfileCreateRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=30)
+    name: str = Field(..., max_length=30)
     gender: str | None = Field(None, max_length=16)
     teaching_language: str | None = Field(None, max_length=12)
 
 
 class ProfilePatchRequest(BaseModel):
-    name: str | None = Field(None, min_length=1, max_length=30)
+    name: str | None = Field(None, max_length=30)
     gender: str | None = Field(None, max_length=16)
     teaching_language: str | None = Field(None, max_length=12)
 

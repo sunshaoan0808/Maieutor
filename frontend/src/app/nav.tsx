@@ -16,6 +16,7 @@ import {
   MessageSquareText,
   MessagesSquare,
   Sparkles,
+  Store,
   Route,
   NotebookPen,
   Sunrise,
@@ -90,6 +91,7 @@ export const MORE_NAV: NavEntry[] = [
     key: 'worlds', path: '/worlds', get label() { return tr('世界') }, icon: <Sparkles />,
     tabs: [
       { path: '/worlds', get label() { return tr('世界与同伴') }, icon: <Sparkles />, keywords: 'world 世界 同伴 女娲 nuwa 设定' },
+      { path: '/agora', get label() { return tr('市集') }, icon: <Store />, keywords: 'agora 市集 分享 拿来 世界' },
       { path: '/recess/group', get label() { return tr('下课后群聊') }, icon: <MessagesSquare />, match: ['/recess'], keywords: 'group chat 群聊 同伴 下课' },
     ],
   },
