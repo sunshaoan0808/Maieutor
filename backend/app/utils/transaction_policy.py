@@ -438,4 +438,32 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Deactivates the user's other worlds and activates the selected owned world in one locked transaction so only one active world remains.",
     ),
+    "app.services.agora_service.publish_world": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the published world snapshot as a durable market listing under the user mutation lock, decoupled from later edits to the source world.",
+    ),
+    "app.services.agora_service.delete_listing": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits removal of one owned market listing so a delisted snapshot disappears from the market immediately.",
+    ),
+    "app.services.agora_service.copy_listing": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the copied world and its companions as one atomic new user-owned world under the user mutation lock, so concurrent copies cannot create two active worlds.",
+    ),
+    "app.services.learner_profile_service._ensure_default_profile": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the lazily created default learner profile under the user mutation lock so every later request sees a stable owned profile row.",
+    ),
+    "app.services.learner_profile_service.create_profile": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits a new learner profile under the user mutation lock before returning the refreshed profile state to the caller.",
+    ),
+    "app.services.learner_profile_service.update_profile": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits explicit validated edits to one owned learner profile as a single durable update.",
+    ),
+    "app.services.learner_profile_service.activate_profile": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Deactivates the user's other profiles and activates the selected owned profile in one locked transaction so exactly one profile stays active.",
+    ),
 }

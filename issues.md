@@ -843,3 +843,10 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 病根：`MaterialText` 渲染 page block 只输出不可点的 `<div className={s.pdfPageMark}>`，没有回调切回 PDF 视图；`pdfBlockNeedsRichText` 只识别表格/公式，含成对 `**` 的段落没进 Markdown/Prose 分支。
 - 修法：`MaterialReader.tsx` 页标记在 PDF 模式下渲染为 `<button className={s.pdfPageMark} aria-label="看第 N 页原页">`，点击调用 `jumpToPdfPage`（内部先 `setPdfViewMode('pdf')` 再设恢复页并 +1 key 触发跳页）；`pdfBlocks.ts` 让 `pdfBlockNeedsRichText` 识别单行成对 `**emphasis**`；`materials.module.css` 补按钮态样式与 hover；`MaterialReader.test.tsx` 补跳页与加粗两条断言。
 - 验证：前端 `MaterialReader.test.tsx` **passed**；独立临时 SQLite + Vite+CDP 用生产 `materials.id=22` 的 21 页真实内容 + 原始 PDF 验收：桌面 1280 点击「第 1 页 · 看原页」→ 视图切到「原件 PDF」、页码输入框 `1`、canvas 282×380 渲染出内容（采样暗像素 364，无「原始文件不存在」提示）；Android 390 点击「第 2 页 · 看原页」→ 页码 `2`、canvas 712×960（暗像素 799）、无横向溢出；P1 全量 E2E 在新库重跑 **E2E_RC=0**，市集卡片文案确认显示「同伴一/二/三」。未 push、未部署。
+
+## 2026-12-16 全量后端 pytest 暴露的两处架构/迁移漂移（P1 引入）
+
+- 现象：全量 `pytest -q -n 4` 结束 `6 failed, 3370 passed, 186 skipped`（1:18:40），失败集中在 `tests/test_transaction_ownership_architecture.py`（1 个）和 `tests/test_sqlite_alembic_runtime.py` + `tests/test_schema_migration.py`（5 个）。
+- 病根：① P1 新增的市集/学习档案服务方法直接 `await db.commit()`，但没登记进 `app/utils/transaction_policy.py::TRANSACTION_OWNERS`，架构测试直接报 7 个未登记的 owner；② `app/models/agora.py` 的 `owner_id` 既写了 `index=True`（SQLAlchemy 隐式建 `ix_agora_listings_owner_id`），`__table_args__` 里又显式建了 `ix_agora_owner`，迁移 `20261224_111_agora` 只建后者，SQLite autogenerate 于是报「New upgrade operations detected: add_index ix_agora_listings_owner_id」，连带 4 个漂移检测用例失败。
+- 修法：`transaction_policy.py` 末尾补齐 `agora_service.publish_world/delete_listing/copy_listing` 与 `learner_profile_service._ensure_default_profile/create_profile/update_profile/activate_profile` 共 7 条 `DURABLE_WORKFLOW` 带理由登记；`models/agora.py` 去掉 `owner_id` 列上重复的 `index=True`，保持模型与已写好的迁移一致。
+- 验证：定向跑 `tests/test_transaction_ownership_architecture.py tests/test_sqlite_alembic_runtime.py tests/test_schema_migration.py::test_alembic_upgrades_v13_rows_to_phase1_without_data_loss` → **10 passed in 55.53s**；全量后端套件复跑见下一条。
