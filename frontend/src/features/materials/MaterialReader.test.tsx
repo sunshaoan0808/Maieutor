@@ -155,6 +155,13 @@ it('renders PDF reflow GFM tables and KaTeX instead of leaking markdown syntax',
   expect(host.textContent).not.toContain('$$')
 })
 
+it('renders inline emphasis in PDF reflow paragraphs instead of leaking markdown stars', async () => {
+  await show(material(32, 'pdf', '[第 1 页]\n\n潮湿敏感等级见 **J-STD-020** 标准。'))
+  const body = host.querySelector('[data-pdf-blocks="true"]')!
+  expect(body.innerHTML).toContain('<strong>J-STD-020</strong>')
+  expect(body.textContent).not.toContain('**')
+})
+
 it('jumps from a PDF reflow page marker to the original page in one click', async () => {
   await show(material(32, 'pdf', '[第 13 页]\n\n正文段落。'))
   expect(host.querySelector('[data-testid="pdf"]')).toBeNull()

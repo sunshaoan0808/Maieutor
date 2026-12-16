@@ -47,11 +47,12 @@ export function isPdfTableDelimiter(line: string): boolean {
   return isTableDelimiter(line)
 }
 
-/** 仅把含表格/公式的 PDF 段落交给 Markdown 渲染，纯文本段落保持轻量 <p>。 */
+/** 仅把含表格/公式/强调的 PDF 段落交给 Markdown 渲染，纯文本段落保持轻量 <p>。 */
 export function pdfBlockNeedsRichText(text: string): boolean {
   return (
     DISPLAY_MATH.test(text) ||
     INLINE_MATH.test(text) ||
+    /\*\*[^*\n]+\*\*/.test(text) ||
     text.split('\n').some((line, index, lines) => index > 0 && isTableDelimiter(line) && lines[index - 1].includes('|'))
   )
 }
