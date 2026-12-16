@@ -5,6 +5,8 @@ import {
   ArrowRight,
   BookOpenCheck,
   Check,
+  ChevronDown,
+  ListChecks,
   Plus,
   RefreshCw,
   Target,
@@ -158,8 +160,11 @@ export function TodayPage() {
 
   // Primary action always loads FIRST and independently of secondary details (G3 · C11, C15, D12).
   const primaryAction = useQuery({
-    queryKey: ['today', 'primary-action', userId, adjustmentKey],
+    queryKey: ['today', 'primary-action', userId, todayKey, adjustmentKey],
     queryFn: () => (adjusted ? getTodayPrimaryAction(activeAdjustment) : getTodayPrimaryAction()),
+    // Keep the controls mounted while changing today's constraints, never across accounts or dates.
+    placeholderData: (previous, query) =>
+      query?.queryKey[2] === userId && query?.queryKey[3] === todayKey ? previous : undefined,
     enabled: userId != null,
     staleTime: 0,
     refetchOnWindowFocus: true,
@@ -271,9 +276,12 @@ export function TodayPage() {
           tone="danger"
           title="今天的学习安排暂时没能加载"
           actions={
-            <Button size="sm" variant="secondary" icon={<RefreshCw />} onClick={() => { void primaryAction.refetch(); data.refetchAll() }}>
-              重新加载
-            </Button>
+            <>
+              <Button size="sm" variant="secondary" icon={<RefreshCw />} onClick={() => { void primaryAction.refetch(); data.refetchAll() }}>
+                重新加载
+              </Button>
+              {adjusted && <Button size="sm" variant="ghost" onClick={resetAdjustment}>{tr('恢复默认')}</Button>}
+            </>
           }
         >
           本地学习服务没有返回数据。确认后端已启动后再试一次。
@@ -289,15 +297,18 @@ export function TodayPage() {
 
       {primaryAction.isError && !primaryAction.data && (
         <Notice tone="warning" title="今天的学习安排暂时没能加载" actions={
-          <Button size="sm" variant="secondary" loading={primaryAction.isFetching} onClick={() => void primaryAction.refetch()}>
-            重新加载
-          </Button>
+          <>
+            <Button size="sm" variant="secondary" loading={primaryAction.isFetching} onClick={() => void primaryAction.refetch()}>
+              重新加载
+            </Button>
+            {adjusted && <Button size="sm" variant="ghost" onClick={resetAdjustment}>{tr('恢复默认')}</Button>}
+          </>
         }><a href="/">{tr('去和教练学一会')}</a></Notice>
       )}
       <TodayPrimaryActionCard
         data={primaryAction.data}
         loading={primaryAction.isLoading}
-        adjusting={primaryAction.isFetching && Boolean(primaryAction.data)}
+        adjusting={primaryAction.isPlaceholderData || (primaryAction.isFetching && Boolean(primaryAction.data))}
         adjustment={activeAdjustment}
         onAdjust={updateAdjustment}
         onResetAdjustment={resetAdjustment}
@@ -310,7 +321,10 @@ export function TodayPage() {
         onToggle={e => setSecondaryOpen(e.currentTarget.open)}
       >
         <summary className={s.secondarySummary}>
-          <span>{tr('展开今日更多细节（待办 · 专注热力图 · 项目进度）')}</span>
+          <ListChecks size={17} aria-hidden />
+          <span>{tr('今日详情')}</span>
+          <span className={s.secondaryPreview}>{tr('待办 · 专注热力图 · 项目进度')}</span>
+          <ChevronDown className={s.disclosure} size={16} aria-hidden />
         </summary>
         <div className={s.secondaryBody}>
           {data.error && (
@@ -445,7 +459,9 @@ function TodayTasksCard({
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [newTask, setNewTask] = useState('')
-  const [savingPlan, setSavingPlan] = useState(false)
+  const taskInput = useRef<HTMLInputElement>(null)
+  const [planWrite, setPlanWrite] = useState<'add' | 'toggle' | null>(null)
+  const savingPlan = planWrite !== null
   const [pendingTaskId, setPendingTaskId] = useState<number | null>(null)
   const [evalTask, setEvalTask] = useState<OfflineGoalTaskItem | null>(null)
 
@@ -470,35 +486,38 @@ function TodayTasksCard({
     planTasks.filter(t => t.done).length
   const dueReviewCount = data.reviews.data?.length ?? data.dashboard.data?.due_review_count ?? 0
 
-  const persistPlanUpdate = async (buildNext: (currentContent: string) => string) => {
-    if (savingPlan) return
-    setSavingPlan(true)
+  const persistPlanUpdate = async (kind: 'add' | 'toggle', buildNext: (currentContent: string) => string) => {
+    if (savingPlan) return false
+    setPlanWrite(kind)
     try {
       const saved = await savePlan(data.today, buildNext(planContent), planVersion)
       onPlanSaved(saved)
+      return true
     } catch (error) {
       if (error instanceof ApiRequestError && error.status === 409) {
         try {
           const fresh = await getPlan(data.today)
           const saved = await savePlan(data.today, buildNext(fresh.content), fresh.version ?? 0)
           onPlanSaved(saved)
-          return
+          return true
         } catch (retryErr) {
           toast.error(retryErr instanceof Error ? retryErr.message : '同步今日任务失败')
-          return
+          return false
         }
       }
       toast.error(error instanceof Error ? error.message : '同步今日任务失败')
+      return false
     } finally {
-      setSavingPlan(false)
+      setPlanWrite(null)
     }
   }
 
   const handleAddTask = async () => {
     const clean = newTask.trim()
     if (!clean || savingPlan) return
-    await persistPlanUpdate(current => appendTasks(current, [clean]))
-    setNewTask('')
+    taskInput.current?.focus()
+    const saved = await persistPlanUpdate('add', current => appendTasks(current, [clean]))
+    if (saved) setNewTask('')
   }
 
   const toggleGoalTask = async (taskId: number, skipEvaluation = false) => {
@@ -565,22 +584,26 @@ function TodayTasksCard({
         >
           <Plus size={15} className={s.taskAddIcon} aria-hidden />
           <input
+            ref={taskInput}
             type="text"
             className={s.taskAddInput}
-            placeholder={tr('写下今天要做的事，回车同步到日历…')}
+            placeholder={tr('写下今天要做的事…')}
             aria-label={tr('新增今日任务')}
             value={newTask}
-            disabled={savingPlan}
+            readOnly={planWrite === 'add'}
             onChange={e => setNewTask(e.target.value)}
           />
-          <button
+          <Button
             type="submit"
+            variant="primary"
+            size="sm"
             className={s.taskAddSubmit}
-            disabled={savingPlan || !newTask.trim()}
+            loading={planWrite === 'add'}
+            disabled={planWrite === 'toggle' || !newTask.trim()}
             aria-label={tr('添加今日任务')}
           >
             {tr('添加')}
-          </button>
+          </Button>
         </form>
 
         {data.tasks.isLoading || planLoading ? (
@@ -643,7 +666,7 @@ function TodayTasksCard({
                   className={s.taskCheck}
                   aria-label={item.done ? trf('取消完成：{0}', [item.title]) : trf('标记完成：{0}', [item.title])}
                   disabled={savingPlan}
-                  onClick={() => void persistPlanUpdate(current => toggleLine(current, item.line))}
+                  onClick={() => void persistPlanUpdate('toggle', current => toggleLine(current, item.line))}
                 >
                   {item.done && <Check size={12} aria-hidden />}
                 </button>

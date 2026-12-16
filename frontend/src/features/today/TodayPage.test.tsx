@@ -234,6 +234,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  sessionStorage.removeItem('mnemox.today.adjustment.1')
   host.remove()
   qc.clear()
 })
@@ -274,9 +275,42 @@ describe('TodayPage redesigned cockpit', () => {
     })
     await settle()
 
-    expect(host.textContent).toContain('展开今日更多细节（待办 · 专注热力图 · 项目进度）')
+    expect(host.querySelector('summary')?.textContent).toContain('待办 · 专注热力图 · 项目进度')
     expect(host.textContent).not.toContain('今日学习交接')
     expect(host.textContent).not.toContain('去和教练学一会')
+  })
+
+  it('keeps adjustment focus while fetching, locks the old route and dismisses nested evidence first', async () => {
+    await act(async () => root.render(
+      <MemoryRouter><QueryClientProvider client={qc}><TooltipProvider>
+        <TodayPage />
+      </TooltipProvider></QueryClientProvider></MemoryRouter>,
+    ))
+    await settle()
+    const button = (name: string) => [...host.querySelectorAll('button')].find(b => b.textContent === name)!
+    const adjust = button('调整')
+    await act(async () => adjust.click())
+    let finish!: (data: unknown) => void
+    mocks.getTodayPrimaryAction.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const ten = button('只有 10 分钟')
+    await act(async () => { ten.focus(); ten.click() })
+    await settle()
+    expect(document.activeElement).toBe(ten)
+    expect(button('用 3 分钟完成复测').getAttribute('aria-busy')).toBe('true')
+    await act(async () => { ten.click(); button('用 3 分钟完成复测').click() })
+    expect(mocks.getTodayPrimaryAction).toHaveBeenCalledTimes(2)
+    await act(async () => finish({ primary_action: { title: '短练', cta: '开始短练', route: '/review' } }))
+    await settle()
+    expect(button('开始短练').getAttribute('aria-busy')).not.toBe('true')
+    expect(ten.getAttribute('aria-pressed')).toBe('true')
+    expect([...host.querySelectorAll('button')].filter(b => b.textContent === '恢复默认')).toHaveLength(1)
+    await act(async () => button('查看依据').click())
+    const escape = () => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { button('收起依据').dispatchEvent(escape()) })
+    expect(document.activeElement).toBe(button('查看依据'))
+    await act(async () => { document.activeElement?.dispatchEvent(escape()) })
+    expect(document.activeElement).toBe(adjust)
+    expect(adjust.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('mounts CoachSuggestion and displays expanded Drafts that vanish cleanly after confirmation', async () => {
@@ -448,10 +482,15 @@ describe('TodayPage redesigned cockpit', () => {
     await act(async () => {
       setInputValue(input, '整理 B+ 树笔记')
     })
+    mocks.savePlan.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => { form.requestSubmit() })
+    expect(input.value).toBe('整理 B+ 树笔记')
+    expect(input.readOnly).toBe(false)
     await act(async () => {
       form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     })
     await settle()
+    expect(input.value).toBe('')
 
     expect(mocks.savePlan).toHaveBeenCalledWith(
       '2026-11-29',
