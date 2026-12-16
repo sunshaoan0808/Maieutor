@@ -49,6 +49,10 @@ VALID = {"title": "随堂练习", "questions": [CHOICE]}
     ("Generate a short-answer question about vectors.", "free_text", 1, False, "vectors"),
     ("Please give me 2 道单选题", "single_choice", 2, False, None),
     ("帮我出 2 道 multiple-choice questions about Python", "single_choice", 2, False, "python"),
+    ("请出一道关于这个知识点的单选题考考我，先不要显示答案。", "single_choice", 1, True, None),
+    ("请出一道关于这个概念的单选题。", "single_choice", 1, True, None),
+    ("再出一道关于它的单选题。", "single_choice", 1, False, None),
+    ("Give me a single-choice question about this concept.", "single_choice", 1, True, None),
 ])
 def test_explicit_action(message, fmt, count, context, topic):
     action = resolve_question_action(message)

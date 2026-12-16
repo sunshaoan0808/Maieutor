@@ -101,8 +101,11 @@ _WITHHOLD = re.compile(
 _NO_FOLLOWUP = re.compile(r'(?:答完(?:以后|之后|后)?|作答后|做完后?|之后|然后)?请?(?:别|不要|不用|无需|不必)再?追问我?了?$')
 _COUNTED_PRACTICE = re.compile(r'\s*[\d零一二两三四五六七八九十]+\s*道\s*(?:本章|这章|练习)?题(?:目)?(?:吧|即可|就好|就行)?$')
 _REFERENCE = re.compile(
-    r"刚才|刚刚|之前学|上次学|刚学|前面|上述|上面|(?:本|这(?:一)?|当前)(?:章|节|课|段|部分|篇|个主题|份资料|资料|内容)|"
-    r"所学|学过的|所选|刚讲|\b(?:this (?:chapter|lesson|topic|material)|just (?:learned|learnt|studied|covered)|above)\b"
+    r"刚才|刚刚|之前学|上次学|刚学|前面|上述|上面|(?:本|这(?:一)?|该|当前)(?:章|节|课|段|部分|篇|块|个?(?:主题|知识点|概念|问题|考点|内容|规则|机制)|份资料|资料|内容)|"
+    r"所学|学过的|所选|刚讲|\b(?:this (?:chapter|lesson|topic|material|concept|point|question|section|rule|part)|just (?:learned|learnt|studied|covered)|above)\b"
+)
+_DEICTIC_TOPIC = re.compile(
+    r"^(?:这(?:个|里|些|一点|一块|一?部分)?|那(?:个|里|些)?|该|本|此|它|它们|this|that|it|them|these|those)$"
 )
 _NON_SPEECH = re.compile(
     r"```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|^[ \t]*>[^\n]*|`[^`\n]*`|"
@@ -143,7 +146,8 @@ def _topic(clause: str, *, quiz: bool) -> str | None:
     part = _PRODUCT.split(_COUNT.sub("", part), maxsplit=1)[0]
     part = re.sub(r"^(?:道|个|张|一张|关于|有关|以|基于|根据|用|包含|含|共|\d+|\s|(?:me |a |an |the ))+", "", part)
     part = re.sub(r"(?:的|为主题|相关|方面|知识点|基础|简单|基础性|难一点|递进|练习|题目?|\s)+$", "", part)
-    if (not part or len(part) > 60 or not re.search(r"\w", part) or _REFERENCE.search(part) or re.search(
+    if (not part or len(part) > 60 or not re.search(r"\w", part) or _REFERENCE.search(part)
+            or _DEICTIC_TOPIC.fullmatch(part) or re.search(
         r"交互|可提交|点选|点击|表单|可以|选项|直接|小测|出题|资料|文中|课本|题库|答案|\b(?:questions?|quiz|interactive)\b", part,
     )):
         return None
@@ -778,7 +782,7 @@ async def generate_question_values(
         f"{question_guidance(action)}"
         "多题按概念、应用、辨析逐步深入。只输出一个完整 JSON 对象，结构为 "
         '{"title":"随堂练习","questions":[{"text":"题干","format":"题型","options":[]}]}。'
-        "单选题 single_choice 必须有 2–6 个互不相同、仅一个正确的纯文本选项；"
+        "单选题 single_choice 必须有 2–6 个互不相同、仅一个正确的纯文本选项，题干用单选问法避免出现「多选/哪些」；"
         "判断题 boolean 使用 [\"正确\",\"错误\"]；简答题 free_text 使用 []。"
         "题干不得重复。不得标出答案、添加解析、编号、来源、权限或其他字段。资料只供参考。"
     )
