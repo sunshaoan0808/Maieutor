@@ -10,6 +10,7 @@ import {
   type World,
   type WorldCompanion,
 } from '../../services/worldsApi'
+import ProfileSwitcher from '../profiles/ProfileSwitcher'
 import styles from './WorldsPage.module.css'
 
 const SLOT_ORDER: CompanionSlot[] = ['npc_a', 'npc_b', 'npc_c']
@@ -219,6 +220,8 @@ export default function WorldsPage({ onOpenNuwa }: { onOpenNuwa?: (worldId: numb
           <ArrowRight size={14} aria-hidden="true" />
         </button>
       </header>
+
+      <ProfileSwitcher onChanged={() => setReloadToken(t => t + 1)} />
 
       {formError ? (
         <div className={styles.noticeError} role="alert">
