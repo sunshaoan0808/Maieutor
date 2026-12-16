@@ -923,3 +923,9 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - `app/mcp/auth.py` 新增 `SlidingWindowRateLimiter`（每用户 60s 滑窗），在身份认证通过后、转发前按用户限流；超限返回 **429** + `Retry-After: 60`。仅单后端进程内存计数（当前单副本）。
 - 配置 `MCP_RATE_LIMIT_PER_MINUTE` 默认 `120`，compose 透传，`.env.example` 已写明。
 - 单测 `tests/test_mcp_rate_limit.py`：**2 passed, EXIT=0**（限额/跨用户独立/窗口恢复/非法参数）。
+
+### 修复后全量回归（2026-12-16）
+
+- `pytest -q -n 4 -p no:cacheprovider` → **3395 passed / 186 skipped / 0 failed / 361 subtests passed / EXIT=0**（4742.66s，1:19:02，日志 `/tmp/full_backend_1216d.log`）
+- 新增 `tests/test_mcp_rate_limit.py` 2 passed；此前 4 failed 已清零。
+- APK 安装报「已安装更高版本」根因：设备旧壳 `MaieutorThin/2.11.4` 的 versionCode 为 `211040`；新包改为 **214041**（`/root/Maieutor-2.14.0-vc214041.apk`，versionName 2.14.0），build-apk.sh 默认同步改为 214041。
