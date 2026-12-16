@@ -75,6 +75,9 @@ def _new_material(material_id: int) -> dict:
         "images": 0,
         "class": {"text": 0, "color": 0, "photo": 0},
         "needs_cleanup": 0,
+        # 需清洗中按能否安全走文档漂洗拆分：text 可清洗，color/photo 受保护
+        "cleanable_text": 0,
+        "protected": 0,
         "dirty_ratio": 0.0,
         "dirty_examples": [],
         "unreadable": 0,
@@ -94,6 +97,8 @@ def audit(materials_dir: Path) -> dict:
         "color": 0,
         "photo": 0,
         "needs_cleanup": 0,
+        "cleanable_text": 0,
+        "protected": 0,
         "clean": 0,
         "unreadable": 0,
         "by_ext": {},
@@ -134,6 +139,12 @@ def audit(materials_dir: Path) -> dict:
         if dirty:
             mat["needs_cleanup"] += 1
             totals["needs_cleanup"] += 1
+            if kind == "text":
+                mat["cleanable_text"] += 1
+                totals["cleanable_text"] += 1
+            else:
+                mat["protected"] += 1
+                totals["protected"] += 1
             if len(mat["dirty_examples"]) < MAX_DIRTY_EXAMPLES:
                 mat["dirty_examples"].append(path.name)
         else:
@@ -192,7 +203,9 @@ def render_markdown(report: dict, elapsed_s: float) -> str:
     lines.append("")
     lines.append(
         f"**结论**：共扫描 {images} 张配图（可读 {readable}，不可读 {totals['unreadable']}），"
-        f"其中 {dirty} 张需清洗（{_pct(dirty, readable)}）；"
+        f"其中 {dirty} 张触发白底/灰边口径（{_pct(dirty, readable)}），"
+        f"安全走文档漂洗的 text 类 {totals['cleanable_text']} 张，"
+        f"color/photo 保护类 {totals['protected']} 张（不按白底漂洗）；"
         f"分类为 text {totals['text']} / color {totals['color']} / photo {totals['photo']}。"
     )
     lines.append("")
@@ -204,17 +217,19 @@ def render_markdown(report: dict, elapsed_s: float) -> str:
 
     lines.append("## 总量（按 material）")
     lines.append("")
-    lines.append("| material | 图片 | text | color | photo | 需清洗 | dirty_ratio | 不可读 |")
-    lines.append("|---:|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("| material | 图片 | text | color | photo | 需清洗 | 可清洗(text) | 保护(color/photo) | dirty_ratio | 不可读 |")
+    lines.append("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for m in materials:
         lines.append(
             f"| {m['material_id']} | {m['images']} | {m['class']['text']} | "
             f"{m['class']['color']} | {m['class']['photo']} | {m['needs_cleanup']} | "
+            f"{m['cleanable_text']} | {m['protected']} | "
             f"{m['dirty_ratio']:.4f} | {m['unreadable']} |"
         )
     lines.append(
         f"| **合计** | **{images}** | **{totals['text']}** | **{totals['color']}** | "
-        f"**{totals['photo']}** | **{dirty}** | **{_pct(dirty, readable)}** | "
+        f"**{totals['photo']}** | **{dirty}** | **{totals['cleanable_text']}** | "
+        f"**{totals['protected']}** | **{_pct(dirty, readable)}** | "
         f"**{totals['unreadable']}** |"
     )
     lines.append("")

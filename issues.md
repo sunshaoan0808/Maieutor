@@ -905,3 +905,4 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 
 - 抽样 400 张（`classify_figure` + 安全门限）：`color 334`（`too_dark 176` / `too_colorful 79` / 过门限 79）、`photo 30`、`text 36`；too_dark 亮度的中位分布 0~149.9（中位 92），too_colorful 的 chroma 可达 0.9~1.0。
 - 视觉抽查 `material 11/p247_img1.png`（median=149.9, white=0.0, chroma=1.0）→ vision 判定为金色饱和显微照片/实物图，不是该漂白的扫描页。结论：`audit_figures_readonly.py` 的 `needs_cleanup` 只按白底/灰边口径，会把暗底/真彩色照片误报为脏图；剩余 1279 张多数属应保护图像，**不放开 `COLOR_MIN_MEDIAN=150` / `COLOR_MAX_CHROMA=0.25` 门限**，清洗止步于已放行的 189 张（161 张此前已完成）。后续若再盘点，应把 `protected(color/photo)` 与 `cleanable(text)` 分开统计。
+- 已按新口径拆盘（2026-12-16 09:xx 复跑 `audit_figures_readonly.py`）：1826 张，`needs_cleanup 1279` 中 **`cleanable_text 11` / `protected 1268`**（color/photo 不动）；审计 JSON/MD 新增 `cleanable_text`、`protected` 字段与表格列。
