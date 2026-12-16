@@ -173,10 +173,14 @@ services:
       # MCP endpoint for ChatGPT and other clients; OAuth turns on once PUBLIC_BASE_URL is set.
       MCP_ENABLED: ${MCP_ENABLED:-false}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      # hkvps Obsidian Vault：OBSIDIAN_VAULT_ROOT 白名单指向挂载下的 Maieutor 子目录
+      OBSIDIAN_VAULT_ROOT: ${OBSIDIAN_VAULT_ROOT:-/app/data/obsidian-vault/Maieutor}
     volumes:
       - runtime_data:/app/data
       - uploads:/app/data/uploads
       - chromadb:/app/data/chromadb
+      # hkvps Obsidian Vault（宿主机 sshfs 挂载，容器内 /app/data/obsidian-vault）
+      - /root/hkvps-vault:/app/data/obsidian-vault:rw
       # 壳版本接口要读的发布清单（只读挂载，容器内 /app/release-manifest）
       - ./release-manifest:/app/release-manifest:ro
 

@@ -874,3 +874,9 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 
 - 修法：新增 `frontend/src/services/readingStatsApi.ts`（`sendReadingHeartbeat` / `fetchReadingStats`）；新增 `frontend/src/features/materials/useReadingHeartbeat.ts`（每秒累计活跃阅读秒数，30 秒上报一批，`visibilityState !== 'visible'` 或非阅读态不计时，切后台/unmount 时补报未上报秒数，失败静默）；`MaterialReader.tsx` 按当前形态选 `text/pdf/epub` 并挂 hook，不改原有阅读进度保存；新增 `frontend/src/features/progress/ReadingStatsCard.tsx/.module.css`（今日/近 30 天累计/连续天数/高峰时段 + `hourly[24]` 柱状图，浅深主题均用既有令牌，加载占位、失败不渲染不卡页），挂到 `ProgressPage.tsx` 顶部。
 - 验证：`npx vitest run src/features/materials/useReadingHeartbeat.test.tsx src/features/progress/ReadingStatsCard.test.tsx src/features/materials/MaterialReader.test.tsx src/features/progress` → **4 files / 36 passed (5.73s)**；`npx tsc --noEmit` → exit 0；`npx eslint … --max-warnings 0` → exit 0；`npm run build` → **BUILD_EXIT=0 (8.24s)**。未部署、迁移未上生产库。
+
+## 2026-12-16 打通 hkvps Obsidian Vault（sshfs 挂载 + 现有 vault 同步）
+
+- 背景：Obsidian Vault 在 hkvps `/root/obsidian-vault`（公网可达，SSH 端口 36090）；Maieutor 后端运行在 1Panel 容器里访问不到，之前 `OBSIDIAN_VAULT_ROOT` 未配置导致 `/api/obsidian/capabilities` 返回 `vault_sync:false`。
+- 修法：宿主机安装 sshfs，`/etc/systemd/system/hkvps-vault.service`（oneshot + RemainAfterExit，带 reconnect / ServerAlive，uid=10001 allow_other）把 `hk-vps:/root/obsidian-vault` 挂在 `/root/hkvps-vault` 并 enable；`docker-compose.yml` backend 增加只读白名单环境 `OBSIDIAN_VAULT_ROOT=/app/data/obsidian-vault/Maieutor` 与 rw bind 挂载 `/root/hkvps-vault:/app/data/obsidian-vault`；vault 侧新建 `/root/obsidian-vault/Maieutor` (0777) 作为同步子目录，避免误碰整库。
+- 验证：容器内 uid 10001 能在 `/app/data/obsidian-vault/Maieutor` 建删文件且 hkvps 可见；`/api/obsidian/capabilities` → `vault_sync:true, file_import:true, vault_schedules:false`；非法路径 `/etc` 返回 400；`POST /api/obsidian/sync-vault` 传 `/app/data/obsidian-vault/Maieutor` 返回 `scanned:0` 正常。未启用定时同步（`OBSIDIAN_SCHEDULE_ENABLED=false`）。
