@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     MCP_ALLOWED_HOSTS: List[str] = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*"]
     MCP_ALLOWED_ORIGINS: List[str] = ["http://localhost:*", "http://127.0.0.1:*"]
     MCP_MAX_REQUEST_BYTES: int = Field(default=2097152, ge=1024, le=4194304)
+    MCP_RATE_LIMIT_PER_MINUTE: int = Field(default=120, ge=1, le=10000)
     # OAuth for MCP clients is on when MCP is enabled and this names the public origin (https).
     PUBLIC_BASE_URL: str = ""
     # Client ID Metadata Document URLs allowed to connect; '*' matches one path segment.

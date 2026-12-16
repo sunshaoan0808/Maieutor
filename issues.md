@@ -917,3 +917,9 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
   - 匿名 `POST /api/mcp` → **401** + 正确 `WWW-Authenticate`
   - 临时 personal token（DB 内创建→用→删，token id=1 已清理）实测公网：`tools/list` 200 / **18 tools**（5 个教材域工具齐全）；`list_materials` 200 `status=ok`、`get_reading_state` 200 `status=ok`；审计日志有 `mnemox.mcp tool=... auth=personal` 行。
 - 遗留：全量重跑（修复后）在后台；Windows exe 资产仍缺（manifest 按要求指向 download URL，但资产未上传）。
+
+## 2026-12-16 MCP 频率限流补齐
+
+- `app/mcp/auth.py` 新增 `SlidingWindowRateLimiter`（每用户 60s 滑窗），在身份认证通过后、转发前按用户限流；超限返回 **429** + `Retry-After: 60`。仅单后端进程内存计数（当前单副本）。
+- 配置 `MCP_RATE_LIMIT_PER_MINUTE` 默认 `120`，compose 透传，`.env.example` 已写明。
+- 单测 `tests/test_mcp_rate_limit.py`：**2 passed, EXIT=0**（限额/跨用户独立/窗口恢复/非法参数）。

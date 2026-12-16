@@ -3,6 +3,12 @@
 Ordinary Mnemox session JWTs are not MCP credentials. Both production token types
 carry explicit scopes and authenticate an active user on every request.
 """
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import deque
+
 from fastapi import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -27,10 +33,35 @@ async def validate_development_identity(config, session_factory):
                 raise ValueError("MCP_DEV_USER_ID must identify an existing active user")
 
 
+class SlidingWindowRateLimiter:
+    """Per-user in-process request limiter (one backend replica)."""
+
+    def __init__(self, limit, window_seconds=60.0, clock=time.monotonic):
+        if limit < 1:
+            raise ValueError("Rate limit must be positive")
+        self.limit = int(limit)
+        self.window_seconds = float(window_seconds)
+        self.clock = clock
+        self._hits = {}
+
+    def allow(self, user_id):
+        now = self.clock()
+        q = self._hits.setdefault(user_id, deque())
+        while q and now - q[0] >= self.window_seconds:
+            q.popleft()
+        if len(q) >= self.limit:
+            return False
+        q.append(now)
+        return True
+
+
 class MCPIdentityMiddleware:
     def __init__(self, app, *, config, session_factory):
         self.app, self.config, self.session_factory = app, config, session_factory
         self.oauth = oauth_urls(config)
+        self.rate_limiter = SlidingWindowRateLimiter(
+            getattr(config, "MCP_RATE_LIMIT_PER_MINUTE", 120)
+        )
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -93,4 +124,8 @@ class MCPIdentityMiddleware:
         if request.headers.get('x-mnemox-read-only') == '1':
             scopes = frozenset(scopes) - {SCOPE_SYNC, SCOPE_WRITE}
         state["mcp_scopes"] = scopes
+        if not self.rate_limiter.allow(user_id):
+            await JSONResponse({"detail": "MCP rate limit exceeded"}, status_code=429,
+                headers={"Retry-After": "60"})(scope, receive, send)
+            return
         await self.app(scope, receive, send)
