@@ -136,3 +136,5 @@ from app.models.understanding import UnderstandingPreference, Experience, Behavi
 from app.models.lesson_wrapup import LessonWrapup  # noqa: F401
 from app.models.lesson_discussion import LessonDiscussionTurn  # noqa: F401
 from app.models.lesson_tutor import LessonTutorTurn  # noqa: F401
+
+from app.models.reading_session import ReadingSession  # noqa: F401

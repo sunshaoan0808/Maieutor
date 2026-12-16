@@ -729,6 +729,8 @@ app.include_router(lessons.router, tags=["课时页"])
 app.include_router(worlds.router, tags=["世界与女娲"])
 app.include_router(learner_profiles.router, tags=["学习档案"])
 app.include_router(agora.router)
+from app.routers import reading_stats
+app.include_router(reading_stats.router, tags=["阅读统计"])
 app.include_router(study_sessions.router, prefix="/api/study-sessions", tags=["学习会话"])
 app.include_router(memory.router, prefix="/api/memory", tags=["AI记忆"])
 app.include_router(notes.router, prefix="/api/notes", tags=["笔记"])
