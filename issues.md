@@ -935,3 +935,10 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 变更：MCP 每用户滑窗限流（默认 120/min）上线；修全量回归 4 failed；Android 壳 versionCode 214141（2.14.1）修复旧壳 211040 覆盖安装。
 - 验证：`/api/app/version` = 2.14.1 / version_code 21401 / download_url 指向 release 资产；`/health` 200；version 守卫 8 passed；全量 3395 passed / 186 skipped / 0 failed（EXIT=0）。
 - Release：https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.14.1 ，资产 `maieutor-thin.apk`（label `Maieutor-2.14.1.apk`，2,289,543 B，sha256 `1dfd7fb2ab85dd95def6f7d6712a7ad003b08455cd967dd897625094974c7e7d`）；manifest 增加 `downloads.android` 直链。
+
+## 2026-12-16 首屏加载 P0（Nginx HTTP/2 + gzip）
+
+- 实测根因：`/today` 冷启动并发 22 个 API；API 响应无 gzip；公网 443 无 HTTP/2（HTTP/1.1 每域名 6 连接）。
+- 改动：`/opt/1panel/www/conf.d/maieutor-310808.conf` 443 加 `http2 on;`；开启 `gzip on`（`gzip_proxied any`、`min_length 1024`、JSON/JS/CSS 等）；移除外层 `proxy_buffering off`（内层 frontend nginx 仍对 `/api/` 关闭以保 SSE）。
+- 备份：`/root/backups/maieutor-nginx-pre-p0-20261216T120526Z.conf`。
+- 验证：`nginx -t` 成功并 reload；`/`, `/health`, `/api/system/public-config`, OAuth 元数据 HTTP/2 + 200；roadmap JSON 22,436→3,911 B、brief 6,392→2,304 B（gzip）；22 并发 API 线字节 40,629→11,670（-71%），墙钟 0.48s→0.37s。
