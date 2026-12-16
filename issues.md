@@ -906,3 +906,14 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - 抽样 400 张（`classify_figure` + 安全门限）：`color 334`（`too_dark 176` / `too_colorful 79` / 过门限 79）、`photo 30`、`text 36`；too_dark 亮度的中位分布 0~149.9（中位 92），too_colorful 的 chroma 可达 0.9~1.0。
 - 视觉抽查 `material 11/p247_img1.png`（median=149.9, white=0.0, chroma=1.0）→ vision 判定为金色饱和显微照片/实物图，不是该漂白的扫描页。结论：`audit_figures_readonly.py` 的 `needs_cleanup` 只按白底/灰边口径，会把暗底/真彩色照片误报为脏图；剩余 1279 张多数属应保护图像，**不放开 `COLOR_MIN_MEDIAN=150` / `COLOR_MAX_CHROMA=0.25` 门限**，清洗止步于已放行的 189 张（161 张此前已完成）。后续若再盘点，应把 `protected(color/photo)` 与 `cleanable(text)` 分开统计。
 - 已按新口径拆盘（2026-12-16 09:xx 复跑 `audit_figures_readonly.py`）：1826 张，`needs_cleanup 1279` 中 **`cleanable_text 11` / `protected 1268`**（color/photo 不动）；审计 JSON/MD 新增 `cleanable_text`、`protected` 字段与表格列。
+
+## 2026-12-16 全量回归修复 + 2.14.0 发版 + MCP 启用
+
+- 后端全量（`pytest -q -n 4 -p no:cacheprovider`）：**3391 passed / 186 skipped / 4 failed / 361 subtests passed（4730.97s, EXIT=1）**。失败：① `test_mcp_oauth` 两处工具集/scope 硬编码未含新增 5 个教材域工具 → 已补期望；② `test_version_management` / `test_release_preflight` 因把 windows 链接改成 release tag 页导致校验失败 → 已恢复 `.../releases/download/v2.13.0/Maieutor-Setup-2.13.0.exe`。修复后定向 `test_mcp_oauth.py + test_release_preflight.py + test_version_management.py`：**46 passed / 20 subtests / EXIT=0**。
+- 配图审计口径拆分（`audit_figures_readonly.py`）：输出新增 `cleanable_text` / `protected` 列与 JSON 字段；实跑 1826 张：`needs_cleanup 1279 = cleanable_text 11 + protected 1268`。
+- 2.14.0：`version_bump.py bump minor` 同步版本（2.14.0 / 21400）；`docker compose build backend frontend && up -d` → `DEPLOY_OK`；`/api/app/version` = 2.14.0 / 21400，`/health` 200；APK 重建 `versionCode=21400/versionName=2.14.0`；tag `v2.14.0`；GitHub Release `REL=200`（资产 `maieutor-thin.apk`，Release 页已创建）。
+- MCP 启用：`.env` 设 `MCP_ENABLED=true`、`PUBLIC_BASE_URL=https://maieutor.310808.xyz`、`MCP_PUBLIC_URL=.../api/mcp`，compose 透传 `MCP_PUBLIC_URL`；重建后端后：
+  - `/.well-known/oauth-protected-resource/api/mcp` 200（resource `.../api/mcp`，scopes read/sync/write）
+  - 匿名 `POST /api/mcp` → **401** + 正确 `WWW-Authenticate`
+  - 临时 personal token（DB 内创建→用→删，token id=1 已清理）实测公网：`tools/list` 200 / **18 tools**（5 个教材域工具齐全）；`list_materials` 200 `status=ok`、`get_reading_state` 200 `status=ok`；审计日志有 `mnemox.mcp tool=... auth=personal` 行。
+- 遗留：全量重跑（修复后）在后台；Windows exe 资产仍缺（manifest 按要求指向 download URL，但资产未上传）。

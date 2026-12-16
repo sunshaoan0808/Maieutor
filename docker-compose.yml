@@ -173,6 +173,7 @@ services:
       # MCP endpoint for ChatGPT and other clients; OAuth turns on once PUBLIC_BASE_URL is set.
       MCP_ENABLED: ${MCP_ENABLED:-false}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
       # hkvps Obsidian Vault：OBSIDIAN_VAULT_ROOT 白名单指向挂载下的 Maieutor 子目录
       OBSIDIAN_VAULT_ROOT: ${OBSIDIAN_VAULT_ROOT:-/app/data/obsidian-vault/Maieutor}
       # 定时自动导入：独立只读挂载根 + Maieutor/Inbox，避免与手动根嵌套
