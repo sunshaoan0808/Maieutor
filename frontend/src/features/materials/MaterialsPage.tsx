@@ -118,6 +118,13 @@ export function MaterialsPage() {
   const [moveCustomFolder, setMoveCustomFolder] = useState('')
   const [draggingMaterialId, setDraggingMaterialId] = useState<number | null>(null)
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null)
+  useEffect(() => {
+    if (draggingMaterialId == null || !dropFolderPath || expandedFolders.has(dropFolderPath)) return
+    const timer = window.setTimeout(() => {
+      setExpandedFolders(previous => new Set(previous).add(dropFolderPath))
+    }, 600)
+    return () => window.clearTimeout(timer)
+  }, [draggingMaterialId, dropFolderPath, expandedFolders])
   const [urlImporting, setUrlImporting] = useState(false)
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('all')
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null)
@@ -867,6 +874,23 @@ export function MaterialsPage() {
 
         {mode === 'title' && (
           <div className={s.treeToolbar} role="toolbar" aria-label="目录操作">
+            {useHierarchy && draggingMaterialId != null && (
+              <div
+                className={s.treeRootDrop}
+                data-drop={dropFolderPath === '' || undefined}
+                onDragOver={e => { e.preventDefault(); setDropFolderPath('') }}
+                onDragLeave={() => setDropFolderPath(null)}
+                onDrop={e => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setDraggingMaterialId(null)
+                  setDropFolderPath(null)
+                  void handleDropMaterialToFolder(draggingMaterialId, '')
+                }}
+              >
+                {tr('拖到根目录')}
+              </div>
+            )}
             <IconButton label="新建 Markdown 文档" size="sm" onClick={() => void handleCreateMarkdown('')}>
               <SquarePen />
             </IconButton>
@@ -1011,28 +1035,6 @@ export function MaterialsPage() {
             />
           ) : useHierarchy ? (
             <div className={s.treeWrap}>
-              {draggingMaterialId != null && (
-                <div
-                  className={s.treeRootDrop}
-                  data-drop={dropFolderPath === '' || undefined}
-                  onDragOver={e => {
-                    e.preventDefault()
-                    setDropFolderPath('')
-                  }}
-                  onDragLeave={() => setDropFolderPath(null)}
-                  onDrop={e => {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    const id = draggingMaterialId
-                    setDraggingMaterialId(null)
-                    setDropFolderPath(null)
-                    if (id != null) void handleDropMaterialToFolder(id, '')
-                  }}
-                >
-                  拖到这里移出文件夹（放到根目录）
-                </div>
-              )}
-
               <ul className={s.treeRoot} aria-label="资料目录树">
                 {folderTree.folders.map(node => (
                   <MaterialTreeBranch
@@ -1399,10 +1401,10 @@ export function MaterialsPage() {
         }
         footer={
           <>
-            <Button variant="secondary" onClick={() => setNewFolderOpen(false)}>
+            <Button variant="ghost" onClick={() => setNewFolderOpen(false)}>
               取消
             </Button>
-            <Button disabled={!normalizeFolderPath(newFolderName)} onClick={createFolder}>
+            <Button variant="primary" disabled={!normalizeFolderPath(newFolderName)} onClick={createFolder}>
               创建文件夹
             </Button>
           </>
@@ -1415,7 +1417,7 @@ export function MaterialsPage() {
           value={newFolderName}
           onChange={e => setNewFolderName(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter') createFolder()
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) createFolder()
           }}
         />
       </Dialog>
@@ -1436,10 +1438,10 @@ export function MaterialsPage() {
         }
         footer={
           <>
-            <Button variant="secondary" onClick={() => setRenamingMaterial(null)}>
+            <Button variant="ghost" onClick={() => setRenamingMaterial(null)}>
               取消
             </Button>
-            <Button disabled={!renameMaterialName.trim()} onClick={() => void submitRenameMaterial()}>
+            <Button variant="primary" disabled={!renameMaterialName.trim()} onClick={() => void submitRenameMaterial()}>
               保存名称
             </Button>
           </>
@@ -1452,7 +1454,7 @@ export function MaterialsPage() {
           value={renameMaterialName}
           onChange={e => setRenameMaterialName(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter') void submitRenameMaterial()
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) void submitRenameMaterial()
           }}
         />
       </Dialog>
@@ -1469,10 +1471,10 @@ export function MaterialsPage() {
         description={renamingFolder ?? undefined}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setRenamingFolder(null)}>
+            <Button variant="ghost" onClick={() => setRenamingFolder(null)}>
               取消
             </Button>
-            <Button disabled={!normalizeFolderPath(renameFolderName)} onClick={() => void submitRenameFolder()}>
+            <Button variant="primary" disabled={!normalizeFolderPath(renameFolderName)} onClick={() => void submitRenameFolder()}>
               保存名称
             </Button>
           </>
@@ -1485,7 +1487,7 @@ export function MaterialsPage() {
           value={renameFolderName}
           onChange={e => setRenameFolderName(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter') void submitRenameFolder()
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) void submitRenameFolder()
           }}
         />
       </Dialog>
@@ -2004,7 +2006,10 @@ function MaterialTreeBranch({
         data-drop={dropFolderPath === node.path || undefined}
         data-mindmap-active={activeFolderMindmap === node.path || undefined}
         onDragOver={e => onDragOverFolder(e, node.path)}
-        onDragLeave={onDragLeaveFolder}
+        onDragLeave={e => {
+          if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
+          onDragLeaveFolder()
+        }}
         onDrop={e => onDropOnFolder(e, node.path)}
       >
         <button

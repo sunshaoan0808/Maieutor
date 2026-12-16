@@ -16,6 +16,8 @@
 }
 
 .bar {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 0.6rem;
@@ -29,7 +31,11 @@
 .group {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.1875rem;
+  padding: 0.1875rem;
+  background: var(--mx-sunken);
+  box-shadow: inset 0 0 0 1px var(--mx-hairline);
+  border-radius: var(--mx-r-md);
   max-width: 100%;
 }
 
@@ -37,19 +43,24 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  border: 1px solid var(--mx-border);
-  border-radius: var(--mx-r-xs);
-  background: var(--mx-raised);
+  width: 1.75rem;
+  height: 1.75rem;
+  border: none;
+  border-radius: var(--mx-r-sm);
+  background: transparent;
   color: var(--mx-text-2);
   cursor: pointer;
 }
 
-.btn:hover:not(:disabled) {
-  border-color: var(--mx-border-strong);
+.btn, .scaleLabel {
+  transition: background-color var(--mx-t-fast) var(--mx-ease), box-shadow var(--mx-t-fast) var(--mx-ease), transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+.bar .btn:hover:not(:disabled), .bar .scaleLabel:hover {
+  background: var(--mx-raised);
+  box-shadow: var(--mx-btn-paper-shadow-hover);
   color: var(--mx-text);
 }
+.btn:active:not(:disabled), .scaleLabel:active { transform: scale(.92); }
 
 .btn:disabled {
   opacity: 0.4;
@@ -84,9 +95,9 @@
   min-width: 3rem;
   height: 26px;
   padding: 0 0.4rem;
-  border: 1px solid var(--mx-border);
-  border-radius: var(--mx-r-xs);
-  background: var(--mx-raised);
+  border: none;
+  border-radius: var(--mx-r-sm);
+  background: transparent;
   color: var(--mx-text-2);
   font-size: var(--mx-type-caption);
   font-variant-numeric: tabular-nums;

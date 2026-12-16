@@ -60,6 +60,7 @@ import { ReadingPrefsPopover } from '../../ui/ReadingPrefsPopover'
 import { CompactOutlinePopover, DocumentOutlineRail, useOutlineScrollSpy } from '../../ui/DocumentOutline'
 import { replaceMindmapBlockInMarkdown, sliceMarkdownSafely } from '../../lib/markdownVisuals'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
+import { ReadingRuler } from './ReadingRuler'
 import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
 import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
@@ -463,7 +464,6 @@ export const MaterialReader = memo(function MaterialReader({
   const { prefs: readingPrefs, update: updateReadingPrefs, styleVars: readingStyleVars } = useReadingPrefs()
   const [barScrolled, setBarScrolled] = useState(false)
   const [barTitleVisible, setBarTitleVisible] = useState(false)
-  const progressBarRef = useRef<HTMLDivElement | null>(null)
   const hasOutlineRail = !editing && readerView === 'read' && outline.length >= 2
   const canShowOutlineRail = !editing && readerView === 'read' && (outline.length >= 2 || (chapters.data?.length ?? 0) > 0)
   const showOutlineRail = canShowOutlineRail && outlineRailOpen
@@ -481,9 +481,6 @@ export const MaterialReader = memo(function MaterialReader({
     const syncBar = () => {
       raf = 0
       const top = root.scrollTop
-      const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight)
-      const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, top / maxScroll)) : 0
-      progressBarRef.current?.style.setProperty('--read-progress', ratio.toFixed(4))
       setBarScrolled(prev => {
         const next = top > 12
         return prev === next ? prev : next
@@ -1174,11 +1171,7 @@ export const MaterialReader = memo(function MaterialReader({
               </IconButton>
             }
           />
-          {canAdjustReading && (
-            <div className={s.progressTrack} aria-hidden>
-              <div ref={progressBarRef} className={s.progressFill} />
-            </div>
-          )}
+          {canAdjustReading && <ReadingRuler key={material.id} scrollRoot={scrollRef} />}
         </div>
 
         {validLinkedTask && <StudyBar key={linkedTaskId} taskId={linkedTaskId}

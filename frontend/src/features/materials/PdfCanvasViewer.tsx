@@ -4,6 +4,7 @@ import { tr, trf } from '../../i18n'
 import { materialFileUrl } from '../../services/materialApi'
 import { captureApiSession } from '../../services/sessionScope'
 import { Button } from '../../ui'
+import { ReadingRuler } from './ReadingRuler'
 import s from './pdfViewer.module.css'
 
 interface PdfViewerProps {
@@ -296,6 +297,17 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
               aria-label={tr('当前页码')}
               className={s.pageInput}
               value={pageInput}
+              onFocus={e => e.currentTarget.select()}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.currentTarget.blur()
+                } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  goTo(page + (e.key === 'ArrowUp' ? 1 : -1))
+                }
+              }}
               onChange={e => setPageInput(e.target.value)}
               onBlur={() => setPageInput(String(page))}
             />
@@ -341,6 +353,7 @@ export function PdfCanvasViewer({ materialId, targetPage, targetPageKey, onPageC
           </button>
         </div>
 
+        <ReadingRuler key={materialId} page={page} pages={numPages} goTo={goTo} />
         <div className={s.barEnd}>
           {rendering && <span className={s.hint}>{trf('第 {0} 页渲染中…', [page])}</span>}
           {onAskCurrentPage && (
