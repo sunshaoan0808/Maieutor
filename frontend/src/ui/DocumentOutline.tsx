@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { ListTree } from 'lucide-react'
 import { outlineOf, type OutlineEntry } from '../features/materials/materialModel'
 import { IconButton, Popover } from './index'
@@ -39,10 +39,12 @@ export function scrollToOutlineEntry(
       [{ backgroundColor: 'var(--mx-selected)' }, { backgroundColor: 'transparent' }],
       { delay: 300, duration: 1200 },
     )
+    return top
   } else if (totalLength > 0) {
     const top = (entry.offset / totalLength) * root.scrollHeight
     if (root.scrollTo) root.scrollTo({ top, behavior })
     else root.scrollTop = top
+    return top
   }
 }
 
@@ -57,6 +59,18 @@ export function useOutlineScrollSpy({
 }) {
   const [active, setActive] = useState(0)
   const [progressPct, setProgressPct] = useState(0)
+  const jump = useRef<{ entry: OutlineEntry; top: number; remaining: number } | null>(null)
+
+  const jumpTo = useCallback((entry: OutlineEntry, totalLength: number) => {
+    const root = scrollRoot.current
+    const index = items.indexOf(entry)
+    if (!root || index < 0) return
+    const requested = scrollToOutlineEntry(root, entry, totalLength)
+    if (requested === undefined) return
+    const top = Math.max(0, Math.min(requested, root.scrollHeight - root.clientHeight))
+    jump.current = { entry, top, remaining: Math.abs(root.scrollTop - top) }
+    setActive(index)
+  }, [items, scrollRoot])
 
   const headingToOutlineIndex = useMemo(() => {
     const map = new Map<number, number>()
@@ -70,12 +84,33 @@ export function useOutlineScrollSpy({
     const root = scrollRoot.current
     if (!root) return
     let raf = 0
-    const sync = () => {
+    let settleTimer = 0
+    const sync = (settled = false) => {
       raf = 0
+      window.clearTimeout(settleTimer)
       const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight)
       const pct = maxScroll > 0 ? Math.min(100, Math.max(0, Math.round((root.scrollTop / maxScroll) * 100))) : 0
       setProgressPct(prev => (prev === pct ? prev : pct))
 
+      // Several short sections can share the same clamped scroll destination.
+      // Keep the chosen one through the animation and until the reader moves.
+      const target = jump.current
+      if (target && items.includes(target.entry)) {
+        const remaining = Math.abs(root.scrollTop - target.top)
+        if (remaining <= 1) {
+          target.remaining = 0
+          return
+        }
+        if (remaining <= target.remaining && !settled) {
+          target.remaining = remaining
+          // A wheel or touch gesture can interrupt native smooth scrolling.
+          settleTimer = window.setTimeout(() => {
+            if (jump.current === target && !raf) sync(true)
+          }, 120)
+          return
+        }
+      }
+      jump.current = null
       if (items.length === 0) return
       const hs = root.querySelector(bodySelector)?.querySelectorAll<HTMLElement>(headings)
       if (!hs?.length) return
@@ -98,27 +133,27 @@ export function useOutlineScrollSpy({
     }
     const onScroll = () => {
       if (raf) return
-      raf = window.requestAnimationFrame(sync)
+      raf = window.requestAnimationFrame(() => sync())
     }
     root.addEventListener('scroll', onScroll, { passive: true })
     sync()
     return () => {
       root.removeEventListener('scroll', onScroll)
       if (raf) window.cancelAnimationFrame(raf)
+      window.clearTimeout(settleTimer)
     }
   }, [scrollRoot, items, headingToOutlineIndex, offsetPx])
 
-  return { active, setActive, progressPct }
+  return { active, jumpTo, progressPct }
 }
 
 export function useNoteOutline(content: string, scrollRoot: RefObject<HTMLDivElement | null>) {
   const items = useMemo(() => outlineOf(content), [content])
-  const { active, setActive, progressPct } = useOutlineScrollSpy({ items, scrollRoot })
+  const { active, jumpTo, progressPct } = useOutlineScrollSpy({ items, scrollRoot })
   return {
     items, active, progressPct,
-    onSelect(entry: OutlineEntry, index: number) {
-      setActive(index)
-      scrollToOutlineEntry(scrollRoot.current, entry, content.length)
+    onSelect(entry: OutlineEntry) {
+      jumpTo(entry, content.length)
     },
   }
 }
@@ -133,39 +168,71 @@ function OutlineEntriesList({
   onSelect: (index: number) => void
 }) {
   const minLevel = useMemo(() => (items.length ? Math.min(...items.map(i => i.level)) : 1), [items])
-  const activeBtnRef = useRef<HTMLButtonElement | null>(null)
   const listRef = useRef<HTMLOListElement | null>(null)
+  const [browseIndex, setBrowseIndex] = useState<number | null>(null)
+  const tabStop = browseIndex !== null && items[browseIndex] ? browseIndex : items[active] ? active : 0
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // scrollIntoView on a sticky rail also scrolls its ancestors, cancelling
     // the reader's in-flight jump. Keep automatic tracking inside the list.
     const list = listRef.current
-    const button = activeBtnRef.current
-    if (!list || !button || list.scrollHeight <= list.clientHeight) return
-    const viewport = list.getBoundingClientRect()
-    const item = button.getBoundingClientRect()
-    if (item.top < viewport.top) list.scrollTop += item.top - viewport.top
-    else if (item.bottom > viewport.bottom) list.scrollTop += item.bottom - viewport.bottom
-  }, [active])
+    if (!list) return
+    const reveal = () => {
+      const row = list.children[tabStop]
+      if (!row || !list.clientHeight || list.scrollHeight <= list.clientHeight) return
+      const viewport = list.getBoundingClientRect()
+      const item = row.getBoundingClientRect()
+      const gutter = Math.min(item.height, Math.max(0, (viewport.height - item.height) / 2))
+      if (item.top < viewport.top || item.height > viewport.height) list.scrollTop += item.top - viewport.top - gutter
+      else if (item.bottom > viewport.bottom) list.scrollTop += item.bottom - viewport.bottom + gutter
+    }
+    reveal()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(reveal)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [tabStop])
 
   return (
-    <ol ref={listRef} className={s.outlineList}>
+    <ol
+      ref={listRef}
+      className={s.outlineList}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setBrowseIndex(null)
+      }}
+    >
       {items.map((it, i) => {
         const depth = Math.max(0, it.level - minLevel)
         const isActive = i === active
         return (
           <li key={`${it.line}-${i}`}>
             <button
-              ref={isActive ? activeBtnRef : undefined}
               type="button"
+              title={it.text}
+              tabIndex={i === tabStop ? 0 : -1}
               className={s.outlineItem}
               data-depth={depth}
               data-active={isActive || undefined}
               aria-current={isActive ? 'location' : undefined}
               style={{ '--indent': depth } as CSSProperties}
-              onClick={() => onSelect(i)}
+              onKeyDown={event => {
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                let next = i
+                if (event.key === 'ArrowUp') next = Math.max(0, i - 1)
+                else if (event.key === 'ArrowDown') next = Math.min(items.length - 1, i + 1)
+                else if (event.key === 'Home') next = 0
+                else if (event.key === 'End') next = items.length - 1
+                else return
+                event.preventDefault()
+                setBrowseIndex(next)
+                listRef.current?.children[next]?.querySelector('button')?.focus({ preventScroll: true })
+              }}
+              onClick={() => {
+                setBrowseIndex(null)
+                onSelect(i)
+              }}
             >
-              {it.text}
+              <span>{it.text}</span>
             </button>
           </li>
         )

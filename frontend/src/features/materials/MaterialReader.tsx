@@ -429,7 +429,7 @@ export const MaterialReader = memo(function MaterialReader({
   const canShowOutlineRail = !editing && readerView === 'read' && (outline.length >= 2 || (chapters.data?.length ?? 0) > 0)
   const showOutlineRail = canShowOutlineRail && outlineRailOpen
   useRightRailObstruction(showOutlineRail)
-  const { active: activeOutlineIdx, setActive: setActiveOutlineIdx, progressPct } = useOutlineScrollSpy({
+  const { active: activeOutlineIdx, jumpTo: jumpToOutline, progressPct } = useOutlineScrollSpy({
     items: hasOutlineRail ? outline : [],
     scrollRoot: scrollRef,
     offsetPx: validLinkedTask ? 128 : 96,
@@ -843,9 +843,9 @@ export const MaterialReader = memo(function MaterialReader({
   // Measure after the section actions and any newly revealed text are mounted.
   useLayoutEffect(() => {
     if (!pendingJump) return
-    scrollToOutlineEntry(scrollRef.current, pendingJump, content.length)
+    jumpToOutline(pendingJump, content.length)
     setPendingJump(null)
-  }, [pendingJump, content.length])
+  }, [pendingJump, content.length, jumpToOutline])
 
   useEffect(() => { manualChapter.current = null }, [material.id, linkedChapterId])
 
@@ -1057,10 +1057,7 @@ export const MaterialReader = memo(function MaterialReader({
               active={activeOutlineIdx}
               progressPct={progressPct}
               className={s.compactOutlineTrigger}
-              onSelect={(entry, idx) => {
-                setActiveOutlineIdx(idx)
-                handleOutlineJump(entry)
-              }}
+              onSelect={handleOutlineJump}
             />
           )}
           {canShowOutlineRail && (
@@ -1530,7 +1527,6 @@ export const MaterialReader = memo(function MaterialReader({
               progressPct={progressPct}
               chapters={chapters.data}
               onJump={(entry, idx) => {
-                setActiveOutlineIdx(idx)
                 setClickedOutline({ materialId: material.id, entry, index: idx })
                 handleOutlineJump(entry)
               }}

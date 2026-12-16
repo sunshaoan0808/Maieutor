@@ -1306,6 +1306,11 @@
 
 /* Stacked Glassmorphism chapter mastery card beneath DocumentOutlineRail */
 .masteryCard {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  max-height: 32dvh;
   padding: 0.75rem 0.75rem 0.625rem;
   border-radius: var(--mx-r-card);
   background: color-mix(in srgb, var(--mx-surface) 66%, transparent);
@@ -1329,6 +1334,9 @@
   margin: 0;
   padding: 0;
   list-style: none;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
 }
 .chapterLink {
   all: unset;
@@ -1343,6 +1351,11 @@
 }
 .chapterLink[data-clickable='true']:hover {
   color: var(--mx-text);
+}
+.chapterLink:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: -2px;
+  border-radius: var(--mx-r-xs);
 }
 .chapter {
   display: grid;
