@@ -26,10 +26,13 @@ let pdfjsPromise: Promise<PdfModule> | null = null
 async function loadPdfjs(): Promise<PdfModule> {
   if (!pdfjsPromise) {
     pdfjsPromise = import('pdfjs-dist').then(mod => {
-      mod.GlobalWorkerOptions.workerSrc = new URL(
+      const worker = new URL(
         'pdfjs-dist/build/pdf.worker.min.mjs',
         import.meta.url,
-      ).toString()
+      )
+      // Older public deployments cached the same fingerprint as octet-stream for a year.
+      worker.searchParams.set('mime', 'js')
+      mod.GlobalWorkerOptions.workerSrc = worker.href
       return mod
     })
   }
