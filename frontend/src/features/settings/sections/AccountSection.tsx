@@ -9,7 +9,7 @@ import { getApiErrorMessage } from '../../../services/apiClient'
 import { formatStamp } from '../../../lib/dates'
 import { tr, trf } from '../../../i18n'
 import { usePublicConfig } from '../../../app/useSourceCodeUrl'
-import { accountApi } from '../../../services/accountApi'
+import { accountApi, type AccountExportJob } from '../../../services/accountApi'
 import { purgeDeletedAccountLocalData } from '../../../services/accountDeletion'
 import { Group, Row, Rows } from '../SettingsDialog'
 
@@ -104,9 +104,11 @@ export function AccountSection() {
   const beginExport = async () => {
     setExportBusy(true)
     try {
-      await accountApi.startExport()
+      const job = await accountApi.startExport()
+      const key = ['account', 'exports', user?.id]
+      queryClient.setQueryData<AccountExportJob[]>(key, previous => [job, ...(previous ?? []).filter(item => item.id !== job.id)])
       toast.success(tr('正在打包…完成后会通知你。'))
-      await queryClient.invalidateQueries({ queryKey: ['account', 'exports', user?.id] })
+      await queryClient.invalidateQueries({ queryKey: key })
     } catch (error) {
       toast.error(getApiErrorMessage(error, '无法开始数据导出'))
     } finally { setExportBusy(false) }

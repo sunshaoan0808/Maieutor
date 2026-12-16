@@ -636,3 +636,89 @@ async def test_today_continue_task_s01_prevents_cross_course_and_cross_chapter_j
         assert "学习" in unquote(action["route"])
         assert action["meta"].get("conversation_id") is None
         assert action["meta"]["practice_route"] == f"/practice/{t_gen_id}"
+
+
+@pytest.mark.asyncio
+async def test_today_distinguishes_technical_names_and_chapter_numbers(db_factory):
+    factory, (uid, *_) = db_factory
+    now = utc_now_db()
+    async with factory() as db:
+        goal = Goal(user_id=uid, title="后端开发", status="active")
+        db.add(goal)
+        await db.flush()
+        task = Task(goal_id=goal.id, title="学习 Java", status="in_progress", planned_date=now.date())
+        db.add(task)
+        for title in ("JavaScript 数组操作", "NoSQL 数据库", "第一章 英语听力"):
+            chat = ChatConversation(user_id=uid, title=title)
+            db.add(chat)
+            await db.flush()
+            db.add(ChatMessage(conversation_id=chat.id, role="user", content=title, created_at=now))
+        for title in ("学习 Java", "复习 SQL", "第一章", "复习第 1 章"):
+            task.title = title
+            await db.commit()
+            result = await resolve_today_primary_action(db, uid, goal_id=goal.id, now=now)
+            action = result["primary_action"]
+            assert action["route"].startswith("/?ask="), title
+            assert action["meta"]["practice_route"] == f"/practice/{task.id}"
+
+        task.title = "学习 Java"
+        correct = ChatConversation(user_id=uid, title="复习JAVA核心语法")
+        db.add(correct)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=correct.id, role="user", content="讲解泛型", created_at=now - timedelta(days=1)))
+        await db.commit()
+        result = await resolve_today_primary_action(db, uid, goal_id=goal.id, now=now)
+        assert result["primary_action"]["route"] == f"/conversations/{correct.id}"
+
+        # Short 2-char CJK subjects must not falsely match modified compounds (虚函数, 离散数学, 生物化学, 偏导数).
+        for title in ("虚函数与多态", "离散数学图论", "生物化学代谢", "偏导数与全微分"):
+            chat = ChatConversation(user_id=uid, title=title)
+            db.add(chat)
+            await db.flush()
+            db.add(ChatMessage(conversation_id=chat.id, role="user", content=title, created_at=now))
+        for title in ("学习函数", "学习数学", "学习化学", "复习导数"):
+            task.title = title
+            await db.commit()
+            result = await resolve_today_primary_action(db, uid, goal_id=goal.id, now=now)
+            assert result["primary_action"]["route"].startswith("/?ask="), title
+
+        good_func = ChatConversation(user_id=uid, title="函数与极限入门")
+        db.add(good_func)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=good_func.id, role="user", content="定义域", created_at=now - timedelta(days=1)))
+        task.title = "学习函数"
+        await db.commit()
+        result = await resolve_today_primary_action(db, uid, goal_id=goal.id, now=now)
+        assert result["primary_action"]["route"] == f"/conversations/{good_func.id}"
+
+
+@pytest.mark.asyncio
+async def test_today_project_material_conflict_survives_topic_fallback(db_factory):
+    factory, (uid, *_) = db_factory
+    now = utc_now_db()
+    async with factory() as db:
+        calc = Material(user_id=uid, title="高等数学", file_type="md")
+        algebra = Material(user_id=uid, title="数学/线性代数.pdf", file_type="pdf")
+        project = ChatProject(user_id=uid, name="数学")
+        db.add_all([calc, algebra, project])
+        await db.flush()
+        db.add_all([ChatProjectMaterial(project_id=project.id, material_id=m.id) for m in (calc, algebra)])
+        goal = Goal(user_id=uid, material_id=calc.id, title="高数", status="active")
+        db.add(goal)
+        await db.flush()
+        task = Task(goal_id=goal.id, title="练习导数", status="in_progress", planned_date=now.date())
+        db.add(task)
+        for title, opening in [("线性代数：导数练习", "从第一题开始"), ("导数练习", "先讲线性代数这本书")]:
+            chat = ChatConversation(user_id=uid, project_id=project.id, title=title)
+            db.add(chat)
+            await db.flush()
+            db.add(ChatMessage(conversation_id=chat.id, role="user", content=opening, created_at=now))
+        # Also test an unbound free chat (project_id=None, material_id=None) naming another textbook.
+        unbound_algebra = ChatConversation(user_id=uid, title="线性代数：导数练习")
+        db.add(unbound_algebra)
+        await db.flush()
+        db.add(ChatMessage(conversation_id=unbound_algebra.id, role="user", content="矩阵求导", created_at=now))
+        await db.commit()
+        action = (await resolve_today_primary_action(db, uid, goal_id=goal.id, now=now))["primary_action"]
+        assert action["route"].startswith("/?ask=")
+        assert action["meta"]["practice_route"] == f"/practice/{task.id}"

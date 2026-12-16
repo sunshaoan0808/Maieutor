@@ -35,9 +35,9 @@ afterEach(async()=>{
     if (k.startsWith('mx_composer_draft:')) localStorage.removeItem(k)
   }
 })
-async function render(conversationId = 1){
+async function render(conversationId: number | null = 1, busy = false){
   await act(async()=>root.render(<QueryClientProvider client={queryClient}><TooltipProvider><Composer
-    ref={composer} busy={false} streaming={false} onSubmit={onSubmit} onStop={vi.fn()} conversationId={conversationId}/></TooltipProvider></QueryClientProvider>))
+    ref={composer} busy={busy} streaming={busy} onSubmit={onSubmit} onStop={vi.fn()} conversationId={conversationId}/></TooltipProvider></QueryClientProvider>))
   await act(async()=>{await new Promise(resolve=>setTimeout(resolve,30))})
 }
 async function type(value:string){
@@ -485,15 +485,17 @@ it('isolates unsent drafts per project and preserves original drafts across ephe
   })
   expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('面试题 R04-01')
 
-  // Clicking cancel prefill restores the original unsent draft verbatim.
+  // Clicking restore puts the original unsent draft back verbatim and shows its preview beforehand.
+  expect(host.textContent).toContain('已保留原草稿：「我的主聊天未发草稿」')
   const restoreBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
-    b.textContent?.includes('取消预填并恢复原草稿'),
+    b.textContent?.includes('恢复原草稿'),
   )
   expect(restoreBtn).toBeTruthy()
   await act(async () => { restoreBtn!.click() })
   expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('我的主聊天未发草稿')
 
-  // Manually sending a prefilled prompt sends ONLY the prefilled prompt (never concatenated).
+  // Manually sending a prefilled prompt sends ONLY the prefilled prompt, clears the box immediately (no flash),
+  // and keeps the original draft safely persisted in localStorage.
   await act(async () => {
     composer.current?.fill('面试题 R04-01', { preserveDraft: true })
   })
@@ -503,5 +505,127 @@ it('isolates unsent drafts per project and preserves original drafts across ephe
     await new Promise(resolve => setTimeout(resolve, 25))
   })
   expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ text: '面试题 R04-01' }))
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('')
   expect(localStorage.getItem('mx_composer_draft:u7:main:new')).toBe('我的主聊天未发草稿')
+})
+
+it('keeps the original when a temporary send gets its conversation ID after acceptance', async () => {
+  await render(null)
+  await type('未提交的原稿')
+  await act(async () => composer.current?.fill('请带我学习「生成器」'))
+  await key('Enter')
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ text: '请带我学习「生成器」' }))
+  // Immediately after send (even before conversationId changes), input clears without flashing the old draft.
+  expect(host.querySelector('textarea')!.value).toBe('')
+  await render(21, true)
+  expect(host.querySelector('textarea')!.value).toBe('')
+  await render(null)
+  expect(host.querySelector('textarea')!.value).toBe('未提交的原稿')
+  await key('Enter')
+  await render(22, true)
+  await render(null)
+  expect(host.querySelector('textarea')!.value).toBe('')
+})
+
+it.each(['', '原来的草稿'])('persists a hand-edited prefill across remounts and sends only that edit (original: %s)', async original => {
+  await render(null)
+  if (original) await type(original)
+  await act(async () => composer.current?.fill('来自学习路线'))
+  await type('手写推导\n第二行')
+  await act(async () => root.render(null))
+  await render(null)
+  expect(host.querySelector('textarea')!.value).toBe('手写推导\n第二行')
+  await key('Enter')
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ text: '手写推导\n第二行' }))
+  await render(23, true)
+  await render(null)
+  expect(host.querySelector('textarea')!.value).toBe(original)
+})
+
+it('does not erase a newer edit when an earlier send resolves', async () => {
+  let accept!: (ok: boolean) => void
+  onSubmit.mockImplementationOnce(() => new Promise(resolve => { accept = resolve }))
+  await render(42)
+  await type('第一句')
+  await key('Enter')
+  await type('发送中的下一句')
+  await act(async () => accept(true))
+  await render(43)
+  await render(42)
+  expect(host.querySelector('textarea')!.value).toBe('发送中的下一句')
+})
+
+it('swaps instead of losing hand-edited drafts, avoids empty ghost edits, and supports dismissing stashed banner', async () => {
+  await render(null)
+  await type('原来的草稿内容')
+  await act(async () => composer.current?.fill('请带我学习「导数」'))
+  await type('我辛辛苦苦写的数学推导')
+
+  // When user hand-edited text over a stashed draft, banner offers bidirectional swap + dismiss.
+  const swapBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('切回原草稿'),
+  )
+  expect(swapBtn).toBeTruthy()
+  await act(async () => { swapBtn!.click() })
+  expect(host.querySelector('textarea')!.value).toBe('原来的草稿内容')
+  expect(host.textContent).toContain('我辛辛苦苦写的数学推导')
+
+  // Swapping again brings the hand-written proof right back (zero data loss).
+  const swapBackBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('切回原草稿'),
+  )
+  expect(swapBackBtn).toBeTruthy()
+  await act(async () => { swapBackBtn!.click() })
+  expect(host.querySelector('textarea')!.value).toBe('我辛辛苦苦写的数学推导')
+
+  // Clearing the edited input to empty never persists `[""]` into :edits, so remounting cleanly shows the original.
+  await type('')
+  expect(localStorage.getItem('mx_composer_draft:anon:main:new:edits')).toBeNull()
+  await act(async () => root.render(null))
+  await render(null)
+  expect(host.querySelector('textarea')!.value).toBe('原来的草稿内容')
+  expect(host.textContent).not.toContain('已保留原草稿')
+
+  // Dismissing the stashed draft removes the banner cleanly while keeping current text.
+  await act(async () => composer.current?.fill('新的预填'))
+  await type('改写后的内容')
+  const dismissBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('不再保留'),
+  )
+  expect(dismissBtn).toBeTruthy()
+  await act(async () => { dismissBtn!.click() })
+  expect(host.querySelector('textarea')!.value).toBe('改写后的内容')
+  expect(host.textContent).not.toContain('已保留原草稿')
+  expect(localStorage.getItem('mx_composer_draft:anon:main:new')).toBe('改写后的内容')
+  expect(localStorage.getItem('mx_composer_draft:anon:main:new:edits')).toBeNull()
+})
+
+it('preserves active composer draft when pulling a queued message back for editing', async () => {
+  const onRemoveQueued = vi.fn()
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <Composer
+            ref={composer}
+            busy={true}
+            streaming={true}
+            onSubmit={onSubmit}
+            onStop={vi.fn()}
+            conversationId={55}
+            queue={[{ id: 'q1', text: '排队中的问题' }]}
+            onRemoveQueued={onRemoveQueued}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  await type('正在打的下一句草稿')
+  const editQueuedBtn = host.querySelector<HTMLButtonElement>('button[aria-label="编辑排队消息：排队中的问题"]')!
+  expect(editQueuedBtn).toBeTruthy()
+  await act(async () => { editQueuedBtn.click() })
+  expect(onRemoveQueued).toHaveBeenCalledWith('q1')
+  expect(host.querySelector('textarea')!.value).toBe('排队中的问题')
+  expect(host.textContent).toContain('正在打的下一句草稿')
 })

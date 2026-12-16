@@ -448,6 +448,14 @@ it('supports customizable chat column width with drag resize, persistence, and r
   expect(rootEl.style.getPropertyValue('--mx-chat-width')).toBe('768px')
 })
 
+it.each(['draft', 'ask'])('waits for the project composer before consuming a combined %s link', async param => {
+  await renderPage(`/?project_id=7&${param}=${encodeURIComponent('复习反向传播')}`)
+  const input = host.querySelector<HTMLTextAreaElement>('[data-mock-project-workspace] textarea')
+  expect(input?.value).toBe('复习反向传播')
+  expect(mocks.lastComposerProps?.projectId).toBe(7)
+  expect(mocks.sendDraft).not.toHaveBeenCalled()
+})
+
 it('does not inherit an unrelated active project on /?draft=... while keeping explicit project chats scoped', async () => {
   localStorage.setItem('chat_activeProjectId', '123')
   const interviewPrompt = '面试题 A01-01：int("123") 与 int("abc")'
@@ -487,4 +495,11 @@ it('does not inherit an unrelated active project on /?draft=... while keeping ex
   expect(mocks.lastComposerProps?.projectId).toBeNull()
   expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="mock-composer-input"]')?.value)
     .toBe('请带我学习「闭包里的变量」')
+})
+
+it('falls back to unscoped composer when a combined project_id does not exist', async () => {
+  await renderPage('/?project_id=999999&draft=' + encodeURIComponent('复习线性代数'))
+  expect(mocks.lastComposerProps?.projectId).toBeNull()
+  expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="mock-composer-input"]')?.value)
+    .toBe('复习线性代数')
 })

@@ -921,4 +921,3 @@ async def test_digest_generalized_preference_auto_remembers_and_blocks_hallucina
             UserMemory.user_id == uid, UserMemory.memory_key == 'ch2_oneoff_order',
         ))
         assert eph_row is not None and eph_row.memory_type == 'episodic' and eph_row.expires_at is not None
-

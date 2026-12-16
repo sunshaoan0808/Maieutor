@@ -145,6 +145,24 @@ it('shows the unread count from the cheap count endpoint and loads the list only
   expect(row('Notification 3')).toBeDefined()
 })
 
+it('refreshes the open bell for a pending export and stops when its notification arrives', async () => {
+  rows = []
+  client.setQueryData(['account', 'exports', 101], [{ id: 28, status: 'pending' }])
+  await render()
+  vi.useFakeTimers()
+  try {
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click())
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    rows = [makeItem(2, { source_type: 'account_export', source_id: '28', action_label: '去下载' })]
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600) })
+    expect(row('Notification 2')).toBeDefined()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(api.listNotifications).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('never pops anything up, not even a high-priority entry', async () => {
   const info = vi.spyOn(toast, 'info')
   const warning = vi.spyOn(toast, 'warning')

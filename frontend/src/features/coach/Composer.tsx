@@ -17,7 +17,8 @@ import {
   X,
 } from 'lucide-react'
 import { IconButton, LiquidSlider, Popover, PopoverClose, toast } from '../../ui'
-import { tr } from '../../i18n'
+import { tr, trf } from '../../i18n'
+import { useComposerDraft } from './useComposerDraft'
 import { getAllProviders, AI_PROVIDERS_UPDATED_EVENT, type AIProvidersUpdatedDetail } from '../../services/aiSettingsApi'
 import { getChatSkills } from '../../services/chatSkillsApi'
 import {
@@ -74,21 +75,9 @@ export function composerDraftKey(
   return `mx_composer_draft:${scope}:${compact ? 'quick' : 'main'}:${conv}`
 }
 
-function readComposerDraft(key: string): string {
-  try {
-    return localStorage.getItem(key) ?? ''
-  } catch {
-    return ''
-  }
-}
-
-function writeComposerDraft(key: string, value: string): void {
-  try {
-    if (value) localStorage.setItem(key, value)
-    else localStorage.removeItem(key)
-  } catch {
-    /* ignore storage errors */
-  }
+function previewStashedDraft(value: string, maxChars = 18): string {
+  const singleLine = value.replace(/\s+/g, ' ').trim()
+  return singleLine.length > maxChars ? `${singleLine.slice(0, maxChars)}…` : singleLine
 }
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -195,22 +184,11 @@ export const Composer = forwardRef<
   ref,
 ) {
   const draftKey = composerDraftKey(userId, conversationId, compact, projectId)
-  const [text, setText] = useState(() => readComposerDraft(draftKey))
-  const [prefillActive, setPrefillActive] = useState(false)
-  const [stashedDraft, setStashedDraft] = useState<string | null>(null)
-  const prefillActiveRef = useRef(false)
-  const skipNextDraftWriteRef = useRef(false)
+  const draft = useComposerDraft(draftKey)
+  const { text, edit: setText, stashed: stashedDraft } = draft
   useEffect(() => {
     onDraftChange?.(text.trim().length > 0)
-    // Ephemeral handoff prefills (e.g. from Roadmap / Interview practice) must not
-    // overwrite the user's unsent persisted draft in localStorage.
-    if (prefillActive) return
-    if (skipNextDraftWriteRef.current) {
-      skipNextDraftWriteRef.current = false
-      return
-    }
-    writeComposerDraft(draftKey, text)
-  }, [draftKey, text, onDraftChange, prefillActive])
+  }, [text, onDraftChange])
   const [activeSkillId, setActiveSkillId] = useState<string | null>(null)
   const lastScopeRef = useRef({ conversationId, draftKey })
   const requestEpoch = useRef(0)
@@ -276,26 +254,11 @@ export const Composer = forwardRef<
     const previous = lastScopeRef.current
     lastScopeRef.current = { conversationId, draftKey }
     if (previous.draftKey === draftKey && previous.conversationId === conversationId) return
-    if (previous.conversationId == null && (pending.current || busy) && conversationId != null) {
-      // New conversation just got its ID while sending: clear the temporary 'new' draft key
-      // only when the sent prompt was the user's persisted draft (not an ephemeral handoff prefill).
-      if (!prefillActiveRef.current) {
-        writeComposerDraft(previous.draftKey, '')
-      }
-      prefillActiveRef.current = false
-      setPrefillActive(false)
-      setStashedDraft(null)
-      return
-    }
+    if (previous.conversationId == null && (pending.current || busy) && conversationId != null) return
     requestEpoch.current += 1
     pending.current = false
     appended.current.clear()
     lastAppend.current = null
-    skipNextDraftWriteRef.current = false
-    prefillActiveRef.current = false
-    setPrefillActive(false)
-    setStashedDraft(null)
-    setText(readComposerDraft(draftKey))
     setImages([])
     setActiveSkillId(null)
     setActiveIndex(0)
@@ -322,19 +285,8 @@ export const Composer = forwardRef<
     fill: (v, options) => {
       setPickerClosed(false)
       setActiveIndex(0)
-      if (options?.preserveDraft) {
-        const existing = readComposerDraft(draftKey)
-        skipNextDraftWriteRef.current = false
-        prefillActiveRef.current = true
-        setPrefillActive(true)
-        setStashedDraft(existing && existing !== v ? existing : null)
-      } else {
-        skipNextDraftWriteRef.current = false
-        prefillActiveRef.current = false
-        setPrefillActive(false)
-        setStashedDraft(null)
-      }
-      setText(v)
+      if (options?.preserveDraft === false) setText(v)
+      else draft.fill(v)
       requestAnimationFrame(() => {
         areaRef.current?.focus()
         areaRef.current?.setSelectionRange(v.length, v.length)
@@ -448,17 +400,8 @@ export const Composer = forwardRef<
   const hasDraft = Boolean(text.trim() || activeSkillId || quotes.length > 0)
   const canQueueOrSteer = streaming && Boolean(onEnqueue || onSteer)
 
-  const clearDraft = (sentText: string, sentImages: string[]) => {
-    const wasPrefill = prefillActiveRef.current
-    if (wasPrefill) skipNextDraftWriteRef.current = true
-    prefillActiveRef.current = false
-    setPrefillActive(false)
-    setStashedDraft(null)
-    setText(current => {
-      const next = current === sentText ? '' : current
-      if (!wasPrefill) writeComposerDraft(draftKey, next)
-      return next
-    })
+  const clearDraft = (sentImages: string[]) => {
+    draft.commitSend()
     setImages(current => (current === sentImages ? [] : current.filter(image => !sentImages.includes(image))))
     appended.current.clear()
     lastAppend.current = null
@@ -476,7 +419,6 @@ export const Composer = forwardRef<
           : skillId === 'roadmap' ? '我想规划一条学习路线，请先了解我的目标和基础。' : skillId ? '请帮我开始规划。' : '')
     return {
       explicit,
-      sentText: text,
       sentImages: images,
       payload: { text: outgoing, images, providerName, model: modelName, reasoningEffort, webSearch,
         ...(skillId === MINDMAP_ACTION.id ? { action: 'mindmap' } : { skillId: skillId ?? undefined }) } satisfies ComposerSubmit,
@@ -496,7 +438,7 @@ export const Composer = forwardRef<
       const ok = onEnqueue(built.payload)
       if (ok) {
         if (built.explicit) setActiveSkillId(built.explicit.id)
-        clearDraft(built.sentText, built.sentImages)
+        clearDraft(built.sentImages)
       }
       return
     }
@@ -509,7 +451,7 @@ export const Composer = forwardRef<
         const ok = await onSteer(built.payload)
         if (ok && epoch === requestEpoch.current) {
           if (built.explicit) setActiveSkillId(built.explicit.id)
-          clearDraft(built.sentText, built.sentImages)
+          clearDraft(built.sentImages)
         }
       } catch {
         toast.error('插队发送失败，请重试')
@@ -526,7 +468,7 @@ export const Composer = forwardRef<
       const ok = await onSubmit(built.payload)
       if (ok && epoch === requestEpoch.current) {
         if (built.explicit) setActiveSkillId(built.explicit.id)
-        clearDraft(built.sentText, built.sentImages)
+        clearDraft(built.sentImages)
       }
     } catch {
       toast.error('发送失败，请重试')
@@ -536,7 +478,7 @@ export const Composer = forwardRef<
   }
 
   const editQueuedItem = (item: ComposerQueueItem) => {
-    setText(item.text)
+    draft.fill(item.text)
     if (item.images?.length) setImages(item.images)
     onRemoveQueued?.(item.id)
     requestAnimationFrame(() => {
@@ -661,24 +603,26 @@ export const Composer = forwardRef<
         )}
         <button type="button" onClick={() => openSettings('skills')} className={s.skillManage}>管理 / 创建我的 Skill</button>
       </div>}
-      {prefillActive && stashedDraft && (
+      {stashedDraft && !(draft.clearedAfterSubmit && busy) && (
         <div className={s.skillActive} role="status">
-          <span>{tr('已临时预填练习内容，原未发送草稿已保留')}</span>
+          <span>{trf('已保留原草稿：「{0}」', [previewStashedDraft(stashedDraft)])}</span>
           <button
             type="button"
             onClick={() => {
-              const original = stashedDraft
-              prefillActiveRef.current = false
-              setPrefillActive(false)
-              setStashedDraft(null)
-              setText(original)
+              const restored = draft.restore()
               requestAnimationFrame(() => {
                 areaRef.current?.focus()
-                areaRef.current?.setSelectionRange(original.length, original.length)
+                areaRef.current?.setSelectionRange(restored.length, restored.length)
               })
             }}
           >
-            {tr('取消预填并恢复原草稿')}
+            {!draft.isPrefill && text.trim().length > 0 ? tr('切回原草稿') : tr('恢复原草稿')}
+          </button>
+          <button
+            type="button"
+            onClick={() => draft.dismissStashed()}
+          >
+            {tr('不再保留')}
           </button>
         </div>
       )}

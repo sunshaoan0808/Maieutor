@@ -25,6 +25,23 @@ _GENERIC_TASK_TOKENS = frozenset(
         "巩固", "预习", "回顾", "开始", "今天", "今日", "当前",
     }
 )
+_SECTION_ONLY = re.compile(
+    r"(?:第?[零〇一二三四五六七八九十百千万两0-9]+(?:章|节|课|篇|讲|单元|部分)|(?:chapter|lesson|unit|section)\d+)",
+    re.I,
+)
+# Chinese can sit directly beside a name (学习Java基础). Avoid \b, which
+# treats both scripts as word characters. Keep punctuation in C++, C# etc.
+_TECH_TERM = re.compile(r"[a-z0-9]+(?:[+#]+)?", re.I | re.ASCII)
+_SHORT_CJK_LEAD = (
+    r"(?:^|[\s「」『』《》【】\[\]()（）:：,，.。!！?？·\-_/\"'`]"
+    r"|继续学习任务|继续学习|继续|完成|复习|学习|准备|巩固|练习|预习|回顾|开始|关于|讲解|理解|掌握|梳理|攻克"
+    r"|第?[零〇一二三四五六七八九十百千万两0-9]+(?:章|节|课|篇|讲|单元|部分))"
+)
+
+
+def _clean_material_title(raw: str | None) -> str:
+    filename = (raw or "").strip().replace("\\", "/").rsplit("/", 1)[-1]
+    return re.sub(r"\.(?:pdf|docx?|pptx?|md|epub|txt|html?)$", "", filename, flags=re.I).strip()
 
 
 def _normalize_match_text(text: str | None) -> str:
@@ -68,8 +85,19 @@ def _text_matches_topic(text: str | None, topic: str | None) -> bool:
     # subject and must never match unrelated conversations such as "法语学习".
     subject = _extract_task_subject(topic)
     norm_subject = _normalize_match_text(subject)
-    if len(norm_subject) < 2:
+    if len(norm_subject) < 2 or norm_subject in _GENERIC_TASK_TOKENS or _SECTION_ONLY.fullmatch(norm_subject):
         return False
+    # Check original tokens before any punctuation stripping or substring
+    # fallback. Otherwise Java matches JavaScript and SQL matches NoSQL.
+    terms = set(_TECH_TERM.findall(subject.lower()))
+    if terms and not terms.issubset(_TECH_TERM.findall(text.lower())):
+        return False
+    # For short 2-char pure-CJK subjects (e.g. "函数", "导数", "数学", "化学"),
+    # require a boundary or study verb before the term so compounds like
+    # "虚函数", "偏导数", "离散数学", "生物化学" do not trigger false matches.
+    if len(norm_subject) == 2 and re.fullmatch(r"[\u4e00-\u9fff]{2}", norm_subject):
+        if not re.search(_SHORT_CJK_LEAD + re.escape(norm_subject), text):
+            return False
     norm_raw = _normalize_match_text(topic)
     if len(norm_raw) >= 2 and norm_raw in norm_text:
         return True
@@ -223,6 +251,22 @@ async def _resolve_task_coach_route(
 
         project_materials: dict[int, set[int]] = {}
         project_other_material_titles: dict[int, list[str]] = {}
+        known_material_titles: list[str] = []
+        other_user_material_titles: list[str] = []
+        if known_material_ids:
+            all_mat_rows = (
+                await db.execute(
+                    select(Material.id, Material.title).where(Material.user_id == user_id)
+                )
+            ).all()
+            for mid, mtitle in all_mat_rows:
+                cleaned_title = _clean_material_title(mtitle)
+                if not cleaned_title:
+                    continue
+                if int(mid) in known_material_ids:
+                    known_material_titles.append(cleaned_title)
+                else:
+                    other_user_material_titles.append(cleaned_title)
         if project_ids:
             pm_rows = (
                 await db.execute(
@@ -238,7 +282,9 @@ async def _resolve_task_coach_route(
                 pid_i, mid_i = int(pid), int(mid)
                 project_materials.setdefault(pid_i, set()).add(mid_i)
                 if mid_i not in known_material_ids and (mtitle or "").strip():
-                    project_other_material_titles.setdefault(pid_i, []).append((mtitle or "").strip())
+                    cleaned_title = _clean_material_title(mtitle)
+                    if cleaned_title:
+                        project_other_material_titles.setdefault(pid_i, []).append(cleaned_title)
 
         first_user_msg_subq = (
             select(
@@ -295,9 +341,27 @@ async def _resolve_task_coach_route(
             if known_material_ids:
                 if eff_mat is not None and eff_mat not in known_material_ids:
                     return True
-                if eff_mat is None and row.project_id is not None:
-                    pmats = project_materials.get(int(row.project_id), set())
-                    if pmats and pmats.isdisjoint(known_material_ids):
+                if eff_mat is None:
+                    opening = opening_by_cid.get(int(row.id))
+                    if row.project_id is not None:
+                        pmats = project_materials.get(int(row.project_id), set())
+                        if pmats and pmats.isdisjoint(known_material_ids):
+                            return True
+                        # Reject conflicting project-only chats before ranking;
+                        # the final topic fallback must not admit them again.
+                        other_titles = project_other_material_titles.get(int(row.project_id), ())
+                        if any(_text_matches_topic(row.title, title) or _text_matches_topic(opening, title)
+                               for title in other_titles):
+                            return True
+                    # Reject unbound conversations that explicitly name another
+                    # textbook owned by this user unless they also name the target book.
+                    if other_user_material_titles and any(
+                        _text_matches_topic(row.title, title) or _text_matches_topic(opening, title)
+                        for title in other_user_material_titles
+                    ) and not any(
+                        _text_matches_topic(row.title, title) or _text_matches_topic(opening, title)
+                        for title in known_material_titles
+                    ):
                         return True
             if resolved_chapter_id is not None:
                 if row.chapter_id is not None and int(row.chapter_id) != resolved_chapter_id:
@@ -340,32 +404,16 @@ async def _resolve_task_coach_route(
                     cid = int(row.id)
                     return f"/conversations/{cid}", cid
 
-            project_rows = [
-                row
-                for row in eligible
-                if _conv_eff_material(row) is None
-                and row.project_id is not None
-                and not project_materials.get(int(row.project_id), set()).isdisjoint(known_material_ids)
-            ]
-            for row in project_rows:
-                pid = int(row.project_id)
-                other_titles = project_other_material_titles.get(pid, [])
-                if _matches_target_text(row):
-                    if not other_titles or not any(_text_matches_topic(row.title or "", ot) for ot in other_titles):
-                        cid = int(row.id)
-                        return f"/conversations/{cid}", cid
+            for row in eligible:
+                if (row.project_id is not None and _conv_eff_material(row) is None
+                        and project_materials.get(int(row.project_id), set()) & known_material_ids
+                        and _matches_target_text(row)):
+                    cid = int(row.id)
+                    return f"/conversations/{cid}", cid
 
         # Tier 3: Unbound or cross-checked conversation with explicit task/topic match
         # (never bypassing material/chapter conflict filtering above).
         for row in eligible:
-            eff_mat = _conv_eff_material(row)
-            if not known_material_ids and eff_mat is not None:
-                # An unbound task only reuses a material-bound conversation when its
-                # title or opening message explicitly belongs to this task.
-                if _matches_target_text(row):
-                    cid = int(row.id)
-                    return f"/conversations/{cid}", cid
-                continue
             if _matches_target_text(row):
                 cid = int(row.id)
                 return f"/conversations/{cid}", cid

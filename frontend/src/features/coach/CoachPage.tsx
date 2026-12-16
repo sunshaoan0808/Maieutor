@@ -441,11 +441,29 @@ export function CoachPage() {
     if (routeId !== null) setPendingChapterFocus(null)
   }, [routeId])
 
+  // A project workspace mounts a different composer. Consume the handoff only
+  // after choosing the target project and mounting its input.
+  const projectParam = searchParams.get('project_id')
+  const requestedProject = projectParam && /^\d+$/.test(projectParam) && Number.isSafeInteger(Number(projectParam))
+    ? Number(projectParam) || null : null
+  const validRequestedProject = requestedProject !== null
+    && projectsQuery.isSuccess
+    && !(projectsQuery.data ?? []).some(p => p.id === requestedProject && !p.is_archived)
+    ? null
+    : requestedProject
+  const waitingForComposer = (requestedProject !== null && projectsQuery.isPending)
+    || projectId !== validRequestedProject
+
   // A new chat launched from a sidebar project must use that project's ID.
   // Clear the navigation hint after applying it so future plain chats do not
   // accidentally inherit a previously selected project.
   useEffect(() => {
     const value = searchParams.get('project_id')
+    if (searchParams.get('draft') || searchParams.get('ask')) {
+      if (requestedProject !== null && projectsQuery.isPending) return
+      setProjectId(validRequestedProject)
+      return
+    }
     if (value === null || routeId !== null) return
     if (value !== 'none' && (!/^\d+$/.test(value) || Number(value) <= 0)) return
     setProjectId(value === 'none' ? null : Number(value))
@@ -454,23 +472,20 @@ export function CoachPage() {
       next.delete('project_id')
       return next
     }, { replace: true })
-  }, [routeId, searchParams, setSearchParams])
+  }, [routeId, searchParams, setSearchParams, requestedProject, validRequestedProject, projectsQuery.isPending])
 
   // Onboarding / roadmap / interview practice can prefill the first question without sending it.
   useEffect(() => {
     const draft = searchParams.get('draft')
-    if (!draft) return
-    if (projectId !== null && !searchParams.get('project_id')) {
-      setProjectId(null)
-      return
-    }
+    if (!draft || waitingForComposer || searchParams.get('ask')) return
     composerRef.current?.fill(draft, { preserveDraft: true })
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('draft')
+      next.delete('project_id')
       return next
     }, { replace: true })
-  }, [projectId, searchParams, setSearchParams])
+  }, [waitingForComposer, searchParams, setSearchParams])
 
   // Open right-side source reader directly via /?material_id=123&reader=1
   useEffect(() => {
@@ -550,10 +565,7 @@ export function CoachPage() {
       lastHandledAsk.current = null
       return
     }
-    if (projectId !== null && !searchParams.get('project_id')) {
-      setProjectId(null)
-      return
-    }
+    if (waitingForComposer) return
     const ctx = searchParams.get('context')
     const hasCaptureImg = searchParams.get('capture_img') === '1'
     const askKey = `${ask}\0${ctx ?? ''}\0${searchParams.get('coach_nudge') ?? ''}\0${searchParams.get('material_id') ?? ''}\0${hasCaptureImg ? '1' : ''}`
@@ -580,6 +592,8 @@ export function CoachPage() {
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('ask')
+      next.delete('draft')
+      next.delete('project_id')
       next.delete('context')
       next.delete('material_id')
       next.delete('reader')
@@ -593,7 +607,7 @@ export function CoachPage() {
     }
     composerRef.current?.fill(ask, { preserveDraft: true })
     composerRef.current?.focus()
-  }, [projectId, searchParams, setSearchParams])
+  }, [waitingForComposer, searchParams, setSearchParams])
 
   const threadTitle =
     routeId && chat.conversationTitle && chat.conversationTitle !== '新对话' && chat.conversationTitle !== 'New chat'
@@ -783,8 +797,10 @@ export function CoachPage() {
 
   const formatSelectionPrefix = ({ text, material, page }: ReaderSelectionAction) => {
     const title = displayTitle(material.title)
-    const loc = page ? `（第 ${page} 页）` : ''
-    return `关于《${title}》${loc}的这段原文：\n> ${text}\n\n`
+    const header = page
+      ? trf('关于《{0}》（第 {1} 页）的这段原文：', [title, page])
+      : trf('关于《{0}》的这段原文：', [title])
+    return `${header}\n> ${text}\n\n`
   }
 
   const activeBinding = chat.conversationBinding
@@ -1246,12 +1262,12 @@ export function CoachPage() {
             onClose={() => setReaderOpen(false)}
             onOpenInLibrary={id => navigate(id > 0 ? `/materials?id=${id}` : '/materials?upload=1')}
             onAskSelection={payload => {
-              composerRef.current?.fill(`${formatSelectionPrefix(payload)}请帮我解释这段内容：`)
+              composerRef.current?.fill(`${formatSelectionPrefix(payload)}${tr('请帮我解释这段内容：')}`, { preserveDraft: true })
               composerRef.current?.focus()
             }}
             onDeepReadSelection={payload => {
               const currentModel = getStoredChatModelSelection()
-              void chat.send(`${formatSelectionPrefix(payload)}帮我精读这段内容`, {
+              void chat.send(`${formatSelectionPrefix(payload)}${tr('帮我精读这段内容')}`, {
                 projectId,
                 materialIds: [payload.material.id],
                 skillId: 'deepread',

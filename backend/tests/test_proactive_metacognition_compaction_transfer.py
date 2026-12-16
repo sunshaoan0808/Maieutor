@@ -1305,5 +1305,3 @@ async def test_cross_chapter_cross_material_preferences_abstract_and_guardrails_
         assert (await db.get(UserMemory, c2_id)).status == "active"
         assert (await db.get(UserMemory, f1_id)).status == "active"
         assert (await db.get(UserMemory, f2_id)).status == "active"
-
-

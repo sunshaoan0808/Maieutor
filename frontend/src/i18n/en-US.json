@@ -7260,5 +7260,13 @@
   "去做练习": "Start practice",
   "已临时预填练习内容，原未发送草稿已保留": "Prefilled practice prompt temporarily; your unsent draft is preserved",
   "取消预填并恢复原草稿": "Cancel prefill & restore draft",
-  "上次导出文件已过期，请重新导出": "The previous export has expired. Start a new export."
+  "上次导出文件已过期，请重新导出": "The previous export has expired. Start a new export.",
+  "已保留原草稿：「{0}」": "Saved earlier draft: “{0}”",
+  "恢复原草稿": "Restore draft",
+  "切回原草稿": "Switch to earlier draft",
+  "不再保留": "Dismiss",
+  "关于《{0}》（第 {1} 页）的这段原文：": "Regarding this excerpt from “{0}” (page {1}):",
+  "关于《{0}》的这段原文：": "Regarding this excerpt from “{0}”:",
+  "请帮我解释这段内容：": "Please explain this excerpt:",
+  "帮我精读这段内容": "Walk me through a deep read of this excerpt"
 }
