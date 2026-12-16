@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, BookOpen, ChevronDown, Library, Network, Sparkles, Timer } from 'lucide-react'
+import { ArrowRight, BookOpen, ChevronDown, Library, Network, Sparkles, Star, Timer } from 'lucide-react'
 import { Badge, Button, Empty, Notice, Skeleton } from '../../ui'
 import { getMasteryMap } from '../../services/learningApi'
 import { getLearningRecommendations, listLearnerConcepts } from '../../services/learnerModelApi'
@@ -21,28 +21,55 @@ import s from './materialMastery.module.css'
 
 const RAMP = [1, 2, 3, 4, 5] as const
 
-export function MaterialMasteryPanel() {
+function starRatingOf(score: number | null, level: Level, missed: number): number {
+  if (score != null) return Math.max(0, Math.min(5, Math.round(score / 20)))
+  if (missed > 0) return 1
+  return Math.max(0, Math.min(5, level))
+}
+
+function MasteryStars({ rating, label }: { rating: number; label: string }) {
+  return (
+    <span className={s.stars} role="img" aria-label={label} title={label}>
+      {RAMP.map(n => (
+        <Star
+          key={n}
+          size={12}
+          className={s.star}
+          data-filled={n <= rating || undefined}
+          aria-hidden="true"
+        />
+      ))}
+    </span>
+  )
+}
+
+export function MaterialMasteryPanel({ embedded = false }: { embedded?: boolean }) {
   const navigate = useNavigate()
   const [moreRecsOpen, setMoreRecsOpen] = useState(false)
+  const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({})
+
+  const toggleBook = (id: number) => {
+    setExpandedIds(prev => ({ ...prev, [id]: !prev[id] }))
+  }
 
   const map = useQuery({ queryKey: qk.masteryMap, queryFn: getMasteryMap, staleTime: 60_000 })
   const concepts = useQuery({ queryKey: ['learner', 'concepts'], queryFn: () => listLearnerConcepts(300), staleTime: 60_000 })
   const recs = useQuery({ queryKey: ['learner', 'recommendations'], queryFn: () => getLearningRecommendations(6), staleTime: 60_000, retry: false })
 
-  const list = concepts.data ?? []
+  const list = Array.isArray(concepts.data) ? concepts.data : []
   const ov = overviewOf(list)
-  const matrix = chapterMatrix(map.data)
+  const matrix = chapterMatrix(map.data && Array.isArray(map.data.materials) ? map.data : undefined)
   const chapterCount = matrix.reduce((n, m) => n + m.chapters.length, 0)
-  const recItems = recs.data?.items ?? []
+  const recItems = Array.isArray(recs.data?.items) ? recs.data.items : []
   const topRec = recItems[0] ?? null
   const extraRecs = recItems.slice(1)
 
   return (
-    <div className={s.wrap}>
+    <div className={s.wrap} data-embedded={embedded || undefined}>
       {/* Compact mastery overview bar */}
       <section className={s.summaryBar} aria-label={tr('资料掌握概览')}>
         <div className={s.summaryCopy}>
-          <strong>{tr('资料掌握谱')}</strong>
+          <strong>{embedded ? tr('章节与资料掌握') : tr('资料掌握谱')}</strong>
           <span>
             {chapterCount > 0 ? trf('{0} 份资料 · {1} 个章节', [matrix.length, chapterCount]) : tr('按资料章节查看掌握度热力分布')}
             {ov.confirmed > 0 && (
@@ -208,37 +235,68 @@ export function MaterialMasteryPanel() {
                 : recentMissed > 0
                   ? 'live'
                   : 'neutral'
+            const isExpanded = !embedded || Boolean(expandedIds[m.id])
+            const bookLevel: Level = avg != null ? (avg >= 85 ? 5 : avg >= 68 ? 4 : avg >= 45 ? 3 : avg >= 20 ? 2 : 1) : 0
+            const bookStars = starRatingOf(avg, bookLevel, recentMissed)
+            const unmasteredCount = m.chapters.filter(c => {
+              const missed = c.projection?.recent_missed_concepts ?? 0
+              return missed > 0 || (c.mastery != null && c.mastery < 60)
+            }).length
             return (
-              <article key={m.id} className={s.bookCard}>
+              <article key={m.id} className={s.bookCard} data-expanded={isExpanded || undefined}>
                 <header className={s.bookHead}>
-                  <div className={s.bookTitleGroup}>
-                    <i className={s.bookSpine} data-tone={spineTone} aria-hidden="true" />
-                    <BookOpen size={15} className={s.bookIcon} aria-hidden="true" />
-                    <h3 className={s.bookTitle} title={m.title}>{m.title}</h3>
-                  </div>
-                  <div className={s.bookMeta}>
-                    {totalConcepts > 0 && (
-                      <span>
-                        {recentMissed > 0
-                          ? trf('已测 {0}/{1} · 最近答错 {2}', [observedConcepts, totalConcepts, recentMissed])
-                          : trf('已测 {0}/{1} 个知识点', [observedConcepts, totalConcepts])}
+                  <button
+                    type="button"
+                    className={s.bookToggle}
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleBook(m.id)}
+                  >
+                    <div className={s.bookTitleGroup}>
+                      <i className={s.bookSpine} data-tone={spineTone} aria-hidden="true" />
+                      <BookOpen size={15} className={s.bookIcon} aria-hidden="true" />
+                      <h3 className={s.bookTitle} title={m.title}>{m.title}</h3>
+                      <span className={s.bookChapterBadge}>{trf('{0} 章', [m.chapters.length])}</span>
+                    </div>
+                    <div className={s.bookMeta}>
+                      <MasteryStars
+                        rating={bookStars}
+                        label={trf('{0} 掌握度 {1}/5 星', [m.title, bookStars])}
+                      />
+                      {unmasteredCount > 0 && (
+                        <span className={s.bookWeakTag}>
+                          {trf('待巩固 {0}', [unmasteredCount])}
+                        </span>
+                      )}
+                      {totalConcepts > 0 && (
+                        <span>
+                          {recentMissed > 0
+                            ? trf('已测 {0}/{1} · 最近答错 {2}', [observedConcepts, totalConcepts, recentMissed])
+                            : trf('已测 {0}/{1} 个知识点', [observedConcepts, totalConcepts])}
+                        </span>
+                      )}
+                      <span className={s.bookMeter} aria-hidden="true">
+                        <i data-tone={spineTone} style={{ width: `${meterPct}%` }} />
                       </span>
-                    )}
-                    <span className={s.bookMeter} aria-hidden="true">
-                      <i data-tone={spineTone} style={{ width: `${meterPct}%` }} />
-                    </span>
-                    <strong className={s.bookAvg}>
-                      {avg != null
-                        ? trf('平均 {0}', [avg])
-                        : recentMissed > 0
-                          ? trf('最近答错 {0}', [recentMissed])
-                          : observedConcepts > 0
-                            ? tr('证据积累中')
-                            : tr('待验证')}
-                    </strong>
-                  </div>
+                      <strong className={s.bookAvg}>
+                        {avg != null
+                          ? trf('平均 {0}', [avg])
+                          : recentMissed > 0
+                            ? trf('最近答错 {0}', [recentMissed])
+                            : observedConcepts > 0
+                              ? tr('证据积累中')
+                              : tr('待验证')}
+                      </strong>
+                      <ChevronDown
+                        size={15}
+                        className={s.bookChevron}
+                        data-open={isExpanded || undefined}
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </button>
                 </header>
 
+                {isExpanded && (
                 <div className={s.chaptersGrid}>
                   {m.chapters.map((c, idx) => {
                     const score = c.mastery
@@ -311,14 +369,20 @@ export function MaterialMasteryPanel() {
                         >
                           <span className={s.chapterTop}>
                             <span className={s.chapterNo}>Ch.{String(idx + 1).padStart(2, '0')}</span>
-                            <span className={s.chapterScore} data-tone={tileTone}>
-                              {score != null
-                                ? `${score}`
-                                : missed > 0
-                                  ? trf('答错 {0}', [missed])
-                                  : obs > 0
-                                    ? `${obs}/${tot}`
-                                    : tr('待验证')}
+                            <span className={s.chapterScoreGroup}>
+                              <MasteryStars
+                                rating={starRatingOf(score, effectiveLevel, missed)}
+                                label={trf('{0} {1}/5 星', [c.title, starRatingOf(score, effectiveLevel, missed)])}
+                              />
+                              <span className={s.chapterScore} data-tone={tileTone}>
+                                {score != null
+                                  ? `${score}`
+                                  : missed > 0
+                                    ? trf('答错 {0}', [missed])
+                                    : obs > 0
+                                      ? `${obs}/${tot}`
+                                      : tr('待验证')}
+                              </span>
                             </span>
                           </span>
                           <span className={s.chapterName}>{c.title}</span>
@@ -355,6 +419,7 @@ export function MaterialMasteryPanel() {
                     )
                   })}
                 </div>
+                )}
               </article>
             )
           })}

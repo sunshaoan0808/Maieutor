@@ -1,21 +1,20 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import {
-  ArrowRight, BookOpenCheck, CheckCircle2,
-  CircleHelp, ClipboardCheck, Compass, Grid3x3, LockKeyhole,
-  Network, RefreshCcw, Route as RouteIcon, ChevronDown, Settings2, Timer,
+import { ArrowRight, BookOpenCheck, CheckCircle2,
+  CircleHelp, ClipboardCheck, Compass, LockKeyhole,
+  Network, RefreshCcw, ChevronDown, Settings2, Timer,
 } from 'lucide-react'
-import { Button, Dialog, Empty, Notice, Page, Segmented, Select, Tabs } from '../../ui'
+import { Button, Dialog, Empty, Notice, Page, Select, Tabs } from '../../ui'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
   getLearningRoadmap, type LearningRoadmap, type RoadmapChoice,
   type RoadmapNode, type RoadmapStatus,
 } from '../../services/learningRoadmapApi'
-import { tr, trf } from '../../i18n'
+import { getLocale, tr, trf } from '../../i18n'
 import s from './roadmap.module.css'
 import { RoadmapSetupPanel } from './RoadmapSetupPanel'
 import { RoadmapCanvas } from './RoadmapCanvas'
@@ -80,6 +79,14 @@ export function resolveRoadmapNodeActionPath(node: RoadmapNode): string {
   if (node.review_due) return '/review'
   const raw = (node.action?.path || '/').trim()
   if (isDefaultCoachNodePath(raw)) {
+    const en = getLocale() === 'en-US'
+    if (node.status === 'needs_diagnosis' || node.action?.label === '去做诊断') {
+      const criteria = node.assessment_criteria?.trim()
+      const prompt = en
+        ? `Run a quick diagnostic check on “${node.title}”${criteria ? ` (criteria: ${criteria})` : ''}: ask 2–3 progressive questions to locate my exact gaps without giving the answers first.`
+        : `请针对「${node.title}」做一次快速摸底诊断${criteria ? `（检验标准：${criteria}）` : ''}：先出 2–3 道由浅入深的小问题摸清我的掌握边界，先不要直接给答案。`
+      return `/?draft=${encodeURIComponent(prompt)}`
+    }
     return `/?draft=${encodeURIComponent(trf('请带我学习「{0}」', [node.title]))}`
   }
   if (raw.startsWith('/coach?')) {
@@ -232,13 +239,13 @@ function RoadmapContent() {
     setParams(next, { replace: true })
     navigate({ pathname: location.pathname, search: next.toString() ? '?' + next.toString() : '' }, { replace: true, state: null })
   }
-  const activeTab: 'route' | 'materials' = params.get('tab') === 'materials' ? 'materials' : 'route'
-  const switchTab = (nextTab: 'route' | 'materials') => {
-    const next = new URLSearchParams(params)
-    if (nextTab === 'materials') next.set('tab', 'materials')
-    else next.delete('tab')
-    setParams(next, { replace: true })
-  }
+  const legacyMaterialsJump = params.get('tab') === 'materials'
+  const masteryRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (legacyMaterialsJump) {
+      masteryRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    }
+  }, [legacyMaterialsJump])
   const choice = isChoice(params.get('view')) ? params.get('view') as RoadmapChoice : 'auto'
   const [selected, setSelected] = useState<string | null>(null)
   const linkGoalId = Number(params.get('goal_id')) || undefined
@@ -273,10 +280,10 @@ function RoadmapContent() {
   return (
     <Page width="wide">
       <div className={s.page}>
-        {/* Single clean top bar: route switcher + view toggle + single manage button */}
+        {/* Single clean top bar: route switcher + single manage button */}
         <header className={s.compactBar}>
           <div className={s.compactLeft}>
-            {data && activeTab === 'route' ? (
+            {data ? (
               <div className={s.routePickerWrap}>
                 <Select
                   ariaLabel={tr('切换目标或方向')}
@@ -299,17 +306,7 @@ function RoadmapContent() {
           </div>
 
           <div className={s.compactRight}>
-            <Segmented
-              size="sm"
-              ariaLabel={tr('学习地图视图')}
-              value={activeTab}
-              onChange={switchTab}
-              options={[
-                { value: 'route', label: tr('路线版图'), icon: <RouteIcon size={14} /> },
-                { value: 'materials', label: tr('资料掌握谱'), icon: <Grid3x3 size={14} /> },
-              ]}
-            />
-            {data && activeTab === 'route' && !canvasOpen && (
+            {data && !canvasOpen && (
               <Button size="sm" variant="secondary" onClick={() => setManageOpen(true)}>
                 <Settings2 size={14} aria-hidden="true" /> {tr('管理')}
               </Button>
@@ -317,9 +314,7 @@ function RoadmapContent() {
           </div>
         </header>
 
-        {activeTab === 'materials' ? (
-          <MaterialMasteryPanel />
-        ) : query.isLoading ? (
+        {query.isLoading ? (
           <div className={s.loading} role="status">{tr('正在读取目标与学习证据…')}</div>
         ) : query.isError ? (
           <Notice tone="danger" title={tr('学习路线暂时不可用')}>
@@ -434,6 +429,11 @@ function RoadmapContent() {
           </>
         ) : null}
       </div>
+      {!canvasOpen && (
+        <section ref={masteryRef} id="roadmap-material-mastery" aria-label={tr('章节与资料掌握')}>
+          <MaterialMasteryPanel embedded />
+        </section>
+      )}
     </Page>
   )
 }

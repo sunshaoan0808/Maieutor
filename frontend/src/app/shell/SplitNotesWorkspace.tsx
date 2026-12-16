@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSplitNoteDraft } from '../../features/notes/useSplitNoteDraft'
+import { OPEN_SPLIT_NOTE_EVENT } from '../../features/notes/splitNoteEvents'
 import { COACH_NOTE_INSERT_EVENT, type ChatDraggableBlock } from '../../lib/chatBlockDrag'
 import { useChrome, useRightRailObstruction, useShell } from './shellStore'
 import s from './shell.module.css'
@@ -40,7 +41,17 @@ export function SplitNotesWorkspace({ children }: { children: ReactNode }) {
       setOpen(true)
     }
     window.addEventListener(COACH_NOTE_INSERT_EVENT, onInsert)
-    return () => window.removeEventListener(COACH_NOTE_INSERT_EVENT, onInsert)
+    const onOpenSplitNote = (event: Event) => {
+      const { detail } = event as CustomEvent<{ noteId?: string }>
+      if (!detail?.noteId) return
+      setSelectedId(detail.noteId)
+      setOpen(true)
+    }
+    window.addEventListener(OPEN_SPLIT_NOTE_EVENT, onOpenSplitNote)
+    return () => {
+      window.removeEventListener(COACH_NOTE_INSERT_EVENT, onInsert)
+      window.removeEventListener(OPEN_SPLIT_NOTE_EVENT, onOpenSplitNote)
+    }
   }, [setOpen])
 
   const startResize = (e: PointerEvent<HTMLDivElement>) => {

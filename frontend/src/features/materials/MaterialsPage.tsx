@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, Copy, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, Copy, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { qk } from '../../app/queryClient'
@@ -48,6 +48,31 @@ import { FolderProjectDialog } from './FolderProjectDialog'
 import s from './materials.module.css'
 
 type ProjectFilter = 'all' | 'none' | number
+
+const SHELF_WIDTH_KEY = 'maieutor:materials-shelf-width'
+const SHELF_COLLAPSED_KEY = 'maieutor:materials-shelf-collapsed'
+const DEFAULT_SHELF_WIDTH = 280
+const MIN_SHELF_WIDTH = 220
+const MAX_SHELF_WIDTH = 440
+const SHELF_COLLAPSE_THRESHOLD = 150
+
+function readPersistedShelfWidth(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(SHELF_WIDTH_KEY))
+    if (Number.isFinite(raw) && raw >= MIN_SHELF_WIDTH && raw <= MAX_SHELF_WIDTH) return raw
+  } catch {
+    /* ignore storage errors */
+  }
+  return DEFAULT_SHELF_WIDTH
+}
+
+function readPersistedShelfCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SHELF_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 type LibraryScope = 'all' | 'materials' | 'notes'
 
 export function MaterialsPage() {
@@ -96,6 +121,61 @@ export function MaterialsPage() {
   const [urlImporting, setUrlImporting] = useState(false)
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('all')
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const [shelfWidth, setShelfWidth] = useState<number>(readPersistedShelfWidth)
+  const [shelfCollapsed, setShelfCollapsed] = useState<boolean>(readPersistedShelfCollapsed)
+
+  const persistShelfCollapsed = (next: boolean) => {
+    setShelfCollapsed(next)
+    try {
+      window.localStorage.setItem(SHELF_COLLAPSED_KEY, next ? '1' : '0')
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+
+  const startShelfResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const host = rootRef.current
+    if (!host) return
+    e.preventDefault()
+    const handle = e.currentTarget
+    const startX = e.clientX
+    const startWidth = shelfWidth
+    let latestRaw = startWidth
+    handle.setPointerCapture(e.pointerId)
+    handle.onpointermove = event => {
+      latestRaw = startWidth + (event.clientX - startX)
+      const clamped = Math.max(MIN_SHELF_WIDTH, Math.min(MAX_SHELF_WIDTH, latestRaw))
+      host.style.setProperty('--shelf-width', `${clamped}px`)
+    }
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = handle.onlostpointercapture = null
+      if (latestRaw < SHELF_COLLAPSE_THRESHOLD) {
+        host.style.setProperty('--shelf-width', `${shelfWidth}px`)
+        persistShelfCollapsed(true)
+        return
+      }
+      const nextWidth = Math.round(Math.max(MIN_SHELF_WIDTH, Math.min(MAX_SHELF_WIDTH, latestRaw)))
+      setShelfWidth(nextWidth)
+      host.style.setProperty('--shelf-width', `${nextWidth}px`)
+      try {
+        window.localStorage.setItem(SHELF_WIDTH_KEY, String(nextWidth))
+      } catch {
+        /* ignore storage errors */
+      }
+    }
+  }
+
+  const resetShelfWidth = () => {
+    setShelfWidth(DEFAULT_SHELF_WIDTH)
+    persistShelfCollapsed(false)
+    rootRef.current?.style.setProperty('--shelf-width', `${DEFAULT_SHELF_WIDTH}px`)
+    try {
+      window.localStorage.setItem(SHELF_WIDTH_KEY, String(DEFAULT_SHELF_WIDTH))
+    } catch {
+      /* ignore storage errors */
+    }
+  }
   const offlineNotes = useOfflineNotes()
   const noteCustomFolderKey = `maieutor:note-custom-folders:${userId ?? 'guest'}`
   const [customNoteFolders, setCustomNoteFolders] = useState<string[]>(() => {
@@ -679,8 +759,11 @@ export function MaterialsPage() {
 
   return (
     <div
+      ref={rootRef}
       className={s.root}
+      style={{ '--shelf-width': `${shelfWidth}px` } as CSSProperties}
       data-open={(selected || activeFolderMindmap) ? true : undefined}
+      data-shelf-collapsed={shelfCollapsed ? 'true' : undefined}
       onDragEnter={onDragEnter}
       onDragOver={e => e.dataTransfer.types.includes('Files') && e.preventDefault()}
       onDragLeave={onDragLeave}
@@ -720,6 +803,9 @@ export function MaterialsPage() {
             <span className={s.shelfTitleEnd}>
               <IconButton label={mode === 'title' ? '改为搜正文' : '改为搜标题'} size="sm" active={mode === 'content'} onClick={() => setMode(m => (m === 'title' ? 'content' : 'title'))}>
                 {mode === 'content' ? <TextSearch /> : <FileSearch />}
+              </IconButton>
+              <IconButton label={tr('收起资料库列表')} size="sm" className={s.desktopShelfBtn} onClick={() => persistShelfCollapsed(true)}>
+                <PanelLeftClose />
               </IconButton>
             </span>
           </div>
@@ -1122,7 +1208,7 @@ export function MaterialsPage() {
                       <IconButton
                         label="新建个人笔记"
                         size="sm"
-                        onClick={() => void handleCreateNoteInFolder('')}
+                        onClick={() => void handleCreateNoteInFolder(selectedNote?.folder_path ?? '')}
                       >
                         <FilePlus2 />
                       </IconButton>
@@ -1217,6 +1303,15 @@ export function MaterialsPage() {
             </span>
           </div>
         )}
+        <div
+          className={s.shelfResizeHandle}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={tr('拖动调整资料库宽度')}
+          title={tr('拖动调整宽度，双击恢复默认')}
+          onPointerDown={startShelfResize}
+          onDoubleClick={resetShelfWidth}
+        />
       </aside>
 
       {activeFolderMindmap ? (
@@ -1224,11 +1319,13 @@ export function MaterialsPage() {
           folderPath={activeFolderMindmap}
           onBack={closeFolderMindmap}
           onOpenMaterial={id => select(id)}
+          onExpandShelf={shelfCollapsed ? () => persistShelfCollapsed(false) : undefined}
         />
       ) : selectedNote ? (
         <EmbeddedNoteEditor
           key={selectedNote._localId}
           note={selectedNote}
+          onExpandShelf={shelfCollapsed ? () => persistShelfCollapsed(false) : undefined}
           onSave={async (localId, data) => {
             await offlineNotes.updateNote(localId, data)
             void syncEngine.syncAll()
@@ -1241,6 +1338,7 @@ export function MaterialsPage() {
           projects={projects}
           semanticAvailable={semantic}
           initialEditing={selected.id === pendingEditId}
+          onExpandShelf={shelfCollapsed ? () => persistShelfCollapsed(false) : undefined}
           onConsumedInitialEdit={() => setPendingEditId(null)}
           onSave={lib.saveMaterial}
           onBack={() => select(null)}
@@ -1259,6 +1357,13 @@ export function MaterialsPage() {
       ) : (
         <section className={s.reader}>
           <div className={s.blank}>
+            {shelfCollapsed && (
+              <div className={s.blankExpandBar}>
+                <IconButton label={tr('展开资料库列表')} size="sm" className={s.desktopShelfBtn} onClick={() => persistShelfCollapsed(false)}>
+                  <PanelLeftOpen />
+                </IconButton>
+              </div>
+            )}
             {items.length > 0 ? (
               <Empty icon={<Library />} title="选一份资料开始读" body="读的时候可以随时问教练，或者让它按这份资料出题、排计划。" />
             ) : (

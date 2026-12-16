@@ -347,13 +347,21 @@ describe('CoachInsightsPanel', () => {
     expect(host.textContent).toContain('底层共通机制')
     expect(host.textContent).toContain('关键边界差异')
     expect(host.textContent).toContain('继续上次复盘对话')
+    expect(host.textContent).not.toContain('TCP 拥塞控制笔记')
+    expect(host.textContent).not.toContain('RTT 越大越容易过冲')
 
     await act(async () => { findBtn('重新体检').click() })
     await settle()
     expect(coachApi.refreshCoachInsights).toHaveBeenCalledTimes(1)
     expect(host.textContent).toContain('近三天输入与复测比例均衡，暂无新的高危盲区。')
 
-    await act(async () => { findBtn('RTT 越大越容易过冲').click() })
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="回复教练反思问题"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    await act(async () => {
+      setter?.call(input, 'RTT 越大越容易过冲')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { findBtn('开启反思对话').click() })
     await settle()
     expect(coachApi.respondToCoachInsight).toHaveBeenCalledWith('ci_xdomain', {
       action: 'discuss',

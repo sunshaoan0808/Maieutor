@@ -77,6 +77,8 @@ export interface AgentActionDraftResponse {
   action: AgentAction
   draft: AgentActionDraft
   requires_confirmation: boolean
+  auto_apply_recommended?: boolean
+  already_applied?: boolean
 }
 
 export interface AgentGoalContextItem {

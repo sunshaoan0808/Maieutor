@@ -8,7 +8,6 @@ import {
   CircleX,
   Compass,
   FileText,
-  Grid3x3,
   Layers,
   Library,
   Lightbulb,
@@ -111,7 +110,6 @@ export const PAGE_DESTINATIONS: Array<{ path: string; label: string; icon: React
 
 /** Secondary destinations reachable from pages and the command palette. */
 export const EXTRA_DESTINATIONS: Array<{ path: string; label: string; icon: ReactNode; keywords?: string }> = [
-  { path: '/roadmap?tab=materials', get label() { return tr('资料掌握谱') }, icon: <Grid3x3 />, keywords: 'mastery 掌握 章节 热图' },
   { path: '/agent', get label() { return tr('教练工作台') }, icon: <Compass />, keywords: 'agent 自主 建议 kernel' },
   { path: '/eda#profile', get label() { return tr('学习画像') }, icon: <ChartNoAxesColumn />, keywords: 'profile 画像 能力 薄弱' },
   { path: '/eda?tab=intervention', get label() { return tr('今天的状态检查') }, icon: <ChartNoAxesColumn />, keywords: 'intervention 干预 提醒 风险' },

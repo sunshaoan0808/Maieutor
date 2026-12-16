@@ -17,17 +17,12 @@ import {
   ListTodo,
   NotebookPen,
   PanelRight,
-  Pause,
-  Play,
   Plus,
-  RotateCcw,
   Route,
-  Timer,
   X,
 } from 'lucide-react'
-import { Button, Skeleton, Tooltip, toast } from '../../ui'
+import { Skeleton, Tooltip, toast } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
-import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { qk } from '../queryClient'
 import { localDay } from '../../lib/dates'
 import { listDailyTasks, updateGoalTask } from '../../services/goalApi'
@@ -42,7 +37,7 @@ import { tr } from '../../i18n'
 import { useChrome, useShell } from './shellStore'
 import s from './rightRail.module.css'
 
-type RailTool = 'tasks' | 'progress' | 'pomodoro'
+type RailTool = 'tasks' | 'progress'
 
 interface UnifiedTask {
   key: string
@@ -55,27 +50,10 @@ interface UnifiedTask {
 }
 
 const TASK_MARKER_RE = /<!--\s*task:(\d+):v\d+\s*-->/
-const POMO_PRESETS = [15, 25, 45] as const
-const RING_RADIUS = 14.25
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
-
-function formatClock(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds))
-  const m = Math.floor(safe / 60)
-  const sec = safe % 60
-  return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
-}
 
 function toolDialogLabel(tool: RailTool): string {
   if (tool === 'tasks') return '今日任务'
-  if (tool === 'progress') return '学习进度'
-  return '番茄钟'
-}
-
-function pomoStatusLabel(isPaused: boolean, timerMode: string): string {
-  if (isPaused) return '已暂停'
-  if (timerMode === 'break') return '休息中'
-  return '专注中'
+  return '学习进度'
 }
 
 export function RightUtilityRail({ ready }: { ready: boolean }) {
@@ -241,33 +219,6 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
     return { mastered, total, pct }
   }, [roadmapQuery.data])
 
-  // ---------- Pomodoro live store ----------
-  const isRunning = usePomodoroStore(st => st.isRunning)
-  const isPaused = usePomodoroStore(st => st.isPaused)
-  const remainingTime = usePomodoroStore(st => st.remainingTime)
-  const currentTask = usePomodoroStore(st => st.currentTask)
-  const duration = usePomodoroStore(st => st.duration)
-  const focusDuration = usePomodoroStore(st => st.focusDuration)
-  const timerMode = usePomodoroStore(st => st.timerMode)
-  const needsOvertimeConfirm = usePomodoroStore(st => st.needsOvertimeConfirm)
-  const pomodoroRecords = usePomodoroStore(st => st.records)
-  const startTimer = usePomodoroStore(st => st.startTimer)
-  const startBreakTimer = usePomodoroStore(st => st.startBreakTimer)
-  const pauseTimer = usePomodoroStore(st => st.pauseTimer)
-  const resumeTimer = usePomodoroStore(st => st.resumeTimer)
-  const resetTimer = usePomodoroStore(st => st.resetTimer)
-  const resolveOvertime = usePomodoroStore(st => st.resolveOvertime)
-
-  const [pomoTaskInput, setPomoTaskInput] = useState('')
-  const [presetMinutes, setPresetMinutes] = useState<number>(() => (
-    POMO_PRESETS.includes(focusDuration as 15 | 25 | 45) ? focusDuration : 25
-  ))
-
-  const pomoActive = isRunning || isPaused
-  const pomoTotalSeconds = Math.max(1, duration * 60)
-  const pomoElapsedRatio = Math.max(0.03, Math.min(1, 1 - remainingTime / pomoTotalSeconds))
-  const pomoDashOffset = RING_CIRCUMFERENCE * (1 - pomoElapsedRatio)
-
   const todayFocus = useMemo(() => {
     const serverToday = pomodoroDailyQuery.data?.find(day => day.date === today)
     if (serverToday) {
@@ -276,11 +227,8 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
         sessions: serverToday.completed_count ?? serverToday.count ?? 0,
       }
     }
-    const todayRecs = pomodoroRecords.filter(r => r.date === today)
-    const minutes = todayRecs.reduce((sum, r) => sum + (r.duration || 0), 0)
-    const sessions = todayRecs.filter(r => r.completed !== false).length
-    return { minutes, sessions }
-  }, [pomodoroDailyQuery.data, pomodoroRecords, today])
+    return { minutes: 0, sessions: 0 }
+  }, [pomodoroDailyQuery.data, today])
 
   // ---------- Escape dismissal only (cards stay persistently hovering until toggled off) ----------
   useEffect(() => {
@@ -409,40 +357,6 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
               onClick={() => handleToggleTool('progress')}
             >
               <Route aria-hidden />
-            </button>
-          </Tooltip>
-
-          <Tooltip label="番茄钟" side="left">
-            <button
-              type="button"
-              className={s.railBtn}
-              aria-label="番茄钟"
-              aria-expanded={activeTool === 'pomodoro'}
-              data-active={activeTool === 'pomodoro' || undefined}
-              data-running={isRunning || undefined}
-              data-mode={timerMode}
-              onClick={() => handleToggleTool('pomodoro')}
-            >
-              {pomoActive && (
-                <svg
-                  viewBox="0 0 32 32"
-                  className={s.pomoRingSvg}
-                  data-mode={timerMode}
-                  data-paused={isPaused || undefined}
-                  aria-hidden
-                >
-                  <circle cx="16" cy="16" r={RING_RADIUS} className={s.pomoRingTrack} />
-                  <circle
-                    cx="16"
-                    cy="16"
-                    r={RING_RADIUS}
-                    className={s.pomoRingArc}
-                    strokeDasharray={RING_CIRCUMFERENCE}
-                    strokeDashoffset={pomoDashOffset}
-                  />
-                </svg>
-              )}
-              <Timer aria-hidden />
             </button>
           </Tooltip>
         </div>
@@ -688,144 +602,6 @@ export function RightUtilityRail({ ready }: { ready: boolean }) {
                     {dueReviewCount > 0 ? `${dueReviewCount} 项待复习` : '暂无待复习'}
                   </span>
                 </button>
-              </div>
-            </>
-          )}
-
-          {activeTool === 'pomodoro' && (
-            <>
-              <header className={s.cardHead}>
-                <div className={s.cardHeadLeft}>
-                  <h2 className={s.cardTitle}>番茄钟</h2>
-                  {pomoActive && (
-                    <span className={s.cardMeta}>
-                      {pomoStatusLabel(isPaused, timerMode)}
-                    </span>
-                  )}
-                </div>
-                <div className={s.cardHeadRight}>
-                  <button
-                    type="button"
-                    className={s.editorialLink}
-                    onClick={() => goAndClose('/pomodoro')}
-                  >
-                    <span>专注页</span>
-                    <ArrowUpRight aria-hidden />
-                  </button>
-                  <Tooltip label="收起面板" side="bottom">
-                    <button
-                      type="button"
-                      className={s.miniIconBtn}
-                      aria-label="收起面板"
-                      onClick={() => setActiveTool(null)}
-                    >
-                      <X aria-hidden />
-                    </button>
-                  </Tooltip>
-                </div>
-              </header>
-
-              <div className={s.pomoBody}>
-                {!pomoActive ? (
-                  <div className={s.pomoTaskWrap}>
-                    <input
-                      type="text"
-                      className={s.fieldInput}
-                      value={pomoTaskInput}
-                      onChange={e => setPomoTaskInput(e.target.value)}
-                      placeholder="此刻想专注什么？"
-                      aria-label="专注任务名称"
-                    />
-                  </div>
-                ) : (
-                  <div className={s.pomoActiveTag}>
-                    <span
-                      className={s.pomoLiveDot}
-                      data-mode={timerMode}
-                      data-paused={isPaused || undefined}
-                      aria-hidden
-                    />
-                    <span>{currentTask || (timerMode === 'break' ? tr('休息') : tr('专注学习'))}</span>
-                  </div>
-                )}
-
-                <div
-                  className={s.pomoClock}
-                  data-running={isRunning || undefined}
-                  data-mode={timerMode}
-                  aria-live="off"
-                >
-                  {pomoActive ? formatClock(remainingTime) : formatClock(presetMinutes * 60)}
-                </div>
-
-                {!pomoActive && (
-                  <div className={s.pomoPresets} role="group" aria-label="专注时长预设">
-                    {POMO_PRESETS.map(mins => (
-                      <button
-                        key={mins}
-                        type="button"
-                        className={s.presetBtn}
-                        aria-pressed={presetMinutes === mins}
-                        onClick={() => setPresetMinutes(mins)}
-                      >
-                        {`${mins} 分`}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {needsOvertimeConfirm ? (
-                  <>
-                    <p className={s.overtimeNote}>上次专注已超时，请确认记录方式</p>
-                    <div className={s.pomoActions}>
-                      <Button variant="primary" size="sm" onClick={() => resolveOvertime('completed')}>
-                        记为完成
-                      </Button>
-                      <Button variant="ghost" size="sm" onClick={() => resolveOvertime('discard')}>
-                        放弃
-                      </Button>
-                    </div>
-                  </>
-                ) : !pomoActive ? (
-                  <div className={s.pomoActions}>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      icon={<Play />}
-                      onClick={() => startTimer(pomoTaskInput.trim() || tr('专注学习'), presetMinutes)}
-                    >
-                      开始专注
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => startBreakTimer(5)}
-                    >
-                      休息 5 分
-                    </Button>
-                  </div>
-                ) : isRunning ? (
-                  <div className={s.pomoActions}>
-                    <Button variant="secondary" size="sm" icon={<Pause />} onClick={pauseTimer}>
-                      暂停
-                    </Button>
-                    <Button variant="ghost" size="sm" icon={<RotateCcw />} onClick={() => resetTimer()}>
-                      重置
-                    </Button>
-                  </div>
-                ) : (
-                  <div className={s.pomoActions}>
-                    <Button variant="primary" size="sm" icon={<Play />} onClick={resumeTimer}>
-                      继续
-                    </Button>
-                    <Button variant="secondary" size="sm" onClick={() => startBreakTimer(5)}>
-                      休息 5 分
-                    </Button>
-                    <Button variant="ghost" size="sm" icon={<RotateCcw />} onClick={() => resetTimer()}>
-                      重置
-                    </Button>
-                  </div>
-                )}
               </div>
             </>
           )}

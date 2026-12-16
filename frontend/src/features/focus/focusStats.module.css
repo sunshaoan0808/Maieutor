@@ -82,8 +82,30 @@
 }
 .metrics {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.75rem;
+}
+.setFilterRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.setFilterLabel {
+  color: var(--mx-text-3);
+  font-size: 0.75rem;
+  font-weight: 560;
+  margin-right: 0.2rem;
+}
+.cardHeadSplit {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+.pieBody {
+  padding: 1.15rem 1.3rem 1.3rem;
 }
 .metric {
   display: flex;

@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarDays, CalendarRange, Check, Layers, Sparkles } from 'lucide-react'
-import { Button, Notice, ProgressBar, ProgressRing, Select, Skeleton, Textarea, toast } from '../../ui'
+import { Button, Checkbox, Notice, ProgressBar, ProgressRing, Skeleton, Textarea, toast } from '../../ui'
 import {
   generatePeriodPlan,
   getPeriodOverview,
@@ -11,8 +11,6 @@ import {
 import { generateDailyPlan } from '../../services/learningApi'
 import { confirmCoachNudgeDraft, getCoachNudgeDraft } from '../../services/coachApi'
 import { getTodayPrimaryAction, type TodayRollingBrief } from '../../services/todayApi'
-import { listGoals } from '../../services/goalApi'
-import { qk } from '../../app/queryClient'
 import { useAuthStore } from '../../stores/authStore'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -115,8 +113,6 @@ export function PlansPage() {
   const scope = parseScope(params.get('scope'))
   const day = isPlainDay(params.get('date')) ? params.get('date')! : today
   const rawPeriod = params.get('period')
-  const rawGoalId = params.get('goal_id')
-  const activeGoalId = rawGoalId && /^\d+$/.test(rawGoalId) ? Number(rawGoalId) : null
 
   const activeMonthKey = useMemo(() => {
     if (scope === 'month' && isMonthKey(rawPeriod)) return rawPeriod
@@ -132,14 +128,34 @@ export function PlansPage() {
   const activeDocKey = scope === 'month' ? activeMonthKey : scope === 'week' ? activeWeekKey : day
   const docOwnerMonth = scope === 'month' ? activeMonthKey : scope === 'week' ? primaryMonthForWeek(activeWeekKey) : day.slice(0, 7)
 
+  const handledBriefStorageKey = `maieutor:plan-brief-handled:${userId ?? 'anon'}`
   const [month, setMonth] = useState(docOwnerMonth)
   const [railOpen, setRailOpen] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [scrolled, setScrolled] = useState(false)
   const [attribution, setAttribution] = useState<AiAttributionInfo | null>(null)
-  const [dismissedBriefKeys, setDismissedBriefKeys] = useState<Record<string, boolean>>({})
+  const [dismissedBriefKeys, setDismissedBriefKeys] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(handledBriefStorageKey)
+      const parsed = raw ? JSON.parse(raw) : null
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {}
+    } catch {
+      return {}
+    }
+  })
+  const [selectedCandidateIds, setSelectedCandidateIds] = useState<Record<string, boolean>>({})
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const activeTargetId = `${scope}:${activeDocKey}`
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(handledBriefStorageKey)
+      const parsed = raw ? JSON.parse(raw) : null
+      setDismissedBriefKeys(parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {})
+    } catch {
+      setDismissedBriefKeys({})
+    }
+  }, [handledBriefStorageKey])
 
   // Reset scroll glass & dismiss stale AI attribution when switching period.
   useEffect(() => {
@@ -212,15 +228,12 @@ export function PlansPage() {
     (scope === 'month' && activeMonthKey === todayMonth)
 
   // Read-only rolling_brief projection from the shared learning focus decision (G3 · D13).
-  // Cached by owner, goal, period scope & key; never queries LLM and never mutates plan text.
+  // Cached by owner, period scope & key; aggregates all active goals automatically without manual selection.
   const rollingBriefQuery = useQuery({
-    queryKey: ['plans', 'rolling-brief', userId ?? 'anon', activeGoalId ?? 'auto', scope, activeDocKey, serverPlan?.version],
+    queryKey: ['plans', 'rolling-brief', userId ?? 'anon', 'auto', scope, activeDocKey, serverPlan?.version],
     queryFn: async () => {
       try {
-        const res = await getTodayPrimaryAction(
-          activeGoalId != null ? { goal_id: activeGoalId } : undefined,
-          { quiet: true },
-        )
+        const res = await getTodayPrimaryAction(undefined, { quiet: true })
         return res?.rolling_brief ?? null
       } catch {
         return null
@@ -235,45 +248,57 @@ export function PlansPage() {
     () => resolveMatchingRollingBrief(rollingBriefQuery.data, scope, activeDocKey, today),
     [rollingBriefQuery.data, scope, activeDocKey, today],
   )
-  const activeGoals = useQuery({
-    queryKey: [...qk.goals, 'active', userId],
-    queryFn: () => listGoals('active'),
-    enabled: isCurrentPeriod && !!rollingBriefQuery.data?.budget && 'allocated_minutes' in rollingBriefQuery.data.budget,
-    staleTime: 60_000,
-    retry: false,
-  })
   const currentBudget = rollingBriefQuery.data?.budget
   const rollingBriefDismissKey = matchingRollingBrief
-    ? `${userId ?? 'anon'}:${activeGoalId ?? 'auto'}:${scope}:${activeDocKey}:${matchingRollingBrief.version}`
+    ? `${userId ?? 'anon'}:${scope}:${activeDocKey}:${matchingRollingBrief.version}`
     : null
   const showRollingBrief = Boolean(
     matchingRollingBrief && rollingBriefDismissKey && !dismissedBriefKeys[rollingBriefDismissKey],
   )
-  const goalWindows = (
-    <>
-      {activeGoals.data && activeGoals.data.length > 1 && (
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
-          <span>{tr('建议范围')}</span>
-          <Select
-            size="sm"
-            ariaLabel={tr('建议范围')}
-            value={activeGoalId ? String(activeGoalId) : '__auto__'}
-            onValueChange={v => {
-              const p = new URLSearchParams(params)
-              if (v && v !== '__auto__') p.set('goal_id', v)
-              else p.delete('goal_id')
-              setParams(p)
-            }}
-            options={[
-              { value: '__auto__', label: tr('自动选择') },
-              ...activeGoals.data.map(goal => ({ value: String(goal.id), label: goal.title })),
-            ]}
-          />
-        </label>
-      )}
-      {scope === 'day' && <GoalWindows budget={currentBudget} goalId={activeGoalId} />}
-    </>
-  )
+  const rollingCandidates = useMemo(() => {
+    if (!matchingRollingBrief) return [] as Array<{ id: string; text: string; meta?: string }>
+    const items: Array<{ id: string; text: string; meta?: string }> = []
+    const seen: string[] = []
+    const addItem = (id: string, raw: string | null | undefined, meta?: string) => {
+      const clean = (raw || '').replace(/<!--.*?-->/gs, '').replace(/\s+/g, ' ').trim()
+      if (!clean) return
+      const low = clean.toLowerCase()
+      if (seen.some(s => s === low || s.includes(low) || low.includes(s))) return
+      seen.push(low)
+      items.push({ id, text: clean, meta })
+    }
+    const primaryMinutes =
+      rollingBriefQuery.data?.estimated_minutes
+      ?? (currentBudget && typeof currentBudget.allocated_minutes === 'number' ? currentBudget.allocated_minutes : undefined)
+    addItem(
+      'primary',
+      matchingRollingBrief.text,
+      typeof primaryMinutes === 'number' && primaryMinutes > 0 ? trf('约 {0} 分钟', [primaryMinutes]) : undefined,
+    )
+    if (scope === 'day' && currentBudget && Array.isArray(currentBudget.allocations)) {
+      for (const alloc of currentBudget.allocations as Array<Record<string, unknown>>) {
+        const goalTitle = typeof alloc.goal_title === 'string' ? alloc.goal_title.trim() : ''
+        const nextStep = typeof alloc.next_step === 'string' ? alloc.next_step.trim() : ''
+        const mins = typeof alloc.allocated_minutes === 'number' && alloc.allocated_minutes > 0 ? alloc.allocated_minutes : undefined
+        const text = nextStep
+          ? (goalTitle && !nextStep.includes(goalTitle) ? `${nextStep}（${goalTitle}）` : nextStep)
+          : goalTitle
+        addItem(
+          `goal-${String(alloc.goal_id ?? items.length)}`,
+          text,
+          mins ? trf('约 {0} 分钟', [mins]) : undefined,
+        )
+      }
+    }
+    return items
+  }, [matchingRollingBrief, currentBudget, scope])
+
+  useEffect(() => {
+    if (!rollingBriefDismissKey || rollingCandidates.length === 0) return
+    const next: Record<string, boolean> = {}
+    for (const item of rollingCandidates) next[item.id] = true
+    setSelectedCandidateIds(next)
+  }, [rollingBriefDismissKey, rollingCandidates])
 
   const docTarget = useMemo(() => ({ scope, key: activeDocKey }), [scope, activeDocKey])
   const doc = usePlanDoc(docTarget, serverPlan, !loadingDoc && !docError)
@@ -443,26 +468,29 @@ export function PlansPage() {
     else goDay(today)
   }
 
-  const applyPlan = async (generated: string, info?: AiAttributionInfo) => {
-    if (!doc.canApply()) return
+  const applyPlan = async (generated: string, info?: AiAttributionInfo): Promise<boolean> => {
+    if (!doc.canApply()) return false
     const before = doc.current()
     const { content: next, added } = mergeGenerated(before, generated)
     if (added === 0) {
-      if (mergeGenerated('', generated).added === 0) toast.warning('没有生成可用的待办清单，请重试')
-      else toast.info('没有新的事项', { description: '生成的要点都已经在这份计划里了。' })
-      return
+      if (mergeGenerated('', generated).added === 0) {
+        toast.warning('没有生成可用的待办清单，请重试')
+        return false
+      }
+      toast.info('没有新的事项', { description: '生成的要点都已经在这份计划里了。' })
+      return true
     }
     // Let the editor's controlled value sync suppress WYSIWYG change events.
     doc.setContent(next, 'ai_apply')
     const saved = await doc.flush()
-    if (!doc.isActive()) return
+    if (!doc.isActive()) return false
     if (!saved) {
       toast.warning('尚未确认计划保存成功，请核对编辑器中的草稿并重试')
-      return
+      return false
     }
     // Edits during the save have their own acknowledgement; never count or
     // undo them as part of this import.
-    if (doc.current() !== next) return
+    if (doc.current() !== next) return true
     if (info) setAttribution(info)
     const undo = () => {
       if (!doc.canApply() || doc.current() !== next) return
@@ -473,17 +501,33 @@ export function PlansPage() {
       description: '这些是计划清单项，没有新建目标任务。',
       actions: [{ label: '撤销', onClick: undo }],
     })
-  }
-
-  const adoptRollingBrief = async () => {
-    if (!matchingRollingBrief || !(await doc.flush()) || !doc.canApply()) return
-    const text = matchingRollingBrief.text.replace(/<!--.*?-->/gs, '').replace(/\s+/g, ' ').trim()
-    await applyPlan(`- [ ] ${text}`)
+    return true
   }
 
   const dismissRollingBrief = () => {
     if (!rollingBriefDismissKey) return
-    setDismissedBriefKeys(prev => ({ ...prev, [rollingBriefDismissKey]: true }))
+    setDismissedBriefKeys(prev => {
+      const next = { ...prev, [rollingBriefDismissKey]: true }
+      const keys = Object.keys(next)
+      const trimmed = keys.length > 30
+        ? Object.fromEntries(keys.slice(-30).map(k => [k, true]))
+        : next
+      try {
+        localStorage.setItem(handledBriefStorageKey, JSON.stringify(trimmed))
+      } catch {
+        /* ignore quota / restricted storage errors */
+      }
+      return trimmed
+    })
+  }
+
+  const adoptRollingBrief = async () => {
+    if (!matchingRollingBrief || !(await doc.flush()) || !doc.canApply()) return
+    const chosen = rollingCandidates.filter(item => selectedCandidateIds[item.id] !== false)
+    if (chosen.length === 0) return
+    const payload = chosen.map(item => `- [ ] ${item.text}`).join('\n')
+    const saved = await applyPlan(payload)
+    if (saved) dismissRollingBrief()
   }
 
   const generate = async () => {
@@ -748,19 +792,21 @@ export function PlansPage() {
                 <span className={s.dateSecondary}>{headerMeta.secondary}</span>
               </div>
 
-              <div className={s.actionCluster}>
-                <Button
-                  className={s.aiBtn}
-                  data-generating={generating || undefined}
-                  variant={hasDocContent ? 'secondary' : 'primary'}
-                  icon={<Sparkles />}
-                  loading={generating}
-                  disabled={loadingDoc || docError || doc.state === 'conflict'}
-                  onClick={() => void generate()}
-                >
-                  {headerMeta.aiLabel}
-                </Button>
-              </div>
+              {!(!loadingDoc && !docError && showRollingBrief && matchingRollingBrief && rollingCandidates.length > 0) && (
+                <div className={s.actionCluster}>
+                  <Button
+                    className={`${s.aiBtn} ${hasDocContent ? s.aiSurfaceBtn : ''}`.trim()}
+                    data-generating={generating || undefined}
+                    variant={hasDocContent ? 'secondary' : 'primary'}
+                    icon={<Sparkles />}
+                    loading={generating}
+                    disabled={loadingDoc || docError || doc.state === 'conflict'}
+                    onClick={() => void generate()}
+                  >
+                    {headerMeta.aiLabel}
+                  </Button>
+                </div>
+              )}
             </header>
 
             {attribution && (
@@ -779,80 +825,73 @@ export function PlansPage() {
               />
             )}
 
-            {!loadingDoc && !docError && showRollingBrief && matchingRollingBrief && (
-              hasDocContent ? (
-                <details
-                  className={s.draft}
-                  data-rolling-brief="collapsed"
-                  style={{
-                    marginBottom: '0.85rem',
-                    padding: '0.6rem 0.85rem',
-                    borderRadius: 'var(--mx-r-md, 10px)',
-                    border: '1px solid var(--mx-border)',
-                    background: 'var(--mx-sunken)',
-                  }}
+            {!loadingDoc && !docError && showRollingBrief && matchingRollingBrief && rollingCandidates.length > 0 && (() => {
+              const selectedCount = rollingCandidates.filter(c => selectedCandidateIds[c.id] !== false).length
+              const sharedFree = currentBudget && typeof currentBudget.shared_free_minutes === 'number'
+                ? currentBudget.shared_free_minutes
+                : null
+              return (
+                <section
+                  className={s.rollingCard}
+                  data-rolling-brief="active"
+                  aria-label={scope === 'day' ? tr('今日学习建议') : tr('本周期学习建议')}
                 >
-                  <summary
-                    style={{
-                      cursor: 'pointer',
-                      fontSize: 'var(--mx-type-meta)',
-                      color: 'var(--mx-text-2)',
-                      fontWeight: 560,
-                    }}
-                  >
-                    {tr('查看本周期滚动建议（只读，未写入正文）')}
-                  </summary>
-                  <div style={{ marginTop: '0.55rem' }}>
-                    <p style={{ margin: 0, fontSize: 'var(--mx-type-ui)', color: 'var(--mx-text)' }}>
-                      {matchingRollingBrief.text}
-                    </p>
-                    {goalWindows}
-                    <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.6rem', flexWrap: 'wrap' }}>
+                  <div className={s.rollingHead}>
+                    <div className={s.rollingTitleWrap}>
+                      <Sparkles className={s.rollingIcon} aria-hidden />
+                      <h2 className={s.rollingTitle}>
+                        {scope === 'day' ? tr('今日学习建议') : tr('本周期学习建议')}
+                      </h2>
+                      {sharedFree != null && (
+                        <span className={s.rollingBudgetHint}>
+                          {trf('今日剩余可用约 {0} 分钟', [sharedFree])}
+                        </span>
+                      )}
+                    </div>
+                    <div className={s.rollingActions}>
                       <Button
                         size="sm"
-                        variant="secondary"
-                        disabled={doc.state === 'conflict'}
-                        onClick={adoptRollingBrief}
+                        variant="ghost"
+                        onClick={dismissRollingBrief}
                       >
-                        {tr('采纳到正文')}
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={dismissRollingBrief}>
                         {tr('暂不采纳')}
                       </Button>
-                    </div>
-                  </div>
-                </details>
-              ) : (
-                <Notice
-                  tone="ink"
-                  className={s.draft}
-                  title={tr('本周期滚动建议（只读）')}
-                  actions={
-                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                       <Button
                         size="sm"
                         variant="primary"
-                        disabled={doc.state === 'conflict'}
-                        onClick={adoptRollingBrief}
+                        disabled={doc.state === 'conflict' || selectedCount === 0}
+                        onClick={() => void adoptRollingBrief()}
                       >
-                        {tr('采纳到正文')}
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={dismissRollingBrief}>
-                        {tr('暂不采纳')}
+                        {selectedCount < rollingCandidates.length
+                          ? trf('采纳所选（{0}）到正文', [selectedCount])
+                          : tr('采纳到正文')}
                       </Button>
                     </div>
-                  }
-                >
-                  <p style={{ margin: 0 }} data-rolling-brief="expanded">
-                    {matchingRollingBrief.text}
-                  </p>
-                  {goalWindows}
-                  <p style={{ margin: '0.3rem 0 0', fontSize: 'var(--mx-type-caption)', color: 'var(--mx-text-3)' }}>
-                    {tr('来自当前学习决策的只读建议，预览或忽略不会写入正文。')}
-                  </p>
-                </Notice>
+                  </div>
+                  <ul className={s.rollingList}>
+                    {rollingCandidates.map(item => {
+                      const checked = selectedCandidateIds[item.id] !== false
+                      return (
+                        <li key={item.id} className={s.rollingItem} data-checked={checked || undefined}>
+                          <Checkbox
+                            checked={checked}
+                            onCheckedChange={v => {
+                              setSelectedCandidateIds(prev => ({ ...prev, [item.id]: Boolean(v) }))
+                            }}
+                            label={(
+                              <span className={s.rollingItemText}>
+                                <span>{item.text}</span>
+                                {item.meta && <small className={s.rollingItemMeta}>{item.meta}</small>}
+                              </span>
+                            )}
+                          />
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </section>
               )
-            )}
+            })()}
 
             {docError ? (
               <Notice
@@ -954,9 +993,9 @@ function SaveIndicator({
     <span className={s.save} data-state={state} role="status">
       <i aria-hidden />
       <span>{text}</span>
-      {(state === 'error' || state === 'dirty') && (
+      {state === 'error' && (
         <Button size="sm" variant="ghost" onClick={onRetry}>
-          {state === 'dirty' ? '保存' : '重试'}
+          重试
         </Button>
       )}
     </span>

@@ -1,6 +1,7 @@
 import { useState, type DragEvent } from 'react'
 import {
   ChevronRight,
+  Columns2,
   Copy,
   FolderInput,
   FolderPlus,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react'
 import { tr } from '../../i18n'
 import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
+import { openNoteInSplitPanel } from '../notes/splitNoteEvents'
 import { getDesktopBridge } from '../../services/desktopBridge'
 import { Menu, toast, type MenuEntry } from '../../ui'
 import { buildNoteTree, type MaterialTreeNode } from './folderDrop'
@@ -373,6 +375,12 @@ function NoteTreeFileRow({
   const desktop = getDesktopBridge()
   const virtualPath = note.folder_path ? `${note.folder_path} / ${title}` : title
   const menuItems: MenuEntry[] = [
+    {
+      key: 'split-compare',
+      label: tr('分栏对照打开'),
+      icon: <Columns2 />,
+      onSelect: () => openNoteInSplitPanel(note._localId),
+    },
     {
       key: 'rename',
       label: '重命名',

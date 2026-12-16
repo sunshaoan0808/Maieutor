@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
@@ -208,13 +209,13 @@ afterEach(async () => {
   localStorage.clear()
 })
 
-it('renders the 4 global tools and top contextual action for chrome.railAction or chrome.aside', async () => {
+it('renders the 3 global tools without duplicate pomodoro and top contextual action for chrome.railAction or chrome.aside', async () => {
   await mount()
 
   expect(railButton('今日任务')).not.toBeNull()
   expect(railButton('分栏笔记')).not.toBeNull()
   expect(railButton('学习进度')).not.toBeNull()
-  expect(railButton('番茄钟')).not.toBeNull()
+  expect(railButton('番茄钟')).toBeNull()
   expect(railButton('对照原文')).toBeNull()
   expect(railButton('依据')).toBeNull()
 
@@ -386,35 +387,11 @@ it('lazy-loads Learning Progress metrics only when the progress popover is opene
   expect(dialog.textContent).toContain('4 项待复习')
 })
 
-it('opens Pomodoro mini-timer popover with countdown, presets, Start/Pause/Resume controls, and live progress ring', async () => {
+it('omits duplicate pomodoro timer popover on the right utility rail', async () => {
   await mount()
 
-  await act(async () => { railButton('番茄钟')!.click() })
-  const dialog = host.querySelector('[role="dialog"][aria-label="番茄钟"]')!
-  expect(dialog).not.toBeNull()
-  expect(dialog.textContent).toContain('25:00')
-
-  // Switch preset to 15 min
-  const preset15 = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '15 分')!
-  await act(async () => { preset15.click() })
-  expect(dialog.textContent).toContain('15:00')
-
-  // Start timer
-  const startBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('开始专注'))!
-  await act(async () => { startBtn.click() })
-  expect(usePomodoroStore.getState().isRunning).toBe(true)
-  expect(usePomodoroStore.getState().duration).toBe(15)
-  expect(railButton('番茄钟')?.getAttribute('data-running')).toBe('true')
-  expect(railButton('番茄钟')?.querySelector('svg circle')).not.toBeNull()
-
-  // Pause timer
-  const pauseBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('暂停'))!
-  await act(async () => { pauseBtn.click() })
-  expect(usePomodoroStore.getState().isPaused).toBe(true)
-
-  // Resume button appears when paused
-  const resumeBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('继续'))!
-  expect(resumeBtn).not.toBeNull()
+  expect(railButton('番茄钟')).toBeNull()
+  expect(host.querySelector('[role="dialog"][aria-label="番茄钟"]')).toBeNull()
 })
 
 it('opens split notes for a snippet, uploads pasted images and links active material_id on save', async () => {
@@ -472,19 +449,62 @@ it('keeps utility cards persistently hovering on outside click until toggled aga
   await act(async () => { railButton('学习进度')!.click() })
   expect(host.querySelector('[role="dialog"][aria-label="学习进度"]')).toBeNull()
 
-  // Open Pomodoro card, verify outside click keeps it open, then close via card close button
-  await act(async () => { railButton('番茄钟')!.click() })
+  // Open Today Tasks card, verify outside click keeps it open, then close via card close button
+  await act(async () => { railButton('今日任务')!.click() })
   await settle()
-  const pomoDialog = host.querySelector('[role="dialog"][aria-label="番茄钟"]')!
-  expect(pomoDialog).not.toBeNull()
+  const tasksDialog = host.querySelector('[role="dialog"][aria-label="今日任务"]')!
+  expect(tasksDialog).not.toBeNull()
 
   await act(async () => {
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
   })
-  expect(host.querySelector('[role="dialog"][aria-label="番茄钟"]')).not.toBeNull()
+  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).not.toBeNull()
 
-  const closeBtn = pomoDialog.querySelector<HTMLButtonElement>('button[aria-label="收起面板"]')!
+  const closeBtn = tasksDialog.querySelector<HTMLButtonElement>('button[aria-label="收起面板"]')!
   expect(closeBtn).not.toBeNull()
   await act(async () => { closeBtn.click() })
-  expect(host.querySelector('[role="dialog"][aria-label="番茄钟"]')).toBeNull()
+  expect(host.querySelector('[role="dialog"][aria-label="今日任务"]')).toBeNull()
+})
+
+it('supports folder-grouped split note picker, folder-scoped note creation, and opening a note via split event', async () => {
+  localStorage.setItem('maieutor:note-custom-folders:1', JSON.stringify(['Agent 目录']))
+  const studyDb = await import('../../db/studyDb')
+  const { openNoteInSplitPanel } = await import('../../features/notes/splitNoteEvents')
+  await studyDb.openStudyDatabase({ id: 1, created_at: '2026-09-01' })
+  await studyDb.db.notes.clear()
+  try {
+    await mount()
+    await act(async () => { railButton('分栏笔记')!.click() })
+    await act(async () => { await import('../../features/notes/SplitNotesPanel') })
+    await settle()
+
+    // Close button on SplitNotesPanel has mobileCloseBtn class (hidden on desktop)
+    const panel = host.querySelector('[aria-label="分栏笔记工作区"]')!
+    const panelCloseBtn = panel.querySelector<HTMLButtonElement>('button[aria-label="收起分栏笔记"]')
+    expect(panelCloseBtn?.className).toContain('mobileCloseBtn')
+
+    // Open note picker and create a note directly inside 'Agent 目录'
+    const pickerBtn = panel.querySelector<HTMLButtonElement>('button[title="切换或搜索笔记"]')!
+    await act(async () => { pickerBtn.click() })
+    await settle()
+    const addInFolderBtn = document.body.querySelector<HTMLButtonElement>('button[aria-label="在「Agent 目录」下新建笔记"]')!
+    expect(addInFolderBtn).not.toBeNull()
+    await act(async () => { addInFolderBtn.click() })
+    await settle()
+
+    const stored = await studyDb.db.notes.toArray()
+    const created = stored.find(n => n.folder_path === 'Agent 目录')
+    expect(created).toBeTruthy()
+
+    // Close split notes via rail, then trigger openNoteInSplitPanel to open that note side-by-side
+    await act(async () => { railButton('分栏笔记')!.click() })
+    expect(useShell.getState().splitNotesOpen).toBe(false)
+    await act(async () => { openNoteInSplitPanel(created!._localId) })
+    await settle()
+    expect(useShell.getState().splitNotesOpen).toBe(true)
+  } finally {
+    await studyDb.db.notes.clear().catch(() => {})
+    studyDb.closeStudyDatabase()
+    localStorage.removeItem('maieutor:note-custom-folders:1')
+  }
 })

@@ -6,6 +6,7 @@ import {
   ChevronsUpDown,
   ExternalLink,
   FileText,
+  Folder,
   GitBranch,
   List,
   MessageCircleQuestion,
@@ -24,6 +25,7 @@ import { Prose } from '../../ui/Prose'
 import { PdfCanvasViewer } from '../materials/PdfCanvasViewer'
 import { ScannedPdfOcrBar } from '../materials/ScannedPdfOcrBar'
 import { displayTitle, kindOf, outlineOf, stripLeadingTitle } from '../materials/materialModel'
+import { parseMaterialPath } from '../materials/folderDrop'
 import { SelectionPopover, type SelectionPopoverAction, type SelectionTarget } from './SelectionPopover'
 import s from './sourceReader.module.css'
 
@@ -107,6 +109,7 @@ export function SourceReaderPanel({
   const [activeOutlineIdx, setActiveOutlineIdx] = useState(0)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [materialQuery, setMaterialQuery] = useState('')
+  const [folderFilter, setFolderFilter] = useState<string>('all')
   const bodyWrapRef = useRef<HTMLDivElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
@@ -128,16 +131,50 @@ export function SourceReaderPanel({
     }
   }, [targetPage, targetPageKey])
 
+  const folderTabs = useMemo(() => {
+    const folders = new Set<string>()
+    let hasRoot = false
+    for (const item of materials) {
+      const f = parseMaterialPath(item.title).folder
+      if (f) folders.add(f)
+      else hasRoot = true
+    }
+    return {
+      folders: [...folders].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true })),
+      hasRoot,
+    }
+  }, [materials])
+
   const filteredMaterials = useMemo(() => {
     const q = materialQuery.trim().toLowerCase()
-    if (!q) return materials
     return materials.filter(item => {
+      const folder = parseMaterialPath(item.title).folder
+      if (folderFilter === '__root__' && folder) return false
+      if (folderFilter !== 'all' && folderFilter !== '__root__' && folder !== folderFilter && !folder.startsWith(`${folderFilter} / `)) {
+        return false
+      }
+      if (!q) return true
       const title = displayTitle(item.title).toLowerCase()
       const rawTitle = item.title.toLowerCase()
       const fmt = formatBadgeOf(item).toLowerCase()
-      return title.includes(q) || rawTitle.includes(q) || fmt.includes(q)
+      return title.includes(q) || rawTitle.includes(q) || fmt.includes(q) || folder.toLowerCase().includes(q)
     })
-  }, [materials, materialQuery])
+  }, [materials, materialQuery, folderFilter])
+
+  const groupedMaterials = useMemo(() => {
+    const groups = new Map<string, MaterialItem[]>()
+    for (const item of filteredMaterials) {
+      const folder = parseMaterialPath(item.title).folder || ''
+      const list = groups.get(folder) ?? []
+      list.push(item)
+      groups.set(folder, list)
+    }
+    return [...groups.entries()].sort((a, b) => {
+      if (!a[0]) return 1
+      if (!b[0]) return -1
+      return a[0].localeCompare(b[0], 'zh-CN', { numeric: true })
+    })
+  }, [filteredMaterials])
 
   const rawText = detail.data?.content ?? ''
   const textContent = useMemo(
@@ -341,7 +378,7 @@ export function SourceReaderPanel({
             align="start"
             side="bottom"
             sideOffset={6}
-            width={320}
+            width={340}
             className={s.materialPopover}
             trigger={
               <button
@@ -393,36 +430,86 @@ export function SourceReaderPanel({
                 </button>
               )}
             </div>
+            {folderTabs.folders.length > 0 && (
+              <div className={s.folderChipBar} role="tablist" aria-label={tr('按资料文件夹筛选')}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={folderFilter === 'all'}
+                  className={s.folderChip}
+                  data-active={folderFilter === 'all' || undefined}
+                  onClick={() => setFolderFilter('all')}
+                >
+                  {tr('全部')}
+                </button>
+                {folderTabs.folders.map(f => (
+                  <button
+                    key={f}
+                    type="button"
+                    role="tab"
+                    aria-selected={folderFilter === f}
+                    className={s.folderChip}
+                    data-active={folderFilter === f || undefined}
+                    onClick={() => setFolderFilter(f)}
+                    title={f}
+                  >
+                    {f}
+                  </button>
+                ))}
+                {folderTabs.hasRoot && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={folderFilter === '__root__'}
+                    className={s.folderChip}
+                    data-active={folderFilter === '__root__' || undefined}
+                    onClick={() => setFolderFilter('__root__')}
+                  >
+                    {tr('未归类资料')}
+                  </button>
+                )}
+              </div>
+            )}
             <div className={s.materialList} role="listbox" aria-label={tr('精读资料列表')}>
               {filteredMaterials.length === 0 ? (
                 <div className={s.materialEmpty}>{tr('没有找到匹配的资料')}</div>
               ) : (
-                filteredMaterials.map(item => {
-                  const active = item.id === materialId
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      className={s.materialOption}
-                      data-active={active || undefined}
-                      onClick={() => {
-                        onSelectMaterial(item.id)
-                        setPickerOpen(false)
-                        setMaterialQuery('')
-                      }}
-                    >
-                      <span className={s.materialOptionTitle} title={displayTitle(item.title)}>
-                        {displayTitle(item.title)}
-                      </span>
-                      <span className={s.formatTag}>{formatBadgeOf(item)}</span>
-                      <span className={s.optionCheck} aria-hidden>
-                        {active && <Check size={13} />}
-                      </span>
-                    </button>
-                  )
-                })
+                groupedMaterials.map(([folder, items]) => (
+                  <div key={folder || '__root__'} className={s.materialGroup}>
+                    {(groupedMaterials.length > 1 || folder) && (
+                      <div className={s.materialGroupHead}>
+                        <Folder size={11} aria-hidden />
+                        <span>{folder || tr('未归类资料')}</span>
+                      </div>
+                    )}
+                    {items.map(item => {
+                      const active = item.id === materialId
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          className={s.materialOption}
+                          data-active={active || undefined}
+                          onClick={() => {
+                            onSelectMaterial(item.id)
+                            setPickerOpen(false)
+                            setMaterialQuery('')
+                          }}
+                        >
+                          <span className={s.materialOptionTitle} title={displayTitle(item.title)}>
+                            {displayTitle(parseMaterialPath(item.title).name) || displayTitle(item.title)}
+                          </span>
+                          <span className={s.formatTag}>{formatBadgeOf(item)}</span>
+                          <span className={s.optionCheck} aria-hidden>
+                            {active && <Check size={13} />}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))
               )}
             </div>
           </Popover>

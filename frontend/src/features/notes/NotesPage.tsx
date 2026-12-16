@@ -1,7 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { FilePlus2, FolderPlus, FolderSync, Import, Search, X } from 'lucide-react'
+import { Columns2, FilePlus2, FolderPlus, FolderSync, Import, Search, X } from 'lucide-react'
 import { Button, Chip, Empty, IconButton, Input, Menu, Skeleton, toast } from '../../ui'
+import { tr } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { FOLDER_SEP, buildNoteTree, normalizeFolderPath, type MaterialTreeNode } from '../materials/folderDrop'
 import { NoteTreeSection } from '../materials/NoteTreeSection'
@@ -18,6 +19,7 @@ import { uploadImage } from '../../services/imageApi'
 import type { MarkdownLiveEditorHandle, MarkdownLiveEditorImageResult } from '../../ui/MarkdownLiveEditor'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { useNotesEditor, type FolderKey } from './useNotesEditor'
+import { openNoteInSplitPanel } from './splitNoteEvents'
 import { ImportDialog, NoteContextPanel, VaultDialog } from './NotePanels'
 import { getObsidianCapabilities } from '../../services/obsidianImportApi'
 import { formatMonthDay, localDay, parseServerTime } from '../../lib/dates'
@@ -507,7 +509,7 @@ export function NotesPage() {
             >
               <FolderPlus />
             </IconButton>
-            <IconButton label="新建笔记" onClick={() => void ed.create().then(() => setListOpen(false))}>
+            <IconButton label="新建笔记" onClick={() => void ed.create(ed.active?.folder_path ?? null).then(() => setListOpen(false))}>
               <FilePlus2 />
             </IconButton>
           </div>
@@ -633,6 +635,15 @@ export function NotesPage() {
                 prefs={readingPrefs}
                 onChange={updateReadingPrefs}
               />
+              {ed.active && (
+                <IconButton
+                  label={tr('分栏对照打开')}
+                  size="sm"
+                  onClick={() => openNoteInSplitPanel(ed.active!._localId)}
+                >
+                  <Columns2 />
+                </IconButton>
+              )}
               <div className={s.progressTrack} aria-hidden>
                 <div ref={progressBarRef} className={s.progressFill} />
               </div>

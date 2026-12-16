@@ -96,6 +96,8 @@ class AgentActionDraftResponse(BaseModel):
     action: AgentAction
     draft: dict[str, Any]
     requires_confirmation: bool
+    auto_apply_recommended: bool = False
+    already_applied: bool = False
 
 
 class AgentActionConfirmRequest(BaseModel):

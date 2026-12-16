@@ -103,13 +103,6 @@ export function TodayPrimaryActionCard({
     }
   }
 
-  const practiceRoute =
-    typeof action.meta?.practice_route === 'string' &&
-    action.meta.practice_route.startsWith('/practice/') &&
-    action.meta.practice_route !== action.route
-      ? action.meta.practice_route
-      : null
-
   return (
     <section
       className={s.primaryHero}
@@ -160,18 +153,6 @@ export function TodayPrimaryActionCard({
         >
           {action.cta}
         </Button>
-
-        {practiceRoute && (
-          <Button
-            variant="secondary"
-            size="md"
-            icon={<BookOpenCheck size={14} />}
-            disabled={adjusting}
-            onClick={() => navigate(practiceRoute)}
-          >
-            {tr('任务短练')}
-          </Button>
-        )}
 
         <Button
           variant="secondary"

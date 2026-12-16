@@ -279,7 +279,8 @@ it('keeps one learning action, a quiz and a single combined overview', async () 
   expect(labels).toContain('开始学习')
   expect(labels).toContain('从资料出题')
   expect(labels).not.toContain('对话精读')
-  expect(labels).toContain('导图与路线')
+  expect(labels).not.toContain('写一篇读书笔记')
+  expect(labels).toContain('导图与导读')
   expect(labels).not.toContain('AI 推荐学习路线')
   expect(labels).not.toContain('问教练')
   expect(labels).not.toContain('排学习计划')
@@ -489,4 +490,32 @@ it('renders Mermaid mindmap natively in MD document read mode and switches clean
   })
   expect(host.querySelector('[data-testid="md-editor"]')).toBeTruthy()
   expect(host.textContent).not.toContain('文档内图表与思维导图实时预览')
+})
+
+it('toggles both right-side outline TOC and knowledge mastery progress together and persists state', async () => {
+  localStorage.removeItem('maieutor:reader-outline-open')
+  data.chapters = [
+    { id: 301, title: '第一章 上下文基础', mastery_level: 2, band: 'developing', mastery_projection: { observed_concepts: 2, total_concepts: 4, concepts: [] } } as unknown as MaterialChapter,
+  ]
+  const md = '# 第一章 上下文基础\n\n正文段落\n\n## 第二节 缓存设计\n\n更多说明\n'
+  await show(material(31, 'md', md), '/materials')
+
+  expect(host.querySelector('nav[aria-label="文档目录"]')).toBeTruthy()
+  expect(host.querySelector('section[aria-label="知识点进展"]')).toBeTruthy()
+
+  const collapseBtn = host.querySelector<HTMLButtonElement>('button[aria-label="收起目录与进展"]')!
+  expect(collapseBtn).toBeTruthy()
+  await act(async () => { collapseBtn.click() })
+
+  expect(host.querySelector('nav[aria-label="文档目录"]')).toBeNull()
+  expect(host.querySelector('section[aria-label="知识点进展"]')).toBeNull()
+  expect(localStorage.getItem('maieutor:reader-outline-open')).toBe('0')
+
+  const expandBtn = host.querySelector<HTMLButtonElement>('button[aria-label="展开目录与进展"]')!
+  expect(expandBtn).toBeTruthy()
+  await act(async () => { expandBtn.click() })
+  expect(host.querySelector('nav[aria-label="文档目录"]')).toBeTruthy()
+  expect(host.querySelector('section[aria-label="知识点进展"]')).toBeTruthy()
+  expect(localStorage.getItem('maieutor:reader-outline-open')).toBe('1')
+  localStorage.removeItem('maieutor:reader-outline-open')
 })

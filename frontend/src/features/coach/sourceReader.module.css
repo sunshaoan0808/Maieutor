@@ -191,13 +191,71 @@
 }
 
 .materialList {
-  max-height: min(17rem, 48vh);
+  max-height: min(21rem, 52vh);
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 0.125rem;
+  gap: 0.25rem;
   scrollbar-width: thin;
+}
+
+.folderChipBar {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  padding: 0.125rem 0;
+  scrollbar-width: none;
+}
+
+.folderChipBar::-webkit-scrollbar {
+  display: none;
+}
+
+.folderChip {
+  flex: none;
+  max-width: 8.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0.2rem 0.5rem;
+  border: 0.5px solid var(--mx-hairline);
+  border-radius: var(--mx-r-full);
+  background: transparent;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+
+.folderChip:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+
+.folderChip[data-active='true'] {
+  background: var(--mx-ink-soft);
+  border-color: var(--mx-ink-line);
+  color: var(--mx-ink-text);
+  font-weight: 580;
+}
+
+.materialGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.materialGroupHead {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.5rem 0.125rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-xs);
+  font-weight: 580;
 }
 
 .materialOption {

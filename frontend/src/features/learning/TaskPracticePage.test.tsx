@@ -184,11 +184,12 @@ it.each([
   expect(request).not.toHaveBeenCalled()
 })
 
-it('keeps ordinary practice available without a retest link', async () => {
+it('keeps ordinary practice available without a retest link and without noisy CSV/artifact forms', async () => {
   await render('/practice/11', { ...practice, latest_attempt: null, retest: null })
   expect(host.textContent).toContain('题库第一题')
   expect(host.textContent).toContain('下一批题目')
-  expect(host.textContent).toContain('导入自己的题库')
+  expect(host.textContent).not.toContain('导入自己的题库')
+  expect(host.textContent).not.toContain('提交作品与查看核验记录')
 })
 
 it('starts ungraded C28 only on request and hides old answers while alternating methods', async () => {
@@ -319,7 +320,7 @@ it('links a saved task output without claiming a verdict, then updates after rev
   const item = { submission_id: 'abc', artifact_ref: { uri }, criterion_version: 'v1',
     artifact_status: 'artifact_verified_independence_unknown', result_verified: true, verification_passed: true, formal_pass: false }
   const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent === label)!
-  await render('/practice/11', { ...practice, retest: null })
+  await render('/practice/11?artifacts=1', { ...practice, retest: null })
   request.mockResolvedValueOnce(Response.json({ items: [] }))
   await act(async () => {
     host.querySelector('summary')!.click()

@@ -12,7 +12,6 @@ import {
 } from 'lucide-react'
 import {
   Button,
-  Cite,
   IconButton,
   Notice,
   Skeleton,
@@ -34,17 +33,15 @@ import {
 } from '../../services/todayApi'
 import { studyTaskRoute } from '../../services/studyEntry'
 import { ApiRequestError } from '../../services/apiClient'
-import { usePageChrome, useShell } from '../../app/shell/shellStore'
+import { usePageChrome } from '../../app/shell/shellStore'
 import { qk, invalidateToday } from '../../app/queryClient'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
 import { EvalDialog } from '../learning/EvalDialog'
 import { asEvaluationTask, requiresTaskEvaluation } from '../learning/taskEvaluation'
 import { appendTasks, checklistOf, toggleLine } from '../plans/planModel'
 import { useCompanion } from '../companion/companionStore'
-import { EvidencePanel } from './EvidencePanel'
 import { TodayDataNotices } from './TodayDataNotices'
 import { CoachSuggestion, todayCoachInsight, todayCoachSuggestion } from './CoachSuggestion'
-import { LearningHandoff } from './LearningHandoff'
 import { StudyHeatmap } from './StudyHeatmap'
 import { TodayPrimaryActionCard } from './TodayPrimaryActionCard'
 import { NoteMorningProbeCard } from './NoteMorningProbeCard'
@@ -134,13 +131,11 @@ export function TodayPage() {
   const userId = useAuthStore(st => st.user?.id)
   const todayKey = localDay()
   const qc = useQueryClient()
-  const [activeCite, setActiveCite] = useState<number | null>(null)
   const [secondaryOpen, setSecondaryOpen] = useState(false)
   const [secondaryIdle, setSecondaryIdle] = useState(false)
   const [adjustment, setAdjustmentState] = useState<TodayPrimaryActionParams>(() =>
     readTodayAdjustment(userId, todayKey),
   )
-  const handoffWrapRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setAdjustmentState(readTodayAdjustment(userId, todayKey))
@@ -248,29 +243,10 @@ export function TodayPage() {
     [heatmap.data],
   )
 
-  const setAsideOpen = useShell(st => st.setAsideOpen)
-  const openCite = (n: number) => {
-    setActiveCite(n)
-    setAsideOpen(true)
-  }
-
-  const aside = useMemo(
-    () => (
-      <EvidencePanel
-        sources={data.sources}
-        active={activeCite}
-        onActive={setActiveCite}
-        memories={data.memories}
-        candidates={data.candidates.data ?? []}
-      />
-    ),
-    [data.sources, activeCite, data.memories, data.candidates.data],
-  )
+  const navigate = useNavigate()
 
   usePageChrome({
     title: '今天',
-    aside,
-    asideLabel: '依据',
   })
 
   const pageRef = useRef<HTMLDivElement | null>(null)
@@ -283,17 +259,7 @@ export function TodayPage() {
   }, [primaryTitle, setCompanionContext])
 
   const handleEditNextFocus = () => {
-    setSecondaryOpen(true)
-    window.setTimeout(() => {
-      const wrap = handoffWrapRef.current
-      wrap?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
-      const editBtn = wrap
-        ? [...wrap.querySelectorAll<HTMLButtonElement>('button')].find(btn =>
-            /修改下一步|编辑/.test(btn.textContent ?? ''),
-          )
-        : null
-      editBtn?.click()
-    }, 0)
+    navigate('/plans')
   }
 
   // Only show full-page error when BOTH secondary data AND primary action failed.
@@ -344,7 +310,7 @@ export function TodayPage() {
         onToggle={e => setSecondaryOpen(e.currentTarget.open)}
       >
         <summary className={s.secondarySummary}>
-          <span>{tr('展开今日更多细节（待办 · 专注热力图 · 项目进度 · 学习交接）')}</span>
+          <span>{tr('展开今日更多细节（待办 · 专注热力图 · 项目进度）')}</span>
         </summary>
         <div className={s.secondaryBody}>
           {data.error && (
@@ -379,19 +345,8 @@ export function TodayPage() {
               {(hasCoachSuggestion || data.draftCards.length > 0) && (
                 <div id="drafts" className={s.proposals}>
                   <CoachSuggestion />
-                  {hasCoachSuggestion ? (
-                    data.draftCards.length > 0 && (
-                      <details className={s.moreDrafts}>
-                        <summary className={s.moreDraftsSummary}>
-                          {trf('还有 {0} 条待确认学习草案', [data.draftCards.length])}
-                        </summary>
-                        <div className={s.moreDraftsBody}>
-                          <Drafts data={data} onCite={openCite} compact />
-                        </div>
-                      </details>
-                    )
-                  ) : (
-                    <Drafts data={data} onCite={openCite} />
+                  {data.draftCards.length > 0 && (
+                    <Drafts data={data} compact={hasCoachSuggestion} />
                   )}
                 </div>
               )}
@@ -411,10 +366,6 @@ export function TodayPage() {
                 loading={activeGoals.isLoading || chatProjects.isLoading}
               />
             </div>
-          </div>
-
-          <div ref={handoffWrapRef} className={s.handoffWrap} data-reveal>
-            <LearningHandoff />
           </div>
         </div>
       </details>
@@ -852,9 +803,9 @@ function ProjectProgressCard({
 /* ============================================================================
    Drafts — coach proposals that write nothing until confirmed
    ========================================================================== */
-function Drafts({ data, onCite, compact = false }: { data: Data; onCite: (n: number) => void; compact?: boolean }) {
+function Drafts({ data, compact = false }: { data: Data; compact?: boolean }) {
   const qc = useQueryClient()
-  const [state, setState] = useState<Record<string, 'busy' | 'committed' | 'gone'>>({})
+  const [state, setState] = useState<Record<string, 'busy' | 'gone'>>({})
   const visible = data.draftCards.filter(d => state[d.id] !== 'gone')
 
   const confirm = async (d: DraftCard) => {
@@ -866,64 +817,48 @@ function Drafts({ data, onCite, compact = false }: { data: Data; onCite: (n: num
         delete n[d.id]
         return n
       })
-      toast.error('写入没有成功', { description: '建议可能已经变化，刷新后再试一次。' })
+      toast.error(tr('写入没有成功'), { description: tr('建议可能已经变化，刷新后再试一次。') })
       return
     }
-    setState(p => ({ ...p, [d.id]: 'committed' }))
+    setState(p => ({ ...p, [d.id]: 'gone' }))
+    data.markDraftHandled?.(d.id)
+    toast.success(tr('已写入今日任务'))
     void recordAgentActionFeedback(d.actionId, { outcome: 'accepted' })
     void qc.invalidateQueries({ queryKey: qk.dailyTasks(data.today) })
     void qc.invalidateQueries({ queryKey: qk.goalContext() })
+    void qc.invalidateQueries({ queryKey: qk.brief(false) })
   }
 
   const dismiss = (d: DraftCard) => {
     setState(p => ({ ...p, [d.id]: 'gone' }))
+    data.markDraftHandled?.(d.id)
+    toast.info(tr('已忽略该建议'))
     void recordAgentActionFeedback(d.actionId, { outcome: 'dismissed' })
   }
 
-  if (!data.draftsLoading && data.draftCards.length === 0) return null
+  if (!data.draftsLoading && visible.length === 0) return null
 
   const list = (
     <div className={s.drafts}>
       {data.draftsLoading && data.draftCards.length === 0 && <Skeleton height={118} radius={12} />}
-      {!data.draftsLoading && visible.length === 0 && (
-        <p className={s.helloSub} style={{ margin: 0, fontSize: 'var(--mx-type-meta)' }}>
-          都处理完了。新的建议会出现在这里。
-        </p>
-      )}
       {visible.map(d => {
         const st = state[d.id]
         return (
           <article key={d.id} className={s.draft} data-state={st}>
             <div className={s.draftTop}>
-              <span className={s.draftKind}>{st === 'committed' ? trf('已写入{0}', [tr(d.kind)]) : trf('{0}草案', [tr(d.kind)])}</span>
-              <span className={s.draftFrom}>来自今天的分析</span>
-              {d.cites.length > 0 && (
-                <span className={s.draftCites}>
-                  {d.cites.map(c => (
-                    <Cite key={c} n={c} onClick={() => onCite(c)} />
-                  ))}
-                </span>
-              )}
+              <span className={s.draftKind}>{trf('{0}草案', [tr(d.kind)])}</span>
+              <span className={s.draftFrom}>{tr('来自今天的分析')}</span>
             </div>
             <h4 className={s.draftTitle}>{d.title}</h4>
             <p className={s.draftBody}>{d.body}</p>
             <div className={s.draftActions}>
-              {st === 'committed' ? (
-                <span className={s.stamp}>
-                  <Check aria-hidden />
-                  已确认
-                </span>
-              ) : (
-                <>
-                  <Button size="sm" variant="primary" icon={<Check />} loading={st === 'busy'} onClick={() => void confirm(d)}>
-                    确认写入
-                  </Button>
-                  <span className={s.spacer} />
-                  <IconButton label="不需要" size="sm" disabled={st === 'busy'} onClick={() => dismiss(d)}>
-                    <X />
-                  </IconButton>
-                </>
-              )}
+              <Button size="sm" variant="primary" icon={<Check />} loading={st === 'busy'} onClick={() => void confirm(d)}>
+                {tr('确认写入')}
+              </Button>
+              <span className={s.spacer} />
+              <IconButton label={tr('不需要')} size="sm" disabled={st === 'busy'} onClick={() => dismiss(d)}>
+                <X />
+              </IconButton>
             </div>
           </article>
         )
@@ -938,7 +873,7 @@ function Drafts({ data, onCite, compact = false }: { data: Data; onCite: (n: num
       <div className={s.cardHead}>
         <div className={s.cardTitleWrap}>
           <h2 className={s.cardTitle}>{tr('待你确认')}</h2>
-          <span className={s.cardMeta}>{tr('教练的建议，确认后才会写入')}</span>
+          <span className={s.cardMeta}>{tr('模糊或主观的调节建议，确认后才会写入')}</span>
         </div>
       </div>
       {list}

@@ -16,7 +16,6 @@ import { useCompanion } from '../companion/companionStore'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
-  BookOpenText,
   Check,
   ChevronDown,
   CircleAlert,
@@ -28,7 +27,9 @@ import {
   Info,
   MessageSquareText,
   MoreHorizontal,
-  NotebookPen,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   RefreshCw,
   Sparkles,
@@ -232,6 +233,7 @@ interface ReaderProps {
   /** Whether an embedding model is configured, so a semantic index can be built. */
   semanticAvailable: boolean
   initialEditing?: boolean
+  onExpandShelf?: () => void
   onBack: () => void
   onRemove: (m: MaterialItem) => Promise<void>
   onRetryIndex: (m: MaterialItem) => Promise<void>
@@ -285,6 +287,7 @@ export const MaterialReader = memo(function MaterialReader({
   projects,
   semanticAvailable,
   initialEditing = false,
+  onExpandShelf,
   onBack,
   onRemove,
   onRetryIndex,
@@ -422,7 +425,24 @@ export const MaterialReader = memo(function MaterialReader({
     semanticAvailable,
   )
   const outline = useMemo(() => (isMarkdown ? outlineOf(content) : []), [content, isMarkdown])
-  useRightRailObstruction(!editing && outline.length >= 2)
+  const [outlineRailOpen, setOutlineRailOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('maieutor:reader-outline-open') !== '0'
+    } catch {
+      return true
+    }
+  })
+  const toggleOutlineRail = useCallback(() => {
+    setOutlineRailOpen(prev => {
+      const next = !prev
+      try {
+        window.localStorage.setItem('maieutor:reader-outline-open', next ? '1' : '0')
+      } catch {
+        /* ignore storage errors */
+      }
+      return next
+    })
+  }, [])
   const showReadinessStrip =
     ready.key === 'indexing'
     || ready.canRetry
@@ -445,6 +465,9 @@ export const MaterialReader = memo(function MaterialReader({
   const [barTitleVisible, setBarTitleVisible] = useState(false)
   const progressBarRef = useRef<HTMLDivElement | null>(null)
   const hasOutlineRail = !editing && readerView === 'read' && outline.length >= 2
+  const canShowOutlineRail = !editing && readerView === 'read' && (outline.length >= 2 || (chapters.data?.length ?? 0) > 0)
+  const showOutlineRail = canShowOutlineRail && outlineRailOpen
+  useRightRailObstruction(showOutlineRail)
   const { active: activeOutlineIdx, setActive: setActiveOutlineIdx, progressPct } = useOutlineScrollSpy({
     items: hasOutlineRail ? outline : [],
     scrollRoot: scrollRef,
@@ -1030,9 +1053,6 @@ export const MaterialReader = memo(function MaterialReader({
   }
 
   const menu = [
-    ...(kind !== 'image' ? [{ key: 'read', label: '对话精读', icon: <BookOpenText />,
-      onSelect: () => navigate(`/?material_id=${material.id}&reader=1`) }] : []),
-    { key: 'note', label: '写一篇读书笔记', icon: <NotebookPen />, onSelect: () => navigate('/notes?new=1') },
     { key: 'projects', label: '归入项目…', icon: <FolderKanban />, onSelect: () => setProjectsOpen(true) },
     ...(ready.canRetry
       ? [
@@ -1064,6 +1084,11 @@ export const MaterialReader = memo(function MaterialReader({
           data-scrolled={barScrolled || undefined}
           data-title-visible={barTitleVisible || undefined}
         >
+          {onExpandShelf && (
+            <IconButton label={tr('展开资料库列表')} size="sm" className={s.desktopShelfBtn} onClick={onExpandShelf}>
+              <PanelLeftOpen />
+            </IconButton>
+          )}
           <span className="mx-show-compact">
             <IconButton label="返回资料列表" onClick={onBack}>
               <ArrowLeft />
@@ -1082,6 +1107,17 @@ export const MaterialReader = memo(function MaterialReader({
                 handleOutlineJump(entry)
               }}
             />
+          )}
+          {canShowOutlineRail && (
+            <IconButton
+              label={outlineRailOpen ? tr('收起目录与进展') : tr('展开目录与进展')}
+              size="sm"
+              active={outlineRailOpen}
+              className={s.outlineRailToggle}
+              onClick={toggleOutlineRail}
+            >
+              {outlineRailOpen ? <PanelRightClose /> : <PanelRightOpen />}
+            </IconButton>
           )}
           {canAdjustReading && (
             <ReadingPrefsPopover
@@ -1151,7 +1187,7 @@ export const MaterialReader = memo(function MaterialReader({
         <div
           className={s.readerBody}
           style={readingStyleVars}
-          data-no-outline={!hasOutlineRail || undefined}
+          data-no-outline={!showOutlineRail || undefined}
           data-has-studybar={validLinkedTask || undefined}
         >
           <article ref={articleRef}>
@@ -1303,7 +1339,7 @@ export const MaterialReader = memo(function MaterialReader({
                         <Segmented size="sm" ariaLabel={tr('资料视图切换')} value={readerView} onChange={setReaderView}
                           options={[
                             { value: 'read', label: tr('原文阅读') },
-                            { value: 'overview', label: tr('导图与路线') },
+                            { value: 'overview', label: tr('导图与导读') },
                           ]}
                         />
                       </div>
@@ -1536,7 +1572,7 @@ export const MaterialReader = memo(function MaterialReader({
             )}
           </article>
 
-          {hasOutlineRail && (
+          {showOutlineRail && (
             <Outline
               items={outline}
               active={activeOutlineIdx}

@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftRight, CheckSquare, Compass, MessageSquare, Sparkles, Trash2 } from 'lucide-react'
 import { Badge, Button, Checkbox, Confirm, Empty, IconButton, Notice, Skeleton, toast } from '../../ui'
 import { qk } from '../../app/queryClient'
-import { coachInsightDiscussRoute, safeInternalRoute } from '../../app/coachRoutes'
+import { coachInsightDiscussRoute } from '../../app/coachRoutes'
 import { getConversationPath } from '../../services/conversationRoute'
 import {
   batchDeleteCoachInsights,
@@ -331,28 +331,6 @@ export function CoachInsightsPanel() {
                 <h3 className={s.insightTitle}>{item.title}</h3>
                 <p className={s.insightObservation}>{item.observation}</p>
 
-                {item.evidence_refs.length > 0 && (
-                  <div className={s.insightEvidence} aria-label="观察依据">
-                    {item.evidence_refs.map(ref => {
-                      const route = safeInternalRoute(ref.route)
-                      return route ? (
-                        <button
-                          key={`${ref.type}:${ref.id}`}
-                          type="button"
-                          className={s.evidenceChip}
-                          onClick={() => navigate(route)}
-                        >
-                          {ref.label}
-                        </button>
-                      ) : (
-                        <span key={`${ref.type}:${ref.id}`} className={s.evidenceChip}>
-                          {ref.label}
-                        </span>
-                      )
-                    })}
-                  </div>
-                )}
-
                 {item.transfer_bridge && (
                   <div className={s.transferBridge} aria-label="跨学科结构迁移卡">
                     <span className={s.bridgeKicker}>
@@ -407,21 +385,6 @@ export function CoachInsightsPanel() {
                     </div>
                   ) : isActionable ? (
                     <>
-                      {item.quick_replies.length > 0 && (
-                        <div className={s.quickReplies}>
-                          {item.quick_replies.map(reply => (
-                            <button
-                              key={reply}
-                              type="button"
-                              className={s.quickReplyBtn}
-                              disabled={isBusy}
-                              onClick={() => void handleDiscuss(item, reply)}
-                            >
-                              {reply}
-                            </button>
-                          ))}
-                        </div>
-                      )}
                       <form className={s.replyForm} onSubmit={e => onSubmitReply(item, e)}>
                         <input
                           type="text"

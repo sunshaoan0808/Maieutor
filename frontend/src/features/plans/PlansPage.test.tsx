@@ -620,12 +620,9 @@ it('autosaves period edits via savePeriodPlan and handles 409 conflict safely', 
     mocks.triggerEditorChange!('- [ ] 我的本地周计划改动')
   })
 
-  // Trigger manual save from the dirty indicator
-  const saveNowBtn = [...host.querySelectorAll<HTMLButtonElement>('[role="status"] button')].find(
-    b => b.textContent?.trim() === '保存',
-  )!
+  // Wait for automatic debounced save (no jittery dirty Save button needed)
   await act(async () => {
-    saveNowBtn.click()
+    await new Promise(resolve => setTimeout(resolve, 950))
   })
   await settle()
 
@@ -685,4 +682,53 @@ it('renders compact canonical goal tasks card in Day view when goal tasks exist 
   })
   await settle()
   expect(mocks.updateGoalTask).toHaveBeenCalledWith('task-2', { status: 'completed' })
+})
+
+it('shows multi-item selective suggestion card, hides duplicate AI button, and auto-dismisses after adoption', async () => {
+  localStorage.clear()
+  mocks.getTodayPrimaryAction.mockResolvedValue({
+    rolling_brief: {
+      version: 'v-multi',
+      day: '完成 Agent 核心循环推导',
+      estimated_minutes: 25,
+      budget: {
+        goal_id: 1,
+        goal_title: 'Agent 学习',
+        allocated_minutes: 25,
+        shared_free_minutes: 60,
+        allocations: [
+          { goal_id: 1, goal_title: 'Agent 学习', allocated_minutes: 25, next_step: '完成 Agent 核心循环推导' },
+          { goal_id: 2, goal_title: 'RAG 实战', allocated_minutes: 35, next_step: '对比重排模型效果' },
+        ],
+      },
+    },
+  })
+
+  await mountPlans('/plans')
+
+  // No manual goal scope dropdown, and top-right AI button stays hidden while card is active
+  expect(host.textContent).not.toContain('建议范围')
+  expect(host.textContent).not.toContain('AI 补充这一天')
+  expect(host.textContent).toContain('今日学习建议')
+  expect(host.textContent).toContain('完成 Agent 核心循环推导')
+  expect(host.textContent).toContain('对比重排模型效果（RAG 实战）')
+
+  // Uncheck the second item -> button shows partial selection count
+  const checkboxes = [...host.querySelectorAll<HTMLButtonElement>('[data-rolling-brief="active"] button[role="checkbox"], [data-rolling-brief="active"] input[type="checkbox"]')]
+  expect(checkboxes.length).toBe(2)
+  await act(async () => { checkboxes[1].click() })
+  expect(host.textContent).toContain('采纳所选（1）到正文')
+
+  // Adopt selected item -> saves only selected item, removes card, and reveals AI button
+  const adoptBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('采纳所选'))!
+  await act(async () => { adoptBtn.click() })
+  await settle()
+
+  expect(mocks.savePlan).toHaveBeenCalled()
+  const savedContent = String(mocks.savePlan.mock.calls.at(-1)?.[1] ?? '')
+  expect(savedContent).toContain('- [ ] 完成 Agent 核心循环推导')
+  expect(savedContent).not.toContain('对比重排模型效果')
+  expect(host.querySelector('[data-rolling-brief="active"]')).toBeNull()
+  expect(host.textContent).toContain('AI 补充这一天')
+  expect(localStorage.getItem('maieutor:plan-brief-handled:anon')).toContain(':v-multi')
 })

@@ -1,8 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import { Columns2, PanelLeftOpen, X } from 'lucide-react'
+import { tr } from '../../i18n'
 import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
+import { openNoteInSplitPanel } from '../notes/splitNoteEvents'
 import { uploadImage } from '../../services/imageApi'
-import { Skeleton, toast } from '../../ui'
+import { IconButton, Skeleton, toast } from '../../ui'
 import type { MarkdownLiveEditorHandle, MarkdownLiveEditorImageResult } from '../../ui/MarkdownLiveEditor'
 import {
   readNoteDraftBackup,
@@ -42,9 +44,10 @@ function snapSig(s: EmbeddedNoteSnapshot): string {
 export interface EmbeddedNoteEditorProps {
   note: OfflineNoteItem
   onSave: (localId: string, data: { title: string; content: string; tags: string[]; folder_path: string | null }) => Promise<void>
+  onExpandShelf?: () => void
 }
 
-export function EmbeddedNoteEditor({ note, onSave }: EmbeddedNoteEditorProps) {
+export function EmbeddedNoteEditor({ note, onSave, onExpandShelf }: EmbeddedNoteEditorProps) {
   const editorRef = useRef<MarkdownLiveEditorHandle | null>(null)
   const titleRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -327,6 +330,16 @@ export function EmbeddedNoteEditor({ note, onSave }: EmbeddedNoteEditorProps) {
 
   return (
     <section className={s.embeddedNotePane} aria-label="个人笔记编辑器">
+      {onExpandShelf && (
+        <div className={s.collapsedTopBar}>
+          <IconButton label={tr('展开资料库列表')} size="sm" className={s.desktopShelfBtn} onClick={onExpandShelf}>
+            <PanelLeftOpen />
+          </IconButton>
+          <IconButton label={tr('分栏对照打开')} size="sm" onClick={() => openNoteInSplitPanel(note._localId)}>
+            <Columns2 />
+          </IconButton>
+        </div>
+      )}
       <div className={s.embeddedNoteScroll}>
         <article className={s.embeddedNotePage}>
           <textarea

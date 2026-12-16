@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
+  ArrowUpRight,
   BookmarkPlus,
   CalendarDays,
   CheckCircle2,
@@ -282,7 +283,7 @@ export function MaterialWorkspacePanel({
     }
   }
   const aiRoute = hasRoute && workspace.dynamic_roadmap.generated_by === 'ai'
-  const routeTitle = aiRoute ? tr('AI 推荐学习路线') : hasRoute ? tr('目录学习路线') : tr('学习路线')
+  const routeTitle = tr('本书章节导读')
   const activeMindmapSource =
     mindmapMode === 'merged' && hasStudiedMaps
       ? workspace.merged_mindmap_source
@@ -366,6 +367,14 @@ export function MaterialWorkspacePanel({
               </p>
             </div>
             <div className={s.headActions}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => navigate('/roadmap')}
+              >
+                <span>{tr('对比全局路线')}</span>
+                <ArrowUpRight size={14} aria-hidden />
+              </Button>
               <Button
                 size="sm"
                 variant="ghost"

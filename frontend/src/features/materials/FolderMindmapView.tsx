@@ -8,6 +8,7 @@ import {
   ChevronDown,
   GitBranch,
   Loader2,
+  PanelLeftOpen,
   Pencil,
   RefreshCw,
   Save,
@@ -31,7 +32,7 @@ import {
   type FolderMindmapResponse,
   type MaterialDocRole,
 } from '../../services/materialApi'
-import { Button, Confirm, Menu, Notice, Popover, Skeleton, toast } from '../../ui'
+import { Button, Confirm, IconButton, Menu, Notice, Popover, Skeleton, toast } from '../../ui'
 import { parseMermaidMindmap } from '../../ui/MindmapCanvas'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
 import { FOLDER_SEP } from './folderDrop'
@@ -42,6 +43,7 @@ export interface FolderMindmapViewProps {
   folderPath: string
   onBack: () => void
   onOpenMaterial?: (materialId: number) => void
+  onExpandShelf?: () => void
 }
 
 export const folderMindmapQueryKey = (folderPath: string) =>
@@ -71,6 +73,7 @@ export function FolderMindmapView({
   folderPath,
   onBack,
   onOpenMaterial,
+  onExpandShelf,
 }: FolderMindmapViewProps) {
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -341,6 +344,11 @@ export function FolderMindmapView({
       aria-label={trf('{0} · 文件夹思维导图', [folderTitle])}
     >
       <div className={s.readerBar}>
+        {onExpandShelf && (
+          <IconButton label={tr('展开资料库列表')} size="sm" className={s.desktopShelfBtn} onClick={onExpandShelf}>
+            <PanelLeftOpen />
+          </IconButton>
+        )}
         <Button size="sm" variant="ghost" icon={<ArrowLeft />} onClick={onBack}>
           {tr('返回')}
         </Button>

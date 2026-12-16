@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => ({
   getTodayPrimaryAction: vi.fn(),
   listProjects: vi.fn(),
   getLearningRoadmap: vi.fn(),
+  executeAgentAction: vi.fn(),
+  recordAgentActionFeedback: vi.fn(),
   useTodayData: vi.fn(),
 }))
 
@@ -75,6 +77,11 @@ vi.mock('../../services/conversationApi', () => ({
 
 vi.mock('../../services/learningRoadmapApi', () => ({
   getLearningRoadmap: mocks.getLearningRoadmap,
+}))
+
+vi.mock('../../services/agentApi', () => ({
+  executeAgentAction: mocks.executeAgentAction,
+  recordAgentActionFeedback: mocks.recordAgentActionFeedback,
 }))
 
 vi.mock('./useTodayData', () => ({
@@ -191,6 +198,8 @@ beforeEach(() => {
     },
   })
   mocks.getPlan.mockResolvedValue({ date: '2026-11-29', content: '', version: 0 })
+  mocks.executeAgentAction.mockResolvedValue({ status: 'created', preview_id: 'pv_1' })
+  mocks.recordAgentActionFeedback.mockResolvedValue({ ok: true })
   mocks.savePlan.mockImplementation(async (date: string, content: string, version?: number) => ({
     date,
     content,
@@ -251,7 +260,7 @@ describe('TodayPage redesigned cockpit', () => {
     expect(hero?.textContent).toContain('用 3 分钟完成复测')
   })
 
-  it('renders AI-maintained LearningHandoff card without manual form inputs', async () => {
+  it('does not render redundant LearningHandoff card on Today and keeps secondary summary concise', async () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
@@ -265,23 +274,12 @@ describe('TodayPage redesigned cockpit', () => {
     })
     await settle()
 
-    expect(mocks.getAutoDailyHandoff).toHaveBeenCalledWith(false)
-    expect(host.textContent).toContain('AI 自动整理')
-    expect(host.textContent).toContain('回表成本与覆盖索引')
-    expect(host.textContent).toContain('明天先口述一遍覆盖索引触发条件')
-    expect(host.textContent).toContain('直接续学')
-    expect(host.textContent).not.toContain('结束今日学习')
-    expect(host.textContent).not.toContain('保存交接卡')
-
-    const detailBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('查看详情'))!
-    await act(async () => { detailBtn.click() })
-    await settle()
-
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('理解了聚簇索引与二级索引的叶子节点差异')
+    expect(host.textContent).toContain('展开今日更多细节（待办 · 专注热力图 · 项目进度）')
+    expect(host.textContent).not.toContain('今日学习交接')
+    expect(host.textContent).not.toContain('去和教练学一会')
   })
 
-  it('mounts CoachSuggestion and folds legacy Drafts into a compact disclosure', async () => {
+  it('mounts CoachSuggestion and displays expanded Drafts that vanish cleanly after confirmation', async () => {
     const now = new Date()
     const activeNudge: CoachNudge = {
       id: 'cn_today_1',
@@ -301,13 +299,13 @@ describe('TodayPage redesigned cockpit', () => {
     mocks.useTodayData.mockReturnValue(
       buildTodayData([
         {
-          id: 'weakness_drill:补练索引',
-          actionId: 'weakness_drill',
+          id: 'reduce_distraction:15分钟专注块',
+          actionId: 'reduce_distraction',
           kind: '任务',
-          title: '补练索引回表',
-          body: '预计 15 分钟。',
+          title: '15 分钟低干扰专注块',
+          body: '先用短专注块恢复掌控感。',
           cites: [],
-          response: {},
+          response: { preview_id: 'pv_1' },
         },
       ]),
     )
@@ -327,7 +325,55 @@ describe('TodayPage redesigned cockpit', () => {
 
     expect(host.textContent).toContain('先做两道聚簇索引检索题巩固记忆')
     expect(host.textContent).not.toContain('待你确认')
-    expect(host.textContent).toContain('还有 1 条待确认学习草案')
+    expect(host.textContent).not.toContain('待确认学习草案')
+    expect(host.textContent).toContain('15 分钟低干扰专注块')
+
+    const confirmBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('确认写入'))!
+    await act(async () => { confirmBtn.click() })
+    await settle()
+
+    expect(mocks.executeAgentAction).toHaveBeenCalledWith('reduce_distraction', false, 'pv_1')
+    expect(host.textContent).not.toContain('15 分钟低干扰专注块')
+    expect(host.textContent).not.toContain('都处理完了')
+    expect(host.textContent).not.toContain('已确认')
+  })
+
+  it('vanishes immediately when dismissing a Draft with feedback recorded', async () => {
+    mocks.useTodayData.mockReturnValue(
+      buildTodayData([
+        {
+          id: 'maintain_rhythm:学习复盘',
+          actionId: 'maintain_rhythm',
+          kind: '任务',
+          title: '10 分钟学习复盘',
+          body: '记录今天最有效的学习方式。',
+          cites: [],
+          response: { preview_id: 'pv_2' },
+        },
+      ]),
+    )
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={qc}>
+            <TooltipProvider>
+              <TodayPage />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+
+    expect(host.textContent).toContain('10 分钟学习复盘')
+    const dismissBtn = host.querySelector<HTMLButtonElement>('button[aria-label="不需要"]')!
+    await act(async () => { dismissBtn.click() })
+    await settle()
+
+    expect(mocks.recordAgentActionFeedback).toHaveBeenCalledWith('maintain_rhythm', { outcome: 'dismissed' })
+    expect(host.textContent).not.toContain('10 分钟学习复盘')
+    expect(host.textContent).not.toContain('都处理完了')
   })
 
   it('places the motivational quote at top without greeting, renders heatmap + project progress, and keeps one header button', async () => {
@@ -425,7 +471,7 @@ describe('TodayPage redesigned cockpit', () => {
     )
   })
 
-  it('shows secondary quick-practice button alongside Continue Studying when practice_route is present', async () => {
+  it('does not show redundant quick-practice button alongside Continue Studying when practice_route is present', async () => {
     mocks.getTodayPrimaryAction.mockResolvedValue({
       primary_action: {
         kind: 'next_roadmap_step',
@@ -459,10 +505,10 @@ describe('TodayPage redesigned cockpit', () => {
 
     const hero = host.querySelector('section[aria-label="今日唯一主行动"]')!
     expect(hero.textContent).toContain('继续学习')
-    expect(hero.textContent).toContain('任务短练')
+    expect(hero.textContent).not.toContain('任务短练')
   })
 
-  it('navigates Continue Studying to task draft route without cross-course conversation while keeping quick-practice on /practice/:taskId', async () => {
+  it('navigates Continue Studying to task draft route without cross-course conversation while keeping Hero clean', async () => {
     const draftRoute = '/?ask=' + encodeURIComponent('继续学习任务「复习高数导数」')
     mocks.getTodayPrimaryAction.mockResolvedValue({
       primary_action: {
@@ -501,12 +547,7 @@ describe('TodayPage redesigned cockpit', () => {
     await settle()
 
     const hero = host.querySelector('section[aria-label="今日唯一主行动"]')!
-    const quickPracticeBtn = [...hero.querySelectorAll('button')].find(b => b.textContent?.includes('任务短练'))
-    expect(quickPracticeBtn).toBeTruthy()
-    await act(async () => {
-      quickPracticeBtn!.click()
-    })
-    expect(host.querySelector('[data-testid="today-route"]')?.textContent).toBe('/practice/17')
+    expect([...hero.querySelectorAll('button')].some(b => b.textContent?.includes('任务短练'))).toBe(false)
 
     const continueBtn = [...hero.querySelectorAll('button')].find(b => b.textContent?.includes('继续学习'))
     expect(continueBtn).toBeTruthy()

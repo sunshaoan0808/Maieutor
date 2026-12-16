@@ -1633,9 +1633,44 @@ async def build_agent_action_draft(
         await db.flush()
     if row.status not in {"prepared", "completed"}:
         raise previews.PreviewConflict("行动草案不可用，请重新预览")
+    draft = row.draft
+    already_applied = row.status == "completed"
+    auto_apply_recommended = False
+    if draft.get("operation") == "create_task":
+        planned_date = date.fromisoformat(draft["planned_date"])
+        existing = await db.scalar(
+            select(Task.id)
+            .where(
+                Task.goal_id == draft["goal_id"],
+                Task.title == draft["title"],
+                Task.planned_date == planned_date,
+            )
+            .limit(1)
+        )
+        if existing is not None:
+            already_applied = True
+        elif not already_applied:
+            if action_id == "weakness_drill":
+                auto_apply_recommended = True
+            elif action_id == "make_today_minimum_plan":
+                pending_active = await db.scalar(
+                    select(Task.id)
+                    .join(Goal, Goal.id == Task.goal_id)
+                    .where(Goal.user_id == user_id, Goal.status == "active", Task.status != "completed")
+                    .limit(1)
+                )
+                today_total = await db.scalar(
+                    select(Task.id)
+                    .join(Goal, Goal.id == Task.goal_id)
+                    .where(Goal.user_id == user_id, Task.planned_date == planned_date)
+                    .limit(1)
+                )
+                auto_apply_recommended = pending_active is None and today_total is None
     return {
-        "preview_id": row.id, "action": row.action_snapshot, "draft": row.draft,
-        "requires_confirmation": row.draft["operation"] == "create_task",
+        "preview_id": row.id, "action": row.action_snapshot, "draft": draft,
+        "requires_confirmation": draft["operation"] == "create_task",
+        "auto_apply_recommended": auto_apply_recommended,
+        "already_applied": already_applied,
     }
 
 

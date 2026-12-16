@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
@@ -277,6 +278,55 @@ describe('MaterialsPage Obsidian-style tree and markdown workflow', () => {
       expect(mdMenuItems).toContain('复制路径')
     } finally {
       delete window.mnemoxDesktop
+    }
+  })
+
+  it('persists resizable/collapsible library shelf and offers split-compare action for personal notes', async () => {
+    localStorage.removeItem('maieutor:materials-shelf-width')
+    localStorage.removeItem('maieutor:materials-shelf-collapsed')
+    const studyDb = await import('../../db/studyDb')
+    await studyDb.openStudyDatabase({ id: 91, created_at: '2026-09-01' })
+    await studyDb.db.notes.clear()
+
+    try {
+      await renderPage([])
+
+      // Resize separator present
+      const separator = host.querySelector<HTMLElement>('[role="separator"][aria-label="拖动调整资料库宽度"]')!
+      expect(separator).not.toBeNull()
+
+      // Collapse library sidebar and verify persisted state + expand button in empty state
+      const collapseBtn = host.querySelector<HTMLButtonElement>('button[aria-label="收起资料库列表"]')!
+      expect(collapseBtn).not.toBeNull()
+      await act(async () => { collapseBtn.click() })
+      expect(localStorage.getItem('maieutor:materials-shelf-collapsed')).toBe('1')
+
+      const expandBtn = host.querySelector<HTMLButtonElement>('button[aria-label="展开资料库列表"]')!
+      expect(expandBtn).not.toBeNull()
+      await act(async () => { expandBtn.click() })
+      expect(localStorage.getItem('maieutor:materials-shelf-collapsed')).toBe('0')
+
+      // Create a personal note via button and verify 分栏对照打开 in note menu
+      const newNoteBtn = host.querySelector<HTMLButtonElement>('button[aria-label="新建个人笔记"]')!
+      await act(async () => {
+        newNoteBtn.click()
+        await new Promise(r => setTimeout(r, 60))
+      })
+
+      const noteMore = host.querySelector<HTMLButtonElement>('button[aria-label="管理笔记：新笔记"]')!
+      expect(noteMore).not.toBeNull()
+      await act(async () => {
+        noteMore.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        noteMore.click()
+        await new Promise(r => setTimeout(r, 30))
+      })
+      const noteMenuItems = [...document.querySelectorAll('[role="menuitem"]')].map(el => el.textContent?.trim())
+      expect(noteMenuItems).toContain('分栏对照打开')
+    } finally {
+      await studyDb.db.notes.clear().catch(() => {})
+      studyDb.closeStudyDatabase()
+      localStorage.removeItem('maieutor:materials-shelf-width')
+      localStorage.removeItem('maieutor:materials-shelf-collapsed')
     }
   })
 })

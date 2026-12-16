@@ -120,3 +120,45 @@ it('reports API errors instead of misleading zero totals', async () => {
   expect(host.textContent).toContain('统计加载失败')
   expect(host.textContent).not.toContain('任务时长占比')
 })
+
+it('renders donut chart, omits redundant metric cards, and filters by todo set', async () => {
+  localStorage.setItem('mnemox_pomodoro_task_sets:user:909', JSON.stringify([
+    { id: 'default', name: '独立待办', color: '#448866', createdAt: '' },
+    { id: 'set-agent', name: '学习 Agent', color: '#226688', createdAt: '' },
+  ]))
+  localStorage.setItem('mnemox_pomodoro_focus_tasks:user:909', JSON.stringify([
+    { id: 't-agent', title: 'Agent', minutes: 25, setId: 'set-agent', color: '#226688', completed: false, createdAt: '', updatedAt: '' },
+  ]))
+  try {
+    await act(async () => {
+      root.render(<QueryClientProvider client={client}><MemoryRouter><FocusStatsPage /></MemoryRouter></QueryClientProvider>)
+    })
+    await flush()
+
+    expect(host.textContent).toContain('今天实际专注时长')
+    expect(host.textContent).toContain('专注次数')
+    expect(host.textContent).toContain('学习日均时长')
+    expect(host.textContent).not.toContain('有记录的天数')
+    expect(host.querySelector('svg[role="img"]')).toBeTruthy()
+
+    const radios = [...host.querySelectorAll<HTMLElement>('[role="radio"]')]
+    const week = radios.find(el => el.textContent?.includes('本周'))
+    await act(async () => { week!.click() })
+    expect(host.textContent).toContain('1 小时 30 分钟')
+
+    const agentChip = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('学习 Agent'))
+    expect(agentChip).toBeTruthy()
+    await act(async () => { agentChip!.click() })
+    expect(host.textContent).toContain('45 分钟')
+    expect(host.textContent).not.toContain('RAG')
+
+    const allSetsChip = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('全部待办集'))
+    expect(allSetsChip).toBeTruthy()
+    await act(async () => { allSetsChip!.click() })
+    expect(host.textContent).toContain('1 小时 30 分钟')
+    expect(host.textContent).toContain('按待办集')
+  } finally {
+    localStorage.removeItem('mnemox_pomodoro_task_sets:user:909')
+    localStorage.removeItem('mnemox_pomodoro_focus_tasks:user:909')
+  }
+})

@@ -176,3 +176,26 @@ class ActionPreviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status_code, 409)
         async with self.sessions() as db:
             self.assertIsNone(await db.scalar(select(Task)))
+
+    async def test_draft_marks_high_confidence_auto_apply_and_already_applied(self):
+        min_draft = (await self.client.get("actions/make_today_minimum_plan/draft")).json()
+        self.assertTrue(min_draft["requires_confirmation"])
+        self.assertTrue(min_draft["auto_apply_recommended"])
+        self.assertFalse(min_draft["already_applied"])
+
+        llm_draft = (await self.client.get("actions/llm_action_1/draft?use_llm=true")).json()
+        self.assertFalse(llm_draft["auto_apply_recommended"])
+        self.assertFalse(llm_draft["already_applied"])
+
+        await self.client.post(
+            "actions/make_today_minimum_plan/execute",
+            json={"preview_id": min_draft["preview_id"]},
+        )
+        after_draft = (
+            await self.client.get(
+                "actions/make_today_minimum_plan/draft",
+                params={"preview_id": min_draft["preview_id"]},
+            )
+        ).json()
+        self.assertTrue(after_draft["already_applied"])
+        self.assertFalse(after_draft["auto_apply_recommended"])

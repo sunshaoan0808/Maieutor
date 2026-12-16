@@ -88,16 +88,30 @@ const proven: LearningRoadmap = {
   summary:{...ai.summary,mastered:1,with_direct_evidence:1,next_node_key:null},
 }
 
+let masteryMapOverride: { materials: Array<Record<string, unknown>>; weak_points: unknown[] } = { materials: [], weak_points: [] }
+
 vi.mock('@tanstack/react-query', async importOriginal => {
-  const actual = await importOriginal<typeof import('@tanstack/react-query')>()
+  const actual = await importOriginal<typeof import('../../services/learningApi') extends never ? never : typeof import('@tanstack/react-query')>()
   return {
     ...actual,
     useQuery: ({ queryKey }: { queryKey: unknown[] }) => {
-      const key = queryKey[2]
+      if (queryKey[0] === 'learning-roadmap') {
+        const key = queryKey[2]
+        return {
+          data: key === 'goal:4' ? en :
+            key === 'goal:3' ? proven : key === 'goal:5'
+              ? { ...ai, goal: null, goal_options: [] } : ai,
+          isLoading: false, isError: false, refetch: vi.fn(),
+        }
+      }
+      if (queryKey[0] === 'learner' && queryKey[1] === 'concepts') {
+        return { data: [], isLoading: false, isError: false, refetch: vi.fn() }
+      }
+      if (queryKey[0] === 'learner' && queryKey[1] === 'recommendations') {
+        return { data: { items: [] }, isLoading: false, isError: false, refetch: vi.fn() }
+      }
       return {
-        data: key === 'goal:4' ? en :
-          key === 'goal:3' ? proven : key === 'goal:5'
-            ? { ...ai, goal: null, goal_options: [] } : ai,
+        data: masteryMapOverride,
         isLoading: false, isError: false, refetch: vi.fn(),
       }
     },
@@ -222,8 +236,7 @@ it('node details give criteria, dimensions and source without writing a task', a
   await act(async () => criteria.querySelector('summary')!.click())
   expect(criteria.open).toBe(true)
   expect(host.textContent).toContain('带此节点去专注')
-  expect(host.textContent).toContain('路线版图')
-  expect(host.textContent).toContain('资料掌握谱')
+  expect(host.textContent).toContain('章节与资料掌握')
   expect(findRoadmapNode(ai, 'missing')?.key).toBe('tool-calling')
 })
 
@@ -320,13 +333,13 @@ it('normalizes new and legacy custom roadmap node routes to coach draft while pr
     },
   }
   const healedPath = resolveRoadmapNodeActionPath(renamedNode)
-  expect(decodeURIComponent(healedPath)).toBe('/?draft=请带我学习「生成器与迭代器」')
+  expect(decodeURIComponent(healedPath)).toContain('/?draft=请针对「生成器与迭代器」做一次快速摸底诊断')
 
-  // Switching locale translates the study prompt while preserving the user's original node title.
+  // Switching locale translates the diagnostic prompt while preserving the user's original node title.
   useLocaleStore.getState().setLocale('en-US')
   try {
     const enPath = resolveRoadmapNodeActionPath(renamedNode)
-    expect(decodeURIComponent(enPath)).toBe('/?draft=Help me study “生成器与迭代器”')
+    expect(decodeURIComponent(enPath)).toContain('/?draft=Run a quick diagnostic check on “生成器与迭代器”')
   } finally {
     useLocaleStore.getState().setLocale('zh-CN')
   }
@@ -390,7 +403,7 @@ it('renders custom node action button in English and Chinese and navigates with 
     expect(host.textContent).not.toContain('进入教练学习')
     await act(async () => { enBtn!.click() })
     expect(decodeURIComponent(host.querySelector('[data-testid="roadmap-loc"]')?.textContent ?? ''))
-      .toBe('/?draft=Help me study “生成器与迭代器”')
+      .toContain('Run a quick diagnostic check on “生成器与迭代器”')
 
     useLocaleStore.getState().setLocale('zh-CN')
     await act(async () => {
@@ -405,9 +418,61 @@ it('renders custom node action button in English and Chinese and navigates with 
     expect(zhBtn).toBeTruthy()
     await act(async () => { zhBtn!.click() })
     expect(decodeURIComponent(host.querySelector('[data-testid="roadmap-loc"]')?.textContent ?? ''))
-      .toBe('/?draft=请带我学习「生成器与迭代器」')
+      .toContain('请针对「生成器与迭代器」做一次快速摸底诊断')
   } finally {
     useLocaleStore.getState().setLocale('zh-CN')
     ai.stages = origStages
+  }
+})
+
+it('embeds collapsible material mastery accordion with 5-star chapter ratings below the roadmap', async () => {
+  masteryMapOverride = {
+    materials: [
+      {
+        material_id: 77,
+        material_title: '深入理解 Agent',
+        average_mastery: 3.4,
+        chapter_count: 1,
+        chapters: [
+          {
+            chapter_id: 701,
+            chapter_title: '第 2 章 上下文工程',
+            mastery_level: 3,
+            band: 'developing',
+            mastery_projection: {
+              chapter_id: 701,
+              estimate: 72,
+              confidence: 0.7,
+              coverage: 0.8,
+              observed_concepts: 4,
+              total_concepts: 5,
+              recent_missed_concepts: 1,
+              source_counts: { quiz: 2, review: 1, application: 1, explanation: 0 },
+              model_version: 'v1',
+              evidence_insufficient: false,
+              reason: 'ok',
+              as_of: '2026-12-16T00:00:00Z',
+            },
+          },
+        ],
+      },
+    ],
+    weak_points: [],
+  }
+  try {
+    await render('/roadmap')
+    const section = host.querySelector('#roadmap-material-mastery')
+    expect(section).toBeTruthy()
+    const toggle = section!.querySelector<HTMLButtonElement>('button[aria-expanded]')
+    expect(toggle).toBeTruthy()
+    expect(toggle!.getAttribute('aria-expanded')).toBe('false')
+    expect(section!.textContent).not.toContain('第 2 章 上下文工程')
+
+    await act(async () => { toggle!.click() })
+    expect(toggle!.getAttribute('aria-expanded')).toBe('true')
+    expect(section!.textContent).toContain('第 2 章 上下文工程')
+    expect(section!.querySelectorAll('span[role="img"]').length).toBeGreaterThanOrEqual(2)
+  } finally {
+    masteryMapOverride = { materials: [], weak_points: [] }
   }
 })

@@ -269,3 +269,58 @@ it('shows floating SelectionPopover on passage selection (without bottom selecti
     selSpy.mockRestore()
   }
 })
+
+it('filters and groups materials by folder in the SourceReaderPanel switcher', async () => {
+  const folderBookA = {
+    id: 21,
+    title: '深入理解Agent / 01-记忆系统.md',
+    file_type: 'md',
+    content: '# 记忆',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  }
+  const folderBookB = {
+    id: 22,
+    title: '强化学习 / 02-策略梯度.pdf',
+    file_type: 'pdf',
+    content: 'PG',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  }
+  api.listMaterials.mockReset().mockResolvedValue([folderBookA, folderBookB])
+  api.getMaterial.mockReset().mockResolvedValue(folderBookA)
+
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <SourceReaderPanel
+            materialId={21}
+            onSelectMaterial={vi.fn()}
+            onClose={vi.fn()}
+            onOpenInLibrary={vi.fn()}
+            onAskSelection={vi.fn()}
+            onDeepReadSelection={vi.fn()}
+            onQuoteSelection={vi.fn()}
+            onQuickSkill={vi.fn()}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+  })
+  await act(async () => { await new Promise(r => setTimeout(r, 40)) })
+
+  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="选择精读资料"]')!
+  await act(async () => { trigger.click() })
+  await act(async () => { await new Promise(r => setTimeout(r, 40)) })
+
+  const filterBar = document.body.querySelector('[role="tablist"][aria-label="按资料文件夹筛选"]')!
+  expect(filterBar).not.toBeNull()
+  const rlTab = [...filterBar.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('强化学习'))!
+  expect(rlTab).toBeTruthy()
+  await act(async () => { rlTab.click() })
+
+  const listbox = document.body.querySelector('[role="listbox"][aria-label="精读资料列表"]')!
+  expect(listbox.textContent).toContain('02-策略梯度')
+  expect(listbox.textContent).not.toContain('01-记忆系统')
+})

@@ -8,7 +8,6 @@ import { createBoundedRemediation, getTaskPractice, submitPractice, type TaskPra
 import { useAuthStore } from '../../stores/authStore'
 import { Button } from '../../ui'
 import { DirectRetest, RetestItem } from '../roadmap/GoalOutcomePanel'
-import { PracticeBankImport } from './PracticeBankImport'
 import { PracticeAnswer } from './PracticeAnswer'
 import { useQuestionDisplay } from './useQuestionDisplay'
 import { TaskArtifacts } from './TaskArtifacts'
@@ -67,8 +66,8 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
     <MethodPractice taskId={taskId} onClose={() => setDiscriminate(false)} />
   </div>
   const retest = data.retest
-  const settings = '/roadmap?view=goal:' + data.goal_id
-  const material = data.material_id ? '/materials?id=' + data.material_id : '/materials?upload=1'
+  const showArtifacts = params.get('artifacts') === '1'
+  const materialPath = data.material_id ? '/materials?id=' + data.material_id : null
 
   async function run(action: () => Promise<void>) {
     if (inFlight.current) return
@@ -152,7 +151,7 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
       <PracticeAnswer key={question.revision} label="你的答案" options={bankQuestion?.options}
         value={answer} onChange={setAnswer} disabled={busy} />
       <div><Button variant="primary" loading={busy} disabled={!answer.trim()} onClick={submit}>{tr('提交本次作答')}</Button></div>
-    </> : <p>{tr('这项任务还没有练习题，可以从自己的题库开始。')}</p>}
+    </> : <p>{tr('这项任务暂无现成练习题，可以直接去资料库导入题库资料，或回到主教练对话按章节出题。')}</p>}
     {error && <div className={s.actions} role="alert"><span>{error}</span>
       <Button size="sm" onClick={async () => { if (!(await query.refetch()).error) setError('') }}>{tr('刷新记录')}</Button></div>}
     {(afterId > 0 || data.next_after_id != null) && <div className={s.actions}>
@@ -161,19 +160,13 @@ function TaskPracticeForm({ taskId }: { taskId: number }) {
         setAfterId(data.next_after_id!); another(0)
       }}>{tr('下一批题目')}</Button>}
     </div>}
-    <TaskArtifacts key={`${owner}:${taskId}`} taskId={taskId} evaluationId={receipt?.evaluation_id} />
-    <PracticeBankImport taskId={taskId} empty={!data.questions.length && !data.exercise && !receipt} onImported={async firstId => {
-      const updated = await query.refetch()
-      if (updated.error) throw updated.error
-      if (!updated.data?.questions.some(q => q.question_id === firstId)) setAfterId(firstId - 1)
-      another(firstId)
-    }} />
+    {showArtifacts && <TaskArtifacts key={`${owner}:${taskId}`} taskId={taskId} evaluationId={receipt?.evaluation_id} />}
     <nav aria-label={tr('练习相关入口')} className={s.actions}>
       <Link to={`/?${new URLSearchParams({ ask: trf('继续学习任务「{0}」', [data.task_title]) }).toString()}`}>
         {tr('回到主教练对话')}
       </Link>
-      <Link to={material}>{tr('查看题源资料')}</Link><Link to={settings}>{tr('目标验收设置')}</Link>
-      <Link to={'/goals?goal=' + data.goal_id}>{tr('返回学习目标')}</Link>
+      {materialPath && <Link to={materialPath}>{tr('查看题源资料')}</Link>}
+      <Link to="/review">{tr('前往复习中心')}</Link>
     </nav>
   </section></div>
 }

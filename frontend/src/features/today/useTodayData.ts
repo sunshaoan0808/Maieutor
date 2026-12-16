@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { deriveTodayAvailability } from './todayAvailability'
-import { useQueries, useQuery } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuthStore } from '../../stores/authStore'
 import { getDashboard } from '../../services/learningApi'
 import {
+  executeAgentAction,
   getAgentActionDraft,
   getAgentBrief,
   getAgentCoreProfile,
@@ -18,6 +19,8 @@ import { listDailyTasks, type GoalTaskItem } from '../../services/goalApi'
 import { studyTaskRoute } from '../../services/studyEntry'
 import { listReviewTasks, type ReviewTaskItem } from '../../services/reviewApi'
 import { qk } from '../../app/queryClient'
+import { toast } from '../../ui'
+import { trf } from '../../i18n'
 import { formatMonthDay, parseServerTime } from '../../lib/dates'
 import { buildEvidence, citeFor, parseCoreProfile, type EvidenceSource } from './evidence'
 
@@ -115,6 +118,33 @@ export function resolveMaxRoadmapParam(setting: TodayTaskLimitSetting): number |
   return Number(setting)
 }
 
+function draftStorageKey(kind: 'auto-applied' | 'dismissed-draft', userId: number | string | null | undefined, today: string): string {
+  return `maieutor:today-${kind}:${userId ?? 'anon'}:${today}`
+}
+
+function readDraftIdList(key: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function appendDraftId(key: string, id: string): string[] {
+  const existing = readDraftIdList(key)
+  if (existing.includes(id)) return existing
+  const next = [...existing, id].slice(-32)
+  try {
+    window.localStorage.setItem(key, JSON.stringify(next))
+  } catch {
+    // Ignore storage errors in private/SSR contexts.
+  }
+  return next
+}
+
 export interface UseTodayDataOptions {
   enabled?: boolean
 }
@@ -123,6 +153,27 @@ export function useTodayData(options?: UseTodayDataOptions) {
   const enabled = options?.enabled ?? true
   const today = localDay()
   const userId = useAuthStore(st => st.user?.id)
+  const qc = useQueryClient()
+  const dismissedKey = draftStorageKey('dismissed-draft', userId, today)
+  const autoAppliedKey = draftStorageKey('auto-applied', userId, today)
+  const [handledDraftIds, setHandledDraftIds] = useState<string[]>(() => readDraftIdList(dismissedKey))
+  const [autoAppliedIds, setAutoAppliedIds] = useState<string[]>(() => readDraftIdList(autoAppliedKey))
+  const [failedAutoApplyIds, setFailedAutoApplyIds] = useState<string[]>([])
+  const inFlightAutoApplyRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    setHandledDraftIds(readDraftIdList(dismissedKey))
+    setAutoAppliedIds(readDraftIdList(autoAppliedKey))
+    setFailedAutoApplyIds([])
+  }, [dismissedKey, autoAppliedKey])
+
+  const markDraftHandled = useCallback(
+    (draftId: string) => {
+      const next = appendDraftId(dismissedKey, draftId)
+      setHandledDraftIds(next)
+    },
+    [dismissedKey],
+  )
   const [dailyLimit, setDailyLimitState] = useState<TodayTaskLimitSetting>(() => readTodayTaskLimit(userId))
   const setDailyLimit = useCallback(
     (next: TodayTaskLimitSetting) => {
@@ -174,14 +225,57 @@ export function useTodayData(options?: UseTodayDataOptions) {
 
   const queue: QueueItem[] = useMemo(() => buildQueue(tasks.data ?? [], reviews.data ?? []), [tasks.data, reviews.data])
 
+  useEffect(() => {
+    if (!enabled) return
+    drafts.forEach((q, i) => {
+      const res = q.data
+      const action = writeActions[i]
+      if (!res || !action || res.draft.operation !== 'create_task') return
+      if (!res.auto_apply_recommended || res.already_applied) return
+      const draftId = `${action.id}:${res.draft.title}`
+      if (
+        handledDraftIds.includes(draftId)
+        || autoAppliedIds.includes(draftId)
+        || failedAutoApplyIds.includes(draftId)
+        || inFlightAutoApplyRef.current.has(draftId)
+      ) {
+        return
+      }
+      inFlightAutoApplyRef.current.add(draftId)
+      void executeAgentAction(action.id, false, res.preview_id)
+        .then(execRes => {
+          inFlightAutoApplyRef.current.delete(draftId)
+          if (!execRes) {
+            setFailedAutoApplyIds(prev => (prev.includes(draftId) ? prev : [...prev, draftId]))
+            return
+          }
+          setAutoAppliedIds(appendDraftId(autoAppliedKey, draftId))
+          void qc.invalidateQueries({ queryKey: qk.dailyTasks(today) })
+          void qc.invalidateQueries({ queryKey: qk.goalContext() })
+          void qc.invalidateQueries({ queryKey: qk.brief(false) })
+          if (execRes.status === 'created') {
+            toast.success(trf('已根据你的学习情况自动写入今日任务：{0}', [res.draft.title || action.title]))
+          }
+        })
+        .catch(() => {
+          inFlightAutoApplyRef.current.delete(draftId)
+          setFailedAutoApplyIds(prev => (prev.includes(draftId) ? prev : [...prev, draftId]))
+        })
+    })
+  }, [enabled, drafts, writeActions, handledDraftIds, autoAppliedIds, failedAutoApplyIds, autoAppliedKey, qc, today])
+
   const draftCards: DraftCard[] = useMemo(() => {
     const out: DraftCard[] = []
     drafts.forEach((q, i) => {
       const res = q.data
       const action = writeActions[i]
       if (!res || !action || !res.requires_confirmation || res.draft.operation !== 'create_task') return
+      if (res.already_applied) return
+      const id = `${action.id}:${res.draft.title}`
+      if (handledDraftIds.includes(id) || autoAppliedIds.includes(id)) return
+      if (res.auto_apply_recommended && !failedAutoApplyIds.includes(id)) return
       out.push({
-        id: `${action.id}:${res.draft.title}`,
+        id,
         actionId: action.id,
         kind: '任务',
         title: res.draft.title || action.title,
@@ -195,7 +289,7 @@ export function useTodayData(options?: UseTodayDataOptions) {
       })
     })
     return out
-  }, [drafts, writeActions, sources])
+  }, [drafts, writeActions, sources, handledDraftIds, autoAppliedIds, failedAutoApplyIds])
 
   const memories = useMemo(() => {
     const groups = parseCoreProfile(core.data)
@@ -220,6 +314,7 @@ export function useTodayData(options?: UseTodayDataOptions) {
     plan,
     queue,
     draftCards,
+    markDraftHandled,
     draftsLoading: drafts.some(d => d.isLoading),
     memories,
     dailyLimit,

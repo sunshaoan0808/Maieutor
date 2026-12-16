@@ -1,19 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import {
   ArrowLeftRight,
   Check,
   ChevronDown,
   ExternalLink,
   FileText,
+  Folder,
   Plus,
   Search,
   Sparkles,
   X,
 } from 'lucide-react'
+import { useAuthStore } from '../../stores/authStore'
+import { buildNoteTree, type MaterialTreeNode } from '../materials/folderDrop'
+import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
+import { readCustomNoteFolders } from './splitNoteEvents'
 import { useNotesEditor } from './useNotesEditor'
 import type { useSplitNoteDraft } from './useSplitNoteDraft'
 import { uploadImage } from '../../services/imageApi'
-import { tr } from '../../i18n'
+import { tr, trf } from '../../i18n'
 import {
   clearChatBlockDragState,
   hasChatBlockDragData,
@@ -60,6 +65,7 @@ export function SplitNotesPanel({
   onClose,
   onResizeStart,
 }: SplitNotesPanelProps) {
+  const userId = useAuthStore(st => st.user?.id)
   const editor = useNotesEditor({ autoSelect: false })
   const active = selectedId ? editor.active : null
   const title = active ? editor.title : draft.title
@@ -99,11 +105,13 @@ export function SplitNotesPanel({
     return r ? { url: r.url, markdown: r.markdown, alt: r.original_name || file.name } : null
   }, [])
 
-  const handleCreateFreshNote = async () => {
+  const handleCreateFreshNote = async (targetFolder?: string | null) => {
+    const resolvedFolder = targetFolder !== undefined ? targetFolder : (active?.folder_path ?? null)
     const created = await editor.createNote({
       title: (defaultNoteTitle || tr('新笔记')).slice(0, 120),
       content: '',
       note_type: 'general',
+      folder_path: resolvedFolder?.trim() || null,
       tags: [],
     })
     editor.openCreated(created)
@@ -144,11 +152,56 @@ export function SplitNotesPanel({
 
   const filteredNotes = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase()
-    if (!q) return editor.notes.slice(0, 24)
+    if (!q) return editor.notes.slice(0, 80)
     return editor.notes
-      .filter(n => `${n.title}\n${(n.tags ?? []).join(' ')}`.toLowerCase().includes(q))
-      .slice(0, 24)
+      .filter(n => `${n.title}\n${n.folder_path ?? ''}\n${(n.tags ?? []).join(' ')}`.toLowerCase().includes(q))
+      .slice(0, 80)
   }, [editor.notes, pickerQuery])
+
+  const noteTree = useMemo(() => {
+    const customFolders = pickerQuery.trim() ? [] : readCustomNoteFolders(userId)
+    return buildNoteTree(filteredNotes, customFolders)
+  }, [filteredNotes, pickerQuery, userId])
+
+  const renderFolderGroup = (node: MaterialTreeNode<OfflineNoteItem>): ReactNode => (
+    <div key={node.path}>
+      <div className={s.pickerGroupHead}>
+        <span className={s.pickerGroupLabel} title={node.path}>
+          <Folder size={12} aria-hidden />
+          <span>{node.path}</span>
+        </span>
+        <button
+          type="button"
+          className={s.pickerGroupAdd}
+          aria-label={trf('在「{0}」下新建笔记', [node.name])}
+          title={trf('在「{0}」下新建笔记', [node.name])}
+          onClick={() => void handleCreateFreshNote(node.path)}
+        >
+          <Plus size={12} aria-hidden />
+        </button>
+      </div>
+      {node.files.map(n => {
+        const selected = selectedId === n._localId
+        return (
+          <button
+            key={n._localId}
+            type="button"
+            className={`${s.pickerItem} ${s.pickerItemNested}`}
+            data-active={selected ? 'true' : undefined}
+            onClick={() => {
+              editor.open(n)
+              onSelect(n._localId)
+              setPickerOpen(false)
+            }}
+          >
+            <span className={s.pickerItemTitle}>{n.title || tr('无标题笔记')}</span>
+            {selected && <Check size={13} aria-hidden />}
+          </button>
+        )
+      })}
+      {node.children.map(child => renderFolderGroup(child))}
+    </div>
+  )
 
   const statusText =
     editor.status === 'saving'
@@ -224,28 +277,45 @@ export function SplitNotesPanel({
                     {!active && <Check size={13} aria-hidden />}
                   </button>
                 )}
-                {filteredNotes.length === 0 && pickerQuery.trim() ? (
+                {filteredNotes.length === 0 && noteTree.folders.length === 0 && pickerQuery.trim() ? (
                   <p className={s.pickerEmpty}>{tr('没有找到匹配的笔记')}</p>
                 ) : (
-                  filteredNotes.map(n => {
-                    const selected = selectedId === n._localId
-                    return (
-                      <button
-                        key={n._localId}
-                        type="button"
-                        className={s.pickerItem}
-                        data-active={selected ? 'true' : undefined}
-                        onClick={() => {
-                          editor.open(n)
-                          onSelect(n._localId)
-                          setPickerOpen(false)
-                        }}
-                      >
-                        <span className={s.pickerItemTitle}>{n.title || tr('无标题笔记')}</span>
-                        {selected && <Check size={13} aria-hidden />}
-                      </button>
-                    )
-                  })
+                  <>
+                    {noteTree.folders.map(folder => renderFolderGroup(folder))}
+                    {noteTree.folders.length > 0 && noteTree.files.length > 0 && (
+                      <div className={s.pickerGroupHead}>
+                        <span className={s.pickerGroupLabel}>{tr('未分文件夹')}</span>
+                        <button
+                          type="button"
+                          className={s.pickerGroupAdd}
+                          aria-label={tr('在根目录新建笔记')}
+                          title={tr('在根目录新建笔记')}
+                          onClick={() => void handleCreateFreshNote(null)}
+                        >
+                          <Plus size={12} aria-hidden />
+                        </button>
+                      </div>
+                    )}
+                    {noteTree.files.map(n => {
+                      const selected = selectedId === n._localId
+                      return (
+                        <button
+                          key={n._localId}
+                          type="button"
+                          className={s.pickerItem}
+                          data-active={selected ? 'true' : undefined}
+                          onClick={() => {
+                            editor.open(n)
+                            onSelect(n._localId)
+                            setPickerOpen(false)
+                          }}
+                        >
+                          <span className={s.pickerItemTitle}>{n.title || tr('无标题笔记')}</span>
+                          {selected && <Check size={13} aria-hidden />}
+                        </button>
+                      )
+                    })}
+                  </>
                 )}
               </div>
             </div>
@@ -270,7 +340,7 @@ export function SplitNotesPanel({
           >
             <ExternalLink />
           </IconButton>
-          <IconButton label={tr('收起分栏笔记')} size="sm" onClick={onClose}>
+          <IconButton label={tr('收起分栏笔记')} size="sm" className={s.mobileCloseBtn} onClick={onClose}>
             <X />
           </IconButton>
         </div>

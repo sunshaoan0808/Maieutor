@@ -8,7 +8,7 @@ import { localDay, parseServerTime, toLocalDay } from '../../lib/dates'
 import { useAuthStore } from '../../stores/authStore'
 import { useShell } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
-import { coachInsightDiscussRoute, coachNudgeRoute, routeWithCoachAttempt, safeInternalRoute } from '../../app/coachRoutes'
+import { coachInsightDiscussRoute, coachNudgeRoute, routeWithCoachAttempt } from '../../app/coachRoutes'
 import {
   isSilentPrepNudge, listCoachNudges, markCoachNudgeShown,
   recordCoachNudgeFeedback, startCoachNudgeAction,
@@ -44,17 +44,6 @@ export function todayCoachSuggestion(rows: CoachNudge[] | null, today = localDay
   }) ?? null
 }
 
-function evidenceLabel(value: string | number): string {
-  const [kind, id] = String(value).split(':')
-  const names: Record<string, string> = {
-    goal: '目标', task: '任务', evaluation: '评估记录', chapter_quiz: '章节小测', concept: '知识点',
-    review_due_count: '到期复习', hypothesis: '学习经验', activity: '学习活动', event: '学习事件',
-    memory: '学习记忆',
-  }
-  if (kind === 'review_due_count') return `${tr('到期复习')} ${id}`
-  return names[kind] ? tr(names[kind]) : tr('学习依据')
-}
-
 const RESPONSES: Record<'later' | 'irrelevant' | 'too_disruptive', string> = {
   later: '好的，稍后再提醒你',
   irrelevant: '好的，14 天内不再提这个概念',
@@ -70,6 +59,7 @@ export function CoachSuggestion() {
   const [replyText, setReplyText] = useState('')
   const [draftPreview, setDraftPreview] = useState<{ nudgeId: string; draft: Record<string, any> } | null>(null)
   const [handled, setHandled] = useState<{ id: string; message: string } | null>(null)
+  const [dismissedInsightIds, setDismissedInsightIds] = useState<string[]>([])
   const insights = useQuery({
     queryKey: qk.coachInsights('active'),
     queryFn: () => (typeof listCoachInsights === 'function' ? listCoachInsights('active', 5) : Promise.resolve(null)),
@@ -85,7 +75,8 @@ export function CoachSuggestion() {
     staleTime: 20_000,
     refetchOnWindowFocus: true,
   })
-  const insight = todayCoachInsight(insights.data?.items ?? null)
+  const rawInsight = todayCoachInsight(insights.data?.items ?? null)
+  const insight = rawInsight && !dismissedInsightIds.includes(rawInsight.id) ? rawInsight : null
   const nudge = todayCoachSuggestion(list.data ?? null)
   const personas = useQuery({
     queryKey: ['coach', 'personas', userId],
@@ -155,10 +146,8 @@ export function CoachSuggestion() {
       toast.error(tr('暂时无法保存反馈，请重试'))
       return
     }
-    setHandled({
-      id: insight.id,
-      message: action === 'inaccurate' ? '已记录校准，教练会修正这类观察' : '好的，先收起这条思考',
-    })
+    toast.info(tr(action === 'inaccurate' ? '已记录校准，教练会修正这类观察' : '好的，先收起这条思考'))
+    setDismissedInsightIds(prev => (prev.includes(insight.id) ? prev : [...prev, insight.id]))
     setMenu(false)
     invalidate()
   }
@@ -274,24 +263,6 @@ export function CoachSuggestion() {
         <h3 className={s.insightTitle}>{insight.title}</h3>
         <p className={s.message}>{insight.observation}</p>
 
-        {insight.evidence_refs.length > 0 && (
-          <div className={s.evidence} aria-label={tr('观察依据')}>
-            <span className={s.evidenceLabel}>{tr('依据')}：</span>
-            {insight.evidence_refs.slice(0, 3).map(ref => {
-              const route = safeInternalRoute(ref.route)
-              return route ? (
-                <button key={`${ref.type}:${ref.id}`} type="button" className={s.chip} onClick={() => navigate(route)}>
-                  {ref.label}
-                </button>
-              ) : (
-                <span key={`${ref.type}:${ref.id}`} className={s.chip}>
-                  {ref.label}
-                </span>
-              )
-            })}
-          </div>
-        )}
-
         {bridge && (
           <div className={s.transferStrip} aria-label={tr('跨学科结构迁移')}>
             <div className={s.transferPair}>
@@ -309,22 +280,6 @@ export function CoachSuggestion() {
         )}
 
         <p className={s.reflectionQuestion}>{insight.reflection_question}</p>
-
-        {insight.quick_replies.length > 0 && (
-          <div className={s.quickReplies}>
-            {insight.quick_replies.map(reply => (
-              <button
-                key={reply}
-                type="button"
-                className={s.quickReply}
-                disabled={busy}
-                onClick={() => void discussInsight(reply)}
-              >
-                {reply}
-              </button>
-            ))}
-          </div>
-        )}
 
         <form className={s.replyForm} onSubmit={onInsightSubmit}>
           <input
@@ -345,11 +300,6 @@ export function CoachSuggestion() {
   }
 
   if (!nudge) return null
-  const sourceList = nudge.explainability?.sources ?? []
-  const checked = (nudge.explainability as { p2_verified_copy?: { evidence_ids?: Array<string | number> } } | null)
-    ?.p2_verified_copy?.evidence_ids ?? []
-  const visibleEvidence: Array<{ title?: string; route?: string; snippet?: string; type?: string }> =
-    sourceList.length ? sourceList : checked.map(id => ({ title: evidenceLabel(id) }))
   const created = parseServerTime(nudge.created_at)
   const time = created?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) ?? ''
   return (
@@ -360,16 +310,6 @@ export function CoachSuggestion() {
         <time dateTime={nudge.created_at ?? undefined}>{time}</time>
       </header>
       <p className={s.message}>{nudge.body || nudge.title}</p>
-      {visibleEvidence.length > 0 && <div className={s.evidence} aria-label={tr('建议依据')}>
-        <span className={s.evidenceLabel}>{tr('依据')}：</span>
-        {visibleEvidence.slice(0, 4).map((source, index) => {
-          const route = safeInternalRoute(source.route)
-          const label = source.title || source.snippet || String(source.type || '学习记录')
-          return route
-            ? <button key={index} type="button" className={s.chip} onClick={() => navigate(route)}>{label}</button>
-            : <span className={s.chip} key={index}>{label}</span>
-        })}
-      </div>}
       <div className={s.actions}>
         <Button size="sm" onClick={() => void start()} loading={busy}>
           {tr(

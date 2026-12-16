@@ -95,7 +95,7 @@ it('shows only one proactive suggestion, reports exposure once, and persists lat
   api.listCoachNudges.mockResolvedValue([nudge()])
   await renderCard()
   expect(host.textContent).toContain('今天做两道检索练习')
-  expect(host.textContent).toContain('最近一次评估')
+  expect(host.textContent).not.toContain('依据：')
   expect(host.textContent).toContain('温和前辈')
   expect(api.markCoachNudgeShown).toHaveBeenCalledTimes(1)
   expect(api.markCoachNudgeShown).toHaveBeenCalledWith('cn_p4')
@@ -148,7 +148,7 @@ it('never writes a plan before explicit dialog confirmation', async () => {
   expect(api.confirmCoachNudgeDraft).toHaveBeenCalledWith('cn_p4', 'attempt-1')
 })
 
-it('renders metacognitive insight card with transfer bridge and launches GROW dialogue via quick reply', async () => {
+it('renders metacognitive insight card cleanly without evidence chips or quick reply clutter and launches GROW dialogue via reply form', async () => {
   const insight: CoachMetacognitiveInsight = {
     id: 'ci_transfer',
     pattern_type: 'cross_domain_transfer',
@@ -208,9 +208,17 @@ it('renders metacognitive insight card with transfer bridge and launches GROW di
   expect(host.textContent).toContain('B+ 树索引')
   expect(host.textContent).toContain('底层共通机制')
   expect(host.textContent).toContain('关键边界差异')
+  expect(host.textContent).not.toContain('B+ 树回表错题')
+  expect(host.textContent).not.toContain('页目录很像非叶子节点')
   expect(api.markCoachInsightShown).toHaveBeenCalledWith('ci_transfer')
 
-  await click('页目录很像非叶子节点')
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="回复教练反思问题"]')!
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  await act(async () => {
+    setter?.call(input, '页目录很像非叶子节点')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('开启反思对话')
   expect(api.respondToCoachInsight).toHaveBeenCalledWith('ci_transfer', {
     action: 'discuss',
     reply_text: '页目录很像非叶子节点',
