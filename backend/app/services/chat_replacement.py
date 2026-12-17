@@ -20,6 +20,18 @@ async def replacement_target(db, conversation_id, reply_id):
     if (len(tail) != 2 or tail[0].id != reply_id or tail[0].role != 'assistant'
             or tail[1].role != 'user' or tail[0].turn_id != tail[1].turn_id):
         raise HTTPException(409, '对话记录已修改，请重新发送。')
+    from app.models.learning_event import LearningEvent
+    from app.services.chat_question_sets import _QSET_SOURCE, _QSET_SUBMITTED_EVENT
+
+    ev_data = LearningEvent.event_data
+    has_submitted = await db.scalar(select(LearningEvent.id).where(
+        LearningEvent.source == _QSET_SOURCE,
+        LearningEvent.event_type == _QSET_SUBMITTED_EVENT,
+        ev_data['conversation_id'].as_integer() == conversation_id,
+        ev_data['message_id'].as_integer() == reply_id,
+    ).limit(1))
+    if has_submitted is not None:
+        raise HTTPException(409, '这条回答包含已提交的随堂题记录，已保留原答，请新建分支继续。')
     return tail[1], tail[0]
 
 

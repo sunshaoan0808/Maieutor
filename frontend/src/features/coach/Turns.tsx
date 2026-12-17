@@ -175,11 +175,13 @@ export const UserTurn = memo(function UserTurn({
   onEdit,
   disabled,
   highlighted,
+  savedEditDraft,
 }: {
   message: ChatMessage
   onEdit?: (next: string) => void
   disabled?: boolean
   highlighted?: boolean
+  savedEditDraft?: string
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(message.content)
@@ -257,7 +259,7 @@ export const UserTurn = memo(function UserTurn({
               label="编辑并从这里重新提问"
               size="sm"
               onClick={() => {
-                setDraft(message.content)
+                setDraft(savedEditDraft ?? message.content)
                 setEditing(true)
               }}
             >

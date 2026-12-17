@@ -1033,3 +1033,108 @@ it('flushes buffered smoother text before settling when stream completes early',
     else delete (navigator as unknown as Record<string, unknown>).userAgent
   }
 })
+
+it('preserves failed prompt for recovery on preflight error (R5)', async () => {
+  api.get.mockResolvedValue({
+    id: 1,
+    title: '线性代数',
+    messages: [
+      { id: 11, role: 'user', content: '原提问', turn_id: 't1', status: 'completed' },
+      { id: 12, role: 'assistant', content: '原回答', turn_id: 't1', status: 'completed' },
+    ],
+  })
+  await render('/conversations/1')
+
+  // Regular send fails before server accepts (no onTurnId) -> recoverablePrompt preserved
+  api.stream.mockImplementationOnce(async (params: SendMessageStreamParams) => {
+    lastStreamParams = params
+    params.callbacks.onError('上游 503')
+  })
+  await act(async () => { await chat.send('手写的新问题200字') })
+  expect(chat.recoverablePrompt).toBe('手写的新问题200字')
+  act(() => { chat.dismissRecoverablePrompt() })
+  expect(chat.recoverablePrompt).toBeNull()
+})
+
+it('keeps edited draft text when last-turn edit-and-resend rolls back on preflight error (R5)', async () => {
+  api.get.mockResolvedValue({
+    id: 1,
+    title: '线性代数',
+    messages: [
+      { id: 11, role: 'user', content: '原提问', turn_id: 't1', status: 'completed' },
+      { id: 12, role: 'assistant', content: '原回答', turn_id: 't1', status: 'completed' },
+    ],
+  })
+  await render('/conversations/1')
+
+  // Edit-and-resend fails on last turn before server accepts -> original restored AND failedEdit keeps edited draft
+  api.stream.mockImplementationOnce(async (params: SendMessageStreamParams) => {
+    lastStreamParams = params
+    params.callbacks.onError('__AI_NOT_CONFIGURED__')
+  })
+  await act(async () => { await chat.editAndResend(0, '改写后的精准提问') })
+  expect(chat.messages.map(m => m.content)).toEqual(['原提问', '原回答'])
+  expect(chat.failedEdit).toEqual({ index: 0, text: '改写后的精准提问' })
+})
+
+it('verifies persisted replacement when [DONE] frame is lost after stream progress (R6)', async () => {
+  api.get
+    .mockResolvedValueOnce({
+      id: 1,
+      title: '线性代数',
+      messages: [
+        { id: 11, role: 'user', content: '原提问', turn_id: 't1', status: 'completed' },
+        { id: 12, role: 'assistant', content: '之前回答', turn_id: 't1', status: 'completed' },
+      ],
+    })
+    .mockResolvedValueOnce({
+      id: 1,
+      title: '线性代数',
+      messages: [
+        { id: 21, role: 'user', content: '原提问', turn_id: 't2', status: 'completed' },
+        { id: 22, role: 'assistant', content: '持久化后的新回答', turn_id: 't2', status: 'completed' },
+      ],
+    })
+  api.stream.mockImplementationOnce(async (params: SendMessageStreamParams) => {
+    lastStreamParams = params
+    params.callbacks.onTurnId?.('t2')
+    params.callbacks.onChunk('持久化后的新回答')
+    params.callbacks.onError('连接在回复完成前中断，请检查历史记录后重试')
+  })
+  await render('/conversations/1')
+  await act(async () => { await chat.regenerate(1) })
+  expect(chat.messages.map(m => m.content)).toEqual(['原提问', '持久化后的新回答'])
+  expect(chat.busy).toBe(false)
+})
+
+it('branches instead of replacing when final reply has submitted practice and cleans up empty failed branch (R9 & Branch)', async () => {
+  api.get
+    .mockResolvedValueOnce({
+      id: 1,
+      title: '线性代数',
+      messages: [
+        { id: 11, role: 'user', content: '出题考我', turn_id: 't1', status: 'completed' },
+        {
+          id: 12,
+          role: 'assistant',
+          content: '请作答',
+          turn_id: 't1',
+          status: 'completed',
+          ui_blocks: [{ kind: 'question_set', block_id: 'q1', saved_practice: [{ question_id: 1, answer: 'B' }] }],
+        },
+      ],
+    })
+    .mockResolvedValueOnce({ id: 99, title: '线性代数 · 出题考我', messages: [] })
+  api.fork.mockResolvedValueOnce({ id: 99, title: '线性代数 · 出题考我', material_id: null, chapter_id: null, study_mode: null })
+  api.stream.mockImplementationOnce(async (params: SendMessageStreamParams) => {
+    lastStreamParams = params
+    params.callbacks.onError('__AI_NOT_CONFIGURED__')
+  })
+  await render('/conversations/1')
+
+  await act(async () => { await chat.regenerate(1) })
+  expect(api.fork).toHaveBeenCalledWith(1, { title: '线性代数 · 出题考我', up_to_index: -1 })
+  // Empty orphan branch is deleted and user returns cleanly to source conversation!
+  expect(api.apiFetch).toHaveBeenCalledWith('/api/conversations/99', { method: 'DELETE', quiet: true })
+  expect(chat.messages.map(m => m.content)).toEqual(['出题考我', '请作答'])
+})

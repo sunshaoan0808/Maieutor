@@ -1111,11 +1111,27 @@ async def probe_provider_connection(
         )
 
 
+import time as _time_mod
+
+_QUICK_CONNECT_SESSIONS: dict[tuple[int, str], tuple[int, str, float]] = {}
+_QUICK_CONNECT_SESSION_TTL = 3600.0
+
+
+def _prune_quick_connect_sessions(now: float) -> None:
+    if len(_QUICK_CONNECT_SESSIONS) <= 64:
+        return
+    expired = [k for k, (_, _, ts) in _QUICK_CONNECT_SESSIONS.items() if now - ts > _QUICK_CONNECT_SESSION_TTL]
+    for k in expired:
+        _QUICK_CONNECT_SESSIONS.pop(k, None)
+
+
 class QuickConnectRequest(BaseModel):
     api_key: str
     base_url: Optional[str] = None
     provider_hint: Optional[str] = None
     model: Optional[str] = None
+    client_session_id: Optional[str] = Field(default=None, max_length=64)
+    attempt: Optional[int] = Field(default=None, ge=1)
 
 
 class QuickConnectResult(BaseModel):
@@ -1135,6 +1151,7 @@ async def quick_connect_provider(
     body: QuickConnectRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """Identify, verify, and atomically activate a user-owned AI provider."""
     ensure_not_locked_demo_account(current_user, "修改 AI 模型配置")
@@ -1226,25 +1243,69 @@ async def quick_connect_provider(
         raise HTTPException(status_code=400, detail={
             'code': last_code, 'message': last_reason})
 
-    name = await _unique_provider_name(db, current_user.id, candidate.name)
-    row = AIProviderSetting(
-        user_id=current_user.id,
-        provider_name=name,
-        display_name=candidate.display_name,
-        api_protocol=selected_protocol,
-        api_key=encrypt_secret(api_key),
-        credential_source='user',
-        base_url=base_url,
-        model=selected_model,
-        available_models=_dump_available_models(models, selected_model),
-        is_active=True,
-        enabled=True,
-    )
-    db.add(row)
+    from app.utils.mutation_lock import lock_user_mutation
+
+    if request is not None and await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={
+            'code': 'cancelled', 'message': '连接请求已取消'})
+
+    await lock_user_mutation(db, current_user.id)
+    if request is not None and await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={
+            'code': 'cancelled', 'message': '连接请求已取消'})
+
+    session_id = (body.client_session_id or '').strip()
+    attempt_num = body.attempt
+    session_key = (int(current_user.id), session_id) if (session_id and attempt_num is not None) else None
+    existing_row: AIProviderSetting | None = None
+    now_mono = _time_mod.monotonic()
+    _prune_quick_connect_sessions(now_mono)
+    if session_key is not None:
+        prev = _QUICK_CONNECT_SESSIONS.get(session_key)
+        if prev is not None and (now_mono - prev[2]) <= _QUICK_CONNECT_SESSION_TTL:
+            prev_attempt, prev_name, _ = prev
+            if prev_attempt > attempt_num:
+                raise HTTPException(status_code=409, detail={
+                    'code': 'stale_attempt', 'message': '已有更新的连接尝试，已忽略旧请求'})
+            existing_row = await db.scalar(select(AIProviderSetting).where(
+                AIProviderSetting.user_id == current_user.id,
+                AIProviderSetting.provider_name == prev_name,
+            ))
+
+    if existing_row is not None:
+        name = existing_row.provider_name
+        existing_row.display_name = candidate.display_name
+        existing_row.api_protocol = selected_protocol
+        existing_row.api_key = encrypt_secret(api_key)
+        existing_row.credential_source = 'user'
+        existing_row.base_url = base_url
+        existing_row.model = selected_model
+        existing_row.available_models = _dump_available_models(models, selected_model)
+        existing_row.is_active = True
+        existing_row.enabled = True
+        row = existing_row
+    else:
+        name = await _unique_provider_name(db, current_user.id, candidate.name)
+        row = AIProviderSetting(
+            user_id=current_user.id,
+            provider_name=name,
+            display_name=candidate.display_name,
+            api_protocol=selected_protocol,
+            api_key=encrypt_secret(api_key),
+            credential_source='user',
+            base_url=base_url,
+            model=selected_model,
+            available_models=_dump_available_models(models, selected_model),
+            is_active=True,
+            enabled=True,
+        )
+        db.add(row)
     await _make_active(db, row)
     for model_name, observed in metadata.items():
         await persist_observations(db, base_url, model_name, observed, source='vendor')
     await db.commit()
+    if session_key is not None and attempt_num is not None:
+        _QUICK_CONNECT_SESSIONS[session_key] = (attempt_num, name, now_mono)
     return QuickConnectResult(
         provider_name=name, display_name=candidate.display_name,
         api_protocol=selected_protocol, model=selected_model, models=models,

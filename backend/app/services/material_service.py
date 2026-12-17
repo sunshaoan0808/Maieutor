@@ -411,6 +411,8 @@ class MaterialService:
         title: str | None = None,
         content: str | None = None,
         expected_content_revision: str | None = None,
+        expected_title: str | None = None,
+        require_content_revision: bool = False,
     ) -> Material | None:
         """Update canonical SQL first, then replace every derived chunk version."""
         # Serialize the read/check/write on both SQLite and PostgreSQL. Reload
@@ -422,11 +424,19 @@ class MaterialService:
         ).with_for_update().execution_options(populate_existing=True))
         if material is None:
             return None
+        if content is not None and require_content_revision and not expected_content_revision:
+            raise HTTPException(
+                409,
+                '当前页面版本较旧，已阻止覆盖正文。请先复制草稿并刷新页面后再保存。',
+            )
         if content is not None and expected_content_revision is not None:
             # Retrieval digests normalize whitespace; edits must preserve it.
             current = hashlib.sha256((material.content or '').encode('utf-8')).hexdigest()
             if current != expected_content_revision and material.content != content:
                 raise HTTPException(409, '资料正文已在其他窗口更新，请先复制草稿再重新打开资料。')
+        if title is not None and expected_title is not None:
+            if (material.title or '') != expected_title and (material.title or '') != title:
+                raise HTTPException(409, '资料标题或所在目录已在其他窗口更新，请刷新后再修改标题。')
         is_image_material = (material.file_type or "").lower().lstrip(".") in _IMAGE_FILE_TYPES
         if title is not None:
             material.title = title
@@ -438,7 +448,9 @@ class MaterialService:
         if content is not None:
             material.content = content
             material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest() if content.strip() else None
-            material.content_status = "extracted" if (content.strip() or not material.file_path) else "failed"
+            # An explicit user edit (including intentionally clearing an uploaded text file)
+            # is a valid edited document, never an upload-extraction failure.
+            material.content_status = "extracted"
         if (title is not None or content is not None) and (getattr(material, "doc_role_source", "auto") or "auto") != "manual":
             material.doc_role = classify_doc_role(material.title, (material.content or "")[:800])
             material.doc_role_source = "auto"

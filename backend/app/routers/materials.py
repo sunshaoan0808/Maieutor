@@ -328,6 +328,7 @@ class MaterialUpdate(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
     content: Optional[str] = None
     expected_content_revision: str | None = Field(None, pattern=r'^[0-9a-f]{64}$')
+    expected_title: Optional[str] = Field(default=None, min_length=1, max_length=200)
 
     @model_validator(mode="after")
     def require_change(self):
@@ -1797,6 +1798,8 @@ async def update_material(
         title=material_data.title,
         content=material_data.content,
         expected_content_revision=material_data.expected_content_revision,
+        expected_title=material_data.expected_title,
+        require_content_revision=True,
     )
     if material is None:
         raise HTTPException(status_code=404, detail="资料不存在")

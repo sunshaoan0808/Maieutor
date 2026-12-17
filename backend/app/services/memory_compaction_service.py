@@ -246,6 +246,28 @@ def _has_direct_negation_conflict(clean_a: str, clean_b: str) -> bool:
     return False
 
 
+_TECH_SYMBOL_RE = re.compile(
+    r"(?<![a-z0-9_])(?:[a-z][a-z0-9]*(?:\+\+|#+|\.[a-z][a-z0-9]*)|\.[a-z][a-z0-9]+)",
+    re.I,
+)
+_SIGNED_NUMBER_RE = re.compile(r"(?<![0-9a-z_])[+-]\s*\d+(?:\.\d+)?", re.I)
+_MATH_OP_RE = re.compile(r"(?:>=|<=|!=|===|!==|==|->|=>|≥|≤|≠|≈|±|[><=])")
+
+
+def _significant_symbol_signature(text: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Extract technical identifiers (C++/C#/Node.js), signed numbers (-5/+5), and math operators (> / >= / <)."""
+    norm = unicodedata.normalize("NFKC", text or "").lower()
+    tech = tuple(sorted({m.group(0) for m in _TECH_SYMBOL_RE.finditer(norm)}))
+    signed = tuple(sorted({re.sub(r"\s+", "", m.group(0)) for m in _SIGNED_NUMBER_RE.finditer(norm)}))
+    ops = tuple(sorted(m.group(0) for m in _MATH_OP_RE.finditer(norm)))
+    return tech, signed, ops
+
+
+def _has_symbol_mismatch(a: str, b: str) -> bool:
+    """Return True when technical/math symbols differ so rule compaction won't merge C++ with C or x > 0 with x < 0."""
+    return _significant_symbol_signature(a) != _significant_symbol_signature(b)
+
+
 def _flips_polarity(a: str, b: str) -> bool:
     # Extra constraints on another subject can be additive (e.g. “不要啰嗦”).
     # But adding a negation to an otherwise contained sentence isn't enrichment.
@@ -265,6 +287,7 @@ def _conflicting(a: UserMemory, b: UserMemory, *, allow_preference_family: bool 
     return (
         not _compatible_category(a.category, b.category, allow_preference_family=allow_preference_family)
         or _flips_polarity(av, bv)
+        or _has_symbol_mismatch(av, bv)
         or number_conflict
         or any((left in clean_a and right in clean_b) or (right in clean_a and left in clean_b) for left, right in _ANTONYMS)
     )
@@ -314,8 +337,12 @@ async def apply_compaction_proposal(
     if not _matches_snapshot(snapshots, _before(row)):
         raise HTTPException(409, "Memory changed; scan again before applying")
     meta = dict(row.snapshot_before or {})
-    if auto and (row.compaction_type == "evolve" or meta.get("conflict") or any(
-            _flips_polarity(m.memory_value, row.proposed_value) for m in memories)):
+    if auto and (
+        row.compaction_type == "evolve"
+        or meta.get("conflict")
+        or any(_flips_polarity(m.memory_value, row.proposed_value) for m in memories)
+        or any(_has_symbol_mismatch(m.memory_value, row.proposed_value) for m in memories)
+    ):
         raise HTTPException(409, "This proposal requires confirmation")
     target = next((m for m in memories if m.id == row.target_memory_id), None)
     if target is None:
@@ -998,9 +1025,13 @@ async def scan_memory_compaction(
         if p.target_memory_id is not None and (p.snapshot_before or {}).get("narrowed")
     }
     for group, kind, value, category, conflict, extra_evidence, custom_title, custom_reason, allow_auto, meta in candidates[:30]:
-        if not conflict and (any(_flips_polarity(m.memory_value, value) for m in group) or any(
-                _flips_polarity(a.memory_value, b.memory_value)
-                for i, a in enumerate(group) for b in group[i + 1:])):
+        if not conflict and (
+            any(_flips_polarity(m.memory_value, value) or _has_symbol_mismatch(m.memory_value, value) for m in group)
+            or any(
+                _flips_polarity(a.memory_value, b.memory_value) or _has_symbol_mismatch(a.memory_value, b.memory_value)
+                for i, a in enumerate(group) for b in group[i + 1:]
+            )
+        ):
             conflict = True
             value = '；'.join(dict.fromkeys(m.memory_value for m in group))
         snapshots = [memory_snapshot(m) for m in sorted(group, key=lambda m: m.id)]

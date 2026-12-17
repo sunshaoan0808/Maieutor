@@ -157,3 +157,97 @@ async def test_unknown_key_prefix_cannot_trigger_remote_discovery():
     from app.ai.quick_connect import detect_candidate
     assert detect_candidate('sk-some-other-vendor') is None
     assert detect_candidate('sk-some-other-vendor', provider_hint='deepseek').name == 'deepseek'
+
+
+class QuickConnectOrderingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.engine = create_async_engine('sqlite+aiosqlite:///:memory:')
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+        self.db = self.sessions()
+        self.user = User(username='qc-order', email='qc-order@example.test', hashed_password='not-used')
+        self.db.add(self.user)
+        await self.db.commit()
+        await self.db.refresh(self.user)
+
+    async def asyncTearDown(self):
+        await self.db.close()
+        await self.engine.dispose()
+
+    async def test_stale_out_of_order_attempt_cannot_overwrite_newer_model_or_create_duplicate(self):
+        from fastapi import HTTPException
+        fake = SimpleNamespace(chat=AsyncMock(return_value='ok'))
+        sid = 'session-order-test-1'
+        with patch('app.routers.ai_settings.validate_ai_provider_url', new=AsyncMock(return_value='https://relay.example.com/v1')), \
+             patch('app.routers.ai_settings._fetch_model_catalog', new=AsyncMock(return_value=(['model-old', 'model-new'], {}))), \
+             patch('app.ai.factory.AIProviderFactory.create_provider_from_settings', return_value=fake):
+            # Newer attempt 2 completes first
+            r2 = await quick_connect_provider(
+                QuickConnectRequest(
+                    api_key='sk-custom-relay-123456',
+                    base_url='https://relay.example.com/v1',
+                    model='model-new',
+                    client_session_id=sid,
+                    attempt=2,
+                ),
+                self.db,
+                self.user,
+            )
+            assert r2.model == 'model-new'
+
+            # Slower older attempt 1 arrives late -> must be rejected with 409 without touching DB!
+            with self.assertRaises(HTTPException) as ctx:
+                await quick_connect_provider(
+                    QuickConnectRequest(
+                        api_key='sk-custom-relay-123456',
+                        base_url='https://relay.example.com/v1',
+                        model='model-old',
+                        client_session_id=sid,
+                        attempt=1,
+                    ),
+                    self.db,
+                    self.user,
+                )
+            assert ctx.exception.status_code == 409
+
+            # Attempt 3 in same panel updates existing row in-place rather than creating custom-2
+            r3 = await quick_connect_provider(
+                QuickConnectRequest(
+                    api_key='sk-custom-relay-123456',
+                    base_url='https://relay.example.com/v1',
+                    model='model-new',
+                    client_session_id=sid,
+                    attempt=3,
+                ),
+                self.db,
+                self.user,
+            )
+            assert r3.provider_name == r2.provider_name
+
+        rows = (await self.db.scalars(select(AIProviderSetting).where(AIProviderSetting.user_id == self.user.id))).all()
+        assert len(rows) == 1
+        assert rows[0].model == 'model-new'
+        assert rows[0].is_active is True
+
+    async def test_disconnected_client_does_not_persist_provider(self):
+        from fastapi import HTTPException
+        fake = SimpleNamespace(chat=AsyncMock(return_value='ok'))
+        req = SimpleNamespace(is_disconnected=AsyncMock(return_value=True))
+        with patch('app.routers.ai_settings.validate_ai_provider_url', new=AsyncMock(return_value='https://relay.example.com/v1')), \
+             patch('app.routers.ai_settings._fetch_model_catalog', new=AsyncMock(return_value=(['model-old'], {}))), \
+             patch('app.ai.factory.AIProviderFactory.create_provider_from_settings', return_value=fake):
+            with self.assertRaises(HTTPException) as ctx:
+                await quick_connect_provider(
+                    QuickConnectRequest(
+                        api_key='sk-custom-relay-123456',
+                        base_url='https://relay.example.com/v1',
+                        model='model-old',
+                    ),
+                    self.db,
+                    self.user,
+                    req,
+                )
+            assert ctx.exception.status_code == 499
+        rows = (await self.db.scalars(select(AIProviderSetting).where(AIProviderSetting.user_id == self.user.id))).all()
+        assert rows == []

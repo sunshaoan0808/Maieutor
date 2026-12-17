@@ -273,5 +273,10 @@ describe('LandingPage', () => {
 
     await act(async () => dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1].click())
     expect(dialog.textContent).toContain('docker-compose.prebuilt.yml')
+
+    const psBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('Windows PowerShell'))!
+    await act(async () => psBtn.click())
+    expect(dialog.textContent).toContain("$ErrorActionPreference = 'Stop'")
+    expect(dialog.textContent).not.toContain('&&')
   })
 })

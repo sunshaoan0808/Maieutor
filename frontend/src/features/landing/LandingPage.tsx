@@ -43,6 +43,17 @@ const BUILD_CMD = `${INSTALL}
 docker compose -f docker-compose.yml \\
   -f docker-compose.local.yml up -d --build`
 
+const PS_INSTALL = `$ErrorActionPreference = 'Stop'
+git clone https://github.com/wlohf/Maieutor.git
+Set-Location Maieutor
+if (Get-Command py -ErrorAction SilentlyContinue) { py -3 scripts/init_local_env.py } else { python scripts/init_local_env.py }`
+
+const PS_BUILD_CMD = `${PS_INSTALL}
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build`
+
+const PS_PREBUILT_CMD = `${PS_INSTALL}
+docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d --no-build`
+
 export function LandingPage() {
   const locale = useLocaleStore(st => st.locale)
   const toggleLocale = useLocaleStore(st => st.toggleLocale)
@@ -61,11 +72,14 @@ export function LandingPage() {
   const [activeAct, setActiveAct] = useState<ShowcaseActId>('socratic')
   const [videoOpen, setVideoOpen] = useState(false)
   const [deployMode, setDeployMode] = useState<'prebuilt' | 'build'>('build')
+  const [deployShell, setDeployShell] = useState<'posix' | 'powershell'>('posix')
   const [showInstall, setShowInstall] = useState(false)
   const [copied, setCopied] = useState(false)
   const progressRef = useRef<HTMLDivElement>(null)
 
-  const currentCommand = deployMode === 'prebuilt' ? PREBUILT_CMD : BUILD_CMD
+  const currentCommand = deployShell === 'powershell'
+    ? (deployMode === 'prebuilt' ? PS_PREBUILT_CMD : PS_BUILD_CMD)
+    : (deployMode === 'prebuilt' ? PREBUILT_CMD : BUILD_CMD)
   const navigation = [
     ['next-lesson', tr('教练备课'), tr('备课')], ['roadmap', tr('学习路线'), tr('路线')],
     ['questions', tr('怎么出题'), tr('出题')], ['workspace', tr('学习工作台'), tr('工作台')],
@@ -385,6 +399,28 @@ export function LandingPage() {
                   </Button>
                 </div>
                 <div className={s.deployBody}>
+                  <div
+                    role="group"
+                    aria-label={tr('终端环境')}
+                    style={{ display: 'flex', gap: 6, marginBottom: 10 }}
+                  >
+                    <Button
+                      size="sm"
+                      variant={deployShell === 'posix' ? 'soft' : 'ghost'}
+                      aria-pressed={deployShell === 'posix'}
+                      onClick={() => { setDeployShell('posix'); setCopied(false) }}
+                    >
+                      macOS / Linux
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={deployShell === 'powershell' ? 'soft' : 'ghost'}
+                      aria-pressed={deployShell === 'powershell'}
+                      onClick={() => { setDeployShell('powershell'); setCopied(false) }}
+                    >
+                      Windows PowerShell
+                    </Button>
+                  </div>
                   <pre className={s.codeBlock}>
                     <code>{currentCommand}</code>
                   </pre>

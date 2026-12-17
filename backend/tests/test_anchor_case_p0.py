@@ -1263,3 +1263,76 @@ async def test_settlement_skips_framework_only_and_isolates_anchor_case_errors_v
             assert leaked_revs == []
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_r10_confirming_stale_real_project_draft_rejects_with_409_and_preserves_newer_lock(tmp_path):
+    engine, factory = await _make_db(tmp_path, "r10_stale_draft.db")
+    try:
+        async with factory() as db:
+            user = User(username="r10-owner", email="r10@example.test", hashed_password="x")
+            db.add(user)
+            await db.flush()
+            uid = int(user.id)
+
+            goal = Goal(user_id=uid, title="真实业务系统", status="active")
+            db.add(goal)
+            await db.flush()
+
+            created = await create_anchor_case(
+                db,
+                user_id=uid,
+                owner_type="goal",
+                owner_id=int(goal.id),
+                title="真实业务系统",
+                goal_summary="构建真实后台服务",
+                anchor_mode="evolving_system",
+                origin="user_real_project",
+                blueprint={
+                    "modules": [
+                        {"key": "cache", "name": "缓存", "case_status": "designed", "design_decision": "初始缓存", "user_locked": False},
+                        {"key": "auth", "name": "认证", "case_status": "designed", "design_decision": "初始认证", "user_locked": False},
+                    ]
+                },
+            )
+            await db.commit()
+            case_id = int(created["id"])
+
+            # V1.0 creates a draft proposing a cache change
+            drafted = await evolve_anchor_case(
+                db,
+                user_id=uid,
+                case_id=case_id,
+                source="coach_tool",
+                trigger_problem="缓存优化建议",
+                module_updates=[{"key": "cache", "design_decision": "旧草案缓存建议"}],
+            )
+            await db.commit()
+            assert drafted["applied"] is False
+            rev_id = int(drafted["revision_record"]["id"])
+
+            # User manually edits & locks the auth module -> advances revision
+            await update_anchor_case_direct(
+                db,
+                user_id=uid,
+                case_id=case_id,
+                blueprint={
+                    "modules": [
+                        {"key": "cache", "name": "缓存", "case_status": "designed", "design_decision": "初始缓存", "user_locked": False},
+                        {"key": "auth", "name": "认证", "case_status": "verified", "design_decision": "手写决策", "user_locked": True},
+                    ]
+                },
+            )
+            await db.commit()
+
+            # Confirming stale V1 draft MUST fail with 409 and preserve user's newer decision + lock!
+            with pytest.raises(HTTPException) as exc:
+                await confirm_anchor_case_revision(db, user_id=uid, case_id=case_id, revision_id=rev_id)
+            assert exc.value.status_code == 409
+
+            case_row = await db.get(AnchorCase, case_id)
+            auth_mod = next(m for m in case_row.blueprint_json["modules"] if m["key"] == "auth")
+            assert auth_mod["design_decision"] == "手写决策"
+            assert auth_mod["user_locked"] is True
+    finally:
+        await engine.dispose()

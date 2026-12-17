@@ -1239,6 +1239,7 @@ async def evolve_anchor_case(
         "open_tensions_updated": open_tensions is not None,
         "refactored_decisions": refactored_decisions or [],
         "touched_locked_modules": touched_locked,
+        "base_revision": int(case.revision),
     }
 
     rev = AnchorCaseRevision(
@@ -1377,8 +1378,40 @@ async def confirm_anchor_case_revision(
     changes = rev.changes_json if isinstance(rev.changes_json, dict) else {}
     is_reconfigure = bool(changes.get("reconfigured"))
 
+    base_revision = changes.get("base_revision")
+    if base_revision is not None and int(case.revision) != int(base_revision):
+        raise HTTPException(
+            409,
+            "主线案例在草案生成后已发生变化，请重新生成演进草案后再确认。",
+        )
+
     if rev.proposed_blueprint_json:
-        case.blueprint_json = normalize_blueprint(rev.proposed_blueprint_json)
+        current_bp = normalize_blueprint(case.blueprint_json)
+        proposed_bp = normalize_blueprint(rev.proposed_blueprint_json)
+        known_locked = set(str(k) for k in (changes.get("touched_locked_modules") or []))
+        proposed_by_key = {
+            str(m.get("key") or ""): m for m in proposed_bp.get("modules", []) if isinstance(m, dict)
+        }
+        for cur_mod in current_bp.get("modules", []):
+            if not isinstance(cur_mod, dict) or not cur_mod.get("user_locked"):
+                continue
+            key = str(cur_mod.get("key") or "")
+            if base_revision is not None and key in known_locked:
+                # Fresh draft explicitly acknowledged touching this locked module.
+                continue
+            prop_mod = proposed_by_key.get(key)
+            if (
+                prop_mod is None
+                or not prop_mod.get("user_locked")
+                or prop_mod.get("design_decision") != cur_mod.get("design_decision")
+                or prop_mod.get("case_status") != cur_mod.get("case_status")
+                or prop_mod.get("name") != cur_mod.get("name")
+            ):
+                raise HTTPException(
+                    409,
+                    "草案包含已过期的锁定模块变更，请重新生成演进草案后再确认。",
+                )
+        case.blueprint_json = proposed_bp
 
     if is_reconfigure:
         to_mode = changes.get("to_mode")
@@ -1524,6 +1557,7 @@ async def reconfigure_anchor_case(
         "from_mode": old_mode,
         "to_mode": new_mode,
         "touched_locked_modules": touched_locked,
+        "base_revision": int(case.revision),
     }
     if cleaned_title:
         changes_payload["proposed_title"] = cleaned_title

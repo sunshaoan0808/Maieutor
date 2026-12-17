@@ -258,12 +258,20 @@ describe('Report A: scanned PDF OCR bar & onboarding fixes', () => {
       await vi.advanceTimersByTimeAsync(650)
     })
 
-    expect(aiMocks.quickConnectAI).toHaveBeenLastCalledWith({
-      api_key: 'sk-custom-relay-1234567890',
-      base_url: undefined,
-      provider_hint: undefined,
-      model: 'custom-chat-v1',
-    }, expect.any(AbortSignal))
+    const calls = aiMocks.quickConnectAI.mock.calls
+    const firstPayload = calls[0][0]
+    const lastPayload = calls[calls.length - 1][0]
+    expect(aiMocks.quickConnectAI).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        api_key: 'sk-custom-relay-1234567890',
+        base_url: undefined,
+        provider_hint: undefined,
+        model: 'custom-chat-v1',
+        client_session_id: firstPayload.client_session_id,
+      }),
+      expect.any(AbortSignal),
+    )
+    expect(lastPayload.attempt).toBeGreaterThan(firstPayload.attempt)
   })
 
   it('offers a direct 用我的教材 upload button in OnboardingDialog routing to /materials?upload=1', async () => {

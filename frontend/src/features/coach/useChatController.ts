@@ -241,6 +241,51 @@ export interface ChatControllerOptions {
   onConversationMissing?: () => void
 }
 
+const PLACEHOLDER_BRANCH_TITLES = new Set(['', '新对话', 'New chat', '对话分支', 'Conversation branch'])
+
+function buildBranchTitle(baseTitle: string | null | undefined, prompt: string): string {
+  const snippet = prompt.replace(/\s+/g, ' ').trim().slice(0, 28)
+  const base = (baseTitle ?? '').trim()
+  if (base && !PLACEHOLDER_BRANCH_TITLES.has(base)) {
+    const suffix = snippet || tr('分支')
+    return `${base} · ${suffix}`.slice(0, 180)
+  }
+  if (snippet) return snippet.slice(0, 180)
+  return tr('对话分支')
+}
+
+function hasSubmittedQuestionSet(message?: ChatMessage): boolean {
+  const blocks = Array.isArray(message?.ui_blocks) ? message.ui_blocks : []
+  return blocks.some((item: unknown) => {
+    if (!item || typeof item !== 'object') return false
+    const record = item as Record<string, unknown>
+    return record.kind === 'question_set' && Array.isArray(record.saved_practice) && record.saved_practice.length > 0
+  })
+}
+
+function failedPromptStorageKey(userId: number | null | undefined, key: string): string {
+  return `mx_failed_prompt:${userId ?? 'anon'}:${key}`
+}
+
+function readStoredFailedPrompt(userId: number | null | undefined, key: string): string | null {
+  try {
+    const raw = sessionStorage.getItem(failedPromptStorageKey(userId, key))
+    return raw && raw.trim() ? raw : null
+  } catch {
+    return null
+  }
+}
+
+function writeStoredFailedPrompt(userId: number | null | undefined, key: string, text: string | null): void {
+  try {
+    const storageKey = failedPromptStorageKey(userId, key)
+    if (text && text.trim()) sessionStorage.setItem(storageKey, text)
+    else sessionStorage.removeItem(storageKey)
+  } catch {
+    // Ignore restricted storage environments.
+  }
+}
+
 export function useChatController(conversationId: number | null, options: ChatControllerOptions = {}) {
   const navigate = useNavigate()
   const navigateRef = useRef(navigate)
@@ -280,9 +325,25 @@ export function useChatController(conversationId: number | null, options: ChatCo
   const pausedRef = useRef<Record<string, boolean>>({})
   const drainNextRef = useRef<() => void>(() => {})
   const [questionSetConversationId, setQuestionSetConversationId] = useState<number | null>(null)
+  const [recoverablePrompt, setRecoverablePrompt] = useState<string | null>(() =>
+    readStoredFailedPrompt(captureApiSession().userId, convKey(conversationId)),
+  )
+  const [failedEdit, setFailedEdit] = useState<{ index: number; text: string } | null>(null)
   const mounted = useRef(true)
   const convRef = useRef<number | null>(conversationId)
   const bgSubCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    setRecoverablePrompt(readStoredFailedPrompt(captureApiSession().userId, convKey(conversationId)))
+    setFailedEdit(null)
+  }, [conversationId])
+
+  const dismissRecoverablePrompt = useCallback(() => {
+    const owner = captureApiSession().userId
+    writeStoredFailedPrompt(owner, convKey(convRef.current), null)
+    writeStoredFailedPrompt(owner, convKey(null), null)
+    setRecoverablePrompt(null)
+  }, [])
 
   useEffect(() => {
     const onRenamed = (event: Event) => {
@@ -637,7 +698,12 @@ export function useChatController(conversationId: number | null, options: ChatCo
 
   const stream = useCallback((
     text: string,
-    opts: SendOptions & { replace?: ChatMessage[]; conversationId?: number; replaceReplyId?: number } = {},
+    opts: SendOptions & {
+      replace?: ChatMessage[]
+      conversationId?: number
+      replaceReplyId?: number
+      editedIndex?: number
+    } = {},
   ): Promise<boolean> => {
     const run = (async (): Promise<boolean> => {
       const controller = new AbortController()
@@ -657,6 +723,26 @@ export function useChatController(conversationId: number | null, options: ChatCo
       let acc = ''
       let delivered = false
       let explicitActionFailed = false
+      let serverAccepted = false
+      let receivedStreamProgress = false
+      let verifyReplacementNeeded = false
+      let activeConvId: number | undefined = opts.conversationId ?? convRef.current ?? undefined
+      const initialPromptKey = convKey(activeConvId ?? null)
+      const trackPromptRecovery = !opts.replaceReplyId && opts.editedIndex === undefined
+      if (trackPromptRecovery) {
+        writeStoredFailedPrompt(scope.userId, initialPromptKey, text)
+      }
+      const markServerAccepted = () => {
+        if (serverAccepted) return
+        serverAccepted = true
+        if (trackPromptRecovery) {
+          writeStoredFailedPrompt(scope.userId, initialPromptKey, null)
+          if (activeConvId !== undefined) writeStoredFailedPrompt(scope.userId, convKey(activeConvId), null)
+          if (mounted.current && convRef.current === (activeConvId ?? convRef.current)) {
+            setRecoverablePrompt(null)
+          }
+        }
+      }
       let turnId: string | undefined
       const createdBlocks = new Map<string, ChatBlockRef>()
       let blockMessageId: number | undefined
@@ -797,10 +883,48 @@ export function useChatController(conversationId: number | null, options: ChatCo
         || process.some(step => step.tool === 'present_question_set' || step.tool === 'present_mindmap'))
       const canConvert = questionMessageId && !expected.length && !roadmapPath && !rawStopReason && acc.trim() && status === 'completed'
       const restore = original && (status === 'interrupted' || explicitActionFailed)
+      const deferVerifyReplacement = Boolean(
+        restore
+        && opts.replaceReplyId
+        && activeConvId != null
+        && !needsAI
+        && !controller.signal.aborted
+        && !wasSoftSteer
+        && !explicitActionFailed
+        && !errorMeta?.code
+        && !errorMeta?.upstreamStatus
+        && receivedStreamProgress,
+      )
+      if (deferVerifyReplacement) {
+        verifyReplacementNeeded = true
+        if (attached()) {
+          setTurn(t => ({ ...t, actionProgress: tr('正在核对保存结果…') }))
+        }
+        return
+      }
       if (restore && attached()) {
+        if (opts.editedIndex !== undefined) {
+          setFailedEdit({ index: opts.editedIndex, text })
+        }
         toast.warning(tr('未能替换回答，已保留原对话'), {
           description: needsAI ? tr('请先连接 AI 模型') : failure,
         })
+      }
+      if (status === 'completed') {
+        markServerAccepted()
+        if (attached()) setFailedEdit(null)
+      } else if (status === 'interrupted' && !serverAccepted && !controller.signal.aborted && !wasSoftSteer) {
+        const keyForPrompt = convKey(bgEntry ? bgEntry.conversationId : (activeConvId ?? convRef.current))
+        if (trackPromptRecovery) {
+          writeStoredFailedPrompt(scope.userId, keyForPrompt, text)
+          if (attached()) setRecoverablePrompt(text)
+        } else if (opts.editedIndex !== undefined && attached()) {
+          setFailedEdit({ index: opts.editedIndex, text })
+        }
+      } else if (controller.signal.aborted && trackPromptRecovery) {
+        writeStoredFailedPrompt(scope.userId, initialPromptKey, null)
+        if (activeConvId !== undefined) writeStoredFailedPrompt(scope.userId, convKey(activeConvId), null)
+        if (attached()) setRecoverablePrompt(null)
       }
       const next: ChatMessage[] = restore ? original : acc || !wasSoftSteer || expected.length || roadmapPath ? [...history, {
         role: 'assistant' as const,
@@ -909,6 +1033,10 @@ export function useChatController(conversationId: number | null, options: ChatCo
           title: opts.conversationTitle,
         },
       ))
+      activeConvId = convId
+      if (trackPromptRecovery && !serverAccepted) {
+        writeStoredFailedPrompt(scope.userId, convKey(convId), text)
+      }
       if (!attached()) return false
       bgEntry = {
         conversationId: convId,
@@ -986,11 +1114,14 @@ export function useChatController(conversationId: number | null, options: ChatCo
         callbacks: {
           onChunk: chunk => {
             if (alive()) {
+              receivedStreamProgress = true
+              markServerAccepted()
               textSmoother.push(chunk)
             }
           },
           onTitleUpdated: (nextTitle, updatedConvId) => {
             if (!alive()) return
+            markServerAccepted()
             if (attached() && (!updatedConvId || convRef.current === updatedConvId)) {
               setConversationTitle(nextTitle)
             }
@@ -1011,6 +1142,8 @@ export function useChatController(conversationId: number | null, options: ChatCo
           onError: error => finish('interrupted', error, lastErrorMeta),
           onUiBlockCreated: event => {
             if (!alive() || event.conversation_id !== convId || event.turn_id !== turnId) return
+            receivedStreamProgress = true
+            markServerAccepted()
             if (event.message_id && Number.isSafeInteger(event.message_id)) blockMessageId ??= event.message_id
             createdBlocks.set(event.block_id, { kind: event.kind, block_id: event.block_id })
           },
@@ -1024,6 +1157,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
           },
           onActionProgress: actionProgress => {
             if (!alive() || !bgEntry) return
+            receivedStreamProgress = true
             bgEntry.turn = { ...bgEntry.turn, actionProgress }
             if (attached()) setTurn(t => ({ ...t, actionProgress }))
             else syncBg()
@@ -1158,6 +1292,8 @@ export function useChatController(conversationId: number | null, options: ChatCo
           },
           onTurnId: id => {
             turnId = id
+            receivedStreamProgress = true
+            markServerAccepted()
             if (bgEntry) bgEntry.turnId = id
             if (attached()) activeTurnIdRef.current = id
             if (opts.openingProbe && convId && opts.openingProbe.hook_id && !opts.openingProbe.hook_id.startsWith('chk:note_diag:') && opts.openingProbe.user_answer.trim()) {
@@ -1175,6 +1311,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
           },
           onExecutionEvent: (event: AgentExecutionEvent) => {
             if (!alive()) return
+            receivedStreamProgress = true
             const nextExec = applyExecutionEvent(bgEntry ? bgEntry.execution : executionRef.current, event)
             if (bgEntry) {
               bgEntry.execution = nextExec
@@ -1246,6 +1383,84 @@ export function useChatController(conversationId: number | null, options: ChatCo
     } catch (error) {
       finish('interrupted', modelRequestError(error))
     } finally {
+      if (verifyReplacementNeeded && activeConvId != null && original && !scope.signal.aborted) {
+        try {
+          const saved = await getConversation(activeConvId)
+          if (!scope.signal.aborted) {
+            const mapped = saved.messages.map(fromHistory)
+            const originalIds = new Set(original.map(m => m.id).filter((id): id is number => id != null))
+            const committed = mapped.some(
+              m => m.role === 'assistant'
+                && ((turnId && m.turn_id === turnId)
+                  || (m.id != null && m.id !== opts.replaceReplyId && !originalIds.has(m.id))),
+            )
+            if (committed) {
+              delivered = true
+              if (bgEntry) {
+                bgEntry.finished = true
+                bgEntry.finalMessages = mapped
+                bgEntry.streaming = ''
+                bgEntry.turn = EMPTY_CTX
+                notifyBackgroundStream(bgEntry)
+              }
+              if (attached()) {
+                messagesRef.current = mapped
+                setMessages(mapped)
+                setStreaming('')
+                setTurn(EMPTY_CTX)
+                setFailedEdit(null)
+              }
+              refreshLists()
+            } else {
+              if (bgEntry) {
+                bgEntry.finished = true
+                bgEntry.finalMessages = original
+                bgEntry.streaming = ''
+                bgEntry.turn = EMPTY_CTX
+                notifyBackgroundStream(bgEntry)
+              }
+              if (attached()) {
+                messagesRef.current = original
+                setMessages(original)
+                setStreaming('')
+                setTurn(EMPTY_CTX)
+                if (opts.editedIndex !== undefined) setFailedEdit({ index: opts.editedIndex, text })
+                toast.warning(tr('未能替换回答，已保留原对话'))
+              }
+            }
+          }
+        } catch {
+          const uncertain: ChatMessage[] = [...(bgEntry?.outgoing ?? messagesRef.current), {
+            role: 'assistant',
+            content: acc,
+            turn_id: turnId,
+            status: 'interrupted',
+            failure: tr('连接中断，暂无法确认替换是否已保存，请联网后刷新核对'),
+          }]
+          if (bgEntry) {
+            bgEntry.finished = true
+            bgEntry.finalMessages = uncertain
+            bgEntry.streaming = ''
+            bgEntry.turn = EMPTY_CTX
+            notifyBackgroundStream(bgEntry)
+          }
+          if (attached()) {
+            messagesRef.current = uncertain
+            setMessages(uncertain)
+            setStreaming('')
+            setTurn(EMPTY_CTX)
+            toast.warning(tr('连接中断，暂无法确认替换是否已保存，请联网后刷新核对'))
+          }
+        } finally {
+          if (bgEntry) removeBackgroundStream(bgEntry.conversationId, bgEntry)
+          if (attached()) {
+            busyRef.current = false
+            setBusy(false)
+            sendingRef.current = false
+            abortRef.current = null
+          }
+        }
+      }
       releaseIfSessionAborted()
     }
     return delivered
@@ -1497,12 +1712,12 @@ export function useChatController(conversationId: number | null, options: ChatCo
 
   const branchAt = useCallback(async (index: number) => {
     try {
-      const f = await fork(index, '对话分支')
+      const f = await fork(index, buildBranchTitle(conversationTitle, messagesRef.current[index]?.content ?? ''))
       if (f) toast.success('已创建对话分支', { description: '新的分支从这条回答之后继续。' })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '创建对话分支失败')
     }
-  }, [fork])
+  }, [fork, conversationTitle])
 
   const resend = useCallback(async (
     index: number,
@@ -1517,18 +1732,26 @@ export function useChatController(conversationId: number | null, options: ChatCo
     const reply = list[index + 1]
     const scope = captureApiSession()
     const requestedConvId = convRef.current
+    const prevTitle = conversationTitle
+    const prevBinding = conversationBinding
     sendingRef.current = true
     let handedOff = false
     try {
       let targetConvId = requestedConvId ?? undefined
       let replaceReplyId: number | undefined
       let prefix = list.slice(0, index)
+      let createdEmptyBranchId: number | undefined
       const current = () => mounted.current && !scope.signal.aborted && convRef.current === requestedConvId
-      if (targetConvId && (index + 2 !== list.length || reply?.role !== 'assistant')) {
-        const branch = await forkConversation(targetConvId, { title: tr('对话分支'), up_to_index: index - 1 })
+      const shouldBranch = Boolean(
+        targetConvId && (index + 2 !== list.length || reply?.role !== 'assistant' || hasSubmittedQuestionSet(reply)),
+      )
+      if (targetConvId && shouldBranch) {
+        const branchTitle = buildBranchTitle(prevTitle, prompt)
+        const branch = await forkConversation(targetConvId, { title: branchTitle, up_to_index: index - 1 })
         if (!current()) return
         // The fork has its own block/message IDs. Never act on the parent's IDs.
         if (prefix.length) prefix = (await getConversation(branch.id)).messages.map(fromHistory)
+        else createdEmptyBranchId = branch.id
         if (!current()) return
         targetConvId = branch.id
         convRef.current = branch.id
@@ -1557,10 +1780,11 @@ export function useChatController(conversationId: number | null, options: ChatCo
       }
       handedOff = true
       const currentModel = getStoredChatModelSelection()
-      await stream(prompt, {
+      const ok = await stream(prompt, {
         conversationId: targetConvId,
         replaceReplyId,
         replace: prefix,
+        editedIndex: edited !== undefined ? index : undefined,
         images: user.image_data,
         webSearch: readStoredChatWebSearch(),
         reasoningEffort: readStoredReasoningEffort(),
@@ -1569,6 +1793,29 @@ export function useChatController(conversationId: number | null, options: ChatCo
         ...overrideOpts,
         ...(edited === undefined ? user.retry_action : {}),
       })
+      // Clean up a brand-new empty branch created for this turn if the first send never persisted.
+      if (!ok && createdEmptyBranchId && requestedConvId != null && !scope.signal.aborted) {
+        try {
+          const check = await getConversation(createdEmptyBranchId)
+          if (check.messages.length === 0) {
+            await apiFetch(`/api/conversations/${createdEmptyBranchId}`, { method: 'DELETE', quiet: true })
+            if (mounted.current && convRef.current === createdEmptyBranchId) {
+              convRef.current = requestedConvId
+              skipNextLoadIdRef.current = requestedConvId
+              messagesRef.current = list
+              setMessages(list)
+              setConversationTitle(prevTitle)
+              setConversationBinding(prevBinding)
+              if (edited !== undefined) setFailedEdit({ index, text: prompt })
+              if (optionsRef.current.embedded) optionsRef.current.onConversationCreated?.(requestedConvId)
+              else navigate(getConversationPath(requestedConvId), { replace: true })
+            }
+            refreshLists()
+          }
+        } catch {
+          // Keep the branch visible if verification or cleanup fails.
+        }
+      }
     } catch (err) {
       if (mounted.current && !scope.signal.aborted) {
         toast.error(err instanceof Error ? err.message : '重新生成失败，请稍后重试')
@@ -1578,7 +1825,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         sendingRef.current = false
       }
     }
-  }, [stream, navigate, refreshLists])
+  }, [stream, navigate, refreshLists, conversationTitle, conversationBinding])
 
   const regenerate = useCallback(async (
     assistantIndex: number,
@@ -1714,6 +1961,9 @@ export function useChatController(conversationId: number | null, options: ChatCo
     refreshConversation,
     convertQuestionCard,
     readBlocks,
+    recoverablePrompt,
+    dismissRecoverablePrompt,
+    failedEdit,
     questionSetsAvailable: conversationId != null && questionSetConversationId === conversationId,
   }
 }

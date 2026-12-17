@@ -76,6 +76,9 @@ it('uses Mnemox UI inputs/selects without raw browser select or undefined CSS to
     api_key: 'sk-test-1234567890abcdef',
     base_url: undefined,
     provider_hint: undefined,
+    model: undefined,
+    client_session_id: expect.any(String),
+    attempt: 1,
   }, expect.any(AbortSignal))
   expect(host.textContent).toContain('已识别为 OpenAI')
   expect(host.textContent).toContain('找到 2 个模型')

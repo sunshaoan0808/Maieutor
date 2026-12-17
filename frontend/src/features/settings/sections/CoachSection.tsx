@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
 import { ImagePlus, Trash2 } from 'lucide-react'
 import { CoachPersonaSelector } from '../../coach/CoachPersona'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -33,6 +34,49 @@ const CHANNELS = [
   { value: 'desktop_notification', label: '桌面通知' },
 ]
 const CAPS = { quiet: 0, medium: 3, active: 5 }
+
+function MemoryPageRouterButton({ hasUnsaved }: { hasUnsaved: boolean }) {
+  const navigate = useNavigate()
+  const closeSettings = useShell(st => st.closeSettings)
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      onClick={() => {
+        if (hasUnsaved) {
+          toast.info(tr('你有未保存的教练设置，请先保存后再前往记忆页。'))
+          return
+        }
+        closeSettings()
+        navigate('/memory')
+      }}
+    >
+      {tr('前往记忆页')}
+    </Button>
+  )
+}
+
+function MemoryPageLink({ hasUnsaved }: { hasUnsaved: boolean }) {
+  const inRouter = useInRouterContext()
+  const closeSettings = useShell(st => st.closeSettings)
+  if (inRouter) return <MemoryPageRouterButton hasUnsaved={hasUnsaved} />
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      onClick={() => {
+        if (hasUnsaved) {
+          toast.info(tr('你有未保存的教练设置，请先保存后再前往记忆页。'))
+          return
+        }
+        closeSettings()
+        window.location.assign('/memory')
+      }}
+    >
+      {tr('前往记忆页')}
+    </Button>
+  )
+}
 function deviceZone(): string {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } catch { return 'UTC' }
 }
@@ -217,7 +261,7 @@ export function CoachSection() {
           {level !== 'quiet' && <>
             <p style={{ margin: 0 }}>{trf(q.data.study_window_default ? '学习前（默认 {0}）' : '学习前（约 {0}）', [q.data.study_window_time || '19:00'])}</p>
             <SwitchField label="用 AI 判断该不该提醒" checked={p.ai_judgement_enabled ?? true} disabled={!hasAI}
-              description={hasAI ? trf('每天最多调用模型 {0} 次；关闭后仅按固定规则触发。', [level === 'active' ? 7 : 4]) : '还没有连接模型，目前只用固定规则。'}
+              description={hasAI ? trf('每天最多调用模型 {0} 次；当前该开关也会影响个性化备课与夜间笔记诊断，关闭后提醒仅按固定规则触发。', [level === 'active' ? 7 : 4]) : '还没有连接模型，目前只用固定规则。'}
               onCheckedChange={v => set({ai_judgement_enabled:v})} />
             {!hasAI && <Button variant="ghost" onClick={() => useShell.getState().openSettings('ai')}>去连接 AI 模型</Button>}
             <p role="status" style={{margin:0}}>{trf('今天已提醒 {0} / {1} 次 · 下次查看 {2}', [
@@ -234,9 +278,10 @@ export function CoachSection() {
           <div className={s.rowText}>
             <span className={s.rowLabel}>{tr('课后复盘与记忆整理')}</span>
             <span className={s.rowHint}>
-              {tr('备课和课后整理可能消耗模型额度。夜间整理默认使用模板。自动合并的记忆可在记忆页还原。')}
+              {tr('个性化备课、课后整理和夜间笔记诊断会默认使用主模型，可能消耗模型额度。夜间整理默认使用模板，自动合并的记忆可在记忆页还原。')}
             </span>
           </div>
+          <MemoryPageLink hasUnsaved={Object.keys(draft).length > 0} />
         </div>
         {p.last_awakened_at && (
           <div className={s.row}>

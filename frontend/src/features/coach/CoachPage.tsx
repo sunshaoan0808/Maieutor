@@ -6,7 +6,7 @@ import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowDown, BookOpen, Brain, Compass, Layers, Lightbulb, MessagesSquare, MoveHorizontal, X } from 'lucide-react'
-import { BrandMark, Button, Dialog, Field, Input, Popover, Skeleton, Textarea, prefersReducedMotion, toast, useSoftReveal } from '../../ui'
+import { BrandMark, Button, Dialog, Field, Input, Notice, Popover, Skeleton, Textarea, prefersReducedMotion, toast, useSoftReveal } from '../../ui'
 import { SPRINGS, getSpringTokens } from '../../design/springs'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
 import { listConversations, listProjects, type ChatProject } from '../../services/conversationApi'
@@ -1137,6 +1137,7 @@ export function CoachPage() {
                     message={m}
                     highlighted={highlightedMsgId !== null && m.id === highlightedMsgId}
                     disabled={chat.busy}
+                    savedEditDraft={chat.failedEdit?.index === i ? chat.failedEdit.text : undefined}
                     onEdit={next => void chat.editAndResend(i, next, {
                       excludeStudySession: detached,
                       materialIds: readerOpen && readerMaterialId ? [readerMaterialId] : undefined,
@@ -1300,6 +1301,32 @@ export function CoachPage() {
         )}
         {!showProjectWorkspace && (
           <div ref={dockWrapRef} className={s.dockLaunchWrap}>
+            {chat.recoverablePrompt && (
+              <div style={{ marginBottom: 8 }}>
+                <Notice
+                  tone="warning"
+                  actions={
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          composerRef.current?.fill(chat.recoverablePrompt!, { preserveDraft: true })
+                          composerRef.current?.focus()
+                          chat.dismissRecoverablePrompt()
+                        }}
+                      >
+                        {tr('恢复本次输入')}
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={chat.dismissRecoverablePrompt}>
+                        {tr('忽略')}
+                      </Button>
+                    </div>
+                  }
+                >
+                  {tr('上次发送未能完成，已暂存你的输入。')}
+                </Notice>
+              </div>
+            )}
             <Composer
               key={user?.id}
               ref={composerRef}

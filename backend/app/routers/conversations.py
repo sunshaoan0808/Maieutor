@@ -756,7 +756,7 @@ async def truncate_conversation(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """原地保留消息前缀，清除被截断轮次的展示数据和执行记录。"""
+    """已停用旧版原地截断接口：防止旧标签页在重试失败时直接删光历史记录。"""
     from app.utils.mutation_lock import lock_user_mutation
 
     await lock_user_mutation(db, current_user.id)
@@ -766,67 +766,10 @@ async def truncate_conversation(
     ))
     if conversation is None:
         raise HTTPException(status_code=404, detail="对话不存在")
-
-    messages = (await db.scalars(select(ChatMessage).where(
-        ChatMessage.conversation_id == conversation_id,
-    ).order_by(ChatMessage.id.asc()))).all()
-    visible = [m for m in messages if m.status != STAGING]
-    kept = visible[:body.keep_count]
-    to_delete = visible[body.keep_count:] + [m for m in messages if m.status == STAGING]
-    if to_delete:
-        from app.models.memory import ConversationSummary
-        await _discard_lesson_projection(db, current_user.id, conversation_id)
-        # Neither a saved summary nor a cursor may hide new messages when
-        # SQLite reuses ids from the edited suffix.
-        summary = await db.scalar(select(ConversationSummary).where(
-            ConversationSummary.user_id == current_user.id,
-            ConversationSummary.conversation_id == conversation_id))
-        if summary:
-            if not kept:
-                await db.delete(summary)
-            else:
-                last = kept[-1].id
-                if (summary.covers_until_message_id or 0) > last:
-                    summary.compaction_summary = summary.covers_until_message_id = None
-                if (summary.digest_until_message_id or 0) > last:
-                    summary.summary = summary.key_points = summary.todo_items = None
-                    summary.questions_asked = summary.confusions = summary.misconceptions = None
-                    summary.review_prompts = summary.topics = summary.decisions = summary.open_questions = None
-                    summary.digest_until_message_id = last
-                    summary.message_count = len(kept)
-                    summary.last_message_at = kept[-1].created_at
-                if (summary.settled_until_message_id or 0) > last:
-                    summary.settled_until_message_id = last
-        deleted_ids = [message.id for message in to_delete]
-        # In this schema turn identity lives on ChatMessage, not on ChatTurn.
-        turn_ids = {message.turn_id for message in to_delete if message.turn_id}
-        await db.execute(delete(ChatUIBlock).where(
-            ChatUIBlock.source_message_id.in_(deleted_ids)))
-        receipt_filter = ChatToolCall.message_id.in_(deleted_ids)
-        if turn_ids:
-            # Include receipts created before an assistant message was persisted.
-            receipt_filter = or_(receipt_filter, (
-                (ChatToolCall.conversation_id == conversation_id)
-                & ChatToolCall.turn_id.in_(turn_ids)))
-        await db.execute(delete(ChatToolCall).where(receipt_filter))
-        if turn_ids:
-            # Execution events and resume claims use ON DELETE CASCADE.
-            # Side threads only reference the conversation and remain intact.
-            await db.execute(delete(ChatTurn).where(
-                ChatTurn.conversation_id == conversation_id,
-                ChatTurn.id.in_(turn_ids)))
-            await db.execute(update(ChatMessage).where(
-                ChatMessage.conversation_id == conversation_id,
-                ChatMessage.turn_id.in_(turn_ids),
-                ChatMessage.id.not_in(deleted_ids),
-            ).values(turn_id=None))
-        # Memory events and action drafts retain their audit history via
-        # ON DELETE SET NULL; UI blocks must be removed before their messages.
-        await db.execute(delete(ChatMessage).where(ChatMessage.id.in_(deleted_ids)))
-        conversation.summary = None
-        conversation.updated_at = utc_now_db()
-        await db.flush()
-    return {"id": conversation.id, "kept_count": len(kept), "deleted_count": len(to_delete)}
+    raise HTTPException(
+        status_code=409,
+        detail="当前页面版本较旧，已阻止直接删除历史记录。请刷新页面后重新生成或新建分支。",
+    )
 
 
 @router.post("/{conversation_id}/fork")
@@ -859,9 +802,10 @@ async def fork_conversation(
         copy_count = max(0, min(len(source_messages), body.up_to_index + 1))
         messages_to_copy = source_messages[:copy_count]
 
+    raw_title = (body.title or f"{source.title or '新对话'} 的分支").strip()
     fork = ChatConversation(
         user_id=current_user.id,
-        title=body.title or f"{source.title or '新对话'} 的分支",
+        title=(raw_title or "新对话 的分支")[:200],
         project_id=source.project_id,
         material_id=source.material_id,
         chapter_id=source.chapter_id,
@@ -888,12 +832,41 @@ async def fork_conversation(
     await db.flush()
     mapping = {original.id: clone.id for original, clone in forked_messages}
     if mapping:
+        from app.models.learning_event import LearningEvent
+        from app.services.chat_question_sets import _QSET_SOURCE, _QSET_SUBMITTED_EVENT
+
+        submitted_blocks: set[tuple[int, str]] = set()
+        ev_data = LearningEvent.event_data
+        submission_rows = (await db.scalars(select(ev_data).where(
+            LearningEvent.user_id == current_user.id,
+            LearningEvent.source == _QSET_SOURCE,
+            LearningEvent.event_type == _QSET_SUBMITTED_EVENT,
+            ev_data["conversation_id"].as_integer() == conversation_id,
+            ev_data["message_id"].as_integer().in_(set(mapping.keys())),
+        ))).all()
+        for data in submission_rows:
+            if not isinstance(data, dict):
+                continue
+            src_mid = data.get("message_id")
+            bid = data.get("block_id")
+            if isinstance(src_mid, int) and isinstance(bid, str):
+                submitted_blocks.add((src_mid, bid))
+
         blocks = await db.scalars(select(ChatUIBlock).where(
             ChatUIBlock.user_id == current_user.id,
             ChatUIBlock.conversation_id == conversation_id,
             ChatUIBlock.source_message_id.in_(mapping),
         ))
         for block in blocks:
+            payload = block.payload if isinstance(block.payload, dict) else None
+            # Do not clone an already-submitted question set into an unanswered
+            # interactive card in the branch; the original answer lives in source.
+            if (
+                payload
+                and payload.get("kind") == "question_set"
+                and (int(block.source_message_id), str(block.block_id)) in submitted_blocks
+            ):
+                continue
             db.add(ChatUIBlock(
                 user_id=current_user.id, conversation_id=fork.id,
                 source_message_id=mapping[block.source_message_id], block_id=block.block_id,

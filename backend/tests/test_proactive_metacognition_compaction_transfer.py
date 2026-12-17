@@ -681,6 +681,39 @@ async def test_contained_negation_is_not_extra_detail(env, prefix):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('pair', [
+    ('我习惯用 C++ 语言实现图算法', '我习惯用 C 语言实现图算法'),
+    ('我用 C# 学习数据结构和算法', '我用 C++ 学习数据结构和算法'),
+    ('做题时只要满足 x > 0 就继续计算', '做题时只要满足 x < 0 就继续计算'),
+    ('条件改为 x >= 0 时再继续', '条件改为 x > 0 时再继续'),
+    ('边界值检查包含 -5 的情况', '边界值检查包含 5 的情况'),
+])
+async def test_technical_and_math_symbols_are_never_auto_merged(env, pair):
+    async with env.factory.begin() as db:
+        rows = [UserMemory(user_id=env.owner, memory_key=f'sym-{n}', memory_value=value,
+                           category='preference', confidence=.85, status='active', review_status='confirmed',
+                           is_locked=0, confirmed_by='user') for n, value in enumerate(pair)]
+        db.add_all(rows)
+        await db.flush()
+        result = await scan_memory_compaction(db, env.owner, apply_safe_auto=True, use_llm=False)
+        assert result['auto_merged_groups'] == 0
+        assert [(row.status, row.memory_value) for row in rows] == [('active', pair[0]), ('active', pair[1])]
+
+
+@pytest.mark.asyncio
+async def test_ordinary_punctuation_and_whitespace_still_dedupe(env):
+    async with env.factory.begin() as db:
+        rows = [UserMemory(user_id=env.owner, memory_key=f'punc-{n}', memory_value=value,
+                           category='preference', confidence=.85, status='active', review_status='confirmed',
+                           is_locked=0, confirmed_by='user')
+                for n, value in enumerate(('喜欢先看具体例子再推公式。', '喜欢先看具体例子，再推公式'))]
+        db.add_all(rows)
+        await db.flush()
+        result = await scan_memory_compaction(db, env.owner, apply_safe_auto=True, use_llm=False)
+        assert result['auto_merged_groups'] == 1
+
+
+@pytest.mark.asyncio
 async def test_low_similarity_same_key_and_polarity_changes_are_review_only(env):
     await memories(env, values=[
         "当前每天学习计划：早上学习 Python，晚上复习错题。",

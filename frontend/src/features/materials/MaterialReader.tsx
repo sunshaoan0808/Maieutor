@@ -202,6 +202,29 @@ export interface MaterialOutlineBridge {
   onStudyChapter?: (chapterId: number) => void
 }
 
+type PendingMaterialDraft = {
+  kind: 'conflict' | 'error'
+  title: string
+  content: string
+  message: string
+}
+
+type MaterialSaveChainState = {
+  chain: Promise<unknown>
+  fromRevision?: string
+  revision?: string
+  raw?: string
+  fullTitle?: string
+  leafTitle?: string
+  conflicted?: boolean
+}
+
+const materialSaveChains = new Map<string, MaterialSaveChainState>()
+
+function materialChainKey(owner: number | undefined, material: MaterialItem) {
+  return `${owner ?? 'anon'}:${material.id}:${material.created_at ?? ''}`
+}
+
 function conflictDraftKey(owner: number | undefined, material: MaterialItem) {
   return ['material-draft-conflict', owner, material.id, material.created_at] as const
 }
@@ -360,10 +383,11 @@ export const MaterialReader = memo(function MaterialReader({
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const conflictKey = conflictDraftKey(owner, material)
-  const conflictDraft = queryClient.getQueryData<string>(conflictKey)
+  const pendingDraft = queryClient.getQueryData<PendingMaterialDraft>(conflictKey)
   const [, setSyncRev] = useState(0)
   const lastSyncedRawRef = useRef(raw)
   const lastSyncedTitleRef = useRef(leafTitle)
+  const lastSyncedFullTitleRef = useRef(material.title)
   const mountedRef = useRef(true)
   const onSaveRef = useRef(onSave)
   onSaveRef.current = onSave
@@ -553,6 +577,7 @@ export const MaterialReader = memo(function MaterialReader({
         draftTitle: string
         draftContent: string
         syncedTitle: string
+        syncedFullTitle: string
         syncedRaw: string
         revision: string | null | undefined
       }
@@ -569,12 +594,19 @@ export const MaterialReader = memo(function MaterialReader({
         return saveFlightRef.current
       }
 
+      const target = opts?.snapshot?.material ?? latestEditRef.current.material
+      const account = useAuthStore.getState().user?.id
+      const chainKey = materialChainKey(account, target)
+      const prevEntry = materialSaveChains.get(chainKey)
+
       const run = async (): Promise<boolean> => {
+        if (prevEntry) {
+          await prevEntry.chain.catch(() => undefined)
+        }
         let pendingSnap = opts?.snapshot ?? null
-        const target = pendingSnap?.material ?? latestEditRef.current.material
-        const account = useAuthStore.getState().user?.id
         const targetMaterialId = target.id
         let attemptedContent = pendingSnap?.draftContent ?? latestEditRef.current.draftContent
+        let attemptedTitle = pendingSnap?.draftTitle ?? latestEditRef.current.draftTitle
         try {
           while (true) {
             const cur = pendingSnap ?? {
@@ -585,31 +617,62 @@ export const MaterialReader = memo(function MaterialReader({
               draftTitle: latestEditRef.current.draftTitle,
               draftContent: latestEditRef.current.draftContent,
               syncedTitle: lastSyncedTitleRef.current,
+              syncedFullTitle: lastSyncedFullTitleRef.current,
               syncedRaw: lastSyncedRawRef.current,
               revision: latestEditRef.current.isEditableDoc ? baseRevision.current : null,
             }
+            const wasSnapshot = pendingSnap !== null
             pendingSnap = null
 
             if (cur.material.id !== targetMaterialId) break
+
+            // Adopt the revision produced by an immediately preceding in-flight save
+            // from this same tab so rapid edit + page switch never self-conflicts with 409.
+            const latestChain = materialSaveChains.get(chainKey)
+            if (wasSnapshot && latestChain) {
+              if (latestChain.conflicted) {
+                if (account === useAuthStore.getState().user?.id) {
+                  queryClient.setQueryData<PendingMaterialDraft>(conflictDraftKey(account, target), {
+                    kind: 'conflict',
+                    title: cur.draftTitle,
+                    content: cur.draftContent,
+                    message: tr('正文已在其他窗口更新。当前草稿未覆盖原文，请复制后重新打开资料。'),
+                  })
+                }
+                return false
+              }
+              if (latestChain.revision && latestChain.fromRevision === cur.revision) {
+                cur.revision = latestChain.revision
+                if (latestChain.raw !== undefined) cur.syncedRaw = latestChain.raw
+                if (latestChain.fullTitle !== undefined) cur.syncedFullTitle = latestChain.fullTitle
+                if (latestChain.leafTitle !== undefined) cur.syncedTitle = latestChain.leafTitle
+              }
+            }
+
             if (!cur.revision) return false
             const trimmed = cur.draftTitle.trim()
-            if (!trimmed) {
-              if (explicit) toast.error('标题不能为空')
-              return !explicit
-            }
-            const nextLeaf =
-              cur.parsedName.toLowerCase().endsWith('.md') && !trimmed.toLowerCase().endsWith('.md')
-                ? `${trimmed}.md`
-                : trimmed
-            const fullTitle = buildMaterialTitle(cur.parsedFolder, nextLeaf)
+            const titleEmpty = !trimmed
 
             const payload: MaterialPatch = {}
-            if (trimmed !== cur.syncedTitle) payload.title = fullTitle
+            let fullTitle = cur.syncedFullTitle
+            if (!titleEmpty && trimmed !== cur.syncedTitle) {
+              const nextLeaf =
+                cur.parsedName.toLowerCase().endsWith('.md') && !trimmed.toLowerCase().endsWith('.md')
+                  ? `${trimmed}.md`
+                  : trimmed
+              fullTitle = buildMaterialTitle(cur.parsedFolder, nextLeaf)
+              payload.title = fullTitle
+              payload.expected_title = cur.syncedFullTitle
+            }
             if (cur.draftContent !== cur.syncedRaw) {
               payload.content = cur.draftContent
               payload.expected_content_revision = cur.revision
             }
             if (payload.title === undefined && payload.content === undefined) {
+              if (titleEmpty) {
+                if (explicit) toast.error('标题不能为空')
+                return !explicit
+              }
               if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
                 setSaveError(null)
               }
@@ -622,21 +685,38 @@ export const MaterialReader = memo(function MaterialReader({
             }
 
             attemptedContent = cur.draftContent
+            attemptedTitle = cur.draftTitle
+            const sentRevision = cur.revision
             const saved = await onSaveRef.current!(cur.material, payload)
             if (payload.content !== undefined && saved.content !== payload.content) {
               throw new ApiRequestError('Content changed during save', { status: 409 })
             }
             const savedRaw = payload.content !== undefined ? (saved?.content ?? cur.draftContent) : cur.syncedRaw
+            const savedFullTitle = payload.title !== undefined ? (saved?.title ?? fullTitle) : cur.syncedFullTitle
             const savedLeaf =
               payload.title !== undefined
-                ? displayTitle(parseMaterialPath(saved?.title ?? fullTitle).name)
+                ? displayTitle(parseMaterialPath(savedFullTitle).name)
                 : cur.syncedTitle
+            const nextRevision = payload.content !== undefined ? saved.content_revision : cur.revision
+            const entry = materialSaveChains.get(chainKey)
+            if (entry) {
+              entry.fromRevision = sentRevision ?? undefined
+              entry.revision = nextRevision ?? undefined
+              entry.raw = savedRaw
+              entry.fullTitle = savedFullTitle
+              entry.leafTitle = savedLeaf
+              entry.conflicted = false
+            }
             if (activeMaterialIdRef.current === targetMaterialId) {
               if (payload.content !== undefined) baseRevision.current = saved.content_revision
               lastSyncedRawRef.current = savedRaw
               lastSyncedTitleRef.current = savedLeaf
+              lastSyncedFullTitleRef.current = savedFullTitle
               failedSaveSigRef.current = null
               if (mountedRef.current) setSyncRev(n => n + 1)
+            }
+            if (account === useAuthStore.getState().user?.id) {
+              queryClient.removeQueries({ queryKey: conflictDraftKey(account, target), exact: true })
             }
 
             // If user typed newer edits for the same material while onSave was awaiting, persist immediately.
@@ -651,6 +731,11 @@ export const MaterialReader = memo(function MaterialReader({
               continue
             }
 
+            if (titleEmpty) {
+              if (explicit) toast.error('标题不能为空')
+              return !explicit
+            }
+
             if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
               setSaveError(null)
             }
@@ -659,17 +744,24 @@ export const MaterialReader = memo(function MaterialReader({
           return true
         } catch (error) {
           const conflict = error instanceof ApiRequestError && error.status === 409
-          if (conflict && account && account === useAuthStore.getState().user?.id) {
-            // An inactive query is short-lived, cleared on sign-out, and never
-            // replayed as an edit against a more recent server revision.
-            const current = latestEditRef.current
-            queryClient.setQueryData(conflictDraftKey(account, target),
-              current.material.id === target.id ? current.draftContent : attemptedContent)
-            void queryClient.invalidateQueries({ queryKey: ['materials', 'detail', target.id] })
-          }
+          const entry = materialSaveChains.get(chainKey)
+          if (entry && conflict) entry.conflicted = true
           const msg = conflict
-            ? tr('正文已在其他窗口更新。当前草稿未覆盖原文，请复制后重新打开资料。')
+            ? getApiErrorMessage(error, tr('正文已在其他窗口更新。当前草稿未覆盖原文，请复制后重新打开资料。'))
             : getApiErrorMessage(error, '自动保存失败，请稍后重试')
+          if (account === useAuthStore.getState().user?.id) {
+            const current = latestEditRef.current
+            const sameActive = current.material.id === target.id && mountedRef.current
+            queryClient.setQueryData<PendingMaterialDraft>(conflictDraftKey(account, target), {
+              kind: conflict ? 'conflict' : 'error',
+              title: sameActive ? current.draftTitle : attemptedTitle,
+              content: sameActive ? current.draftContent : attemptedContent,
+              message: msg,
+            })
+            if (conflict) {
+              void queryClient.invalidateQueries({ queryKey: ['materials', 'detail', target.id] })
+            }
+          }
           if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
             const sig = JSON.stringify([targetMaterialId, latestEditRef.current.draftTitle, latestEditRef.current.draftContent])
             if (explicit || failedSaveSigRef.current !== sig) {
@@ -677,6 +769,7 @@ export const MaterialReader = memo(function MaterialReader({
               toast.error(msg)
             }
             setSaveError(msg)
+            setSyncRev(n => n + 1)
           } else {
             toast.error(msg)
           }
@@ -689,6 +782,22 @@ export const MaterialReader = memo(function MaterialReader({
       }
 
       const promise = run()
+      const nextState: MaterialSaveChainState = {
+        chain: promise,
+        fromRevision: prevEntry?.fromRevision,
+        revision: prevEntry?.revision,
+        raw: prevEntry?.raw,
+        fullTitle: prevEntry?.fullTitle,
+        leafTitle: prevEntry?.leafTitle,
+        conflicted: prevEntry?.conflicted,
+      }
+      materialSaveChains.set(chainKey, nextState)
+      void promise.finally(() => {
+        // Keep revision handoff state only while chained saves remain active.
+        if (materialSaveChains.get(chainKey) === nextState) {
+          materialSaveChains.delete(chainKey)
+        }
+      })
       if (!opts?.snapshot) {
         saveFlightRef.current = promise
         try {
@@ -720,6 +829,7 @@ export const MaterialReader = memo(function MaterialReader({
     lastSyncedRawRef.current = raw
     baseRevision.current = full?.content_revision
     lastSyncedTitleRef.current = leafTitle
+    lastSyncedFullTitleRef.current = material.title
     latestEditRef.current = {
       material,
       parsedFolder: parsedPath.folder,
@@ -753,14 +863,30 @@ export const MaterialReader = memo(function MaterialReader({
             draftTitle: prev.draftTitle,
             draftContent: prev.draftContent,
             syncedTitle: lastSyncedTitleRef.current,
-              syncedRaw: lastSyncedRawRef.current,
-              revision: baseRevision.current,
+            syncedFullTitle: lastSyncedFullTitleRef.current,
+            syncedRaw: lastSyncedRawRef.current,
+            revision: baseRevision.current,
           },
         })
       }
     }
     // Reset local reader/editor state only when switching materials.
   }, [material.id])
+
+  // Never leave a live editable surface open when the backing document stops being editable.
+  useEffect(() => {
+    if (editing && !isEditableDoc && !detail.isLoading && !detail.isFetching) {
+      if (draftContent !== lastSyncedRawRef.current) {
+        queryClient.setQueryData<PendingMaterialDraft>(conflictKey, {
+          kind: 'error',
+          title: draftTitle,
+          content: draftContent,
+          message: tr('当前文档暂时无法继续保存，已暂存你的草稿，请先复制后再重新打开。'),
+        })
+      }
+      setEditing(false)
+    }
+  }, [editing, isEditableDoc, detail.isLoading, detail.isFetching, draftContent, draftTitle, conflictKey])
 
   useEffect(() => {
     if (initialEditing && isEditableDoc && !editing) {
@@ -810,7 +936,7 @@ export const MaterialReader = memo(function MaterialReader({
       setSaveError(null)
       return
     }
-    if (!draftTitle.trim()) return
+    if (!draftTitle.trim() && draftContent === lastSyncedRawRef.current) return
     const sig = JSON.stringify([material.id, draftTitle, draftContent])
     if (failedSaveSigRef.current === sig) return
     failedSaveSigRef.current = null
@@ -869,9 +995,11 @@ export const MaterialReader = memo(function MaterialReader({
       const fullTitle = buildMaterialTitle(parsedPath.folder, nextLeaf)
       if (fullTitle === material.title) return
       try {
-        const saved = await onSave(material, { title: fullTitle })
-        const savedLeaf = displayTitle(parseMaterialPath(saved?.title ?? fullTitle).name)
+        const saved = await onSave(material, { title: fullTitle, expected_title: material.title })
+        const savedFull = saved?.title ?? fullTitle
+        const savedLeaf = displayTitle(parseMaterialPath(savedFull).name)
         lastSyncedTitleRef.current = savedLeaf
+        lastSyncedFullTitleRef.current = savedFull
         setDraftTitle(savedLeaf)
       } catch (error) {
         toast.error(getApiErrorMessage(error, '保存失败，请稍后重试'))
@@ -892,6 +1020,33 @@ export const MaterialReader = memo(function MaterialReader({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [editing, flushDocSave])
 
+  const reloadLatestAndExitEdit = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    const refreshed = await detail.refetch()
+    const nextDoc = refreshed.data
+    if (refreshed.isError || !nextDoc || nextDoc.id !== material.id) {
+      toast.error(tr('重新加载最新版失败，已保留当前草稿'))
+      return
+    }
+    const nextRaw = nextDoc.content ?? ''
+    const nextParsed = parseMaterialPath(nextDoc.title)
+    const nextLeaf = displayTitle(nextParsed.name)
+    baseRevision.current = nextDoc.content_revision
+    lastSyncedRawRef.current = nextRaw
+    lastSyncedTitleRef.current = nextLeaf
+    lastSyncedFullTitleRef.current = nextDoc.title
+    setDraftContent(nextRaw)
+    setDraftTitle(nextLeaf)
+    setSaveError(null)
+    failedSaveSigRef.current = null
+    queryClient.removeQueries({ queryKey: conflictKey, exact: true })
+    setEditing(false)
+    setSyncRev(n => n + 1)
+  }, [conflictKey, detail, material.id])
+
   const switchEditMode = async (next: 'read' | 'write') => {
     if (next === 'write') {
       if (!isEditableDoc) return
@@ -900,6 +1055,7 @@ export const MaterialReader = memo(function MaterialReader({
       setDraftContent(raw)
       lastSyncedRawRef.current = raw
       lastSyncedTitleRef.current = leafTitle
+      lastSyncedFullTitleRef.current = material.title
       setSaveError(null)
       setEditing(true)
       return
@@ -1217,7 +1373,9 @@ export const MaterialReader = memo(function MaterialReader({
             />
           )}
           {isEditableDoc && editing && (
-            saveError ? (
+            !draftTitle.trim() ? (
+              <span className={s.savedPill} data-state="error">{tr('标题不能为空，未保存标题')}</span>
+            ) : saveError ? (
               <button
                 type="button"
                 className={s.savedPill}
@@ -1266,21 +1424,67 @@ export const MaterialReader = memo(function MaterialReader({
           data-has-studybar={validLinkedTask || undefined}
         >
           <article ref={articleRef}>
-            {conflictDraft !== undefined && <Notice tone="warning"
-              actions={<Button size="sm" onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(editing && saveError ? draftContent : conflictDraft)
-                  if (queryClient.getQueryData(conflictKey) === conflictDraft) {
-                    queryClient.removeQueries({ queryKey: conflictKey, exact: true })
-                    setSyncRev(n => n + 1)
+            {pendingDraft !== undefined && (
+              pendingDraft.kind === 'conflict' ? (
+                <Notice
+                  tone="warning"
+                  actions={
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <Button size="sm" variant="secondary" onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(editing && saveError ? draftContent : pendingDraft.content)
+                          toast.success(tr('已复制草稿'))
+                        } catch {
+                          toast.error(tr('复制失败，请手动选择文字复制'))
+                        }
+                      }}>{tr('复制冲突草稿')}</Button>
+                      <Button size="sm" onClick={() => void reloadLatestAndExitEdit()}>
+                        {tr('加载最新版并退出编辑')}
+                      </Button>
+                    </div>
                   }
-                  toast.success(tr('已复制草稿'))
-                } catch {
-                  toast.error(tr('复制失败，请手动选择文字复制'))
-                }
-              }}>{tr('复制冲突草稿')}</Button>}>
-              {tr('另一窗口已更新正文。本页暂存了未保存的草稿，刷新前请先复制。')}
-            </Notice>}
+                >
+                  {tr('另一窗口已更新正文。本页暂存了未保存的草稿，请先复制后再加载最新版。')}
+                </Notice>
+              ) : (
+                <Notice
+                  tone="warning"
+                  actions={
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {isEditableDoc && (
+                        <Button size="sm" onClick={() => {
+                          baseRevision.current = full?.content_revision
+                          lastSyncedRawRef.current = raw
+                          lastSyncedTitleRef.current = leafTitle
+                          lastSyncedFullTitleRef.current = material.title
+                          setDraftTitle(pendingDraft.title || leafTitle)
+                          setDraftContent(pendingDraft.content)
+                          setSaveError(null)
+                          failedSaveSigRef.current = null
+                          queryClient.removeQueries({ queryKey: conflictKey, exact: true })
+                          setEditing(true)
+                          setSyncRev(n => n + 1)
+                        }}>{tr('恢复未保存草稿')}</Button>
+                      )}
+                      <Button size="sm" variant="secondary" onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(pendingDraft.content)
+                          toast.success(tr('已复制草稿'))
+                        } catch {
+                          toast.error(tr('复制失败，请手动选择文字复制'))
+                        }
+                      }}>{tr('复制草稿')}</Button>
+                      <Button size="sm" variant="ghost" onClick={() => {
+                        queryClient.removeQueries({ queryKey: conflictKey, exact: true })
+                        setSyncRev(n => n + 1)
+                      }}>{tr('放弃草稿')}</Button>
+                    </div>
+                  }
+                >
+                  {tr('上次自动保存失败，已暂存你的未提交草稿。')}
+                </Notice>
+              )
+            )}
             <header className={s.head} key={material.id}>
               <div className={s.kicker}>
                 <span className={s.kickerKind}>

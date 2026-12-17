@@ -346,5 +346,13 @@
   "章节页码已变化，请重新发起识别": "The chapter’s page numbers have changed. Restart OCR.",
   "AI 未返回有效的待办清单，已改用规则排程": "The AI returned no valid checklist. Scheduling rules were used instead.",
   "## 关联任务清单": "## Linked tasks",
-  "- [ ] 选一个想学的主题，写下今天希望弄懂的一个问题": "- [ ] Pick a topic and write down one question you want to answer today."
+  "- [ ] 选一个想学的主题，写下今天希望弄懂的一个问题": "- [ ] Pick a topic and write down one question you want to answer today.",
+  "当前页面版本较旧，已阻止覆盖正文。请先复制草稿并刷新页面后再保存。": "Your browser tab is on an older version. Overwriting was blocked—copy your draft, refresh the page, and save again.",
+  "资料标题或所在目录已在其他窗口更新，请刷新后再修改标题。": "This material's title or folder changed in another window. Refresh before renaming.",
+  "当前页面版本较旧，已阻止直接删除历史记录。请刷新页面后重新生成或新建分支。": "Your browser tab is on an older version. Deleting history in place was blocked—refresh the page to regenerate or branch.",
+  "这条回答包含已提交的随堂题记录，已保留原答，请新建分支继续。": "This reply contains submitted practice answers. The original reply was preserved—start a branch to continue.",
+  "主线案例在草案生成后已发生变化，请重新生成演进草案后再确认。": "The project case changed after this draft was created. Generate a fresh evolution draft before confirming.",
+  "草案包含已过期的锁定模块变更，请重新生成演进草案后再确认。": "This draft contains outdated changes to locked modules. Generate a fresh evolution draft before confirming.",
+  "连接请求已取消": "Connection request was cancelled.",
+  "已有更新的连接尝试，已忽略旧请求": "A newer connection attempt already completed; this older request was ignored."
 }

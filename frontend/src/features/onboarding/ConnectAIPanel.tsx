@@ -38,6 +38,11 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   const guide = useQuery({ queryKey: ['public', 'system-config'], queryFn: getPublicSystemConfig, staleTime: 60_000 })
   const qc = useQueryClient()
   const revision = useRef(0)
+  const clientSessionId = useRef(
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `qc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+  )
   const requestConnection = () => setAttempt(value => value + 1)
   const providerOptions = useMemo(
     () => [
@@ -68,6 +73,8 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
           api_key: apiKey.trim(), base_url: baseUrl.trim() || undefined,
           provider_hint: providerHint || undefined,
           model: manualModel.trim() || undefined,
+          client_session_id: clientSessionId.current,
+          attempt: current,
         }, controller.signal)
         if (current !== revision.current) return
         setResult(connected)

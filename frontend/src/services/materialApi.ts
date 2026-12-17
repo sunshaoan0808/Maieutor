@@ -255,7 +255,12 @@ export async function createMaterial(data: {
   })
 }
 
-export type MaterialPatch = { title?: string; content?: string; expected_content_revision?: string }
+export type MaterialPatch = {
+  title?: string
+  content?: string
+  expected_content_revision?: string
+  expected_title?: string
+}
 
 export async function updateMaterial(
   materialId: number,

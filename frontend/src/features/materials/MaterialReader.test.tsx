@@ -10,7 +10,12 @@ import * as api from '../../services/apiClient'
 const data = vi.hoisted(() => ({ materials: new Map<number, MaterialItem>(), lesson: null as unknown, chapters: [] as MaterialChapter[] }))
 vi.mock('./useMaterials', () => ({
   useMaterialDetail: (id: number) => ({
-    detail: { data: data.materials.get(id), isLoading: false, isError: false },
+    detail: {
+      data: data.materials.get(id),
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(async () => ({ data: data.materials.get(id), isError: false })),
+    },
     chapters: { data: data.chapters, isLoading: false },
   }),
 }))
@@ -221,6 +226,7 @@ it('switches markdown documents into edit mode and silently autosaves updated ti
   expect(onSave).toHaveBeenCalledTimes(1)
   expect(onSave).toHaveBeenCalledWith(item, {
     expected_content_revision: item.content_revision,
+    expected_title: item.title,
     title: '更新后的笔记',
     content: '# 更新后的笔记\n\n新的正文内容',
   })
@@ -450,7 +456,10 @@ it('supports inline click-to-rename on editable Markdown documents and preserves
   })
 
   expect(onSave).toHaveBeenCalledTimes(1)
-  expect(onSave).toHaveBeenCalledWith(item, { title: 'Projects / 重命名后的笔记.md' })
+  expect(onSave).toHaveBeenCalledWith(item, {
+    title: 'Projects / 重命名后的笔记.md',
+    expected_title: 'Projects / 原始笔记.md',
+  })
 })
 
 it('shows a quiet saved pill in edit mode until the draft becomes dirty and registers right-rail obstruction for TOC', async () => {
@@ -533,4 +542,136 @@ it('toggles both right-side outline TOC and knowledge mastery progress together 
   expect(host.querySelector('section[aria-label="知识点进展"]')).toBeTruthy()
   expect(localStorage.getItem('maieutor:reader-outline-open')).toBe('1')
   localStorage.removeItem('maieutor:reader-outline-open')
+})
+
+it('shows empty-title error pill instead of saving spinner and still persists body content', async () => {
+  const onSave = vi.fn().mockImplementation(async (item: MaterialItem, patch: { content?: string }) => ({
+    ...item,
+    content: patch.content ?? item.content,
+    content_revision: 'b'.repeat(64),
+  }))
+  const item = material(41, 'md', '初始正文')
+  await show(item, '/materials', { onSave })
+  await act(async () => {
+    click('编辑')
+    await new Promise(r => setTimeout(r, 0))
+  })
+  const titleInput = host.querySelector('input[aria-label="文档标题"]') as HTMLInputElement
+  const editor = host.querySelector('[data-testid="md-editor"]') as HTMLTextAreaElement
+
+  vi.useFakeTimers()
+  await act(async () => {
+    const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setInputValue.call(titleInput, '   ')
+    titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    const setTextareaValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setTextareaValue.call(editor, '清空标题后继续写的正文')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(host.textContent).toContain('标题不能为空，未保存标题')
+  expect(host.textContent).not.toContain('正在保存…')
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(750) })
+  vi.useRealTimers()
+  expect(onSave).toHaveBeenCalledTimes(1)
+  expect(onSave).toHaveBeenCalledWith(item, {
+    content: '清空标题后继续写的正文',
+    expected_content_revision: item.content_revision,
+  })
+})
+
+it('caches unsaved draft on 503 failure with restore controls (R3)', async () => {
+  const { ApiRequestError } = await import('../../services/apiClient')
+  const onSave = vi.fn().mockRejectedValue(new ApiRequestError('Service unavailable', { status: 503 }))
+  const item = material(42, 'md', '旧正文')
+  await show(item, '/materials', { onSave })
+  await act(async () => {
+    click('编辑')
+    await new Promise(r => setTimeout(r, 0))
+  })
+  const editor = host.querySelector('[data-testid="md-editor"]') as HTMLTextAreaElement
+  vi.useFakeTimers()
+  await act(async () => {
+    const setTextareaValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setTextareaValue.call(editor, '网络503期间写的草稿')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => { await vi.advanceTimersByTimeAsync(750) })
+  vi.useRealTimers()
+  expect(host.textContent).toContain('上次自动保存失败，已暂存你的未提交草稿。')
+  expect(host.textContent).toContain('恢复未保存草稿')
+})
+
+it('shows conflict banner on 409 and exits edit mode with latest server content on reload (R3)', async () => {
+  const { ApiRequestError } = await import('../../services/apiClient')
+  const onSave409 = vi.fn().mockRejectedValue(new ApiRequestError('Conflict', { status: 409 }))
+  const item409 = material(43, 'md', '本地旧文')
+  await show(item409, '/materials', { onSave: onSave409 })
+  await act(async () => {
+    click('编辑')
+    await new Promise(r => setTimeout(r, 0))
+  })
+  const editor409 = host.querySelector('[data-testid="md-editor"]') as HTMLTextAreaElement
+  vi.useFakeTimers()
+  await act(async () => {
+    const setTextareaValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setTextareaValue.call(editor409, '冲突本地改动')
+    editor409.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => { await vi.advanceTimersByTimeAsync(750) })
+  vi.useRealTimers()
+  expect(host.textContent).toContain('加载最新版并退出编辑')
+
+  data.materials.set(item409.id, { ...item409, content: '服务器最新版正文', content_revision: 'c'.repeat(64) })
+  await act(async () => {
+    click('加载最新版并退出编辑')
+    await new Promise(r => setTimeout(r, 20))
+  })
+  expect(host.querySelector('[data-testid="md-editor"]')).toBeNull()
+  expect(host.textContent).toContain('服务器最新版正文')
+})
+
+it('serializes switch-page saves so queued snapshot adopts latest revision without self-409 (R3)', async () => {
+  let resolveFirst!: (val: MaterialItem) => void
+  const rev2 = 'd'.repeat(64)
+  const itemSerial = material(44, 'md', '初始')
+  const serialSave = vi.fn()
+    .mockImplementationOnce(() => new Promise<MaterialItem>(resolve => { resolveFirst = resolve }))
+    .mockImplementationOnce(async (it: MaterialItem, patch: { content?: string }) => ({
+      ...it,
+      content: patch.content ?? it.content,
+      content_revision: 'e'.repeat(64),
+    }))
+  await show(itemSerial, '/materials', { onSave: serialSave })
+  await act(async () => {
+    click('编辑')
+    await new Promise(r => setTimeout(r, 0))
+  })
+  const editorSerial = host.querySelector('[data-testid="md-editor"]') as HTMLTextAreaElement
+  vi.useFakeTimers()
+  await act(async () => {
+    const setVal = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setVal.call(editorSerial, '第一段')
+    editorSerial.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => { await vi.advanceTimersByTimeAsync(750) })
+  expect(serialSave).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    const setVal = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setVal.call(editorSerial, '第一段\n第二段')
+    editorSerial.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  vi.useRealTimers()
+  // Switch to another material while save #1 is still in flight
+  await show(material(45, 'md', '另一篇'), '/materials', { onSave: serialSave })
+  expect(serialSave).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    resolveFirst({ ...itemSerial, content: '第一段', content_revision: rev2 })
+    await new Promise(r => setTimeout(r, 20))
+  })
+  expect(serialSave).toHaveBeenCalledTimes(2)
+  expect(serialSave.mock.calls[1][1]).toEqual({
+    content: '第一段\n第二段',
+    expected_content_revision: rev2,
+  })
 })

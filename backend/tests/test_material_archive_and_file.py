@@ -190,6 +190,57 @@ class MaterialArchiveAndFileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raw_html.status_code, 200)
         self.assertTrue(raw_html.headers.get("content-type", "").startswith("text/plain"))
 
+    async def test_r1_r2_r3_revision_required_clear_uploaded_txt_and_expected_title(self):
+        self.uid = 1
+        resp = await self.client.post(
+            "/api/materials/upload",
+            files={"file": ("notes.txt", "原始上传内容".encode("utf-8"), "text/plain")},
+            data={"title": "旧目录 / notes.txt", "sync_to_rag": "false"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        created = resp.json()
+        mat_id = created["id"]
+        rev1 = created["content_revision"]
+        self.assertEqual(created["content_status"], "extracted")
+
+        # R1: Legacy client PATCH with content but without expected_content_revision -> 409, content intact
+        legacy = await self.client.patch(f"/api/materials/{mat_id}", json={"content": "新批注"})
+        self.assertEqual(legacy.status_code, 409)
+        fetched = (await self.client.get(f"/api/materials/{mat_id}")).json()
+        self.assertEqual(fetched["content"], "原始上传内容")
+
+        # R2: Intentionally clearing uploaded TXT keeps content_status='extracted' and allows subsequent edits
+        cleared = await self.client.patch(
+            f"/api/materials/{mat_id}",
+            json={"content": "", "expected_content_revision": rev1},
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        cleared_body = cleared.json()
+        self.assertEqual(cleared_body["content"], "")
+        self.assertEqual(cleared_body["content_status"], "extracted")
+
+        rewritten = await self.client.patch(
+            f"/api/materials/{mat_id}",
+            json={"content": "重新开始写一段", "expected_content_revision": cleared_body["content_revision"]},
+        )
+        self.assertEqual(rewritten.status_code, 200, rewritten.text)
+        self.assertEqual(rewritten.json()["content"], "重新开始写一段")
+        self.assertEqual(rewritten.json()["content_status"], "extracted")
+
+        # R3: Cross-tab folder move protected by expected_title
+        moved = await self.client.patch(
+            f"/api/materials/{mat_id}",
+            json={"title": "新目录 / 更名后的书.txt", "expected_title": "旧目录 / notes.txt"},
+        )
+        self.assertEqual(moved.status_code, 200, moved.text)
+        stale_rename = await self.client.patch(
+            f"/api/materials/{mat_id}",
+            json={"title": "旧目录 / 我改的标题.txt", "expected_title": "旧目录 / notes.txt"},
+        )
+        self.assertEqual(stale_rename.status_code, 409)
+        final_doc = (await self.client.get(f"/api/materials/{mat_id}")).json()
+        self.assertEqual(final_doc["title"], "新目录 / 更名后的书.txt")
+
 
 if __name__ == "__main__":
     unittest.main()
