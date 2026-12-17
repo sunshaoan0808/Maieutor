@@ -782,45 +782,51 @@ it('awaits the aborted stream promise in Phase B steer instead of a hardcoded 18
   expect((api.stream.mock.calls[1][0] as SendMessageStreamParams).message).toBe('换个角度讲')
 })
 
-it('releases sendingRef lock on pre-stream abort/failure and guards regenerate & editAndResend against re-entry without forking', async () => {
+it('retains the last answer on failed retry and prevents a concurrent edit without truncating', async () => {
   api.get.mockResolvedValueOnce({
     messages: [
       { role: 'user', content: '原问题' },
-      { role: 'assistant', content: '原回答', status: 'completed' },
+      { id: 12, role: 'assistant', content: '原回答', status: 'completed' },
     ],
   })
   await render('/conversations/1')
 
-  // Truncate failure in regenerate must be caught and must not permanently leak sendingRef
-  api.truncate.mockRejectedValueOnce(new Error('网络异常'))
+  api.stream.mockImplementationOnce(async (p: SendMessageStreamParams) => p.callbacks.onError('__AI_NOT_CONFIGURED__'))
   await act(async () => { await chat.regenerate(1) })
-  expect(api.stream).not.toHaveBeenCalled()
+  expect(chat.messages.map(m => m.content)).toEqual(['原问题', '原回答'])
+  expect(api.stream.mock.calls[0][0].replaceReplyId).toBe(12)
   expect(api.fork).not.toHaveBeenCalled()
-
-  // Concurrent editAndResend calls while truncate is pending must only truncate once and stay in the same conversation
-  let resolveTruncate!: (v: { id: number; kept_count: number; deleted_count: number }) => void
-  api.truncate.mockImplementationOnce(() => new Promise(r => { resolveTruncate = r }))
   let first!: Promise<void>
   let second!: Promise<void>
   await act(async () => {
     first = chat.editAndResend(0, '修改后的问题')
     second = chat.editAndResend(0, '重复触发')
-    resolveTruncate({ id: 1, kept_count: 0, deleted_count: 2 })
     await second
     await new Promise(r => setTimeout(r, 0))
   })
-  expect(api.truncate).toHaveBeenCalledTimes(2)
-  expect(api.truncate).toHaveBeenNthCalledWith(1, 1, 0)
-  expect(api.truncate).toHaveBeenNthCalledWith(2, 1, 0)
+  expect(api.truncate).not.toHaveBeenCalled()
   expect(api.fork).not.toHaveBeenCalled()
-  expect(api.stream).toHaveBeenCalledTimes(1)
-  expect((api.stream.mock.calls[0][0] as SendMessageStreamParams).conversationId).toBe(1)
-  expect((api.stream.mock.calls[0][0] as SendMessageStreamParams).message).toBe('修改后的问题')
+  expect(api.stream).toHaveBeenCalledTimes(2)
+  expect(lastStreamParams).toMatchObject({ conversationId: 1, replaceReplyId: 12, message: '修改后的问题' })
   // Finish the stream so first promise settles cleanly
   await act(async () => {
     chat.stop()
     await first
   })
+  expect(chat.messages.map(m => m.content)).toEqual(['原问题', '原回答'])
+})
+
+it('resends an earlier question in an empty-prefix branch, preserving the source', async () => {
+  api.get.mockResolvedValueOnce({ messages: [1, 2].flatMap(id => [
+    { role: 'user', content: 'Q' + id }, { role: 'assistant', content: 'A' + id },
+  ]) })
+  await render('/conversations/1')
+  await act(async () => { void chat.regenerate(1) })
+  expect(api.fork).toHaveBeenCalledWith(1, expect.objectContaining({ up_to_index: -1 }))
+  expect(api.truncate).not.toHaveBeenCalled()
+  expect(lastStreamParams).toMatchObject({ conversationId: 5, message: 'Q1' })
+  expect(router.state.location.pathname).toBe('/conversations/5')
+  act(() => chat.stop())
 })
 
 it('routes progress feedback toast action to /roadmap?tab=materials', async () => {

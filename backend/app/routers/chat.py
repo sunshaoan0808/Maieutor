@@ -946,6 +946,7 @@ class ChatRequest(BaseModel):
     _teaching_demo: dict | None = PrivateAttr(default=None)
     _roadmap_preview_path: str | None = PrivateAttr(default=None)
     turn_id: UUID = Field(default_factory=uuid4)
+    replace_reply_id: int | None = Field(None, gt=0)
     message: str
     history: Optional[List[ChatMessage]] = None
     material_id: Optional[int] = None
@@ -2419,6 +2420,14 @@ async def chat_send(
         if not conv_obj:
             raise HTTPException(status_code=404, detail="对话不存在")
 
+    history_before = None
+    if body.replace_reply_id:
+        from app.services.chat_replacement import replacement_target
+        if not conv_obj or conv_obj.is_archived:
+            raise HTTPException(409, '对话记录已修改，请重新发送。')
+        previous_question, _ = await replacement_target(db, conv_obj.id, body.replace_reply_id)
+        history_before = previous_question.id
+
     # A06: never trust a client-supplied StudySession id. A stopped, timed
     # out, or foreign session is treated exactly as no session (without 404).
     # Explicit user-attached material IDs take priority over the active chapter.
@@ -2535,7 +2544,8 @@ async def chat_send(
         )
     )
     history_rows = [] if action or independent else await load_coach_history(db, user_id, body.conversation_id,
-        exclude_turn_id=str(body.turn_id), include_last_exercise=include_last_exercise)
+        exclude_turn_id=str(body.turn_id), include_last_exercise=include_last_exercise,
+        **({'before_message_id': history_before} if history_before else {}))
     messages = [entry.wire() for entry in history_rows]
     is_project_scope = bool(
         (prompt_parts and (prompt_parts.project_id is not None or prompt_parts.chat_mode == "project"))
@@ -3226,6 +3236,13 @@ async def chat_send(
                         and not getattr(provider, 'last_response_truncated', False)
                         and not any(r.get('tool_name') == 'user_steer' or r.get('draft_id') for r in runtime_records)):
                     body._teaching_demo = demo.spec
+                from app.services.coach_chat_store import persist_tool_receipts
+                if body.replace_reply_id:
+                    if runtime_stop_reason or getattr(provider, 'last_response_truncated', False):
+                        yield sse({'error': '回复未完成，已保留原回答。'})
+                        return
+                    await persist_tool_receipts(user_id, body.conversation_id,
+                                                 str(body.turn_id), runtime_records)
                 # Only the G7 receipt records the planned policy. Legacy
                 # ai.question.asked metrics cannot verify strategy execution.
                 await _persist_streamed_chat_turn(
@@ -3235,10 +3252,10 @@ async def chat_send(
                     timeline=timeline_recorder.snapshot(),
                     consulted=consulted_sources,
                 )
-                from app.services.coach_chat_store import persist_tool_receipts
-                await persist_tool_receipts(user_id, body.conversation_id,
-                                             str(body.turn_id), runtime_records,
-                                             stop_reason=runtime_stop_reason)
+                if not body.replace_reply_id:
+                    await persist_tool_receipts(user_id, body.conversation_id,
+                                                 str(body.turn_id), runtime_records,
+                                                 stop_reason=runtime_stop_reason)
                 if body.conversation_id and (has_block_tool or body._classroom_review or body._offer_question_card or body._teaching_demo):
                     for event in await delivery_events(user_id, body.conversation_id, turn_id_str):
                         yield sse(event)
@@ -3380,6 +3397,8 @@ async def chat_send_sync(
     request: Request = None,
 ):
     """发送消息并一次性返回 AI 回复（非流式）"""
+    if body.replace_reply_id:
+        raise HTTPException(422, '请使用流式接口重新生成回答。')
     user_id = int(current_user.id)
     if not body.message.strip():
         raise HTTPException(status_code=400, detail="消息不能为空")

@@ -26,7 +26,6 @@ import {
   createConversation,
   forkConversation,
   getConversation,
-  truncateConversation,
   type ConversationMessage,
   type ConversationStudyMode,
 } from '../../services/conversationApi'
@@ -638,7 +637,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
 
   const stream = useCallback((
     text: string,
-    opts: SendOptions & { history?: ChatMessage[]; replace?: ChatMessage[]; conversationId?: number } = {},
+    opts: SendOptions & { replace?: ChatMessage[]; conversationId?: number; replaceReplyId?: number } = {},
   ): Promise<boolean> => {
     const run = (async (): Promise<boolean> => {
       const controller = new AbortController()
@@ -670,6 +669,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
       if (opts.action || opts.skillId === 'quiz') {
         user.retry_action = { action: opts.action, skillId: opts.skillId, materialIds: opts.materialIds }
       }
+      const original = opts.replaceReplyId ? messagesRef.current : undefined
       const outgoing = [...(opts.replace ?? messagesRef.current), user]
       messagesRef.current = outgoing
       setMessages(outgoing)
@@ -796,7 +796,13 @@ export function useChatController(conversationId: number | null, options: ChatCo
         || bgEntry?.checkBlocksOnFinish || opts.action || opts.skillId === 'quiz'
         || process.some(step => step.tool === 'present_question_set' || step.tool === 'present_mindmap'))
       const canConvert = questionMessageId && !expected.length && !roadmapPath && !rawStopReason && acc.trim() && status === 'completed'
-      const next: ChatMessage[] = acc || !wasSoftSteer || expected.length || roadmapPath ? [...history, {
+      const restore = original && (status === 'interrupted' || explicitActionFailed)
+      if (restore && attached()) {
+        toast.warning(tr('未能替换回答，已保留原对话'), {
+          description: needsAI ? tr('请先连接 AI 模型') : failure,
+        })
+      }
+      const next: ChatMessage[] = restore ? original : acc || !wasSoftSteer || expected.length || roadmapPath ? [...history, {
         role: 'assistant' as const,
         content: acc,
         turn_id: turnId,
@@ -877,7 +883,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
       void qc.invalidateQueries({ queryKey: ['learner'] })
       const key = convKey(bgEntry ? bgEntry.conversationId : convRef.current)
       if (wasSoftSteer) return
-      if (controller.signal.aborted && wasAttached) {
+      if (controller.signal.aborted && wasAttached && !restore) {
         toast.info('已停止生成', { description: acc ? '已保留收到的内容。' : undefined })
       }
       if (status === 'interrupted') {
@@ -960,6 +966,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
       if (!alive()) return false
       await sendMessageStream({
         message: text,
+        replaceReplyId: opts.replaceReplyId,
         teachingDemo: !optionsRef.current.embedded,
         conversationId: convId,
         materialIds: opts.materialIds,
@@ -1497,41 +1504,68 @@ export function useChatController(conversationId: number | null, options: ChatCo
     }
   }, [fork])
 
-  const regenerate = useCallback(async (
-    assistantIndex: number,
+  const resend = useCallback(async (
+    index: number,
+    edited: string | undefined,
     overrideOpts?: Pick<SendOptions, 'providerName' | 'model' | 'webSearch' | 'materialIds' | 'excludeStudySession'>,
   ) => {
     if (loadingRef.current || busyRef.current || writeBusyRef.current || sendingRef.current) return
     const list = messagesRef.current
-    let userIndex = -1
-    for (let i = assistantIndex - 1; i >= 0; i--) if (list[i].role === 'user') { userIndex = i; break }
-    if (userIndex < 0) return
-    const prompt = list[userIndex].content
-    const promptImages = list[userIndex].image_data
+    const user = list[index]
+    const prompt = edited?.trim() ?? user?.content
+    if (!prompt || user?.role !== 'user') return
+    const reply = list[index + 1]
     const scope = captureApiSession()
     const requestedConvId = convRef.current
     sendingRef.current = true
     let handedOff = false
     try {
       let targetConvId = requestedConvId ?? undefined
-      if (targetConvId != null) {
-        await truncateConversation(targetConvId, userIndex)
+      let replaceReplyId: number | undefined
+      let prefix = list.slice(0, index)
+      const current = () => mounted.current && !scope.signal.aborted && convRef.current === requestedConvId
+      if (targetConvId && (index + 2 !== list.length || reply?.role !== 'assistant')) {
+        const branch = await forkConversation(targetConvId, { title: tr('对话分支'), up_to_index: index - 1 })
+        if (!current()) return
+        // The fork has its own block/message IDs. Never act on the parent's IDs.
+        if (prefix.length) prefix = (await getConversation(branch.id)).messages.map(fromHistory)
+        if (!current()) return
+        targetConvId = branch.id
+        convRef.current = branch.id
+        skipNextLoadIdRef.current = branch.id
+        setConversationTitle(branch.title)
+        if (optionsRef.current.embedded) optionsRef.current.onConversationCreated?.(branch.id)
+        else navigate(getConversationPath(branch.id))
+        refreshLists()
+        toast.info(tr('已保留原对话，从这里新开分支'))
+      } else if (targetConvId && reply) {
+        replaceReplyId = reply.id
+        if (!replaceReplyId) {
+          // A rejected preflight can exist only in the browser; never guess a
+          // database row by its position or remove an unrelated newer turn.
+          const saved = (await getConversation(targetConvId)).messages
+          if (!current()) return
+          const last = saved.at(-1)
+          if (reply.turn_id && last?.role === 'assistant' && reply.turn_id === last.turn_id) {
+            replaceReplyId = last.id
+          } else if (saved.length !== index || reply.status === 'completed') {
+            throw new Error(tr('对话记录已修改，请重新发送。'))
+          }
+        }
       }
-      if (!mounted.current || scope.signal.aborted || convRef.current !== requestedConvId) return
       handedOff = true
       const currentModel = getStoredChatModelSelection()
-      const prefix = messagesRef.current.slice(0, userIndex)
       await stream(prompt, {
         conversationId: targetConvId,
-        history: prefix,
+        replaceReplyId,
         replace: prefix,
-        images: promptImages,
+        images: user.image_data,
         webSearch: readStoredChatWebSearch(),
         reasoningEffort: readStoredReasoningEffort(),
         providerName: currentModel.providerName,
         model: currentModel.model,
         ...overrideOpts,
-        ...list[userIndex].retry_action,
+        ...(edited === undefined ? user.retry_action : {}),
       })
     } catch (err) {
       if (mounted.current && !scope.signal.aborted) {
@@ -1542,50 +1576,26 @@ export function useChatController(conversationId: number | null, options: ChatCo
         sendingRef.current = false
       }
     }
-  }, [stream])
+  }, [stream, navigate, refreshLists])
+
+  const regenerate = useCallback(async (
+    assistantIndex: number,
+    overrideOpts?: Pick<SendOptions, 'providerName' | 'model' | 'webSearch' | 'materialIds' | 'excludeStudySession'>,
+  ) => {
+    const list = messagesRef.current
+    if (list[assistantIndex]?.role !== 'assistant') return
+    for (let i = assistantIndex - 1; i >= 0; i--) {
+      if (list[i].role === 'user') return resend(i, undefined, overrideOpts)
+    }
+  }, [resend])
 
   const editAndResend = useCallback(async (
     index: number,
     next: string,
     overrideOpts?: Pick<SendOptions, 'providerName' | 'model' | 'webSearch' | 'materialIds' | 'excludeStudySession'>,
   ) => {
-    const clean = next.trim()
-    if (!clean || loadingRef.current || busyRef.current || writeBusyRef.current || sendingRef.current) return
-    const promptImages = messagesRef.current[index]?.image_data
-    const scope = captureApiSession()
-    const requestedConvId = convRef.current
-    sendingRef.current = true
-    let handedOff = false
-    try {
-      let targetConvId = requestedConvId ?? undefined
-      if (targetConvId != null) {
-        await truncateConversation(targetConvId, index)
-      }
-      if (!mounted.current || scope.signal.aborted || convRef.current !== requestedConvId) return
-      handedOff = true
-      const currentModel = getStoredChatModelSelection()
-      const prefix = messagesRef.current.slice(0, index)
-      await stream(clean, {
-        conversationId: targetConvId,
-        history: prefix,
-        replace: prefix,
-        images: promptImages,
-        webSearch: readStoredChatWebSearch(),
-        reasoningEffort: readStoredReasoningEffort(),
-        providerName: currentModel.providerName,
-        model: currentModel.model,
-        ...overrideOpts,
-      })
-    } catch (err) {
-      if (mounted.current && !scope.signal.aborted) {
-        toast.error(err instanceof Error ? err.message : '重新提问失败，请稍后重试')
-      }
-    } finally {
-      if (!handedOff && (convRef.current === requestedConvId || scope.signal.aborted)) {
-        sendingRef.current = false
-      }
-    }
-  }, [stream])
+    return resend(index, next, overrideOpts)
+  }, [resend])
 
   /** Confirm the agent write draft: only now is anything written. */
   const confirmWrite = useCallback(async (draft: AgentWriteDraftResponse, projectId?: number | null) => {

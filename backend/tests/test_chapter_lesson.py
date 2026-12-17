@@ -115,7 +115,9 @@ async def test_leaving_after_a_turn_without_settlement_still_prepares_once_when_
         db.add(Chapter(material_id=mid, title='无法识别的图页', content_status='scanned', order_index=2))
         db.add(Chapter(material_id=mid, title='不能跳过前置', content='后续还有可读的正文。', order_index=3))
     for message in ['今天学链式法则', '梯度与方向有什么关系？']:
-        await save_chat_progress(body=ChatRequest(conversation_id=conv.id, message=message), user_id=uid,
+        body = ChatRequest(conversation_id=conv.id, message=message)
+        await save_chat_progress(body=body, user_id=uid, sessionmaker=sessions)
+        await save_chat_progress(body=body, user_id=uid,
                                  content='我们先看梯度方向。', status='completed', sessionmaker=sessions)
     create = AsyncMock(side_effect=ValueError('unavailable'))
     monkeypatch.setattr(prep.AIProviderFactory, 'create_provider', create)

@@ -37,7 +37,8 @@ class HistoryMessage:
 
 
 async def load_coach_history(db: AsyncSession, user_id: int, conversation_id: int | None,
-                             *, exclude_turn_id: str | None = None, include_last_exercise: bool = False) -> list[HistoryMessage]:
+                             *, exclude_turn_id: str | None = None, include_last_exercise: bool = False,
+                             before_message_id: int | None = None) -> list[HistoryMessage]:
     """Never trust client-supplied history; scope it to owned, persisted messages."""
     if conversation_id is None:
         return []
@@ -53,6 +54,8 @@ async def load_coach_history(db: AsyncSession, user_id: int, conversation_id: in
         ChatMessage.role.in_(('user', 'assistant')),
         ChatMessage.status.in_(('completed', 'interrupted', 'streaming')))
     exclude = str(exclude_turn_id) if exclude_turn_id is not None else None
+    if before_message_id is not None:
+        stmt = stmt.where(ChatMessage.id < before_message_id)
     rows = []
     excluded_id = None
     for row in await db.execute(stmt.order_by(ChatMessage.id)):

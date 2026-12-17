@@ -1,5 +1,6 @@
 """对话管理路由"""
 from app.services.chat_titles import is_placeholder_title
+from app.services.chat_replacement import STAGING, discard_lesson_projection as _discard_lesson_projection
 from app.utils.utc import to_utc_iso, utc_now_db
 import hashlib
 import json
@@ -247,7 +248,7 @@ async def list_conversations(
         query = query.outerjoin(ChatMessage).where(
             or_(
                 ChatConversation.title.ilike(keyword),
-                ChatMessage.content.ilike(keyword),
+                (ChatMessage.status != STAGING) & ChatMessage.content.ilike(keyword),
             )
         ).distinct()
 
@@ -266,6 +267,7 @@ async def list_conversations(
                 select(ChatMessage)
                 .where(
                     ChatMessage.conversation_id == c.id,
+                    ChatMessage.status != STAGING,
                     ChatMessage.content.ilike(f"%{keyword}%"),
                 )
                 .order_by(ChatMessage.id.desc())
@@ -482,7 +484,7 @@ async def get_conversation(
     # 添加分页支持，避免长对话加载过多消息
     msg_result = await db.execute(
         select(ChatMessage)
-        .where(ChatMessage.conversation_id == conversation_id)
+        .where(ChatMessage.conversation_id == conversation_id, ChatMessage.status != STAGING)
         .order_by(ChatMessage.id)
         .limit(limit)
         .offset(offset)
@@ -491,7 +493,7 @@ async def get_conversation(
 
     # 获取消息总数用于前端分页
     count_result = await db.execute(
-        select(func.count(ChatMessage.id)).where(ChatMessage.conversation_id == conversation_id)
+        select(func.count(ChatMessage.id)).where(ChatMessage.conversation_id == conversation_id, ChatMessage.status != STAGING)
     )
     total_messages = count_result.scalar() or 0
     from app.services.coach_chat_store import tool_process_for_messages
@@ -747,16 +749,6 @@ async def update_conversation(
     return response_payload
 
 
-async def _discard_lesson_projection(db, uid, conversation_id):
-    """A changed source cannot keep its old working card or pending writes."""
-    from app.models.coach_session_state import CoachSessionBatch, CoachSessionState
-    from app.models.coach_settlement import CoachLessonWakeup, CoachSettlementProposal
-
-    for model in (CoachSessionBatch, CoachSessionState, CoachSettlementProposal, CoachLessonWakeup):
-        await db.execute(delete(model).where(
-            model.user_id == uid, model.conversation_id == conversation_id))
-
-
 @router.post("/{conversation_id}/truncate")
 async def truncate_conversation(
     conversation_id: int,
@@ -778,7 +770,9 @@ async def truncate_conversation(
     messages = (await db.scalars(select(ChatMessage).where(
         ChatMessage.conversation_id == conversation_id,
     ).order_by(ChatMessage.id.asc()))).all()
-    kept, to_delete = messages[:body.keep_count], messages[body.keep_count:]
+    visible = [m for m in messages if m.status != STAGING]
+    kept = visible[:body.keep_count]
+    to_delete = visible[body.keep_count:] + [m for m in messages if m.status == STAGING]
     if to_delete:
         from app.models.memory import ConversationSummary
         await _discard_lesson_projection(db, current_user.id, conversation_id)
@@ -855,7 +849,7 @@ async def fork_conversation(
 
     msg_result = await db.execute(
         select(ChatMessage)
-        .where(ChatMessage.conversation_id == conversation_id)
+        .where(ChatMessage.conversation_id == conversation_id, ChatMessage.status != STAGING)
         .order_by(ChatMessage.id)
     )
     source_messages = msg_result.scalars().all()
@@ -869,6 +863,9 @@ async def fork_conversation(
         user_id=current_user.id,
         title=body.title or f"{source.title or '新对话'} 的分支",
         project_id=source.project_id,
+        material_id=source.material_id,
+        chapter_id=source.chapter_id,
+        study_mode=source.study_mode,
         # Forked histories need their own digest cursor; never reuse a summary
         # which may cover messages not present in this branch.
         summary=None,
@@ -923,6 +920,9 @@ async def fork_conversation(
         "id": fork.id,
         "title": fork.title,
         "project_id": fork.project_id,
+        "material_id": fork.material_id,
+        "chapter_id": fork.chapter_id,
+        "study_mode": fork.study_mode,
         "is_pinned": fork.is_pinned,
         "is_archived": fork.is_archived,
         "summary": fork.summary,

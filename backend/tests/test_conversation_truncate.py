@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from app.services.chat_progress import save_chat_progress
 from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -98,6 +99,54 @@ async def seeded(tmp_path):
                                   stranger_id=stranger_id, conv_id=conv_id)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_retry_is_private_until_completed_and_cannot_replace_a_newer_reply(seeded):
+    s = seeded
+    path = f'/api/conversations/{s.conv_id}'
+    async def visible():
+        return (await s.client.get(path)).json()['messages']
+
+    before = await visible()
+    async def start():
+        body = ChatRequest(message='new', conversation_id=s.conv_id, replace_reply_id=before[-1]['id'])
+        args = dict(body=body, user_id=s.owner_id, sessionmaker=s.factory)
+        await save_chat_progress(**args)
+        await save_chat_progress(**args, content='partial')
+        return args
+
+    failed = await start()
+    assert await visible() == before
+    await save_chat_progress(**failed, content='partial', status='interrupted')
+    assert await visible() == before
+    winner, loser = await start(), await start()
+    await save_chat_progress(**winner, content='successful', status='completed')
+    with pytest.raises(HTTPException) as error:
+        await save_chat_progress(**loser, content='stale', status='completed')
+    assert error.value.status_code == 409
+    await save_chat_progress(**loser, content='stale', status='interrupted')
+    after = await visible()
+    assert after[:2] == before[:2]
+    assert [m['content'] for m in after[2:]] == ['new', 'successful']
+    assert all(m['status'] == 'completed' for m in after)
+
+
+@pytest.mark.asyncio
+async def test_late_progress_cannot_resurrect_a_truncated_turn(seeded):
+    s = seeded
+    old = dict(body=ChatRequest(message='A', conversation_id=s.conv_id), user_id=s.owner_id, sessionmaker=s.factory)
+    await save_chat_progress(**old)
+    result = await s.client.post(f'/api/conversations/{s.conv_id}/truncate', json={'keep_count': 4})
+    assert result.json()['deleted_count'] == 2
+    await save_chat_progress(body=ChatRequest(message='B', conversation_id=s.conv_id), user_id=s.owner_id, sessionmaker=s.factory)
+    for status in ['streaming', 'interrupted', 'completed']:
+        with pytest.raises(HTTPException) as err:
+            await save_chat_progress(**old, content='late', status=status)
+        assert err.value.status_code == 409
+    async with s.factory() as db:
+        assert await db.get(ChatTurn, str(old['body'].turn_id)) is None
+        assert (await db.scalars(select(ChatMessage.content).order_by(ChatMessage.id))).all()[4:] == ['B', '']
 
 
 @pytest.mark.asyncio

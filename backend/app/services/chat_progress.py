@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.services.chat_titles import build_provisional_title, is_placeholder_title
+from app.services.chat_replacement import STAGING, discard_staged_pair, publish_replacement, replacement_target
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.session import StudySession, Conversation
 from app.utils.mutation_lock import lock_user_mutation
@@ -16,6 +17,8 @@ from app.utils.utc import utc_now_db
 def chat_request_hash(body) -> str:
     """Identity of one turn request; stable across retries of the same turn."""
     payload = body.model_dump(mode="json")
+    if payload.get('replace_reply_id') is None:
+        payload.pop('replace_reply_id', None)
     if payload.get('action') is None:  # compatibility with turns created before explicit actions
         payload.pop('action', None)
     return hashlib.sha256(json.dumps(payload, sort_keys=True,
@@ -52,6 +55,8 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
         from app.database import async_session_maker
         sessionmaker = async_session_maker
     turn_id = str(body.turn_id)
+    replacing = getattr(body, 'replace_reply_id', None)
+    reserving = content is None and status == 'streaming'
     # The body may carry base64 images; streaming callers hash it once per turn.
     digest = request_hash or chat_request_hash(body)
     async with sessionmaker() as db:
@@ -74,12 +79,26 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             if sess and (is_session_live(sess) or (
                     turn is not None and turn.study_session_id == sess.id)):
                 valid_session_id = int(sess.id)
-                parents.append((Conversation, "session_id", sess.id))
+                if not replacing:
+                    parents.append((Conversation, "session_id", sess.id))
                 if turn is None and is_session_live(sess):
                     sess.last_active_at = utc_now_db()
         existed = turn is not None
+        if not existed and not reserving:
+            raise HTTPException(409, '对话历史已改变，生成已停止')
         if turn and (turn.user_id != user_id or turn.request_hash != digest):
             raise HTTPException(409, "本次消息标识已用于其他请求")
+        if replacing and not existed:
+            if not body.conversation_id or conv.is_archived:
+                raise HTTPException(409, '对话记录已修改，请重新发送。')
+            await replacement_target(db, conv.id, replacing)
+        if turn and turn.status == 'superseded':
+            raise HTTPException(409, '对话历史已改变，生成已停止')
+        if replacing and status == 'interrupted' and turn.status == 'streaming':
+            await discard_staged_pair(db, conv.id, turn_id)
+            turn.status, turn.updated_at = 'interrupted', utc_now_db()
+            await db.commit()
+            return {'existed': True, 'status': 'interrupted', 'content': ''}
         if parking and not existed:
             # Commit the marker and the promise to revisit it together, once per turn.
             from app.services.side_thread_service import park_side_question
@@ -93,7 +112,7 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             raise HTTPException(409, '该请求已提交但回复未完成，请查看历史记录后发起新的提问。')
         now = utc_now_db()
         if not turn:
-            if body.conversation_id:
+            if body.conversation_id and not replacing:
                 from app.services.memory_recall_service import reinforce_previous_recall
                 await reinforce_previous_recall(db, user_id, body.conversation_id,
                     turn_id, body.message, now=now)
@@ -105,9 +124,9 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
                 extra = ({"image_data": json.dumps(body.image_data, ensure_ascii=False) if body.image_data else None}
                          if model is ChatMessage else {"message_type": "chat"})
                 db.add(model(**{parent: parent_id}, turn_id=turn_id, role="user", content=body.message,
-                             status="completed", **extra))
+                             status=STAGING if replacing else "completed", **extra))
                 db.add(model(**{parent: parent_id}, turn_id=turn_id, role="assistant", content="",
-                             status="streaming"))
+                             status=STAGING if replacing else "streaming"))
             await db.flush()
         if context_diagnostics is not None and turn.status == "streaming" and not existed:
             turn.context_diagnostics = json.dumps(context_diagnostics, ensure_ascii=False)
@@ -127,7 +146,12 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
                 raise HTTPException(409, "对话历史已改变，生成已停止")
             if content is not None and turn.status == "streaming":
                 message.content = content
-                message.status = status
+                if replacing and status == 'completed':
+                    if not content.strip() or action_status in ('not_delivered', 'disabled'):
+                        raise HTTPException(409, '对话记录已修改，请重新发送。')
+                    await publish_replacement(db, conv, turn, replacing)
+                elif not replacing:
+                    message.status = status
                 demo = getattr(body, '_teaching_demo', None)
                 if model is ChatMessage and status == 'completed' and demo:
                     from app.services.teaching_demo import demo_block
@@ -171,7 +195,7 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
         # Intermediate checkpoints only touch the reply; the conversation row is
         # updated when the turn starts and when it reaches a terminal status.
         should_auto_title = False
-        if body.conversation_id and (not existed or (content is not None and status != "streaming")):
+        if body.conversation_id and ((not existed and not replacing) or (content is not None and status != "streaming" and turn.status == status)):
             if is_placeholder_title(conv.title):
                 should_auto_title = not existed
                 conv.title = build_provisional_title(body.message)

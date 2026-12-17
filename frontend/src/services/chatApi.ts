@@ -280,6 +280,7 @@ export interface SendMessageStreamCallbacks {
 
 export interface SendMessageStreamParams {
   message: string
+  replaceReplyId?: number
   teachingDemo?: boolean
   conversationId?: number
   materialIds?: number[]
@@ -305,6 +306,7 @@ export interface SendMessageStreamParams {
  */
 export async function sendMessageStream({
   message,
+  replaceReplyId,
   teachingDemo,
   conversationId,
   materialIds,
@@ -353,6 +355,7 @@ export async function sendMessageStream({
       message,
     }
     if (!resumeSourceTurnId) onTurnId?.(payload.turn_id)
+    if (replaceReplyId) payload.replace_reply_id = replaceReplyId
     if (steerRedirect) payload.steer_redirect = true
     if (action) payload.action = action
     else if (skillId) payload.skill_id = skillId

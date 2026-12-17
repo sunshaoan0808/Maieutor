@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, update, exists, and_, or_
+from sqlalchemy import select, update, delete, exists, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.base import new_job_id
@@ -44,6 +44,10 @@ async def recover_stale_streaming_turns(db: AsyncSession, *, now: datetime | Non
     result = await db.execute(update(ChatTurn).where(
         ChatTurn.status == 'streaming', ChatTurn.updated_at < cutoff
     ).values(status='interrupted').execution_options(synchronize_session=False))
+    from app.services.chat_replacement import STAGING
+    await db.execute(delete(ChatMessage).where(
+        ChatMessage.status == STAGING, ChatMessage.turn_id.in_(select(ChatTurn.id).where(
+            ChatTurn.status == 'interrupted', ChatTurn.updated_at < cutoff))))
     messages = await db.execute(update(ChatMessage).where(
         ChatMessage.status == 'streaming',
         or_(exists(select(ChatTurn.id).where(

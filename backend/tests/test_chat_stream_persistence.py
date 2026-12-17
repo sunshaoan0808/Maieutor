@@ -66,6 +66,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
             history=[],
         )
 
+        await save_chat_progress(body=body, user_id=user_id, sessionmaker=self.sessionmaker)
         with patch(
             "app.routers.chat.enrich_streamed_chat_turn",
             side_effect=RuntimeError("summary service unavailable"),
@@ -106,6 +107,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
             history=[],
         )
 
+        await save_chat_progress(body=body, user_id=user_id, sessionmaker=self.sessionmaker)
         enrichment = await _persist_streamed_chat_turn(
             body=body,
             full_reply="好的，我们继续。",

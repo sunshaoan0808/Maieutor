@@ -50,7 +50,9 @@ async def window(factory):
 
 async def save(factory, conv, message):
     sessions, uid, *_ = factory
-    await save_chat_progress(body=ChatRequest(conversation_id=conv, message=message), user_id=uid,
+    body = ChatRequest(conversation_id=conv, message=message)
+    await save_chat_progress(body=body, user_id=uid, sessionmaker=sessions)
+    await save_chat_progress(body=body, user_id=uid,
                              content='教练回应', status='completed', sessionmaker=sessions)
 
 
