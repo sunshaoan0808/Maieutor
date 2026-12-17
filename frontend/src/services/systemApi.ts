@@ -8,7 +8,6 @@ export interface PublicSystemConfig {
   ai_setup_guide_name?: string
   ai_setup_guide_base_url?: string
   community_group_text?: string
-  account_support_contact?: string
   mcp_public_url?: string
   registration_mode?: 'open' | 'invite' | 'closed'
   first_user?: boolean

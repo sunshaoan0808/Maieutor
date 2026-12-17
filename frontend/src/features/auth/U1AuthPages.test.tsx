@@ -69,7 +69,6 @@ it('hides registration when closed and displays the self-hosted reset fallback',
   expect(forgot).toBeTruthy()
   await act(async () => forgot!.click())
   expect(host.textContent).toContain('python -m app.cli.accounts reset-link')
-  expect(host.querySelector('details')?.open).toBe(false)
 })
 
 it('distinguishes a failed configuration fetch from closed signup and retries into registration', async () => {

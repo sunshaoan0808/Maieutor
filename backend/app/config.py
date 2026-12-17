@@ -374,7 +374,6 @@ class Settings(BaseSettings):
     AI_SETUP_GUIDE_NAME: str = ""
     AI_SETUP_GUIDE_BASE_URL: str = ""
     COMMUNITY_GROUP_TEXT: str = ""
-    ACCOUNT_SUPPORT_CONTACT: str = ""
     MCP_PUBLIC_URL: str = ""
     APP_UPDATE_MANIFEST_URL: str = _DEFAULT_UPDATE_MANIFEST_URL
 

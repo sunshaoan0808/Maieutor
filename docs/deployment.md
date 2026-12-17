@@ -10,7 +10,7 @@
 
 首次安装可执行 `python3 scripts/init_local_env.py` 生成随机密钥，不覆盖现有 `.env`。设置 `PUBLIC_BASE_URL=https://example.com`（换成自己的 HTTPS 域名，末尾不带斜杠）；默认仅允许该域名，多个来源可另设 `CORS_ORIGINS` JSON 数组。完成首位管理员注册后再向公众开放。
 
-`ACCOUNT_SUPPORT_CONTACT` 可填写公开的 HTTPS 私信地址或支持邮箱。`SLEEP_MODEL_ENABLED` 默认关闭夜间记忆整理的模型调用，备课、课后结算及笔记诊断各有独立逻辑。启用 MCP 后，连接地址默认使用本站 `/api/mcp`，也可显式指定 `MCP_PUBLIC_URL`。仅私有本地模式允许选择 `ALLOW_PRIVATE_AI_ENDPOINTS=true`。
+`SLEEP_MODEL_ENABLED` 默认关闭夜间记忆整理的模型调用，备课、课后结算及笔记诊断各有独立逻辑。启用 MCP 后，连接地址默认使用本站 `/api/mcp`，也可显式指定 `MCP_PUBLIC_URL`。仅私有本地模式允许选择 `ALLOW_PRIVATE_AI_ENDPOINTS=true`。
 
 ## Caddy 站点
 

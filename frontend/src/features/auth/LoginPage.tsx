@@ -63,8 +63,6 @@ export function LoginPage() {
   const publicConfig = usePublicConfig()
   const firstUser = publicConfig.data?.first_user === true
   const registrationMode = publicConfig.data?.registration_mode
-  const contact = publicConfig.data?.account_support_contact?.trim() || ''
-  const support = /^https:\/\/[^\s]+$/i.test(contact) ? contact : EMAIL_RE.test(contact) ? `mailto:${contact}` : ''
   // A closed instance must not briefly expose an enabled registration form
   // before public-config resolves (or when the request fails).
   const canRegister = publicConfig.isSuccess && (firstUser || registrationMode === 'open' || registrationMode === 'invite')
@@ -368,7 +366,7 @@ export function LoginPage() {
 
           {mode === 'recover' ? (
             <section className={s.form}>
-              {!publicConfig.isSuccess ? null : publicConfig.data.email_enabled ? (
+              {publicConfig.data?.email_enabled ? (
                 <form className={s.form} onSubmit={sendResetEmail}>
                   <Field label={tr('用户名或邮箱')} htmlFor="recover-login">
                     <Input id="recover-login" name="recover-login" autoComplete="username" size="lg"
@@ -384,17 +382,12 @@ export function LoginPage() {
                 </form>
               ) : (
                 <>
-                  <Notice tone="ink">{support
-                    ? <a href={support} target="_blank" rel="noopener noreferrer">{tr('私信站点管理员')}</a>
-                    : tr('请通过原邀请或推广渠道私信站点管理员。')}
-                    {' '}{tr('请勿在公开评论中发送账号信息或密码。')}</Notice>
-                  <details><summary>{tr('自部署管理员操作')}</summary>
+                  <Notice tone="ink">{tr('请联系这个站点的管理员，为你生成一个重置密码的链接。')}</Notice>
                   <p>{tr('如果你就是管理员，在服务器上运行：')}</p>
                   <code style={{ display: 'block', padding: 12, border: '1px solid var(--mx-border)', overflowWrap: 'anywhere' }}>
                     python -m app.cli.accounts reset-link &lt;你的用户名&gt;
                   </code>
                   <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText('python -m app.cli.accounts reset-link <你的用户名>')}>{tr('复制命令')}</Button>
-                  </details>
                 </>
               )}
               <Button variant="secondary" block onClick={() => switchMode('login')}>{tr('返回登录')}</Button>
