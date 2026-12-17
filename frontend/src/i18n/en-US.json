@@ -1,4 +1,8 @@
 {
+  "已复制草稿": "Draft copied",
+  "复制失败，请手动选择文字复制": "Copy failed. Select the text and copy it manually.",
+  "复制冲突草稿": "Copy unsaved draft",
+  "另一窗口已更新正文。本页暂存了未保存的草稿，刷新前请先复制。": "Another window updated this document. Copy your unsaved draft before refreshing.",
   "预构建镜像（需拉取权限）": "Prebuilt images (pull access required)",
   "首次安装需要 Git、Python 3 和 Docker Compose。已有配置不会被覆盖。": "First install requires Git, Python 3 and Docker Compose. Existing settings are kept.",
   "{0} · 上次有卡点，建议巩固": "{0} · Revisit the point you got stuck on",

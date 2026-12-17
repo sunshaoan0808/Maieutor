@@ -202,6 +202,10 @@ export interface MaterialOutlineBridge {
   onStudyChapter?: (chapterId: number) => void
 }
 
+function conflictDraftKey(owner: number | undefined, material: MaterialItem) {
+  return ['material-draft-conflict', owner, material.id, material.created_at] as const
+}
+
 interface ReaderProps {
   material: MaterialItem
   projects: ChatProject[]
@@ -355,6 +359,8 @@ export const MaterialReader = memo(function MaterialReader({
   const [draftContent, setDraftContent] = useState(raw)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const conflictKey = conflictDraftKey(owner, material)
+  const conflictDraft = queryClient.getQueryData<string>(conflictKey)
   const [, setSyncRev] = useState(0)
   const lastSyncedRawRef = useRef(raw)
   const lastSyncedTitleRef = useRef(leafTitle)
@@ -565,7 +571,10 @@ export const MaterialReader = memo(function MaterialReader({
 
       const run = async (): Promise<boolean> => {
         let pendingSnap = opts?.snapshot ?? null
-        const targetMaterialId = pendingSnap ? pendingSnap.material.id : latestEditRef.current.material.id
+        const target = pendingSnap?.material ?? latestEditRef.current.material
+        const account = useAuthStore.getState().user?.id
+        const targetMaterialId = target.id
+        let attemptedContent = pendingSnap?.draftContent ?? latestEditRef.current.draftContent
         try {
           while (true) {
             const cur = pendingSnap ?? {
@@ -612,7 +621,11 @@ export const MaterialReader = memo(function MaterialReader({
               setSaveError(null)
             }
 
+            attemptedContent = cur.draftContent
             const saved = await onSaveRef.current!(cur.material, payload)
+            if (payload.content !== undefined && saved.content !== payload.content) {
+              throw new ApiRequestError('Content changed during save', { status: 409 })
+            }
             const savedRaw = payload.content !== undefined ? (saved?.content ?? cur.draftContent) : cur.syncedRaw
             const savedLeaf =
               payload.title !== undefined
@@ -645,7 +658,16 @@ export const MaterialReader = memo(function MaterialReader({
           }
           return true
         } catch (error) {
-          const msg = error instanceof ApiRequestError && error.status === 409
+          const conflict = error instanceof ApiRequestError && error.status === 409
+          if (conflict && account && account === useAuthStore.getState().user?.id) {
+            // An inactive query is short-lived, cleared on sign-out, and never
+            // replayed as an edit against a more recent server revision.
+            const current = latestEditRef.current
+            queryClient.setQueryData(conflictDraftKey(account, target),
+              current.material.id === target.id ? current.draftContent : attemptedContent)
+            void queryClient.invalidateQueries({ queryKey: ['materials', 'detail', target.id] })
+          }
+          const msg = conflict
             ? tr('正文已在其他窗口更新。当前草稿未覆盖原文，请复制后重新打开资料。')
             : getApiErrorMessage(error, '自动保存失败，请稍后重试')
           if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
@@ -1244,6 +1266,21 @@ export const MaterialReader = memo(function MaterialReader({
           data-has-studybar={validLinkedTask || undefined}
         >
           <article ref={articleRef}>
+            {conflictDraft !== undefined && <Notice tone="warning"
+              actions={<Button size="sm" onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(editing && saveError ? draftContent : conflictDraft)
+                  if (queryClient.getQueryData(conflictKey) === conflictDraft) {
+                    queryClient.removeQueries({ queryKey: conflictKey, exact: true })
+                    setSyncRev(n => n + 1)
+                  }
+                  toast.success(tr('已复制草稿'))
+                } catch {
+                  toast.error(tr('复制失败，请手动选择文字复制'))
+                }
+              }}>{tr('复制冲突草稿')}</Button>}>
+              {tr('另一窗口已更新正文。本页暂存了未保存的草稿，刷新前请先复制。')}
+            </Notice>}
             <header className={s.head} key={material.id}>
               <div className={s.kicker}>
                 <span className={s.kickerKind}>
@@ -1590,7 +1627,7 @@ export const MaterialReader = memo(function MaterialReader({
                   title="这篇文档还是空的"
                   body="点击下方按钮进入编辑模式，直接撰写 Markdown 笔记或文档。"
                   actions={
-                    <Button size="sm" variant="secondary" icon={<Pencil />} onClick={() => setEditing(true)}>
+                    <Button size="sm" variant="secondary" icon={<Pencil />} onClick={() => void switchEditMode('write')}>
                       开始编辑
                     </Button>
                   }
