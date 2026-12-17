@@ -15,7 +15,8 @@ from app.database import Base, _configure_sqlite_connection
 from app.models.concept import Concept, ConceptLink
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.material import Chapter, Material
-from app.models.question import ReviewSchedule
+from app.models.question import ReviewSchedule, Question, WrongQuestion
+from app.models.learning_event import LearningEvent
 from app.models.user import User
 from app.routers.review import (
     ReviewCompleteRequest,
@@ -304,6 +305,36 @@ class LearnerModelServiceTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
 
         self.assertEqual(result["evidence"]["observed_at"], expected_utc)
+
+    async def test_wrong_review_and_legacy_replay_never_use_unrelated_bank_id(self):
+        from app.services.projection_outbox_service import _event_targets_concept
+        uid = await self._create_user('collision')
+        unrelated = await self._create_concept(uid, '积分')
+        correct = await self._create_concept(uid, '几何')
+        async with self.sessionmaker() as db:
+            mat = Material(user_id=uid, title='数学', content='正文')
+            db.add(mat)
+            await db.flush()
+            ch = Chapter(material_id=mat.id, title='复习', content='复习')
+            db.add(ch)
+            await db.flush()
+            for qid, cid in [(1, unrelated), (20, correct)]:
+                db.add(Question(id=qid, user_id=uid, chapter_id=ch.id, content=str(qid)))
+                db.add(ConceptLink(user_id=uid, concept_id=cid, target_type='question', target_id=qid))
+            await db.flush()
+            db.add(WrongQuestion(id=1, user_id=uid, question_id=20))
+            task = ReviewSchedule(user_id=uid, item_type='question', item_id=1, scheduled_date=self.now)
+            db.add(task)
+            await db.flush()
+            await complete_review_task(task.id, ReviewCompleteRequest(attempt_id=uuid.uuid4(), quality=4),
+                                       db, await db.get(User, uid))
+            event = await db.scalar(select(LearningEvent).where(LearningEvent.event_type == 'review.completed'))
+            self.assertEqual(event.event_data['target_type'], 'wrong_question')
+            self.assertIsNone(await db.get(UserConceptState, (uid, unrelated)))
+            self.assertIsNotNone((await db.get(UserConceptState, (uid, correct))).next_review_at)
+            event.event_data = {k: v for k, v in event.event_data.items() if not k.startswith('target_')}
+            self.assertFalse(await _event_targets_concept(db, event, unrelated))
+            self.assertTrue(await _event_targets_concept(db, event, correct))
 
     async def test_chapter_review_does_not_distribute_self_rating_to_all_concepts(self):
         user_id = await self._create_user("route-owner")

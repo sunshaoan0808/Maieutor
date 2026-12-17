@@ -666,6 +666,21 @@ async def test_insight_shown_filters_expiry_and_snooze_lifecycle(env):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('prefix', ['并不', '并非', '不再', '未必'])
+async def test_contained_negation_is_not_extra_detail(env, prefix):
+    text = '喜欢看每段代码后的逐行中文解释'
+    async with env.factory.begin() as db:
+        rows = [UserMemory(user_id=env.owner, memory_key=f'pref-{n}', memory_value=value,
+                           category='preference', confidence=.85, status='active', review_status='confirmed',
+                           is_locked=0, confirmed_by='user') for n, value in enumerate((text, prefix + text))]
+        db.add_all(rows)
+        await db.flush()
+        result = await scan_memory_compaction(db, env.owner, apply_safe_auto=True, use_llm=False)
+        assert result['auto_merged_groups'] == 0
+        assert [(row.status, row.memory_value) for row in rows] == [('active', text), ('active', prefix + text)]
+
+
+@pytest.mark.asyncio
 async def test_low_similarity_same_key_and_polarity_changes_are_review_only(env):
     await memories(env, values=[
         "当前每天学习计划：早上学习 Python，晚上复习错题。",

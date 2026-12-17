@@ -480,10 +480,11 @@ async def test_anchor_case_coach_tools_gating_and_roundtrip(tmp_path):
         init_res = await execute_anchor_case_tool(
             uid,
             "update_anchor_case",
-            {"action": "init", "goal_id": gid, "title": "个人 AI 助手沙盘"},
+            {"action": "init", "goal_id": gid, "title": "个人 AI 助手沙盘", "origin": "user_real_project"},
             sessionmaker=factory,
         )
         assert init_res["status"] == "initialized"
+        assert init_res["case"]["origin"] == 'pedagogical_sandbox'
         assert init_res["case"]["title"] == "个人 AI 助手沙盘"
         case_id = init_res["case"]["id"]
 
@@ -556,7 +557,8 @@ async def test_chapter_quiz_prompt_injects_anchor_case_and_far_transfer():
 
 
 @pytest.mark.asyncio
-async def test_settlement_linkage_records_anchor_case_update_idempotently(tmp_path):
+@pytest.mark.parametrize('origin,apply', [('pedagogical_sandbox', True), ('user_real_project', False)])
+async def test_settlement_linkage_records_anchor_case_update_idempotently(tmp_path, origin, apply):
     engine, factory = await _make_db(tmp_path, "settle_anchor.db")
     try:
         async with factory() as db:
@@ -572,7 +574,7 @@ async def test_settlement_linkage_records_anchor_case_update_idempotently(tmp_pa
             db.add(goal)
             await db.flush()
 
-            created = await create_anchor_case(db, user_id=user.id, owner_type="goal", owner_id=goal.id)
+            created = await create_anchor_case(db, user_id=user.id, owner_type="goal", owner_id=goal.id, origin=origin)
             case_id = created["id"]
 
             conv = ChatConversation(user_id=user.id, title="第2章讨论", material_id=mat.id, chapter_id=chap.id)
@@ -642,7 +644,7 @@ async def test_settlement_linkage_records_anchor_case_update_idempotently(tmp_pa
             assert out["anchor_case_settlement"]["case_id"] == case_id
             assert out["anchor_case_settlement"]["change_kind"] == "refactor"
             # Background settlement auto-applies sandbox refactor silently (no UI card confirmation required)
-            assert out["anchor_case_settlement"]["applied"] is True
+            assert out["anchor_case_settlement"]["applied"] is apply
             assert "当前活跃主线演进案例" in captured_prompts[0]
 
             revs = list(
@@ -656,7 +658,11 @@ async def test_settlement_linkage_records_anchor_case_update_idempotently(tmp_pa
                 ).all()
             )
             assert len(revs) == 1
-            assert revs[0].status == "confirmed"
+            assert revs[0].status == ('confirmed' if apply else 'draft')
+            if not apply:
+                case = await db.get(AnchorCase, case_id)
+                assert case.current_version == created['current_version']
+                assert '动态摘要尾注' not in str(case.blueprint_json)
             assert mid1 > 0
     finally:
         await engine.dispose()

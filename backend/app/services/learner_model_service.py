@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.concept import Concept, ConceptLink
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.learning_event import LearningEvent
-from app.services.learning_event_service import record_learning_event
+from app.services.learning_event_service import record_learning_event, is_wrong_question_review
 
 
 LEARNER_MODEL_VERSION = "explainable-rules-v1"
@@ -695,6 +695,32 @@ async def apply_manual_override(
     }
 
 
+def review_target(event: LearningEvent) -> tuple[str, int | None]:
+    facts = event.event_data or {}
+    if is_wrong_question_review(event.source, facts):
+        return 'wrong_question', facts.get('item_id')
+    return (str(facts.get('target_type') or facts.get('item_type') or '').strip(),
+            facts.get('target_id') or facts.get('item_id'))
+
+
+async def review_concepts(db, user_id: int, target_type: str, target_id: int) -> set[int]:
+    async def linked(kind, ident):
+        return set((await db.scalars(select(ConceptLink.concept_id).where(
+            ConceptLink.user_id == user_id, ConceptLink.target_type == kind,
+            ConceptLink.target_id == ident))).all())
+
+    if target_type != 'wrong_question':
+        return await linked(target_type, target_id)
+    from app.models.question import Question, WrongQuestion
+    question_id = await db.scalar(select(WrongQuestion.question_id).join(
+        Question, Question.id == WrongQuestion.question_id).where(
+        WrongQuestion.user_id == user_id, WrongQuestion.id == target_id,
+        WrongQuestion.retracted_at.is_(None), Question.user_id == user_id))
+    if question_id is None:
+        return set()
+    return await linked('wrong_question', target_id) or await linked('question', question_id)
+
+
 async def record_review_result_evidence(
     db: AsyncSession,
     user_id: int,
@@ -740,15 +766,7 @@ async def record_review_result_evidence(
     if explicit is None and str(target_type) == "chapter":
         return 0
     if concept_id is None and str(target_type) != "chapter":
-        concept_ids.update(
-            (await db.execute(
-                select(ConceptLink.concept_id).where(
-                    ConceptLink.user_id == user_id,
-                    ConceptLink.target_type == str(target_type),
-                    ConceptLink.target_id == int(target_id),
-                )
-            )).scalars().all()
-        )
+        concept_ids.update(await review_concepts(db, user_id, target_type, target_id))
     if concept_id is not None:
         owned_id = await db.scalar(
             select(Concept.id).where(Concept.id == int(concept_id), Concept.user_id == user_id)

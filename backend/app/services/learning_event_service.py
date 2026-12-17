@@ -434,6 +434,10 @@ async def record_review_completed_event(
             float(normalized_score) if normalized_score is not None else None
         ),
     }
+    if is_wrong_question_review(source, payload):
+        # The schedule's legacy "question" ID is a WrongQuestion primary key.
+        # Keep it for scheduling, but make the evidence namespace explicit.
+        payload.update(target_type='wrong_question', target_id=item_id)
     return await record_learning_event(
         db,
         user_id,
@@ -444,6 +448,11 @@ async def record_review_completed_event(
         occurred_at=occurred_at,
         metadata={"schema_version": EVENT_SCHEMA_VERSION, "review_key": review_key},
     )
+
+
+def is_wrong_question_review(source: str, payload: dict) -> bool:
+    return (source in {'review_router', 'wrong_questions_router', 'chat_question_sets', 'first_party_outcome'}
+            and payload.get('entity_type') == 'review_schedule' and payload.get('item_type') == 'question')
 
 
 async def list_recent_learning_events(

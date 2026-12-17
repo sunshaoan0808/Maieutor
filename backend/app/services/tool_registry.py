@@ -349,7 +349,7 @@ class UpdateAnchorCaseArguments(ToolArguments):
     title: str | None = Field(default=None, max_length=200)
     goal_summary: str | None = Field(default=None, max_length=1000)
     anchor_mode: Literal["evolving_system", "problem_chain", "recurring_scenario", "framework_only"] | None = None
-    origin: Literal["pedagogical_sandbox", "user_real_project"] | None = None
+    origin: Literal["pedagogical_sandbox"] | None = None
     trigger_problem: str = Field(default="", max_length=600)
     module_updates: list[AnchorModuleUpdateArg] | None = Field(default=None, max_length=12)
     open_tensions: list[str] | None = Field(default=None, max_length=8)

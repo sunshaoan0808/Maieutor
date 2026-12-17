@@ -1073,11 +1073,12 @@ def _apply_evolution_patch(
             continue
 
         locked = bool(existing.get("user_locked"))
+        if locked:
+            # Even a rename or clearing the lock must not silently modify a locked module.
+            touched_locked.append(key)
         if "design_decision" in patch and patch["design_decision"] is not None:
             new_dec = " ".join(str(patch["design_decision"]).split()).strip()[:500]
             if new_dec != existing.get("design_decision", ""):
-                if locked:
-                    touched_locked.append(key)
                 has_decision_change = True
                 if existing.get("design_decision") and new_dec:
                     bp["refactored_decisions"].append({
@@ -1091,8 +1092,6 @@ def _apply_evolution_patch(
         if "case_status" in patch and patch["case_status"] is not None:
             new_st = str(patch["case_status"]).strip().lower()
             if new_st in VALID_CASE_STATUSES and new_st != existing["case_status"]:
-                if locked and new_st in ("unbuilt", "needs_refactor"):
-                    touched_locked.append(key)
                 existing["case_status"] = new_st
         if name and name != existing["name"]:
             existing["name"] = name
@@ -1224,7 +1223,7 @@ async def evolve_anchor_case(
     #   so sandbox case evolution runs silently without requiring a UI confirmation card.
     must_draft = False
     if source != "user":
-        if require_confirmation is True:
+        if case.origin != 'pedagogical_sandbox' or require_confirmation is True:
             must_draft = True
         elif touched_locked:
             must_draft = True
@@ -1508,7 +1507,7 @@ async def reconfigure_anchor_case(
         )
 
     now = utc_now_db()
-    must_draft = bool(source != "user" and touched_locked)
+    must_draft = bool(source != "user" and (case.origin != 'pedagogical_sandbox' or touched_locked))
     cleaned_title = (
         " ".join(str(title).split()).strip()[:200]
         if (title is not None and str(title).strip())
@@ -1972,7 +1971,7 @@ async def execute_anchor_case_tool(
                     title=args.get("title"),
                     goal_summary=args.get("goal_summary"),
                     anchor_mode=args.get("anchor_mode"),
-                    origin=args.get("origin") or "pedagogical_sandbox",
+                    origin="pedagogical_sandbox",
                 )
                 await db.commit()
                 return {"status": "initialized", "case": created}

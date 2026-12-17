@@ -53,7 +53,7 @@ _NEUTRAL_NEGATION_RE = re.compile(
     r"(?:已学|已掌握|掌握|已完成|完成|已读|有|是|对)\s*[/、与和或\-]\s*(?:未学|未掌握|未完成|未读|无|否|错)"
     r"|(?:未学|未掌握|未完成|未读|无|否|错)\s*[/、与和或\-]\s*(?:已学|已掌握|掌握|已完成|完成|已读|有|是|对)"
     r"|是否|有无|未学状态|已学未学|未知数?|无向图|无穷|无限|无监督|无状态|非负|非线性|非对称|非阻塞|非零|不变量|不等式|不确定度"
-    r"|不同|不仅|不但|不只|不错|不断|不限于|不止|不足|不够|不可少|不可或缺|未来|未必|无须|无需|无论|不论|不管|不再|不可避免|不难|并不|并非",
+    r"|不同|不仅|不但|不只|不错|不断|不限于|不止|不足|不够|不可少|不可或缺|未来|无须|无需|无论|不论|不管|不可避免|不难",
     re.I,
 )
 _NEGATION = re.compile(r"不|没|未|无|非|\b(?:not|never|cannot|can't|without)\b", re.I)
@@ -61,7 +61,7 @@ _STANCE_PREDICATES = (
     "喜欢", "偏好", "希望", "需要", "愿意", "习惯", "擅长", "掌握",
     "理解", "熟悉", "适合", "同意", "看重", "倾向", "接受", "想要",
 )
-_NEG_PREFIX = r"(?:不|没|没有|未|未曾|无|别|不要|不想|尚未|还没)"
+_NEG_PREFIX = r"(?:不|没|没有|未|未曾|无|别|不要|不想|尚未|还没|并不|并非|不再|未必)"
 _ANTONYMS = (("开启", "关闭"), ("喜欢", "讨厌"), ("增加", "减少"), ("通过", "失败"), ("掌握", "遗忘"))
 _CHAPTER_ORDINAL_RE = re.compile(
     r"(?:^|[\s「《（(\/])0*\d{1,2}[-—_]\s*(?=第)"
@@ -246,6 +246,15 @@ def _has_direct_negation_conflict(clean_a: str, clean_b: str) -> bool:
     return False
 
 
+def _flips_polarity(a: str, b: str) -> bool:
+    # Extra constraints on another subject can be additive (e.g. “不要啰嗦”).
+    # But adding a negation to an otherwise contained sentence isn't enrichment.
+    left, right = normalize_memory(a), normalize_memory(b)
+    if (left in right or right in left) and _polarity_tokens(a) != _polarity_tokens(b):
+        return True
+    return _has_direct_negation_conflict(_NEUTRAL_NEGATION_RE.sub('', a), _NEUTRAL_NEGATION_RE.sub('', b))
+
+
 def _conflicting(a: UserMemory, b: UserMemory, *, allow_preference_family: bool = False) -> bool:
     av, bv = a.memory_value or "", b.memory_value or ""
     clean_a, clean_b = _NEUTRAL_NEGATION_RE.sub("", av), _NEUTRAL_NEGATION_RE.sub("", bv)
@@ -255,7 +264,7 @@ def _conflicting(a: UserMemory, b: UserMemory, *, allow_preference_family: bool 
     number_conflict = bool(nums_a and nums_b and not nums_a.issubset(nums_b) and not nums_b.issubset(nums_a))
     return (
         not _compatible_category(a.category, b.category, allow_preference_family=allow_preference_family)
-        or _has_direct_negation_conflict(clean_a, clean_b)
+        or _flips_polarity(av, bv)
         or number_conflict
         or any((left in clean_a and right in clean_b) or (right in clean_a and left in clean_b) for left, right in _ANTONYMS)
     )
@@ -305,7 +314,8 @@ async def apply_compaction_proposal(
     if not _matches_snapshot(snapshots, _before(row)):
         raise HTTPException(409, "Memory changed; scan again before applying")
     meta = dict(row.snapshot_before or {})
-    if auto and (row.compaction_type == "evolve" or meta.get("conflict")):
+    if auto and (row.compaction_type == "evolve" or meta.get("conflict") or any(
+            _flips_polarity(m.memory_value, row.proposed_value) for m in memories)):
         raise HTTPException(409, "This proposal requires confirmation")
     target = next((m for m in memories if m.id == row.target_memory_id), None)
     if target is None:
@@ -988,6 +998,11 @@ async def scan_memory_compaction(
         if p.target_memory_id is not None and (p.snapshot_before or {}).get("narrowed")
     }
     for group, kind, value, category, conflict, extra_evidence, custom_title, custom_reason, allow_auto, meta in candidates[:30]:
+        if not conflict and (any(_flips_polarity(m.memory_value, value) for m in group) or any(
+                _flips_polarity(a.memory_value, b.memory_value)
+                for i, a in enumerate(group) for b in group[i + 1:])):
+            conflict = True
+            value = '；'.join(dict.fromkeys(m.memory_value for m in group))
         snapshots = [memory_snapshot(m) for m in sorted(group, key=lambda m: m.id)]
         ids = [s["id"] for s in snapshots]
         # Respect explicit user scope-narrowing: do not re-abstract a memory the user pinned back.
