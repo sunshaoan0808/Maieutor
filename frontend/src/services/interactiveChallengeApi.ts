@@ -2,6 +2,7 @@ import { apiFetch, ApiRequestError } from './apiClient'
 
 export type ChallengeQuestionType = 'card' | 'single_choice' | 'fill_blank' | 'ordering' | 'matching' | 'spot_error'
 export type DrawMode = 'cards' | 'questions' | 'mixed'
+export type AnswerConfidence = 'certain' | 'unsure' | 'guess'
 
 export interface ChallengeQuestionPayload {
   options?: string[]
@@ -39,12 +40,15 @@ export interface ChallengeResult {
   concept_id: number | null
   wrong_question_id: number | null
   self_reported_unknown?: boolean
+  confidence?: AnswerConfidence | null
+  self_explanation?: string | null
 }
 
 export interface ChallengeSummary {
   score: number
   correct_count: number
   total: number
+  high_confidence_wrong?: number
   draw_mode?: DrawMode | null
   cards_total?: number
   cards_known?: number
@@ -126,11 +130,16 @@ export const answerInteractiveChallenge = (
   index: number,
   answer: string,
   unknown = false,
+  confidence?: AnswerConfidence | null,
 ) =>
   apiFetch<ChallengeAnswerResponse>(`/api/quiz/challenges/${challengeId}/answer`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(unknown ? { index, unknown: true } : { index, answer }),
+    body: JSON.stringify(
+      unknown
+        ? { index, unknown: true, ...(confidence ? { confidence } : {}) }
+        : { index, answer, ...(confidence ? { confidence } : {}) },
+    ),
   })
 
 export const saveInteractiveChallengeWrong = (challengeId: number, index: number) =>
@@ -138,6 +147,22 @@ export const saveInteractiveChallengeWrong = (challengeId: number, index: number
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ index }),
+  })
+
+export interface ChallengeReflectionResponse {
+  saved: boolean
+  self_explanation: string
+}
+
+export const saveInteractiveChallengeReflection = (
+  challengeId: number,
+  index: number,
+  text: string,
+) =>
+  apiFetch<ChallengeReflectionResponse>(`/api/quiz/challenges/${challengeId}/reflection`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ index, text }),
   })
 
 
@@ -180,6 +205,7 @@ export interface DrawAnswerInput {
   answer?: string
   unknown?: boolean
   known?: boolean
+  confidence?: AnswerConfidence | null
 }
 
 export const answerInteractiveDraw = (drawId: number, body: DrawAnswerInput) =>
@@ -194,4 +220,15 @@ export const saveInteractiveDrawWrong = (drawId: number, index: number) =>
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ index }),
+  })
+
+export const saveInteractiveDrawReflection = (
+  drawId: number,
+  index: number,
+  text: string,
+) =>
+  apiFetch<ChallengeReflectionResponse>(`/api/quiz/draw/${drawId}/reflection`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ index, text }),
   })

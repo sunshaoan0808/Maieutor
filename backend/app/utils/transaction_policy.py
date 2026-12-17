@@ -186,6 +186,10 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Owns explicit user-requested wrong-question saves: idempotently upserts the account-scoped wrong question and maps it back to the challenge.',
     ),
+    'app.services.chapter_challenge_service.save_challenge_reflection': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns explicit post-correct reflection saves: updates the account-scoped completed challenge record and commits the cleaned explanation.',
+    ),
     'app.services.chapter_draw_service._failure': TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Draw workflow failure checkpoint durably records the retryable draw state after a failed provider call.',
@@ -201,6 +205,10 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
     'app.services.chapter_draw_service.save_draw_wrong': TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Owns explicit user-requested wrong-question saves from draw questions: idempotently upserts the account-scoped wrong question and maps it back.',
+    ),
+    'app.services.chapter_draw_service.save_draw_reflection': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns explicit post-correct reflection saves: updates the account-scoped completed draw record and commits the cleaned explanation.',
     ),
     'app.services.chapter_draw_service.pregen_draw_cards': TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,

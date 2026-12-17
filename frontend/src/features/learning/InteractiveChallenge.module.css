@@ -550,3 +550,105 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem;
 }
+
+.confidenceRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.125rem;
+}
+
+.confidenceLabel {
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  font-weight: 600;
+}
+
+.confidenceBtn {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-surface-2);
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: var(--mx-type-meta);
+  cursor: pointer;
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease);
+}
+
+.confidenceBtn[data-selected] {
+  border-color: var(--mx-ink);
+  background: var(--mx-ink);
+  color: var(--mx-on-ink);
+}
+
+.confidenceBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color, var(--mx-ink));
+  outline-offset: 2px;
+}
+
+.confidenceBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.confidenceNote {
+  margin: 0;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+.reflectionBox {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+  padding: 0.75rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-md);
+  background: var(--mx-surface-2);
+}
+
+.reflectionTitle {
+  color: var(--mx-text);
+  font-size: var(--mx-type-ui);
+}
+
+.reflectionPrompt {
+  margin: 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-meta);
+  line-height: 1.6;
+}
+
+.reflectionInput {
+  width: 100%;
+  min-height: 3.5rem;
+  box-sizing: border-box;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-meta);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.reflectionInput::placeholder {
+  color: var(--mx-text-3);
+}
+
+.reflectionSaved {
+  margin: 0;
+  color: var(--mx-success);
+  font-size: var(--mx-type-meta);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}

@@ -39,14 +39,23 @@ class ChallengeStart(BaseModel):
     study_session_id: int | None = None
 
 
+Confidence = Literal["certain", "unsure", "guess"]
+
+
 class ChallengeAnswer(BaseModel):
     index: int
     answer: str | None = None
     unknown: bool = False
+    confidence: Confidence | None = None
 
 
 class ChallengeWrongSave(BaseModel):
     index: int
+
+
+class ChallengeReflection(BaseModel):
+    index: int
+    text: str = Field(min_length=1, max_length=500)
 
 
 class DrawStart(ChallengeStart):
@@ -71,13 +80,21 @@ async def get_challenge(challenge_id: int, db: AsyncSession = Depends(get_db), u
 @router.post("/challenges/{challenge_id}/answer")
 async def answer_challenge(challenge_id: int, body: ChallengeAnswer, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     return await challenge_service.answer_challenge(
-        db, int(user.id), challenge_id, body.index, body.answer, unknown=body.unknown
+        db, int(user.id), challenge_id, body.index, body.answer,
+        unknown=body.unknown, confidence=body.confidence,
     )
 
 
 @router.post("/challenges/{challenge_id}/wrong-question")
 async def save_challenge_wrong(challenge_id: int, body: ChallengeWrongSave, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     return await challenge_service.save_challenge_wrong(db, int(user.id), challenge_id, body.index)
+
+
+@router.post("/challenges/{challenge_id}/reflection")
+async def save_challenge_reflection(challenge_id: int, body: ChallengeReflection, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await challenge_service.save_challenge_reflection(
+        db, int(user.id), challenge_id, body.index, body.text
+    )
 
 
 @router.post("/chapters/{chapter_id}/draw")
@@ -95,13 +112,20 @@ async def get_draw(draw_id: int, db: AsyncSession = Depends(get_db), user: User 
 async def answer_draw(draw_id: int, body: DrawAnswer, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     return await draw_service.answer_draw(
         db, int(user.id), draw_id, body.index, body.answer,
-        unknown=body.unknown, known=body.known,
+        unknown=body.unknown, known=body.known, confidence=body.confidence,
     )
 
 
 @router.post("/draw/{draw_id}/wrong-question")
 async def save_draw_wrong(draw_id: int, body: ChallengeWrongSave, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     return await draw_service.save_draw_wrong(db, int(user.id), draw_id, body.index)
+
+
+@router.post("/draw/{draw_id}/reflection")
+async def save_draw_reflection(draw_id: int, body: ChallengeReflection, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await draw_service.save_draw_reflection(
+        db, int(user.id), draw_id, body.index, body.text
+    )
 
 
 @router.post("/chapters/{chapter_id}/start")

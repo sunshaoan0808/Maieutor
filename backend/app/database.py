@@ -300,6 +300,7 @@ async def _run_lightweight_migrations(conn):
         # P2: 错题三档标签 + 掌握度评分
         ("wrong_questions", "knowledge_point", "VARCHAR(100)"),
         ("wrong_questions", "recall_difficulty", "VARCHAR(20)"),
+        ("wrong_questions", "answer_confidence", "VARCHAR(16)"),
         ("wrong_questions", "mastery_score", "REAL DEFAULT 0.0"),
         ("tasks", "parent_task_id", "INTEGER"),
         ("daily_plans", "version", "INTEGER NOT NULL DEFAULT 1"),

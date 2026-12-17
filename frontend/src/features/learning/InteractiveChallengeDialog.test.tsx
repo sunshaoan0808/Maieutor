@@ -17,10 +17,12 @@ vi.mock('../../services/interactiveChallengeApi', () => ({
   getInteractiveChallenge: vi.fn(),
   answerInteractiveChallenge: vi.fn(),
   saveInteractiveChallengeWrong: vi.fn(),
+  saveInteractiveChallengeReflection: vi.fn(),
   startInteractiveDraw: vi.fn(),
   getInteractiveDraw: vi.fn(),
   answerInteractiveDraw: vi.fn(),
   saveInteractiveDrawWrong: vi.fn(),
+  saveInteractiveDrawReflection: vi.fn(),
 }))
 
 vi.mock('../../services/memoryApi', () => ({
@@ -90,6 +92,8 @@ const makeResult = ({ index, ...overrides }: Partial<ChallengeResult> & { index:
   source_quote: null,
   concept_id: null,
   wrong_question_id: null,
+  confidence: 'certain',
+  self_explanation: null,
   ...overrides,
 })
 
@@ -141,6 +145,13 @@ const findButton = (label: string) => {
 }
 
 const click = async (label: string) => {
+  if (label === '提交') {
+    const confidence = Array.from(host.querySelectorAll('button')).find(item => (item.textContent || '').includes('很确定'))
+    if (confidence) {
+      await act(async () => { confidence.click() })
+      await flush()
+    }
+  }
   const button = findButton(label)
   await act(async () => { button.click() })
   await flush()
@@ -296,12 +307,12 @@ it('shows loading, walks the five question types with a hint retry, and reaches 
   expect(host.textContent).toContain('错题 0 道')
 
   expect(vi.mocked(chalApi.answerInteractiveChallenge).mock.calls).toEqual([
-    [12, 0, '0'],
-    [12, 0, '1'],
-    [12, 1, 'gradient'],
-    [12, 2, JSON.stringify([1, 2, 0])],
-    [12, 3, JSON.stringify({ '0': 1, '1': 2, '2': 0 })],
-    [12, 4, '3'],
+    [12, 0, '0', false, 'certain'],
+    [12, 0, '1', false, 'certain'],
+    [12, 1, 'gradient', false, 'certain'],
+    [12, 2, JSON.stringify([1, 2, 0]), false, 'certain'],
+    [12, 3, JSON.stringify({ '0': 1, '1': 2, '2': 0 }), false, 'certain'],
+    [12, 4, '3', false, 'certain'],
   ])
 })
 
@@ -421,7 +432,7 @@ it('marks a question as unknown for zero points and saves it to long-term memory
   await flush()
   await click('不会')
 
-  expect(chalApi.answerInteractiveChallenge).toHaveBeenCalledWith(12, 0, '', true)
+  expect(chalApi.answerInteractiveChallenge).toHaveBeenCalledWith(12, 0, '', true, null)
   expect(host.textContent).toContain('回答错误')
   expect(host.textContent).toContain('Beta')
   expect(host.textContent).toContain('已存错题')
@@ -484,6 +495,54 @@ it('resumes a stored attempt at the first unfinished question and shows its retr
   expect(host.textContent).not.toContain('Pick the right one')
 })
 
+
+it('requires pre-answer confidence, records it, and saves a post-correct reflection', async () => {
+  vi.mocked(chalApi.startInteractiveChallenge).mockResolvedValue(baseAttempt())
+  vi.mocked(chalApi.answerInteractiveChallenge).mockImplementation(async (_id, index, answer) => {
+    const feedback = makeResult({
+      index,
+      completed: true,
+      correct: true,
+      score: 100,
+      user_answer: answer,
+      reference_answer: 'Beta',
+      explanation: 'Explanation',
+      confidence: 'certain',
+      self_explanation: null,
+    })
+    return { feedback, attempt: applyFeedback(baseAttempt(), feedback) }
+  })
+  vi.mocked(chalApi.saveInteractiveChallengeReflection).mockResolvedValue({
+    saved: true,
+    self_explanation: '因为能量守恒',
+  })
+
+  await renderDialog()
+  await flush()
+  await click('Alpha')
+  expect(findButton('提交').disabled).toBe(true)
+  await click('很确定')
+  expect(findButton('提交').disabled).toBe(false)
+  await click('提交')
+
+  expect(chalApi.answerInteractiveChallenge).toHaveBeenCalledWith(12, 0, '0', false, 'certain')
+  expect(host.textContent).toContain('答前把握度：很确定')
+  expect(host.textContent).toContain('再想一步')
+  const textarea = host.querySelector('textarea')!
+  expect(textarea).toBeTruthy()
+  expect(findButton('记下理由').disabled).toBe(true)
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setter.call(textarea, '因为能量守恒')
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await flush()
+  await click('记下理由')
+  expect(chalApi.saveInteractiveChallengeReflection).toHaveBeenCalledWith(
+    12, 0, '因为能量守恒',
+  )
+  expect(host.textContent).toContain('已记下：因为能量守恒')
+})
 
 it('walks a draw-mode card round with flip-to-reveal, self-rating, memory save, and summary', async () => {
   const cardQuestions: ChallengeQuestion[] = Array.from({ length: 5 }, (_, index) => ({

@@ -356,6 +356,51 @@ class ChapterDrawTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertTrue(saved.json()["saved"])
+        reflected = await self.client.post(
+            f"/api/quiz/draw/{draw_id}/reflection",
+            headers=self.headers,
+            json={"index": 0, "text": " 因为条件不同 "},
+        )
+        self.assertEqual(reflected.status_code, 200, reflected.text)
+        self.assertEqual(reflected.json()["self_explanation"], "因为条件不同")
+
+    async def test_questions_mode_keeps_confidence_and_accepts_reflection(self):
+        response = await self.start("questions")
+        self.assertEqual(response.status_code, 200, response.text)
+        draw_id = response.json()["id"]
+        hidden = await self.hidden_questions(draw_id)
+        for question in hidden:
+            index = question["index"]
+            if index < 4:
+                result = await self.answer(
+                    draw_id,
+                    index,
+                    {"answer": self.correct_answer(question), "confidence": "unsure"},
+                )
+                self.assertEqual(result.status_code, 200, result.text)
+                continue
+            result = await self.answer(
+                draw_id,
+                index,
+                {"unknown": True, "confidence": "certain"},
+            )
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["feedback"]["confidence"], "certain")
+        final = result.json()["attempt"]
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["summary"]["high_confidence_wrong"], 1)
+        self.assertEqual(final["results"][0]["confidence"], "unsure")
+        async with self.factory() as db:
+            wrong = await db.scalar(select(WrongQuestion))
+            self.assertEqual(wrong.answer_confidence, "certain")
+        reflected = await self.client.post(
+            f"/api/quiz/draw/{draw_id}/reflection",
+            headers=self.headers,
+            json={"index": 0, "text": "因为能量守恒"},
+        )
+        self.assertEqual(reflected.status_code, 200, reflected.text)
+        fetched = await self.client.get(f"/api/quiz/draw/{draw_id}", headers=self.headers)
+        self.assertEqual(fetched.json()["results"][0]["self_explanation"], "因为能量守恒")
 
     async def test_mixed_mode_draws_both_types_and_reuses_attempt(self):
         key = str(uuid4())

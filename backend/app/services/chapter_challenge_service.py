@@ -31,6 +31,16 @@ RUBRIC_VERSION = "chapter-challenge-v1"
 OUTLINE_ONLY_DETAIL = "本章只有目录或提纲，缺少正文，暂时无法生成有效的挑战题。"
 TOTAL_QUESTIONS = 5
 SOURCE_EXCERPT_CHARS = 60_000
+CONFIDENCE_LEVELS = ("certain", "unsure", "guess")
+HIGH_CONFIDENCE_REVIEW_DELAY = timedelta(minutes=30)
+
+
+def _normalize_confidence(value):
+    if value is None:
+        return None
+    if value not in CONFIDENCE_LEVELS:
+        raise HTTPException(422, "Confidence must be certain, unsure, or guess")
+    return value
 
 
 def busy(row):
@@ -196,6 +206,8 @@ def _retry_result(index: int, record: dict, question: dict) -> dict:
         "concept_id": None,
         "wrong_question_id": None,
         "self_reported_unknown": False,
+        "confidence": record.get("confidence"),
+        "self_explanation": record.get("self_explanation"),
     }
 
 
@@ -216,6 +228,8 @@ def _result_from_record(index: int, record: dict, question: dict) -> dict:
         "concept_id": question.get("concept_id"),
         "wrong_question_id": record.get("wrong_question_id"),
         "self_reported_unknown": bool(record.get("self_reported_unknown")),
+        "confidence": record.get("confidence"),
+        "self_explanation": record.get("self_explanation"),
     }
 
 
@@ -525,10 +539,15 @@ def _is_correct(question: dict, parsed, answer: str) -> bool:
     return False
 
 
-async def _ensure_wrong_question(db, uid, row, question_data, concept_id=None, existing_id=None):
+async def _ensure_wrong_question(
+    db, uid, row, question_data, concept_id=None, existing_id=None, confidence=None
+):
+    confidence = _normalize_confidence(confidence)
     if existing_id is not None:
         wrong = await db.get(WrongQuestion, int(existing_id))
         if wrong is not None and int(wrong.user_id) == int(uid):
+            if confidence and not wrong.answer_confidence:
+                wrong.answer_confidence = confidence
             return wrong, True
         # Older challenge records stored Question.id rather than WrongQuestion.id.
         wrong = await db.scalar(
@@ -537,6 +556,8 @@ async def _ensure_wrong_question(db, uid, row, question_data, concept_id=None, e
             .where(WrongQuestion.user_id == uid, Question.id == int(existing_id))
         )
         if wrong is not None:
+            if confidence and not wrong.answer_confidence:
+                wrong.answer_confidence = confidence
             return wrong, True
     options = (
         (question_data.get("payload") or {}).get("options")
@@ -564,7 +585,11 @@ async def _ensure_wrong_question(db, uid, row, question_data, concept_id=None, e
         if concept_id is not None
         else None
     )
-    next_review_at = _next_review_at()
+    next_review_at = (
+        utc_now_db() + HIGH_CONFIDENCE_REVIEW_DELAY
+        if confidence == "certain"
+        else _next_review_at()
+    )
     wrong = WrongQuestion(
         user_id=uid,
         question_id=question.id,
@@ -574,6 +599,7 @@ async def _ensure_wrong_question(db, uid, row, question_data, concept_id=None, e
         mastery_status="not_mastered",
         next_review_at=next_review_at,
         concept_id=concept_id,
+        answer_confidence=confidence,
     )
     db.add(wrong)
     await db.flush()
@@ -694,15 +720,22 @@ async def _finalize(db, uid, row):
             question_data,
             result.get("concept_id"),
             existing_id=mapping.get(key),
+            confidence=result.get("confidence"),
         )
         mapping[key] = int(wrong.id)
         records[key]["wrong_question_id"] = int(wrong.id)
 
     schedule = await _chapter_schedule(db, uid, row.chapter_id)
+    high_confidence_wrong = sum(
+        1
+        for result in results
+        if result.get("correct") is False and result.get("confidence") == "certain"
+    )
     summary = {
         "score": score,
         "correct_count": correct_count,
         "total": TOTAL_QUESTIONS,
+        "high_confidence_wrong": high_confidence_wrong,
         "mastery_before": before.get("estimate") if comparable else None,
         "mastery_after": after.get("estimate") if comparable else None,
         "mastery_reason": after.get("reason"),
@@ -724,7 +757,10 @@ async def _finalize(db, uid, row):
     row.lease_token = None
 
 
-async def answer_challenge(db, uid, challenge_id, index, answer=None, unknown=False):
+async def answer_challenge(
+    db, uid, challenge_id, index, answer=None, unknown=False, confidence=None
+):
+    confidence = _normalize_confidence(confidence)
     if not unknown and not isinstance(answer, str):
         raise HTTPException(422, "Answer must be a string")
     await lock_user_mutation(db, uid)
@@ -761,6 +797,7 @@ async def answer_challenge(db, uid, challenge_id, index, answer=None, unknown=Fa
             "final_answer": "__unknown__",
             "wrong_question_id": mapping.get(str(index)),
             "self_reported_unknown": True,
+            "confidence": (record or {}).get("confidence") or confidence,
         }
         row.answers_json = records
         row.updated_at = utc_now_db()
@@ -801,6 +838,7 @@ async def answer_challenge(db, uid, challenge_id, index, answer=None, unknown=Fa
             "final_answer": answer,
             "wrong_question_id": mapping.get(str(index)),
             "self_reported_unknown": False,
+            "confidence": record.get("confidence") or confidence,
         }
     else:
         correct = _is_correct(question, parsed, answer)
@@ -816,6 +854,7 @@ async def answer_challenge(db, uid, challenge_id, index, answer=None, unknown=Fa
                 "final_answer": answer,
                 "wrong_question_id": mapping.get(str(index)),
                 "self_reported_unknown": False,
+                "confidence": confidence,
             }
         else:
             records[str(index)] = {
@@ -829,6 +868,7 @@ async def answer_challenge(db, uid, challenge_id, index, answer=None, unknown=Fa
                 "final_answer": None,
                 "wrong_question_id": mapping.get(str(index)),
                 "self_reported_unknown": False,
+                "confidence": confidence,
             }
     row.answers_json = records
     row.updated_at = utc_now_db()
@@ -863,6 +903,7 @@ async def save_challenge_wrong(db, uid, challenge_id, index):
         question,
         record.get("concept_id", question.get("concept_id")),
         existing_id=mapping.get(str(index)),
+        confidence=record.get("confidence"),
     )
     mapping[str(index)] = int(wrong.id)
     if str(index) in records:
@@ -883,6 +924,43 @@ async def save_challenge_wrong(db, uid, challenge_id, index):
         "wrong_question_id": int(wrong.id),
         "question_id": int(wrong.question_id),
     }
+
+
+def clean_reflection(text):
+    if not isinstance(text, str):
+        raise HTTPException(422, "Reflection must be a string")
+    cleaned = " ".join(text.split())[:500]
+    if not cleaned:
+        raise HTTPException(422, "Reflection cannot be empty")
+    return cleaned
+
+
+def save_reflection_record(row, questions, index, text):
+    if not isinstance(index, int) or isinstance(index, bool):
+        raise HTTPException(422, "Invalid question index")
+    by_index = {item["index"]: item for item in questions}
+    if index not in by_index:
+        raise HTTPException(422, "Invalid question index")
+    records = dict(row.answers_json or {})
+    record = records.get(str(index))
+    if not record or not record.get("completed") or record.get("correct") is not True:
+        raise HTTPException(409, "Reflection is only available after a correct answer")
+    cleaned = clean_reflection(text)
+    updated = dict(record)
+    updated["self_explanation"] = cleaned
+    records[str(index)] = updated
+    row.answers_json = records
+    row.updated_at = utc_now_db()
+    return cleaned
+
+
+async def save_challenge_reflection(db, uid, challenge_id, index, text):
+    await lock_user_mutation(db, uid)
+    row = await owned_challenge(db, uid, challenge_id)
+    questions = sorted(row.questions_json or [], key=lambda item: item["index"])
+    cleaned = save_reflection_record(row, questions, index, text)
+    await db.commit()
+    return {"saved": True, "self_explanation": cleaned}
 
 
 async def get_challenge(db, uid, challenge_id):

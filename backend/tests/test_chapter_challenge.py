@@ -498,6 +498,69 @@ class ChapterChallengeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count(LearnerEvidence.id))), 1)
         self.assertEqual(self.provider.chat.await_count, 1)
 
+    async def test_confidence_prioritizes_sure_wrong_and_reflection_persists(self):
+        body = (await self.start()).json()
+        challenge_id = body["id"]
+        hidden = await self.hidden_questions(challenge_id)
+        for index in range(4):
+            response = await self.client.post(
+                f"/api/quiz/challenges/{challenge_id}/answer",
+                headers=self.headers,
+                json={
+                    "index": index,
+                    "answer": self.correct_answer(hidden[index]),
+                    "confidence": "unsure",
+                },
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+        wrong_one = self.wrong_answer(hidden[4], 0)
+        wrong_two = self.wrong_answer(hidden[4], 1)
+        responses = []
+        for variant, candidate in enumerate((wrong_one, wrong_two)):
+            response = await self.client.post(
+                f"/api/quiz/challenges/{challenge_id}/answer",
+                headers=self.headers,
+                json={"index": 4, "answer": candidate, "confidence": "certain"},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            if variant == 0:
+                self.assertEqual(response.json()["feedback"]["confidence"], "certain")
+            responses.append(response)
+        final = responses[-1].json()["attempt"]
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["summary"]["high_confidence_wrong"], 1)
+        async with self.factory() as db:
+            wrong = await db.scalar(select(WrongQuestion))
+            self.assertIsNotNone(wrong)
+            self.assertEqual(wrong.answer_confidence, "certain")
+            delay = wrong.next_review_at - utc_now_db()
+            self.assertGreaterEqual(delay, timedelta(minutes=25))
+            self.assertLessEqual(delay, timedelta(minutes=35))
+            schedule = await db.scalar(
+                select(ReviewSchedule).where(ReviewSchedule.item_type == "question")
+            )
+            self.assertEqual(schedule.scheduled_date, wrong.next_review_at)
+
+        saved = await self.client.post(
+            f"/api/quiz/challenges/{challenge_id}/reflection",
+            headers=self.headers,
+            json={"index": 0, "text": "  因为  能量守恒  "},
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["self_explanation"], "因为 能量守恒")
+        final_attempt = await self.client.get(
+            f"/api/quiz/challenges/{challenge_id}", headers=self.headers
+        )
+        self.assertEqual(
+            final_attempt.json()["results"][0]["self_explanation"], "因为 能量守恒"
+        )
+        invalid = await self.client.post(
+            f"/api/quiz/challenges/{challenge_id}/answer",
+            headers=self.headers,
+            json={"index": 0, "answer": "x", "confidence": "very"},
+        )
+        self.assertEqual(invalid.status_code, 422)
+
     async def test_all_correct_creates_no_wrong_question(self):
         body = (await self.start()).json()
         challenge_id = body["id"]

@@ -11,9 +11,12 @@ import {
   getInteractiveChallenge,
   getInteractiveDraw,
   saveInteractiveChallengeWrong,
+  saveInteractiveChallengeReflection,
   saveInteractiveDrawWrong,
+  saveInteractiveDrawReflection,
   startInteractiveChallenge,
   startInteractiveDraw,
+  type AnswerConfidence,
   type ChallengeAttempt,
   type ChallengeQuestion,
   type ChallengeQuestionType,
@@ -309,8 +312,11 @@ export function InteractiveChallengeDialog({
   const [showSummary, setShowSummary] = useState(false)
   const [savedWrong, setSavedWrong] = useState<Set<number>>(new Set())
   const [remembered, setRemembered] = useState<Set<number>>(new Set())
-  const [pendingAction, setPendingAction] = useState<'wrong' | 'memory' | null>(null)
+  const [pendingAction, setPendingAction] = useState<'wrong' | 'memory' | 'reflection' | null>(null)
   const [actionMessage, setActionMessage] = useState('')
+  const [confidence, setConfidence] = useState<AnswerConfidence | null>(null)
+  const [reflection, setReflection] = useState('')
+  const [reflectionSaved, setReflectionSaved] = useState(false)
   const request = useRef(0)
   const submitting = useRef(false)
 
@@ -324,13 +330,19 @@ export function InteractiveChallengeDialog({
     isDraw
       ? answerInteractiveDraw(
         attempt!.id,
-        unknown ? { index, unknown: true } : { index, answer },
+        unknown
+          ? { index, unknown: true, ...(confidence ? { confidence } : {}) }
+          : { index, answer, ...(confidence ? { confidence } : {}) },
       )
       : unknown
-        ? answerInteractiveChallenge(attempt!.id, index, answer, true)
-        : answerInteractiveChallenge(attempt!.id, index, answer)
+        ? answerInteractiveChallenge(attempt!.id, index, answer, true, confidence)
+        : answerInteractiveChallenge(attempt!.id, index, answer, false, confidence)
   const saveWrongSession = (id: number, index: number) =>
     isDraw ? saveInteractiveDrawWrong(id, index) : saveInteractiveChallengeWrong(id, index)
+  const saveReflectionSession = (id: number, index: number, text: string) =>
+    isDraw
+      ? saveInteractiveDrawReflection(id, index, text)
+      : saveInteractiveChallengeReflection(id, index, text)
   const prepareError = isDraw
     ? (en ? 'Could not prepare the draw. Please try again.' : '抽卡加载失败，请重试。')
     : (en ? 'Could not prepare the challenge. Please try again.' : '挑战加载失败，请重试。')
@@ -361,6 +373,9 @@ export function InteractiveChallengeDialog({
     if (value.status === 'generating' || value.status === 'generation_failed') {
       setFeedback(null)
       setDraft(emptyDraft())
+      setConfidence(null)
+      setReflection('')
+      setReflectionSaved(false)
       return
     }
     const generationPending = Boolean(value.generation?.pending)
@@ -368,15 +383,22 @@ export function InteractiveChallengeDialog({
       setShowSummary(true)
       setFeedback(null)
       setDraft(emptyDraft())
+      setConfidence(null)
+      setReflection('')
+      setReflectionSaved(false)
       setCurrentIndex(Math.max(0, value.questions.length - 1))
       return
     }
     const firstOpen = value.questions.findIndex(q => q.state !== 'completed')
     const target = firstOpen < 0 ? Math.max(0, value.questions.length - 1) : firstOpen
+    const targetFeedback = value.results.find(result => result.index === target && !result.completed) ?? null
     setShowSummary(false)
     setCurrentIndex(target)
-    setFeedback(value.results.find(result => result.index === target && !result.completed) ?? null)
+    setFeedback(targetFeedback)
     setDraft(emptyDraft())
+    setConfidence(targetFeedback?.confidence ?? null)
+    setReflection(targetFeedback?.self_explanation ?? '')
+    setReflectionSaved(Boolean(targetFeedback?.self_explanation))
   }
 
   const load = async () => {
@@ -386,6 +408,9 @@ export function InteractiveChallengeDialog({
     setAttempt(null)
     setFeedback(null)
     setDraft(emptyDraft())
+    setConfidence(null)
+    setReflection('')
+    setReflectionSaved(false)
     setShowSummary(false)
     setCurrentIndex(0)
     setCardRevealed(null)
@@ -490,6 +515,9 @@ export function InteractiveChallengeDialog({
     setAttempt(null)
     setFeedback(null)
     setDraft(emptyDraft())
+    setConfidence(null)
+    setReflection('')
+    setReflectionSaved(false)
     setShowSummary(false)
     setCurrentIndex(0)
     setCardRevealed(null)
@@ -514,6 +542,7 @@ export function InteractiveChallengeDialog({
   const items = question?.payload.items ?? []
   const left = question?.payload.left ?? []
 
+  const needsConfidence = question?.type !== 'card' && !feedback?.confidence
   const canSubmit = (() => {
     if (!question) return false
     switch (question.type) {
@@ -555,7 +584,7 @@ export function InteractiveChallengeDialog({
   }
 
   const submit = async () => {
-    if (!attempt || !question || submitting.current || !canSubmit) return
+    if (!attempt || !question || submitting.current || !canSubmit || (needsConfidence && !confidence)) return
     const version = request.current
     submitting.current = true
     setBusy(true)
@@ -571,6 +600,9 @@ export function InteractiveChallengeDialog({
         setSavedWrong(current => new Set(current).add(currentIndex))
       }
       if (!response.feedback.completed) setDraft(emptyDraft())
+      setConfidence(response.feedback.confidence ?? confidence)
+      setReflection(response.feedback.self_explanation ?? '')
+      setReflectionSaved(Boolean(response.feedback.self_explanation))
     } catch (err) {
       if (version === request.current) {
         setError(getApiErrorMessage(
@@ -633,6 +665,9 @@ export function InteractiveChallengeDialog({
       ? attempt.results.find(result => result.index === target && !result.completed) ?? null
       : null)
     setDraft(emptyDraft())
+    setConfidence(null)
+    setReflection('')
+    setReflectionSaved(false)
   }
 
   const answerUnknown = async () => {
@@ -648,6 +683,7 @@ export function InteractiveChallengeDialog({
       setAttempt(response.attempt)
       persist(response.attempt)
       setFeedback(response.feedback)
+      setConfidence(response.feedback.confidence ?? confidence)
       if (response.feedback.wrong_question_id != null) {
         setSavedWrong(current => new Set(current).add(currentIndex))
       }
@@ -661,6 +697,29 @@ export function InteractiveChallengeDialog({
     } finally {
       submitting.current = false
       if (version === request.current) setBusy(false)
+    }
+  }
+
+  const saveReflection = async () => {
+    if (!attempt || !question || question.type === 'card' || !feedback?.correct || !reflection.trim() || reflectionSaved || pendingAction || busy) return
+    const version = request.current
+    const text = reflection.trim()
+    setPendingAction('reflection')
+    setActionMessage('')
+    try {
+      await saveReflectionSession(attempt.id, currentIndex, text)
+      if (version !== request.current) return
+      setReflectionSaved(true)
+      setFeedback(current => current ? { ...current, self_explanation: text } : current)
+    } catch (err) {
+      if (version === request.current) {
+        setActionMessage(getApiErrorMessage(
+          err,
+          en ? 'Could not save your reasoning. Please retry.' : '记下理由失败，请重试。',
+        ))
+      }
+    } finally {
+      if (version === request.current) setPendingAction(null)
     }
   }
 
@@ -913,6 +972,49 @@ export function InteractiveChallengeDialog({
           </p>
         )}
         {result.source_quote && <blockquote className={s.quote}>{result.source_quote}</blockquote>}
+        {!isCard && result.confidence && (
+          <p className={s.confidenceNote}>
+            {en ? 'Confidence before answering' : '答前把握度'}：{{
+              certain: en ? 'Sure' : '很确定',
+              unsure: en ? 'Unsure' : '有点犹豫',
+              guess: en ? 'Guess' : '猜的',
+            }[result.confidence]}
+          </p>
+        )}
+        {!isCard && correct && (
+          <div className={s.reflectionBox}>
+            <strong className={s.reflectionTitle}>{en ? 'Think one step further' : '再想一步'}</strong>
+            <p className={s.reflectionPrompt}>
+              {en
+                ? 'If one condition in the question changed, or you used another example, would your conclusion still hold? Explain why in one sentence.'
+                : '如果题目条件改一个字，或换一个例子，你的结论还成立吗？用一句话说说为什么。'}
+            </p>
+            {reflectionSaved ? (
+              <p className={s.reflectionSaved}>{en ? '✓ Saved: ' : '✓ 已记下：'}{reflection}</p>
+            ) : (
+              <>
+                <textarea
+                  className={s.reflectionInput}
+                  value={reflection}
+                  maxLength={500}
+                  disabled={busy || pendingAction !== null}
+                  aria-label={en ? 'Reasoning after a correct answer' : '答对后的理由'}
+                  placeholder={en ? 'One sentence is enough' : '一句话即可（可选）'}
+                  onChange={event => setReflection(event.target.value)}
+                />
+                <Button
+                  variant="soft"
+                  size="sm"
+                  loading={pendingAction === 'reflection'}
+                  disabled={busy || pendingAction !== null || !reflection.trim()}
+                  onClick={() => void saveReflection()}
+                >
+                  {en ? 'Save reasoning' : '记下理由'}
+                </Button>
+              </>
+            )}
+          </div>
+        )}
         <div className={s.helperActions}>
           {!isCard && (
             <Button
@@ -977,6 +1079,13 @@ export function InteractiveChallengeDialog({
           {wrongCount > 0 && (
             <p className={s.wrong}>{en ? `Wrong questions: ${wrongCount}` : `错题 ${wrongCount} 道`}</p>
           )}
+          {(summary.high_confidence_wrong ?? 0) > 0 && (
+            <p className={s.wrong}>
+              {en
+                ? `${summary.high_confidence_wrong} were “sure but wrong” — moved to the front of review`
+                : `其中 ${summary.high_confidence_wrong} 道“很确定但答错”，已提前安排复习`}
+            </p>
+          )}
           <div className={s.summaryActions}>
             <Button variant="primary" block loading={busy} disabled={busy} onClick={() => void restart()}>
               {en ? 'Draw 5 again' : '再抽 5 张'}
@@ -1001,6 +1110,13 @@ export function InteractiveChallengeDialog({
           </p>
         )}
         <p className={s.wrong}>{en ? `Wrong questions: ${wrongCount}` : `错题 ${wrongCount} 道`}</p>
+        {(summary.high_confidence_wrong ?? 0) > 0 && (
+          <p className={s.wrong}>
+            {en
+              ? `${summary.high_confidence_wrong} were “sure but wrong” — moved to the front of review`
+              : `其中 ${summary.high_confidence_wrong} 道“很确定但答错”，已提前安排复习`}
+          </p>
+        )}
         <div className={s.summaryActions}>
           <Button variant="primary" block loading={busy} disabled={busy} onClick={() => void restart()}>
             {en ? 'Try another round' : '再来一轮'}
@@ -1174,6 +1290,28 @@ export function InteractiveChallengeDialog({
                     </div>
                   )}
                   {renderQuestionInput(question)}
+                  {needsConfidence && (
+                    <div className={s.confidenceRow} role="group" aria-label={en ? 'Confidence before answering' : '答前把握度'}>
+                      <span className={s.confidenceLabel}>{en ? 'How sure are you?' : '答前把握度'}</span>
+                      {([
+                        { value: 'certain' as const, zh: '很确定', en: 'Sure' },
+                        { value: 'unsure' as const, zh: '有点犹豫', en: 'Unsure' },
+                        { value: 'guess' as const, zh: '猜的', en: 'Guess' },
+                      ]).map(option => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          className={s.confidenceBtn}
+                          data-selected={confidence === option.value || undefined}
+                          aria-pressed={confidence === option.value}
+                          disabled={busy}
+                          onClick={() => setConfidence(option.value)}
+                        >
+                          {en ? option.en : option.zh}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div className={s.helperActions}>
                     <Button
                       variant="ghost"
@@ -1205,7 +1343,8 @@ export function InteractiveChallengeDialog({
                         {en ? 'Reset' : '重置'}
                       </Button>
                     )}
-                    <Button variant="primary" className={s.submitBtn} loading={busy} disabled={busy || pendingAction !== null || !canSubmit}
+                    <Button variant="primary" className={s.submitBtn} loading={busy}
+                      disabled={busy || pendingAction !== null || !canSubmit || (needsConfidence && !confidence)}
                       onClick={() => void submit()}>
                       {en ? 'Submit' : '提交'}
                     </Button>

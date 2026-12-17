@@ -69,6 +69,11 @@ class WrongQuestion(Base):
         String(20),
         comment="回忆难度标签: easy(很快做出来) / hard(有点卡但能做出来) / forgot(完全想不起来)"
     )
+    answer_confidence = Column(
+        String(16),
+        nullable=True,
+        comment="挑战作答前把握度: certain / unsure / guess",
+    )
     mastery_score = Column(Float, default=0.0, comment="掌握度评分 0-100，基于回忆难度+复习次数+间隔天数综合计算")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     sync_version = Column(Integer, nullable=False, server_default=text("1"), default=1, comment="离线同步版本")

@@ -783,15 +783,23 @@ async def _finalize_draw(db, uid, row):
             items[index],
             result.get("concept_id"),
             existing_id=mapping.get(key),
+            confidence=result.get("confidence"),
         )
         mapping[key] = int(wrong.id)
         records[key]["wrong_question_id"] = int(wrong.id)
 
     schedule = await challenge_service._chapter_schedule(db, uid, row.chapter_id)
+    high_confidence_wrong = sum(
+        1
+        for index in question_indexes
+        if results[index].get("correct") is False
+        and results[index].get("confidence") == "certain"
+    )
     summary = {
         "score": score,
         "correct_count": correct_count,
         "total": TOTAL_ITEMS,
+        "high_confidence_wrong": high_confidence_wrong,
         "draw_mode": source.get("draw_mode"),
         "cards_total": cards_total,
         "cards_known": cards_known,
@@ -819,8 +827,10 @@ async def _finalize_draw(db, uid, row):
 
 
 async def answer_draw(
-    db, uid, draw_id: int, index: int, answer=None, unknown: bool = False, known=None
+    db, uid, draw_id: int, index: int, answer=None, unknown: bool = False, known=None,
+    confidence=None,
 ):
+    confidence = challenge_service._normalize_confidence(confidence)
     await lock_user_mutation(db, uid)
     row = await owned_draw(db, uid, draw_id)
     if row.status not in ("ready", "completed"):
@@ -894,6 +904,7 @@ async def answer_draw(
             "final_answer": "__unknown__",
             "wrong_question_id": mapping.get(str(index)),
             "self_reported_unknown": True,
+            "confidence": (record or {}).get("confidence") or confidence,
         }
         row.answers_json = records
         row.updated_at = utc_now_db()
@@ -933,6 +944,7 @@ async def answer_draw(
             "final_answer": answer,
             "wrong_question_id": mapping.get(str(index)),
             "self_reported_unknown": False,
+            "confidence": record.get("confidence") or confidence,
         }
     else:
         correct = challenge_service._is_correct(item, parsed, answer)
@@ -948,6 +960,7 @@ async def answer_draw(
                 "final_answer": answer,
                 "wrong_question_id": mapping.get(str(index)),
                 "self_reported_unknown": False,
+                "confidence": confidence,
             }
         else:
             records[str(index)] = {
@@ -961,6 +974,7 @@ async def answer_draw(
                 "final_answer": None,
                 "wrong_question_id": mapping.get(str(index)),
                 "self_reported_unknown": False,
+                "confidence": confidence,
             }
     row.answers_json = records
     row.updated_at = utc_now_db()
@@ -997,6 +1011,7 @@ async def save_draw_wrong(db, uid, draw_id: int, index: int):
         item,
         record.get("concept_id", item.get("concept_id")),
         existing_id=mapping.get(str(index)),
+        confidence=record.get("confidence"),
     )
     mapping[str(index)] = int(wrong.id)
     if str(index) in records:
@@ -1017,6 +1032,15 @@ async def save_draw_wrong(db, uid, draw_id: int, index: int):
         "wrong_question_id": int(wrong.id),
         "question_id": int(wrong.question_id),
     }
+
+
+async def save_draw_reflection(db, uid, draw_id: int, index: int, text: str):
+    await lock_user_mutation(db, uid)
+    row = await owned_draw(db, uid, draw_id)
+    items = sorted(row.questions_json or [], key=lambda item: item["index"])
+    cleaned = challenge_service.save_reflection_record(row, items, index, text)
+    await db.commit()
+    return {"saved": True, "self_explanation": cleaned}
 
 
 async def get_draw(db, uid, draw_id: int):
