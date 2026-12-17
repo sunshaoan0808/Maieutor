@@ -186,6 +186,22 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Owns explicit user-requested wrong-question saves: idempotently upserts the account-scoped wrong question and maps it back to the challenge.',
     ),
+    'app.services.chapter_draw_service._failure': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Draw workflow failure checkpoint durably records the retryable draw state after a failed provider call.',
+    ),
+    'app.services.chapter_draw_service.start_draw': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns draw generation checkpoints: reserves an account-scoped attempt before model I/O and saves validated cards/questions afterward.',
+    ),
+    'app.services.chapter_draw_service.answer_draw': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns deterministic draw grading checkpoints: stores card ratings and question answers atomically and finalizes summary and wrong questions once.',
+    ),
+    'app.services.chapter_draw_service.save_draw_wrong': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns explicit user-requested wrong-question saves from draw questions: idempotently upserts the account-scoped wrong question and maps it back.',
+    ),
     'app.services.coach_answer_feedback.execute_coach_practice_tool': TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Uses an independent owned session to persist conversation practice feedback and deduplicated learning evidence before returning the tool receipt.',

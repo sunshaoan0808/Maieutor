@@ -17,6 +17,10 @@ vi.mock('../../services/interactiveChallengeApi', () => ({
   getInteractiveChallenge: vi.fn(),
   answerInteractiveChallenge: vi.fn(),
   saveInteractiveChallengeWrong: vi.fn(),
+  startInteractiveDraw: vi.fn(),
+  getInteractiveDraw: vi.fn(),
+  answerInteractiveDraw: vi.fn(),
+  saveInteractiveDrawWrong: vi.fn(),
 }))
 
 vi.mock('../../services/memoryApi', () => ({
@@ -478,4 +482,110 @@ it('resumes a stored attempt at the first unfinished question and shows its retr
   expect(host.textContent).toContain('Fill it')
   expect(host.textContent).toContain('Retry hint')
   expect(host.textContent).not.toContain('Pick the right one')
+})
+
+
+it('walks a draw-mode card round with flip-to-reveal, self-rating, memory save, and summary', async () => {
+  const cardQuestions: ChallengeQuestion[] = Array.from({ length: 5 }, (_, index) => ({
+    index,
+    type: 'card' as const,
+    prompt: `Card prompt ${index}`,
+    payload: {
+      back: `Card answer ${index}`,
+      explanation: `Card explanation ${index}`,
+      source_quote: `Card quote ${index}`,
+    },
+    state: 'unanswered' as const,
+    attempts: 0,
+  }))
+  const drawAttempt: ChallengeAttempt = {
+    ...baseAttempt(),
+    id: 21,
+    questions: cardQuestions,
+    draw_mode: 'cards',
+  }
+  let drawState = drawAttempt
+  vi.mocked(chalApi.startInteractiveDraw).mockResolvedValue(drawAttempt)
+  vi.mocked(chalApi.answerInteractiveDraw).mockImplementation(async (_id, payload) => {
+    const known = payload.known === true
+    const feedback = makeResult({
+      index: payload.index,
+      completed: true,
+      correct: known,
+      score: known ? 100 : 0,
+      user_answer: known ? 'known' : 'again',
+      reference_answer: `Card answer ${payload.index}`,
+      explanation: `Card explanation ${payload.index}`,
+      source_quote: `Card quote ${payload.index}`,
+    })
+    drawState = applyFeedback(drawState, feedback)
+    if (drawState.progress.answered === 5) {
+      drawState = {
+        ...drawState,
+        status: 'completed',
+        summary: {
+          ...summary,
+          score: 80,
+          correct_count: 4,
+          draw_mode: 'cards',
+          cards_total: 5,
+          cards_known: 4,
+          questions_total: 0,
+          questions_correct: 0,
+          wrong_question_ids: {},
+        },
+      }
+    }
+    return { feedback, attempt: drawState }
+  })
+  vi.mocked(memoryApi.createMemory).mockResolvedValue({ id: 10 } as any)
+
+  await act(async () => {
+    root.render(
+      <InteractiveChallengeDialog
+        open
+        onOpenChange={() => {}}
+        chapterId={59}
+        chapterTitle="Chapter 59"
+        studySessionId={null}
+        mode="cards"
+      />,
+    )
+  })
+  await flush()
+
+  expect(chalApi.startInteractiveDraw).toHaveBeenCalledWith(59, expect.any(String), 'cards', null)
+  expect(host.textContent).toContain('抽卡模式')
+  expect(host.textContent).toContain('5 张知识卡')
+  expect(host.textContent).toContain('Card prompt 0')
+  expect(host.textContent).not.toContain('Card answer 0')
+  expect(host.textContent).toContain('先自己回忆，再翻面核对')
+
+  await click('翻面看答案')
+  expect(host.textContent).toContain('Card answer 0')
+  expect(host.textContent).toContain('Card explanation 0')
+  expect(host.textContent).toContain('Card quote 0')
+  expect(host.textContent).not.toContain('存为错题')
+  await click('记住了')
+  expect(chalApi.answerInteractiveDraw).toHaveBeenCalledWith(21, { index: 0, known: true })
+  expect(host.textContent).toContain('长期记忆')
+  expect(host.textContent).not.toContain('存为错题')
+
+  await click('长期记忆')
+  expect(memoryApi.createMemory).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(memoryApi.createMemory).mock.calls[0][0].memory_key).toContain('抽卡核心知识')
+  await click('下一张')
+
+  for (let index = 1; index < 5; index++) {
+    expect(host.textContent).toContain(`Card prompt ${index}`)
+    await click('翻面看答案')
+    await click(index === 4 ? '还没记住' : '记住了')
+    expect(host.textContent).toContain(index === 4 ? '再复习一下' : 'Card explanation')
+    await click('下一张')
+  }
+
+  expect(host.textContent).toContain('抽卡完成')
+  expect(host.textContent).toContain('记住 4 / 5')
+  expect(host.textContent).toContain('再抽 5 张')
+  expect(chalApi.answerInteractiveDraw).toHaveBeenCalledTimes(5)
 })

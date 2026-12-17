@@ -1013,6 +1013,22 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - **前端实现**：`interactiveChallengeApi.ts` 透传 `unknown` 并提供 `saveInteractiveChallengeWrong`；`InteractiveChallengeDialog.tsx` 在作答区新增「不会」「存为错题」，在反馈区新增「存为错题」「长期记忆」（调用现有 `createMemory` 保存题目+答案+解析+原文，已保存防重复并显示「✓ 已存…」可读状态），均使用主题变量适配亮/暗色。
 - **验证**：后端 `pytest tests/test_chapter_challenge.py tests/test_chapter_quiz.py tests/test_transaction_ownership_architecture.py` → **23 passed / EXIT=0**（包含新增 `unknown`、存错题幂等、核心知识门控、5 题去重测试）；前端 `npx vitest run` → **1402 passed | 6 skipped / EXIT=0**，`npx tsc --noEmit` / `npm run lint` / `npm run build` 全部 EXIT=0；本地 Vite 预览 + 真实 Chromium（桌面 1280×800、安卓 412×915 浅色主题）点「不会」→ 反馈显示参考答案/解析 → 点「长期记忆」→ 按钮变「✓ 已存长期记忆」，无横向溢出（412=412），AI 视觉复核布局/对比度通过。**未 push、未部署**。
 
+### 2026-12-17 抽卡模式：5 张知识卡 / 5 道题 / 混合（功能扩展）
+
+- **需求**：再加一个抽卡模式，每次都会抽到 5 个卡片或者 5 个问题，或者混合类型，适合用户零散时间学习。
+- **后端实现**：
+  - 新增 `chapter_draw_ai.py`：知识卡只允许核心知识，prompt 要求先自己回忆、答案/解析必须有原文引用依据；卡片校验沿用 `chapter_challenge_ai.py` 的核心知识/目录题门控，不做伪造后备卡片。
+  - 新增 `chapter_draw_service.py`：一次抽 5 项，支持 `cards`（5 张知识卡）、`questions`（5 道互动题）、`mixed`（2 卡 + 3 题或 3 卡 + 2 题随机）；会话复用 `chapter_quiz_attempts` 并写 `mode="draw"`，**不新增表、不迁移**；支持幂等重试、按项判分、卡片 `known` 自评、错题落库与总结统计；`latest` 排除 draw attempt。
+  - `chapter_quiz.py` 新增 `POST /api/quiz/chapters/{chapter_id}/draw`、`GET /api/quiz/draw/{draw_id}`、`POST /api/quiz/draw/{draw_id}/answer`、`POST /api/quiz/draw/{draw_id}/wrong-question`；`transaction_policy.py` 登记 4 个 commit owner。
+- **前端实现**：
+  - `interactiveChallengeApi.ts` 新增 `card` 题型、`DrawMode` 类型与抽卡 API；`ChallengeEntryCard.tsx` 增加抽卡面板（混合 / 知识卡 / 互动题切换 +「抽 5 张」），`.drawPanel` 样式沿用主题变量。
+  - `InteractiveChallengeDialog.tsx` 支持 `mode` prop 复用挑战弹窗：知识卡显示正面问题，点「翻面看答案」显示背面的答案/解析/原文，用「记住了 / 还没记住」完成自评，保留「长期记忆」，抽卡结算展示卡片与题目分别得分；`InteractiveChallenge.module.css` 新增卡片与结算样式。
+- **验证**：
+  - 后端定向 `pytest tests/test_chapter_draw.py tests/test_chapter_challenge.py tests/test_chapter_quiz.py tests/test_transaction_ownership_architecture.py` → **27 passed / EXIT=0**（抽卡 4 例：纯卡片流程+latest 排除、问题模式自动错题+手动存错题、混合模式复用幂等、生成失败 503 不伪造）。
+  - 前端 `npx vitest run` 全量 → **1404 passed / 6 skipped / 230 files passed（2 skipped）/ EXIT=0**；`npx tsc --noEmit` / `npm run lint` / `npm run build` 均 **EXIT=0**（build 有既有 lightningcss `::highlight` 警告，非本次改动）。
+  - 本地 Vite 预览 + Chromium/Playwright（桌面 1280×800、安卓 412×915 浅色主题，接口 mock 但走真实组件与请求链路）：知识卡正面不泄露背面 → 翻面显示答案/解析/原文 → 自评与「长期记忆」已存态 → 5 张走到结算「记住 4 / 5」「再抽 5 张」；两视口无横向溢出、console 0 error。
+  - 说明：后端全量 `-n 4` 回归在本轮 395s 超时（已跑到约 3%，非失败），本次以 27 个定向用例覆盖改动链路；未 push，未部署。
+
 ---
 
 下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。

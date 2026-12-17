@@ -7,13 +7,18 @@ import { useCompanion } from '../companion/companionStore'
 import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import {
   answerInteractiveChallenge,
+  answerInteractiveDraw,
   getInteractiveChallenge,
+  getInteractiveDraw,
   saveInteractiveChallengeWrong,
+  saveInteractiveDrawWrong,
   startInteractiveChallenge,
+  startInteractiveDraw,
   type ChallengeAttempt,
   type ChallengeQuestion,
   type ChallengeQuestionType,
   type ChallengeResult,
+  type DrawMode,
 } from '../../services/interactiveChallengeApi'
 import { createMemory } from '../../services/memoryApi'
 import s from './InteractiveChallenge.module.css'
@@ -24,6 +29,7 @@ export interface InteractiveChallengeDialogProps {
   chapterId: number
   chapterTitle?: string | null
   studySessionId?: number | null
+  mode?: 'challenge' | DrawMode
 }
 
 interface StoredChallenge {
@@ -81,6 +87,7 @@ const storage = {
 }
 
 const TYPE_LABELS: Record<ChallengeQuestionType, { zh: string; en: string }> = {
+  card: { zh: '知识卡', en: 'Knowledge card' },
   single_choice: { zh: '选择', en: 'Choice' },
   fill_blank: { zh: '填空', en: 'Fill in' },
   ordering: { zh: '排序', en: 'Order' },
@@ -101,6 +108,10 @@ function formatAnswer(question: ChallengeQuestion, raw: string, en: boolean): st
   if (!value) return ''
   const { payload } = question
   switch (question.type) {
+    case 'card':
+      if (value === 'known') return en ? 'Remembered' : '记住了'
+      if (value === 'again') return en ? 'Still fuzzy' : '还没记住'
+      return value
     case 'single_choice': {
       const index = Number(value)
       const options = payload.options ?? []
@@ -154,6 +165,8 @@ function formatAnswer(question: ChallengeQuestion, raw: string, en: boolean): st
 function formatDraft(question: ChallengeQuestion, draft: Draft, en: boolean): string {
   const { payload } = question
   switch (question.type) {
+    case 'card':
+      return ''
     case 'single_choice': {
       if (draft.choice === null) return ''
       const option = payload.options?.[draft.choice]
@@ -197,13 +210,22 @@ function buildQuestionDiscussion(
   en: boolean,
 ): { label: string; starter: string } {
   const typeLabel = TYPE_LABELS[question.type][en ? 'en' : 'zh']
-  const label = en ? `Challenge Q${index + 1} · ${typeLabel}` : `挑战第 ${index + 1} 题 · ${typeLabel}`
+  const isCard = question.type === 'card'
+  const label = isCard
+    ? (en ? `Draw card ${index + 1}/${total} · ${typeLabel}` : `抽卡第 ${index + 1}/${total} 张 · ${typeLabel}`)
+    : (en ? `Challenge Q${index + 1} · ${typeLabel}` : `挑战第 ${index + 1} 题 · ${typeLabel}`)
   const { payload } = question
   const lines: string[] = []
   if (chapterTitle) lines.push(en ? `Chapter: ${chapterTitle}` : `章节：${chapterTitle}`)
-  lines.push(en ? `Question ${index + 1} of ${total} (${typeLabel}).` : `第 ${index + 1}/${total} 题（${typeLabel}）。`)
-  lines.push(en ? `Question: ${question.prompt}` : `题目：${question.prompt}`)
+  lines.push(isCard
+    ? (en ? `Card ${index + 1} of ${total} (${typeLabel}).` : `第 ${index + 1}/${total} 张（${typeLabel}）。`)
+    : (en ? `Question ${index + 1} of ${total} (${typeLabel}).` : `第 ${index + 1}/${total} 题（${typeLabel}）。`))
+  lines.push(isCard
+    ? (en ? `Card front: ${question.prompt}` : `卡片正面：${question.prompt}`)
+    : (en ? `Question: ${question.prompt}` : `题目：${question.prompt}`))
   switch (question.type) {
+    case 'card':
+      break
     case 'single_choice': {
       const options = payload.options ?? []
       options.forEach((option, optionIndex) => {
@@ -231,8 +253,15 @@ function buildQuestionDiscussion(
       }
       break
   }
+  if (isCard && !result?.completed) {
+    const starter = en
+      ? 'Do not reveal the back of this card yet. Ask me one recall question at a time and guide me toward the key point.'
+      : '先别直接告诉我卡片背面的答案。请一次问我一个回忆问题，引导我想起这张卡的核心知识点。'
+    lines.push(starter)
+    return { label, starter: lines.join('\n') }
+  }
   if (result?.completed) {
-    const answer = result.user_answer ? formatAnswer(question, result.user_answer, en) : ''
+    const answer = result.user_answer && !isCard ? formatAnswer(question, result.user_answer, en) : ''
     if (answer) lines.push(en ? `My answer: ${answer}` : `我的作答：${answer}`)
     if (result.reference_answer) lines.push(en ? `Reference answer: ${result.reference_answer}` : `参考答案：${result.reference_answer}`)
     if (result.explanation) lines.push(en ? `Explanation: ${result.explanation}` : `解析：${result.explanation}`)
@@ -262,14 +291,18 @@ export function InteractiveChallengeDialog({
   chapterId,
   chapterTitle,
   studySessionId,
+  mode = 'challenge',
 }: InteractiveChallengeDialogProps) {
   const en = getLocale() === 'en-US'
   const uid = useAuthStore(state => state.user?.id)
   const askAbout = useCompanion(state => state.askAbout)
-  const storageKey = `mnemox.interactive-challenge:user:${uid ?? 'guest'}:chapter:${chapterId}`
+  const isDraw = mode !== 'challenge'
+  const drawMode: DrawMode = mode === 'challenge' ? 'mixed' : mode
+  const storageKey = `mnemox.interactive-challenge:user:${uid ?? 'guest'}:chapter:${chapterId}${isDraw ? `:draw:${drawMode}` : ''}`
   const [attempt, setAttempt] = useState<ChallengeAttempt | null>(null)
   const [currentIndex, setCurrentIndex] = useState(0)
   const [feedback, setFeedback] = useState<ChallengeResult | null>(null)
+  const [cardRevealed, setCardRevealed] = useState<number | null>(null)
   const [draft, setDraft] = useState<Draft>(emptyDraft)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -280,6 +313,27 @@ export function InteractiveChallengeDialog({
   const [actionMessage, setActionMessage] = useState('')
   const request = useRef(0)
   const submitting = useRef(false)
+
+  const fetchSession = (id: number) =>
+    isDraw ? getInteractiveDraw(id) : getInteractiveChallenge(id)
+  const startSession = (attemptId: string, sessionId?: number | null) =>
+    isDraw
+      ? startInteractiveDraw(chapterId, attemptId, drawMode, sessionId ?? null)
+      : startInteractiveChallenge(chapterId, attemptId, sessionId ?? null)
+  const submitAnswer = (index: number, answer: string, unknown = false) =>
+    isDraw
+      ? answerInteractiveDraw(
+        attempt!.id,
+        unknown ? { index, unknown: true } : { index, answer },
+      )
+      : unknown
+        ? answerInteractiveChallenge(attempt!.id, index, answer, true)
+        : answerInteractiveChallenge(attempt!.id, index, answer)
+  const saveWrongSession = (id: number, index: number) =>
+    isDraw ? saveInteractiveDrawWrong(id, index) : saveInteractiveChallengeWrong(id, index)
+  const prepareError = isDraw
+    ? (en ? 'Could not prepare the draw. Please try again.' : '抽卡加载失败，请重试。')
+    : (en ? 'Could not prepare the challenge. Please try again.' : '挑战加载失败，请重试。')
 
   const persist = (value: ChallengeAttempt) => {
     storage.write(storageKey, { attemptId: value.attempt_id, challengeId: value.id })
@@ -303,6 +357,7 @@ export function InteractiveChallengeDialog({
     setRemembered(new Set())
     setPendingAction(null)
     setActionMessage('')
+    setCardRevealed(null)
     if (value.status === 'generating' || value.status === 'generation_failed') {
       setFeedback(null)
       setDraft(emptyDraft())
@@ -332,12 +387,13 @@ export function InteractiveChallengeDialog({
     setDraft(emptyDraft())
     setShowSummary(false)
     setCurrentIndex(0)
+    setCardRevealed(null)
     const stored = storage.read(storageKey)
     let attemptId = stored?.attemptId ?? crypto.randomUUID()
     try {
       if (stored?.challengeId != null) {
         try {
-          const value = await getInteractiveChallenge(stored.challengeId)
+          const value = await fetchSession(stored.challengeId)
           if (version !== request.current) return
           if (value.status !== 'completed') {
             accept(value)
@@ -352,13 +408,13 @@ export function InteractiveChallengeDialog({
         attemptId = crypto.randomUUID()
       }
       storage.write(storageKey, { attemptId })
-      const value = await startInteractiveChallenge(chapterId, attemptId, studySessionId ?? null)
+      const value = await startSession(attemptId, studySessionId ?? null)
       if (version === request.current) accept(value)
     } catch (err) {
       if (version === request.current) {
         setError(getApiErrorMessage(
           err,
-          en ? 'Could not prepare the challenge. Please try again.' : '挑战加载失败，请重试。',
+          prepareError,
         ))
       }
     } finally {
@@ -372,6 +428,7 @@ export function InteractiveChallengeDialog({
     setRemembered(new Set())
     setPendingAction(null)
     setActionMessage('')
+    setCardRevealed(null)
     void load()
     return () => {
       request.current++
@@ -383,7 +440,7 @@ export function InteractiveChallengeDialog({
     if (!open || !attempt || attempt.status !== 'generating') return
     let cancelled = false
     const timer = window.setInterval(() => {
-      void getInteractiveChallenge(attempt.id).then(value => {
+      void fetchSession(attempt.id).then(value => {
         if (cancelled) return
         if (value.status === 'generating') setAttempt(value)
         else accept(value)
@@ -403,8 +460,7 @@ export function InteractiveChallengeDialog({
     setBusy(true)
     setError('')
     try {
-      const value = await startInteractiveChallenge(
-        chapterId,
+      const value = await startSession(
         attempt.attempt_id,
         studySessionId ?? attempt.study_session_id,
       )
@@ -413,7 +469,7 @@ export function InteractiveChallengeDialog({
       if (version === request.current) {
         setError(getApiErrorMessage(
           err,
-          en ? 'Could not prepare the challenge. Please try again.' : '挑战加载失败，请重试。',
+          prepareError,
         ))
       }
     } finally {
@@ -431,14 +487,15 @@ export function InteractiveChallengeDialog({
     setDraft(emptyDraft())
     setShowSummary(false)
     setCurrentIndex(0)
+    setCardRevealed(null)
     try {
-      const value = await startInteractiveChallenge(chapterId, crypto.randomUUID(), studySessionId ?? null)
+      const value = await startSession(crypto.randomUUID(), studySessionId ?? null)
       if (version === request.current) accept(value)
     } catch (err) {
       if (version === request.current) {
         setError(getApiErrorMessage(
           err,
-          en ? 'Could not prepare the challenge. Please try again.' : '挑战加载失败，请重试。',
+          prepareError,
         ))
       }
     } finally {
@@ -455,6 +512,8 @@ export function InteractiveChallengeDialog({
   const canSubmit = (() => {
     if (!question) return false
     switch (question.type) {
+      case 'card':
+        return false
       case 'single_choice':
         return draft.choice !== null
       case 'fill_blank':
@@ -470,6 +529,8 @@ export function InteractiveChallengeDialog({
 
   const buildAnswer = (current: ChallengeQuestion): string => {
     switch (current.type) {
+      case 'card':
+        return ''
       case 'single_choice':
         return String(draft.choice ?? 0)
       case 'fill_blank':
@@ -496,7 +557,7 @@ export function InteractiveChallengeDialog({
     setError('')
     setActionMessage('')
     try {
-      const response = await answerInteractiveChallenge(attempt.id, currentIndex, buildAnswer(question))
+      const response = await submitAnswer(currentIndex, buildAnswer(question))
       if (version !== request.current) return
       setAttempt(response.attempt)
       persist(response.attempt)
@@ -518,9 +579,36 @@ export function InteractiveChallengeDialog({
     }
   }
 
+  const rateCard = async (known: boolean) => {
+    if (!attempt || !question || question.type !== 'card' || submitting.current || busy || feedback?.completed) return
+    const version = request.current
+    submitting.current = true
+    setBusy(true)
+    setError('')
+    setActionMessage('')
+    try {
+      const response = await answerInteractiveDraw(attempt.id, { index: currentIndex, known })
+      if (version !== request.current) return
+      setAttempt(response.attempt)
+      persist(response.attempt)
+      setFeedback(response.feedback)
+    } catch (err) {
+      if (version === request.current) {
+        setError(getApiErrorMessage(
+          err,
+          en ? 'Could not rate this card. Please try again.' : '卡片标记失败，请重试。',
+        ))
+      }
+    } finally {
+      submitting.current = false
+      if (version === request.current) setBusy(false)
+    }
+  }
+
   const next = () => {
     if (!attempt) return
     setActionMessage('')
+    setCardRevealed(null)
     if (attempt.questions.every(q => q.state === 'completed')) {
       setShowSummary(true)
       setFeedback(null)
@@ -545,7 +633,7 @@ export function InteractiveChallengeDialog({
     setError('')
     setActionMessage('')
     try {
-      const response = await answerInteractiveChallenge(attempt.id, currentIndex, '', true)
+      const response = await submitAnswer(currentIndex, '', true)
       if (version !== request.current) return
       setAttempt(response.attempt)
       persist(response.attempt)
@@ -567,12 +655,12 @@ export function InteractiveChallengeDialog({
   }
 
   const saveWrong = async () => {
-    if (!attempt || !question || savedWrong.has(currentIndex) || pendingAction || busy) return
+    if (!attempt || !question || question.type === 'card' || savedWrong.has(currentIndex) || pendingAction || busy) return
     const version = request.current
     setPendingAction('wrong')
     setActionMessage('')
     try {
-      await saveInteractiveChallengeWrong(attempt.id, currentIndex)
+      await saveWrongSession(attempt.id, currentIndex)
       if (version !== request.current) return
       setSavedWrong(current => new Set(current).add(currentIndex))
     } catch (err) {
@@ -598,12 +686,12 @@ export function InteractiveChallengeDialog({
     setActionMessage('')
     try {
       const chapter = chapterTitle || attempt.chapter_title || ''
-      const lines = [`题目：${question.prompt}`]
+      const lines = [question.type === 'card' ? `卡片：${question.prompt}` : `题目：${question.prompt}`]
       if (feedback.reference_answer) lines.push(`答案：${feedback.reference_answer}`)
       if (feedback.explanation) lines.push(`解析：${feedback.explanation}`)
       if (feedback.source_quote) lines.push(`原文：${feedback.source_quote}`)
       const saved = await createMemory({
-        memory_key: `挑战核心知识｜${chapter}｜${question.prompt}`.slice(0, 100),
+        memory_key: `${question.type === 'card' ? '抽卡核心知识' : '挑战核心知识'}｜${chapter}｜${question.prompt}`.slice(0, 100),
         memory_value: lines.join('\n').slice(0, 2000),
         category: 'practice',
         confidence: 0.85,
@@ -661,6 +749,8 @@ export function InteractiveChallengeDialog({
 
   const renderQuestionInput = (current: ChallengeQuestion) => {
     switch (current.type) {
+      case 'card':
+        return null
       case 'single_choice': {
         const options = current.payload.options ?? []
         return (
@@ -795,29 +885,37 @@ export function InteractiveChallengeDialog({
     const correct = result.correct === true
     const wrongSaved = savedWrong.has(currentIndex)
     const memorySaved = remembered.has(currentIndex)
+    const isCard = question?.type === 'card'
+    const verdict = isCard
+      ? (correct
+        ? (en ? 'Remembered' : '记住了')
+        : (en ? 'One more look' : '再复习一下'))
+      : (correct ? (en ? 'Correct' : '回答正确') : (en ? 'Incorrect' : '回答错误'))
     return (
       <div className={s.feedback} data-feedback={correct ? 'correct' : 'incorrect'}>
         <span className={s.verdict} data-correct={correct || undefined} role="status">
-          {correct ? (en ? 'Correct' : '回答正确') : (en ? 'Incorrect' : '回答错误')}
+          {verdict}
         </span>
         {result.explanation && <p className={s.explanation}>{result.explanation}</p>}
         {result.reference_answer && (
           <p className={s.reference}>
-            <strong>{en ? 'Reference answer' : '参考答案'}：</strong>{result.reference_answer}
+            <strong>{isCard ? (en ? 'Answer' : '答案') : (en ? 'Reference answer' : '参考答案')}：</strong>{result.reference_answer}
           </p>
         )}
         {result.source_quote && <blockquote className={s.quote}>{result.source_quote}</blockquote>}
         <div className={s.helperActions}>
-          <Button
-            variant="soft"
-            size="sm"
-            className={s.helperBtn}
-            loading={pendingAction === 'wrong'}
-            disabled={busy || pendingAction !== null || wrongSaved}
-            onClick={() => void saveWrong()}
-          >
-            {wrongSaved ? (en ? '✓ Saved as wrong' : '✓ 已存错题') : (en ? 'Save as wrong' : '存为错题')}
-          </Button>
+          {!isCard && (
+            <Button
+              variant="soft"
+              size="sm"
+              className={s.helperBtn}
+              loading={pendingAction === 'wrong'}
+              disabled={busy || pendingAction !== null || wrongSaved}
+              onClick={() => void saveWrong()}
+            >
+              {wrongSaved ? (en ? '✓ Saved as wrong' : '✓ 已存错题') : (en ? 'Save as wrong' : '存为错题')}
+            </Button>
+          )}
           <Button
             variant="soft"
             size="sm"
@@ -831,7 +929,7 @@ export function InteractiveChallengeDialog({
         </div>
         <div className={s.actions}>
           <Button variant="primary" block disabled={busy || pendingAction !== null} onClick={next}>
-            {en ? 'Next' : '下一题'}
+            {isCard ? (en ? 'Next card' : '下一张') : (en ? 'Next' : '下一题')}
           </Button>
         </div>
         {actionMessage && <p className={s.actionMessage} role="status">{actionMessage}</p>}
@@ -842,8 +940,45 @@ export function InteractiveChallengeDialog({
   const renderSummary = (value: ChallengeAttempt) => {
     const summary = value.summary
     if (!summary) return null
-    const wrongCount = Object.keys(summary.wrong_question_ids ?? {}).length
     const summaryTotal = summary.total ?? 5
+    if (isDraw) {
+      const cardsTotal = summary.cards_total ?? 0
+      const cardsKnown = summary.cards_known ?? 0
+      const questionsTotal = summary.questions_total ?? 0
+      const questionsCorrect = summary.questions_correct ?? 0
+      const wrongCount = Object.keys(summary.wrong_question_ids ?? {}).length
+      const actualMode = summary.draw_mode ?? drawMode
+      const cardLine = cardsTotal > 0
+        ? (en ? `Cards remembered ${cardsKnown} / ${cardsTotal}` : `知识卡记住 ${cardsKnown} / ${cardsTotal}`)
+        : ''
+      const questionLine = questionsTotal > 0
+        ? (en ? `Questions correct ${questionsCorrect} / ${questionsTotal}` : `问题答对 ${questionsCorrect} / ${questionsTotal}`)
+        : ''
+      const breakdown = actualMode === 'cards'
+        ? cardLine
+        : actualMode === 'questions'
+          ? questionLine
+          : [cardLine, questionLine].filter(Boolean).join(' · ')
+      return (
+        <div className={s.summary} data-feedback="summary">
+          <h3>{en ? 'Draw complete' : '抽卡完成'}</h3>
+          <p className={s.score}>{summary.correct_count}<span> / {summaryTotal}</span></p>
+          {breakdown && <p className={s.correctLine}>{breakdown}</p>}
+          {wrongCount > 0 && (
+            <p className={s.wrong}>{en ? `Wrong questions: ${wrongCount}` : `错题 ${wrongCount} 道`}</p>
+          )}
+          <div className={s.summaryActions}>
+            <Button variant="primary" block loading={busy} disabled={busy} onClick={() => void restart()}>
+              {en ? 'Draw 5 again' : '再抽 5 张'}
+            </Button>
+            <Button variant="secondary" block disabled={busy} onClick={() => onOpenChange(false)}>
+              {en ? 'Done' : '完成'}
+            </Button>
+          </div>
+        </div>
+      )
+    }
+    const wrongCount = Object.keys(summary.wrong_question_ids ?? {}).length
     const hasMastery = typeof summary.mastery_before === 'number' && typeof summary.mastery_after === 'number'
     return (
       <div className={s.summary} data-feedback="summary">
@@ -870,13 +1005,23 @@ export function InteractiveChallengeDialog({
 
   const title = chapterTitle || attempt?.chapter_title || undefined
   const loading = !attempt && busy || attempt?.status === 'generating'
+  const drawBadge = drawMode === 'cards'
+    ? (en ? '5 cards' : '5 张知识卡')
+    : drawMode === 'questions'
+      ? (en ? '5 questions' : '5 道互动题')
+      : (en ? 'Cards + questions' : '卡片 + 问题')
+  const drawLoading = drawMode === 'cards'
+    ? (en ? 'Drawing 5 knowledge cards…' : '正在抽取 5 张知识卡…')
+    : drawMode === 'questions'
+      ? (en ? 'Preparing 5 interactive questions…' : '正在准备 5 道互动题…')
+      : (en ? 'Drawing 5 cards and questions…' : '正在抽取 5 张卡片与问题…')
 
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
       width={34}
-      title={en ? '3-Minute Challenge' : '3 分钟挑战'}
+      title={isDraw ? (en ? 'Draw Mode' : '抽卡模式') : (en ? '3-Minute Challenge' : '3 分钟挑战')}
       description={title}
     >
       <div className={s.wrap}>
@@ -888,14 +1033,20 @@ export function InteractiveChallengeDialog({
 
         {loading && (
           <div className={s.loading} role="status">
-            <p>{en ? 'Preparing 5 interactive questions…' : '正在准备 5 道互动题…'}</p>
+            <p>{isDraw
+              ? drawLoading
+              : (en ? 'Preparing 5 interactive questions…' : '正在准备 5 道互动题…')}</p>
           </div>
         )}
 
         {attempt?.status === 'generation_failed' && (
           <div className={s.errorCard} role="alert">
-            <h3>{en ? 'Challenge unavailable for now' : '题目暂时生成失败'}</h3>
-            <p>{en ? 'No questions or scores were fabricated. You can retry this attempt.' : '本次尚未生成有效题目或分数，可以重试。'}</p>
+            <h3>{isDraw
+              ? (en ? 'Draw unavailable for now' : '抽卡内容暂时生成失败')
+              : (en ? 'Challenge unavailable for now' : '题目暂时生成失败')}</h3>
+            <p>{isDraw
+              ? (en ? 'No cards, questions or scores were fabricated. You can retry this attempt.' : '本次尚未生成有效卡片、题目或分数，可以重试。')
+              : (en ? 'No questions or scores were fabricated. You can retry this attempt.' : '本次尚未生成有效题目或分数，可以重试。')}</p>
             <Button variant="primary" loading={busy} disabled={busy} onClick={() => void retryGeneration()}>
               {en ? 'Try again' : '再试一次'}
             </Button>
@@ -907,10 +1058,14 @@ export function InteractiveChallengeDialog({
             <header className={s.head}>
               <div className={s.metaRow}>
                 <span className={s.progress}>
-                  {en ? `Question ${currentIndex + 1} / ${total}` : `第 ${currentIndex + 1} / ${total} 题`}
-                  <span className={s.answered}> · {en ? `${answered} answered` : `已答 ${answered}`}</span>
+                  {isDraw
+                    ? (en ? `Draw ${currentIndex + 1} / ${total}` : `抽卡 ${currentIndex + 1} / ${total}`)
+                    : (en ? `Question ${currentIndex + 1} / ${total}` : `第 ${currentIndex + 1} / ${total} 题`)}
+                  <span className={s.answered}> · {isDraw
+                    ? (en ? `${answered} completed` : `已完成 ${answered}`)
+                    : (en ? `${answered} answered` : `已答 ${answered}`)}</span>
                 </span>
-                <span className={s.badge}>{en ? 'About 3 min' : '约 3 分钟'}</span>
+                <span className={s.badge}>{isDraw ? drawBadge : (en ? 'About 3 min' : '约 3 分钟')}</span>
               </div>
               <div className={s.track} aria-hidden>
                 <div className={s.fill} style={{ width: `${total ? (answered / total) * 100 : 0}%` }} />
@@ -919,7 +1074,9 @@ export function InteractiveChallengeDialog({
 
             <div className={s.questionCard}>
               <div className={s.qHead}>
-                <span className={s.qIndex}>{en ? `Question ${currentIndex + 1}` : `第 ${currentIndex + 1} 题`}</span>
+                <span className={s.qIndex}>{question.type === 'card'
+                  ? (en ? `Card ${currentIndex + 1}` : `第 ${currentIndex + 1} 张`)
+                  : (en ? `Question ${currentIndex + 1}` : `第 ${currentIndex + 1} 题`)}</span>
                 <span className={s.qType}>{TYPE_LABELS[question.type][en ? 'en' : 'zh']}</span>
               </div>
               <h3 className={s.prompt}>{question.prompt}</h3>
@@ -946,7 +1103,47 @@ export function InteractiveChallengeDialog({
                 {en ? 'Discuss with AI' : '和 AI 讨论'}
               </Button>
 
-              {feedback?.completed ? renderFeedback(feedback) : (
+              {question.type === 'card' && !feedback?.completed ? (
+                <div className={s.cardBody}>
+                  {cardRevealed === currentIndex ? (
+                    <>
+                      <div className={s.cardBack}>
+                        <span className={s.cardBackLabel}>{en ? 'Answer' : '答案'}</span>
+                        <p className={s.cardAnswer}>{question.payload.back ?? ''}</p>
+                        {question.payload.explanation && (
+                          <p className={s.explanation}>{question.payload.explanation}</p>
+                        )}
+                        {question.payload.source_quote && (
+                          <blockquote className={s.quote}>{question.payload.source_quote}</blockquote>
+                        )}
+                      </div>
+                      <div className={s.cardActions}>
+                        <Button variant="ghost" disabled={busy || pendingAction !== null}
+                          onClick={() => void rateCard(false)}>
+                          {en ? 'Still fuzzy' : '还没记住'}
+                        </Button>
+                        <Button variant="primary" loading={busy} disabled={busy || pendingAction !== null}
+                          onClick={() => void rateCard(true)}>
+                          {en ? 'Got it' : '记住了'}
+                        </Button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p className={s.cardTip}>
+                        {en ? 'Recall the answer first, then flip the card.' : '先自己回忆，再翻面核对。'}
+                      </p>
+                      <div className={s.actions}>
+                        <Button variant="primary" block disabled={busy}
+                          onClick={() => setCardRevealed(currentIndex)}>
+                          {en ? 'Flip card' : '翻面看答案'}
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                  {actionMessage && <p className={s.actionMessage} role="status">{actionMessage}</p>}
+                </div>
+              ) : feedback?.completed ? renderFeedback(feedback) : (
                 <>
                   {feedback?.hint && (
                     <div className={s.hintBox} role="status">

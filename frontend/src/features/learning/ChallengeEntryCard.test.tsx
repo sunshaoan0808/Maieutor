@@ -10,6 +10,11 @@ vi.mock('../../services/interactiveChallengeApi', () => ({
   startInteractiveChallenge: vi.fn(),
   getInteractiveChallenge: vi.fn(),
   answerInteractiveChallenge: vi.fn(),
+  saveInteractiveChallengeWrong: vi.fn(),
+  startInteractiveDraw: vi.fn(),
+  getInteractiveDraw: vi.fn(),
+  answerInteractiveDraw: vi.fn(),
+  saveInteractiveDrawWrong: vi.fn(),
 }))
 
 vi.mock('../../ui', () => ({
@@ -118,4 +123,33 @@ it('renders the card and opens the lazily loaded dialog with forwarded props', a
   expect(host.querySelector('[data-dialog]')).toBeTruthy()
   expect(host.textContent).toContain('Chapter 59')
   expect(host.textContent).toContain('Pick the right one')
+})
+
+
+it('starts a five-card knowledge draw from the draw panel', async () => {
+  vi.mocked(chalApi.startInteractiveDraw).mockResolvedValue({
+    ...readyAttempt,
+    id: 21,
+    questions: [],
+    draw_mode: 'cards',
+  })
+  await act(async () => {
+    root.render(
+      <ChallengeEntryCard chapterId={59} chapterTitle="Chapter 59" studySessionId={77} variant="lesson" />,
+    )
+  })
+
+  const cardsTab = Array.from(host.querySelectorAll('button')).find(item => item.textContent?.trim() === '知识卡')!
+  await act(async () => { cardsTab.click() })
+  const drawButton = Array.from(host.querySelectorAll('button')).find(item => item.textContent?.includes('抽 5 张'))!
+  expect(drawButton).toBeTruthy()
+  await act(async () => { drawButton.click() })
+
+  for (let attempt = 0; attempt < 40 && vi.mocked(chalApi.startInteractiveDraw).mock.calls.length === 0; attempt++) {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    })
+  }
+  expect(chalApi.startInteractiveDraw).toHaveBeenCalledWith(59, expect.any(String), 'cards', 77)
+  expect(host.querySelector('[data-dialog]')).toBeTruthy()
 })

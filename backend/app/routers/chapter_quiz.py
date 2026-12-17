@@ -1,4 +1,5 @@
 """Active chapter practice endpoints. Formal review remains /api/review."""
+from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
@@ -8,6 +9,7 @@ from app.auth import get_current_user
 from app.database import get_db
 from app.models.user import User
 from app.services import chapter_challenge_service as challenge_service
+from app.services import chapter_draw_service as draw_service
 from app.services import chapter_quiz_service as service
 
 router = APIRouter(prefix="/api/quiz", tags=["chapter-quiz"])
@@ -47,6 +49,14 @@ class ChallengeWrongSave(BaseModel):
     index: int
 
 
+class DrawStart(ChallengeStart):
+    mode: Literal["cards", "questions", "mixed"]
+
+
+class DrawAnswer(ChallengeAnswer):
+    known: bool | None = None
+
+
 @router.post("/chapters/{chapter_id}/challenge")
 async def start_challenge(chapter_id: int, body: ChallengeStart, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     return response(await challenge_service.start_challenge(
@@ -68,6 +78,30 @@ async def answer_challenge(challenge_id: int, body: ChallengeAnswer, db: AsyncSe
 @router.post("/challenges/{challenge_id}/wrong-question")
 async def save_challenge_wrong(challenge_id: int, body: ChallengeWrongSave, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     return await challenge_service.save_challenge_wrong(db, int(user.id), challenge_id, body.index)
+
+
+@router.post("/chapters/{chapter_id}/draw")
+async def start_draw(chapter_id: int, body: DrawStart, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return response(await draw_service.start_draw(
+        db, int(user.id), chapter_id, str(body.attempt_id), body.mode, body.study_session_id))
+
+
+@router.get("/draw/{draw_id}")
+async def get_draw(draw_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await draw_service.get_draw(db, int(user.id), draw_id)
+
+
+@router.post("/draw/{draw_id}/answer")
+async def answer_draw(draw_id: int, body: DrawAnswer, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await draw_service.answer_draw(
+        db, int(user.id), draw_id, body.index, body.answer,
+        unknown=body.unknown, known=body.known,
+    )
+
+
+@router.post("/draw/{draw_id}/wrong-question")
+async def save_draw_wrong(draw_id: int, body: ChallengeWrongSave, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await draw_service.save_draw_wrong(db, int(user.id), draw_id, body.index)
 
 
 @router.post("/chapters/{chapter_id}/start")
@@ -104,5 +138,8 @@ async def latest(chapter_id: int, db: AsyncSession = Depends(get_db), user: User
     rows = (await db.scalars(select(ChapterQuizAttempt).where(
         ChapterQuizAttempt.user_id == uid, ChapterQuizAttempt.chapter_id == chapter_id,
     ).order_by(ChapterQuizAttempt.id.desc()).limit(50))).all()
-    row = next((item for item in rows if (item.source_json or {}).get("mode") != "challenge"), None)
+    row = next((
+        item for item in rows
+        if (item.source_json or {}).get("mode") not in ("challenge", "draw")
+    ), None)
     return {"attempt": await service.serialize(db, uid, row) if row else None}

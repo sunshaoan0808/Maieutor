@@ -52,3 +52,69 @@
     padding: 0.875rem 1rem;
   }
 }
+
+.drawPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+  padding-top: 0.75rem;
+  border-top: 1px dashed var(--mx-border);
+}
+
+.drawHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.drawTitle {
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  font-weight: 700;
+}
+
+.drawMeta {
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+}
+
+.modeTabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.modeTab {
+  appearance: none;
+  min-height: 2rem;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid var(--mx-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mx-text-2);
+  font: inherit;
+  font-size: var(--mx-type-caption);
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.modeTab[data-active] {
+  border-color: var(--mx-evidence);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  box-shadow: var(--mx-shadow-xs);
+}
+
+.modeTab:focus-visible {
+  outline: 2px solid var(--mx-evidence);
+  outline-offset: 2px;
+}
+
+.modeTab:disabled {
+  cursor: default;
+  opacity: 0.65;
+}

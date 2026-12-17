@@ -1,6 +1,7 @@
 import { apiFetch, ApiRequestError } from './apiClient'
 
-export type ChallengeQuestionType = 'single_choice' | 'fill_blank' | 'ordering' | 'matching' | 'spot_error'
+export type ChallengeQuestionType = 'card' | 'single_choice' | 'fill_blank' | 'ordering' | 'matching' | 'spot_error'
+export type DrawMode = 'cards' | 'questions' | 'mixed'
 
 export interface ChallengeQuestionPayload {
   options?: string[]
@@ -9,6 +10,10 @@ export interface ChallengeQuestionPayload {
   left?: string[]
   right?: string[]
   sentences?: string[]
+  back?: string
+  hint?: string
+  explanation?: string
+  source_quote?: string
 }
 
 export interface ChallengeQuestion {
@@ -40,6 +45,11 @@ export interface ChallengeSummary {
   score: number
   correct_count: number
   total: number
+  draw_mode?: DrawMode | null
+  cards_total?: number
+  cards_known?: number
+  questions_total?: number
+  questions_correct?: number
   mastery_before: number | null
   mastery_after: number | null
   mastery_reason: string | null
@@ -55,6 +65,8 @@ export interface ChallengeAttempt {
   chapter_title: string
   study_session_id: number | null
   status: 'generating' | 'generation_failed' | 'ready' | 'completed'
+  mode?: 'draw'
+  draw_mode?: DrawMode | null
   error_code: string | null
   questions: ChallengeQuestion[]
   results: ChallengeResult[]
@@ -117,6 +129,62 @@ export const answerInteractiveChallenge = (
 
 export const saveInteractiveChallengeWrong = (challengeId: number, index: number) =>
   apiFetch<ChallengeWrongSaveResponse>(`/api/quiz/challenges/${challengeId}/wrong-question`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ index }),
+  })
+
+
+export const startInteractiveDraw = async (
+  chapterId: number,
+  attemptId: string,
+  mode: DrawMode,
+  studySessionId?: number | null,
+): Promise<ChallengeAttempt> => {
+  try {
+    return await apiFetch<ChallengeAttempt>(`/api/quiz/chapters/${chapterId}/draw`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        attempt_id: attemptId,
+        mode,
+        study_session_id: studySessionId ?? null,
+      }),
+    })
+  } catch (error) {
+    // A failed model call still returns the persisted attempt for recovery.
+    if (error instanceof ApiRequestError && error.status === 503 && error.body) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(error.body)
+      } catch {
+        throw error
+      }
+      if (parsed && typeof parsed === 'object') return parsed as ChallengeAttempt
+    }
+    throw error
+  }
+}
+
+export const getInteractiveDraw = (drawId: number) =>
+  apiFetch<ChallengeAttempt>(`/api/quiz/draw/${drawId}`)
+
+export interface DrawAnswerInput {
+  index: number
+  answer?: string
+  unknown?: boolean
+  known?: boolean
+}
+
+export const answerInteractiveDraw = (drawId: number, body: DrawAnswerInput) =>
+  apiFetch<ChallengeAnswerResponse>(`/api/quiz/draw/${drawId}/answer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+export const saveInteractiveDrawWrong = (drawId: number, index: number) =>
+  apiFetch<ChallengeWrongSaveResponse>(`/api/quiz/draw/${drawId}/wrong-question`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ index }),
