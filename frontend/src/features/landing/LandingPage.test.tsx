@@ -268,9 +268,10 @@ describe('LandingPage', () => {
     expect(host.textContent).not.toContain('docker-compose.prebuilt.yml')
     await clickButton('查看部署命令')
     const dialog = document.querySelector('[role="dialog"]')!
-    expect(dialog.textContent).toContain('docker-compose.prebuilt.yml')
+    expect(dialog.textContent).toContain('up -d --build')
+    expect(dialog.textContent).toContain('python3 scripts/init_local_env.py')
 
     await act(async () => dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1].click())
-    expect(dialog.textContent).toContain('up -d --build')
+    expect(dialog.textContent).toContain('docker-compose.prebuilt.yml')
   })
 })

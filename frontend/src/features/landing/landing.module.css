@@ -312,6 +312,8 @@
 }
 .firstHint > :first-child { flex: none; margin-top: .13em; }
 .nextLink { display: inline-flex; align-items: center; gap: .5rem; color: var(--mx-text-2); padding-block: .6rem; margin-top: .85rem; font-size: var(--mx-type-meta); }
+.trialNote { margin: .75rem 0 0; font-size: var(--mx-type-meta); color: var(--mx-text-2); text-wrap: balance; }
+.trialNote + .nextLink { margin-top: .15rem; }
 .nextLink svg { color: var(--mx-live); transition: transform var(--mx-t-base); }
 .nextLink:hover svg { transform: translateY(3px); }
 .lessonHero .eyebrow { background: none; padding: 0; border: 0; border-radius: 0; letter-spacing: .1em; font-weight: 600; font-size: .88rem; }
@@ -841,10 +843,7 @@
   color: var(--mx-text);
 }
 
-.stagePlayBtn[data-playing='true'] {
-  border-color: var(--mx-live);
-  color: var(--mx-live);
-}
+.stageCanvas[data-video] { min-height: 0; }
 
 .stageProgressTrack {
   height: 2px;

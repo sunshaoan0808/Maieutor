@@ -16,8 +16,8 @@ export type ShowcaseActId = 'socratic' | 'evidence' | 'draft' | 'review'
 
 const ACT_ORDER: ShowcaseActId[] = ['socratic', 'evidence', 'draft', 'review']
 
-const DEMO_VIDEO_URL = '/demo/maieutor-demo.mp4?v=3'
-const DEMO_POSTER_URL = '/demo/maieutor-demo-poster.jpg?v=3'
+const DEMO_VIDEO_URL = '/demo/maieutor-demo.mp4?v=4'
+const DEMO_POSTER_URL = '/demo/maieutor-demo-poster.jpg?v=4'
 
 interface InteractiveShowcaseProps {
   activeAct: ShowcaseActId
@@ -97,7 +97,7 @@ export function InteractiveShowcase({
             onClick={() => setVideoOpen(!videoOpen)}
           >
             <Film size={13} aria-hidden />
-            <span>{videoOpen ? tr('返回交互体验') : tr('观看 60s 动画短片')}</span>
+            <span>{videoOpen ? tr('返回交互体验') : tr('看 90 秒短片')}</span>
           </button>
         </div>
       </div>
@@ -106,7 +106,7 @@ export function InteractiveShowcase({
         <div className={s.stageProgressFill} style={{ width: `${progressPct}%` }} />
       </div>
 
-      <div className={s.stageCanvas}>
+      <div className={s.stageCanvas} data-video={videoOpen || undefined}>
         <div key={videoOpen ? 'video' : activeAct} className={s.stageActBody}>
           {videoOpen ? (
             <div className={s.videoFrame}>
@@ -461,7 +461,7 @@ export function InteractiveShowcase({
       <div className={s.stageFooter}>
         <span className={s.videoPlaceholderNote}>
           <Film size={13} aria-hidden />
-          <span>{tr('60 秒概念短片 · 中文')}</span>
+          <span>{tr('90 秒演示短片 · 中文')}</span>
         </span>
         <a href={DEMO_VIDEO_URL} target="_blank" rel="noopener noreferrer" className={s.videoDirectLink}>
           {tr('新窗口打开高清原片 (MP4) ↗')}

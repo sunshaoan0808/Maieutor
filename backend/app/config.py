@@ -168,7 +168,7 @@ class Settings(BaseSettings):
     MEMORY_COLD_DAYS: int = Field(default=90, ge=1, le=3650)
     # Nightly sleep consolidation uses the learner's configured primary model by default,
     # falling back gracefully to template journals when no AI provider is configured.
-    SLEEP_MODEL_ENABLED: bool = True
+    SLEEP_MODEL_ENABLED: bool = False
     MEMORY_CONSOLIDATION_ENABLED: bool = True
     MEMORY_CONSOLIDATION_IDLE_SECONDS: int = Field(default=1800, ge=60, le=86400)
     MEMORY_CONSOLIDATION_INTERVAL_SECONDS: int = Field(default=43200, ge=300, le=604800)
@@ -374,6 +374,7 @@ class Settings(BaseSettings):
     AI_SETUP_GUIDE_NAME: str = ""
     AI_SETUP_GUIDE_BASE_URL: str = ""
     COMMUNITY_GROUP_TEXT: str = ""
+    ACCOUNT_SUPPORT_CONTACT: str = ""
     MCP_PUBLIC_URL: str = ""
     APP_UPDATE_MANIFEST_URL: str = _DEFAULT_UPDATE_MANIFEST_URL
 
@@ -423,10 +424,12 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # 启动时校验 SECRET_KEY：开发环境警告，生产环境拒绝启动。
-_INSECURE_SECRET_KEY = "change-me-in-production"
+_INSECURE_SECRET_KEYS = {"change-me-in-production", "replace_with_random_secret_at_least_32_chars"}
 _secret_key = settings.SECRET_KEY.strip()
 _is_production = settings.ENVIRONMENT.lower() in {"prod", "production"} or bool(os.environ.get("DB_PASSWORD"))
-if settings.SECRET_KEY == _INSECURE_SECRET_KEY or len(_secret_key) < 32:
+if _is_production and os.getenv('DB_PASSWORD', '').strip() == 'replace_with_strong_database_password':
+    raise RuntimeError('DB_PASSWORD must be changed from the example value before starting.')
+if _secret_key in _INSECURE_SECRET_KEYS or len(_secret_key) < 32:
     _secret_message = (
         "\n⚠️  CRITICAL: SECRET_KEY 未安全配置！"
         "\n   请在 .env 文件中设置一个至少 32 字符的随机密钥。"

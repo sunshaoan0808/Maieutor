@@ -126,7 +126,7 @@ it('shows background silent reflection and automatic memory compaction as always
   await render()
 
   expect(document.body.textContent).toContain('后台静默思考与记忆整理')
-  expect(document.body.textContent).toContain('已自动开启')
+  expect(document.body.textContent).toContain('课后复盘与记忆整理')
   expect(document.body.textContent).toContain('最近后台整理：')
 
   // Manual toggles/mode switchers for silent reflection, sleep consolidation, compaction, and transfer are omitted.
@@ -135,6 +135,6 @@ it('shows background silent reflection and automatic memory compaction as always
   expect(document.querySelector('[aria-label="记忆自动精简合并"]')).toBeNull()
   expect(Array.from(document.querySelectorAll<HTMLButtonElement>('button[role="switch"]'))
     .find(sw => sw.closest('label, div')?.textContent?.includes('睡眠整理'))).toBeUndefined()
-  expect(document.body.textContent).toContain('夜间睡眠整理')
-  expect(document.body.textContent).toContain('默认使用主模型')
+  expect(document.body.textContent).toContain('夜间整理默认使用模板')
+  expect(document.body.textContent).toContain('可能消耗模型额度')
 })

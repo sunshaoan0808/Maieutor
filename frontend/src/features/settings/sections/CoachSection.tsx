@@ -232,9 +232,9 @@ export function CoachSection() {
       <Rows>
         <div className={s.row}>
           <div className={s.rowText}>
-            <span className={s.rowLabel}>{tr('已自动开启 · 后台静默复盘、夜间睡眠整理、简单记忆合并与跨学科类比')}</span>
+            <span className={s.rowLabel}>{tr('课后复盘与记忆整理')}</span>
             <span className={s.rowHint}>
-              {tr('默认使用主模型在后台静默运行；高把握的重复与细节补充自动合并（记忆页可一键还原），仅冲突或难判断项交给你确认。')}
+              {tr('备课和课后整理可能消耗模型额度。夜间整理默认使用模板。自动合并的记忆可在记忆页还原。')}
             </span>
           </div>
         </div>

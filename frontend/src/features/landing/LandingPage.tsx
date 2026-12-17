@@ -32,13 +32,13 @@ function focusVideo() {
 }
 
 const PREBUILT_CMD = `git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
-cp .env.example .env && nano .env
+python3 scripts/init_local_env.py
 docker compose -f docker-compose.yml \\
   -f docker-compose.prebuilt.yml \\
   -f docker-compose.local.yml up -d`
 
 const BUILD_CMD = `git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
-cp .env.example .env && nano .env
+python3 scripts/init_local_env.py
 docker compose -f docker-compose.yml \\
   -f docker-compose.local.yml up -d --build`
 
@@ -46,6 +46,11 @@ export function LandingPage() {
   const locale = useLocaleStore(st => st.locale)
   const toggleLocale = useLocaleStore(st => st.toggleLocale)
   const isAuthenticated = useAuthStore(st => st.isAuthenticated)
+  const restoring = useAuthStore(st => st.isLoading)
+  const checkAuth = useAuthStore(st => st.checkAuth)
+  useEffect(() => {
+    if (restoring && !isAuthenticated) void checkAuth()
+  }, [restoring, isAuthenticated, checkAuth])
   const resolvedTheme = useThemeStore(st => st.resolvedTheme)
   const toggleTheme = useThemeStore(st => st.toggle)
   const configuredRepoUrl = useSourceCodeUrl()
@@ -54,7 +59,7 @@ export function LandingPage() {
   const pageRef = useRef<HTMLDivElement | null>(null)
   const [activeAct, setActiveAct] = useState<ShowcaseActId>('socratic')
   const [videoOpen, setVideoOpen] = useState(false)
-  const [deployMode, setDeployMode] = useState<'prebuilt' | 'build'>('prebuilt')
+  const [deployMode, setDeployMode] = useState<'prebuilt' | 'build'>('build')
   const [showInstall, setShowInstall] = useState(false)
   const [copied, setCopied] = useState(false)
   const progressRef = useRef<HTMLDivElement>(null)
@@ -229,7 +234,7 @@ export function LandingPage() {
               </div>
 
               <div className={`${s.heroCtas} ${s.enter4}`}>
-                <Link to={isAuthenticated ? '/today' : '/login'} className={cx(controls.btn, controls.lg, controls.primary)}>
+                <Link to={isAuthenticated ? '/today' : '/login?mode=register'} className={cx(controls.btn, controls.lg, controls.primary)}>
                   {isAuthenticated ? tr('进入我的学习舱') : tr('开始使用')}
                   <ArrowRight size={16} aria-hidden />
                 </Link>
@@ -239,9 +244,10 @@ export function LandingPage() {
                   icon={<Play size={15} />}
                   onClick={() => videoOpen ? focusVideo() : setVideoOpen(true)}
                 >
-                  {tr('看 60 秒短片')}
+                  {tr('看 90 秒短片')}
                 </Button>
               </div>
+              {!isAuthenticated && <p className={`${s.trialNote} ${s.enter5}`}>{tr('注册后免 Key 试做样题，自由对话需连接自己的模型。')}</p>}
               <a className={`${s.nextLink} ${s.enter5}`} href="#study-roles">
                 {tr('备课、挑题、盯进度，哪些能交给教练？')}<ArrowDown size={15} aria-hidden />
               </a>
@@ -352,20 +358,20 @@ export function LandingPage() {
                     <button
                       type="button"
                       role="tab"
-                      aria-selected={deployMode === 'prebuilt'}
+                      aria-selected={deployMode === 'build'}
                       className={s.deployTab}
-                      onClick={() => setDeployMode('prebuilt')}
+                      onClick={() => { setDeployMode('build'); setCopied(false) }}
                     >
-                      {tr('预构建镜像（推荐）')}
+                      {tr('本地源码构建')}
                     </button>
                     <button
                       type="button"
                       role="tab"
-                      aria-selected={deployMode === 'build'}
+                      aria-selected={deployMode === 'prebuilt'}
                       className={s.deployTab}
-                      onClick={() => setDeployMode('build')}
+                      onClick={() => { setDeployMode('prebuilt'); setCopied(false) }}
                     >
-                      {tr('本地源码构建')}
+                      {tr('预构建镜像（需拉取权限）')}
                     </button>
                   </div>
                   <Button
@@ -382,6 +388,7 @@ export function LandingPage() {
                     <code>{currentCommand}</code>
                   </pre>
                   <p className={s.deployFoot}>
+                    {tr('首次安装需要 Git、Python 3 和 Docker Compose。已有配置不会被覆盖。')}{' '}
                     {tr('启动后访问 http://localhost 完成注册（全新安装的首位用户自动成为管理员），随后在网页里填入模型 Key 即可开始。')}
                   </p>
                 </div>
