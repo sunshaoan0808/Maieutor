@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat import ChatConversation, ChatMessage, ChatToolCall, ChatTurn
 from app.models.chat_ui_block import ChatUIBlock
+from app.services.chat_replacement import STAGING
 from app.models.coach_session_state import CoachSessionBatch, CoachSessionState
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, Material
@@ -42,11 +43,12 @@ async def _conversation(db, uid, cid):
         .execution_options(populate_existing=True))
 
 
-async def _current_user(db, uid, cid, turn_id):
+async def _current_user(db, uid, cid, turn_id, *, include_staged=False):
     return await db.scalar(select(ChatMessage).join(ChatTurn, ChatTurn.id == ChatMessage.turn_id).where(
         ChatTurn.user_id == uid, ChatTurn.conversation_id == cid, ChatTurn.id == turn_id,
         ChatMessage.conversation_id == cid, ChatMessage.role == 'user',
-        ChatMessage.status == 'completed').execution_options(populate_existing=True))
+        ChatMessage.status.in_(('completed', STAGING) if include_staged else ('completed',))
+    ).execution_options(populate_existing=True))
 
 
 def _valid_event(event, cid):
@@ -202,6 +204,13 @@ async def _resolve_changes(db, conv, current, card, raw_changes, material_ids):
             for e in raw['evidence']]
         changes.append(change)
     live = await _live_refs(db, conv.user_id, conv.id, [e for c in changes for e in c['evidence']])
+    if current.status == STAGING:
+        # Only this producer may quote its own provisional input. Publication
+        # still requires the completed user/assistant pair and fresh evidence.
+        for change in changes:
+            for e in change['evidence']:
+                if e['ref'] == f'message:{current.id}' and e['quote'] and e['quote'] in current.content:
+                    live[(e['ref'], e['quote'])] = None
     reads = None
     for change in changes:
         for e in change['evidence']:
@@ -366,7 +375,7 @@ async def execute_session_tool(user_id, conversation_id, turn_id, name, args, *,
                 return {'error': 'invalid_call_id'}
             await lock_user_mutation(db, user_id)
         conv = await _conversation(db, user_id, conversation_id)
-        current = await _current_user(db, user_id, conversation_id, turn_id)
+        current = await _current_user(db, user_id, conversation_id, turn_id, include_staged=True)
         if conv is None or current is None:
             return {'error': 'not_available'}
         _, card = await _load(db, user_id, conversation_id)

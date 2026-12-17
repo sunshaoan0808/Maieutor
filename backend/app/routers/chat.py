@@ -2987,9 +2987,10 @@ async def chat_send(
         raise
 
     receipt_recorded = False
+    interruption_saved = False
 
     async def _event_stream():
-        nonlocal receipt_recorded
+        nonlocal receipt_recorded, interruption_saved
         # Emit a binding update only if this turn explicitly supplied a
         # study-session ID; ordinary chats retain their existing SSE order.
         # Invalid/ended/foreign IDs must not interrupt the user's response.
@@ -3332,6 +3333,7 @@ async def chat_send(
                             request_hash=request_hash,
                             timeline=timeline_recorder.snapshot(),
                             consulted=consulted_sources)
+                        interruption_saved = True
                     except Exception as exc:
                         logger.warning("保存聊天中断状态失败: %s", safe_exception_summary(exc))
                 if runtime_records or runtime_stop_reason:
@@ -3367,6 +3369,15 @@ async def chat_send(
                         yield event
         finally:
             if not receipt_recorded and not (progress and progress.get('existed')):
+                # A client may disconnect after run_started, before entering
+                # the producer's inner try/finally or receiving any text.
+                if body.replace_reply_id and not interruption_saved:
+                    with anyio.move_on_after(5, shield=True):
+                        try:
+                            await save_chat_progress(body=body, user_id=user_id, content='', status='interrupted',
+                                                     request_hash=request_hash)
+                        except Exception as exc:
+                            logger.warning('Retry cleanup skipped: %s', type(exc).__name__)
                 await _record_terminal_turn(db, user_id, body, prompt_parts, context_bundle, provider,
                                             completed=False, entry='coach_chat', records=runtime_records)
             await close_provider_safely(provider)

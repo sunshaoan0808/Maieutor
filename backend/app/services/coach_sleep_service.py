@@ -88,7 +88,7 @@ async def replay_evidence(db: AsyncSession, user_id: int, day: date, time_zone: 
     # Chat messages do not themselves have user_id: always join a verified owner.
     messages = (await db.scalars(select(ChatMessage).join(ChatConversation,
         ChatMessage.conversation_id == ChatConversation.id).where(
-        ChatConversation.user_id == user_id, ChatMessage.role == "user",
+        ChatConversation.user_id == user_id, ChatMessage.role == "user", ChatMessage.status == 'completed',
         ChatMessage.created_at >= start, ChatMessage.created_at < end)
         .order_by(ChatMessage.created_at.desc()).limit(40))).all()
     for row in messages:

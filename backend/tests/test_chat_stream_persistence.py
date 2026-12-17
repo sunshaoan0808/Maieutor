@@ -260,6 +260,40 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
         ):
             stack.enter_context(patch(name, replacement))
 
+    async def test_last_reply_retry_excludes_original_pair_and_only_publishes_on_success(self):
+        uid, cid = await self._create_conversation()
+        async with self.sessionmaker.begin() as db:
+            old = [ChatMessage(conversation_id=cid, role=role, content=content)
+                   for role, content in [('user', 'Earlier'), ('assistant', 'Context'),
+                                         ('user', 'Original prompt'), ('assistant', 'Original answer')]]
+            db.add_all(old)
+        seen = []
+        class Provider:
+            max_context_tokens = None
+            async def chat_stream(self, **kwargs):
+                seen.append(str(kwargs['messages']))
+                yield 'New answer'
+
+        for fail in [True, False]:
+            with ExitStack() as stack:
+                self._patch_stream_dependencies(stack, Provider())
+                stack.enter_context(patch('app.routers.chat.enrich_streamed_chat_turn', AsyncMock()))
+                if fail:
+                    stack.enter_context(patch('app.routers.chat._persist_streamed_chat_turn',
+                                              AsyncMock(side_effect=RuntimeError('disk full'))))
+                body = ChatRequest(message='Edited prompt', conversation_id=cid, replace_reply_id=old[-1].id)
+                async with self.sessionmaker() as db:
+                    response = await chat_send(body, db, SimpleNamespace(id=uid))
+                    frames = [frame async for frame in response.body_iterator]
+                self.assertEqual(any('[DONE]' in frame for frame in frames), not fail, frames)
+                self.assertIn('Context', seen[-1])
+                self.assertNotIn('Original', seen[-1])
+                self.assertEqual(seen[-1].count('Edited prompt'), 1)
+                async with self.sessionmaker() as db:
+                    rows = (await db.scalars(select(ChatMessage.content).order_by(ChatMessage.id))).all()
+                    self.assertEqual(rows, [m.content for m in old] if fail else
+                                     ['Earlier', 'Context', 'Edited prompt', 'New answer'])
+
     async def test_done_does_not_wait_for_enrichment_and_disconnect_cannot_cancel_it(self):
         user_id, conversation_id = await self._create_conversation()
         body = ChatRequest(message="什么是正则化", conversation_id=conversation_id)

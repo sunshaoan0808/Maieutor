@@ -31,6 +31,8 @@ async def discard_lesson_projection(db, uid, conversation_id):
 
 
 async def discard_staged_pair(db, conversation_id, turn_id):
+    await db.execute(delete(ChatToolCall).where(ChatToolCall.conversation_id == conversation_id,
+                                               ChatToolCall.turn_id == turn_id))
     await db.execute(delete(ChatMessage).where(
         ChatMessage.conversation_id == conversation_id, ChatMessage.turn_id == turn_id,
         ChatMessage.status == STAGING))
@@ -66,7 +68,11 @@ async def publish_replacement(db, conv, turn, reply_id):
             if (summary.settled_until_message_id or 0) > previous:
                 summary.settled_until_message_id = previous
     conv.summary = None
-    await discard_lesson_projection(db, conv.user_id, conv.id)
+    # Other turns' session evidence still belongs to this lesson. The card
+    # reader revalidates each reference, and deleted message batches cascade.
+    # Keep the new turn's staged operations for publish_session_state().
+    for model in (CoachSettlementProposal, CoachLessonWakeup):
+        await db.execute(delete(model).where(model.user_id == conv.user_id, model.conversation_id == conv.id))
     ids = [question.id, reply.id]
     await db.execute(delete(ChatUIBlock).where(ChatUIBlock.conversation_id == conv.id,
                                                ChatUIBlock.source_message_id.in_(ids)))

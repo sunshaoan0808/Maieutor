@@ -92,8 +92,9 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
             if not body.conversation_id or conv.is_archived:
                 raise HTTPException(409, '对话记录已修改，请重新发送。')
             await replacement_target(db, conv.id, replacing)
-        if turn and turn.status == 'superseded':
+        if turn and (turn.status == 'superseded' or (not reserving and status == 'completed' and turn.status == 'interrupted')):
             raise HTTPException(409, '对话历史已改变，生成已停止')
+        writable = not existed or turn.status == 'streaming'
         if replacing and status == 'interrupted' and turn.status == 'streaming':
             await discard_staged_pair(db, conv.id, turn_id)
             turn.status, turn.updated_at = 'interrupted', utc_now_db()
@@ -195,7 +196,7 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
         # Intermediate checkpoints only touch the reply; the conversation row is
         # updated when the turn starts and when it reaches a terminal status.
         should_auto_title = False
-        if body.conversation_id and ((not existed and not replacing) or (content is not None and status != "streaming" and turn.status == status)):
+        if body.conversation_id and writable and ((not existed and not replacing) or (content is not None and status != "streaming")):
             if is_placeholder_title(conv.title):
                 should_auto_title = not existed
                 conv.title = build_provisional_title(body.message)

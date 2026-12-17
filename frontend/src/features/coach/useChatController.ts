@@ -829,7 +829,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         bgEntry.timeline = timeline
         bgEntry.execution = execution
         bgEntry.stopReason = rawStopReason
-        bgEntry.turn = {
+        bgEntry.turn = restore ? EMPTY_CTX : {
           ...bgEntry.turn,
           actionProgress: undefined,
           process,
@@ -843,7 +843,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         messagesRef.current = next
         setMessages(next)
         setStreaming('')
-        setTurn(t => t.actionProgress ? { ...t, actionProgress: undefined } : t)
+        setTurn(t => restore ? EMPTY_CTX : t.actionProgress ? { ...t, actionProgress: undefined } : t)
         busyRef.current = false
         setBusy(false)
         sendingRef.current = false
@@ -1534,6 +1534,8 @@ export function useChatController(conversationId: number | null, options: ChatCo
         convRef.current = branch.id
         skipNextLoadIdRef.current = branch.id
         setConversationTitle(branch.title)
+        setConversationBinding({ materialId: branch.material_id ?? null, chapterId: branch.chapter_id ?? null,
+          studyMode: branch.study_mode ?? null })
         if (optionsRef.current.embedded) optionsRef.current.onConversationCreated?.(branch.id)
         else navigate(getConversationPath(branch.id))
         refreshLists()

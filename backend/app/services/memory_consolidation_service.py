@@ -49,7 +49,7 @@ async def is_idle(db, user_id, *, now=None):
     if await db.scalar(select(ChatTurn.id).where(ChatTurn.user_id == user_id,
         or_(ChatTurn.status != 'streaming',
             ChatTurn.updated_at >= now - timedelta(seconds=STALE_STREAM_SECONDS)),
-        ChatTurn.status.notin_(['completed', 'interrupted', 'failed', 'cancelled'])).limit(1)):
+        ChatTurn.status.notin_(['completed', 'interrupted', 'failed', 'cancelled', 'superseded'])).limit(1)):
         return False
     if await db.scalar(select(ChatMessage.id).join(ChatConversation).where(
         ChatConversation.user_id == user_id,

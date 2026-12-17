@@ -94,7 +94,7 @@ async def resume_execution(
         ChatMessage.conversation_id == conv.id, ChatMessage.turn_id == previous_id,
         ChatMessage.role == "assistant",
     ))
-    if source is None or response is None:
+    if source is None or response is None or source.status != 'completed':
         raise HTTPException(409, "原对话已变更，不能安全恢复")
     receipts = (await db.scalars(select(ChatToolCall).where(
         ChatToolCall.tool_name.not_in(tuple(SESSION_STATE_TOOLS)),

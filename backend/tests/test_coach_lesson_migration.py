@@ -28,6 +28,37 @@ __all__ = ['isolated_database_url', 'migrated_database', 'migrated_database_url'
 
 
 @pytest.mark.asyncio
+async def test_regeneration_preserves_original_until_publish_on_migrated_schema(migrated_database):
+    from app.routers.chat import ChatRequest
+    from app.services.chat_progress import save_chat_progress
+    sessions = async_sessionmaker(migrated_database, expire_on_commit=False)
+    async with sessions.begin() as db:
+        user = User(username='test-retry', email='retry@example.test', hashed_password='offline')
+        db.add(user)
+        await db.flush()
+        conv = ChatConversation(user_id=user.id, title='课堂')
+        db.add(conv)
+        await db.flush()
+        uid, cid = user.id, conv.id
+    params = dict(user_id=uid, sessionmaker=sessions)
+    old = ChatRequest(conversation_id=cid, message='原问题')
+    await save_chat_progress(body=old, **params)
+    await save_chat_progress(body=old, content='原讲解', status='completed', **params)
+    async with sessions() as db:
+        reply_id = await db.scalar(select(ChatMessage.id).where(ChatMessage.role == 'assistant'))
+    new = ChatRequest(conversation_id=cid, message='编辑后', replace_reply_id=reply_id)
+    await save_chat_progress(body=new, **params)
+    await save_chat_progress(body=new, content='新', **params)
+    async with sessions() as db:
+        assert (await db.get(ChatMessage, reply_id)).content == '原讲解'
+    await save_chat_progress(body=new, content='新讲解', status='completed', **params)
+    async with sessions() as db:
+        assert (await db.scalars(select(ChatMessage.content).where(ChatMessage.conversation_id == cid)
+                                 .order_by(ChatMessage.id))).all() == ['编辑后', '新讲解']
+        assert (await db.get(ChatTurn, str(old.turn_id))).status == 'superseded'
+
+
+@pytest.mark.asyncio
 async def test_state_and_settlement_on_migrated_database(migrated_database, monkeypatch):
     factory = async_sessionmaker(migrated_database, expire_on_commit=False)
     monkeypatch.setattr('app.database.async_session_maker', factory)
