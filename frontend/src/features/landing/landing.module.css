@@ -406,7 +406,7 @@
   color: var(--mx-live);
 }
 
-.stageVideoTrigger[data-playing='true'] {
+.stagePlayBtn.stageVideoTrigger[data-playing='true'] {
   background: var(--mx-live);
   border-color: var(--mx-live);
   color: var(--mx-on-live);

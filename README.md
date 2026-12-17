@@ -8,14 +8,16 @@
 
 **不替你学，教你会学。** · *Learn how to learn*
 
-**面向真实掌握的开源 AI 学习教练：内置大 PDF 章节优先队列与懒视觉 OCR、统一资料/笔记文件树与无工具栏实时 Markdown 编辑、XMind 风格画布导图、月/周/日习惯感知三层计划、无损防误判沉淀、夜间笔记反例诊断、跨窗口零失真续接、48h 知识脉络+变式复测与 PostgreSQL 单一存储收敛架构。**
+**面向真实掌握的开源、可自部署 AI 学习教练：对照教材与学习证据静默备课，基于原答反馈、教材习题与交互教具促进理解，用跨日续学和变式复测验证能否独立做到。**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f6f4e.svg)](LICENSE)
-[![Docker](https://img.shields.io/badge/Docker-GHCR%20Prebuilt-2496ed.svg)](#5-分钟部署直接复制给-ai-agent)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ed.svg)](#自部署直接复制给-ai-agent)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#技术栈与目录速览)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#技术栈与目录速览)
 
-[在线体验](https://maieutor.com) · [Windows 桌面版](https://github.com/wlohf/Maieutor/releases/latest) · [为什么做启问](#为什么做启问) · [核心能力](#核心能力与差异化优势) · [Agent 一键部署](#5-分钟部署直接复制给-ai-agent) · [高频避坑](#高频避坑)
+[在线体验](https://maieutor.com) · [Windows v2.4.0](https://github.com/wlohf/Maieutor/releases/tag/v2.4.0) · [为什么做启问](#为什么做启问) · [核心能力](#核心能力与差异化优势) · [自部署](#自部署直接复制给-ai-agent) · [高频避坑](#高频避坑)
+
+注册后可以免 Key 试做样题。自由对话需要连接自己的模型，备课和课后整理也可能消耗模型额度。网页版独立更新，桌面功能以对应版本的发布说明为准。
 
 <br />
 
@@ -40,14 +42,25 @@
 
 ## 核心能力与差异化优势
 
+### v2.4.0 核心教学升级
+
+- **课后静默备课与章节直达**：空闲时结合教材原文、上次停点与暴露的误解按需备课；统一章节路线，课堂跑题暂存并在相关章节接回。
+- **基于回忆的原答反馈**：后台针对学习者实际作答生成讲评，将反馈带入下一轮练习和补学；区分读过、听懂与独立做到，支持延迟变式复测。
+- **教材习题直达**：识别课后习题，在阅读器和主教练中呈现；按难度筛选随堂题，过滤弱题、重复题与编辑残留。
+- **五类交互教具（网页主教练）**：正方体平面截面、串并行流程耗时对照、割线逼近切线、Dijkstra 最短路、插入与冒泡排序；可引用当前参数快照继续追问。
+- **跨模型可靠性加固**：加强 Gemini / OpenAI / Anthropic 协议响应与结构化输出校验，隔离模型能力拒绝记录，支持题卡、导图与动作回执断线重放恢复。
+
+[完整 v2.4.0 发布说明](release-notes-v2.4.0.md)
+
+
 | 维度 | 传统 AI 聊天 / 普通笔记工具 | 启问 Maieutor |
 |---|---|---|
 | **超大与扫描 PDF** | 通读整本书易超上下文、扫描版无法读 | **P0/P1/P2 章节优先异步预处理 + 跳章抢占 + 按章增量检索**；扫描版内置**懒视觉 OCR、阅读页即时截取与视觉降级链** |
 | **资料与笔记管理** | 原文与个人笔记混杂，编辑割裂 | **统一资料库与笔记文件树**（权威原文与个人笔记隔离）+ **Obsidian 风格无工具栏实时 Markdown 编辑器**（手打 `- [ ] ` 勾选、原位 Mermaid/导图、静默自动保存） |
-| **路线与导图** | 导图静态空泛不可改 | **XMind 风格零弹窗画布思维导图编辑**（原位增删改撤销、多行节点、`present_mindmap` 主动呈现）、**文件夹级导图** + 全书零幻觉合并 |
+| **路线与导图** | 导图静态空泛不可改 | **XMind 风格零弹窗画布思维导图编辑**（原位增删改撤销、多行节点、`present_mindmap` 主动呈现）、**文件夹级导图** + 按章节合并全书导图 |
 | **学习计划与节律** | 手工填表脱离真实习惯 | **月 / 周 / 日三层计划 + 习惯感知 AI 分层规划器**：结合上游月/周重点、番茄钟节律、完成率与到期复习生成计划 |
-| **错题与记忆沉淀** | 边聊边写易受误判污染；人工分类繁琐 | **30 分钟无损全会话结算**（终态覆写/跨时段撤回/原话溯源）+ **AI 静默自动分类打标** + **夜间笔记诊断次日反例追问** |
-| **长期记忆与续学** | 开新窗丢上下文；记忆库越积越乱 | **三层零失真跨窗口续接** + **主动元认知雷达 / 可逆记忆压缩 / 跨学科迁移 / 每日决策上限与单层 AI 旁观者洞察** |
+| **错题与记忆沉淀** | 边聊边写易受误判污染；人工分类繁琐 | **基于原话的课后整理**（跨时段撤回、原话溯源）+ **AI 静默自动分类打标** + **夜间笔记诊断次日反例追问** |
+| **长期记忆与续学** | 开新窗丢上下文；记忆库越积越乱 | **三层跨窗口续接** + **主动元认知雷达 / 可逆记忆压缩 / 跨学科迁移 / 每日决策上限与单层 AI 旁观者洞察** |
 | **跨日复习与部署** | 孤立背题；依赖多套外置向量/图库 | **48h 知识脉络 + 换情境变式复测**；**PostgreSQL / SQL 单一存储收敛架构**，零外置向量/图数据库，自部署更轻更稳 |
 
 ---
@@ -57,7 +70,7 @@
 - **权威资料与个人笔记统一树 & 严格隔离**：在同一文件树下分栏管理「学习资料」与「我的笔记」，既能把整夹资料一次性或动态绑定到多个项目，又确保个人笔记绝不污染权威原文检索；桌面端支持系统资源管理器直开文件与一键复制路径。
 - **Obsidian 风格无工具栏实时 Markdown 编辑器**：去掉冗余工具栏，提供原位所见即所得写作体验——手打 `- [ ] ` 自动转为可点击任务勾选框，原位渲染 Mermaid 图表与交互式思维导图，支持图片粘贴拖拽上传、静默后台自动保存与秒开切换。
 - **长 PDF 章节优先异步预处理队列（P0/P1/P2）**：上传大型 PDF 秒建目录树后，后台按章节优先队列增量切分检索分片与提取插图；学习者跳转任意章节时触发 **P0 跳章抢占**，无需等待整本书解析即可边读边搜；同步内置后台零 LLM 费用护栏。
-- **扫描版 PDF 懒视觉 OCR 与视觉降级链**：自动识别无文本层扫描版 PDF，按阅读页懒触发视觉 OCR 与阅读页即时截图精讲；未配视觉模型或失败时平滑降级，零静默卡死。
+- **扫描版 PDF 按页识别**：自动识别无文本层扫描版 PDF，按阅读页触发视觉 OCR 与截图精讲；未配视觉模型或识别失败时仍可阅读原始页面。
 - **多源导入与文件夹级导图**：覆盖 **PDF / DOCX / PPTX / EPUB / Markdown / HTML / TXT / 代码文件**、嵌套文件夹、`.zip` 压缩包与 SSRF 安全网页剪藏，并支持生成「全书静态导图」「文件夹级聚合导图」与「AI 动态学习路线」。
 
 <p align="center">
@@ -67,7 +80,7 @@
 ### 2. 隐式教学教练、XMind 风格画布导图与可调宽沉浸工作台
 
 - **隐藏方法论，保留好节奏**：默认自动激活你在设置中配置的提示词模板，按「大白话与实例 → 苏格拉底追问 → 划词临时追问小窗 → 费曼输出验收」推进；内置 `/mindmap`、`/diagram` 等 Skill 与自定义 `.md/.json` Skill 随时按需调用。
-- **XMind 风格零弹窗画布思维导图编辑**：教练可通过 `present_mindmap` 主动呈现带跨分支关联线的交互导图；在对话、章节、笔记等全部导图视图中均支持**原位双击编辑、增删节点、撤销/重做、`Shift+Enter` 自动增高多行节点**与全书零幻觉拼接。
+- **XMind 风格零弹窗画布思维导图编辑**：教练可通过 `present_mindmap` 主动呈现带跨分支关联线的交互导图；在对话、章节、笔记等导图视图中支持**原位双击编辑、增删节点、撤销/重做、`Shift+Enter` 自动增高多行节点**，也可按章节拼接全书导图。
 - **AI 结构化表单题卡（QuestionSetCard）与可调宽对话栏**：自测时 AI 主动下发单选/判断/简答交互题卡，点选即整理进输入框；支持自由拖拽调节对话栏宽度与可调宽右侧精读分栏。
 - **会话摘要流式架构与模型体验增强**：采用三段流式超时、30 分钟缓存模型前测 + 失败后反测分诊机制，完整兼容推理/思考模型；支持在模型供应商创建后随时修改自定义显示名称。
 
@@ -84,9 +97,9 @@
   <img src="docs/assets/maieutor-plans.png" alt="启问月周日三层学习计划、习惯感知 AI 规划器与实时勾选清单" width="96%" />
 </p>
 
-### 4. 无损全会话结算、AI 静默分类打标与夜间笔记诊断
+### 4. 课后整理、AI 静默分类打标与夜间笔记诊断
 
-- **30 分钟无损全会话结算（防误判 + 原话溯源 + 跨时段撤回）**：独立水位线（`settled_until_message_id`）直接扫描原始未压缩消息，终态覆写确保前文误判 **0 入卡**；午后澄清自动撤回上午误判卡；每条沉淀附 **`[溯源原话]`** 与 **`[× 误判，移出]`**。
+- **课后核对原答**：整理时直接读取原始消息，结合后续澄清减少误判。可以通过 **`[溯源原话]`** 核对上下文，用 **`[× 误判，移出]`** 纠正记录。
 - **AI 静默自动分类打标**：新沉淀与导入的 Anki 记忆卡、错题由后台静默完成学科/主题归类与标签补全，告别手工整理错题本的繁琐负担。
 - **夜间笔记后台诊断 + 次日反例追问**：夜间在后台静默诊断你当天写下的学习笔记，识别潜在概念盲区或逻辑跳跃，次日在「今天」页柔和注入 1 个**苏格拉底反例追问**，把写笔记从「记完就忘」变成真正的主动检验。
 
@@ -95,16 +108,16 @@
   <img src="docs/assets/maieutor-graph.png" alt="启问多领域知识星图与跨学科概念脉络" width="49%" />
 </p>
 
-### 5. 多窗口三层零失真续接、长期记忆治理与教练自主调优
+### 5. 多窗口三层续接、长期记忆治理与教练自主调优
 
-- **多窗口学同一章 + 三层零失真续接**：进度绑定章节而非单个聊天窗；超过 40 轮或跨天时可一键开启清爽新窗，自动注入 **① 永不压缩的结构化章节交接卡 + ② 末尾 4~6 轮原话热回放 + ③ 带 `[conv#ID msg#range]` 坐标的自感知摘要与 `read_conversation` 回查**。
+- **多窗口学同一章**：进度绑定章节而非单个聊天窗。切换窗口时结合结构化章节交接卡、近期原话与带 `[conv#ID msg#range]` 坐标的摘要，通过 `read_conversation` 回查原文。
 - **长期记忆治理与主动元认知**：内置**主动元认知雷达、可逆记忆压缩、跨学科结构迁移**；通过**每日需决策条目上限**与**单层 AI 旁观者洞察面板**避免记忆审核疲劳；提供 **5-Tab 统一多选批量删除与可折叠分类分组**；支持 Agent 内部自适应调优记忆提炼策略。
 
 ### 6. 48h 脉络变式复测、「今天」单主行动驾驶舱与单库轻量化生态
 
 - **48 小时自动化脉络 + 换情境变式复测**：到期复测顶部嵌入 **`前置概念 → [当前概念] → 下游/易混概念`** 脉络定位条，先串联关系再做换情境变式题；看提示答对记为 **`提示后答对`** 保留独立复测，绝不拿虚假百分比糊弄自己。
 - **「今天」页唯一主行动卡 + 折叠次级详情**：按 **`到期脉络变式复测 > 继续上次未完章节 > AI 路线下一节`** 只裁决 1 个主行动，打开 3 秒直接开练；待办清单、月度方形专注热力图与项目进度整齐收纳在次级折叠区。
-- **PostgreSQL 单一存储收敛 + 离线优先 + BYOK & MCP 生态**：RAG（`pg_trgm` 稀疏词法 + SQL 检索投影 + RRF + 可选重排）、概念图谱与时态记忆全面收敛至 **PostgreSQL 16 / SQLite** 单库，自部署内存占用大幅降低；支持 Dexie IndexedDB 离线同步、多场景 BYOK 路由（OpenAI / Claude / Gemini / DeepSeek / 硅基流动 / 本地 **Ollama & LM Studio**）、**ChatGPT MCP / OAuth** 与 **Obsidian** 同步；MIT 开源，数据完全私有。
+- **单库、离线同步与自选模型**：RAG（`pg_trgm` 稀疏词法 + SQL 检索投影 + RRF + 可选重排）、概念图谱与时态记忆使用 **PostgreSQL 16 / SQLite**。支持 Dexie IndexedDB 离线同步、多场景 BYOK（OpenAI / Claude / Gemini / DeepSeek / 硅基流动 / 本地 **Ollama & LM Studio**）、**ChatGPT MCP / OAuth** 与 **Obsidian** 同步。自部署可自行管理存储，使用云端 AI 时相关内容会发给所选供应商。
 
 <p align="center">
   <img src="docs/assets/maieutor-today.png" alt="启问今日单主行动驾驶舱、任务同步与专注热力图" width="49%" />
@@ -113,23 +126,25 @@
 
 ---
 
-## 5 分钟部署（直接复制给 AI Agent）
+## 自部署（直接复制给 AI Agent）
 
 现在大多数部署工作都可以直接交给 AI Agent（如 **Claude Code / Codex / Cursor / Windsurf / Antigravity**）自动完成。选择你的场景，**复制对应提示词直接发给你的 AI Agent 即可**。
 
-### 场景一：本机快速自部署（Docker 预构建镜像，免编译，推荐）
+### 场景一：本机 Docker 源码构建
 
 > **首次一键部署（复制给 AI Agent）**
 > ```text
-> 请帮我把 https://github.com/wlohf/Maieutor.git 用 Docker 预构建镜像部署到本机：
-> 1. 克隆仓库并进入目录，基于 .env.example 生成 .env（自动生成高强度随机 DB_PASSWORD 和至少 48 位的 SECRET_KEY，不要把 .env 提交到 git）。
-> 2. 使用 docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d 启动服务。
+> 请帮我把 https://github.com/wlohf/Maieutor.git 用 Docker 部署到本机：
+> 1. 克隆仓库并进入目录，运行 python3 scripts/init_local_env.py 初始化密钥（保留已有 .env，不要将它提交到 git）。
+> 2. 使用 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build 启动服务。
 > 3. 等待数据库就绪并检查 backend 容器的 /health 返回 200 以及 alembic current 在 head，最后告诉我访问地址和下一步在网页里配置 AI Key 的方式。
 > ```
 
-> **拉取最新版无损升级（复制给 AI Agent）**
+> **已有 GHCR 拉取权限的预构建部署升级（复制给 AI Agent）**
 > ```text
-> 请帮我把当前目录的 Maieutor Docker 预构建部署升级到最新版：先备份当前 PostgreSQL 数据库到 backups/ 目录，再执行 git pull 和 docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml pull && up -d，最后验证 alembic current 和 /health 正常。
+> 先备份 PostgreSQL 和上传资料，保留现有 .env。更新代码后依次执行以下命令，拉取失败就停止，最后验证 alembic current 和 /health：
+> docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml pull
+> docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d --no-build
 > ```
 
 ### 场景二：云服务器公网 HTTPS 部署（源码构建 + 域名反代）
@@ -138,7 +153,7 @@
 > ```text
 > 请帮我把 https://github.com/wlohf/Maieutor.git 以生产模式部署到这台 Linux 服务器，绑定域名 https://<你的域名>：
 > 1. 克隆仓库，基于 .env.example 创建 .env，生成强随机 DB_PASSWORD 与 SECRET_KEY，设置 CORS_ORIGINS='["https://<你的域名>"]'、PUBLIC_BASE_URL="https://<你的域名>"、TRUST_PROXY_HEADERS=true、TRUSTED_PROXY_HOPS=2。
-> 2. 用 REV=$(git rev-parse HEAD) && MNEMOX_REVISION="$REV" docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build 启动（前端仅监听 127.0.0.1:18181，不直接暴露端口）。
+> 2. 用 MNEMOX_REVISION="$(git rev-parse HEAD)" docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build 启动（前端仅监听 127.0.0.1:18181），先完成管理员注册。
 > 3. 配置宿主机 Caddy（或 Nginx）将 https://<你的域名> 反向代理到 127.0.0.1:18181 并开启自动 HTTPS（确保关闭 SSE 缓冲以支持流式对话），完成后验证外网可访问且 /health 返回 200。
 > ```
 
@@ -180,7 +195,7 @@
 |---|---|
 | **预构建镜像启动** | `docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d`（默认访问 `http://localhost`） |
 | **本地源码构建启动** | `docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build` |
-| **公网反代生产启动** | `REV=$(git rev-parse HEAD) && MNEMOX_REVISION="$REV" docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build`（绑定 `127.0.0.1:18181`） |
+| **公网反代生产启动** | `MNEMOX_REVISION="$(git rev-parse HEAD)" docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build`（绑定 `127.0.0.1:18181`） |
 | **必填 `.env` 密钥** | `DB_PASSWORD`（强随机密码）、`SECRET_KEY`（≥32 位随机串，如 `python -c "import secrets; print(secrets.token_urlsafe(48))"`） |
 | **公网反代必配** | `CORS_ORIGINS`、`PUBLIC_BASE_URL`、`TRUST_PROXY_HEADERS=true`、`TRUSTED_PROXY_HOPS=2` |
 | **本地模型穿透** | `ALLOW_PRIVATE_AI_ENDPOINTS=true`，网页内填 `http://host.docker.internal:11434/v1`（Ollama） |
@@ -222,7 +237,7 @@ flowchart TB
 
     subgraph Core["核心智能与教学引擎 (app/services & app/agents)"]
         Coach["主动学习教练 Agent<br/>teaching-v2 策略 · 自动加载设置模板 · 表单题卡 · present_mindmap · 视觉降级链"]
-        Continuity["无损结算与记忆治理引擎<br/>30 分钟静默结算 · 夜间笔记诊断 · 三层章节续接 · 元认知雷达 · 可逆记忆压缩"]
+        Continuity["课后整理与记忆治理引擎<br/>空闲时整理 · 夜间笔记诊断 · 三层章节续接 · 元认知雷达 · 可逆记忆压缩"]
         RAG["大资料队列与统一检索引擎<br/>P0/P1/P2 章节预处理 · 扫描版懒视觉 OCR · 统一资料/笔记树 · pg_trgm + SQL 投影 + RRF"]
         Loop["学习闭环与分层规划引擎<br/>月/周/日习惯感知 AI 规划器 · 文件夹/全书导图 · FSRS · 48h 脉络变式复测 · 今日主行动"]
     end
@@ -273,7 +288,7 @@ flowchart TB
 flowchart LR
     A["1. 资料输入与优先预处理<br/>统一资料/笔记树 · P0 跳章抢占 · 扫描版懒 OCR"] --> B["2. 导图、路线与三层计划<br/>XMind 画布导图 · AI 动态路线 · 月/周/日习惯感知规划"]
     B --> C["3. 章节沉浸共学<br/>无感激活教学模板 · 交互表单题卡<br/>无工具栏实时笔记 + 划词小窗"]
-    C --> D["4. 无损结算与夜间诊断<br/>30 分钟滑窗结算 · 自动分类打标<br/>夜间笔记诊断 · 三层跨窗续接"]
+    C --> D["4. 课后整理与夜间诊断<br/>原话溯源 · 自动分类打标<br/>夜间笔记诊断 · 三层跨窗续接"]
     D --> E["5. 48h 脉络+变式复测<br/>FSRS 调度 · 知识脉络回溯<br/>全新场景变式题 · 诚实掌握态"]
     E --> F["6. 今日单一主行动<br/>次日反例追问 + 唯一最重要一步<br/>驱动持续掌握闭环"]
     F -.->|持续迭代| C
@@ -293,7 +308,7 @@ Maieutor/
 │   ├── app/mcp/              # ChatGPT MCP Server、OAuth 鉴权与学习导入协议
 │   ├── app/models/           # SQLAlchemy 领域模型（PeriodPlan、ChapterPrepJob、NoteDiagnosis、SQL 概念图谱与时态记忆等）
 │   ├── app/routers/          # REST / SSE 路由（chat / materials / plans / memory / review / today / anki / wrong_questions ...）
-│   ├── app/services/         # 无损全会话结算、三层章节续接、脉络变式复测、PDF 优先预处理与懒 OCR、PostgreSQL 混合 RAG、夜间诊断、FSRS
+│   ├── app/services/         # 课后整理、三层章节续接、脉络变式复测、PDF 优先预处理与懒 OCR、PostgreSQL 混合 RAG、夜间诊断、FSRS
 │   └── alembic/versions/     # SQLite / PostgreSQL 统一增量迁移脚本（102 版）
 ├── frontend/src/
 │   ├── app/                  # 4 入口精简导航、Shell、常驻右侧工具栏、命令面板与离线 Query 配置

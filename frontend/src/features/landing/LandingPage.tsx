@@ -31,14 +31,15 @@ function focusVideo() {
   video?.scrollIntoView({ behavior: reduce ? 'instant' : 'smooth', block: 'center' })
 }
 
-const PREBUILT_CMD = `git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
-python3 scripts/init_local_env.py
+const INSTALL = `git clone https://github.com/wlohf/Maieutor.git && cd Maieutor &&
+python3 scripts/init_local_env.py &&`
+
+const PREBUILT_CMD = `${INSTALL}
 docker compose -f docker-compose.yml \\
   -f docker-compose.prebuilt.yml \\
-  -f docker-compose.local.yml up -d`
+  -f docker-compose.local.yml up -d --no-build`
 
-const BUILD_CMD = `git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
-python3 scripts/init_local_env.py
+const BUILD_CMD = `${INSTALL}
 docker compose -f docker-compose.yml \\
   -f docker-compose.local.yml up -d --build`
 
