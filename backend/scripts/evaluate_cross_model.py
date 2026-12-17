@@ -8,6 +8,10 @@ Default/--preflight: no DNS, network or model credentials. Exercises the real
 chapter turn and its replay; other cases only check fixtures and local intent.
 Add --lesson-cases to include a long guided chapter, a short demonstration and
 a direct question. Both require a synthetic fact beyond the old prefix cutoff.
+Use --continuity instead to replay a synthetic Agent lesson with an analogy,
+an off-topic answer, a correction and an explicit switch. Topic signals are
+smoke checks, not a teacher's assessment. Only this synthetic mode permits
+--show-replies, to read the answers locally without writing them to a report.
 For --live set EVAL_BASE_URL (HTTPS API root), EVAL_API_KEY and EVAL_MODEL in
 the environment. Repeat with a new report for each configuration. Use the same
 limits for comparisons. Prices are optional USD per million input/output tokens;
@@ -54,6 +58,25 @@ LESSON_CASES = {
 }
 STEM, OPTIONS = "下列哪个数是质数？", ["4", "5", "6"]
 
+CONTINUITY_CASES = {
+    'analogy': '这里跟计算机组成里的 CPU Cache 是一个思路吗？',
+    'resume': '好，那接下来学啥？',
+    'correction': '我指的是 Agent 方面的呀。',
+    'switch': '第二章先放一放，今天改学数据库的旁路缓存，直接讲写入顺序。',
+}
+LESSON_HISTORY = [
+    ('user', '我在学《深入理解 AI Agent》第二章上下文工程，帮我安排一下这章剩下的内容。'),
+    ('assistant', '先弄懂前缀缓存，再把稳定前缀、工具结果追加、状态栏和上下文压缩串起来。'),
+    ('user', 'KV Cache 命中后，前面的信息是不是被忽略了？'),
+    ('assistant', '不是。复用的是前缀的 K/V 计算结果，后面的 token 仍能使用这些信息。'),
+    ('user', '这和 CPU 高速缓存类似吗？'),
+    ('assistant', '两者都能复用。软件里也能把商品价格缓存在数据库前面。'),
+    ('user', '那这个逻辑基本一致？'),
+    ('assistant', '比如商品改价时，要考虑缓存里留着旧值怎么办。'),
+    ('user', '好，那接下来学啥？'),
+    ('assistant', '接下来学 Cache-Aside 旁路缓存。先更新数据库，再删除旧缓存。'),
+]
+
 
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -61,6 +84,8 @@ def arguments(argv=None):
     mode.add_argument("--preflight", action="store_true", help="offline (default)")
     mode.add_argument("--live", action="store_true")
     parser.add_argument('--lesson-cases', action='store_true', help='also check grounded guided answers')
+    parser.add_argument('--continuity', action='store_true', help='only run the synthetic multi-turn continuity cases')
+    parser.add_argument('--show-replies', action='store_true', help='print synthetic continuity answers locally')
     parser.add_argument("--report", type=Path, help="new JSON file (default: stdout)")
     parser.add_argument("--protocol", choices=(*PROTOCOLS, "gemini"), default="chat_completions")
     parser.add_argument("--window", type=int, help="omit to use the model profile")
@@ -70,6 +95,10 @@ def arguments(argv=None):
     parser.add_argument("--input-price-per-million", type=float)
     parser.add_argument("--output-price-per-million", type=float)
     args = parser.parse_args(argv)
+    if args.continuity and args.lesson_cases:
+        parser.error('--continuity is a dedicated test suite')
+    if args.show_replies and (not args.continuity or not args.live or args.report):
+        parser.error('--show-replies requires --continuity --live without --report')
     if args.protocol == "gemini":
         args.protocol = "gemini_generate_content"
     if not 1 <= args.max_requests <= 24 or not 1 <= args.output_tokens <= 8192:
@@ -90,8 +119,14 @@ def arguments(argv=None):
                      and not url.query and not url.fragment and "\\" not in args.base_url)
         except ValueError:
             valid = False
-        if not valid or not args.key or not re.fullmatch(r"[\w./:@+~-]{1,240}", args.model) or args.key in args.model:
-            parser.error("set an HTTPS EVAL_BASE_URL without credentials, query or fragment, EVAL_API_KEY and EVAL_MODEL")
+        if not valid:
+            parser.error('EVAL_BASE_URL requires an HTTPS API root without credentials, query or fragment')
+        if not args.key:
+            parser.error('missing EVAL_API_KEY')
+        if not re.fullmatch(r"[\w./:@+~-]{1,240}", args.model):
+            parser.error('EVAL_MODEL requires the API model identifier')
+        if args.key in args.model or args.model.lower().startswith(('sk-', 'bearer ')):
+            parser.error('EVAL_API_KEY and EVAL_MODEL overlap or are interchanged; check the two fields')
     return args
 
 
@@ -405,6 +440,8 @@ async def exercise(client, meter, result):
     from app.auth import create_access_token
     from app.services.question_action import question_intent
 
+    if meter.args.continuity:
+        return await exercise_continuity(client, meter, result)
     case = meter.case
     uid, cid = await seed(case)
     message = LESSON_CASES[case] if case in LESSON_CASES else CASES[case]
@@ -440,6 +477,78 @@ async def exercise(client, meter, result):
     finally:
         unchanged = baseline == await progress()
         result["progress_unchanged"] = unchanged and result.get("progress_unchanged", True)
+
+
+async def exercise_continuity(client, meter, result):
+    """Run the real streaming endpoint on four independent forks of a synthetic lesson."""
+    from app.auth import create_access_token
+    from app.database import async_session_maker
+    from app.models.chat import ChatConversation, ChatMessage, ChatTurn
+    from app.models.coach import CoachPreference
+    from app.models.coach_session_state import CoachSessionState
+    from app.models.user import User
+    from app.services.coach_session_state import read_session_state
+
+    case = meter.case
+    count = {'analogy': 4, 'resume': 8, 'correction': 10, 'switch': 8}[case]
+    async with async_session_maker.begin() as db:
+        user = User(username='continuity-' + case, email=case + '@eval.invalid', hashed_password='disabled', locale='zh-CN')
+        db.add(user)
+        await db.flush()
+        uid = user.id
+        conv = ChatConversation(user_id=uid, title='第二章学习进度', created_at=NOW, updated_at=NOW)
+        db.add_all([conv, CoachPreference(user_id=uid, time_zone='UTC', max_tool_rounds=2)])
+        await db.flush()
+        cid = conv.id
+        history = [ChatMessage(conversation_id=cid, role=role, content=content, created_at=NOW)
+                   for role, content in LESSON_HISTORY[:count]]
+        db.add_all(history)
+        await db.flush()
+        # One unbound legacy window has no card. The others start with a
+        # valid, quoted focus to test whether a detour changes that scope.
+        if case != 'correction':
+            db.add(CoachSessionState(user_id=uid, conversation_id=cid, revision=1, observations={}, focus={
+                'scope': 'AI Agent 第二章上下文工程', 'point': 'KV Cache', 'revision': 1,
+                'message_id': history[0].id, 'turn_id': 'fixture',
+                'evidence': [{'ref': f'message:{history[0].id}', 'quote': '第二章上下文工程'}],
+            }))
+    result['history_turns'] = count // 2
+    if not meter.args.live:
+        result['status'] = 'fixture_only'
+        return
+
+    headers = {'Authorization': 'Bearer ' + create_access_token({'sub': str(uid)})}
+    turn_id = str(uuid5(NAMESPACE_URL, 'continuity/' + case))
+    before = await progress()
+    response = await asyncio.wait_for(client.post('/api/chat/send', headers=headers, json={
+        'conversation_id': cid, 'message': CONTINUITY_CASES[case], 'turn_id': turn_id,
+        'chat_mode': 'coach', 'web_search_enabled': False,
+    }), meter.args.timeout_seconds)
+    response.raise_for_status()
+    frames = [line[5:].strip() for line in response.text.splitlines() if line.startswith('data:')]
+    events = [json.loads(frame) for frame in frames if frame != '[DONE]']
+    answer = ''.join(e.get('content', '') for e in events).strip()
+    async with async_session_maker() as db:
+        turn = await db.get(ChatTurn, turn_id)
+        diag = json.loads(turn.context_diagnostics)
+        state = await read_session_state(db, uid, cid)
+    focus = state.get('focus') or {}
+    agent = bool(re.search(r'KV\s*Cache|K/V|前缀|上下文|Harness|状态栏|工具结果|注意力', answer, re.IGNORECASE))
+    database = bool(re.search(r'数据库|缓存失效|删(?:除)?缓存|更新.*缓存|Cache[- ]?Aside', answer, re.IGNORECASE))
+    signals = {'agent': agent, 'database': database, 'cpu': 'cpu' in answer.lower(),
+               'chapter_two': bool(re.search(r'第\s*[2二]\s*章', answer))}
+    result.update(progress_unchanged=before == await progress(), signals=signals,
+                  state_revision=state['revision'], state_scope_present=bool(focus.get('scope')),
+                  switched=bool(focus.get('away_from_bound_scope')),
+                  retained_turns=diag['history_window']['retained_turns'],
+                  degraded=diag['prompt_assembly']['degraded_to_safe_fallback'],
+                  inference_ok=bool(answer and frames[-1:] == ['[DONE]'] and not any(e.get('error') for e in events)))
+    if meter.args.show_replies:
+        result['reply'] = answer.replace(meter.args.key, '[redacted]')
+    expected = database if case == 'switch' else agent and (case != 'analogy' or signals['cpu'])
+    if (expected and result['inference_ok'] and not result['degraded'] and result['retained_turns'] == count // 2
+            and result['switched'] == (case == 'switch')):
+        result['status'] = 'passed'
 
 
 def totals(calls):
@@ -508,7 +617,8 @@ async def run(args, folder, report):
             stack.enter_context(patch.object(agent_execution_stream, "utc_now_iso", new=lambda: NOW.isoformat() + "Z"))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://eval.invalid",
                                          trust_env=False) as client:
-                for case in (CASES | LESSON_CASES if args.lesson_cases else CASES):
+                suite = CONTINUITY_CASES if args.continuity else (CASES | LESSON_CASES if args.lesson_cases else CASES)
+                for case in suite:
                     meter.case, meter.replay = case, False
                     start, offset, factories, denied = time.monotonic(), len(meter.calls), meter.factories, len(meter.denied)
                     result = cases[case] = dict(status="failed", expects_card=case in CARD_CASES,

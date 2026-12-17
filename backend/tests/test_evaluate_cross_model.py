@@ -101,7 +101,12 @@ def offline_sdk_check(protocol, cap, *flags):
             assert not tools.intersection({"web_search", "fetch_url", "inspect_material_image"})
             requests.append(request.url.path)
             text = "private reply synthetic-key"
-            if tools == {"present_question_set"}:
+            if args.continuity:
+                payload = json.dumps(data, ensure_ascii=False)
+                assert '上下文工程' in payload and 'KV Cache' in payload
+                assert 'update_session_state' in tools
+                text = 'CPU Cache 和 KV Cache 都在利用复用；回到第二章的前缀布局。'
+            elif tools == {"present_question_set"}:
                 text = json.dumps({"questions": [{"text": "哪个是质数？", "format": "single_choice", "options": ["4", "5"]}]})
             else:
                 assert "present_question_set" not in tools
@@ -114,7 +119,15 @@ def offline_sdk_check(protocol, cap, *flags):
                 if '青桥线' in payload:
                     assert '17 分钟和 26 分钟' in payload
                     text = '43' if '只给数字' in payload else '两段共 17 + 26 = 43 分钟。'
-            wire = "".join(f"data: {json.dumps(event)}\n\n" for event in wire_events(protocol, text))
+            events = wire_events(protocol, text)
+            if args.continuity and '今天改学数据库的旁路缓存' in payload:
+                change = {'op': 'set_focus', 'mode': 'switch', 'scope': '数据库', 'point': '旁路缓存',
+                          'evidence': [{'ref': 'current_user', 'quote': '今天改学数据库'}]}
+                call = {'index': 0, 'id': 'switch', 'type': 'function', 'function': {
+                    'name': 'update_session_state', 'arguments': json.dumps({'changes': [change]})}}
+                events = [{'choices': [{'index': 0, 'delta': {'content': '先更新数据库，再删除缓存。'}, 'finish_reason': None}]},
+                          {'choices': [{'index': 0, 'delta': {'tool_calls': [call]}, 'finish_reason': 'tool_calls'}]}]
+            wire = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
             return http.Response(200, headers={"content-type": "text/event-stream"}, text=wire)
 
         return http.MockTransport(respond)
@@ -160,6 +173,16 @@ def test_missing_usage_is_not_free():
     assert evaluation.totals([unknown])["reported_tokens"] is None
 
 
+def test_continuity_runs_all_forks_and_reports_only_signals_by_default(tmp_path):
+    raw = isolated(tmp_path, Path(__file__).resolve(), 'chat_completions', '4', '--continuity')
+    report = json.loads(raw)
+    assert len(report['requests']) == 4 and report['summary']['failed'] == 0, report['cases']
+    assert '先更新数据库' not in raw and 'synthetic-key' not in raw
+    assert report['cases']['switch']['switched'] and report['cases']['switch']['state_revision'] == 2
+    assert report['cases']['correction']['retained_turns'] == 5
+    assert not report['cases']['resume']['switched']
+
+
 @pytest.mark.parametrize("bad", [
     {"format": "free_text"}, {"text": "哪个是偶数？"}, {"options": ["A. 5", "B. 5"]},
     {"binding_kind": "summary_cited"}, {"answer": "B"}, {"text": "哪个是质数？答案：B"},
@@ -183,6 +206,10 @@ def test_live_flags_never_fall_back_to_provider_or_file_credentials(monkeypatch,
         monkeypatch.setenv("EVAL_BASE_URL", url)
         with pytest.raises(SystemExit):
             evaluation.arguments(["--live"])
+    monkeypatch.setenv('EVAL_BASE_URL', 'https://model.invalid/v1')
+    monkeypatch.setenv('EVAL_MODEL', 'example-key')
+    with pytest.raises(SystemExit):
+        evaluation.arguments(['--live', '--continuity'])
     assert "example-key" not in capsys.readouterr().err
 
 
