@@ -69,6 +69,19 @@ class MaterialArchiveAndFileTests(unittest.IsolatedAsyncioTestCase):
         self._env_patch.stop()
         self.temp.cleanup()
 
+    async def test_editor_revision_protects_empty_and_whitespace_edits(self):
+        created = await self.client.post('/api/materials/create', json={'title': 'notes.md', 'content': ''})
+        path = f"/api/materials/{created.json()['id']}"
+        revision = (await self.client.get(path)).json()['content_revision']
+        self.assertTrue(revision)
+        for text in ('first', 'first\n'):
+            saved = await self.client.patch(path, json={'content': text, 'expected_content_revision': revision})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            stale = await self.client.patch(path, json={'content': 'lost', 'expected_content_revision': revision})
+            self.assertEqual(stale.status_code, 409)
+            self.assertEqual((await self.client.get(path)).json()['content'], text)
+            revision = saved.json()['content_revision']
+
     async def test_zip_archive_imports_valid_files_skips_unsafe_and_deduplicates(self):
         self.uid = 1
         archive_bytes = _make_zip([

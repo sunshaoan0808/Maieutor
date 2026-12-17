@@ -190,6 +190,7 @@ class MaterialResponse(BaseModel):
     file_path: Optional[str] = None
     file_type: Optional[str] = None
     content: Optional[str] = None
+    content_revision: Optional[str] = None
     content_status: Optional[str] = None
     outline_status: Optional[str] = None
     doc_role: str = "textbook"
@@ -281,6 +282,8 @@ def _build_material_response(
         file_path=str(file_path) if file_path is not None else None,
         file_type=str(file_type) if file_type is not None else None,
         content=content_text if content_text is None else str(content_text),
+        content_revision=(None if preview or 'content' not in material_dict else
+                          hashlib.sha256((content_text or '').encode('utf-8')).hexdigest()),
         content_status=str(content_status) if content_status is not None else None,
         outline_status=str(outline_status) if outline_status is not None else None,
         doc_role=doc_role,
@@ -324,6 +327,7 @@ class MaterialUpdate(BaseModel):
 
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
     content: Optional[str] = None
+    expected_content_revision: str | None = Field(None, pattern=r'^[0-9a-f]{64}$')
 
     @model_validator(mode="after")
     def require_change(self):
@@ -1792,6 +1796,7 @@ async def update_material(
         user_id=int(current_user.id),
         title=material_data.title,
         content=material_data.content,
+        expected_content_revision=material_data.expected_content_revision,
     )
     if material is None:
         raise HTTPException(status_code=404, detail="资料不存在")

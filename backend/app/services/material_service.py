@@ -4,6 +4,7 @@ import logging
 import asyncio
 import shutil
 from typing import Optional, List, Dict, Any
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, update, or_
 
@@ -409,13 +410,23 @@ class MaterialService:
         user_id: int,
         title: str | None = None,
         content: str | None = None,
+        expected_content_revision: str | None = None,
     ) -> Material | None:
         """Update canonical SQL first, then replace every derived chunk version."""
-        material = await self.db.scalar(
-            select(Material).where(Material.id == int(material_id), Material.user_id == int(user_id))
-        )
+        # Serialize the read/check/write on both SQLite and PostgreSQL. Reload
+        # even if the router already loaded the row before taking the lock.
+        from app.utils.mutation_lock import lock_user_mutation
+        await lock_user_mutation(self.db, user_id)
+        material = await self.db.scalar(select(Material).where(
+            Material.id == int(material_id), Material.user_id == int(user_id),
+        ).with_for_update().execution_options(populate_existing=True))
         if material is None:
             return None
+        if content is not None and expected_content_revision is not None:
+            # Retrieval digests normalize whitespace; edits must preserve it.
+            current = hashlib.sha256((material.content or '').encode('utf-8')).hexdigest()
+            if current != expected_content_revision and material.content != content:
+                raise HTTPException(409, '资料正文已在其他窗口更新，请先复制草稿再重新打开资料。')
         is_image_material = (material.file_type or "").lower().lstrip(".") in _IMAGE_FILE_TYPES
         if title is not None:
             material.title = title

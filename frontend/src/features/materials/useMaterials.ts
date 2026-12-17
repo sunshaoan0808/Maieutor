@@ -13,6 +13,7 @@ import {
   uploadMaterialArchive,
   uploadMaterialAsset,
   type MaterialItem,
+  type MaterialPatch,
 } from '../../services/materialApi'
 import { batchUpdateProjectMaterials, listProjects } from '../../services/conversationApi'
 import { retryRetrievalProjection } from '../../services/aiSettingsApi'
@@ -926,7 +927,7 @@ export function useMaterialsLibrary(options: { subscribeUploadBatch?: boolean } 
   )
 
   const saveMaterial = useCallback(
-    async (material: MaterialItem, data: { title?: string; content?: string }): Promise<MaterialItem> => {
+    async (material: MaterialItem, data: MaterialPatch): Promise<MaterialItem> => {
       const updated = await updateMaterial(material.id, data)
       patch(updated)
       qc.setQueryData<MaterialItem>(detailKey(updated.id), updated)

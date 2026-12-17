@@ -15,6 +15,7 @@ export interface MaterialItem {
   file_path?: string | null
   file_type?: string | null
   content?: string | null
+  content_revision?: string | null
   content_status?: string | null
   outline_status?: string | null
   page_count?: number | null
@@ -254,9 +255,11 @@ export async function createMaterial(data: {
   })
 }
 
+export type MaterialPatch = { title?: string; content?: string; expected_content_revision?: string }
+
 export async function updateMaterial(
   materialId: number,
-  data: { title?: string; content?: string },
+  data: MaterialPatch,
 ): Promise<MaterialItem> {
   return apiFetch<MaterialItem>(`/api/materials/${materialId}`, {
     method: 'PATCH',

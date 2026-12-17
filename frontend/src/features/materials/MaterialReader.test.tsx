@@ -45,7 +45,7 @@ const callbacks = {
   onSetProjects: vi.fn(), onStartLearning: vi.fn(),
 }
 function material(id: number, file_type = 'pdf', content = ''): MaterialItem {
-  return { id, title: `资料 ${id}`, file_type, content, content_status: content ? 'ready' : 'failed', created_at: '2026-11-01', updated_at: '2026-11-01' }
+  return { id, title: `资料 ${id}`, file_type, content, content_revision: 'a'.repeat(64), content_status: content ? 'ready' : 'failed', created_at: '2026-11-01', updated_at: '2026-11-01' }
 }
 function CurrentRoute() {
   const location = useLocation()
@@ -164,6 +164,17 @@ it('keeps the full long title available while the heading is visually clamped', 
   expect(host.querySelector('h1')?.getAttribute('title')).toBe(item.title)
 })
 
+it('keeps a preview read-only until an edit request can start from the complete document', async () => {
+  const onSave = vi.fn()
+  const item = material(91, 'md', '预览')
+  await show({ ...item, content_revision: null }, '/materials', { onSave, initialEditing: true })
+  expect(host.querySelector('[data-testid="md-editor"]')).toBeNull()
+  await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true })) })
+  expect(onSave).not.toHaveBeenCalled()
+  await show({ ...item, content: '预览\n\n完整原文' }, '/materials', { onSave, initialEditing: true })
+  expect(host.querySelector<HTMLTextAreaElement>('[data-testid="md-editor"]')?.value).toBe('预览\n\n完整原文')
+})
+
 it('switches markdown documents into edit mode and silently autosaves updated title and content without a manual Save button', async () => {
   const onSave = vi.fn().mockImplementation(async (m: MaterialItem, patch: { title?: string; content?: string }) => ({
     ...m,
@@ -209,6 +220,7 @@ it('switches markdown documents into edit mode and silently autosaves updated ti
 
   expect(onSave).toHaveBeenCalledTimes(1)
   expect(onSave).toHaveBeenCalledWith(item, {
+    expected_content_revision: item.content_revision,
     title: '更新后的笔记',
     content: '# 更新后的笔记\n\n新的正文内容',
   })
@@ -228,6 +240,7 @@ it('switches markdown documents into edit mode and silently autosaves updated ti
 
   expect(onSave).toHaveBeenCalledTimes(2)
   expect(onSave).toHaveBeenLastCalledWith(item, {
+    expected_content_revision: item.content_revision,
     content: '# 更新后的笔记\n\n快捷键立刻保存',
   })
 
@@ -244,6 +257,7 @@ it('switches markdown documents into edit mode and silently autosaves updated ti
 
   expect(onSave).toHaveBeenCalledTimes(3)
   expect(onSave).toHaveBeenLastCalledWith(item, {
+    expected_content_revision: item.content_revision,
     content: '# 更新后的笔记\n\n切文档前未满700ms的编辑',
   })
   expect(host.textContent).toContain('第二篇文档')
@@ -256,6 +270,7 @@ it('shows an empty-document prompt with start editing action for blank markdown 
     id: 11,
     title: '空白笔记',
     file_type: 'md',
+    content_revision: 'b'.repeat(64),
     content: '',
     content_status: 'extracted',
     created_at: '2026-11-01',

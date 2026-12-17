@@ -62,9 +62,9 @@ import { CompactOutlinePopover, DocumentOutlineRail, scrollToOutlineEntry, useOu
 import { replaceMindmapBlockInMarkdown, sliceMarkdownSafely } from '../../lib/markdownVisuals'
 import { PdfCanvasViewer } from './PdfCanvasViewer'
 import { ReadingRuler } from './ReadingRuler'
-import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem } from '../../services/materialApi'
+import { materialAssetUrl, materialFileUrl, updateMaterialDocRole, type MaterialChapter, type MaterialDocRole, type MaterialItem, type MaterialPatch } from '../../services/materialApi'
 import type { ChatProject } from '../../services/conversationApi'
-import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
+import { apiFetch, ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import type { ChapterProgressSnapshot, scheduleMaterialRoute } from '../../services/learningApi'
 import { ConceptDotsMini, useSinceLastVisit } from '../../ui/ConceptProgress'
 import { useAuthStore } from '../../stores/authStore'
@@ -220,7 +220,7 @@ interface ReaderProps {
   onRetryIndex: (m: MaterialItem) => Promise<void>
   onSetProjects: (m: MaterialItem, ids: number[]) => Promise<void>
   onStartLearning: (m: MaterialItem, chapterIds: number[]) => ReturnType<typeof scheduleMaterialRoute>
-  onSave?: (m: MaterialItem, data: { title?: string; content?: string }) => Promise<MaterialItem>
+  onSave?: (m: MaterialItem, data: MaterialPatch) => Promise<MaterialItem>
   onConsumedInitialEdit?: () => void
   onSearchContent?: (query: string) => void
 }
@@ -345,8 +345,11 @@ export const MaterialReader = memo(function MaterialReader({
   const parsedPath = useMemo(() => parseMaterialPath(material.title), [material.title])
   const leafTitle = displayTitle(parsedPath.name)
   const title = displayTitle(material.title)
-  const raw = detail.data?.content ?? material.content ?? ''
-  const isEditableDoc = (kind === 'md' || kind === 'txt') && Boolean(onSave)
+  const full = detail.data?.id === material.id ? detail.data : undefined
+  const raw = full ? full.content ?? '' : material.content ?? ''
+  const isEditableDoc = (kind === 'md' || kind === 'txt') && Boolean(onSave && full?.content_revision)
+    && !detail.isError && !detail.isLoading && !['pending', 'partial', 'failed'].includes(full?.content_status ?? '')
+  const baseRevision = useRef(full?.content_revision)
   const [editing, setEditing] = useState(() => Boolean(initialEditing && isEditableDoc))
   const [draftTitle, setDraftTitle] = useState(leafTitle)
   const [draftContent, setDraftContent] = useState(raw)
@@ -506,11 +509,12 @@ export const MaterialReader = memo(function MaterialReader({
       if (updated === null) {
         throw new Error('未在文档中找到对应的思维导图代码块')
       }
-      await onSave(material, { content: updated })
+      const saved = await onSave(material, { content: updated, expected_content_revision: full?.content_revision ?? undefined })
+      baseRevision.current = saved.content_revision
       lastSyncedRawRef.current = updated
       setDraftContent(updated)
     }
-  }, [isEditableDoc, material, onSave, raw])
+  }, [isEditableDoc, material, onSave, raw, full?.content_revision])
   // No extraction is not a failure to read the original (e.g. scanned PDFs).
   // Pure bookmarkless scanned PDFs only carry a placeholder "## 目录骨架" until OCR runs,
   // so default them directly to the original PDF view where single-page OCR & visual capture work immediately.
@@ -544,6 +548,7 @@ export const MaterialReader = memo(function MaterialReader({
         draftContent: string
         syncedTitle: string
         syncedRaw: string
+        revision: string | null | undefined
       }
     }): Promise<boolean> => {
       if (saveTimerRef.current !== null) {
@@ -572,10 +577,12 @@ export const MaterialReader = memo(function MaterialReader({
               draftContent: latestEditRef.current.draftContent,
               syncedTitle: lastSyncedTitleRef.current,
               syncedRaw: lastSyncedRawRef.current,
+              revision: latestEditRef.current.isEditableDoc ? baseRevision.current : null,
             }
             pendingSnap = null
 
             if (cur.material.id !== targetMaterialId) break
+            if (!cur.revision) return false
             const trimmed = cur.draftTitle.trim()
             if (!trimmed) {
               if (explicit) toast.error('标题不能为空')
@@ -587,9 +594,12 @@ export const MaterialReader = memo(function MaterialReader({
                 : trimmed
             const fullTitle = buildMaterialTitle(cur.parsedFolder, nextLeaf)
 
-            const payload: { title?: string; content?: string } = {}
+            const payload: MaterialPatch = {}
             if (trimmed !== cur.syncedTitle) payload.title = fullTitle
-            if (cur.draftContent !== cur.syncedRaw) payload.content = cur.draftContent
+            if (cur.draftContent !== cur.syncedRaw) {
+              payload.content = cur.draftContent
+              payload.expected_content_revision = cur.revision
+            }
             if (payload.title === undefined && payload.content === undefined) {
               if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
                 setSaveError(null)
@@ -609,6 +619,7 @@ export const MaterialReader = memo(function MaterialReader({
                 ? displayTitle(parseMaterialPath(saved?.title ?? fullTitle).name)
                 : cur.syncedTitle
             if (activeMaterialIdRef.current === targetMaterialId) {
+              if (payload.content !== undefined) baseRevision.current = saved.content_revision
               lastSyncedRawRef.current = savedRaw
               lastSyncedTitleRef.current = savedLeaf
               failedSaveSigRef.current = null
@@ -634,7 +645,9 @@ export const MaterialReader = memo(function MaterialReader({
           }
           return true
         } catch (error) {
-          const msg = getApiErrorMessage(error, '自动保存失败，请稍后重试')
+          const msg = error instanceof ApiRequestError && error.status === 409
+            ? tr('正文已在其他窗口更新。当前草稿未覆盖原文，请复制后重新打开资料。')
+            : getApiErrorMessage(error, '自动保存失败，请稍后重试')
           if (mountedRef.current && activeMaterialIdRef.current === targetMaterialId) {
             const sig = JSON.stringify([targetMaterialId, latestEditRef.current.draftTitle, latestEditRef.current.draftContent])
             if (explicit || failedSaveSigRef.current !== sig) {
@@ -683,6 +696,7 @@ export const MaterialReader = memo(function MaterialReader({
     setSaving(false)
     failedSaveSigRef.current = null
     lastSyncedRawRef.current = raw
+    baseRevision.current = full?.content_revision
     lastSyncedTitleRef.current = leafTitle
     latestEditRef.current = {
       material,
@@ -717,7 +731,8 @@ export const MaterialReader = memo(function MaterialReader({
             draftTitle: prev.draftTitle,
             draftContent: prev.draftContent,
             syncedTitle: lastSyncedTitleRef.current,
-            syncedRaw: lastSyncedRawRef.current,
+              syncedRaw: lastSyncedRawRef.current,
+              revision: baseRevision.current,
           },
         })
       }
@@ -726,18 +741,22 @@ export const MaterialReader = memo(function MaterialReader({
   }, [material.id])
 
   useEffect(() => {
-    if (initialEditing && isEditableDoc) {
+    if (initialEditing && isEditableDoc && !editing) {
+      baseRevision.current = full?.content_revision
+      setDraftContent(raw)
+      lastSyncedRawRef.current = raw
       setEditing(true)
       onConsumedInitialEdit?.()
     }
-  }, [initialEditing, isEditableDoc, onConsumedInitialEdit])
+  }, [initialEditing, isEditableDoc, onConsumedInitialEdit, editing, raw, full?.content_revision])
 
   useEffect(() => {
     if (raw !== lastSyncedRawRef.current && draftContent === lastSyncedRawRef.current) {
       setDraftContent(raw)
       lastSyncedRawRef.current = raw
+      baseRevision.current = full?.content_revision
     }
-  }, [raw, draftContent])
+  }, [raw, draftContent, full?.content_revision])
 
   useEffect(() => {
     if (leafTitle !== lastSyncedTitleRef.current && draftTitle === lastSyncedTitleRef.current) {
@@ -853,6 +872,8 @@ export const MaterialReader = memo(function MaterialReader({
 
   const switchEditMode = async (next: 'read' | 'write') => {
     if (next === 'write') {
+      if (!isEditableDoc) return
+      baseRevision.current = full?.content_revision
       setDraftTitle(leafTitle)
       setDraftContent(raw)
       lastSyncedRawRef.current = raw
@@ -1508,7 +1529,7 @@ export const MaterialReader = memo(function MaterialReader({
                 analyzedChapters={chapters.data}
                 view={urlView === 'roadmap' ? 'roadmap' : 'mindmap'}
                 onSchedule={ids => onStartLearning(material, ids)} onDiscuss={discussPlan} />
-            ) : editing ? (
+            ) : editing && latestEditRef.current.material.id === material.id ? (
               <div className={`${s.editorHost} mx-md`}>
                 <Suspense fallback={<Skeleton height={320} radius={10} />}>
                   <MarkdownLiveEditor
