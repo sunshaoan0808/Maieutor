@@ -1067,4 +1067,13 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 
 ---
 
+### 2026-12-17 全量后端回归 8 个失败（固定测试/导出策略）
+
+- **现象**：全量 `pytest -q -n 4` 为 `3428 passed, 8 failed, 186 skipped`；失败集中于 (1) `secret_columns_without_policy()` 缺 4 个新预算列策略，导致导出/删除 U3 共 5 个用例失败；(2) SQLite 轻量迁移摘要固定测试失败，因把新列 `wrong_questions.answer_confidence` 写进了冻结的 `_run_lightweight_migrations`；(3) 旧版 SQLite 补齐测试报 `duplicate column name: answer_confidence`（2 个用例）。
+- **病根**：AI 预算表新增的 `monthly_token_limit/input_tokens/output_tokens/total_tokens` 含敏感词 `token` 但未登记导出安全列；把握度列应只走 Alembic 迁移 `20261217_114_answer_confidence`，不应写进冻结的 legacy catch-up。
+- **修法**：在 `account_data_graph.SAFE_SENSITIVE_COLUMNS` 登记 4 个预算数值列（非凭据，可导出）；从 `database._run_lightweight_migrations` 移除 `answer_confidence` DDL，保持迁移链唯一。
+- **验证**：相关 5 个测试文件 `30 passed / EXIT=0`；全量后端回归 `3436 passed, 186 skipped, EXIT=0`（1:19:57）。
+
+---
+
 下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。

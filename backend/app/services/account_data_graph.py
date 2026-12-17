@@ -66,6 +66,9 @@ SAFE_SENSITIVE_COLUMNS = frozenset({
     "retrieval_projections.content_hash", "retrieval_projections.configuration_fingerprint",
     "web_search_cache.query_hash", "agent_execution_logs.metadata",
     "output_evaluations.request_fingerprint",
+    "ai_budget_settings.monthly_token_limit",
+    "ai_usage_monthly.input_tokens", "ai_usage_monthly.output_tokens",
+    "ai_usage_monthly.total_tokens",
     "lesson_discussion_turns.tokens_used", "lesson_tutor_turns.tokens_used",
 })
 # Each JSON column is explicitly reviewed. Arbitrary job/config payloads
