@@ -167,6 +167,31 @@ describe('apiFetch error handling', () => {
     }
   })
 
+  it('dispatches a global event for an AI budget 402 so the learner can consent', async () => {
+    setApiSessionUser(13)
+    const listener = vi.fn()
+    window.addEventListener('mnemox:ai-budget-exceeded', listener)
+    const budget = { period: '2026-12', used_tokens: 1200, monthly_token_limit: 1000 }
+    mockFetchResponse(402, {
+      detail: { code: 'AI_BUDGET_EXCEEDED', message: '本月预算已用完', budget },
+    })
+    try {
+      await expect(apiFetch('/api/ai-budget')).rejects.toMatchObject({
+        status: 402,
+        code: 'AI_BUDGET_EXCEEDED',
+      })
+      expect(listener).toHaveBeenCalledOnce()
+      expect((listener.mock.calls[0][0] as CustomEvent).detail).toEqual({
+        code: 'AI_BUDGET_EXCEEDED',
+        message: '本月预算已用完',
+        budget,
+      })
+    } finally {
+      window.removeEventListener('mnemox:ai-budget-exceeded', listener)
+      setApiSessionUser(null)
+    }
+  })
+
   it('throws a readable API error parsed from detail.message', async () => {
     mockFetchResponse(400, {
       detail: {

@@ -22,7 +22,7 @@ from app.models.ai_budget import AIBudgetSetting, AIUsageMonthly
 
 log = logging.getLogger(__name__)
 
-BUDGET_EXCEEDED_CODE = "ai_budget_exceeded"
+BUDGET_EXCEEDED_CODE = "AI_BUDGET_EXCEEDED"
 CST = timezone(timedelta(hours=8))
 _usage_tasks: set[asyncio.Task] = set()
 _usage_session_factory = None

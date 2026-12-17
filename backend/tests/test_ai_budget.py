@@ -58,7 +58,7 @@ class AIBudgetTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Exception) as caught:
                 await service.ensure_ai_budget(db, self.uid)
             self.assertEqual(getattr(caught.exception, "status_code", None), 402)
-            self.assertEqual(caught.exception.detail["code"], service.BUDGET_EXCEEDED_CODE)
+            self.assertEqual(caught.exception.detail["code"], "AI_BUDGET_EXCEEDED")
 
             state = await service.consent_to_overage(db, self.uid)
             self.assertTrue(state["overage_consent"])
@@ -87,7 +87,7 @@ class AIBudgetTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as caught:
                 await AIProviderFactory.create_provider(db=db, user_id=self.uid)
             self.assertEqual(caught.exception.status_code, 402)
-            self.assertEqual(caught.exception.detail["code"], service.BUDGET_EXCEEDED_CODE)
+            self.assertEqual(caught.exception.detail["code"], "AI_BUDGET_EXCEEDED")
             await service.consent_to_overage(db, self.uid)
             # After consent the gate opens and normal provider resolution resumes.
             with self.assertRaises(ValueError):
