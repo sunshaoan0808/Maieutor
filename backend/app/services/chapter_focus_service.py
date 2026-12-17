@@ -108,6 +108,7 @@ async def build_chapter_focus_context(
     study_mode: Optional[str] = None,
     is_opening_turn: bool = False,
     focus_query: str = '',
+    session_focus_query: str = '',
     include_teaching: bool = True,
     teaching_move: dict | None = None,
     explanation_scope: str = '',
@@ -285,7 +286,13 @@ async def build_chapter_focus_context(
                        or chapter_text != chapter.content):
             sections.append("[仅部分页面识别成功] 限于所列页码讲解，不要推断缺页内容；可重试识别缺页。")
         query = focus_query
-        if len(chapter_text) > 2000 and is_resume_utterance(query):
+        if session_focus_query and len(chapter_text) > 2000:
+            from app.services.chapter_source import _chapter_anchor
+            # A literal section/quote in the new message wins over the card;
+            # otherwise prefer the last verified position to guessing intent.
+            if _chapter_anchor(chapter_text, query) is None:
+                query = session_focus_query
+        elif len(chapter_text) > 2000 and is_resume_utterance(query):
             from app.services.chapter_lesson import lesson_personalization_enabled
             if await lesson_personalization_enabled(db, user_id):
                 state = ChapterLearningState

@@ -37,6 +37,11 @@ def explanation_scope(turn: TurnIntent) -> str:
     return ''
 
 
+def requested_brief_answer(turn: TurnIntent) -> bool:
+    """A definition may be a contextual follow-up, not a ban on connecting it back."""
+    return turn.direct_style or bool(_SHORT.search(turn.cleaned_text) and not _NOT_SHORT.search(turn.cleaned_text))
+
+
 def visual_worth_considering(turn: TurnIntent) -> bool:
     """A subject match alone is not a reason to send a demo schema to the model."""
     text = turn.cleaned_text
@@ -48,6 +53,7 @@ def visual_worth_considering(turn: TurnIntent) -> bool:
 
 SCOPE_PROMPTS = {
     'brief': '用一句大白话直接答清；只给结果时照办。必要限定不能省。不另举例、配图、列提纲或追问。',
+    'contextual_term': '用一句大白话解释这个词在本窗语境里的意思，必要时点明它和刚才那一步的关系，不另起一课。',
     'connect': '讲清这一步为什么成立。只在需要时，点出直接前提，用它解释当前结果；别列先修清单或另开一课。',
     'repair': '换一种讲法，别复述上次的定义。先补卡住的那一步，用同一例子改一个条件或拆开中间过程，再回到原问题。',
     'deep': '按所问深度完整讲清：交代必要前提、关键中间步骤和成立条件。已会的直接用，不为简短跳步，不旁扩其他主题。',

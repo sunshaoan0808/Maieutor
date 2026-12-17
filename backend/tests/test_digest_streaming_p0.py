@@ -1,4 +1,4 @@
-"""Shared-summary fencing and crash-left streaming regression contracts."""
+"""Independent summary fencing and crash-left streaming regression contracts."""
 import json
 from datetime import timedelta
 from types import SimpleNamespace
@@ -72,7 +72,8 @@ def install_digest(monkeypatch, callback):
 
         async def chat(self, **kwargs):
             await callback()
-            return json.dumps({'summary': 'extraction winner'})
+            return json.dumps({'summary': 'extraction winner', 'checkpoint': '积分换元',
+                               'memories': [], 'cards': [], 'wrong_questions': []})
 
         def configure_extraction(self, limit):
             pass
@@ -87,7 +88,7 @@ def install_digest(monkeypatch, callback):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('winner', ['compaction', 'extraction'])
-async def test_cross_pipeline_stale_results_cannot_overwrite(store, monkeypatch, winner):
+async def test_cross_pipeline_writes_preserve_both_summaries(store, monkeypatch, winner):
     factory, uid, cid, history, _ = store
     won = False
     async with factory() as slow:
@@ -114,25 +115,26 @@ async def test_cross_pipeline_stale_results_cannot_overwrite(store, monkeypatch,
         monkeypatch.setattr('app.services.conversation_digest.digest_history_slice', compact)
         if winner == 'compaction':
             out = await run_conversation_digest(slow, uid, cid, force=True)
-            assert out['status'] == 'concurrent_digest'
+            if out['status'] == 'concurrent_digest':
+                # A writer may fence the initial row creation and retry.
+                out = await run_conversation_digest(slow, uid, cid, force=True)
+            assert out['status'] == 'digested'
         else:
             _, _, count = await prepare_context_window(slow, uid, cid, history,
                 {'role': 'user', 'content': 'next'}, '', provider())
-            assert count == 0
+            assert count > 0
         await slow.commit()
     async with factory() as db:
         summary = await db.scalar(select(ConversationSummary))
-        assert summary.summary == winner + ' winner'
-        if winner == 'extraction':
-            assert summary.digest_until_message_id == history[-1].id
-            assert await load_coach_history(db, uid, cid) == []
-            messages, prompt, count = await prepare_context_window(db, uid, cid, history,
-                {'role': 'user', 'content': 'next'}, '', provider())
-            assert count == 0 and len(messages) == 1
-            assert 'extraction winner' in prompt
-            assert summary.summary == 'extraction winner'
-        else:
-            assert summary.covers_until_message_id > 0
+        assert summary.summary == 'extraction winner'
+        assert summary.compaction_summary == 'compaction winner'
+        assert summary.digest_until_message_id == history[-1].id
+        assert summary.covers_until_message_id > 0
+        assert await load_coach_history(db, uid, cid) == history
+        messages, prompt, count = await prepare_context_window(db, uid, cid, history,
+            {'role': 'user', 'content': 'next'}, '', provider())
+        assert count == 0 and len(messages) == 1  # each original pair exceeds this model's window
+        assert 'compaction winner' in prompt and 'extraction winner' not in prompt
 
 
 @pytest.mark.asyncio
@@ -140,7 +142,7 @@ async def test_lagging_extraction_preserves_higher_compaction_coverage(store, mo
     factory, uid, cid, history, _ = store
     async with factory() as db:
         db.add(ConversationSummary(user_id=uid, conversation_id=cid,
-            summary='newer coverage', covers_until_message_id=history[-1].id + 100))
+            compaction_summary='newer coverage', covers_until_message_id=history[-1].id + 100))
         await db.commit()
     async with factory() as db:
         async def chat():
@@ -149,19 +151,36 @@ async def test_lagging_extraction_preserves_higher_compaction_coverage(store, mo
         assert (await run_conversation_digest(db, uid, cid, force=True))['status'] == 'digested'
         await db.commit()
         summary = await db.scalar(select(ConversationSummary))
-        assert summary.summary == 'newer coverage'
+        assert summary.compaction_summary == 'newer coverage'
         assert summary.covers_until_message_id == history[-1].id + 100
 
 
 @pytest.mark.asyncio
 async def test_worker_model_has_no_transaction_or_reserved_pool_connection(store, monkeypatch):
-    factory, uid, cid, _, _ = store
+    factory, uid, cid, history, _ = store
+    # A successful compression must not mark an idle lesson active, or let
+    # its cursor suppress the worker's raw evidence.
+    async def compact(**kwargs):
+        return 'compaction winner'
+
+    monkeypatch.setattr('app.services.conversation_digest.digest_history_slice', compact)
+    async with factory() as db:
+        activity = await db.scalar(select(ChatConversation.updated_at))
+        _, _, count = await prepare_context_window(db, uid, cid, history, {'role': 'user', 'content': 'next'}, '', provider())
+        assert count == len(history)
+        await db.commit()
+
     async def chat():
         # Only one pooled connection: this would time out under a read transaction.
         async with factory() as other:
             assert await other.scalar(select(User.id)) == uid
     install_digest(monkeypatch, chat)
     assert await run_digest_job(factory, uid, cid, force=True) == 'digested'
+    async with factory() as db:
+        assert await db.scalar(select(ChatConversation.updated_at)) == activity
+        summary = await db.scalar(select(ConversationSummary))
+        assert summary.compaction_summary == 'compaction winner' and summary.summary == 'extraction winner'
+        assert summary.covers_until_message_id == summary.digest_until_message_id == history[-1].id
 
 
 @pytest.mark.asyncio

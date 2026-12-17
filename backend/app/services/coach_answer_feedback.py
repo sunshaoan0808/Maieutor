@@ -50,7 +50,7 @@ English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; ex
 教材核对提供chapter_id、reference_quote（本章连续原文）、reference_answer（引文中的答案片段）；rubric_points逐项摘录引文作label，source_ref省略或填chapter:章节ID。探索讨论不强套判据；无法核对或信心不足用confidence=low。
 仅当学员自己解释时才填facets，明确attributed_to=learner，evidence_quote逐字摘自user_answer中的理由。例如“逐项相乘再相加，所以只得到一个数”可作mechanism依据；只选B、关键词、照抄原文或教练补出的理由均不填。即使信心高也不宣称已独立通过或掌握。
 明确讲错机制时用mechanism的contradicted，misconception_key按同一误解沿用稳定短名；讲清关键差别后用covered并引用纠正理由。hint_exposure如实填写，不明用unknown。
-自动记录可撤销，不出记录草案。答错时另用add_wrong_question提出待确认草案，用户确认前不收入错题本。
+自动记录可撤销，不出记录草案。答错时保留实际作答供课后核对；仅在用户明确要求现在收录时用 add_wrong_question 提出待确认草案。
 不得据此创建目标或任务。
 """.strip()
 

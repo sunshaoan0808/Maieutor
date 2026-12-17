@@ -21,7 +21,7 @@ from app.models.concept import ConceptLink
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.question import Question, WrongQuestion
-from app.services.learning_intent import parse_turn_intent
+from app.services.learning_intent import parse_turn_constraints
 from app.utils.prompt_safety import wrap_untrusted_context
 
 
@@ -202,7 +202,7 @@ def _parse(message: str, *, quiz: bool = False) -> tuple[QuestionAction | None, 
             continue  # Asking for a card does not imply consent to a second prompt.
         if not clause:
             continue
-        intent = parse_turn_intent(clause)
+        intent = parse_turn_constraints(clause)
         products = [m.lastgroup for m in _PRODUCT.finditer(clause)]
         negative = _NEGATIVE.search(clause)
         if negative and products and "card" not in products:

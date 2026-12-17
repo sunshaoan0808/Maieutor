@@ -19,6 +19,7 @@ from app.models.chat import ChatConversation, ChatExecutionResume, ChatMessage, 
 from app.models.user import User
 from app.utils.utc import utc_now_db
 from app.routers.chat import ChatRequest, chat_send
+from app.services.tool_registry import SESSION_STATE_TOOLS
 
 router = APIRouter()
 STALE_STREAM_SECONDS = 600
@@ -96,6 +97,7 @@ async def resume_execution(
     if source is None or response is None:
         raise HTTPException(409, "原对话已变更，不能安全恢复")
     receipts = (await db.scalars(select(ChatToolCall).where(
+        ChatToolCall.tool_name.not_in(tuple(SESSION_STATE_TOOLS)),
         ChatToolCall.user_id == uid, ChatToolCall.conversation_id == conv.id,
         ChatToolCall.turn_id == previous_id,
     ).order_by(ChatToolCall.round, ChatToolCall.call_index).limit(20))).all()

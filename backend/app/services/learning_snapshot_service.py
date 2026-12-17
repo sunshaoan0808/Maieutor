@@ -430,8 +430,9 @@ async def build_learning_snapshot(
         ),
     }
     from app.services.understanding_context_service import understanding_context
+    from app.services.context_presentation import learner_context_view
     from app.services.context_policy import ContextRequest
-    snapshot["understanding"] = (await understanding_context(db, user_id, context_query,
+    snapshot["understanding"] = learner_context_view(await understanding_context(db, user_id, context_query,
         request=ContextRequest.from_query(context_query, now=current, time_zone=clean_time_zone),
         allow_external_models=allow_external_models)) if include_understanding else {}
     snapshot["risk_flags"] = _compute_risk_flags(snapshot)

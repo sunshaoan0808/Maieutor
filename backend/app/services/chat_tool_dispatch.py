@@ -19,11 +19,13 @@ class TurnToolCapabilities:
 
 def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
     """Intersect provider/skill permissions with the resolved lesson, never grant tools."""
+    from app.services.tool_registry import SESSION_STATE_TOOLS
+
     enabled = dict(tools)
     if policy is None:
         return enabled
     move = policy['teaching_move']
-    if move in ('independent_check', 'pause'):
+    if move in ('independent_check', 'independent_evidence_check', 'pause'):
         return {}
     if policy.get('self_directed'):
         return {name: spec for name, spec in enabled.items() if name in (
@@ -34,7 +36,7 @@ def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
         enabled = {name: spec for name, spec in enabled.items() if name in (
             'search_materials', 'read_material', 'list_material_images', 'inspect_material_image',
             'search_notes', 'search_conversations', 'read_conversation', 'get_tool_result',
-            'web_search', 'fetch_url', 'get_anchor_case')}
+            'web_search', 'fetch_url', 'get_anchor_case', *SESSION_STATE_TOOLS)}
         if policy.get('explanation_scope') in ('connect', 'repair', 'deep'):
             enabled.update({name: tools[name] for name in ('trace_concept_graph', 'concept_neighborhood') if name in tools})
     if not policy['allow_questions'] or policy.get('block_questions'):
@@ -75,7 +77,7 @@ def resolve_turn_tool_capabilities(
     """
     from app.ai.tool_compat import provider_tools_available
     from app.services.coach_chat_store import coach_tool_declarations
-    from app.services.tool_registry import coach_tools_for_skill
+    from app.services.tool_registry import SESSION_STATE_TOOLS, coach_tools_for_skill
 
     global_search_allowed = bool((search_settings or {}).get("coach_web_search_enabled", True))
     search_allowed = global_search_allowed and (request_web_search_enabled is not False)
@@ -84,7 +86,7 @@ def resolve_turn_tool_capabilities(
     # workflow can prepare a pending route draft; never activate a version.
     # User-defined Skills never gain extra write/draft tools.
     enabled_tools = lesson_tools(coach_tools_for_skill(selected_skill), lesson_policy)
-    if lesson_policy and (lesson_policy['teaching_move'] in ('independent_check', 'pause')
+    if lesson_policy and (lesson_policy['teaching_move'] in ('independent_check', 'independent_evidence_check', 'pause')
                           or lesson_policy.get('self_directed')):
         search_allowed = False
     updated_prompt = system_prompt
@@ -96,7 +98,7 @@ def resolve_turn_tool_capabilities(
         enabled_tools = {
             name: spec
             for name, spec in enabled_tools.items()
-            if spec.kind == "read"
+            if spec.kind == "read" and name not in SESSION_STATE_TOOLS
         }
         updated_prompt += (
             "\n恢复模式：只允许读取工具；已完成的步骤不得重复写入，待确认草案交还用户手动处理。"
@@ -151,11 +153,12 @@ def build_coach_tool_dispatcher(
     enabled_tools: dict[str, Any] | None = None,
     question_limit: int | None = None,
     collected_reply: list[str] | None = None,
+    session_state_revision: int = 0,
 ) -> Callable[..., Awaitable[Any]]:
     """Create the owner-scoped tool dispatcher passed into ``run_turn``."""
     from app.services.coach_drafts import create_action_draft
     from app.services.coach_tools import execute_coach_read_tool
-    from app.services.tool_registry import COACH_DRAFT_TOOLS, COACH_ROADMAP_TOOLS
+    from app.services.tool_registry import COACH_DRAFT_TOOLS, COACH_ROADMAP_TOOLS, SESSION_STATE_TOOLS
 
     turn_id_str = str(turn_id)
     allowed = frozenset(enabled_tools) if enabled_tools is not None else None
@@ -165,8 +168,23 @@ def build_coach_tool_dispatcher(
     }
 
     async def dispatch_coach_tool(name: str, args: dict, *, call_id: Optional[str] = None):
+        nonlocal session_state_revision
         if allowed is not None and name not in allowed:
             raise ValueError('unsupported_tool')
+        if name in SESSION_STATE_TOOLS:
+            if selected_skill is not None or not conversation_id or allowed is None:
+                raise ValueError('unsupported_tool')
+            from app.services.coach_session_state import execute_session_tool
+
+            result = await execute_session_tool(
+                user_id, conversation_id, turn_id_str, name, args, call_id=call_id,
+                frozen_revision=session_state_revision, material_ids=material_ids,
+            )
+            # Only a real reread can move the turn's version fence. A conflict
+            # receipt and a model-supplied base_revision cannot grant access.
+            if name == 'read_session_state' and 'revision' in result:
+                session_state_revision = result['revision']
+            return result
         if name == "record_practice_result":
             from app.services.coach_answer_feedback import execute_coach_practice_tool
 

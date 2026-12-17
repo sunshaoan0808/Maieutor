@@ -92,7 +92,7 @@ async def test_digest_auto_stated_but_stage_sensitive_inferred_and_conflicts(fix
         await update_distillation_policy(db, user_id, {'daily_decision_cap': 5, 'reason': 'test'})
         await db.commit()
     async with factory() as db:
-        out = await run_conversation_digest(db, user_id, conv_id)
+        out = await run_conversation_digest(db, user_id, conv_id, force=True)
         assert out['status'] == 'digested' and calls
         await db.commit()
     async with factory() as db:
@@ -110,7 +110,7 @@ async def test_digest_auto_stated_but_stage_sensitive_inferred_and_conflicts(fix
         assert summary.digest_until_message_id is not None
         assert summary.covers_until_message_id is None  # S3 compaction is independent
         assert summary.decisions == '["先举例再讲定义"]'
-        again = await run_conversation_digest(db, user_id, conv_id)
+        again = await run_conversation_digest(db, user_id, conv_id, force=True)
         assert again['status'] == 'not_due'
         assert len(calls) == 1
 

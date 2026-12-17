@@ -6,7 +6,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import models  # noqa: F401
@@ -58,7 +58,8 @@ async def state(tmp_path):
             conv = ChatConversation(user_id=owner, title="synthetic", updated_at=now - timedelta(hours=1))
             db.add(conv)
             await db.flush()
-            db.add(ChatMessage(conversation_id=conv.id, role="user", status="completed", content="offline"))
+            db.add(ChatMessage(conversation_id=conv.id, role="user", status="completed", content="offline",
+                               created_at=conv.updated_at))
         await db.commit()
     yield factory, now, url
     await engine.dispose()
@@ -85,9 +86,9 @@ def auth(owner):
 
 
 async def finish_digest(db, user_id, conversation_id, **_):
-    cursor = await db.scalar(select(ChatMessage.id).where(ChatMessage.conversation_id == conversation_id))
+    cursor = await db.scalar(select(func.max(ChatMessage.id)).where(ChatMessage.conversation_id == conversation_id))
     db.add(ConversationSummary(user_id=user_id, conversation_id=conversation_id, digest_until_message_id=cursor,
-                               summary="Offline summary"))
+                               settled_until_message_id=cursor, summary="Offline summary"))
     return {"status": "digested"}
 
 
@@ -317,10 +318,7 @@ async def test_recover_issue_clears_alert_and_requeues_silently(state, monkeypat
         row = await db.get(AIIssue, issue["id"])
         assert row is not None and row.status == "retrying" and row.attempts == 0 and row.code is None
 
-    async def succeed(*args, **kwargs):
-        return {"status": "digested"}
-
-    monkeypatch.setattr(DIGEST, succeed)
+    monkeypatch.setattr(DIGEST, finish_digest)
     assert await run_digest_job(factory, 1, 1, force=True, now=now + timedelta(minutes=1)) == "digested"
     async with factory() as db:
         row = await db.get(AIIssue, issue["id"])
@@ -433,7 +431,8 @@ async def test_unconfigured_user_without_api_key_is_skipped_until_key_added(stat
         conv = ChatConversation(user_id=user_no_key.id, title="idle", updated_at=now - timedelta(hours=2))
         db.add(conv)
         await db.flush()
-        db.add(ChatMessage(conversation_id=conv.id, role="user", status="completed", content="hello"))
+        db.add(ChatMessage(conversation_id=conv.id, role="user", status="completed", content="hello",
+                           created_at=conv.updated_at))
         await db.commit()
         no_key_uid, no_key_cid = user_no_key.id, conv.id
 

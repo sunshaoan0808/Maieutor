@@ -212,7 +212,7 @@ async def test_settlement_wakes_only_after_commit_and_resume_uses_same_consumer(
     async with site.sessions.begin() as db:
         cid, _ = await _edit(db, bank, "下次先做检查异常类型", utc_now_db())
         db.add(ChatMessage(conversation_id=cid, role="assistant", content="已记录。"))
-    provider = FakeProvider(lambda *_: {"summary_note": "已记录。", "cards": [], "wrong_questions": []})
+    provider = FakeProvider(lambda *_: {"summary_note": "已记录。", "cards": [], "wrong_questions": [], "memories": []})
     async with site.sessions() as db:
         for success in (False, True):
             result = await settle_conversation_session(db, 1, cid, provider=provider)
@@ -224,6 +224,7 @@ async def test_settlement_wakes_only_after_commit_and_resume_uses_same_consumer(
                 await db.commit()
             else:
                 await db.rollback()
+        assert len(provider.calls) == 1  # Retry after rollback replays the saved proposal.
         assert consumer.wakeup_count == 1 and consumer.last_wakeup_reason == "settlement"
     endpoint = "/api/learning/handoffs/wakeup?reason=resume"
     assert (await site.client.post(endpoint)).status_code in (401, 403)

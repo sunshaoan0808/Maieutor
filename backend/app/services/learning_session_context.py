@@ -26,7 +26,7 @@ from app.services.adaptive_teaching_service import scoped_teaching_adjustment, t
 from app.services.learning_decision_kernel import project_session_context
 from app.services.learning_event_service import CanonicalEventType
 from app.services.learning_candidates import count_goal_reviews
-from app.services.learning_intent import parse_turn_intent
+from app.services.learning_intent import TurnIntent, parse_turn_intent
 from app.services.learning_snapshot_service import count_due_reviews
 from app.services.outcome_service import ASSESSMENT_MODES, mastery_projection, policy_for, retest_readiness
 from app.services.prompt_assembler import trim_session_context
@@ -248,15 +248,18 @@ async def build_learning_session_context(
     topic: str | None = None, include_preferences: bool = True, now: datetime | None = None,
     skill: dict | None = None, conversation_id: int | None = None,
     classroom_conversation_id: int | None = None,
+    chat_constraints: TurnIntent | None = None, has_session_focus: bool = False,
 ) -> dict:
     """Build a fresh snapshot. Only allowlisted fields enter the shared model view."""
     moment = to_db_utc(now) if now is not None else utc_now_db()
-    turn_intent = parse_turn_intent(topic)
+    turn_intent = chat_constraints or parse_turn_intent(topic)
     with db.no_autoflush:
         primary = None
         decision = None
         local_chat = conversation_id is not None and goal_id is None and task_id is None
-        resume = turn_intent.intent in {"resume", "seek_advice"}
+        # Only the planner/MCP can preselect a default action. An ordinary
+        # question in chat must never advance, detach or reroute a lesson.
+        resume = chat_constraints is None and turn_intent.intent in {"resume", "seek_advice"}
         if local_chat and not resume:
             try:
                 linked, _ = await resolve_handoff_scope(db, user_id, conversation_id=conversation_id)
@@ -286,7 +289,8 @@ async def build_learning_session_context(
         # ambiguous multi-goal choose_goal intact when goal is None.
         detached_explicit_topic = False
         if (
-            turn_intent.intent == "explicit_topic"
+            chat_constraints is None
+            and turn_intent.intent == "explicit_topic"
             and goal is not None
             and bool(turn_intent.explicit_topic)
         ):
@@ -354,7 +358,8 @@ async def build_learning_session_context(
             move = await teaching_move(db, user_id, goal_id=goal.id if goal else None,
                 task_id=teaching_task, topic=topic, adjustment=teaching_adjustment, now=moment,
                 material_id=material_ids[0] if material_ids else None,
-                conversation_id=conversation_id if not detached_explicit_topic else None)
+                conversation_id=conversation_id if not detached_explicit_topic else None,
+                chat_constraints=chat_constraints)
             if not turn_intent.allow_questions or turn_intent.skip_review_today:
                 move["questions"] = 0
 
@@ -365,7 +370,7 @@ async def build_learning_session_context(
     # next action should ever rank tasks, reviews or retests.
     if projected:
         next_step = projected["recommended_next_step"]
-    elif independent:
+    elif independent or (chat_constraints is not None and not task_id):
         next_step = {"kind": "answer_question"}
     elif candidates:
         next_step = {"kind": "choose_goal"}
@@ -394,7 +399,29 @@ async def build_learning_session_context(
         "recommended_next_step": next_step,
         "allowed_actions": ["read"],
     }
-    if detached_explicit_topic and turn_intent.available_minutes is not None:
+    if chat_constraints is not None:
+        if turn_intent.available_minutes is not None:
+            snapshot["lesson_plan"] = {"estimated_minutes": turn_intent.available_minutes}
+        if local_chat:
+            snapshot["action_route"] = f"/conversations/{conversation_id}"
+        # Offer a read-only checkpoint, never make it a mandatory action.
+        # A live window's own stop point takes priority over daily handoffs.
+        if (not has_session_focus and turn_intent.intent == "conversation" and not retest
+                and (local_chat or (goal and not task_id))):
+            from app.services.handoff_refinement import current_handoff
+            from app.services.learning_focus_service import fresh_handoff
+            candidate = await current_handoff(
+                db, user_id, conversation_id=conversation_id if local_chat else None,
+                goal_id=goal.id if goal else None, now=moment,
+            )
+            if candidate and fresh_handoff(candidate, day) and (
+                not local_chat or candidate["continue_route"] == snapshot["action_route"]
+            ):
+                card = candidate["handoff"]
+                snapshot["teaching_resume"] = {
+                    key: _label(card[key]) for key in ("stage", "next_lesson", "next_step") if card.get(key)
+                }
+    elif detached_explicit_topic and turn_intent.available_minutes is not None:
         snapshot["lesson_plan"] = {
             "estimated_minutes": turn_intent.available_minutes,
             "focus": f"本轮围绕「{_label(turn_intent.explicit_topic)}」安排不超过 {turn_intent.available_minutes} 分钟，原有学习进度保留。",

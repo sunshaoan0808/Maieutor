@@ -129,7 +129,7 @@ TOOL_POLICY_MODULES: dict[str, str] = {
     ),
 }
 
-# Internal identifiers that must never appear in the final assembled prompt.
+# Internal identifiers that must never appear in policy/instruction prose.
 _FORBIDDEN_INTERNAL_IDENTIFIERS: tuple[str, ...] = (
     "teaching_move",
     "learning_session:shared",
@@ -149,6 +149,28 @@ _FORBIDDEN_INTERNAL_IDENTIFIERS: tuple[str, ...] = (
     "independent_check",
     "exploratory_discussion",
 )
+
+# wrap_untrusted_context escapes '<' and '>' inside source prose. Match a
+# single complete reference, never across a truncated reference or another tag.
+_QUOTED_REFERENCE = re.compile(r'<untrusted_context source="[^"<>]*">\n[^<]*\n</untrusted_context>')
+
+
+def _instruction_text(text: str) -> str:
+    return _QUOTED_REFERENCE.sub('', text).casefold()
+
+
+def _render_order(pair: tuple[PromptFragment, str]) -> int:
+    """Allocate by priority, render stable instructions before changing facts."""
+    frag, _ = pair
+    if frag.name in ('core_boundary', 'coach_safety_rules', 'base_system_prompt', 'coach_continuity'):
+        return 0
+    if frag.name.startswith('tool_policy:') or frag.name in ('practice_feedback_instructions', 'coach_mode_prompt'):
+        return 1
+    if frag.name == 'persona_voice':
+        return 2
+    if frag.name in ('turn_runtime_meta', 'conversation_digest', 'session_state_short_view'):
+        return 5
+    return 3 if frag.tier <= 1 else 4
 
 # Classroom/tool workflow bloat forbidden in answer_directly and pause.
 _CLASSROOM_BLOAT_MARKERS: tuple[str, ...] = (
@@ -287,7 +309,21 @@ def _truncate_text_to_tokens(text: str, max_tokens: int) -> str | None:
             high = mid - 1
     if low <= 0:
         return None
-    return clean[:low].rstrip() + suffix
+    # Keep a clipped reference delimited. Otherwise the verifier could mistake
+    # quoted terms in the prefix for policy, or a following rule for source text.
+    cut = clean[:low].rstrip()
+    opening = cut.rfind('<untrusted_context source="')
+    if opening > cut.rfind('</untrusted_context>'):
+        closing = '\n</untrusted_context>'
+        end = cut.find('>\n', opening)
+        if end != -1 and clean.find(closing, end) != -1:
+            cap = max_tokens - estimate_tokens(closing)
+            while len(cut) > end + 2 and estimate_tokens(cut + suffix) > cap:
+                cut = cut[:-1]
+            if len(cut) > end + 2:
+                return cut + suffix + closing
+        cut = cut[:opening].rstrip()
+    return cut + suffix if cut else None
 
 
 def _truncate_text_to_bytes(text: str, max_bytes: int) -> str:
@@ -336,9 +372,6 @@ def _extract_scope_label(session_context: dict[str, Any] | None) -> str | None:
         title = active_task.get("title")
         if isinstance(title, str) and title.strip():
             return title.strip()
-    scope_status = session_context.get("scope_status")
-    if isinstance(scope_status, str) and scope_status.strip():
-        return scope_status.strip()
     return None
 
 
@@ -1110,6 +1143,10 @@ class PromptAssembler:
             if not frag.content or not frag.content.strip():
                 continue
             disallowed_reason = _is_disallowed_caller_fragment(frag, teaching_move)
+            if not disallowed_reason and not frag.required and teaching_move != 'independent_check':
+                instructions = _instruction_text(frag.content)
+                if any(ident in instructions for ident in _FORBIDDEN_INTERNAL_IDENTIFIERS):
+                    disallowed_reason = 'isolated_internal_metadata'
             if disallowed_reason is not None:
                 diagnostics.append(
                     TrimDiagnostic(
@@ -1506,8 +1543,7 @@ class PromptAssembler:
                 drop_reason="model_token_budget",
             )
 
-        # Assemble final prompt in canonical tier order (0 -> 1 -> 2 -> 3).
-        selected.sort(key=lambda pair: pair[0].tier)
+        selected.sort(key=_render_order)
         system_prompt = "\n\n".join(text for _frag, text in selected)
         actual_tokens = estimate_tokens(system_prompt)
         mounted_tools = tuple(
@@ -1621,7 +1657,9 @@ def verify_assembled_prompt(
         "token_budget_respected",
     ]
     text = assembled.system_prompt or ""
-    text_cf = text.casefold()
+    # Technical identifiers in a cited textbook are legitimate. Spoiler
+    # patterns and actual reserved answers below still scan the entire text.
+    text_cf = _instruction_text(text)
 
     # 1. Move alignment
     if assembled.teaching_move != teaching_move:
@@ -1631,7 +1669,7 @@ def verify_assembled_prompt(
     expected_q = 0 if teaching_move in ("answer_directly", "pause") else max(0, int(allow_questions))
     if assembled.allow_questions != expected_q:
         violations.append("allow_questions_mismatch")
-    if expected_q == 0 and re.search(r"追问上限\s*[：:]?\s*[1-9]", text):
+    if expected_q == 0 and re.search(r"追问上限\s*[：:]?\s*[1-9]", text_cf):
         violations.append("contradictory_question_limit_in_prompt")
 
     # 3. No leaked internal strategy names or raw policy JSON identifiers
@@ -1657,7 +1695,7 @@ def verify_assembled_prompt(
 
     # 6. Caller-provided forbidden substrings (e.g., actual answer key or reserved question text)
     for idx, secret in enumerate(forbidden_substrings):
-        if secret and secret.casefold() in text_cf:
+        if secret and secret.casefold() in text.casefold():
             violations.append(f"forbidden_substring_leaked:{idx}")
 
     # 7. Token budget check (allow tiny ultra-minimal fallback only when already flagged degraded)

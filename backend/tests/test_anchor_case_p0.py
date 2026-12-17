@@ -607,6 +607,7 @@ async def test_settlement_linkage_records_anchor_case_update_idempotently(tmp_pa
                         {
                             "cards": [],
                             "wrong_questions": [],
+                            "memories": [],
                             "retract_card_ids": [],
                             "retract_wrong_question_ids": [],
                             "retract_reason": "",
@@ -1079,6 +1080,7 @@ async def test_settlement_skips_framework_only_and_isolates_anchor_case_errors_v
                                 }
                             ],
                             "wrong_questions": [],
+                            "memories": [],
                             "retract_card_ids": [],
                             "retract_wrong_question_ids": [],
                             "retract_reason": "",
@@ -1198,6 +1200,7 @@ async def test_settlement_skips_framework_only_and_isolates_anchor_case_errors_v
                                 }
                             ],
                             "wrong_questions": [],
+                            "memories": [],
                             "retract_card_ids": [],
                             "retract_wrong_question_ids": [],
                             "retract_reason": "",
@@ -1240,7 +1243,7 @@ async def test_settlement_skips_framework_only_and_isolates_anchor_case_errors_v
                 select(ConversationSummary).where(ConversationSummary.conversation_id == conv_sys_id)
             )
             assert summary_row is not None
-            assert int(summary_row.settled_until_message_id) == m_sys2_id
+            assert summary_row.settled_until_message_id == summary_row.digest_until_message_id == m_sys2_id
             leaked_revs = list(
                 (
                     await verify_db.scalars(

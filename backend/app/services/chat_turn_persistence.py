@@ -470,6 +470,24 @@ async def _checkpoint_turn(db, user_id, conversation_id, turn_id, message):
         logger.debug("每日学习交接卡静默同步跳过: %s", safe_exception_summary(exc))
 
 
+async def _finish_lesson(db, uid, cid, turn_id):
+    """Explicit end, not a pause. A delayed job must never close the next lesson."""
+    from sqlalchemy import select
+    from app.models.chat import ChatConversation, ChatMessage
+    from app.services.coach_idle_digest_worker import _user_has_configured_ai_key
+    from app.services.coach_session_state import read_session_state
+    from app.services.session_settlement_service import settle_conversation_session
+
+    last = (await db.execute(select(ChatMessage.id, ChatMessage.turn_id).join(ChatConversation).where(
+        ChatConversation.user_id == uid, ChatConversation.id == cid, ChatConversation.project_id.is_(None),
+    ).order_by(ChatMessage.id.desc()).limit(1))).first()
+    if not last or last.turn_id != turn_id or not await _user_has_configured_ai_key(db, uid):
+        return
+    revision = (await read_session_state(db, uid, cid))['revision']
+    await settle_conversation_session(db, uid, cid, trigger='end', boundary=(uid, cid, last.id, revision))
+    await db.commit()
+
+
 async def enrich_streamed_chat_turn(
     *,
     conversation_id: int,
@@ -483,7 +501,10 @@ async def enrich_streamed_chat_turn(
     detect_wrong_questions_fn: Optional[Callable[..., Awaitable[None]]] = None,
     create_provider_fn: Optional[Callable[..., Awaitable[Any]]] = None,
 ) -> None:
-    """Best-effort summary, memory, reflection, mistake and event enrichment."""
+    """Keep compaction, objective events and the lightweight checkpoint in class."""
+    from app.services.conversation_digest_service import post_lesson_enabled
+
+    legacy = not post_lesson_enabled()
     detect_fn = detect_wrong_questions_fn or (
         lambda u_msg, a_rep, conv_id, enrich_session, *, user_id, turn_id: detect_and_create_wrong_questions(
             u_msg,
@@ -500,7 +521,8 @@ async def enrich_streamed_chat_turn(
             try:
                 from app.services.coach_idle_digest_worker import run_digest_job
 
-                await run_digest_job(sessionmaker, user_id, conversation_id)
+                if legacy:
+                    await run_digest_job(sessionmaker, user_id, conversation_id)
             except Exception as e:
                 await enrich_db.rollback()
                 logger.warning("对话摘要调度失败 code=%s", classify_ai_failure(e).code)
@@ -515,30 +537,22 @@ async def enrich_streamed_chat_turn(
                 logger.warning("后台上下文预整理失败: %s", safe_exception_summary(e))
 
             try:
-                await detect_fn(
-                    message,
-                    full_reply,
-                    conversation_id,
-                    enrich_db,
-                    user_id=user_id,
-                    turn_id=turn_id,
-                )
-                await enrich_db.commit()
+                if legacy:
+                    await detect_fn(
+                        message, full_reply, conversation_id, enrich_db, user_id=user_id, turn_id=turn_id,
+                    )
+                    await enrich_db.commit()
             except Exception as e:
                 await enrich_db.rollback()
                 logger.warning("错题自动检测失败: %s", safe_exception_summary(e))
 
             try:
-                await capture_realtime_self_reported_gaps(
-                    message,
-                    full_reply,
-                    conversation_id,
-                    enrich_db,
-                    user_id=user_id,
-                    turn_id=turn_id,
-                    create_provider_fn=create_provider_fn,
-                )
-                await enrich_db.commit()
+                if legacy:
+                    await capture_realtime_self_reported_gaps(
+                        message, full_reply, conversation_id, enrich_db, user_id=user_id,
+                        turn_id=turn_id, create_provider_fn=create_provider_fn,
+                    )
+                    await enrich_db.commit()
             except Exception as e:
                 await enrich_db.rollback()
                 logger.warning("实时薄弱点捕获失败: %s", safe_exception_summary(e))
@@ -571,7 +585,23 @@ async def enrich_streamed_chat_turn(
                 await enrich_db.rollback()
                 logger.warning("学习事件追踪失败: %s", safe_exception_summary(e))
 
-            await _checkpoint_turn(enrich_db, user_id, conversation_id, turn_id, message)
+            if legacy:
+                await _checkpoint_turn(enrich_db, user_id, conversation_id, turn_id, message)
+            else:
+                from app.models.coach_session_state import CoachSessionState
+                from app.config import settings
+                from app.services.learning_directives import parse_user_directives
+                from app.services.learning_intent import parse_turn_constraints
+                if (chat_mode in ('normal', 'coach') and settings.COACH_IDLE_DIGEST_ENABLED
+                        and 'end_lesson' in parse_turn_constraints(message).reason_codes):
+                    await _finish_lesson(enrich_db, user_id, conversation_id, turn_id)
+                    return
+                # A live working card already carries the stop point. Ordinary
+                # analogies must not overwrite a daily cross-window handoff.
+                if parse_user_directives(message) or not await enrich_db.get(
+                    CoachSessionState, (user_id, conversation_id)
+                ):
+                    await _checkpoint_turn(enrich_db, user_id, conversation_id, turn_id, message)
         except Exception as exc:
             await enrich_db.rollback()
             logger.warning(
@@ -598,8 +628,7 @@ async def persist_streamed_chat_turn(
     """Persist the recoverable part of a streamed chat turn before SSE success.
 
     Post-turn enrichment is detached from the stream and returned as a task:
-    the client gets ``[DONE]`` without waiting for extra model calls, and a
-    disconnect after the core save can no longer cancel memory extraction.
+    the client gets ``[DONE]`` without waiting for event or checkpoint updates.
     """
     if not (body.conversation_id or body.study_session_id):
         return None

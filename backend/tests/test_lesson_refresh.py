@@ -216,11 +216,17 @@ async def test_settlement_of_final_pause_enriches_unprocessed_question_once(db_f
     await save(db_factory, conv, QUESTION)
     await save(db_factory, conv, PAUSE)
     provider = provider_for(monkeypatch)
-    summary = FakeProvider(lambda *_: dict(cards=[], wrong_questions=[], summary_note='继续比较。',
+    summary = FakeProvider(lambda *_: dict(cards=[], wrong_questions=[], memories=[], summary_note='继续比较。',
         chapter_state=dict(current_stop_point='先核对清单', pending_checks=['排序的输入'])))
     async with sessions() as db:
-        result = await settle_conversation_session(db, uid, conv, trigger='idle', provider=summary)
+        last_activity = await db.scalar(select(ChatConversation.updated_at).where(ChatConversation.id == conv))
+        early = await settle_conversation_session(db, uid, conv, trigger='idle', provider=summary,
+                                                  now=last_activity + timedelta(minutes=29))
+        assert early['status'] == 'skipped' and not summary.calls
+        result = await settle_conversation_session(db, uid, conv, trigger='idle', provider=summary,
+                                                   now=last_activity + timedelta(minutes=31))
         assert result['status'] == 'settled'
+        assert len(summary.calls) == 1
         await db.commit()
     await prep.run_due_chapter_lessons(sessions)
     data = json.loads(provider.calls[0])

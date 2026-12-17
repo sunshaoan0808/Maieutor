@@ -23,7 +23,7 @@ from app.services.coach_chat_store import estimate_wire_messages
 from app.ai.model_profile import compute_budget, images_enabled
 from app.ai.request_params import build_compatible_request
 from app.ai.tool_compat import capability_scope
-from app.services.tool_registry import COACH_READ_TOOLS, ToolSpec, coach_tool_schema
+from app.services.tool_registry import COACH_READ_TOOLS, SESSION_STATE_TOOLS, ToolSpec, coach_tool_schema
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.async_cleanup import cancel_and_drain, close_stream
 
@@ -618,8 +618,9 @@ async def run_turn(
                 raise ValueError(error_code)
             validated = spec.validate(args, user_id=user_id)
             key = json.dumps([name, validated], ensure_ascii=False, sort_keys=True)
-            read_only = spec.kind == 'read'
-            if read_only and key in cache:
+            # A conflict reread must see the current revision, not the turn cache.
+            cacheable = spec.kind == 'read' and name not in SESSION_STATE_TOOLS
+            if cacheable and key in cache:
                 content, digest, cached_sources, attachments = cache[key]
                 status = 'cached'
                 value = None
@@ -627,7 +628,7 @@ async def run_turn(
                 remaining = tool_stage_seconds - (time.monotonic() - started)
                 if remaining <= 0:
                     raise asyncio.TimeoutError()
-                if read_only and key in inflight:
+                if cacheable and key in inflight:
                     value = await inflight[key]
                     status = 'cached'
                 else:
@@ -635,23 +636,23 @@ async def run_turn(
                         async with sem:
                             async def dispatch():
                                 try:
-                                    if spec.kind in {'write_draft', 'roadmap_draft'}:
+                                    if spec.kind in {'write_draft', 'roadmap_draft', 'session_write'}:
                                         return await execute(name, validated, call_id=call_id)
                                     return await execute(name, validated)
                                 finally:
                                     # Even a failed write may have committed a partial effect.
-                                    if not read_only:
+                                    if spec.kind not in ('read', 'session_write'):
                                         cache.clear()
                             return await asyncio.wait_for(
                                 dispatch(), timeout=min(remaining, spec.timeout_seconds))
                     task = asyncio.create_task(bounded_read())
                     owned_tasks.add(task)
-                    if read_only:
+                    if cacheable:
                         inflight[key] = task
                     try:
                         value = await task
                     finally:
-                        if read_only:
+                        if cacheable:
                             inflight.pop(key, None)
                 if isinstance(value, dict) and '_vision_attachments' in value:
                     attachments = _vision_attachments(value['_vision_attachments'])
@@ -668,7 +669,7 @@ async def run_turn(
                     failures[name] += 1
                     if failures[name] >= 3 or (isinstance(value, dict) and value.get('status') == 'disabled'):
                         failed.add(name)
-                elif read_only:
+                elif cacheable:
                     cache[key] = (content, digest, cached_sources, attachments)
             if status == 'ok':
                 failures[name] = 0
@@ -712,6 +713,15 @@ async def run_turn(
                   'status': status, 'result_text': content[:32000],
                   'result_digest': digest,
                   'sources': cached_sources if status != 'error' else [], 'duration_ms': int((time.monotonic() - begin) * 1000)}
+        if name in SESSION_STATE_TOOLS:
+            # Never copy private evidence into generic, cross-window tool history.
+            meta = {}
+            if isinstance(value, dict) and type(value.get('revision')) is int:
+                meta['revision'] = value['revision']
+            if isinstance(value, dict) and value.get('status') in ('staged', 'unchanged', 'rejected'):
+                meta['status'] = value['status']
+            record.update(args={}, sources=[], result_text=json.dumps(meta, ensure_ascii=False),
+                          result_digest='本窗状态：' + status)
         draft = value if spec and spec.kind == 'write_draft' and isinstance(value, dict) else None
         memory_event = value if spec and spec.kind == 'memory_direct' and isinstance(value, dict) else None
         if draft and draft.get('id'):
@@ -796,6 +806,7 @@ async def run_turn(
         calls: list[dict] = []
         opaque: list[dict] = []
         round_text_chars = 0
+        text_at_tool_start = None
         retry_used = False
         round_truncated = False
         while True:
@@ -815,7 +826,13 @@ async def run_turn(
                             if round_text_chars >= 12 and not calls and on_phase_change is not None:
                                 on_phase_change('streaming_text')
                             yield piece
-                    elif event.type == 'ToolCallDone':
+                    elif event.type in ('ToolCallStart', 'ToolCallArgsDelta', 'ToolCallDone'):
+                        # Some codecs finish assembling arguments only at Stop.
+                        # Prose streamed *after* argument deltas isn't a postscript.
+                        if text_at_tool_start is None:
+                            text_at_tool_start = round_text_chars
+                        if event.type != 'ToolCallDone':
+                            continue
                         data = event.data
                         if data.get('id') and data.get('name'):
                             calls.append({'id': str(data['id']), 'name': str(data['name']),
@@ -976,11 +993,10 @@ async def run_turn(
             break
         if on_phase_change is not None:
             on_phase_change('tool_loop')
-        history.extend(codec.replay_assistant(
-            _assistant_turn(codec.protocol, provider.model, ''.join(text_parts), calls, opaque),
-            model=provider.model))
         sem = asyncio.Semaphore(MAX_CONCURRENT_TOOLS)
         for call in calls:
+            if call['name'] in SESSION_STATE_TOOLS:
+                continue
             call_args = call.get('arguments') if isinstance(call.get('arguments'), dict) else {}
             yield {'type': 'tool_call_started', 'call_id': call['id'], 'tool': call['name'],
                    'label': tool_specs.get(call['name'], ToolSpec(
@@ -993,12 +1009,21 @@ async def run_turn(
         async def execute_batch():
             if any(spec is not None and (not spec.parallel_safe or spec.kind != 'read')
                    for spec in (tool_specs.get(call['name']) for call in calls)):
-                return [await call_tool(call, round_count, idx, sem)
-                        for idx, call in enumerate(calls)]
+                serial = []
+                for idx, call in enumerate(calls):
+                    response = await call_tool(call, round_count, idx, sem)
+                    # A staged write may already be durable when the next tool
+                    # or the generic receipt hook is cancelled. Terminal handling
+                    # needs its marker even on that interruption path.
+                    records.append(response['record'])
+                    serial.append(response)
+                return serial
             tasks = [asyncio.create_task(call_tool(call, round_count, idx, sem))
                      for idx, call in enumerate(calls)]
             owned_tasks.update(tasks)
-            return await asyncio.gather(*tasks)
+            parallel = await asyncio.gather(*tasks)
+            records.extend(response['record'] for response in parallel)
+            return parallel
 
         batch = asyncio.create_task(execute_batch())
         try:
@@ -1030,8 +1055,16 @@ async def run_turn(
             # browser or a subsequent model round starts. Process crashes can
             # resume using completed receipts without rerunning writes.
             if on_tool_receipt is not None:
-                await on_tool_receipt(record)
-            records.append(record)
+                try:
+                    await on_tool_receipt(record)
+                except Exception:
+                    if record['tool_name'] not in SESSION_STATE_TOOLS:
+                        raise
+                    # The batch has its own durable receipt. Keep the in-memory
+                    # metadata for the final receipt flush, without losing prose.
+                    logger.warning('session_state_receipt_deferred round=%d', round_count)
+            if record['tool_name'] in SESSION_STATE_TOOLS:
+                continue
             yield {'type': 'tool_call_finished',
                    'call_id': record['call_id'], 'tool': record['tool_name'],
                    'status': record['status'], 'summary': record['result_digest'],
@@ -1042,10 +1075,20 @@ async def run_turn(
                 yield {'type': 'roadmap_draft_ready', 'preview_path': preview}
             if memory_event and memory_event.get('status') in ('auto_remembered', 'needs_confirmation'):
                 yield {'type': 'memory_created', 'memory': memory_event}
+        pending_steers = drain_steers() if drain_steers is not None else []
+        if (text_at_tool_start == round_text_chars > 0 and not pending_steers and 'update_session_state' in tool_specs
+                and all(call['name'] == 'update_session_state'
+                        and isinstance(call['arguments'], dict)
+                        and call['arguments'].get('reply_complete', True) is True for call in calls)):
+            # This batch is a postscript to an already streamed answer. A
+            # tool-first, mixed or steered round still needs normal replay.
+            break
+        history.extend(codec.replay_assistant(
+            _assistant_turn(codec.protocol, provider.model, ''.join(text_parts), calls, opaque),
+            model=provider.model))
         history.extend(codec.tool_results(responses))
         if images_enabled(profile):
             _append_tool_vision(history, codec.protocol, responses)
-        pending_steers = drain_steers() if drain_steers is not None else []
         if pending_steers:
             combined_steer = _append_steer_message(history, codec.protocol, pending_steers)
             steer_record = {

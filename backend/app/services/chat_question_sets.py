@@ -1116,6 +1116,7 @@ async def submit_question_set_answers(
 
     # Pre-check per-item idempotency & conflicts across the entire batch before mutating.
     replayed_by_qid: dict[int, dict[str, Any]] = {}
+    replayed_event_ids: list[int] = []
     fingerprints_by_qid: dict[int, str] = {}
     for item in request.items:
         fp = _submission_fingerprint(request, item)
@@ -1137,6 +1138,7 @@ async def submit_question_set_answers(
             cached = dict(edata.get("receipt") or {})
             cached["idempotent_replay"] = True
             replayed_by_qid[int(item.question_id)] = cached
+            replayed_event_ids.append(existing.id)
 
     now_db = to_db_utc(now) if now is not None else utc_now_db()
     now_utc = to_utc(now_db)
@@ -1706,6 +1708,29 @@ async def submit_question_set_answers(
             results.append({"question_id": item.question_id, "question_index": prompts_by_id[item.question_id][0] + 1,
                             "attempt_id": item.attempt_id, "status": "failed", "committed": False,
                             "feedback_error": str(exc.detail)})
+
+    # Bind submitted evidence, never the later generated feedback. A missing
+    # optional state table must not roll back the actual assessment.
+    if settings.COACH_POST_LESSON_ENABLED and (newly_committed or replayed_event_ids):
+        try:
+            from app.services.coach_session_state import attach_question_set_attempts
+
+            async with db.begin_nested():
+                active = await attach_question_set_attempts(
+                    db, uid, request.conversation_id, request.message_id,
+                    # Replay can repair a failed optional savepoint. A receipt
+                    # already attached never advances the revision or timer.
+                    [*replayed_event_ids, *(event_id for _, event_id, _ in newly_committed)],
+                )
+                if active is not None:
+                    # A new answer on an older card is activity even when no
+                    # new chat message is written. Replays keep the old timer.
+                    from app.services.coach_idle_digest_worker import queue_desktop_lesson
+
+                    active.updated_at = now_db
+                    await queue_desktop_lesson(db, uid, request.conversation_id, now_db)
+        except Exception as exc:
+            logger.warning('question_set_session_state_skipped error_type=%s', type(exc).__name__)
 
     # Phase 1: Durable commit BEFORE any feedback generation!
     await db.commit()

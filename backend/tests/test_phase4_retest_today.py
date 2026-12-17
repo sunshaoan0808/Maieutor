@@ -173,21 +173,31 @@ async def test_t41_lineage_bar_variant_question_honest_mastery_and_true_skip(db_
         conv = ChatConversation(user_id=user_id, title="第2章对话", chapter_id=ch2_id)
         db.add(conv)
         await db.flush()
-        m1 = ChatMessage(conversation_id=conv.id, role="user", status="completed", content="我弄错了默认列表参数的求值时机")
-        db.add(m1)
+        question = "连续给两张订单加备注，为什么第二张里还有第一张的备注？"
+        response = "默认列表每次调用都会新建，是 Python 缓存了函数返回值。"
+        answer = "默认列表在函数定义时只创建一次，跨调用共享同一对象。"
+        attempt = [
+            ChatMessage(conversation_id=conv.id, turn_id="quiz", role="assistant", content=question),
+            ChatMessage(conversation_id=conv.id, turn_id="answer", role="user", content=response),
+            ChatMessage(conversation_id=conv.id, turn_id="answer", role="assistant", content=f"回答不正确。{answer}"),
+        ]
+        db.add_all(attempt)
         await db.commit()
-        conv_id, m1_id, c_cur_id = conv.id, m1.id, c_cur.id
+        conv_id, c_cur_id = conv.id, c_cur.id
+        evidence_ids = [message.id for message in attempt]
 
         settle_provider = FakeReviewProvider(
             {
                 "cards": [],
+                "memories": [],
                 "wrong_questions": [
                     {
-                        "content": "连续给两张订单加备注，为什么第二张里还有第一张的备注？",
-                        "answer": "默认列表在函数定义时只创建一次，跨调用共享同一对象。",
+                        "content": question,
+                        "user_answer": response,
+                        "answer": answer,
                         "explanation": "应使用 None 作为默认值并在函数体内部新建 list。",
                         "knowledge_point": "可变默认参数",
-                        "evidence_message_ids": [m1_id],
+                        "evidence_message_ids": evidence_ids,
                     }
                 ],
             }
@@ -196,7 +206,9 @@ async def test_t41_lineage_bar_variant_question_honest_mastery_and_true_skip(db_
             db, user_id, conv_id, trigger="manual", provider=settle_provider
         )
         await db.commit()
+        assert settle_res["status"] == "settled"
         assert len(settle_res["created_wrong_questions"]) == 1
+        assert settle_res["created_wrong_questions"][0]["evidence_message_ids"] == evidence_ids
         wq_id = settle_res["created_wrong_questions"][0]["id"]
 
         # Verify 48h ReviewSchedule was automatically scheduled!
@@ -240,7 +252,7 @@ async def test_t41_lineage_bar_variant_question_honest_mastery_and_true_skip(db_
         # Verify variant question is a fresh scenario, NOT verbatim original prompt
         vq = content["variant_question"]
         assert vq["is_variant"] is True
-        assert vq["question"] != "连续给两张订单加备注，为什么第二张里还有第一张的备注？"
+        assert vq["question"] != question
         assert "enqueue" in vq["question"]
 
         fallback = await build_two_step_variant_review(db, user_id=user_id, task=sched, provider=FakeReviewProvider({}))

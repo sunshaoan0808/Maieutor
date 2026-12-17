@@ -643,7 +643,15 @@ async def continue_chapter_in_new_window(
         )
     )
     fallback_stop = None
-    if not (existing_state and existing_state.current_stop_point):
+    if not settle_first and project_id is None:
+        # An explicit handoff should open immediately, even before the model
+        # has finished reviewing the old window. Never copy private batches.
+        from app.services.coach_session_state import read_session_state
+        focus = (await read_session_state(db, user_id, conversation_id)).get('focus') or {}
+        if focus.get('away_from_bound_scope'):
+            focus = focus.get('previous_focus') or {}
+        fallback_stop = focus.get('return_to') or focus.get('stop_point') or focus.get('point')
+    if not fallback_stop and not (existing_state and existing_state.current_stop_point):
         latest_user_msg = await db.scalar(
             select(ChatMessage.content)
             .where(

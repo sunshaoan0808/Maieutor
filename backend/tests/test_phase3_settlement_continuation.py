@@ -105,6 +105,7 @@ async def test_t31_misjudgment_corrected_in_later_turn_creates_zero_cards(db_fac
             return {
                 "cards": [],
                 "wrong_questions": [],
+                "memories": [],
                 "retract_card_ids": [],
                 "summary_note": "用户对反向传播链式法则本质理解准确。",
             }
@@ -159,6 +160,7 @@ async def test_t31_tier1_explicit_self_report_creates_comparison_card_with_prove
                     }
                 ],
                 "wrong_questions": [],
+                "memories": [],
                 "retract_card_ids": [],
                 "summary_note": "理清了梯度消失与梯度爆炸的区别。",
             }
@@ -167,6 +169,7 @@ async def test_t31_tier1_explicit_self_report_creates_comparison_card_with_prove
         res = await settle_conversation_session(db, user_id, conv_id, trigger="manual", provider=provider)
         await db.commit()
 
+        assert res["status"] == "settled"
         assert len(res["created_cards"]) == 1
         card_out = res["created_cards"][0]
         assert card_out["distill_tier"] == "explicit_self_report"
@@ -181,30 +184,32 @@ async def test_t31_tier1_explicit_self_report_creates_comparison_card_with_prove
 async def test_t31_lunch_break_watermark_incremental_and_afternoon_retraction(db_factory):
     """Acceptance #3: 12:00 stop -> 12:30 idle settle advances watermark -> 12:50 clarify retracts morning card without rescanning morning messages."""
     factory, user_id, mat_id, chap_id = db_factory
-    noon = utc_now_db()
+    noon = utc_now_db() - timedelta(minutes=50)
     async with factory() as db:
         conv = ChatConversation(
             user_id=user_id,
             title="上午学习",
             material_id=mat_id,
             chapter_id=chap_id,
-            updated_at=noon - timedelta(minutes=20),
+            updated_at=noon,
         )
         db.add(conv)
         await db.flush()
-        m1 = ChatMessage(conversation_id=conv.id, role="user", status="completed", content="早上关于 BatchNorm 的理解")
-        m2 = ChatMessage(conversation_id=conv.id, role="assistant", status="completed", content="早上我以为你弄混了 LayerNorm")
+        m1 = ChatMessage(conversation_id=conv.id, role="user", status="completed", created_at=noon - timedelta(minutes=1),
+                         content="早上关于 BatchNorm 的理解：BatchNorm 和 LayerNorm 都是跨特征归一化。")
+        m2 = ChatMessage(conversation_id=conv.id, role="assistant", status="completed", created_at=noon,
+                         content="你把两者弄混了。BatchNorm 跨样本，LayerNorm 跨特征。")
         db.add_all([m1, m2])
         await db.commit()
         conv_id, m1_id, m2_id = conv.id, m1.id, m2.id
 
     # At 20 minutes idle (< 30 min threshold), must NOT trigger idle digest or settlement
     async with factory() as db:
-        assert await idle_digest_candidates(db, now=noon) == []
-        assert await idle_settlement_candidates(db, now=noon) == []
+        assert await idle_digest_candidates(db, now=noon + timedelta(minutes=20)) == []
+        assert await idle_settlement_candidates(db, now=noon + timedelta(minutes=20)) == []
 
     # At 12:31 (31 minutes idle), idle settlement picks up the conversation and emits 1 morning card
-    at_1231 = noon + timedelta(minutes=11)
+    at_1231 = noon + timedelta(minutes=31)
     morning_provider = FakeProvider(
         lambda _prompt, _idx: {
             "cards": [
@@ -216,11 +221,13 @@ async def test_t31_lunch_break_watermark_incremental_and_afternoon_retraction(db
                 }
             ],
             "wrong_questions": [],
+            "memories": [],
             "retract_card_ids": [],
         }
     )
     idle_res = await run_idle_settlement_iteration(factory, now=at_1231, limit=4, provider=morning_provider)
-    assert idle_res["settled"] == 1
+    assert idle_res == {"attempted": 1, "settled": 1, "failed": 0}
+    assert len(morning_provider.calls) == 1
 
     async with factory() as db:
         morning_card = await db.scalar(select(AnkiCard).where(AnkiCard.user_id == user_id))
@@ -229,14 +236,14 @@ async def test_t31_lunch_break_watermark_incremental_and_afternoon_retraction(db
         summary = await db.scalar(
             select(ConversationSummary).where(ConversationSummary.conversation_id == conv_id)
         )
-        assert summary is not None and summary.settled_until_message_id == m2_id
+        assert summary is not None and summary.settled_until_message_id == summary.digest_until_message_id == m2_id
 
         # 12:50: user returns after lunch and clarifies the morning misunderstanding
         m3 = ChatMessage(
             conversation_id=conv_id,
             role="user",
             status="completed",
-            content="吃完饭回来了，刚才上午你误解我了，我其实一直清楚 BN 是跨 batch 维、LN 是跨特征维",
+            content="吃完饭回来了，上午你误解我了，我只是转述同事的话。我一直清楚 BN 是跨 batch 维、LN 是跨特征维。",
         )
         m4 = ChatMessage(
             conversation_id=conv_id,
@@ -256,6 +263,7 @@ async def test_t31_lunch_break_watermark_incremental_and_afternoon_retraction(db
             return {
                 "cards": [],
                 "wrong_questions": [],
+                "memories": [],
                 "retract_card_ids": [morning_card_id],
                 "retract_reason": "用户午后澄清上午已理解 BN/LN 区别",
             }
@@ -264,6 +272,7 @@ async def test_t31_lunch_break_watermark_incremental_and_afternoon_retraction(db
         res2 = await settle_conversation_session(db, user_id, conv_id, trigger="manual", provider=afternoon_provider)
         await db.commit()
 
+        assert res2["status"] == "settled"
         assert res2["scanned_messages"] == 2
         assert res2["retracted_card_ids"] == [morning_card_id]
 
@@ -288,7 +297,9 @@ async def test_t31_lunch_break_watermark_incremental_and_afternoon_retraction(db
                         "distill_tier": "verified_gap",
                         "evidence_message_ids": [m5_id],
                     }
-                ]
+                ],
+                "wrong_questions": [],
+                "memories": [],
             }
         )
         res3 = await settle_conversation_session(db, user_id, conv_id, trigger="manual", provider=reemit_provider)
@@ -304,13 +315,17 @@ async def test_t31_60_turn_compressed_conversation_still_reads_raw_uncompressed_
         db.add(conv)
         await db.flush()
         all_msgs: list[ChatMessage] = []
+        discussion = {
+            7: "我弄错了 Dropout 在推理阶段的行为，之前一直以为推理时也要随机丢弃神经元",
+            8: "训练时随机失活，推理时关闭随机失活。",
+            13: "我把 BatchNorm 和 LayerNorm 的维度弄混了。",
+            14: "BatchNorm 跨样本，LayerNorm 跨特征。",
+            57: "你误判了，BatchNorm 和 LayerNorm 那句是我在转述同事的原话。",
+            58: "抱歉，是我把同事的疑惑记成了你的。",
+        }
         for idx in range(1, 61):
             role = "user" if idx % 2 == 1 else "assistant"
-            content = (
-                "我弄错了 Dropout 在推理阶段的行为，之前一直以为推理时也要随机丢弃神经元"
-                if idx == 7
-                else f"第 {idx} 条正常讨论内容"
-            )
+            content = discussion.get(idx, f"第 {idx} 条正常讨论内容")
             m = ChatMessage(conversation_id=conv.id, role=role, status="completed", content=content)
             db.add(m)
             all_msgs.append(m)
@@ -321,7 +336,8 @@ async def test_t31_60_turn_compressed_conversation_still_reads_raw_uncompressed_
             ConversationSummary(
                 user_id=user_id,
                 conversation_id=conv.id,
-                summary="这是一段高度压缩的泛泛摘要，完全没有提到 Dropout 细节。",
+                compaction_summary="讨论了神经网络训练。",
+                summary="学习进度：神经网络训练。",
                 covers_until_message_id=all_msgs[44].id,
                 digest_until_message_id=all_msgs[44].id,
                 settled_until_message_id=None,
@@ -330,34 +346,42 @@ async def test_t31_60_turn_compressed_conversation_still_reads_raw_uncompressed_
         await db.commit()
 
         target_msg_id = all_msgs[6].id  # msg #7 (inside compressed range 1..45)
-        seen_raw_msg7 = False
+        dropout = {
+            "front": "Dropout 在训练阶段与推理阶段有什么区别？",
+            "back": "常见直觉误区：以为推理时也要随机失活。\n正确本质：推理时关闭随机失活，使用全网络（训练时用 inverted dropout 缩放）。",
+            "distill_tier": "explicit_self_report",
+            "evidence_message_ids": [target_msg_id],
+        }
+        misattributed = {
+            "front": "BatchNorm 与 LayerNorm 的归一化维度有何区别？",
+            "back": "BatchNorm 跨样本，LayerNorm 跨特征。",
+            "distill_tier": "explicit_self_report",
+            "evidence_message_ids": [all_msgs[12].id],
+        }
 
-        def handler(prompt, _call_idx):
-            nonlocal seen_raw_msg7
-            if f"[msg#{target_msg_id}]" in prompt and "Dropout 在推理阶段的行为" in prompt:
-                seen_raw_msg7 = True
-                return {
-                    "cards": [
-                        {
-                            "front": "Dropout 在训练阶段与推理阶段有什么区别？",
-                            "back": "常见直觉误区：以为推理时也要随机失活。\n正确本质：推理时关闭随机失活，使用全网络（训练时用 inverted dropout 缩放）。",
-                            "distill_tier": "explicit_self_report",
-                            "evidence_message_ids": [target_msg_id],
-                        }
-                    ]
-                }
-            return {"cards": []}
+        def handler(prompt, call_idx):
+            if call_idx == 1:
+                assert f"[msg#{target_msg_id}][user]: {discussion[7]}" in prompt
+                assert discussion[13] in prompt and discussion[57] not in prompt
+            else:
+                # Each later window must receive both pending proposals with their original IDs.
+                for candidate in (dropout, misattributed):
+                    assert candidate["front"] in prompt
+                    assert f'"evidence_message_ids": {candidate["evidence_message_ids"]}' in prompt
+            cards = [dropout] if discussion[57] in prompt else [dropout, misattributed]
+            return {"cards": cards, "wrong_questions": [], "memories": []}
 
         provider = FakeProvider(handler)
         res = await settle_conversation_session(db, user_id, conv.id, trigger="manual", provider=provider)
         await db.commit()
 
-        assert seen_raw_msg7 is True
-        # Sliding windows scanned all 60 raw messages in multiple overlapping batches (> 1 call)
         assert len(provider.calls) >= 3
+        assert discussion[57] in provider.calls[-1] and discussion[58] in provider.calls[-1]
+        assert res["status"] == "settled"
         assert res["scanned_messages"] == 60
         assert len(res["created_cards"]) == 1
         assert res["created_cards"][0]["evidence_message_ids"] == [target_msg_id]
+        assert (await db.scalars(select(AnkiCard.front))).one() == dropout["front"]
 
 
 @pytest.mark.asyncio
@@ -463,6 +487,7 @@ async def test_t32_multi_window_chapter_continuation_three_layers_and_read_conve
             lambda _p, _i: {
                 "cards": [],
                 "wrong_questions": [],
+                "memories": [],
                 "chapter_state": {
                     "mastered_points": ["链式法则反向传播推导"],
                     "current_stop_point": "刚讲完 PyTorch 梯度累积案例，待厘清 optimizer.zero_grad() 时机",
@@ -484,6 +509,7 @@ async def test_t32_multi_window_chapter_continuation_three_layers_and_read_conve
         await db.commit()
 
         assert cont_res["status"] == "created"
+        assert cont_res["settlement"]["status"] == "settled"
         conv_b_id = cont_res["conversation"]["id"]
         assert conv_b_id != conv_a_id
         assert cont_res["conversation"]["chapter_id"] == chap_id

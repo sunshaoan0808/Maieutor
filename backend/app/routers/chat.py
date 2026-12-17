@@ -2,7 +2,7 @@
 import asyncio
 import base64
 import binascii
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import logging
 import re
@@ -23,7 +23,6 @@ from app.services.teaching_demo import (
     candidate as demo_candidate,
     needs_early_stop_counterexample,
 )
-from app.services.chapter_mainline import main_detour
 from app.services.chat_delivery import (
     action_response, convert_offered_question, delivery_events, guard_lesson_stream,
     offer_candidate, requested_action, sse, without_extra_request,
@@ -55,6 +54,7 @@ from app.models.material import Material
 from app.models.chat import (
     ChatConversation,
     ChatMessage as ChatMessageModel,
+    ChatToolCall,
     ChatProject,
     ChatProjectMaterial,
 )
@@ -71,8 +71,10 @@ from app.services.context_builder import (
     estimate_tokens,
 )
 from app.services.learning_session_context import build_learning_session_context
-from app.services.learning_intent import parse_turn_intent
-from app.services.explanation_scope import SCOPE_PROMPTS, explanation_scope, visual_worth_considering
+from app.services.learning_intent import TurnIntent, parse_turn_constraints
+from app.services.explanation_scope import (
+    SCOPE_PROMPTS, explanation_scope, requested_brief_answer, visual_worth_considering,
+)
 from app.services.g7_chat_service import ChatTeachingTurn, prepare_feedback, record_chat_receipt, turn_metadata
 from app.services.prompt_assembler import (
     DEFAULT_SESSION_CONTEXT_BYTE_BUDGET,
@@ -479,6 +481,31 @@ async def _get_material_briefs(ids: List[int], db: AsyncSession, user_id: int) -
     return out
 
 
+async def _lesson_source_hint(db, user_id: int, conversation_id: int) -> str:
+    """Ground older, unbound windows without treating a retrieval hit as a switch."""
+    reads = await db.scalars(select(ChatToolCall.args).where(
+        ChatToolCall.user_id == user_id, ChatToolCall.conversation_id == conversation_id,
+        ChatToolCall.tool_name == 'read_material', ChatToolCall.status.in_(('ok', 'cached')),
+    ).order_by(ChatToolCall.id.desc()).limit(5))
+    material_ids = []
+    for raw in reads:
+        try:
+            mid = json.loads(raw)['material_id']
+        except (ValueError, KeyError, TypeError):
+            continue
+        if type(mid) is int and 0 < mid <= 2147483647 and mid not in material_ids:
+            material_ids.append(mid)
+    if not material_ids:
+        return ''
+    titles = dict((await db.execute(select(Material.id, Material.title).where(
+        Material.user_id == user_id, Material.id.in_(material_ids),
+    ))).all())
+    sources = [f'#{mid} {titles[mid][:100]}' for mid in material_ids if titles.get(mid)][:2]
+    if not sources:
+        return ''
+    return '本窗近期读过的资料（仅作线索，不代表已选目标或进度）：' + '；'.join(sources)
+
+
 async def _resolve_materials_and_build_prompt(
     message: str,
     manual_ids: List[int],
@@ -505,6 +532,7 @@ async def _resolve_materials_and_build_prompt(
     project_material_ids: List[int] = []
     thread_id = None
     thread_material_id = None
+    can_read_session_state = False
     if conversation_id:
         conv_result = await db.execute(
             select(ChatConversation).where(
@@ -513,6 +541,8 @@ async def _resolve_materials_and_build_prompt(
             )
         )
         conv = conv_result.scalar_one_or_none()
+        can_read_session_state = bool(conv and not conv.is_archived and not conv.project_id and not selected_skill
+                                      and settings.COACH_POST_LESSON_ENABLED)
         # Empty windows may ask to resume the account's current lesson. An
         # existing conversation has its own scope, even without a formal goal.
         if conv and not conv.project_id and not learning_task_id:
@@ -601,6 +631,7 @@ async def _resolve_materials_and_build_prompt(
         include_practice_tools=include_practice_tools,
         block_questions=block_questions,
         requested_practice=requested_practice,
+        constraints=parse_turn_constraints(message),
     )
     if explicit_action:
         # Resolve the same teaching restrictions, without adding personalization,
@@ -703,24 +734,39 @@ async def _resolve_materials_and_build_prompt(
                 context_builder.add("coach:silent_prep", "state", silent_context, priority=62)
         except Exception as exc:
             logger.warning("静默备课上下文不可用 error_type=%s", type(exc).__name__)
-    try:
-        if conversation_id:
-            summary = await get_conversation_summary_text(
-                conversation_id, db, user_id=user_id, include_current_summary=False
-            )
-            context_builder.add(f"conversation:{conversation_id}:summary", "history", summary, priority=75)
-    except Exception as e:
-        logger.warning("构建记忆/摘要提示失败: %s", safe_exception_summary(e))
 
     from app.services.coach_persona_service import COACH_SAFETY_RULES
     teaching = COACH_SYSTEM_PROMPT if chat_mode in ("normal", "coach") else ""
     system_prompt = COACH_SAFETY_RULES + "\n" + teaching + "\n" + system_prompt
     if teaching and project_id is None and chat_mode != "project":
+        if can_read_session_state:
+            try:
+                from app.services.coach_session_state import read_session_state, session_state_short_view
+                async with db.begin_nested():
+                    state = await read_session_state(db, user_id, conversation_id)
+                prompt_parts.session_state_revision = state['revision']
+                if state.get('focus') or state.get('observations'):
+                    prompt_parts.session_state_view = session_state_short_view(state)
+                focus = state.get('focus') or {}
+                prompt_parts.has_session_focus = bool(focus.get('scope'))
+                prompt_parts.session_focus_query = focus.get('point') or focus.get('stop_point') or ''
+                prompt_parts.session_switched = bool(focus.get('away_from_bound_scope'))
+                if thread_id and not thread_material_id and not prompt_parts.has_session_focus:
+                    async with db.begin_nested():
+                        source_hint = await _lesson_source_hint(db, user_id, thread_id)
+                    if source_hint:
+                        prompt_parts.session_state_view = '\n'.join(filter(None, [source_hint, prompt_parts.session_state_view]))[:550]
+            except Exception as exc:
+                # Keep teaching from the transcript, but don't offer writes
+                # against an unknown revision when a snapshot read failed.
+                logger.warning('会话状态不可用 error_type=%s', type(exc).__name__)
         try:
             async with db.begin_nested():
                 session_context = await build_learning_session_context(
                     db, user_id, task_id=learning_task_id, topic=message, skill=selected_skill,
                     conversation_id=thread_id, classroom_conversation_id=conversation_id if stream_lesson else None,
+                    chat_constraints=prompt_parts.constraints if not selected_skill else None,
+                    has_session_focus=prompt_parts.has_session_focus,
                 )
             # Server-only binding for persistence; never a prompt or SSE source.
             session_context = dict(session_context)
@@ -733,7 +779,7 @@ async def _resolve_materials_and_build_prompt(
             logger.warning("学习会话上下文暂不可用 error_type=%s", type(exc).__name__)
         if prompt_parts.session_context:
             try:
-                turn = turn_metadata(prompt_parts.session_context, parse_turn_intent(message).cleaned_text,
+                turn = turn_metadata(prompt_parts.session_context, prompt_parts.constraints.cleaned_text,
                                      conversation_id=conversation_id,
                                      material_id=thread_material_id)
                 prompt_parts.g7_turn = turn
@@ -766,6 +812,17 @@ async def _resolve_materials_and_build_prompt(
                         await prepare_feedback(db, user_id, turn, move=inferred['teaching_move'], message=message)
             except Exception as exc:
                 logger.warning('教学观察暂不可用 error_type=%s', type(exc).__name__)
+
+    # Other conversations' review prompts are optional background, not
+    # evidence of the current lesson. A live stop point takes precedence.
+    if conversation_id and not prompt_parts.has_session_focus and project_id is None:
+        try:
+            summary = await get_conversation_summary_text(
+                conversation_id, db, user_id=user_id, include_current_summary=False
+            )
+            context_builder.add(f"conversation:{conversation_id}:summary", "history", summary, priority=75)
+        except Exception as e:
+            logger.warning("构建记忆/摘要提示失败: %s", safe_exception_summary(e))
 
     # 项目默认指令
     if conversation_id:
@@ -819,7 +876,6 @@ async def _resolve_materials_and_build_prompt(
         request = await request_for_user(db, user_id, message, material_ids=all_ids,
                                          target_scope={"task_id": learning_task_id} if learning_task_id else None,
                                          browser_time_zone=browser_time_zone)
-        from dataclasses import replace
         request = replace(request, conversation_id=conversation_id)
         await add_personal_context(context_builder, db, user_id, request)
     except Exception as exc:
@@ -1120,6 +1176,12 @@ class _ChatPromptParts:
     skill_appendix: str = ""
     persona_prompt: str = ""
     conversation_digest: str = ""
+    constraints: TurnIntent | None = None
+    session_state_revision: int | None = None
+    session_state_view: str = ""
+    has_session_focus: bool = False
+    session_focus_query: str = ''
+    session_switched: bool = False
     forbidden_substrings: tuple[str, ...] = ()
 
     def set_chapter_focus(self, focus: dict[str, Any]) -> None:
@@ -1147,8 +1209,8 @@ _OTHER_OPERATION = re.compile(
 
 
 def _may_interrupt(message: str, veto: bool) -> bool:
-    """Skip optional detours and review lookup before building the lesson snapshot."""
-    intent = parse_turn_intent(message)
+    """Skip optional review lookup when the learner has limited the turn."""
+    intent = parse_turn_constraints(message)
     return bool(not veto and intent.allow_questions and not intent.skip_review_today
                 and explanation_scope(intent) not in ('brief', 'repair')
                 and (intent.available_minutes is None or intent.available_minutes > 10)
@@ -1161,7 +1223,7 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
     if parts and parts.lesson_policy is not None:
         return parts.lesson_policy
     session = parts.session_context if parts and parts.project_id is None and parts.chat_mode != 'project' else None
-    intent = parse_turn_intent(message)
+    intent = (parts and parts.constraints) or parse_turn_constraints(message)
     policy = _infer_turn_teaching_move(message, session, intent=intent)
     move = policy['teaching_move']
     turn = (parts and parts.g7_turn) or turn_metadata(None, intent.cleaned_text)
@@ -1186,6 +1248,8 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
         scope = explanation_scope(intent)
     if scope == 'brief' and _OTHER_OPERATION.search(intent.cleaned_text):
         scope = ''
+    if scope == 'brief' and parts.has_session_focus and not requested_brief_answer(intent):
+        scope = 'contextual_term'
     if scope == 'brief':
         move, demo = 'answer_directly', False
     self_directed = bool(not requested and move not in ('pause', 'independent_check')
@@ -1201,7 +1265,7 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
     lesson = (session or {}).get('teaching_move')
     explanation_only = bool(parts and parts.chat_mode in ('normal', 'coach') and parts.project_id is None
                             and not requested and not (session or {}).get('skill')
-                            and (demo or scope in ('brief', 'repair') or _EXPLANATION_ONLY.search(intent.cleaned_text)
+                            and (demo or scope in ('brief', 'contextual_term', 'repair') or _EXPLANATION_ONLY.search(intent.cleaned_text)
                                  or (scope in ('connect', 'deep') and move == 'worked_example'
                                      and not (isinstance(lesson, dict) and lesson.get('basis_event_id'))))
                             and not _OTHER_OPERATION.search(intent.cleaned_text)
@@ -1236,7 +1300,7 @@ def _controlled_lesson_reply(body, parts, policy, locale):
     if policy['teaching_move'] != 'independent_check':
         return None
     if not (body.conversation_id or body.study_session_id or body.image_data or body.material_ids or body.material_id
-            or parse_turn_intent(body.message).direct_style or policy['block_questions']):
+            or parse_turn_constraints(body.message).direct_style or policy['block_questions']):
         return None  # Stateless entry: only an isolated navigation prompt, no learning content.
     route = retest_route(parts.session_context or {})
     if route:
@@ -1307,8 +1371,6 @@ def _infer_turn_teaching_move(
             active_task = session_context.get("active_task")
             if isinstance(active_task, dict) and isinstance(active_task.get("title"), str) and active_task["title"].strip():
                 scope_label = active_task["title"].strip()
-            elif isinstance(session_context.get("scope_status"), str) and session_context["scope_status"].strip():
-                scope_label = session_context["scope_status"].strip()
 
         resume = session_context.get("teaching_resume")
         if isinstance(resume, dict):
@@ -1325,8 +1387,8 @@ def _infer_turn_teaching_move(
                 break
 
     if not move:
-        turn = intent or parse_turn_intent(message or "")
-        if turn.intent == "direct_answer" or (turn.intent == "explicit_topic" and turn.direct_style):
+        turn = intent or parse_turn_constraints(message or "")
+        if turn.direct_style and turn.intent != 'stop':
             move, allow_questions = "answer_directly", 0
         elif turn.intent == "stop" or turn.available_minutes == 0:
             move, allow_questions = "pause", 0
@@ -1334,7 +1396,7 @@ def _infer_turn_teaching_move(
             move, allow_questions = 'active_recall', 1
         elif turn.available_minutes is not None and turn.available_minutes <= 10:
             move, allow_questions = "short_example", 0
-        elif turn.intent == "explicit_topic" and turn.no_quiz:
+        elif turn.no_quiz:
             move, allow_questions = "worked_example", 0
         else:
             move, allow_questions = "worked_example", 1
@@ -1509,6 +1571,7 @@ def assemble_chat_prompt_with_budget(
     from app.services.context_policy import POLICY_VERSION
 
     inferred = _lesson_turn_policy(parts.message, parts)
+    enabled_tool_names = tuple(enabled_tool_names)
     session_ctx = (
         parts.session_context
         if (parts.project_id is None and parts.chat_mode != "project")
@@ -1544,6 +1607,16 @@ def assemble_chat_prompt_with_budget(
         # checkpoint, note or previous answer can give away the next step.
         session_ctx = {key: session_ctx[key] for key in ('recommended_next_step', 'action_route', 'decision_version')
                        if key in session_ctx}
+    elif session_ctx and parts.has_session_focus:
+        # Cross-window facts are still available to the authenticated tools;
+        # they cannot override the in-window checkpoint or a deliberate switch.
+        session_ctx = {k: v for k, v in session_ctx.items() if k != 'teaching_resume'}
+        checkpoint_summary = None
+        if parts.session_switched:
+            session_ctx = {k: v for k, v in session_ctx.items() if k in (
+                'lesson_plan', 'preferences', 'user_correction', 'user_intent',
+            )}
+            scope_label = None
     policy_filter_diags: list[TrimDiagnostic] = []
 
     def record_policy_drop(field_name: str, tier: int, text: str, reason: str) -> None:
@@ -1647,6 +1720,31 @@ def assemble_chat_prompt_with_budget(
                 min_tokens=20,
             )
         )
+
+    if (parts.chat_mode in ('coach', 'normal') and parts.project_id is None
+            and not parts.skill_appendix and not inferred['self_directed']
+            and effective_move not in ('independent_check', 'pause')):
+        continuity = (
+            '根据学员原话、本窗主线与最近问答判断本轮意图。先回答眼前问题；'
+            '类比、插问和你举的例子不改变学习目标。续学或纠偏时回到原来的章节、停点和未解疑惑，'
+            '从已核对的内容选下一步，不把提及或讲过当掌握。明确换课或要求深入时尊重选择；'
+            '有歧义先核对本窗证据，不套用别处的进度。闲聊无需安排学习。'
+        )
+        if supports_tools and 'update_session_state' in enabled_tool_names:
+            continuity += (
+                '先给正文；只有确认或变更主线、出现具体疑惑、关键关系、作答或纠正时，'
+                '在正文末尾静默调用一次 update_session_state，合并变更并引用证据。'
+                '明确课程及章节时用 set_focus 保持原范围，临时类比只设返回点。'
+                '教学停点记在本窗，跨章案例工具只管案例演进；状态记录不等于建卡、收录错题或永久记忆。'
+            )
+        fragments.append(PromptFragment(name='coach_continuity', tier=1, source='policy:continuity',
+                                        content=continuity))
+        if parts.session_state_view:
+            fragments.append(PromptFragment(
+                name='session_state_short_view', tier=1, source='session:live',
+                content='下列本窗记录仅作参考，优先于跨窗建议，以本轮纠正为准。'
+                        + wrap_untrusted_context('本窗课堂状态', parts.session_state_view, source='session:live'),
+            ))
 
     meta_lines = [
         line.strip()
@@ -1834,6 +1932,9 @@ def assemble_chat_prompt_with_budget(
         if not rendered or not rendered.strip():
             continue
 
+        if parts.has_session_focus and item.source in ('coach:silent_prep', 'agent:brief'):
+            record_policy_drop(item.source, 3, rendered, 'local_focus_preferred')
+            continue
         if independent or (inferred['self_directed'] and item.kind != 'material'):
             record_policy_drop(item.source, 2, rendered, "excluded_for_independent_check")
             continue
@@ -1914,8 +2015,8 @@ def assemble_chat_prompt_with_budget(
         ("auto_activated_method", "prompt_intent:auto", parts.auto_appendix),
         ("transfer_bridges", "transfer:bridges", parts.transfer_prompt),
         ("grow_context", "metacognition:grow", parts.grow_prompt),
-        ("chapter_continuation", "chapter:continuation", parts.chapter_continuation_block),
-        ("recent_conversations", "history:recent_conversations", parts.recent_conversations_block),
+        ("chapter_continuation", "chapter:continuation", parts.chapter_continuation_block if not parts.has_session_focus else ''),
+        ("recent_conversations", "history:recent_conversations", parts.recent_conversations_block if not parts.has_session_focus else ''),
         ("side_thread_context", "chat:side_thread", parts.side_thread_block),
         ("g7_feedback", "metacognition:g7", parts.g7_turn.prompt if session_ctx and parts.g7_turn
          and effective_allow_q and not parts.classroom_review and not parts.steer_redirect_block
@@ -1952,8 +2053,7 @@ def assemble_chat_prompt_with_budget(
             )
         )
 
-    # Persona flourish stays LAST in Tier 3 so it drops before Tier 2 under tight budgets
-    # and appears after practice/context instructions when included.
+    # Persona is optional under tight budgets. Rendering order is independent.
     if not independent and parts.persona_prompt and parts.persona_prompt.strip():
         fragments.append(
             PromptFragment(
@@ -2023,16 +2123,6 @@ def assemble_chat_prompt_with_budget(
             if check.violations
             else "invariant_violation"
         )
-        final_system_prompt = build_safe_fallback_prompt(
-            teaching_move=effective_move,
-            allow_questions=effective_allow_q,
-            self_directed=inferred['self_directed'],
-            requested_practice=bool(parts.requested_practice),
-            scope_label=scope_label,
-            user_intent_summary=user_intent_summary,
-            checkpoint_summary=checkpoint_summary,
-            token_budget=system_budget,
-        )
         final_included = ("safe_fallback",)
         final_trimmed = ()
         final_dropped = tuple(
@@ -2041,6 +2131,27 @@ def assemble_chat_prompt_with_budget(
             )
         )
         final_mounted_tools = ()
+
+    if degraded:
+        # The potentially offending scope/checkpoint must not re-enter an
+        # emergency prompt through the fallback builder's optional arguments.
+        final_system_prompt = build_safe_fallback_prompt(
+            teaching_move=effective_move, allow_questions=effective_allow_q,
+            self_directed=inferred['self_directed'], requested_practice=bool(parts.requested_practice),
+            token_budget=system_budget,
+        )
+        # Only recover the already delimited window note. Never restore an
+        # arbitrary failing instruction, exercise hint or tool declaration.
+        state_fragment = next((f for f in fragments if f.name == 'session_state_short_view'), None)
+        if state_fragment and not independent and not inferred['self_directed']:
+            candidate = final_system_prompt + '\n\n' + state_fragment.content
+            recovery = replace(assembled, system_prompt=candidate, mounted_tools=(),
+                               estimated_tokens=estimate_tokens(candidate), degraded_to_safe_fallback=False)
+            if verify_assembled_prompt(recovery, teaching_move=effective_move, allow_questions=effective_allow_q,
+                                       forbidden_substrings=parts.forbidden_substrings).ok:
+                final_system_prompt = candidate
+                final_included = (*final_included, state_fragment.name)
+                final_dropped = tuple(name for name in final_dropped if name != state_fragment.name)
 
     upstream_trims = _collect_upstream_session_trims(
         session_ctx,
@@ -2052,7 +2163,7 @@ def assemble_chat_prompt_with_budget(
         dict.fromkeys(
             (
                 *final_dropped,
-                *(d.field for d in policy_filter_diags if d.status == "dropped"),
+                *(d.field for d in all_diagnostics if d.budget_layer == 'policy_filter' and d.status == 'dropped'),
                 *(d.field for d in upstream_trims if d.status == "dropped"),
             )
         )
@@ -2075,6 +2186,9 @@ def assemble_chat_prompt_with_budget(
         "degraded_to_safe_fallback": degraded,
         "fallback_reason": fallback_reason,
         "verification_ok": check.ok,
+        "isolated_fragments": [d.field for d in all_diagnostics if d.reason == 'isolated_internal_metadata'],
+        "session_state_revision": parts.session_state_revision if not independent else None,
+        "session_state_included": 'session_state_short_view' in final_included,
         "violations": list(check.violations),
         "mounted_tools": list(final_mounted_tools),
         "included_fragments": list(final_included),
@@ -2102,6 +2216,27 @@ def assemble_chat_prompt_with_budget(
     }
     bundle = ContextBundle(items=surviving_items, diagnostics=bundle_diagnostics)
     return final_system_prompt, bundle, prompt_assembly_diag
+
+
+async def _assemble_coach_window(
+    db, user_id, conversation_id, history_rows, current, provider, parts, builder,
+    *, independent, declarations=None, tool_names=(), compact_status=None,
+):
+    """Use the same verified, final history coverage for both chat transports."""
+    from app.services.coach_chat_store import assemble_history_window
+
+    def assemble(history_messages, digest):
+        parts.conversation_digest = digest
+        return assemble_chat_prompt_with_budget(
+            parts=parts, context_builder=builder, provider=provider, current_message=current,
+            history_messages=history_messages, tool_declarations=declarations,
+            enabled_tool_names=tool_names, supports_tools=bool(tool_names),
+        )
+
+    return await assemble_history_window(
+        db, user_id, conversation_id, history_rows, current, provider, assemble=assemble,
+        tool_declarations=declarations, compact_status=compact_status, independent=independent,
+    )
 
 
 def _finalize_chat_context(system_prompt, messages, provider, bundle, *,
@@ -2137,7 +2272,6 @@ def _lower_chat_context_from_error(provider, messages: list[dict], system_prompt
 
     S3 will replace this loss-prone tail trimming with a durable AI digest.
     """
-    from dataclasses import replace
     from app.ai.model_capability_store import classify_capability_error
     from app.ai.model_profile import compute_budget, resolve_profile
 
@@ -2219,6 +2353,19 @@ def _normalize_web_search_mode(raw: Optional[str]) -> str:
 async def _record_terminal_turn(db, user_id, body, parts, bundle, provider, *, completed, entry, records=()):
     if (body.chat_mode or 'normal') not in ('normal', 'coach') or (parts and parts.project_id is not None):
         return
+    # Only durable chat turns can promote staged observations. This runs
+    # after final message/tool persistence, including the interruption path.
+    if (entry == 'coach_chat' and body.conversation_id and parts
+            and parts.session_state_revision is not None and not body._resume_source_turn_id
+            and any(r.get('tool_name') in ('update_session_state', 'record_practice_result') for r in records)):
+        with anyio.move_on_after(3, shield=True):
+            try:
+                from app.services.coach_session_state import publish_session_state
+                async with async_sessionmaker(db.bind).begin() as state_db:
+                    await publish_session_state(state_db, user_id, body.conversation_id, str(body.turn_id),
+                                                completed=completed)
+            except Exception as exc:
+                logger.warning('课堂状态发布失败 error_type=%s', type(exc).__name__)
     # The request transaction has already been released before provider I/O.
     # Telemetry must neither commit request state nor change the reply on failure.
     with anyio.move_on_after(2, shield=True):
@@ -2296,7 +2443,7 @@ async def chat_send(
     # One opt-in JEV route decides optional note RAG and main-model tools.
     # Explicit attachments, owner scope and actual tool execution stay app-owned.
     from app.ai.turn_runtime import plan_runtime_route, RuntimeRouteDecision
-    from app.services.tool_registry import coach_tools_for_skill
+    from app.services.tool_registry import SESSION_STATE_TOOLS, coach_tools_for_skill
     question, block_questions, can_offer_card = question_intent(body.message, selected_skill)
     action = requested_action(body, selected_skill, question)
     if body.action and not action:
@@ -2306,18 +2453,6 @@ async def chat_send(
     if action and conv_obj.material_id and not conv_obj.chapter_id and not manual_ids and action.kind:
         manual_ids.append(conv_obj.material_id)
     may_interrupt = not action and _may_interrupt(body.message, block_questions)
-    marker = None if not may_interrupt else await main_detour(
-        db, user_id, conv_obj, body, selected_skill, manual_ids)
-    if marker:
-        await db.rollback()
-        progress = await save_chat_progress(body=body, user_id=user_id, status='completed',
-                                            content=marker['note'], parking=marker)
-        events = []
-        if requested_session is not None:
-            events.append(sse({'type': 'study_session', 'session': (
-                {'id': int(body.study_session_id), 'task': session_task} if body.study_session_id else None)}))
-        events.extend([sse({'content': progress['content']}), 'data: [DONE]\n\n'])
-        return StreamingResponse(iter(events), media_type='text/event-stream')
     context_builder = ContextBuilder()
     system_prompt, detected, auto_selected = await _resolve_materials_and_build_prompt(
         message=body.message,
@@ -2362,7 +2497,8 @@ async def chat_send(
 
     runtime_route = RuntimeRouteDecision(auto_retrieve=False, source='explicit') if action else await plan_runtime_route(
         db, user_id=user_id, user_message='请引导我进入独立复测。' if independent else body.message,
-        tool_names=list(lesson_tools(coach_tools_for_skill(selected_skill), move)),
+        tool_names=[name for name in lesson_tools(coach_tools_for_skill(selected_skill), move)
+                    if name not in SESSION_STATE_TOOLS],
         has_explicit_materials=bool(manual_ids), has_image=bool(body.image_data),
         has_selected_skill=bool(selected_skill),
         resume=bool(body._resume_source_turn_id),
@@ -2450,7 +2586,7 @@ async def chat_send(
         return await action_response(uid=user_id, body=body, action=action, skill=selected_skill,
             material_ids=mids, task_id=task_id, chapter_id=chapter_id, materials=materials, session_event=session_event,
             locale=request_locale(request), teaching_move=move['teaching_move'], allow_questions=move['allow_questions'])
-    if conv_obj and conv_obj.chapter_id:
+    if conv_obj and conv_obj.chapter_id and not (prompt_parts and prompt_parts.session_switched):
         from app.services.chapter_focus_service import build_chapter_focus_context
         chapter_focus = await build_chapter_focus_context(
             db,
@@ -2459,6 +2595,7 @@ async def chat_send(
             study_mode=conv_obj.study_mode,
             is_opening_turn=(len(history_rows) == 0),
             focus_query=body.message,
+            session_focus_query=prompt_parts.session_focus_query if prompt_parts else '',
             teaching_move=(prompt_parts.session_context or {}).get('teaching_move') if prompt_parts else None,
             include_teaching=bool(move['allow_questions']),
             explanation_scope=move['explanation_scope'],
@@ -2498,7 +2635,8 @@ async def chat_send(
                     system_prompt += "\n" + chapter_cont["prompt_block"]
         except Exception:
             logger.debug("跳过章节跨窗口续接上下文组装")
-    if not is_project_scope and not independent and move['explanation_scope'] != 'brief':
+    if (not is_project_scope and not independent and move['explanation_scope'] != 'brief'
+            and not (prompt_parts and prompt_parts.session_switched)):
         try:
             from app.services.anchor_case_service import build_anchor_case_hot_card
 
@@ -2704,9 +2842,22 @@ async def chat_send(
             lesson_policy=move,
         )
         search_allowed = tool_caps.search_allowed
-        enabled_tools = tool_caps.enabled_tools
+        # A direct JEV decision skips external capabilities, not this
+        # conversation's private workspace. Never add a tool that failed
+        # provider/skill/lesson gating, including on execution recovery.
+        state_allowed = bool(
+            prompt_parts and prompt_parts.session_state_revision is not None
+            and not (is_project_scope or independent or selected_skill or body._resume_source_turn_id
+                     or move['self_directed'] or question)
+        )
+        enabled_tools = {
+            name: spec for name, spec in tool_caps.enabled_tools.items()
+            if (state_allowed if name in SESSION_STATE_TOOLS else runtime_route.use_tools)
+        }
         supports_tools = tool_caps.supports_tools
-        declarations = tool_caps.declarations
+        use_tools_for_turn = bool(supports_tools and (runtime_route.use_tools or enabled_tools))
+        from app.services.coach_chat_store import coach_tool_declarations
+        declarations = coach_tool_declarations(provider, enabled_tools) if use_tools_for_turn else []
         time_line = await _coach_current_time_line(db, user_id, request)
         language_line = language_instruction(request_locale(request))
         from app.services.coach_persona_service import build_coach_persona_prompt
@@ -2730,38 +2881,17 @@ async def chat_send(
                 and not (question or body.image_data or body._resume_source_turn_id or body.steer_redirect
                          or prompt_parts.opening_chapter or prompt_parts.is_custom_mode_prompt)):
                 prompt_parts.teaching_scene = demo_candidate(body.message, move, request.headers.get('X-Mnemox-Teaching-Demo'))
-            effective_tools_active = bool(supports_tools and runtime_route.use_tools)
-            effective_declarations = declarations if effective_tools_active else []
-            assembled_prompt_text, context_bundle, _ = assemble_chat_prompt_with_budget(
-                parts=prompt_parts,
-                context_builder=context_builder,
-                provider=provider,
-                current_message=messages[-1],
-                history_messages=[entry.wire() for entry in history_rows],
-                tool_declarations=effective_declarations,
-                enabled_tool_names=enabled_tools.keys() if effective_tools_active else (),
-                supports_tools=effective_tools_active,
+            assembled_prompt_text, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
+                db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts,
+                context_builder, independent=independent, declarations=declarations,
+                tool_names=tuple(enabled_tools) if use_tools_for_turn else (), compact_status=compaction_status,
             )
-            budget_plan = plan_context_budget(
-                provider, assembled_prompt_text, messages[-1], tool_declarations=effective_declarations
-            )
-            messages, compacted_prompt, compacted_messages = await prepare_context_window(
-                db, user_id, body.conversation_id, history_rows,
-                messages[-1], assembled_prompt_text, provider, plan=budget_plan,
-                extras_tokens=0, compact_status=compaction_status,
-            )
-            if compacted_prompt != assembled_prompt_text and compacted_prompt.startswith(assembled_prompt_text):
-                prompt_parts.conversation_digest = compacted_prompt[len(assembled_prompt_text):].strip()
-                assembled_prompt_text, context_bundle, _ = assemble_chat_prompt_with_budget(
-                    parts=prompt_parts,
-                    context_builder=context_builder,
-                    provider=provider,
-                    current_message=messages[-1],
-                    history_messages=messages[:-1],
-                    tool_declarations=effective_declarations,
-                    enabled_tool_names=enabled_tools.keys() if effective_tools_active else (),
-                    supports_tools=effective_tools_active,
-                )
+            assembly_diag = context_bundle.diagnostics['prompt_assembly']
+            if assembly_diag['degraded_to_safe_fallback']:
+                enabled_tools = {}
+                use_tools_for_turn = search_allowed = False
+                budget_plan = plan_context_budget(provider, assembled_prompt_text, messages[-1])
+            assembly_diag['runtime_tools'] = sorted(enabled_tools) if use_tools_for_turn else []
             if compacted_messages or db.dirty:
                 # Persist digest coverage and quote cooldown before releasing reads.
                 await db.commit()
@@ -2913,7 +3043,6 @@ async def chat_send(
             # A separate per-call executor enforces the authenticated owner.
             # Same Runtime decision controls optional RAG and tool access;
             # no second JEV call and all tool validation still uses run_turn.
-            use_tools_for_turn = supports_tools and runtime_route.use_tools
             turn_id_str = str(body.turn_id)
             register_active_turn(
                 turn_id_str,
@@ -2937,6 +3066,7 @@ async def chat_send(
                     primary_provider_name=primary_provider_name,
                     primary_model=getattr(provider, "model", None),
                     enabled_tools=enabled_tools,
+                    session_state_revision=prompt_parts.session_state_revision if state_allowed else 0,
                     question_limit=move['allow_questions'],
                     collected_reply=collected_reply,
                 )
@@ -3276,13 +3406,6 @@ async def chat_send_sync(
         manual_ids = [mid for mid in manual_ids if int(mid) != int(conv_obj_sync.material_id)]
 
     question, block_questions, _ = question_intent(body.message, selected_skill)
-    marker = None if question or not _may_interrupt(body.message, block_questions) else await main_detour(
-        db, user_id, conv_obj_sync, body, selected_skill, manual_ids)
-    if marker:
-        from app.services.side_thread_service import park_side_question
-        await park_side_question(db, user_id, question=body.message, conversation_id=conv_obj_sync.id,
-            main_question_id=marker['anchor'], return_checkpoint=marker['checkpoint'], marker=marker, force_park=True)
-        return ChatResponse(reply=marker['note'])
 
     context_builder = ContextBuilder()
     system_prompt, detected, auto_selected = await _resolve_materials_and_build_prompt(
@@ -3336,7 +3459,7 @@ async def chat_send_sync(
         or bool(getattr(conv_obj_sync, "project_id", None))
         or body.chat_mode == "project"
     )
-    if conv_obj_sync and conv_obj_sync.chapter_id:
+    if conv_obj_sync and conv_obj_sync.chapter_id and not (prompt_parts_sync and prompt_parts_sync.session_switched):
         from app.services.chapter_focus_service import build_chapter_focus_context
         chapter_focus = await build_chapter_focus_context(
             db,
@@ -3345,6 +3468,7 @@ async def chat_send_sync(
             study_mode=conv_obj_sync.study_mode,
             is_opening_turn=(len(history_rows) == 0),
             focus_query=body.message,
+            session_focus_query=prompt_parts_sync.session_focus_query if prompt_parts_sync else '',
             teaching_move=(prompt_parts_sync.session_context or {}).get('teaching_move') if prompt_parts_sync else None,
             include_teaching=bool(move['allow_questions']),
             explanation_scope=move['explanation_scope'],
@@ -3376,7 +3500,8 @@ async def chat_send_sync(
                     system_prompt += "\n" + chapter_cont["prompt_block"]
         except Exception:
             logger.debug("跳过同步章节跨窗口续接上下文组装")
-    if not is_project_scope_sync and not independent and move['explanation_scope'] != 'brief':
+    if (not is_project_scope_sync and not independent and move['explanation_scope'] != 'brief'
+            and not (prompt_parts_sync and prompt_parts_sync.session_switched)):
         try:
             from app.services.anchor_case_service import build_anchor_case_hot_card
 
@@ -3448,34 +3573,10 @@ async def chat_send_sync(
             prompt_parts_sync.language_line = language_line_sync
             prompt_parts_sync.persona_prompt = persona_prompt
             prompt_parts_sync.skill_appendix = skill_appendix_sync
-            assembled_sync_prompt, context_bundle, _ = assemble_chat_prompt_with_budget(
-                parts=prompt_parts_sync,
-                context_builder=context_builder,
-                provider=provider,
-                current_message=messages[-1],
-                history_messages=[entry.wire() for entry in history_rows],
-                tool_declarations=None,
-                enabled_tool_names=(),
-                supports_tools=False,
+            assembled_sync_prompt, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
+                db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts_sync,
+                context_builder, independent=independent,
             )
-            budget_plan = plan_context_budget(provider, assembled_sync_prompt, messages[-1])
-            messages, compacted_sync_prompt, compacted_messages = await prepare_context_window(
-                db, user_id, body.conversation_id, history_rows,
-                messages[-1], assembled_sync_prompt, provider, plan=budget_plan,
-                extras_tokens=0,
-            )
-            if compacted_sync_prompt != assembled_sync_prompt and compacted_sync_prompt.startswith(assembled_sync_prompt):
-                prompt_parts_sync.conversation_digest = compacted_sync_prompt[len(assembled_sync_prompt):].strip()
-                assembled_sync_prompt, context_bundle, _ = assemble_chat_prompt_with_budget(
-                    parts=prompt_parts_sync,
-                    context_builder=context_builder,
-                    provider=provider,
-                    current_message=messages[-1],
-                    history_messages=messages[:-1],
-                    tool_declarations=None,
-                    enabled_tool_names=(),
-                    supports_tools=False,
-                )
             # Persist only a successful digest; release reads before the reply model.
             if compacted_messages:
                 await db.commit()

@@ -8,7 +8,7 @@ import pytest_asyncio
 from sqlalchemy import select
 import test_g2_open_evidence_f8 as g2
 from test_phase3_settlement_continuation import FakeProvider, db_factory  # noqa: F401
-from test_settlement_memory_evidence import EMPTY, conversation
+from test_settlement_memory_evidence import EMPTY, conversation, dialogue
 
 from app.models.anki import AnkiCard
 from app.models.chat import ChatMessage
@@ -130,16 +130,22 @@ async def test_manual_retraction_before_settlement_filters_legacy_mirrors_only(d
 async def test_partial_wrong_question_retraction_does_not_publish_chapter_or_lose_other_check(db_factory, monkeypatch):
     factory, uid, _, _ = db_factory
     monkeypatch.setattr('app.services.review_auto_tag_service.schedule_wrong_question_auto_tag', lambda *_: None)
-    cid, (mid, aid) = await conversation(db_factory, '重排会把缺少的文档从库中找回来。')
+    response = '重排会把缺少的文档从库中找回来。'
+    cid, (_, qid, mid, aid) = await dialogue(db_factory, [
+        '考考我召回和重排的分工。', FRONT, response, f'回答有误。召回负责找出候选。{BACK}',
+    ])
     async with factory() as db:
         initial = await settle_conversation_session(db, uid, cid, provider=FakeProvider(lambda *_: {
-            **EMPTY, 'wrong_questions': [dict(content=FRONT, answer=BACK, knowledge_point=TOPIC,
-                                             evidence_message_ids=[mid, aid])],
+            **EMPTY, 'wrong_questions': [dict(content=FRONT, user_answer=response, answer=BACK, knowledge_point=TOPIC,
+                                             evidence_message_ids=[qid, mid, aid])],
             'chapter_state': dict(current_stop_point='看文档', pending_checks=[TOPIC, '独立复测'],
                                   unresolved_confusions=[dict(topic=TOPIC, message_ids=[mid, aid])]),
         }))
         await db.commit()
-        wid = initial['created_wrong_questions'][0]['id']
+        assert initial['status'] == 'settled'
+        wrong, = initial['created_wrong_questions']
+        assert wrong['evidence_message_ids'] == [qid, mid, aid]
+        wid = wrong['id']
         db.add(ChatMessage(conversation_id=cid, role='user', content='你误判了，我说的是同事把召回和重排搞混了。'))
         await db.commit()
         result = await settle_conversation_session(db, uid, cid, provider=FakeProvider(lambda *_: {
@@ -147,6 +153,8 @@ async def test_partial_wrong_question_retraction_does_not_publish_chapter_or_los
         }))
         await db.commit()
         assert result['status'] == 'partial' and result['settled_until_message_id'] == aid
+        assert result['retracted_wrong_question_ids'] == [wid]
+        assert (await db.get(WrongQuestion, wid)).retracted_at is not None
         state = await db.scalar(select(ChapterLearningState))
         assert state.current_stop_point == '看文档' and not state.unresolved_confusions
         assert state.pending_checks == ['独立复测']

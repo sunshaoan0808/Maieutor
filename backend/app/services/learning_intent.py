@@ -13,7 +13,7 @@ import unicodedata
 
 MAX_DAILY_MINUTES = 1440
 
-IntentKind = Literal["stop", "direct_answer", "explicit_topic", "resume", "seek_advice"]
+IntentKind = Literal["stop", "direct_answer", "explicit_topic", "resume", "seek_advice", "conversation"]
 
 _CN_DIGITS = "零一二三四五六七八九"
 _EN_NUMERALS: dict[str, int] = {
@@ -91,6 +91,9 @@ _STOP_RE = re.compile(
     r"先休息(?:一下)?|不想学了|今天不学了|停下来|结束(?:学习|吧)|"
     r"stop\s+here|let'?s\s+stop|pause(?:\s+for\s+now)?|take\s+a\s+break|done\s+for\s+(?:today|now))",
     re.I,
+)
+_END_LESSON = re.compile(
+    r'^(?:今天(?:就先|就|先)?到这(?:里|儿)?|今天不学了|结束学习|done\s+for\s+today)[吧啦了呀。！!\s]*$', re.I,
 )
 
 # Fatigue cues (ephemeral current-turn modifier; only stops if not paired with continue/topic).
@@ -364,9 +367,29 @@ def is_resume_utterance(text: str | None) -> bool:
     return parse_turn_intent(text).intent == "resume"
 
 
+def parse_turn_constraints(text: str | None) -> TurnIntent:
+    """Chat's pre-model boundary. Never infer a topic change or rank a next action."""
+    return _parse_turn(text, classify_direction=False)
+
+
 def parse_turn_intent(
     text: str | None,
     *,
+    explicit_minutes: int | None = None,
+    no_quiz: bool | None = None,
+    skip_review_today: bool = False,
+    excluded_action_ids: tuple[str, ...] = (),
+) -> TurnIntent:
+    """Deterministic routing for non-chat entry points (planner, MCP, explicit actions)."""
+    return _parse_turn(text, classify_direction=True, explicit_minutes=explicit_minutes,
+                       no_quiz=no_quiz, skip_review_today=skip_review_today,
+                       excluded_action_ids=excluded_action_ids)
+
+
+def _parse_turn(
+    text: str | None,
+    *,
+    classify_direction: bool,
     explicit_minutes: int | None = None,
     no_quiz: bool | None = None,
     skip_review_today: bool = False,
@@ -406,7 +429,7 @@ def parse_turn_intent(
             )
         final_no_quiz = bool(no_quiz) if no_quiz is not None else False
         return TurnIntent(
-            intent="seek_advice",
+            intent="seek_advice" if classify_direction else "conversation",
             available_minutes=final_minutes,
             allow_questions=0 if final_no_quiz else 1,
             no_quiz=final_no_quiz,
@@ -532,6 +555,8 @@ def parse_turn_intent(
         if _STOP_RE.search(clause):
             has_stop = True
             reason_codes.append("explicit_stop")
+            if _END_LESSON.fullmatch(clause):
+                reason_codes.append('end_lesson')
             clause = _STOP_RE.sub(" ", clause).strip()
             if not clause:
                 continue
@@ -565,7 +590,14 @@ def parse_turn_intent(
                 topic_fragments.append(cleaned_topic)
             continue
 
-        # Resume synonyms.
+        if not classify_direction:
+            # Only distinguish bare fatigue/stop from fatigue plus a question.
+            # Never turn leftover text (including anaphora) into a new subject.
+            if clause.strip() not in _NON_TOPIC_TOKENS:
+                topic_fragments.append(clause)
+            continue
+
+        # Resume synonyms for the deterministic planner.
         if _RESUME_CLAUSE_RE.match(clause):
             has_resume = True
             reason_codes.append("resume_synonym")
@@ -609,6 +641,14 @@ def parse_turn_intent(
             reason_codes.append("zero_minutes_stop")
     elif has_translation or (has_direct_answer and not has_direct_explain):
         intent = "direct_answer"
+    elif not classify_direction:
+        if has_tired and not (explicit_topic or has_resume or has_skip_review or has_alternative):
+            intent = "stop"
+            reason_codes.append("bare_fatigue_stop")
+        elif has_direct_explain or (has_no_quiz and not explicit_topic and not has_resume):
+            intent = "direct_answer"
+        else:
+            intent = "conversation"
     elif explicit_topic:
         intent = "explicit_topic"
         reason_codes.append("explicit_topic_detected")

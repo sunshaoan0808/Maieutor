@@ -23,20 +23,24 @@ from app.services.session_settlement_service import get_conversation_settlement,
 from app.utils.ai_errors import DigestFormatError
 
 pytestmark = pytest.mark.asyncio
-EMPTY = {'cards': [], 'wrong_questions': []}
+EMPTY = {'cards': [], 'wrong_questions': [], 'memories': []}
 GAP = '在刚才的坐标练习中，我总把向量和标量弄混了，不太清楚具体区别。'
 
 
 async def conversation(db_factory, text=GAP, *, count=2):
+    return await dialogue(db_factory, ['向量有方向' if i % 2 else (text if i == 0 else f'继续讨论第{i}点')
+                                       for i in range(count)])
+
+
+async def dialogue(db_factory, lines):
     factory, uid, material_id, chapter_id = db_factory
     async with factory.begin() as db:
         conv = ChatConversation(user_id=uid, chapter_id=chapter_id, material_id=material_id)
         db.add(conv)
         await db.flush()
         msgs = [ChatMessage(conversation_id=conv.id, turn_id=f'turn-{i // 2}',
-                            role='assistant' if i % 2 else 'user',
-                            content='向量有方向' if i % 2 else (text if i == 0 else f'继续讨论第{i}点'))
-                for i in range(count)]
+                            role='assistant' if i % 2 else 'user', content=text)
+                for i, text in enumerate(lines)]
         db.add_all(msgs)
     return conv.id, [msg.id for msg in msgs]
 
@@ -50,15 +54,15 @@ async def test_manual_settlement_rechecks_until_both_lists_explicitly_empty(db_f
     factory, uid, *_ = db_factory
     cid, (mid, aid) = await conversation(db_factory)
     invalid = [
-        {}, {'summary_note': '已掌握'}, {'cards': []}, {'wrong_questions': []},
+        {}, {'summary_note': '已掌握'}, {'cards': [], 'memories': []}, {'wrong_questions': [], 'memories': []},
         {**EMPTY, 'cards': None}, {**EMPTY, 'wrong_questions': {}}, {**EMPTY, 'cards': [{}]},
         {**EMPTY, 'cards': [card(aid)]}, {**EMPTY, 'cards': [card(True)]},
         {**EMPTY, 'cards': [{**card(mid), 'back': '    '}]},
         {**EMPTY, 'wrong_questions': [{'content': '什么是导数', 'answer': '变化率', 'evidence_message_ids': [mid]}]},
-        {**EMPTY, 'retract_card_ids': [9999]}, '[{"cards":[],"wrong_questions":[]}]',
-        '{"cards":[{}],"cards":[],"wrong_questions":[]}', '不是 JSON',
+        {**EMPTY, 'retract_card_ids': [9999]}, '[{"cards":[],"wrong_questions":[],"memories":[]}]',
+        '{"cards":[{}],"cards":[],"wrong_questions":[],"memories":[]}', '不是 JSON',
     ]
-    replies = iter([*invalid, '```json\n{"cards":[],"wrong_questions":[]}\n```'])
+    replies = iter([*invalid, '```json\n{"cards":[],"wrong_questions":[],"memories":[]}\n```'])
     provider = FakeProvider(lambda *_: next(replies))
     monkeypatch.setattr('app.ai.factory.AIProviderFactory.create_provider', AsyncMock(return_value=provider))
 
@@ -83,41 +87,92 @@ async def test_manual_settlement_rechecks_until_both_lists_explicitly_empty(db_f
             assert await db.scalar(select(ReviewSchedule)) is None
         result = (await client.post(f'/{cid}/settle')).json()
         assert result['status'] == 'settled' and result['settled_until_message_id'] == aid
+        assert result['review_complete'] and result['memory_complete']
         assert (await client.post(f'/{cid}/settle')).json()['status'] == 'nothing_to_settle'
         assert len(provider.calls) == len(invalid) + 1
 
 
+@pytest.mark.parametrize('memory_fields', [{}, {'memory_candidates': []}], ids=['missing', 'legacy-alias'])
+async def test_missing_memories_keeps_digest_pending_until_explicitly_reviewed(db_factory, memory_fields):
+    factory, uid, *_ = db_factory
+    cid, (_, aid) = await conversation(db_factory)
+    replies = iter([{'cards': [], 'wrong_questions': [], **memory_fields}, EMPTY])
+    provider = FakeProvider(lambda *_: next(replies))
+    async with factory() as db:
+        first = await settle_conversation_session(db, uid, cid, provider=provider)
+        await db.commit()
+        assert first['status'] == 'partial' and first['review_complete'] and not first['memory_complete']
+        summary = await db.scalar(select(ConversationSummary))
+        assert summary.settled_until_message_id == aid and summary.digest_until_message_id is None
+        retry = await settle_conversation_session(db, uid, cid, provider=provider)
+        await db.commit()
+        assert retry['status'] == 'settled' and retry['memory_complete']
+        await db.refresh(summary)
+        assert summary.digest_until_message_id == summary.settled_until_message_id == aid
+        assert len(provider.calls) == 2
+
+
+@pytest.mark.parametrize('response,feedback,excerpt', [
+    ('我总把速度和速率弄混了。', '回答不正确。速度是向量。', None),
+    ('我还没作答，只想说一下以前的误区：我之前一直以为速度是标量。', '回答不正确。速度是向量。', '速度是标量。'),
+    ('速度是标量。', '对照定义：速度是向量。', None),
+    ('速度是标量。', '回答不正确。位移是向量。', None),
+], ids=['self-report', 'clipped-self-report', 'no-verdict', 'different-answer'])
+async def test_self_report_or_unverified_answer_cannot_create_a_wrong_question(db_factory, response, feedback, excerpt):
+    factory, uid, *_ = db_factory
+    question = '速度是标量还是向量？'
+    cid, (_, qid, mid, aid) = await dialogue(db_factory, ['出一道题。', question, response, feedback])
+    wrong = dict(content=question, user_answer=excerpt or response, answer='速度是向量。',
+                 evidence_message_ids=[qid, mid, aid])
+    async with factory() as db:
+        result = await settle_conversation_session(db, uid, cid, provider=FakeProvider(
+            lambda *_: {**EMPTY, 'wrong_questions': [wrong]}))
+        await db.commit()
+        assert result['status'] == 'inconclusive' and result['settled_until_message_id'] == 0
+        assert not result['created_wrong_questions'] and not result['created_cards']
+        assert await db.scalar(select(WrongQuestion)) is None
+        assert await db.scalar(select(ReviewSchedule)) is None
+
+
 async def test_partial_retry_rewords_wrong_question_but_does_not_duplicate_or_reschedule(db_factory):
     factory, uid, *_ = db_factory
-    cid, (mid, aid) = await conversation(db_factory)
-    wrong = {'content': '速度和速率如何区分？', 'answer': '速度是向量，速率是标量。',
-             'knowledge_point': '标量和向量', 'evidence_message_ids': [mid, aid]}
+    question, restatement = '速度和速率如何区分？', '速度与速率哪个有方向？'
+    response, answer = '速度是标量，速率是向量。', '速度是向量，速率是标量。'
+    cid, (_, qid, mid, aid) = await dialogue(db_factory, [
+        '请出一道向量和标量的题。', f'{question}换句话说，{restatement}', response, f'回答不正确。{answer}',
+    ])
+    wrong = {'content': question, 'user_answer': response, 'answer': answer,
+             'knowledge_point': '标量和向量', 'evidence_message_ids': [qid, mid, aid]}
     replies = iter([
-        {'cards': [{}], 'wrong_questions': [wrong], 'chapter_state': {'mastered_points': ['无依据']}},
-        {'cards': [card(mid)], 'wrong_questions': [wrong, {'answer': '缺少题干'}]},
-        {'cards': [], 'wrong_questions': [{**wrong, 'content': '位移与路程怎样区分？', 'evidence_message_ids': [mid]}]},
+        {**EMPTY, 'cards': [{}], 'wrong_questions': [wrong], 'chapter_state': {'mastered_points': ['无依据']}},
+        {**EMPTY, 'cards': [card(mid)], 'wrong_questions': [wrong, {'answer': '缺少题干'}]},
+        {**EMPTY, 'wrong_questions': [{**wrong, 'content': restatement}]},
     ])
     provider = FakeProvider(lambda *_: next(replies))
     async with factory() as db:
         first = await settle_conversation_session(db, uid, cid, provider=provider)
         await db.commit()
         assert first['status'] == 'partial' and len(first['created_wrong_questions']) == 1
+        assert first['created_wrong_questions'][0]['evidence_message_ids'] == [qid, mid, aid]
         assert await db.scalar(select(ChapterLearningState)) is None
-        assert (await get_conversation_settlement(db, uid, cid))['unsettled_message_count'] == 2
+        assert (await get_conversation_settlement(db, uid, cid))['unsettled_message_count'] == 4
         schedule = await db.scalar(select(ReviewSchedule))
         schedule.status, schedule.is_archived = 'skipped', True
         await db.commit()
         second = await settle_conversation_session(db, uid, cid, provider=provider)
         await db.commit()
         assert second['status'] == 'partial' and second['settled_until_message_id'] == 0
+        assert not second['created_cards'] and not second['created_wrong_questions']
         last = await settle_conversation_session(db, uid, cid, provider=provider)
         await db.commit()
         assert last['status'] == 'settled' and last['settled_until_message_id'] == aid
         assert last['already_saved'] == 1 and not last['created_wrong_questions']
+        assert len(provider.calls) == 3
     async with factory() as db:
         for table in (WrongQuestion, Question, ReviewSchedule):
             assert await db.scalar(select(func.count()).select_from(table)) == 1
-        assert (await db.scalar(select(ReviewSchedule))).is_archived
+        schedule = await db.scalar(select(ReviewSchedule))
+        assert schedule.is_archived and schedule.status == 'skipped'
         assert await db.scalar(select(AnkiCard)) is None
 
 
@@ -129,36 +184,59 @@ async def test_window_failure_preserves_old_cursor_and_rechecks_only_visible_evi
                                    covers_until_message_id=ids[-1], digest_until_message_id=ids[-1]))
         (await db.get(ChatMessage, ids[2])).content = GAP
         await db.commit()
-        provider = FakeProvider(lambda _, i: EMPTY if i == 1 else {**EMPTY, 'cards': [card(ids[2])]})
+        proposal = {**EMPTY, 'cards': [card(ids[2])]}
+        provider = FakeProvider(lambda _, i: EMPTY if i == 1 else proposal)
         res = await settle_conversation_session(db, uid, cid, provider=provider)
         assert res['status'] == 'inconclusive' and not res['created_cards']
         await db.commit()
-        provider = FakeProvider(lambda _, i: {'cards': [card(ids[2])]} if i == 1 else {})
+        assert len(provider.calls) == 2 and GAP not in provider.calls[1]
+
+        # A re-endorsed card alone is insufficient if the last window omits the wrong-question review.
+        provider = FakeProvider(lambda _, i: proposal if i == 1 else {'cards': proposal['cards'], 'memories': []})
         res = await settle_conversation_session(db, uid, cid, provider=provider)
         await db.commit()
-        assert res['status'] == 'partial' and len(res['created_cards']) == 1
+        assert len(provider.calls) == 2 and proposal['cards'][0]['front'] in provider.calls[1]
+        assert res['status'] == 'inconclusive' and not res['created_cards']
+        assert await db.scalar(select(AnkiCard)) is None
+        assert await db.scalar(select(ReviewSchedule)) is None
         summary = await db.scalar(select(ConversationSummary))
         assert summary.settled_until_message_id == ids[1]
         assert summary.covers_until_message_id == summary.digest_until_message_id == ids[-1]
 
+        provider = FakeProvider(lambda *_: proposal)
+        res = await settle_conversation_session(db, uid, cid, provider=provider)
+        await db.commit()
+        assert len(provider.calls) == 2 and proposal['cards'][0]['front'] in provider.calls[1]
+        assert res['status'] == 'settled' and len(res['created_cards']) == 1
+        assert res['created_cards'][0]['evidence_message_ids'] == [ids[2]]
+        await db.refresh(summary)
+        assert summary.settled_until_message_id == ids[-1]
+        assert summary.covers_until_message_id == summary.digest_until_message_id == ids[-1]
+
 
 async def test_concurrent_partial_write_and_late_source_edit_are_rechecked_under_lock(db_factory):
+    """The second caller must skip before inference; a subsequent source edit fences retraction."""
     factory, uid, *_ = db_factory
-    cid, (mid, _) = await conversation(db_factory)
+    cid, (mid, aid) = await conversation(db_factory)
     async with factory() as slow:
+        duplicate = FakeProvider(lambda *_: {**EMPTY, 'cards': [card(mid)]})
+
         async def reply(**kwargs):
             assert not slow.in_transaction()
             async with factory() as fast:
-                result = await settle_conversation_session(fast, uid, cid, provider=FakeProvider(
-                    lambda *_: {'cards': [card(mid)]}))
-                assert result['status'] == 'partial'
+                result = await settle_conversation_session(fast, uid, cid, provider=duplicate)
+                assert result['status'] == 'skipped'
                 await fast.commit()
             return json.dumps({**EMPTY, 'cards': [{**card(mid), 'front': '向量是否带有方向？'}]})
 
-        result = await settle_conversation_session(slow, uid, cid, provider=SimpleNamespace(chat=reply))
+        provider = SimpleNamespace(chat=AsyncMock(side_effect=reply))
+        result = await settle_conversation_session(slow, uid, cid, provider=provider)
         await slow.commit()
-        assert result['status'] == 'settled' and result['already_saved'] == 1
+        provider.chat.assert_awaited_once()
+        assert not duplicate.calls
+        assert result['status'] == 'settled' and result['already_saved'] == 0
         card_id = (await slow.scalars(select(AnkiCard.id))).one()
+        assert [c['id'] for c in result['created_cards']] == [card_id]
         async with factory.begin() as db:
             msg = ChatMessage(conversation_id=cid, role='user', content='你误判了，我说的是向量有方向。')
             db.add(msg)
@@ -170,7 +248,9 @@ async def test_concurrent_partial_write_and_late_source_edit_are_rechecked_under
 
         result = await settle_conversation_session(slow, uid, cid, provider=SimpleNamespace(chat=corrected))
         await slow.commit()
-        assert result['status'] == 'inconclusive'
+        assert result['status'] == 'inconclusive' and not result['retracted_card_ids']
+        summary = await slow.scalar(select(ConversationSummary))
+        assert summary.settled_until_message_id == summary.digest_until_message_id == aid
         assert (await slow.scalar(select(AnkiCard))).retracted_at is None
 
 

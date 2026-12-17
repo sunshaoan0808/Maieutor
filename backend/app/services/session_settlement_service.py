@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
 
@@ -32,11 +32,12 @@ from app.ai.factory import AIProviderFactory
 from app.ai.structured import ensure_complete_response, parse_structured_json
 from app.i18n import language_instruction, user_locale
 from app.models.anki import AnkiCard
-from app.models.chat import ChatConversation, ChatMessage
-from app.models.material import Chapter
+from app.models.chat import ChatActionDraft, ChatConversation, ChatMessage
+from app.models.material import Chapter, Material
 from app.models.memory import ConversationSummary
 from app.models.question import Question, WrongQuestion
 from app.services.learning_intent import _QUOTED_SPAN_RE
+from app.services.conversation_digest_service import post_lesson_enabled
 from app.services.side_thread_service import _topic_tokens
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -47,7 +48,6 @@ logger = logging.getLogger(__name__)
 MAX_ITEMS_PER_SETTLEMENT = 3
 SLIDING_WINDOW_MESSAGES = 24
 SLIDING_WINDOW_OVERLAP = 4
-_MAX_MESSAGE_CHARS = 2400
 
 _EXPLICIT_SELF_REPORT_RE = re.compile(
     r"(?:我弄错了|我搞错了|我记错了|我忘了|忘记了|之前一直以为|一直以为|搞混了|弄混了|记反了|混淆了|"
@@ -216,7 +216,9 @@ class SettledCardCandidate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     front: str = Field(min_length=2, max_length=600)
     back: str = Field(min_length=2, max_length=1800)
-    distill_tier: Literal["explicit_self_report", "verified_gap"] = "verified_gap"
+    distill_tier: Literal["explicit_self_report", "verified_gap", "key_point"] = "verified_gap"
+    reference_quote: str = Field(default="", max_length=600)
+    review_reason: str = Field(default="", max_length=240)
     tags: Optional[str] = Field(default=None, max_length=200)
     evidence_message_ids: list[StrictInt] = Field(min_length=1)
 
@@ -227,6 +229,8 @@ class SettledWrongQuestionCandidate(BaseModel):
     answer: str = Field(min_length=1, max_length=1500)
     explanation: str = Field(default="", max_length=1500)
     knowledge_point: Optional[str] = Field(default=None, max_length=100)
+    attempt_event_id: StrictInt | None = None
+    user_answer: str = Field(default="", max_length=800)
     evidence_message_ids: list[StrictInt] = Field(min_length=1)
 
 
@@ -277,6 +281,121 @@ def _is_duplicate_topic(candidate_text: str, existing_norms: set[str]) -> bool:
         if len(norm) >= 8 and len(existing) >= 8 and (norm in existing or existing in norm):
             return True
     return False
+
+
+async def _draft_index(db, uid, cid, rows):
+    """Even a dismissed explicit proposal is a decision, not a new opportunity."""
+    by_turn = {r.turn_id: r.id for r in rows if r.role == "user" and r.turn_id}
+    norms, terms = set(), {}
+    for turn, payload in await db.execute(select(ChatActionDraft.turn_id, ChatActionDraft.payload).where(
+        ChatActionDraft.user_id == uid, ChatActionDraft.conversation_id == cid,
+        ChatActionDraft.intent.in_(("create_review_cards", "add_wrong_question")),
+    )):
+        try:
+            obj = json.loads(payload)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        for item in obj.get("cards") or [obj]:
+            if not isinstance(item, dict):
+                continue
+            front = item.get("front") or item.get("content")
+            if not front:
+                continue
+            norms.add(_normalize_topic(front))
+            if turn in by_turn:
+                terms.setdefault(by_turn[turn], set()).update(_review_terms(
+                    f'{front} {item.get("back") or item.get("answer") or ""}'))
+    return norms, terms
+
+
+def _key_point_topics(cand, lesson):
+    quote = cand.reference_quote
+    if (not lesson or len(_normalize_topic(quote)) < 4 or quote not in lesson.textbook
+            or not cand.review_reason or not _review_terms(cand.back) & _review_terms(quote)):
+        return {}
+    terms = _review_terms(f"{cand.front} {cand.back}") & _review_terms(quote)
+    return {r.id: terms for r in lesson.rows if r.id in cand.evidence_message_ids
+            and terms & _review_terms(r.content) and r.status == "completed"}
+
+
+def _wrong_topics(cand, lesson, user_messages):
+    """Link the proposed stem, answer and judgment to the same real attempt."""
+    ids = cand.evidence_message_ids
+    terms = _review_terms(f"{cand.content} {cand.answer} {cand.knowledge_point or ''}")
+    if not lesson:
+        return _gap_topics(ids, user_messages, cand.content + cand.answer), None
+    event = lesson.events.get(cand.attempt_event_id)
+    if cand.attempt_event_id is not None:
+        if (not event or event["revoked"] or event["verdict"] != "wrong"
+                or event["answer_revealed_before_attempt"] or not event["durable_diagnostic_allowed"]
+                or event["question"] != cand.content or event["reference_answer"] != cand.answer
+                or event["user_answer"] != cand.user_answer):
+            return {}, None
+    if not cand.user_answer or cand.user_answer == cand.answer:
+        return {}, None
+    for mid in ids:
+        text = user_messages.get(mid)
+        if (not text or cand.user_answer not in text or _USER_CORRECTION.search(text)
+                or _NOT_LEARNER_GAP.search(text) or _FOLLOWUP_RE.search(text)
+                or _EXPLICIT_SELF_REPORT_RE.search(text)):
+            continue
+        if any(later > mid and _USER_CORRECTION.search(msg) and terms & _review_terms(msg)
+               for later, msg in user_messages.items()):
+            continue
+        if event:
+            if event["user_message_id"] == mid:
+                return {mid: terms}, event["chapter_id"]
+            continue
+        # Without a verified attempt the complete answer must be present.
+        # An excerpt from "I haven't answered yet; I used to think …" is
+        # not a response, even if the coach called that excerpt incorrect.
+        if text.strip(' \t\r\n。.！!') != cand.user_answer.strip(' \t\r\n。.！!'):
+            continue
+        before = next((r for r in reversed(lesson.rows) if r.role == "assistant" and r.id < mid), None)
+        after = next((r for r in lesson.rows if r.role == "assistant" and r.id > mid), None)
+        if (before and after and before.id in ids and after.id in ids
+                and before.status == after.status == "completed" and cand.content in before.content
+                and cand.answer in after.content and re.search(
+                    r"不正确|不对|答错|有误|错误|❌|incorrect|wrong", after.content, re.I)):
+            return {mid: terms}, None
+    return {}, None
+
+
+async def _pending_wrong(db, lesson, cand, mid):
+    """Use the draft tool schema and the caller's transaction (no nested SQLite writer)."""
+    from app.services.tool_registry import COACH_DRAFT_TOOLS
+    from app.services.coach_post_lesson import fingerprint
+    from app.services.notification_service import record_notification
+    from app.i18n import t
+
+    owner = next(r for r in lesson.rows if r.id == mid)
+    reply = next((r for r in lesson.rows if r.role == "assistant" and r.id > mid
+                  and (not owner.turn_id or r.turn_id == owner.turn_id) and r.status == "completed"), None)
+    if not reply:
+        raise ValueError("no delivered assistant message for draft")
+    payload = COACH_DRAFT_TOOLS["add_wrong_question"].validate({
+        "content": cand.content, "answer": cand.answer, "explanation": cand.explanation,
+        "knowledge_point": cand.knowledge_point or "",
+    }, user_id=lesson.uid)
+    draft = ChatActionDraft(
+        user_id=lesson.uid, conversation_id=lesson.cid, message_id=reply.id,
+        turn_id=reply.turn_id or f"message:{reply.id}",
+        tool_call_id="lesson_wrong:" + fingerprint([mid, cand.content]),
+        intent="add_wrong_question", payload=json.dumps(payload, ensure_ascii=False), status="pending",
+    )
+    db.add(draft)
+    await db.flush()
+    locale = await user_locale(db, lesson.uid)
+    await record_notification(
+        db, lesson.uid, kind='wrong_question',
+        title=t('教练发现了可能的错题，等你确认', locale),
+        body=t('确认后才会收入错题本；说得不对就点「忽略」。', locale),
+        route=f'/conversations/{lesson.cid}', action_label=t('去确认', locale),
+        dedupe_key=f'lesson_wrong:{lesson.cid}:{lesson.key[2]}',
+    )
+    return int(draft.id)
 
 
 def _sliding_windows(
@@ -406,7 +525,7 @@ def _build_settlement_prompt(
     transcript_lines = []
     tier1_hint_ids: list[int] = []
     for row in window_rows:
-        content = (row.content or "").strip()[:_MAX_MESSAGE_CHARS]
+        content = (row.content or "").strip()
         if row.role == "user" and _EXPLICIT_SELF_REPORT_RE.search(content):
             tier1_hint_ids.append(int(row.id))
         transcript_lines.append(f"[msg#{row.id}][{row.role}]: {content}")
@@ -420,9 +539,9 @@ def _build_settlement_prompt(
     }
 
     tier1_note = (
-        f"注意：检测到用户明确自述信号的消息 ID：{tier1_hint_ids}（含认错/遗忘/模棱两可/不太清楚等高敏感薄弱信号），请优先按语义审阅并提炼为误区对比型 Anki 卡。"
+        f"检测到用户明确自述信号的消息 ID：{tier1_hint_ids}。只作核查线索，注意否定、转述和后续纠正。"
         if tier1_hint_ids
-        else "请按语义通读用户每一条消息：无论措辞直接还是委婉，只要暴露了对具体知识点的模糊、模棱两可、不太了解或认错，都优先提炼为误区对比型 Anki 卡。"
+        else "讲过不等于掌握；提问不等于作答，也不必强行制卡。"
     )
     chapter_instruction = (
         f"当前会话归属章节「{chapter_title or '未命名章节'}」，请一并输出 chapter_state 字段（mastered_points, "
@@ -450,15 +569,18 @@ def _build_settlement_prompt(
         "必须严格遵守以下 5 条铁律：\n"
         "1. 【终态覆写 · 防误判】务必从头读到尾！凡是前面轮次 AI 误判用户答错或误解用户意思，而后续轮次用户澄清/反驳且 AI 承认或达成一致的知识点，**严禁**写入 cards 或 wrong_questions。\n"
         "2. 【跨时段撤回】查看已有 active_anki_cards / active_wrong_questions。如果本批新消息表明用户澄清了之前（例如休息前）已沉淀卡片的误判，必须把对应卡片 ID 放入 retract_card_ids（或 retract_wrong_question_ids）并填写 retract_reason。\n"
-        "3. 【Tier-1 高敏感薄弱信号优先 · 语义判定而非死板字面匹配】只要用户在原文中以任何相近语义暴露了对某个具体知识点的薄弱（包括直接认错「弄错了/忘了/搞混了」，以及委婉表达「不太清楚/不太了解/模棱两可/有点模糊/没把握/似懂非懂/说不清区别/大概猜的」等），这属于极高价值的真实反馈，**绝不能遗漏**，优先提炼为误区对比型 Anki 卡并填 distill_tier=\"explicit_self_report\"（除非后续轮次用户已独立完整讲透并通过检验）；front 写场景对比问句，back 采用「常见直觉误区/模糊点：...\\n正确本质：...」结构。经过多轮确认仍有真实理解缺口且未被后续澄清的，distill_tier 填 \"verified_gap\"。\n"
+        "3. 自述薄弱 explicit_self_report 或已核实缺口 verified_gap 可制对比卡。关键原理 key_point 可独立制卡，"
+        "须附教材原话 reference_quote、复习价值 review_reason 及讲到该关系的消息。不可虚构答错。"
+        "错题须有实际题目、用户错误作答 user_answer、可靠判定和正确依据，列出题目、作答、判定的消息 ID，"
+        "若有核验过的练习事件则附 attempt_event_id。同一点优先错题，不再制卡。真错后学会不撤回历史。\n"
         "4. 【强溯源 + 去重 + 封顶】每条 card 和 wrong_question 必须填写来自本批原文的真实整数 evidence_message_ids（绝不可编造 ID）；严禁与 active_* 或 retracted_* 语义重复；本批 cards 与 wrong_questions 总数最多 3 条，宁缺毋滥（无真正错点时返回空数组 []）。\n"
         f"5. {tier1_note}\n"
         f"{chapter_instruction}{anchor_case_instruction}\n\n"
         "仅输出合法 JSON 对象，cards 和 wrong_questions 必须同时返回，检查后没有新增的字段填 []。"
-        "每条候选须引用含该知识点的用户原话 ID。仅用户明确纠正相应知识点时才撤回。字段结构：\n"
+        "除教材原理卡外须引用本人作答或自述。仅用户明确纠正相应知识点时才撤回。字段结构：\n"
         "{\n"
-        '  "cards": [{"front": "...", "back": "...", "distill_tier": "explicit_self_report|verified_gap", "tags": "逗号标签", "evidence_message_ids": [12, 13]}],\n'
-        '  "wrong_questions": [{"content": "...", "answer": "...", "explanation": "...", "knowledge_point": "...", "evidence_message_ids": [12]}],\n'
+        '  "cards": [{"front": "...", "back": "...", "distill_tier": "explicit_self_report|verified_gap|key_point", "tags": "逗号标签", "evidence_message_ids": [12, 13]}],\n'
+        '  "wrong_questions": [{"content": "...", "user_answer": "...", "answer": "...", "explanation": "...", "knowledge_point": "...", "evidence_message_ids": [11,12,13]}],\n'
         '  "retract_card_ids": [],\n'
         '  "retract_wrong_question_ids": [],\n'
         '  "retract_reason": "",\n'
@@ -489,16 +611,29 @@ async def settle_conversation_session(
     *,
     trigger: str = "manual",
     provider: Any = None,
+    now: datetime | None = None,
+    on_provider=None,
+    boundary: tuple | None = None,
 ) -> dict[str, Any]:
     """Run lossless incremental settlement over raw messages beyond ``settled_until_message_id``.
 
     Caller owns commit/rollback.
     """
+    from app.services.coach_post_lesson import Lesson
+
+    lesson = Lesson(user_id, conversation_id, trigger, now, boundary, on_provider) if post_lesson_enabled() else None
+    result = await _settle(db, user_id, conversation_id, trigger, provider, lesson)
+    if lesson and lesson.proposal and lesson.proposal.status != "stale":
+        return lesson.finish(result)
+    return result
+
+
+async def _settle(db, user_id, conversation_id, trigger, provider, lesson):
     conv = await db.scalar(
         select(ChatConversation).where(
             ChatConversation.id == conversation_id,
             ChatConversation.user_id == user_id,
-        )
+        ).execution_options(populate_existing=True)
     )
     if conv is None:
         return {"status": "missing"}
@@ -507,7 +642,10 @@ async def settle_conversation_session(
     material_id = int(conv.material_id) if conv.material_id else None
     chapter_title: str | None = None
     if chapter_id is not None:
-        chapter_title = await db.scalar(select(Chapter.title).where(Chapter.id == chapter_id))
+        chapter_title = await db.scalar(select(Chapter.title).join(Material).where(
+            Chapter.id == chapter_id, Material.user_id == user_id))
+        if chapter_title is None:
+            return {"status": "missing"}
 
     anchor_case_id: int | None = None
     anchor_case_summary: str | None = None
@@ -531,10 +669,11 @@ async def settle_conversation_session(
     except Exception as exc:
         logger.warning("Resolve anchor case during settlement skipped: %s", exc)
 
-    _, prev_watermark, raw_rows = await _load_unsettled_raw_messages(db, user_id, conversation_id)
-    if not raw_rows:
+    summary, prev_watermark, raw_rows = await _load_unsettled_raw_messages(db, user_id, conversation_id)
+    stop = await lesson.prepare(db, conv, summary) if lesson else None
+    if stop or (not lesson and not raw_rows):
         return {
-            "status": "nothing_to_settle",
+            "status": stop or "nothing_to_settle",
             "conversation_id": conversation_id,
             "settled_until_message_id": prev_watermark,
             "scanned_messages": 0,
@@ -545,8 +684,13 @@ async def settle_conversation_session(
             "summary_note": "",
         }
 
+    if lesson and (lesson.state.get('focus') or {}).get('away_from_bound_scope'):
+        # A temporary course switch is local to the window. Never project
+        # that material's progress back onto the formally bound chapter.
+        chapter_id = material_id = chapter_title = anchor_case_id = anchor_case_summary = None
+
     # Snapshot immutable message values before potential rollback + LLM I/O
-    raw_snapshots = [
+    raw_snapshots = lesson.rows if lesson else [
         SimpleNamespace(
             id=int(r.id),
             role=str(r.role),
@@ -555,7 +699,8 @@ async def settle_conversation_session(
         )
         for r in raw_rows
     ]
-    user_messages = {r.id: r.content for r in raw_snapshots if r.role == "user"}
+    user_messages = {r.id: r.content for r in raw_snapshots if r.role == "user"
+                     and (not lesson or r.id > lesson.settled)}
     latest_msg_id = int(raw_snapshots[-1].id)
     latest_msg_at = raw_snapshots[-1].created_at
 
@@ -631,7 +776,24 @@ async def settle_conversation_session(
                           and wq.source_conversation_id == conversation_id}
 
     locale = await user_locale(db, user_id)
-    if provider is None:
+    if lesson:
+        def build_prompt(window, scale):
+            return _build_settlement_prompt(
+                window_rows=window,
+                active_cards=active_cards_ctx[:int(12 * scale)],
+                retracted_cards=retracted_cards_ctx[:int(6 * scale)],
+                active_wqs=active_wqs_ctx[:int(10 * scale)],
+                retracted_wqs=retracted_wqs_ctx[:int(6 * scale)],
+                chapter_title=chapter_title, has_chapter=chapter_id is not None,
+                anchor_case_summary=anchor_case_summary,
+            )
+
+        if not await lesson.analyze(db, provider, locale, build_prompt):
+            return {"status": "skipped", "conversation_id": conversation_id,
+                    "settled_until_message_id": prev_watermark, "scanned_messages": 0, "created_cards": [],
+                    "created_wrong_questions": [], "retracted_card_ids": [], "retracted_wrong_question_ids": [],
+                    "summary_note": ""}
+    elif provider is None:
         provider = await AIProviderFactory.create_provider(
             db=db,
             user_id=user_id,
@@ -641,7 +803,7 @@ async def settle_conversation_session(
     # Release DB read transaction before network LLM calls
     await db.rollback()
 
-    windows = _sliding_windows(raw_snapshots)
+    windows = lesson.cached["windows"] if lesson else _sliding_windows(raw_snapshots)
     merged_cards: list[SettledCardCandidate] = []
     merged_wqs: list[SettledWrongQuestionCandidate] = []
     retract_card_ids: set[int] = set()
@@ -654,30 +816,34 @@ async def settle_conversation_session(
     complete = True
 
     old_limit = getattr(provider, "max_output_tokens", 2048)
+    visible = set()
+    carry_ids = set()
     try:
-        if hasattr(provider, "max_output_tokens"):
+        if not lesson and hasattr(provider, "max_output_tokens"):
             provider.max_output_tokens = min(int(old_limit or 2048), 4096)
-        for window in windows:
-            prompt = _build_settlement_prompt(
-                window_rows=window,
-                active_cards=active_cards_ctx,
-                retracted_cards=retracted_cards_ctx,
-                active_wqs=active_wqs_ctx,
-                retracted_wqs=retracted_wqs_ctx,
-                chapter_title=chapter_title,
-                has_chapter=(chapter_id is not None),
-                anchor_case_summary=anchor_case_summary,
-            )
-            response = await provider.chat(
-                messages=[{"role": "user", "content": prompt}],
-                system_prompt=(
-                    "你是严谨的学习会话无损结算器，只输出合法 JSON，不输出额外解释。\n"
-                    + language_instruction(locale)
-                ),
-                temperature=0.0,
-            )
+        for batch in windows:
+            if lesson:
+                visible = set(batch["ids"]) | carry_ids
+                window = [r for r in raw_snapshots if r.id in visible and r.id > lesson.settled]
+                data = dict(batch["data"])
+                if not data.get("summary_note") and isinstance(data.get("checkpoint"), str):
+                    data["summary_note"] = data["checkpoint"][:400]
+                response = json.dumps(data, ensure_ascii=False)
+            else:
+                window = batch
+                prompt = _build_settlement_prompt(
+                    window_rows=window, active_cards=active_cards_ctx, retracted_cards=retracted_cards_ctx,
+                    active_wqs=active_wqs_ctx, retracted_wqs=retracted_wqs_ctx, chapter_title=chapter_title,
+                    has_chapter=chapter_id is not None, anchor_case_summary=anchor_case_summary,
+                )
+                response = await provider.chat(
+                    messages=[{"role": "user", "content": prompt}],
+                    system_prompt="你是严谨的学习会话无损结算器，只输出合法 JSON，不输出额外解释。\n" + language_instruction(locale),
+                    temperature=0.0,
+                )
             try:
-                ensure_complete_response(provider)
+                if not lesson:
+                    ensure_complete_response(provider)
                 payload, judged = _parse_settlement_payload(response)
             except ValueError:
                 complete = False
@@ -686,6 +852,21 @@ async def settle_conversation_session(
             window_ids = {row.id for row in window}
             for item in [*payload.cards, *payload.wrong_questions]:
                 item.evidence_message_ids = sorted(window_ids.intersection(item.evidence_message_ids))
+            if lesson:
+                # Each successive window must explicitly re-endorse earlier
+                # proposals after seeing later corrections, including withdrawals.
+                carry_ids = {mid for item in [*payload.cards, *payload.wrong_questions]
+                             for mid in item.evidence_message_ids}
+                carry_ids.update(r.id for r in window if r.role == "user" and _USER_CORRECTION.search(r.content))
+                if payload.chapter_state:
+                    carry_ids.update(mid for c in payload.chapter_state.unresolved_confusions
+                                     for mid in c.message_ids if mid in window_ids)
+                merged_cards.clear()
+                merged_wqs.clear()
+                retract_card_ids.clear()
+                retract_wq_ids.clear()
+                merged_chapter_state = None
+                merged_anchor_case_update = None
             merged_cards.extend(payload.cards)
             merged_wqs.extend(payload.wrong_questions)
             card_ids = _supported_retractions(payload.retract_card_ids, active_cards_ctx[:30], window)
@@ -735,7 +916,7 @@ async def settle_conversation_session(
                         ),
                     )
     finally:
-        if hasattr(provider, "max_output_tokens"):
+        if not lesson and hasattr(provider, "max_output_tokens"):
             provider.max_output_tokens = old_limit
 
     # Re-enter write phase under owner mutation lock
@@ -743,6 +924,7 @@ async def settle_conversation_session(
     conv_locked = await db.scalar(
         select(ChatConversation)
         .where(ChatConversation.id == conversation_id, ChatConversation.user_id == user_id)
+        .with_for_update()
         .execution_options(populate_existing=True)
     )
     if conv_locked is None:
@@ -751,7 +933,26 @@ async def settle_conversation_session(
     # A retry or a concurrent settlement may have moved the watermark during
     # model I/O. Never apply a partial overlap or stale retractions.
     summary_locked, current, current_rows = await _load_unsettled_raw_messages(db, user_id, conversation_id)
-    if (current != prev_watermark or conv_locked.is_archived or conv_locked.chapter_id != chapter_id
+    if lesson:
+        if not await lesson.lock(db, conv_locked, summary_locked):
+            return {"status": "inconclusive", "conversation_id": conversation_id,
+                    "settled_until_message_id": current, "scanned_messages": 0, "created_cards": [],
+                    "created_wrong_questions": [], "retracted_card_ids": [], "retracted_wrong_question_ids": [],
+                    "summary_note": ""}
+        await lesson.apply_memories(db, summary_locked, conv_locked)
+        if summary_locked is None:
+            summary_locked = await db.scalar(select(ConversationSummary).where(
+                ConversationSummary.user_id == user_id, ConversationSummary.conversation_id == conversation_id))
+        if lesson.settled >= latest_msg_id:
+            return {"status": "settled", "conversation_id": conversation_id, "settled_until_message_id": current,
+                    "scanned_messages": len(raw_snapshots), "created_cards": [], "created_wrong_questions": [],
+                    "retracted_card_ids": [], "retracted_wrong_question_ids": [], "summary_note": ""}
+        if len(windows) > 1 and not complete:
+            merged_cards.clear()
+            merged_wqs.clear()
+            retract_card_ids.clear()
+            retract_wq_ids.clear()
+    elif (current != prev_watermark or conv_locked.is_archived or conv_locked.chapter_id != chapter_id
             or conv_locked.material_id != material_id
             or [(r.id, r.role, r.content) for r in current_rows] != [(r.id, r.role, r.content) for r in raw_snapshots]):
         return {"status": "nothing_to_settle" if not current_rows else "inconclusive", "conversation_id": conversation_id,
@@ -832,24 +1033,31 @@ async def settle_conversation_session(
 
     created_cards: list[AnkiCard] = []
     created_wqs: list[tuple[WrongQuestion, Question]] = []
+    draft_ids: list[int] = []
     seen_card_norms = set(existing_card_norms)
     seen_wq_norms = set(existing_wq_norms)
-    remaining_budget = MAX_ITEMS_PER_SETTLEMENT
+    remaining_budget = MAX_ITEMS_PER_SETTLEMENT - (sum(
+        key.startswith(("card:", "wrong:", "draft:")) for key in lesson.receipts) if lesson else 0)
     receipts, retracted = await _review_evidence_index(
-        db, user_id, conversation_id, set(user_messages),
+        db, user_id, conversation_id, {r.id for r in raw_snapshots},
     ) if merged_cards or merged_wqs else ({}, {})
+    draft_norms, draft_terms = await _draft_index(db, user_id, conversation_id, raw_snapshots) if (
+        merged_cards or merged_wqs) else (set(), {})
     already_saved = 0
 
-    def accept_candidate(ids: list[int], front: str, subject: str, seen: set[str]) -> bool:
+    def accept_candidate(ids, front, topics, seen):
         nonlocal complete, already_saved
-        topics = _gap_topics(ids, user_messages, subject)
         if (not topics or not _normalize_topic(front)
                 or any(retracted.get(mid, set()) & terms for mid, terms in topics.items())):
             complete = False
+            if lesson:
+                lesson.retry_model = True
             return False
         # An actual receipt for this learner utterance + topic survives prompt
         # truncation, rewording, a change of item type and concurrent retries.
-        if any(receipts.get(mid, set()) & terms for mid, terms in topics.items()):
+        if (_is_duplicate_topic(front, draft_norms)
+                or any((receipts.get(mid, set()) | draft_terms.get(mid, set())) & terms
+                       for mid, terms in topics.items())):
             already_saved += 1
             return False
         if remaining_budget <= 0 or _is_duplicate_topic(front, seen):
@@ -861,10 +1069,7 @@ async def settle_conversation_session(
             receipts.setdefault(mid, set()).update(terms)
         return True
 
-    for cand in merged_cards:
-        ev_ids = cand.evidence_message_ids
-        if not accept_candidate(ev_ids, cand.front, f'{cand.front} {cand.back}', seen_card_norms):
-            continue
+    async def create_card(cand):
         from app.services.review_auto_tag_service import join_tags, normalize_tag_list, schedule_anki_auto_tag
 
         tag_parts = normalize_tag_list(cand.tags, max_tags=3, drop_noise=True)
@@ -880,7 +1085,7 @@ async def settle_conversation_session(
             note=f"会话 #{conversation_id} 无损结算（{trigger}）",
             chapter_id=chapter_id,
             source_conversation_id=conversation_id,
-            evidence_message_ids=ev_ids,
+            evidence_message_ids=cand.evidence_message_ids,
             distill_tier=cand.distill_tier,
             due_at=now,
             interval_days=1,
@@ -890,20 +1095,13 @@ async def settle_conversation_session(
         db.add(card)
         await db.flush()
         schedule_anki_auto_tag(int(card.id), int(user_id))
-        created_cards.append(card)
-        remaining_budget -= 1
+        return card
 
-    # 3. Persist wrong_questions (requires chapter_id because Question.chapter_id is NOT NULL;
-    #    for free conversations without a chapter, promote valid gaps into comparison Anki cards instead)
-    for cand in merged_wqs:
-        ev_ids = cand.evidence_message_ids
-        if not accept_candidate(ev_ids, cand.content, f'{cand.content} {cand.answer} {cand.knowledge_point or ""}',
-                                seen_wq_norms if chapter_id is not None else seen_card_norms):
-            continue
-        if chapter_id is not None:
+    async def create_wrong(cand, source_chapter):
+        if source_chapter is not None:
             q = Question(
                 user_id=user_id,
-                chapter_id=chapter_id,
+                chapter_id=source_chapter,
                 question_type="short_answer",
                 content=cand.content.strip(),
                 answer=cand.answer.strip(),
@@ -924,7 +1122,7 @@ async def settle_conversation_session(
                 knowledge_point=(cand.knowledge_point or "").strip()[:100] or None,
                 tags_source="auto",
                 source_conversation_id=conversation_id,
-                evidence_message_ids=ev_ids,
+                evidence_message_ids=cand.evidence_message_ids,
             )
             db.add(wq)
             await db.flush()
@@ -944,43 +1142,60 @@ async def settle_conversation_session(
                 repetitions=0,
                 status="pending",
             )
-            created_wqs.append((wq, q))
-            remaining_budget -= 1
-        else:
-            back_parts = [f"正确本质：{cand.answer.strip()}"]
-            if cand.explanation.strip():
-                back_parts.append(f"解析：{cand.explanation.strip()}")
-            from app.services.review_auto_tag_service import join_tags, normalize_category, normalize_tag_list, schedule_anki_auto_tag
+            return wq, q
+        raise ValueError("wrong question requires a verified chapter")
 
-            fallback_cat = normalize_category(cand.knowledge_point)
-            fallback_tags = join_tags(
-                normalize_tag_list(cand.knowledge_point, max_tags=2, exclude_category=fallback_cat, drop_noise=True),
-                exclude_category=fallback_cat,
-                drop_noise=True,
-            )
-            card = AnkiCard(
-                user_id=user_id,
-                front=cand.content.strip(),
-                back="\n".join(back_parts),
-                source="ai",
-                category=fallback_cat,
-                tags=fallback_tags,
-                tags_source="auto",
-                note=f"会话 #{conversation_id} 无损结算（{trigger}）",
-                chapter_id=None,
-                source_conversation_id=conversation_id,
-                evidence_message_ids=ev_ids,
-                distill_tier="verified_gap",
-                due_at=now,
-                interval_days=1,
-                ease_factor=250,
-                repetitions=0,
-            )
-            db.add(card)
-            await db.flush()
-            schedule_anki_auto_tag(int(card.id), int(user_id))
+    # Give a verified attempt first refusal on the review budget. A failed
+    # wrong-question write may never turn into a fallback card for that evidence.
+    for cand in [*merged_wqs, *merged_cards]:
+        ids = cand.evidence_message_ids
+        wrong = isinstance(cand, SettledWrongQuestionCandidate)
+        if wrong:
+            topics, source_chapter = _wrong_topics(cand, lesson, user_messages)
+            if source_chapter is not None:
+                if (chapter_id not in (None, source_chapter) or not await db.scalar(
+                    select(Chapter.id).join(Material).where(
+                        Chapter.id == source_chapter, Material.user_id == user_id,
+                    )
+                )):
+                    topics = {}
+            source_chapter = source_chapter or chapter_id
+            front, seen = cand.content, seen_wq_norms
+        else:
+            front, seen = cand.front, seen_card_norms
+            topics = (_key_point_topics(cand, lesson) if cand.distill_tier == "key_point"
+                      else _gap_topics(ids, user_messages, f"{cand.front} {cand.back}"))
+        if not accept_candidate(ids, front, topics, seen):
+            continue
+        try:
+            async with db.begin_nested():
+                if wrong and not source_chapter:
+                    if not lesson:
+                        raise ValueError("unbound wrong question")
+                    draft_id = await _pending_wrong(db, lesson, cand, next(iter(topics)))
+                elif wrong:
+                    wq, q = await create_wrong(cand, source_chapter)
+                else:
+                    card = await create_card(cand)
+        except Exception as exc:
+            if not lesson:
+                raise
+            logger.warning("Lesson review write failed conversation=%s type=%s", conversation_id, type(exc).__name__)
+            complete = False
+            lesson.write_failed = True
+            continue
+        if wrong and not source_chapter:
+            draft_ids.append(draft_id)
+            receipt = f"draft:{draft_id}"
+        elif wrong:
+            created_wqs.append((wq, q))
+            receipt = f"wrong:{wq.id}"
+        else:
             created_cards.append(card)
-            remaining_budget -= 1
+            receipt = f"card:{card.id}"
+        if lesson:
+            lesson.receipts[receipt] = list(ids)
+        remaining_budget -= 1
 
     # 4. Phase 4 T4.1: link core chapter/concept-bound settled Anki cards into 48h delayed retest queue
     #     without reviving any schedule the learner explicitly skipped.
@@ -1038,7 +1253,7 @@ async def settle_conversation_session(
             if reminder:
                 reminder.status, reminder.is_archived = 'skipped', True
 
-    changed = bool(created_cards or created_wqs or applied_retract_cards or applied_retract_wqs)
+    changed = bool(created_cards or created_wqs or draft_ids or applied_retract_cards or applied_retract_wqs)
     result = {
         "status": "settled" if complete else ("partial" if changed or already_saved else "inconclusive"),
         "conversation_id": conversation_id,
@@ -1048,6 +1263,7 @@ async def settle_conversation_session(
         "settled_until_message_id": latest_msg_id if complete else prev_watermark,
         "created_cards": [_serialize_settled_card(c) for c in created_cards],
         "created_wrong_questions": [_serialize_settled_wrong_question(wq, q) for wq, q in created_wqs],
+        "pending_wrong_draft_ids": draft_ids,
         "already_saved": already_saved,
         "retracted_card_ids": applied_retract_cards,
         "retracted_wrong_question_ids": applied_retract_wqs,
@@ -1226,6 +1442,18 @@ async def get_conversation_settlement(
         return {"status": "missing"}
 
     summary, watermark, pending_rows = await _load_unsettled_raw_messages(db, user_id, conversation_id)
+    pending_count = len(pending_rows)
+    if post_lesson_enabled() and summary and watermark > (summary.digest_until_message_id or 0):
+        from app.services.chapter_mainline import teaching_message
+        # The review half can succeed before memory extraction. Those rows
+        # must remain actionable when the learner reopens the settlement UI.
+        from sqlalchemy import func
+        pending_count += await db.scalar(select(func.count(ChatMessage.id)).where(
+            ChatMessage.conversation_id == conversation_id, teaching_message(),
+            ChatMessage.id > (summary.digest_until_message_id or 0), ChatMessage.id <= watermark,
+            ChatMessage.role.in_(('user', 'assistant')), ChatMessage.status.in_(('completed', 'interrupted')),
+            func.trim(ChatMessage.content) != '',
+        ))
 
     cards = list(
         (
@@ -1270,7 +1498,7 @@ async def get_conversation_settlement(
     return {
         "conversation_id": conversation_id,
         "settled_until_message_id": watermark,
-        "unsettled_message_count": len(pending_rows),
+        "unsettled_message_count": pending_count,
         "cards": [_serialize_settled_card(c) for c in cards],
         "wrong_questions": [_serialize_settled_wrong_question(wq, q) for wq, q in wq_rows],
         "retracted_count": retracted_count,

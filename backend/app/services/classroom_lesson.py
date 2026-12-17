@@ -50,7 +50,7 @@ async def prepare_lesson_pause(db, uid, conversation_id, snapshot, intent, *, no
     move = snapshot["teaching_move"]
     concept = move["concept_id"]
     step = snapshot["recommended_next_step"]["kind"]
-    if (not isinstance(concept, int) or intent.intent not in ("resume", "explicit_topic", "seek_advice")
+    if (not isinstance(concept, int) or intent.intent not in ("resume", "explicit_topic", "seek_advice", "conversation")
             or intent.no_quiz or intent.skip_review_today or intent.direct_style or intent.tired
             or not intent.allow_questions or intent.is_translation_or_quote
             or step in ("pause", "micro_action", "take_retest", "complete_remediation", "repair_concept",

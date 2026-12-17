@@ -18,6 +18,8 @@ from app.models.chat import (
     ChatToolCall, ChatTurn,
 )
 from app.models.chat_ui_block import ChatUIBlock
+from app.models.coach_session_state import CoachSessionState
+from app.models.memory import ConversationSummary
 from app.models.execution_journal import ChatExecutionEvent
 from app.models.side_thread import ChatSideThread
 from app.models.user import User
@@ -101,12 +103,26 @@ async def seeded(tmp_path):
 @pytest.mark.asyncio
 async def test_truncate_cleans_only_suffix_and_can_send_again(seeded):
     s = seeded
+    async with s.factory.begin() as db:
+        end = await db.scalar(select(func.max(ChatMessage.id)))
+        db.add(ConversationSummary(
+            user_id=s.owner_id, conversation_id=s.conv_id, summary='removed-turn',
+            compaction_summary='removed-turn', covers_until_message_id=end,
+            digest_until_message_id=end, settled_until_message_id=end,
+        ))
+        db.add(CoachSessionState(user_id=s.owner_id, conversation_id=s.conv_id, revision=1,
+                                 focus={'point': 'removed-turn'}, observations={}))
     response = await s.client.post(f"/api/conversations/{s.conv_id}/truncate", json={"keep_count": 2})
     assert response.status_code == 200, response.text
     assert response.json() == {"id": s.conv_id, "kept_count": 2, "deleted_count": 2}
     async with s.factory() as db:
         conv = await db.get(ChatConversation, s.conv_id)
         assert conv.summary is None
+        assert await db.get(CoachSessionState, (s.owner_id, s.conv_id)) is None
+        summary = await db.scalar(select(ConversationSummary))
+        assert summary.compaction_summary is None and summary.summary is None
+        assert summary.covers_until_message_id is None
+        assert summary.digest_until_message_id == summary.settled_until_message_id == 2
         assert conv.title == "Keep title" and conv.updated_at > datetime(2020, 1, 1)
         assert [m.content for m in (await db.scalars(select(ChatMessage).order_by(ChatMessage.id))).all()] == [
             "kept-turn:user", "kept-turn:assistant"]

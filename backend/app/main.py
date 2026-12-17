@@ -96,8 +96,8 @@ def trigger_recovery_wakeup(app_obj: FastAPI | None = None, *, reason: str = "wa
 def _coach_idle_digest_worker_allowed() -> bool:
     """Use the server PostgreSQL scheduler, not the desktop SQLite process.
 
-    SQLite already receives post-turn digest and 70% pre-compaction; periodic
-    multi-process scans would create competing SQLite writers.
+    SQLite drains only queued window IDs and retries. A broad raw history
+    sweep would create competing desktop writers.
     """
     return bool(settings.COACH_IDLE_DIGEST_ENABLED and not _is_sqlite())
 

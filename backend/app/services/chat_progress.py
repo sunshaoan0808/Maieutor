@@ -176,6 +176,15 @@ async def save_chat_progress(*, body, user_id: int, content=None, status="stream
                 should_auto_title = not existed
                 conv.title = build_provisional_title(body.message)
             conv.updated_at = now
+            if (content is not None and status in ('completed', 'interrupted') and not parking
+                    and not conv.project_id and not conv.is_archived and not action_status
+                    and getattr(body, 'chat_mode', 'normal') in ('normal', 'coach')):
+                from app.services.coach_idle_digest_worker import queue_desktop_lesson
+                try:
+                    async with db.begin_nested():
+                        await queue_desktop_lesson(db, user_id, conv.id, now)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('Lesson wakeup skipped: %s', type(exc).__name__)
         await db.commit()
         return {
             "existed": existed,

@@ -463,14 +463,14 @@ def _bank_source_matches(row, event):
 
 def _answer_text(value):
     """Reject passive turns even when a tool mistakenly classified one as an answer."""
-    from app.services.learning_intent import parse_turn_intent
+    from app.services.learning_intent import parse_turn_constraints
 
     text = " ".join(str(value or "").split())
     if not text or re.search(r"查(?:一下|个)?(?:词|单词)|什么意思|怎么翻译|^翻译|\blook up\b|\btranslate\b", text, re.I):
         return False
     if re.fullmatch(r"(?:好[的吧]?|知道了|收到|谢谢|懂了|明白了|跳过|不做了|不用了|ok|thanks|skip)[。！! .]*", text, re.I):
         return False
-    intent = parse_turn_intent(text)
+    intent = parse_turn_constraints(text)
     return intent.intent not in ("stop", "direct_answer") and not intent.no_quiz
 
 

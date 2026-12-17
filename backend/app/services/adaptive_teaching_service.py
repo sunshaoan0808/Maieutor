@@ -28,7 +28,7 @@ from app.services.coach_answer_feedback import (
 )
 from app.services.learning_candidates import goal_material_ids
 from app.services.learning_event_service import CanonicalEventType
-from app.services.learning_intent import is_resume_utterance, parse_turn_intent
+from app.services.learning_intent import TurnIntent, is_resume_utterance, parse_turn_intent
 from app.services.open_learning_evidence import (
     ALL_UNDERSTANDING_FACETS,
     FacetObservation,
@@ -524,21 +524,23 @@ async def teaching_move(
     conversation_id: int | None = None,
     prior_turn_concept_id: int | None = None,
     dimension: str | None = None,
+    chat_constraints: TurnIntent | None = None,
 ):
     """Choose at most one instructional move; scoped evidence never certifies a whole lesson."""
     text = (topic or "").strip()[:240]
-    turn = parse_turn_intent(text)
+    turn = chat_constraints or parse_turn_intent(text)
+    resume = chat_constraints is None and is_resume_request(text)
     if turn.intent == "direct_answer":
         return {"move": "answer_directly", "questions": 0}
     if turn.intent == "stop" or turn.available_minutes == 0:
         return {"move": "pause", "questions": 0}
-    if turn.intent == "explicit_topic" and turn.direct_style:
+    if turn.direct_style:
         return {"move": "answer_directly", "questions": 0}
     if turn.requests_practice and turn.available_minutes is not None:
         return {'move': 'active_recall', 'questions': 1, 'minutes': turn.available_minutes}
     if turn.available_minutes is not None and turn.available_minutes <= 10:
         return {"move": "short_example", "questions": 0, "minutes": turn.available_minutes}
-    if turn.intent == "explicit_topic" and turn.no_quiz:
+    if turn.intent in ("conversation", "explicit_topic") and turn.no_quiz:
         return {"move": "worked_example", "questions": 0}
 
     from app.services.session_settlement_service import _SELF_RESOLVED, _USER_CORRECTION
@@ -580,7 +582,7 @@ async def teaching_move(
     if goal_id is not None:
         goal, goal_mids, goal_ch_ids = await _resolve_goal_scope_assets(db, int(uid), int(goal_id))
         if goal is None:
-            return {"move": "worked_example" if (text and not is_resume_request(text)) else "active_recall", "questions": 1}
+            return {"move": "worked_example" if (text and not resume) else "active_recall", "questions": 1}
 
     # D05 concept resolution (explicit ID -> confirmed Concept/Alias -> unique anaphora -> local).
     resolved = await resolve_concept_for_open_turn(
@@ -663,7 +665,7 @@ async def teaching_move(
                     and prior.get('material_id') == effective_material_id
                     and any(r.attempt_id == prior.get('attempt_id') and not r.revoked for r in l1_records)):
                 target_concept_id = prior['concept_id']
-    if target_concept_id is None and (not text or is_resume_request(text)):
+    if target_concept_id is None and (not text or resume):
         latest_l2_choice = (to_utc(l2_facts[0].observed_at), int(l2_facts[0].concept_id)) if l2_facts else None
         # Compute latest substantive non-revoked L1 concept inside window.
         l1_any_signal = derive_open_teaching_signal(
@@ -832,7 +834,7 @@ async def teaching_move(
                 "does_not_alter_l2_or_fsrs": True,
             }
 
-    if text and not is_resume_request(text):
+    if text and not resume:
         result: dict[str, Any] = {"move": "worked_example", "questions": 1}
         if target_concept_id is not None:
             result["concept_id"] = target_concept_id

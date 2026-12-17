@@ -662,6 +662,9 @@ async def append_conversation_messages(
             conv.title = content[:50]
         conv.updated_at = utc_now_db()
 
+    if created and not conv.project_id and not conv.is_archived:
+        from app.services.coach_idle_digest_worker import queue_desktop_lesson
+        await queue_desktop_lesson(db, conv.user_id, conv.id, conv.updated_at)
     await db.flush()
     return {"messages": created}
 
@@ -686,6 +689,7 @@ async def update_conversation(
 
     fields_set = provided_model_fields(body)
 
+    old_scope = (conv.project_id, conv.material_id, conv.chapter_id)
     if body.title is not None:
         conv.title = body.title
     if "project_id" in fields_set:
@@ -712,6 +716,8 @@ async def update_conversation(
         conv.is_pinned = body.is_pinned
     if body.is_archived is not None:
         conv.is_archived = body.is_archived
+    if old_scope != (conv.project_id, conv.material_id, conv.chapter_id):
+        await _discard_lesson_projection(db, current_user.id, conversation_id)
 
     await db.commit()
     await db.refresh(conv)
@@ -741,6 +747,16 @@ async def update_conversation(
     return response_payload
 
 
+async def _discard_lesson_projection(db, uid, conversation_id):
+    """A changed source cannot keep its old working card or pending writes."""
+    from app.models.coach_session_state import CoachSessionBatch, CoachSessionState
+    from app.models.coach_settlement import CoachLessonWakeup, CoachSettlementProposal
+
+    for model in (CoachSessionBatch, CoachSessionState, CoachSettlementProposal, CoachLessonWakeup):
+        await db.execute(delete(model).where(
+            model.user_id == uid, model.conversation_id == conversation_id))
+
+
 @router.post("/{conversation_id}/truncate")
 async def truncate_conversation(
     conversation_id: int,
@@ -764,6 +780,29 @@ async def truncate_conversation(
     ).order_by(ChatMessage.id.asc()))).all()
     kept, to_delete = messages[:body.keep_count], messages[body.keep_count:]
     if to_delete:
+        from app.models.memory import ConversationSummary
+        await _discard_lesson_projection(db, current_user.id, conversation_id)
+        # Neither a saved summary nor a cursor may hide new messages when
+        # SQLite reuses ids from the edited suffix.
+        summary = await db.scalar(select(ConversationSummary).where(
+            ConversationSummary.user_id == current_user.id,
+            ConversationSummary.conversation_id == conversation_id))
+        if summary:
+            if not kept:
+                await db.delete(summary)
+            else:
+                last = kept[-1].id
+                if (summary.covers_until_message_id or 0) > last:
+                    summary.compaction_summary = summary.covers_until_message_id = None
+                if (summary.digest_until_message_id or 0) > last:
+                    summary.summary = summary.key_points = summary.todo_items = None
+                    summary.questions_asked = summary.confusions = summary.misconceptions = None
+                    summary.review_prompts = summary.topics = summary.decisions = summary.open_questions = None
+                    summary.digest_until_message_id = last
+                    summary.message_count = len(kept)
+                    summary.last_message_at = kept[-1].created_at
+                if (summary.settled_until_message_id or 0) > last:
+                    summary.settled_until_message_id = last
         deleted_ids = [message.id for message in to_delete]
         # In this schema turn identity lives on ChatMessage, not on ChatTurn.
         turn_ids = {message.turn_id for message in to_delete if message.turn_id}
@@ -992,14 +1031,40 @@ async def continue_chapter_endpoint(
     """为同一章节开启清爽新对话窗口，自动结算并继承三层零失真上下文。"""
     from app.services.chapter_continuation_service import continue_chapter_in_new_window
 
+    uid = int(current_user.id)
+    deferred = settings.COACH_POST_LESSON_ENABLED
     res = await continue_chapter_in_new_window(
         db,
-        user_id=int(current_user.id),
+        user_id=uid,
         conversation_id=conversation_id,
-        settle_first=True,
+        settle_first=not deferred,
     )
     if res.get("status") == "missing":
         raise HTTPException(status_code=404, detail="对话不存在")
     if res.get("status") == "no_chapter":
         raise HTTPException(status_code=400, detail="当前对话未绑定章节，无法开启章节续学窗口")
+    if deferred:
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+        from app.services.background_runner import chat_turn_enrichment_runner
+        from app.services.chapter_mainline import teaching_message
+        from app.services.coach_session_state import read_session_state
+        from app.services.session_settlement_service import settle_conversation_session
+
+        last_id = await db.scalar(select(func.max(ChatMessage.id)).where(
+            ChatMessage.conversation_id == conversation_id, ChatMessage.status.in_(('completed', 'interrupted')),
+            func.trim(ChatMessage.content) != '', teaching_message(),
+        ))
+        revision = (await read_session_state(db, uid, conversation_id))['revision']
+        factory = async_sessionmaker(db.bind, expire_on_commit=False)
+        await db.commit()
+        if last_id:
+            async def finish_handoff():
+                async with factory() as worker:
+                    await settle_conversation_session(
+                        worker, uid, conversation_id, trigger='handoff',
+                        boundary=(uid, conversation_id, last_id, revision),
+                    )
+                    await worker.commit()
+
+            chat_turn_enrichment_runner.submit(('conversation', uid, conversation_id), finish_handoff)
     return res

@@ -12,10 +12,10 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 import app.models  # noqa: F401
 from app.database import Base
 from app.models.user import User
-from app.models.chat import ChatConversation
+from app.models.chat import ChatConversation, ChatMessage
 from app.models.memory import ConversationSummary
 from app.ai.model_profile import resolve_profile
-from app.services.coach_chat_store import HistoryMessage, prepare_context_window
+from app.services.coach_chat_store import HistoryMessage, load_coach_history, prepare_context_window
 
 
 @pytest_asyncio.fixture
@@ -110,7 +110,7 @@ async def test_model_wait_rechecks_owner_and_summary(store, monkeypatch, change)
                 await db.execute(delete(ChatConversation).where(ChatConversation.id == cid))
             elif change == 'newer_digest':
                 db.add(ConversationSummary(user_id=owner, conversation_id=cid,
-                                           summary='并发更新的摘要', covers_until_message_id=999))
+                                           compaction_summary='并发更新的摘要', covers_until_message_id=999))
             await db.commit()
         if change == 'failure':
             raise RuntimeError('mock upstream unavailable')
@@ -131,9 +131,33 @@ async def test_model_wait_rechecks_owner_and_summary(store, monkeypatch, change)
     async with factory() as db:
         summaries = (await db.scalars(select(ConversationSummary))).all()
         if change == 'newer_digest':
-            assert [(s.summary, s.covers_until_message_id) for s in summaries] == [('并发更新的摘要', 999)]
+            assert [(s.compaction_summary, s.covers_until_message_id) for s in summaries] == [('并发更新的摘要', 999)]
         else:
             assert not summaries
+
+
+@pytest.mark.asyncio
+async def test_first_compression_cannot_publish_after_truncate_and_id_reuse(store, monkeypatch):
+    factory, owner, cid = store
+    history, provider = inputs()
+    async with factory.begin() as seed:
+        seed.add_all([ChatMessage(conversation_id=cid, **row.wire()) for row in history])
+
+    async def digest(**kwargs):
+        async with factory.begin() as writer:
+            await writer.execute(delete(ChatMessage).where(ChatMessage.conversation_id == cid))
+            writer.add_all([ChatMessage(id=row.id, conversation_id=cid, role=row.role, content='编辑后的内容')
+                            for row in kwargs['messages']])
+        return '不应再使用的历史'
+
+    monkeypatch.setattr('app.services.conversation_digest.digest_history_slice', digest)
+    async with factory() as db:
+        loaded = await load_coach_history(db, owner, cid)
+        with pytest.raises(HTTPException) as exc:
+            await prepare_context_window(db, owner, cid, loaded, {'role': 'user', 'content': '下一题'}, '教练', provider)
+        assert exc.value.status_code == 409
+        assert not db.in_transaction()
+        assert await db.scalar(select(ConversationSummary)) is None
 
 
 @pytest.mark.asyncio
@@ -148,7 +172,6 @@ async def test_sync_route_releases_reply_transaction_and_preserves_digest(
     """
     from unittest.mock import AsyncMock
     from sqlalchemy import inspect
-    from app.models.chat import ChatMessage
     from app.routers import chat
 
     factory, owner, cid = store
@@ -183,7 +206,8 @@ async def test_sync_route_releases_reply_transaction_and_preserves_digest(
                 ConversationSummary.conversation_id == cid))).all()
             assert len(persisted) == int(needs_digest)
             if needs_digest:
-                assert persisted[0].summary == '同步入口持久摘要'
+                assert persisted[0].compaction_summary == '同步入口持久摘要'
+                assert persisted[0].summary is None
                 assert persisted[0].covers_until_message_id > 0
         reply_calls.append(kwargs)
         if needs_digest:

@@ -42,6 +42,10 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Commits the daily handoff and the learner's explicit next-step edit together so the client can read the checkpoint when streaming ends.",
     ),
+    "app.services.chat_turn_persistence._finish_lesson": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Publishes the explicitly closed lesson on its background session after rechecking the final turn and card version.",
+    ),
     "app.services.chat_turn_persistence.enrich_streamed_chat_turn": TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Owns the independent post-turn session; commits compaction, evidence-backed mistake proposals and learning-event checkpoints separately after the core message is durable.",

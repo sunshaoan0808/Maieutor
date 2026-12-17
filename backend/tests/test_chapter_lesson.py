@@ -20,20 +20,24 @@ pytestmark = pytest.mark.asyncio
 
 
 async def settle(factory, uid, mid, cid, *, gap=False):
+    lines = ['先学梯度传播，梯度方向不清。' if gap else '先学梯度传播', '这步是链式法则', '局部导数连乘', '来看一个例子']
+    last_activity = utc_now_db() - timedelta(minutes=31)
+    start = last_activity - timedelta(minutes=len(lines) - 1)
     async with factory.begin() as db:
-        conv = ChatConversation(user_id=uid, material_id=mid, chapter_id=cid, study_mode='guided')
+        conv = ChatConversation(user_id=uid, material_id=mid, chapter_id=cid, study_mode='guided',
+                                created_at=start, updated_at=last_activity)
         db.add(conv)
         await db.flush()
-        now = utc_now_db().replace(hour=12, minute=0, second=0)
-        for i, text in enumerate(['先学梯度传播', '这步是链式法则', '局部导数连乘', '来看一个例子']):
-            db.add(ChatMessage(conversation_id=conv.id, role='assistant' if i == 3 else 'user',
-                content=text, created_at=now + timedelta(minutes=i)))
+        messages = [ChatMessage(conversation_id=conv.id, role='assistant' if i == 3 else 'user',
+                                content=text, created_at=start + timedelta(minutes=i))
+                    for i, text in enumerate(lines)]
+        db.add_all(messages)
         n = Chapter(material_id=mid, title='动量', content='动量累计了历史梯度的方向。', order_index=2)
         last = Chapter(material_id=mid, title='自适应学习率', content='这里是第三章的专属例题。', order_index=3)
         db.add_all([n, last])
-    provider = FakeProvider(lambda *_: dict(cards=[], wrong_questions=[], summary_note='链式法则之后用例子。',
+    provider = FakeProvider(lambda *_: dict(cards=[], wrong_questions=[], memories=[], summary_note='链式法则之后用例子。',
         chapter_state=dict(mastered_points=['局部导数', '链式法则'], current_stop_point='用例子复核梯度方向',
-                           unresolved_confusions=[dict(topic='方向不清', message_ids=[1])] if gap else [])))
+                           unresolved_confusions=[dict(topic='方向不清', message_ids=[messages[0].id])] if gap else [])))
     async with factory() as db:
         result = await settle_conversation_session(db, uid, conv.id, trigger='idle', provider=provider)
         assert result['status'] == 'settled'

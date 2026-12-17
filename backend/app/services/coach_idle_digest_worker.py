@@ -6,7 +6,7 @@ import logging
 import time
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, exists, func, or_, select, text
+from sqlalchemy import and_, delete, exists, func, or_, select, text, update
 from sqlalchemy.orm import aliased
 
 from app.config import settings
@@ -14,9 +14,12 @@ from app.models.ai_issue import AIIssue
 from app.models.ai_settings import AIProviderSetting
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
 from app.models.memory import ConversationSummary
+from app.models.coach_session_state import CoachSessionState
+from app.models.coach_settlement import CoachLessonWakeup, CoachSettlementProposal
 from app.models.external_chat import ExternalChatSession, ExternalChatSettings
 from app.services.ai_issue_service import DIGEST_OPERATION, INTERRUPTED, record_failure, resolve_issue, retry_limit
 from app.utils.ai_errors import classify_ai_failure
+from app.utils.dialect import conflict_insert, dialect_name
 from app.utils.provider_credentials import user_provider_key
 from app.utils.utc import utc_now_db
 from app.services.agent_job_recovery_service import STALE_STREAM_SECONDS, active_streaming_message
@@ -40,16 +43,25 @@ async def _user_has_configured_ai_key(db, user_id: int) -> bool:
 
 
 def _eligible_jobs(now: datetime, *, idle: bool, retry_only: bool = False):
+    from app.services.chapter_mainline import teaching_message
     summary = select(ConversationSummary.digest_until_message_id).where(
         ConversationSummary.conversation_id == ChatConversation.id,
         ConversationSummary.user_id == ChatConversation.user_id,
     ).scalar_subquery()
+    cursor = func.coalesce(summary.correlate(ChatConversation), 0)
+    uncovered = ChatMessage.id > cursor
+    if settings.COACH_POST_LESSON_ENABLED:
+        settled = select(ConversationSummary.settled_until_message_id).where(
+            ConversationSummary.conversation_id == ChatConversation.id,
+            ConversationSummary.user_id == ChatConversation.user_id,
+        ).correlate(ChatConversation).scalar_subquery()
+        uncovered = or_(uncovered, ChatMessage.id > func.coalesce(settled, 0))
     pending = exists(select(ChatMessage.id).where(
         ChatMessage.conversation_id == ChatConversation.id,
         ChatMessage.role.in_(("assistant", "user")),
         ChatMessage.status.in_(("completed", "interrupted")),
         func.trim(ChatMessage.content) != "",
-        ChatMessage.id > func.coalesce(summary.correlate(ChatConversation), 0),
+        uncovered, teaching_message(),
     ))
     streaming = exists(select(ChatMessage.id).where(
         ChatMessage.conversation_id == ChatConversation.id,
@@ -80,11 +92,26 @@ def _eligible_jobs(now: datetime, *, idle: bool, retry_only: bool = False):
         AIProviderSetting.credential_source == "user",
         func.trim(func.coalesce(AIProviderSetting.api_key, "")) != "",
     ))
+    if settings.COACH_POST_LESSON_ENABLED:
+        # A graded attempt may be appended to the working card without a
+        # new chat message. Revisit only a previously processed segment.
+        p, s = CoachSettlementProposal, CoachSessionState
+        revised = exists(select(s.revision).where(
+            s.user_id == ChatConversation.user_id, s.conversation_id == ChatConversation.id,
+            s.revision > select(func.max(p.revision)).where(
+                p.user_id == s.user_id, p.conversation_id == s.conversation_id,
+                p.status == 'done', p.until_message_id == cursor,
+            ).correlate(s, ChatConversation).scalar_subquery(),
+        ))
+        pending = or_(pending, revised)
     initial = and_(pending, has_user_key, or_(AIIssue.id.is_(None), AIIssue.status == "resolved"))
     if idle:
         idle_minutes = max(1, int(getattr(settings, "COACH_IDLE_DIGEST_MINUTES", 30)))
-        initial = and_(initial, ChatConversation.updated_at <= now - timedelta(minutes=idle_minutes))
+        inactive = ChatConversation.updated_at <= now - timedelta(minutes=idle_minutes)
+        initial = and_(initial, inactive)
         retry_due = and_(AIIssue.status == "retrying", AIIssue.next_retry_at <= now)
+        if settings.COACH_POST_LESSON_ENABLED:
+            retry_due = and_(retry_due, inactive)
         allowed = retry_due if retry_only else or_(initial, retry_due)
     else:
         allowed = initial
@@ -99,7 +126,7 @@ def _eligible_jobs(now: datetime, *, idle: bool, retry_only: bool = False):
         AIIssue.user_id == ChatConversation.user_id,
         AIIssue.operation == DIGEST_OPERATION,
         AIIssue.conversation_id == ChatConversation.id,
-    )).where(~streaming, ~owner_blocked, ~mcp_owned, allowed)
+    )).where(~streaming, ~owner_blocked, ~mcp_owned, ~ChatConversation.is_archived, allowed)
 
 
 async def idle_digest_candidates(db, *, now: datetime | None = None, limit: int = 8, retry_only: bool = False):
@@ -196,6 +223,10 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
     """Reserve an attempt before calling the provider and fence late DB writes."""
     from app.services.conversation_digest_service import _DIGEST_META, run_conversation_digest
 
+    unified = settings.COACH_POST_LESSON_ENABLED
+    if unified and not force:
+        return 'skipped'
+
     claim = await _reserve_digest(session_factory, user_id, conversation_id,
                                   now=now or utc_now_db(), force=force, retry_only=retry_only)
     if claim is None:
@@ -213,38 +244,31 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
         "truncated": False,
         "probe_passed": None,
         "sessionmaker": session_factory,
+        "idle": unified,
+        "now": now,
     }
     meta_token = _DIGEST_META.set(digest_meta)
     try:
         async with session_factory() as db:
             result = await asyncio.wait_for(
                 run_conversation_digest(db, user_id, conversation_id, force=force, on_provider=selected),
-                timeout=_TIMEOUT + _PROBE_HEADROOM,
+                timeout=(_LEASE.total_seconds() - 20 if unified else _TIMEOUT + _PROBE_HEADROOM),
             )
             issue = await _claimed_issue(db, claim)
             if issue is None:
                 return "skipped"
+            if unified and result['status'] in ('partial', 'inconclusive') and result.get('revision') is not None:
+                # Commit individual receipts even when another module has to
+                # retry. A superseded snapshot is not a model failure.
+                from app.utils.ai_errors import AIFailure, DigestFormatError
+                failure = (AIFailure('internal_storage_error', '部分学习成果尚未保存。', '稍后自动重试。', retryable=True)
+                           if result.get('write_failed') else classify_ai_failure(DigestFormatError()))
+                await record_failure(db, issue, failure, now or utc_now_db(),
+                                     provider_name=provider_name)
+                await db.commit()
+                return 'failed'
             await resolve_issue(db, issue, now or utc_now_db())
             await db.commit()
-        # Best-effort lossless session settlement in a separate session so digest
-        # resolution and tests without an AI provider stay isolated.
-        try:
-            from app.services.session_settlement_service import settle_conversation_session
-
-            async with session_factory() as settle_db:
-                await asyncio.wait_for(
-                    settle_conversation_session(settle_db, user_id, conversation_id, trigger="idle"),
-                    timeout=_TIMEOUT,
-                )
-                await settle_db.commit()
-        except asyncio.CancelledError:
-            raise
-        except Exception as settle_exc:
-            logger.debug(
-                "Idle session settlement skipped/failed conv=%s code=%s",
-                conversation_id,
-                classify_ai_failure(settle_exc).code,
-            )
         # Best-effort prompt memory compaction right after new active memories land,
         # so high-confidence merges and preference abstractions take effect smoothly.
         if isinstance(result, dict) and "auto_remembered" in (result.get("new_memories") or []):
@@ -308,6 +332,44 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
         _DIGEST_META.reset(meta_token)
 
 
+async def queue_desktop_lesson(db, uid, cid, now):
+    """One local timer per active window, persisted with its latest reply."""
+    if (not settings.COACH_POST_LESSON_ENABLED or not settings.COACH_IDLE_DIGEST_ENABLED
+            or dialect_name(db) != 'sqlite'):
+        return
+    due = now + timedelta(minutes=settings.COACH_IDLE_DIGEST_MINUTES)
+    job = CoachLessonWakeup
+    await db.execute(conflict_insert(db, job).values(user_id=uid, conversation_id=cid, due_at=due)
+                     .on_conflict_do_update(index_elements=[job.user_id, job.conversation_id],
+                                            set_={'due_at': due}))
+
+
+async def _drain_desktop_lessons(session_factory, now, limit):
+    job = CoachLessonWakeup
+    async with session_factory() as db:
+        due = (await db.execute(select(job.user_id, job.conversation_id, job.due_at).where(
+            job.due_at <= now).order_by(job.due_at).limit(limit))).all()
+    for uid, cid, scheduled in due:
+        # The normal reservation still checks owner, key, retry state,
+        # actual inactivity and streaming for this one conversation.
+        outcome = await run_digest_job(session_factory, uid, cid, force=True, now=now)
+        async with session_factory.begin() as db:
+            same = (job.user_id == uid, job.conversation_id == cid, job.due_at == scheduled)
+            if outcome == 'skipped':
+                # A sibling reservation, active writer or missing user key can
+                # block one pass. Don't lose the wakeup for an unfinished lesson.
+                summary = await db.scalar(select(ConversationSummary).where(
+                    ConversationSummary.user_id == uid, ConversationSummary.conversation_id == cid))
+                if not summary or not summary.settled_until_message_id or not summary.digest_until_message_id:
+                    await db.execute(update(job).where(*same).values(due_at=now + timedelta(minutes=30)))
+                    continue
+                latest = await db.scalar(select(func.max(ChatMessage.id)).where(ChatMessage.conversation_id == cid))
+                if latest and latest > min(summary.settled_until_message_id, summary.digest_until_message_id):
+                    await db.execute(update(job).where(*same).values(due_at=now + timedelta(minutes=5)))
+                    continue
+            await db.execute(delete(job).where(*same))
+
+
 async def run_idle_digest_iteration(session_factory, *, now: datetime | None = None,
                                     limit: int = 8, retry_only: bool = False) -> dict:
     async with session_factory() as db:
@@ -325,6 +387,8 @@ async def run_idle_digest_iteration(session_factory, *, now: datetime | None = N
             result["attempted"] += 1
         if status in ("digested", "failed"):
             result[status] += 1
+    if retry_only and settings.COACH_POST_LESSON_ENABLED and settings.COACH_IDLE_DIGEST_ENABLED:
+        await _drain_desktop_lessons(session_factory, now or utc_now_db(), limit)
     return result
 
 
@@ -389,7 +453,7 @@ async def run_idle_settlement_iteration(
             async with session_factory() as db:
                 res = await asyncio.wait_for(
                     settle_conversation_session(
-                        db, user_id, conversation_id, trigger="idle", provider=provider
+                        db, user_id, conversation_id, trigger="idle", provider=provider, now=now
                     ),
                     timeout=_TIMEOUT,
                 )
@@ -535,9 +599,10 @@ class CoachIdleDigestWorker:
                 self.session_factory, limit=self.batch_size, retry_only=self.retry_only,
             )
             if not self.retry_only:
-                await run_idle_settlement_iteration(
-                    self.session_factory, limit=self.batch_size,
-                )
+                if not settings.COACH_POST_LESSON_ENABLED:
+                    await run_idle_settlement_iteration(
+                        self.session_factory, limit=self.batch_size,
+                    )
                 self.last_handoff_summary = await run_due_handoffs(
                     self.session_factory, limit=min(2, self.batch_size),
                 )

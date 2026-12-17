@@ -75,7 +75,7 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
         self.temp.cleanup()
 
-    async def test_classroom_detours_are_bound_to_future_chapters_across_chat_and_drawer(self):
+    async def test_main_coach_can_answer_a_detour_and_drawer_can_still_park_it(self):
         from uuid import uuid4
         from app.models.material import Chapter, Material
         from app.models.side_thread import ChatSideThread
@@ -101,19 +101,31 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
                 assert await chapter_detour(db, self.uid, book.id, a.id, text) is None
         question = '顺便展开讲讲 KV Cache 的全部优化吧'
         message = dict(conversation_id=self.c1_id, message=question, turn_id=str(uuid4()))
-        with patch('app.database.async_session_maker', self.factory), patch('app.ai.factory.AIProviderFactory.create_provider') as create:
+        provider = FakeProvider([])
+        prompts = []
+
+        async def respond(**kwargs):
+            prompts.append(kwargs['system_prompt'])
+            yield '先把 KV Cache 和工具消息联系起来。'
+
+        provider.chat_stream = respond
+        with (patch('app.database.async_session_maker', self.factory),
+              patch('app.routers.chat._enrich_streamed_chat_turn', AsyncMock()),
+              patch('app.ai.factory.AIProviderFactory.create_provider', AsyncMock(return_value=provider)) as create):
             for _ in range(2):
                 response = await self.client.post('/api/chat/send', json=message)
                 self.assertEqual(response.status_code, 200, response.text)
-                self.assertIn('第二章 KV Cache', response.text)
-                self.assertIn('工具结果是哪条消息？', response.text)
+                self.assertIn('先把 KV Cache 和工具消息联系起来。', response.text)
                 self.assertIn('[DONE]', response.text)
+            self.assertEqual(len(prompts), 1)
+            self.assertIn('第一章 消息角色', prompts[0])
             async with self.factory() as db:
-                self.assertEqual(await db.scalar(select(func.count(ChatSideThread.id))), 1)
+                self.assertEqual(await db.scalar(select(func.count(ChatSideThread.id))), 0)
                 self.assertEqual(await db.scalar(select(func.count(ChatMessage.id))), 3)
                 from app.services.session_settlement_service import _load_unsettled_raw_messages
                 _, _, evidence = await _load_unsettled_raw_messages(db, self.uid, self.c1_id)
-                self.assertEqual([r.content for r in evidence], ['工具结果是哪条消息？'])
+                self.assertIn(question, [r.content for r in evidence])
+            create.reset_mock()
             base = '/api/side-threads'
             thread = (await self.client.post(base, json={'term': 'tool', 'conversation_id': self.c1_id})).json()
             reply = await self.client.post(f"{base}/{thread['id']}/messages", json={'question': question})

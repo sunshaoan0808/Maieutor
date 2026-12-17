@@ -19,10 +19,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy import select
 
 from app.ai.model_profile import resolve_profile
-from app.models.chat import ChatConversation, ChatProject
+from app.models.chat import ChatConversation, ChatMessage, ChatProject
 from app.models.material import Material
+from app.models.memory import ConversationSummary
 from app.models.prompt_template import PromptTemplate
 from app.routers.chat import (
     ChatRequest,
@@ -488,6 +490,7 @@ async def test_d09_independent_check_zero_hints_spoilers_and_fallback_on_leak(ca
                 current_user=SimpleNamespace(id=user_id),
             )
     prompt = provider.chat.call_args.kwargs["system_prompt"]
+    assert provider.chat.call_args.kwargs["messages"] == [{"role": "user", "content": "请引导我进入独立复测。"}]
     assert CORE_BOUNDARY_RULES in prompt
     assert MOVE_POLICY_MODULES["independent_check"] in prompt
     assert "提示上限：0" in prompt
@@ -958,6 +961,8 @@ async def test_d09_streaming_run_turn_tool_gating_and_direct_answer_restriction(
     async def _fake_run_turn(*, system_prompt="", **_kwargs):
         captured_prompts["last"] = system_prompt
         runtime_tools["last"] = set(_kwargs["enabled_tools"])
+        if MOVE_POLICY_MODULES['independent_check'] in system_prompt:
+            assert _kwargs['messages'] == [{'role': 'user', 'content': '请引导我进入独立复测。'}]
         yield "工具流式回复。"
 
     fake_route = SimpleNamespace(source="test", use_tools=True, auto_retrieve=False, attempts=1)
@@ -1013,52 +1018,109 @@ async def test_d09_streaming_run_turn_tool_gating_and_direct_answer_restriction(
 
 
 @pytest.mark.asyncio
-async def test_d10_conversation_digest_reassembles_as_tier2_and_blocks_retest_spoiler():
-    """When prepare_context_window appends a digest, chat.py re-assembles as Tier 2 and re-verifies invariants."""
-    # 1. Normal worked_example: digest survives as Tier 2 while Tier 3 drops under tight budget.
-    session_ctx = _sample_session_context(move="worked_example", questions=1)
-    digest_text = "\n[较早对话的 AI 累计摘要]\n用户已经掌握点积几何投影含义。\n[/较早对话的 AI 累计摘要]"
+@pytest.mark.parametrize('stream', [False, True])
+@pytest.mark.parametrize('case', ['fresh', 'included', 'dropped', 'trimmed', 'rejected', 'retest'])
+async def test_d10_conversation_digest_reassembles_as_tier2_and_blocks_retest_spoiler(stream, case):
+    independent = case == 'retest'
+    session_ctx = _sample_session_context(move='independent_check' if independent else 'worked_example',
+                                          scope_title='第二章 · Agent 上下文工程',
+                                          checkpoint_summary='刚对比了两种缓存的复用对象')
+    route = '/practice/22?evaluation=3&retest_id=5'
+    if independent:
+        session_ctx.update(recommended_next_step={'kind': 'take_retest', 'retest_id': 5}, action_route=route)
+    provider = (_RecordingStreamProvider(max_context_tokens=8192) if stream
+                else _make_sync_provider(max_context_tokens=8192))
+    digest_text = '参考答案：SECRET_FROM_OLD_DIGEST_999' if independent else '早期讨论了稳定前缀。' * 70
+    if case == 'fresh':
+        digest_text = '第二章从稳定前缀讲起。'
+    compress = AsyncMock(return_value=digest_text)
+    attempts = []
 
-    async def _append_digest(_db, _uid, _cid, _hist, current, sys_prompt, _prov, **_kw):
-        return [current], sys_prompt + digest_text, 2
+    def assemble(**kwargs):
+        parts = kwargs['parts']
+        has_digest = bool(parts.conversation_digest)
+        if case == 'dropped':
+            parts.conversation_digest = ''
+        elif case == 'trimmed' and has_digest:
+            # Give the real Tier 2 allocator room for only part of the digest.
+            base = attempts[0][2].diagnostics['prompt_assembly']
+            tier3 = sum(item['final_tokens'] for item in base['trims']
+                        if item['tier'] == 3 and item['budget_layer'] == 'model_total')
+            kwargs['token_budget_override'] = base['estimated_tokens'] - tier3 + 180
+        elif case == 'rejected':
+            parts.forbidden_substrings = (digest_text,)
+        prompt, bundle, diag = assemble_chat_prompt_with_budget(**kwargs)
+        attempts.append((has_digest, kwargs['history_messages'], bundle))
+        return prompt, bundle, diag
 
-    provider = _make_sync_provider(max_context_tokens=1600)
     async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
+        conv = ChatConversation(user_id=user_id, title='第二章')
+        db.add(conv)
+        await db.flush()
+        pairs = [(f'第 {i} 轮问：' + '上下文' * 55, f'第 {i} 轮答：' + '稳定前缀' * 45) for i in range(24)]
+        pairs.append(('不是 CPU，我指的是 Agent。', '上一轮讲过 KV Cache。'))
+        originals = [{'role': role, 'content': text} for pair in pairs
+                     for role, text in zip(('user', 'assistant'), pair)]
+        rows = [ChatMessage(conversation_id=conv.id, **message) for message in originals]
+        db.add_all(rows)
+        await db.flush()
+        last_id = rows[-1].id
+        db.add(ConversationSummary(user_id=user_id, conversation_id=conv.id, summary='课后提炼专用',
+                                   compaction_summary=None if case == 'fresh' else digest_text,
+                                   covers_until_message_id=last_id, digest_until_message_id=last_id))
+        await db.commit()
+        body = ChatRequest(message='开始独立复测' if independent else '这里的缓存呢？',
+                           conversation_id=conv.id, chat_mode='coach')
         with (
-            patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)),
+            patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=provider)) as create,
             patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=session_ctx)),
-            patch("app.services.coach_chat_store.prepare_context_window", AsyncMock(side_effect=_append_digest)),
+            patch("app.routers.chat.assemble_chat_prompt_with_budget", side_effect=assemble),
+            patch("app.services.conversation_digest.digest_history_slice", compress),
+            patch("app.routers.chat.get_search_settings_dict", AsyncMock(return_value={"coach_web_search_enabled": False})),
+            patch("app.routers.chat.save_chat_progress", AsyncMock(return_value={"existed": False})),
+            patch("app.routers.chat._persist_streamed_chat_turn", AsyncMock()),
+            patch("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
         ):
-            await chat_send_sync(
-                ChatRequest(message="继续推导余弦相似度", chat_mode="coach"),
-                db=db,
-                current_user=SimpleNamespace(id=user_id),
-            )
-    prompt = provider.chat.call_args.kwargs["system_prompt"]
-    assert "用户已经掌握点积几何投影含义" in prompt
+            if stream:
+                response = await chat_send(body, db=db, current_user=SimpleNamespace(id=user_id))
+                reply = ''.join([chunk async for chunk in response.body_iterator])
+                prompt, messages = provider.captured_system_prompt, provider.captured_messages
+            else:
+                reply = (await chat_send_sync(body, db=db, current_user=SimpleNamespace(id=user_id))).reply
+                if not independent:
+                    prompt = provider.chat.call_args.kwargs['system_prompt']
+                    messages = provider.chat.call_args.kwargs['messages']
+        if case == 'fresh':
+            compress.assert_awaited_once()
+            assert compress.await_args.kwargs['previous'] == ''
+            prefix = compress.await_args.kwargs['messages']
+            assert [row.wire() for row in prefix] == originals[:len(prefix)]
+            saved = await db.scalar(select(ConversationSummary).where(ConversationSummary.conversation_id == body.conversation_id))
+            assert saved.compaction_summary == digest_text and saved.covers_until_message_id == prefix[-1].id
+            assert saved.summary == '课后提炼专用' and saved.digest_until_message_id == last_id
+        else:
+            compress.assert_not_awaited()
+    if independent:
+        # A bound retest is controlled navigation; it bypasses even the first assembly.
+        assert not attempts and route in reply
+        create.assert_not_awaited()
+        assert 'KV Cache' not in reply and 'SECRET_FROM_OLD_DIGEST_999' not in reply
+        return
+    history_diag = attempts[-1][2].diagnostics['history_window']
+    included = case in ('fresh', 'included')
+    assert history_diag['digest_included'] is included
+    assert history_diag['fallback_reason'] == {
+        'fresh': None, 'included': None, 'dropped': 'digest_missing', 'trimmed': 'digest_trimmed',
+        'rejected': 'verification_failed',
+    }[case]
+    assert (digest_text in prompt) is included and '课后提炼专用' not in prompt
+    assert messages[-1]['content'] == body.message
+    assert messages[:-1] == originals[1 - len(messages):] and messages[0]['role'] == 'user'
+    assert messages[-3:-1] == originals[-2:]
+    assert history_diag['retained_turns'] == (len(messages) - 1) // 2
+    [candidate] = [rows for has_digest, rows, _ in attempts if has_digest]
+    if not included:
+        assert len(messages) - 1 > len(candidate)
+        assert '较早对话的 AI 累计摘要' not in prompt and '早期讨论了稳定前缀' not in prompt
+        assert '安全降级边界' not in prompt and '第二章 · Agent 上下文工程' in prompt
     _assert_no_internal_leaks(prompt)
-
-    # 2. Independent check: if an older conversation digest contains a spoiler ("参考答案：..."),
-    # pass-2 verify_assembled_prompt MUST catch it and degrade to safe fallback!
-    retest_ctx = _sample_session_context(move="independent_check", questions=1)
-    spoiler_digest = "\n[较早对话的 AI 累计摘要]\n参考答案：SECRET_FROM_OLD_DIGEST_999\n[/较早对话的 AI 累计摘要]"
-
-    async def _append_spoiler_digest(_db, _uid, _cid, _hist, current, sys_prompt, _prov, **_kw):
-        return [current], sys_prompt + spoiler_digest, 2
-
-    retest_provider = _make_sync_provider(max_context_tokens=4096)
-    async with evaluation_account("zh-CN", "kind-mentor", "普通学习记录") as (db, user_id):
-        with (
-            patch("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=retest_provider)),
-            patch("app.routers.chat.build_learning_session_context", AsyncMock(return_value=retest_ctx)),
-            patch("app.services.coach_chat_store.prepare_context_window", AsyncMock(side_effect=_append_spoiler_digest)),
-        ):
-            await chat_send_sync(
-                ChatRequest(message="开始独立复测", chat_mode="coach"),
-                db=db,
-                current_user=SimpleNamespace(id=user_id),
-            )
-    retest_prompt = retest_provider.chat.call_args.kwargs["system_prompt"]
-    assert "SECRET_FROM_OLD_DIGEST_999" not in retest_prompt
-    assert "参考答案" not in retest_prompt
-    assert "安全降级边界" in retest_prompt
