@@ -1,7 +1,6 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import '@fontsource-variable/inter/wght.css'
-import '@fontsource-variable/noto-serif-sc/wght.css'
 import '@fontsource/jetbrains-mono/400.css'
 import '@fontsource/jetbrains-mono/500.css'
 import './design/tokens.css'

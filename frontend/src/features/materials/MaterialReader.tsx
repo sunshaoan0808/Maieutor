@@ -2469,6 +2469,41 @@ function StatusIcon({ tone }: { tone: string }) {
   return <Info aria-hidden />
 }
 
+/* PDF figures have no intrinsic dimensions in the extracted markdown, so
+   native lazy-loading considers every zero-height image "near the viewport"
+   and downloads the whole document at once. Gate src behind an observer and
+   keep a sized placeholder so only figures the reader approaches are fetched. */
+function PdfFigure({ materialId, src }: { materialId: number; src: string }) {
+  const ref = useRef<HTMLElement | null>(null)
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') {
+      setShown(true)
+      return
+    }
+    const node = ref.current
+    if (!node) return
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          setShown(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '240px 0px' },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+  return (
+    <figure ref={ref} className={s.pdfFigure}>
+      {shown
+        ? <img src={materialAssetUrl(materialId, src)} alt="" loading="lazy" decoding="async" />
+        : <span className={s.pdfFigurePlaceholder} aria-hidden="true" />}
+    </figure>
+  )
+}
+
 /* ============================================================================
    Text — markdown gets headings with ids for the outline; everything else
    reads as plain serif text.
@@ -2556,11 +2591,7 @@ function MaterialText({
           if (block.kind === 'figure') {
             const src = /^!\[[^\]]*\]\(([^)\s]+)/.exec(block.text)?.[1]
             if (!src) return null
-            return (
-              <figure key={index} className={s.pdfFigure}>
-                <img src={materialAssetUrl(materialId, src)} alt="" loading="lazy" />
-              </figure>
-            )
+            return <PdfFigure key={index} materialId={materialId} src={src} />
           }
           if (pdfBlockNeedsRichText(block.text)) {
             return (

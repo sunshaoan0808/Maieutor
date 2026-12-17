@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { tr, trf } from '../../i18n'
@@ -31,10 +31,13 @@ import {
 } from './folderDrop'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
 import { useMaterialUploadStore } from './materialUploadStore'
-import { MaterialReader } from './MaterialReader'
-import { FolderMindmapView } from './FolderMindmapView'
-import { MaterialBulkTools } from './MaterialBulkTools'
 import s from './materials.module.css'
+
+// The shelf is the heavy route's landing surface: keep the reader, markdown
+// stack, EPUB/PDF viewers and bulk tools out of the list's first-load graph.
+const MaterialReader = lazy(() => import('./MaterialReader').then(m => ({ default: m.MaterialReader })))
+const FolderMindmapView = lazy(() => import('./FolderMindmapView').then(m => ({ default: m.FolderMindmapView })))
+const MaterialBulkTools = lazy(() => import('./MaterialBulkTools').then(m => ({ default: m.MaterialBulkTools })))
 
 type ProjectFilter = 'all' | 'none' | number
 
@@ -158,14 +161,32 @@ export function MaterialsPage() {
     setParams(next, { replace: id != null && selectedId != null })
   }
 
-  // Desktop: open the newest material by default so the reader is never blank.
+  // Desktop: open the newest material by default so the reader is never blank,
+  // but wait for the shelf to paint and the tab to go idle first. Otherwise the
+  // reader's fonts/images compete with the list on first entry.
   useEffect(() => {
-    if (!activeFolderMindmap && selectedId == null && items.length > 0 && window.matchMedia('(min-width: 821px)').matches) {
+    if (activeFolderMindmap || selectedId != null || items.length === 0) return
+    if (!window.matchMedia('(min-width: 821px)').matches) return
+    let cancelled = false
+    let idleHandle: number | undefined
+    let timer: number | undefined
+    const openNewest = () => {
+      if (cancelled) return
       const next = new URLSearchParams(params)
       next.set('id', String(sortMaterials(items, 'recent')[0].id))
       setParams(next, { replace: true })
     }
-  }, [items.length, selectedId, activeFolderMindmap])
+    if (typeof window.requestIdleCallback === 'function') {
+      idleHandle = window.requestIdleCallback(openNewest, { timeout: 1500 })
+    } else {
+      timer = window.setTimeout(openNewest, 600)
+    }
+    return () => {
+      cancelled = true
+      if (idleHandle !== undefined) window.cancelIdleCallback(idleHandle)
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [items, selectedId, activeFolderMindmap, params, setParams])
 
   // /materials?upload=1 (from 今天 / onboarding) opens the file picker.
   useEffect(() => {
@@ -884,28 +905,30 @@ export function MaterialsPage() {
             <p className={s.shelfNote}>支持拖入 PDF、Word（.docx）、PPT、EPUB、Markdown、TXT、图片（PNG/JPG/GIF/WebP/SVG）、代码文件或 ZIP 压缩包。图片可直接预览，也可被 Markdown 相对路径链接引用。</p>
           )}
           {bulkMode && mode === 'title' && (
-            <MaterialBulkTools
-              selectedIds={bulkSelected}
-              visibleIds={visibleFiles.map(m => m.id)}
-              onToggleMode={() => {
-                setBulkMode(false)
-                setBulkSelected([])
-              }}
-              onSelectVisible={() => setBulkSelected(visibleFiles.map(m => m.id))}
-              onClear={() => setBulkSelected([])}
-              onRequestMove={() => {
-                const targets = items.filter(m => bulkSelected.includes(m.id))
-                if (targets.length) {
-                  setMovingMaterials(targets)
-                  setMoveCustomFolder('')
-                }
-              }}
-              onBatchDelete={async ids => {
-                await lib.removeMany(ids)
-                if (selected && ids.includes(selected.id)) select(null)
-                setBulkSelected([])
-              }}
-            />
+            <Suspense fallback={<Skeleton height={44} radius={10} />}>
+              <MaterialBulkTools
+                selectedIds={bulkSelected}
+                visibleIds={visibleFiles.map(m => m.id)}
+                onToggleMode={() => {
+                  setBulkMode(false)
+                  setBulkSelected([])
+                }}
+                onSelectVisible={() => setBulkSelected(visibleFiles.map(m => m.id))}
+                onClear={() => setBulkSelected([])}
+                onRequestMove={() => {
+                  const targets = items.filter(m => bulkSelected.includes(m.id))
+                  if (targets.length) {
+                    setMovingMaterials(targets)
+                    setMoveCustomFolder('')
+                  }
+                }}
+                onBatchDelete={async ids => {
+                  await lib.removeMany(ids)
+                  if (selected && ids.includes(selected.id)) select(null)
+                  setBulkSelected([])
+                }}
+              />
+            </Suspense>
           )}
         </div>
 
@@ -920,33 +943,37 @@ export function MaterialsPage() {
       </aside>
 
       {activeFolderMindmap ? (
-        <FolderMindmapView
-          folderPath={activeFolderMindmap}
-          onBack={closeFolderMindmap}
-          onOpenMaterial={id => select(id)}
-        />
+        <Suspense fallback={<section className={s.reader}><div className={s.blank}><Skeleton height={360} radius={12} /></div></section>}>
+          <FolderMindmapView
+            folderPath={activeFolderMindmap}
+            onBack={closeFolderMindmap}
+            onOpenMaterial={id => select(id)}
+          />
+        </Suspense>
       ) : selected ? (
-        <MaterialReader
-          key={selected.id}
-          material={selected}
-          projects={projects}
-          semanticAvailable={semantic}
-          initialEditing={selected.id === pendingEditId}
-          onConsumedInitialEdit={() => setPendingEditId(null)}
-          onSave={lib.saveMaterial}
-          onBack={() => select(null)}
-          onRemove={async m => {
-            await lib.remove(m)
-            select(null)
-          }}
-          onRetryIndex={lib.retryIndex}
-          onSetProjects={lib.setProjects}
-          onStartLearning={lib.startLearning}
-          onSearchContent={q => {
-            setMode('content')
-            setQuery(q)
-          }}
-        />
+        <Suspense fallback={<section className={s.reader}><div className={s.blank}><Skeleton height={360} radius={12} /></div></section>}>
+          <MaterialReader
+            key={selected.id}
+            material={selected}
+            projects={projects}
+            semanticAvailable={semantic}
+            initialEditing={selected.id === pendingEditId}
+            onConsumedInitialEdit={() => setPendingEditId(null)}
+            onSave={lib.saveMaterial}
+            onBack={() => select(null)}
+            onRemove={async m => {
+              await lib.remove(m)
+              select(null)
+            }}
+            onRetryIndex={lib.retryIndex}
+            onSetProjects={lib.setProjects}
+            onStartLearning={lib.startLearning}
+            onSearchContent={q => {
+              setMode('content')
+              setQuery(q)
+            }}
+          />
+        </Suspense>
       ) : (
         <section className={s.reader}>
           <div className={s.blank}>

@@ -115,8 +115,8 @@
   --mx-font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
     'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
     'Segoe UI', system-ui, sans-serif;
-  --mx-font-serif: 'Noto Serif SC Variable', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'STSong',
-    'SimSun', Georgia, serif;
+  --mx-font-serif: 'Noto Serif CJK SC', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'STSong',
+    'SimSun', Georgia, 'Times New Roman', serif;
   --mx-font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, 'PingFang SC',
     'Microsoft YaHei UI', monospace;
 

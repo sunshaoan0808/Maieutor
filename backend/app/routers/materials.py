@@ -1,22 +1,26 @@
 """资料管理路由"""
 import asyncio
 import codecs
+import hashlib
 import json
-import os
 import logging
-from pathlib import Path, PurePosixPath
+import os
 import tempfile
+import uuid
 import zipfile
+from pathlib import Path, PurePosixPath
 
-logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Any, List, Optional
 from pydantic import BaseModel, Field, model_validator
-import hashlib
-import uuid
+
+logger = logging.getLogger(__name__)
+
+_WEBP_SOURCE_EXTS = {".png", ".jpg", ".jpeg"}
+_WEBP_MIN_BYTES = 20 * 1024
 
 from ..database import get_db
 from ..services.material_service import (
@@ -1533,12 +1537,60 @@ async def _resolve_user_image_material_fallback(
     return best_path
 
 
+def _materials_webp_variant(material_id: int, target: Path) -> Optional[Path]:
+    """Return a cached WebP rendition of a raster material asset, if worthwhile.
+
+    PDF page figures are often multi-megabyte PNGs. Converting on first request
+    keeps the stored source untouched while cutting transferred bytes by 70-90%.
+    """
+    if target.suffix.lower() not in _WEBP_SOURCE_EXTS:
+        return None
+    try:
+        stat = target.stat()
+    except OSError:
+        return None
+    if stat.st_size < _WEBP_MIN_BYTES:
+        return None
+    cache_dir = get_uploads_dir().resolve() / ".image_cache"
+    key = hashlib.sha256(f"{target}:{stat.st_mtime_ns}:{stat.st_size}".encode()).hexdigest()[:24]
+    out = cache_dir / f"m{int(material_id)}-{key}.webp"
+    if out.is_file() and out.stat().st_size > 0:
+        return out
+    try:
+        from PIL import Image
+
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cache_dir / f".{out.name}.{uuid.uuid4().hex}.tmp"
+        try:
+            with Image.open(target) as image:
+                if getattr(image, "is_animated", False):
+                    return None
+                image.load()
+                if image.mode not in ("RGB", "RGBA"):
+                    image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+                if max(image.size) > 2400:
+                    image.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+                image.save(tmp, format="WEBP", quality=82, method=4)
+            os.replace(tmp, out)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        return out if out.is_file() and out.stat().st_size > 0 else None
+    except Exception:
+        logger.debug("webp conversion failed for %s", target, exc_info=True)
+        return None
+
+
 @router.get("/{material_id}/assets/{asset_path:path}")
 async def get_material_asset(
     material_id: int,
     asset_path: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """安全返回资料对应的相对路径配图。"""
     material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
@@ -1583,6 +1635,13 @@ async def get_material_asset(
     }
     if ext == ".svg":
         headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    accept = (request.headers.get("accept", "") if request is not None else "").lower()
+    if ext in _WEBP_SOURCE_EXTS and "image/webp" in accept and media_type.startswith("image/"):
+        webp_path = await asyncio.to_thread(_materials_webp_variant, material_id, target)
+        if webp_path is not None:
+            headers["Vary"] = "Accept"
+            headers["Cache-Control"] = "private, max-age=86400"
+            return FileResponse(path=webp_path, media_type="image/webp", headers=headers)
     return FileResponse(path=target, media_type=media_type, headers=headers)
 
 

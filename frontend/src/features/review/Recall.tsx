@@ -1,6 +1,11 @@
+import { Suspense, lazy } from 'react'
 import { Kbd } from '../../ui'
-import { Prose } from '../../ui/Prose'
 import s from './recall.module.css'
+
+// Rich markdown (react-markdown + syntax highlighting + math) is ~200 KB gzip.
+// Keep it out of the route-prefetched review chunk; load it when an answer is
+// actually revealed.
+const Prose = lazy(() => import('../../ui/Prose').then(m => ({ default: m.Prose })))
 
 /*
  * Shared active-recall UI. The same four grades drive 复习 and 错题本, so the
@@ -67,7 +72,9 @@ export function AnswerReveal({ answer, explanation }: { answer?: string | null; 
       <p className={s.answerLabel}>参考答案</p>
       {hasAnswer ? (
         <div className={s.answerProse}>
-          <Prose>{answer!}</Prose>
+          <Suspense fallback={<p className={s.answer}>{answer!}</p>}>
+            <Prose>{answer!}</Prose>
+          </Suspense>
         </div>
       ) : (
         <p className={s.answer} data-empty="true">
@@ -78,7 +85,9 @@ export function AnswerReveal({ answer, explanation }: { answer?: string | null; 
         <div className={s.explain}>
           <p className={s.explainLabel}>为什么</p>
           <div className={s.explainProse}>
-            <Prose>{explanation!}</Prose>
+            <Suspense fallback={<p className={s.answer}>{explanation!}</p>}>
+              <Prose>{explanation!}</Prose>
+            </Suspense>
           </div>
         </div>
       )}

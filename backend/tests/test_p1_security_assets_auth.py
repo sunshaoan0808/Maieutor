@@ -73,6 +73,35 @@ async def test_missing_get_does_not_create_and_glob_is_literal(isolated, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_asset_negotiates_cached_webp_and_vary(isolated, monkeypatch):
+    factory, _ = isolated
+    folder = materials._material_assets_dir(10, create=True)
+    image = Image.new("RGB", (96, 64))
+    pixels = image.load()
+    for x in range(96):
+        for y in range(64):
+            pixels[x, y] = ((x * 7 + y * 3) % 256, (x * 5 + y * 11) % 256, (x * 13 + y) % 256)
+    source = folder / "figure.png"
+    image.save(source, format="PNG")
+    monkeypatch.setattr(materials, "_WEBP_MIN_BYTES", 0)
+    async with factory() as db:
+        plain = await materials.get_material_asset(10, "figure.png", db, SimpleNamespace(id=1))
+        assert plain.media_type == "image/png"
+        request = SimpleNamespace(headers={"accept": "image/avif,image/webp,*/*"})
+        negotiated = await materials.get_material_asset(
+            10, "figure.png", db, SimpleNamespace(id=1), request
+        )
+        assert negotiated.media_type == "image/webp"
+        assert str(negotiated.path).endswith(".webp")
+        assert negotiated.headers["Vary"] == "Accept"
+        assert negotiated.headers["Cache-Control"] == "private, max-age=86400"
+        cached = await materials.get_material_asset(
+            10, "figure.png", db, SimpleNamespace(id=1), request
+        )
+        assert cached.path == negotiated.path
+
+
+@pytest.mark.asyncio
 async def test_upload_validates_magic_pixels_and_svg(isolated, monkeypatch):
     _, uploads = isolated
     monkeypatch.setattr(materials, "get_owned_row", AsyncMock())

@@ -1270,6 +1270,14 @@ button.pdfPageMark:focus-visible {
   border-radius: 8px;
   background: var(--mx-surface-2);
 }
+.pdfFigurePlaceholder {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 300px;
+  border-radius: 8px;
+  background: var(--mx-surface-2);
+}
 .plain {
   margin: 0;
   color: var(--mx-text);

@@ -211,6 +211,8 @@
   display: block;
   margin: 0.8rem 0;
   text-align: center;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
 }
 .imgWrap .imgInteractive {
   margin: 0 auto;

@@ -88,6 +88,18 @@ async function renderPage(items: MaterialItem[]) {
   })
 }
 
+async function waitForSelector(selector: string, timeout = 2000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const el = host.querySelector(selector)
+    if (el) return el
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 20))
+    })
+  }
+  return null
+}
+
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -161,7 +173,7 @@ describe('MaterialsPage Obsidian-style tree and markdown workflow', () => {
     await act(async () => {
       bulkBtn!.click()
     })
-    expect(host.querySelector('[role="region"][aria-label="批量操作"]')).toBeTruthy()
+    expect(await waitForSelector('[role="region"][aria-label="批量操作"]')).toBeTruthy()
   })
 
   it('creates a Markdown doc inside a folder via its + action and opens it in edit mode', async () => {
@@ -197,6 +209,6 @@ describe('MaterialsPage Obsidian-style tree and markdown workflow', () => {
         file_type: 'md',
       }),
     )
-    expect(host.querySelector('[data-testid="md-editor"]')).not.toBeNull()
+    expect(await waitForSelector('[data-testid="md-editor"]')).not.toBeNull()
   })
 })
