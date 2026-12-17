@@ -201,6 +201,11 @@ async function processApiResult<T>(params: {
     if (!quiet && status >= 500) {
       notify.error(`${error.message || '服务器错误'} (${status})`)
     }
+    if (status === 402 && parsed.code === 'AI_BUDGET_EXCEEDED') {
+      window.dispatchEvent(new CustomEvent('mnemox:ai-budget-exceeded', {
+        detail: parsed.detail,
+      }))
+    }
     throw error
   }
 

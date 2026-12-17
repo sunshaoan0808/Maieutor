@@ -363,7 +363,8 @@ export function InteractiveChallengeDialog({
       setDraft(emptyDraft())
       return
     }
-    if (value.status === 'completed' || value.questions.every(q => q.state === 'completed')) {
+    const generationPending = Boolean(value.generation?.pending)
+    if (value.status === 'completed' || (!generationPending && value.questions.length > 0 && value.questions.every(q => q.state === 'completed'))) {
       setShowSummary(true)
       setFeedback(null)
       setDraft(emptyDraft())
@@ -436,14 +437,18 @@ export function InteractiveChallengeDialog({
   // A new account or chapter invalidates every response from the previous attempt.
   }, [open, storageKey])
 
+  const generationPending = Boolean(isDraw && attempt?.generation?.pending)
   useEffect(() => {
-    if (!open || !attempt || attempt.status !== 'generating') return
+    if (!open || !attempt || (attempt.status !== 'generating' && !generationPending)) return
     let cancelled = false
     const timer = window.setInterval(() => {
       void fetchSession(attempt.id).then(value => {
         if (cancelled) return
         if (value.status === 'generating') setAttempt(value)
-        else accept(value)
+        else if (isDraw) {
+          // Progressive draw: adopt newly generated cards without moving the learner.
+          setAttempt(value)
+        } else accept(value)
       }).catch(() => {
         /* keep polling the durable attempt; manual retry remains available */
       })
@@ -452,7 +457,7 @@ export function InteractiveChallengeDialog({
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [open, attempt?.id, attempt?.status])
+  }, [open, attempt?.id, attempt?.status, generationPending])
 
   const retryGeneration = async () => {
     if (!attempt || busy) return
@@ -609,7 +614,12 @@ export function InteractiveChallengeDialog({
     if (!attempt) return
     setActionMessage('')
     setCardRevealed(null)
-    if (attempt.questions.every(q => q.state === 'completed')) {
+    const allCompleted = attempt.questions.length > 0 && attempt.questions.every(q => q.state === 'completed')
+    if (allCompleted) {
+      if (attempt.generation?.pending) {
+        setActionMessage(en ? 'Next card is still being generated in the background…' : '下一张卡正在后台生成，稍等就好…')
+        return
+      }
       setShowSummary(true)
       setFeedback(null)
       setDraft(emptyDraft())
@@ -1070,6 +1080,18 @@ export function InteractiveChallengeDialog({
               <div className={s.track} aria-hidden>
                 <div className={s.fill} style={{ width: `${total ? (answered / total) * 100 : 0}%` }} />
               </div>
+              {isDraw && attempt.generation?.pending && (
+                <p className={s.actionMessage} role="status">
+                  {en
+                    ? `Card ${attempt.generation.generated} of ${attempt.generation.total} ready · more are being generated in the background`
+                    : `已备好 ${attempt.generation.generated}/${attempt.generation.total} 张 · 其余正在后台生成，先答这一张`}
+                </p>
+              )}
+              {isDraw && attempt.generation?.failed && !attempt.generation.pending && (
+                <p className={s.actionMessage} role="status">
+                  {en ? 'Some cards could not be generated; the ready ones still work.' : '部分卡片生成失败，已生成的卡片仍可继续使用。'}
+                </p>
+              )}
             </header>
 
             <div className={s.questionCard}>

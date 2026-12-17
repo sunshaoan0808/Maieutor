@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useRef, useState, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
-import { Bell, ChevronLeft, ChevronRight, Cpu, Link2, Palette, Quote, ScrollText, WandSparkles, ServerCog, UserRound, ShieldCheck, X } from 'lucide-react'
+import { Bell, ChevronLeft, ChevronRight, Cpu, Gauge, Link2, Palette, Quote, ScrollText, WandSparkles, ServerCog, UserRound, ShieldCheck, X } from 'lucide-react'
 import { Confirm, IconButton, Segmented, Skeleton } from '../../ui'
 import { useThemeStore, type ThemeMode } from '../../stores/themeStore'
 import { useAuthStore } from '../../stores/authStore'
@@ -11,6 +11,7 @@ import s from './settings.module.css'
 
 const AppearanceSection = lazy(() => import('./sections/AppearanceSection').then(m => ({ default: m.AppearanceSection })))
 const AISection = lazy(() => import('./sections/AISection').then(m => ({ default: m.AISection })))
+const BudgetSection = lazy(() => import('./sections/BudgetSection').then(m => ({ default: m.BudgetSection })))
 const AiPermissionSection = lazy(() => import('./sections/AiPermissionPanel').then(m => ({ default: m.AiPermissionPanel })))
 const CoachSection = lazy(() => import('./sections/CoachSection').then(m => ({ default: m.CoachSection })))
 const PromptsSection = lazy(() => import('./sections/PromptsSection').then(m => ({ default: m.PromptsSection })))
@@ -25,6 +26,7 @@ const SECTIONS: Array<{ key: SettingsSection; label: string; icon: ReactNode; ti
   { key: 'account', get label() { return tr('账号') }, icon: <UserRound />, get title() { return tr('账号') }, get desc() { return tr('登录信息、密码，以及你的数据。') } },
   { key: 'appearance', get label() { return tr('外观') }, icon: <Palette />, get title() { return tr('外观') }, get desc() { return tr('主题与背景。浅色适合白天，深色适合夜里长时间学习。') } },
   { key: 'ai', get label() { return tr('AI 模型') }, icon: <Cpu />, get title() { return tr('AI 模型') }, get desc() { return tr('连接模型服务，选择日常对话和学习任务使用的主用模型。') } },
+  { key: 'budget', get label() { return tr('AI 预算') }, icon: <Gauge />, get title() { return tr('AI 预算') }, get desc() { return tr('全 App 每月 Token 额度，超预算提醒并由你确认是否继续。') } },
   { key: 'ai-permission', get label() { return tr('AI 权限') }, icon: <ShieldCheck />, get title() { return tr('AI 权限') }, get desc() { return tr('决定 AI 能否修改你的学习数据，并处理 AI 发起的待确认动作。') } },
   { key: 'coach', get label() { return tr('教练与提醒') }, icon: <Bell />, get title() { return tr('教练与提醒') }, get desc() { return tr('教练怎么说话、什么时候主动找你、多频繁。') } },
   { key: 'prompts', get label() { return tr('提示词') }, icon: <ScrollText />, get title() { return tr('提示词') }, get desc() { return tr('每种学习场景都有独立的提示词。自定义之后会优先使用你的版本。') } },
@@ -116,6 +118,7 @@ export function SettingsDialog() {
                 {current.key === 'admin' && isAdmin && <AdminSection />}
                 {current.key === 'appearance' && <AppearanceSection />}
                 {current.key === 'ai' && <AISection focusIssues={arg === 'issues'} />}
+                {current.key === 'budget' && <BudgetSection />}
                 {current.key === 'ai-permission' && <AiPermissionSection />}
                 {current.key === 'coach' && <CoachSection />}
                 {current.key === 'prompts' && <PromptsSection initialKey={arg ?? undefined} onDirtyChange={registerDirty} />}

@@ -58,6 +58,7 @@ class AIProvider(ABC):
         self.input_price_per_million = self._price_decimal(input_price_per_million)
         self.output_price_per_million = self._price_decimal(output_price_per_million)
         self._last_usage: Dict[str, Any] = {}
+        self._usage_observer = None
         self._web_search_settings: Dict[str, Any] = {}
         self._web_search_events: list[Dict[str, Any]] = []
         self._hosted_web_search = False
@@ -161,6 +162,13 @@ class AIProvider(ABC):
             "configured_cost_usd": float(cost.quantize(Decimal("0.00000001"))) if cost is not None else None,
             "pricing_configured": cost is not None,
         }
+        observer = getattr(self, "_usage_observer", None)
+        if callable(observer):
+            try:
+                observer(dict(self._last_usage))
+            except Exception:
+                # Usage accounting is best-effort and must never fail the call.
+                pass
 
     def get_last_usage(self) -> Dict[str, Any]:
         """Return a detached usage snapshot for the most recent completed call."""

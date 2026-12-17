@@ -188,13 +188,16 @@ class ChapterDrawTests(unittest.IsolatedAsyncioTestCase):
             ]
         }
         self.provider = SimpleNamespace(model="test-model", chat=AsyncMock(side_effect=self._chat))
+        self._card_cursor = 0
         self.stub = patch.object(
             service, "_provider", AsyncMock(return_value=(self.provider, "English"))
         )
         self.stub.start()
+        service.set_background_session_factory(self.factory)
         self.headers = {"x-user": str(self.uid)}
 
     async def asyncTearDown(self):
+        service.set_background_session_factory(None)
         self.stub.stop()
         await self.client.aclose()
         await self.engine.dispose()
@@ -202,8 +205,23 @@ class ChapterDrawTests(unittest.IsolatedAsyncioTestCase):
 
     async def _chat(self, messages, **kwargs):
         content = messages[0]["content"]
-        if "two-sided knowledge cards" in content:
-            return json.dumps(copy.deepcopy(self.cards_payload))
+        if "two-sided knowledge card" in content:
+            import re
+
+            match = re.search(r"Create exactly ([A-Z]+|\d+) two-sided", content)
+            words = {"ONE": 1, "TWO": 2, "THREE": 3, "FOUR": 4, "FIVE": 5}
+            count = 5
+            if match:
+                token = match.group(1)
+                count = words.get(token, int(token) if token.isdigit() else 5)
+            payload = copy.deepcopy(self.cards_payload)
+            start = self._card_cursor
+            selected = payload["cards"][start : start + count]
+            self._card_cursor += len(selected)
+            for new_index, card in enumerate(selected):
+                card["index"] = new_index
+            payload["cards"] = selected
+            return json.dumps(payload)
         return json.dumps(copy.deepcopy(self.questions_payload))
 
     async def start(self, mode="cards", key=None, chapter_id=None, headers=None):
@@ -245,16 +263,27 @@ class ChapterDrawTests(unittest.IsolatedAsyncioTestCase):
         body = response.json()
         self.assertEqual(body["draw_mode"], "cards")
         self.assertEqual(body["status"], "ready")
-        self.assertEqual(len(body["questions"]), 5)
-        self.assertEqual([q["type"] for q in body["questions"]], ["card"] * 5)
-        self.assertEqual([q["index"] for q in body["questions"]], list(range(5)))
-        for question in body["questions"]:
+        self.assertEqual(len(body["questions"]), 1)
+        self.assertEqual(body["questions"][0]["type"], "card")
+        self.assertEqual(body["questions"][0]["index"], 0)
+        self.assertTrue(body["generation"]["pending"])
+        self.assertEqual(body["generation"]["total"], 5)
+        self.assertEqual(self.provider.chat.await_count, 1)
+        draw_id = body["id"]
+        await service.wait_draw_background_tasks()
+        got = await self.client.get(f"/api/quiz/draw/{draw_id}", headers=self.headers)
+        self.assertEqual(got.status_code, 200, got.text)
+        full = got.json()
+        self.assertFalse(full["generation"]["pending"])
+        self.assertEqual(len(full["questions"]), 5)
+        self.assertEqual([q["type"] for q in full["questions"]], ["card"] * 5)
+        self.assertEqual([q["index"] for q in full["questions"]], list(range(5)))
+        for question in full["questions"]:
             self.assertEqual(question["state"], "unanswered")
             self.assertIn("back", question["payload"])
-        self.assertEqual(self.provider.chat.await_count, 1)
-        self.assertEqual(body["progress"], {"answered": 0, "total": 5})
+        self.assertEqual(self.provider.chat.await_count, 5)
+        self.assertEqual(full["progress"], {"answered": 0, "total": 5})
 
-        draw_id = body["id"]
         first = await self.answer(draw_id, 0, {"known": True})
         self.assertEqual(first.status_code, 200, first.text)
         self.assertTrue(first.json()["feedback"]["completed"])
@@ -277,7 +306,7 @@ class ChapterDrawTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final["summary"]["questions_total"], 0)
         self.assertEqual(final["summary"]["correct_count"], 4)
         self.assertEqual(final["summary"]["wrong_question_ids"], {})
-        self.assertEqual(self.provider.chat.await_count, 1)
+        self.assertEqual(self.provider.chat.await_count, 5)
 
         got = await self.client.get(f"/api/quiz/draw/{draw_id}", headers=self.headers)
         self.assertEqual(got.status_code, 200)

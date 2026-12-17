@@ -1046,6 +1046,24 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
   - 生产数据离线复核 `chapters.id=40`：`derived=True`、**40,024 字**、含 `3.1` / `3.2` / `3.9`；`split_sections` 第 3 章分段从 64,819 起，不再从 73,208 起。
   - 代码已本地提交，**未 push、未部署**。
 
+### 2026-12-17 夜间预生成 15 张卡 + 抽卡渐进返回 + 全 App AI 预算（功能扩展）
+
+- **需求**：每晚定时生成 15 张卡，避免现抽等待；抽卡先显示一张，作答时后台继续生成；全 App 统一 AI 预算，超预算提醒，用户不同意则不调用 LLM。
+- **后端实现**：
+  - `draw_pregen_worker.py`：按东八区 `DRAW_PREGEN_HOUR` 为活跃章节生成卡池，`DRAW_PREGEN_CARDS=15`；`main.py` lifespan 启停任务。
+  - `chapter_draw_service.py`：`pregen_draw_cards()` 把校验通过的卡片分批持久化到 `chapter_quiz_attempts`（`mode="draw_pregen"`，零新表）；抽卡时 `_consume_pregen_cards()` 优先消费卡池；`start_draw()` 改为先返回首卡，余下由后台 task 补齐；响应新增 `generation{pending,target_count,generated,failed}`，轮询 `GET /api/quiz/draw/{id}` 增量取卡；后台 task 可注入测试会话工厂，生产仍用 `async_session_maker`。
+  - `chapter_draw_ai.py`：卡片生成由固定 5 张放宽到 1–15 张，`generate_cards(count=..., require_focus=...)` 与 prompt/index 校验按数量动态生成。
+  - 新增 `models/ai_budget.py` + `20261217_113_ai_budget.py`（`AIBudgetSetting`、`AIUsageMonthly`）；`ai_budget_service.py` 以用户月度为粒度检查/记账，`AIProviderFactory.create_provider(db,user_id)` 在创建任何用户级 provider 前统一过 `ensure_ai_budget()`，超预算抛 `402 AI_BUDGET_EXCEEDED`；`base.record_last_usage()` 通过 `_usage_observer` 异步落账；`/api/ai-budget` 提供查询、修改额度、同意/撤回超预算。
+  - `utils/transaction_policy.py` 登记 8 个新增 commit owner（预生成、后台补卡、失败收尾、预算读写与同意）。
+- **前端实现**：
+  - `InteractiveChallengeDialog.tsx`：抽卡收到 `generation.pending` 时立即展示首卡，每 2s 轮询增量卡片；后台补卡不再重置读者位置；当前卡答完但仍有卡未生成时提示等待，不提前显示结算。
+  - `Settings > AI 预算`（`BudgetSection.tsx`）：展示月额度、已用/剩余、进度条，可改额度、开关和撤回同意。
+  - `AiBudgetGuard.tsx`：`apiClient` 识别 `402 AI_BUDGET_EXCEEDED` 后广播事件并弹窗，用户可选「暂不调用」或「同意本月继续」。
+- **验证**：
+  - 后端定向 11 个测试文件：**70 passed / EXIT=0**；其中新增 `test_ai_budget.py`（含 provider factory 前置拦截）与 `test_draw_pregen.py`，transaction ownership 登记已补齐。
+  - 前端 `npx tsc --noEmit` / `npm run lint` / `npm run build` 均 **EXIT=0**；`vitest` 抽卡相关 2 文件 **12 passed / EXIT=0**（新增渐进首卡 + 后台补卡不跳位用例）。
+  - 迁移尚未在生产 apply；**未 push、未部署**。
+
 ---
 
 下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。

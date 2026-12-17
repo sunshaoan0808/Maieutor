@@ -370,6 +370,17 @@ class Settings(BaseSettings):
     OBSIDIAN_SCHEDULE_ENABLED: bool = False
     OBSIDIAN_SCHEDULE_ROOT: str = ""
 
+    # App-wide AI budget. The limit is a per-user monthly token allowance,
+    # configurable from Settings > 预算. Calls over the limit require an
+    # explicit user consent for that month.
+    AI_BUDGET_ENABLED: bool = True
+    AI_MONTHLY_TOKEN_BUDGET_DEFAULT: int = Field(default=2_000_000, ge=10_000, le=1_000_000_000)
+    # Nightly knowledge-card pre-generation for the chapter draw mode.
+    DRAW_PREGEN_ENABLED: bool = True
+    DRAW_PREGEN_HOUR: int = Field(default=2, ge=0, le=23)
+    DRAW_PREGEN_CARDS: int = Field(default=15, ge=5, le=60)
+    DRAW_PREGEN_POLL_SECONDS: int = Field(default=300, ge=30, le=86400)
+
     # CORS
     CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000"]
 

@@ -589,3 +589,82 @@ it('walks a draw-mode card round with flip-to-reveal, self-rating, memory save, 
   expect(host.textContent).toContain('再抽 5 张')
   expect(chalApi.answerInteractiveDraw).toHaveBeenCalledTimes(5)
 })
+
+it('shows the first draw card immediately and adopts background cards without losing the reader', async () => {
+  const card = (index: number): ChallengeQuestion => ({
+    index,
+    type: 'card',
+    prompt: `Progressive prompt ${index}`,
+    payload: {
+      back: `Progressive answer ${index}`,
+      explanation: `Progressive explanation ${index}`,
+      source_quote: `Progressive quote ${index}`,
+    },
+    state: 'unanswered',
+    attempts: 0,
+  })
+  const first: ChallengeAttempt = {
+    ...baseAttempt(),
+    id: 33,
+    draw_mode: 'cards',
+    questions: [card(0)],
+    progress: { answered: 0, total: 5 },
+    generation: { total: 15, generated: 1, pending: true, failed: false },
+  }
+  const updated: ChallengeAttempt = {
+    ...first,
+    questions: [card(0), card(1)],
+    generation: { total: 15, generated: 2, pending: false, failed: false },
+  }
+  vi.mocked(chalApi.startInteractiveDraw).mockResolvedValue(first)
+  vi.mocked(chalApi.getInteractiveDraw).mockResolvedValue(updated)
+  vi.mocked(chalApi.answerInteractiveDraw).mockImplementation(async (_id, payload) => {
+    const feedback = makeResult({
+      index: payload.index,
+      completed: true,
+      correct: payload.known === true,
+      score: payload.known === true ? 100 : 0,
+      user_answer: payload.known === true ? 'known' : 'again',
+      reference_answer: `Progressive answer ${payload.index}`,
+      explanation: `Progressive explanation ${payload.index}`,
+    })
+    return {
+      feedback,
+      attempt: {
+        ...first,
+        questions: first.questions.map(question => question.index === 0
+          ? { ...question, state: 'completed' as const, attempts: 1 }
+          : question),
+        results: [feedback],
+        progress: { answered: 1, total: 5 },
+      },
+    }
+  })
+
+  await act(async () => {
+    root.render(
+      <InteractiveChallengeDialog
+        open
+        onOpenChange={() => {}}
+        chapterId={59}
+        chapterTitle="Chapter 59"
+        studySessionId={null}
+        mode="cards"
+      />,
+    )
+  })
+  await flush()
+
+  expect(host.textContent).toContain('Progressive prompt 0')
+  expect(host.textContent).toContain('已备好 1/15 张')
+  await click('翻面看答案')
+  await click('记住了')
+  await click('下一张')
+  expect(host.textContent).toContain('下一张卡正在后台生成')
+  expect(host.textContent).not.toContain('抽卡完成')
+
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)) })
+  await flush()
+  await click('下一张')
+  expect(host.textContent).toContain('Progressive prompt 1')
+})

@@ -148,6 +148,11 @@ class AIProviderFactory:
         if db is not None and user_id is not None:
             from app.models.ai_settings import AIProviderSetting
 
+            # Every user-scoped LLM call passes this one gate. Over-budget
+            # months stay blocked until the learner explicitly consents.
+            from app.services.ai_budget_service import ensure_ai_budget
+
+            await ensure_ai_budget(db, int(user_id))
             resolved_provider_name = provider_name
 
             if not resolved_provider_name and scenario:
@@ -284,6 +289,13 @@ class AIProviderFactory:
                 provider._capability_error_observer = _save_model_error
                 if provider.codec is not None:
                     provider.codec.on_error = provider.observe_request_error
+                if user_id is not None:
+                    from app.services.ai_budget_service import schedule_usage_record
+
+                    budget_user_id = int(user_id)
+                    provider._usage_observer = (
+                        lambda usage, uid=budget_user_id: schedule_usage_record(uid, usage)
+                    )
                 if allow_fallback and (settings.AI_FALLBACK_PROVIDERS or "").strip():
                     from app.ai.failover import FailoverAIProvider
 

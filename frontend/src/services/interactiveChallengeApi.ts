@@ -71,6 +71,12 @@ export interface ChallengeAttempt {
   questions: ChallengeQuestion[]
   results: ChallengeResult[]
   progress: { answered: number; total: number }
+  generation?: {
+    total: number
+    generated: number
+    pending: boolean
+    failed: boolean
+  }
   summary: ChallengeSummary | null
 }
 

@@ -20,6 +20,7 @@ import { AuthGate } from './app/AuthGate'
 import { SettingsRedirect } from './app/SettingsRedirect'
 import { LoginPage } from './features/auth/LoginPage'
 import { FolioIntroHost } from './features/onboarding/FolioIntro'
+import { AiBudgetGuard } from './features/settings/AiBudgetGuard'
 
 // Rebuilt screens (Mnemox UI kit)
 const AppShell = lazy(() => import('./app/shell/AppShell').then(m => ({ default: m.AppShell })))
@@ -216,6 +217,7 @@ function App() {
         <BrowserRouter>
           <PomodoroTicker />
           <ScrollReset />
+          <AiBudgetGuard />
           <FolioIntroHost />
           <Suspense fallback={<AppBootFallback />}>
             <Routes key={userId ?? 'guest'}>

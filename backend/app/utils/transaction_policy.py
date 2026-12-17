@@ -202,6 +202,34 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Owns explicit user-requested wrong-question saves from draw questions: idempotently upserts the account-scoped wrong question and maps it back.',
     ),
+    'app.services.chapter_draw_service.pregen_draw_cards': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns the nightly card-pool checkpoint: persists each validated batch into the pre-generation pool so partial progress survives provider or worker restarts.',
+    ),
+    'app.services.chapter_draw_service._generate_remaining_cards': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Owns the background progressive-draw ledger: commits each generated card and its completion or failure marker so polling clients never lose finished cards.',
+    ),
+    'app.services.chapter_draw_service._fail_remaining_cards': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Durably marks unresolved background cards as failed so clients stop polling and can keep using the cards that already generated.',
+    ),
+    'app.services.ai_budget_service.update_budget': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Commits the learner-owned monthly token limit and enabled flag as one durable budget setting used by every later model call gate.',
+    ),
+    'app.services.ai_budget_service.record_usage': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Commits one provider-reported usage increment to the account monthly ledger so the app-wide budget gate sees accurate spend.',
+    ),
+    'app.services.ai_budget_service.consent_to_overage': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Commits the learner explicit consent for the current budget period, which durably unblocks model calls until the month rolls over or consent is revoked.',
+    ),
+    'app.services.ai_budget_service.revoke_overage_consent': TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        'Commits revocation of over-budget consent so subsequent AI calls are blocked again for the current period.',
+    ),
     'app.services.coach_answer_feedback.execute_coach_practice_tool': TransactionOwner(
         TransactionOwnerKind.DURABLE_WORKFLOW,
         'Uses an independent owned session to persist conversation practice feedback and deduplicated learning evidence before returning the tool receipt.',

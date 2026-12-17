@@ -233,6 +233,7 @@ async def lifespan(app: FastAPI):
     outbox_worker = None
     external_connector_worker = None
     vault_scheduler_task = None
+    draw_pregen_task = None
     agent_runtime_worker = None
     agent_job_recovery_worker = None
     knowledge_extraction_worker = None
@@ -449,6 +450,11 @@ async def lifespan(app: FastAPI):
             from app.services.obsidian_schedule_service import run_scheduler
 
             vault_scheduler_task = asyncio.create_task(run_scheduler(async_session_maker))
+        if settings.DRAW_PREGEN_ENABLED and settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+            from app.services.draw_pregen_worker import run_scheduler as run_draw_pregen_scheduler
+
+            draw_pregen_task = asyncio.create_task(run_draw_pregen_scheduler(async_session_maker))
+            logger.info("draw pregen scheduler started hour=%s cards=%s", settings.DRAW_PREGEN_HOUR, settings.DRAW_PREGEN_CARDS)
         if _agent_runtime_worker_allowed():
             from app.services.agent_runtime_worker import AgentRuntimeWorker
 
@@ -489,6 +495,9 @@ async def lifespan(app: FastAPI):
         if vault_scheduler_task is not None:
             vault_scheduler_task.cancel()
             await asyncio.gather(vault_scheduler_task, return_exceptions=True)
+        if draw_pregen_task is not None:
+            draw_pregen_task.cancel()
+            await asyncio.gather(draw_pregen_task, return_exceptions=True)
         deletion_retry_task.cancel()
         export_cleanup_task.cancel()
         await asyncio.gather(deletion_retry_task, export_cleanup_task, return_exceptions=True)
@@ -709,6 +718,8 @@ app.include_router(ai_permissions.router, prefix="/api/ai", tags=["AI 写权限"
 app.include_router(posters.router, tags=["知识海报"])
 from app.routers import ai_issues
 app.include_router(ai_issues.router, prefix="/api/ai/issues", tags=["AI 问题"])
+from app.routers import ai_budget
+app.include_router(ai_budget.router, prefix="/api/ai-budget", tags=["AI 预算"])
 app.include_router(chat.router, prefix="/api/chat", tags=["AI 对话"])
 from app.routers import execution_runs
 app.include_router(execution_runs.router, prefix="/api/chat", tags=["Agent 执行历史"])

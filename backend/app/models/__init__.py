@@ -93,6 +93,7 @@ from app.models.knowledge import (  # noqa: F401
     KnowledgeUnit,
 )
 from app.models.extraction_budget import ExtractionCall, ExtractionDailyBudget  # noqa: F401
+from app.models.ai_budget import AIBudgetSetting, AIUsageMonthly  # noqa: F401
 from app.models.learner_model import (  # noqa: F401
     LearnerEvidence,
     ProjectionOutbox,
@@ -123,6 +124,7 @@ OWNER_REQUIRED_MODELS = (
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,
     ConnectorConnection, ExternalEventInbox, ObsidianSyncSchedule, ChatUIBlock, ChatSideThread,
     AiPendingAction, AiActionLog, MaterialInsight, World, LearnerProfile,
+    AIBudgetSetting, AIUsageMonthly,
 )
 
 
