@@ -148,7 +148,8 @@ function App() {
       void refreshPomodoroRecords()
     } else {
       syncEngine.stop()
-      queryClient.clear()
+      // authStore owns account transitions. A first guest render must not
+      // cancel LoginPage's in-flight public registration configuration.
     }
     return () => syncEngine.stop()
   }, [isAuthenticated, userId, refreshPomodoroRecords])

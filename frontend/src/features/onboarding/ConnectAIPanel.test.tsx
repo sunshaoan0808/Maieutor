@@ -76,7 +76,7 @@ it('uses Mnemox UI inputs/selects without raw browser select or undefined CSS to
     api_key: 'sk-test-1234567890abcdef',
     base_url: undefined,
     provider_hint: undefined,
-  })
+  }, expect.any(AbortSignal))
   expect(host.textContent).toContain('已识别为 OpenAI')
   expect(host.textContent).toContain('找到 2 个模型')
   expect(host.querySelector('select')).toBeNull()
@@ -85,4 +85,22 @@ it('uses Mnemox UI inputs/selects without raw browser select or undefined CSS to
   const doneBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '完成，问教练第一个问题')!
   await act(async () => { doneBtn.click() })
   expect(onConnected).toHaveBeenCalledWith(expect.objectContaining({ provider_name: 'openai', model: 'gpt-5' }))
+})
+
+it('retries the same key after a temporary error and cancels an invalidated attempt', async () => {
+  aiApi.quickConnectAI.mockRejectedValueOnce(new Error('temporary')).mockImplementationOnce(() => new Promise(() => {}))
+  await act(async () => root.render(<QueryClientProvider client={client}><ConnectAIPanel /></QueryClientProvider>))
+  const key = host.querySelector<HTMLInputElement>('#connect-ai-api-key')!
+  const connect = () => [...host.querySelectorAll('button')].find(b => b.textContent === '手动连接')!
+  const type = async (value: string) => act(async () => { key.value = value; Simulate.change(key) })
+  await type('synthetic-key-123456')
+  for (const count of [1, 2]) {
+    await act(async () => connect().click())
+    await act(async () => { await vi.advanceTimersByTimeAsync(650) })
+    expect(aiApi.quickConnectAI).toHaveBeenCalledTimes(count)
+  }
+  await type('short')
+  expect(aiApi.quickConnectAI.mock.calls[1][1].aborted).toBe(true)
+  expect(host.textContent).toContain('Key 太短')
+  expect(host.textContent).not.toContain('连接中…')
 })

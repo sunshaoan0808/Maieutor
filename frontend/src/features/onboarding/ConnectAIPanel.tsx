@@ -5,6 +5,7 @@ import { Button, Field, Input, Notice, Select, toast } from '../../ui'
 import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { modelRequestError } from '../../services/modelFailure'
 import { getPublicSystemConfig } from '../../services/systemApi'
+import { tr } from '../../i18n'
 import { quickConnectAI, updateProvider, notifyAIProvidersUpdated, type QuickConnectResult } from '../../services/aiSettingsApi'
 import { qk } from '../../app/queryClient'
 import s from './onboarding.module.css'
@@ -28,7 +29,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   const [manualModel, setManualModel] = useState('')
   const [advanced, setAdvanced] = useState(!!initialBaseUrl)
   const [connecting, setConnecting] = useState(false)
-  const [connectRequested, setConnectRequested] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<QuickConnectResult | null>(null)
   const [model, setModel] = useState('')
   const [error, setError] = useState('')
@@ -37,11 +38,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   const guide = useQuery({ queryKey: ['public', 'system-config'], queryFn: getPublicSystemConfig, staleTime: 60_000 })
   const qc = useQueryClient()
   const revision = useRef(0)
-  const handled = useRef('')
-  const signature = useMemo(
-    () => JSON.stringify([apiKey.trim(), baseUrl.trim(), providerHint, manualModel.trim()]),
-    [apiKey, baseUrl, providerHint, manualModel],
-  )
+  const requestConnection = () => setAttempt(value => value + 1)
   const providerOptions = useMemo(
     () => [
       { value: AUTO_PROVIDER, label: '自动识别' },
@@ -55,11 +52,15 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   )
 
   useEffect(() => {
-    if (!connectRequested || !apiKey.trim() || apiKey.trim().length < 12 || result) return
-    if (handled.current === signature) return
+    if (!attempt || result) return
+    setConnecting(false)
+    if (apiKey.trim().length < 12) {
+      setError(apiKey.trim() ? tr('Key 太短，请检查是否粘贴完整。') : '')
+      return
+    }
     const current = ++revision.current
+    const controller = new AbortController()
     const timer = setTimeout(async () => {
-      handled.current = signature
       setConnecting(true)
       setError('')
       try {
@@ -67,13 +68,13 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
           api_key: apiKey.trim(), base_url: baseUrl.trim() || undefined,
           provider_hint: providerHint || undefined,
           model: manualModel.trim() || undefined,
-        })
+        }, controller.signal)
         if (current !== revision.current) return
         setResult(connected)
         setModel(connected.model)
         setApiKey('')
         setShowProviderChoice(false)
-        await qc.invalidateQueries({ queryKey: qk.providers })
+        void qc.invalidateQueries({ queryKey: qk.providers })
         notifyAIProvidersUpdated({ providerName: connected.provider_name, model: connected.model, resetChatModel: true })
       } catch (reason) {
         if (current !== revision.current) return
@@ -88,8 +89,8 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
         if (current === revision.current) setConnecting(false)
       }
     }, 600)
-    return () => { clearTimeout(timer); revision.current++ }
-  }, [signature, apiKey, baseUrl, providerHint, manualModel, qc, result, connectRequested])
+    return () => { clearTimeout(timer); revision.current++; controller.abort() }
+  }, [apiKey, baseUrl, providerHint, manualModel, qc, result, attempt])
 
   const chooseModel = async (chosen: string) => {
     if (!result || !chosen || chosen === model) return
@@ -110,7 +111,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
     <section aria-label="连接 AI" className={s.connectPanel}>
       <div className={s.connectHead}>
         <strong className={s.connectTitle}>先连上一个 AI</strong>
-        <p className={s.connectLead}>启问用你自己的 Key 调用模型，Key 在服务端加密保存。</p>
+        <p className={s.connectLead}>Key 在服务端加密保存。对话、备课和课后整理可能调用你的模型并消耗额度。</p>
       </div>
       {!result ? (
         <>
@@ -122,8 +123,8 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
             autoComplete="off"
             invalid={Boolean(error)}
             value={apiKey}
-            onPaste={() => setConnectRequested(true)}
-            onChange={event => { setApiKey(event.target.value); setError(''); handled.current = '' }}
+            onPaste={requestConnection}
+            onChange={event => { setApiKey(event.target.value); setError('') }}
             placeholder="粘贴 API Key（自动识别、检测并保存）"
           />
           <div className={s.connectActionRow}>
@@ -131,10 +132,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
               variant="primary"
               size="sm"
               disabled={connecting || !apiKey.trim()}
-              onClick={() => {
-                handled.current = ''
-                setConnectRequested(true)
-              }}
+              onClick={requestConnection}
             >
               {connecting ? '连接中…' : '手动连接'}
             </Button>
@@ -160,7 +158,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
                 aria-label="自定义 Base URL"
                 placeholder="Base URL（可选，例如 https://example.com/v1）"
                 value={baseUrl}
-                onChange={event => { setBaseUrl(event.target.value); handled.current = '' }}
+                onChange={event => setBaseUrl(event.target.value)}
               />
               <Select
                 id="connect-ai-provider"
@@ -168,7 +166,6 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
                 value={providerHint || AUTO_PROVIDER}
                 onValueChange={value => {
                   setProviderHint(value === AUTO_PROVIDER ? '' : value)
-                  handled.current = ''
                 }}
                 options={providerOptions}
               />
@@ -177,7 +174,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
                 aria-label="模型 ID"
                 placeholder="模型 ID（可选，列表为空或无 /models 接口时填写，如 gpt-4o-mini）"
                 value={manualModel}
-                onChange={event => { setManualModel(event.target.value); handled.current = '' }}
+                onChange={event => setManualModel(event.target.value)}
               />
             </div>
           )}

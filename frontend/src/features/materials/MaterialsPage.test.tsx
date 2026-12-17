@@ -63,6 +63,7 @@ function makeMaterial(id: number, title: string, file_type = 'md', content = '# 
     title,
     file_type,
     content,
+    content_revision: 'a'.repeat(64),
     content_status: 'extracted',
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',

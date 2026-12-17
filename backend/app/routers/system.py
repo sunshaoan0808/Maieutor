@@ -48,6 +48,7 @@ class PublicConfigOut(BaseModel):
     ai_setup_guide_name: str = ""
     ai_setup_guide_base_url: str = ""
     community_group_text: str = ""
+    account_support_contact: str = ""
     mcp_public_url: str = ""
     registration_mode: str = "open"
     email_enabled: bool = False
@@ -82,7 +83,9 @@ async def public_config(db: AsyncSession = Depends(get_db)) -> PublicConfigOut:
         ai_setup_guide_name=settings.AI_SETUP_GUIDE_NAME,
         ai_setup_guide_base_url=settings.AI_SETUP_GUIDE_BASE_URL,
         community_group_text=settings.COMMUNITY_GROUP_TEXT,
-        mcp_public_url=settings.MCP_PUBLIC_URL,
+        account_support_contact=settings.ACCOUNT_SUPPORT_CONTACT,
+        mcp_public_url=(settings.MCP_PUBLIC_URL or (settings.PUBLIC_BASE_URL.rstrip('/') + '/api/mcp'
+                        if settings.MCP_ENABLED and settings.PUBLIC_BASE_URL.startswith('https://') else '')),
     )
 
 

@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, Lock, Mail, UserRound } from 'lucide-react'
 import { Button, Checkbox, Field, Input, Notice, Segmented, Wordmark, toast } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
-import { register, requestPasswordResetEmail } from '../../services/authApi'
+import { requestPasswordResetEmail } from '../../services/authApi'
 import { fetchDemoPrefill, type DemoPrefillCredentials } from '../../services/systemApi'
 import { clearSavedLogin, getSavedLogin, isDesktopAuthAvailable } from '../../services/desktopAuth'
 import { tr, trf, useLocaleStore } from '../../i18n'
@@ -62,10 +62,12 @@ export function LoginPage() {
   const [mode, setMode] = useState<Mode>('login')
   const publicConfig = usePublicConfig()
   const firstUser = publicConfig.data?.first_user === true
-  const registrationMode = publicConfig.data?.registration_mode || 'closed'
+  const registrationMode = publicConfig.data?.registration_mode
+  const contact = publicConfig.data?.account_support_contact?.trim() || ''
+  const support = /^https:\/\/[^\s]+$/i.test(contact) ? contact : EMAIL_RE.test(contact) ? `mailto:${contact}` : ''
   // A closed instance must not briefly expose an enabled registration form
   // before public-config resolves (or when the request fails).
-  const canRegister = publicConfig.isSuccess && (firstUser || registrationMode !== 'closed')
+  const canRegister = publicConfig.isSuccess && (firstUser || registrationMode === 'open' || registrationMode === 'invite')
   const [username, setUsername] = useState(() => new URLSearchParams(window.location.search).get('username') || '')
   const [invite, setInvite] = useState(() => new URLSearchParams(window.location.search).get('invite') || '')
   const [email, setEmail] = useState('')
@@ -93,16 +95,19 @@ export function LoginPage() {
   }, [isAuthenticated, navigate, destination])
 
   useEffect(() => {
-    const supplied = new URLSearchParams(location.search).get('invite')
-    if (supplied && canRegister) {
-      setInvite(supplied)
+    const params = new URLSearchParams(location.search)
+    const supplied = params.get('invite')
+    let demo = Boolean(params.get('demo'))
+    try { demo ||= Boolean(sessionStorage.getItem('maieutor:demo_code')) } catch { /* restricted storage */ }
+    if ((supplied || (!demo && params.get('mode') === 'register')) && canRegister) {
+      if (supplied) setInvite(supplied)
       setMode('register')
     }
   }, [location.search, canRegister])
 
   // Exclusive showcase link: prefill demo credentials ONLY when a valid `?demo=` code was supplied.
   useEffect(() => {
-    if (desktop || isAuthenticated || demoCredentials || userEdited) return
+    if (desktop || isAuthenticated || demoCredentials || userEdited || mode !== 'login') return
     const params = new URLSearchParams(location.search)
     if (params.get('invite')) return
     const urlCode = params.get('demo')?.trim() || ''
@@ -141,7 +146,7 @@ export function LoginPage() {
     return () => {
       cancelled = true
     }
-  }, [desktop, isAuthenticated, demoCredentials, userEdited, location.search])
+  }, [desktop, isAuthenticated, demoCredentials, userEdited, location.search, mode])
 
   // Desktop: prefill the saved login; auto-login if the learner asked for it.
   useEffect(() => {
@@ -193,18 +198,18 @@ export function LoginPage() {
     setLoading(true)
     try {
       if (mode === 'register') {
+        if (!canRegister) return
+        let created = false
         try {
-          await register(username.trim(), email.trim(), password, invite.trim())
-        } catch (err) {
-          setFormError(err instanceof Error ? err.message : tr('注册失败'))
-          return
-        }
-        try {
-          await login(username.trim(), password)
+          await login(username.trim(), password, { signup: {
+            email: email.trim(), invite: invite.trim(), onCreated: () => { created = true },
+          } })
           toast.success('注册成功，欢迎来到启问')
-        } catch {
-          toast.success('注册成功，请登录')
-          setMode('login')
+        } catch (err) {
+          if (created) {
+            toast.success('注册成功，请登录')
+            setMode('login')
+          } else setFormError(err instanceof Error ? err.message : tr('注册失败'))
         }
         return
       }
@@ -307,8 +312,8 @@ export function LoginPage() {
             <li className={s.principle}>
               <span className={s.principleIdx}>{locale === 'en-US' ? '03' : '三'}</span>
               <span>
-                <span className={s.principleTitle}>你确认之前，什么都不写入</span>
-                <span className={s.principleBody}>教练只起草任务、笔记和记忆，由你决定是否保留。</span>
+                <span className={s.principleTitle}>学习记录会自动保存</span>
+                <span className={s.principleBody}>教练会整理课堂记忆，你可以在记忆页核对和纠正。</span>
               </span>
             </li>
           </ol>
@@ -352,14 +357,18 @@ export function LoginPage() {
             />
           </div>}
           {firstUser && mode === 'register' && <Notice tone="ink">{tr('这是这个站点的第一个账号，它会成为管理员。')}</Notice>}
-          {registrationMode === 'closed' && !firstUser && <Notice tone="ink">{tr('这个站点暂未开放注册。')}</Notice>}
+          {publicConfig.isPending && <p role="status">{tr('正在读取站点设置…')}</p>}
+          {publicConfig.isError && <Notice tone="warning" actions={<Button size="sm" onClick={() => void publicConfig.refetch()}>{tr('重试')}</Button>}>
+            {tr('暂时无法读取注册设置，请重试。')}
+          </Notice>}
+          {mode !== 'recover' && publicConfig.isSuccess && registrationMode === 'closed' && !firstUser && <Notice tone="ink">{tr('这个站点暂未开放注册。')}</Notice>}
           {mode === 'login' && !desktop && demoCredentials && (
             <Notice tone="ink">{tr('已为你填好演示体验账号，直接点击下方「登录」即可体验完整功能。')}</Notice>
           )}
 
           {mode === 'recover' ? (
             <section className={s.form}>
-              {publicConfig.data?.email_enabled ? (
+              {!publicConfig.isSuccess ? null : publicConfig.data.email_enabled ? (
                 <form className={s.form} onSubmit={sendResetEmail}>
                   <Field label={tr('用户名或邮箱')} htmlFor="recover-login">
                     <Input id="recover-login" name="recover-login" autoComplete="username" size="lg"
@@ -375,12 +384,17 @@ export function LoginPage() {
                 </form>
               ) : (
                 <>
-                  <Notice tone="ink">{tr('请联系这个站点的管理员，为你生成一个重置密码的链接。')}</Notice>
+                  <Notice tone="ink">{support
+                    ? <a href={support} target="_blank" rel="noopener noreferrer">{tr('私信站点管理员')}</a>
+                    : tr('请通过原邀请或推广渠道私信站点管理员。')}
+                    {' '}{tr('请勿在公开评论中发送账号信息或密码。')}</Notice>
+                  <details><summary>{tr('自部署管理员操作')}</summary>
                   <p>{tr('如果你就是管理员，在服务器上运行：')}</p>
                   <code style={{ display: 'block', padding: 12, border: '1px solid var(--mx-border)', overflowWrap: 'anywhere' }}>
                     python -m app.cli.accounts reset-link &lt;你的用户名&gt;
                   </code>
                   <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText('python -m app.cli.accounts reset-link <你的用户名>')}>{tr('复制命令')}</Button>
+                  </details>
                 </>
               )}
               <Button variant="secondary" block onClick={() => switchMode('login')}>{tr('返回登录')}</Button>
@@ -467,15 +481,15 @@ export function LoginPage() {
               </Notice>
             )}
 
-            <Button type="submit" variant="primary" size="lg" block loading={loading} className={s.submit}>
+              <Button type="submit" variant="primary" size="lg" block loading={loading} disabled={mode === 'register' && !canRegister} className={s.submit}>
               {mode === 'login' ? tr('登录') : tr('创建账号')}
             </Button>
           </form>}
 
-          {mode !== 'recover' && <p className={s.foot}>
+          {mode !== 'recover' && canRegister && <p className={s.foot}>
             {mode === 'login' ? (
               <>
-                {canRegister ? <>{tr('还没有账号？')} <button type="button" onClick={() => switchMode('register')}>{tr('注册一个')}</button></> : tr('这个站点暂未开放注册。')}
+                {tr('还没有账号？')} <button type="button" onClick={() => switchMode('register')}>{tr('注册一个')}</button>
               </>
             ) : (
               <>

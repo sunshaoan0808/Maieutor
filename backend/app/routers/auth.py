@@ -141,6 +141,7 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str
     invite_code: str | None = None
+    sign_in: bool = False
 
 
 class TokenResponse(BaseModel):
@@ -179,7 +180,7 @@ def _user_out(user: User) -> UserOut:
 
 @router.post("/register", response_model=UserOut)
 async def register(
-    body: RegisterRequest, background_tasks: BackgroundTasks,
+    body: RegisterRequest, background_tasks: BackgroundTasks, response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     username = validate_username(body.username)
@@ -221,6 +222,13 @@ async def register(
         await db.flush()
         await db.refresh(user)
         await account_event(db, "user_registered", target_id=int(user.id))
+        if body.sign_in:
+            # Only the newly created account can receive a session. Existing
+            # clients keep registration-only semantics and the usual login cap.
+            user.last_login_at = utc_now_db()
+            _set_auth_cookie(response, create_access_token(data={
+                'sub': str(user.id), 'token_version': int(user.token_version or 0),
+            }))
         # Provider defaults are optional and must not invalidate registration.
         try:
             from app.routers.ai_settings import seed_user_providers

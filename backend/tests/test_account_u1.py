@@ -67,6 +67,19 @@ class AccountU1Tests(unittest.IsolatedAsyncioTestCase):
     def bearer(self, token):
         return {"Authorization": f"Bearer {token}"}
 
+    async def test_opt_in_registration_session_is_for_new_user_only(self):
+        await self.register('AdminOne')
+        self.assertEqual((await self.client.get('/api/auth/me')).status_code, 401)
+        body = dict(username='NewStudent', email='new@example.com', password='Zebra-orange-planet-2026', sign_in=True)
+        result = await self.client.post('/api/auth/register', json=body)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIn('httponly', result.headers['set-cookie'].lower())
+        self.assertNotIn('access_token', result.json())
+        self.assertEqual((await self.client.get('/api/auth/me')).json()['id'], result.json()['id'])
+        self.client.cookies.clear()
+        self.assertEqual((await self.client.post('/api/auth/register', json=body)).status_code, 400)
+        self.assertEqual((await self.client.get('/api/auth/me')).status_code, 401)
+
     async def test_registration_casefold_first_admin_and_mode(self):
         public = await self.client.get("/api/system/public-config")
         self.assertEqual(public.status_code, 200, public.text)

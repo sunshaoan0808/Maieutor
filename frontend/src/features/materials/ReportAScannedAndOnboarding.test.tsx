@@ -263,7 +263,7 @@ describe('Report A: scanned PDF OCR bar & onboarding fixes', () => {
       base_url: undefined,
       provider_hint: undefined,
       model: 'custom-chat-v1',
-    })
+    }, expect.any(AbortSignal))
   })
 
   it('offers a direct 用我的教材 upload button in OnboardingDialog routing to /materials?upload=1', async () => {

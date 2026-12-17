@@ -108,7 +108,7 @@ export function OnboardingDialog() {
           </ol>
 
           <div className={s.choices}>
-            <section className={s.choice} data-primary>
+            <section className={s.choice} data-primary={hasAI || undefined}>
               <div className={s.choiceHead}>
                 <span className={s.choiceBadge}>{tr('方式 1')}</span>
                 <strong className={s.choiceTitle}>{tr('写下你的学习目标')}</strong>
@@ -128,7 +128,7 @@ export function OnboardingDialog() {
               </Field>
               <div className={s.choiceActions}>
                 <Button
-                  variant="primary"
+                  variant={hasAI || learningGoal.trim() ? 'primary' : 'secondary'}
                   disabled={!learningGoal.trim() || openingPractice || seeding}
                   onClick={() => {
                     if (hasAI) go('/?draft=' + encodeURIComponent(learningGoal.trim()))
@@ -148,7 +148,7 @@ export function OnboardingDialog() {
               </div>
             </section>
 
-            <section className={s.choice}>
+            <section className={s.choice} data-primary={!hasAI || undefined}>
               <div className={s.choiceHead}>
                 <span className={s.choiceBadge}>{tr('方式 2')}</span>
                 <strong className={s.choiceTitle}>{tr('1 分钟体验示例或样题')}</strong>
@@ -158,6 +158,15 @@ export function OnboardingDialog() {
               </p>
               <div className={s.choiceActions}>
                 <Button
+                  variant={!hasAI && !learningGoal.trim() ? 'primary' : 'ghost'}
+                  iconRight={<ArrowRight />}
+                  loading={openingPractice}
+                  disabled={seeding}
+                  onClick={() => void practice()}
+                >
+                  {tr('试做一道样题')}
+                </Button>
+                <Button
                   variant="secondary"
                   icon={<Sparkles />}
                   loading={seeding}
@@ -165,15 +174,6 @@ export function OnboardingDialog() {
                   onClick={() => void seed()}
                 >
                   {seeding ? '正在准备示例…' : '用示例数据体验'}
-                </Button>
-                <Button
-                  variant="ghost"
-                  iconRight={<ArrowRight />}
-                  loading={openingPractice}
-                  disabled={seeding}
-                  onClick={() => void practice()}
-                >
-                  {tr('试做一道样题')}
                 </Button>
               </div>
             </section>

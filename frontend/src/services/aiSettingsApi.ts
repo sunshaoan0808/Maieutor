@@ -533,8 +533,9 @@ export async function quickConnectAI(data: {
   base_url?: string
   provider_hint?: string
   model?: string
-}): Promise<QuickConnectResult> {
+}, signal?: AbortSignal): Promise<QuickConnectResult> {
   return await apiFetch<QuickConnectResult>(`${API_BASE}/quick-connect`, {
+    signal,
     quiet: true,
     providerErrors: true,
     method: 'POST',

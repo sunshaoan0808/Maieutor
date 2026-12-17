@@ -8,6 +8,7 @@ export interface PublicSystemConfig {
   ai_setup_guide_name?: string
   ai_setup_guide_base_url?: string
   community_group_text?: string
+  account_support_contact?: string
   mcp_public_url?: string
   registration_mode?: 'open' | 'invite' | 'closed'
   first_user?: boolean
@@ -21,7 +22,13 @@ export interface DemoPrefillCredentials {
 }
 
 export async function getPublicSystemConfig(): Promise<PublicSystemConfig> {
-  return await apiFetch<PublicSystemConfig>('/api/system/public-config')
+  // Public site settings belong to the deployment, not a cookie generation.
+  // Restoring or expiring a session must not cancel a simultaneous signup probe.
+  const response = await fetch('/api/system/public-config', {
+    credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(12_000),
+  })
+  if (!response.ok) throw new Error(`Site settings unavailable (${response.status})`)
+  return response.json()
 }
 
 export async function fetchDemoPrefill(code: string): Promise<DemoPrefillCredentials> {

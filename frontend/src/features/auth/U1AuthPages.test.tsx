@@ -69,6 +69,16 @@ it('hides registration when closed and displays the self-hosted reset fallback',
   expect(forgot).toBeTruthy()
   await act(async () => forgot!.click())
   expect(host.textContent).toContain('python -m app.cli.accounts reset-link')
+  expect(host.querySelector('details')?.open).toBe(false)
+})
+
+it('distinguishes a failed configuration fetch from closed signup and retries into registration', async () => {
+  vi.mocked(getPublicSystemConfig).mockRejectedValueOnce(new Error('503'))
+  await render(<LoginPage />, '/login?mode=register')
+  expect(host.textContent).not.toContain('暂未开放注册')
+  const retry = [...host.querySelectorAll('button')].find(b => b.textContent === '重试')!
+  await act(async () => { retry.click(); await new Promise(resolve => setTimeout(resolve, 30)) })
+  expect(host.querySelector('#register-email')).not.toBeNull()
 })
 
 it('shows first admin onboarding even in closed mode', async () => {
