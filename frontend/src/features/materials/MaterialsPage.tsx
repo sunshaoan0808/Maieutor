@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, Copy, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, Copy, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { qk } from '../../app/queryClient'
@@ -41,7 +41,7 @@ import { EmbeddedNoteEditor } from './EmbeddedNoteEditor'
 import { NoteTreeDialogs } from './NoteTreeDialogs'
 import { MATERIAL_LIMIT, useContentSearch, useMaterialsLibrary, type UploadJob } from './useMaterials'
 import { useMaterialUploadStore } from './materialUploadStore'
-import { MaterialReader } from './MaterialReader'
+import { MaterialReader, type MaterialOutlineBridge } from './MaterialReader'
 import { FolderMindmapView } from './FolderMindmapView'
 import { MaterialBulkTools } from './MaterialBulkTools'
 import { FolderProjectDialog } from './FolderProjectDialog'
@@ -118,13 +118,41 @@ export function MaterialsPage() {
   const [moveCustomFolder, setMoveCustomFolder] = useState('')
   const [draggingMaterialId, setDraggingMaterialId] = useState<number | null>(null)
   const [dropFolderPath, setDropFolderPath] = useState<string | null>(null)
+  const [leftPaneMode, setLeftPaneMode] = useState<'shelf' | 'toc'>('shelf')
+  const [readerOutline, setReaderOutline] = useState<MaterialOutlineBridge | null>(null)
+  const handleOutlineStateChange = useCallback((next: MaterialOutlineBridge | null) => {
+    setReaderOutline(prev => {
+      if (prev === next) return prev
+      if (
+        prev &&
+        next &&
+        prev.materialId === next.materialId &&
+        prev.title === next.title &&
+        prev.active === next.active &&
+        prev.progressPct === next.progressPct &&
+        prev.canShow === next.canShow &&
+        prev.items === next.items &&
+        prev.chapters === next.chapters
+      ) {
+        return prev
+      }
+      return next
+    })
+  }, [])
+  const [backBtnHoveringDrag, setBackBtnHoveringDrag] = useState(false)
+  const [pendingDropReceipt, setPendingDropReceipt] = useState<{ id: number; label: string } | null>(null)
+  const [dropStampFolder, setDropStampFolder] = useState<string | null>(null)
+  const springPeekActiveRef = useRef(false)
+  const springPeekTimerRef = useRef<number | null>(null)
+  const dropStampTimerRef = useRef<number | null>(null)
+  const dropReceiptSeqRef = useRef(0)
   useEffect(() => {
-    if (draggingMaterialId == null || !dropFolderPath || expandedFolders.has(dropFolderPath)) return
+    if ((draggingMaterialId == null && !dragging) || !dropFolderPath || expandedFolders.has(dropFolderPath)) return
     const timer = window.setTimeout(() => {
       setExpandedFolders(previous => new Set(previous).add(dropFolderPath))
     }, 600)
     return () => window.clearTimeout(timer)
-  }, [draggingMaterialId, dropFolderPath, expandedFolders])
+  }, [draggingMaterialId, dragging, dropFolderPath, expandedFolders])
   const [urlImporting, setUrlImporting] = useState(false)
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('all')
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null)
@@ -535,10 +563,10 @@ export function MaterialsPage() {
 
   const handleFiles = async (
     files: FileList | Array<File | CollectedUploadFile> | null,
-    options?: { truncatedCount?: number },
+    options?: { truncatedCount?: number; targetFolder?: string },
   ) => {
     if (!files || files.length === 0) return
-    const landed = await lib.upload(Array.from(files), true, '', options)
+    const landed = await lib.upload(Array.from(files), true, options?.targetFolder ?? '', options)
     if (mountedRef.current && landed.length > 0) select(landed[0])
   }
 
@@ -731,6 +759,105 @@ export function MaterialsPage() {
     }
   }
 
+  const cancelTocBackSpringPeek = useCallback(() => {
+    if (springPeekTimerRef.current !== null) {
+      window.clearTimeout(springPeekTimerRef.current)
+      springPeekTimerRef.current = null
+    }
+    setBackBtnHoveringDrag(false)
+  }, [])
+
+  const startTocBackSpringPeek = useCallback(() => {
+    if (springPeekTimerRef.current !== null) return
+    setBackBtnHoveringDrag(true)
+    springPeekTimerRef.current = window.setTimeout(() => {
+      springPeekTimerRef.current = null
+      springPeekActiveRef.current = true
+      setBackBtnHoveringDrag(false)
+      setLeftPaneMode('shelf')
+    }, 450)
+  }, [])
+
+  const triggerDropStamp = useCallback((folderKey: string) => {
+    if (dropStampTimerRef.current !== null) {
+      window.clearTimeout(dropStampTimerRef.current)
+    }
+    setDropStampFolder(folderKey)
+    dropStampTimerRef.current = window.setTimeout(() => {
+      dropStampTimerRef.current = null
+      setDropStampFolder(null)
+    }, 360)
+  }, [])
+
+  const hasSelectedOutline = Boolean(
+    selected &&
+    !activeFolderMindmap &&
+    !selectedNote &&
+    readerOutline &&
+    readerOutline.materialId === selected.id &&
+    readerOutline.canShow,
+  )
+
+  useEffect(() => {
+    if (!hasSelectedOutline && leftPaneMode === 'toc') {
+      setLeftPaneMode('shelf')
+      springPeekActiveRef.current = false
+    }
+  }, [hasSelectedOutline, leftPaneMode])
+
+  useEffect(() => {
+    const clearExternalDrag = () => {
+      dragDepth.current = 0
+      setDragging(false)
+      setDropFolderPath(null)
+      cancelTocBackSpringPeek()
+      if (springPeekActiveRef.current) {
+        springPeekActiveRef.current = false
+        setLeftPaneMode('toc')
+      }
+    }
+    window.addEventListener('dragend', clearExternalDrag)
+    return () => {
+      window.removeEventListener('dragend', clearExternalDrag)
+      cancelTocBackSpringPeek()
+      if (dropStampTimerRef.current !== null) {
+        window.clearTimeout(dropStampTimerRef.current)
+      }
+    }
+  }, [cancelTocBackSpringPeek])
+
+  const handleExternalDrop = (e: DragEvent, targetFolder = '') => {
+    e.preventDefault()
+    if (targetFolder) e.stopPropagation()
+    dragDepth.current = 0
+    setDragging(false)
+    setDropFolderPath(null)
+    cancelTocBackSpringPeek()
+    springPeekActiveRef.current = false
+    triggerDropStamp(targetFolder || '__root__')
+    const receiptId = ++dropReceiptSeqRef.current
+    setPendingDropReceipt({
+      id: receiptId,
+      label: targetFolder ? trf('正在读取拖入内容 → {0}…', [targetFolder]) : tr('正在读取拖入内容…'),
+    })
+    void extractDroppedFilesWithMeta(e.dataTransfer)
+      .then(async ({ files, truncatedCount }) => {
+        if (!mountedRef.current) return
+        if (files.length === 0) {
+          setPendingDropReceipt(prev => (prev?.id === receiptId ? null : prev))
+          return
+        }
+        const uploadPromise = handleFiles(files, { truncatedCount, targetFolder })
+        setPendingDropReceipt(prev => (prev?.id === receiptId ? null : prev))
+        await uploadPromise
+      })
+      .catch(() => {
+        if (mountedRef.current) {
+          setPendingDropReceipt(prev => (prev?.id === receiptId ? null : prev))
+        }
+      })
+  }
+
   const onDragEnter = (e: DragEvent) => {
     if (!e.dataTransfer.types.includes('Files')) return
     e.preventDefault()
@@ -739,16 +866,24 @@ export function MaterialsPage() {
   }
   const onDragLeave = () => {
     dragDepth.current = Math.max(0, dragDepth.current - 1)
-    if (dragDepth.current === 0) setDragging(false)
+    if (dragDepth.current === 0) {
+      setDragging(false)
+      setDropFolderPath(null)
+      cancelTocBackSpringPeek()
+      if (springPeekActiveRef.current) {
+        springPeekActiveRef.current = false
+        setLeftPaneMode('toc')
+      }
+    }
   }
   const onDrop = (e: DragEvent) => {
-    e.preventDefault()
-    dragDepth.current = 0
-    setDragging(false)
-    void extractDroppedFilesWithMeta(e.dataTransfer).then(({ files, truncatedCount }) =>
-      handleFiles(files, { truncatedCount }),
-    )
+    if (!e.dataTransfer.types.includes('Files')) return
+    handleExternalDrop(e, '')
   }
+
+  const dropDestinationLabel = dropFolderPath
+    ? trf('松开，存入「{0}」', [dropFolderPath])
+    : tr('松开，存入资料库')
 
   const filtered = query.trim().length > 0 || project !== 'all'
   const folderTree = useMemo(
@@ -771,6 +906,7 @@ export function MaterialsPage() {
       style={{ '--shelf-width': `${shelfWidth}px` } as CSSProperties}
       data-open={(selected || activeFolderMindmap) ? true : undefined}
       data-shelf-collapsed={shelfCollapsed ? 'true' : undefined}
+      data-file-dragging={dragging ? 'true' : undefined}
       onDragEnter={onDragEnter}
       onDragOver={e => e.dataTransfer.types.includes('Files') && e.preventDefault()}
       onDragLeave={onDragLeave}
@@ -801,8 +937,23 @@ export function MaterialsPage() {
       <aside
         className={s.shelf}
         aria-label="资料列表"
+        data-pane-mode={leftPaneMode}
+        data-drop-stamped={dropStampFolder === '__root__' ? 'true' : undefined}
         style={{ position: 'relative' }}
       >
+        {dragging && !shelfCollapsed && (
+          <div className={s.dropDestBar} role="status" aria-live="polite">
+            <FileUp size={14} aria-hidden />
+            <span className={s.dropDestLabel}>{dropDestinationLabel}</span>
+          </div>
+        )}
+        <div className={s.shelfFaces}>
+          <div
+            className={s.shelfFace}
+            data-active={leftPaneMode === 'shelf' ? 'true' : 'false'}
+            aria-hidden={leftPaneMode !== 'shelf' || undefined}
+            ref={node => { if (node) node.inert = leftPaneMode !== 'shelf' }}
+          >
         <div className={s.shelfHead}>
           <div className={s.shelfTitleRow}>
             <h1 className={s.shelfTitle}>资料库</h1>
@@ -946,6 +1097,12 @@ export function MaterialsPage() {
           </div>
         )}
         <div className={s.shelfScroll}>
+          {pendingDropReceipt && (
+            <div className={s.dropReceiptBar} role="status" aria-live="polite">
+              <Loader2 size={14} className={s.uploadSpinner} aria-hidden />
+              <span>{pendingDropReceipt.label}</span>
+            </div>
+          )}
           {lib.uploads.length > 0 && (
             <Uploads
               jobs={lib.uploads}
@@ -1050,6 +1207,9 @@ export function MaterialsPage() {
                     bulkSelected={bulkSelected}
                     draggingMaterialId={draggingMaterialId}
                     dropFolderPath={dropFolderPath}
+                    dropStampFolder={dropStampFolder}
+                    hasSelectedOutline={hasSelectedOutline}
+                    onOpenToc={() => setLeftPaneMode('toc')}
                     onOpen={select}
                     onToggleBulk={toggleBulkSelected}
                     onCreateFileInFolder={folderPath => void handleCreateMarkdown(folderPath)}
@@ -1081,18 +1241,25 @@ export function MaterialsPage() {
                       setDropFolderPath(null)
                     }}
                     onDragOverFolder={(e, folderPath) => {
-                      if (draggingMaterialId == null) return
+                      const hasFiles = e.dataTransfer.types.includes('Files')
+                      if (draggingMaterialId == null && !hasFiles) return
                       e.preventDefault()
+                      if (hasFiles) e.stopPropagation()
                       setDropFolderPath(folderPath)
                     }}
                     onDragLeaveFolder={() => setDropFolderPath(null)}
                     onDropOnFolder={(e, folderPath) => {
+                      if (e.dataTransfer.types.includes('Files')) {
+                        handleExternalDrop(e, folderPath)
+                        return
+                      }
                       if (draggingMaterialId == null) return
                       e.preventDefault()
                       e.stopPropagation()
                       const id = draggingMaterialId
                       setDraggingMaterialId(null)
                       setDropFolderPath(null)
+                      triggerDropStamp(folderPath)
                       void handleDropMaterialToFolder(id, folderPath)
                     }}
                   />
@@ -1103,6 +1270,8 @@ export function MaterialsPage() {
                     material={m}
                     semantic={semantic}
                     current={m.id === selected?.id}
+                    showTocEntry={m.id === selected?.id && hasSelectedOutline}
+                    onOpenToc={() => setLeftPaneMode('toc')}
                     bulkMode={bulkMode}
                     bulkChecked={bulkSelected.includes(m.id)}
                     dragging={draggingMaterialId === m.id}
@@ -1136,7 +1305,7 @@ export function MaterialsPage() {
               {visibleFiles.map(m => (
                 <li
                   key={m.id}
-                  className={bulkMode ? s.bulkItem : s.fileItemRow}
+                  className={s.treeFileItem}
                   draggable={!bulkMode}
                   data-dragging={draggingMaterialId === m.id || undefined}
                   onDragStart={e => {
@@ -1150,51 +1319,53 @@ export function MaterialsPage() {
                     setDropFolderPath(null)
                   }}
                 >
-                  {bulkMode && (
-                    <label className={s.bulkPick} title={'选择 ' + displayTitle(m.title)}>
-                      <input
-                        type="checkbox"
-                        aria-label={'选择资料：' + displayTitle(m.title)}
-                        checked={bulkSelected.includes(m.id)}
-                        onChange={event => toggleBulkSelected(m.id, event.target.checked)}
-                      />
-                    </label>
-                  )}
-                  <Book
-                    material={m}
-                    label={displayTitle(m.title)}
-                    semantic={semantic}
-                    current={m.id === selected?.id}
-                    onOpen={() => select(m.id)}
-                  />
-                  {!bulkMode && (
-                    <span className={s.treeRowActions}>
-                      <Menu
-                        side="right"
-                        align="start"
-                        trigger={
-                          <button
-                            type="button"
-                            className={s.treeRowMore}
-                            aria-label={`管理资料：${displayTitle(m.title)}`}
-                          >
-                            <MoreHorizontal />
-                          </button>
-                        }
-                        items={buildMaterialDocumentMenuItems(m, {
-                          onRename: () => {
-                            setRenamingMaterial(m)
-                            setRenameMaterialName(displayTitle(parseMaterialPath(m.title).name))
-                          },
-                          onMove: () => {
-                            setMovingMaterials([m])
-                            setMoveCustomFolder('')
-                          },
-                          onDelete: () => setDeletingMaterial(m),
-                        })}
-                      />
-                    </span>
-                  )}
+                  <div className={bulkMode ? s.bulkItem : s.fileItemRow}>
+                    {bulkMode && (
+                      <label className={s.bulkPick} title={'选择 ' + displayTitle(m.title)}>
+                        <input
+                          type="checkbox"
+                          aria-label={'选择资料：' + displayTitle(m.title)}
+                          checked={bulkSelected.includes(m.id)}
+                          onChange={event => toggleBulkSelected(m.id, event.target.checked)}
+                        />
+                      </label>
+                    )}
+                    <Book
+                      material={m}
+                      label={displayTitle(m.title)}
+                      semantic={semantic}
+                      current={m.id === selected?.id}
+                      onOpen={() => select(m.id)}
+                    />
+                    {!bulkMode && (
+                      <span className={s.treeRowActions}>
+                        <Menu
+                          side="right"
+                          align="start"
+                          trigger={
+                            <button
+                              type="button"
+                              className={s.treeRowMore}
+                              aria-label={`管理资料：${displayTitle(m.title)}`}
+                            >
+                              <MoreHorizontal />
+                            </button>
+                          }
+                          items={buildMaterialDocumentMenuItems(m, {
+                            onRename: () => {
+                              setRenamingMaterial(m)
+                              setRenameMaterialName(displayTitle(parseMaterialPath(m.title).name))
+                            },
+                            onMove: () => {
+                              setMovingMaterials([m])
+                              setMoveCustomFolder('')
+                            },
+                            onDelete: () => setDeletingMaterial(m),
+                          })}
+                        />
+                      </span>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -1296,15 +1467,87 @@ export function MaterialsPage() {
             />
           )}
         </div>
-
-        {dragging && (
-          <div className={s.drop} aria-hidden>
-            <span>
-              <FileUp />
-              松开即可上传文件、文件夹或 ZIP（自动保留目录层级）
-            </span>
           </div>
-        )}
+
+          <div
+            className={s.tocFace}
+            data-active={leftPaneMode === 'toc' ? 'true' : 'false'}
+            aria-hidden={leftPaneMode !== 'toc' || undefined}
+            aria-label={tr('本篇目录')}
+            ref={node => { if (node) node.inert = leftPaneMode !== 'toc' }}
+          >
+            <div className={s.tocFaceHead}>
+              <button
+                type="button"
+                className={s.tocBackBtn}
+                data-spring-dwell={backBtnHoveringDrag ? 'true' : undefined}
+                onClick={() => {
+                  springPeekActiveRef.current = false
+                  setLeftPaneMode('shelf')
+                }}
+                onDragEnter={e => {
+                  if (!e.dataTransfer.types.includes('Files')) return
+                  e.preventDefault()
+                  startTocBackSpringPeek()
+                }}
+                onDragOver={e => {
+                  if (!e.dataTransfer.types.includes('Files')) return
+                  e.preventDefault()
+                }}
+                onDragLeave={e => {
+                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
+                  cancelTocBackSpringPeek()
+                }}
+              >
+                <ChevronLeft size={14} aria-hidden />
+                <span>{tr('全部资料')}</span>
+              </button>
+              {readerOutline && typeof readerOutline.progressPct === 'number' && readerOutline.items.length >= 2 && (
+                <span className={`${s.tocFacePct} mx-num`}>{readerOutline.progressPct}%</span>
+              )}
+            </div>
+            {readerOutline && (
+              <div className={s.tocFaceScroll}>
+                <p className={s.tocFaceDocTitle} title={readerOutline.title}>{readerOutline.title}</p>
+                {readerOutline.items.length >= 2 ? (
+                  <ol className={s.tocFaceList} aria-label={tr('本篇目录项')}>
+                    {readerOutline.items.map((entry, idx) => {
+                      const minLv = Math.min(...readerOutline.items.map(i => i.level))
+                      const depth = Math.max(0, Math.min(3, entry.level - minLv))
+                      return (
+                        <li key={`${entry.offset}-${idx}`}>
+                          <button
+                            type="button"
+                            className={s.tocFaceItem}
+                            data-active={idx === readerOutline.active ? 'true' : undefined}
+                            style={{ '--toc-depth': depth } as CSSProperties}
+                            onClick={() => readerOutline.onJump(entry, idx)}
+                          >
+                            <span>{entry.text}</span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ol>
+                ) : (readerOutline.chapters?.length ?? 0) > 0 ? (
+                  <ol className={s.tocFaceList} aria-label={tr('章节列表')}>
+                    {(readerOutline.chapters ?? []).map(ch => (
+                      <li key={ch.id}>
+                        <button
+                          type="button"
+                          className={s.tocFaceItem}
+                          onClick={() => readerOutline.onStudyChapter?.(ch.id)}
+                        >
+                          <span>{ch.title}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                ) : null}
+              </div>
+            )}
+          </div>
+        </div>
         <div
           className={s.shelfResizeHandle}
           role="separator"
@@ -1340,6 +1583,9 @@ export function MaterialsPage() {
           projects={projects}
           semanticAvailable={semantic}
           initialEditing={selected.id === pendingEditId}
+          tocEmbeddedInShelf
+          onOutlineStateChange={handleOutlineStateChange}
+          draggingFiles={dragging}
           onExpandShelf={shelfCollapsed ? () => persistShelfCollapsed(false) : undefined}
           onConsumedInitialEdit={() => setPendingEditId(null)}
           onSave={lib.saveMaterial}
@@ -1364,6 +1610,18 @@ export function MaterialsPage() {
                 <IconButton label={tr('展开资料库列表')} size="sm" className={s.desktopShelfBtn} onClick={() => persistShelfCollapsed(false)}>
                   <PanelLeftOpen />
                 </IconButton>
+                {dragging && (
+                  <span className={s.collapsedDropBar} role="status" aria-live="polite">
+                    <FileUp size={13} aria-hidden />
+                    <span>{dropDestinationLabel}</span>
+                  </span>
+                )}
+              </div>
+            )}
+            {shelfCollapsed && pendingDropReceipt && (
+              <div className={`${s.dropReceiptBar} ${s.dropReceiptFloating}`} role="status" aria-live="polite">
+                <Loader2 size={14} className={s.uploadSpinner} aria-hidden />
+                <span>{pendingDropReceipt.label}</span>
               </div>
             )}
             {items.length > 0 ? (
@@ -1891,6 +2149,7 @@ function UploadProgressDock({
       <div className={s.uploadProgressTrack}>
         <div
           className={s.uploadProgressFill}
+          data-active={batch.active ? 'true' : undefined}
           style={{ width: `${percent}%` }}
         />
       </div>
@@ -1950,6 +2209,9 @@ function MaterialTreeBranch({
   bulkSelected,
   draggingMaterialId,
   dropFolderPath,
+  dropStampFolder,
+  hasSelectedOutline,
+  onOpenToc,
   onOpen,
   onToggleBulk,
   onCreateFileInFolder,
@@ -1979,6 +2241,9 @@ function MaterialTreeBranch({
   bulkSelected: number[]
   draggingMaterialId: number | null
   dropFolderPath: string | null
+  dropStampFolder: string | null
+  hasSelectedOutline: boolean
+  onOpenToc: () => void
   onOpen: (id: number) => void
   onToggleBulk: (id: number, checked: boolean) => void
   onCreateFileInFolder: (path: string) => void
@@ -2003,7 +2268,8 @@ function MaterialTreeBranch({
     <li className={s.treeBranch}>
       <div
         className={s.treeFolderRow}
-        data-drop={dropFolderPath === node.path || undefined}
+        data-drop={dropFolderPath === node.path ? 'true' : undefined}
+        data-drop-stamped={dropStampFolder === node.path ? 'true' : undefined}
         data-mindmap-active={activeFolderMindmap === node.path || undefined}
         onDragOver={e => onDragOverFolder(e, node.path)}
         onDragLeave={e => {
@@ -2143,6 +2409,9 @@ function MaterialTreeBranch({
               bulkSelected={bulkSelected}
               draggingMaterialId={draggingMaterialId}
               dropFolderPath={dropFolderPath}
+              dropStampFolder={dropStampFolder}
+              hasSelectedOutline={hasSelectedOutline}
+              onOpenToc={onOpenToc}
               onOpen={onOpen}
               onToggleBulk={onToggleBulk}
               onCreateFileInFolder={onCreateFileInFolder}
@@ -2168,6 +2437,8 @@ function MaterialTreeBranch({
               material={m}
               semantic={semantic}
               current={m.id === selectedId}
+              showTocEntry={m.id === selectedId && hasSelectedOutline}
+              onOpenToc={onOpenToc}
               bulkMode={bulkMode}
               bulkChecked={bulkSelected.includes(m.id)}
               dragging={draggingMaterialId === m.id}
@@ -2303,6 +2574,8 @@ function TreeFileRow({
   material: MaterialItem
   semantic: boolean
   current: boolean
+  showTocEntry?: boolean
+  onOpenToc?: () => void
   bulkMode: boolean
   bulkChecked: boolean
   dragging: boolean
@@ -2320,60 +2593,62 @@ function TreeFileRow({
   const extBadge = kind === 'md' ? '' : KIND_META[kind].short
   return (
     <li
-      className={s.treeFileRow}
+      className={s.treeFileItem}
       draggable={!bulkMode}
       data-dragging={dragging || undefined}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
     >
-      {bulkMode && (
-        <label className={s.treeBulkPick} title={'选择 ' + fileName}>
-          <input
-            type="checkbox"
-            aria-label={'选择资料：' + fileName}
-            checked={bulkChecked}
-            onChange={e => onToggleBulk(e.target.checked)}
-          />
-        </label>
-      )}
-      <button
-        type="button"
-        className={s.treeFileBtn}
-        aria-current={current || undefined}
-        title={fileName}
-        onClick={onOpen}
-      >
-        {(ready.key === 'indexing' || ready.key === 'failed') && (
-          <i className={s.treeStatusDot} data-tone={ready.tone} aria-label={ready.label} />
+      <div className={s.treeFileRow}>
+        {bulkMode && (
+          <label className={s.treeBulkPick} title={'选择 ' + fileName}>
+            <input
+              type="checkbox"
+              aria-label={'选择资料：' + fileName}
+              checked={bulkChecked}
+              onChange={e => onToggleBulk(e.target.checked)}
+            />
+          </label>
         )}
-        <span className={s.treeFileTitle}>{fileName}</span>
-        {material.doc_role === 'exam' && (
-          <span className={s.treeFileRoleTag}>{tr('试卷')}</span>
+        <button
+          type="button"
+          className={s.treeFileBtn}
+          aria-current={current || undefined}
+          title={fileName}
+          onClick={onOpen}
+        >
+          {(ready.key === 'indexing' || ready.key === 'failed') && (
+            <i className={s.treeStatusDot} data-tone={ready.tone} aria-label={ready.label} />
+          )}
+          <span className={s.treeFileTitle}>{fileName}</span>
+          {material.doc_role === 'exam' && (
+            <span className={s.treeFileRoleTag}>{tr('试卷')}</span>
+          )}
+          {extBadge && <span className={s.treeFileExt}>{extBadge}</span>}
+        </button>
+        {!bulkMode && (
+          <span className={s.treeRowActions}>
+            <Menu
+              side="right"
+              align="start"
+              trigger={
+                <button
+                  type="button"
+                  className={s.treeRowMore}
+                  aria-label={`管理资料：${fileName}`}
+                >
+                  <MoreHorizontal />
+                </button>
+              }
+              items={buildMaterialDocumentMenuItems(material, {
+                onRename,
+                onMove,
+                onDelete,
+              })}
+            />
+          </span>
         )}
-        {extBadge && <span className={s.treeFileExt}>{extBadge}</span>}
-      </button>
-      {!bulkMode && (
-        <span className={s.treeRowActions}>
-          <Menu
-            side="right"
-            align="start"
-            trigger={
-              <button
-                type="button"
-                className={s.treeRowMore}
-                aria-label={`管理资料：${fileName}`}
-              >
-                <MoreHorizontal />
-              </button>
-            }
-            items={buildMaterialDocumentMenuItems(material, {
-              onRename,
-              onMove,
-              onDelete,
-            })}
-          />
-        </span>
-      )}
+      </div>
     </li>
   )
 }

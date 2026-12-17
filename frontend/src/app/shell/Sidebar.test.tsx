@@ -94,21 +94,25 @@ it('updates interpolated sync failures on language changes', async () => {
   expect(host.textContent).toContain('同步失败 3')
 })
 
-it('renders coach conversations between 学习 and 资料', async () => {
+it('pins all four primary nav destinations above coach conversations without shifting them', async () => {
   await act(async () => {
     root.render(<MemoryRouter><QueryClientProvider client={client}><TooltipProvider><Sidebar ready={false} /></TooltipProvider></QueryClientProvider></MemoryRouter>)
   })
   const nav = host.querySelector('nav[aria-label="页面"]')
   expect(nav).not.toBeNull()
   const labels = [...nav!.querySelectorAll('button')].map(button => button.textContent?.trim())
+  const today = labels.indexOf('今天')
   const coach = labels.indexOf('学习')
+  const library = labels.indexOf('资料')
+  const review = labels.indexOf('复习')
   const first = labels.indexOf('置顶对话')
   const second = labels.indexOf('最新对话')
-  const library = labels.indexOf('资料')
-  expect(coach).toBeGreaterThanOrEqual(0)
-  expect(first).toBeGreaterThan(coach)
+  expect(today).toBeGreaterThanOrEqual(0)
+  expect(coach).toBeGreaterThan(today)
+  expect(library).toBeGreaterThan(coach)
+  expect(review).toBeGreaterThan(library)
+  expect(first).toBeGreaterThan(review)
   expect(second).toBeGreaterThan(first)
-  expect(library).toBeGreaterThan(second)
 })
 
 it('keeps coach chat history open/collapsed state stable across route changes', async () => {
@@ -160,20 +164,17 @@ it('always shows 洞察 for newcomers and defaults coach chat collapsed outside 
   })
   const toggle = () => host.querySelector<HTMLButtonElement>('button[aria-label="收起对话管理"], button[aria-label="展开对话管理"]')!
   const navBtn = (key: string) => host.querySelector<HTMLButtonElement>(`[data-nav-key="${key}"]`)!
-  const moreBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="sidebar-more-tools"]')!
 
-  // Phase 4 T4.2: default sidebar shows 4 core entries + collapsed "更多工具" group
+  // Sidebar always displays the 4 core entries plus the stacked vertical tool entries without a collapsed strip
   expect(navBtn('today')).not.toBeNull()
   expect(navBtn('coach')).not.toBeNull()
   expect(navBtn('library')).not.toBeNull()
   expect(navBtn('review')).not.toBeNull()
-  expect(moreBtn()).not.toBeNull()
-  expect(moreBtn().getAttribute('aria-expanded')).toBe('false')
-  expect(host.querySelector('[data-nav-key="insight"]')).toBeNull()
-
-  // Expanding "更多工具" reveals focus, plan, and insight entries
-  await act(async () => { moreBtn().click() })
-  expect(moreBtn().getAttribute('aria-expanded')).toBe('true')
+  expect(host.querySelector('[data-testid="sidebar-more-tools"]')).toBeNull()
+  expect(navBtn('focus')).not.toBeNull()
+  expect(navBtn('focus').textContent).toContain('番茄钟')
+  expect(navBtn('plan')).not.toBeNull()
+  expect(navBtn('plan').textContent).toContain('计划')
   expect(navBtn('insight')).not.toBeNull()
   expect(navBtn('insight').textContent).toContain('洞察')
 

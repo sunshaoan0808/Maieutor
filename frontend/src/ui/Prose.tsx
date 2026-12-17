@@ -108,7 +108,18 @@ function CodeBlock({
   }, [])
   const text = extractText(children)
   const lang = extractCodeLanguage(children)
-  if (FIGURE_EXPLAIN_LANGS.has(lang)) {
+  const isFigureExplain = FIGURE_EXPLAIN_LANGS.has(lang)
+  const visual = isFigureExplain ? null : classifyVisualBlock(lang, text)
+  const codeBlockDrag = useBlockHeaderDrag(
+    !streaming && !isFigureExplain && !visual
+      ? {
+          kind: 'code',
+          markdown: `\`\`\`${lang || ''}\n${text.trimEnd()}\n\`\`\``,
+          title: formatCodeLanguage(lang),
+        }
+      : null,
+  )
+  if (isFigureExplain) {
     return (
       <div data-no-recall-hotkeys="">
         <FigureExplainBlock
@@ -120,7 +131,6 @@ function CodeBlock({
       </div>
     )
   }
-  const visual = classifyVisualBlock(lang, text)
   if (visual) {
     return (
       <RichVisualBlock
@@ -140,8 +150,8 @@ function CodeBlock({
   }
   const lineCount = text.trimEnd().split('\n').length
   return (
-    <div className={s.editorialCode} data-no-recall-hotkeys="">
-      <header className={s.editorialCodeBar}>
+    <div className={s.editorialCode} data-no-recall-hotkeys="" data-mx-drag-card="">
+      <header className={s.editorialCodeBar} {...codeBlockDrag}>
         <span className={s.codeLangCluster}>
           <span className={s.codeLangPill}>{formatCodeLanguage(lang)}</span>
           {lineCount >= 4 && <span className={s.codeLineMeta}>{lineCount} 行</span>}
@@ -176,16 +186,9 @@ function CodeBlock({
             <span>{copied ? '已复制' : '复制'}</span>
           </button>
           <span
-            className={s.dragGripBtn}
-            draggable
-            data-no-recall-hotkeys=""
-            title={tr('拖拽到笔记')}
-            aria-label={tr('拖拽代码块到笔记')}
-            onDragStart={e => {
-              const fence = `\`\`\`${lang || ''}\n${text.trimEnd()}\n\`\`\``
-              writeChatBlockDragData(e.dataTransfer, { kind: 'code', markdown: fence })
-            }}
-            onDragEnd={clearChatBlockDragState}
+            className={s.dragGripHint}
+            aria-hidden="true"
+            title={tr('按住标题栏拖到分栏笔记')}
           >
             <GripVertical size={13} strokeWidth={1.6} aria-hidden />
           </span>
@@ -629,14 +632,7 @@ function sliceMarkdownFromNode(source: string | undefined, node: HastNodeWithPos
 function BlockNoteActions({ block }: { block: ChatDraggableBlock }) {
   return (
     <span className={s.blockFloatTools} data-no-recall-hotkeys="">
-      <span
-        className={s.dragGripBtn}
-        draggable
-        title={tr('拖拽到笔记')}
-        aria-label={tr('拖拽到笔记')}
-        onDragStart={e => writeChatBlockDragData(e.dataTransfer, block)}
-        onDragEnd={clearChatBlockDragState}
-      >
+      <span className={s.dragGripHint} aria-hidden="true" title={tr('按住标题栏拖到分栏笔记')}>
         <GripVertical size={13} strokeWidth={1.6} aria-hidden />
       </span>
       <button
@@ -711,22 +707,26 @@ function ProseBlockquoteSlot({
   const { source, streaming } = useContext(ProseContext)
   const rawKind = rest['data-callout']
   const rawMarkdown = useMemo(() => sliceMarkdownFromNode(source, node), [source, node])
+  const calloutBlock = useMemo<ChatDraggableBlock | null>(() => {
+    if (streaming || !rawKind || !(rawKind in CALLOUT_META)) return null
+    const kind = rawKind as CalloutKind
+    const { label } = CALLOUT_META[kind]
+    const title = rest['data-callout-title'] || label
+    const fallbackMd = `> [!${kind.toUpperCase()}] ${title}\n> ${extractText(children).trim().replace(/\n/g, '\n> ')}`
+    return { kind: 'callout', markdown: rawMarkdown || fallbackMd, title }
+  }, [streaming, rawKind, rest, children, rawMarkdown])
+  const calloutDrag = useBlockHeaderDrag(calloutBlock)
+
   if (rawKind && rawKind in CALLOUT_META) {
     const kind = rawKind as CalloutKind
     const { label, Icon } = CALLOUT_META[kind]
     const title = rest['data-callout-title'] || label
-    const fallbackMd = `> [!${kind.toUpperCase()}] ${title}\n> ${extractText(children).trim().replace(/\n/g, '\n> ')}`
-    const block: ChatDraggableBlock = {
-      kind: 'callout',
-      markdown: rawMarkdown || fallbackMd,
-      title,
-    }
     return (
-      <aside className={s.callout} data-callout={kind} aria-label={title}>
-        <div className={s.calloutHead}>
+      <aside className={s.callout} data-callout={kind} data-mx-drag-card="" aria-label={title}>
+        <div className={s.calloutHead} {...calloutDrag}>
           <Icon strokeWidth={1.65} aria-hidden />
           <span>{title}</span>
-          {!streaming && <BlockNoteActions block={block} />}
+          {calloutBlock && <BlockNoteActions block={calloutBlock} />}
         </div>
         <div className={s.calloutBody}>{children}</div>
       </aside>
@@ -747,7 +747,7 @@ function ProseTableSlot({
   const rawMarkdown = useMemo(() => sliceMarkdownFromNode(source, node), [source, node])
   const drag = useBlockHeaderDrag(!streaming && rawMarkdown ? { kind: 'table', markdown: rawMarkdown } : null)
   return (
-    <div className={s.tableWrap}>
+    <div className={s.tableWrap} data-mx-drag-card="">
       <table {...rest}>
         {Children.map(children, child =>
           isValidElement<HTMLAttributes<HTMLElement>>(child) && child.type === 'thead'
@@ -768,6 +768,113 @@ const PROSE_COMPONENTS: Components = {
   blockquote: ProseBlockquoteSlot,
   table: ProseTableSlot,
 }
+
+/**
+ * Split streaming markdown into completed top-level blocks (immutable, cached via
+ * React.memo) and the single growing tail block so streaming stays O(1) per frame
+ * instead of re-parsing the entire document + KaTeX + code blocks every 16ms.
+ */
+export function splitStreamingMarkdown(source: string): { stable: string[]; active: string } {
+  if (!source || source.length < 180) return { stable: [], active: source }
+  const lines = source.split('\n')
+  const stable: string[] = []
+  let blockStart = 0
+  let fenceChar: '`' | '~' | null = null
+  let fenceLen = 0
+  let inMathBlock = false
+
+  const looksLikeBlockContinuation = (line: string): boolean => {
+    const t = line.trimStart()
+    if (!t) return false
+    // Indented continuation, table row, blockquote continuation, footnote/reference def
+    if (/^(?: {2,}|\t)/.test(line)) return true
+    if (t.startsWith('|') || t.startsWith('>')) return true
+    return false
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const trimmed = line.trim()
+
+    if (!inMathBlock) {
+      const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+      if (fenceMatch) {
+        const ch = fenceMatch[1][0] as '`' | '~'
+        const len = fenceMatch[1].length
+        if (fenceChar === null) {
+          fenceChar = ch
+          fenceLen = len
+          continue
+        }
+        if (ch === fenceChar && len >= fenceLen && trimmed === fenceMatch[1]) {
+          fenceChar = null
+          fenceLen = 0
+          continue
+        }
+      }
+    }
+
+    if (fenceChar !== null) continue
+
+    if (/^ {0,3}\$\$/.test(line)) {
+      const count = (line.match(/\$\$/g) ?? []).length
+      if (count % 2 === 1) {
+        inMathBlock = !inMathBlock
+      }
+      continue
+    }
+
+    if (inMathBlock) continue
+
+    // Top-level blank line with non-empty text before and after -> safe block boundary.
+    if (trimmed === '' && i > blockStart && i < lines.length - 1) {
+      let nextIdx = i + 1
+      while (nextIdx < lines.length && lines[nextIdx].trim() === '') nextIdx += 1
+      if (nextIdx >= lines.length) break
+      if (looksLikeBlockContinuation(lines[nextIdx])) continue
+      const chunk = lines.slice(blockStart, i).join('\n')
+      if (chunk.trim()) stable.push(chunk)
+      blockStart = nextIdx
+      i = nextIdx - 1
+    }
+  }
+
+  const active = lines.slice(blockStart).join('\n')
+  return { stable, active }
+}
+
+const MemoMarkdownChunk = memo(function MemoMarkdownChunk({
+  content,
+  streaming,
+  resolveImageSrc,
+  onOpenMaterial,
+  onSaveMindmap,
+  saveMindmapLabel,
+}: {
+  content: string
+  streaming?: boolean
+  resolveImageSrc?: (src: string) => string
+  onOpenMaterial?: (materialId: number) => void
+  onSaveMindmap?: (nextSource: string, prevSource?: string) => Promise<void>
+  saveMindmapLabel?: string
+}) {
+  const ctx = useMemo(
+    () => ({ source: content, streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap, saveMindmapLabel }),
+    [content, onOpenMaterial, onSaveMindmap, resolveImageSrc, saveMindmapLabel, streaming],
+  )
+  return (
+    <ProseContext.Provider value={ctx}>
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={streaming ? REHYPE_PLUGINS_STREAMING : REHYPE_PLUGINS_FULL}
+        skipHtml
+        components={PROSE_COMPONENTS}
+      >
+        {content}
+      </ReactMarkdown>
+    </ProseContext.Provider>
+  )
+})
 
 export const Prose = memo(function Prose({
   children,
@@ -792,22 +899,52 @@ export const Prose = memo(function Prose({
     () => normalizeModelMarkdown(resolveImageSrc ? normalizeWikiImages(children) : children),
     [children, resolveImageSrc],
   )
+  const streamingSplit = useMemo(
+    () => (streaming ? splitStreamingMarkdown(normalized) : null),
+    [normalized, streaming],
+  )
   const proseCtx = useMemo(
     () => ({ source: normalized, streaming, resolveImageSrc, onOpenMaterial, onSaveMindmap, saveMindmapLabel }),
     [normalized, onOpenMaterial, onSaveMindmap, resolveImageSrc, saveMindmapLabel, streaming],
   )
   return (
     <div className={cx(s.prose, className)} data-variant={variant}>
-      <ProseContext.Provider value={proseCtx}>
-        <ReactMarkdown
-          remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={streaming ? REHYPE_PLUGINS_STREAMING : REHYPE_PLUGINS_FULL}
-          skipHtml
-          components={PROSE_COMPONENTS}
-        >
-          {normalized}
-        </ReactMarkdown>
-      </ProseContext.Provider>
+      {streaming && streamingSplit && streamingSplit.stable.length > 0 ? (
+        <>
+          {streamingSplit.stable.map((block, idx) => (
+            <MemoMarkdownChunk
+              key={idx}
+              content={block}
+              streaming={false}
+              resolveImageSrc={resolveImageSrc}
+              onOpenMaterial={onOpenMaterial}
+              onSaveMindmap={onSaveMindmap}
+              saveMindmapLabel={saveMindmapLabel}
+            />
+          ))}
+          {streamingSplit.active && (
+            <MemoMarkdownChunk
+              content={streamingSplit.active}
+              streaming
+              resolveImageSrc={resolveImageSrc}
+              onOpenMaterial={onOpenMaterial}
+              onSaveMindmap={onSaveMindmap}
+              saveMindmapLabel={saveMindmapLabel}
+            />
+          )}
+        </>
+      ) : (
+        <ProseContext.Provider value={proseCtx}>
+          <ReactMarkdown
+            remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={streaming ? REHYPE_PLUGINS_STREAMING : REHYPE_PLUGINS_FULL}
+            skipHtml
+            components={PROSE_COMPONENTS}
+          >
+            {normalized}
+          </ReactMarkdown>
+        </ProseContext.Provider>
+      )}
       {streaming && <span className={s.caret} aria-hidden />}
     </div>
   )

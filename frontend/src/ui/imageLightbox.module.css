@@ -1,12 +1,17 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1300;
+  z-index: var(--mx-z-lightbox);
   display: flex;
   flex-direction: column;
-  background: rgba(16, 15, 13, 0.86);
-  backdrop-filter: blur(8px);
-  animation: fadeIn 140ms ease-out;
+  background: rgba(16, 15, 13, 0.9);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+  backdrop-filter: blur(10px) saturate(1.15);
+  animation: fadeIn 200ms var(--mx-ease-apple);
+}
+.backdrop[data-state='closed'] {
+  pointer-events: none;
+  animation: fadeOut 130ms var(--mx-ease-exit) forwards;
 }
 
 @keyframes fadeIn {
@@ -17,6 +22,11 @@
     opacity: 1;
   }
 }
+@keyframes fadeOut {
+  to {
+    opacity: 0;
+  }
+}
 
 .toolbar {
   display: flex;
@@ -25,7 +35,8 @@
   gap: 12px;
   padding: 12px 18px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(20, 19, 17, 0.72);
+  background: rgba(20, 19, 17, 0.86);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.06);
   color: #f3f1ec;
 }
 
@@ -69,12 +80,22 @@
   background: rgba(255, 255, 255, 0.06);
   color: #f3f1ec;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .toolBtn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.16);
   border-color: rgba(255, 255, 255, 0.28);
+}
+
+.toolBtn:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+  transform: scale(var(--mx-press-scale-sm));
+  transition-duration: var(--mx-t-instant);
 }
 
 .toolBtn:disabled {
@@ -104,11 +125,21 @@
   font-size: 0.78rem;
   text-decoration: none;
   cursor: pointer;
-  transition: background 120ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .sourceBtn:hover {
   background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
+.sourceBtn:active {
+  transform: scale(var(--mx-press-scale));
+  transition-duration: var(--mx-t-instant);
 }
 
 .stage {
@@ -124,9 +155,42 @@
   max-width: 92vw;
   max-height: 82vh;
   object-fit: contain;
-  border-radius: 8px;
+  border-radius: 10px;
   background: #ffffff;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  box-shadow:
+    0 0 0 0.5px rgba(255, 255, 255, 0.14),
+    0 20px 60px rgba(0, 0, 0, 0.52);
   cursor: zoom-in;
-  transition: width 140ms ease;
+  transform-origin: center center;
+  will-change: transform;
+  animation: lightboxZoomIn 220ms var(--mx-ease-apple);
+  transition:
+    transform 200ms var(--mx-ease-apple),
+    box-shadow var(--mx-t-base) var(--mx-ease);
+}
+.backdrop[data-state='closed'] .image {
+  animation: lightboxZoomOut 130ms var(--mx-ease-exit) forwards;
+}
+
+@keyframes lightboxZoomIn {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+@keyframes lightboxZoomOut {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image {
+    animation: fadeIn var(--mx-t-fast) var(--mx-ease);
+  }
+  .toolBtn:active:not(:disabled),
+  .sourceBtn:active {
+    transform: none;
+  }
 }

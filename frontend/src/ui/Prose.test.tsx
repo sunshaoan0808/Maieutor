@@ -2,7 +2,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Prose } from './Prose'
+import { Prose, splitStreamingMarkdown } from './Prose'
 import { readChatBlockDragData } from '../lib/chatBlockDrag'
 import { toast } from './toast'
 import { normalizeModelMarkdown } from './proseSanitize'
@@ -278,5 +278,19 @@ describe('markdownVisuals helpers', () => {
     expect(sliced).toContain('root((安全截断))')
     expect(sliced).toContain('子节点')
     expect(sliced.endsWith('```')).toBe(true)
+  })
+})
+
+describe('splitStreamingMarkdown', () => {
+  it('memoizes completed top-level blocks and keeps open fences or trailing text in active', () => {
+    const p1 = '第一段详细说明：'.repeat(18)
+    const code = '```ts\nconst x = 1\nconst y = 2\n```'
+    const openFence = '```python\ndef running():\n    return 42'
+    const doc = `${p1}\n\n${code}\n\n${openFence}`
+    const { stable, active } = splitStreamingMarkdown(doc)
+    expect(stable).toHaveLength(2)
+    expect(stable[0]).toBe(p1)
+    expect(stable[1]).toBe(code)
+    expect(active).toBe(openFence)
   })
 })

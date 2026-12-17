@@ -9,9 +9,16 @@
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
   box-shadow:
-    inset 0 1px 0 var(--mx-sheen),
-    0 0 0 1px var(--mx-hairline),
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-hairline-outer),
     var(--mx-shadow-sm);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease);
+}
+.card:hover {
+  border-color: var(--mx-border-strong);
+  box-shadow: var(--mx-shadow-card-hover);
 }
 
 .head {
@@ -68,10 +75,30 @@
 }
 
 .evidenceSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  list-style: none;
   color: var(--mx-text-3);
   font-size: var(--mx-type-caption);
   cursor: pointer;
   user-select: none;
+  transition: color var(--mx-t-fast) var(--mx-ease);
+}
+
+.evidenceSummary::-webkit-details-marker {
+  display: none;
+}
+
+.evidenceSummary::before {
+  content: '▸';
+  display: inline-block;
+  font-size: 0.75rem;
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.evidence[open] .evidenceSummary::before {
+  transform: rotate(90deg);
 }
 
 .evidenceSummary:hover {
@@ -84,11 +111,23 @@
   margin-top: 0.625rem;
 }
 
+.evidence[open] .evidenceBody {
+  animation: probeReveal var(--mx-t-base) var(--mx-ease-apple) both;
+}
+
+@keyframes probeReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
 .evidenceItem {
   padding: 0.55rem 0.75rem;
   border: 0.5px solid var(--mx-hairline);
   border-radius: var(--mx-r-sm);
   background: var(--mx-raised);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
 }
 
 .evidenceLabel {
@@ -120,4 +159,13 @@
   align-items: center;
   gap: 0.5rem;
   padding-top: 0.125rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .evidence[open] .evidenceBody {
+    animation: none;
+  }
+  .evidenceSummary::before {
+    transition: none;
+  }
 }

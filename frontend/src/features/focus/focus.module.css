@@ -24,7 +24,7 @@
   border: 1px solid var(--mx-hairline);
   border-radius: 22px;
   background: var(--mx-surface);
-  box-shadow: inset 0 1px 0 var(--mx-sheen), 0 0 0 1px var(--mx-hairline), var(--mx-shadow-sm);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 1px var(--mx-hairline), var(--mx-shadow-sm);
   isolation: isolate;
   transition: background var(--mx-t-slow) var(--mx-ease), box-shadow var(--mx-t-slow) var(--mx-ease);
 }
@@ -108,17 +108,25 @@
   font-size: var(--mx-type-caption);
   font-weight: 560;
   cursor: pointer;
-  transition: background var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease), box-shadow var(--mx-t-fast) var(--mx-ease);
+  transition:
+    background var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .instrumentBtn:hover {
   color: var(--mx-text);
 }
 
+.instrumentBtn:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale));
+}
+
 .instrumentBtn[aria-pressed='true'] {
   background: var(--mx-surface);
   color: var(--mx-text);
-  box-shadow: var(--mx-shadow-xs);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
 }
 
 .stage[data-photo='true'] .instrumentBtn {
@@ -274,7 +282,23 @@
   stroke: var(--ring-color, var(--mx-live));
   stroke-width: 4;
   stroke-linecap: round;
-  transition: stroke-dashoffset 220ms linear;
+  transition:
+    stroke-dashoffset 220ms linear,
+    stroke-width var(--mx-t-fast) var(--mx-ease),
+    filter var(--mx-t-base) var(--mx-ease-apple);
+}
+
+.dialWrap[data-running='true'] .ringValue {
+  animation: dialRingGlow 3.6s var(--mx-ease-in-out) infinite;
+}
+
+@keyframes dialRingGlow {
+  0%, 100% {
+    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--ring-color, var(--mx-live)) 26%, transparent));
+  }
+  50% {
+    filter: drop-shadow(0 0 9px color-mix(in srgb, var(--ring-color, var(--mx-live)) 54%, transparent));
+  }
 }
 
 .ringLapTrack {
@@ -303,30 +327,104 @@
 }
 
 .dialWrap[data-dragging='true'] .ringValue {
-  transition: none;
+  stroke-width: 4.8;
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--ring-color, var(--mx-live)) 54%, transparent));
+  transition:
+    stroke-width var(--mx-t-instant) var(--mx-ease),
+    filter var(--mx-t-fast) var(--mx-ease);
 }
 
 .dialKnob {
   pointer-events: none;
 }
 
+.dialKnobInner {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    transform var(--mx-t-spring-pop) var(--mx-spring-pop),
+    filter var(--mx-t-fast) var(--mx-ease);
+}
+
+.dialWrap[data-interactive='true']:hover .dialKnobInner {
+  transform: scale(1.12);
+}
+
+.dialWrap[data-dragging='true'] .dialKnobInner {
+  transform: scale(1.3);
+  filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--ring-color, var(--mx-live)) 44%, rgba(0, 0, 0, 0.28)));
+}
+
 .dialKnobHalo {
   fill: var(--mx-live-soft);
-  opacity: 0.85;
+  opacity: 0.82;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-pop),
+    opacity var(--mx-t-fast) var(--mx-ease);
+}
+
+.dialWrap[data-interactive='true']:hover .dialKnobHalo {
+  opacity: 1;
+  transform: scale(1.15);
+}
+
+.dialWrap[data-dragging='true'] .dialKnobHalo {
+  opacity: 1;
+  transform: scale(1.42);
 }
 
 .dialKnobOuter {
   fill: var(--mx-surface);
   stroke: var(--ring-color, var(--mx-live));
   stroke-width: 2.3;
+  transition: stroke-width var(--mx-t-fast) var(--mx-ease);
+}
+
+.dialWrap[data-dragging='true'] .dialKnobOuter {
+  stroke-width: 2.6;
 }
 
 .dialKnobCore {
   fill: var(--ring-color, var(--mx-live));
 }
 
+.dialKnobSpec {
+  fill: var(--mx-bezel-top);
+  opacity: 0.72;
+  transition: opacity var(--mx-t-fast) var(--mx-ease);
+}
+
+.dialWrap[data-dragging='true'] .dialKnobSpec {
+  opacity: 1;
+}
+
+.dialActiveTipGroup {
+  pointer-events: none;
+}
+
 .dialActiveTip {
   fill: var(--ring-color, var(--mx-live));
+}
+
+.dialActivePulse {
+  fill: var(--ring-color, var(--mx-live));
+  opacity: 0.35;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: dialTipRipple 2.4s var(--mx-ease-expo) infinite;
+}
+
+@keyframes dialTipRipple {
+  0% {
+    opacity: 0.45;
+    transform: scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.85);
+  }
 }
 
 .clock {
@@ -346,6 +444,11 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.04em;
   line-height: 1;
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.dialWrap[data-dragging='true'] .time {
+  transform: scale(1.03);
 }
 
 .stage[data-photo='true'] .time {
@@ -560,6 +663,22 @@
   gap: 0.375rem;
 }
 
+.presets button {
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    background-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.presets button:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.presets button:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale-sm));
+}
+
 .customDuration {
   display: flex;
   flex-wrap: wrap;
@@ -604,7 +723,12 @@
   border: 1px solid var(--mx-border-strong);
   border-radius: var(--mx-r-full);
   background: var(--mx-surface);
-  box-shadow: var(--mx-shadow-xs);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  transition: box-shadow var(--mx-t-fast) var(--mx-ease), border-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.breakSplit:hover {
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
 }
 
 .breakMainBtn {
@@ -620,11 +744,15 @@
   font-size: var(--mx-type-ui);
   font-weight: 560;
   cursor: pointer;
-  transition: background-color var(--mx-t-fast) var(--mx-ease);
+  transition: background-color var(--mx-t-fast) var(--mx-ease), transform var(--mx-t-instant) var(--mx-ease-tactile);
 }
 
 .breakMainBtn:hover {
   background: var(--mx-hover);
+}
+
+.breakMainBtn:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale));
 }
 
 .breakGearBtn {
@@ -638,6 +766,15 @@
   color: var(--mx-text-3);
   cursor: pointer;
   transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+}
+
+.breakGearBtn svg {
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.breakGearBtn:hover svg,
+.breakGearBtn[aria-expanded='true'] svg {
+  transform: rotate(45deg);
 }
 
 .breakGearBtn:hover,
@@ -656,17 +793,27 @@
   position: absolute;
   top: calc(100% + 0.5rem);
   right: 0;
-  z-index: 30;
+  z-index: var(--mx-z-popover);
   width: 14.5rem;
   padding: 0.85rem 0.95rem;
-  border: 1px solid var(--mx-border-strong);
+  border: 1px solid var(--mx-glass-rim);
   border-radius: var(--mx-r-card);
-  background: var(--mx-glass-card, var(--mx-surface));
-  backdrop-filter: blur(20px) saturate(140%);
-  box-shadow: inset 0 1px 0 var(--mx-sheen), var(--mx-shadow-lg);
+  background: var(--mx-glass-strong);
+  backdrop-filter: var(--mx-glass-blur);
+  -webkit-backdrop-filter: var(--mx-glass-blur);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-glass-shadow);
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
+  transform-origin: top right;
+  animation: breakPopIn var(--mx-t-spring-snap) var(--mx-spring-pop);
+}
+
+@keyframes breakPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.95);
+  }
 }
 
 .breakPopoverHead {
@@ -701,21 +848,33 @@
   border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-sm);
   background: var(--mx-canvas);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
   color: var(--mx-text-2);
   font: inherit;
   font-size: var(--mx-type-xs);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    background-color var(--mx-t-fast) var(--mx-ease),
+    color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .breakPresetChip:hover {
   border-color: var(--mx-border-strong);
   color: var(--mx-text);
+  transform: translateY(-1px);
+}
+
+.breakPresetChip:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale-sm));
 }
 
 .breakPresetChip[data-active='true'] {
   background: var(--mx-ink);
   border-color: var(--mx-ink);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-ink-top), var(--mx-shadow-xs);
   color: var(--mx-canvas);
 }
 
@@ -802,12 +961,16 @@
   border: 1px solid color-mix(in srgb, var(--mx-live) 42%, transparent);
   border-radius: var(--mx-r-xs);
   background: var(--mx-live-soft);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
   color: var(--mx-live);
   font-family: var(--mx-font-serif);
   font-size: var(--mx-type-xs);
   font-weight: 600;
   cursor: pointer;
-  transition: transform var(--mx-t-fast) var(--mx-ease), border-color var(--mx-t-fast) var(--mx-ease);
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    border-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease);
 }
 
 .seal small {
@@ -831,7 +994,12 @@
 }
 
 .seal:hover:not(:disabled) {
-  transform: translateY(-1px);
+  transform: translateY(-1.5px);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+}
+
+.seal:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale-sm));
 }
 
 .seal:disabled {
@@ -924,6 +1092,7 @@
   border: 1px solid var(--mx-border);
   border-radius: var(--mx-r-full);
   background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
   color: var(--mx-text);
   font: inherit;
   font-size: var(--mx-type-caption);
@@ -931,13 +1100,22 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
-  transition: border-color var(--mx-t-fast) var(--mx-ease), background var(--mx-t-fast) var(--mx-ease), transform var(--mx-t-fast) var(--mx-ease);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    background var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .dailyTaskBtn:hover:not(:disabled) {
   border-color: var(--mx-ink-line);
   background: var(--mx-raised);
-  transform: translateY(-1px);
+  box-shadow: var(--mx-shadow-card-hover);
+  transform: translateY(-1.5px);
+}
+
+.dailyTaskBtn:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale));
 }
 
 .dailyTaskBtn:disabled {
@@ -1309,10 +1487,27 @@
 }
 
 .distFill {
+  position: relative;
   height: 100%;
+  overflow: hidden;
   border-radius: inherit;
   background: var(--mx-ink);
-  opacity: 0.8;
+  opacity: 0.84;
+  transition: width var(--mx-t-slow) var(--mx-ease-expo);
+}
+
+.distFill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--mx-progress-sheen);
+  transform: translateX(-100%);
+  animation: distSheen 2.8s var(--mx-ease-in-out) infinite;
+}
+
+@keyframes distSheen {
+  0% { transform: translateX(-100%); }
+  65%, 100% { transform: translateX(130%); }
 }
 
 /* Dialog form & swatch picker */
@@ -1392,13 +1587,26 @@
   .dialBloom,
   .modeDot,
   .hgStream,
-  .bar {
+  .bar,
+  .dialActivePulse,
+  .breakPopover,
+  .distFill::after,
+  .dialWrap[data-running='true'] .ringValue {
     animation: none;
   }
   .hourglassSvg,
   .ringValue,
+  .dialKnobInner,
+  .dialKnobHalo,
+  .time,
+  .instrumentBtn,
+  .presets button,
+  .breakMainBtn,
+  .breakGearBtn svg,
+  .breakPresetChip,
   .seal,
-  .dailyTaskBtn {
+  .dailyTaskBtn,
+  .distFill {
     transition: none;
   }
 }

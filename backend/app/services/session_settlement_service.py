@@ -1393,6 +1393,7 @@ async def _settle(db, user_id, conversation_id, trigger, provider, lesson):
                         idempotency_key=f"settlement:{conversation_id}:{latest_msg_id}",
                         linked_chapter_id=chapter_id,
                         linked_conversation_id=conversation_id,
+                        require_confirmation=False,
                     )
                 anchor_case_settlement_out = {
                     "case_id": anchor_case_id,

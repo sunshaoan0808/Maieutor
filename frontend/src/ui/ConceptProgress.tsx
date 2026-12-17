@@ -3,6 +3,7 @@ import { RotateCcw } from 'lucide-react'
 import type { ChapterProgressSnapshot, PracticeWay } from '../services/learningApi'
 import { tr, trf } from '../i18n'
 import { Tooltip, TooltipProvider, cx } from './controls'
+import { prefersReducedMotion } from './motion'
 import { diffProgress, glowSinceLastVisit, joinNames, PRACTICE_WAYS, readSeen, staggerFor, writeSeen, type DotModel, type ProgressDiff } from './conceptProgressModel'
 import s from './conceptProgress.module.css'
 
@@ -32,13 +33,16 @@ function markPlayed(key: string) {
 
 function usePhase<T extends HTMLElement>(diff: ProgressDiff, playKey: string | number | null | undefined, total: number) {
   const key = playKey == null ? null : String(playKey)
-  const initial: Phase = !diff.changed || key == null || played.has(key) ? 'done' : 'before'
+  const initial: Phase = !diff.changed || key == null || played.has(key) || prefersReducedMotion() ? 'done' : 'before'
   const [phase, setPhase] = useState<Phase>(initial)
   const ref = useRef<T>(null)
   useEffect(() => { setPhase(initial) }, [key])
   useEffect(() => {
     if (phase !== 'before' || !ref.current) return
-    const start = () => { if (key) markPlayed(key); setPhase('play') }
+    const start = () => {
+      if (key) markPlayed(key)
+      setPhase(prefersReducedMotion() ? 'done' : 'play')
+    }
     if (typeof IntersectionObserver === 'undefined') { start(); return }
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); start() }
@@ -48,10 +52,12 @@ function usePhase<T extends HTMLElement>(diff: ProgressDiff, playKey: string | n
   }, [phase, key])
   useEffect(() => {
     if (phase !== 'play') return
+    if (prefersReducedMotion()) { setPhase('done'); return }
     const timer = window.setTimeout(() => setPhase('done'), total)
     return () => window.clearTimeout(timer)
   }, [phase, total])
   const replay = () => {
+    if (prefersReducedMotion()) { setPhase('done'); return }
     setPhase('before')
     requestAnimationFrame(() => requestAnimationFrame(() => setPhase('play')))
   }
@@ -60,13 +66,15 @@ function usePhase<T extends HTMLElement>(diff: ProgressDiff, playKey: string | n
 
 /** Rolling digits: the old count slides up and out, the new one settles in. */
 export function Odometer({ from, to, phase, delay = 0 }: { from: number; to: number; phase: Phase; delay?: number }) {
-  const [target, setTarget] = useState(phase === 'done' ? to : from)
+  const reduced = prefersReducedMotion()
+  const [target, setTarget] = useState(phase === 'done' || reduced ? to : from)
   useEffect(() => {
+    if (reduced) { setTarget(to); return }
     if (phase !== 'play') { setTarget(phase === 'done' ? to : from); return }
     setTarget(from)
     const timer = window.setTimeout(() => setTarget(to), delay)
     return () => window.clearTimeout(timer)
-  }, [phase, from, to, delay])
+  }, [phase, from, to, delay, reduced])
   const low = Math.min(from, to)
   const values = Math.abs(to - from) <= 12
     ? Array.from({ length: Math.abs(to - from) + 1 }, (_, i) => low + i)

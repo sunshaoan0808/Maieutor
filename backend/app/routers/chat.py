@@ -115,9 +115,10 @@ from app.utils.utc import utc_now_db
 logger = logging.getLogger(__name__)
 
 _SQLITE_LOCK_RETRY_DELAYS = SQLITE_LOCK_RETRY_DELAYS
-# Commit before delivery, with a short latency window. Keep the checkpoint
-# size for burst coalescing; SSE frame size is independent of DB write size.
-_PROGRESS_FLUSH_INTERVAL_SECONDS = 0.035
+# Keep every yielded text frame durable before emission while batching DB
+# checkpoints at ~80ms / 128 chars so Postgres commits stay lightweight and
+# never stall streaming cadence.
+_PROGRESS_FLUSH_INTERVAL_SECONDS = 0.08
 _PROGRESS_FLUSH_MAX_CHARS = 128
 _SSE_TEXT_MAX_CHARS = 32
 WEB_SEARCH_MODE_AUTO = "auto"

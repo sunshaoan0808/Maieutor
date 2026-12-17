@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ExternalLink, KeyRound, SlidersHorizontal, X, Zap } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, KeyRound, SlidersHorizontal, X, Zap } from 'lucide-react'
 import { Button, Checkbox, Field, IconButton, Input, Notice, Select, toast } from '../../../ui'
 import {
   createProvider, probeProviderConnection, probeProviderModels, searchProviderModels, testProvider, updateModelLimits, updateProvider,
@@ -467,18 +467,6 @@ export function ModelConnection({
           )}
         </section>
       )}
-      <div className={s.selfHostPromo}>
-        <span className={s.selfHostText}>{tr('作者自建 Sub2 站点自荐：欢迎体验个人搭建的模型聚合中转站')}</span>
-        <a
-          className={s.selfHostLink}
-          href="https://api.xyleisure.site/"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <span>api.xyleisure.site</span>
-          <ExternalLink size={12} aria-hidden />
-        </a>
-      </div>
       <div className={s.credentials}>
         {provider && (
           <div className={s.address}>

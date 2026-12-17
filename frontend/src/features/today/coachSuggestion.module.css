@@ -8,9 +8,19 @@
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
   box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease);
+}
+.card:hover {
+  border-color: var(--mx-border-strong);
+  box-shadow: var(--mx-shadow-card-hover);
 }
 .insightCard {
   border-color: var(--mx-evidence-line);
+}
+.insightCard:hover {
+  border-color: var(--mx-evidence);
 }
 .heading, .coachLabel, .actions, .headingRight { display: flex; align-items: center; gap: .55rem; }
 .heading { justify-content: space-between; color: var(--mx-text-2); font-size: var(--mx-type-meta); }
@@ -114,9 +124,61 @@
 }
 .actions { flex-wrap: wrap; gap: .5rem; }
 .menuWrap { position: relative; }
-.menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; display: grid; gap: .15rem; min-width: 9rem; padding: .4rem; background: var(--mx-surface); backdrop-filter: blur(18px) saturate(1.4); border: 1px solid var(--mx-border); border-radius: var(--mx-r-control); box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-md); }
-.menu button { text-align: left; border: 0; background: transparent; padding: .55rem; border-radius: var(--mx-r-xs); color: var(--mx-text); cursor: pointer; }
-.menu button:hover { background: var(--mx-hover); }
+.menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: var(--mx-z-popover);
+  display: grid;
+  gap: .15rem;
+  min-width: 9rem;
+  padding: .4rem;
+  background: var(--mx-glass-strong);
+  -webkit-backdrop-filter: var(--mx-glass-blur);
+  backdrop-filter: var(--mx-glass-blur);
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-glass-shadow);
+  transform-origin: top right;
+  animation: coachMenuPop var(--mx-t-spring-snap) var(--mx-spring-snap) both;
+}
+.menu button {
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: .55rem;
+  border-radius: var(--mx-r-xs);
+  color: var(--mx-text);
+  cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+.menu button:hover:not(:disabled) { background: var(--mx-hover); }
+.menu button:active:not(:disabled) {
+  background: var(--mx-press);
+  transform: scale(var(--mx-press-scale));
+  transition-duration: var(--mx-t-instant);
+}
 .draftItems { margin: .75rem 0; padding-left: 1.2rem; display: grid; gap: .5rem; line-height: 1.55; overflow-wrap: anywhere; }
-.confirmation { padding: .65rem 1rem; border: 1px solid var(--mx-border); border-radius: var(--mx-r-control); background: var(--mx-surface); color: var(--mx-text-2); }
+.confirmation {
+  padding: .65rem 1rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-control);
+  background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  color: var(--mx-text-2);
+  animation: coachConfirmIn var(--mx-t-base) var(--mx-ease-apple) both;
+}
+@keyframes coachMenuPop {
+  from { opacity: 0; transform: translateY(-4px) scale(0.95); }
+}
+@keyframes coachConfirmIn {
+  from { opacity: 0; transform: translateY(4px); }
+}
 @media (max-width: 440px) { .card { padding: .9rem; } .actions { flex-wrap: wrap; } .actions > button { flex: 1 1 auto; } }
+@media (prefers-reduced-motion: reduce) {
+  .menu, .confirmation { animation: none; }
+  .menu button { transition: none; }
+  .menu button:active:not(:disabled) { transform: none; }
+}

@@ -126,15 +126,13 @@ export function MaterialMasteryPanel({ embedded = false }: { embedded?: boolean 
               <p className={s.nextReason}>{topRec.reason}</p>
             </div>
             <div className={s.nextActions}>
-              <Button size="sm" variant="primary" onClick={() => navigate(recommendationRoute(topRec))}>
-                {topRec.suggested_action || tr('立即巩固')} <ArrowRight size={14} aria-hidden="true" />
-              </Button>
               <Button
                 size="sm"
-                variant="secondary"
-                onClick={() => navigate(`/pomodoro?focus_title=${encodeURIComponent(topRec.concept_name)}&quick=${Math.max(10, Math.min(60, topRec.estimated_minutes || 25))}`)}
+                variant="primary"
+                title={topRec.suggested_action || undefined}
+                onClick={() => navigate(recommendationRoute(topRec))}
               >
-                <Timer size={14} aria-hidden="true" /> {tr('去专注')}
+                {tr('继续学习')} <ArrowRight size={14} aria-hidden="true" />
               </Button>
               {extraRecs.length > 0 && (
                 <button

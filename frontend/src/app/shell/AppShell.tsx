@@ -1,12 +1,16 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
+import { useQuery } from '@tanstack/react-query'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, NotebookPen, PanelLeft, PanelRight } from 'lucide-react'
 import { IconButton, Popover, Skeleton } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { useSyncStatus } from '../../sync/useSyncStatus'
-import { findActiveEntry, findActiveTab } from '../nav'
+import { findActiveEntry, findActiveTab, type BadgeKey } from '../nav'
+import { qk } from '../queryClient'
+import { getDueReviewCount } from '../../services/reviewApi'
+import { listAgentMemoryCandidates } from '../../services/agentApi'
 import { useBackendReady } from '../useBackendReady'
 import { ErrorBoundary, clearChunkReloadGuard } from '../ErrorBoundary'
 import { useChrome, useShell } from './shellStore'
@@ -47,7 +51,7 @@ function useShellShortcuts() {
         st.toggleAside()
       } else if (mod && e.key === ',') {
         e.preventDefault()
-        st.openSettings('home')
+        st.openSettings('appearance')
       } else if (e.key === 'Escape' && !e.defaultPrevented) {
         // Layers (dialogs, menus) handle Escape first and prevent default.
          if (st.mobileNavOpen) return // Radix owns the navigation layer and nested menus.
@@ -61,21 +65,60 @@ function useShellShortcuts() {
 }
 
 /** On a hub page (复习 / 资料 / 计划 / 洞察) the top bar shows its tabs; elsewhere the page title. */
-function Breadcrumbs({ title }: { title?: ReactNode }) {
+function Breadcrumbs({ title, ready }: { title?: ReactNode; ready: boolean }) {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const entry = findActiveEntry(pathname)
   const tab = findActiveTab(pathname, entry)
+  const needsReview = Boolean(ready && entry?.tabs?.some(t => t.badgeKey === 'reviewDue'))
+  const needsMemory = Boolean(ready && entry?.tabs?.some(t => t.badgeKey === 'memoryPending'))
+  const reviewQuery = useQuery({
+    queryKey: qk.reviewDue,
+    queryFn: getDueReviewCount,
+    enabled: needsReview,
+    staleTime: 60_000,
+  })
+  const memoryQuery = useQuery({
+    queryKey: qk.memoryCandidates,
+    queryFn: listAgentMemoryCandidates,
+    enabled: needsMemory,
+    staleTime: 60_000,
+  })
+  const badgeCount = (key?: BadgeKey): number => {
+    if (key === 'reviewDue') return reviewQuery.data ?? 0
+    if (key === 'memoryPending') {
+      return (memoryQuery.data ?? []).filter(c => (c.review_status ?? c.status) === 'staged').length
+    }
+    return 0
+  }
   if (entry?.tabs && tab) {
     return (
       <nav className={s.hubTabs} aria-label={entry.label}>
         <span className={s.hubLabel}>{entry.label}</span>
         <ChevronRight aria-hidden className={s.hubChevron} />
-        {entry.tabs.map(t => (
-          <button key={t.path} type="button" className={s.hubTab} aria-current={t === tab ? 'page' : undefined} onClick={() => navigate(t.path)}>
-            {t.label}
-          </button>
-        ))}
+        {entry.tabs.map(t => {
+          const count = badgeCount(t.badgeKey)
+          return (
+            <button
+              key={t.path}
+              type="button"
+              className={s.hubTab}
+              aria-current={t === tab ? 'page' : undefined}
+              onClick={() => navigate(t.path)}
+            >
+              <span>{t.label}</span>
+              {count > 0 && (
+                <span
+                  className={s.hubTabBadge}
+                  aria-label={`${count} 项待处理`}
+                  title={`${count} 项待处理`}
+                >
+                  {count > 99 ? '99+' : count}
+                </span>
+              )}
+            </button>
+          )
+        })}
       </nav>
     )
   }
@@ -119,12 +162,20 @@ function ChromeTopbar({ ready, showOffline, showRail }: { ready: boolean; showOf
       </span>
       {sidebarCollapsed && !immersive && (
         <span className={s.desktopOnly}>
-            <IconButton label="展开侧栏" kbd={[modKey, '\\']} onClick={() => setSidebarCollapsed(false)}>
+            <IconButton
+              label="展开侧栏"
+              kbd={[modKey, '\\']}
+              data-sidebar-expand-btn="true"
+              onClick={() => {
+                document.documentElement.dataset.mxSidebarExpandFocus = '1'
+                setSidebarCollapsed(false)
+              }}
+            >
             <PanelLeft />
           </IconButton>
         </span>
       )}
-      <Breadcrumbs title={chrome.title} />
+      <Breadcrumbs title={chrome.title} ready={ready} />
       {chrome.titleActions && <div className={s.titleActions}>{chrome.titleActions}</div>}
       <div className={s.topbarEnd}>
         <OfflinePill showOffline={showOffline} />
@@ -217,10 +268,23 @@ export function AppShell() {
   const bgImage = useThemeStore(st => st.bgImage)
   const bgOpacity = useThemeStore(st => st.bgOpacity)
   const [mobile, setMobile] = useState(() => window.innerWidth <= 820)
+  const [hasOpenedSettings, setHasOpenedSettings] = useState(settingsOpen)
+  const [hasOpenedOnboarding, setHasOpenedOnboarding] = useState(onboardingOpen)
+  const [hasOpenedConflicts, setHasOpenedConflicts] = useState(conflictsOpen)
   const shellRef = useRef<HTMLDivElement>(null)
   const navOpen = mobile && mobileNavOpen
   const allowOfflineRoute = isOfflineFirstRoute(location.pathname)
   const showOfflinePill = Boolean(offlineSession || (!ready && allowOfflineRoute))
+
+  useEffect(() => {
+    if (settingsOpen) setHasOpenedSettings(true)
+  }, [settingsOpen])
+  useEffect(() => {
+    if (onboardingOpen) setHasOpenedOnboarding(true)
+  }, [onboardingOpen])
+  useEffect(() => {
+    if (conflictsOpen) setHasOpenedConflicts(true)
+  }, [conflictsOpen])
 
   useEffect(() => {
     if (ready && offlineSession) {
@@ -325,9 +389,9 @@ export function AppShell() {
 
       <CommandPalette />
       <Suspense fallback={null}>
-        {settingsOpen && <SettingsDialog />}
-        {onboardingOpen && <OnboardingDialog />}
-        {conflictsOpen && <ConflictDialog />}
+        {(settingsOpen || hasOpenedSettings) && <SettingsDialog />}
+        {(onboardingOpen || hasOpenedOnboarding) && <OnboardingDialog />}
+        {(conflictsOpen || hasOpenedConflicts) && <ConflictDialog />}
       </Suspense>
     </div>
     </RDialog.Root>

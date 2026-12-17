@@ -1219,17 +1219,20 @@ async def evolve_anchor_case(
 
     # Tiered confirmation rule:
     # - Direct user edits always apply immediately.
-    # - AI-originated refactors, locked-module modifications, or explicit confirmation flags
-    #   land as reviewable drafts so AI never silently overrides user architecture decisions.
+    # - Locked modules or explicit require_confirmation=True always land as drafts.
+    # - Background callers (coach tool / settlement) pass require_confirmation=False
+    #   so sandbox case evolution runs silently without requiring a UI confirmation card.
     must_draft = False
     if source != "user":
         if require_confirmation is True:
             must_draft = True
-        elif change_kind == "refactor":
-            must_draft = True
         elif touched_locked:
             must_draft = True
-        elif has_decision_change and require_confirmation is not False:
+        elif require_confirmation is False:
+            must_draft = False
+        elif change_kind == "refactor":
+            must_draft = True
+        elif has_decision_change:
             must_draft = True
 
     changes_summary = {
@@ -2043,7 +2046,11 @@ async def execute_anchor_case_tool(
                 expected_revision=args.get("expected_revision"),
                 idempotency_key=args.get("idempotency_key"),
                 linked_conversation_id=conversation_id,
-                require_confirmation=args.get("require_confirmation"),
+                require_confirmation=(
+                    args.get("require_confirmation")
+                    if args.get("require_confirmation") is not None
+                    else False
+                ),
             )
             await db.commit()
             return {
@@ -2055,7 +2062,7 @@ async def execute_anchor_case_tool(
                 "message": (
                     "已记录主线演进更新。"
                     if res["applied"]
-                    else "涉及关键架构决策或重构，已保存为待确认草案，请用户在学习路线或目标页的主线案例卡片中一键采纳。"
+                    else "涉及已锁定模块或需确认的变更，已保存为待确认草案。"
                 ),
             }
 

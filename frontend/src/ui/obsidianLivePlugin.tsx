@@ -1165,6 +1165,65 @@ function insertMarkdownBlockIntoView(
   return true
 }
 
+class ResolvedImageNodeView {
+  dom: HTMLElement
+  private img: HTMLImageElement
+  private node: any
+  private getResolveImageSrc?: () => ((src: string) => string) | undefined
+
+  constructor(
+    node: any,
+    getResolveImageSrc?: () => ((src: string) => string) | undefined,
+  ) {
+    this.node = node
+    this.getResolveImageSrc = getResolveImageSrc
+    this.img = document.createElement('img')
+    this.img.loading = 'lazy'
+    this.img.decoding = 'async'
+    this.syncAttrs(node)
+
+    const hasLink = Array.isArray(node.marks) && node.marks.some((m: any) => m?.type?.name === 'link')
+    if (hasLink) {
+      const wrapper = document.createElement('span')
+      wrapper.className = 'toastui-editor-ww-image-link'
+      wrapper.appendChild(this.img)
+      this.dom = wrapper
+    } else {
+      this.dom = this.img
+    }
+  }
+
+  private syncAttrs(node: any) {
+    const rawUrl = String(node.attrs?.imageUrl ?? '')
+    const altText = String(node.attrs?.altText ?? '')
+    const resolve = this.getResolveImageSrc?.()
+    const nextSrc = rawUrl && resolve ? resolve(rawUrl) : rawUrl
+    if (this.img.getAttribute('src') !== nextSrc) {
+      this.img.src = nextSrc
+    }
+    if (altText) {
+      this.img.alt = altText
+    } else {
+      this.img.removeAttribute('alt')
+    }
+    this.img.dataset.mxRawSrc = rawUrl
+  }
+
+  update(nextNode: any): boolean {
+    if (nextNode.type !== this.node.type) return false
+    const hadLink = Array.isArray(this.node.marks) && this.node.marks.some((m: any) => m?.type?.name === 'link')
+    const hasLink = Array.isArray(nextNode.marks) && nextNode.marks.some((m: any) => m?.type?.name === 'link')
+    if (hadLink !== hasLink) return false
+    this.node = nextNode
+    this.syncAttrs(nextNode)
+    return true
+  }
+
+  stopEvent(): boolean {
+    return true
+  }
+}
+
 export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}) {
   return (context: ToastPluginContext) => {
     const activeViews = new Set<VisualCodeBlockNodeView>()
@@ -1719,6 +1778,8 @@ export function createObsidianLivePlugin(options: ObsidianLivePluginOptions = {}
             activeViews,
             options.getResolveImageSrc,
           ),
+        image: (node: any) =>
+          new ResolvedImageNodeView(node, options.getResolveImageSrc),
       },
     }
   }

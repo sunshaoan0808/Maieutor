@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => ({
   getDueReviewCount: vi.fn(),
   getDailyStats: vi.fn(),
   getLearningRoadmap: vi.fn(),
+  getMasteryMap: vi.fn(),
+  getCurrentStudySession: vi.fn(),
 }))
 
 vi.mock('../../ui/MarkdownLiveEditor', () => ({
@@ -86,6 +88,12 @@ vi.mock('../../services/pomodoroApi', () => ({
 }))
 vi.mock('../../services/learningRoadmapApi', () => ({
   getLearningRoadmap: (...args: unknown[]) => mocks.getLearningRoadmap(...args),
+}))
+vi.mock('../../services/learningApi', () => ({
+  getMasteryMap: (...args: unknown[]) => mocks.getMasteryMap(...args),
+}))
+vi.mock('../../services/studySessionApi', () => ({
+  getCurrentStudySession: (...args: unknown[]) => mocks.getCurrentStudySession(...args),
 }))
 
 let host: HTMLDivElement
@@ -170,6 +178,70 @@ beforeEach(() => {
       },
     ],
     summary: { required_total: 2, mastered: 1 },
+  })
+  mocks.getMasteryMap.mockResolvedValue({
+    materials: [
+      {
+        material_id: 42,
+        material_title: 'Transformer 实战指南',
+        average_mastery: 55,
+        chapter_count: 2,
+        chapters: [
+          {
+            chapter_id: 101,
+            chapter_title: '第 1 章：注意力机制',
+            mastery_level: 67,
+            band: 'medium',
+            mastery_projection: {
+              chapter_id: 101,
+              estimate: 67,
+              reason: 'evidence_ok',
+              coverage: 0.67,
+              confidence: 0.7,
+              observed_concepts: 2,
+              total_concepts: 3,
+              source_counts: { quiz: 1, review: 1, application: 0, explanation: 2 },
+              model_version: 'v1',
+              evidence_insufficient: false,
+              as_of: '2026-12-17T00:00:00Z',
+              concepts: [
+                { id: 1, name: 'Scaled Dot-Product', ways: ['explanation', 'quiz'], attention: null, last_evidence_at: '2026-12-17T00:00:00Z' },
+                { id: 2, name: 'Multi-Head Attention', ways: ['explanation'], attention: null, last_evidence_at: '2026-12-17T00:00:00Z' },
+                { id: 3, name: '位置编码 RoPE', ways: [], attention: null, last_evidence_at: null },
+              ],
+            },
+          },
+          {
+            chapter_id: 102,
+            chapter_title: '第 2 章：前馈网络与残差',
+            mastery_level: 30,
+            band: 'weak',
+            mastery_projection: {
+              chapter_id: 102,
+              estimate: 30,
+              reason: 'evidence_ok',
+              coverage: 0.5,
+              confidence: 0.5,
+              observed_concepts: 1,
+              total_concepts: 2,
+              source_counts: { quiz: 1, review: 0, application: 0, explanation: 0 },
+              model_version: 'v1',
+              evidence_insufficient: false,
+              as_of: '2026-12-17T00:00:00Z',
+              concepts: [
+                { id: 4, name: 'LayerNorm', ways: ['quiz'], attention: 'missed', last_evidence_at: '2026-12-17T00:00:00Z' },
+                { id: 5, name: 'SwiGLU', ways: [], attention: null, last_evidence_at: null },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+    weak_points: [],
+  })
+  mocks.getCurrentStudySession.mockResolvedValue({
+    session: null,
+    task: { id: 11, chapter_id: 101, title: '理解多头注意力' },
   })
 
   useAuthStore.setState({
@@ -556,4 +628,32 @@ it('supports folder-grouped split note picker, folder-scoped note creation, and 
     studyDb.closeStudyDatabase()
     localStorage.removeItem('maieutor:note-custom-folders:1')
   }
+})
+
+it('renders per-chapter status card inside Learning Progress popover and switches chapters cleanly', async () => {
+  await mount(true, '/materials?id=42&chapter=101')
+
+  await act(async () => { railButton('学习进度')!.click() })
+  await settle()
+
+  const popover = host.querySelector('[role="dialog"][aria-label="学习进度"]')!
+  expect(popover).not.toBeNull()
+  expect(popover.querySelector('section[aria-label="本章学习进度"]')).not.toBeNull()
+  expect(popover.textContent).toContain('Transformer 实战指南')
+  expect(popover.textContent).toContain('第 1 章：注意力机制')
+  expect(popover.textContent).toContain('已练 2 / 3 个核心知识点')
+  expect(popover.textContent).toContain('Scaled Dot-Product')
+  expect(popover.textContent).toContain('位置编码 RoPE')
+
+  // Switch to Chapter 2 pill
+  const ch2Tab = [...popover.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('第2章'),
+  )!
+  expect(ch2Tab).toBeTruthy()
+  await act(async () => { ch2Tab.click() })
+  await settle()
+
+  expect(popover.textContent).toContain('第 2 章：前馈网络与残差')
+  expect(popover.textContent).toContain('LayerNorm')
+  expect(popover.textContent).toContain('SwiGLU')
 })

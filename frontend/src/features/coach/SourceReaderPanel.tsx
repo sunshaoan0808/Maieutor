@@ -110,10 +110,12 @@ export function SourceReaderPanel({
   const [pickerOpen, setPickerOpen] = useState(false)
   const [materialQuery, setMaterialQuery] = useState('')
   const [folderFilter, setFolderFilter] = useState<string>('all')
+  const [citationPulse, setCitationPulse] = useState(false)
   const bodyWrapRef = useRef<HTMLDivElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const selectionPageRef = useRef<number | undefined>(undefined)
+  const headingPulseRef = useRef<{ el: HTMLElement | null; timer: number | null }>({ el: null, timer: null })
 
   useEffect(() => {
     setPdfMode('pdf')
@@ -126,10 +128,17 @@ export function SourceReaderPanel({
   }, [materialId])
 
   useEffect(() => {
-    if (targetPage && targetPage >= 1) {
-      setPdfMode('pdf')
-    }
+    if (!targetPage || targetPage < 1) return
+    setPdfMode('pdf')
+    setCitationPulse(true)
+    const timer = window.setTimeout(() => setCitationPulse(false), 1100)
+    return () => window.clearTimeout(timer)
   }, [targetPage, targetPageKey])
+
+  useEffect(() => () => {
+    if (headingPulseRef.current.timer !== null) window.clearTimeout(headingPulseRef.current.timer)
+    headingPulseRef.current.el?.removeAttribute('data-mx-cite-pulse')
+  }, [])
 
   const folderTabs = useMemo(() => {
     const folders = new Set<string>()
@@ -342,6 +351,18 @@ export function SourceReaderPanel({
         })
       } else if (typeof matchedHeading.scrollIntoView === 'function') {
         matchedHeading.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      }
+      if (headingPulseRef.current.timer !== null) window.clearTimeout(headingPulseRef.current.timer)
+      headingPulseRef.current.el?.removeAttribute('data-mx-cite-pulse')
+      matchedHeading.removeAttribute('data-mx-cite-pulse')
+      void matchedHeading.offsetWidth
+      matchedHeading.setAttribute('data-mx-cite-pulse', 'true')
+      headingPulseRef.current = {
+        el: matchedHeading,
+        timer: window.setTimeout(() => {
+          matchedHeading.removeAttribute('data-mx-cite-pulse')
+          headingPulseRef.current = { el: null, timer: null }
+        }, 1200),
       }
       if (shouldAutoCollapse) setShowOutline(false)
       return
@@ -615,7 +636,7 @@ export function SourceReaderPanel({
           </>
         )}
 
-        <div className={s.content} ref={contentRef}>
+        <div className={s.content} ref={contentRef} data-citation-pulse={citationPulse || undefined}>
         {isPdf && material && (material.outline_status === 'scanned' || (!textContent.trim() && !detail.isPending)) && (
           <ScannedPdfOcrBar
             material={material}

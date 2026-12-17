@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
@@ -8,6 +8,7 @@ import { ArrowRight, BookOpenCheck, CheckCircle2,
   Network, RefreshCcw, ChevronDown, Settings2, Timer,
 } from 'lucide-react'
 import { Button, Dialog, Empty, Notice, Page, Select, Tabs } from '../../ui'
+import { prefersReducedMotion } from '../../ui/motion'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
@@ -24,7 +25,6 @@ import { InterviewPracticePanel } from './InterviewPracticePanel'
 import { confirmedAiCourseV2 } from './courseLabel'
 import { DirectRetest, GoalOutcomePanel } from './GoalOutcomePanel'
 import { MaterialMasteryPanel } from './MaterialMasteryPanel'
-import { AnchorCaseCard } from './AnchorCaseCard'
 
 const STATE_ICON: Record<RoadmapStatus, typeof CircleHelp> = {
   needs_diagnosis: CircleHelp,
@@ -95,116 +95,142 @@ export function resolveRoadmapNodeActionPath(node: RoadmapNode): string {
   return raw
 }
 
-function NodeDetails({ node, onNavigate }: { node: RoadmapNode; onNavigate: (path: string) => void }) {
+function NodeDetails({
+  node,
+  isCurrentFocus,
+  onNavigate,
+}: {
+  node: RoadmapNode
+  isCurrentFocus: boolean
+  onNavigate: (path: string) => void
+}) {
   const dimEntries = Object.entries(node.dimensions ?? {})
   const provenDims = dimEntries.filter(([, d]) => d.direct_count > 0).length
   const primaryLabel = node.review_due ? tr('去复习') : tr(node.action.label)
   const primaryPath = resolveRoadmapNodeActionPath(node)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const prevKeyRef = useRef(node.key)
+
+  useLayoutEffect(() => {
+    if (prevKeyRef.current === node.key) return
+    prevKeyRef.current = node.key
+    const el = bodyRef.current
+    if (!el || prefersReducedMotion() || typeof el.animate !== 'function') return
+    el.animate(
+      [
+        { opacity: 0.35, transform: 'translateY(3px)' },
+        { opacity: 1, transform: 'translateY(0)' },
+      ],
+      { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    )
+  }, [node.key])
 
   return (
-    <section className={s.details} aria-label={tr('节点详情')} key={node.key}>
-      <div className={s.detailsTitle}>
-        <div className={s.detailsEyebrowRow}>
-          <span className={s.eyebrow}>{tr('当前节点')}</span>
-          <StateTag node={node} />
-        </div>
-        <h2>{node.title}</h2>
-      </div>
-
-      {/* Compact learner-facing signal: progress & prerequisite hint only (AI reasoning stays with the coach) */}
-      <div className={s.nodeQuickMeta}>
-        <span>{tr('能力实测')} <b>{provenDims}/{dimEntries.length || 5}</b></span>
-        {node.suggested_prerequisites.length > 0 && (
-          <span>{tr('先修')}：{node.suggested_prerequisites.slice(0, 2).join(' · ')}</span>
-        )}
-      </div>
-
-      {/* Focused 1 primary + 1 secondary action */}
-      <div className={s.nodePrimaryAction}>
-        <Button variant="primary" size="sm" onClick={() => onNavigate(primaryPath)}>
-          {primaryLabel} <ArrowRight size={15} aria-hidden="true" />
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => onNavigate(`/pomodoro?focus_title=${encodeURIComponent(node.title)}&quick=25`)}
-        >
-          <Timer size={14} aria-hidden="true" /> {tr('带此节点去专注')}
-        </Button>
-      </div>
-
-      <details className={s.nodeDisclosure}>
-        <summary><span>{tr('完成条件')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
-        <div className={s.markdownBody}><ReactMarkdown remarkPlugins={[remarkGfm]}>{node.assessment_criteria}</ReactMarkdown></div>
-        <div className={s.detailsSection}>
-          <h3>{tr('自测与验收')}</h3>
-          <InterviewPracticePanel nodeKey={node.key} nodeTitle={node.title} />
-        </div>
-      </details>
-
-      <details className={s.nodeDisclosure}>
-        <summary><span>{tr('五维证据与知识星图')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
-        <div className={s.detailsSection}>
-          <h3>{tr('五维能力证据')}</h3>
-          <div className={s.dimensions}>
-            {dimEntries.map(([key, dimension]) => (
-              <div className={s.dimension} key={key}>
-                <span>{dimension.label}</span>
-                <strong>{dimension.direct_count > 0
-                  ? tr('有直接证据') + ` · ${dimension.direct_count}`
-                  : tr('待实测')}</strong>
-              </div>
-            ))}
+    <section className={s.details} aria-label={tr('节点详情')}>
+      <div ref={bodyRef} className={s.detailsBody}>
+        <div className={s.detailsTitle}>
+          <div className={s.detailsEyebrowRow}>
+            <span className={s.eyebrow}>{isCurrentFocus ? tr('当前重点') : tr('正在查看')}</span>
+            <StateTag node={node} />
           </div>
-          <p className={s.smallPrint}>{tr('AI Coding 生成项目不算独立实现；证据不足时不推定掌握度。')}</p>
+          <h2>{node.title}</h2>
         </div>
 
-        <div className={s.detailsSection}>
-          <h3>{tr('可追溯学习证据')}</h3>
-          {node.diagnostic_evidence && (
-            <div className={s.diagnosticEvidence}>
-              <strong>{tr('摸底回答')}</strong>
-              <span>{node.diagnostic_evidence.feedback || tr('已记录摸底回答')}</span>
-              <small>{tr('摸底不会单次认证“已掌握”')} · {node.diagnostic_evidence.hint_used ? tr('使用过提示') : tr('未记录提示')}</small>
-            </div>
+        {/* Compact learner-facing signal: progress & prerequisite hint only (AI reasoning stays with the coach) */}
+        <div className={s.nodeQuickMeta}>
+          <span>{tr('能力实测')} <b>{provenDims}/{dimEntries.length || 5}</b></span>
+          {node.suggested_prerequisites.length > 0 && (
+            <span>{tr('先修')}：{node.suggested_prerequisites.slice(0, 2).join(' · ')}</span>
           )}
-          {node.evidence.length === 0 ? (
-            <div className={s.emptyEvidence}>
-              <LockKeyhole size={16} aria-hidden="true" />
-              <span>{tr('尚无与该节点准确匹配的个人概念练习证据。')}</span>
-            </div>
-          ) : (
-            <ul className={s.evidenceList}>
-              {node.evidence.map(item => (
-                <li key={item.id}>
-                  <strong>{tr(SOURCE_CATEGORY[item.category] || '其他来源')}</strong>
-                  <span>{item.kind} · {item.source_type}
-                    {item.source_id ? ` #${item.source_id}` : ''}
-                  </span>
-                  <small>{item.observed_at ? item.observed_at.slice(0, 10) : tr('时间未知')}
-                    {' · '}{item.independent && item.hint_free
-                      ? tr('记录为独立无提示') : tr('未证明独立无提示')}
-                  </small>
-                </li>
+        </div>
+
+        {/* Focused 1 primary + 1 secondary action */}
+        <div className={s.nodePrimaryAction}>
+          <Button variant="primary" size="sm" onClick={() => onNavigate(primaryPath)}>
+            {primaryLabel} <ArrowRight size={15} aria-hidden="true" />
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => onNavigate(`/pomodoro?focus_title=${encodeURIComponent(node.title)}&quick=25`)}
+          >
+            <Timer size={14} aria-hidden="true" /> {tr('带此节点去专注')}
+          </Button>
+        </div>
+
+        <details key={`${node.key}:criteria`} className={s.nodeDisclosure}>
+          <summary><span>{tr('完成条件')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
+          <div className={s.markdownBody}><ReactMarkdown remarkPlugins={[remarkGfm]}>{node.assessment_criteria}</ReactMarkdown></div>
+          <div className={s.detailsSection}>
+            <h3>{tr('自测与验收')}</h3>
+            <InterviewPracticePanel nodeKey={node.key} nodeTitle={node.title} />
+          </div>
+        </details>
+
+        <details key={`${node.key}:evidence`} className={s.nodeDisclosure}>
+          <summary><span>{tr('五维证据与知识星图')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
+          <div className={s.detailsSection}>
+            <h3>{tr('五维能力证据')}</h3>
+            <div className={s.dimensions}>
+              {dimEntries.map(([key, dimension]) => (
+                <div className={s.dimension} key={key}>
+                  <span>{dimension.label}</span>
+                  <strong>{dimension.direct_count > 0
+                    ? tr('有直接证据') + ` · ${dimension.direct_count}`
+                    : tr('待实测')}</strong>
+                </div>
               ))}
-            </ul>
-          )}
-          {node.confirmed_prerequisites.length > 0 && (
-            <p className={s.muted}>
-              <Network size={14} aria-hidden="true" /> {tr('已确认先修')}：{node.confirmed_prerequisites.join(' · ')}
-            </p>
-          )}
-          <div className={s.actions}>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => onNavigate(node.concept_ids[0] ? `/graph?concept=${node.concept_ids[0]}` : '/graph')}
-            >
-              {tr('在知识星图查看证据')}
-            </Button>
+            </div>
+            <p className={s.smallPrint}>{tr('AI Coding 生成项目不算独立实现；证据不足时不推定掌握度。')}</p>
           </div>
-        </div>
-      </details>
+
+          <div className={s.detailsSection}>
+            <h3>{tr('可追溯学习证据')}</h3>
+            {node.diagnostic_evidence && (
+              <div className={s.diagnosticEvidence}>
+                <strong>{tr('摸底回答')}</strong>
+                <span>{node.diagnostic_evidence.feedback || tr('已记录摸底回答')}</span>
+                <small>{tr('摸底不会单次认证“已掌握”')} · {node.diagnostic_evidence.hint_used ? tr('使用过提示') : tr('未记录提示')}</small>
+              </div>
+            )}
+            {node.evidence.length === 0 ? (
+              <div className={s.emptyEvidence}>
+                <LockKeyhole size={16} aria-hidden="true" />
+                <span>{tr('尚无与该节点准确匹配的个人概念练习证据。')}</span>
+              </div>
+            ) : (
+              <ul className={s.evidenceList}>
+                {node.evidence.map(item => (
+                  <li key={item.id}>
+                    <strong>{tr(SOURCE_CATEGORY[item.category] || '其他来源')}</strong>
+                    <span>{item.kind} · {item.source_type}
+                      {item.source_id ? ` #${item.source_id}` : ''}
+                    </span>
+                    <small>{item.observed_at ? item.observed_at.slice(0, 10) : tr('时间未知')}
+                      {' · '}{item.independent && item.hint_free
+                        ? tr('记录为独立无提示') : tr('未证明独立无提示')}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {node.confirmed_prerequisites.length > 0 && (
+              <p className={s.muted}>
+                <Network size={14} aria-hidden="true" /> {tr('已确认先修')}：{node.confirmed_prerequisites.join(' · ')}
+              </p>
+            )}
+            <div className={s.actions}>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onNavigate(node.concept_ids[0] ? `/graph?concept=${node.concept_ids[0]}` : '/graph')}
+              >
+                {tr('在知识星图查看证据')}
+              </Button>
+            </div>
+          </div>
+        </details>
+      </div>
     </section>
   )
 }
@@ -243,7 +269,7 @@ function RoadmapContent() {
   const masteryRef = useRef<HTMLElement | null>(null)
   useEffect(() => {
     if (legacyMaterialsJump) {
-      masteryRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+      masteryRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' })
     }
   }, [legacyMaterialsJump])
   const choice = isChoice(params.get('view')) ? params.get('view') as RoadmapChoice : 'auto'
@@ -342,16 +368,19 @@ function RoadmapContent() {
                 stages={data.stages}
                 selectedKey={activeNode?.key ?? null}
                 currentKey={data.summary.next_node_key}
+                scopeKey={`${choice}:${data.goal?.id ?? 'dir'}`}
                 onSelect={key => setSelected(key)}
               />
               <div className={s.detailColumn}>
-                {activeNode && <NodeDetails node={activeNode} onNavigate={navigate} />}
+                {activeNode && (
+                  <NodeDetails
+                    node={activeNode}
+                    isCurrentFocus={activeNode.key === (data.summary.next_node_key ?? data.stages[0]?.nodes[0]?.key)}
+                    onNavigate={navigate}
+                  />
+                )}
               </div>
             </div>
-
-            {data.goal?.id ? (
-              <AnchorCaseCard key={data.goal.id} goalId={data.goal.id} goalTitle={data.goal.title} />
-            ) : null}
 
             {/* Unified Management Dialog: keeps all low-frequency settings off the main stage */}
             <Dialog

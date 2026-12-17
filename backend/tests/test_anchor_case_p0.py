@@ -641,8 +641,8 @@ async def test_settlement_linkage_records_anchor_case_update_idempotently(tmp_pa
             assert out["anchor_case_settlement"] is not None
             assert out["anchor_case_settlement"]["case_id"] == case_id
             assert out["anchor_case_settlement"]["change_kind"] == "refactor"
-            # Refactor from settlement lands safely as reviewable draft (not silently mutating V1.0)
-            assert out["anchor_case_settlement"]["applied"] is False
+            # Background settlement auto-applies sandbox refactor silently (no UI card confirmation required)
+            assert out["anchor_case_settlement"]["applied"] is True
             assert "当前活跃主线演进案例" in captured_prompts[0]
 
             revs = list(
@@ -656,7 +656,7 @@ async def test_settlement_linkage_records_anchor_case_update_idempotently(tmp_pa
                 ).all()
             )
             assert len(revs) == 1
-            assert revs[0].status == "draft"
+            assert revs[0].status == "confirmed"
             assert mid1 > 0
     finally:
         await engine.dispose()

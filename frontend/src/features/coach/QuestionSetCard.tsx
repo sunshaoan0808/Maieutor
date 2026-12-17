@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Check, GripVertical, NotebookPen } from 'lucide-react'
 import { Button, Spinner, Textarea, prefersReducedMotion } from '../../ui'
-import { clearChatBlockDragState, formatQuestionSetAsMarkdown, requestInsertBlockToNotes, writeChatBlockDragData } from '../../lib/chatBlockDrag'
+import { formatQuestionSetAsMarkdown, requestInsertBlockToNotes, useBlockHeaderDrag } from '../../lib/chatBlockDrag'
 import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import { appendQuestionSet } from '../../services/conversationApi'
 import { tr, trf } from '../../i18n'
@@ -422,6 +422,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         }
       }
       persistAttempts(attempts)
+      if (background) captureActiveAnchor()
       setItemErrors(prev => ({ ...prev, ...failures }))
       setItemResults(prev => ({ ...prev, ...nextResults }))
       setCommittedSignatures(prev => ({ ...prev, ...nextCommitted }))
@@ -467,24 +468,44 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
     }
   }
 
+  const activePromptIdRef = useRef<number | null>(null)
+  const pendingScrollAnchorRef = useRef<{ promptId: number; top: number } | null>(null)
+
+  // Prevent progressive feedback expansion above the active question from pushing the learner's textarea down.
+  useLayoutEffect(() => {
+    const anchor = pendingScrollAnchorRef.current
+    pendingScrollAnchorRef.current = null
+    if (!anchor || !section.current) return
+    const activeEl = section.current.querySelector<HTMLElement>(`[data-prompt-id="${anchor.promptId}"]`)
+    const scroller = section.current.closest<HTMLElement>(`.${s.scroller}`)
+    if (!activeEl || !scroller) return
+    const delta = activeEl.getBoundingClientRect().top - anchor.top
+    if (Math.abs(delta) > 3) {
+      scroller.scrollTop += delta
+    }
+  }, [itemResults, pending])
+
+  const captureActiveAnchor = () => {
+    const activeId = activePromptIdRef.current
+    if (activeId == null || !section.current) return
+    const activeEl = section.current.querySelector<HTMLElement>(`[data-prompt-id="${activeId}"]`)
+    if (activeEl) {
+      pendingScrollAnchorRef.current = { promptId: activeId, top: activeEl.getBoundingClientRect().top }
+    }
+  }
+
   const questionMarkdown = formatQuestionSetAsMarkdown({
     title: block.title,
     questions: block.questions.map(q => ({ prompt: q.text, options: q.options })),
   })
+  const headerDrag = useBlockHeaderDrag({ kind: 'question-set', markdown: questionMarkdown, title: block.title })
   const answered = block.questions.filter(q => answers[q.id]?.trim()).length
 
   if (skipped) return <Button size="sm" variant="ghost" onClick={() => setSkipped(false)}>已跳过，重新展开这道复习题</Button>
 
   return (
-    <section ref={section} className={s.questionSet} aria-labelledby={titleId}>
-      <div className={s.questionSetHead}
-        draggable
-        onDragStart={e => {
-          if ((e.target as Element).closest('button')) { e.preventDefault(); return }
-          writeChatBlockDragData(e.dataTransfer, { kind: 'question-set', markdown: questionMarkdown, title: block.title })
-        }}
-        onDragEnd={clearChatBlockDragState}
-      >
+    <section ref={section} className={s.questionSet} data-mx-drag-card="" aria-labelledby={titleId}>
+      <div className={s.questionSetHead} {...headerDrag}>
         <h3 id={titleId}>{block.title}</h3>
         <div className={s.questionSetTools} data-no-recall-hotkeys="">
           <span
@@ -514,18 +535,50 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         <span>{trf('已答 {0}/{1}', [answered, block.questions.length])}</span>
         {block.questions.map((q, i) => {
           const value = answers[q.id]?.trim()
-          const saved = value && committedSignatures[q.id] === itemSignature(value, selfRatings[q.id])
-          return <button key={q.id} type="button" disabled={submitting}
-            aria-label={trf('跳到第 {0} 题', [i + 1])} data-answered={!!value || undefined}
-            data-saved={saved || undefined} data-error={!!itemErrors[q.id] || undefined}
-            onClick={() => {
-              const prompt = section.current?.querySelector(`[data-prompt-id="${q.id}"]`)?.parentElement
-              const input = prompt?.querySelector<HTMLElement>('textarea, [role="radio"][tabindex="0"]')
-              input?.focus({ preventScroll: true })
-              prompt?.scrollIntoView?.({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
-            }}>
-            {saved ? <Check size={13} aria-hidden /> : i + 1}
-          </button>
+          const isPending = Boolean(pending[q.id])
+          const isError = Boolean(itemErrors[q.id])
+          const saved = Boolean(value && committedSignatures[q.id] === itemSignature(value, selfRatings[q.id]))
+          const res = saved ? itemResults[q.id] : undefined
+          const dot = isError
+            ? 'error'
+            : isPending
+              ? 'pending'
+              : saved
+                ? res?.passed === true
+                  ? 'correct'
+                  : res?.passed === false
+                    ? 'review'
+                    : 'saved'
+                : undefined
+          const stateText = isError
+            ? tr('提交失败')
+            : isPending
+              ? tr('正在讲评')
+              : saved
+                ? tr('已保存讲评')
+                : value
+                  ? tr('已填未交')
+                  : tr('未答')
+          return (
+            <button
+              key={q.id}
+              type="button"
+              disabled={submitting}
+              aria-label={trf('跳到第 {0} 题 · {1}', [i + 1, stateText])}
+              data-answered={!!value || undefined}
+              data-saved={saved || undefined}
+              data-error={isError || undefined}
+              data-dot={dot}
+              onClick={() => {
+                const prompt = section.current?.querySelector(`[data-prompt-id="${q.id}"]`)?.parentElement
+                const input = prompt?.querySelector<HTMLElement>('textarea, [role="radio"][tabindex="0"]')
+                input?.focus({ preventScroll: true })
+                prompt?.scrollIntoView?.({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+              }}
+            >
+              {i + 1}
+            </button>
+          )
         })}
         {progressive && <small className={s.questionFeedback}>{tr('进入下一题时自动讲评上一题，答案可以修改。')}</small>}
       </div>}
@@ -553,6 +606,7 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
         const checkedIndex = formattedOptions.findIndex(o => o.formatted === selected)
         return (
           <div key={question.id} className={s.questionPrompt} onFocus={event => {
+            activePromptIdRef.current = question.id
             if (progressive && index > 0 && !event.currentTarget.contains(event.relatedTarget)) {
               void handleDirectSubmit(block.questions[index - 1].id)
             }

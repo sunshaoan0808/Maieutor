@@ -3,9 +3,9 @@
 
 .orb {
   position: fixed;
-  z-index: 50;
-  width: 3.75rem;
-  height: 3.75rem;
+  z-index: var(--mx-z-companion);
+  width: 3.5rem;
+  height: 3.5rem;
   padding: 0;
   border: 0;
   border-radius: 1rem;
@@ -88,13 +88,16 @@
   overflow: visible;
 }
 
-/* 1. Bearded elder freeform silhouette */
+/* 1. Bearded elder freeform silhouette (resting quiet mode: 1 entrance cycle, wakes on interaction/activity) */
 .artWrap[data-kind='bearded_elder'] .artSvg {
   filter: drop-shadow(0 6px 12px rgba(23, 22, 20, 0.2));
 }
 .elderFigure {
   transform-box: fill-box;
   transform-origin: center bottom;
+  animation: breatheSoft 4.2s ease-in-out 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .elderFigure {
   animation: breatheSoft 4.2s ease-in-out infinite;
 }
 .artWrap[data-state='speaking'] .elderFigure {
@@ -106,12 +109,21 @@
 .eyeBlink {
   transform-box: fill-box;
   transform-origin: center;
+  animation: blink 5s 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .eyeBlink {
   animation: blink 5s infinite;
 }
 .fireflyFloat {
-  animation: fireflyDrift 3.4s ease-in-out infinite;
+  animation: fireflyDrift 3.4s ease-in-out 1;
 }
 .fireflyFloatAlt {
+  animation: fireflyDrift 4.1s ease-in-out 1.1s 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .fireflyFloat {
+  animation: fireflyDrift 3.4s ease-in-out infinite;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .fireflyFloatAlt {
   animation: fireflyDrift 4.1s ease-in-out 1.1s infinite;
 }
 .elderOrbit {
@@ -127,6 +139,9 @@
 .lanternSwing {
   transform-box: fill-box;
   transform-origin: 50% 10%;
+  animation: lanternSway 4.8s ease-in-out 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .lanternSwing {
   animation: lanternSway 4.8s ease-in-out infinite;
 }
 .artWrap[data-state='speaking'] .lanternSwing {
@@ -138,6 +153,9 @@
 .lanternHalo {
   transform-box: fill-box;
   transform-origin: center;
+  animation: haloPulse 3.6s ease-in-out 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true']) .lanternHalo {
   animation: haloPulse 3.6s ease-in-out infinite;
 }
 .artWrap[data-state='thinking'] .lanternHalo {
@@ -146,11 +164,17 @@
 .flameFlicker {
   transform-box: fill-box;
   transform-origin: center bottom;
+  animation: flameDance 2.6s ease-in-out 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .flameFlicker {
   animation: flameDance 2.6s ease-in-out infinite;
 }
 .tasselSway {
   transform-box: fill-box;
   transform-origin: 50% 0%;
+  animation: tasselWave 4.8s ease-in-out 260ms 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .tasselSway {
   animation: tasselWave 4.8s ease-in-out 260ms infinite;
 }
 
@@ -167,6 +191,9 @@
     0 0 0 1px rgba(224, 175, 76, 0.48),
     0 10px 22px -8px rgba(23, 22, 20, 0.42),
     inset 0 1px 1px rgba(255, 248, 232, 0.25);
+  animation: breatheSoft 4.2s ease-in-out 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .sealStamp {
   animation: breatheSoft 4.2s ease-in-out infinite;
 }
 .artWrap[data-state='speaking'] .sealStamp {
@@ -215,14 +242,20 @@
 .jadeSwirl {
   transform-box: fill-box;
   transform-origin: center;
+  animation: spin 9s linear 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true']) .jadeSwirl {
   animation: spin 9s linear infinite;
 }
 .artWrap[data-state='thinking'] .jadeSwirl {
-  animation-duration: 2s;
+  animation: spin 2s linear infinite;
 }
 .jadeSpark {
   transform-box: fill-box;
   transform-origin: center;
+  animation: flameDance 2.8s ease-in-out 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .jadeSpark {
   animation: flameDance 2.8s ease-in-out infinite;
 }
 .artWrap[data-state='speaking'] .jadeSphere {
@@ -232,6 +265,9 @@
 /* 5. Custom uploaded image (freeform transparent sticker / square seal / medallion) */
 .customArt[data-frame='freeform'] {
   transform-origin: center bottom;
+  animation: breatheSoft 4.2s ease-in-out 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .customArt[data-frame='freeform'] {
   animation: breatheSoft 4.2s ease-in-out infinite;
 }
 .customArt[data-frame='freeform'][data-state='speaking'] {
@@ -257,7 +293,7 @@
   border-radius: 26%;
   background: linear-gradient(145deg, #E0AF4C, #27231E 60%, #C8412B);
   box-shadow: 0 10px 22px -8px rgba(23, 22, 20, 0.38);
-  animation: breatheSoft 4.2s ease-in-out infinite;
+  animation: breatheSoft 4.2s ease-in-out 1;
 }
 .customArt[data-frame='seal'] .customImgFramed {
   border-radius: 22%;
@@ -269,6 +305,10 @@
   border-radius: 50%;
   background: linear-gradient(145deg, #E0AF4C, #24201C 62%, #9E5E12);
   box-shadow: 0 10px 22px -8px rgba(23, 22, 20, 0.42);
+  animation: breatheSoft 4.2s ease-in-out 1;
+}
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .customArt[data-frame='seal'],
+.orb:is(:hover, :focus-visible, [data-active='true'], [data-speaking='true'], [data-state='thinking']) .customArt[data-frame='medallion'] {
   animation: breatheSoft 4.2s ease-in-out infinite;
 }
 .customArt[data-frame='medallion'] .customImgFramed {
@@ -355,7 +395,7 @@
 /* ---------------- Speech bubble (anchored beside companion, never overlapping) ---------------- */
 .bubble {
   position: fixed;
-  z-index: 50;
+  z-index: var(--mx-z-companion);
   width: min(21rem, calc(100vw - 5.5rem));
   max-height: calc(100dvh - 2rem);
   overflow: visible;
@@ -473,7 +513,7 @@
 /* ---------------- Quick chat ---------------- */
 .panel {
   position: fixed;
-  z-index: 51;
+  z-index: calc(var(--mx-z-companion) + 1);
   display: flex;
   flex-direction: column;
   width: min(24rem, calc(100vw - 2rem));
@@ -682,8 +722,8 @@
 
 @media (max-width: 640px) {
   .orb {
-    width: 3.125rem;
-    height: 3.125rem;
+    width: 3rem;
+    height: 3rem;
   }
   .orb[data-peeking='right']:not(:focus-visible):not([data-dragging]) { transform: translateX(55%); }
   .orb[data-peeking='left']:not(:focus-visible):not([data-dragging]) { transform: translateX(-55%); }

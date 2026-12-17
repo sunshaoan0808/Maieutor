@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ListTree } from 'lucide-react'
 import { outlineOf, type OutlineEntry } from '../features/materials/materialModel'
 import { IconButton, Popover } from './index'
+import { cancelAmberBookmark, pulseAmberBookmark } from './motion'
 import s from './readingChrome.module.css'
 
 // The editor also mounts a hidden Markdown preview. Only target the live pane.
@@ -35,10 +36,7 @@ export function scrollToOutlineEntry(
     if (Math.abs(top - root.scrollTop) > 3 * root.clientHeight) behavior = 'instant'
     if (root.scrollTo) root.scrollTo({ top, behavior })
     else target.scrollIntoView?.({ block: 'start', behavior })
-    if (!reduced) target.animate?.(
-      [{ backgroundColor: 'var(--mx-selected)' }, { backgroundColor: 'transparent' }],
-      { delay: 300, duration: 1200 },
-    )
+    pulseAmberBookmark(target, behavior === 'instant' ? 40 : 180)
     return top
   } else if (totalLength > 0) {
     const top = (entry.offset / totalLength) * root.scrollHeight
@@ -135,10 +133,17 @@ export function useOutlineScrollSpy({
       if (raf) return
       raf = window.requestAnimationFrame(() => sync())
     }
+    const onManualScroll = () => {
+      cancelAmberBookmark()
+    }
     root.addEventListener('scroll', onScroll, { passive: true })
+    root.addEventListener('wheel', onManualScroll, { passive: true })
+    root.addEventListener('touchstart', onManualScroll, { passive: true })
     sync()
     return () => {
       root.removeEventListener('scroll', onScroll)
+      root.removeEventListener('wheel', onManualScroll)
+      root.removeEventListener('touchstart', onManualScroll)
       if (raf) window.cancelAnimationFrame(raf)
       window.clearTimeout(settleTimer)
     }

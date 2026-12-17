@@ -398,7 +398,6 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
     const totalMinutes = [...buckets.values()].reduce((sum, item) => sum + item.minutes, 0)
     const slices: FocusPieSlice[] = [...buckets.entries()]
       .sort((a, b) => b[1].minutes - a[1].minutes)
-      .slice(0, 8)
       .map(([id, item]) => ({
         id,
         label: item.label,
@@ -912,6 +911,7 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
             )}
             {pieData.slices.length > 0 && (
               <div className={s.piePreview}>
+                <h3 className={s.historyTitle}>{en ? 'Focus breakdown' : '专注分布'}</h3>
                 <FocusPieChart
                   compact
                   en={en}

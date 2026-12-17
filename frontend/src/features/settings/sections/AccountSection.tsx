@@ -199,7 +199,7 @@ export function AccountSection() {
     <>
       <Group title={tr('基本信息')}>
         <Rows>
-          <Row label={tr('用户名')} hint={tr('用户名用于登录，暂不支持修改。')}>
+          <Row label={tr('用户名')}>
             <span>{user?.username} {user?.is_admin && <Badge>{tr('管理员')}</Badge>}</span>
           </Row>
           <Row label={tr('邮箱')}>
@@ -223,17 +223,20 @@ export function AccountSection() {
           <Row label={tr('最近登录')}>{user?.last_login_at ? formatStamp(user.last_login_at) : tr('从未登录')}</Row>
         </Rows>
       </Group>
-      <Group title={tr('密码')}>
+      <Group title={tr('安全与登录')}>
         <Rows>
-          <Row label={tr('修改密码')} hint={tr('修改后其他设备需要重新登录，当前设备保持登录。')}>
+          <Row label={tr('修改密码')} hint={tr('修改后其他设备需重新登录。')}>
             <Button size="sm" onClick={() => setEditing(true)}>{tr('修改密码')}</Button>
+          </Row>
+          <Row label={tr('退出所有设备')} hint={tr('使全部设备的登录状态失效。')}>
+            <Button size="sm" variant="danger" onClick={() => setLogoutAllOpen(true)}>{tr('退出所有设备')}</Button>
           </Row>
         </Rows>
       </Group>
-      <Group title={tr('你的数据')}>
+      <Group title={tr('数据与账号')}>
         <Rows>
           <Row label={tr('导出全部数据')}
-            hint={tr('打包你的学习记录、对话、笔记、资料文件等，生成后 24 小时内可以下载。不包含密码和 API Key。')}>
+            hint={tr('打包学习记录、对话、笔记与资料（24 小时内可下载，不含密码与 Key）。')}>
             {isExportDownloadable && latestExport ? (
               <Button size="sm" variant="primary" onClick={() => void downloadExport(latestExport.id)}>
                 {trf('下载（{0}）', [latestExport.size_bytes
@@ -265,27 +268,11 @@ export function AccountSection() {
             </Row>
           )}
           {exports.isError && <Notice tone="danger">{tr('暂时无法读取导出任务')}</Notice>}
-        </Rows>
-      </Group>
-
-      <Group title={tr('危险操作')}>
-        <Rows>
           <Row label={tr('注销账号')}
-            hint={tr('永久删除账号和全部学习数据，无法恢复。建议先导出数据。')}>
+            hint={tr('永久删除账号与全部学习数据，无法恢复。')}>
             <Button size="sm" variant="danger" onClick={() => setDeleteOpen(true)}>
               {tr('注销账号')}
             </Button>
-          </Row>
-        </Rows>
-        <p style={{ fontSize: 12, color: 'var(--mx-text-3)', marginTop: 12 }}>
-          {tr('确认注销立即停用账号。在线数据分阶段清理；历史灾难恢复备份按实际日龄最多保留 14 天。')}
-        </p>
-      </Group>
-
-      <Group title={tr('登录设备')}>
-        <Rows>
-          <Row label={tr('退出所有设备')} hint={tr('所有设备的登录状态都会失效，包括当前设备。')}>
-            <Button size="sm" variant="danger" onClick={() => setLogoutAllOpen(true)}>{tr('退出所有设备')}</Button>
           </Row>
         </Rows>
       </Group>

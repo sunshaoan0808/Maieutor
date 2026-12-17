@@ -463,6 +463,8 @@ export const CoachTurn = memo(function CoachTurn({
     <div
       className={s.turnCoach}
       data-last={last || undefined}
+      data-streaming={streaming || undefined}
+      data-awaiting-text={streaming && !content ? 'true' : undefined}
       data-message-id={messageId ?? undefined}
       data-highlighted={highlighted ? 'true' : undefined}
     >

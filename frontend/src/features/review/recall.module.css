@@ -4,21 +4,41 @@
    ========================================================================== */
 
 .reveal {
+  position: relative;
   min-width: 0;
   max-width: 100%;
   margin-top: 1.5rem;
   padding-top: 1.25rem;
+  animation: revealIn 280ms var(--mx-ease-apple) both;
+}
+.reveal::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
   border-top: 1px dashed var(--mx-border-strong);
-  animation: revealIn var(--mx-t-reveal) var(--mx-ease-expo);
+  transform-origin: center;
+  animation: revealCrease 280ms var(--mx-ease-apple) both;
+}
+@keyframes revealCrease {
+  from {
+    opacity: 0.25;
+    transform: scaleX(0.2);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
 }
 @keyframes revealIn {
   from {
     opacity: 0;
-    clip-path: inset(0 0 100% 0);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    clip-path: inset(0 0 0 0);
+    transform: translateY(0);
   }
 }
 .answerLabel {
@@ -55,8 +75,10 @@
   max-width: 100%;
   margin: 0.875rem 0 0;
   padding: 0.75rem 0.875rem;
+  border: 1px solid var(--mx-hairline);
   border-radius: 10px;
   background: var(--mx-canvas);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
   color: var(--mx-text-2);
 }
 .explainLabel {
@@ -82,6 +104,9 @@
   gap: 0.5rem;
   margin-top: 1.5rem;
 }
+.grades[data-dragging='true'] {
+  cursor: grabbing;
+}
 .grade {
   position: relative;
   isolation: isolate;
@@ -98,10 +123,12 @@
   box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
   color: var(--mx-text);
   text-align: left;
+  cursor: pointer;
   transition:
     border-color var(--mx-t-fast) var(--mx-ease),
     background-color var(--mx-t-fast) var(--mx-ease),
-    box-shadow var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple),
+    opacity var(--mx-t-fast) var(--mx-ease),
     transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .grade::before {
@@ -110,28 +137,54 @@
   z-index: -1;
   inset: 0;
   opacity: 0;
-  background: radial-gradient(7rem circle at var(--glow-x, 50%) var(--glow-y, 50%), var(--grade-soft), transparent);
+  background: radial-gradient(7.5rem circle at var(--glow-x, 50%) var(--glow-y, 50%), var(--grade-soft), transparent 72%);
   transition: opacity var(--mx-t-fast) var(--mx-ease);
 }
 .grades:not(:has([data-picked])) .grade:is(:hover, :focus-visible):enabled::before,
-.grade[data-picked]:enabled::before { opacity: 1; }
+.grade[data-picked]:enabled::before,
+.grade[data-preview='true']:enabled::before { opacity: 1; }
 .grades:not(:has([data-picked])) .grade:is(:hover, :focus-visible):enabled {
-  border-color: color-mix(in srgb, var(--grade-color) 42%, var(--mx-border));
-  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
+  border-color: color-mix(in srgb, var(--grade-color) 46%, var(--mx-border));
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px color-mix(in srgb, var(--grade-color) 28%, transparent),
+    var(--mx-shadow-card-hover);
+}
+.grade[data-preview='true']:not(:disabled) {
+  border-color: var(--grade-color);
+  background: color-mix(in srgb, var(--grade-color) 10%, var(--mx-raised));
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 2px var(--grade-soft),
+    var(--mx-shadow-sm);
 }
 .grade[data-picked]:not(:disabled) {
   border-color: var(--grade-color);
-  background: color-mix(in srgb, var(--grade-color) 9%, var(--mx-raised));
-  box-shadow: 0 0 0 3px var(--grade-soft), var(--mx-shadow-sm);
+  background: color-mix(in srgb, var(--grade-color) 11%, var(--mx-raised));
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 3px var(--grade-soft),
+    var(--mx-shadow-drag);
+  z-index: 2;
+}
+.grades[data-dragging='true'] .grade:not([data-picked]) {
+  opacity: 0.78;
 }
 @media (prefers-reduced-motion: no-preference) {
   .grade:hover:enabled { transform: translateY(-2px); }
-  .grade[data-picked]:enabled { transform: translateY(-3px) scale(1.025); }
-  .grades:has([data-picked]) .grade:not([data-picked]) { transform: scale(.975); }
-  .grade:is(:hover, :focus-visible, [data-picked]):enabled .signal i[data-lit] { transform: scaleY(1.3); }
+  .grade:active:enabled:not([data-picked]) {
+    transform: translateY(0.5px) scale(var(--mx-press-scale-paper));
+    transition-duration: var(--mx-t-press);
+    transition-timing-function: var(--mx-ease-press);
+  }
+  .grade[data-preview='true']:enabled { transform: translateY(-2px); }
+  .grade[data-picked]:enabled { transform: translateY(-3.5px) scale(1.025); }
+  .grades:has([data-picked]) .grade:not([data-picked]) { transform: scale(var(--mx-press-scale-paper)); }
+  .grade:is(:hover, :focus-visible, [data-picked], [data-preview='true']):enabled .signal i[data-lit] { transform: scaleY(1.38); }
 }
 .grade:disabled {
   opacity: 0.5;
+  cursor: default;
 }
 .gradeTop {
   display: flex;
@@ -158,12 +211,18 @@
   border-radius: var(--mx-r-full);
   background: var(--mx-border);
   transform-origin: bottom;
-  transition: transform var(--mx-t-spring-snap) var(--mx-spring-pop);
+  transition:
+    transform var(--mx-t-spring-detent) var(--mx-spring-detent),
+    background-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease);
 }
 .signal i[data-lit] { background: var(--grade-color); }
-.signal i:nth-child(2) { transition-delay: 25ms; }
-.signal i:nth-child(3) { transition-delay: 50ms; }
-.signal i:nth-child(4) { transition-delay: 75ms; }
+.grade[data-picked]:enabled .signal i[data-lit] {
+  box-shadow: 0 0 6px var(--grade-soft);
+}
+.signal i:nth-child(2) { transition-delay: 28ms; }
+.signal i:nth-child(3) { transition-delay: 56ms; }
+.signal i:nth-child(4) { transition-delay: 84ms; }
 .grade[data-g='again'] {
   --grade-color: var(--mx-danger);
   --grade-soft: var(--mx-danger-soft);
@@ -188,7 +247,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .reveal {
+  .reveal,
+  .reveal::before {
     animation: none;
+  }
+  .grade,
+  .signal i {
+    transition: none;
   }
 }

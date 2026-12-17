@@ -485,7 +485,7 @@ export function RichVisualBlock({
           onClick={() => setExpanded(false)}
         />
       )}
-      <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-compact={compact || undefined} data-no-recall-hotkeys="">
+      <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-compact={compact || undefined} data-no-recall-hotkeys="" data-mx-drag-card="">
       <div className={s.toolbar} {...drag}>
         {compactMindmap?.title ?? <span className={s.badge}>{badgeLabel}</span>}
         {streaming && (

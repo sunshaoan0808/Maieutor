@@ -402,6 +402,10 @@
     inset 0 1px 0 var(--mx-bezel-top),
     0 0 0 0.5px var(--mx-hairline-outer),
     var(--mx-shadow-xs);
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    opacity var(--mx-t-fast) var(--mx-ease-apple),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple);
 }
 
 .editorialCodeBar {
@@ -416,6 +420,33 @@
   font-family: var(--mx-font-sans);
   font-size: var(--mx-type-xs);
   color: var(--mx-text-3);
+  transition: background-color var(--mx-t-fast) var(--mx-ease);
+}
+
+.editorialCodeBar[draggable='true'],
+.calloutHead[draggable='true'] {
+  cursor: grab;
+  user-select: none;
+}
+
+.editorialCodeBar[draggable='true']:hover,
+.calloutHead[draggable='true']:hover {
+  background: color-mix(in srgb, var(--mx-hover) 68%, var(--mx-code-bar-bg));
+}
+
+.editorialCodeBar[draggable='true']:active,
+.calloutHead[draggable='true']:active {
+  cursor: grabbing;
+}
+
+.editorialCode[data-mx-block-dragging='true'],
+.callout[data-mx-block-dragging='true'],
+.tableWrap[data-mx-block-dragging='true'] {
+  opacity: 0.5;
+  transform: scale(0.986);
+  box-shadow:
+    0 0 0 1.5px var(--mx-evidence),
+    var(--mx-shadow-md);
 }
 
 .codeLangCluster {
@@ -479,7 +510,8 @@
   gap: 0.25rem;
 }
 
-.dragGripBtn {
+.dragGripBtn,
+.dragGripHint {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -487,15 +519,14 @@
   height: 1.5rem;
   border-radius: var(--mx-r-xs);
   color: var(--mx-text-3);
-  cursor: grab;
-  transition: background-color var(--mx-t-fast) var(--mx-ease), color var(--mx-t-fast) var(--mx-ease);
+  pointer-events: none;
+  opacity: 0.65;
+  transition: color var(--mx-t-fast) var(--mx-ease), opacity var(--mx-t-fast) var(--mx-ease);
 }
-.dragGripBtn:hover {
-  background: var(--mx-hover);
-  color: var(--mx-text);
-}
-.dragGripBtn:active {
-  cursor: grabbing;
+.editorialCodeBar:hover .dragGripHint,
+.calloutHead:hover .dragGripHint {
+  color: var(--mx-text-2);
+  opacity: 1;
 }
 
 .blockFloatTools {

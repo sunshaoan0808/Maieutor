@@ -12,7 +12,7 @@ const interactive = 'button, a, input, textarea, select, [role="button"], [conte
 
 /** Move the actual sheet, independent of the transform used by Radix enter/exit. */
 function DialogHead({ children }: { children: ReactNode }) {
-  const grip = useRef<{ id: number; x: number; y: number } | null>(null)
+  const grip = useRef<{ id: number; x: number; y: number; downX: number; downY: number; moved: boolean } | null>(null)
   return (
     <div
       className={s.dialogHead}
@@ -22,13 +22,24 @@ function DialogHead({ children }: { children: ReactNode }) {
         const rect = sheet.getBoundingClientRect()
         e.preventDefault()
         e.currentTarget.setPointerCapture(e.pointerId)
-        grip.current = { id: e.pointerId, x: e.clientX - rect.left - rect.width / 2, y: e.clientY - rect.top - rect.height / 2 }
-        sheet.dataset.moving = 'true'
+        grip.current = {
+          id: e.pointerId,
+          x: e.clientX - rect.left - rect.width / 2,
+          y: e.clientY - rect.top - rect.height / 2,
+          downX: e.clientX,
+          downY: e.clientY,
+          moved: false,
+        }
       }}
       onPointerMove={e => {
         const start = grip.current
         if (start?.id !== e.pointerId) return
         const sheet = e.currentTarget.parentElement!
+        if (!start.moved) {
+          if (Math.hypot(e.clientX - start.downX, e.clientY - start.downY) < 3) return
+          start.moved = true
+          sheet.dataset.moving = 'true'
+        }
         const x = e.clientX - start.x - window.innerWidth / 2
         const y = e.clientY - start.y - window.innerHeight / 2
         sheet.style.setProperty('--move-x', `${x}px`)
@@ -51,6 +62,7 @@ function DialogHead({ children }: { children: ReactNode }) {
         const sheet = e.currentTarget.parentElement!
         sheet.style.removeProperty('--move-x')
         sheet.style.removeProperty('--move-y')
+        sheet.removeAttribute('data-center')
       }}
     >{children}</div>
   )

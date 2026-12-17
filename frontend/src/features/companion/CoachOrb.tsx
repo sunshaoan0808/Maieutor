@@ -157,7 +157,15 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
   const [busy, setBusy] = useState(false)
   const [live, setLive] = useState<{ left: number; top: number } | null>(null)
   const liveRef = useRef<{ left: number; top: number } | null>(null)
-  const drag = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null)
+  const drag = useRef<{
+    x: number
+    y: number
+    left: number
+    top: number
+    moved: boolean
+    pointerId: number
+    el: HTMLButtonElement
+  } | null>(null)
   const suppressClick = useRef(false)
   const inCoach = onCoachPage(pathname)
   const routeConversationId = parseRouteConversationId(pathname)
@@ -273,6 +281,26 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
     document.addEventListener('pointerdown', onPointerDown)
     return () => document.removeEventListener('pointerdown', onPointerDown)
   }, [open, setOpen])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !drag.current) return
+      e.preventDefault()
+      e.stopPropagation()
+      const d = drag.current
+      drag.current = null
+      liveRef.current = null
+      suppressClick.current = d.moved
+      try {
+        if (d.el.hasPointerCapture?.(d.pointerId)) d.el.releasePointerCapture(d.pointerId)
+      } catch {
+        /* ignore browsers without pointer capture */
+      }
+      setLive(null)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [])
 
   useEffect(() => {
     setAvatarFailed(false)
@@ -510,6 +538,8 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
           data-peeking={peekingSide}
           style={{ left, top }}
           data-state={state}
+          data-active={open ? 'true' : undefined}
+          data-speaking={state === 'speaking' ? 'true' : undefined}
           data-focus-protected={focusProtected || undefined}
           data-dragging={drag.current?.moved || undefined}
           aria-label={count ? `${label}（${count} 条未读通知）` : label}
@@ -518,7 +548,7 @@ function AccountOrb({ userId, ready }: { userId: number; ready: boolean }) {
           onPointerDown={e => {
             if (e.button !== 0) return
             e.currentTarget.setPointerCapture(e.pointerId)
-            drag.current = { x: e.clientX, y: e.clientY, left, top, moved: false }
+            drag.current = { x: e.clientX, y: e.clientY, left, top, moved: false, pointerId: e.pointerId, el: e.currentTarget }
           }}
           onPointerMove={e => {
             const d = drag.current

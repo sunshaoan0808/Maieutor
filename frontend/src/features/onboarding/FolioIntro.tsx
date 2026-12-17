@@ -32,11 +32,12 @@ export function FolioIntro({ onDone }: { onDone: () => void }) {
   const doneRef = useRef(false)
   const settledRef = useRef(prefersReducedMotion())
 
-  const [shown, setShown] = useState(false)
+  const [shown, setShown] = useState(true)
   const [sealShown, setSealShown] = useState(false)
   const [ruleShown, setRuleShown] = useState(false)
   const [copyShown, setCopyShown] = useState(false)
-  const [ctaShown, setCtaShown] = useState(false)
+  const [ctaShown] = useState(true)
+  const [settled, setSettled] = useState(() => prefersReducedMotion())
   const [melting, setMelting] = useState(false)
   const [faded, setFaded] = useState(false)
 
@@ -77,29 +78,31 @@ export function FolioIntro({ onDone }: { onDone: () => void }) {
 
     timers.push(window.setTimeout(() => setShown(true), 24))
     timers.push(window.setTimeout(() => setSealShown(true), 120))
+    ctaRef.current?.focus({ preventScroll: true })
 
     if (reduced) {
       settledRef.current = true
+      setSettled(true)
       drawAt(1)
       setRuleShown(true)
       setCopyShown(true)
-      setCtaShown(true)
     } else {
       const t0 = performance.now()
       const dur = 3000
       const tick = (now: number) => {
+        if (enteringRef.current) return
         const raw = clamp((now - t0 - 180) / dur)
         drawAt(raw)
         if (raw < 1) {
           rafId = requestAnimationFrame(tick)
         } else {
           settledRef.current = true
+          setSettled(true)
         }
       }
       rafId = requestAnimationFrame(tick)
-      timers.push(window.setTimeout(() => setRuleShown(true), 2650))
-      timers.push(window.setTimeout(() => setCopyShown(true), 2800))
-      timers.push(window.setTimeout(() => setCtaShown(true), 3050))
+      timers.push(window.setTimeout(() => setRuleShown(true), 1200))
+      timers.push(window.setTimeout(() => setCopyShown(true), 1400))
     }
 
     const onResize = () => {
@@ -114,7 +117,7 @@ export function FolioIntro({ onDone }: { onDone: () => void }) {
     }
   }, [isDark])
 
-  const triggerEnter = useCallback(() => {
+  const triggerEnter = useCallback((instant = false) => {
     if (enteringRef.current) return
     enteringRef.current = true
     markWebFolioIntroSeen()
@@ -123,9 +126,9 @@ export function FolioIntro({ onDone }: { onDone: () => void }) {
     const washCanvas = washCanvasRef.current
     const ctx = washCanvas?.getContext('2d')
 
-    if (reduced || !washCanvas || !ctx) {
+    if (instant || reduced || !washCanvas || !ctx) {
       setFaded(true)
-      window.setTimeout(finish, 280)
+      window.setTimeout(finish, instant ? 180 : 280)
       return
     }
 
@@ -164,9 +167,12 @@ export function FolioIntro({ onDone }: { onDone: () => void }) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (enteringRef.current) return
-      if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
+      if (e.key === 'Escape') {
         e.preventDefault()
-        triggerEnter()
+        triggerEnter(true)
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        triggerEnter(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -219,9 +225,10 @@ export function FolioIntro({ onDone }: { onDone: () => void }) {
               type="button"
               className={s.cta}
               data-shown={ctaShown || undefined}
-              onClick={triggerEnter}
+              aria-label={tr('翻开第一页或跳过开场动画')}
+              onClick={() => triggerEnter(false)}
             >
-              {tr('翻开第一页 →')}
+              {settled ? tr('翻开第一页 →') : `${tr('翻开第一页')} / ${tr('跳过')} →`}
             </button>
           </div>
         </div>

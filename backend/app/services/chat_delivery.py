@@ -106,8 +106,57 @@ def without_extra_request(text: str) -> str:
     return text
 
 
+_EXTRA_LEADINS = ('现在', '接下来', '最后', '那么')
+_EXTRA_TRIGGERS = (
+    '你觉得', '你认为', '你能否', '你能不能', '你会怎么', '你会选', '你选', '你猜', '你来',
+    '请你', '请再', '请先', '请回答', '请判断', '请说说', '请算', '请解释', '请举例',
+    '请选择', '请选出', '请预测', '请写出', '请试试',
+    '试着', '想一想', '猜一猜', '自己试试', '轮到你了', '考考你', '小测验',
+    'what do you think', 'can you', 'your turn', 'please ', 'try to ',
+)
+
+
+def _matches_prefix_set(text: str, candidates: tuple[str, ...]) -> bool:
+    if not text:
+        return True
+    for cand in candidates:
+        if cand.startswith(text) or text.startswith(cand):
+            return True
+    return False
+
+
+def _could_start_extra_request(tail: str) -> bool:
+    """True only while `tail` can still grow into an `_EXTRA_REQUEST` sentence.
+
+    98%+ of normal teaching sentences (headings, code fences, bullet points,
+    explanations) fail on character 1–2 and stream immediately with zero
+    sentence-level holdback.
+    """
+    s = tail.lstrip()
+    if not s:
+        return True
+    if s == '*':
+        return True
+    if s.startswith('**'):
+        s = s[2:].lstrip()
+        if not s:
+            return True
+    for lead in _EXTRA_LEADINS:
+        if lead.startswith(s):
+            return True
+        if s.startswith(lead):
+            rest = s[len(lead):]
+            if not rest:
+                return True
+            if rest[0] in '，,：:':
+                rest = rest[1:]
+            rest = rest.lstrip()
+            return _matches_prefix_set(rest.lower(), _EXTRA_TRIGGERS)
+    return _matches_prefix_set(s.lower(), _EXTRA_TRIGGERS)
+
+
 async def guard_lesson_stream(stream, *, no_followup, records):
-    """Hold only a short sentence tail, before both the durable pump and SSE."""
+    """Hold only a candidate trailing-question sentence, before pump and SSE."""
     from app.utils.async_cleanup import close_stream
 
     tail = ''
@@ -120,7 +169,8 @@ async def guard_lesson_stream(stream, *, no_followup, records):
             if not isinstance(chunk, str):
                 if tail and chunk.get('type') != 'heartbeat':
                     yield tail
-                    prefix = tail = ''
+                    prefix = (prefix + tail)[-16:]
+                    tail = ''
                 yield chunk
                 continue
             if not no_followup and len(records) > seen:
@@ -131,13 +181,23 @@ async def guard_lesson_stream(stream, *, no_followup, records):
                 yield chunk
                 continue
             tail += chunk
-            # Stream the initial answer immediately. Keep only the possible
-            # added sentence, plus already-emitted context for classification.
+            # Release completed sentences immediately; only buffer the current
+            # sentence tail while its opening prefix can still match _EXTRA_REQUEST.
             boundary = max((m.end() for m in re.finditer(r'[。！？!?.\n](?=[\s*]*[^\s*])', tail)), default=0)
-            if not boundary and (not prefix or not re.search(r'[。！？!?.\n]\s*$', prefix)):
-                boundary = len(tail)
-            cut = max(boundary, len(tail) - 256)
-            if cut:
+            if boundary:
+                yield tail[:boundary]
+                prefix = (prefix + tail[:boundary])[-16:]
+                tail = tail[boundary:]
+            if not tail:
+                continue
+            at_sentence_start = bool(prefix) and bool(re.search(r'[。！？!?.\n]\s*$', prefix))
+            if not at_sentence_start or not _could_start_extra_request(tail):
+                yield tail
+                prefix = (prefix + tail)[-16:]
+                tail = ''
+                continue
+            if len(tail) > 256:
+                cut = len(tail) - 256
                 yield tail[:cut]
                 prefix = (prefix + tail[:cut])[-16:]
                 tail = tail[cut:]

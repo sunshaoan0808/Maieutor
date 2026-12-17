@@ -10,13 +10,13 @@ export const FOCUS_SET_KEY = 'mnemox_pomodoro_task_sets'
 export const DEFAULT_SET_ID = 'default'
 
 export const FOCUS_SWATCHES = [
-  'oklch(0.52 0.09 164)',
-  'oklch(0.43 0.105 258)',
-  'oklch(0.56 0.14 55)',
-  'oklch(0.525 0.175 27)',
-  'oklch(0.55 0.1 300)',
-  'oklch(0.6 0.08 220)',
-  'oklch(0.64 0.14 85)',
+  '#B8503E',
+  '#3F7B64',
+  '#3D6288',
+  '#BA8234',
+  '#795B8D',
+  '#3F7B84',
+  '#906A4E',
 ] as const
 
 export interface FocusTaskSet {

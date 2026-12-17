@@ -1,12 +1,13 @@
 import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import type { CoachPracticeFeedback } from './PracticeFeedback'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { qk } from '../../app/queryClient'
 import { ConnectAIPanel } from '../onboarding/ConnectAIPanel'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BookOpen, Brain, Compass, Layers, Lightbulb, MessagesSquare, MoveHorizontal, X } from 'lucide-react'
-import { BrandMark, Button, Dialog, Field, Input, Popover, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
+import { ArrowDown, BookOpen, Brain, Compass, Layers, Lightbulb, MessagesSquare, MoveHorizontal, X } from 'lucide-react'
+import { BrandMark, Button, Dialog, Field, Input, Popover, Skeleton, Textarea, prefersReducedMotion, toast, useSoftReveal } from '../../ui'
+import { SPRINGS, getSpringTokens } from '../../design/springs'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
 import { listConversations, listProjects, type ChatProject } from '../../services/conversationApi'
 import { saveChapterMindmap } from '../../services/materialApi'
@@ -59,9 +60,20 @@ interface EphemeralOpeningProbe {
 
 function selectBalancedHooks(hooks: LearningFocusHook[] | undefined): LearningFocusHook[] {
   if (!hooks || hooks.length === 0) return []
-  const check = hooks.find(item => item.role === 'check')
-  const explore = hooks.find(item => item.role === 'explore')
-  return [check, explore].filter((item): item is LearningFocusHook => Boolean(item))
+  const picked: LearningFocusHook[] = []
+  const seen = new Set<string>()
+  const add = (item: LearningFocusHook | undefined) => {
+    if (!item || seen.has(item.hook_id) || picked.length >= 3) return
+    seen.add(item.hook_id)
+    picked.push(item)
+  }
+  add(hooks.find(item => item.role === 'check'))
+  add(hooks.find(item => item.role === 'explore'))
+  for (const item of hooks) {
+    add(item)
+    if (picked.length >= 3) break
+  }
+  return picked
 }
 
 export function CoachPage() {
@@ -88,7 +100,12 @@ export function CoachPage() {
   const composerRef = useRef<ComposerHandle | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const streamRef = useRef<HTMLDivElement | null>(null)
+  const dockWrapRef = useRef<HTMLDivElement | null>(null)
+  const pendingLaunchTopRef = useRef<number | null>(null)
+  const launchAnimRef = useRef<Animation | null>(null)
   const pinnedToBottom = useRef(true)
+  const [awayFromBottom, setAwayFromBottom] = useState(false)
+  const [hasUnreadTail, setHasUnreadTail] = useState(false)
   const [projectId, setProjectId] = useState<number | null>(() => {
     if (
       (searchParams.get('probe') || searchParams.get('ask') || searchParams.get('draft'))
@@ -328,6 +345,7 @@ export function CoachPage() {
     let rafId = 0
 
     container.dataset.resizing = 'true'
+    container.dataset.resizingReader = 'true'
     const prevCursor = document.body.style.cursor
     document.body.style.cursor = 'col-resize'
 
@@ -355,6 +373,7 @@ export function CoachPage() {
         rafId = 0
       }
       delete container.dataset.resizing
+      delete container.dataset.resizingReader
       document.body.style.cursor = prevCursor
       const committed = Number(latestPct.toFixed(1))
       container.style.setProperty('--mx-reader-width', `${committed}%`)
@@ -706,6 +725,7 @@ export function CoachPage() {
       id: `settlement-${routeId}`,
       label: tr('沉淀卡片'),
       icon: <Layers aria-hidden />,
+      badge: sessionSettlement.unsettled > 0 ? sessionSettlement.unsettled : undefined,
       render: close => (
         <SettlementPanel key={routeId} conversationId={routeId} chapterId={activeBinding.chapterId}
           settlement={sessionSettlement} disabled={chat.busy || chat.messages.length < 2} onClose={close}
@@ -718,19 +738,61 @@ export function CoachPage() {
     } : undefined,
   })
 
-  // Stick to bottom while streaming unless the learner scrolled up.
+  // Stick to bottom while streaming unless the learner scrolled up; keep first user turn near top.
   useEffect(() => {
     const el = scrollRef.current
-    if (!el || !pinnedToBottom.current) return
-    el.scrollTop = el.scrollHeight
-  }, [chat.messages, chat.streaming])
+    if (!el) return
+    if (pinnedToBottom.current) {
+      if (chat.messages.length === 1 && el.scrollHeight <= el.clientHeight + 32) {
+        el.scrollTop = 0
+      } else {
+        el.scrollTop = el.scrollHeight
+      }
+      setHasUnreadTail(false)
+    } else if (chat.messages.length > 0 && (chat.streaming || chat.busy)) {
+      setHasUnreadTail(true)
+    }
+  }, [chat.messages, chat.streaming, chat.busy])
+
+  const empty = chat.messages.length === 0 && !chat.busy && !chat.loadingConversation
+
+  // First-question FLIP launch: smoothly glide the composer from centered empty state down to dock.
+  useLayoutEffect(() => {
+    const firstTop = pendingLaunchTopRef.current
+    pendingLaunchTopRef.current = null
+    const dockEl = dockWrapRef.current
+    if (empty || firstTop == null || !dockEl || prefersReducedMotion() || typeof dockEl.animate !== 'function') return
+    const lastTop = dockEl.getBoundingClientRect().top
+    const dy = firstTop - lastTop
+    if (Math.abs(dy) < 16) return
+    launchAnimRef.current?.cancel()
+    launchAnimRef.current = dockEl.animate(
+      [
+        { transform: `translate3d(0, ${dy}px, 0)` },
+        { transform: 'translate3d(0, 0, 0)' },
+      ],
+      {
+        duration: SPRINGS.soft.ms,
+        easing: getSpringTokens()['--mx-spring-soft'],
+      },
+    )
+    return () => {
+      launchAnimRef.current?.cancel()
+    }
+  }, [empty])
+
+  // Reset unread/away state when switching conversation.
+  useEffect(() => {
+    setAwayFromBottom(false)
+    setHasUnreadTail(false)
+    pinnedToBottom.current = true
+  }, [routeId])
 
   const lastAssistant = useMemo(() => {
     for (let i = chat.messages.length - 1; i >= 0; i--) if (chat.messages[i].role === 'assistant') return i
     return -1
   }, [chat.messages])
 
-  const empty = chat.messages.length === 0 && !chat.busy && !chat.loadingConversation
   const showProjectWorkspace = empty && Boolean(activeProject) && !activeProbe && !pendingChapterFocus
   const { target: selectionTarget, dismiss: dismissSelection } = useCoachTurnSelection(
     streamRef,
@@ -929,10 +991,16 @@ export function CoachPage() {
               prompt_question: activeProbe.question,
             }
           : undefined
+      if (empty && dockWrapRef.current && !prefersReducedMotion()) {
+        pendingLaunchTopRef.current = dockWrapRef.current.getBoundingClientRect().top
+      }
       const ok = await chat.sendDraft(formatOutgoingWithQuote(v.text), {
         ...buildSendOptions(v),
         openingProbe,
       })
+      if (!ok) {
+        pendingLaunchTopRef.current = null
+      }
       if (ok) {
         if (replyQuotes.length > 0) setReplyQuotes([])
         if (activeProbe) setActiveProbe(null)
@@ -960,7 +1028,14 @@ export function CoachPage() {
           className={s.scroller}
           onScroll={e => {
             const el = e.currentTarget
-            pinnedToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96
+            const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+            pinnedToBottom.current = dist < 96
+            if (dist > 72) {
+              setAwayFromBottom(true)
+            } else if (dist < 36) {
+              setAwayFromBottom(false)
+              setHasUnreadTail(false)
+            }
           }}
         >
           <CoachBreakNotice userId={user?.id} />
@@ -1038,9 +1113,6 @@ export function CoachPage() {
             <div ref={heroRef} className={s.hero}>
               <BrandMark size={36} className={s.editorialMark} />
               <h1 className={s.heroTitle}><CoachPersonaGreeting /></h1>
-              <p className={s.heroLead}>
-                {tr('今天想弄明白什么？可直接贴一段资料或问题。')}
-              </p>
             </div>
           ) : (
             <div ref={streamRef} className={s.stream} aria-live="polite" aria-busy={chat.busy}>
@@ -1205,16 +1277,39 @@ export function CoachPage() {
             </div>
           </div>
         )}
+        {!empty && awayFromBottom && (
+          <div className={s.jumpToBottomWrap}>
+            <button
+              type="button"
+              className={s.jumpToBottom}
+              aria-label={chat.busy ? tr('回到正在生成的最新回复') : tr('回到底部')}
+              title={chat.busy ? tr('回到正在生成的最新回复') : hasUnreadTail ? tr('有新回复，回到底部') : tr('回到底部')}
+              onClick={() => {
+                const el = scrollRef.current
+                if (!el) return
+                pinnedToBottom.current = true
+                setAwayFromBottom(false)
+                setHasUnreadTail(false)
+                el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+              }}
+            >
+              {(chat.busy || hasUnreadTail) && <span className={s.jumpLiveDot} aria-hidden />}
+              <ArrowDown size={16} strokeWidth={1.9} aria-hidden />
+            </button>
+          </div>
+        )}
         {!showProjectWorkspace && (
-          <Composer
-            key={user?.id}
-            ref={composerRef}
-            {...sharedComposerProps}
-          />
+          <div ref={dockWrapRef} className={s.dockLaunchWrap}>
+            <Composer
+              key={user?.id}
+              ref={composerRef}
+              {...sharedComposerProps}
+            />
+          </div>
         )}
         {empty && !activeProject && !activeProbe && !draftHasText && !hooksMuted && visibleHooks.length > 0 && (
           <div className={s.focusHooks} aria-label={tr('可选起手问题')}>
-            <div className={s.focusHookRow}>
+            <div className={s.focusHookRow} data-count={visibleHooks.length}>
               {visibleHooks.map(hook => (
                 <button
                   key={hook.hook_id}
@@ -1223,13 +1318,15 @@ export function CoachPage() {
                   data-role={hook.role}
                   onClick={() => openHookProbe(hook)}
                 >
-                  {hook.role === 'check' ? <Lightbulb size={14} aria-hidden /> : <Compass size={14} aria-hidden />}
-                  <span className={s.focusHookBody}>
-                    <span className={s.focusHookMeta}>
-                      <span>{hook.badge || (hook.role === 'check' ? tr('1 分钟回想') : tr('关联延展'))}</span>
-                      {hook.evidence_label && <span className={s.focusHookEvidence}>· {hook.evidence_label}</span>}
+                  <span className={s.focusHookHead}>
+                    <span className={s.focusHookIcon} aria-hidden="true">
+                      {hook.role === 'check' ? <Lightbulb size={15} strokeWidth={1.75} /> : <Compass size={15} strokeWidth={1.75} />}
                     </span>
-                    <span className={s.focusHookTitle}>{hook.title}</span>
+                    <span className={s.focusHookTry}>{tr('试一试')}</span>
+                  </span>
+                  <span className={s.focusHookTitle}>{hook.title}</span>
+                  <span className={s.focusHookMeta}>
+                    {hook.evidence_label || hook.badge || (hook.role === 'check' ? tr('1 分钟回想') : tr('关联延展'))}
                   </span>
                 </button>
               ))}

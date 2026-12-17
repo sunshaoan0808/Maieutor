@@ -501,7 +501,9 @@ export function Segmented<T extends string>({
           aria-checked={o.value === value}
           tabIndex={o.value === value ? 0 : -1}
           className={s.segment}
-          onClick={() => onChange(o.value)}
+          onClick={() => {
+            if (o.value !== value) onChange(o.value)
+          }}
         >
           {o.icon}
           {o.label}

@@ -161,6 +161,15 @@ describe('MemoryPage collapsible groups, telemetry conflict filtering, and batch
     expect(host.textContent).toContain('偏好与风格')
     expect(host.textContent).toContain('薄弱点')
     expect(host.textContent).toContain('完成上下文工程第二章')
+    // Only the Decisions tab carries a count badge; active tab omits the compaction panel.
+    const tabs = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    const tabTexts = tabs.map(t => t.textContent?.trim() ?? '')
+    expect(tabTexts.find(t => t.startsWith('已记住'))).toBe('已记住')
+    expect(tabTexts.find(t => t.startsWith('需决策'))).toContain('2')
+    expect(tabTexts.find(t => t.startsWith('旁观者洞察'))).toBe('旁观者洞察')
+    expect(tabTexts.find(t => t.startsWith('手记'))).toBe('手记')
+    expect(tabTexts.find(t => t.startsWith('已归档'))).toBe('已归档')
+    expect(host.textContent).not.toContain('记忆精简与可逆合并')
 
     // Collapse the "目标" group independently
     await act(async () => { findBtn('目标').click() })

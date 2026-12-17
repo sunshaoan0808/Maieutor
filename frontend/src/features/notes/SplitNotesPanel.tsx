@@ -40,6 +40,7 @@ import s from './splitNotes.module.css'
 
 export interface SplitNotesPanelProps {
   side: 'left' | 'right'
+  resizing?: boolean
   defaultNoteTitle?: string | null
   draft: ReturnType<typeof useSplitNoteDraft>
   selectedId: string | null
@@ -50,10 +51,12 @@ export interface SplitNotesPanelProps {
   onOpenFullNotes: (noteId?: string | number | null) => void
   onClose: () => void
   onResizeStart: (event: React.PointerEvent<HTMLDivElement>) => void
+  onResizeReset?: () => void
 }
 
 export function SplitNotesPanel({
   side,
+  resizing = false,
   defaultNoteTitle,
   draft,
   selectedId,
@@ -64,6 +67,7 @@ export function SplitNotesPanel({
   onOpenFullNotes,
   onClose,
   onResizeStart,
+  onResizeReset,
 }: SplitNotesPanelProps) {
   const userId = useAuthStore(st => st.user?.id)
   const editor = useNotesEditor({ autoSelect: false })
@@ -216,6 +220,7 @@ export function SplitNotesPanel({
     <aside
       className={s.panel}
       data-side={side}
+      data-resizing={resizing ? 'true' : undefined}
       data-drop-active={dragOver ? 'true' : undefined}
       aria-label={tr('分栏笔记工作区')}
       onDragEnter={handlePanelDragEnter}
@@ -232,10 +237,13 @@ export function SplitNotesPanel({
       <div
         className={s.resizeHandle}
         data-side={side}
+        data-resizing={resizing ? 'true' : undefined}
         role="separator"
         aria-orientation="vertical"
         aria-label={tr('拖动调整笔记栏宽度')}
+        title={tr('拖动调整宽度，双击复位 44%')}
         onPointerDown={onResizeStart}
+        onDoubleClick={onResizeReset}
       />
 
       <header className={s.header}>

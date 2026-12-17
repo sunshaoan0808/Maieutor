@@ -325,3 +325,63 @@ async def test_external_cancellation_during_close_is_not_swallowed():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.asyncio
+async def test_guard_lesson_stream_streams_normal_sentences_immediately_and_strips_followup():
+    from app.services.chat_delivery import guard_lesson_stream
+
+    gate = asyncio.Event()
+    chunks = ["第一句结论。", "第二句", "继续展开，", "没有卡顿。", "现在你觉得", "答案是什么？"]
+
+    async def source():
+        yield chunks[0]
+        yield chunks[1]
+        await gate.wait()
+        for c in chunks[2:]:
+            yield c
+
+    it = guard_lesson_stream(source(), no_followup=True, records=[])
+    # First sentence AND opening of second non-trigger sentence stream immediately without waiting on gate.
+    assert await anext(it) == "第一句结论。"
+    assert await anext(it) == "第二句"
+    gate.set()
+    rest = "".join([c async for c in it])
+    assert rest == "继续展开，没有卡顿。"
+
+
+@pytest.mark.asyncio
+async def test_pump_background_checkpoint_does_not_block_text_yield_and_flushes_at_end():
+    save_started = asyncio.Event()
+    release_save = asyncio.Event()
+    saved_snapshots = []
+
+    async def slow_save(body, user_id, request_hash, content, timeline):
+        save_started.set()
+        await release_save.wait()
+        saved_snapshots.append(content)
+
+    async def source():
+        yield "hello "
+        yield "world"
+        yield {"type": "tool_call_started", "tool": "search_notes"}
+
+    collected = []
+    it = pump_durable_chunks(
+        source(), body=None, user_id=1, request_hash="bg",
+        collected_reply=collected, timeline_recorder=TurnTimelineRecorder(),
+        save_progress_fn=slow_save, flush_interval=0, flush_max_chars=1,
+        background_checkpoint=True,
+    )
+    # Both text chunks must yield immediately even while slow_save is blocked.
+    assert await anext(it) == "hello "
+    assert await anext(it) == "world"
+    await asyncio.wait_for(save_started.wait(), timeout=1.0)
+    # Next item is a tool event, which flushes pending background checkpoint before yielding.
+    release_save.set()
+    tool_evt = await asyncio.wait_for(anext(it), timeout=1.0)
+    assert tool_evt["type"] == "tool_call_started"
+    with pytest.raises(StopAsyncIteration):
+        await anext(it)
+    assert "".join(collected) == "hello world"
+    assert saved_snapshots[-1] == "hello world"

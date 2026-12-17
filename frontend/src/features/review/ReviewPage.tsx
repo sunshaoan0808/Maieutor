@@ -36,12 +36,13 @@ import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { parseServerTime, shortDate } from '../../lib/dates'
 import { Page, PageHeader } from '../../ui'
-import { AnswerReveal, RecallGrades, gradeForKey, recallStyles, useRecallAnswer } from './Recall'
+import { AnswerReveal, RecallGrades, gradeForKey, recallStyles, useRecallAnswer, useRecallCardSwipe } from './Recall'
 import { ConceptLineageBar, honestMetaOf } from './ConceptLineageBar'
 import { STATUS_META, type MasteryStatus } from '../wrong/wrongModel'
 import s from './review.module.css'
 import { nextReviewLabel, reviewSummary } from './reviewFeedback'
 import { ConceptProgress } from '../../ui/ConceptProgress'
+import { prefersReducedMotion } from '../../ui/motion'
 import type { ChapterProgressSnapshot } from '../../services/learningApi'
 import { tr, trf } from '../../i18n'
 import { useRecallHotkeys } from '../../hooks/useRecallHotkeys'
@@ -451,6 +452,14 @@ function ReviewSession({
   )
 }
 
+function isShortPlainAnswer(text?: string | null): boolean {
+  const trimmed = text?.trim()
+  if (!trimmed || trimmed.length > 140) return false
+  if (trimmed.split('\n').length > 3) return false
+  if (/```|^\s*\|.+\||\$\$|^#{1,6}\s/m.test(trimmed)) return false
+  return true
+}
+
 function QuestionReview({
   task,
   wrong,
@@ -473,6 +482,8 @@ function QuestionReview({
   const [saving, setSaving] = useState(false)
   const [retracting, setRetracting] = useState(false)
   const [feedback, setFeedback] = useState<{quality: number; saved: ReviewTaskItem | null} | null>(null)
+  const [autoPaused, setAutoPaused] = useState(false)
+  const cardRef = useRef<HTMLElement | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const grading = useRef(false)
   const mounted = useRef(true)
@@ -484,7 +495,39 @@ function QuestionReview({
     clearTimeout(timer.current)
     onGraded(value.quality, value.saved)
   }
+  const pauseAutoAdvance = () => {
+    if (timer.current) {
+      clearTimeout(timer.current)
+      timer.current = undefined
+    }
+    setAutoPaused(true)
+  }
   const honestBadge = honestMetaOf(task.honest_status, task.mastery_status)
+
+  useEffect(() => {
+    if (!feedback || autoPaused) return
+    if (prefersReducedMotion()) {
+      setAutoPaused(true)
+      return
+    }
+    timer.current = setTimeout(() => finish(feedback), 1200)
+    const onVisibility = () => {
+      if (document.hidden) pauseAutoAdvance()
+    }
+    const onSelection = () => {
+      const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null
+      if (!sel || sel.isCollapsed) return
+      const anchor = sel.anchorNode
+      if (anchor && cardRef.current?.contains(anchor)) pauseAutoAdvance()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    document.addEventListener('selectionchange', onSelection)
+    return () => {
+      clearTimeout(timer.current)
+      document.removeEventListener('visibilitychange', onVisibility)
+      document.removeEventListener('selectionchange', onSelection)
+    }
+  }, [feedback, autoPaused])
 
   useEffect(() => {
     beginReviewTask(task.task_id)
@@ -512,8 +555,8 @@ function QuestionReview({
       })
       if (!mounted.current) return
       const value = {quality, saved}
+      setAutoPaused(prefersReducedMotion())
       setFeedback(value)
-      timer.current = setTimeout(() => finish(value), 1200)
     } catch (e) {
       grading.current = false
       if (mounted.current) toast.error(e instanceof Error ? e.message : '保存失败，请重试')
@@ -533,8 +576,22 @@ function QuestionReview({
     }
   })
 
+  const swipe = useRecallCardSwipe({
+    enabled: revealed && !saving && !feedback,
+    busy: saving,
+    onSwipeLeft: () => void grade(1),
+    onSwipeRight: () => void grade(4),
+  })
+
+  const referenceAnswer = reviewContent?.variant_question?.reference_answer
+    || reviewContent?.variant_question?.correct_answer
+    || (!reviewContent?.variant_question?.is_variant ? wrong?.answer : null)
+  const referenceExplanation = reviewContent?.variant_question?.explanation
+    || (!reviewContent?.variant_question?.is_variant ? wrong?.explanation : null)
+  const compareSideBySide = Boolean(answer && isShortPlainAnswer(answer) && isShortPlainAnswer(referenceAnswer) && !referenceExplanation?.trim())
+
   return (
-    <article className={s.card} aria-live="polite">
+    <article ref={cardRef} className={s.card} {...swipe.cardProps}>
       <div className={s.cardTop}>
         <Badge tone="evidence" icon={<CircleX />}>
           错题
@@ -662,11 +719,19 @@ function QuestionReview({
         </>
       ) : (
         <>
-          {answer && <div className={recallStyles.reveal}><p className={recallStyles.answerLabel}>你的回答</p><p className={recallStyles.answer}>{answer}</p></div>}
-          <AnswerReveal
-            answer={reviewContent?.variant_question?.reference_answer || reviewContent?.variant_question?.correct_answer || (!reviewContent?.variant_question?.is_variant ? wrong?.answer : null)}
-            explanation={reviewContent?.variant_question?.explanation || (!reviewContent?.variant_question?.is_variant ? wrong?.explanation : null)}
-          />
+          <div className={s.compareGrid} data-compare={compareSideBySide ? 'side' : 'stack'}>
+            {answer && (
+              <div className={`${recallStyles.reveal} ${s.compareUser}`}>
+                <p className={recallStyles.answerLabel}>你的回答</p>
+                <p className={recallStyles.answer}>{answer}</p>
+              </div>
+            )}
+            <AnswerReveal
+              className={s.compareRef}
+              answer={referenceAnswer}
+              explanation={referenceExplanation}
+            />
+          </div>
           {usedHint && !feedback && (
             <div className={s.honestNotice}>
               <Badge tone="warning">已使用提示</Badge>
@@ -674,7 +739,14 @@ function QuestionReview({
             </div>
           )}
           {feedback ? (
-            <div className={s.feedback} role="status">
+            <div
+              className={s.feedback}
+              role="status"
+              aria-live="polite"
+              data-paused={autoPaused || undefined}
+              onPointerEnter={pauseAutoAdvance}
+              onFocus={pauseAutoAdvance}
+            >
               <div className={s.honestNotice}>
                 <p data-feedback="result">✓ 记下了</p>
                 {(() => {
@@ -683,10 +755,18 @@ function QuestionReview({
                 })()}
               </div>
               <p data-feedback="change">{trf('记下了 · 下次：{0}', [nextReviewLabel(feedback.saved?.next_review_at ?? feedback.saved?.scheduled_date)])}</p>
-              <Button data-feedback="next" onClick={() => finish(feedback)}>继续</Button>
+              <div className={s.feedbackActions}>
+                <Button data-feedback="next" onClick={() => finish(feedback)}>继续</Button>
+                {autoPaused && <span className={s.keyHint}>已暂停自动切题</span>}
+              </div>
+              {!autoPaused && (
+                <span className={s.feedbackTrack} aria-hidden="true">
+                  <span className={s.feedbackBar} />
+                </span>
+              )}
             </div>
           ) : (
-            <RecallGrades disabled={saving} onGrade={q => void grade(q)} />
+            <RecallGrades disabled={saving} previewKey={swipe.previewKey} onGrade={q => void grade(q)} />
           )}
         </>
       )}

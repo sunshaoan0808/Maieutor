@@ -1,12 +1,26 @@
-import { Suspense, lazy, useCallback, useRef, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as RDialog from '@radix-ui/react-dialog'
-import { Bell, ChevronLeft, ChevronRight, Cpu, Link2, Palette, Quote, ScrollText, WandSparkles, ServerCog, UserRound, ShieldCheck, X } from 'lucide-react'
-import { Confirm, IconButton, Segmented, Skeleton } from '../../ui'
-import { useThemeStore, type ThemeMode } from '../../stores/themeStore'
+import {
+  Bell,
+  ChevronLeft,
+  Cpu,
+  Link2,
+  Palette,
+  Quote,
+  ScrollText,
+  Search,
+  ServerCog,
+  ShieldCheck,
+  UserRound,
+  WandSparkles,
+  X,
+} from 'lucide-react'
+import { Button, Confirm, IconButton, Skeleton } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { tr, useLocaleStore } from '../../i18n'
 import { useShell, type SettingsSection } from '../../app/shell/shellStore'
 import overlay from '../../ui/overlays.module.css'
+import { SettingsDirtyContext, type SectionDirtyRegistration } from './useSettingsDirty'
 import s from './settings.module.css'
 
 const AppearanceSection = lazy(() => import('./sections/AppearanceSection').then(m => ({ default: m.AppearanceSection })))
@@ -20,17 +34,34 @@ const AccountSection = lazy(() => import('./sections/AccountSection').then(m => 
 const AdminSection = lazy(() => import('./sections/AdminSection').then(m => ({ default: m.AdminSection })))
 const ConnectionsSection = lazy(() => import('./sections/ConnectionsSection').then(m => ({ default: m.ConnectionsSection })))
 
-const SECTIONS: Array<{ key: SettingsSection; label: string; icon: ReactNode; title: string; desc: string }> = [
-  { key: 'account', get label() { return tr('账号') }, icon: <UserRound />, get title() { return tr('账号') }, get desc() { return tr('登录信息、密码，以及你的数据。') } },
-  { key: 'appearance', get label() { return tr('外观') }, icon: <Palette />, get title() { return tr('外观') }, get desc() { return tr('主题与背景。浅色适合白天，深色适合夜里长时间学习。') } },
-  { key: 'ai', get label() { return tr('AI 模型') }, icon: <Cpu />, get title() { return tr('AI 模型') }, get desc() { return tr('连接模型服务，选择日常对话和学习任务使用的主用模型。') } },
-  { key: 'coach', get label() { return tr('教练与提醒') }, icon: <Bell />, get title() { return tr('教练与提醒') }, get desc() { return tr('教练怎么说话、什么时候主动找你、多频繁。') } },
-  { key: 'prompts', get label() { return tr('提示词') }, icon: <ScrollText />, get title() { return tr('提示词') }, get desc() { return tr('每种学习场景都有独立的提示词。自定义之后会优先使用你的版本。') } },
-  { key: 'skills', get label() { return tr('聊天技能') }, icon: <WandSparkles />, get title() { return tr('Skill 管理') }, get desc() { return tr('通过 / 指令选择内置或自定义工作流。自定义指令无法执行任意代码，也不能绕过写入确认。') } },
-  { key: 'motivation', get label() { return tr('激励语录') }, icon: <Quote />, get title() { return tr('激励语录') }, get desc() { return tr('「今天」页面和专注页面展示的那一句话。') } },
-  { key: 'connections', get label() { return tr('已连接应用') }, icon: <Link2 />, get title() { return tr('已连接的应用') }, get desc() { return tr('ChatGPT 等应用经你授权后，可以读取学习数据、同步聊天。断开后对方立即失去访问。') } },
-  { key: 'admin', get label() { return tr('用户管理') }, icon: <ShieldCheck />, get title() { return tr('用户管理') }, get desc() { return tr('这个站点的注册方式和用户。只有管理员能看到。') } },
-  { key: 'system', get label() { return tr('系统与更新') }, icon: <ServerCog />, get title() { return tr('系统与更新') }, get desc() { return tr('版本、更新检查和通知。') } },
+interface SectionMeta {
+  key: SettingsSection
+  group: 'study' | 'ai' | 'account' | 'site'
+  keywords: string
+  readonly label: string
+  icon: ReactNode
+  readonly title: string
+  readonly desc: string
+}
+
+const SECTIONS: SectionMeta[] = [
+  { key: 'appearance', group: 'study', keywords: '主题 浅色 深色 背景 透明度 导航 外观 theme dark light', get label() { return tr('外观') }, icon: <Palette />, get title() { return tr('外观') }, get desc() { return tr('主题、背景图与导航显示') } },
+  { key: 'coach', group: 'study', keywords: '教练 提醒 免打扰 时区 人格 伙伴 复习 reminder persona', get label() { return tr('教练与提醒') }, icon: <Bell />, get title() { return tr('教练与提醒') }, get desc() { return tr('教练性格、提醒节奏与伙伴外观') } },
+  { key: 'motivation', group: 'study', keywords: '激励 语录 名言 轮换 quote', get label() { return tr('激励语录') }, icon: <Quote />, get title() { return tr('激励语录') }, get desc() { return tr('今天与专注页的励志语录') } },
+  { key: 'ai', group: 'ai', keywords: '模型 ai api key 连接 扫描识别 ocr 联网 检索 model provider', get label() { return tr('AI 模型') }, icon: <Cpu />, get title() { return tr('AI 模型') }, get desc() { return tr('模型连接、默认模型与联网检索') } },
+  { key: 'prompts', group: 'ai', keywords: '提示词 prompt 场景 模板', get label() { return tr('提示词') }, icon: <ScrollText />, get title() { return tr('提示词') }, get desc() { return tr('自定义各学习场景的教学提示词') } },
+  { key: 'skills', group: 'ai', keywords: '技能 skill 指令 斜杠 workflow', get label() { return tr('聊天技能') }, icon: <WandSparkles />, get title() { return tr('Skill 管理') }, get desc() { return tr('管理 / 快捷指令与工作流') } },
+  { key: 'account', group: 'account', keywords: '账号 邮箱 密码 导出 注销 account export password', get label() { return tr('账号') }, icon: <UserRound />, get title() { return tr('账号') }, get desc() { return tr('邮箱、密码与数据导出') } },
+  { key: 'connections', group: 'account', keywords: '已连接 应用 授权 令牌 mcp chatgpt token', get label() { return tr('已连接应用') }, icon: <Link2 />, get title() { return tr('已连接的应用') }, get desc() { return tr('管理已授权应用与 MCP 连接令牌') } },
+  { key: 'system', group: 'account', keywords: '系统 更新 版本 通知 桌面 update version', get label() { return tr('系统与更新') }, icon: <ServerCog />, get title() { return tr('系统与更新') }, get desc() { return tr('版本信息与更新检查') } },
+  { key: 'admin', group: 'site', keywords: '管理员 用户 邀请 注册 邮件 admin invite', get label() { return tr('用户管理') }, icon: <ShieldCheck />, get title() { return tr('用户管理') }, get desc() { return tr('站点注册策略与成员管理') } },
+]
+
+const GROUP_LABELS: Array<{ key: SectionMeta['group']; title: () => string }> = [
+  { key: 'study', title: () => tr('学习体验') },
+  { key: 'ai', title: () => tr('AI 与输入') },
+  { key: 'account', title: () => tr('账号与系统') },
+  { key: 'site', title: () => tr('站点') },
 ]
 
 export function SettingsDialog() {
@@ -40,25 +71,118 @@ export function SettingsDialog() {
   const close = useShell(st => st.closeSettings)
   const arg = useShell(st => st.settingsArg)
   const isAdmin = useAuthStore(st => Boolean(st.user?.is_admin))
-  const sections = SECTIONS.filter(x => x.key !== 'admin' || isAdmin)
+  const sections = useMemo(() => SECTIONS.filter(x => x.key !== 'admin' || isAdmin), [isAdmin])
+
   const dirty = useRef(false)
-  const registerDirty = useCallback((value: boolean) => { dirty.current = value }, [])
+  const [dirtyReg, setDirtyReg] = useState<SectionDirtyRegistration | null>(null)
+  const [nudged, setNudged] = useState(false)
+  const nudgeTimer = useRef<number | null>(null)
+  const [query, setQuery] = useState('')
+  const [mobileNavView, setMobileNavView] = useState(false)
+  const [stageDir, setStageDir] = useState<'down' | 'up'>('down')
+  const prevSectionRef = useRef<SettingsSection>(section)
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null)
+
+  const registerDirty = useCallback((value: boolean) => {
+    dirty.current = value
+  }, [])
+  const registerSectionDirty = useCallback((reg: SectionDirtyRegistration | null) => {
+    setDirtyReg(reg)
+    dirty.current = Boolean(reg && reg.dirtyCount > 0)
+  }, [])
+
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null)
-  const leave = (work: () => void) => {
-    if (dirty.current) setPendingLeave(() => work)
-    else work()
-  }
-  const go = (k: SettingsSection) => leave(() => useShell.setState(state => ({ settingsSection: k, settingsArg: state.settingsSection === k ? state.settingsArg : null })))
-  const isHome = section === 'home'
-  const { mode, setMode } = useThemeStore()
+
+  const triggerNudge = useCallback(() => {
+    setNudged(true)
+    if (nudgeTimer.current !== null) window.clearTimeout(nudgeTimer.current)
+    nudgeTimer.current = window.setTimeout(() => {
+      nudgeTimer.current = null
+      setNudged(false)
+    }, 360)
+  }, [])
+
+  const leave = useCallback((work: () => void) => {
+    if (dirty.current || (dirtyReg && dirtyReg.dirtyCount > 0)) {
+      if (dirtyReg && dirtyReg.onSave) triggerNudge()
+      setPendingLeave(() => work)
+    } else {
+      work()
+    }
+  }, [dirtyReg, triggerNudge])
+
+  useEffect(() => () => {
+    if (nudgeTimer.current !== null) window.clearTimeout(nudgeTimer.current)
+  }, [])
+
+  // Compute subtle directional stage transitions when switching sections.
+  useEffect(() => {
+    const prev = prevSectionRef.current
+    if (prev === section) return
+    const prevIdx = sections.findIndex(x => x.key === prev)
+    const nextIdx = sections.findIndex(x => x.key === section)
+    setStageDir(nextIdx >= prevIdx ? 'down' : 'up')
+    prevSectionRef.current = section
+    if (bodyScrollRef.current) bodyScrollRef.current.scrollTop = 0
+  }, [section, sections])
+
+  useEffect(() => {
+    if (open) setMobileNavView(false)
+  }, [open, section])
+
+  // Support Cmd/Ctrl+S inside settings when a dirty section provides onSave.
+  useEffect(() => {
+    if (!open || !dirtyReg?.onSave || dirtyReg.dirtyCount <= 0) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        void dirtyReg.onSave?.()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, dirtyReg])
+
+  const go = useCallback(
+    (k: SettingsSection) => {
+      if (k === section) {
+        setMobileNavView(false)
+        return
+      }
+      leave(() => {
+        setMobileNavView(false)
+        useShell.setState(state => ({
+          settingsSection: k,
+          settingsArg: state.settingsSection === k ? state.settingsArg : null,
+        }))
+      })
+    },
+    [leave, section],
+  )
+
   const current = sections.find(x => x.key === section) ?? sections[0]
+  const normalizedQuery = query.trim().toLowerCase()
+  const filteredSections = useMemo(() => {
+    if (!normalizedQuery) return sections
+    return sections.filter(item =>
+      `${item.label} ${item.title} ${item.desc} ${item.keywords}`.toLowerCase().includes(normalizedQuery),
+    )
+  }, [normalizedQuery, sections])
+
+  const dirtyContextValue = useMemo(() => ({ register: registerSectionDirty }), [registerSectionDirty])
+  const showDirtyBar = Boolean(dirtyReg && dirtyReg.dirtyCount > 0)
 
   return (
     <RDialog.Root open={open} onOpenChange={v => !v && leave(close)}>
       <RDialog.Portal>
         <RDialog.Overlay className={overlay.overlay} />
-        <RDialog.Content className={s.dialog} data-mx-glass="1" data-section={isHome ? 'home' : current.key}
-          data-layout={['ai', 'prompts', 'skills', 'connections'].includes(current.key) && !isHome ? 'wide' : 'compact'} aria-describedby={undefined}
+        <RDialog.Content
+          className={s.dialog}
+          data-mx-glass="1"
+          data-layout={section === 'ai' || section === 'prompts' || section === 'skills' || section === 'connections' ? 'wide' : 'compact'}
+          data-section={current.key}
+          data-view={mobileNavView ? 'home' : 'detail'}
+          aria-describedby={undefined}
           onCloseAutoFocus={event => {
             if (section !== 'ai' || arg !== 'issues') return
             const indicator = document.getElementById('ai-issue-indicator')
@@ -66,71 +190,155 @@ export function SettingsDialog() {
               event.preventDefault()
               indicator.focus()
             }
-          }}>
+          }}
+        >
           <span className={s.glassGrip} aria-hidden />
-          <header className={s.glassHead}>
-            {!isHome && <button type="button" className={s.glassBack} onClick={() => go('home')} aria-label="返回设置"><ChevronLeft /><span>设置</span></button>}
-            <RDialog.Title className={s.glassTitle}>{isHome ? '设置' : current.title}</RDialog.Title>
-            <RDialog.Close asChild><IconButton label="关闭设置" size="sm" noTooltip><X /></IconButton></RDialog.Close>
-          </header>
-          <section className={s.body} aria-label={isHome ? '设置主菜单' : current.title}>
-            {isHome ? (
-              <div className={s.glassHome}>
-                <div className={s.glassGroup}>
-                  <h3>外观</h3>
-                  <div className={s.glassGroupBody}>
-                    <div className={s.glassRow}><Palette aria-hidden /><span className={s.glassRowText}><strong>主题模式</strong><small>浅色纸面、深色夜读或跟随系统</small></span><Segmented<ThemeMode> size="sm" ariaLabel="主题模式" value={mode} onChange={v => setMode(v, { animate: true })} options={[{ value: 'warm', label: '浅色' }, { value: 'dark', label: '深色' }, { value: 'system', label: '自动' }]} /></div>
-                    {sections.filter(x => x.key === 'appearance').map(x => <button type="button" key={x.key} className={s.glassRow} onClick={() => go(x.key)}>{x.icon}<span className={s.glassRowText}><strong>主题预览与背景图</strong><small>自定义工作区背景与透明度</small></span><ChevronRight aria-hidden /></button>)}
-                  </div>
-                </div>
-                {[{ title: '学习与智能', keys: ['ai', 'coach', 'prompts', 'skills', 'motivation'] }, { title: '账号与系统', keys: ['account', 'connections', 'admin', 'system'] }].map(group => (
-                  <div className={s.glassGroup} key={group.title}><h3>{group.title}</h3><div className={s.glassGroupBody}>{sections.filter(x => group.keys.includes(x.key)).map(x => <button type="button" className={s.glassRow} key={x.key} onClick={() => go(x.key)}>{x.icon}<span className={s.glassRowText}><strong>{x.label}</strong><small>{x.desc}</small></span><ChevronRight aria-hidden /></button>)}</div></div>
-                ))}
-                <p className={s.glassFoot}>所有设置只作用于当前账号。</p>
+
+          {/* Left fixed 208px directory on desktop; doubles as full home sheet on narrow viewports */}
+          <aside className={s.nav} aria-label={tr('设置目录')}>
+            <div className={s.navHead}>
+              <h2 className={s.navTitle}>{tr('设置')}</h2>
+              <div className={s.navMobileClose}>
+                <RDialog.Close asChild>
+                  <IconButton label={tr('关闭设置')} size="sm" noTooltip>
+                    <X />
+                  </IconButton>
+                </RDialog.Close>
               </div>
-            ) : <>
-            <div className={s.bodyHead}>
-              <div className={s.bodyHeadText}>
-                <h2 className={s.bodyTitle}>{current.title}</h2>
-                <p className={s.bodyDesc}>{current.desc}</p>
+            </div>
+
+            <div className={s.navSearch}>
+              <Search size={13} aria-hidden />
+              <input
+                type="search"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder={tr('搜索设置…')}
+                aria-label={tr('搜索设置')}
+              />
+            </div>
+
+            <div className={s.navList} role="tablist" aria-orientation="vertical">
+              {GROUP_LABELS.map(group => {
+                const groupItems = filteredSections.filter(x => x.group === group.key)
+                if (groupItems.length === 0) return null
+                return (
+                  <div className={s.navGroup} key={group.key}>
+                    <span className={s.navGroupLabel}>{group.title()}</span>
+                    {groupItems.map(item => (
+                      <button
+                        type="button"
+                        role="tab"
+                        key={item.key}
+                        aria-selected={current.key === item.key}
+                        className={s.navItem}
+                        onClick={() => go(item.key)}
+                      >
+                        {item.icon}
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )
+              })}
+
+              {filteredSections.length === 0 && (
+                <p className={s.navEmpty}>{tr('未找到匹配的设置项')}</p>
+              )}
+            </div>
+          </aside>
+
+          {/* Right content surface */}
+          <section
+            className={s.body}
+            data-dirty={showDirtyBar || undefined}
+            aria-label={current.title}
+          >
+            <header className={s.glassHead}>
+              <button
+                type="button"
+                className={s.glassBack}
+                onClick={() => leave(() => setMobileNavView(true))}
+                aria-label={tr('返回设置')}
+              >
+                <ChevronLeft />
+                <span>{tr('设置')}</span>
+              </button>
+              <div className={s.headTitleGroup}>
+                <RDialog.Title className={s.glassTitle}>{current.title}</RDialog.Title>
               </div>
               <RDialog.Close asChild>
-                <IconButton label="关闭设置" size="sm" noTooltip>
+                <IconButton label={tr('关闭设置')} size="sm" noTooltip>
                   <X />
                 </IconButton>
               </RDialog.Close>
+            </header>
+
+            <SettingsDirtyContext.Provider value={dirtyContextValue}>
+              <div ref={bodyScrollRef} className={s.bodyScroll}>
+                <div key={current.key} className={s.sectionStage} data-dir={stageDir}>
+                  <Suspense
+                    fallback={
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        <Skeleton height={52} radius={12} />
+                        <Skeleton height={52} radius={12} />
+                        <Skeleton height={120} radius={12} />
+                      </div>
+                    }
+                  >
+                    {current.key === 'account' && <AccountSection />}
+                    {current.key === 'admin' && isAdmin && <AdminSection />}
+                    {current.key === 'appearance' && <AppearanceSection />}
+                    {current.key === 'ai' && <AISection focusIssues={arg === 'issues'} />}
+                    {current.key === 'coach' && <CoachSection />}
+                    {current.key === 'prompts' && <PromptsSection initialKey={arg ?? undefined} onDirtyChange={registerDirty} />}
+                    {current.key === 'skills' && <SkillsSection />}
+                    {current.key === 'motivation' && <MotivationSection />}
+                    {current.key === 'connections' && <ConnectionsSection />}
+                    {current.key === 'system' && <SystemSection />}
+                  </Suspense>
+                </div>
+              </div>
+            </SettingsDirtyContext.Provider>
+
+            {/* Right-pane Sticky Slide-up Dirty Bar (never overlaps left directory) */}
+            <div className={s.dirtyBarWrap} aria-live="polite">
+              <div className={s.dirtyBar} data-visible={showDirtyBar || undefined} data-nudged={nudged || undefined}>
+                <span className={s.dirtyBarText}>
+                  {dirtyReg?.error
+                    ? dirtyReg.error
+                    : tr(`${dirtyReg?.dirtyCount ?? 0} 项修改尚未保存`)}
+                </span>
+                <div className={s.dirtyBarActions}>
+                  {dirtyReg?.onReset && (
+                    <Button size="sm" variant="ghost" disabled={dirtyReg.saving} onClick={dirtyReg.onReset}>
+                      {tr('撤销')}
+                    </Button>
+                  )}
+                  {dirtyReg?.onSave && (
+                    <Button size="sm" variant="primary" loading={dirtyReg.saving} onClick={() => void dirtyReg.onSave?.()}>
+                      {tr('保存本区')}
+                    </Button>
+                  )}
+                </div>
+              </div>
             </div>
-            <div className={s.bodyScroll}>
-              <Suspense
-                fallback={
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <Skeleton height={52} radius={12} />
-                    <Skeleton height={52} radius={12} />
-                    <Skeleton height={120} radius={12} />
-                  </div>
-                }
-              >
-                {current.key === 'account' && <AccountSection />}
-                {current.key === 'admin' && isAdmin && <AdminSection />}
-                {current.key === 'appearance' && <AppearanceSection />}
-                {current.key === 'ai' && <AISection focusIssues={arg === 'issues'} />}
-                {current.key === 'coach' && <CoachSection />}
-                {current.key === 'prompts' && <PromptsSection initialKey={arg ?? undefined} onDirtyChange={registerDirty} />}
-                {current.key === 'skills' && <SkillsSection />}
-                {current.key === 'motivation' && <MotivationSection />}
-                {current.key === 'connections' && <ConnectionsSection />}
-                {current.key === 'system' && <SystemSection />}
-              </Suspense>
-            </div>
-            </>}
           </section>
-          <Confirm open={pendingLeave !== null} onOpenChange={v => !v && setPendingLeave(null)}
-            title="放弃未保存的修改？" description="离开提示词设置会丢掉当前编辑的内容。"
-            confirmLabel="放弃并离开" onConfirm={() => {
+
+          <Confirm
+            open={pendingLeave !== null}
+            onOpenChange={v => !v && setPendingLeave(null)}
+            title={tr('放弃未保存的修改？')}
+            description={tr('离开当前设置分区会丢掉尚未保存的编辑内容。')}
+            confirmLabel={tr('放弃并离开')}
+            onConfirm={() => {
               dirty.current = false
+              dirtyReg?.onReset?.()
+              setDirtyReg(null)
               pendingLeave?.()
               setPendingLeave(null)
-            }} />
+            }}
+          />
         </RDialog.Content>
       </RDialog.Portal>
     </RDialog.Root>

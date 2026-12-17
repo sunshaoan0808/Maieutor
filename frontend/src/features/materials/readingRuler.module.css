@@ -49,11 +49,11 @@
 .bubble {
   position: absolute;
   top: 1.375rem;
-  left: var(--at);
+  left: clamp(0.5rem, var(--at), calc(100% - 0.5rem));
   display: flex;
   align-items: center;
   gap: .75rem;
-  max-width: min(18rem, 90%);
+  max-width: min(18rem, calc(100% - 1rem));
   white-space: nowrap;
   padding: .4375rem .8125rem;
   background: var(--mx-glass-strong);

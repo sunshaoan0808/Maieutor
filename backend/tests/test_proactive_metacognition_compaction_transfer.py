@@ -1305,3 +1305,49 @@ async def test_cross_chapter_cross_material_preferences_abstract_and_guardrails_
         assert (await db.get(UserMemory, c2_id)).status == "active"
         assert (await db.get(UserMemory, f1_id)).status == "active"
         assert (await db.get(UserMemory, f2_id)).status == "active"
+
+
+@pytest.mark.asyncio
+async def test_simple_low_risk_enrichment_with_caveats_and_chapter_filename_auto_merges(env):
+    from app.services.memory_compaction_service import scan_memory_compaction
+
+    async with env.factory() as db:
+        e1 = UserMemory(
+            user_id=env.owner, memory_key="ctx_eng_ch2_a",
+            memory_value="学习 02-第02章-上下文工程 时偏好先给整体框架图",
+            category="preference", confidence=0.60, status="active",
+            review_status="confirmed", is_locked=0, material_id=96,
+        )
+        e2 = UserMemory(
+            user_id=env.owner, memory_key="ctx_eng_ch2_b",
+            memory_value="讲解概念时不要过于啰嗦，不同场景尽量结合 1 个真实例子",
+            category="preference", confidence=0.80, status="active",
+            review_status="confirmed", is_locked=0, material_id=96,
+        )
+        db.add_all([e1, e2])
+        await db.commit()
+        id1, id2 = e1.id, e2.id
+
+    fake = _ScriptedFakeProvider([
+        json.dumps({"groups": [
+            {
+                "source_ids": [id1, id2],
+                "compaction_type": "enrich",
+                "confidence": 0.82,
+                "risk_level": "low",
+                "has_true_conflict": False,
+                "generalized_scope": "material",
+                "title": "整合讲解偏好与示例要求",
+                "reason": "两条偏好互补且无冲突，精简合并为一条完整表述。",
+                "proposed_value": "学习上下文工程时偏好先给整体框架图，讲解精炼不啰嗦并结合 1 个真实例子",
+            },
+        ]}, ensure_ascii=False),
+    ])
+
+    async with env.factory() as db:
+        result = await scan_memory_compaction(
+            db, env.owner, apply_safe_auto=True, now=env.now, provider=fake,
+        )
+        await db.commit()
+    assert result["auto_merged_groups"] == 1
+    assert result["pending_proposals"] == 0

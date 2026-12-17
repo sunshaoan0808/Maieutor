@@ -44,7 +44,6 @@ import { qk } from '../../app/queryClient'
 import { tr } from '../../i18n'
 import { GoalDialog, PlanDialog, TaskDialog } from './GoalDialogs'
 import { EvalDialog } from '../learning/EvalDialog'
-import { AnchorCaseCard } from '../roadmap/AnchorCaseCard'
 import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import {
   buildTaskTree,
@@ -815,10 +814,6 @@ function GoalDocument({
             </section>
           )}
         </div>
-      )}
-
-      {goal._serverId != null && (
-        <AnchorCaseCard key={goal._serverId} goalId={goal._serverId} goalTitle={goal.title} compact />
       )}
     </article>
   )

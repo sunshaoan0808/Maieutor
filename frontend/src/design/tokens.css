@@ -102,12 +102,18 @@
   --mx-shadow-3: var(--mx-shadow-xl);
   --mx-focus-color: var(--mx-live);
 
-  /* ---------- Liquid Glass material (overlays only) ---------- */
+  /* ---------- Liquid Glass material (4-tier vibrancy ladder) ---------- */
   --mx-glass: rgba(250, 248, 243, 0.74);
+  --mx-glass-thin: rgba(250, 248, 243, 0.8);
   --mx-glass-strong: rgba(248, 246, 240, 0.88);
+  --mx-glass-thick: rgba(251, 250, 246, 0.9);
+  --mx-glass-crisp: rgba(253, 252, 249, 0.95);
   --mx-glass-card: rgba(255, 255, 255, 0.78);
   --mx-glass-rim: rgba(255, 255, 255, 0.7);
   --mx-glass-blur: blur(28px) saturate(1.6);
+  --mx-blur-thin: blur(20px) saturate(1.45);
+  --mx-blur-thick: blur(28px) saturate(1.6);
+  --mx-blur-crisp: blur(14px) saturate(1.35);
   --mx-glass-shadow:
     0 0 0 0.5px rgba(23, 22, 20, 0.08),
     0 2px 8px rgba(23, 22, 20, 0.05),
@@ -117,14 +123,45 @@
   --mx-bezel-top: rgba(255, 255, 255, 0.86);
   --mx-bezel-ink-top: rgba(255, 255, 255, 0.22);
   --mx-hairline-outer: rgba(23, 22, 20, 0.11);
+  --mx-btn-ink-base: #1C1A17;
+  --mx-btn-ink-base-hover: #0E0D0B;
+  --mx-btn-ink-base-active: #2B2925;
+  --mx-btn-ink-sheen-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0) 100%);
   --mx-btn-ink-bg: linear-gradient(180deg, #252320 0%, #171614 100%);
   --mx-btn-ink-bg-hover: linear-gradient(180deg, #1E1C19 0%, #090807 100%);
   --mx-btn-ink-shadow: inset 0 1px 0 var(--mx-bezel-ink-top), 0 1px 2px rgba(23, 22, 20, 0.24), 0 6px 14px -6px rgba(23, 22, 20, 0.28);
+  --mx-btn-ink-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 2px rgba(23, 22, 20, 0.26), 0 7px 16px -6px rgba(23, 22, 20, 0.34);
+  --mx-btn-ink-shadow-active: inset 0 1.5px 3px rgba(0, 0, 0, 0.38), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 1px 1px rgba(23, 22, 20, 0.14);
+  --mx-btn-paper-base: #F9F6EF;
+  --mx-btn-paper-base-hover: #FDFCF9;
+  --mx-btn-paper-base-active: #EEEAE2;
+  --mx-btn-paper-sheen-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 100%);
   --mx-btn-paper-bg: linear-gradient(180deg, #FDFCF9 0%, #F5F2EA 100%);
   --mx-btn-paper-bg-hover: linear-gradient(180deg, #FFFFFF 0%, #F9F6EF 100%);
   --mx-btn-paper-shadow: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 0.5px var(--mx-hairline-outer), 0 1px 2px rgba(23, 22, 20, 0.06);
   --mx-btn-paper-shadow-hover: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 0.5px var(--mx-border-strong), 0 2px 6px -1px rgba(23, 22, 20, 0.09);
+  --mx-btn-paper-shadow-active: inset 0 1.5px 2.5px rgba(23, 22, 20, 0.1), inset 0 0 0 0.5px var(--mx-border-strong);
   --mx-sheen-sweep: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.22) 50%, transparent 75%);
+  --mx-sheen-on-ink: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.22) 50%, transparent 75%);
+  --mx-confirm-on-ink: #8CD09B;
+  --mx-switch-thumb-top: rgba(255, 255, 255, 0.22);
+  --mx-switch-thumb-checked-top: rgba(255, 255, 255, 0.82);
+  --mx-shadow-drag:
+    0 0 0 0.5px rgba(23, 22, 20, 0.1),
+    0 8px 20px -4px rgba(23, 22, 20, 0.16),
+    0 28px 64px -16px rgba(23, 22, 20, 0.34);
+  --mx-shadow-card-hover:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px var(--mx-border-strong),
+    0 8px 22px -8px rgba(23, 22, 20, 0.15);
+  --mx-progress-sheen: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.36) 50%, transparent 100%);
+  --mx-drop-glow: 0 0 0 3px var(--mx-evidence-soft), 0 12px 28px -10px rgba(158, 94, 18, 0.24);
+  --mx-press-scale: 0.982;
+  --mx-press-scale-ink: 0.982;
+  --mx-press-scale-paper: 0.988;
+  --mx-press-scale-sm: 0.94;
+  --mx-press-scale-glyph: 0.92;
+  --mx-icon-hover-scale: 1.04;
 
   /* ---------- Type ---------- */
   --mx-font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
@@ -176,40 +213,54 @@
 
   /* ---------- Motion (physics springs upgraded at boot by design/springs.ts) ---------- */
   --mx-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --mx-ease-press: cubic-bezier(0.2, 0, 0, 1);
   --mx-ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --mx-ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
   --mx-ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
   --mx-ease-tactile: cubic-bezier(0.32, 0.72, 0, 1);
   --mx-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --mx-ease-exit: cubic-bezier(0.5, 0, 0.75, 0);
+  --mx-t-press: 75ms;
   --mx-t-instant: 90ms;
+  --mx-t-exit-fast: 110ms;
+  --mx-t-exit-base: 140ms;
   --mx-t-fast: 140ms;
+  --mx-t-enter-fast: 180ms;
+  --mx-t-enter-base: 220ms;
   --mx-t-base: 240ms;
   --mx-t-slow: 420ms;
   --mx-t-reveal: 480ms;
 
   --mx-spring: cubic-bezier(0.3, 1.25, 0.4, 1);
-  --mx-spring-soft: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --mx-spring-soft: cubic-bezier(0.22, 1, 0.36, 1);
   --mx-spring-pop: cubic-bezier(0.34, 1.5, 0.5, 1);
   --mx-spring-snap: cubic-bezier(0.2, 0.9, 0.25, 1);
-  --mx-t-spring: 500ms;
-  --mx-t-spring-soft: 420ms;
-  --mx-t-spring-pop: 560ms;
-  --mx-t-spring-snap: 260ms;
+  --mx-spring-detent: cubic-bezier(0.22, 1.12, 0.36, 1);
+  --mx-spring-modal: cubic-bezier(0.22, 1, 0.36, 1);
+  --mx-t-spring: 463ms;
+  --mx-t-spring-soft: 391ms;
+  --mx-t-spring-pop: 500ms;
+  --mx-t-spring-snap: 256ms;
+  --mx-t-spring-detent: 261ms;
+  --mx-t-spring-modal: 228ms;
 
   /* ---------- Safe areas ---------- */
   --mx-sat: env(safe-area-inset-top, 0px);
   --mx-sab: env(safe-area-inset-bottom, 0px);
 
-  /* ---------- Layers ---------- */
+  /* ---------- Layers (single authoritative z-index ladder) ---------- */
   --mx-z-sticky: 10;
   --mx-z-dock: 20;
+  --mx-z-local-float: 24;
   --mx-z-popover: 28;
+  --mx-z-companion: 35;
+  --mx-z-drawer-scrim: 39;
   --mx-z-drawer: 40;
   --mx-z-overlay: 60;
   --mx-z-modal: 61;
   /* Popovers, menus and selects are portaled and may open from inside a dialog. */
   --mx-z-dropdown: 65;
+  --mx-z-lightbox: 68;
   --mx-z-toast: 70;
   --mx-z-tooltip: 80;
   --mx-z-intro: 95;
@@ -301,7 +352,10 @@
   --mx-focus-color: var(--mx-live);
 
   --mx-glass: rgba(36, 34, 30, 0.7);
+  --mx-glass-thin: rgba(34, 31, 27, 0.78);
   --mx-glass-strong: rgba(30, 28, 25, 0.86);
+  --mx-glass-thick: rgba(30, 28, 25, 0.88);
+  --mx-glass-crisp: rgba(38, 35, 31, 0.94);
   --mx-glass-card: rgba(238, 234, 226, 0.07);
   --mx-glass-rim: rgba(255, 255, 255, 0.09);
   --mx-glass-shadow:
@@ -312,14 +366,44 @@
   --mx-bezel-top: rgba(255, 255, 255, 0.085);
   --mx-bezel-ink-top: rgba(255, 255, 255, 0.42);
   --mx-hairline-outer: rgba(255, 255, 255, 0.11);
+  --mx-btn-ink-base: #EAE5DC;
+  --mx-btn-ink-base-hover: #F7F4EE;
+  --mx-btn-ink-base-active: #D5CFC4;
+  --mx-btn-ink-sheen-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.35) 0%, rgba(255, 255, 255, 0) 100%);
   --mx-btn-ink-bg: linear-gradient(180deg, #F5F2EA 0%, #E3DED4 100%);
   --mx-btn-ink-bg-hover: linear-gradient(180deg, #FFFFFF 0%, #ECE8DF 100%);
   --mx-btn-ink-shadow: inset 0 1px 0 var(--mx-bezel-ink-top), 0 1px 2px rgba(0, 0, 0, 0.42), 0 8px 18px -6px rgba(0, 0, 0, 0.52);
+  --mx-btn-ink-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.58), 0 1px 3px rgba(0, 0, 0, 0.48), 0 9px 20px -6px rgba(0, 0, 0, 0.6);
+  --mx-btn-ink-shadow-active: inset 0 1.5px 3px rgba(23, 22, 20, 0.24), 0 1px 1px rgba(0, 0, 0, 0.32);
+  --mx-btn-paper-base: #24211D;
+  --mx-btn-paper-base-hover: #2C2924;
+  --mx-btn-paper-base-active: #1A1815;
+  --mx-btn-paper-sheen-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 100%);
   --mx-btn-paper-bg: linear-gradient(180deg, #282521 0%, #201E1A 100%);
   --mx-btn-paper-bg-hover: linear-gradient(180deg, #302C27 0%, #26231F 100%);
   --mx-btn-paper-shadow: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 0.5px var(--mx-hairline-outer), 0 1px 3px rgba(0, 0, 0, 0.36);
   --mx-btn-paper-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 0.5px var(--mx-border-strong), 0 3px 10px -2px rgba(0, 0, 0, 0.48);
-  --mx-sheen-sweep: linear-gradient(110deg, transparent 25%, rgba(23, 22, 20, 0.12) 50%, transparent 75%);
+  --mx-btn-paper-shadow-active: inset 0 1.5px 3px rgba(0, 0, 0, 0.45), inset 0 0 0 0.5px var(--mx-border-strong);
+  --mx-sheen-sweep: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.14) 50%, transparent 75%);
+  --mx-sheen-on-ink: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.38) 50%, transparent 75%);
+  --mx-confirm-on-ink: #2C6B3B;
+  --mx-switch-thumb-top: rgba(255, 255, 255, 0.16);
+  --mx-switch-thumb-checked-top: rgba(255, 255, 255, 0.18);
+  --mx-shadow-drag:
+    0 0 0 0.5px rgba(255, 255, 255, 0.14),
+    0 10px 24px -4px rgba(0, 0, 0, 0.48),
+    0 34px 76px -18px rgba(0, 0, 0, 0.72);
+  --mx-shadow-card-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 0 0 0.5px var(--mx-border-strong),
+    0 10px 26px -8px rgba(0, 0, 0, 0.52);
+  --mx-progress-sheen: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.26) 50%, transparent 100%);
+  --mx-drop-glow: 0 0 0 3px var(--mx-evidence-soft), 0 12px 32px -10px rgba(226, 172, 85, 0.24);
+  --mx-press-scale: 0.982;
+  --mx-press-scale-ink: 0.982;
+  --mx-press-scale-paper: 0.988;
+  --mx-press-scale-sm: 0.94;
+  --mx-press-scale-glyph: 0.92;
 
   color-scheme: dark;
 }

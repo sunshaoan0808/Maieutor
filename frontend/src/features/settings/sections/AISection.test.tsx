@@ -745,7 +745,7 @@ it('renders the concise search provider selector and hides redundant depth/limit
   expect(host.textContent).not.toContain('失败时使用兜底搜索')
   expect(host.querySelector('[aria-label="默认联网方式"]')).toBeNull()
   const promoLink = host.querySelector<HTMLAnchorElement>('a[href="https://api.xyleisure.site/"]')
-  expect(promoLink).toBeTruthy()
+  expect(promoLink).toBeNull()
   qc.clear()
 })
 

@@ -39,6 +39,7 @@ export interface HubTab {
   icon: ReactNode
   /** extra path prefixes that belong to this tab */
   match?: string[]
+  badgeKey?: BadgeKey
   keywords?: string
 }
 
@@ -74,7 +75,7 @@ export const PRIMARY_NAV: NavEntry[] = [
   {
     key: 'review', path: '/review', get label() { return tr('复习') }, icon: <BookOpenCheck />, badgeKey: 'reviewDue',
     tabs: [
-      { path: '/review', get label() { return tr('到期复习') }, icon: <BookOpenCheck />, keywords: 'review 复习 回忆 变式' },
+      { path: '/review', get label() { return tr('到期复习') }, icon: <BookOpenCheck />, badgeKey: 'reviewDue', keywords: 'review 复习 回忆 变式' },
       { path: '/wrong-questions', get label() { return tr('错题本') }, icon: <CircleX />, keywords: 'wrong 错题' },
       { path: '/anki', get label() { return tr('记忆卡') }, icon: <Layers />, keywords: 'anki card 卡片' },
     ],
@@ -95,7 +96,7 @@ export const HUB_NAV: NavEntry[] = [
     tabs: [
       { path: '/eda', get label() { return tr('学习报告') }, icon: <ChartNoAxesColumn />, match: ['/profile'], keywords: 'report 报告 画像' },
       { path: '/graph', get label() { return tr('知识星图') }, icon: <Waypoints />, match: ['/mastery', '/knowledge-lab'], keywords: 'graph mastery 图谱 掌握 关系 概念' },
-      { path: '/memory', get label() { return tr('长期记忆') }, icon: <Brain />, keywords: 'memory 记忆 确认' },
+      { path: '/memory', get label() { return tr('长期记忆') }, icon: <Brain />, badgeKey: 'memoryPending', keywords: 'memory 记忆 确认' },
     ],
   },
 ]

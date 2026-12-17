@@ -22,6 +22,7 @@ import {
   CircleCheck,
   Eye,
   FileText,
+  FileUp,
   FolderKanban,
   GraduationCap,
   Info,
@@ -189,12 +190,30 @@ function useMaterialTextSelection(
   return { target, dismiss }
 }
 
+export interface MaterialOutlineBridge {
+  materialId: number
+  title: string
+  items: OutlineEntry[]
+  active: number
+  progressPct: number
+  chapters?: MaterialChapter[]
+  canShow: boolean
+  onJump: (entry: OutlineEntry, index: number) => void
+  onStudyChapter?: (chapterId: number) => void
+}
+
 interface ReaderProps {
   material: MaterialItem
   projects: ChatProject[]
   /** Whether an embedding model is configured, so a semantic index can be built. */
   semanticAvailable: boolean
   initialEditing?: boolean
+  /** True when hosted inside MaterialsPage whose left pane integrates the TOC face. */
+  tocEmbeddedInShelf?: boolean
+  /** Mirrors live outline/chapter state back to the left pane TOC face. */
+  onOutlineStateChange?: (state: MaterialOutlineBridge | null) => void
+  /** External files are currently being dragged over the materials workspace. */
+  draggingFiles?: boolean
   onExpandShelf?: () => void
   onBack: () => void
   onRemove: (m: MaterialItem) => Promise<void>
@@ -249,6 +268,9 @@ export const MaterialReader = memo(function MaterialReader({
   projects,
   semanticAvailable,
   initialEditing = false,
+  tocEmbeddedInShelf = false,
+  onOutlineStateChange,
+  draggingFiles = false,
   onExpandShelf,
   onBack,
   onRemove,
@@ -389,9 +411,15 @@ export const MaterialReader = memo(function MaterialReader({
   const outline = useMemo(() => (isMarkdown ? outlineOf(content) : []), [content, isMarkdown])
   const [outlineRailOpen, setOutlineRailOpen] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem('maieutor:reader-outline-open') !== '0'
-    } catch {
+      const stored = window.localStorage.getItem('maieutor:reader-outline-open')
+      if (stored === '0') return false
+      if (stored === '1') return true
+      if (tocEmbeddedInShelf) {
+        return typeof window !== 'undefined' && window.innerWidth >= 1520
+      }
       return true
+    } catch {
+      return !tocEmbeddedInShelf
     }
   })
   const toggleOutlineRail = useCallback(() => {
@@ -434,6 +462,14 @@ export const MaterialReader = memo(function MaterialReader({
     scrollRoot: scrollRef,
     offsetPx: validLinkedTask ? 128 : 96,
   })
+  const outlineJumpHandlerRef = useRef<(entry: OutlineEntry, idx: number) => void>(() => {})
+  const studyChapterHandlerRef = useRef<(chapterId: number) => void>(() => {})
+  const stableOutlineJump = useCallback((entry: OutlineEntry, idx: number) => {
+    outlineJumpHandlerRef.current(entry, idx)
+  }, [])
+  const stableStudyChapter = useCallback((chapterId: number) => {
+    studyChapterHandlerRef.current(chapterId)
+  }, [])
 
   useEffect(() => {
     const root = scrollRef.current
@@ -839,6 +875,48 @@ export const MaterialReader = memo(function MaterialReader({
     }
     setPendingJump(entry)
   }
+  outlineJumpHandlerRef.current = (entry: OutlineEntry, idx: number) => {
+    setClickedOutline({ materialId: material.id, entry, index: idx })
+    handleOutlineJump(entry)
+  }
+  studyChapterHandlerRef.current = (chapterId: number) => {
+    navigate(`/?material_id=${material.id}&chapter_id=${chapterId}`)
+  }
+
+  useEffect(() => {
+    if (!onOutlineStateChange) return
+    if (!canShowOutlineRail) {
+      onOutlineStateChange(null)
+      return
+    }
+    onOutlineStateChange({
+      materialId: material.id,
+      title,
+      items: outline,
+      active: activeOutlineIdx,
+      progressPct,
+      chapters: chapters.data,
+      canShow: canShowOutlineRail,
+      onJump: stableOutlineJump,
+      onStudyChapter: stableStudyChapter,
+    })
+  }, [
+    onOutlineStateChange,
+    canShowOutlineRail,
+    material.id,
+    title,
+    outline,
+    activeOutlineIdx,
+    progressPct,
+    chapters.data,
+    stableOutlineJump,
+    stableStudyChapter,
+  ])
+
+  useEffect(() => {
+    if (!onOutlineStateChange) return
+    return () => onOutlineStateChange(null)
+  }, [onOutlineStateChange])
 
   // Measure after the section actions and any newly revealed text are mounted.
   useLayoutEffect(() => {
@@ -1043,6 +1121,12 @@ export const MaterialReader = memo(function MaterialReader({
             <IconButton label={tr('展开资料库列表')} size="sm" className={s.desktopShelfBtn} onClick={onExpandShelf}>
               <PanelLeftOpen />
             </IconButton>
+          )}
+          {onExpandShelf && draggingFiles && (
+            <span className={s.collapsedDropBar} role="status" aria-live="polite">
+              <FileUp size={13} aria-hidden />
+              <span>{tr('松开，存入资料库')}</span>
+            </span>
           )}
           <span className="mx-show-compact">
             <IconButton label="返回资料列表" onClick={onBack}>

@@ -122,6 +122,16 @@
   border-radius: var(--mx-r-card);
   color: var(--mx-text-3);
   font-size: var(--mx-type-meta);
+  animation: mx-ws-breathe 2.2s var(--mx-ease-in-out) infinite;
+}
+
+@keyframes mx-ws-breathe {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .routeList {
@@ -141,12 +151,19 @@
   border: 1px solid var(--mx-border);
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
-  transition: border-color 140ms ease, background-color 140ms ease;
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    background-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 
 .routeStep:hover {
   border-color: var(--mx-border-strong);
   background: var(--mx-raised);
+  box-shadow: var(--mx-shadow-card-hover);
+  transform: translateY(-1.5px);
 }
 
 .routeStep[data-skippable='true'] {
@@ -260,4 +277,17 @@
   .routeStep > button { margin-inline-start: auto; }
   .intentBox { flex-wrap: wrap; }
   .intentInput { flex-basis: 12rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preparingRow,
+  .spin {
+    animation: none;
+  }
+  .routeStep {
+    transition: none;
+  }
+  .routeStep:hover {
+    transform: none;
+  }
 }

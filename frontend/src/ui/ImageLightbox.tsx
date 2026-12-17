@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ExternalLink, Minus, Plus, RotateCcw, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
+import { skipTimedMotion } from './motion'
 import s from './imageLightbox.module.css'
 
 export interface ImageLightboxProps {
@@ -16,6 +17,7 @@ export interface ImageLightboxProps {
 const MIN_ZOOM = 0.5
 const MAX_ZOOM = 4
 const ZOOM_STEP = 0.25
+const EXIT_MS = 130
 
 export function ImageLightbox({
   open,
@@ -26,8 +28,30 @@ export function ImageLightbox({
   onOpenMaterial,
   onClose,
 }: ImageLightboxProps) {
+  const [rendered, setRendered] = useState(open)
+  const [closing, setClosing] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null)
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true)
+      setClosing(false)
+      return
+    }
+    if (!rendered) return
+    if (skipTimedMotion()) {
+      setRendered(false)
+      setClosing(false)
+      return
+    }
+    setClosing(true)
+    const timer = window.setTimeout(() => {
+      setRendered(false)
+      setClosing(false)
+    }, EXIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [open, rendered])
 
   useEffect(() => {
     if (!open) return
@@ -52,13 +76,14 @@ export function ImageLightbox({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, onClose])
 
-  if (!open || !src || typeof document === 'undefined') return null
+  if (!rendered || !src || typeof document === 'undefined') return null
 
   const label = caption || alt || '原图预览'
 
   return createPortal(
     <div
       className={s.backdrop}
+      data-state={closing ? 'closed' : 'open'}
       role="dialog"
       aria-modal="true"
       aria-label={label}
@@ -152,17 +177,10 @@ export function ImageLightbox({
           src={src}
           alt={alt ?? ''}
           className={s.image}
-          style={
-            zoom === 1
-              ? undefined
-              : {
-                  maxWidth: 'none',
-                  maxHeight: 'none',
-                  width: naturalSize ? `${Math.round(naturalSize.w * zoom)}px` : `${Math.round(zoom * 100)}%`,
-                  height: 'auto',
-                  cursor: zoom > 1 ? 'zoom-out' : 'zoom-in',
-                }
-          }
+          style={{
+            transform: `scale(${zoom})`,
+            cursor: zoom > 1 ? 'zoom-out' : 'zoom-in',
+          }}
           onLoad={e => {
             const el = e.currentTarget
             if (el.naturalWidth > 0 && el.naturalHeight > 0) {

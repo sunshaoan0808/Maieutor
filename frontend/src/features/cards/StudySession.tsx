@@ -1,15 +1,24 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 import { ArrowLeft, Check, ChevronUp, Eye } from 'lucide-react'
 import { Badge, Button, IconButton, Kbd, ProgressBar, toast } from '../../ui'
-import { prefersReducedMotion } from '../../ui/motion'
+import { prefersReducedMotion, skipTimedMotion } from '../../ui/motion'
 import { Prose } from '../../ui/Prose'
 import { beginAnkiReview, reviewAnkiCard } from '../../services/ankiApi'
 import { getApiErrorMessage } from '../../services/apiClient'
 import { CARD_GRADES, STATE_META, scheduleLabel, stateOf, tagsOf, type StudyCard } from './cardModel'
 import s from './cards.module.css'
 import { nextReviewLabel, reviewCounts, reviewSummary } from '../review/reviewFeedback'
+import { RecallGrades, useRecallCardSwipe, type RecallGrade } from '../review/Recall'
 import { useRecallHotkeys } from '../../hooks/useRecallHotkeys'
 import { tr, trf } from '../../i18n'
+
+const STUDY_GRADES: readonly RecallGrade[] = CARD_GRADES.map(g => ({
+  key: g.key,
+  quality: g.quality,
+  label: g.label,
+  body: g.hint,
+  hotkey: g.hotkey,
+}))
 
 function cleanCardNote(raw?: string | null): string {
   if (!raw) return ''
@@ -139,6 +148,32 @@ export function StudySession({
       if (!mounted.current) return
       const result = { quality, title: current.front, due }
       setResults(r => [...r, result])
+      const hasNext = index + 1 < queue.length
+      const el = cardRef.current
+      const parent = el?.parentElement
+      if (!skipTimedMotion() && hasNext && el && parent) {
+        const clone = el.cloneNode(true) as HTMLElement
+        clone.setAttribute('aria-hidden', 'true')
+        clone.removeAttribute('id')
+        clone.style.position = 'absolute'
+        clone.style.top = `${el.offsetTop}px`
+        clone.style.left = `${el.offsetLeft}px`
+        clone.style.width = `${el.offsetWidth}px`
+        clone.style.pointerEvents = 'none'
+        clone.style.zIndex = '2'
+        clone.style.margin = '0'
+        parent.appendChild(clone)
+        const dir = quality <= 1 ? -1 : 1
+        const anim = clone.animate(
+          [
+            { opacity: 1, transform: 'translate3d(0, 0, 0) rotate(0deg)' },
+            { opacity: 0, transform: `translate3d(${dir * 36}px, 0, 0) rotate(${dir * 2.2}deg)` },
+          ],
+          { duration: 165, easing: 'cubic-bezier(0.5, 0, 0.75, 0)', fill: 'forwards' },
+        )
+        anim.onfinish = () => clone.remove()
+        anim.oncancel = () => clone.remove()
+      }
       grading.current = false
       setSaving(false)
       setFlipped(false)
@@ -175,6 +210,15 @@ export function StudySession({
       ])}
     </p>
   )
+
+  const swipe = useRecallCardSwipe({
+    enabled: flipped && !saving && !finished,
+    busy: saving,
+    leftLabel: tr('忘了 · 1 档'),
+    rightLabel: tr('记得 · 3 档'),
+    onSwipeLeft: () => void grade(1),
+    onSwipeRight: () => void grade(4),
+  })
 
   if (finished) {
     const { remembered, missed: again } = reviewCounts(results.map(r => r.quality))
@@ -240,7 +284,13 @@ export function StudySession({
         </span>
       </div>
 
-      <article ref={cardRef} key={current.id} className={`${s.card} ${s.enter}`} data-flipped={flipped || undefined}>
+      <article
+        ref={cardRef}
+        key={current.id}
+        className={`${s.card} ${s.enter}`}
+        data-flipped={flipped || undefined}
+        {...swipe.cardProps}
+      >
         <div ref={cardFocusRef} tabIndex={-1} className={s.cardTop} aria-label="题目">
           <Badge tone={STATE_META[state].tone}>{tr(STATE_META[state].label)}</Badge>
           {tags.slice(0, 3).map(t => (
@@ -295,24 +345,14 @@ export function StudySession({
 
       {flipped && (
         <div className={s.gradeDock}>
-          <div className={s.grades} role="group" aria-label="这张卡记得多少">
-            {CARD_GRADES.map(g => (
-              <button
-                key={g.key}
-                type="button"
-                className={s.grade}
-                data-g={g.key}
-                disabled={saving}
-                onClick={() => void grade(g.quality)}
-              >
-                <span className={s.gradeTop}>
-                  {g.label}
-                  <Kbd>{g.hotkey}</Kbd>
-                </span>
-                <span className={s.gradeHint}>{g.hint}</span>
-              </button>
-            ))}
-          </div>
+          <RecallGrades
+            className={s.studyGrades}
+            grades={STUDY_GRADES}
+            disabled={saving}
+            previewKey={swipe.previewKey}
+            label="这张卡记得多少"
+            onGrade={q => void grade(q)}
+          />
         </div>
       )}
     </div>

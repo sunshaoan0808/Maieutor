@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronDown, ExternalLink } from 'lucide-react'
+import { Check, ChevronDown } from 'lucide-react'
 import { Button, Field, Input, Notice, Select, toast } from '../../ui'
 import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { modelRequestError } from '../../services/modelFailure'
@@ -223,18 +223,6 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
         </>
       )}
       <div className={s.connectLinks}>
-        {configured?.ai_setup_guide_url?.startsWith('https://') && (
-          <a
-            href={configured.ai_setup_guide_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={s.connectLink}
-            onClick={() => { setBaseUrl(configured.ai_setup_guide_base_url || ''); setAdvanced(true); handled.current = '' }}
-          >
-            没有 Key？去 {configured.ai_setup_guide_name || '供应商'} 获取
-            <ExternalLink size={12} aria-hidden="true" />
-          </a>
-        )}
         <button type="button" className={s.connectTextBtn} onClick={() => setShowMcp(value => !value)}>
           我主要在 ChatGPT 里学（不需要 Key）
         </button>

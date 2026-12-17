@@ -619,6 +619,7 @@ export function ActionDraftCards({ drafts }: { drafts: ChatActionDraft[] }) {
   const [changed, setChanged] = useState<Record<number, ChatActionDraft>>({})
   const [busyIds, setBusyIds] = useState<Set<number>>(() => new Set())
   const inFlightRef = useRef<Set<number>>(new Set())
+  const stackRef = useRef<HTMLDivElement | null>(null)
   const [editing, setEditing] = useState<ChatActionDraft | null>(null)
   const [editorPayload, setEditorPayload] = useState<Record<string, unknown>>({})
 
@@ -658,9 +659,21 @@ export function ActionDraftCards({ drafts }: { drafts: ChatActionDraft[] }) {
       if (action === 'confirm') {
         invalidateForIntent(qc, draft.intent)
         void syncEngine.syncAll()
+        window.dispatchEvent(new CustomEvent('mx:draft-committed', { detail: { intent: draft.intent, count: 1 } }))
         toast.success(en ? 'Saved after confirmation' : '已按确认内容写入')
       }
       setEditing(prev => (prev?.id === draft.id ? null : prev))
+      requestAnimationFrame(() => {
+        const root = stackRef.current
+        if (!root) return
+        const nextBtn = root.querySelector<HTMLButtonElement>('[data-status="pending"] button:not(:disabled)')
+        if (nextBtn) {
+          nextBtn.focus({ preventScroll: true })
+          return
+        }
+        const settledHead = root.querySelector<HTMLElement>(`[data-draft-id="${draft.id}"] header`)
+        settledHead?.focus({ preventScroll: true })
+      })
     } catch (e) {
       toast.error(e instanceof Error ? e.message : (en ? 'Could not update draft' : '草案操作失败'))
     } finally {
@@ -699,6 +712,8 @@ export function ActionDraftCards({ drafts }: { drafts: ChatActionDraft[] }) {
       if (confirmedIntents.size > 0) {
         for (const intent of confirmedIntents) invalidateForIntent(qc, intent)
         void syncEngine.syncAll()
+        const primaryIntent = Array.from(confirmedIntents)[0]
+        window.dispatchEvent(new CustomEvent('mx:draft-committed', { detail: { intent: primaryIntent, count: confirmedIntents.size } }))
       }
       if (failed === 0) {
         toast.success(en ? 'All pending drafts confirmed' : '已确认所有待写入草案')
@@ -715,12 +730,12 @@ export function ActionDraftCards({ drafts }: { drafts: ChatActionDraft[] }) {
   const editingBusy = editing ? busyIds.has(editing.id) : false
 
   return (
-    <div className={s.stack} aria-label={en ? 'Write drafts' : '写入草案'}>
+    <div ref={stackRef} className={s.stack} aria-label={en ? 'Write drafts' : '写入草案'}>
       {resolved.map(draft => draft.intent === 'propose_study_plan' ? (
         <PlanProposalCard key={draft.id} draft={draft} />
       ) : (
-        <article key={draft.id} className={s.card} data-status={draft.status}>
-          <header className={s.head}>
+        <article key={draft.id} data-draft-id={draft.id} className={s.card} data-status={draft.status}>
+          <header className={s.head} tabIndex={-1}>
             <span className={s.icon}>{draftIcon(draft.intent)}</span>
             <strong className={s.title}>{title[draft.intent] || draft.intent}</strong>
             {draft.tool_call_id.startsWith('auto_wrong:') && (
@@ -744,35 +759,41 @@ export function ActionDraftCards({ drafts }: { drafts: ChatActionDraft[] }) {
 
           <DraftPreview draft={draft} en={en} />
 
-          {draft.status === 'pending' && (
-            <div className={s.actions}>
-              <SplitAction
-                tone="ink"
-                size="sm"
-                icon={<Check />}
-                label={en ? 'Confirm & save' : '确认写入'}
-                loading={busyIds.has(draft.id)}
-                disabled={busyIds.has(draft.id)}
-                onClick={() => void perform(draft, 'confirm')}
-                secondary={{
-                  icon: <Pencil />,
-                  ariaLabel: en ? 'Edit before saving' : '编辑后写入',
-                  title: en ? 'Edit before saving' : '编辑后写入',
-                  disabled: busyIds.has(draft.id),
-                  onClick: () => openEdit(draft),
-                }}
-              />
-              <Button
-                size="sm"
-                variant="editorial"
-                className={s.dismissBtn}
-                disabled={busyIds.has(draft.id)}
-                onClick={() => void perform(draft, 'dismiss')}
-              >
-                {en ? 'Dismiss' : '略过'}
-              </Button>
+          <div className={s.actionsCollapse} data-open={draft.status === 'pending' || undefined}>
+            <div
+              className={s.actionsInner}
+              aria-hidden={draft.status !== 'pending' || undefined}
+              ref={el => {
+                if (el) (el as HTMLElement & { inert?: boolean }).inert = draft.status !== 'pending'
+              }}
+            >
+              <div className={s.actions}>
+                <SplitAction
+                  tone="ink"
+                  size="sm"
+                  icon={<Check />}
+                  label={en ? 'Confirm & save' : '确认写入'}
+                  loading={busyIds.has(draft.id)}
+                  onClick={() => void perform(draft, 'confirm')}
+                  secondary={{
+                    icon: <Pencil />,
+                    ariaLabel: en ? 'Edit before saving' : '编辑后写入',
+                    title: en ? 'Edit before saving' : '编辑后写入',
+                    onClick: () => openEdit(draft),
+                  }}
+                />
+                <Button
+                  size="sm"
+                  variant="editorial"
+                  className={s.dismissBtn}
+                  loading={busyIds.has(draft.id)}
+                  onClick={() => void perform(draft, 'dismiss')}
+                >
+                  {en ? 'Dismiss' : '略过'}
+                </Button>
+              </div>
             </div>
-          )}
+          </div>
         </article>
       ))}
       {resolved.length > 1 && pending.length > 1 && (
@@ -792,7 +813,6 @@ export function ActionDraftCards({ drafts }: { drafts: ChatActionDraft[] }) {
               className={s.batchConfirmBtn}
               icon={<Check />}
               loading={anyPendingBusy}
-              disabled={anyPendingBusy}
               onClick={() => void confirmAll()}
             >
               {en ? `Confirm all (${pending.length})` : `全部确认（${pending.length} 项）`}

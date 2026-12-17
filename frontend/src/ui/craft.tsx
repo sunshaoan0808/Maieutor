@@ -58,17 +58,29 @@ export function SplitAction({
   className,
 }: SplitActionProps) {
   const hasCompanion = Boolean(secondary || menu)
+  const [spinnerReady, setSpinnerReady] = useState(false)
+  useEffect(() => {
+    if (!loading) {
+      setSpinnerReady(false)
+      return
+    }
+    const timer = window.setTimeout(() => setSpinnerReady(true), 180)
+    return () => window.clearTimeout(timer)
+  }, [loading])
+
   return (
     <div
       className={cx(s.split, className)}
       data-tone={tone}
       data-size={size}
+      data-busy={loading || undefined}
       data-disabled={disabled || undefined}
     >
       <button
         type="button"
         className={s.splitPrimary}
         data-solo={!hasCompanion || undefined}
+        data-spinner={spinnerReady || undefined}
         disabled={disabled}
         aria-busy={loading || undefined}
         aria-disabled={loading || undefined}
@@ -83,10 +95,17 @@ export function SplitAction({
       >
         <span className={s.splitLabel}>
           {accent === 'live' && <span className={s.splitAccentDot} aria-hidden />}
-          {icon}
+          {icon ? (
+            <span className={s.splitIconSlot} data-spinning={spinnerReady || undefined} aria-hidden>
+              <span className={s.splitIconIdle}>{icon}</span>
+              <span className={s.splitIconSpin}>
+                <Spinner size={size === 'sm' ? 13 : 15} />
+              </span>
+            </span>
+          ) : null}
           {label}
         </span>
-        {loading && (
+        {!icon && spinnerReady && (
           <span className={s.splitSpinner}>
             <Spinner size={size === 'sm' ? 13 : 15} />
           </span>
@@ -102,7 +121,15 @@ export function SplitAction({
           aria-label={secondary.ariaLabel}
           title={secondary.title}
           disabled={disabled || secondary.disabled}
-          onClick={secondary.onClick}
+          aria-disabled={loading || undefined}
+          onClick={event => {
+            if (loading) {
+              event.preventDefault()
+              event.stopPropagation()
+              return
+            }
+            secondary.onClick()
+          }}
         >
           {secondary.icon}
           {secondary.label && <span>{secondary.label}</span>}
@@ -118,6 +145,7 @@ export function SplitAction({
               className={cx(s.splitSecondary, s.splitSecondaryIcon)}
               aria-label={menu.ariaLabel}
               disabled={disabled}
+              aria-disabled={loading || undefined}
             >
               <ChevronDown aria-hidden />
             </button>
@@ -163,7 +191,10 @@ export function GlassCapsule({
     const el = target as HTMLElement | null
     if (!root || !el) return
     const item = el.closest<HTMLElement>('[data-capsule-item]')
-    if (!item || !root.contains(item)) return
+    if (!item || !root.contains(item)) {
+      hidePill()
+      return
+    }
     if (item.matches(':disabled, [aria-disabled="true"]')) {
       hidePill()
       return

@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import logging
 import time
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from app.utils.async_cleanup import cancel_and_drain, close_stream
+
+logger = logging.getLogger(__name__)
 
 
 class TurnTimelineRecorder:
@@ -57,19 +61,123 @@ async def pump_durable_chunks(
     save_progress_fn: Callable[..., Awaitable[Any]],
     flush_interval: float,
     flush_max_chars: int,
+    background_checkpoint: bool = False,
 ) -> AsyncIterator[Any]:
-    """Commit streamed text before yielding, batching subsequent chunks per interval.
+    """Stream text smoothly while maintaining durable turn checkpoints.
 
-    The first chunk is flushed immediately; later ones are grouped by
-    ``flush_interval`` / ``flush_max_chars``, and a deadline releases held text
-    whenever the upstream provider pauses. Checkpoint time counts towards the
-    interval, so slow storage does not add another full batching delay.
+    When ``background_checkpoint`` is False (legacy synchronous mode), each
+    grouped batch commits before yielding. When True (live SSE streaming),
+    text chunks yield immediately with 0ms DB stall while a single coalesced
+    background task checkpoints progress periodically and flushes cleanly at
+    tool boundaries and stream completion.
     """
     iterator = chunk_stream.__aiter__()
+    next_chunk: Optional[asyncio.Future] = None
+
+    if background_checkpoint:
+        dirty_chars = 0
+        last_checkpoint = 0.0
+        bg_task: Optional[asyncio.Task[Any]] = None
+
+        async def _run_checkpoint(content_snap: str, timeline_snap: Optional[list[dict]]) -> None:
+            try:
+                await save_progress_fn(
+                    body=body,
+                    user_id=user_id,
+                    content=content_snap,
+                    request_hash=request_hash,
+                    timeline=timeline_snap,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Background chat progress checkpoint failed", exc_info=True)
+
+        def _maybe_schedule_checkpoint(*, force: bool = False) -> None:
+            nonlocal dirty_chars, last_checkpoint, bg_task
+            if dirty_chars <= 0:
+                return
+            if bg_task is not None and not bg_task.done():
+                return
+            now = time.monotonic()
+            if not force and last_checkpoint > 0.0 and (now - last_checkpoint < flush_interval and dirty_chars < flush_max_chars):
+                return
+            content_snap = "".join(collected_reply)
+            timeline_snap = copy.deepcopy(timeline_recorder.snapshot())
+            dirty_chars = 0
+            last_checkpoint = now
+            bg_task = asyncio.create_task(_run_checkpoint(content_snap, timeline_snap))
+
+        async def _drain_checkpoint(*, flush_dirty: bool = True) -> None:
+            nonlocal dirty_chars, last_checkpoint, bg_task
+            if bg_task is not None:
+                task = bg_task
+                bg_task = None
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+            if flush_dirty and dirty_chars > 0:
+                content_snap = "".join(collected_reply)
+                timeline_snap = copy.deepcopy(timeline_recorder.snapshot())
+                dirty_chars = 0
+                last_checkpoint = time.monotonic()
+                await _run_checkpoint(content_snap, timeline_snap)
+
+        try:
+            while True:
+                if next_chunk is None:
+                    next_chunk = asyncio.ensure_future(iterator.__anext__())
+                done, _ = await asyncio.wait({next_chunk})
+                arrived, next_chunk = next_chunk, None
+                try:
+                    chunk = arrived.result()
+                except StopAsyncIteration:
+                    break
+                if not chunk:
+                    continue
+                if isinstance(chunk, dict):
+                    kind = chunk.get("type")
+                    if kind == "thinking_delta":
+                        timeline_recorder.record_thinking(str(chunk.get("text") or ""))
+                    elif kind == "tool_call_started" and chunk.get("call_id"):
+                        await _drain_checkpoint(flush_dirty=True)
+                        timeline_recorder.record_tool(str(chunk["call_id"]))
+                    elif kind == "steer_applied":
+                        await _drain_checkpoint(flush_dirty=True)
+                        timeline_recorder.record_tool(f"steer-{chunk.get('round', 0)}")
+                    yield chunk
+                    continue
+                if (
+                    timeline_recorder.items
+                    and timeline_recorder.items[-1].get("type") == "tools"
+                    and collected_reply
+                    and not "".join(collected_reply).endswith("\n")
+                    and not chunk.startswith("\n")
+                ):
+                    chunk = "\n\n" + chunk
+                collected_reply.append(chunk)
+                timeline_recorder.record_text(chunk)
+                dirty_chars += len(chunk)
+                _maybe_schedule_checkpoint()
+                yield chunk
+            await _drain_checkpoint(flush_dirty=True)
+        finally:
+            pending_tasks: list[asyncio.Future[Any]] = []
+            if next_chunk is not None:
+                pending_tasks.append(next_chunk)
+            if bg_task is not None and not bg_task.done():
+                pending_tasks.append(bg_task)
+            drained = await cancel_and_drain(pending_tasks)
+            if drained:
+                await close_stream(iterator)
+        return
+
     pending: list[str] = []
     pending_chars = 0
     last_flush = 0.0
-    next_chunk: Optional[asyncio.Future] = None
 
     async def flush_pending() -> str:
         nonlocal pending_chars, last_flush

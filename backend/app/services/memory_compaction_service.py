@@ -47,18 +47,26 @@ _INTERNAL_PREFIXES = ("__", "telemetry", "derived_", "system:", "coach:", "runti
 _GENERALIZABLE_CATEGORIES = frozenset({"preference", "style", "habit"})
 _PREFERENCE_FAMILY = frozenset({"preference", "style"})
 
-# Neutral bipolar labels and technical compounds containing negation characters
-# (e.g. "已学/未学状态", "有无", "非负", "无向图") must not trigger false polarity conflicts.
+# Neutral bipolar labels and non-contradictory Chinese compounds containing negation characters
+# (e.g. "已学/未学状态", "不同", "不仅", "无需") must not trigger false polarity conflicts.
 _NEUTRAL_NEGATION_RE = re.compile(
     r"(?:已学|已掌握|掌握|已完成|完成|已读|有|是|对)\s*[/、与和或\-]\s*(?:未学|未掌握|未完成|未读|无|否|错)"
     r"|(?:未学|未掌握|未完成|未读|无|否|错)\s*[/、与和或\-]\s*(?:已学|已掌握|掌握|已完成|完成|已读|有|是|对)"
-    r"|是否|有无|未学状态|已学未学|未知数?|无向图|无穷|无限|无监督|无状态|非负|非线性|非对称|非阻塞|非零|不变量|不等式|不确定度",
+    r"|是否|有无|未学状态|已学未学|未知数?|无向图|无穷|无限|无监督|无状态|非负|非线性|非对称|非阻塞|非零|不变量|不等式|不确定度"
+    r"|不同|不仅|不但|不只|不错|不断|不限于|不止|不足|不够|不可少|不可或缺|未来|未必|无须|无需|无论|不论|不管|不再|不可避免|不难|并不|并非",
     re.I,
 )
 _NEGATION = re.compile(r"不|没|未|无|非|\b(?:not|never|cannot|can't|without)\b", re.I)
+_STANCE_PREDICATES = (
+    "喜欢", "偏好", "希望", "需要", "愿意", "习惯", "擅长", "掌握",
+    "理解", "熟悉", "适合", "同意", "看重", "倾向", "接受", "想要",
+)
+_NEG_PREFIX = r"(?:不|没|没有|未|未曾|无|别|不要|不想|尚未|还没)"
 _ANTONYMS = (("开启", "关闭"), ("喜欢", "讨厌"), ("增加", "减少"), ("通过", "失败"), ("掌握", "遗忘"))
 _CHAPTER_ORDINAL_RE = re.compile(
-    r"第\s*[零〇一二三四五六七八九十百千万两\d]+\s*[章节课讲单元模块篇]"
+    r"(?:^|[\s「《（(\/])0*\d{1,2}[-—_]\s*(?=第)"
+    r"|第\s*[零〇一二三四五六七八九十百千万两\d]+\s*[章节课讲单元模块篇]"
+    r"|(?:图|表)\s*\d+(?:[-.]\d+)*"
     r"|\b(?:chapter|section|unit|module|lesson|part)\s*\d+\b",
     re.I,
 )
@@ -75,8 +83,8 @@ _SENSITIVE_RE = re.compile(
     r"password|credential|api_key|access_token)\b",
     re.I,
 )
-_AUTO_LLM_MULTI_CONFIDENCE = 0.85
-_AUTO_LLM_SINGLE_ABSTRACT_CONFIDENCE = 0.88
+_AUTO_LLM_MULTI_CONFIDENCE = 0.78
+_AUTO_LLM_SINGLE_ABSTRACT_CONFIDENCE = 0.82
 
 
 def normalize_memory(value: str) -> str:
@@ -225,14 +233,30 @@ def _before(proposal: MemoryCompactionProposal) -> list[dict]:
     return (proposal.snapshot_before or {}).get("memories", [])
 
 
+def _has_direct_negation_conflict(clean_a: str, clean_b: str) -> bool:
+    """True only when one statement explicitly negates a stance/mastery predicate affirmed by the other."""
+    for term in _STANCE_PREDICATES:
+        neg_re = re.compile(rf"{_NEG_PREFIX}\s*{term}")
+        pos_re = re.compile(rf"(?<!不)(?<!没)(?<!未)(?<!无)(?<!别){term}")
+        neg_a, neg_b = bool(neg_re.search(clean_a)), bool(neg_re.search(clean_b))
+        if neg_a and not neg_b and bool(pos_re.search(clean_b)):
+            return True
+        if neg_b and not neg_a and bool(pos_re.search(clean_a)):
+            return True
+    return False
+
+
 def _conflicting(a: UserMemory, b: UserMemory, *, allow_preference_family: bool = False) -> bool:
     av, bv = a.memory_value or "", b.memory_value or ""
-    ignore_chapter = a.category in _GENERALIZABLE_CATEGORIES and b.category in _GENERALIZABLE_CATEGORIES
     clean_a, clean_b = _NEUTRAL_NEGATION_RE.sub("", av), _NEUTRAL_NEGATION_RE.sub("", bv)
+    nums_a = set(_hard_numbers(av, ignore_chapter_ordinals=True))
+    nums_b = set(_hard_numbers(bv, ignore_chapter_ordinals=True))
+    # Only flag numeric conflict when BOTH memories carry distinct hard numbers (not additive detail enrichment).
+    number_conflict = bool(nums_a and nums_b and not nums_a.issubset(nums_b) and not nums_b.issubset(nums_a))
     return (
         not _compatible_category(a.category, b.category, allow_preference_family=allow_preference_family)
-        or _polarity_tokens(av) != _polarity_tokens(bv)
-        or _hard_numbers(av, ignore_chapter_ordinals=ignore_chapter) != _hard_numbers(bv, ignore_chapter_ordinals=ignore_chapter)
+        or _has_direct_negation_conflict(clean_a, clean_b)
+        or number_conflict
         or any((left in clean_a and right in clean_b) or (right in clean_a and left in clean_b) for left, right in _ANTONYMS)
     )
 
@@ -970,8 +994,42 @@ async def scan_memory_compaction(
         if kind == "abstract" and all(mid in narrowed_target_ids for mid in ids):
             continue
         # Includes dismissed/reverted decisions, until their actual input changes.
-        if any(p.source_memory_ids == ids and p.compaction_type == kind and _before(p) == snapshots
-               for p in previous):
+        existing_match = next(
+            (p for p in previous if p.source_memory_ids == ids and p.compaction_type == kind and _before(p) == snapshots),
+            None,
+        )
+        origin = meta.get("origin")
+        min_src_conf = min(float(m.confidence or 0) for m in group)
+        if origin == "llm":
+            safe = (
+                allow_auto
+                and not conflict
+                and kind in {"dedupe", "enrich", "abstract"}
+                and min_src_conf >= 0.55
+            )
+        else:
+            normalized = [normalize_memory(m.memory_value) for m in group]
+            smallest = min(normalized, key=len)
+            # Rule-based auto-rewrite requires exact normalization or literal containment.
+            structurally_safe = all(smallest in item for item in normalized)
+            safe = (
+                allow_auto
+                and not conflict
+                and structurally_safe
+                and kind in {"dedupe", "enrich"}
+                and min_src_conf >= 0.55
+            )
+        if existing_match is not None:
+            if existing_match.status == "pending" and auto and safe:
+                existing_match.proposed_value = value
+                existing_match.proposed_category = category
+                existing_match.snapshot_before = {"memories": snapshots, "conflict": conflict, **meta}
+                await db.flush()
+                await apply_compaction_proposal(db, user_id, existing_match.id, auto=True, now=now)
+                applied += 1
+                if kind == "abstract":
+                    abstracted_applied += 1
+                reduced += max(0, len(group) - 1)
             continue
         default_title = (
             f"提炼 {group[0].memory_key[:65]} 的通用偏好"
@@ -997,27 +1055,6 @@ async def scan_memory_compaction(
         )
         db.add(row)
         await db.flush()
-        origin = meta.get("origin")
-        min_src_conf = min(float(m.confidence or 0) for m in group)
-        if origin == "llm":
-            safe = (
-                allow_auto
-                and not conflict
-                and kind in {"dedupe", "enrich", "abstract"}
-                and min_src_conf >= 0.7
-            )
-        else:
-            normalized = [normalize_memory(m.memory_value) for m in group]
-            smallest = min(normalized, key=len)
-            # Rule-based auto-rewrite requires exact normalization or literal containment.
-            structurally_safe = all(smallest in item for item in normalized)
-            safe = (
-                allow_auto
-                and not conflict
-                and structurally_safe
-                and kind in {"dedupe", "enrich"}
-                and min_src_conf >= 0.7
-            )
         if auto and safe:
             await apply_compaction_proposal(db, user_id, row.id, auto=True, now=now)
             applied += 1

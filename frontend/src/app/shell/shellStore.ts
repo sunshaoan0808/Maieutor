@@ -12,7 +12,7 @@ const IMMERSIVE_KEY = 'mx_immersive'
 const COACH_CHAT_OPEN_KEY = 'mx_sidebar_coach_open'
 const SHOW_ALL_NAV_KEY = 'mx_sidebar_show_all_nav'
 
-export type SettingsSection = 'home' | 'appearance' | 'ai' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
+export type SettingsSection = 'appearance' | 'ai' | 'coach' | 'prompts' | 'skills' | 'motivation' | 'connections' | 'system' | 'account' | 'admin'
 
 export interface AISettingsFocusTarget {
   providerName?: string | null
@@ -123,7 +123,7 @@ export const useShell = create<ShellState>(set => ({
   },
   setCommandOpen: v => set({ commandOpen: v }),
   // An explicit settings action wins over an automatic guide, even before its lazy dialog mounts.
-  openSettings: (section, arg = null) => set({ settingsOpen: true, onboardingOpen: false, settingsSection: section ?? 'home', settingsArg: arg, settingsFocus: null }),
+  openSettings: (section, arg = null) => set({ settingsOpen: true, onboardingOpen: false, settingsSection: section ?? 'appearance', settingsArg: arg, settingsFocus: null }),
   openAISettings: target => set({
     settingsOpen: true,
     onboardingOpen: false,
@@ -199,6 +199,7 @@ export interface PageChrome {
     id: string
     label: string
     icon: ReactNode
+    badge?: number
     render: (close: () => void) => ReactNode
   }
   aside?: ReactNode

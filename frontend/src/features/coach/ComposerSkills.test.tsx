@@ -395,28 +395,15 @@ it('dims unavailable models in the chat picker and resets selection when AI sett
   }
 })
 
-it('shows footer hint by default and hides it when showFooterHint is false', async () => {
+it('omits verbose footer disclaimer and provides image upload inside the + attachment menu', async () => {
   await render()
-  expect(host.textContent).toContain('回答会标注参考来源')
-
-  await act(async () => {
-    root.render(
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <Composer
-            ref={composer}
-            busy={false}
-            streaming={false}
-            showFooterHint={false}
-            onSubmit={onSubmit}
-            onStop={vi.fn()}
-            conversationId={1}
-          />
-        </TooltipProvider>
-      </QueryClientProvider>,
-    )
-  })
   expect(host.textContent).not.toContain('回答会标注参考来源')
+  expect(host.querySelector('button[aria-label="关闭本轮联网搜索"], button[aria-label="开启本轮联网搜索"]')).toBeNull()
+
+  const plusBtn = host.querySelector<HTMLButtonElement>('button[aria-label="添加内容"]')!
+  expect(plusBtn).not.toBeNull()
+  await act(async () => { plusBtn.click() })
+  expect(document.body.textContent).toContain('上传图片')
 })
 
 it('collapses built-in methodology skills under a toggle on bare slash and reveals matches when typing', async () => {
@@ -597,7 +584,7 @@ it('does not erase a newer edit when an earlier send resolves', async () => {
   await key('Enter')
   expect(onSubmit).toHaveBeenCalledTimes(1)
   await type('发送中的下一句')
-  const toggle = host.querySelector<HTMLButtonElement>('button[aria-pressed]')!
+  const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="添加内容"]')!
   await act(async () => { toggle.focus() })
   await act(async () => accept(true))
   expect(document.activeElement).toBe(toggle)

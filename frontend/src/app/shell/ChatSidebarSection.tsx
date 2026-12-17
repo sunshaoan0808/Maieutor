@@ -330,6 +330,11 @@ export function ChatSidebarSection({
     })
   }, [allRecentRows.length, hasMoreRecent, recentQuery])
 
+  const getScrollContainer = useCallback(
+    () => historyRef.current?.closest<HTMLElement>('[data-history-scroll="true"]') ?? historyRef.current,
+    [],
+  )
+
   const syncHistoryEdges = useCallback(() => {
     const el = historyRef.current
     if (!el) return
@@ -341,24 +346,37 @@ export function ChatSidebarSection({
   const handleHistoryScroll = useCallback(() => {
     syncHistoryEdges()
     if (isSearching || !recentOpen) return
-    const el = historyRef.current
+    const el = getScrollContainer()
     if (!el) return
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) {
       loadMoreRecent()
     }
-  }, [isSearching, loadMoreRecent, recentOpen, syncHistoryEdges])
+  }, [getScrollContainer, isSearching, loadMoreRecent, recentOpen, syncHistoryEdges])
 
   const handleHistoryWheel = useCallback(
     (event: WheelEvent<HTMLDivElement>) => {
       if (isSearching || !recentOpen || event.deltaY <= 0 || !hasMoreRecent) return
-      const el = historyRef.current
+      const el = getScrollContainer()
       if (!el) return
       if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) {
         loadMoreRecent()
       }
     },
-    [hasMoreRecent, isSearching, loadMoreRecent, recentOpen],
+    [getScrollContainer, hasMoreRecent, isSearching, loadMoreRecent, recentOpen],
   )
+
+  useEffect(() => {
+    const scrollEl = getScrollContainer()
+    if (!scrollEl || scrollEl === historyRef.current) return
+    const onPaneScroll = () => {
+      if (isSearching || !recentOpen) return
+      if (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <= 24) {
+        loadMoreRecent()
+      }
+    }
+    scrollEl.addEventListener('scroll', onPaneScroll, { passive: true })
+    return () => scrollEl.removeEventListener('scroll', onPaneScroll)
+  }, [getScrollContainer, isSearching, loadMoreRecent, recentOpen])
 
   useLayoutEffect(() => {
     syncHistoryEdges()

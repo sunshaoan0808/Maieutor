@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Toaster, toast } from './toast'
+import { Toaster, TOAST_EXIT_REMOVE_MS, toast } from './toast'
 import { TooltipProvider } from './index'
 
 let host: HTMLDivElement
@@ -80,7 +80,7 @@ describe('toast deduplication', () => {
     const removalTimers = () =>
       setTimeoutSpy.mock.calls
         .map((call, idx) => ({ delay: call[1], handle: setTimeoutSpy.mock.results[idx]?.value }))
-        .filter(entry => entry.delay === 260)
+        .filter(entry => entry.delay === TOAST_EXIT_REMOVE_MS)
 
     act(() => {
       root.render(
@@ -104,7 +104,7 @@ describe('toast deduplication', () => {
     expect(removalTimers()).toHaveLength(1)
 
     act(() => {
-      vi.advanceTimersByTime(150)
+      vi.advanceTimersByTime(100)
       toast.dismiss(secondId)
     })
     const timers = removalTimers()
@@ -112,13 +112,13 @@ describe('toast deduplication', () => {
     const secondTimerHandle = timers[1].handle
 
     act(() => {
-      vi.advanceTimersByTime(120)
+      vi.advanceTimersByTime(80)
     })
 
-    // At t=270ms, firstId's timer has fired without clearing or truncating secondId's timer.
+    // At t=180ms, firstId's timer has fired without clearing or truncating secondId's timer.
     expect(clearTimeoutSpy).not.toHaveBeenCalledWith(secondTimerHandle)
 
-    // Re-opening secondId before t=410ms cancels its pending removal timer.
+    // Re-opening secondId before t=260ms cancels its pending removal timer.
     act(() => {
       toast.success('第二条重新弹出', { id: secondId, duration: 0 })
     })

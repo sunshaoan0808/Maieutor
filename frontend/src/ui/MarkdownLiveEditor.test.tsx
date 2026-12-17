@@ -442,3 +442,27 @@ it('continues with a clean unchecked task on Enter from a checked task, and exit
   expect(pm.querySelector('p')?.textContent).toBe('退格测试')
   expect(ref.current?.getMarkdown().trim()).toBe('退格测试')
 })
+
+it('resolves relative material image URLs for preview while preserving original relative markdown paths', async () => {
+  const ref = createRef<MarkdownLiveEditorHandle>()
+  const onChange = vi.fn()
+  const md = '![图2-1 上下文窗口的构成概览](images/02/fig2-1.png)'
+
+  await act(async () => {
+    root.render(
+      <MarkdownLiveEditor
+        ref={ref}
+        value={md}
+        onChange={onChange}
+        resolveImageSrc={src => `/api/materials/96/assets/${src}`}
+      />,
+    )
+    await new Promise(r => setTimeout(r, 30))
+  })
+
+  const img = host.querySelector<HTMLImageElement>('.toastui-editor-ww-container .ProseMirror img')
+  expect(img).not.toBeNull()
+  expect(img?.getAttribute('src')).toBe('/api/materials/96/assets/images/02/fig2-1.png')
+  expect(img?.getAttribute('alt')).toBe('图2-1 上下文窗口的构成概览')
+  expect(ref.current?.getMarkdown().trim()).toBe(md)
+})

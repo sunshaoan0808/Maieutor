@@ -16,8 +16,24 @@ export const cx = (...c: Array<string | false | null | undefined>) => c.filter(B
 /* ---------- Spinner ---------- */
 export function Spinner({ size = 16, className }: { size?: number; className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" width={size} height={size} className={cx(s.spinner, className)} aria-hidden>
-      <circle cx="12" cy="12" r="9" strokeWidth="2.5" />
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      className={cx(s.spinner, className)}
+      data-mx-motion="essential"
+      aria-hidden
+    >
+      <circle className={s.spinnerTrack} cx="12" cy="12" r="9" strokeWidth="2.4" />
+      <circle className={s.spinnerArc} cx="12" cy="12" r="9" strokeWidth="2.4" />
+    </svg>
+  )
+}
+
+function ConfirmCheckGlyph({ size = 15 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} className={s.confirmGlyph} aria-hidden>
+      <path d="M5 13l4.2 4.2L19 7.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -25,6 +41,7 @@ export function Spinner({ size = 16, className }: { size?: number; className?: s
 /* ---------- Button ---------- */
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'soft' | 'evidence' | 'danger' | 'dangerSolid' | 'hero' | 'editorial'
 export type ButtonSize = 'sm' | 'md' | 'lg'
+export type ButtonStatus = 'idle' | 'pending' | 'loading' | 'confirmed' | 'error'
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant
@@ -33,13 +50,70 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: ReactNode
   iconRight?: ReactNode
   loading?: boolean
+  status?: ButtonStatus
+  loadingMode?: 'auto' | 'icon-slot' | 'replace'
   block?: boolean
 }
 
+const LOADING_GRACE_MS = 180
+
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = 'secondary', size = 'md', accent, icon, iconRight, loading, block, className, children, type = 'button', disabled, onClick, ...rest },
+  {
+    variant = 'secondary',
+    size = 'md',
+    accent,
+    icon,
+    iconRight,
+    loading,
+    status,
+    loadingMode = 'auto',
+    block,
+    className,
+    children,
+    type = 'button',
+    disabled,
+    onClick,
+    ...rest
+  },
   ref,
 ) {
+  const isBusy = Boolean(loading || status === 'pending' || status === 'loading')
+  const [spinnerReady, setSpinnerReady] = useState(() => status === 'loading')
+  const [nudge, setNudge] = useState(false)
+  const nudgeTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (status === 'loading') {
+      setSpinnerReady(true)
+      return
+    }
+    if (!isBusy) {
+      setSpinnerReady(false)
+      return
+    }
+    const timer = window.setTimeout(() => setSpinnerReady(true), LOADING_GRACE_MS)
+    return () => window.clearTimeout(timer)
+  }, [isBusy, status])
+
+  useEffect(() => () => {
+    if (nudgeTimer.current !== null) window.clearTimeout(nudgeTimer.current)
+  }, [])
+
+  const phase: ButtonStatus = status
+    ? status === 'pending' && spinnerReady
+      ? 'loading'
+      : status
+    : isBusy
+      ? spinnerReady
+        ? 'loading'
+        : 'pending'
+      : 'idle'
+
+  const useIconSlot = (loadingMode === 'icon-slot' || (loadingMode === 'auto' && Boolean(icon))) && Boolean(children)
+  const glyphSize = size === 'sm' ? 13 : size === 'lg' ? 16 : 15
+  const showOverlaySpinner = !useIconSlot && phase === 'loading'
+  const showOverlayDone = !useIconSlot && phase === 'confirmed'
+
   return (
     <button
       ref={ref}
@@ -47,14 +121,21 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       className={cx(s.btn, s[variant], size !== 'md' && s[size], block && s.block, className)}
       disabled={disabled}
       {...rest}
-      aria-busy={loading || rest['aria-busy']}
-      aria-disabled={loading || rest['aria-disabled']}
+      data-phase={phase !== 'idle' ? phase : undefined}
+      data-icon-slot={useIconSlot || undefined}
+      data-nudge={nudge || undefined}
+      aria-busy={isBusy || rest['aria-busy']}
+      aria-disabled={isBusy || rest['aria-disabled']}
       onClick={event => {
-        if (loading || rest['aria-disabled'] === true || rest['aria-disabled'] === 'true') {
-          // Keep focus while busy, but cancel native submit activation too.
-          // Forms still need their own guard for other submission entry points.
+        if (isBusy || rest['aria-disabled'] === true || rest['aria-disabled'] === 'true') {
+          // Keep focus while busy, cancel native submit activation, and give a subtle busy nudge.
           event.preventDefault()
           event.stopPropagation()
+          if (isBusy) {
+            setNudge(true)
+            if (nudgeTimer.current !== null) window.clearTimeout(nudgeTimer.current)
+            nudgeTimer.current = window.setTimeout(() => setNudge(false), 140)
+          }
           return
         }
         onClick?.(event)
@@ -62,13 +143,30 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     >
       <span className={s.btnLabel}>
         {accent === 'live' && <span className={s.btnAccentDot} aria-hidden />}
-        {icon}
+        {useIconSlot ? (
+          <span className={s.btnIconSlot} data-slot-state={phase} aria-hidden>
+            <span className={s.slotIdle}>{icon}</span>
+            <span className={s.slotSpin}>
+              <Spinner size={glyphSize} />
+            </span>
+            <span className={s.slotDone}>
+              <ConfirmCheckGlyph size={glyphSize} />
+            </span>
+          </span>
+        ) : (
+          icon
+        )}
         {children}
         {iconRight}
       </span>
-      {loading && (
+      {showOverlaySpinner && (
         <span className={s.btnSpinner}>
-          <Spinner size={size === 'sm' ? 13 : 15} />
+          <Spinner size={glyphSize} />
+        </span>
+      )}
+      {showOverlayDone && (
+        <span className={s.btnDone} aria-hidden>
+          <ConfirmCheckGlyph size={glyphSize} />
         </span>
       )}
     </button>
@@ -274,7 +372,7 @@ export function ProgressRing({
       aria-label={label}
       style={{ position: 'relative', width: size, height: size, flex: 'none', color: color ?? 'var(--mx-ink)' }}
     >
-      <svg width={size} height={size} className={s.ring} aria-hidden>
+      <svg width={size} height={size} className={s.ring} data-active={clamped > 0 || undefined} aria-hidden>
         <circle className={s.ringTrack} cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth={stroke} />
         <circle
           className={s.ringValue}
@@ -297,22 +395,28 @@ export function ProgressRing({
 
 /* ---------- ProgressBar ---------- */
 export function ProgressBar({
-  value,
+  value = 0,
+  indeterminate = false,
+  streaming = false,
   color,
   label,
   className,
 }: {
-  value: number
+  value?: number
+  indeterminate?: boolean
+  streaming?: boolean
   color?: string
   label?: string
   className?: string
 }) {
   const [shown, setShown] = useState(0)
   useEffect(() => {
+    if (indeterminate) return
     const id = requestAnimationFrame(() => setShown(value))
     return () => cancelAnimationFrame(id)
-  }, [value])
+  }, [indeterminate, value])
   const pct = Math.min(Math.max(shown, 0), 1)
+  const active = streaming && !indeterminate && value > 0 && value < 1
   return (
     <div
       className={cx(s.bar, className)}
@@ -320,9 +424,18 @@ export function ProgressBar({
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={Math.round(value * 100)}
+      aria-valuenow={indeterminate ? undefined : Math.round(Math.min(Math.max(value, 0), 1) * 100)}
+      data-indeterminate={indeterminate || undefined}
+      data-active={active || undefined}
     >
-      <div className={s.barFill} style={{ transform: `scaleX(${pct})`, ['--bar-color' as string]: color } as CSSProperties} />
+      <div
+        className={s.barFill}
+        style={
+          indeterminate
+            ? ({ ['--bar-color' as string]: color } as CSSProperties)
+            : ({ transform: `scaleX(${pct})`, ['--bar-color' as string]: color } as CSSProperties)
+        }
+      />
     </div>
   )
 }

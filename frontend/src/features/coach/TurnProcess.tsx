@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
-import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Clock3, History, LoaderCircle, RotateCcw, Sparkles } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { CheckCircle2, ChevronRight, CircleAlert, Clock3, History, LoaderCircle, RotateCcw, Sparkles } from 'lucide-react'
 import { continueExecutionFromCheckpoint, getExecutionEventJournal, getExecutionSnapshot, type ExecutionSnapshot, type ExecutionEventJournal, type ToolProcessEntry, type ChatMessage } from '../../services/chatApi'
+import { prefersReducedMotion } from '../../ui/motion'
 import type { ExecutionRunState } from './executionRun'
 import { getStoredChatModelSelection } from './chatModelOptions'
 import { useLocaleStore } from '../../i18n'
@@ -20,10 +21,10 @@ export function ThinkingStep({ text, active = false }: { text: string; active?: 
         aria-expanded={expanded}
         onClick={() => setExpanded(v => !v)}
       >
-        {active ? <LoaderCircle className={s.spinner} size={13} aria-hidden /> : <Sparkles size={13} aria-hidden />}
+        {active ? <LoaderCircle className={s.spinner} size={13} aria-hidden /> : <Sparkles className={s.thinkingIcon} size={13} aria-hidden />}
         <span className={s.thinkingLabel}>{en ? 'Thinking' : '思考'}</span>
         {!expanded && <span className={s.thinkingPreview}>{preview}</span>}
-        {expanded ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
+        <ChevronRight className={s.chevron} data-expanded={expanded || undefined} size={13} aria-hidden />
       </button>
       {expanded && <div className={s.thinkingBody}>{clean}</div>}
     </div>
@@ -90,8 +91,20 @@ export function TurnProcess({
   const [resumeText, setResumeText] = useState('')
   const [resumed, setResumed] = useState(false)
   const en = useLocaleStore(value => value.locale) === 'en-US'
+  const prevConvIdRef = useRef(conversationId)
+  const prevRunIdRef = useRef(runId)
+  const stepsCollapseRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
+    const prevConv = prevConvIdRef.current
+    const prevRun = prevRunIdRef.current
+    prevConvIdRef.current = conversationId
+    prevRunIdRef.current = runId
+
+    const switchedConversation = prevConv != null && prevConv !== conversationId
+    const switchedRun = Boolean(prevRun) && Boolean(runId) && prevRun !== runId
+    if (!switchedConversation && !switchedRun) return
+
     setSnapshot(null)
     setRecoverError('')
     setJournal(null)
@@ -101,6 +114,16 @@ export function TurnProcess({
     setResumed(false)
     setUserToggled(false)
   }, [runId, conversationId])
+
+  useEffect(() => {
+    const el = stepsCollapseRef.current
+    if (!el) return
+    if (expanded) {
+      el.removeAttribute('inert')
+    } else {
+      el.setAttribute('inert', '')
+    }
+  }, [expanded])
 
   const displaySteps = snapshot?.steps?.length ? snapshot.steps : steps
   // A tool can return normally without producing a usable block (e.g. disabled).
@@ -117,11 +140,22 @@ export function TurnProcess({
       : snapshot?.status === 'streaming' ? 'interrupted'
         : snapshot?.status ?? (status === 'interrupted' || status === 'streaming' ? 'interrupted' : 'completed')
 
-  // Auto-collapse once all tool steps in this block finish (unless the user manually toggled).
+  // Auto-collapse 480ms after all tool steps settle so green checkmarks register cleanly.
   useEffect(() => {
     if (userToggled) return
-    if (active && !stepsAllSettled) setExpanded(true)
-    else if (stepsAllSettled && compact) setExpanded(false)
+    if (active && !stepsAllSettled) {
+      setExpanded(true)
+      return
+    }
+    if (stepsAllSettled && compact) {
+      const delay = prefersReducedMotion() ? 0 : 480
+      if (delay === 0) {
+        setExpanded(false)
+        return
+      }
+      const timer = window.setTimeout(() => setExpanded(false), delay)
+      return () => window.clearTimeout(timer)
+    }
   }, [active, compact, stepsAllSettled, userToggled])
 
   const hasProgress = displaySteps.length > 0 || !!stopReason || !!execution?.needsConfirmation
@@ -196,15 +230,20 @@ export function TurnProcess({
       : runStatus === 'interrupted' ? '执行已中断' : 'Agent 执行记录'
 
   return (
-    <section className={s.timeline} data-compact={compact || undefined} aria-label={en ? 'Agent execution timeline' : 'Agent 执行时间线'}>
+    <section
+      className={s.timeline}
+      data-compact={compact || undefined}
+      data-running={runStatus === 'running' || undefined}
+      aria-label={en ? 'Agent execution timeline' : 'Agent 执行时间线'}
+    >
       <button type="button" className={s.toggle} aria-expanded={expanded} onClick={() => { setUserToggled(true); setExpanded(v => !v) }}>
-        {expanded ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />}
+        <ChevronRight className={s.chevron} data-expanded={expanded || undefined} size={15} aria-hidden />
         <span className={s.heading}>{heading}</span>
         <span className={s.count}>{unchecked ? (en ? `${displaySteps.length} steps` : `${displaySteps.length} 步`)
           : en ? `${done}/${displaySteps.length} steps` : `${done}/${displaySteps.length} 步完成`}</span>
         {runStatus === 'running' ? <LoaderCircle className={s.spinner} size={14} aria-hidden />
-          : failed || isIncomplete ? <CircleAlert size={14} aria-hidden />
-            : unchecked ? null : <CheckCircle2 size={14} aria-hidden />}
+          : failed || isIncomplete ? <CircleAlert className={s.alertIcon} size={14} aria-hidden />
+            : unchecked ? null : <CheckCircle2 className={s.doneIcon} size={14} aria-hidden />}
       </button>
       {(runStatus === 'running' || (!active && isIncomplete)) && (
         <p className={s.status} role="status">
@@ -217,60 +256,67 @@ export function TurnProcess({
               : '本次回复未正常完成。查看历史不会重新调用工具。'}
         </p>
       )}
-      {expanded && (
-        <ol className={s.steps}>
-          {displaySteps.map((step, index) => {
-            const bad = step.status === 'error' || step.status === 'failed'
-            const pending = !step.status || step.status === 'running' || step.status === 'started'
-            const toolLabel = en ? toolNamesEn[step.tool] || step.tool : step.label || step.tool
-            return (
-              <li className={s.step} data-state={bad ? 'failed' : pending ? 'running' : 'done'}
-                key={step.call_id || `step-${index}`}>
-                <span className={s.marker} aria-hidden>{index + 1}</span>
-                <div className={s.stepBody}>
-                  <div className={s.stepHeading}>
-                    <strong>{toolLabel}</strong>
-                    <span className={s.stepStatus}>{unverified(step) ? (en ? 'Result unconfirmed' : '结果未确认') : stepOutcome(step, en)}</span>
-                    {Number.isFinite(step.duration_ms) && (
-                      <span className={s.duration}><Clock3 size={12} aria-hidden /> {step.duration_ms} ms</span>
-                    )}
+      <div
+        ref={stepsCollapseRef}
+        className={s.stepsCollapse}
+        data-expanded={expanded || undefined}
+        aria-hidden={!expanded || undefined}
+      >
+        <div className={s.stepsInner}>
+          <ol className={s.steps}>
+            {displaySteps.map((step, index) => {
+              const bad = step.status === 'error' || step.status === 'failed'
+              const pending = !step.status || step.status === 'running' || step.status === 'started'
+              const toolLabel = en ? toolNamesEn[step.tool] || step.tool : step.label || step.tool
+              return (
+                <li className={s.step} data-state={bad ? 'failed' : pending ? 'running' : 'done'}
+                  key={step.call_id || `step-${index}`}>
+                  <span className={s.marker} aria-hidden>{index + 1}</span>
+                  <div className={s.stepBody}>
+                    <div className={s.stepHeading}>
+                      <strong>{toolLabel}</strong>
+                      <span className={s.stepStatus}>{unverified(step) ? (en ? 'Result unconfirmed' : '结果未确认') : stepOutcome(step, en)}</span>
+                      {Number.isFinite(step.duration_ms) && (
+                        <span className={s.duration}><Clock3 size={12} aria-hidden /> {step.duration_ms} ms</span>
+                      )}
+                    </div>
+                    {step.preview && <p className={s.context}>{step.preview}</p>}
+                    {step.summary && <p className={s.context}>{step.summary}</p>}
+                    {step.sources?.filter(source => /^https?:\/\//i.test(source.url || '')).map(source => {
+                      const meta = [source.source_domain?.trim(), source.source_provider?.trim()].filter(Boolean).join(' · ')
+                      return (
+                        <a
+                          key={source.url}
+                          href={source.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={s.source}
+                          title={source.snippet || source.title || source.url}
+                        >
+                          {source.title || (en ? 'Source' : '来源')}
+                          {meta && (
+                            <span
+                              style={{
+                                marginLeft: 5,
+                                fontSize: '0.88em',
+                                opacity: 0.72,
+                                textDecoration: 'none',
+                                display: 'inline-block',
+                              }}
+                            >
+                              ({meta})
+                            </span>
+                          )}
+                        </a>
+                      )
+                    })}
                   </div>
-                  {step.preview && <p className={s.context}>{step.preview}</p>}
-                  {step.summary && <p className={s.context}>{step.summary}</p>}
-                  {step.sources?.filter(source => /^https?:\/\//i.test(source.url || '')).map(source => {
-                    const meta = [source.source_domain?.trim(), source.source_provider?.trim()].filter(Boolean).join(' · ')
-                    return (
-                      <a
-                        key={source.url}
-                        href={source.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={s.source}
-                        title={source.snippet || source.title || source.url}
-                      >
-                        {source.title || (en ? 'Source' : '来源')}
-                        {meta && (
-                          <span
-                            style={{
-                              marginLeft: 5,
-                              fontSize: '0.88em',
-                              opacity: 0.72,
-                              textDecoration: 'none',
-                              display: 'inline-block',
-                            }}
-                          >
-                            ({meta})
-                          </span>
-                        )}
-                      </a>
-                    )
-                  })}
-                </div>
-              </li>
-            )
-          })}
-        </ol>
-      )}
+                </li>
+              )
+            })}
+          </ol>
+        </div>
+      </div>
       {(execution?.needsConfirmation || stopReason || canRecover || snapshot) && (
         <div className={s.footer}>
           {execution?.needsConfirmation && <span>{en ? 'Draft pending your confirmation; no write has been executed' : '存在待确认草案，尚未执行写入'}</span>}

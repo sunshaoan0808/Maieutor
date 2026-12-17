@@ -4,6 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { Spinner, Toaster, TooltipProvider, toast } from './ui'
 import { queryClient } from './app/queryClient'
 import { useUpdateCheck } from './app/shell/globalBehaviours'
+import { useScrollRestoration } from './app/shell/useScrollRestoration'
 import { useNewVersionPrompt } from './app/useNewVersionPrompt'
 import { setNotifySink } from './services/notify'
 import { setAppNavigate } from './app/appNavigation'
@@ -60,9 +61,7 @@ setNotifySink((level, text) => {
 
 function ScrollReset() {
   const { pathname, search } = useLocation()
-  useEffect(() => {
-    document.getElementById('mx-scroll')?.scrollTo({ top: 0 })
-  }, [pathname])
+  useScrollRestoration('mx-scroll')
   useEffect(() => {
     const params = new URLSearchParams(search)
     const demoCode = params.get('demo')?.trim()

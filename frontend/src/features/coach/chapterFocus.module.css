@@ -3,13 +3,21 @@
   max-width: 720px;
   margin: 1.5rem auto 0;
   padding: 1.25rem 1.4rem;
-  border: 1px solid var(--mx-border);
+  border: 0.5px solid var(--mx-hairline-outer);
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
-  box-shadow: var(--mx-shadow-xs);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  animation: chapterHeroIn var(--mx-t-spring-soft) var(--mx-spring-soft) both;
+}
+
+@keyframes chapterHeroIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
 }
 
 .heroHead {
@@ -48,18 +56,29 @@
   display: inline-flex;
   align-items: center;
   gap: 0.28rem;
-  padding: 0.22rem 0.52rem;
-  border: 1px solid var(--mx-border);
+  padding: 0.22rem 0.55rem;
+  border: 0;
   border-radius: var(--mx-r-sm);
-  background: var(--mx-raised);
+  background: var(--mx-btn-paper-bg);
+  box-shadow: var(--mx-btn-paper-shadow);
   color: var(--mx-text-2);
   font-size: var(--mx-type-caption);
   cursor: pointer;
+  transition:
+    background var(--mx-t-fast) var(--mx-ease-tactile),
+    color var(--mx-t-fast) var(--mx-ease-tactile),
+    box-shadow var(--mx-t-fast) var(--mx-ease-apple),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
 }
 
 .linkBtn:hover {
-  border-color: var(--mx-border-strong);
+  background: var(--mx-btn-paper-bg-hover);
+  box-shadow: var(--mx-btn-paper-shadow-hover);
   color: var(--mx-text);
+}
+
+.linkBtn:active {
+  transform: scale(var(--mx-press-scale));
 }
 
 .closeBtn {
@@ -72,11 +91,19 @@
   background: transparent;
   color: var(--mx-text-3);
   cursor: pointer;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease-tactile),
+    color var(--mx-t-fast) var(--mx-ease-tactile),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
 }
 
 .closeBtn:hover {
   background: var(--mx-hover);
   color: var(--mx-text);
+}
+
+.closeBtn:active {
+  transform: scale(var(--mx-press-scale-sm));
 }
 
 .chapterTitle {
@@ -175,4 +202,14 @@
   color: var(--mx-ink-text);
   font-size: 11px;
   font-weight: 550;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heroCard {
+    animation: none !important;
+  }
+  .linkBtn,
+  .closeBtn {
+    transition: none !important;
+  }
 }

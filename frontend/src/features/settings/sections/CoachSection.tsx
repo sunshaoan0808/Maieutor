@@ -205,22 +205,20 @@ export function CoachSection() {
   }
   return <>
     <Group title="教练性格" desc="只改变说话方式，不会改变教学原则和评分。"><CoachPersonaSelector /></Group>
-    <Group title="主动开口频率与渠道" desc="只控制教练是否及多久主动开口提醒（今日卡片、伙伴气泡、桌面通知），不影响后台静默思考与记忆整理。">
+    <Group title="主动开口频率与渠道" desc="控制主动提醒频率与推送渠道。">
       {!p.enabled && <Notice>教练已关闭主动提醒，只在你提问时回应；后台静默记忆整理不受影响。</Notice>}
       <fieldset aria-label="主动开口频率与渠道" disabled={!p.enabled || saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className={s.stack}>
           <Segmented ariaLabel="主动开口频率" value={level} options={[{value:'quiet',label:'安静'},{value:'medium',label:'中等'},{value:'active',label:'积极'}]}
             onChange={v => set({proactivity_level:v, proactive_enabled:v !== 'quiet', max_nudges_per_day:CAPS[v]})} />
-          <p style={{ margin: 0 }}>{level === 'quiet' ? tr('只保留晚上的复习提醒，教练不会主动找你；后台记忆整理与洞察仍可独立开启。')
+          <p style={{ margin: 0 }}>{level === 'quiet' ? tr('仅保留晚间复习提醒，教练不会主动打扰。')
             : level === 'medium' ? tr('每天最多 3 条 · 中午 12:30、学习前、晚上 21:30')
             : tr('每天最多 5 条 · 9:00、12:30、16:00、学习前、21:30')}</p>
           {level !== 'quiet' && <>
             <p style={{ margin: 0 }}>{trf(q.data.study_window_default ? '学习前（默认 {0}）' : '学习前（约 {0}）', [q.data.study_window_time || '19:00'])}</p>
-            <p style={{ margin: 0 }}>没有值得说的事时，一条都不会发。</p>
             <SwitchField label="用 AI 判断该不该提醒" checked={p.ai_judgement_enabled ?? true} disabled={!hasAI}
-              description={hasAI ? trf('每天最多调用模型 {0} 次，费用记在你配置的 Key 上。', [level === 'active' ? 7 : 4]) : '还没有连接模型，目前只用固定规则。'}
+              description={hasAI ? trf('每天最多调用模型 {0} 次；关闭后仅按固定规则触发。', [level === 'active' ? 7 : 4]) : '还没有连接模型，目前只用固定规则。'}
               onCheckedChange={v => set({ai_judgement_enabled:v})} />
-            <p style={{margin:0}}>关掉后只用固定规则和模板，不花钱。</p>
             {!hasAI && <Button variant="ghost" onClick={() => useShell.getState().openSettings('ai')}>去连接 AI 模型</Button>}
             <p role="status" style={{margin:0}}>{trf('今天已提醒 {0} / {1} 次 · 下次查看 {2}', [
               q.data.today_nudges_sent ?? 0, q.data.today_nudge_cap ?? (q.data.proactive_enabled ? 3 : 0), nextTime])}</p>
@@ -230,42 +228,15 @@ export function CoachSection() {
         </div>
       </fieldset>
     </Group>
-    <Group title="后台静默思考与记忆整理" desc="即使关闭主动打扰，教练仍可在后台安静整理记忆与串联知识规律，随时供对话调用。">
+    <Group title="后台静默思考与记忆整理">
       <Rows>
         <div className={s.row}>
-          <SwitchField
-            label="后台静默复盘与盲区洞察"
-            description="会话结算与每日学习结束后，跨对话、错题、复测与番茄钟静默提炼薄弱模式，不弹窗打扰。"
-            checked={p.silent_reflection_enabled ?? true}
-            onCheckedChange={v => set({ silent_reflection_enabled: v })}
-          />
-        </div>
-        <div className={s.row}>
-          <div className={s.stack} style={{ flex: 1 }}>
-            <Field
-              label="记忆自动精简合并"
-              hint="半自动模式会静默合并高把握重复、细节补充与可迁移的章节偏好（可随时一键还原或收窄范围），冲突或弱点演进会先交给你拍板；手动锁定的记忆永远不动。"
-            >
-              <Segmented
-                ariaLabel="记忆自动精简合并"
-                value={p.memory_compaction_mode ?? 'semi_auto'}
-                options={[
-                  { value: 'semi_auto', label: '半自动精简' },
-                  { value: 'manual', label: '仅生成提案' },
-                  { value: 'off', label: '关闭' },
-                ]}
-                onChange={v => set({ memory_compaction_mode: v })}
-              />
-            </Field>
+          <div className={s.rowText}>
+            <span className={s.rowLabel}>{tr('已自动开启 · 后台静默复盘、夜间睡眠整理、简单记忆合并与跨学科类比')}</span>
+            <span className={s.rowHint}>
+              {tr('默认使用主模型在后台静默运行；高把握的重复与细节补充自动合并（记忆页可一键还原），仅冲突或难判断项交给你确认。')}
+            </span>
           </div>
-        </div>
-        <div className={s.row}>
-          <SwitchField
-            label="跨学科结构类比迁移"
-            description="学习新概念时，自动关联你此前在其它学科已掌握的同构旧知，点清共通逻辑与差异边界。"
-            checked={p.cross_domain_transfer_enabled ?? true}
-            onCheckedChange={v => set({ cross_domain_transfer_enabled: v })}
-          />
         </div>
         {p.last_awakened_at && (
           <div className={s.row}>
@@ -277,19 +248,10 @@ export function CoachSection() {
       </Rows>
     </Group>
     <Group title="复习提醒"><Rows><div className={s.row}>
-      <SwitchField label="每天晚上提醒我复习" description="还有到期复习时提醒，遵守免打扰时段。" checked={p.review_reminder_enabled} onCheckedChange={v => set({review_reminder_enabled:v})} />
+      <SwitchField label="每天晚上提醒我复习" description="有到期复习时提醒，遵守免打扰时段。" checked={p.review_reminder_enabled} onCheckedChange={v => set({review_reminder_enabled:v})} />
       <Field label="提醒时间"><Input type="time" value={p.review_reminder_time || '20:00'} disabled={!p.review_reminder_enabled} onChange={e => set({review_reminder_time:e.target.value})} /></Field>
     </div></Rows></Group>
-    <Group title="睡眠整理" desc="每天结束时整理真实学习记录。">
-      <Rows><div className={s.row}><SwitchField label="睡眠整理" checked={p.sleep_consolidation_enabled ?? true}
-        description={!(p.sleep_consolidation_enabled ?? true)
-          ? '已关闭：晚上不整理，也不写手记。'
-          : hasAI ? '每晚整理真实学习记录。只有另行授权开启模型功能时才会调用 AI；未开启时只生成模板手记。'
-            : '当前没有配置模型：只写模板手记，不新增记忆。'}
-        onCheckedChange={v => set({sleep_consolidation_enabled:v})} /></div></Rows>
-      {!hasAI && <Button variant="ghost" size="sm" onClick={() => useShell.getState().openSettings('ai')}>去配置模型</Button>}
-    </Group>
-    <Group title="教练伙伴外观" desc="页面角落的陪学伙伴，不限于球形。支持书斋提灯、大胡子前辈无框立绘、刻字方印，或上传你自己的透明立绘/头像。">
+    <Group title="教练伙伴外观" desc="切换角落陪学伙伴形态，或上传自定义立绘。">
       <Rows>
         <div className={s.row}>
           <SwitchField label="显示教练伙伴" description="可以拖到屏幕任意一边，提醒气泡始终在侧面不遮挡本体。关闭后可在通知铃铛查看提醒。" checked={orbEnabled} onCheckedChange={setOrbEnabled} />

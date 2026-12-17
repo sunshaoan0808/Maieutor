@@ -1,8 +1,8 @@
 /*
  * Physics-based CSS linear() spring generator.
- * Samples the analytical underdamped / critically damped harmonic oscillator
- * into 44 control points and injects --mx-spring* tokens onto :root, with
- * automatic cubic-bezier fallback for older engines.
+ * Samples the analytical underdamped / critically damped / overdamped harmonic
+ * oscillator into 44 control points with tail residual <= 0.25% (preventing end
+ * snapping) and injects --mx-spring* tokens onto :root with cubic-bezier fallback.
  */
 
 export interface SpringCurve {
@@ -16,11 +16,16 @@ function dampedSpring(zeta: number, omega: number, t: number): number {
     const wd = omega * Math.sqrt(1 - zeta * zeta)
     return 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + ((zeta * omega) / wd) * Math.sin(wd * t))
   }
-  return 1 - Math.exp(-omega * t) * (1 + omega * t)
+  if (zeta === 1) {
+    return 1 - Math.exp(-omega * t) * (1 + omega * t)
+  }
+  const s = Math.sqrt(zeta * zeta - 1)
+  const r1 = omega * (zeta - s)
+  const r2 = omega * (zeta + s)
+  return 1 - (r2 * Math.exp(-r1 * t) - r1 * Math.exp(-r2 * t)) / (r2 - r1)
 }
 
-export function sampleSpring(zeta: number, durationSec: number, steps = 44): SpringCurve {
-  const omega = 4 / (zeta * durationSec)
+function buildCurve(zeta: number, omega: number, durationSec: number, steps: number): SpringCurve {
   const ease = (u: number) => {
     if (u <= 0) return 0
     if (u >= 1) return 1
@@ -38,18 +43,44 @@ export function sampleSpring(zeta: number, durationSec: number, steps = 44): Spr
   }
 }
 
+/** Sample a spring by physical damping ratio `zeta` and angular frequency `omega` (rad/s) with tail residual <= 0.25%. */
+export function samplePhysicalSpring(zeta: number, omega: number, steps = 44): SpringCurve {
+  const durationSec =
+    zeta < 1
+      ? 6.0 / (zeta * omega)
+      : zeta === 1
+        ? 8.2 / omega
+        : 6.2 / (omega * (zeta - Math.sqrt(zeta * zeta - 1)))
+  return buildCurve(zeta, omega, durationSec, steps)
+}
+
+/** Legacy fixed-duration sampler preserved for callers and contract tests. */
+export function sampleSpring(zeta: number, durationSec: number, steps = 44): SpringCurve {
+  const omega =
+    zeta < 1
+      ? 6.0 / (zeta * durationSec)
+      : zeta === 1
+        ? 8.2 / durationSec
+        : 6.2 / (durationSec * (zeta - Math.sqrt(zeta * zeta - 1)))
+  return buildCurve(zeta, omega, durationSec, steps)
+}
+
 export const SPRINGS = {
-  soft: sampleSpring(0.9, 0.42),
-  std: sampleSpring(0.72, 0.5),
-  pop: sampleSpring(0.6, 0.56),
-  snap: sampleSpring(0.9, 0.26),
+  soft: samplePhysicalSpring(0.96, 16),
+  std: samplePhysicalSpring(0.72, 18),
+  pop: samplePhysicalSpring(0.6, 20),
+  snap: samplePhysicalSpring(1.0, 32),
+  detent: samplePhysicalSpring(0.82, 28),
+  modal: samplePhysicalSpring(0.94, 28),
 } as const
 
 const FALLBACKS = {
-  soft: 'cubic-bezier(0.2, 0.9, 0.25, 1)',
+  soft: 'cubic-bezier(0.22, 1, 0.36, 1)',
   std: 'cubic-bezier(0.3, 1.25, 0.4, 1)',
   pop: 'cubic-bezier(0.34, 1.5, 0.5, 1)',
   snap: 'cubic-bezier(0.2, 0.9, 0.25, 1)',
+  detent: 'cubic-bezier(0.22, 1.12, 0.36, 1)',
+  modal: 'cubic-bezier(0.22, 1, 0.36, 1)',
 } as const
 
 let linearSupport: boolean | null = null
@@ -72,10 +103,14 @@ export function getSpringTokens(): Record<string, string> {
     '--mx-spring-soft': ok ? SPRINGS.soft.css : FALLBACKS.soft,
     '--mx-spring-pop': ok ? SPRINGS.pop.css : FALLBACKS.pop,
     '--mx-spring-snap': ok ? SPRINGS.snap.css : FALLBACKS.snap,
+    '--mx-spring-detent': ok ? SPRINGS.detent.css : FALLBACKS.detent,
+    '--mx-spring-modal': ok ? SPRINGS.modal.css : FALLBACKS.modal,
     '--mx-t-spring': `${SPRINGS.std.ms}ms`,
     '--mx-t-spring-soft': `${SPRINGS.soft.ms}ms`,
     '--mx-t-spring-pop': `${SPRINGS.pop.ms}ms`,
     '--mx-t-spring-snap': `${SPRINGS.snap.ms}ms`,
+    '--mx-t-spring-detent': `${SPRINGS.detent.ms}ms`,
+    '--mx-t-spring-modal': `${SPRINGS.modal.ms}ms`,
   }
 }
 

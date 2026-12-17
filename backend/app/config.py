@@ -166,9 +166,9 @@ class Settings(BaseSettings):
     MEMORY_CONTINUATION_ENABLED: bool = True
     MEMORY_HOT_DAYS: int = Field(default=7, ge=1, le=365)
     MEMORY_COLD_DAYS: int = Field(default=90, ge=1, le=3650)
-    # M7 paid model calls require an explicit deployment-level authorization.
-    # The user-facing preference alone cannot enable billable requests.
-    SLEEP_MODEL_ENABLED: bool = False
+    # Nightly sleep consolidation uses the learner's configured primary model by default,
+    # falling back gracefully to template journals when no AI provider is configured.
+    SLEEP_MODEL_ENABLED: bool = True
     MEMORY_CONSOLIDATION_ENABLED: bool = True
     MEMORY_CONSOLIDATION_IDLE_SECONDS: int = Field(default=1800, ge=60, le=86400)
     MEMORY_CONSOLIDATION_INTERVAL_SECONDS: int = Field(default=43200, ge=300, le=604800)

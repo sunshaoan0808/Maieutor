@@ -25,26 +25,60 @@
   gap: 6px;
   width: 100%;
   min-width: 0;
-  padding: 3px 0;
+  padding: 4px 7px;
+  margin-left: -7px;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  border-radius: 4px;
-  transition: color 140ms ease;
+  border-radius: var(--mx-r-sm);
+  transition:
+    color var(--mx-t-fast) var(--mx-ease-tactile),
+    background-color var(--mx-t-fast) var(--mx-ease-tactile),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
 }
 .thinkingToggle:hover {
-  color: var(--mx-text-2, #4b5563);
+  background: var(--mx-hover);
+  color: var(--mx-text-2);
+}
+.thinkingToggle:active {
+  transform: scale(0.99);
 }
 .thinkingToggle:focus-visible {
-  outline: 2px solid var(--mx-ink, #2681a6);
+  outline: 2px solid var(--mx-focus-color);
   outline-offset: 2px;
+}
+.thinkingIcon {
+  flex: none;
+  color: var(--mx-text-3);
+  transition: color var(--mx-t-fast) var(--mx-ease-tactile);
+}
+.thinkingToggle:hover .thinkingIcon {
+  color: var(--mx-ink-text);
 }
 .thinkingLabel {
   flex: none;
-  font-weight: 500;
+  font-weight: 540;
+}
+.thinkingBlock[data-active='true'] .thinkingLabel,
+.timeline[data-running='true'] .heading,
+.timeline[data-running='true'] .status,
+.step[data-state='running'] .stepHeading strong {
+  color: var(--mx-text);
+  font-weight: 560;
+}
+.chevron {
+  flex: none;
+  color: var(--mx-text-3);
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    color var(--mx-t-fast) var(--mx-ease-tactile);
+}
+.chevron[data-expanded='true'] {
+  transform: rotate(90deg);
+  color: var(--mx-text-2);
 }
 .thinkingPreview {
   flex: 1 1 auto;
@@ -56,15 +90,20 @@
 }
 .thinkingBody {
   margin: 4px 0 6px 8px;
-  padding: 2px 0 2px 12px;
-  border-left: 1px solid var(--mx-hairline, var(--mx-border, #d9dee5));
-  color: var(--mx-text-2, #687480);
+  padding: 4px 0 4px 12px;
+  border-left: 1.5px solid var(--mx-hairline);
+  color: var(--mx-text-2);
   font-size: 12.5px;
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 240px;
   overflow-y: auto;
+  animation: timelineReveal 220ms var(--mx-ease-apple) both;
+  transition: border-color var(--mx-t-base) var(--mx-ease-apple);
+}
+.thinkingBlock[data-active='true'] .thinkingBody {
+  border-left-color: color-mix(in srgb, var(--mx-live) 52%, var(--mx-hairline));
 }
 .toggle {
   display: inline-flex;
@@ -73,21 +112,38 @@
   align-items: center;
   gap: 6px;
   border: 0;
-  padding: 3px 0;
+  padding: 4px 8px 4px 6px;
+  margin-left: -6px;
+  border-radius: var(--mx-r-sm);
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: color 140ms ease;
+  transition:
+    color var(--mx-t-fast) var(--mx-ease-tactile),
+    background-color var(--mx-t-fast) var(--mx-ease-tactile),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
 }
 .toggle:hover {
-  color: var(--mx-text-2, #4b5563);
+  background: var(--mx-hover);
+  color: var(--mx-text-2);
+}
+.toggle:active {
+  transform: scale(var(--mx-press-scale));
 }
 .toggle:focus-visible, .recover:focus-visible, .source:focus-visible {
-  outline: 2px solid var(--mx-ink, #2681a6);
-  outline-offset: 3px;
-  border-radius: 3px;
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+  border-radius: var(--mx-r-xs);
+}
+.doneIcon {
+  flex: none;
+  color: var(--mx-success);
+}
+.alertIcon {
+  flex: none;
+  color: var(--mx-warning);
 }
 .heading {
   flex: 0 1 auto;
@@ -106,13 +162,34 @@
   font-size: 12.5px;
   line-height: 1.55;
 }
+.stepsCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  overflow-anchor: none;
+  transition:
+    grid-template-rows 280ms var(--mx-ease-apple),
+    opacity 200ms var(--mx-ease-apple);
+}
+.stepsCollapse[data-expanded='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.stepsInner {
+  overflow: hidden;
+  min-height: 0;
+}
 .steps {
   display: grid;
   gap: 8px;
   list-style: none;
   margin: 6px 0 4px 7px;
-  padding: 2px 0 2px 14px;
-  border-left: 1px solid var(--mx-hairline, var(--mx-border, #d9dee5));
+  padding: 3px 0 3px 14px;
+  border-left: 1.5px solid var(--mx-hairline);
+  transition: border-color var(--mx-t-base) var(--mx-ease-apple);
+}
+.timeline[data-running='true'] .steps {
+  border-left-color: color-mix(in srgb, var(--mx-live) 48%, var(--mx-hairline));
 }
 .step {
   display: flex;
@@ -120,6 +197,7 @@
   position: relative;
   margin: 0;
   padding: 0;
+  animation: timelineStepIn 240ms var(--mx-ease-apple) both;
 }
 .marker {
   display: inline-grid;
@@ -128,16 +206,22 @@
   height: 18px;
   border: 0;
   background: transparent;
-  color: var(--mx-text-3, #7c8591);
+  color: var(--mx-text-3);
   place-items: center start;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  transition: color var(--mx-t-fast) var(--mx-ease-apple);
 }
 .marker::after {
   content: '.';
 }
-.step[data-state="done"] .marker { color: var(--mx-text-3, #7c8591); }
-.step[data-state="failed"] .marker { color: var(--mx-warning, #b67923); }
+.step[data-state="running"] .marker {
+  color: var(--mx-live);
+  font-weight: 620;
+  animation: liveMarkerPulse 1.5s var(--mx-ease-in-out) infinite;
+}
+.step[data-state="done"] .marker { color: var(--mx-success); }
+.step[data-state="failed"] .marker { color: var(--mx-warning); }
 .stepBody { flex: 1; min-width: 0; }
 .stepHeading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
 .stepHeading strong { color: var(--mx-text-2, inherit); font-size: 12.5px; font-weight: 540; }
@@ -150,16 +234,78 @@
 .resumeConfirm { display: grid; gap: 7px; width: 100%; padding-top: 7px; }
 .resumeConfirm label { display: flex; align-items: flex-start; gap: 8px; line-height: 1.6; }
 .resumeConfirm input { margin-top: 3px; }
-.recover { display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 0; color: var(--mx-ink, #2681a6); cursor: pointer; padding: 4px 2px; font: inherit; }
-.eventJournal { display: grid; gap: 6px; flex-basis: 100%; min-width: 0; padding-top: 4px; }
-.journalList { max-height: 210px; overflow: auto; margin: 0; padding: 4px 0 4px 18px; border-left: 1px solid var(--mx-hairline, var(--mx-border, #d9dee5)); line-height: 1.65; background: transparent; }
+.recover {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--mx-r-xs);
+  color: var(--mx-ink-text);
+  cursor: pointer;
+  padding: 4px 6px;
+  margin-left: -6px;
+  font: inherit;
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease-tactile),
+    color var(--mx-t-fast) var(--mx-ease-tactile),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
+}
+.recover:hover:enabled {
+  background: var(--mx-hover);
+}
+.recover:active:enabled {
+  transform: scale(var(--mx-press-scale));
+}
+.recover:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.eventJournal { display: grid; gap: 6px; flex-basis: 100%; min-width: 0; padding-top: 4px; animation: timelineReveal 220ms var(--mx-ease-apple) both; }
+.journalList { max-height: 210px; overflow: auto; margin: 0; padding: 4px 0 4px 18px; border-left: 1.5px solid var(--mx-hairline); line-height: 1.65; background: transparent; }
 .journalList li { overflow-wrap: anywhere; }
 .journalList strong { color: var(--mx-text-2, inherit); font-weight: 550; }
 .journalSeq { font-variant-numeric: tabular-nums; margin-right: 6px; }
-.journalHint { color: var(--mx-text-3, #7c8591); font-size: 11.5px; line-height: 1.5; }
-.spinner { animation: spin 1.5s linear infinite; }
+.journalHint { color: var(--mx-text-3); font-size: 11.5px; line-height: 1.5; }
+.spinner {
+  flex: none;
+  color: var(--mx-live);
+  animation: spin 1.05s linear infinite;
+}
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+@keyframes timelineReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@keyframes timelineStepIn {
+  from {
+    opacity: 0;
+    transform: translateX(-3px);
+  }
+}
+@keyframes liveMarkerPulse {
+  0%, 100% { opacity: 0.52; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .thinkingBody,
+  .steps,
+  .step,
+  .eventJournal,
+  .step[data-state='running'] .marker {
+    animation: none !important;
+  }
+  .stepsCollapse,
+  .thinkingToggle,
+  .toggle,
+  .chevron,
+  .recover {
+    transition: none;
+  }
+}
 @media (max-width: 420px) {
   .toggle { gap: 5px; }
   .stepHeading { gap: 3px 7px; }

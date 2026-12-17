@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -315,6 +315,17 @@ export function TodayPage() {
         onEditNextFocus={handleEditNextFocus}
       />
 
+      <div className={s.tasksShell}>
+        <TodayTasksCard
+          data={data}
+          planContent={todayPlan.data?.content ?? ''}
+          planVersion={todayPlan.data?.version ?? 0}
+          planLoading={todayPlan.isLoading}
+          expanded={secondaryOpen}
+          onToggleExpand={() => setSecondaryOpen(open => !open)}
+        />
+      </div>
+
       <details
         className={s.secondaryDetails}
         open={secondaryOpen}
@@ -341,26 +352,34 @@ export function TodayPage() {
             </Notice>
           )}
           {primaryAction.data?.primary_action.kind !== 'due_retest' && <NoteMorningProbeCard />}
-          <div className={s.bentoGrid} data-reveal>
-            <div className={s.colMain}>
-              <TodayTasksCard
-                data={data}
-                planContent={todayPlan.data?.content ?? ''}
-                planVersion={todayPlan.data?.version ?? 0}
-                planLoading={todayPlan.isLoading}
-              />
-
-              {(hasCoachSuggestion || data.draftCards.length > 0) && (
+          {hasCoachSuggestion || data.draftCards.length > 0 ? (
+            <div className={s.bentoGrid} data-reveal>
+              <div className={s.colMain}>
                 <div id="drafts" className={s.proposals}>
                   <CoachSuggestion />
                   {data.draftCards.length > 0 && (
                     <Drafts data={data} compact={hasCoachSuggestion} />
                   )}
                 </div>
-              )}
-            </div>
+              </div>
 
-            <div className={s.colSide}>
+              <div className={s.colSide}>
+                <StudyHeatmap
+                  days={heatmap.data ?? []}
+                  today={data.today}
+                  loading={heatmap.isLoading}
+                />
+                <ProjectProgressCard
+                  goals={activeGoals.data ?? []}
+                  projects={(chatProjects.data ?? []).filter(p => !p.is_archived)}
+                  roadmap={roadmap.data ?? null}
+                  activeGoalCtx={data.ctx.data?.active_goal ?? null}
+                  loading={activeGoals.isLoading || chatProjects.isLoading}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className={s.bentoGrid} data-two-up="true" data-reveal>
               <StudyHeatmap
                 days={heatmap.data ?? []}
                 today={data.today}
@@ -374,7 +393,7 @@ export function TodayPage() {
                 loading={activeGoals.isLoading || chatProjects.isLoading}
               />
             </div>
-          </div>
+          )}
         </div>
       </details>
     </div>
@@ -442,11 +461,15 @@ function TodayTasksCard({
   planContent,
   planVersion,
   planLoading,
+  expanded,
+  onToggleExpand,
 }: {
   data: Data
   planContent: string
   planVersion: number
   planLoading: boolean
+  expanded: boolean
+  onToggleExpand: () => void
 }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -470,7 +493,18 @@ function TodayTasksCard({
     })
   }, [planContent, goalTaskIds])
 
-  const totalCount = goalTasks.length + planTasks.length
+  const allEntries = useMemo(
+    () => [
+      ...goalTasks.map(task => ({ kind: 'goal' as const, key: `goal-${task.id}`, task })),
+      ...planTasks.map(item => ({ kind: 'plan' as const, key: `plan-${item.line}`, item })),
+    ],
+    [goalTasks, planTasks],
+  )
+
+  const previewEntries = allEntries.slice(0, 2)
+  const extraEntries = allEntries.slice(2)
+
+  const totalCount = allEntries.length
   const doneCount =
     goalTasks.filter(t => t.status === 'completed').length +
     planTasks.filter(t => t.done).length
@@ -504,6 +538,53 @@ function TodayTasksCard({
     }
   }
 
+  const renderEntry = (entry: (typeof allEntries)[number], revealIndex?: number) => {
+    const isStaggered = revealIndex !== undefined && revealIndex < 4
+    const rowClass = isStaggered ? `${s.taskRow} ${s.taskRowReveal}` : s.taskRow
+    const rowStyle = isStaggered ? ({ '--reveal-i': revealIndex } as CSSProperties) : undefined
+    if (entry.kind === 'goal') {
+      const task = entry.task
+      const done = task.status === 'completed'
+      return (
+        <li key={entry.key} className={rowClass} style={rowStyle} data-done={done || undefined}>
+          <TaskToggle
+            title={task.title}
+            done={done}
+            busy={pendingTaskIds.has(task.id)}
+            onToggle={() => void toggleGoalTask(task.id)}
+          />
+          <button
+            type="button"
+            className={s.taskRowMainBtn}
+            aria-label={trf('打开：{0}', [task.title])}
+            onClick={() => navigate(studyTaskRoute(task))}
+          >
+            <span className={s.taskBody}>
+              <span className={s.taskTitle}>{task.title}</span>
+              {task.chapter_title && (
+                <span className={s.taskSub}>{task.chapter_title}</span>
+              )}
+            </span>
+            <ArrowRight size={14} className={s.taskRowArrow} aria-hidden />
+          </button>
+        </li>
+      )
+    }
+    const item = entry.item
+    return (
+      <li key={entry.key} className={rowClass} style={rowStyle} data-done={item.done || undefined}>
+        <TaskToggle
+          fullRow
+          title={item.title}
+          done={item.done}
+          busy={planWrite === item.line}
+          locked={savingPlan}
+          onToggle={() => void toggleTask(item.line)}
+        />
+      </li>
+    )
+  }
+
   return (
     <>
       <EvalDialog
@@ -534,109 +615,106 @@ function TodayTasksCard({
           </Link>
         </div>
 
-        <form
-          className={s.taskAddForm}
-          data-has-value={inputProps.value.trim() ? 'true' : undefined}
-          onSubmit={addTask}
-        >
-          <Plus size={15} className={s.taskAddIcon} aria-hidden />
-          <input
-            {...inputProps}
-            type="text"
-            className={s.taskAddInput}
-            placeholder={tr('写下今天要做的事…')}
-            aria-label={tr('新增今日任务')}
-          />
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            className={s.taskAddSubmit}
-            loading={planWrite === 'add'}
-            disabled={planLoading || typeof planWrite === 'number' || !inputProps.value.trim()}
-            aria-label={tr('添加今日任务')}
-          >
-            {tr('添加')}
-          </Button>
-        </form>
-
-        {data.tasks.isLoading || planLoading ? (
-          <div className={s.skelStack}>
-            {[0, 1, 2].map(i => (
-              <Skeleton key={i} height={38} radius={8} />
-            ))}
-          </div>
-        ) : totalCount === 0 ? (
-          <div className={s.taskEmptyState}>
-            <p className={s.taskEmpty}>
-              {tr('今天还没有安排任务。在上方直接输入，即可同步到日历计划。')}
-            </p>
-            <div className={s.taskEmptyLinks}>
-              <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/materials')}>
-                {tr('去资料库选一篇')}
+        <div className={s.tasksLayout} data-has-due={dueReviewCount > 0 ? 'true' : undefined}>
+          <div className={s.tasksMainCol}>
+            <form
+              className={s.taskAddForm}
+              data-has-value={inputProps.value.trim() ? 'true' : undefined}
+              onSubmit={addTask}
+            >
+              <Plus size={15} className={s.taskAddIcon} aria-hidden />
+              <input
+                {...inputProps}
+                type="text"
+                className={s.taskAddInput}
+                placeholder={tr('写下今天要做的事…')}
+                aria-label={tr('新增今日任务')}
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                className={s.taskAddSubmit}
+                loading={planWrite === 'add'}
+                disabled={planLoading || typeof planWrite === 'number' || !inputProps.value.trim()}
+                aria-label={tr('添加今日任务')}
+              >
+                {tr('添加')}
               </Button>
-              <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/pomodoro')}>
-                {tr('开启一段专注')}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <ul className={s.taskList}>
-            {goalTasks.map(task => {
-              const done = task.status === 'completed'
-              return (
-                <li key={`goal-${task.id}`} className={s.taskRow} data-done={done || undefined}>
-                  <TaskToggle
-                    title={task.title}
-                    done={done}
-                    busy={pendingTaskIds.has(task.id)}
-                    onToggle={() => void toggleGoalTask(task.id)}
-                  />
-                  <button
-                    type="button"
-                    className={s.taskRowMainBtn}
-                    aria-label={trf('打开：{0}', [task.title])}
-                    onClick={() => navigate(studyTaskRoute(task))}
-                  >
-                    <span className={s.taskBody}>
-                      <span className={s.taskTitle}>{task.title}</span>
-                      {task.chapter_title && (
-                        <span className={s.taskSub}>{task.chapter_title}</span>
-                      )}
-                    </span>
-                    <ArrowRight size={14} className={s.taskRowArrow} aria-hidden />
-                  </button>
-                </li>
-              )
-            })}
+            </form>
 
-            {planTasks.map(item => (
-              <li key={`plan-${item.line}`} className={s.taskRow} data-done={item.done || undefined}>
-                <TaskToggle
-                  fullRow
-                  title={item.title}
-                  done={item.done}
-                  busy={planWrite === item.line}
-                  locked={savingPlan}
-                  onToggle={() => void toggleTask(item.line)}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
+            {data.tasks.isLoading || planLoading ? (
+              <div className={s.skelStack}>
+                {[0, 1].map(i => (
+                  <Skeleton key={i} height={38} radius={8} />
+                ))}
+              </div>
+            ) : totalCount === 0 ? (
+              <div className={s.taskEmptyState}>
+                <p className={s.taskEmpty}>
+                  {tr('今天还没有安排任务。在上方直接输入，即可同步到日历计划。')}
+                </p>
+                <div className={s.taskEmptyLinks}>
+                  <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/materials')}>
+                    {tr('去资料库选一篇')}
+                  </Button>
+                  <Button size="sm" variant="editorial" iconRight={<ArrowRight size={12} />} onClick={() => navigate('/pomodoro')}>
+                    {tr('开启一段专注')}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <ul className={s.taskList}>
+                  {previewEntries.map(entry => renderEntry(entry))}
+                </ul>
 
-        {dueReviewCount > 0 && (
-          <div className={s.reviewStrip}>
-            <span className={s.reviewStripText}>
-              <BookOpenCheck size={14} aria-hidden />
-              <span>{trf('有 {0} 项到期复习内容等待巩固', [dueReviewCount])}</span>
-            </span>
-            <Link to="/review" className={s.reviewStripAction}>
-              <span>{tr('去复习')}</span>
-              <ArrowRight size={13} aria-hidden />
-            </Link>
+                {extraEntries.length > 0 && (
+                  <>
+                    <div
+                      className={s.taskOverflow}
+                      data-open={expanded ? 'true' : 'false'}
+                      aria-hidden={!expanded}
+                      ref={node => { if (node) node.inert = !expanded }}
+                    >
+                      <div className={s.taskOverflowInner}>
+                        <ul className={`${s.taskList} ${s.taskListContinuation}`}>
+                          {extraEntries.map((entry, idx) => renderEntry(entry, idx))}
+                        </ul>
+                      </div>
+                    </div>
+
+                    {!expanded && (
+                      <button
+                        type="button"
+                        className={s.taskExpandCue}
+                        onClick={onToggleExpand}
+                      >
+                        <span>{trf('展开其余 {0} 项今日任务', [extraEntries.length])}</span>
+                        <ChevronDown size={13} aria-hidden />
+                      </button>
+                    )}
+                  </>
+                )}
+              </>
+            )}
           </div>
-        )}
+
+          {dueReviewCount > 0 && (
+            <aside className={s.reviewAside} aria-label={tr('到期复习')}>
+              <div className={s.reviewAsideHead}>
+                <span className={s.reviewStripText}>
+                  <BookOpenCheck size={14} aria-hidden />
+                  <span>{trf('有 {0} 项到期复习内容等待巩固', [dueReviewCount])}</span>
+                </span>
+              </div>
+              <Link to="/review" className={s.reviewStripAction}>
+                <span>{tr('去复习')}</span>
+                <ArrowRight size={13} aria-hidden />
+              </Link>
+            </aside>
+          )}
+        </div>
       </section>
     </>
   )
@@ -783,6 +861,7 @@ function ProjectProgressCard({
                   <div className={s.projTrack} aria-hidden="true">
                     <div
                       className={s.projFill}
+                      data-active={item.ratio > 0 && item.ratio < 1 ? 'true' : undefined}
                       style={{ width: `${Math.round(item.ratio * 100)}%` }}
                     />
                   </div>

@@ -260,7 +260,7 @@ export function MindmapBlockCard({
   })
 
   return (
-    <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-no-recall-hotkeys="" data-mindmap-block="true">
+    <div className={expanded ? `${s.card} ${s.expanded}` : s.card} data-no-recall-hotkeys="" data-mindmap-block="true" data-mx-drag-card="">
       <div className={s.toolbar} {...drag}>
         <div className={s.badgeGroup}>
           <span className={s.badge}>{tr('思维导图')}</span>

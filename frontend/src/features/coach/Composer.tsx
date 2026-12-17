@@ -7,17 +7,17 @@ import {
   ChevronDown,
   ChevronRight,
   CornerDownRight,
-  Globe,
   ImagePlus,
   ListPlus,
   LoaderCircle,
   MessageSquareQuote,
   Pencil,
   Play,
+  Plus,
   Square,
   X,
 } from 'lucide-react'
-import { IconButton, LiquidSlider, Popover, PopoverClose, prefersReducedMotion, toast } from '../../ui'
+import { LiquidSlider, Popover, PopoverClose, prefersReducedMotion, toast } from '../../ui'
 import { tr, trf } from '../../i18n'
 import { useComposerDraft } from './useComposerDraft'
 import { getAllProviders, AI_PROVIDERS_UPDATED_EVENT, type AIProvidersUpdatedDetail } from '../../services/aiSettingsApi'
@@ -25,7 +25,6 @@ import { getChatSkills } from '../../services/chatSkillsApi'
 import {
   CHAT_MODEL_CHANGE_EVENT,
   CHAT_REASONING_EFFORT_CHANGE_EVENT,
-  CHAT_WEB_SEARCH_STORAGE_KEY,
   REASONING_EFFORT_OPTIONS,
   getProviderModels,
   getSelectableChatProviders,
@@ -186,7 +185,6 @@ export const Composer = forwardRef<
     projectId,
     userId,
     compact,
-    showFooterHint = true,
     onDraftChange,
     onStartResizeWidth,
     onResetWidth,
@@ -262,7 +260,7 @@ export const Composer = forwardRef<
       ? effortDragIntensity
       : effortIndex / Math.max(1, REASONING_EFFORT_OPTIONS.length - 1)
   const effortHeat = Math.pow(Math.max(0, Math.min(1, effortVisualFrac)), 1.35)
-  const [webSearch, setWebSearch] = useState<boolean>(readStoredChatWebSearch)
+  const [webSearch] = useState<boolean>(readStoredChatWebSearch)
   const composerRef = useRef<HTMLDivElement>(null)
   const areaRef = useRef<HTMLTextAreaElement | null>(null)
   const composing = useRef<HTMLTextAreaElement | null>(null)
@@ -295,39 +293,53 @@ export const Composer = forwardRef<
   useEffect(() => {
     if (!focusQuote) return
     let slip: HTMLSpanElement | undefined
-    const id = window.requestAnimationFrame(() => {
+    let raf2 = 0
+    const raf1 = window.requestAnimationFrame(() => {
       const el = quoteInputRefs.current.get(focusQuote.id)
       if (!el) return
       el.focus()
       el.scrollIntoView?.({ block: 'nearest' })
       el.setSelectionRange(el.value.length, el.value.length)
       if (prefersReducedMotion() || !el.animate) return
-      const card = el.parentElement
-      const excerpt = card?.querySelector('p')
-      if (!card || !excerpt) return
-      const from = focusQuote.origin
-      if (from) {
-        const to = excerpt.getBoundingClientRect()
-        slip = document.createElement('span')
-        slip.className = s.quoteSlip
-        slip.setAttribute('aria-hidden', 'true')
-        slip.textContent = excerpt.textContent?.slice(0, 48) ?? ''
-        document.body.append(slip)
-        const dx = Math.min(window.innerWidth - slip.offsetWidth - 8, Math.max(8, from.x - slip.offsetWidth / 2)) - to.left
-        const dy = from.y - to.top
-        slip.style.left = `${to.left}px`
-        slip.style.top = `${to.top}px`
-        const flight = slip.animate([
-          { transform: `translate(${dx}px, ${dy}px) scale(.88)`, opacity: .35 },
-          { transform: `translate(${dx * .58}px, ${dy * .75}px) rotate(-3deg)`, opacity: 1, offset: .35 },
-          { transform: 'translate(0, 0) scale(.94)', opacity: 0 },
-        ], { duration: 380, easing: 'cubic-bezier(.32,.03,.18,1)' })
-        flight.onfinish = () => slip?.remove()
-      }
-      card.animate([{ backgroundColor: 'var(--mx-evidence-soft)' }, { backgroundColor: 'var(--mx-evidence-mark)', offset: .22 }, {}],
-        { delay: from ? 230 : 0, duration: 485, easing: 'ease-out' })
+      // Measure destination rect on the frame AFTER scrollIntoView settles.
+      raf2 = window.requestAnimationFrame(() => {
+        const card = el.parentElement
+        const excerpt = card?.querySelector('p')
+        if (!card || !excerpt) return
+        const from = focusQuote.origin
+        if (from) {
+          const to = excerpt.getBoundingClientRect()
+          slip = document.createElement('span')
+          slip.className = s.quoteSlip
+          slip.setAttribute('aria-hidden', 'true')
+          slip.textContent = excerpt.textContent?.slice(0, 48) ?? ''
+          document.body.append(slip)
+          const dx = Math.min(window.innerWidth - slip.offsetWidth - 8, Math.max(8, from.x - slip.offsetWidth / 2)) - to.left
+          const dy = from.y - to.top
+          slip.style.left = `${to.left}px`
+          slip.style.top = `${to.top}px`
+          const flight = slip.animate([
+            { transform: `translate3d(${dx}px, ${dy}px, 0) scale(0.92)`, opacity: 0.55 },
+            { transform: `translate3d(${dx * 0.52}px, ${dy * 0.62 - 14}px, 0) rotate(-2.4deg) scale(1.02)`, opacity: 1, offset: 0.42 },
+            { transform: 'translate3d(0, 0, 0) rotate(0deg) scale(1)', opacity: 0.12 },
+          ], { duration: 340, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
+          flight.onfinish = () => slip?.remove()
+        }
+        card.animate(
+          [
+            { boxShadow: 'inset 3px 0 0 var(--mx-evidence)', backgroundColor: 'var(--mx-evidence-soft)' },
+            { boxShadow: 'inset 3px 0 0 var(--mx-evidence)', backgroundColor: 'var(--mx-evidence-mark)', offset: 0.28 },
+            { boxShadow: 'inset 3px 0 0 transparent', backgroundColor: 'transparent' },
+          ],
+          { delay: from ? 260 : 0, duration: 460, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        )
+      })
     })
-    return () => { window.cancelAnimationFrame(id); slip?.remove() }
+    return () => {
+      window.cancelAnimationFrame(raf1)
+      window.cancelAnimationFrame(raf2)
+      slip?.remove()
+    }
   }, [focusQuote])
 
   useImperativeHandle(ref, () => ({
@@ -940,30 +952,41 @@ export const Composer = forwardRef<
               e.target.value = ''
             }}
           />
-          <IconButton className={s.addImage} label="添加图片" onClick={() => fileRef.current?.click()}>
-            <ImagePlus />
-          </IconButton>
-          <button
-            type="button"
-            className={s.pill}
-            aria-pressed={webSearch}
-            aria-label={webSearch ? tr('关闭本轮联网搜索') : tr('开启本轮联网搜索')}
-            title={webSearch ? tr('本轮允许联网搜索（点击切换为仅查本地资料）') : tr('本轮仅查本地资料（点击开启联网搜索）')}
-            onMouseDown={e => {
-              const active = document.activeElement
-              if (e.button === 0 && active instanceof HTMLTextAreaElement && composerRef.current?.contains(active)) e.preventDefault()
-            }}
-            onClick={() => {
-              setWebSearch(prev => {
-                const next = !prev
-                try { localStorage.setItem(CHAT_WEB_SEARCH_STORAGE_KEY, next ? '1' : '0') } catch { /* ignore */ }
-                return next
-              })
-            }}
+          <Popover
+            align="start"
+            side={compact ? 'top' : 'bottom'}
+            sideOffset={8}
+            width={184}
+            className={s.plusPopover}
+            trigger={
+              <button
+                type="button"
+                className={s.plusBtn}
+                aria-label={tr('添加内容')}
+                title={tr('添加图片或附件')}
+                onMouseDown={e => {
+                  const active = document.activeElement
+                  if (e.button === 0 && active instanceof HTMLTextAreaElement && composerRef.current?.contains(active)) e.preventDefault()
+                }}
+              >
+                <Plus size={17} strokeWidth={1.85} aria-hidden="true" />
+              </button>
+            }
           >
-            <Globe size={13} aria-hidden="true" />
-            <span>{webSearch ? tr('联网') : tr('仅本地')}</span>
-          </button>
+            <div className={s.plusMenu} role="menu" aria-label={tr('添加内容')}>
+              <PopoverClose asChild>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={s.plusMenuItem}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <ImagePlus size={15} strokeWidth={1.65} aria-hidden="true" />
+                  <span>{tr('上传图片')}</span>
+                </button>
+              </PopoverClose>
+            </div>
+          </Popover>
           <span className={s.barSpacer} />
           <Popover
             align="end"
@@ -1103,7 +1126,6 @@ export const Composer = forwardRef<
           )}
         </div>
       </div>
-      {!compact && showFooterHint && <div className={s.foot}>回答会标注参考来源；记笔记、排计划这类写入，都会先生成草案等你确认。</div>}
     </div>
   )
 })

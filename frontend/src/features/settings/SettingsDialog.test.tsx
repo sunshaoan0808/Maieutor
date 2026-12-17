@@ -75,19 +75,19 @@ async function click(label: string) {
   await act(async () => { button!.click() })
 }
 
-it('guards back navigation, preserves the draft on cancel, and leaves only on confirmation', async () => {
+it('guards section switching, preserves the draft on cancel, and leaves only on confirmation', async () => {
   await render()
   expect(document.querySelector('[data-section="prompts"]')?.getAttribute('data-layout')).toBe('wide')
   await edit()
-  await click('返回设置')
+  await click('外观')
   expect(useShell.getState().settingsSection).toBe('prompts')
   expect(document.querySelector('[role="alertdialog"]')).toBeTruthy()
   await click('取消')
   expect(document.querySelector('textarea')?.value).toBe('draft')
-  await click('返回设置')
+  await click('外观')
   await click('放弃并离开')
-  expect(useShell.getState().settingsSection).toBe('home')
-  expect(document.querySelector('[data-section="home"]')?.getAttribute('data-layout')).toBe('compact')
+  expect(useShell.getState().settingsSection).toBe('appearance')
+  expect(document.querySelector('[data-section="appearance"]')?.getAttribute('data-layout')).toBe('compact')
 })
 
 it('guards the close button and Escape without losing edited text', async () => {
@@ -151,15 +151,15 @@ it('keeps the guard after failed saves and clears it after a successful explicit
   await edit()
   api.updatePrompt.mockResolvedValueOnce(false)
   await click('保存')
-  await click('返回设置')
+  await click('外观')
   expect(document.querySelector('[role="alertdialog"]')).toBeTruthy()
   await click('取消')
   api.listPrompts.mockResolvedValue({ templates: [{ ...initial.templates[0], content: 'draft', is_custom: true }, initial.templates[1]] })
   await click('保存')
   expect(api.updatePrompt).toHaveBeenLastCalledWith('coach', 'draft')
-  await click('返回设置')
+  await click('外观')
   expect(document.querySelector('[role="alertdialog"]')).toBeNull()
-  expect(useShell.getState().settingsSection).toBe('home')
+  expect(useShell.getState().settingsSection).toBe('appearance')
 })
 
 it('clears the guard after undoing changes', async () => {
@@ -179,8 +179,8 @@ it('clears a draft after explicitly restoring defaults, even when the returned c
   await click('恢复默认')
   expect(api.resetPrompt).toHaveBeenCalledWith('coach')
   expect(document.querySelector('textarea')?.value).toBe('original')
-  await click('返回设置')
-  expect(useShell.getState().settingsSection).toBe('home')
+  await click('外观')
+  expect(useShell.getState().settingsSection).toBe('appearance')
 })
 
 it('renders theme previews from the real warm-paper and charcoal tokens', async () => {
@@ -193,4 +193,16 @@ it('renders theme previews from the real warm-paper and charcoal tokens', async 
   expect(previews[1].style.getPropertyValue('--p-canvas')).toBe('#131210')
   expect(previews[1].style.getPropertyValue('--p-ink')).toBe('#EEEAE2')
   expect(previews[2].style.getPropertyValue('--p-canvas')).toContain('#131210')
+})
+
+it('opens directly into Appearance without an Overview page or noisy scope badges', async () => {
+  useShell.getState().openSettings()
+  expect(useShell.getState().settingsSection).toBe('appearance')
+  await render()
+  const text = document.body.textContent ?? ''
+  expect(text).toContain('外观')
+  expect(text).not.toContain('概览')
+  expect(text).not.toContain('常用设置')
+  expect(text).not.toContain('当前账号')
+  expect(text).not.toContain('本机偏好即时生效')
 })

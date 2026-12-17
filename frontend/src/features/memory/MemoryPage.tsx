@@ -1,10 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { JournalList } from './JournalList'
-import { useAuthStore } from '../../stores/authStore'
 import { tr, trf } from '../../i18n'
-import { listCoachJournals } from '../../services/coachJournalApi'
-import { listCoachInsights } from '../../services/coachApi'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
@@ -72,18 +69,11 @@ function tabToView(tab: string | null): MemoryView {
 
 export function MemoryPage() {
   const qc = useQueryClient()
-  const userId = useAuthStore(st => st.user?.id)
   const list = useQuery({ queryKey: qk.memories, queryFn: listMemories, staleTime: 30_000 })
   const conflicts = useQuery({ queryKey: qk.memoryConflicts, queryFn: listMemoryConflicts, staleTime: 30_000 })
   const compaction = useQuery({
     queryKey: qk.memoryCompaction,
     queryFn: getMemoryCompactionOverview,
-    staleTime: 30_000,
-    retry: false,
-  })
-  const activeInsights = useQuery({
-    queryKey: qk.coachInsights('active'),
-    queryFn: () => listCoachInsights('active', 10),
     staleTime: 30_000,
     retry: false,
   })
@@ -94,12 +84,6 @@ export function MemoryPage() {
     setView(tabToView(tabParam))
   }, [tabParam])
 
-  const journals = useQuery({
-    queryKey: ['coach', 'journal', 'list', userId, 0],
-    queryFn: () => listCoachJournals(0),
-    enabled: userId != null,
-    staleTime: 30_000,
-  })
   const [busy, setBusy] = useState<Record<number, boolean>>({})
   const [provenance, setProvenance] = useState<MemoryItem | null>(null)
   const [editing, setEditing] = useState<MemoryItem | null>(null)
@@ -131,9 +115,6 @@ export function MemoryPage() {
   const archive = useMemo(() => items.filter(m => viewOf(m) === 'archive'), [items])
   const pendingCount = staged.length + conflictList.length
   const pendingCompactionCount = (compaction.data?.proposals ?? []).filter(p => p.status === 'pending').length
-  const activeInsightsCount = (activeInsights.data?.items ?? []).filter(
-    i => i.status === 'pending' || i.status === 'shown',
-  ).length
   const isCompactionExpanded = compactionExpanded ?? pendingCompactionCount > 0
 
   const currentTabIds = useMemo(() => {
@@ -268,9 +249,9 @@ export function MemoryPage() {
   }
 
   const runCompactionScan = async () => {
-    if (view !== 'active' && view !== 'staged') {
-      setView('active')
-      setSearch({}, { replace: true })
+    if (view !== 'staged') {
+      setView('staged')
+      setSearch({ tab: 'staged' }, { replace: true })
     }
     setScanningCompaction(true)
     try {
@@ -409,11 +390,11 @@ export function MemoryPage() {
         }}
         ariaLabel="记忆视图"
         items={[
-          { value: 'active', label: '已记住', count: active.length },
+          { value: 'active', label: '已记住' },
           { value: 'staged', label: '需决策', count: pendingCount || undefined },
-          { value: 'insights', label: '旁观者洞察', count: activeInsightsCount || undefined },
-          { value: 'journal', label: '手记', count: journals.data?.total ?? 0 },
-          { value: 'archive', label: '已归档', count: archive.length || undefined },
+          { value: 'insights', label: '旁观者洞察' },
+          { value: 'journal', label: '手记' },
+          { value: 'archive', label: '已归档' },
         ]}
       />
 
@@ -448,13 +429,13 @@ export function MemoryPage() {
       ) : view === 'staged' ? (
         <>
           {compactionPanel}
-          {pendingCount === 0 ? (
+          {pendingCount === 0 && pendingCompactionCount === 0 ? (
             <Empty
               icon={<Brain />}
               title="暂时没有需要你拍板的变动"
               body="常规学习偏好与习惯会自动沉淀生效；只有涉及长期方向变化或新旧说法冲突时，才会出现在这里。"
             />
-          ) : (
+          ) : pendingCount === 0 ? null : (
             <>
               {renderBatchBar()}
               {conflictList.length > 0 && (
@@ -520,7 +501,6 @@ export function MemoryPage() {
         </>
       ) : view === 'active' ? (
         <>
-          {compactionPanel}
           {active.length === 0 ? (
             <Empty
               icon={<Brain />}

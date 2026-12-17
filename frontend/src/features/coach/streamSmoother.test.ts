@@ -45,4 +45,16 @@ describe('streamSmoother', () => {
     expect(take % 2).toBe(0)
     expect(take).toBeGreaterThan(0)
   })
+
+  it('paces a 120-char burst smoothly over many frames without dumping or splitting bold delimiters', () => {
+    const burst = '这是一段模拟中转站一次性吐出的一百多字说明内容，用来验证流式节奏器不会在四帧之内把整个段落直接抽干而是持续匀速输出。'.repeat(2)
+    const take = computeReleaseLength(burst, 16.67)
+    expect(take).toBeGreaterThanOrEqual(2)
+    expect(take).toBeLessThanOrEqual(10)
+
+    // Never stop right in the middle of **
+    const bold = 'abc**加粗内容**'
+    const boldTake = computeReleaseLength(bold, 40)
+    expect(bold.slice(0, boldTake).endsWith('*') && !bold.slice(0, boldTake).endsWith('**')).toBe(false)
+  })
 })

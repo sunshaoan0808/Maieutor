@@ -39,7 +39,18 @@ function syncDesktopThemePreference(mode: ThemeMode): void {
   void bridge.setPreference(DESKTOP_THEME_PREF_KEY, mode).catch(() => {})
 }
 const BG_OPACITY_KEY = 'bg_opacity'
-const WAVE_DURATION = 560
+const WAVE_DURATION = 420
+const MAX_RADIAL_WAVE_PIXELS = 3_800_000
+
+function canRunRadialWave(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined
+  if (typeof cores === 'number' && cores > 0 && cores <= 4) return false
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  if (window.innerWidth * window.innerHeight * dpr * dpr > MAX_RADIAL_WAVE_PIXELS) return false
+  if (document.querySelector('[role="dialog"]')) return false
+  return true
+}
 
 function systemPrefersDark(): boolean {
   return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches)
@@ -102,7 +113,7 @@ let activeTransitionCleanup: (() => void) | null = null
 
 function withTransition(
   apply: () => void,
-  options: { animate: boolean; originEl?: HTMLElement | SVGElement | null; toDark: boolean },
+  options: { animate: boolean; originEl?: HTMLElement | SVGElement | null },
 ) {
   activeTransitionCleanup?.()
   const seq = ++transitionSeq
@@ -119,7 +130,7 @@ function withTransition(
   const originEl = options.originEl ?? null
   const rect = originEl?.getBoundingClientRect()
 
-  if (!rect || (rect.width === 0 && rect.height === 0)) {
+  if (!rect || (rect.width === 0 && rect.height === 0) || !canRunRadialWave()) {
     try {
       const vt = doc.startViewTransition(apply)
       const cancel = () => {
@@ -233,20 +244,6 @@ function withTransition(
         duration: WAVE_DURATION,
         easing,
       })
-      runAnim('new(root)', [{ transform: 'scale(1.008)' }, { transform: 'scale(1)' }], {
-        duration: WAVE_DURATION + 180,
-        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-      })
-      runAnim(
-        'old(root)',
-        options.toDark
-          ? [
-              { transform: 'scale(1)', filter: 'brightness(1)' },
-              { transform: 'scale(1.008)', filter: 'brightness(0.65)' },
-            ]
-          : [{ transform: 'scale(1)' }, { transform: 'scale(1.008)' }],
-        { duration: WAVE_DURATION, easing },
-      )
     })
     .catch(() => {})
 
@@ -273,7 +270,7 @@ export const useThemeStore = create<ThemeStore>((set, get) => ({
         applyToDocument(resolved)
         set({ mode, resolvedTheme: resolved })
       },
-      { animate: shouldAnimate, originEl: options.originEl, toDark: resolved === 'dark' },
+      { animate: shouldAnimate, originEl: options.originEl },
     )
   },
 
