@@ -44,6 +44,8 @@ EXPORT_DENY_COLUMNS = frozenset({
     "oauth_authorizations.binding_hash", "knowledge_extraction_calls.lease_token",
     "knowledge_extraction_runs.lease_token", "agent_jobs.payload",
     "sync_receipts.response_body", "chat_action_drafts.payload",
+    "coach_settlement_proposals.claim", "coach_settlement_proposals.payload",
+    "coach_session_batches.operations",
     "account_exports.file_path", "chapter_quiz_attempts.lease_token",
     "external_event_inbox.lease_token", "external_event_inbox.payload_ref",
     "obsidian_sync_schedules.vault_ref", "obsidian_sync_schedules.lease_token",
@@ -71,6 +73,9 @@ SAFE_SENSITIVE_COLUMNS = frozenset({
 # are omitted, while educational event payloads remain exportable with
 # recursive key-based token redaction.
 JSON_REDACT_COLUMNS = frozenset({
+    "coach_session_states.focus", "coach_session_states.observations",
+    "coach_session_batches.receipt", "coach_session_batches.result",
+    "coach_settlement_proposals.receipts",
     "agent_execution_logs.metadata", "agent_jobs.payload",
     "coach_action_attempts.action_payload", "coach_events.payload", "coach_personas.card",
     "concept_audit_events.payload", "knowledge_projection_outbox.payload",

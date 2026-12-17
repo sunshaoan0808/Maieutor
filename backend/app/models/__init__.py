@@ -5,6 +5,8 @@ from app.models.account_export import AccountExport  # noqa: F401
 from app.models.revoked_session_token import RevokedSessionToken  # noqa: F401
 from app.models.chat import ChatProject, ChatProjectMaterial, ChatConversation, ChatMessage, ChatToolCall, ChatActionDraft, ChatExecutionResume  # noqa: F401
 from app.models.execution_journal import ChatExecutionEvent  # noqa: F401
+from app.models.coach_session_state import CoachSessionBatch, CoachSessionState  # noqa: F401
+from app.models.coach_settlement import CoachLessonWakeup, CoachSettlementProposal  # noqa: F401
 from app.models.external_chat import (  # noqa: F401
     ExternalChatCheckpoint,
     ExternalChatSession,
