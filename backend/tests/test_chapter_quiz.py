@@ -71,18 +71,27 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
             json.dumps({"questions": self.questions}), json.dumps(self.grade)]))
         self.stub = patch.object(service, "_provider", AsyncMock(return_value=(self.provider, "English")))
         self.stub.start()
+        service.set_background_session_factory(self.factory)
         self.headers = {"x-user": str(self.uid)}
         self.answers = {"0": "first", "1": "second", "2": "third"}
 
     async def asyncTearDown(self):
+        await service.wait_generation_background_tasks(timeout=10)
+        service.set_background_session_factory(None)
         self.stub.stop()
         await self.client.aclose()
         await self.engine.dispose()
         self.temp.cleanup()
 
-    async def start(self, key=None, **kwargs):
-        return await self.client.post(f"/api/quiz/chapters/{self.chapter}/start", headers=self.headers,
+    async def start(self, key=None, wait=True, **kwargs):
+        response = await self.client.post(f"/api/quiz/chapters/{self.chapter}/start", headers=self.headers,
             json={"attempt_id": key or str(uuid4()), **kwargs})
+        if wait and response.status_code == 202:
+            await service.wait_generation_background_tasks()
+            response = await self.client.get(
+                f"/api/quiz/attempts/{response.json()['id']}", headers=self.headers
+            )
+        return response
 
     async def submit(self, row_id, answers=None, headers=None):
         return await self.client.post(f"/api/quiz/attempts/{row_id}/submit", headers=headers or self.headers,
@@ -175,13 +184,42 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
             return json.dumps({"questions": self.questions})
         self.provider.chat.side_effect = chat
         key = str(uuid4())
-        task = asyncio.create_task(self.start(key))
+        first = await self.start(key, wait=False)
+        self.assertEqual(first.status_code, 202, first.text)
+        replay = await self.start(key, wait=False)
+        self.assertEqual(replay.status_code, 202, replay.text)
+        self.assertEqual(replay.json()["id"], first.json()["id"])
         await asyncio.wait_for(entered.wait(), 3)
-        replay = await self.start(key)
-        self.assertEqual(replay.json()["status"], "generating")
         release.set()
-        result = await task
-        self.assertEqual(result.json()["id"], replay.json()["id"])
+        await service.wait_generation_background_tasks()
+        self.assertEqual(self.provider.chat.await_count, 1)
+        async with self.factory() as db:
+            self.assertEqual(await db.scalar(select(func.count(ChapterQuizAttempt.id))), 1)
+        done = await self.client.get(f"/api/quiz/attempts/{first.json()['id']}", headers=self.headers)
+        self.assertEqual(done.json()["status"], "ready")
+        self.assertEqual(len(done.json()["questions"]), 3)
+
+    async def test_start_returns_generating_before_model_finishes(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def chat(*args, **kwargs):
+            entered.set(); await release.wait()
+            return json.dumps({"questions": self.questions})
+        self.provider.chat.side_effect = chat
+        key = str(uuid4())
+        started = await self.start(key, wait=False)
+        self.assertEqual(started.status_code, 202, started.text)
+        body = started.json()
+        self.assertEqual(body["status"], "generating")
+        self.assertEqual(body["questions"], [])
+        self.assertEqual(body["attempt_id"], key)
+        await asyncio.wait_for(entered.wait(), 3)
+        pending = await self.client.get(f"/api/quiz/attempts/{body['id']}", headers=self.headers)
+        self.assertEqual(pending.json()["status"], "generating")
+        release.set()
+        await service.wait_generation_background_tasks()
+        done = await self.client.get(f"/api/quiz/attempts/{body['id']}", headers=self.headers)
+        self.assertEqual(done.json()["status"], "ready")
+        self.assertEqual(len(done.json()["questions"]), 3)
         self.assertEqual(self.provider.chat.await_count, 1)
 
     async def test_concurrent_submit_same_attempt_records_one_result(self):
@@ -205,7 +243,7 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_ai_schema_does_not_create_fake_results(self):
         self.provider.chat.side_effect = ['{"questions": []}']
         response = await self.start()
-        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.status_code, 200, response.text)
         failed = response.json()
         self.assertEqual(failed["status"], "generation_failed")
         self.assertEqual(failed["questions"], [])
@@ -245,7 +283,7 @@ class ChapterQuizTests(unittest.IsolatedAsyncioTestCase):
         await self.submit(first["id"])
         self.provider.chat.side_effect = [json.dumps({"questions": self.questions})]
         result = await self.start()
-        self.assertEqual(result.status_code, 503, result.text)
+        self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["status"], "generation_failed")
         self.assertIsNone(result.json()["result"])
         self.assertEqual(result.json()["questions"], [])

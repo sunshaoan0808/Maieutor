@@ -71,6 +71,51 @@ export function clearOfflineUserSnapshot(): void {
   }
 }
 
+function parseOfflineUserSnapshot(raw: string): UserInfo | null {
+  let parsed: Record<string, unknown> | null
+  try {
+    parsed = JSON.parse(raw) as Record<string, unknown> | null
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object') return null
+  const { id, username, email, created_at, is_active, locale, is_admin } = parsed
+  if (
+    typeof id !== 'number'
+    || !Number.isSafeInteger(id)
+    || id <= 0
+    || typeof username !== 'string'
+    || !username
+    || typeof email !== 'string'
+    || typeof created_at !== 'string'
+    || !created_at
+    || is_active === false
+  ) {
+    return null
+  }
+  return {
+    id,
+    username,
+    email,
+    is_active: true,
+    created_at,
+    ...(isValidLocale(locale) ? { locale } : {}),
+    ...(typeof is_admin === 'boolean' ? { is_admin } : {}),
+  }
+}
+
+/** Read-only, validated snapshot lookup for startup gates; never mutates storage. */
+export function readValidOfflineUserSnapshot(): UserInfo | null {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(OFFLINE_SESSION_SNAPSHOT_KEY)
+  } catch {
+    return null
+  }
+  if (!raw) return null
+  return parseOfflineUserSnapshot(raw)
+}
+
 function readOfflineUserSnapshot(): UserInfo | null {
   let raw: string | null = null
   try {
@@ -79,40 +124,9 @@ function readOfflineUserSnapshot(): UserInfo | null {
     return null
   }
   if (!raw) return null
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown> | null
-    if (!parsed || typeof parsed !== 'object') {
-      clearOfflineUserSnapshot()
-      return null
-    }
-    const { id, username, email, created_at, is_active, locale, is_admin } = parsed
-    if (
-      typeof id !== 'number'
-      || !Number.isSafeInteger(id)
-      || id <= 0
-      || typeof username !== 'string'
-      || !username
-      || typeof email !== 'string'
-      || typeof created_at !== 'string'
-      || !created_at
-      || is_active === false
-    ) {
-      clearOfflineUserSnapshot()
-      return null
-    }
-    return {
-      id,
-      username,
-      email,
-      is_active: true,
-      created_at,
-      ...(isValidLocale(locale) ? { locale } : {}),
-      ...(typeof is_admin === 'boolean' ? { is_admin } : {}),
-    }
-  } catch {
-    clearOfflineUserSnapshot()
-    return null
-  }
+  const snapshot = parseOfflineUserSnapshot(raw)
+  if (!snapshot) clearOfflineUserSnapshot()
+  return snapshot
 }
 
 let generation = 0

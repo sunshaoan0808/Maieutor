@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react'
+import { getDesktopBridge } from '../services/desktopBridge'
 
 /**
  * Polls /health until the backend answers. The desktop shell starts the
  * backend alongside the window, so first paint can precede the API.
+ * Browsers talk to a deployed API directly and never wait on a local service.
  */
 export function useBackendReady(): { ready: boolean; attempts: number } {
-  const [ready, setReady] = useState(false)
+  const isDesktop = getDesktopBridge() !== null
+  const [ready, setReady] = useState(() => !isDesktop)
   const [attempts, setAttempts] = useState(0)
 
   useEffect(() => {
-    if (ready) return
+    if (!isDesktop || ready) return
     let cancelled = false
     let inFlight = false
     let timer = 0
@@ -42,7 +45,7 @@ export function useBackendReady(): { ready: boolean; attempts: number } {
       window.clearTimeout(timer)
       window.removeEventListener('online', onOnline)
     }
-  }, [ready])
+  }, [isDesktop, ready])
 
   return { ready, attempts }
 }

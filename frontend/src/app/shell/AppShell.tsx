@@ -6,8 +6,10 @@ import { IconButton, Skeleton } from '../../ui'
 import { useAuthStore } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { useSyncStatus } from '../../sync/useSyncStatus'
+import { getDesktopBridge } from '../../services/desktopBridge'
 import { findActiveEntry, findActiveTab } from '../nav'
 import { useBackendReady } from '../useBackendReady'
+import { prefetchHighFrequencyRoutes } from '../routePrefetch'
 import { ErrorBoundary, clearChunkReloadGuard } from '../ErrorBoundary'
 import { useChrome, useShell } from './shellStore'
 import { Sidebar } from './Sidebar'
@@ -182,7 +184,9 @@ function RouteFallback() {
 }
 
 export function AppShell() {
-  const { ready } = useBackendReady()
+  const isDesktopShell = getDesktopBridge() !== null
+  const { ready: backendReady } = useBackendReady()
+  const ready = backendReady || !isDesktopShell
   const location = useLocation()
   const chrome = useChrome()
   const offlineSession = useAuthStore(st => st.offlineSession)
@@ -235,6 +239,10 @@ export function AppShell() {
 
   useShellShortcuts()
   useCoachNudges(ready)
+  useEffect(() => {
+    if (!ready) return
+    prefetchHighFrequencyRoutes()
+  }, [ready])
   useEffect(() => {
     if (!ready) return
     const id = window.setTimeout(clearChunkReloadGuard, 15_000)

@@ -1,5 +1,6 @@
 import { QueryClient } from '@tanstack/react-query'
 import { ApiRequestError } from '../services/apiClient'
+import { installQueryPersistence } from './queryPersist'
 
 /**
  * Server-state cache for rebuilt screens. Offline-first modules (notes, goals,
@@ -10,7 +11,11 @@ export const queryClient = new QueryClient({
     queries: {
       staleTime: 60_000,
       gcTime: 15 * 60_000,
-      refetchOnWindowFocus: true,
+      // Hydrated snapshots stay on screen and are revalidated on their own
+      // stale schedule; focusing the window is not a reason to refetch the
+      // whole first screen. Queries that truly need focus refresh opt in
+      // explicitly at their call site.
+      refetchOnWindowFocus: false,
       retry: (count, error) => {
         if (error instanceof ApiRequestError && error.status && error.status < 500) return false
         return count < 2
@@ -21,6 +26,13 @@ export const queryClient = new QueryClient({
     },
   },
 })
+
+// Keep the production app's cache warm across reloads. Tests import this module
+// for `qk`; installing listeners there would leak storage writes between cases,
+// so tests opt in by calling `installQueryPersistence` with their own client.
+if (import.meta.env.MODE !== 'test') {
+  installQueryPersistence(queryClient)
+}
 
 /** Query keys shared across screens so invalidation stays consistent. */
 export const qk = {

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
-import { useAuthStore } from '../stores/authStore'
+import { useAuthStore, readValidOfflineUserSnapshot } from '../stores/authStore'
 import { getDesktopBridge } from '../services/desktopBridge'
 import { Spinner, Wordmark } from '../ui'
 
@@ -16,6 +16,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [checkAuth])
 
   if (isLoading) {
+    if (readValidOfflineUserSnapshot()) {
+      // A cached snapshot is enough to paint the app immediately; checkAuth keeps
+      // validating in the background and a 401 still falls through to /login.
+      return <>{children}</>
+    }
     return (
       <div
         role="status"

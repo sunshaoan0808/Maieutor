@@ -20,6 +20,7 @@ vi.mock('./shell/globalBehaviours', () => ({
   useOnboardingAutoShow: () => {},
   accountAgeDays: () => 10,
 }))
+vi.mock('./routePrefetch', () => ({ prefetchHighFrequencyRoutes: vi.fn() }))
 vi.mock('./shell/Sidebar', () => ({ Sidebar: () => null }))
 vi.mock('./shell/CommandPalette', () => ({ CommandPalette: () => null }))
 vi.mock('../features/notifications/NotificationBell', () => ({ NotificationBell: () => null }))
@@ -44,6 +45,7 @@ const USER_A: UserInfo = {
 
 function OfflineNotesHarness() {
   const navigate = useNavigate()
+  const userId = useAuthStore(st => st.user?.id)
   const [titles, setTitles] = useState<string[]>([])
 
   useEffect(() => {
@@ -52,7 +54,7 @@ function OfflineNotesHarness() {
       if (active) setTitles(rows.map(r => r.title))
     })
     return () => { active = false }
-  }, [])
+  }, [userId])
 
   return (
     <div data-testid="notes-page">
@@ -109,6 +111,7 @@ describe('offline cold start and recovery revalidation', () => {
     }))
     localStorage.clear()
     sessionStorage.clear()
+    delete window.mnemoxDesktop
     setApiSessionUser(null)
     closeStudyDatabase()
     useAuthStore.setState({
@@ -137,6 +140,7 @@ describe('offline cold start and recovery revalidation', () => {
     await act(async () => root.unmount())
     host.remove()
     client.clear()
+    delete window.mnemoxDesktop
     closeStudyDatabase()
     setApiSessionUser(null)
     vi.unstubAllGlobals()
@@ -159,7 +163,7 @@ describe('offline cold start and recovery revalidation', () => {
     }
   })
 
-  it('opens /notes directly from scoped IndexedDB on offline cold start and keeps BackendWaiting on backend-dependent routes', async () => {
+  it('opens /notes directly from scoped IndexedDB on offline cold start and skips BackendWaiting on Web routes', async () => {
     // Seed local IndexedDB for USER_A before simulating cold start
     await openStudyDatabase(USER_A)
     await db.notes.put({
@@ -197,11 +201,11 @@ describe('offline cold start and recovery revalidation', () => {
     expect(useAuthStore.getState().offlineSession).toBe(true)
     expect(db.name).toBe(studyDatabaseName(USER_A))
 
-    // Navigating to a backend-dependent route while still offline shows BackendWaiting
+    // Web skips the local-service gate for backend-dependent routes too
     const goToday = [...host.querySelectorAll('button')].find(b => b.textContent === '去今日')!
     await act(async () => { goToday.click() })
-    expect(host.textContent).toContain('正在连接本地学习服务…')
-    expect(host.querySelector('[data-testid="today-page"]')).toBeNull()
+    expect(host.querySelector('[data-testid="today-page"]')).not.toBeNull()
+    expect(host.textContent).not.toContain('正在连接本地学习服务…')
   })
 
   it('never uses offline fallback on 401 and immediately redirects to /login while clearing snapshot', async () => {
@@ -262,7 +266,8 @@ describe('offline cold start and recovery revalidation', () => {
     expect(db.name).toBe('StudyAssistantDB:locked')
   })
 
-  it('kicks out to /login when /health recovers and silent revalidation detects a different user account', async () => {
+  it('desktop shell kicks out to /login when /health recovers and silent revalidation detects a different user account', async () => {
+    window.mnemoxDesktop = {}
     localStorage.setItem(OFFLINE_SESSION_SNAPSHOT_KEY, JSON.stringify(USER_A))
     let healthCalls = 0
 

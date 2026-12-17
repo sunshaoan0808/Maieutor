@@ -129,11 +129,11 @@ export function useTodayData() {
     [userId],
   )
   const maxRoadmap = resolveMaxRoadmapParam(dailyLimit)
-  // The four reads below decide the first meaningful Today view. Everything
-  // else waits until these have painted so one slow panel cannot hold them up
-  // inside the same batch response.
+  // Three reads decide the first meaningful Today view: the overview, today's
+  // tasks and the due-review queue. Goal context is ~32KB and only feeds
+  // focus/evidence, so it waits for the first paint instead of competing with
+  // the core batch. Everything else below waits for the same signal.
   const dashboard = useQuery({ queryKey: qk.dashboard, queryFn: getDashboard })
-  const ctx = useQuery({ queryKey: qk.goalContext(), queryFn: () => getAgentGoalContext() })
   const tasks = useQuery({
     // Keep the default key identical to RightUtilityRail so both views share
     // one cache entry and one network read on the default "auto" limit.
@@ -141,8 +141,13 @@ export function useTodayData() {
     queryFn: () => listDailyTasks(today, maxRoadmap),
   })
   const reviews = useQuery({ queryKey: qk.reviewTasks('due', 'all'), queryFn: () => listReviewTasks('due', 'all') })
-  const criticalSettled = !dashboard.isLoading && !ctx.isLoading && !tasks.isLoading && !reviews.isLoading
-  const secondaryReady = useAfterPaint(criticalSettled)
+  const coreSettled = !dashboard.isLoading && !tasks.isLoading && !reviews.isLoading
+  const secondaryReady = useAfterPaint(coreSettled)
+  const ctx = useQuery({
+    queryKey: qk.goalContext(),
+    queryFn: () => getAgentGoalContext(),
+    enabled: secondaryReady,
+  })
   const brief = useQuery({
     queryKey: qk.brief(false),
     queryFn: () => getAgentBrief(false),
@@ -175,11 +180,19 @@ export function useTodayData() {
   )
 
   const availability = deriveTodayAvailability({ dashboard, goals: ctx, tasks, reviews })
+  // Goal context is enabled after first paint, so a still-loading context must
+  // not hide recommendations that the core three already support. A real
+  // goal-context error keeps the previous "don't guess" behavior.
+  const recommendationsReady = availability.recommendationsReady
+    || (availability.criticalStates.goals === 'loading'
+      && availability.criticalStates.dashboard === 'ready'
+      && availability.criticalStates.tasks === 'ready'
+      && availability.criticalStates.reviews === 'ready')
   const plan = useMemo<ReturnType<typeof buildToday>>(
-    () => availability.recommendationsReady
+    () => recommendationsReady
       ? buildToday(dashboard.data, ctx.data, brief.data?.next_actions ?? [], reviews.data ?? [], tasks.data ?? [], sources)
       : { candidates: [], extras: [], minimumDone: false, setup: null },
-    [availability.recommendationsReady, dashboard.data, ctx.data, brief.data, reviews.data, tasks.data, sources],
+    [recommendationsReady, dashboard.data, ctx.data, brief.data, reviews.data, tasks.data, sources],
   )
 
   const queue: QueueItem[] = useMemo(() => buildQueue(tasks.data ?? [], reviews.data ?? []), [tasks.data, reviews.data])
@@ -240,11 +253,11 @@ export function useTodayData() {
     loading,
     error,
     criticalStates: availability.criticalStates,
-    recommendationsReady: availability.recommendationsReady,
+    recommendationsReady,
     queueKnownEmpty: availability.queueKnownEmpty,
-    tasksAllDone: availability.recommendationsReady && (tasks.data?.length ?? 0) > 0
+    tasksAllDone: recommendationsReady && (tasks.data?.length ?? 0) > 0
       && tasks.data!.every(task => task.status === 'completed'),
-    reviewsDone: availability.recommendationsReady && reviews.data?.length === 0,
+    reviewsDone: recommendationsReady && reviews.data?.length === 0,
     refetchAll: () => {
       void dashboard.refetch()
       void ctx.refetch()

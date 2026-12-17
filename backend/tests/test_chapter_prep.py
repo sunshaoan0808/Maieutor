@@ -444,10 +444,19 @@ async def test_quiz_lazily_prepares_chapter_before_provider(env, monkeypatch):
     questions = [{"index": i, "question": f"Q{i}", "reference_answer": f"A{i}"} for i in range(3)]
     provider = SimpleNamespace(model="test-model", chat=AsyncMock(return_value=json.dumps({"questions": questions})))
     monkeypatch.setattr(quiz, "_provider", AsyncMock(return_value=(provider, "English")))
-    async with env.factory() as db:
-        result = await quiz.start_quiz(db, env.uid, env.chapters[2], "lazy-chapter-quiz")
+    quiz.set_background_session_factory(env.factory)
+    try:
+        async with env.factory() as db:
+            started = await quiz.start_quiz(db, env.uid, env.chapters[2], "lazy-chapter-quiz")
+            assert started["status"] == "generating"
+            assert "uniquechapter3" in (await db.get(Chapter, env.chapters[2])).content
+        await quiz.wait_generation_background_tasks()
+        async with env.factory() as check_db:
+            row = await quiz.owned_attempt(check_db, env.uid, started["id"])
+            result = await quiz.serialize(check_db, env.uid, row)
         assert result["status"] == "ready"
-        assert "uniquechapter3" in (await db.get(Chapter, env.chapters[2])).content
+    finally:
+        quiz.set_background_session_factory(None)
 
 
 def test_image_extraction_does_not_visit_other_pages(tmp_path, monkeypatch):
@@ -826,14 +835,24 @@ async def test_quiz_idempotent_hit_scanned_hint_and_extract_timeout_status(env, 
     questions = [{"index": i, "question": f"Q{i}", "reference_answer": f"A{i}"} for i in range(3)]
     provider = SimpleNamespace(model="test-model", chat=AsyncMock(return_value=json.dumps({"questions": questions})))
     monkeypatch.setattr(quiz, "_provider", AsyncMock(return_value=(provider, "English")))
-    async with env.factory() as db:
-        created = await quiz.start_quiz(db, env.uid, env.chapters[2], "idem-quiz")
+    quiz.set_background_session_factory(env.factory)
+    try:
+        async with env.factory() as db:
+            created = await quiz.start_quiz(db, env.uid, env.chapters[2], "idem-quiz")
+        await quiz.wait_generation_background_tasks()
+        async with env.factory() as check_db:
+            row = await quiz.owned_attempt(check_db, env.uid, created["id"])
+            created = await quiz.serialize(check_db, env.uid, row)
         assert created["status"] == "ready"
         spy = AsyncMock(side_effect=AssertionError("idempotent retry must not re-extract"))
         monkeypatch.setattr(material_service.MaterialService, "ensure_chapter_content", spy)
-        replayed = await quiz.start_quiz(db, env.uid, env.chapters[2], "idem-quiz")
+        async with env.factory() as db:
+            replayed = await quiz.start_quiz(db, env.uid, env.chapters[2], "idem-quiz")
         assert replayed["id"] == created["id"]
+        assert replayed["status"] == "ready"
         spy.assert_not_awaited()
+    finally:
+        quiz.set_background_session_factory(None)
 
 
 @pytest.mark.asyncio

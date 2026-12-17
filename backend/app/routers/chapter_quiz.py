@@ -21,6 +21,15 @@ def response(value):
     return value
 
 
+def async_response(value):
+    """Start endpoints persist a generating row before the model runs."""
+    if value["status"] in ("generation_failed", "grading_failed"):
+        return JSONResponse(status_code=503, content=value)
+    if value["status"] == "generating":
+        return JSONResponse(status_code=202, content=value)
+    return value
+
+
 class QuizStart(BaseModel):
     attempt_id: UUID
     study_session_id: int | None = None
@@ -68,7 +77,7 @@ class DrawAnswer(ChallengeAnswer):
 
 @router.post("/chapters/{chapter_id}/challenge")
 async def start_challenge(chapter_id: int, body: ChallengeStart, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    return response(await challenge_service.start_challenge(
+    return async_response(await challenge_service.start_challenge(
         db, int(user.id), chapter_id, str(body.attempt_id), body.study_session_id))
 
 
@@ -130,7 +139,7 @@ async def save_draw_reflection(draw_id: int, body: ChallengeReflection, db: Asyn
 
 @router.post("/chapters/{chapter_id}/start")
 async def start(chapter_id: int, body: QuizStart, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    return response(await service.start_quiz(db, int(user.id), chapter_id, str(body.attempt_id), body.study_session_id))
+    return async_response(await service.start_quiz(db, int(user.id), chapter_id, str(body.attempt_id), body.study_session_id))
 
 
 @router.get("/attempts/{attempt_id}")

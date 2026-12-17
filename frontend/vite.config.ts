@@ -39,6 +39,11 @@ export default defineConfig({
               priority: 40,
             },
             {
+              name: 'vendor-icons',
+              test: /[\\/]node_modules[\\/]lucide-react(?:[\\/]|$)/,
+              priority: 35,
+            },
+            {
               name: 'vendor-offline',
               test: /[\\/]node_modules[\\/](?:dexie|dexie-react-hooks|zustand)(?:[\\/]|$)/,
               priority: 30,

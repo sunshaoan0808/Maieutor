@@ -1,6 +1,7 @@
 """Five-question interactive chapter challenge using the existing quiz attempt table."""
 import hashlib
 import json
+import logging
 import random
 import re
 from datetime import timedelta
@@ -16,6 +17,7 @@ from app.models.concept import Concept, ConceptLink
 from app.models.material import Chapter, Material
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.session import StudySession
+from app.services.background_runner import chapter_generation_runner
 from app.services.chapter_challenge_ai import generate_challenge, is_outline_only_content
 from app.services.chapter_mastery_service import get_chapter_mastery
 from app.services.chapter_quiz_service import _next_review_at, owned_chapter
@@ -33,6 +35,27 @@ TOTAL_QUESTIONS = 5
 SOURCE_EXCERPT_CHARS = 60_000
 CONFIDENCE_LEVELS = ("certain", "unsure", "guess")
 HIGH_CONFIDENCE_REVIEW_DELAY = timedelta(minutes=30)
+
+logger = logging.getLogger(__name__)
+_background_session_factory = None
+
+
+def set_background_session_factory(factory) -> None:
+    """Tests inject their isolated SQLite session factory for background generation."""
+    global _background_session_factory
+    _background_session_factory = factory
+
+
+def _background_factory():
+    if _background_session_factory is not None:
+        return _background_session_factory
+    from app.database import async_session_maker
+    return async_session_maker
+
+
+async def wait_generation_background_tasks(timeout: float = 30.0) -> None:
+    """Test hook: wait for in-flight challenge/quiz generation tasks."""
+    await chapter_generation_runner.drain(timeout)
 
 
 def _normalize_confidence(value):
@@ -295,6 +318,40 @@ async def _failure(db, uid, row_id, token, status):
     return await serialize_challenge(db, uid, row)
 
 
+async def _run_challenge_generation(row_id, uid, token, source):
+    factory = _background_factory()
+    try:
+        async with factory() as bg:
+            provider, language = await _provider(bg, uid)
+            questions = await generate_challenge(provider, source, language)
+            model = str(getattr(provider, "model", type(provider).__name__))[:200]
+            await lock_user_mutation(bg, uid)
+            row = await owned_challenge(bg, uid, row_id)
+            if row.lease_token == token:
+                row.questions_json = _prepare_questions(questions, row.attempt_id)
+                row.status = "ready"
+                row.lease_token = None
+                row.source_json = {**source, "generation_model": model}
+                row.updated_at = utc_now_db()
+            await bg.commit()
+    except Exception:
+        logger.exception("chapter challenge generation failed for attempt %s", row_id)
+        try:
+            async with factory() as bg:
+                await _failure(bg, uid, row_id, token, "generation_failed")
+        except Exception:
+            logger.exception(
+                "chapter challenge failure persistence failed for attempt %s", row_id
+            )
+
+
+def _submit_challenge_generation(row_id, uid, token, source):
+    chapter_generation_runner.submit(
+        f"challenge:{row_id}",
+        lambda: _run_challenge_generation(row_id, uid, token, source),
+    )
+
+
 async def start_challenge(db, uid, chapter_id, attempt_id, session_id=None):
     chapter = await owned_chapter(db, uid, chapter_id)
     existing = await db.scalar(
@@ -433,23 +490,10 @@ async def start_challenge(db, uid, chapter_id, attempt_id, session_id=None):
     row_id, token, source = row.id, row.lease_token, dict(row.source_json)
     await db.commit()
 
-    try:
-        provider, language = await _provider(db, uid)
-        questions = await generate_challenge(provider, source, language)
-        model = str(getattr(provider, "model", type(provider).__name__))[:200]
-    except Exception:
-        return await _failure(db, uid, row_id, token, "generation_failed")
-
-    await lock_user_mutation(db, uid)
-    row = await owned_challenge(db, uid, row_id)
-    if row.lease_token == token:
-        row.questions_json = _prepare_questions(questions, row.attempt_id)
-        row.status = "ready"
-        row.lease_token = None
-        row.source_json = {**source, "generation_model": model}
-        row.updated_at = utc_now_db()
+    payload = await serialize_challenge(db, uid, row)
     await db.commit()
-    return await serialize_challenge(db, uid, row)
+    _submit_challenge_generation(row_id, uid, token, source)
+    return payload
 
 
 def _normalize_text(value: str) -> str:

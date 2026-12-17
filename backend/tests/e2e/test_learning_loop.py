@@ -44,6 +44,8 @@ async def _learning_loop(tmp_path, monkeypatch):
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, expire_on_commit=False)
+    from app.services import chapter_quiz_service as quiz_service
+    quiz_service.set_background_session_factory(factory)
     async def database():
         async with factory() as db:
             try:
@@ -116,7 +118,7 @@ async def _learning_loop(tmp_path, monkeypatch):
             return response.json()
         async def post(path, body):
             response = await client.post(path, headers=headers, json=body)
-            assert response.status_code == 200, response.text
+            assert response.status_code in (200, 202), response.text
             return response.json()
 
         baseline = await get("/api/learning/day-progress")
@@ -132,6 +134,9 @@ async def _learning_loop(tmp_path, monkeypatch):
         # F3 start/answer/refresh/submit is separate from formal interval review.
         quiz = await post(f"/api/quiz/chapters/{chapter_id}/start",
                           {"attempt_id": str(uuid4()), "study_session_id": session_id})
+        assert quiz["status"] == "generating"
+        await quiz_service.wait_generation_background_tasks()
+        quiz = await get(f"/api/quiz/attempts/{quiz['id']}")
         assert quiz["status"] == "ready" and len(quiz["questions"]) == 3
         assert (await get(f"/api/quiz/attempts/{quiz['id']}"))["questions"] == quiz["questions"]
         denied = await client.get(f"/api/quiz/attempts/{quiz['id']}", headers=foreign)
@@ -213,6 +218,8 @@ async def _learning_loop(tmp_path, monkeypatch):
         # One generation, one grading, one evaluation despite all lost-response replays.
         assert len(calls) == 3
     finally:
+        await quiz_service.wait_generation_background_tasks(timeout=5)
+        quiz_service.set_background_session_factory(None)
         if previous is None:
             app.dependency_overrides.pop(get_db, None)
         else:

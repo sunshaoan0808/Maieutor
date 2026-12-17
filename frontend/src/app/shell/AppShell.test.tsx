@@ -10,6 +10,7 @@ import { useAuthStore } from '../../stores/authStore'
 
 const backendState = vi.hoisted(() => ({ ready: false }))
 vi.mock('../useBackendReady', () => ({ useBackendReady: () => ({ ready: backendState.ready, attempts: 0 }) }))
+vi.mock('../routePrefetch', () => ({ prefetchHighFrequencyRoutes: vi.fn() }))
 vi.mock('./globalBehaviours', () => ({
   useCoachNudges: () => {}, useOnboardingAutoShow: () => {}, accountAgeDays: () => 10,
 }))
@@ -56,6 +57,7 @@ async function escape(target: Element) {
 
 beforeEach(() => {
   backendState.ready = false
+  window.mnemoxDesktop = {}
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   width = 1200
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
@@ -80,6 +82,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   client.clear()
+  delete window.mnemoxDesktop
   vi.unstubAllGlobals()
 })
 
@@ -213,6 +216,26 @@ it('keeps BackendWaiting for backend-dependent routes when backend is not ready'
     expect(host.querySelector('[data-testid="backend-waiting"]')).not.toBeNull()
     expect(host.querySelector('[data-testid="online-outlet"]')).toBeNull()
   }
+})
+
+it('never enters BackendWaiting on Web even if the backend flag is not ready', async () => {
+  delete window.mnemoxDesktop
+  backendState.ready = false
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={['/today']}>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route path="*" element={<div data-testid="web-outlet">web outlet</div>} />
+            </Route>
+          </Routes>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  ))
+  expect(host.querySelector('[data-testid="web-outlet"]')).not.toBeNull()
+  expect(host.querySelector('[data-testid="backend-waiting"]')).toBeNull()
 })
 
 it('triggers silent offline session revalidation when backend ready transitions from false to true', async () => {

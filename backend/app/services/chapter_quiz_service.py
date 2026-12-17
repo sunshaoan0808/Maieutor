@@ -1,5 +1,6 @@
 """Durable active-practice attempts, isolated from formal review scheduling."""
 import hashlib
+import logging
 from datetime import timedelta
 from uuid import uuid4
 from fastapi import HTTPException
@@ -11,6 +12,7 @@ from app.models.concept import Concept, ConceptLink
 from app.models.material import Chapter, Material
 from app.models.question import Question, WrongQuestion, ReviewSchedule
 from app.models.session import StudySession
+from app.services.background_runner import chapter_generation_runner
 from app.services.chapter_quiz_ai import generate_quiz, grade_quiz
 from app.services.chapter_mastery_service import get_chapter_mastery
 from app.services.folder_mindmap_service import (
@@ -25,6 +27,28 @@ from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import utc_now_db, to_utc_iso
 
 LEASE_SECONDS = 180
+
+logger = logging.getLogger(__name__)
+_background_session_factory = None
+
+
+def set_background_session_factory(factory) -> None:
+    """Tests inject their isolated SQLite session factory for background generation."""
+    global _background_session_factory
+    _background_session_factory = factory
+
+
+def _background_factory():
+    if _background_session_factory is not None:
+        return _background_session_factory
+    from app.database import async_session_maker
+    return async_session_maker
+
+
+async def wait_generation_background_tasks(timeout: float = 30.0) -> None:
+    """Test hook: wait for in-flight challenge/quiz generation tasks."""
+    await chapter_generation_runner.drain(timeout)
+
 
 
 def _next_review_at():
@@ -173,6 +197,38 @@ async def _failure(db, uid, row_id, token, status):
     return await serialize(db, uid, row)
 
 
+async def _run_quiz_generation(row_id, uid, token, source):
+    factory = _background_factory()
+    try:
+        async with factory() as bg:
+            provider, language = await _provider(bg, uid)
+            questions = await generate_quiz(provider, source, language)
+            model = str(getattr(provider, "model", type(provider).__name__))[:200]
+            await lock_user_mutation(bg, uid)
+            row = await owned_attempt(bg, uid, row_id)
+            if row.lease_token == token:
+                row.questions_json, row.status, row.lease_token = questions, "ready", None
+                row.source_json = {**source, "generation_model": model}
+                row.updated_at = utc_now_db()
+            await bg.commit()
+    except Exception:
+        logger.exception("chapter quiz generation failed for attempt %s", row_id)
+        try:
+            async with factory() as bg:
+                await _failure(bg, uid, row_id, token, "generation_failed")
+        except Exception:
+            logger.exception(
+                "chapter quiz failure persistence failed for attempt %s", row_id
+            )
+
+
+def _submit_quiz_generation(row_id, uid, token, source):
+    chapter_generation_runner.submit(
+        f"quiz:{row_id}",
+        lambda: _run_quiz_generation(row_id, uid, token, source),
+    )
+
+
 async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
     chapter = await owned_chapter(db, uid, chapter_id)
     existing_attempt = await db.scalar(select(ChapterQuizAttempt).where(
@@ -243,20 +299,10 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
     await db.flush()
     row_id, token, source = row.id, row.lease_token, dict(row.source_json)
     await db.commit()
-    try:
-        provider, language = await _provider(db, uid)
-        questions = await generate_quiz(provider, source, language)
-        model = str(getattr(provider, "model", type(provider).__name__))[:200]
-    except Exception:
-        return await _failure(db, uid, row_id, token, "generation_failed")
-    await lock_user_mutation(db, uid)
-    row = await owned_attempt(db, uid, row_id)
-    if row.lease_token == token:
-        row.questions_json, row.status, row.lease_token = questions, "ready", None
-        row.source_json = {**source, "generation_model": model}
-        row.updated_at = utc_now_db()
+    payload = await serialize(db, uid, row)
     await db.commit()
-    return await serialize(db, uid, row)
+    _submit_quiz_generation(row_id, uid, token, source)
+    return payload
 
 
 def validate_answers(answers, *, complete=False):

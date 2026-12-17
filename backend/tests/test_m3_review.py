@@ -98,6 +98,7 @@ class M3ReviewTests(unittest.IsolatedAsyncioTestCase):
         async with self.engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
         self.factory = async_sessionmaker(self.engine, expire_on_commit=False)
+        quiz_service.set_background_session_factory(self.factory)
         factory = self.factory
 
         async def get_db_override():
@@ -128,6 +129,8 @@ class M3ReviewTests(unittest.IsolatedAsyncioTestCase):
         return {"Authorization": "Bearer " + create_access_token({"sub": str(user_id), "token_version": 0})}
 
     async def asyncTearDown(self):
+        await quiz_service.wait_generation_background_tasks(timeout=10)
+        quiz_service.set_background_session_factory(None)
         await self.client.aclose()
         app.dependency_overrides.pop(get_db, None)
         await self.engine.dispose()
@@ -260,16 +263,11 @@ class M3ReviewTests(unittest.IsolatedAsyncioTestCase):
                 json={"attempt_id": "550e8400-e29b-41d4-a716-446655440000"},
                 headers=self.auth,
             )
-        self.assertEqual(resp.status_code, 200, resp.text)
-        attempt_id = resp.json()["id"]
-
-        # 等生成完成（轮询直到 ready）
-        for _ in range(20):
-            resp = await self.client.get(f"/api/quiz/attempts/{attempt_id}", headers=self.auth)
-            if resp.json()["status"] == "ready":
-                break
-            import asyncio
-            await asyncio.sleep(0.1)
+            self.assertEqual(resp.status_code, 202, resp.text)
+            attempt_id = resp.json()["id"]
+            await quiz_service.wait_generation_background_tasks()
+        got = await self.client.get(f"/api/quiz/attempts/{attempt_id}", headers=self.auth)
+        self.assertEqual(got.json()["status"], "ready", got.text)
 
         # 提交答案：故意答错
         with self.stub_quiz_provider():
