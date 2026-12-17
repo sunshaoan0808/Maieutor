@@ -1060,9 +1060,10 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
   - `Settings > AI 预算`（`BudgetSection.tsx`）：展示月额度、已用/剩余、进度条，可改额度、开关和撤回同意。
   - `AiBudgetGuard.tsx`：`apiClient` 识别 `402 AI_BUDGET_EXCEEDED` 后广播事件并弹窗，用户可选「暂不调用」或「同意本月继续」。
 - **验证**：
+  - 首轮部署实测：预生成并发 6 次模型调用仅落 10/15 张（单批失败即中止；且 JSON 列表原地 append 未被 SQLAlchemy 标脏，最新批未入库）。修复：按批次落盘、失败继续重试最多 6 批、重启续跑已有卡片、每批前复查 `ensure_ai_budget`；新增 partial 续跑测试，`test_draw_pregen + test_ai_budget + architecture` **10 passed**。
   - 后端定向 11 个测试文件：**70 passed / EXIT=0**；其中新增 `test_ai_budget.py`（含 provider factory 前置拦截）与 `test_draw_pregen.py`，transaction ownership 登记已补齐。
   - 前端 `npx tsc --noEmit` / `npm run lint` / `npm run build` 均 **EXIT=0**；`vitest` 抽卡相关 2 文件 **12 passed / EXIT=0**（新增渐进首卡 + 后台补卡不跳位用例）。
-  - 迁移尚未在生产 apply；**未 push、未部署**。
+  - 生产部署：2026-12-17 02:45Z 备份 `/root/backups/maieutor_pre_aibudget_20261217T024531Z.sql.gz`，重建 backend/frontend，`alembic current=20261217_113_ai_budget (head)`；`/health=200`、`/api/ai-budget=200`、`ROOT=200`、无鉴权抽卡 `401`（提交尚未 push 到 fork）。
 
 ---
 

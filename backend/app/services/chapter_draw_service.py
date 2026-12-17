@@ -409,31 +409,62 @@ async def pregen_draw_cards(db, uid: int, chapter_id: int, day: str | None = Non
         await db.refresh(deck)
 
     provider, language = await _provider(db, uid)
-    prepared: list[dict] = []
-    prompts: list[str] = []
+    from app.services.ai_budget_service import ensure_ai_budget
+
+    prior_source = dict(deck.source_json or {})
+    prior_consumed = int(prior_source.get("consumed_count") or 0)
+    prepared: list[dict] = sorted(
+        (dict(card) for card in (deck.questions_json or [])),
+        key=lambda item: int(item.get("index", 0)),
+    )
+    prompts = [str(card.get("prompt") or "") for card in prepared]
+    failed_batches = 0
+    last_error: Exception | None = None
     try:
-        while len(prepared) < target:
+        while len(prepared) < target and failed_batches < 6:
             count = min(TOTAL_ITEMS, target - len(prepared))
             payload_source = _source_with_avoid(source_payload, prompts)
-            cards = await generate_cards(
-                provider, payload_source, language, count=count, require_focus=not prepared
-            )
+            await ensure_ai_budget(db, uid)
+            try:
+                cards = await generate_cards(
+                    provider, payload_source, language, count=count, require_focus=not prepared
+                )
+            except Exception as exc:
+                failed_batches += 1
+                last_error = exc
+                logger.warning(
+                    "draw pregen batch failed user=%s chapter=%s prepared=%s/%s attempt=%s: %s",
+                    uid, chapter_id, len(prepared), target, failed_batches, exc,
+                )
+                continue
             for card in cards:
                 card = dict(card)
                 card["index"] = len(prepared)
                 prepared.append(_prepare_card(card))
                 prompts.append(str(card.get("prompt") or ""))
+            # Persist each successful batch so a restart/crash resumes instead of
+            # paying for the same cards twice.
+            deck.questions_json = list(prepared)
+            deck.source_json = {**source_payload, "consumed_count": prior_consumed}
+            deck.status = "generating"
+            deck.error_code = None
+            await db.commit()
+        if len(prepared) < target:
+            raise ValueError(
+                f"Only generated {len(prepared)}/{target} cards after {failed_batches} failed batches"
+            ) from last_error
         deck.questions_json = prepared
         deck.status = "ready"
         deck.error_code = None
         source_payload.update(generation_model=str(getattr(provider, "model", ""))[:200])
-        source_payload["consumed_count"] = 0
+        source_payload["consumed_count"] = prior_consumed
         deck.source_json = source_payload
         await db.commit()
         return {"status": "ready", "generated": len(prepared), "attempt_id": attempt_id}
     except Exception as exc:
         deck.questions_json = prepared
         source_payload["generation_failed"] = True
+        source_payload["consumed_count"] = prior_consumed
         deck.source_json = source_payload
         deck.status = "ready" if prepared else "generation_failed"
         deck.error_code = "partial_generation" if prepared else "generation_unavailable"

@@ -141,6 +141,47 @@ class DrawPregenTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(second["questions"]), 5)
             self.assertEqual(self.provider.chat.await_count, 3)
 
+    async def test_pregen_resumes_a_partial_deck_instead_of_regenerating_it(self):
+        real_chat = AsyncMock(side_effect=self._chat)
+        calls = 0
+
+        async def flaky_chat(messages, **kwargs):
+            nonlocal calls
+            calls += 1
+            # Two batches succeed (10 cards); six further batches fail twice each.
+            if calls >= 3:
+                raise ValueError("transient invalid card batch")
+            return await real_chat(messages, **kwargs)
+
+        self.provider.chat = AsyncMock(side_effect=flaky_chat)
+        async with self.factory() as db:
+            first = await service.pregen_draw_cards(db, self.uid, self.chapter, "20261219")
+            self.assertEqual(first["status"], "partial", first)
+            self.assertEqual(first["generated"], 10, first)
+            self.assertEqual(self.provider.chat.await_count, 8)
+            deck = await db.scalar(
+                select(ChapterQuizAttempt).where(
+                    ChapterQuizAttempt.attempt_id == first["attempt_id"]
+                )
+            )
+            self.assertEqual(deck.status, "ready")
+            self.assertEqual(len(deck.questions_json), 10)
+            self.assertEqual(deck.error_code, "partial_generation")
+
+        self.provider.chat = AsyncMock(side_effect=self._chat)
+        async with self.factory() as db:
+            second = await service.pregen_draw_cards(db, self.uid, self.chapter, "20261219")
+            self.assertEqual(second["status"], "ready", second)
+            self.assertEqual(second["generated"], 15, second)
+            self.assertEqual(self.provider.chat.await_count, 1)
+            deck = await db.scalar(
+                select(ChapterQuizAttempt).where(
+                    ChapterQuizAttempt.attempt_id == second["attempt_id"]
+                )
+            )
+            self.assertEqual(deck.error_code, None)
+            self.assertEqual(len(deck.questions_json), 15)
+
     async def test_nightly_worker_generates_active_chapter_pool(self):
         async with self.factory() as db:
             outcome = await worker.run_draw_pregen_once(
