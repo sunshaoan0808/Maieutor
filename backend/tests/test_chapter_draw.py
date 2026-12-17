@@ -74,6 +74,7 @@ class ChapterDrawTests(unittest.IsolatedAsyncioTestCase):
             material = Material(user_id=owner.id, title="Physics")
             db.add(material)
             await db.flush()
+            self.material = material.id
             chapter = Chapter(
                 material_id=material.id,
                 title="Energy",
@@ -347,6 +348,47 @@ class ChapterDrawTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.provider.chat.await_count, 2)
         conflict = await self.start("questions", key=key)
         self.assertEqual(conflict.status_code, 409)
+
+    async def test_outline_stub_falls_back_to_material_body(self):
+        toc = "第 1 章 能量 /1\n1.1 能量 /1\n1.2 动能 /2\n"
+        async with self.factory.begin() as db:
+            material = await db.get(Material, self.material)
+            material.content = (
+                "第 1 章 能量\n"
+                + (
+                    "Energy is conserved. Kinetic energy depends on mass and speed. "
+                    "Energy is not destroyed when it changes form. "
+                )
+                * 80
+            )
+            chapter = Chapter(
+                material_id=self.material, title="第 1 章 能量", content=toc, order_index=0
+            )
+            db.add(chapter)
+            await db.flush()
+            stub_chapter = chapter.id
+            db.add(
+                ConceptLink(
+                    user_id=self.uid,
+                    concept_id=self.concept,
+                    target_type="chapter",
+                    target_id=stub_chapter,
+                )
+            )
+
+        response = await self.start("cards", chapter_id=stub_chapter)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.provider.chat.await_count, 1)
+        async with self.factory() as db:
+            row = await db.get(ChapterQuizAttempt, response.json()["id"])
+            source = row.source_json or {}
+            self.assertTrue(source.get("source_from_material"))
+            self.assertIn("Energy is conserved.", source["content"])
+            self.assertNotIn("1.2 动能 /2", source["content"])
+        got = await self.client.get(
+            f"/api/quiz/draw/{response.json()['id']}", headers=self.headers
+        )
+        self.assertEqual(got.status_code, 200, got.text)
 
     async def test_generation_failure_returns_503_without_fabrication(self):
         async def broken(messages, **kwargs):

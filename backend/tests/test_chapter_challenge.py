@@ -741,6 +741,49 @@ class ChapterChallengeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("目录", resumed.json()["detail"])
         self.assertEqual(self.provider.chat.await_count, calls_before)
 
+    async def test_outline_stub_falls_back_to_material_body(self):
+        body = (
+            "Energy is conserved. Kinetic energy depends on mass and speed. " * 80
+        )
+        toc = "第 1 章 能量 /1\n1.1 能量 /1\n1.2 动能 /2\n"
+        self.assertTrue(is_outline_only_content(toc))
+        async with self.factory.begin() as db:
+            material = await db.get(Material, self.material)
+            material.content = "第 1 章 能量\n" + body
+            chapter = Chapter(
+                material_id=self.material,
+                title="第 1 章 能量",
+                content=toc,
+                order_index=0,
+            )
+            db.add(chapter)
+            await db.flush()
+            stub_chapter = chapter.id
+            db.add(
+                ConceptLink(
+                    user_id=self.uid,
+                    concept_id=self.concept,
+                    target_type="chapter",
+                    target_id=stub_chapter,
+                )
+            )
+
+        calls_before = self.provider.chat.await_count
+        started = await self.start(chapter_id=stub_chapter)
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(self.provider.chat.await_count, calls_before + 1)
+        async with self.factory() as db:
+            row = await db.get(ChapterQuizAttempt, started.json()["id"])
+            source = row.source_json or {}
+            self.assertTrue(source.get("source_from_material"))
+            self.assertIn("Energy is conserved.", source["content"])
+            self.assertNotIn("1.2 动能 /2", source["content"])
+            self.assertGreater(len(source["content"]), 400)
+        resumed = await self.client.get(
+            f"/api/quiz/challenges/{started.json()['id']}", headers=self.headers
+        )
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+
     async def test_toc_lookup_and_outline_metadata_questions_are_rejected(self):
         source = {
             "chapter_id": self.chapter,

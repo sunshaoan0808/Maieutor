@@ -98,6 +98,24 @@ def test_oversized_section_splits_on_page_boundaries():
     assert [s.page_start for s in sections] == sorted(s.page_start for s in sections)
 
 
+def test_tiny_page_tail_does_not_swallow_next_chapter():
+    content = (
+        "第 1 章 长章\n[第 1 页]\n"
+        + "甲" * 8900
+        + "\n[第 2 页]\n"
+        + "乙" * 100
+        + "\n第 2 章 次章\n"
+        + "丙" * 600
+    )
+    sections = split_sections(content)
+    next_start = content.index("第 2 章 次章")
+    assert sections[0].title == "第 1 章 长章"
+    assert sections[0].end == next_start
+    second = [s for s in sections if s.start == next_start]
+    assert len(second) == 1 and second[0].title == "第 2 章 次章"
+    assert _joined_equals(content, sections)
+
+
 def test_blank_content_yields_nothing():
     assert split_sections("") == []
     assert split_sections("   \n\t ") == []

@@ -37,6 +37,26 @@ class ChapterTextTests(unittest.TestCase):
         self.assertEqual(text, "梗概")
         self.assertFalse(derived)
 
+    def test_force_material_ignores_long_outline_stub(self):
+        stub = (
+            "第 1 章 表面组装技术基础 /3\n" + "".join(
+                f"1.{i} 焊点形成与检测 /{i + 3}\n" for i in range(1, 45)
+            )
+        )
+        self.assertGreaterEqual(len(stub), 400)
+        default_text, default_derived = resolve_chapter_text(
+            BODY, _chapter("第1 章 表面组装技术基础", stub)
+        )
+        self.assertEqual(default_text, stub.strip())
+        self.assertFalse(default_derived)
+        text, derived = resolve_chapter_text(
+            BODY,
+            _chapter("第1 章 表面组装技术基础", stub),
+            force_material=True,
+        )
+        self.assertTrue(derived)
+        self.assertIn("回流焊峰值温度曲线", text)
+
     def test_unions_repeated_running_headers(self):
         chapter_one = "第 1 章 表面组装技术基础\n" + ("焊点形成。" * 80) + "\n"
         content = chapter_one + "[第 16 页]\n" + chapter_one + "[第 17 页]\n" + chapter_one + \

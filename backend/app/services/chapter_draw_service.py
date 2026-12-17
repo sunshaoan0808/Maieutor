@@ -197,7 +197,10 @@ async def start_draw(db, uid, chapter_id: int, attempt_id: str, draw_mode: str, 
 
     await lock_user_mutation(db, uid)
     chapter = await owned_chapter(db, uid, chapter_id)
-    if (chapter.content or "").strip() and is_outline_only_content(chapter.content):
+    source_text, source_from_material = await challenge_service.resolve_chapter_source(
+        db, chapter
+    )
+    if source_text and is_outline_only_content(source_text):
         raise HTTPException(422, OUTLINE_ONLY_DETAIL)
     if session_id is not None:
         session = await db.scalar(
@@ -222,7 +225,7 @@ async def start_draw(db, uid, chapter_id: int, attempt_id: str, draw_mode: str, 
         if row.status not in ("generation_failed", "generating") or challenge_service.busy(row):
             return serialize_draw(row)
     else:
-        if not (chapter.content or "").strip():
+        if not source_text:
             if chapter.content_status == "scanned":
                 raise HTTPException(422, "Scanned chapter needs OCR before a draw")
             raise HTTPException(422, "Chapter has no source content for a draw")
@@ -243,7 +246,7 @@ async def start_draw(db, uid, chapter_id: int, attempt_id: str, draw_mode: str, 
 
         linked = [{"id": concept.id, "name": concept.name} for concept in concepts]
         followup = await quiz_followup(db, uid, chapter, linked)
-        excerpt = chapter.content[:16000]
+        excerpt = source_text[: challenge_service.SOURCE_EXCERPT_CHARS]
         if draw_mode == "cards":
             cards_in_round = 5
         elif draw_mode == "questions":
@@ -259,8 +262,9 @@ async def start_draw(db, uid, chapter_id: int, attempt_id: str, draw_mode: str, 
             "chapter_id": chapter_id,
             "chapter_title": chapter.title,
             "content": excerpt,
-            "source_hash": hashlib.sha256(chapter.content.encode()).hexdigest(),
-            "source_excerpt_only": len(excerpt) < len(chapter.content),
+            "source_hash": hashlib.sha256(source_text.encode()).hexdigest(),
+            "source_excerpt_only": len(source_text) > len(excerpt),
+            "source_from_material": source_from_material,
             "concepts": linked,
             "followup": followup,
             "rubric_version": RUBRIC_VERSION,
@@ -276,6 +280,21 @@ async def start_draw(db, uid, chapter_id: int, attempt_id: str, draw_mode: str, 
             source_json=source_payload,
         )
         db.add(row)
+
+    assert row is not None
+    existing_source = dict(row.source_json or {})
+    stored_content = existing_source.get("content")
+    if not (
+        isinstance(stored_content, str) and stored_content.strip()
+    ) or is_outline_only_content(stored_content):
+        excerpt = source_text[: challenge_service.SOURCE_EXCERPT_CHARS]
+        existing_source.update(
+            content=excerpt,
+            source_hash=hashlib.sha256(source_text.encode()).hexdigest(),
+            source_excerpt_only=len(source_text) > len(excerpt),
+            source_from_material=source_from_material,
+        )
+        row.source_json = existing_source
 
     row.status = "generating"
     row.error_code = None
@@ -600,6 +619,12 @@ async def save_draw_wrong(db, uid, draw_id: int, index: int):
 async def get_draw(db, uid, draw_id: int):
     row = await owned_draw(db, uid, draw_id)
     chapter = await db.get(Chapter, row.chapter_id)
-    if chapter is not None and (chapter.content or "").strip() and is_outline_only_content(chapter.content):
+    chapter_source = ""
+    if chapter is not None:
+        chapter_source, _derived = await challenge_service.resolve_chapter_source(
+            db, chapter
+        )
+    candidate = challenge_service._source_candidate(row, chapter_source)
+    if candidate and is_outline_only_content(candidate):
         raise HTTPException(422, OUTLINE_ONLY_DETAIL)
     return serialize_draw(row)

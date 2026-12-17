@@ -175,6 +175,35 @@ def _merge_tiny(sections: list[Section], content: str = "") -> list[Section]:
     ]
 
 
+def _merge_tiny_tails(sections: list[Section]) -> list[Section]:
+    """Merge leftover page-tail fragments into the previous section.
+
+    After oversized sections are split at page boundaries, the last fragment
+    can be shorter than MIN_SECTION_CHARS. Merging it into the *next* section
+    would move the next chapter's heading and title backwards, swallowing the
+    first pages of that chapter. A tail belongs to the section before it.
+    """
+    merged: list[Section] = []
+    for section in sections:
+        if merged and section.chars < MIN_SECTION_CHARS:
+            prev = merged[-1]
+            merged[-1] = Section(
+                index=prev.index,
+                title=prev.title,
+                start=prev.start,
+                end=section.end,
+                page_start=prev.page_start,
+                page_end=section.page_end,
+            )
+            continue
+        merged.append(section)
+    return [
+        Section(index=i + 1, title=s.title, start=s.start, end=s.end,
+                page_start=s.page_start, page_end=s.page_end)
+        for i, s in enumerate(merged)
+    ]
+
+
 def _split_oversized(sections: list[Section], content: str) -> list[Section]:
     """超长段按页码标记再切；切点找不到页码时就保持原段（不硬切碎句子）。"""
     marks = [(m.start(), int(m.group(1))) for m in PAGE_MARK.finditer(content)]
@@ -367,7 +396,7 @@ def split_sections(content: str, chapters: Sequence[ChapterLike] | None = None) 
         _merge_tiny(_fold_toc_entries(_merge_same_titles(sections), content), content), content
     )
     # 长章切完后可能留下几页的尾巴（不足 MIN_SECTION_CHARS），再并一次，别让碎段进精读清单
-    final = _disambiguate_titles(_merge_tiny(sections, content), content)
+    final = _disambiguate_titles(_merge_tiny_tails(sections), content)
     final = [
         Section(index=s.index, title=_display_title(s.title), start=s.start, end=s.end,
                 page_start=s.page_start, page_end=s.page_end)

@@ -1029,6 +1029,23 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
   - 本地 Vite 预览 + Chromium/Playwright（桌面 1280×800、安卓 412×915 浅色主题，接口 mock 但走真实组件与请求链路）：知识卡正面不泄露背面 → 翻面显示答案/解析/原文 → 自评与「长期记忆」已存态 → 5 张走到结算「记住 4 / 5」「再抽 5 张」；两视口无横向溢出、console 0 error。
   - 说明：后端全量 `-n 4` 回归在本轮 395s 超时（已跑到约 3%，非失败），本次以 27 个定向用例覆盖改动链路；未 push，未部署。
 
+### 2026-12-17 目录章节误判 422 + 切分尾巴抢占下一章标题（缺陷修复）
+
+- **现象**：用户阅读第 3 章时，3 分钟挑战 / 抽卡提示「本章只有目录或提纲，缺少正文」；阅读解析出的第 3 章正文从 PDF 第 100 页 3.2 节开始，缺 3.1。
+- **根因（已用生产数据核实）**：
+  1. `chapters.id=40` 的 `chapters.content` 只有 144 字目录（10 行带 `/页码`），正文在 `materials.id=9`（301,120 字）；挑战与抽卡只读 `chapter.content`，未走 `resolve_chapter_text`。
+  2. `chapter_challenge_service` / `chapter_draw_service` 的 422 门控直接判定原始章节字段；且 `resolve_chapter_text` 对 `len(own)>=400` 的目录字段会提前返回，长目录章也修不了。
+  3. `deepread_sections` 末尾把长章切分后的 36 字页尾（标题仍属第 2 章）并入下一段，抢走了第 3 章标题和首段，导致第 3 章只解析出 31,635 字并从 3.2 起；修复后为 40,024 字，覆盖 3.1–3.9。
+- **修法**：
+  - `chapter_text.resolve_chapter_text(..., force_material=True)`：允许目录/提纲字段（含 >=400 字的长目录）强制从教材正文解析。
+  - 新增 `chapter_challenge_service.resolve_chapter_source`：章节字段非目录才直接用，否则回退教材正文；挑战、抽卡的新建/读取/重试及旧目录缓存刷新统一使用；送模型上限从 16,000 字提到 60,000 字（第 3 章 40,024 字可全覆盖）。
+  - `deepread_sections` 新增 `_merge_tiny_tails`，切分产生的页尾并入前一段，不再改写下一章标题。
+  - 新增回归：长目录 stub 强制教材解析、章节字段为目录但教材有正文时挑战/抽卡成功且记录解析来源、页尾不吞下一章标题。
+- **验证**：
+  - `pytest tests/test_chapter_challenge.py tests/test_chapter_draw.py tests/test_chapter_quiz.py tests/test_chapter_text.py tests/test_deepread_sections.py tests/test_d5_chapter_consumers.py tests/test_lesson_bundle.py tests/test_lessons_api.py tests/test_transaction_ownership_architecture.py` → **63 passed / EXIT=0**。
+  - 生产数据离线复核 `chapters.id=40`：`derived=True`、**40,024 字**、含 `3.1` / `3.2` / `3.9`；`split_sections` 第 3 章分段从 64,819 起，不再从 73,208 起。
+  - 代码已本地提交，**未 push、未部署**。
+
 ---
 
 下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。

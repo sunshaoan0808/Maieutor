@@ -58,10 +58,16 @@ def _span(sections: Iterable[Section], title: str, token: str | None) -> Section
 def resolve_chapter_text(
     material_content: str | None,
     chapter: Any,
+    *,
+    force_material: bool = False,
 ) -> tuple[str, bool]:
-    """Return ``(text, derived_from_material)`` for the given chapter."""
+    """Return ``(text, derived_from_material)`` for the given chapter.
+
+    ``force_material`` ignores a long-but-thin own content field (for example a
+    multi-line table of contents) and resolves the real body from the material.
+    """
     own = (chapter.content or "").strip()
-    if len(own) >= MIN_USABLE_CHARS:
+    if len(own) >= MIN_USABLE_CHARS and not force_material:
         return own, False
     content = (material_content or "").strip()
     if not content:

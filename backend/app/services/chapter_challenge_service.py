@@ -19,6 +19,7 @@ from app.models.session import StudySession
 from app.services.chapter_challenge_ai import generate_challenge, is_outline_only_content
 from app.services.chapter_mastery_service import get_chapter_mastery
 from app.services.chapter_quiz_service import _next_review_at, owned_chapter
+from app.services.chapter_text import resolve_chapter_text
 from app.services.learner_model_service import record_evidence
 from app.services.learning_event_service import record_learning_event
 from app.services.review_schedule_identity import ensure_review_schedule
@@ -29,6 +30,7 @@ LEASE_SECONDS = 180
 RUBRIC_VERSION = "chapter-challenge-v1"
 OUTLINE_ONLY_DETAIL = "本章只有目录或提纲，缺少正文，暂时无法生成有效的挑战题。"
 TOTAL_QUESTIONS = 5
+SOURCE_EXCERPT_CHARS = 60_000
 
 
 def busy(row):
@@ -53,6 +55,34 @@ async def owned_challenge(db, uid, challenge_id):
     if row is None or (row.source_json or {}).get("mode") != "challenge":
         raise HTTPException(404, "Challenge not found")
     return row
+
+
+async def resolve_chapter_source(db, chapter) -> tuple[str, bool]:
+    """Return usable chapter body text, falling back to the material body.
+
+    A ``chapters.content`` value can be a long table of contents instead of the
+    chapter body. In that case the real prose is resolved from the material.
+    """
+    own = (chapter.content or "").strip()
+    if own and not is_outline_only_content(own):
+        return own, False
+    material_content = await db.scalar(
+        select(Material.content).where(Material.id == chapter.material_id)
+    )
+    if not (material_content or "").strip():
+        return own, False
+    text, derived = resolve_chapter_text(
+        material_content, chapter, force_material=True
+    )
+    text = (text or "").strip()
+    return (text, derived) if text else (own, False)
+
+
+def _source_candidate(row, chapter_source: str) -> str:
+    stored = (row.source_json or {}).get("content")
+    if isinstance(stored, str) and stored.strip():
+        return stored.strip()
+    return chapter_source
 
 
 async def _provider(db, uid):
@@ -290,7 +320,8 @@ async def start_challenge(db, uid, chapter_id, attempt_id, session_id=None):
 
     await lock_user_mutation(db, uid)
     chapter = await owned_chapter(db, uid, chapter_id)
-    if (chapter.content or "").strip() and is_outline_only_content(chapter.content):
+    source_text, source_from_material = await resolve_chapter_source(db, chapter)
+    if source_text and is_outline_only_content(source_text):
         raise HTTPException(422, OUTLINE_ONLY_DETAIL)
     if session_id is not None:
         session = await db.scalar(
@@ -319,7 +350,7 @@ async def start_challenge(db, uid, chapter_id, attempt_id, session_id=None):
         if row.status not in ("generation_failed", "generating") or busy(row):
             return await serialize_challenge(db, uid, row)
     else:
-        if not (chapter.content or "").strip():
+        if not source_text:
             if chapter.content_status == "scanned":
                 raise HTTPException(422, "Scanned chapter needs OCR before a challenge")
             raise HTTPException(422, "Chapter has no source content for a challenge")
@@ -340,14 +371,15 @@ async def start_challenge(db, uid, chapter_id, attempt_id, session_id=None):
 
         linked = [{"id": concept.id, "name": concept.name} for concept in concepts]
         followup = await quiz_followup(db, uid, chapter, linked)
-        excerpt = chapter.content[:16000]
+        excerpt = source_text[:SOURCE_EXCERPT_CHARS]
         source_payload = {
             "mode": "challenge",
             "chapter_id": chapter_id,
             "chapter_title": chapter.title,
             "content": excerpt,
-            "source_hash": hashlib.sha256(chapter.content.encode()).hexdigest(),
-            "source_excerpt_only": len(chapter.content) > len(excerpt),
+            "source_hash": hashlib.sha256(source_text.encode()).hexdigest(),
+            "source_excerpt_only": len(source_text) > len(excerpt),
+            "source_from_material": source_from_material,
             "concepts": linked,
             "followup": followup,
             "rubric_version": RUBRIC_VERSION,
@@ -363,6 +395,21 @@ async def start_challenge(db, uid, chapter_id, attempt_id, session_id=None):
             source_json=source_payload,
         )
         db.add(row)
+
+    assert row is not None
+    existing_source = dict(row.source_json or {})
+    stored_content = existing_source.get("content")
+    if not (
+        isinstance(stored_content, str) and stored_content.strip()
+    ) or is_outline_only_content(stored_content):
+        excerpt = source_text[:SOURCE_EXCERPT_CHARS]
+        existing_source.update(
+            content=excerpt,
+            source_hash=hashlib.sha256(source_text.encode()).hexdigest(),
+            source_excerpt_only=len(source_text) > len(excerpt),
+            source_from_material=source_from_material,
+        )
+        row.source_json = existing_source
 
     row.status = "generating"
     row.error_code = None
@@ -841,6 +888,10 @@ async def save_challenge_wrong(db, uid, challenge_id, index):
 async def get_challenge(db, uid, challenge_id):
     row = await owned_challenge(db, uid, challenge_id)
     chapter = await db.get(Chapter, row.chapter_id)
-    if chapter is not None and (chapter.content or "").strip() and is_outline_only_content(chapter.content):
+    chapter_source = ""
+    if chapter is not None:
+        chapter_source, _derived = await resolve_chapter_source(db, chapter)
+    candidate = _source_candidate(row, chapter_source)
+    if candidate and is_outline_only_content(candidate):
         raise HTTPException(422, OUTLINE_ONLY_DETAIL)
     return await serialize_challenge(db, uid, row)
