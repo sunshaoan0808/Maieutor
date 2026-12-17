@@ -7024,6 +7024,8 @@
   "本次新增 {0} 条，撤回 {1} 条。部分内容未通过核对，可重新检查。": "Added: {0}. Retracted: {1}. Some items couldn’t be verified. You can check again.",
   "未获得有效判断，消息仍待整理。请重新检查。": "The check was inconclusive. Messages are still pending. Please check again.",
   "已检查本节对话，没有新增复习卡或错题": "Section checked. No new review cards or mistakes were added.",
+  "本节有 {0} 道错题待确认，请在原对话中核对": "Review {0} possible mistakes in the original conversation.",
+  "重新打开对话可查看待确认错题": "Reopen the conversation to review possible mistakes.",
   "部分内容未通过核对": "Some items couldn’t be verified",
   "未获得有效判断": "The check was inconclusive",
   "完成任务失败": "Could not mark the task as done.",

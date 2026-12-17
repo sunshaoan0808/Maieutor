@@ -6,6 +6,7 @@ import { toast } from '../../ui'
 import { SettlementPanel, useConversationSettlement } from './SessionSettlementBar'
 
 const { settle, getSettlement } = vi.hoisted(() => ({ settle: vi.fn(), getSettlement: vi.fn() }))
+const onDraftsCreated = vi.fn(async () => {})
 vi.mock('../../services/conversationApi', () => ({
   getConversationSettlement: getSettlement,
   settleConversation: settle,
@@ -13,7 +14,7 @@ vi.mock('../../services/conversationApi', () => ({
 vi.mock('../../sync/SyncEngine', () => ({ syncEngine: { syncAll: vi.fn() } }))
 
 function CoachSettlement() {
-  const props = { conversationId: 9, messageCount: 2 }
+  const props = { conversationId: 9, messageCount: 2, onDraftsCreated }
   const settlement = useConversationSettlement(props)
   return <>
     <button onClick={settlement.handleSettle}>手动小结</button>
@@ -38,6 +39,7 @@ it('keeps an inconclusive or partial check actionable and reports explicit zero 
   settle.mockResolvedValueOnce({ ...empty, status: 'inconclusive' })
     .mockResolvedValueOnce({ ...empty, status: 'partial', created_cards: [{ id: 6 }] })
     .mockResolvedValueOnce({ ...empty, status: 'settled' })
+    .mockResolvedValueOnce({ ...empty, status: 'settled', pending_wrong_draft_ids: [12] })
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><CoachSettlement /></QueryClientProvider>))
     await act(async () => host.querySelector('button')!.click())
@@ -50,6 +52,10 @@ it('keeps an inconclusive or partial check actionable and reports explicit zero 
     expect(info).toHaveBeenCalledWith('已检查本节对话，没有新增复习卡或错题')
     expect(success).not.toHaveBeenCalled()
     expect(host.textContent).not.toContain('重新检查')
+    expect(onDraftsCreated).not.toHaveBeenCalled()
+    await act(async () => host.querySelector('button')!.click())
+    expect(onDraftsCreated).toHaveBeenCalledOnce()
+    expect(info).toHaveBeenLastCalledWith(expect.stringContaining('1 道错题待确认'))
   } finally {
     await act(async () => root.unmount())
     client.clear()

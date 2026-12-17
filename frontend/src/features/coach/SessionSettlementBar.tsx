@@ -39,10 +39,12 @@ export function useConversationSettlement({
   conversationId,
   messageCount,
   disabled,
+  onDraftsCreated,
 }: {
   conversationId: number | null
   messageCount: number
   disabled?: boolean
+  onDraftsCreated?: () => Promise<void>
 }): ConversationSettlementController {
   const qc = useQueryClient()
   const [settling, setSettling] = useState(false)
@@ -85,12 +87,16 @@ export function useConversationSettlement({
 
       const createdTotal = (res.created_cards?.length ?? 0) + (res.created_wrong_questions?.length ?? 0)
       const retractedTotal = (res.retracted_card_ids?.length ?? 0) + (res.retracted_wrong_question_ids?.length ?? 0)
+      const pending = res.pending_wrong_draft_ids?.length ?? 0
+      if (pending) void onDraftsCreated?.().catch(() => toast.info(tr('重新打开对话可查看待确认错题')))
       if (res.status === 'nothing_to_settle') {
         toast.info(tr('本节最新消息已经结算过了'))
       } else if (res.status === 'partial') {
         toast.warning(trf('本次新增 {0} 条，撤回 {1} 条。部分内容未通过核对，可重新检查。', [createdTotal, retractedTotal]))
       } else if (res.status !== 'settled') {
         toast.warning(tr('未获得有效判断，消息仍待整理。请重新检查。'))
+      } else if (pending) {
+        toast.info(trf('本节有 {0} 道错题待确认，请在原对话中核对', [pending]))
       } else if (createdTotal === 0 && retractedTotal === 0) {
         toast.info(tr('已检查本节对话，没有新增复习卡或错题'))
       } else if (retractedTotal > 0 && createdTotal === 0) {

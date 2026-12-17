@@ -398,6 +398,7 @@ export interface SessionSettleResult {
   settled_until_message_id: number
   created_cards: SettledCardItem[]
   created_wrong_questions: SettledWrongQuestionItem[]
+  pending_wrong_draft_ids?: number[]
   retracted_card_ids: number[]
   retracted_wrong_question_ids: number[]
   retract_reason?: string

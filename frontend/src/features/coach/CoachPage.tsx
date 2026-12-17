@@ -625,6 +625,7 @@ export function CoachPage() {
     conversationId: routeId,
     messageCount: chat.messages.length,
     disabled: chat.busy,
+    onDraftsCreated: chat.refreshConversation,
   })
 
   usePageChrome({
