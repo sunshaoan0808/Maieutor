@@ -248,8 +248,8 @@
   margin: 0;
   padding: 5px 10px;
   border-radius: 9px;
-  border: 1.5px solid #007aff;
-  background: rgba(255, 255, 255, 0.98);
+  border: 1.5px solid var(--mx-focus-color);
+  background: var(--mx-raised);
   color: var(--mx-text);
   font-family: var(--mx-font-sans);
   line-height: 1.45;
@@ -261,18 +261,18 @@
   resize: none;
   outline: none;
   box-shadow:
-    0 0 0 3.5px rgba(0, 122, 255, 0.22),
+    0 0 0 3.5px var(--mx-live-soft),
     0 10px 24px -6px rgba(0, 0, 0, 0.2);
 }
 
 :global([data-mx-theme='dark']) .inlineNodeInput,
 :global([data-theme='dark']) .inlineNodeInput,
 :global(.dark) .inlineNodeInput {
-  border-color: #3898ff;
-  background: rgba(34, 34, 38, 0.98);
-  color: #f3f1ec;
+  border-color: var(--mx-focus-color);
+  background: var(--mx-raised);
+  color: var(--mx-text);
   box-shadow:
-    0 0 0 3.5px rgba(56, 152, 255, 0.28),
+    0 0 0 3.5px var(--mx-live-soft),
     0 10px 24px -6px rgba(0, 0, 0, 0.52);
 }
 
@@ -435,8 +435,8 @@
 }
 
 .noteMiniInput:focus {
-  border-color: #007aff;
-  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18);
+  border-color: var(--mx-focus-color);
+  box-shadow: 0 0 0 3px var(--mx-live-soft);
 }
 
 .noteMiniFoot {
@@ -447,13 +447,15 @@
 }
 
 .viewport .microBtnPrimary {
-  background: linear-gradient(180deg, #0a84ff 0%, #006ee6 100%);
-  color: #ffffff;
+  background: var(--mx-btn-ink-bg, var(--mx-ink));
+  color: var(--mx-on-ink);
+  box-shadow: var(--mx-btn-ink-shadow);
 }
 
 .viewport .microBtnPrimary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #1b8eff 0%, #0074f0 100%);
-  color: #ffffff;
+  background: var(--mx-btn-ink-bg-hover, var(--mx-ink-hover));
+  color: var(--mx-on-ink);
+  box-shadow: var(--mx-btn-ink-shadow-hover);
 }
 
 /* Quiet bottom-left undo/redo pill — only visible when edits exist */

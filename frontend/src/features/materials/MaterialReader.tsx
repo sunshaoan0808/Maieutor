@@ -1793,6 +1793,14 @@ export const MaterialReader = memo(function MaterialReader({
                   className={s.imageOriginal}
                   style={{ cursor: 'zoom-in' }}
                   title="点击放大查看原图"
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setImageLightboxOpen(true)
+                    }
+                  }}
                   onClick={() => setImageLightboxOpen(true)}
                 />
                 <ImageLightbox

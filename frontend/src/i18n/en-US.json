@@ -6728,6 +6728,8 @@
   "权威资料依据": "Source material evidence",
   "条关联": "links",
   "来自昨日笔记的思考": "Reflection from yesterday’s note",
+  "展开子节点：{0}": "Expand child nodes: {0}",
+  "折叠子节点：{0}": "Collapse child nodes: {0}",
   "查看节点说明：{0}": "View node note: {0}",
   "查看配图：{0}": "View image: {0}",
   "核心知识点": "Core concept",

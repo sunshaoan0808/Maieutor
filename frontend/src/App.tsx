@@ -177,7 +177,7 @@ function App() {
     }
   }, [isAuthenticated, userId])
 
-  useUpdateCheck(isAuthenticated)
+  useUpdateCheck(isAuthenticated, userId)
   useNewVersionPrompt()
 
   return (

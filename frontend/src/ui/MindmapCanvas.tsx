@@ -1670,8 +1670,30 @@ export const MindmapCanvas = forwardRef<
                   data-collapsible={hasChildren || hasInspector || undefined}
                   data-editable={editable || undefined}
                   data-selected={isSelected || undefined}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={node.label}
                   onMouseEnter={() => setHoveredNodeId(node.id)}
                   onMouseLeave={() => setHoveredNodeId(prev => (prev === node.id ? null : prev))}
+                  onKeyDown={ev => {
+                    if (ev.target !== ev.currentTarget) return
+                    if (ev.key !== 'Enter' && ev.key !== ' ') return
+                    ev.preventDefault()
+                    ev.stopPropagation()
+                    if (editable) {
+                      setSelectedNodeId(node.id)
+                      setInspectorNodeId(null)
+                      if (editingDetailNodeId && editingDetailNodeId !== node.id) {
+                        setEditingDetailNodeId(null)
+                      }
+                      return
+                    }
+                    if (hasChildren) {
+                      onToggleCollapse(node.id)
+                    } else if (hasInspector) {
+                      setInspectorNodeId(prev => (prev === node.id ? null : node.id))
+                    }
+                  }}
                   onClick={ev => {
                     if (suppressNodeClick.current) return
                     if (editable) {
@@ -1829,6 +1851,12 @@ export const MindmapCanvas = forwardRef<
                       role="button"
                       tabIndex={0}
                       aria-label={hasImage ? `查看配图：${node.label}` : `查看节点说明：${node.label}`}
+                      onKeyDown={ev => {
+                        if (ev.key !== 'Enter' && ev.key !== ' ') return
+                        ev.preventDefault()
+                        ev.stopPropagation()
+                        setInspectorNodeId(prev => (prev === node.id ? null : node.id))
+                      }}
                       onClick={ev => {
                         ev.stopPropagation()
                         if (suppressNodeClick.current) return
@@ -1861,6 +1889,15 @@ export const MindmapCanvas = forwardRef<
                   {hasChildren && (
                     <g
                       transform={`translate(${toggleX}, ${toggleY})`}
+                      role="button"
+                      tabIndex={editable ? 0 : -1}
+                      aria-label={collapsed ? `展开子节点：${node.label}` : `折叠子节点：${node.label}`}
+                      onKeyDown={ev => {
+                        if (!editable || (ev.key !== 'Enter' && ev.key !== ' ')) return
+                        ev.preventDefault()
+                        ev.stopPropagation()
+                        onToggleCollapse(node.id)
+                      }}
                       onClick={ev => {
                         if (!editable) return
                         ev.stopPropagation()
@@ -2143,6 +2180,14 @@ export const MindmapCanvas = forwardRef<
                 src={resolvedSelectedImg}
                 alt={inspectorNode.imageLabel || inspectorNode.label}
                 className={s.inspectorImage}
+                role="button"
+                tabIndex={0}
+                onKeyDown={ev => {
+                  if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault()
+                    setLightboxOpen(true)
+                  }
+                }}
                 onClick={() => setLightboxOpen(true)}
               />
               <button

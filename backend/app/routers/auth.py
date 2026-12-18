@@ -25,7 +25,7 @@ from app.auth import (
 )
 from starlette.concurrency import run_in_threadpool
 from app.config import settings
-from app.utils.demo_guard import ensure_not_locked_demo_account
+from app.utils.demo_guard import ensure_not_locked_demo_account, is_locked_demo_account
 from app.database import get_db
 from app.models.user import User
 from app.models.revoked_session_token import RevokedSessionToken
@@ -330,6 +330,7 @@ async def logout_all(
     current_user: User = Depends(get_current_user),
 ):
     """Revoke all devices for account security, including bearer tokens."""
+    ensure_not_locked_demo_account(current_user, "退出全部设备")
     current_user.token_version = int(current_user.token_version or 0) + 1
     await db.commit()
     response.delete_cookie(key=settings.AUTH_COOKIE_NAME, path="/")
@@ -378,8 +379,9 @@ async def request_password_reset(
     await lock_account_writes(db)
     user = await db.scalar(select(User).where(query, User.is_active.is_(True)))
     # The exact same outward response must be returned for unknown and known
-    # accounts, rate limited users and SMTP failures.
-    if user:
+    # accounts, rate limited users and SMTP failures. Locked demo accounts
+    # silently skip reset dispatch to prevent hijacking or email spam.
+    if user and not is_locked_demo_account(user):
         token = await request_mail_token(db, user, "password_reset")
         if token:
             subject, text_body, html_body = password_reset_template(
@@ -395,6 +397,7 @@ async def send_email_verification(
     current_user: User = Depends(get_current_user),
     locale: str | None = Header(None, alias="X-Mnemox-Locale"),
 ):
+    ensure_not_locked_demo_account(current_user, "发送邮箱验证邮件")
     if not mail_enabled():
         raise HTTPException(400, "这个站点没有开启邮件找回，请联系管理员")
     await lock_account_writes(db)
@@ -429,6 +432,7 @@ async def confirm_email_verification(
 async def cancel_pending_email(
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "取消待验证邮箱")
     await lock_account_writes(db)
     user = await db.get(User, int(current_user.id))
     user.pending_email = None

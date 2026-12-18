@@ -562,6 +562,14 @@ function ProseImage({
           loading="lazy"
           className={s.imgInteractive}
           title="点击放大查看原图，也可拖拽到笔记"
+          role="button"
+          tabIndex={0}
+          onKeyDown={e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              setLightboxOpen(true)
+            }
+          }}
           onClick={() => setLightboxOpen(true)}
           onError={() => setFailed(true)}
         />

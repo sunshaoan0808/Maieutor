@@ -389,8 +389,18 @@ export function FocusPieChart({
                     data-active={isActive || undefined}
                     data-dimmed={dimmed || undefined}
                     style={{ transformOrigin: `${cx}px ${cy}px` }}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={arc.label}
+                    aria-pressed={lockedId === arc.id}
                     onMouseEnter={() => setHoveredId(arc.id)}
                     onMouseLeave={() => setHoveredId(null)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setLockedId(prev => (prev === arc.id ? null : arc.id))
+                      }
+                    }}
                     onClick={() => setLockedId(prev => (prev === arc.id ? null : arc.id))}
                   >
                     <circle
@@ -421,8 +431,18 @@ export function FocusPieChart({
                   data-active={isActive || undefined}
                   data-dimmed={dimmed || undefined}
                   style={{ transformOrigin: `${cx}px ${cy}px` }}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={arc.label}
+                  aria-pressed={lockedId === arc.id}
                   onMouseEnter={() => setHoveredId(arc.id)}
                   onMouseLeave={() => setHoveredId(null)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setLockedId(prev => (prev === arc.id ? null : arc.id))
+                    }
+                  }}
                   onClick={() => setLockedId(prev => (prev === arc.id ? null : arc.id))}
                 >
                   <path d={d} fill={arc.color} />
