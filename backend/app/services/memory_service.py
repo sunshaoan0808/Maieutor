@@ -53,33 +53,47 @@ def _safe_json_loads(text: str, fallback):
         return fallback
 
 
+_HEURISTIC_EPHEMERAL_RE = re.compile(
+    r'(?:什么|哪个|哪儿|哪里|怎么|为什么|为何|吗|呢|刚才|刚刚|这个例子|这个比喻|这一步|知道|弄懂|搞懂|明白|问一下)',
+    re.I,
+)
+
+
 def _heuristic_extract_facts(user_text: str) -> List[dict]:
-    """不依赖模型的轻量提炼，作为兜底。"""
+    """不依赖模型的轻量提炼，仅作 LLM 不可用时的保守兜底。"""
+    from app.services.learning_intent import strip_quoted_spans
+
     facts = []
-    if not user_text:
+    cleaned = strip_quoted_spans(user_text or "").strip()
+    if not cleaned or "?" in cleaned or "？" in cleaned:
         return facts
 
     patterns = [
-        (r"我喜欢(.{1,30})", "preference_like", "preference", 0.7),
-        (r"我不喜欢(.{1,30})", "preference_dislike", "preference", 0.75),
-        (r"我正在学(.{1,30})", "current_learning", "goal", 0.72),
-        (r"我想要(.{1,40})", "current_goal", "goal", 0.7),
-        (r"我薄弱在(.{1,30})", "weak_topic", "weakness", 0.8),
+        (r"我喜欢(.{2,30})", "preference_like", "preference", 0.7),
+        (r"我不喜欢(.{2,30})", "preference_dislike", "preference", 0.75),
+        (r"我正在学(.{2,30})", "current_learning", "goal", 0.72),
+        (r"我想要(.{2,40})", "current_goal", "goal", 0.7),
+        (r"我薄弱在(.{2,30})", "weak_topic", "weakness", 0.8),
     ]
 
     for idx, (pat, key, category, conf) in enumerate(patterns):
-        m = re.search(pat, user_text)
-        if m:
-            value = m.group(1).strip(" ，。,.!?！？")
-            if value:
-                facts.append(
-                    {
-                        "memory_key": f"{key}_{idx}",
-                        "memory_value": value,
-                        "category": category,
-                        "confidence": conf,
-                    }
-                )
+        m = re.search(pat, cleaned)
+        if not m:
+            continue
+        before = cleaned[max(0, m.start() - 10):m.start()]
+        if re.search(r'(?:不是说|并不是|并非|没有说|别以为|如果|假如|假设)\s*$', before):
+            continue
+        value = m.group(1).strip(" ，。,.!?！？")
+        if len(value) < 2 or _HEURISTIC_EPHEMERAL_RE.search(value):
+            continue
+        facts.append(
+            {
+                "memory_key": f"{key}_{idx}",
+                "memory_value": value,
+                "category": category,
+                "confidence": conf,
+            }
+        )
     return facts
 
 
@@ -131,8 +145,8 @@ async def _extract_facts_with_llm(
     assistant_reply: str,
     db: AsyncSession,
     user_id: int,
-) -> List[dict]:
-    """使用 LLM 做结构化记忆提炼；失败时返回空列表。"""
+) -> Optional[List[dict]]:
+    """使用 LLM 做结构化记忆提炼；返回 [] 表示模型判定无需记录，返回 None 表示调用失败。"""
     # 避免极短无信息消息也请求模型
     if len((user_message or "").strip()) < 6:
         return []
@@ -180,7 +194,7 @@ async def _extract_facts_with_llm(
         )
         return _parse_llm_memories(raw)
     except Exception:
-        return []
+        return None
 
 
 async def build_memory_prompt_fragment(
@@ -351,7 +365,7 @@ async def upsert_user_memories_from_turn(
     """从本轮对话提炼长期记忆：优先 LLM，失败回退启发式。"""
     await expire_memory_facts(db, user_id=user_id)
     facts = await _extract_facts_with_llm(user_message, assistant_reply, db, user_id=user_id)
-    if not facts:
+    if facts is None:
         facts = _heuristic_extract_facts(user_message)
     if not facts:
         return

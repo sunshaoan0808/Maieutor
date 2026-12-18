@@ -260,6 +260,29 @@ def _exits_method(turn: TurnIntent) -> bool:
             or any(cue in turn.cleaned_text.casefold() for cue in _EXIT_INTERACTIVE_CUES))
 
 
+_THIRD_PARTY_DISTRACTED_RE = re.compile(
+    r'(?:作者|文章|小说|书中|主角|人物|角色|论文|患者|儿童|孩子|为什么人会|人类|神经机制|心理学|医学上|什么是|什么叫)',
+    re.I,
+)
+_SPEAKER_SELF_CUE_RE = re.compile(r'(?:^|[，,。；;\s])(?:我|自己|最近|今天|现在|总是|一直|好累|太累|学不进去|不想学|心态崩|\bi\b|\bmy\b)', re.I)
+
+
+def _is_concept_inquiry_for_cue(text_lower: str, mode_key: str, cue: str, idx: int) -> bool:
+    """Avoid activating workflow templates when the user is asking about a concept itself."""
+    before = text_lower[max(0, idx - 14):idx]
+    after = text_lower[idx + len(cue):idx + len(cue) + 18]
+    if re.search(r'(?:什么是|什么叫|解释一下|讲讲|介绍一下|了解|学习|分析一下|what is|define)\s*$', before):
+        return True
+    if re.match(r'^\s*(?:是什么|什么意思|怎么(?:制定|写|做|用|算|分析)才|的原理|法|概念|理论|机制)', after):
+        return True
+    if mode_key == 'quiz' and re.search(r'(?:为什么|为何|怎么|干嘛|居然|竟然)[^，,。！？?\n]{0,8}$', before):
+        return True
+    if mode_key == 'distracted_care':
+        if _THIRD_PARTY_DISTRACTED_RE.search(text_lower) and not _SPEAKER_SELF_CUE_RE.search(before):
+            return True
+    return False
+
+
 def _match_single_message(text_lower: str, *, max_modes: int = 2) -> list[str]:
     if not text_lower:
         return []
@@ -269,7 +292,12 @@ def _match_single_message(text_lower: str, *, max_modes: int = 2) -> list[str]:
             # Keep `explain` as a focused fallback rather than crowding out
             # explicit methods such as `feynman`, `socratic`, `quiz`, or `okr`.
             continue
-        if any((idx := text_lower.find(cue)) >= 0 and not negated_at(text_lower, idx) for cue in cues):
+        if any(
+            (idx := text_lower.find(cue)) >= 0
+            and not negated_at(text_lower, idx)
+            and not _is_concept_inquiry_for_cue(text_lower, mode_key, cue, idx)
+            for cue in cues
+        ):
             matched.append(mode_key)
             if len(matched) >= max_modes:
                 break

@@ -1158,6 +1158,7 @@ class _ChatPromptParts:
     practice_instructions: str = ""
     requested_practice: QuestionAction | None = None
     card_after_explanation: bool = False
+    mindmap_after_explanation: bool = False
     include_practice_tools: bool = True
     session_context: dict[str, Any] | None = None
     g7_turn: ChatTeachingTurn | None = None
@@ -1212,8 +1213,8 @@ _EXPLANATION_ONLY = re.compile(
     r'\b(?:just explain|only explain|just the answer|show me an example)\b', re.I,
 )
 _OTHER_OPERATION = re.compile(
-    r'笔记|记住|保存|记录|复习|计划|安排|日程|目标|导图|图谱|错题|卡片|进度|评分|修改|创建|'
-    r'\b(?:save|remember|note|plan|schedule|review|map|grade|record|progress)\b', re.I,
+    r'笔记|记住|保存|记录|复习|计划|安排|日程|目标|导图|脑图|思维图|图谱|错题|卡片|进度|评分|修改|创建|任务|待办|'
+    r'\b(?:save|remember|note|plan|schedule|review|map|mindmap|grade|record|progress|task|todo)\b', re.I,
 )
 
 
@@ -1789,6 +1790,10 @@ def assemble_chat_prompt_with_budget(
     if parts.card_after_explanation and effective_move not in ('pause', 'independent_check'):
         fragments.append(PromptFragment(name='explain_before_card', tier=0, source='policy:ordered_actions',
             content='先按原话完成讲解，针对当前卡点说明关键条件。练习由系统随后单独生成，正文不要出题、泄题或声称已生成题卡。',
+            truncatable=False, required=True))
+    elif parts.mindmap_after_explanation and effective_move not in ('pause', 'independent_check'):
+        fragments.append(PromptFragment(name='explain_before_mindmap', tier=0, source='policy:ordered_actions',
+            content='先按原话完成讲解，讲清核心概念与关键关系。思维导图由系统随后单独生成，正文不要重复输出完整 Mermaid 导图代码或提前声称已生成导图。',
             truncatable=False, required=True))
     elif parts.requested_practice and effective_move not in ('pause', 'independent_check'):
         q = parts.requested_practice
@@ -2506,7 +2511,7 @@ async def chat_send(
     from app.services.tool_registry import SESSION_STATE_TOOLS, coach_tools_for_skill
     question, block_questions, can_offer_card = question_intent(body.message, selected_skill)
     action = requested_action(body, selected_skill, question)
-    lesson_first = bool(action and action.question and action.question.explain_first)
+    lesson_first = bool(action and ((action.question and action.question.explain_first) or action.explain_first))
     if body.action and not action:
         raise HTTPException(422, '请在普通对话中选择资料后生成导图')
     if action and conv_obj.is_archived:
@@ -2537,7 +2542,10 @@ async def chat_send(
 
     prompt_parts: Optional[_ChatPromptParts] = getattr(context_builder, '_prompt_parts', None)
     if lesson_first and prompt_parts:
-        prompt_parts.card_after_explanation = True
+        if action and action.name == 'present_mindmap':
+            prompt_parts.mindmap_after_explanation = True
+        else:
+            prompt_parts.card_after_explanation = True
     move = _lesson_turn_policy(body.message, prompt_parts, block_questions=block_questions)
     independent = move['teaching_move'] == 'independent_check'
     session_event = {'type': 'study_session', 'session': (
@@ -3284,10 +3292,12 @@ async def chat_send(
                     and not getattr(provider, 'last_response_truncated', False)
                     and not any(r.get('tool_name') == 'user_steer' for r in runtime_records)):
                 locale = request_locale(request)
-                yield sse({'type': 'action_progress', 'message': t('正在准备{label}…', locale, label=t('题卡', locale))})
+                deferred_name = deferred_card['action'].name
+                deferred_label = t('思维导图' if deferred_name == 'present_mindmap' else '题卡', locale)
+                yield sse({'type': 'action_progress', 'message': t('正在准备{label}…', locale, label=deferred_label)})
                 missing, outcome = await attach_after_explanation(**deferred_card, text=full_reply)
                 has_block_tool = outcome == 'created'
-                yield sse({'type': 'action_result', 'tool': 'present_question_set', 'status': outcome})
+                yield sse({'type': 'action_result', 'tool': deferred_name, 'status': outcome})
                 if missing:
                     notice = '\n\n' + missing
                     full_reply += notice

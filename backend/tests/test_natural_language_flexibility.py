@@ -257,3 +257,224 @@ def test_chat_prompt_universal_visual_diagram_guidance(message: str, expect_merm
     assert ("```mermaid" in prompt) is expect_mermaid
     assert [k for k, v in teaching_demo.PROMPTS.items() if v in prompt] == []
     assert not diag["degraded_to_safe_fallback"]
+
+
+# ---------------------------------------------------------------------------
+# 8. chat_delivery: flexible mindmap trigger, AI tool freedom, zero truncation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message,expect_name,expect_explain_first",
+    [
+        ("帮我画一张进程和线程区别的思维导图", "present_mindmap", False),
+        ("帮我画一张语音识别原理的思维导图", "present_mindmap", False),
+        ("帮我画一张不要太复杂的思维导图", "present_mindmap", False),
+        ("帮我用思维导图梳理一下第二章的知识点", "present_mindmap", False),
+        ("能不能帮我画一张第三章的思维导图？", "present_mindmap", False),
+        ("画个脑图整理一下动态规划", "present_mindmap", False),
+        ("Draw a mindmap of chapter 2", "present_mindmap", False),
+        ("先讲一下第二章，再帮我画一张思维导图", "present_mindmap", True),
+        ("不要画思维导图，只用文字讲", None, False),
+        ("什么是思维导图？怎么画思维导图？", None, False),
+        ("帮我翻译“画一张思维导图”", None, False),
+    ],
+)
+def test_chat_delivery_mindmap_natural_phrasings_and_compound(
+    message: str, expect_name: str | None, expect_explain_first: bool
+):
+    from types import SimpleNamespace
+    from app.services.chat_delivery import requested_action
+
+    body = SimpleNamespace(
+        _resume_source_turn_id=None,
+        image_data=None,
+        conversation_id=1,
+        action=None,
+        chat_mode="coach",
+        message=message,
+    )
+    act = requested_action(body, None, None)
+    assert (act.name if act else None) == expect_name
+    if act:
+        assert act.explain_first is expect_explain_first
+
+
+def test_lesson_tools_preserves_present_mindmap_on_explanation_turns():
+    from app.services.chat_tool_dispatch import lesson_tools
+    from app.services.tool_registry import coach_tools_for_skill
+
+    policy = chat._lesson_turn_policy(
+        "我不明白梯度消失，帮我通俗讲一下",
+        chat._ChatPromptParts(message="我不明白梯度消失，帮我通俗讲一下"),
+    )
+    allowed = lesson_tools(coach_tools_for_skill(None), policy)
+    assert "present_mindmap" in allowed
+
+
+def test_without_extra_request_never_truncates_instructional_prose():
+    from app.services.chat_delivery import without_extra_request
+
+    for reply in (
+        "在使用除法前，一定要检查输入。请先判断分母是否为零。",
+        "排查超时问题时，先看日志链路。接下来，请先算一下单次请求和重试的总时间。",
+        "配置步骤如下：填写 API Key 并测试连通性。请你选择对应的模型并保存设置。",
+        "修改完语法后需要重启。接下来，请解释器重新加载配置文件即可生效。",
+    ):
+        assert without_extra_request(reply) == reply
+
+
+# ---------------------------------------------------------------------------
+# 9. write drafts & explicit commands: natural requests without false veto
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message,intent,expected",
+    [
+        ("能不能把今天聊的要点存成笔记？", "create_note", True),
+        ("帮我给线性代数目标加两个练习任务：矩阵乘法和特征值", "create_goal_tasks", True),
+        ("今天帮我安排复习矩阵乘法和特征值", "add_daily_plan_items", True),
+        ("Save the summary above to my notes please", "create_note", True),
+        ("Add reviewing eigenvalues to tomorrow's plan", "add_daily_plan_items", True),
+        ("不用记录，只解释", "create_note", False),
+        ("我想到一个反例", "create_note", False),
+        ("今天的任务完成了吗？", "add_daily_plan_items", False),
+        ("怎么创建任务？", "create_goal_tasks", False),
+    ],
+)
+def test_may_propose_write_allows_natural_requests_and_blocks_non_writes(
+    message: str, intent: str, expected: bool
+):
+    from app.services.agent_service import may_propose_write
+
+    assert may_propose_write(message, intent) is expected
+
+
+def test_explicit_coach_action_allows_technical_terms_with_bie_or_buyao():
+    from app.services.explicit_coach_action import explicit_coach_action
+
+    assert explicit_coach_action("记笔记：进程和线程的区别") == (
+        "create_note",
+        {"title": "进程和线程的区别", "content": "进程和线程的区别"},
+    )
+    assert explicit_coach_action("记笔记：Python 不要用可变默认参数") == (
+        "create_note",
+        {"title": "Python 不要用可变默认参数", "content": "Python 不要用可变默认参数"},
+    )
+    assert explicit_coach_action("记住：我更喜欢不要跳步、慢慢推导") == (
+        "remember",
+        {
+            "key": "learning_preference",
+            "category": "preference",
+            "value": "我更喜欢不要跳步、慢慢推导",
+        },
+    )
+    # Explicit command vetoes still fall through
+    assert explicit_coach_action("记住：我喜欢数学 但不用保存") is None
+    assert explicit_coach_action("联网搜索：不要搜概率") is None
+
+
+# ---------------------------------------------------------------------------
+# 10. prompt_intent_service & persona quotes: no concept/tech false triggers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message,expected_empty",
+    [
+        ("什么是 OKR？它在公司里怎么用？", True),
+        ("什么是错因分析法？", True),
+        ("学习计划怎么制定才科学？", True),
+        ("这篇文章里作者很焦虑，心理描写很细腻", True),
+        ("帮我讲讲为什么人会出现注意力不集中背后的神经机制", True),
+        ("这道题为什么要考我边界条件？", True),
+        ("帮我排个学习计划", False),
+        ("我最近好累啊，完全学不进去", False),
+        ("这道题我错在哪", False),
+    ],
+)
+def test_implicit_prompt_modes_ignore_concept_inquiries_and_third_party_prose(
+    message: str, expected_empty: bool
+):
+    from app.services.prompt_intent_service import detect_implicit_prompt_modes
+
+    modes = detect_implicit_prompt_modes(message)
+    assert (len(modes) == 0) is expected_empty, (message, modes)
+
+
+@pytest.mark.parametrize(
+    "message,expected_scene",
+    [
+        ("为什么深度学习训练时梯度会崩溃？", None),
+        ("什么是拖延症的心理学机制？", None),
+        ("帮我翻译：I feel burned out", None),
+        ("怎么解决 Linux 进程躺平不释放锁的问题", None),
+        ("这个动态规划的状态转移太难了，帮我一步步拆解", None),
+        ("我今天心态崩了，又做不出来", "frustration"),
+        ("我真的学不进去，好累完全没动力", "low_motivation"),
+    ],
+)
+def test_persona_quote_scene_ignores_technical_and_translation_false_positives(
+    message: str, expected_scene: str | None
+):
+    from app.services.coach_persona_quote_service import detect_quote_scene
+
+    assert detect_quote_scene(message) == expected_scene
+
+
+# ---------------------------------------------------------------------------
+# 11. side_thread, g7_chat denied method, and MCP memory fallback
+# ---------------------------------------------------------------------------
+
+
+def test_side_thread_overlap_overrides_polite_prefix():
+    from app.services.side_thread_service import (
+        SIDE_KIND_BLOCKING_PREREQ,
+        SIDE_KIND_PARKED_TANGENT,
+        classify_side_question,
+    )
+
+    ctx = "我们在学 Transformer 注意力机制和梯度裁剪"
+    assert classify_side_question("顺便问一下，这个梯度裁剪具体怎么实现？", main_context=ctx) == SIDE_KIND_BLOCKING_PREREQ
+    assert classify_side_question("我想延伸一下，刚才提到的注意力机制为什么缩放根号 d？", main_context=ctx) == SIDE_KIND_BLOCKING_PREREQ
+    assert classify_side_question("先暂存一下，以后再聊梯度裁剪", main_context=ctx) == SIDE_KIND_PARKED_TANGENT
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("别老给我画图了，我直接看公式就行", "diagram"),
+        ("我不喜欢看图，直接用文字讲吧", "diagram"),
+        ("以后别用反例了，我容易绕晕", "contrastive_examples"),
+        ("别再以为我喜欢看图解了", "diagram"),
+        ("我喜欢看图吗？", None),
+    ],
+)
+def test_g7_denied_method_accepts_natural_rejections(message: str, expected: str | None):
+    from app.services.g7_chat_service import _denied_method
+
+    assert _denied_method(message) == expected
+
+
+@pytest.mark.asyncio
+async def test_memory_service_does_not_override_empty_llm_result_and_filters_heuristic():
+    from app.services import memory_service
+
+    assert memory_service._heuristic_extract_facts("你觉得我喜欢什么？") == []
+    assert memory_service._heuristic_extract_facts("我不是说我喜欢刷题") == []
+    assert memory_service._heuristic_extract_facts("我喜欢你刚才举的这个例子") == []
+    assert memory_service._heuristic_extract_facts("我想要知道为什么分母不能为零") == []
+    valid = memory_service._heuristic_extract_facts("我喜欢先看具体例子再推导公式")
+    assert len(valid) == 1 and valid[0]["memory_value"] == "先看具体例子再推导公式"
+
+    fake_db = MagicMock()
+    with (
+        patch.object(memory_service, "expire_memory_facts", AsyncMock()),
+        patch.object(memory_service, "_extract_facts_with_llm", AsyncMock(return_value=[])),
+        patch.object(memory_service, "_heuristic_extract_facts") as mock_heur,
+    ):
+        await memory_service.upsert_user_memories_from_turn(
+            1, "我喜欢先看具体例子再推导公式", "好的", fake_db, user_id=1
+        )
+    mock_heur.assert_not_called()

@@ -60,12 +60,17 @@ _CORRECTABLE = {
 
 
 def _denied_method(message):
-    """An explicit correction of an inference is different from a one-turn request."""
+    """An explicit correction or durable preference against a method (not a one-turn pause)."""
     if re.search(r'[「“"]|翻译|假如|如果|[?？]', message):
         return None
-    if not re.search(r'(?:我|你).{0,18}(?:适合|偏好|喜欢|更擅长).{0,18}(?:误会|错了|不对|误判|搞错)|'
-                     r'(?:我并不|我从来不|我一直不)(?:适合|喜欢)|别再(?:以为|认定|假设)|'
-                     r'wrong about (?:me|my)|i (?:never|don.t) prefer', message, re.I):
+    if not re.search(
+        r'(?:我|你).{0,18}(?:适合|偏好|喜欢|更擅长).{0,18}(?:误会|错了|不对|误判|搞错)|'
+        r'(?:我(?:并|从来|一直|不太|真的)?不(?:适合|喜欢|爱|习惯)|'
+        r'(?:以后|今后|平时)(?:都)?(?:别|不要|不用|少)(?:再|老|总|给我|帮我)?(?:用|画|举|看|讲)?|'
+        r'(?:别老|别总|不要老|不要总|不用老|别再)(?:给我|帮我|老|总|用|画|举|以为|认定|假设))|'
+        r'wrong about (?:me|my)|i (?:never|don.t|do not) (?:prefer|like)|stop (?:always )?(?:drawing|using)',
+        message, re.I,
+    ):
         return None
     methods = [key for key, pattern in _CORRECTABLE.items() if re.search(pattern, message, re.I)]
     return methods[0] if len(methods) == 1 else None

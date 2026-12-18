@@ -17,9 +17,17 @@ from app.services.conversation_digest_service import MemoryCandidate, _apply_mem
 
 _REMEMBER_INTENT = re.compile(
     r'^\s*(?:请(?:你)?|麻烦(?:你)?|帮我|请帮我|你帮我)?\s*'
-    r'(?:记住|记下|记得|保存这个(?:偏好|事实))'
+    r'(?:记住|记下|记一下|记得|保存这个(?:偏好|事实))'
 )
-_NEGATIVE = re.compile(r'^\s*(?:不要|别|不需要|无需|禁止)\s*(?:记住|记下|保存)')
+_EN_NATURAL_REMEMBER = re.compile(
+    r'^\s*(?:please\s+)?remember\s+(?:that\s+)?(?!:)',
+    re.I,
+)
+_NEGATIVE = re.compile(
+    r'^\s*(?:(?:不要|别|不需要|无需|禁止)\s*(?:记住|记下|保存)|'
+    r'(?:do\s+not|don\'t|never)\s+remember\b)',
+    re.I,
+)
 
 
 async def remember_direct_statement(user_id: int, conversation_id: int | None,
@@ -44,8 +52,8 @@ async def remember_direct_statement(user_id: int, conversation_id: int | None,
             raise ValueError('turn_evidence_missing')
         if _NEGATIVE.search(user.content):
             raise ValueError('explicit_remember_request_required')
-        if not _REMEMBER_INTENT.search(user.content):
-            # English requests must match the entire literal command and its
+        if not _REMEMBER_INTENT.search(user.content) and not _EN_NATURAL_REMEMBER.search(user.content):
+            # Colon-prefixed English commands must match the entire literal command and its
             # arguments on the owned turn, not a model-proposed substring.
             from app.services.explicit_coach_action import explicit_coach_action
             if explicit_coach_action(user.content) != ('remember', values):

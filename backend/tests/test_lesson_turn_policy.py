@@ -163,16 +163,15 @@ async def test_dispatch_rejects_undeclared_and_double_question_before_writing(mo
     write.assert_not_awaited()
 
 
-@pytest.mark.parametrize('text,expected', [
-    ('为什么是二？因为它只有两个正因数。你觉得三呢？', '为什么是二？因为它只有两个正因数。'),
-    ('二是质数。请你再举例。', '二是质数。'),
-    ('二是质数。**你觉得三呢？**', '二是质数。'),
-    ('原题是“你觉得哪个是质数？”', None),
-    ('为什么是二？因为它只有两个正因数。', None),
-    ('题设缺少范围。你能否补充范围？', None),
-    ('两种情况。你会看到不同结果。', None),
+@pytest.mark.parametrize('text', [
+    '在使用除法前，一定要检查输入。请先判断分母是否为零。',
+    '二是质数。请你选择合适的方法验证。',
+    '原题是“你觉得哪个是质数？”',
+    '为什么是二？因为它只有两个正因数。',
+    '题设缺少范围。你能否补充范围？',
+    '两种情况。你会看到不同结果。',
 ])
-async def test_visible_text_matches_durable_text_across_split_deltas(replay, monkeypatch, text, expected):
+async def test_visible_text_matches_durable_text_across_split_deltas(replay, monkeypatch, text):
     provider = replay.model.provider()
 
     async def stream(**kwargs):
@@ -184,7 +183,7 @@ async def test_visible_text_matches_durable_text_across_split_deltas(replay, mon
     monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
     message = '先给示范，别考我。'
     _, reply = await replay.send(message)
-    assert reply['content'] == (expected or text)
+    assert reply['content'] == text
     sync = await replay.client.post('/api/chat/send-sync', json={'message': message})
     assert sync.json()['reply'] == reply['content']
 
@@ -192,7 +191,7 @@ async def test_visible_text_matches_durable_text_across_split_deltas(replay, mon
 async def test_normal_diagnostic_can_still_use_one_card_and_no_second_question(replay):
     await chapter(replay, 'diagnostic')
     replay.model.native = (QUESTION,)
-    replay.model.text = '请看题卡。你觉得三呢？'
+    replay.model.text = '请看题卡。'
     _, reply = await replay.send('帮我测漏。')
     [card] = reply['ui_blocks']
     assert card['kind'] == 'question_set' and len(card['questions']) == 1

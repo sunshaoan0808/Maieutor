@@ -328,11 +328,11 @@ async def test_external_cancellation_during_close_is_not_swallowed():
 
 
 @pytest.mark.asyncio
-async def test_guard_lesson_stream_streams_normal_sentences_immediately_and_strips_followup():
+async def test_guard_lesson_stream_streams_normal_sentences_immediately_and_preserves_full_reply():
     from app.services.chat_delivery import guard_lesson_stream
 
     gate = asyncio.Event()
-    chunks = ["第一句结论。", "第二句", "继续展开，", "没有卡顿。", "现在你觉得", "答案是什么？"]
+    chunks = ["第一句结论。", "第二句", "继续展开，", "没有卡顿。", "请先判断", "分母是否为零。"]
 
     async def source():
         yield chunks[0]
@@ -342,12 +342,12 @@ async def test_guard_lesson_stream_streams_normal_sentences_immediately_and_stri
             yield c
 
     it = guard_lesson_stream(source(), no_followup=True, records=[])
-    # First sentence AND opening of second non-trigger sentence stream immediately without waiting on gate.
+    # First sentence AND opening of second sentence stream immediately without waiting on gate or truncating.
     assert await anext(it) == "第一句结论。"
     assert await anext(it) == "第二句"
     gate.set()
     rest = "".join([c async for c in it])
-    assert rest == "继续展开，没有卡顿。"
+    assert rest == "继续展开，没有卡顿。请先判断分母是否为零。"
 
 
 @pytest.mark.asyncio

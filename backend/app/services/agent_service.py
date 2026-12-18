@@ -1739,19 +1739,26 @@ async def execute_agent_action(
 
 
 _WRITE_PREFIX = re.compile(r'^(?:please\s+|(?:请你?|麻烦你?|你)?(?:帮我|给我|替我|为我)?\s*)', re.I)
-_POLITE_WRITE = re.compile(r'^(?:(?:能不能|可以|能否|能)(?=(?:请)?(?:帮我|给我|替我|为我))|(?:can|could|would) you\s+)', re.I)
+_POLITE_WRITE = re.compile(
+    r'^(?:(?:能不能|可以|能否|能)(?=(?:请)?(?:帮我|给我|替我|为我|把|将|记|写|存|加|安排|创建|新建|添加))'
+    r'|(?:can|could|would) you\s+)', re.I,
+)
 _NOTE_REQUEST = re.compile(
     r'(?:记|写|做|创建|新建|保存)(?:一条|一篇|一个|个)?(?:笔记|灵感)|记录一下|记下来?|'
-    r'(?:写入|存到|保存到|记到|记进)(?:我的)?笔记|'
-    r'(?:(?:create|make|write|take|save) a note|save (?:this|it) as a note|add to my notes|remember this)\b', re.I)
+    r'(?:写入|存到|保存到|记到|记进|存成|整理成|写成)(?:我的|一条|一篇|个)?笔记|'
+    r'(?:(?:create|make|write|take|save) a note|save (?:this|it) as a note|'
+    r'save .{0,48}?(?:to|into|as) (?:my )?notes?|add .{0,48}?to my notes?|remember this)\b', re.I)
 _PLAN_REQUEST = re.compile(
     r'(?:今天|今日|明天|明日|后天)的?(?:任务|计划|待办)(?:是|为|[:：])\s*\S|'
+    r'(?:今天|今日|明天|明日|后天)(?:请|麻烦)?(?:帮我|给我|先)?(?:安排|计划|加入|放进|排)(?:一下)?\s*\S|'
     r'(?:加入|加到|写到|安排到|放进|放到)(?:今天|今日|明天|明日|后天)|'
-    r'(?:plan for|add to (?:today|tomorrow)|(?:today|tomorrow)(?:\'s)? (?:tasks?|plan)\s*[:\-])', re.I)
+    r'(?:plan for|add .{0,48}?to (?:today|tomorrow)(?:\'s)?(?:\s+(?:plan|tasks?|schedule|todo))?|'
+    r'(?:today|tomorrow)(?:\'s)? (?:tasks?|plan)\s*[:\-])', re.I)
 _TASK_REQUEST = re.compile(
-    r'(?:新建|创建|添加|加入|建立|制定|设置|安排|拆解|生成)(?:一个|一条)?(?:学习)?(?:目标|任务)|'
+    r'(?:新建|创建|添加|加入|建立|制定|设置|安排|拆解|生成)(?:一个|一条|两个|几个|\d+个?)?(?:学习|练习|复习)?(?:目标|子?任务)|'
+    r'(?:给|为|在)[^，,。；;：:\n]{1,24}(?:目标|项目)?(?:里|中)?(?:添加|加|加上|新建|创建|补充)(?:一个|一条|两个|几个|\d+个?)?(?:学习|练习|复习)?子?任务|'
     r'(?:接下来)?(?:我的)?目标(?:是|为|[:：])\s*\S|'
-    r'(?:create a goal|set a goal|my goal is|create a task|add a task)\b', re.I)
+    r'(?:create a goal|set a goal|my goal is|(?:create|add) (?:\d+\s+|a\s+|an\s+|two\s+|three\s+)?(?:practice\s+|study\s+)?tasks?)\b', re.I)
 _WRITE_VETO = re.compile(
     r'算了|取消|(?:不(?:用|要|必|需要|想|许)?|别|无需|勿)(?:再|帮我|给我|做任何)*'
     r'(?:记(?:笔记|录|下)|写入|保存|存到|创建|添加|安排|新建)|'

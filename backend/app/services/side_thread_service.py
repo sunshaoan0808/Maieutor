@@ -146,20 +146,27 @@ def classify_side_question(question: str, *, main_context: str = "") -> str:
         return SIDE_KIND_BLOCKING_PREREQ
     if any(marker in lowered for marker in _QUICK_LOOKUP_MARKERS):
         return SIDE_KIND_QUICK_LOOKUP
-    if any(marker in lowered for marker in _PARKED_TANGENT_MARKERS):
-        return SIDE_KIND_PARKED_TANGENT
-
     ctx = " ".join(str(main_context or "").strip().split())
+    has_ctx_overlap = False
     if len(ctx) >= 10:
         q_tokens = _topic_tokens(cleaned)
         c_tokens = _topic_tokens(ctx)
-        overlap = bool(q_tokens and c_tokens and not q_tokens.isdisjoint(c_tokens))
-        if overlap:
-            if any(w in lowered for w in ("为什么", "怎么", "如何", "why", "how", "derive", "prove")):
-                return SIDE_KIND_BLOCKING_PREREQ
-            return SIDE_KIND_QUICK_LOOKUP
-        if len(cleaned) >= 14:
-            return SIDE_KIND_PARKED_TANGENT
+        has_ctx_overlap = bool(q_tokens and c_tokens and not q_tokens.isdisjoint(c_tokens))
+    # Casual politeness like "顺便问一下 / 延伸一下" on the current topic belongs to the
+    # active thread unless the learner explicitly asked to defer or declared it off-topic.
+    explicit_off_topic = any(
+        m in lowered for m in ("题外话", "扯远", "另开", "off-topic", "off topic", "tangent", "unrelated")
+    )
+    if has_ctx_overlap and not explicit_off_topic:
+        if any(w in lowered for w in ("为什么", "怎么", "如何", "why", "how", "derive", "prove")):
+            return SIDE_KIND_BLOCKING_PREREQ
+        return SIDE_KIND_QUICK_LOOKUP
+
+    if any(marker in lowered for marker in _PARKED_TANGENT_MARKERS):
+        return SIDE_KIND_PARKED_TANGENT
+
+    if len(ctx) >= 10 and len(cleaned) >= 14:
+        return SIDE_KIND_PARKED_TANGENT
 
     return SIDE_KIND_QUICK_LOOKUP
 

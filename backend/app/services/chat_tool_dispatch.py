@@ -32,11 +32,12 @@ def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
             'search_materials', 'read_material', 'list_material_images', 'inspect_material_image', 'read_conversation')}
     if policy.get('explanation_only'):
         # No grades, plan drafts or preference writes for a one-off explanation.
-        # Preserve primary sources, including an explicitly selected web source.
+        # Preserve primary sources and read-only presentation tools (e.g. mindmap)
+        # so the model can still choose to visualize a knowledge structure when helpful.
         enabled = {name: spec for name, spec in enabled.items() if name in (
             'search_materials', 'read_material', 'list_material_images', 'inspect_material_image',
             'search_notes', 'search_conversations', 'read_conversation', 'get_tool_result',
-            'web_search', 'fetch_url', 'get_anchor_case', *SESSION_STATE_TOOLS)}
+            'web_search', 'fetch_url', 'get_anchor_case', 'present_mindmap', *SESSION_STATE_TOOLS)}
         if policy.get('explanation_scope') in ('connect', 'repair', 'deep'):
             enabled.update({name: tools[name] for name in ('trace_concept_graph', 'concept_neighborhood') if name in tools})
     if not policy['allow_questions'] or policy.get('block_questions'):

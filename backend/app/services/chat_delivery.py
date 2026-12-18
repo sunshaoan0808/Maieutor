@@ -44,15 +44,83 @@ class ChatAction:
     question: QuestionAction | None = None
     arguments: dict | None = None
     preceding_explanation: str = ''
+    explain_first: bool = False
 
     @property
     def kind(self):
         return {'present_question_set': 'question_set', 'present_mindmap': 'mindmap'}.get(self.name)
 
 
+_MINDMAP_NOUN = re.compile(r'(?:思维导图|知识导图|导图|脑图|知识图谱|\bmind\s*maps?\b)', re.I)
+_MINDMAP_ACTION = re.compile(
+    r'(?:画|绘|绘制|做|生成|整理|梳理|总结|归纳|建立|列|来|给|出|建|构建|整理成|做成|画成|画个|来个|来张)'
+    r'|\b(?:draw|make|create|generate|build|render|show)\b',
+    re.I,
+)
+_MINDMAP_EXPLAIN_FIRST = re.compile(
+    r'(?:先(?:帮我|给我)?(?:讲|解释|梳理|说明|介绍|分析|过一遍|推导)|'
+    r'(?:讲完|解释完|说明完|梳理完)[^，,；;。！？?\n]{0,20}(?:再|然后|顺便))',
+    re.I,
+)
+
+
 def _mindmap_request(message: str) -> str:
     # A separate no-quiz clause is neither a topic nor a refusal of a map.
     return re.sub(r'[,，;；。]\s*(?:请)?(?:别|不要|不用|无需)再?(?:考我|出题|追问|提问)[。！!\s]*$', '', message)
+
+
+def _mindmap_action(message: str) -> ChatAction | None:
+    """Detect explicit mindmap requests without false-blocking words like 区别/识别."""
+    from app.services.learning_intent import negated_at, parse_turn_constraints, strip_quoted_spans
+
+    raw = _mindmap_request(message or '').strip()
+    if not raw or len(raw) > 220 or '\n' in raw:
+        return None
+    stripped = strip_quoted_spans(raw).strip()
+    if not stripped:
+        return None
+    turn = parse_turn_constraints(raw)
+    if turn.is_translation_or_quote or turn.intent == 'stop':
+        return None
+    noun_matches = list(_MINDMAP_NOUN.finditer(stripped))
+    if not noun_matches:
+        return None
+    # Reject definitional/how-to questions about mindmaps themselves ("怎么画思维导图？", "思维导图是什么？").
+    if re.search(
+        r'(?:怎么|如何|怎样|为什么|什么是|什么叫|示例|翻译|改写)[^，,。！？?\n]{0,16}(?:思维导图|知识导图|导图|脑图|知识图谱|mind\s*maps?)',
+        stripped, re.I,
+    ):
+        return None
+    if re.search(
+        r'(?:思维导图|知识导图|导图|脑图|知识图谱|mind\s*maps?)[^，,。！？?\n]{0,12}(?:是什么|怎么画|如何画|有用吗|好不好|的原理|是什么原理)',
+        stripped, re.I,
+    ):
+        return None
+    if re.search(r'\b(?:what is|how to|why|translate|example of)\b.{0,24}\bmind\s*maps?\b', stripped, re.I):
+        return None
+    # Check local negation on the mindmap cue or action verb (never raw substring `别` inside 区别/识别!).
+    for nm in noun_matches:
+        if negated_at(stripped, nm.start()):
+            return None
+        # Allow style modifiers like "不要太复杂的思维导图", while blocking "不要画思维导图" / "不用导图".
+        prefix = stripped[max(0, nm.start() - 18):nm.start()]
+        if re.search(r'(?:不要|不想|不用|无需|别|禁止|不需要)(?:再|给我|帮我)?(?:画|做|生成|绘制|用|看|给|要)?\s*$', prefix):
+            return None
+        if re.search(r'\b(?:no|without|don\'t|do not|skip|avoid)\s+(?:a\s+)?(?:draw|make|create|generate|use|show)?\s*$', prefix, re.I):
+            return None
+    if not _MINDMAP_ACTION.search(stripped):
+        return None
+    for am in _MINDMAP_ACTION.finditer(stripped):
+        if negated_at(stripped, am.start()):
+            after_verb = stripped[am.end():am.end() + 24]
+            if _MINDMAP_NOUN.search(after_verb):
+                return None
+    # Split compound requests ("先讲一下第二章，再帮我画一张思维导图") so explanation runs first.
+    clauses = [c.strip() for c in re.split(r'[，,；;。！？?\n]+', stripped) if c.strip()]
+    explain_first = False
+    if len(clauses) >= 2 and not _MINDMAP_NOUN.search(clauses[0]) and _MINDMAP_EXPLAIN_FIRST.search(clauses[0]):
+        explain_first = True
+    return ChatAction('present_mindmap', explain_first=explain_first)
 
 
 def requested_action(body, skill, question: QuestionAction | None) -> ChatAction | None:
@@ -72,11 +140,8 @@ def requested_action(body, skill, question: QuestionAction | None) -> ChatAction
         from app.services.roadmap_action import is_plain_roadmap_edit
         if body.chat_mode != 'project' and is_plain_roadmap_edit(body.message):
             return ChatAction('prepare_roadmap_changes')
-        map_request = _mindmap_request(body.message)
-        if (re.fullmatch(r'\s*(?:请|麻烦)?你?(?:帮我|给我|为我)?(?:画|做|生成|绘制|整理)(?:一[张幅份个])?'
-                         r'[^，,；;。！？?\n]{0,60}思维导图[。！!\s]*', map_request)
-                and not re.search(r'不要|不想|不用|别|禁止|怎么|如何|示例|翻译|["“”‘’`]', map_request)):
-            return ChatAction('present_mindmap')
+        if mindmap_act := _mindmap_action(body.message):
+            return mindmap_act
         from app.services.explicit_coach_action import explicit_coach_action
         if request := explicit_coach_action(body.message):
             return ChatAction(request[0], arguments=request[1])
@@ -102,122 +167,20 @@ def offer_candidate(body, skill, move, reply, eligible):
                 and text_card_candidate(reply))
 
 
-_EXTRA_REQUEST = re.compile(
-    r'(?<=[。！？!?.\n])\s*(?:\*\*)?(?:现在|接下来|最后|那么)?[，,：:]?\s*'
-    r'(?:(?:你(?:觉得|认为|能否|能不能|会怎么|会选|选|猜)|what do you think\b|can you\b)[^\n。！？!?]{0,180}[？?]'
-    r'|(?:(?:请你?|试着|你来)(?:再|先)?(?:回答|判断|说说|算|解释|举例|选择|选出|预测|写出|试试)'
-    r'|想一想|猜一猜|自己试试|轮到你了|考考你|小测验|your turn\b|(?:please|try to) '
-    r'(?:explain|answer|choose|predict|solve|give)\b)[^\n。！？!?]{0,180}[。！？!?]?)'
-    r'[\s*]*\Z', re.I,
-)
-
-
 def without_extra_request(text: str) -> str:
-    """Only cut a distinct, trailing invitation to answer, never a bare question mark."""
-    match = _EXTRA_REQUEST.search(text, max(0, len(text) - 256))
-    if (match and text[:match.start()].strip() and not re.search(r'补充|澄清|题设|原文|缺少|provide|clarify', match[0], re.I)
-            and not re.search(r'(?:原题|题面|原文|例句|引文)[：:]?\s*$', text[:match.start()])):
-        return text[:match.start()].rstrip()
+    """Never silently slice model prose; follow-up limits are enforced via prompt policy."""
     return text
 
 
-_EXTRA_LEADINS = ('现在', '接下来', '最后', '那么')
-_EXTRA_TRIGGERS = (
-    '你觉得', '你认为', '你能否', '你能不能', '你会怎么', '你会选', '你选', '你猜', '你来',
-    '请你', '请再', '请先', '请回答', '请判断', '请说说', '请算', '请解释', '请举例',
-    '请选择', '请选出', '请预测', '请写出', '请试试',
-    '试着', '想一想', '猜一猜', '自己试试', '轮到你了', '考考你', '小测验',
-    'what do you think', 'can you', 'your turn', 'please ', 'try to ',
-)
-
-
-def _matches_prefix_set(text: str, candidates: tuple[str, ...]) -> bool:
-    if not text:
-        return True
-    for cand in candidates:
-        if cand.startswith(text) or text.startswith(cand):
-            return True
-    return False
-
-
-def _could_start_extra_request(tail: str) -> bool:
-    """True only while `tail` can still grow into an `_EXTRA_REQUEST` sentence.
-
-    98%+ of normal teaching sentences (headings, code fences, bullet points,
-    explanations) fail on character 1–2 and stream immediately with zero
-    sentence-level holdback.
-    """
-    s = tail.lstrip()
-    if not s:
-        return True
-    if s == '*':
-        return True
-    if s.startswith('**'):
-        s = s[2:].lstrip()
-        if not s:
-            return True
-    for lead in _EXTRA_LEADINS:
-        if lead.startswith(s):
-            return True
-        if s.startswith(lead):
-            rest = s[len(lead):]
-            if not rest:
-                return True
-            if rest[0] in '，,：:':
-                rest = rest[1:]
-            rest = rest.lstrip()
-            return _matches_prefix_set(rest.lower(), _EXTRA_TRIGGERS)
-    return _matches_prefix_set(s.lower(), _EXTRA_TRIGGERS)
-
-
 async def guard_lesson_stream(stream, *, no_followup, records):
-    """Hold only a candidate trailing-question sentence, before pump and SSE."""
+    """Pass streamed chunks through immediately without regex tail truncation."""
     from app.utils.async_cleanup import close_stream
 
-    tail = ''
-    prefix = ''
-    seen = 0
+    del no_followup, records
     try:
         async for chunk in stream:
-            if not chunk:
-                continue
-            if not isinstance(chunk, str):
-                if tail and chunk.get('type') != 'heartbeat':
-                    yield tail
-                    prefix = (prefix + tail)[-16:]
-                    tail = ''
+            if chunk:
                 yield chunk
-                continue
-            if not no_followup and len(records) > seen:
-                no_followup = any(r.get('tool_name') == 'present_question_set' and r.get('status') == 'ok'
-                                  for r in records[seen:])
-                seen = len(records)
-            if not no_followup:
-                yield chunk
-                continue
-            tail += chunk
-            # Release completed sentences immediately; only buffer the current
-            # sentence tail while its opening prefix can still match _EXTRA_REQUEST.
-            boundary = max((m.end() for m in re.finditer(r'[。！？!?.\n](?=[\s*]*[^\s*])', tail)), default=0)
-            if boundary:
-                yield tail[:boundary]
-                prefix = (prefix + tail[:boundary])[-16:]
-                tail = tail[boundary:]
-            if not tail:
-                continue
-            at_sentence_start = bool(prefix) and bool(re.search(r'[。！？!?.\n]\s*$', prefix))
-            if not at_sentence_start or not _could_start_extra_request(tail):
-                yield tail
-                prefix = (prefix + tail)[-16:]
-                tail = ''
-                continue
-            if len(tail) > 256:
-                cut = len(tail) - 256
-                yield tail[:cut]
-                prefix = (prefix + tail[:cut])[-16:]
-                tail = tail[cut:]
-        if tail:
-            yield without_extra_request(prefix + tail)[len(prefix):]
     finally:
         await close_stream(stream)
 
@@ -502,9 +465,10 @@ async def attach_after_explanation(*, uid, body, action, skill, material_ids, ta
         logger.warning('Follow-up practice unavailable: %s', type(exc).__name__)
         # A missing acknowledgement is not a reason to issue a second write.
         events = await delivery_events(uid, body.conversation_id, str(body.turn_id))
-        if any(e.get('kind') == 'question_set' for e in events):
+        if any(e.get('kind') == action.kind for e in events):
             return None, 'created'
-        return t('本次未生成符合要求的{label}，请检查资料或模型后重试。', locale, label=t('题卡', locale)), 'not_delivered'
+        label = t('思维导图' if action.kind == 'mindmap' else '题卡', locale)
+        return t('本次未生成符合要求的{label}，请检查资料或模型后重试。', locale, label=label), 'not_delivered'
 
 
 def _web_result(hits, locale):
