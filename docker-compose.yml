@@ -150,6 +150,12 @@ services:
     volumes:
       - runtime_data:/app/data
       - uploads:/app/data/uploads
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   frontend:
     restart: unless-stopped
@@ -164,6 +170,12 @@ services:
         MNEMOX_REVISION: ${MNEMOX_REVISION:-unknown}
     depends_on:
       - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/index.html >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 volumes:
   runtime_data:

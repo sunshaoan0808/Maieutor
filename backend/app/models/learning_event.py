@@ -9,6 +9,7 @@ class LearningEvent(Base):
     __tablename__ = "learning_events"
     __table_args__ = (
         Index("ix_learning_events_user_type_time", "user_id", "event_type", "timestamp"),
+        Index("ix_learning_events_user_timestamp", "user_id", "timestamp"),
         Index(
             "uq_learning_events_user_type_dedupe",
             "user_id",

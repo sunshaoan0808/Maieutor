@@ -160,16 +160,24 @@ class KnowledgeProjectionWorker:
         self._running = False
 
     async def _run(self) -> None:
+        base_interval = max(0.05, float(self._poll_interval_seconds))
+        max_idle_interval = min(30.0, base_interval * 15.0)
+        current_interval = base_interval
         try:
             while not self._stop_event.is_set():
+                had_work = False
                 try:
-                    await self.run_once()
+                    totals = await self.run_once()
+                    had_work = bool((totals or {}).get("claimed", 0) > 0)
                 except Exception as exc:
                     self._last_error = safe_exception_summary(exc)
+                current_interval = (
+                    base_interval if had_work else min(max_idle_interval, current_interval * 2.0)
+                )
                 try:
                     await asyncio.wait_for(
                         self._stop_event.wait(),
-                        timeout=self._poll_interval_seconds,
+                        timeout=current_interval,
                     )
                 except asyncio.TimeoutError:
                     continue

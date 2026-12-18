@@ -296,6 +296,8 @@ async def get_learning_dashboard(
         select(Task).join(Goal, Task.goal_id == Goal.id).where(
             Goal.user_id == current_user.id, Task.planned_date == today,
         ).options(load_only(Task.id, Task.title, Task.task_type, Task.status))
+        .order_by(Task.id.asc())
+        .limit(500)
     )
     today_tasks = task_result.scalars().all()
     pending_today = [t for t in today_tasks if t.status in ("pending", "in_progress")]
@@ -488,14 +490,26 @@ async def get_mastery_map(
     current_user: User = Depends(get_current_user),
 ):
     mat_result = await db.execute(
-        select(Material).where(Material.user_id == current_user.id)
+        select(Material)
+        .where(Material.user_id == current_user.id)
+        .options(load_only(Material.id, Material.title))
+        .order_by(Material.id.desc())
+        .limit(500)
     )
     materials = mat_result.scalars().all()
+    mat_ids = [m.id for m in materials]
 
-    chapter_result = await db.execute(
-        select(Chapter).join(Material, Chapter.material_id == Material.id).where(Material.user_id == current_user.id)
-    )
-    chapters = chapter_result.scalars().all()
+    if mat_ids:
+        chapter_result = await db.execute(
+            select(Chapter)
+            .where(Chapter.material_id.in_(mat_ids))
+            .options(load_only(Chapter.id, Chapter.material_id, Chapter.title, Chapter.order_index))
+            .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+            .limit(5000)
+        )
+        chapters = chapter_result.scalars().all()
+    else:
+        chapters = []
 
     by_material = {}
     for m in materials:
@@ -574,8 +588,11 @@ async def get_progress_engine(
     current_user: User = Depends(get_current_user),
 ):
     mat_result = await db.execute(
-        select(Material).where(Material.user_id == current_user.id)
+        select(Material)
+        .where(Material.user_id == current_user.id)
         .options(load_only(Material.id, Material.title))
+        .order_by(Material.id.desc())
+        .limit(1000)
     )
     materials = mat_result.scalars().all()
 
@@ -596,6 +613,7 @@ async def get_progress_engine(
     chapter_result = await db.execute(
         select(Chapter).join(Material, Chapter.material_id == Material.id).where(Material.user_id == current_user.id)
         .options(load_only(Chapter.id, Chapter.material_id, Chapter.title, Chapter.order_index))
+        .limit(5000)
     )
     chapters = chapter_result.scalars().all()
     chapter_by_material: Dict[int, List[Chapter]] = {}
@@ -605,24 +623,26 @@ async def get_progress_engine(
     question_result = await db.execute(
         select(Question).where(Question.user_id == current_user.id)
         .options(load_only(Question.id, Question.chapter_id, Question.question_type))
+        .limit(5000)
     )
     questions = question_result.scalars().all()
     goal_result = await db.execute(
         select(Goal).where(Goal.user_id == current_user.id)
         .options(load_only(Goal.id, Goal.material_id))
+        .limit(500)
     )
     goals = goal_result.scalars().all()
     goal_ids = [g.id for g in goals]
     task_result = await db.execute(
         select(Task).where(Task.goal_id.in_(goal_ids)).options(
-            load_only(Task.id, Task.goal_id, Task.status, Task.task_type)) if goal_ids else select(Task).where(False)
+            load_only(Task.id, Task.goal_id, Task.status, Task.task_type)).limit(5000) if goal_ids else select(Task).where(False)
     )
     tasks = task_result.scalars().all()
     # 只查询当前用户相关的答题记录（通过 question_id 关联）
     question_ids = {q.id for q in questions}
     quiz_result = await db.execute(
         select(QuizRecord).where(QuizRecord.question_id.in_(question_ids)).options(
-            load_only(QuizRecord.id, QuizRecord.question_id, QuizRecord.is_correct)) if question_ids else select(QuizRecord).where(False)
+            load_only(QuizRecord.id, QuizRecord.question_id, QuizRecord.is_correct)).limit(10_000) if question_ids else select(QuizRecord).where(False)
     )
     quiz_records = quiz_result.scalars().all()
     wrong_result = await db.execute(
@@ -637,6 +657,8 @@ async def get_progress_engine(
                 WrongQuestion.retracted_at,
             )
         )
+        .order_by(WrongQuestion.id.desc())
+        .limit(5000)
     )
     wrongs = wrong_result.scalars().all()
     account_wq_metrics, wq_progress_map = await compute_user_wrong_question_metrics(
@@ -654,6 +676,7 @@ async def get_progress_engine(
         ).options(load_only(OutputEvaluation.id, OutputEvaluation.task_id, OutputEvaluation.material_id,
                             OutputEvaluation.score, OutputEvaluation.created_at))
         .order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc())
+        .limit(5000)
         if task_ids else select(OutputEvaluation).where(False)
     )
     # Revised answers replace the task score in aggregates; retries never add weight.
@@ -897,31 +920,66 @@ async def get_material_learning_plan(
     current_user: User = Depends(get_current_user),
 ):
     mat_result = await db.execute(
-        select(Material).where(Material.id == material_id, Material.user_id == current_user.id)
+        select(Material)
+        .where(Material.id == material_id, Material.user_id == current_user.id)
+        .options(load_only(Material.id, Material.title))
     )
     material = mat_result.scalar_one_or_none()
     if not material:
         raise HTTPException(status_code=404, detail="资料不存在")
 
     chapter_result = await db.execute(
-        select(Chapter).where(Chapter.material_id == material_id)
+        select(Chapter)
+        .where(Chapter.material_id == material_id)
+        .options(load_only(Chapter.id, Chapter.material_id, Chapter.title, Chapter.order_index))
+        .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+        .limit(1000)
     )
     chapters = chapter_result.scalars().all()
+    chapter_id_set = {c.id for c in chapters}
 
-    question_result = await db.execute(
-        select(Question).where(Question.user_id == current_user.id)
-    )
-    questions = question_result.scalars().all()
-    wrong_result = await db.execute(
-        select(WrongQuestion).where(WrongQuestion.user_id == current_user.id)
-    )
-    all_wrongs = wrong_result.scalars().all()
+    if chapter_id_set:
+        question_result = await db.execute(
+            select(Question)
+            .where(
+                Question.user_id == current_user.id,
+                Question.chapter_id.in_(chapter_id_set),
+            )
+            .options(load_only(Question.id, Question.chapter_id, Question.question_type))
+            .limit(5000)
+        )
+        questions = question_result.scalars().all()
+    else:
+        questions = []
+
+    q_map = {q.id: q for q in questions}
+    if q_map:
+        wrong_result = await db.execute(
+            select(WrongQuestion)
+            .where(
+                WrongQuestion.user_id == current_user.id,
+                WrongQuestion.question_id.in_(list(q_map.keys())),
+            )
+            .options(
+                load_only(
+                    WrongQuestion.id,
+                    WrongQuestion.question_id,
+                    WrongQuestion.mastery_status,
+                    WrongQuestion.review_count,
+                    WrongQuestion.concept_id,
+                    WrongQuestion.retracted_at,
+                )
+            )
+            .order_by(WrongQuestion.id.desc())
+            .limit(5000)
+        )
+        all_wrongs = wrong_result.scalars().all()
+    else:
+        all_wrongs = []
     wrongs = [w for w in all_wrongs if w.retracted_at is None]
     _, wq_progress_map = await compute_user_wrong_question_metrics(
         db, int(current_user.id), all_wrongs
     )
-    q_map = {q.id: q for q in questions}
-    chapter_id_set = {c.id for c in chapters}
     mat_all_wrongs = [
         w for w in all_wrongs
         if q_map.get(w.question_id) and q_map[w.question_id].chapter_id in chapter_id_set

@@ -12,7 +12,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import select, or_, delete
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 from sqlalchemy.sql import Select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -556,13 +556,16 @@ async def rename_note_folder(
     rows = list(
         (
             await db.scalars(
-                select(Note).where(
+                select(Note)
+                .options(defer(Note.content))
+                .where(
                     Note.user_id == current_user.id,
                     or_(
                         Note.folder_path == old_norm,
                         Note.folder_path.like(f"{old_norm} / %"),
                     ),
                 )
+                .limit(5000)
             )
         ).all()
     )

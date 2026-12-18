@@ -53,6 +53,10 @@ class Note(Base):
 class NoteLink(Base):
     """笔记关联对象（任务/会话/资料扩展）"""
     __tablename__ = "note_links"
+    __table_args__ = (
+        Index("ix_note_links_note_id", "note_id"),
+        Index("ix_note_links_type_link_id", "link_type", "link_id"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     note_id = Column(Integer, ForeignKey("notes.id", ondelete="CASCADE"), nullable=False)

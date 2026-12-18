@@ -1,5 +1,7 @@
 """FastAPI 应用入口"""
 import logging
+import os
+import time
 from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -245,6 +247,7 @@ async def lifespan(app: FastAPI):
     vault_scheduler_task = None
     note_diagnosis_task = None
     coach_tool_review_task = None
+    upload_image_gc_task = None
     rag_bg_index_task = None
     agent_runtime_worker = None
     agent_job_recovery_worker = None
@@ -512,11 +515,14 @@ async def lifespan(app: FastAPI):
         if settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.note_diagnosis_service import run_note_diagnosis_scheduler
             from app.services.coach_tool_review_service import run_coach_tool_review_scheduler
+            from app.services.upload_image_gc_service import run_upload_image_gc_scheduler
 
             note_diagnosis_task = asyncio.create_task(run_note_diagnosis_scheduler(async_session_maker))
             logger.info("nightly note diagnosis scheduler started")
             coach_tool_review_task = asyncio.create_task(run_coach_tool_review_scheduler(async_session_maker))
             logger.info("coach daily tool self-review scheduler started")
+            upload_image_gc_task = asyncio.create_task(run_upload_image_gc_scheduler(async_session_maker))
+            logger.info("upload image orphan GC scheduler started")
         if _agent_runtime_worker_allowed():
             from app.services.agent_runtime_worker import AgentRuntimeWorker
 
@@ -563,6 +569,9 @@ async def lifespan(app: FastAPI):
         if coach_tool_review_task is not None:
             coach_tool_review_task.cancel()
             await asyncio.gather(coach_tool_review_task, return_exceptions=True)
+        if upload_image_gc_task is not None:
+            upload_image_gc_task.cancel()
+            await asyncio.gather(upload_image_gc_task, return_exceptions=True)
         if rag_bg_index_task is not None:
             rag_bg_index_task.cancel()
             await asyncio.gather(rag_bg_index_task, return_exceptions=True)
@@ -938,6 +947,16 @@ async def get_uploaded_file(file_path: str, request: Request):
     if not owned:
         # 与不存在同样返回 404，避免泄露他人文件是否存在
         raise HTTPException(status_code=404, detail="文件不存在")
+
+    # Touch active user images at most once per day so actively displayed legacy
+    # client-side wallpapers stay protected from orphan GC.
+    if relative.parts[:1] == ("images",):
+        try:
+            st = target.stat()
+            if time.time() - st.st_mtime > 86400:
+                os.utime(target, None)
+        except OSError:
+            pass
 
     headers = {
         "Cache-Control": "private, no-store",

@@ -745,6 +745,8 @@ async def compute_user_wrong_question_metrics(
                             WrongQuestion.retracted_at,
                         )
                     )
+                    .order_by(WrongQuestion.id.desc())
+                    .limit(5000)
                 )
             ).scalars().all()
         )
@@ -907,6 +909,8 @@ async def get_wrong_questions_summary(
                         WrongQuestion.retracted_at,
                     )
                 )
+                .order_by(WrongQuestion.id.desc())
+                .limit(5000)
             )
         ).scalars().all()
     )
@@ -956,7 +960,10 @@ async def export_wrong_questions(
             WrongQuestion.next_review_at.isnot(None),
             WrongQuestion.next_review_at <= now,
         )
-    query = query.order_by(WrongQuestion.last_wrong_at.desc().nullslast(), WrongQuestion.id.desc())
+    query = (
+        query.order_by(WrongQuestion.last_wrong_at.desc().nullslast(), WrongQuestion.id.desc())
+        .limit(5000)
+    )
     items = list((await db.execute(query)).scalars().all())
     progress_map = await load_wrong_question_progress_map(db, int(current_user.id), items)
     if consolidation_stage is not None:
@@ -1462,12 +1469,14 @@ async def retract_wrong_question(
         schedules = list(
             (
                 await db.scalars(
-                    select(ReviewSchedule).where(
+                    select(ReviewSchedule)
+                    .where(
                         ReviewSchedule.user_id == current_user.id,
                         ReviewSchedule.item_type == "question",
                         ReviewSchedule.item_id == item.id,
                         ReviewSchedule.is_archived.is_(False),
                     )
+                    .limit(500)
                 )
             ).all()
         )

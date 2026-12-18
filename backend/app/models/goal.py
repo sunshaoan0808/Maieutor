@@ -44,6 +44,7 @@ class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         Index("uq_tasks_goal_planning_key", "goal_id", "planning_idempotency_key", unique=True),
+        Index("ix_tasks_goal_status", "goal_id", "status"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)

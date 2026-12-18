@@ -8,7 +8,7 @@ recently used built-in Skills in ``load_skill``.
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 REVIEW_LOOKBACK_DAYS = 14
 DECAY_HALF_LIFE_DAYS = 7.0
 CACHE_TTL_SECONDS = 6 * 3600
+MAX_REVIEW_CACHE_ENTRIES = 2048
 SCHEDULER_POLL_SECONDS = 6 * 3600
 SCHEDULER_STARTUP_DELAY_SECONDS = 45
 DEMOTION_MIN_CALLS = 3
@@ -92,8 +93,22 @@ class CoachToolReviewSnapshot:
     stats: tuple[ToolUsageStat, ...] = ()
 
 
-_REVIEW_CACHE: dict[int, CoachToolReviewSnapshot] = {}
+_REVIEW_CACHE: OrderedDict[int, CoachToolReviewSnapshot] = OrderedDict()
 _LAST_FULL_REVIEW_DAY: str | None = None
+
+
+def _store_tool_review_cache(
+    user_id: int,
+    snapshot: CoachToolReviewSnapshot,
+    *,
+    max_entries: int = MAX_REVIEW_CACHE_ENTRIES,
+) -> None:
+    key = int(user_id)
+    _REVIEW_CACHE[key] = snapshot
+    _REVIEW_CACHE.move_to_end(key)
+    limit = max(1, int(max_entries))
+    while len(_REVIEW_CACHE) > limit:
+        _REVIEW_CACHE.popitem(last=False)
 
 
 def clear_tool_review_cache(user_id: int | None = None) -> None:
@@ -259,7 +274,7 @@ async def refresh_user_tool_review(
     )
     rows = result.all()
     snapshot = compute_tool_review_from_rows(user_id, rows, now=current)
-    _REVIEW_CACHE[user_id] = snapshot
+    _store_tool_review_cache(user_id, snapshot)
     return snapshot
 
 
@@ -273,13 +288,15 @@ async def get_user_tool_review(
     if user_id <= 0:
         return default_tool_review_snapshot(0)
     today = _utc_day_str()
-    cached = _REVIEW_CACHE.get(user_id)
+    key = int(user_id)
+    cached = _REVIEW_CACHE.get(key)
     if (
         not force_refresh
         and cached is not None
         and cached.reviewed_day == today
         and (time.monotonic() - cached.computed_at_mono) < CACHE_TTL_SECONDS
     ):
+        _REVIEW_CACHE.move_to_end(key)
         return cached
     if db is None:
         return cached or default_tool_review_snapshot(user_id)

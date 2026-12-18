@@ -612,6 +612,7 @@ async def export_cards_csv(
         select(AnkiCard)
         .where(AnkiCard.user_id == current_user.id, AnkiCard.retracted_at.is_(None))
         .order_by(AnkiCard.created_at.asc(), AnkiCard.id.asc())
+        .limit(5000)
     )
     cards = list(result.scalars().all())
 

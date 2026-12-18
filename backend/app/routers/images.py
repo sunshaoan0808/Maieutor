@@ -232,6 +232,7 @@ async def _save_image(
     max_size: int = MAX_SIZE,
     *,
     batch: _BatchUploadState | None = None,
+    filename_prefix: str = "",
 ) -> dict:
     ext = _validate_image_extension(file)
     content_type = (file.content_type or "").lower()
@@ -284,7 +285,7 @@ async def _save_image(
             await asyncio.to_thread(_validate_svg_path, temp_path)
         else:
             await asyncio.to_thread(_validate_image_path, temp_path)
-        filename = f"{uuid.uuid4().hex}.{ext}"
+        filename = f"{filename_prefix}{uuid.uuid4().hex}.{ext}"
         dest = dest_dir / filename
         # Metadata-only rename and bookkeeping must not be separated by an
         # await: cancellation must not leave an untracked published file.
@@ -328,8 +329,8 @@ async def upload_background_image(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
 ):
-    """上传自定义背景图，使用与普通图片相同的安全限制。"""
-    return await _save_image(file, int(current_user.id))
+    """上传自定义背景图，使用与普通图片相同的安全限制并标记背景前缀避免被孤儿图 GC 清理。"""
+    return await _save_image(file, int(current_user.id), filename_prefix="bg_")
 
 
 @router.post("/upload-batch")
