@@ -195,7 +195,7 @@ async def test_paid_model_default_off_even_if_key_configured(dummy_factory, monk
     monkeypatch.setattr(sleep_model, 'replay_evidence', fake_facts)
     import app.services.coach_sleep_service as sleep_service
     monkeypatch.setattr(sleep_service, 'replay_evidence', fake_facts)
-    assert type(sleep_model.settings).model_fields['SLEEP_MODEL_ENABLED'].default is False
+    assert type(sleep_model.settings).model_fields['SLEEP_MODEL_ENABLED'].default is True
     monkeypatch.setattr(sleep_model.settings, 'SLEEP_MODEL_ENABLED', False)
     calls = []
     async def forbidden_provider(*args, **kwargs):

@@ -231,7 +231,8 @@ BASE_SYSTEM_PROMPT = (
     "请清晰、简洁地回答问题。如果涉及公式或代码，请使用 Markdown 格式。"
 )
 
-MAX_TOTAL_CHARS = 30000
+MAX_TOTAL_CHARS = 90000
+MAX_FALLBACK_PER_MATERIAL_CHARS = 24000
 AUTO_MATERIAL_LIMIT = 8
 
 
@@ -364,7 +365,7 @@ async def _build_system_prompt_with_rag(
         for mat in large_materials:
             if remaining <= 0:
                 break
-            excerpt = mat["content"][:min(remaining, 5000)]
+            excerpt = mat["content"][:min(remaining, MAX_FALLBACK_PER_MATERIAL_CHARS)]
             remaining -= len(excerpt)
             record_pages(mat["id"], excerpt)
             builder.add(f"material:{mat['id']}", "material", {"title": mat["title"],
@@ -1791,11 +1792,17 @@ def assemble_chat_prompt_with_budget(
     elif parts.requested_practice and effective_move not in ('pause', 'independent_check'):
         q = parts.requested_practice
         prefix = '先按请求完成讲解，再' if q.explain_first else '本轮只'
-        meta_lines.insert(0, q.error or (
-            f'{prefix}以正文给出学习者指定的 {q.count} 道题，题型：{q.format or "自选"}。'
-            '这是明确请求，不占主动追问额度。不要额外提问、提前揭答或声称已生成题卡。'
-            + question_guidance(q)
-        ))
+        if q.error:
+            meta_lines.insert(0, (
+                '学员请求的练习题型或题量超出单张交互题卡范围（单卡仅支持 1–5 道单一题型的单选/判断/简答）。'
+                '请直接按学员要求在正文中高质量出题，不要生硬拒答，不要提前泄露参考答案，也不要声称已生成交互题卡。'
+            ))
+        else:
+            meta_lines.insert(0, (
+                f'{prefix}以正文给出学习者指定的 {q.count} 道题，题型：{q.format or "自选"}。'
+                '这是明确请求，不占主动追问额度。不要额外提问、提前揭答或声称已生成题卡。'
+                + question_guidance(q)
+            ))
     elif inferred['explanation_scope']:
         meta_lines.insert(0, SCOPE_PROMPTS[inferred['explanation_scope']])
     elif (inferred['explanation_only'] and effective_move not in RESTRICTED_TOOL_MOVES
@@ -2086,15 +2093,20 @@ def assemble_chat_prompt_with_budget(
             )
         )
 
-    # Persona is optional under tight budgets. Rendering order is independent.
+    # On normal modern context budgets (>=4k tokens), protect the learner's chosen coach
+    # persona and lightweight visual/interactive-card guidance at Tier 1 so trimming a
+    # long PDF excerpt in Tier 2 never silently wipes persona voice or card capability.
+    # Under extreme tiny-context starvation (<4k), keep them at Tier 3 so evidence fits.
+    protected_ux_tier = 1 if system_budget >= 4000 else 3
+
     if not independent and parts.persona_prompt and parts.persona_prompt.strip():
         fragments.append(
             PromptFragment(
                 name="persona_voice",
-                tier=3,
+                tier=protected_ux_tier,
                 source="persona:voice",
                 content=parts.persona_prompt.strip(),
-                truncatable=False,
+                truncatable=(protected_ux_tier == 1),
                 required=False,
                 min_tokens=20,
             )
@@ -2109,7 +2121,7 @@ def assemble_chat_prompt_with_budget(
 
     if not restricted_move and inferred.get('explicit_visual'):
         fragments.append(PromptFragment(
-            name='visual_diagram_guidance', tier=3, source='presentation:visual_diagram',
+            name='visual_diagram_guidance', tier=protected_ux_tier, source='presentation:visual_diagram',
             content=(
                 '学员明确希望借助图示或交互直观理解。若适合参数试算、比例拆解或实时对比，可调用 '
                 'load_skill("interactive_card") 获取规范后输出自包含的 ```visual-html 交互卡片；'
@@ -2128,7 +2140,7 @@ def assemble_chat_prompt_with_budget(
         from app.services.explanation_scope import suppresses_visual
         if not suppresses_visual(parts.message):
             fragments.append(PromptFragment(
-                name='interactive_card_guidance', tier=3, source='presentation:interactive_card',
+                name='interactive_card_guidance', tier=protected_ux_tier, source='presentation:interactive_card',
                 content=(
                     '当本轮概念涉及多变量公式、比例拆解、参数敏感度或动态对比，且动手试算能显著加深理解时，'
                     '可自主调用 load_skill("interactive_card") 在完整讲解后附一张轻交互卡片；纯文字已够清晰时不必硬加。'
@@ -2518,6 +2530,8 @@ async def chat_send(
     from app.services.tool_registry import SESSION_STATE_TOOLS, coach_tools_for_skill
     question, block_questions, can_offer_card = question_intent(body.message, selected_skill)
     action = requested_action(body, selected_skill, question)
+    _TOOL_PREFERRED_SEARCH_ACTIONS = frozenset({'web_search', 'search_materials', 'search_notes'})
+    is_tool_preferred_search = bool(action and action.name in _TOOL_PREFERRED_SEARCH_ACTIONS)
     lesson_first = bool(action and ((action.question and action.question.explain_first) or action.explain_first))
     if body.action and not action:
         raise HTTPException(422, '请在普通对话中选择资料后生成导图')
@@ -2613,7 +2627,7 @@ async def chat_send(
             )
         )
     )
-    history_rows = [] if (action and not lesson_first) or independent else await load_coach_history(db, user_id, body.conversation_id,
+    history_rows = [] if (action and not lesson_first and not is_tool_preferred_search) or independent else await load_coach_history(db, user_id, body.conversation_id,
         exclude_turn_id=str(body.turn_id), include_last_exercise=include_last_exercise,
         **({'before_message_id': history_before} if history_before else {}))
     messages = [entry.wire() for entry in history_rows]
@@ -2623,6 +2637,7 @@ async def chat_send(
         or body.chat_mode == "project"
     )
     deferred_card = None
+    fallback_search_action_args: dict[str, Any] | None = None
     if action:
         # Resolve the scope under the same policy as chat, before creating a provider
         # or budgeting the full tool list. Local actions need neither of those.
@@ -2664,7 +2679,18 @@ async def chat_send(
         if not action.kind and action.name != 'search_materials':
             materials = []
         task_id = live_session.task_id if live_session and session_task else None
-        if lesson_first and not controlled and not independent:
+        if is_tool_preferred_search:
+            # Defer raw-list fallback until we know whether the active model supports native
+            # tool calling: tool-capable models synthesize a real answer via web/material/note tools;
+            # text-only models gracefully fall back to the provider-free search receipt.
+            fallback_search_action_args = dict(
+                uid=user_id, body=body, action=action, skill=selected_skill,
+                material_ids=mids, task_id=task_id, chapter_id=chapter_id,
+                materials=materials, session_event=session_event,
+                locale=request_locale(request),
+                teaching_move=move['teaching_move'], allow_questions=move['allow_questions'],
+            )
+        elif lesson_first and not controlled and not independent:
             deferred_card = dict(uid=user_id, body=body, action=action, skill=selected_skill,
                 material_ids=mids, task_id=task_id, chapter_id=chapter_id, locale=request_locale(request))
         else:
@@ -2946,6 +2972,10 @@ async def chat_send(
             enabled_tools = {name: spec for name, spec in enabled_tools.items()
                              if spec.kind == 'read' and spec.risk_level == 'read_only'}
         supports_tools = tool_caps.supports_tools
+        if fallback_search_action_args is not None and not supports_tools:
+            await close_provider_safely(provider)
+            await db.rollback()
+            return await action_response(**fallback_search_action_args)
         use_tools_for_turn = bool(supports_tools and (runtime_route.use_tools or enabled_tools))
         from app.services.coach_chat_store import coach_tool_declarations
         from app.services.coach_tool_review_service import get_user_tool_review
@@ -2967,6 +2997,16 @@ async def chat_send(
             excluded_skill_ids.update(('interactive_card', 'diagram'))
         if move['teaching_move'] == 'answer_directly' and not move.get('direct_demo'):
             excluded_skill_ids.update(('feynman', 'socratic', 'quiz'))
+        contextual_tools: list[str] = []
+        last_assistant_reply = next(
+            (entry.content for entry in reversed(history_rows) if entry.role == "assistant" and entry.content),
+            "",
+        )
+        if (
+            (prompt_parts and prompt_parts.classroom_continuation)
+            or (last_assistant_reply and learner_turn_used(last_assistant_reply))
+        ):
+            contextual_tools.append("record_practice_result")
         tool_review = await get_user_tool_review(db, user_id) if (use_tools_for_turn and enabled_tools) else None
         tool_surface = build_progressive_tool_surface(
             enabled_tools,
@@ -2974,6 +3014,7 @@ async def chat_send(
             demoted_tool_names=tool_review.demoted_tools if tool_review else frozenset(),
             preferred_skill_ids=tool_review.ranked_skills if tool_review else (),
             excluded_skill_ids=excluded_skill_ids,
+            contextual_tools=contextual_tools,
             message=body.message,
             selected_skill=selected_skill,
             allow_skill_loading=allow_skill_loading,
@@ -3585,8 +3626,6 @@ async def chat_send_sync(
         await _record_terminal_turn(db, user_id, body, prompt_parts_sync, _controlled_diagnostics(move), None,
                                     completed=True, entry='coach_chat_sync')
         return ChatResponse(reply=controlled)
-    if question and question.error and not independent:
-        return ChatResponse(reply=t(question.error, request_locale(request)))
 
     note_context_hits = []
     try:

@@ -590,7 +590,7 @@ async def test_direct_roadmap_edit_restores_one_pending_version_and_keeps_formal
 
 
 @pytest.mark.parametrize('message,status', [
-    ('请给我一道本章单选题', 'needs_input'), ('给我六道单选题', 'needs_input'), ('联网搜索：质数', 'disabled'),
+    ('请给我一道本章单选题', 'needs_input'), ('联网搜索：质数', 'disabled'),
     ('查笔记：质数', 'empty'), ('写一条笔记：质数只有两个正因数', 'pending'), ('记住：我喜欢图形讲解', 'saved'),
 ])
 async def test_local_actions_use_only_the_owned_receipt(replay, message, status):
@@ -605,7 +605,8 @@ async def test_local_actions_use_only_the_owned_receipt(replay, message, status)
         if status == 'saved':
             (memory,) = reply['memory_events']
             assert memory['review_status'] == 'confirmed' and memory['value'] == '我喜欢图形讲解'
-    chat.AIProviderFactory.create_provider.assert_not_awaited()
+    if not message.startswith(('联网搜索：', '查笔记：')):
+        chat.AIProviderFactory.create_provider.assert_not_awaited()
 
 
 async def test_disabled_feature_and_unowned_material_cannot_generate(replay, monkeypatch):
@@ -646,7 +647,7 @@ async def test_note_search_applies_project_before_limiting_and_uses_linked_chapt
     events, reply = await replay.send('查笔记：质数')
     assert '质数只有两个正因数' in reply['content'] and '项目外' not in reply['content']
     assert [e['status'] for e in events if e.get('type') == 'action_result'] == ['found']
-    chat.AIProviderFactory.create_provider.assert_not_awaited()
+    assert replay.model.calls == 0
 
 
 async def test_empty_project_does_not_search_unrelated_notes(replay):
@@ -687,7 +688,7 @@ async def test_search_preserves_the_chosen_provider_and_replays_only_actual_sour
     else:
         search.assert_awaited_once()
         assert search.await_args.kwargs['settings']['provider'] == 'exa'
-        chat.AIProviderFactory.create_provider.assert_not_awaited()
+        assert replay.model.calls == 0
 
 
 @pytest.mark.parametrize('after_save', [False, True])

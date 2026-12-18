@@ -148,7 +148,6 @@ it('hydrates a teaching demo alongside streamed prose and adjusts it locally', a
       plans: [['seq',['和面',2],['all',['烘烤','x'],['备包装',6]],['打包',1]],['乙的工艺',10]] } }
   await render()
   await act(async () => { await chat.send('演示一下并行的耗时变化') })
-  expect(lastStreamParams.teachingDemo).toBe(true)
   const { callbacks } = lastStreamParams
   const content = '两项都完成后，才能开始打包。'
   api.get.mockResolvedValueOnce({ id: 1, messages: [{ ...saved, content, ui_blocks: [demo] }] })

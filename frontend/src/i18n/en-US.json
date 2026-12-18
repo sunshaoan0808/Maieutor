@@ -7415,5 +7415,6 @@
   "知识提取引擎当前未启用": "Knowledge extraction engine is currently disabled",
   "标准课程": "Standard course",
   "交互卡片": "Interactive card",
-  "正在构建交互卡片…": "Building interactive card…"
+  "正在构建交互卡片…": "Building interactive card…",
+  "多跳关联引擎": "Multi-hop association engine"
 }

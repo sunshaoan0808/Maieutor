@@ -878,6 +878,7 @@ def build_progressive_tool_surface(
     demoted_tool_names: AbstractSet[str] = frozenset(),
     preferred_skill_ids: Sequence[str] = (),
     excluded_skill_ids: AbstractSet[str] = frozenset(),
+    contextual_tools: Sequence[str] = (),
     message: str = "",
     selected_skill: dict | None = None,
     allow_skill_loading: bool = True,
@@ -926,6 +927,9 @@ def build_progressive_tool_surface(
 
         # 1. Contextual immediate tools (at most 2, strictly from all_enabled_tools)
         contextual: list[str] = []
+        for candidate in contextual_tools:
+            if candidate in all_enabled_tools and candidate not in contextual:
+                contextual.append(candidate)
         if selected_skill and selected_skill.get("id") == "roadmap" and selected_skill.get("source") != "custom":
             contextual.extend(("get_learning_roadmap", "prepare_roadmap_changes"))
         if message:

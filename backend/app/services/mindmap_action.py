@@ -30,9 +30,19 @@ _PLACEHOLDER = re.compile(
 
 
 def is_specific_mindmap_label(text: str) -> bool:
-    return (len(set(c.casefold() for c in text if c.isalpha())) >= 2
-            and text not in _BANNED_GENERIC_LEAVES and not _PLACEHOLDER.search(text)
-            and not is_non_knowledge_mindmap_label(text) and not _is_bare_figure_ref(text, "", None))
+    clean = (text or "").strip()
+    if not clean or not any(c.isalpha() for c in clean):
+        return False
+    # Reject trivial repeated filler like "aaa" / "哈哈哈", while allowing
+    # legitimate single-character/symbolic domain concepts (栈/堆/树/图/锁/C++/O(1)/L1/V8/3D/α).
+    if len(clean) >= 3 and len(set(clean.casefold())) == 1:
+        return False
+    return (
+        clean not in _BANNED_GENERIC_LEAVES
+        and not _PLACEHOLDER.search(clean)
+        and not is_non_knowledge_mindmap_label(clean)
+        and not _is_bare_figure_ref(clean, "", None)
+    )
 
 
 def _label(text: str) -> str:
@@ -41,7 +51,7 @@ def _label(text: str) -> str:
     return text
 
 
-_Label = Annotated[str, Field(min_length=2, max_length=80), AfterValidator(_label)]
+_Label = Annotated[str, Field(min_length=1, max_length=80), AfterValidator(_label)]
 
 
 class _Point(BaseModel):

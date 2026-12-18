@@ -246,6 +246,46 @@ def _check_spans(check, answer, earlier_examples, chapter_text, facets):
     return spans
 
 
+def _normalize_grounding_text(text: str) -> str:
+    norm = _text(text).casefold()
+    norm = norm.replace("零", "0").replace("等于", "=").replace("≠", "!=").replace("＝", "=")
+    return re.sub(r"[\s，,。.;；:：、（）()【】\[\]《》\"'“”‘’]", "", norm)
+
+
+def _is_grounded_in_quote(label: str, verified_quote: str) -> bool:
+    """Check whether a rubric/reference point is grounded in verified source text.
+
+    Accepts exact substring matches as well as minor phrasing/notation equivalents
+    (e.g. '分母为零' vs '分母不能为 0') without grounding unrelated fabricated claims.
+    """
+    if not label or not verified_quote:
+        return False
+    if len(re.sub(r"[\W_]", "", label)) < 2:
+        return False
+    if label in verified_quote:
+        return True
+    norm_label = _normalize_grounding_text(label)
+    norm_quote = _normalize_grounding_text(verified_quote)
+    if len(norm_label) >= 2 and norm_label in norm_quote:
+        return True
+    # Extract substantive 2-char CJK bigrams & ASCII/number tokens to tolerate minor wording differences.
+    raw_parts = re.findall(r"[a-z0-9_]+|[\u4e00-\u9fff]+", norm_label)
+    tokens: list[str] = []
+    for part in raw_parts:
+        if re.fullmatch(r"[\u4e00-\u9fff]+", part):
+            if len(part) <= 2:
+                tokens.append(part)
+            else:
+                tokens.extend(part[i:i + 2] for i in range(len(part) - 1))
+        elif len(part) >= 2 or part.isdigit():
+            tokens.append(part)
+    unique_tokens = list(dict.fromkeys(tok for tok in tokens if tok))
+    if not unique_tokens:
+        return False
+    hits = sum(1 for tok in unique_tokens if tok in norm_quote)
+    return hits >= 2 and (hits / len(unique_tokens)) >= 0.6
+
+
 def _rubric_inputs(
     body: PracticeResultArguments, verified_quote: str, chapter_id: int | None,
 ) -> list[RubricPointInput]:
@@ -255,7 +295,7 @@ def _rubric_inputs(
     if not points:
         status = {"wrong": "contradicted", "partial": "partial", "correct": "covered"}[body.verdict]
         answer = _text(body.reference_answer)
-        grounded = len(re.sub(r"[\W_]", "", answer)) >= 2 and answer in verified_quote
+        grounded = _is_grounded_in_quote(answer, verified_quote)
         return [RubricPointInput(
             point_id="core", label=answer, raw_status=status, has_source_grounding=grounded,
             source_ref=source if grounded else None, quote_only=body.quote_only, keyword_only=body.keyword_only,
@@ -265,7 +305,7 @@ def _rubric_inputs(
         label = _text(point.label)
         grounded = (
             point.has_source_grounding is not False and point.source_ref in (None, source)
-            and len(re.sub(r"[\W_]", "", label)) >= 2 and label in verified_quote
+            and _is_grounded_in_quote(label, verified_quote)
         )
         inputs.append(RubricPointInput(
             point_id=point.point_id, label=label, raw_status=point.status, has_source_grounding=grounded,

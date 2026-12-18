@@ -20,11 +20,17 @@ _KNOWN_EXT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Technical/CS phrases where "单元测试" (unit testing) or "作业" (OS job) is a subject, not an exam.
+# Technical/CS phrases where "单元测试" (unit testing), "软件测试" (QA), or "作业" (OS job) is a subject, not an exam.
 _NON_EXAM_TECHNICAL_TERMS_RE = re.compile(
-    r"单元测试(?:入门|教程|实战|指南|框架|原理|设计|实践|详解|基础)|"
+    r"(?:单元|软件|自动化|集成|性能|压力|接口|端到端)测试(?:入门|教程|实战|指南|框架|原理|设计|实践|详解|基础|与质量)?|"
     r"(?:(?:python|java|go|golang|rust|js|ts|react|vue|django|pytest|junit|jest)\s*单元测试)|"
     r"(?:作业|任务)调度|批处理作业|后台作业|定时作业|系统作业",
+    re.IGNORECASE,
+)
+
+# Teaching guide / lecture titles that remain textbooks even if they cite past-exam examples (e.g. "阅读精讲（含真题例析）").
+_TEACHING_GUIDE_TITLE_RE = re.compile(
+    r"精讲|讲义|教材|教程|详解|指南|导论|入门|课程|实战|(?:含|附).*真题",
     re.IGNORECASE,
 )
 
@@ -145,7 +151,10 @@ def classify_doc_role(title: str, content_preview: str | None = None, *, heading
     exam_leaf = _NON_EXAM_TECHNICAL_TERMS_RE.sub(" ", leaf)
     strong_exam_title = bool(_STRONG_EXAM_TITLE_RE.search(exam_leaf))
     raw_exam_title = bool(_EXAM_TITLE_ZH_RE.search(exam_leaf) or _EXAM_TITLE_EN_RE.search(exam_leaf))
-    exam_title = strong_exam_title or (raw_exam_title and not _TEXTBOOK_TOPIC_TITLE_RE.search(leaf))
+    teaching_guide_title = bool(_TEACHING_GUIDE_TITLE_RE.search(leaf))
+    exam_title = (strong_exam_title and not teaching_guide_title) or (
+        raw_exam_title and not _TEXTBOOK_TOPIC_TITLE_RE.search(leaf) and not teaching_guide_title
+    )
     if len(set(_EXAM_CONTENT_MARKERS_RE.findall(front))) >= 2 or (
         exam_title and re.search(r"试卷|考卷|真题|习题集|模拟卷|test[ _-]*paper|midterm", exam_leaf, re.I)
     ) or (_EXAM_MCQ_RE.search(front) and (exam_title or _EXAM_CONTENT_MARKERS_RE.search(front))):

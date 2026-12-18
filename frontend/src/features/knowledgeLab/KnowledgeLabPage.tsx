@@ -720,7 +720,7 @@ function AssociationSection({ material }: { material: KnowledgeLabMaterial | nul
         <h2 id="lab-assoc" className={s.stepTitle}>
           <span className={s.stepNo}>4</span>联想 · 可解释的多跳关联
         </h2>
-        <span className={s.panelMeta}>Association V2</span>
+        <span className={s.panelMeta}>多跳关联引擎</span>
       </div>
       <Textarea
         autoGrow

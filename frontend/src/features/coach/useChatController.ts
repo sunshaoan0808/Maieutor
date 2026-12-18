@@ -1075,7 +1075,6 @@ export function useChatController(conversationId: number | null, options: ChatCo
       await sendMessageStream({
         message: text,
         replaceReplyId: opts.replaceReplyId,
-        teachingDemo: !optionsRef.current.embedded,
         conversationId: convId,
         materialIds: opts.materialIds,
         imageData: opts.images?.length ? opts.images : undefined,

@@ -130,7 +130,7 @@ def requested_action(body, skill, question: QuestionAction | None) -> ChatAction
         return ChatAction('present_mindmap')
     if body.chat_mode not in ('normal', 'coach', 'project', None) and not skill:
         return None
-    if question:
+    if question and not question.error:
         return ChatAction('present_question_set', question=question)
     if skill and skill.get('id') == 'roadmap' and skill.get('source') != 'custom':
         from app.services.roadmap_action import is_roadmap_edit
@@ -371,22 +371,23 @@ async def _generation_context(db, uid, body, material_ids, chapter_id):
         return ''
     # Direct actions persist short receipts (including clarification requests) as
     # completed messages. A receipt is not a lesson to base the next question on.
-    recent = (await db.execute(select(ChatMessage.content, ChatTurn.context_diagnostics)
+    recent = (await db.execute(select(ChatMessage.role, ChatMessage.content, ChatTurn.context_diagnostics)
         .join(ChatTurn, ChatTurn.id == ChatMessage.turn_id).where(
             ChatTurn.user_id == uid, ChatTurn.conversation_id == body.conversation_id,
             ChatTurn.status == 'completed', ChatTurn.id != str(body.turn_id),
             ChatMessage.conversation_id == body.conversation_id,
-            ChatMessage.status == 'completed', ChatMessage.role == 'assistant',
-        ).order_by(ChatMessage.id.desc()).limit(2))).all()
+            ChatMessage.status == 'completed', ChatMessage.role.in_(('user', 'assistant')),
+        ).order_by(ChatMessage.id.desc()).limit(6))).all()
     excerpts = []
-    for text, raw in reversed(recent):
+    for role, text, raw in reversed(recent):
         try:
             metadata = json.loads(raw or '{}')
         except (TypeError, ValueError):
             continue
         if text and isinstance(metadata, dict) and not metadata.get('requested_action'):
-            excerpts.append(text[:2400])
-    return '\n'.join(excerpts).strip()
+            prefix = '学员：' if role == 'user' else '教练：'
+            excerpts.append(f'{prefix}{text[:1600]}')
+    return '\n'.join(excerpts).strip()[:6000]
 
 
 async def _deliver_block(db, uid, body, action, skill, material_ids, task_id, chapter_id):

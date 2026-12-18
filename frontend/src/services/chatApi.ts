@@ -281,7 +281,6 @@ export interface SendMessageStreamCallbacks {
 export interface SendMessageStreamParams {
   message: string
   replaceReplyId?: number
-  teachingDemo?: boolean
   conversationId?: number
   materialIds?: number[]
   imageData?: string[]
@@ -307,7 +306,6 @@ export interface SendMessageStreamParams {
 export async function sendMessageStream({
   message,
   replaceReplyId,
-  teachingDemo,
   conversationId,
   materialIds,
   imageData,
@@ -413,7 +411,6 @@ export async function sendMessageStream({
         'Content-Type': 'application/json',
         'X-Mnemox-Locale': localeTag(),
         'X-Mnemox-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone,
-        ...(teachingDemo && !resumeSourceTurnId ? { 'X-Mnemox-Teaching-Demo': '2' } : {}),
         ...(session.userId === null ? {} : { 'X-Mnemox-User-Id': String(session.userId) }),
       },
       body: JSON.stringify(requestBody),

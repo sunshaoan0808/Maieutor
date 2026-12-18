@@ -4,17 +4,15 @@ import { setApiSessionUser } from './sessionScope'
 
 afterEach(() => { vi.unstubAllGlobals(); setApiSessionUser(null) })
 
-it('advertises inline demos only on capable clients and keeps block receipts out of prose', async () => {
+it('keeps block receipts out of prose and omits the retired teaching-demo header', async () => {
   const event = { type: 'ui_block_created', turn_id: 't', conversation_id: 4, kind: 'teaching_demo', block_id: 'd' }
   const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`)))
   vi.stubGlobal('fetch', fetch)
   const callbacks = { onChunk: vi.fn(), onDone: vi.fn(), onError: vi.fn(), onUiBlockCreated: vi.fn() }
-  await sendMessageStream({ message: '演示一下', teachingDemo: true, conversationId: 4, callbacks })
-  expect(new Headers(fetch.mock.calls[0][1].headers).get('X-Mnemox-Teaching-Demo')).toBe('2')
+  await sendMessageStream({ message: '演示一下', conversationId: 4, callbacks })
+  expect(new Headers(fetch.mock.calls[0][1].headers).has('X-Mnemox-Teaching-Demo')).toBe(false)
   expect(callbacks.onUiBlockCreated).toHaveBeenCalledWith(event)
   expect(callbacks.onChunk).not.toHaveBeenCalled()
-  await sendMessageStream({ message: '普通聊天', conversationId: 4, callbacks })
-  expect(new Headers(fetch.mock.calls[1][1].headers).has('X-Mnemox-Teaching-Demo')).toBe(false)
 })
 
 it('sends the reader action and handles committed artifacts separately from visible text and tool steps', async () => {

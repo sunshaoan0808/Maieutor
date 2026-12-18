@@ -57,6 +57,11 @@ def _mask(text: str) -> str:
     return _QUOTED.sub(lambda m: '“' + 'X' * (len(m[0]) - 2) + '”', text)
 
 
+_POLITE_TAIL = re.compile(
+    r'(?:[,，]\s*)?(?:可以吗|行吗|行不行|好吗|好不好|可以吧|行吧|麻烦了|谢谢)[？?。！!\s]*$'
+)
+
+
 def _command(message: str) -> tuple[re.Match | None, str] | None:
     text = re.sub(r'^/roadmap(?=\s|$)', '', message.strip(), flags=re.I).strip().rstrip('。！!.').strip()
     if not text or len(text) > 2500 or re.search(r'[\r\n{}<>]|```|~~~|^[-*#]', text):
@@ -66,8 +71,9 @@ def _command(message: str) -> tuple[re.Match | None, str] | None:
     if goal:
         text = re.sub(r'^(?:请你?)?(?:帮我)?\s*', '', text[goal.end():])
     text = re.sub(r'^(?:修改|调整|更新)?(?:当前|现有|我的)?(?:学习)?路线(?:草案)?\s*[:：，,]\s*', '', text)
-    # Strip only the outer request form. Retain the inner question/negation
-    # vetoes, quotes, and exact object and value checks below.
+    # Strip only the outer polite request wrapper while retaining genuine
+    # discussion/negation vetoes, quotes, and exact object checks below.
+    text = _POLITE_TAIL.sub('', text).strip()
     polite = re.fullmatch(r'(?:能否|可否|可以|能不能|能|可不可以)(?:请你|帮我|帮忙|麻烦你)?\s*'
                           r'(.+?)(?:吗|么)?[?？]?', text)
     if polite:
@@ -118,15 +124,19 @@ def allows_roadmap_draft(message: str) -> bool:
     if cmd := _command(message):
         return bool(cmd[0] or re.search(r'节点|阶段|路线|验收|考核标准|通过标准|\b(?:node|stage)\b|(?:v2_)?[A-Z]\d+',
                                        _mask(cmd[1]), re.I) or re.search(r'路线|roadmap', _mask(message), re.I))
-    visible = _mask(_PREVIEW.sub('', message.strip().rstrip('。！!.')))
+    cleaned = _POLITE_TAIL.sub('', _PREVIEW.sub('', message.strip().rstrip('。！!.')))
+    visible = _mask(cleaned)
     check_visible = visible
     if not re.search(r'[？?]|合适吗|是否|怎么|如何|为什么|还是', visible):
         check_visible = _SOFT_ROADMAP_SUFFIX.sub('', visible).strip()
     if _VETO.search(check_visible) or re.search(r'\n|```|^>|^[-*#]|不.*(?:写|动|建|保存|删|调)|仅讨论', check_visible):
         return False
-    return bool(re.search(r'(?:写入|加入|纳入|保存为|生成|创建|更新|调整|修改|重新规划).{0,24}(?:路线|草案)'
-                          r'|(?:路线|草案).{0,20}(?:写入|加入|调整|修改|新增|移动|删掉|改名)'
-                          r'|\b(?:create|update|edit|save)\b.{0,30}\b(?:roadmap|draft)\b', check_visible, re.I))
+    return bool(re.search(
+        r'(?:写入|加入|纳入|保存为|生成|创建|更新|调整|修改|改一下|重新规划|增加|新增|添加|删掉|删除|移除|调一下).{0,24}(?:路线|草案|阶段|节点)'
+        r'|(?:路线|草案).{0,24}(?:写入|加入|加一|增加|新增|添加|调整|修改|改一下|改成|改为|移动|删掉|删除|改名|重命名)'
+        r'|\b(?:create|update|edit|save|add|remove|rename)\b.{0,30}\b(?:roadmap|draft)\b',
+        check_visible, re.I,
+    ))
 
 
 def _literal(text: str) -> str:
