@@ -20,6 +20,7 @@ from app.config import settings
 from app.database import get_db
 from app.i18n import language_instruction, user_locale
 from app.models.anki import AnkiCard
+from app.models.highlight import MaterialHighlight
 from app.models.user import User
 from app.ai.factory import AIProviderFactory
 from app.services.learning_event_service import (
@@ -48,6 +49,7 @@ class AnkiCardCreate(BaseModel):
     category: Optional[str] = None
     tags: Optional[str] = None
     note: Optional[str] = None
+    highlight_id: Optional[int] = None
 
 
 class AnkiCardReview(BaseModel):
@@ -97,6 +99,8 @@ def _to_item(card: AnkiCard) -> dict:
         "created_at": to_utc_iso(card.created_at) if card.created_at else None,
         "updated_at": to_utc_iso(card.updated_at) if card.updated_at else None,
         "sync_version": card.sync_version,
+        "source_ref": card.source_ref,
+        "chapter_id": card.chapter_id,
     }
 
 
@@ -143,6 +147,43 @@ async def create_card(
     )
     if operation.replay is not None:
         return operation.replay
+
+    # 处理 highlight_id：验证所有权并构造 source_ref
+    source_ref = None
+    chapter_id = None
+    if body.highlight_id is not None:
+        highlight = await db.scalar(
+            select(MaterialHighlight).where(
+                MaterialHighlight.id == body.highlight_id,
+                MaterialHighlight.user_id == current_user.id,
+            )
+        )
+        if highlight is None:
+            raise HTTPException(status_code=404, detail="高亮不存在或无权访问")
+
+        # 构造来源快照（只快照不读取正文全文）
+        locator = highlight.locator
+        # 尝试判断 locator 是否为 JSON 字符串，保持可序列化
+        try:
+            import json
+            json.loads(locator) if locator else None
+            locator_value = locator
+        except (json.JSONDecodeError, TypeError):
+            locator_value = locator
+
+        source_ref = {
+            "type": "highlight",
+            "highlight_id": highlight.id,
+            "material_id": highlight.material_id,
+            "chapter_id": highlight.chapter_id,
+            "quote": highlight.quote,
+            "start_offset": highlight.start_offset,
+            "end_offset": highlight.end_offset,
+            "locator": locator_value,
+            "note": highlight.note,
+        }
+        chapter_id = highlight.chapter_id
+
     manual_tags = (body.tags or "").strip() or None
     manual_category = normalize_category(body.category)
     has_manual_classification = bool(manual_tags or manual_category)
@@ -159,6 +200,8 @@ async def create_card(
         interval_days=1,
         ease_factor=250,
         repetitions=0,
+        chapter_id=chapter_id,
+        source_ref=source_ref,
     )
     db.add(card)
     await db.flush()

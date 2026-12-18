@@ -23,6 +23,7 @@ class AnkiCard(Base):
     concept_id = Column(Integer, nullable=True, index=True, comment="关联概念 ID（AI 归类回填；无 FK，避免 SQLite 表重建）")
     source_conversation_id = Column(Integer, nullable=True, index=True, comment="来源对话 ID（溯源用）")
     evidence_message_ids = Column(JSON, nullable=True, comment="来源对话消息 ID 列表（溯源高亮用）")
+    source_ref = Column(JSON, nullable=True, comment="来源证据快照（高亮/资料定位等）")
     retracted_at = Column(DateTime, nullable=True, index=True, comment="被标为误判并移出复习队列的时间")
 
     # 调度字段（legacy SM-2 字段保留一个版本周期，见决策 D1）
