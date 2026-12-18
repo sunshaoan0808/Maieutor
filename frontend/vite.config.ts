@@ -44,9 +44,14 @@ export default defineConfig({
               priority: 35,
             },
             {
-              name: 'vendor-offline',
-              test: /[\\/]node_modules[\\/](?:dexie|dexie-react-hooks|zustand)(?:[\\/]|$)/,
+              name: 'vendor-state',
+              test: /[\\/]node_modules[\\/]zustand(?:[\\/]|$)/,
               priority: 30,
+            },
+            {
+              name: 'vendor-db',
+              test: /[\\/]node_modules[\\/](?:dexie|dexie-react-hooks)(?:[\\/]|$)/,
+              priority: 29,
             },
             {
               name: 'vendor-markdown',

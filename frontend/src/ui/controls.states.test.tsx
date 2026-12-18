@@ -3,7 +3,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Button } from './controls'
 import { ActionStrip, ActionTile, GlassCapsule, InlineEditableTitle, SplitAction } from './craft'
-import { Input, Switch, Textarea } from './forms'
+import { Input, Textarea } from './forms'
+import { Switch } from './forms-extra'
 
 let host: HTMLDivElement
 let root: Root

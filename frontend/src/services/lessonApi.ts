@@ -19,6 +19,7 @@ export interface LessonPack {
   key_points: string[]
   terms: LessonTerm[]
   summary: string
+  brief?: string | null
   generated_at: string
   provider_model?: string | null
   mental_model?: string | null

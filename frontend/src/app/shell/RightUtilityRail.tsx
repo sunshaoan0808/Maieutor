@@ -28,7 +28,8 @@ import {
   Timer,
   X,
 } from 'lucide-react'
-import { Button, Skeleton, Tooltip, toast } from '../../ui'
+import { Button, Skeleton, Tooltip } from '../../ui/controls'
+import { toast } from '../../ui/toast'
 import { useAuthStore } from '../../stores/authStore'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { qk } from '../queryClient'

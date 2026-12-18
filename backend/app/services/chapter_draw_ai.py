@@ -13,6 +13,7 @@ from app.services.chapter_challenge_ai import (
     _normalize_ws,
     _normalized_quote,
     _prompt_key,
+    _quote_is_grounded,
     parse_json,
 )
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -60,12 +61,11 @@ def validate_generated_cards(
     if len(ordered) != count or [card.index for card in ordered] != list(range(count)):
         raise ValueError(f"Card indexes must be 0..{count - 1} and exactly {count} cards must be returned")
 
-    content = _normalized_quote(source.get("content") or "")
+    content = source.get("content") or ""
     allowed_concepts = {int(concept["id"]) for concept in source.get("concepts", [])}
     rows = []
     for card in ordered:
-        quote = _normalized_quote(card.source_quote)
-        if not quote or quote not in content:
+        if not _quote_is_grounded(card.source_quote, content):
             raise ValueError(f"Card {card.index} source_quote is not grounded in the chapter")
         if card.concept_id is not None and card.concept_id not in allowed_concepts:
             raise ValueError(f"Card {card.index} concept is outside the chapter")

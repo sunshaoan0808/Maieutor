@@ -2124,7 +2124,7 @@ export const MaterialReader = memo(function MaterialReader({
                       <Button
                         variant="secondary"
                         icon={<BookOpenText />}
-                        onClick={() => navigate(`/?material_id=${material.id}&reader=1`)}
+                        onClick={() => navigate(`/coach?material_id=${material.id}&reader=1`)}
                       >
                         对话精读
                       </Button>

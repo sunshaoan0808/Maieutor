@@ -2,7 +2,8 @@ import { Suspense, lazy, useEffect, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuthStore, readValidOfflineUserSnapshot } from '../stores/authStore'
 import { getDesktopBridge } from '../services/desktopBridge'
-import { Spinner, Wordmark } from '../ui'
+import { Spinner } from '../ui/controls'
+import { Wordmark } from '../ui/brand'
 
 const LandingPage = lazy(() => import('../features/landing/LandingPage').then(m => ({ default: m.LandingPage })))
 

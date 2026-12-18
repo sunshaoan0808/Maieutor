@@ -40,11 +40,15 @@ async function resize(next: number) {
   })
 }
 async function mount() {
+  // Sidebar / RightUtilityRail / CommandPalette are lazy-loaded shells; preload
+  // their chunks so assertions observe the mounted shell synchronously.
+  await Promise.all([import('./Sidebar'), import('./RightUtilityRail'), import('./CommandPalette')])
   await act(async () => root.render(
     <MemoryRouter><QueryClientProvider client={client}><TooltipProvider>
       <AppShell />
     </TooltipProvider></QueryClientProvider></MemoryRouter>,
   ))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
 }
 async function open() {
   const trigger = button('打开导航')

@@ -1,3 +1,4 @@
+import { registerSyncEngine } from './syncBridge'
 import { db as activeDb, type ModuleName, type QueuedOperation } from '../db/studyDb'
 import { isNetworkOnline } from '../services/apiClient'
 import { claimOperation, DeferredDependencyError, deleteLocalGoalChildren } from './enqueueOperation'
@@ -530,3 +531,4 @@ export class SyncEngine {
 }
 
 export const syncEngine = new SyncEngine()
+registerSyncEngine(syncEngine)

@@ -29,6 +29,7 @@ class _GeneratedLesson(BaseModel):
     key_points: list[str] = Field(min_length=3, max_length=3)
     terms: list[_GeneratedTerm] = Field(min_length=3, max_length=5)
     summary: str = Field(min_length=1, max_length=3000)
+    brief: str | None = Field(default=None, max_length=3000)
     mental_model: str = Field(min_length=1, max_length=500)
     quick_checks: list[_GeneratedQuickCheck] = Field(min_length=3, max_length=3)
 
@@ -59,14 +60,34 @@ Return STRICT JSON only, with exactly this shape:
   "key_points":["point 1","point 2","point 3"],
   "terms":[{{"term":"...","definition":"...","page":12}}, ...],
   "summary":"a short wrap-up of the chapter",
+  "brief":"decision-critical quick reference shown at lesson start (optional but strongly preferred)",
   "mental_model":"1-2 sentences describing the core mechanism/causality of this lesson, NOT a summary restatement",
   "quick_checks":[{{"question":"...","answer":"..."}}, ...]}}
 
 Rules:
 - key_points MUST contain exactly 3 items.
+- key_points MUST be decision-relevant, not generic definitions. For chapters about
+  models, methods, experiments or simulation schemes, each relevant point must state
+  (as supported by the chapter): applicable scenarios/working conditions, the main
+  factors affecting the result, what the model/scheme considers or neglects, and its
+  applicability boundary. Put concrete scene -> factor -> method/condition mappings
+  in the points instead of merely restating the method name.
 - terms MUST contain 3 to 5 items. page is an integer ONLY when the chapter text
   contains a matching `[第 N 页]` marker for that term; otherwise use null.
-- mental_model: 1-2 sentences stating the core mechanism/causality of this lesson, NOT a summary restatement.
+- summary: lead with a decision-first synthesis (applicable scenarios -> main
+  influencing factors -> models/simulation schemes and what they consider -> where
+  each applies / its limits), then the chapter's main conclusion. Do NOT merely
+  paraphrase the chapter abstract or introduction. When the chapter is an overview,
+  synthesize the selection logic across the chapter. Plain text, max 3000 chars.
+- brief: a compact "关键信息速览" shown at the START of the lesson (plain text,
+  300-1200 chars). Lead with decision-critical key information in this order when
+  supported by the source: (1) applicable scenarios / working conditions;
+  (2) main factors affecting the outcome; (3) what each model/simulation scheme
+  considers or neglects; (4) where each applies and its boundary. Do not restate
+  the abstract; prioritize what the learner most needs before reading. Use numbered
+  or semicolon-separated lines, no markdown headings.
+- mental_model: 1-2 sentences stating the core mechanism/causality of this lesson,
+  NOT a summary restatement; for model/method chapters prefer the selection rule or tradeoff.
 - quick_checks MUST contain exactly 3 items, aligned one-to-one with key_points in order.
 - Each quick_check question must require the learner to explain/predict/apply, NOT a yes/no question.
 - Each quick_check answer must be 2-3 sentences and MUST have evidence in the supplied chapter text. Do not invent content.
@@ -96,6 +117,7 @@ async def generate_lesson_pack(
                 key_points=generated.key_points,
                 terms=[LessonTerm(**term.model_dump()) for term in generated.terms],
                 summary=generated.summary,
+                brief=generated.brief or None,
                 mental_model=generated.mental_model,
                 quick_checks=[LessonQuickCheck(**qc.model_dump()) for qc in generated.quick_checks],
                 generated_at=to_utc(utc_now_db()),

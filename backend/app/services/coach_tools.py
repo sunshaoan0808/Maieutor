@@ -10,7 +10,7 @@ from app.utils.utc import utc_now_db, utc_today
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, func
+from sqlalchemy import case, or_, select, func
 
 from app.services.tool_registry import COACH_READ_TOOLS
 
@@ -215,6 +215,7 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
 
         if name == 'search_wrong_questions':
             from app.models.question import Question, WrongQuestion
+            from app.services.wrong_question_detail import build_wrong_question_details
             query = select(WrongQuestion, Question).join(
                 Question, Question.id == WrongQuestion.question_id).where(
                 WrongQuestion.user_id == user_id, Question.user_id == user_id)
@@ -224,23 +225,23 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
             if since:
                 query = query.where(WrongQuestion.last_wrong_at >= since)
             term = args.get('query', '').strip().lower()
-            if term:
-                searchable = func.lower(func.coalesce(Question.content, '') + ' ' +
-                                        func.coalesce(WrongQuestion.knowledge_point, ''))
-                query = query.where(searchable.contains(term, autoescape=True))
+            tokens = [token for token in term.split() if token][:12]
+            if tokens:
+                searchable = func.lower(
+                    func.coalesce(Question.content, '') + ' ' +
+                    func.coalesce(WrongQuestion.knowledge_point, '') + ' ' +
+                    func.coalesce(Question.explanation, ''))
+                conditions = [searchable.contains(token, autoescape=True) for token in tokens]
+                score = case((conditions[0], 1), else_=0)
+                for condition in conditions[1:]:
+                    score = score + case((condition, 1), else_=0)
+                query = query.where(or_(*conditions)).order_by(
+                    score.desc(), WrongQuestion.id.desc())
+            else:
+                query = query.order_by(WrongQuestion.id.desc())
             limit = max(1, min(int(args.get('limit', 5)), 30))
-            records = (await db.execute(query.order_by(WrongQuestion.id.desc()).limit(limit))).all()
-            result = []
-            for wrong, question in records:
-                result.append({
-                    'id': wrong.id, 'question': question.content[:1500],
-                    'knowledge_point': wrong.knowledge_point,
-                    'mastery_status': wrong.mastery_status,
-                    'next_review_at': wrong.next_review_at.isoformat() if wrong.next_review_at else None,
-                })
-                if len(result) >= args.get('limit', 5):
-                    break
-            return {'results': result}
+            records = (await db.execute(query.limit(limit))).all()
+            return {'results': await build_wrong_question_details(db, user_id, records)}
 
         if name == 'get_review_queue':
             from app.models.question import ReviewSchedule

@@ -3,8 +3,8 @@ import { getMe, isAuthUnreachableError, login as apiLogin, logoutSession, update
 import { getLocale, type Locale } from '../i18n'
 import { clearToken } from '../services/apiClient'
 import { clearSavedLogin, getSavedLogin, saveLoginIfAvailable } from '../services/desktopAuth'
-import { closeStudyDatabase, openStudyDatabase } from '../db/studyDb'
-import { syncEngine } from '../sync/SyncEngine'
+import { closeStudyDatabaseLazy, openStudyDatabaseLazy } from '../db/studyDbLoader'
+import { requestSyncAll, requestSyncStop } from '../sync/syncBridge'
 import { announceSessionChange, SESSION_INVALIDATED_EVENT, setApiSessionUser } from '../services/sessionScope'
 import { clearChatSessionSelections } from '../services/chatSession'
 import { switchPomodoroAccount } from './pomodoroStore'
@@ -169,8 +169,8 @@ function suspendAccount(): number {
   resetShellSession()
   queryClient.clear()
   void switchPomodoroAccount(null)
-  syncEngine.stop()
-  closeStudyDatabase()
+  requestSyncStop()
+  closeStudyDatabaseLazy()
   return generation
 }
 
@@ -203,7 +203,7 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
         await clearSavedLogin()
       }
       assertGeneration(current)
-      await openStudyDatabase(user)
+      await openStudyDatabaseLazy(user)
       assertGeneration(current)
       setApiSessionUser(user.id)
       await switchPomodoroAccount(user.id, user.created_at)
@@ -247,7 +247,7 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
       const user = await getMe()
       assertGeneration(current)
       if (user) {
-        await openStudyDatabase(user)
+        await openStudyDatabaseLazy(user)
         assertGeneration(current)
         setApiSessionUser(user.id)
         await switchPomodoroAccount(user.id, user.created_at)
@@ -280,7 +280,7 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
         const cachedUser = readOfflineUserSnapshot()
         if (cachedUser) {
           try {
-            await openStudyDatabase(cachedUser)
+            await openStudyDatabaseLazy(cachedUser)
             assertGeneration(current)
             setApiSessionUser(cachedUser.id)
             await switchPomodoroAccount(cachedUser.id, cachedUser.created_at)
@@ -320,7 +320,7 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
       set({ user: fresh, isAuthenticated: true, isLoading: false, offlineSession: false })
       void syncBrowserTimeZone(fresh.id)
       syncSavedUserLocale(fresh)
-      void syncEngine.syncAll()
+      requestSyncAll()
       return true
     } catch (error) {
       if (generation !== current) return false

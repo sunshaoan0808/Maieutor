@@ -208,6 +208,11 @@ class TestPromptContract:
         assert "恰好 3 条" in prompt_text or "exactly 3" in prompt_text
         assert "对齐" in prompt_text or "align" in prompt_text
         assert "原文依据" in prompt_text or "source" in prompt_text.lower()
+        # 关键信息提炼要求：场景、影响因素、方法考虑因素与适用边界。
+        assert "applicable scenarios" in prompt_text
+        assert "main factors" in prompt_text.replace("main\n  factors", "main factors") or "main factors" in prompt_text
+        assert "applicability boundary" in prompt_text or "applicability boundaries" in prompt_text
+        assert "paraphrase the chapter abstract" in prompt_text
 
 
 class TestGenerateLessonPack:

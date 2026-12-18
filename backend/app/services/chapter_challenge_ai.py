@@ -138,9 +138,22 @@ def _distinct(values: list[str]) -> bool:
     return len(set(values)) == len(values) and all(value for value in values)
 
 
+def _quote_is_grounded(quote: str, content: str) -> bool:
+    normalized_quote = _normalized_quote(quote)
+    if not normalized_quote:
+        return False
+    normalized_content = _normalized_quote(content)
+    if normalized_quote in normalized_content:
+        return True
+    # Models occasionally normalize CJK punctuation or spacing inside an
+    # otherwise verbatim quote. Accept that only when the substantive characters
+    # form a contiguous substring (minimum length guards against tiny matches).
+    quote_key = _prompt_key(normalized_quote)
+    return len(quote_key) >= 8 and quote_key in _prompt_key(normalized_content)
+
+
 def _validate_question(question: ChallengeQuestion, content: str, allowed_concepts: set[int]) -> dict:
-    quote = _normalized_quote(question.source_quote)
-    if not quote or quote not in content:
+    if not _quote_is_grounded(question.source_quote, content):
         raise ValueError(f"Question {question.index} source_quote is not grounded in the chapter")
     if question.concept_id is not None and question.concept_id not in allowed_concepts:
         raise ValueError(f"Question {question.index} concept is outside the chapter")
@@ -215,7 +228,7 @@ def validate_generated_challenge(payload: dict, source: dict) -> list[dict]:
     if [question.type for question in ordered] != list(QUESTION_TYPES):
         raise ValueError("Challenge question types must follow the fixed order")
 
-    content = _normalized_quote(source.get("content") or "")
+    content = source.get("content") or ""
     allowed_concepts = {int(concept["id"]) for concept in source.get("concepts", [])}
     rows = [_validate_question(question, content, allowed_concepts) for question in ordered]
 
@@ -261,7 +274,7 @@ Return JSON only, with no markdown fences and no extra text.
 The questions must appear in this fixed order and each index must match its type:
 0 single_choice: four distinct options and correct_index 0..3.
 1 fill_blank: a sentence containing the literal blank "____" and one to three accepted_answers.
-2 ordering: three to five distinct steps in the correct order.
+2 ordering: three to five distinct steps in the correct order. Only use steps with strict causal dependence: every swap of two steps must make the procedure wrong. Never include steps that can be done in parallel or moved earlier/later without changing the outcome (for example, preparing a tool while waiting for equipment to stabilize). If the source's numbered procedure contains such optional/preparatory steps and they cannot be removed without losing the concept, phrase the prompt explicitly as “按教材原文的步骤顺序排列” so the criterion is text recall, not practical causality. In the explanation, name the exact swapped step(s); if another practical order is also acceptable, say so instead of calling it plainly wrong.
 3 matching: three or four pairs, each with a unique left and unique right value.
 4 spot_error: four or five distinct sentences with exactly one wrong sentence and wrong_index inside the sentence list.
 Every question needs prompt, hint, explanation, source_quote and optional concept_id.

@@ -255,6 +255,8 @@ it('shows loading, walks the five question types with a hint retry, and reaches 
   await click('Alpha')
   await click('提交')
   expect(host.textContent).toContain('First hint')
+  expect(host.textContent).toContain('回答不正确，还有 1 次机会')
+  expect(findButton('跳过看答案')).toBeTruthy()
   expect(host.textContent).not.toContain('回答正确')
 
   await click('Beta')
@@ -492,6 +494,8 @@ it('resumes a stored attempt at the first unfinished question and shows its retr
   expect(chalApi.startInteractiveChallenge).not.toHaveBeenCalled()
   expect(host.textContent).toContain('Fill it')
   expect(host.textContent).toContain('Retry hint')
+  expect(host.textContent).toContain('回答不正确，还有 1 次机会')
+  expect(findButton('跳过看答案')).toBeTruthy()
   expect(host.textContent).not.toContain('Pick the right one')
 })
 

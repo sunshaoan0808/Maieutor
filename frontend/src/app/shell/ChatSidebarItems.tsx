@@ -17,7 +17,8 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react'
-import { Menu, Skeleton } from '../../ui'
+import { Skeleton } from '../../ui/controls'
+import { Menu } from '../../ui/overlays'
 import {
   listConversations,
   type ChatProject,

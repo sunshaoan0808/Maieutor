@@ -30,10 +30,23 @@ class QuizGrade(BaseModel):
 
 
 def parse_json(text: str):
-    clean = text.strip()
-    clean = re.sub(r"^\x60\x60\x60(?:json)?\s*", "", clean, flags=re.I)
-    clean = re.sub(r"\s*\x60\x60\x60$", "", clean)
-    return json.loads(clean)
+    clean = str(text or "").lstrip("\ufeff").strip()
+    # Some OpenAI-compatible models wrap JSON in reasoning tags or add a short
+    # preamble before a fenced block even when asked for JSON only.
+    clean = re.sub(r"<think>.*?</think>", "", clean, flags=re.I | re.S).strip()
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", clean, flags=re.I | re.S)
+    if fenced:
+        clean = fenced.group(1).strip()
+    else:
+        clean = re.sub(r"^\x60\x60\x60(?:json)?\s*", "", clean, flags=re.I)
+        clean = re.sub(r"\s*\x60\x60\x60$", "", clean)
+    try:
+        return json.loads(clean)
+    except json.JSONDecodeError:
+        start, end = clean.find("{"), clean.rfind("}")
+        if start != -1 and end > start:
+            return json.loads(clean[start:end + 1])
+        raise
 
 
 async def generate_quiz(provider, source: dict, language: str) -> list[dict]:

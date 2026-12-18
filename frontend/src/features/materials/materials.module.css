@@ -55,6 +55,17 @@
   flex: 1;
   min-width: 0;
 }
+.filterSelect {
+  height: 2rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-sm, 8px);
+  background: var(--mx-raised);
+  color: var(--mx-text);
+  font: inherit;
+  font-size: var(--mx-type-meta, 0.8125rem);
+  cursor: pointer;
+}
 
 /* Search mode switch: title filter ↔ content search */
 .modeRow {

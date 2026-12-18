@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { BrandMark } from '../../ui'
+import { BrandMark } from '../../ui/brand'
 import { tr, useLocaleStore } from '../../i18n'
 import { useThemeStore } from '../../stores/themeStore'
 import {
@@ -8,12 +8,14 @@ import {
   clamp,
   DAWN_WASH_DURATION_MS,
   DAWN_WASH_SWAP_MS,
-  markWebFolioIntroSeen,
   renderDawnWashFrame,
   renderMaieutorStroke,
+} from './maieutorCalligraphy'
+import {
+  markWebFolioIntroSeen,
   shouldShowWebFolioIntro,
   subscribeFolioReplay,
-} from './maieutorCalligraphy'
+} from './folioIntroState'
 import s from './folioIntro.module.css'
 
 function prefersReducedMotion(): boolean {
@@ -233,10 +235,17 @@ export function FolioIntro({ onDone }: { onDone: () => void }) {
 }
 
 /** Shows the first-visit folio intro on Web and handles on-demand replays from Settings. */
-export function FolioIntroHost() {
+export function FolioIntroHost({ replayKey: externalReplayKey = 0 }: { replayKey?: number } = {}) {
   const { pathname, search } = useLocation()
-  const [open, setOpen] = useState(() => shouldShowWebFolioIntro(pathname, search))
-  const [replayKey, setReplayKey] = useState(0)
+  const [open, setOpen] = useState(() => externalReplayKey > 0 || shouldShowWebFolioIntro(pathname, search))
+  const [replayKey, setReplayKey] = useState(externalReplayKey)
+
+  useEffect(() => {
+    if (externalReplayKey > 0) {
+      setReplayKey(externalReplayKey)
+      setOpen(true)
+    }
+  }, [externalReplayKey])
 
   useEffect(() => {
     return subscribeFolioReplay(() => {

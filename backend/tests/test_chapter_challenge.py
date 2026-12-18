@@ -1078,6 +1078,8 @@ class ChapterChallengeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("CORE KNOWLEDGE RULE", prompt)
         self.assertIn("must-memorize core knowledge point", prompt)
         self.assertIn("must remain meaningful if the table of contents were removed", prompt)
+        self.assertIn("strict causal dependence", prompt)
+        self.assertIn("按教材原文的步骤顺序排列", prompt)
 
         trivia = copy.deepcopy(self.payload)
         trivia["questions"][1].update(

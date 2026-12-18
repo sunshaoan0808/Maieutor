@@ -185,6 +185,19 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("账号导出清理启动检查失败: %s", safe_exception_summary(exc))
 
+    # Startup recovery for chapter generation attempts orphaned by a previous
+    # process (quiz / challenge / progressive draw). The nightly draw-pregen
+    # scheduler below starts with last_day=None and therefore performs the
+    # startup catch-up itself once the process is past DRAW_PREGEN_HOUR.
+    try:
+        from app.services.chapter_generation_recovery import recover_abandoned_generations
+
+        recovered = await recover_abandoned_generations()
+        if recovered:
+            logger.info("章节生成启动恢复完成: %d 个任务", recovered)
+    except Exception as exc:
+        logger.warning("章节生成启动恢复异常: %s", safe_exception_summary(exc))
+
     async def _export_retention_loop():
         import asyncio
         while True:

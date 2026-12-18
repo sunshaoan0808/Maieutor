@@ -16,7 +16,7 @@ import {
   Sun,
   Timer,
 } from 'lucide-react'
-import { Kbd } from '../../ui'
+import { Kbd } from '../../ui/controls'
 import { tr, useLocaleStore } from '../../i18n'
 import { useThemeStore } from '../../stores/themeStore'
 import type { Conversation } from '../../services/conversationApi'

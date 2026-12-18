@@ -3,7 +3,11 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleAlert, FilePlus2, FileSearch, FileUp, Folder, FolderInput, FolderPlus, FolderUp, GitBranch, Library, Link2, ListChecks, Loader2, MessageSquareText, MoreHorizontal, Pencil, Plus, RefreshCw, Search, SquarePen, TextSearch, Trash2, Upload, X } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
-import { Button, Confirm, Dialog, Empty, Field, IconButton, Input, Menu, Notice, Select, Skeleton, toast } from '../../ui'
+import { Button, IconButton, Skeleton } from '../../ui/controls'
+import { Field, Input } from '../../ui/forms'
+import { Empty, Notice } from '../../ui/layout'
+import { Confirm, Dialog, Menu } from '../../ui/overlays'
+import { toast } from '../../ui/toast'
 import { getApiErrorMessage } from '../../services/apiClient'
 import type { MaterialItem } from '../../services/materialApi'
 import { usePageChrome } from '../../app/shell/shellStore'
@@ -522,17 +526,16 @@ export function MaterialsPage() {
           {mode === 'title' ? (
             projects.length > 0 && (activeProjects.length > 0 || project !== 'all') && (
               <div className={s.filters}>
-                <Select
-                  size="sm"
-                  ariaLabel="项目"
+                <select
+                  className={s.filterSelect}
+                  aria-label="项目"
                   value={String(project)}
-                  onValueChange={v => setProject(v === 'all' || v === 'none' ? v : Number(v))}
-                  options={[
-                    { value: 'all', label: '全部项目' },
-                    ...activeProjects.map(p => ({ value: String(p.id), label: p.name })),
-                    { value: 'none', label: '未归入项目' },
-                  ]}
-                />
+                  onChange={e => setProject(e.target.value === 'all' || e.target.value === 'none' ? e.target.value : Number(e.target.value))}
+                >
+                  <option value="all">全部项目</option>
+                  {activeProjects.map(p => <option key={p.id} value={String(p.id)}>{p.name}</option>)}
+                  <option value="none">未归入项目</option>
+                </select>
               </div>
             )
           ) : (

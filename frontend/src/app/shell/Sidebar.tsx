@@ -3,11 +3,13 @@ import * as RDialog from '@radix-ui/react-dialog'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, Command, Languages, LogOut, Moon, PanelLeft, RefreshCw, Rocket, Search, Settings, Sun, TriangleAlert, UserRound, X } from 'lucide-react'
-import { IconButton, Kbd, Menu, ProgressRing, Tooltip, Wordmark } from '../../ui'
+import { IconButton, Kbd, ProgressRing, Tooltip } from '../../ui/controls'
+import { Menu } from '../../ui/overlays'
+import { Wordmark } from '../../ui/brand'
 import { useAuthStore } from '../../stores/authStore'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { useSyncStatus } from '../../sync/useSyncStatus'
-import { syncEngine } from '../../sync/SyncEngine'
+import { requestSyncAll } from '../../sync/syncBridge'
 import { getDueReviewCount } from '../../services/reviewApi'
 import { listAgentMemoryCandidates } from '../../services/agentApi'
 import { HUB_NAV, MORE_NAV, PRIMARY_NAV, isEntryActive, type NavEntry } from '../nav'
@@ -316,7 +318,7 @@ export function Sidebar({ ready, inert, mobile = false }: { ready: boolean; iner
             { key: 'sep-pref', type: 'separator' },
             { key: 'account', label: '账号', icon: <UserRound />, onSelect: () => openSettings('account') },
             { key: 'settings', label: '设置', icon: <Settings />, hint: 'Ctrl ,', onSelect: () => openSettings('home') },
-            { key: 'sync', label: '立即同步', icon: <RefreshCw />, onSelect: () => void syncEngine.syncAll({ retryFailed: true }) },
+            { key: 'sync', label: '立即同步', icon: <RefreshCw />, onSelect: () => requestSyncAll({ retryFailed: true }) },
             ...(conflictCount > 0
               ? [{ key: 'conflicts', label: '处理同步冲突', icon: <TriangleAlert />, onSelect: () => setConflictsOpen(true) }]
               : []),

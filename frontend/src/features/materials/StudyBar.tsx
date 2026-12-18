@@ -6,7 +6,7 @@ import { Button, GlassCapsule, Notice, toast } from '../../ui'
 import { qk } from '../../app/queryClient'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
 import { adoptServerTask } from '../../sync/adoptServerTask'
-import { syncEngine } from '../../sync/SyncEngine'
+import { requestSyncAll } from '../../sync/syncBridge'
 import { getLocale } from '../../i18n'
 import {
   completeStudySession, getCurrentStudySession,
@@ -65,7 +65,7 @@ export function StudyBar({ taskId, materialId, chapterId }: {
       const started = await startStudySession(taskId, 'new_learning', 'materials')
       if (!started) throw new Error(en ? 'Could not start this learning session' : '无法开始这个学习时段')
       if (started.task) {
-        if (!await adoptServerTask(started.task)) void syncEngine.syncAll()
+        if (!await adoptServerTask(started.task)) requestSyncAll()
       }
       if (started.ended_session) {
         toast.info(en
@@ -246,7 +246,7 @@ export function StudyBar({ taskId, materialId, chapterId }: {
           if (!evalSessionId) return
           const result = await completeStudySession(evalSessionId, { reason: 'completed' })
           if (!result) throw new Error(en ? 'Completion failed' : '完成任务失败')
-          if (result.task && !await adoptServerTask(result.task)) void syncEngine.syncAll()
+          if (result.task && !await adoptServerTask(result.task)) requestSyncAll()
           await qc.invalidateQueries({ queryKey: qk.currentStudySession })
           void qc.invalidateQueries({ queryKey: qk.dashboard })
         }}

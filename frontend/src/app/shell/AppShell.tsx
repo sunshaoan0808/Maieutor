@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type Reac
 import * as RDialog from '@radix-ui/react-dialog'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { ChevronRight, CloudOff, Maximize2, Menu, Minimize2, PanelLeft, PanelRight } from 'lucide-react'
-import { IconButton, Skeleton } from '../../ui'
+import { IconButton, Skeleton } from '../../ui/controls'
 import { useAuthStore } from '../../stores/authStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { useSyncStatus } from '../../sync/useSyncStatus'
@@ -12,9 +12,6 @@ import { useBackendReady } from '../useBackendReady'
 import { prefetchHighFrequencyRoutes } from '../routePrefetch'
 import { ErrorBoundary, clearChunkReloadGuard } from '../ErrorBoundary'
 import { useChrome, useShell } from './shellStore'
-import { Sidebar } from './Sidebar'
-import { RightUtilityRail } from './RightUtilityRail'
-import { CommandPalette } from './CommandPalette'
 import { BackendWaiting } from './BackendWaiting'
 import { useCoachNudges, useOnboardingAutoShow } from './globalBehaviours'
 import { NotificationBell } from '../../features/notifications/NotificationBell'
@@ -25,6 +22,9 @@ import s from './shell.module.css'
 const SettingsDialog = lazy(() => import('../../features/settings/SettingsDialog').then(m => ({ default: m.SettingsDialog })))
 const OnboardingDialog = lazy(() => import('../../features/onboarding/OnboardingDialog').then(m => ({ default: m.OnboardingDialog })))
 const ConflictDialog = lazy(() => import('../../features/sync/ConflictDialog').then(m => ({ default: m.ConflictDialog })))
+const Sidebar = lazy(() => import('./Sidebar').then(m => ({ default: m.Sidebar })))
+const RightUtilityRail = lazy(() => import('./RightUtilityRail').then(m => ({ default: m.RightUtilityRail })))
+const CommandPalette = lazy(() => import('./CommandPalette').then(m => ({ default: m.CommandPalette })))
 
 function isEditableTarget(t: EventTarget | null) {
   const el = t as HTMLElement | null
@@ -199,6 +199,7 @@ export function AppShell() {
     setMobileNav,
     immersive,
     quickNotePinned,
+    commandOpen,
     settingsOpen,
     onboardingOpen,
     conflictsOpen,
@@ -241,7 +242,8 @@ export function AppShell() {
   useCoachNudges(ready)
   useEffect(() => {
     if (!ready) return
-    prefetchHighFrequencyRoutes()
+    const id = window.setTimeout(prefetchHighFrequencyRoutes, 2500)
+    return () => window.clearTimeout(id)
   }, [ready])
   useEffect(() => {
     if (!ready) return
@@ -278,7 +280,11 @@ export function AppShell() {
       {bgImage && (
         <div className={s.bgImage} aria-hidden style={{ backgroundImage: `url(${bgImage})`, opacity: bgOpacity }} />
       )}
-      {(!mobile || navOpen) && <Sidebar ready={ready} inert={!mobile && immersive} mobile={mobile} />}
+      {(!mobile || navOpen) && (
+        <Suspense fallback={null}>
+          <Sidebar ready={ready} inert={!mobile && immersive} mobile={mobile} />
+        </Suspense>
+      )}
 
       <main className={s.main} id="mx-main" data-nav-background>
         <ChromeTopbar ready={ready} showOffline={showOfflinePill} showRail={showRightRail} />
@@ -311,7 +317,11 @@ export function AppShell() {
         <div className={s.asideInner}>{chrome.aside}</div>
       </aside>
 
-      {showRightRail && <RightUtilityRail ready={ready} />}
+      {showRightRail && (
+        <Suspense fallback={null}>
+          <RightUtilityRail ready={ready} />
+        </Suspense>
+      )}
 
       <div
         className={s.scrim}
@@ -322,8 +332,8 @@ export function AppShell() {
         aria-hidden
       />
 
-      <CommandPalette />
       <Suspense fallback={null}>
+        {commandOpen && <CommandPalette />}
         {settingsOpen && <SettingsDialog />}
         {onboardingOpen && <OnboardingDialog />}
         {conflictsOpen && <ConflictDialog />}

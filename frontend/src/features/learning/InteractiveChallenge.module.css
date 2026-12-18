@@ -213,10 +213,10 @@
     color var(--mx-t-fast) var(--mx-ease);
 }
 
-.option:hover:not(:disabled),
-.orderItem:hover:not(:disabled),
-.sentenceBtn:hover:not(:disabled),
-.matchItem:hover:not(:disabled) {
+.option:hover:not(:disabled):not([data-selected='true']),
+.orderItem:hover:not(:disabled):not([data-selected='true']),
+.sentenceBtn:hover:not(:disabled):not([data-selected='true']),
+.matchItem:hover:not(:disabled):not([data-paired='true']) {
   border-color: var(--mx-border-strong);
   background: var(--mx-surface-2);
 }
@@ -346,6 +346,21 @@
 .matchItem {
   padding: 0.625rem 0.6875rem;
   font-size: var(--mx-type-meta);
+}
+
+.retryNotice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--mx-danger) 35%, transparent);
+  border-radius: var(--mx-r-md);
+  background: var(--mx-danger-soft);
+  color: var(--mx-text);
+  font-size: var(--mx-type-meta);
+  line-height: 1.5;
 }
 
 .hintBox {

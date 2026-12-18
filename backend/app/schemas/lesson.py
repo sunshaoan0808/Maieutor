@@ -25,6 +25,7 @@ class LessonPack(BaseModel):
     key_points: list[str] = Field(min_length=3, max_length=3)
     terms: list[LessonTerm] = Field(min_length=3, max_length=5)
     summary: str
+    brief: Optional[str] = Field(default=None, max_length=3000)
     generated_at: UtcDateTime
     provider_model: Optional[str] = None
     mental_model: Optional[str] = None

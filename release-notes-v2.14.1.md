@@ -15,4 +15,4 @@
 - 修复后全量后端回归：`3395 passed / 186 skipped / 0 failed / 361 subtests passed`（EXIT=0）。
 
 ### Android 瘦壳
-- 新 APK `versionName=2.14.1`、`versionCode=214141`，修复设备旧壳 `211040` 导致「已安装更高版本」无法覆盖安装的问题。
+- 新 APK `versionName=2.14.1`、`versionCode=214142`，修复设备旧壳 `211040` 导致「已安装更高版本」无法覆盖安装的问题。

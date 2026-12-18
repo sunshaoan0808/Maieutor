@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Button, Dialog, Notice, toast } from '../../ui'
+import { Button } from '../../ui/controls'
+import { Dialog } from '../../ui/overlays'
+import { Notice } from '../../ui/layout'
+import { toast } from '../../ui/toast'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
   consentAiOverage,

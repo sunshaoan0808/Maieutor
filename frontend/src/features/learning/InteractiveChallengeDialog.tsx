@@ -851,6 +851,13 @@ export function InteractiveChallengeDialog({
               placeholder={en ? 'Type your answer' : '输入答案'}
               aria-label={en ? 'Fill in the blank' : '填空答案'}
               onChange={event => setDraft(value => ({ ...value, text: event.target.value }))}
+              onKeyDown={event => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
+                event.preventDefault()
+                if (!busy && pendingAction === null && canSubmit && (!needsConfidence || confidence)) {
+                  void submit()
+                }
+              }}
             />
           </div>
         )
@@ -1283,6 +1290,19 @@ export function InteractiveChallengeDialog({
                 </div>
               ) : feedback?.completed ? renderFeedback(feedback) : (
                 <>
+                  {feedback && !feedback.completed && (
+                    <div className={s.retryNotice} role="alert">
+                      <span>{en ? 'Not quite. You have one more try.' : '回答不正确，还有 1 次机会。'}</span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy || pendingAction !== null}
+                        onClick={() => void answerUnknown()}
+                      >
+                        {en ? 'Skip and reveal' : '跳过看答案'}
+                      </Button>
+                    </div>
+                  )}
                   {feedback?.hint && (
                     <div className={s.hintBox} role="status">
                       <strong>{en ? 'Hint' : '提示'}</strong>
@@ -1313,15 +1333,17 @@ export function InteractiveChallengeDialog({
                     </div>
                   )}
                   <div className={s.helperActions}>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className={s.helperBtn}
-                      disabled={busy || pendingAction !== null}
-                      onClick={() => void answerUnknown()}
-                    >
-                      {en ? "I don't know" : '不会'}
-                    </Button>
+                    {!feedback && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className={s.helperBtn}
+                        disabled={busy || pendingAction !== null}
+                        onClick={() => void answerUnknown()}
+                      >
+                        {en ? "I don't know" : '不会'}
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="sm"

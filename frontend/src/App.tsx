@@ -1,16 +1,13 @@
-import { Suspense, lazy, useEffect } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { Spinner, Toaster, TooltipProvider, toast } from './ui'
+import { Spinner, TooltipProvider } from './ui/controls'
+import { Toaster, toast } from './ui/toast'
 import { queryClient } from './app/queryClient'
 import { useUpdateCheck } from './app/shell/globalBehaviours'
 import { useNewVersionPrompt } from './app/useNewVersionPrompt'
 import { setNotifySink } from './services/notify'
-import { syncEngine } from './sync/SyncEngine'
-import { notesSyncAdapter } from './sync/adapters/notesSyncAdapter'
-import { goalsSyncAdapter } from './sync/adapters/goalsSyncAdapter'
-import { goalTasksSyncAdapter } from './sync/adapters/goalTasksSyncAdapter'
-import { ankiCardsSyncAdapter } from './sync/adapters/ankiCardsSyncAdapter'
+import { requestSyncStop } from './sync/syncBridge'
 import { useAuthStore } from './stores/authStore'
 import { usePomodoroStore } from './stores/pomodoroStore'
 import { useLocaleStore } from './i18n'
@@ -18,12 +15,35 @@ import { syncBrowserTimeZone } from './services/browserTimeZone'
 import { PomodoroTicker } from './features/focus/PomodoroTicker'
 import { AuthGate } from './app/AuthGate'
 import { SettingsRedirect } from './app/SettingsRedirect'
-import { LoginPage } from './features/auth/LoginPage'
-import { FolioIntroHost } from './features/onboarding/FolioIntro'
 import { AiBudgetGuard } from './features/settings/AiBudgetGuard'
+import { shouldShowWebFolioIntro, subscribeFolioReplay } from './features/onboarding/folioIntroState'
 
 // Rebuilt screens (Mnemox UI kit)
+const LoginPage = lazy(() => import('./features/auth/LoginPage').then(m => ({ default: m.LoginPage })))
+const FolioIntroHost = lazy(() => import('./features/onboarding/FolioIntro').then(m => ({ default: m.FolioIntroHost })))
 const AppShell = lazy(() => import('./app/shell/AppShell').then(m => ({ default: m.AppShell })))
+
+function FolioIntroGate() {
+  const location = useLocation()
+  const [open, setOpen] = useState(() => shouldShowWebFolioIntro(location.pathname, location.search))
+  const [replayKey, setReplayKey] = useState(0)
+
+  useEffect(() => subscribeFolioReplay(() => {
+    setReplayKey(k => k + 1)
+    setOpen(true)
+  }), [])
+
+  useEffect(() => {
+    if (shouldShowWebFolioIntro(location.pathname, location.search)) setOpen(true)
+  }, [location.pathname, location.search])
+
+  if (!open) return null
+  return (
+    <Suspense fallback={null}>
+      <FolioIntroHost replayKey={replayKey} />
+    </Suspense>
+  )
+}
 const TodayPage = lazy(() => import('./features/today/TodayPage').then(m => ({ default: m.TodayPage })))
 const ResetPasswordPage = lazy(() => import('./features/auth/ResetPasswordPage').then(m => ({ default: m.ResetPasswordPage })))
 const DesktopHandoffPage = lazy(() => import('./features/auth/DesktopHandoffPage').then(m => ({ default: m.DesktopHandoffPage })))
@@ -138,6 +158,13 @@ export function MasteryRedirect() {
   return <Navigate to="/roadmap?tab=materials" replace />
 }
 
+/** Legacy query links (/?ask=..., /?material_id=...&reader=1) belong to the coach workspace. */
+export function RootRedirect() {
+  const { search } = useLocation()
+  if (search && search !== '?') return <Navigate to={`/coach${search}`} replace />
+  return <Navigate to="/today" replace />
+}
+
 /** Legacy /materials/{id} deep links open the reader through the library route. */
 export function MaterialDeepLink() {
   const { materialId } = useParams()
@@ -177,22 +204,48 @@ function App() {
   const refreshPomodoroRecords = usePomodoroStore(st => st.refreshRecordsFromBackend)
 
   useEffect(() => {
-    syncEngine.registerAdapter(notesSyncAdapter)
-    syncEngine.registerAdapter(goalsSyncAdapter)
-    syncEngine.registerAdapter(goalTasksSyncAdapter)
-    syncEngine.registerAdapter(ankiCardsSyncAdapter)
-    // wrongQuestionsSyncAdapter is intentionally omitted: WrongQuestionsPage queries the API via React Query and nothing reads db.wrongQuestions.
-  }, [])
-
-  useEffect(() => {
-    if (isAuthenticated) {
-      syncEngine.start(true)
-      void refreshPomodoroRecords()
-    } else {
-      syncEngine.stop()
+    if (!isAuthenticated) {
+      requestSyncStop()
       queryClient.clear()
+      return
     }
-    return () => syncEngine.stop()
+    void refreshPomodoroRecords()
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let idleId: number | undefined
+    let started = false
+    const begin = () => {
+      if (cancelled || started) return
+      started = true
+      void import('./sync/lazyRuntime')
+        .then(({ startSyncRuntime }) => {
+          if (!cancelled) return startSyncRuntime()
+        })
+        .catch(() => {})
+    }
+    const schedule = () => {
+      timer = setTimeout(() => {
+        const win = window as Window & {
+          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+        }
+        if (typeof win.requestIdleCallback === 'function') {
+          idleId = win.requestIdleCallback(begin, { timeout: 2500 })
+        } else {
+          begin()
+        }
+      }, 1500)
+    }
+    if (document.readyState === 'complete') schedule()
+    else window.addEventListener('load', schedule, { once: true })
+    return () => {
+      cancelled = true
+      window.removeEventListener('load', schedule)
+      if (timer) clearTimeout(timer)
+      if (idleId !== undefined && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId)
+      }
+      requestSyncStop()
+    }
   }, [isAuthenticated, userId, refreshPomodoroRecords])
 
   useEffect(() => {
@@ -218,7 +271,7 @@ function App() {
           <PomodoroTicker />
           <ScrollReset />
           <AiBudgetGuard />
-          <FolioIntroHost />
+          <FolioIntroGate />
           <Suspense fallback={<AppBootFallback />}>
             <Routes key={userId ?? 'guest'}>
               <Route path="/welcome" element={<LandingPage />} />
@@ -232,7 +285,7 @@ function App() {
               <Route element={<AuthGate><AppShell /></AuthGate>}>
                 <Route path="/today" element={<TodayPage />} />
                 <Route path="/dashboard" element={<Navigate to="/today" replace />} />
-                <Route path="/" element={<Navigate to="/today" replace />} />
+                <Route path="/" element={<RootRedirect />} />
                 <Route path="/coach" element={<CoachPage />} />
                 <Route path="/courses" element={<CoursesPage />} />
                 <Route path="/lesson/:goalId/:chapterId" element={<LessonPage />} />

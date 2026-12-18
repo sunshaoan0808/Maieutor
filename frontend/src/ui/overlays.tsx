@@ -1,9 +1,7 @@
-import { useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import * as RDialog from '@radix-ui/react-dialog'
 import * as RAlert from '@radix-ui/react-alert-dialog'
-import * as RPopover from '@radix-ui/react-popover'
-import * as RMenu from '@radix-ui/react-dropdown-menu'
-import * as RTabs from '@radix-ui/react-tabs'
 import { CircleHelp, TriangleAlert, X } from 'lucide-react'
 import { Button, IconButton, cx } from './controls'
 import s from './overlays.module.css'
@@ -207,53 +205,9 @@ export function Confirm({
   )
 }
 
-/* ==========================================================================
-   Popover
-   ========================================================================== */
-export function Popover({
-  trigger,
-  children,
-  open,
-  onOpenChange,
-  side = 'bottom',
-  align = 'start',
-  width,
-  sideOffset = 6,
-  className,
-}: {
-  trigger: ReactNode
-  children: ReactNode
-  open?: boolean
-  onOpenChange?: (v: boolean) => void
-  side?: 'top' | 'right' | 'bottom' | 'left'
-  align?: 'start' | 'center' | 'end'
-  width?: number | string
-  sideOffset?: number
-  className?: string
-}) {
-  return (
-    <RPopover.Root open={open} onOpenChange={onOpenChange}>
-      <RPopover.Trigger asChild>{trigger}</RPopover.Trigger>
-      <RPopover.Portal>
-        <RPopover.Content
-          side={side}
-          align={align}
-          sideOffset={sideOffset}
-          collisionPadding={8}
-          className={cx(s.popover, className)}
-          style={width !== undefined ? ({ '--popover-w': typeof width === 'number' ? `${width}px` : width } as CSSProperties) : undefined}
-        >
-          {children}
-        </RPopover.Content>
-      </RPopover.Portal>
-    </RPopover.Root>
-  )
-}
-
-export const PopoverClose = RPopover.Close
 
 /* ==========================================================================
-   Dropdown menu
+   Dropdown menu (lightweight, no Radix popper)
    ========================================================================== */
 export interface MenuEntry {
   key: string
@@ -279,88 +233,140 @@ export function Menu({
   side?: 'top' | 'right' | 'bottom' | 'left'
   minWidth?: number
 }) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(-1)
+  const [pos, setPos] = useState<{ top: number; left: number }>({ top: -9999, left: -9999 })
+  const anchorRef = useRef<HTMLSpanElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([])
+
+  useEffect(() => {
+    if (!open) return
+    const onDocPointer = (e: PointerEvent) => {
+      const target = e.target as Node
+      if (anchorRef.current?.contains(target) || menuRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        setOpen(false)
+      }
+    }
+    const onResize = () => setOpen(false)
+    document.addEventListener('pointerdown', onDocPointer, true)
+    // Window capture runs before Radix Dialog's document-capture Escape handler,
+    // so Escape closes only the top-most menu rather than the dialog underneath.
+    window.addEventListener('keydown', onDocKey, true)
+    window.addEventListener('resize', onResize)
+    return () => {
+      document.removeEventListener('pointerdown', onDocPointer, true)
+      window.removeEventListener('keydown', onDocKey, true)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [open])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    const anchor = (anchorRef.current?.firstElementChild as HTMLElement | null) ?? anchorRef.current
+    const menu = menuRef.current
+    if (!anchor || !menu) return
+    const a = anchor.getBoundingClientRect()
+    const m = menu.getBoundingClientRect()
+    const gap = 6
+    let top = side === 'top' ? a.top - m.height - gap : side === 'bottom' ? a.bottom + gap : a.top + (a.height - m.height) / 2
+    let left = side === 'left' ? a.left - m.width - gap : side === 'right' ? a.right + gap : a.left + (a.width - m.width) / 2
+    if (side === 'bottom' || side === 'top') {
+      left = align === 'start' ? a.left : align === 'end' ? a.right - m.width : a.left + (a.width - m.width) / 2
+      if (side === 'bottom' && top + m.height > window.innerHeight - 8) top = Math.max(8, a.top - m.height - gap)
+    } else {
+      top = align === 'start' ? a.top : align === 'end' ? a.bottom - m.height : a.top + (a.height - m.height) / 2
+      if (side === 'right' && left + m.width > window.innerWidth - 8) left = Math.max(8, a.left - m.width - gap)
+    }
+    left = Math.max(8, Math.min(left, window.innerWidth - m.width - 8))
+    top = Math.max(8, Math.min(top, window.innerHeight - m.height - 8))
+    setPos({ top, left })
+  }, [open, side, align, items.length])
+
+  const actionable = items.map((it, i) => (it.type === 'separator' || it.type === 'label' || it.disabled ? -1 : i)).filter(i => i >= 0)
+
+  useEffect(() => {
+    if (open && active >= 0) itemRefs.current[active]?.focus()
+  }, [open, active])
+  const move = (dir: 1 | -1) => {
+    if (!actionable.length) return
+    const idx = actionable.indexOf(active)
+    const next = idx < 0 ? (dir === 1 ? 0 : actionable.length - 1) : (idx + dir + actionable.length) % actionable.length
+    setActive(actionable[next])
+  }
+  const select = (item: MenuEntry) => {
+    if (item.disabled) return
+    setOpen(false)
+    setActive(-1)
+    item.onSelect?.()
+  }
+  const onTriggerKey = (e: ReactKeyboardEvent) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      setOpen(true)
+      if (e.key === 'ArrowUp') setActive(actionable.length ? actionable[actionable.length - 1] : -1)
+      else setActive(actionable.length ? actionable[0] : -1)
+    }
+  }
+  const onMenuKey = (e: ReactKeyboardEvent) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); move(1) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1) }
+    else if (e.key === 'Escape') { e.preventDefault(); setOpen(false) }
+    else if (e.key === 'Enter' && active >= 0) { const item = items[active]; if (item) select(item) }
+  }
+
   return (
-    <RMenu.Root modal={false}>
-      <RMenu.Trigger asChild>{trigger}</RMenu.Trigger>
-      <RMenu.Portal>
-        <RMenu.Content
-          align={align}
-          side={side}
-          sideOffset={6}
-          collisionPadding={8}
+    <>
+      <span
+        ref={anchorRef}
+        style={{ display: 'contents' }}
+        onPointerDown={() => setOpen(true)}
+        onClick={() => { if (!open) setOpen(true) }}
+        onKeyDown={open ? onMenuKey : onTriggerKey}
+      >
+        {trigger}
+      </span>
+      {open && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
           className={s.menu}
-          style={minWidth ? { minWidth } : undefined}
+          style={{ position: 'fixed', top: pos.top, left: pos.left, ...(minWidth ? { minWidth } : null) }}
+          onKeyDown={onMenuKey}
         >
-          {items.map(item => {
-            if (item.type === 'separator') return <RMenu.Separator key={item.key} className={s.menuSeparator} />
-            if (item.type === 'label')
-              return (
-                <RMenu.Label key={item.key} className={s.menuLabel}>
-                  {item.label}
-                </RMenu.Label>
-              )
+          {items.map((item, index) => {
+            if (item.type === 'separator') return <div key={item.key} role="separator" className={s.menuSeparator} />
+            if (item.type === 'label') return <div key={item.key} className={s.menuLabel}>{item.label}</div>
             return (
-              <RMenu.Item
+              <div
                 key={item.key}
+                ref={el => { itemRefs.current[index] = el }}
+                role="menuitem"
+                tabIndex={-1}
                 className={s.menuItem}
                 data-tone={item.tone}
-                disabled={item.disabled}
-                onSelect={item.onSelect}
+                data-highlighted={active === index ? '' : undefined}
+                data-disabled={item.disabled ? '' : undefined}
+                aria-disabled={item.disabled || undefined}
+                onMouseEnter={() => setActive(index)}
+                onMouseLeave={() => setActive(-1)}
+                onClick={() => select(item)}
               >
                 {item.icon}
                 <span>{item.label}</span>
                 {item.hint && <span className={s.menuItemHint}>{item.hint}</span>}
-              </RMenu.Item>
+              </div>
             )
           })}
-        </RMenu.Content>
-      </RMenu.Portal>
-    </RMenu.Root>
-  )
-}
-
-/* ==========================================================================
-   Tabs
-   ========================================================================== */
-export function Tabs<T extends string>({
-  value,
-  onValueChange,
-  items,
-  variant = 'underline',
-  children,
-  className,
-  listClassName,
-  ariaLabel,
-}: {
-  value: T
-  onValueChange: (v: T) => void
-  items: Array<{ value: T; label: ReactNode; icon?: ReactNode; count?: number }>
-  variant?: 'underline' | 'pill'
-  children?: ReactNode
-  className?: string
-  listClassName?: string
-  ariaLabel?: string
-}) {
-  return (
-    <RTabs.Root value={value} onValueChange={v => onValueChange(v as T)} className={className}>
-      <RTabs.List className={cx(s.tabsList, listClassName)} data-variant={variant} aria-label={ariaLabel}>
-        {items.map(it => (
-          <RTabs.Trigger key={it.value} value={it.value} className={s.tab}>
-            {it.icon}
-            {it.label}
-            {it.count !== undefined && <span className={s.tabCount}>{it.count}</span>}
-          </RTabs.Trigger>
-        ))}
-      </RTabs.List>
-      {children}
-    </RTabs.Root>
-  )
-}
-
-export function TabPanel({ value, children, className }: { value: string; children: ReactNode; className?: string }) {
-  return (
-    <RTabs.Content value={value} className={cx(s.tabPanel, className)}>
-      {children}
-    </RTabs.Content>
+        </div>,
+        document.body,
+      )}
+    </>
   )
 }

@@ -680,7 +680,7 @@ function Consulted({
               type="button"
               className={s.pageChip}
               title={tr('打开右侧精读定位到该页')}
-              onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, page) : navigate(`/?material_id=${m.id}&reader=1`))}
+              onClick={() => (onOpenMaterial ? onOpenMaterial(m.id, page) : navigate(`/coach?material_id=${m.id}&reader=1`))}
             >
               P.{page}
             </button>

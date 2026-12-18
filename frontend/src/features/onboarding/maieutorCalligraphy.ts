@@ -1,9 +1,6 @@
-import { getDesktopBridge } from '../../services/desktopBridge'
+export { WEB_INTRO_SEEN_KEY, markWebFolioIntroSeen, requestReplayFolioIntro, shouldShowWebFolioIntro, subscribeFolioReplay } from './folioIntroState'
 
-export const WEB_INTRO_SEEN_KEY = 'maieutor_intro_seen_v1'
 export const DESKTOP_THEME_PREF_KEY = 'maieutor.themeMode'
-
-const SKIP_INTRO_ROUTES = ['/welcome', '/oauth/consent', '/reset-password', '/verify-email', '/privacy']
 
 export interface CalligraphyPoint {
   x: number
@@ -326,46 +323,4 @@ export function renderDawnWashFrame(
   const crestOut = 1 - smoothstep(920, 1450, elapsedMs)
   drawCenterBrandMark(ctx, w, h, crestIn * crestOut * 0.72, 0.96 + 0.06 * crestIn, isDark)
   ctx.restore()
-}
-
-export function shouldShowWebFolioIntro(pathname: string, search = ''): boolean {
-  const params = new URLSearchParams(search)
-  if (params.get('intro') === '1') return true
-  if (params.get('intro') === '0') return false
-
-  // Desktop Electron already plays the native 0ms splash before the app mounts.
-  if (getDesktopBridge()) return false
-
-  // Never block the public landing page (now redirects to /today), the coach home,
-  // standalone auth/legal flows, or automated headless runs.
-  if (pathname === '/' || pathname === '/today' || pathname === '/coach' || SKIP_INTRO_ROUTES.some(prefix => pathname.startsWith(prefix))) return false
-  if (typeof navigator !== 'undefined' && navigator.webdriver) return false
-
-  try {
-    return localStorage.getItem(WEB_INTRO_SEEN_KEY) !== '1'
-  } catch {
-    return false
-  }
-}
-
-export function markWebFolioIntroSeen(): void {
-  try {
-    localStorage.setItem(WEB_INTRO_SEEN_KEY, '1')
-  } catch {
-    // ignore restricted storage contexts
-  }
-}
-
-type ReplayListener = () => void
-const replayListeners = new Set<ReplayListener>()
-
-export function subscribeFolioReplay(listener: ReplayListener): () => void {
-  replayListeners.add(listener)
-  return () => {
-    replayListeners.delete(listener)
-  }
-}
-
-export function requestReplayFolioIntro(): void {
-  for (const listener of replayListeners) listener()
 }

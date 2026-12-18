@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { getLocale } from '../../i18n'
-import { toast } from '../../ui'
+import { toast } from '../../ui/toast'
 import { signalFocusCompletion } from './focusFeedback'
 import { syncPomodoroFromStorageEvent, usePomodoroStore } from '../../stores/pomodoroStore'
 

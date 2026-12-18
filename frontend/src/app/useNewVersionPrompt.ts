@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { toast } from '../ui'
+import { toast } from '../ui/toast'
 
 /*
  * A tab keeps running the build it was opened with. After a deploy, offer a

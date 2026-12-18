@@ -156,6 +156,19 @@ class AIBudgetTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
 
+    def test_chat_provider_error_preserves_budget_402(self):
+        from fastapi import HTTPException
+        from app.routers.chat import _chat_provider_error
+
+        budget = HTTPException(
+            status_code=402,
+            detail={"code": "AI_BUDGET_EXCEEDED", "message": "本月 AI Token 预算已用尽。"},
+        )
+        caught = _chat_provider_error(budget, creating=True, provider_name="cpa-hkvps", model="m")
+        self.assertIs(caught, budget)
+        self.assertEqual(caught.status_code, 402)
+        self.assertEqual(caught.detail["code"], "AI_BUDGET_EXCEEDED")
+
     def test_period_key_uses_china_month(self):
         utc = datetime(2026, 12, 31, 17, 0, tzinfo=timezone.utc)
         self.assertEqual(service.period_key(utc), "2027-01")

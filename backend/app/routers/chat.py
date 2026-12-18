@@ -900,6 +900,8 @@ def _chat_provider_error(
     provider_name: Optional[str] = None,
     model: Optional[str] = None,
 ) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
     failure = classify_ai_failure(exc)
     detail = failure.metadata()
     if creating and failure.configuration:

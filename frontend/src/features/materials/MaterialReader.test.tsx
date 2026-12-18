@@ -1,6 +1,6 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { TooltipProvider } from '@radix-ui/react-tooltip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { MaterialItem } from '../../services/materialApi'
@@ -71,6 +71,10 @@ const callbacks = {
 function material(id: number, file_type = 'pdf', content = ''): MaterialItem {
   return { id, title: `资料 ${id}`, file_type, content, content_status: content ? 'ready' : 'failed', created_at: '2026-11-01', updated_at: '2026-11-01' }
 }
+function LocationEcho() {
+  const loc = useLocation()
+  return <div data-testid="location-echo">{loc.pathname + loc.search}</div>
+}
 async function show(
   item: MaterialItem,
   route = '/materials',
@@ -81,6 +85,7 @@ async function show(
     <MemoryRouter initialEntries={[route]}>
       <TooltipProvider>
         <MaterialReader material={item} projects={[]} semanticAvailable={false} {...callbacks} {...extra} />
+        <LocationEcho />
       </TooltipProvider>
     </MemoryRouter>,
   ))
@@ -281,6 +286,14 @@ it('streamlines visible material actions to core learning and close-read buttons
   expect(labels).not.toContain('排学习计划')
   expect(labels).not.toContain('出题考我')
   expect(host.querySelector('button[aria-label="更多学习方式"]')).toBeTruthy()
+})
+
+it('opens close reading in the coach reader for the selected material', async () => {
+  await show(material(22, 'pdf', '电子元件焊点可靠性寿命预测模型研究进展'))
+
+  await act(async () => click('对话精读'))
+
+  expect(host.querySelector('[data-testid="location-echo"]')?.textContent).toBe('/coach?material_id=22&reader=1')
 })
 
 it('uses a segmented control for PDF reading mode toggle', async () => {
