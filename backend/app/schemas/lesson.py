@@ -278,7 +278,7 @@ class LessonTutorOut(BaseModel):
 class LessonTutorActionIn(BaseModel):
     """POST /tutor 请求体。"""
 
-    action: Literal["start", "answer", "hint"]
+    action: Literal["start", "answer", "hint", "explain"]
     answer: Optional[str] = None
 
     @field_validator("answer")

@@ -466,6 +466,56 @@ class LessonTutorRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(frames[-1], {"event": "error", "message": "当前没有待回答的问题"})
         self.assertEqual(await self._count_rows(), 0)
 
+    # --- explain（展开讲解）---------------------------------------------------
+
+    async def test_explain_creates_deep_explain_turn_via_chat_main_route(self):
+        provider_start = StubProvider(
+            [_question_payload("预热区升温速率 1-3°C/s。", "预热区升温过快会怎样？")],
+            tokens=100,
+        )
+        with self._patch_provider(provider_start):
+            await self._post_tutor({"action": "start"})
+
+        captured = {}
+        deep_text = "深度讲解：先看热传导与热应力，再看升温速率对助焊剂活性的影响。" * 10
+
+        async def create_provider(*_args, **kwargs):
+            captured.update(kwargs)
+            return StubProvider([deep_text], tokens=200)
+
+        with patch(
+            "app.services.lesson_tutor_service.AIProviderFactory.create_provider",
+            new=create_provider,
+        ):
+            response = await self._post_tutor({"action": "explain"})
+
+        self.assertEqual(response.status_code, 200)
+        frames = _frames(response.text)
+        result = frames[-1]
+        self.assertEqual(result["event"], "result")
+        state = result["state"]
+        self.assertEqual(state["step"], 1)
+        self.assertEqual(state["status"], "awaiting_answer")
+        self.assertEqual(state["today_tokens"], 300)
+        self.assertEqual(captured.get("scenario"), "chat_main")
+
+        self.assertEqual(await self._count_rows(), 3)
+        async with self.factory() as db:
+            rows = list((await db.scalars(
+                select(LessonTutorTurn).order_by(LessonTutorTurn.id)
+            )).all())
+            self.assertEqual(rows[2].kind, "deep_explain")
+            self.assertEqual(rows[2].role, "assistant")
+            self.assertEqual(rows[2].content, deep_text[:4000])
+            self.assertEqual(rows[2].tokens_used, 200)
+
+    async def test_explain_without_pending_question_errors(self):
+        response = await self._post_tutor({"action": "explain"})
+        self.assertEqual(response.status_code, 200)
+        frames = _frames(response.text)
+        self.assertEqual(frames[-1], {"event": "error", "message": "当前没有待回答的问题"})
+        self.assertEqual(await self._count_rows(), 0)
+
     # --- completed ------------------------------------------------------------
 
     async def test_step_3_pass_completes(self):

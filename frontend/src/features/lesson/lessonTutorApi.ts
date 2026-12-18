@@ -10,7 +10,7 @@ export type LessonTutorStatus = 'idle' | 'awaiting_answer' | 'completed'
 export interface LessonTutorTurn {
   id: number
   role: 'assistant' | 'user'
-  kind: 'explain' | 'question' | 'answer' | 'feedback' | 'hint'
+  kind: 'explain' | 'question' | 'answer' | 'feedback' | 'hint' | 'deep_explain'
   content: string
   verdict: 'pass' | 'partial' | 'fail' | null
   step: number
@@ -28,9 +28,9 @@ export interface LessonTutorState {
   today_tokens: number
 }
 
-/** POST body：start / answer / hint。 */
+/** POST body：start / answer / hint / explain（展开讲解）。 */
 export interface LessonTutorActionIn {
-  action: 'start' | 'answer' | 'hint'
+  action: 'start' | 'answer' | 'hint' | 'explain'
   answer?: string
 }
 

@@ -24,6 +24,7 @@ from app.services import lesson_wrapup_service
 from app.services.learning_roadmap_templates import matches_pilot_material
 from app.services.lesson_tutor_ai import (
     evaluate_tutor_answer,
+    generate_tutor_deep_explain,
     generate_tutor_hint,
     generate_tutor_question,
 )
@@ -297,7 +298,8 @@ async def stream_tutor(
     # 统一上下文构建
     excerpt = ""
     if chapter.content:
-        excerpt = chapter.content[:6000]
+        # 苏格拉底出题/评估仍只取前 6000 字；深度讲解按 12000 字使用全文。
+        excerpt = chapter.content[:12000]
 
     key_points = pack.key_points if pack else [
         "核心机制 1：待补充",
@@ -450,6 +452,62 @@ async def stream_tutor(
 
             except Exception as exc:
                 logger.warning("tutor hint failed chapter=%s: %s", chapter_id, exc)
+                await db.rollback()
+                yield _sse({"event": "error", "message": ERROR_MESSAGE})
+                return
+
+        # ========== ACTION: explain ==========
+        elif action.action == "explain":
+            if not _has_pending_question(rows):
+                yield _sse({"event": "error", "message": "当前没有待回答的问题"})
+                return
+
+            current_q = _current_question(rows)
+            step = _current_step(rows)
+
+            yield _sse({"event": "stage", "stage": "thinking"})
+
+            await db.commit()
+
+            # 深度讲解是一次长文讲解，走主对话模型路由；苏格拉底出题/评估仍走 review。
+            provider = await AIProviderFactory.create_provider(
+                db=db, scenario="chat_main", user_id=user_id
+            )
+            language = language_instruction(await user_locale(db, user_id))
+            clearer = getattr(provider, "clear_last_usage", None)
+            if callable(clearer):
+                clearer()
+
+            try:
+                context = {
+                    **base_context,
+                    "step": step,
+                    "history": history,
+                    "current_question": current_q,
+                }
+                deep_text = await generate_tutor_deep_explain(provider, context, language)
+                tokens_used = _provider_tokens(provider)
+                model_name = _model_name(provider)
+
+                await lock_user_mutation(db, user_id)
+                db.add(LessonTutorTurn(
+                    user_id=user_id,
+                    material_id=material_id,
+                    chapter_id=chapter_id,
+                    role="assistant",
+                    kind="deep_explain",
+                    content=deep_text,
+                    step=step,
+                    tokens_used=tokens_used,
+                    model=model_name,
+                ))
+                await db.commit()
+
+                state = await get_tutor_state(db, user_id, chapter_id)
+                yield _sse({"event": "result", "state": state.model_dump(mode="json")})
+
+            except Exception as exc:
+                logger.warning("tutor explain failed chapter=%s: %s", chapter_id, exc)
                 await db.rollback()
                 yield _sse({"event": "error", "message": ERROR_MESSAGE})
                 return

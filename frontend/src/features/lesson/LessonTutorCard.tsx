@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Button, Textarea } from '../../ui'
-import { CheckCircle2, Sparkles, Lightbulb, RefreshCw } from 'lucide-react'
+import { CheckCircle2, Sparkles, Lightbulb, RefreshCw, BookOpen } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import {
   getLessonTutor,
@@ -18,7 +18,7 @@ interface LessonTutorCardProps {
 type TurnView = {
   id: number
   role: 'assistant' | 'user'
-  kind: 'explain' | 'question' | 'answer' | 'feedback' | 'hint'
+  kind: 'explain' | 'question' | 'answer' | 'feedback' | 'hint' | 'deep_explain'
   content: string
   verdict: 'pass' | 'partial' | 'fail' | null
   step: number
@@ -46,7 +46,7 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pendingAnswer, setPendingAnswer] = useState<string>('')
-  const [pendingAction, setPendingAction] = useState<'start' | 'answer' | 'hint' | null>(null)
+  const [pendingAction, setPendingAction] = useState<'start' | 'answer' | 'hint' | 'explain' | null>(null)
 
   const dialogEndRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -89,9 +89,9 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
     }
   }, [isError])
 
-  // 发起动作（start / answer / hint）
+  // 发起动作（start / answer / hint / explain）
   const doAction = useCallback(
-    async (action: 'start' | 'answer' | 'hint', answer?: string) => {
+    async (action: 'start' | 'answer' | 'hint' | 'explain', answer?: string) => {
       setSubmitting(true)
       setError(null)
       setPendingAction(action)
@@ -137,6 +137,8 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
       doAction('answer', pendingAnswer)
     } else if (pendingAction === 'hint') {
       doAction('hint')
+    } else if (pendingAction === 'explain') {
+      doAction('explain')
     } else if (status === 'idle' || isError) {
       // 首次 GET 失败或 idle 态重试
       refetch()
@@ -158,6 +160,12 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
   const handleHint = useCallback(() => {
     if (submitting) return
     doAction('hint')
+  }, [submitting, doAction])
+
+  // 展开讲解（长文深度讲解，不改当前答题流程）
+  const handleExplain = useCallback(() => {
+    if (submitting) return
+    doAction('explain')
   }, [submitting, doAction])
 
   // 开始
@@ -252,6 +260,7 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
           const isQuestion = turn.kind === 'question'
           const isHint = turn.kind === 'hint'
           const isFeedback = turn.kind === 'feedback'
+          const isDeepExplain = turn.kind === 'deep_explain'
 
           const bubbleClass = [
             s.bubble,
@@ -259,6 +268,7 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
             isUser ? s.bubbleUser : s.bubbleAssistant,
             isQuestion ? s.question : '',
             isHint ? s.hint : '',
+            isDeepExplain ? s.deepExplain : '',
           ]
             .filter(Boolean)
             .join(' ')
@@ -268,6 +278,9 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
               {isAssistant && isFeedback && turn.verdict && (
                 <span className={`${s.verdictTag} ${s[turn.verdict]}`}>{verdictLabel(turn.verdict)}</span>
               )}
+              {isAssistant && isDeepExplain && (
+                <span className={s.deepTag}>{tr('深度讲解')}</span>
+              )}
               <p className={s.bubbleText}>{turn.content}</p>
             </div>
           )
@@ -276,7 +289,7 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
         {submitting && (
           <div className={`${s.bubble} ${s.bubbleLeft} ${s.thinking}`} aria-live="polite">
             <span className={s.thinkingDot} aria-hidden />
-            {tr('教练在想…')}
+            {pendingAction === 'explain' ? tr('教练在展开讲解…') : tr('教练在想…')}
           </div>
         )}
         <div ref={dialogEndRef} />
@@ -314,6 +327,16 @@ export function LessonTutorCard({ chapterId }: LessonTutorCardProps) {
           >
             <Lightbulb size={14} aria-hidden />
             {tr('给点提示')}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className={`${s.button} ${s.buttonSecondary}`}
+            disabled={submitting}
+            onClick={handleExplain}
+          >
+            <BookOpen size={14} aria-hidden />
+            {pendingAction === 'explain' && submitting ? tr('讲解中…') : tr('展开讲解')}
           </Button>
         </div>
       </form>
