@@ -242,3 +242,26 @@ class ProducerTests(NotificationCase):
             await self.client.get("/api/system/update-check", headers=headers)
         (row,) = await self.rows(UserNotification.user_id == uid)
         self.assertEqual((row.kind, row.title, row.dedupe_key), ("app_update", "启问 v99.0.0 已发布", "app_update:99.0.0"))
+
+    async def test_update_check_strips_non_https_urls(self):
+        headers, _uid = await self.login("bell_update_url_filter")
+        manifest = {
+            "latest_version": "99.1.0",
+            "release_notes": "安全校验",
+            "release_page": "javascript:alert(1)",
+            "download_url": "http://insecure.example/app.exe",
+        }
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=manifest))
+        fake_httpx = SimpleNamespace(
+            AsyncClient=lambda **kw: httpx.AsyncClient(transport=transport, **kw),
+            HTTPError=httpx.HTTPError,
+            HTTPStatusError=httpx.HTTPStatusError,
+        )
+        with patch.object(system_router, "httpx", fake_httpx), \
+                patch.object(system_router.settings, "APP_UPDATE_MANIFEST_URL", "https://updates.example/manifest.json"):
+            checked = await self.client.get("/api/system/update-check", headers=headers)
+        self.assertEqual(checked.status_code, 200, checked.text)
+        body = checked.json()
+        self.assertTrue(body["has_update"])
+        self.assertIsNone(body["release_page"])
+        self.assertIsNone(body["download_url"])

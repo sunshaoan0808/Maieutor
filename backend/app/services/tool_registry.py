@@ -842,7 +842,7 @@ def _make_load_tools_spec(deferred_tools: dict[str, ToolSpec]) -> ToolSpec:
         kind="read",
         label="按需加载工具",
         result_cap=4000,
-        parallel_safe=False,
+        parallel_safe=True,
     )
 
 

@@ -338,25 +338,45 @@ export function buildSandboxedHtml(code: string, lang: string, frameId: string, 
     })();
   </script>`
 
-  if (/^<!doctype\s+html/i.test(trimmed) || /<html[\s>]/i.test(trimmed)) {
-    const injectHead = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}</style>`
+  const injectHead = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}</style>`
+  const leadingTrivia = /^(?:\s|<!--[\s\S]*?-->)*/
+
+  if (/^(?:\s|<!--[\s\S]*?-->)*<!doctype\s+html/i.test(trimmed) || /^(?:\s|<!--[\s\S]*?-->)*<html[\s>]/i.test(trimmed)) {
     let doc = trimmed
-    if (/<head[\s>]/i.test(doc)) {
-      doc = doc.replace(/<head([^>]*)>/i, `<head$1>${injectHead}`)
-    } else {
-      doc = doc.replace(/<html([^>]*)>/i, `<html$1><head>${injectHead}</head>`)
+      .replace(/^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i, '')
+      .replace(leadingTrivia, '')
+      .replace(/^<html\b[^>]*>/i, '')
+      .replace(/<\/html>(?:\s|<!--[\s\S]*?-->)*$/i, '')
+      .replace(leadingTrivia, '')
+
+    const hasOpeningHead = /^<head\b[^>]*>/i.test(doc)
+    if (hasOpeningHead) {
+      doc = doc.replace(/^<head\b[^>]*>/i, '')
+      if (/<\/body>/i.test(doc)) {
+        doc = doc.replace(/<\/body>/i, `${heightScript}</body>`)
+      } else {
+        doc = `${doc}${heightScript}`
+      }
+      return `<!doctype html><html><head>${injectHead}${doc}</html>`
     }
-    if (/<\/body>/i.test(doc)) {
-      return doc.replace(/<\/body>/i, `${heightScript}</body>`)
+
+    if (/^<body\b[^>]*>/i.test(doc)) {
+      if (/<\/body>/i.test(doc)) {
+        doc = doc.replace(/<\/body>/i, `${heightScript}</body>`)
+      } else {
+        doc = `${doc}${heightScript}`
+      }
+      return `<!doctype html><html><head>${injectHead}</head>${doc}</html>`
     }
-    return `${doc}${heightScript}`
+
+    return `<!doctype html><html><head>${injectHead}</head><body>${doc}${heightScript}</body></html>`
   }
 
   const bodyContent = lang === 'svg' && !trimmed.startsWith('<svg')
     ? `<svg xmlns="http://www.w3.org/2000/svg">${trimmed}</svg>`
     : trimmed
 
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}</style></head><body>${bodyContent}${heightScript}</body></html>`
+  return `<!doctype html><html><head>${injectHead}</head><body>${bodyContent}${heightScript}</body></html>`
 }
 
 export function sanitizeSvg(rawSvg: string): string {
@@ -411,6 +431,7 @@ export function RichVisualBlock({
   const [expanded, setExpanded] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
   const canvasRef = useRef<{ fitView: () => void }>(null)
+  const iframeRef = useRef<HTMLIFrameElement>(null)
   const [svg, setSvg] = useState<string>('')
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
   const [mindmapMode, setMindmapMode] = useState<MindmapLayoutMode>('balanced')
@@ -607,6 +628,8 @@ export function RichVisualBlock({
   useEffect(() => {
     if (kind !== 'html' || mode !== 'preview') return
     const onMessage = (event: MessageEvent) => {
+      const frameWindow = iframeRef.current?.contentWindow
+      if (!frameWindow || event.source !== frameWindow) return
       const data = event.data as { type?: string; id?: string; height?: number } | null
       if (data?.type === 'mx-visual-height' && data.id === uid && typeof data.height === 'number' && Number.isFinite(data.height)) {
         setFrameHeight(Math.max(180, Math.min(760, Math.ceil(data.height) + 12)))
@@ -856,6 +879,7 @@ export function RichVisualBlock({
           <div className={s.frameWrap}>
             {blobUrl ? (
               <iframe
+                ref={iframeRef}
                 title={tr('图文预览')}
                 src={blobUrl}
                 sandbox="allow-scripts"

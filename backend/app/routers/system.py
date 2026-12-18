@@ -8,6 +8,7 @@ from typing import Any, Optional
 import hashlib
 import hmac
 import json
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -35,7 +36,25 @@ from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.user import User
 from app.services.knowledge_source_service import register_material_source, register_note_source
 from app.services.notification_service import record_notification
+from app.utils.error_safety import safe_exception_summary
 from app.utils.utc import to_utc_iso, utc_now_db
+
+MAX_UPDATE_MANIFEST_BYTES = 256 * 1024
+
+
+def _safe_https_update_url(raw: object) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 2000 or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        return None
+    return cleaned
 
 router = APIRouter()
 
@@ -654,10 +673,14 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
         )
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
             response = await client.get(manifest_url)
             response.raise_for_status()
+            if len(response.content) > MAX_UPDATE_MANIFEST_BYTES:
+                raise HTTPException(status_code=502, detail="更新源响应过大")
             payload = _parse_manifest(response.json())
+    except HTTPException:
+        raise
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
             # A private/unpublished Maieutor manifest is expected before launch.
@@ -666,9 +689,9 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
                 has_update=False, current_version=settings.APP_VERSION,
                 latest_version=None, checked_at=checked_at,
             )
-        raise HTTPException(status_code=502, detail=f"更新源访问失败: {exc}")
+        raise HTTPException(status_code=502, detail=f"更新源访问失败: {safe_exception_summary(exc)}")
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"更新源访问失败: {exc}")
+        raise HTTPException(status_code=502, detail=f"更新源访问失败: {safe_exception_summary(exc)}")
     except ValueError:
         raise HTTPException(status_code=502, detail="更新源响应不是合法 JSON")
 
@@ -677,10 +700,10 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
         raise HTTPException(status_code=502, detail="更新源缺少 latest_version 字段")
 
     release_notes = payload.get("release_notes")
-    release_page = payload.get("release_page")
+    release_page = _safe_https_update_url(payload.get("release_page"))
     published_at = payload.get("published_at")
-    download_url = _pick_download_url(payload.get("downloads")) or _pick_download_url(
-        payload.get("download_url")
+    download_url = _safe_https_update_url(
+        _pick_download_url(payload.get("downloads")) or _pick_download_url(payload.get("download_url"))
     )
     has_update = _is_newer(latest_version, settings.APP_VERSION)
     if has_update:
@@ -698,7 +721,7 @@ async def check_update(db: AsyncSession = Depends(get_db), current_user: User = 
         current_version=settings.APP_VERSION,
         latest_version=latest_version,
         release_notes=str(release_notes) if isinstance(release_notes, str) else None,
-        release_page=str(release_page) if isinstance(release_page, str) else None,
+        release_page=release_page,
         download_url=download_url,
         published_at=str(published_at) if isinstance(published_at, str) else None,
         checked_at=checked_at,

@@ -308,3 +308,99 @@ async def test_daily_coach_tool_review_cycle_populates_cache_from_db(tmp_path):
     finally:
         clear_tool_review_cache()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_meta_load_tools_compensates_round_budget_and_hides_when_empty():
+    all_tools = coach_tools_for_skill(None)
+    small_deferred = {"get_study_stats": all_tools["get_study_stats"]}
+    surface = build_progressive_tool_surface(
+        {
+            "search_materials": all_tools["search_materials"],
+            "read_material": all_tools["read_material"],
+            "get_study_stats": all_tools["get_study_stats"],
+        },
+        max_initial_tools=2,
+        allow_skill_loading=False,
+    )
+    assert "get_study_stats" in surface.deferred_tools
+    deferred_only = {"get_study_stats": surface.deferred_tools["get_study_stats"]}
+
+    seen_declared: list[list[str]] = []
+    executed: list[str] = []
+
+    async def fake_transport(_provider, codec, body):
+        seen_declared.append([t["function"]["name"] for t in body.get("tools") or []])
+        turn = len(seen_declared)
+        if turn == 1:
+            raw_chunks = [
+                {
+                    "choices": [{
+                        "delta": {"tool_calls": [{
+                            "index": 0, "id": "call_load", "type": "function",
+                            "function": {"name": "load_tools", "arguments": json.dumps({"names": ["get_study_stats"]})},
+                        }]},
+                        "finish_reason": None,
+                    }]
+                },
+                {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+            ]
+        elif turn == 2:
+            raw_chunks = [
+                {
+                    "choices": [{
+                        "delta": {"tool_calls": [{
+                            "index": 0, "id": "call_stats", "type": "function",
+                            "function": {"name": "get_study_stats", "arguments": "{}"},
+                        }]},
+                        "finish_reason": None,
+                    }]
+                },
+                {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+            ]
+        else:
+            raw_chunks = [
+                {"choices": [{"delta": {"content": "已完成统计查询。"}, "finish_reason": None}]},
+                {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            ]
+        assembler = ToolCallAssembler()
+        for chunk in raw_chunks:
+            for ev in assembler.accept(codec.parse_event(chunk)):
+                yield ev
+
+    async def fake_execute(name: str, _args: dict, **_kwargs):
+        executed.append(name)
+        return {"days": 7, "focus_minutes": 90}
+
+    # max_rounds=2: Round 1 is meta load_tools (compensated), so Round 2 business tool
+    # still gets its normal synthesis turn on Round 3 without hitting max_rounds early.
+    events = [
+        item async for item in run_turn(
+            provider=_FakeProvider(),
+            messages=[{"role": "user", "content": "看统计"}],
+            system_prompt="你是学习教练",
+            user_id=7,
+            execute=fake_execute,
+            enabled_tools=surface.initial_tools,
+            deferred_tools=deferred_only,
+            max_rounds=2,
+            stream_transport=fake_transport,
+        )
+    ]
+
+    assert "已完成统计查询" in "".join(c for c in events if isinstance(c, str))
+    assert not any(isinstance(ev, dict) and ev.get("type") == "loop_stopped" for ev in events)
+    assert "load_tools" in seen_declared[0]
+    assert "get_study_stats" in seen_declared[1]
+    assert "load_tools" not in seen_declared[1]
+    assert executed == ["get_study_stats"]
+
+
+def test_chat_request_caps_image_data_count():
+    from pydantic import ValidationError
+    from app.routers.chat import ChatRequest
+
+    ok = ChatRequest(message="看看图片", image_data=["abc"] * 10)
+    assert len(ok.image_data or []) == 10
+    with pytest.raises(ValidationError):
+        ChatRequest(message="太多图片", image_data=["abc"] * 11)

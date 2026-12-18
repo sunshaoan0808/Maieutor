@@ -13,6 +13,7 @@ import httpx
 
 from app.ai.rag_service import load_rag_settings
 from app.config import settings
+from app.utils.outbound_transport import create_ai_http_client
 
 SUPPORTED_MODELS = frozenset({
     "Qwen/Qwen3-Reranker-0.6B",
@@ -77,7 +78,7 @@ async def rerank_owned_hits(
     """
     if not allow_rerank_user(user_id) or not query.strip() or len(hits) < 2:
         return hits, "disabled"
-    saved = load_rag_settings()
+    saved = load_rag_settings(user_id=int(user_id))
     key = str(saved.get("api_key") or "")
     base = valid_provider_base_url(str(saved.get("base_url") or ""))
     model = str(saved.get("reranker_model") or settings.RETRIEVAL_RERANK_MODEL)
@@ -94,9 +95,8 @@ async def rerank_owned_hits(
     }
     try:
         if http_client is None:
-            async with httpx.AsyncClient(
+            async with create_ai_http_client(
                 timeout=httpx.Timeout(settings.RETRIEVAL_RERANK_TIMEOUT_SECONDS),
-                follow_redirects=False,
             ) as client:
                 response = await client.post(
                     base + "/rerank", headers={"Authorization": "Bearer " + key}, json=data,

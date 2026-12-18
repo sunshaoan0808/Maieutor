@@ -595,6 +595,9 @@ async def run_turn(
         raise ValueError('tool codec unavailable')
     profile = provider.model_profile
     max_rounds = min(MAX_ROUNDS, max(1, int(max_rounds)))
+    meta_load_tools = frozenset({'load_tools', 'load_skill'})
+    max_meta_round_compensation = 2
+    meta_rounds_compensated = 0
     tool_specs = dict(COACH_READ_TOOLS if enabled_tools is None else enabled_tools)
     deferred_pool = dict(deferred_tools or {})
     history = _wire_messages(codec.protocol, messages, system_prompt)
@@ -656,8 +659,11 @@ async def run_turn(
                     'remaining_deferred_count': len(deferred_pool),
                     'hint': (
                         '已加载的工具现已在下一轮工具列表中生效，可直接调用。'
-                        if loaded_names else
-                        '所选工具已就绪或当前回合不可用，请基于现有工具继续。'
+                        if loaded_names else (
+                            '所有可扩展工具均已加载完成，无需再调用 load_tools，请直接使用已加载工具或回答。'
+                            if not deferred_pool else
+                            '所选工具已就绪或当前回合不可用，请基于现有工具继续。'
+                        )
                     ),
                 }
                 content = _truncate_result(value, min(spec.result_cap, 32000))
@@ -786,10 +792,14 @@ async def run_turn(
         if on_phase_change is not None:
             on_phase_change('tool_loop')
         time_limit = time.monotonic() - started >= tool_stage_seconds
-        exhausted = round_count > max_rounds
+        exhausted = round_count > min(MAX_ROUNDS + max_meta_round_compensation, max_rounds + meta_rounds_compensated)
         if (time_limit or exhausted) and not stop_reason:
             stop_reason = 'time_budget' if time_limit else 'max_rounds'
-        available = {name: spec for name, spec in tool_specs.items() if name not in failed}
+        available = {
+            name: spec
+            for name, spec in tool_specs.items()
+            if name not in failed and not (name == 'load_tools' and not deferred_pool)
+        }
         # Keep historic tool declarations on Anthropic to allow valid replay even
         # after the current step is forced to tool_choice:none.
         declarations = [coach_tool_schema(spec, codec.protocol) for spec in
@@ -1091,6 +1101,16 @@ async def run_turn(
             consecutive_error_rounds += 1
         else:
             consecutive_error_rounds = 0
+            if (
+                responses
+                and meta_rounds_compensated < max_meta_round_compensation
+                and all(
+                    response['record']['status'] == 'ok'
+                    and response['record']['tool_name'] in meta_load_tools
+                    for response in responses
+                )
+            ):
+                meta_rounds_compensated += 1
         if disabled_call_hits >= 2 or consecutive_error_rounds >= 4:
             stop_reason = 'tool_failure_loop'
         for response in responses:

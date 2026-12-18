@@ -952,7 +952,7 @@ class ChatRequest(BaseModel):
     material_ids: Optional[List[int]] = None
     conversation_id: Optional[int] = None
     study_session_id: Optional[int] = None
-    image_data: Optional[List[str]] = None
+    image_data: Optional[List[str]] = Field(default=None, max_length=10)
     chat_mode: Optional[str] = "normal"  # "normal" | "coach"
     skill_id: Optional[str] = Field(default=None, max_length=64)
     action: Literal['mindmap'] | None = None

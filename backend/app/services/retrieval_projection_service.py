@@ -262,6 +262,13 @@ def serialize_projection(row: RetrievalProjection | None) -> dict[str, Any] | No
     }
 
 
+def _chunk_text_for_user(content: str, user_id: int) -> list[str]:
+    try:
+        return _chunk_material_text(content, user_id=int(user_id))
+    except TypeError:
+        return _chunk_material_text(content)
+
+
 class RetrievalProjectionService:
     """Own every material index mutation behind one durable lifecycle boundary."""
 
@@ -391,7 +398,7 @@ class RetrievalProjectionService:
         projection = await self._ensure_projection(user_id, int(material.id), operation="refresh")
         lazy_pdf = lazy_pdf or material.content_status == "partial" or projection.last_operation == "chapter_refresh"
         config = retrieval_configuration(self.rag, user_id=user_id)
-        chunks = await asyncio.to_thread(_chunk_material_text, str(chapter.content or ""))
+        chunks = await asyncio.to_thread(_chunk_text_for_user, str(chapter.content or ""), int(user_id))
         existing = list((await self.db.scalars(select(RetrievalProjectionChunk).where(
             RetrievalProjectionChunk.projection_id == int(projection.id),
             RetrievalProjectionChunk.chapter_id == int(chapter.id),
@@ -612,7 +619,7 @@ class RetrievalProjectionService:
         projection.vector_chunk_count = 0
         indexing_version = int(projection.source_version)
 
-        chunks = await asyncio.to_thread(_chunk_material_text, content) if content.strip() else []
+        chunks = await asyncio.to_thread(_chunk_text_for_user, content, int(user_id)) if content.strip() else []
         await self._replace_chunks(projection, chunks)
         projection.chunk_count = len(chunks)
         await self.db.commit()
