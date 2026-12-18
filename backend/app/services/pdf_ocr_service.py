@@ -441,7 +441,17 @@ async def recognize_pdf_page_with_vlm(
     ]
 
     async def transcribe() -> str:
-        raw = await provider.chat(messages, system_prompt=OCR_SYSTEM_PROMPT, temperature=0.1)
+        from app.services.silent_ai_policy import call_silent_chat
+
+        raw = await call_silent_chat(
+            provider,
+            messages,
+            system_prompt=OCR_SYSTEM_PROMPT,
+            temperature=0.1,
+            base_max_tokens=4096,
+            reasoning_max_tokens=8192,
+            timeout=None,
+        )
         # Inspect the per-call finish flag in this coroutine before another
         # concurrent page can set the shared provider's last-response field.
         ensure_complete_response(provider)
@@ -603,12 +613,15 @@ async def parse_toc_entries_from_ocr_text(
             f"以下为扫描版前几页 OCR 文本，请提取目录章节与起始页码（JSON 数组）：\n\n"
             f"{ocr_text[:12000]}"
         )
-        raw = await asyncio.wait_for(
-            provider.chat(
-                [{"role": "user", "content": user_msg}],
-                system_prompt=_TOC_LLM_SYSTEM_PROMPT,
-                temperature=0.0,
-            ),
+        from app.services.silent_ai_policy import call_silent_chat
+
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": user_msg}],
+            system_prompt=_TOC_LLM_SYSTEM_PROMPT,
+            temperature=0.0,
+            base_max_tokens=2400,
+            reasoning_max_tokens=4800,
             timeout=25.0,
         )
         ensure_complete_response(provider)

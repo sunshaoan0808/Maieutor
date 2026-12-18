@@ -8,6 +8,7 @@ import { createSideThread } from '../../services/sideThreadsApi'
 import { createNote } from '../../services/noteApi'
 import { adoptServerNote } from '../../sync/adoptServerNote'
 import { uploadImage } from '../../services/imageApi'
+import { stagePendingCoachImages } from '../../services/chatSession'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { MaterialWorkspacePanel } from './MaterialWorkspacePanel'
 import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
@@ -1220,7 +1221,7 @@ export const MaterialReader = memo(function MaterialReader({
         reader.onerror = () => reject(new Error(tr('读取当前页截图失败')))
         reader.readAsDataURL(blob)
       })
-      sessionStorage.setItem('mx_pending_coach_images', JSON.stringify([dataUrl]))
+      stagePendingCoachImages([dataUrl], useAuthStore.getState().user?.id)
       const query = new URLSearchParams({
         ask: `帮我精讲《${title}》第 ${page} 页的核心内容`,
         context: title,

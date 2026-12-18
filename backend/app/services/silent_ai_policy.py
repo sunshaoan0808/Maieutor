@@ -124,9 +124,14 @@ async def call_silent_structured_text(
             provider.max_output_tokens = old_limit
 
 
+def _callable_target(fn: Any) -> Any:
+    side_effect = getattr(fn, "side_effect", None)
+    return side_effect if callable(side_effect) else fn
+
+
 def _accepts_kwarg(fn: Any, name: str) -> bool:
     try:
-        sig = inspect.signature(fn)
+        sig = inspect.signature(_callable_target(fn))
     except (TypeError, ValueError):
         return False
     return name in sig.parameters or any(
@@ -134,27 +139,41 @@ def _accepts_kwarg(fn: Any, name: str) -> bool:
     )
 
 
+def _pass_messages_as_kwarg(fn: Any) -> bool:
+    try:
+        sig = inspect.signature(_callable_target(fn))
+    except (TypeError, ValueError):
+        return False
+    param = sig.parameters.get("messages")
+    if param is not None:
+        return param.kind == inspect.Parameter.KEYWORD_ONLY
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    has_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+    return has_var_kw and not has_var_pos
+
+
 async def call_silent_chat(
     provider: Any,
     messages: list[dict[str, Any]],
     *,
     system_prompt: str | None,
-    temperature: float = 0.1,
+    temperature: float | None = 0.1,
     base_max_tokens: int = 1200,
     reasoning_max_tokens: int = 2400,
-    timeout: float = 35.0,
+    timeout: float | None = 35.0,
 ) -> str:
-    """Invoke ``provider.chat`` for non-metered silent helpers (compaction/transfer/auto-tag)."""
+    """Invoke ``provider.chat`` with reasoning-aware output headroom and effort."""
     effective_limit, effort = silent_output_budget(
         provider,
         base_max_tokens,
         reasoning_max_tokens=reasoning_max_tokens,
     )
     chat_fn = provider.chat
-    kwargs: dict[str, Any] = {
-        "system_prompt": system_prompt,
-        "temperature": temperature,
-    }
+    kwargs: dict[str, Any] = {}
+    if system_prompt is not None or _accepts_kwarg(chat_fn, "system_prompt"):
+        kwargs["system_prompt"] = system_prompt
+    if temperature is not None and _accepts_kwarg(chat_fn, "temperature"):
+        kwargs["temperature"] = temperature
     if _accepts_kwarg(chat_fn, "max_tokens"):
         kwargs["max_tokens"] = effective_limit
     if effort is not None and _accepts_kwarg(chat_fn, "reasoning_effort"):
@@ -164,7 +183,14 @@ async def call_silent_chat(
     try:
         if "max_tokens" not in kwargs and had_limit:
             provider.max_output_tokens = effective_limit
-        return await asyncio.wait_for(chat_fn(messages, **kwargs), timeout=timeout)
+        coro = (
+            chat_fn(messages=messages, **kwargs)
+            if _pass_messages_as_kwarg(chat_fn)
+            else chat_fn(messages, **kwargs)
+        )
+        if timeout is None:
+            return await coro
+        return await asyncio.wait_for(coro, timeout=timeout)
     finally:
         if "max_tokens" not in kwargs and had_limit:
             provider.max_output_tokens = old_limit

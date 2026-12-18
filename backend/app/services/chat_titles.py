@@ -179,12 +179,15 @@ async def generate_and_persist_conversation_title(
                 "3. 只输出标题文本本身，不要引号、不要“关于…”前缀、不要句末标点、不要解释。\n"
                 + language_instruction(locale)
             )
-            raw = await asyncio.wait_for(
-                provider.chat(
-                    messages=[{"role": "user", "content": user_prompt}],
-                    system_prompt=system_prompt,
-                    temperature=0.2,
-                ),
+            from app.services.silent_ai_policy import call_silent_chat
+
+            raw = await call_silent_chat(
+                provider,
+                [{"role": "user", "content": user_prompt}],
+                system_prompt=system_prompt,
+                temperature=0.2,
+                base_max_tokens=256,
+                reasoning_max_tokens=1200,
                 timeout=timeout_seconds,
             )
             generated = sanitize_generated_title(raw)

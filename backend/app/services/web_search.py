@@ -3,14 +3,110 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+import json
 import re
-from typing import Iterable
-from urllib.parse import parse_qs, unquote, urlparse, urlsplit
+from typing import Any, Iterable
+from urllib.parse import parse_qs, unquote, urljoin, urlparse, urlsplit
 import xml.etree.ElementTree as ET
 
 import httpx
 
 from app.services.search_quality import enhance_search_results
+from app.utils.outbound_transport import create_public_web_client
+from app.utils.outbound_url import validate_public_web_url
+
+_MAX_TAVILY_RESPONSE_BYTES = 1_048_576
+_MAX_PUBLIC_WEB_HTML_BYTES = 1_572_864
+_MAX_PUBLIC_WEB_REDIRECTS = 3
+
+
+async def _bounded_post_json(
+    client: Any,
+    url: str,
+    *,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    max_bytes: int = _MAX_TAVILY_RESPONSE_BYTES,
+) -> dict[str, Any]:
+    """POST JSON over a public web client with a strict response size cap."""
+    validate_public_web_url(url)
+    stream_fn = getattr(client, "stream", None)
+    if callable(stream_fn):
+        async with stream_fn("POST", url, json=payload, headers=headers) as response:
+            response.raise_for_status()
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > max_bytes:
+                    raise ValueError("Search API response exceeded maximum allowed size")
+                body.extend(chunk)
+            parsed = json.loads(body.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else {}
+
+    response = await client.post(url, json=payload, headers=headers)
+    response.raise_for_status()
+    raw_content = getattr(response, "content", b"")
+    if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > max_bytes:
+        raise ValueError("Search API response exceeded maximum allowed size")
+    parsed = response.json()
+    return parsed if isinstance(parsed, dict) else {}
+
+
+async def _bounded_public_get_text(
+    client: Any,
+    url: str,
+    *,
+    params: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+    max_bytes: int = _MAX_PUBLIC_WEB_HTML_BYTES,
+    max_redirects: int = _MAX_PUBLIC_WEB_REDIRECTS,
+) -> str:
+    """GET public HTML/RSS with per-hop SSRF redirect validation and byte cap."""
+    current_url = validate_public_web_url(url)
+    req_params = params
+    stream_fn = getattr(client, "stream", None)
+
+    for hop in range(max_redirects + 1):
+        validate_public_web_url(current_url)
+        if callable(stream_fn):
+            async with stream_fn("GET", current_url, params=req_params, headers=headers) as response:
+                if response.status_code in (301, 302, 303, 307, 308):
+                    if hop >= max_redirects:
+                        raise ValueError("Too many redirects during web search")
+                    location = response.headers.get("location")
+                    if not location:
+                        raise ValueError("Invalid redirect during web search")
+                    current_url = validate_public_web_url(urljoin(current_url, location))
+                    req_params = None
+                    continue
+                response.raise_for_status()
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    remaining = max_bytes - len(body)
+                    if remaining <= 0:
+                        break
+                    body.extend(chunk[:remaining])
+                    if len(body) >= max_bytes:
+                        break
+                encoding = response.encoding or "utf-8"
+                try:
+                    return body.decode(encoding, errors="replace")
+                except LookupError:
+                    return body.decode("utf-8", errors="replace")
+
+        response = await client.get(current_url, params=req_params, headers=headers)
+        if response.status_code in (301, 302, 303, 307, 308):
+            if hop >= max_redirects:
+                raise ValueError("Too many redirects during web search")
+            location = response.headers.get("location")
+            if not location:
+                raise ValueError("Invalid redirect during web search")
+            current_url = validate_public_web_url(urljoin(current_url, location))
+            req_params = None
+            continue
+        response.raise_for_status()
+        return (response.text or "")[:max_bytes]
+
+    raise ValueError("Too many redirects during web search")
 
 
 def citation_url(url: object) -> str:
@@ -378,16 +474,19 @@ async def _search_tavily(query: str, *, settings: SearchProviderSettings, limit:
 
     last_error: Exception | None = None
     data: dict | None = None
-    async with httpx.AsyncClient(timeout=settings.timeout_seconds or 12.0, follow_redirects=True) as client:
+    async with create_public_web_client(timeout=settings.timeout_seconds or 12.0) as client:
         for key in active_keys:
             headers = {
                 "Authorization": f"Bearer {key}",
                 "Content-Type": "application/json",
             }
             try:
-                response = await client.post("https://api.tavily.com/search", json=payload, headers=headers)
-                response.raise_for_status()
-                data = response.json()
+                data = await _bounded_post_json(
+                    client,
+                    "https://api.tavily.com/search",
+                    payload=payload,
+                    headers=headers,
+                )
                 break
             except Exception as exc:
                 last_error = exc
@@ -436,25 +535,37 @@ async def _search_local_public_web(query: str, *, limit: int = 5, timeout: float
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125 Safari/537.36"
         )
     }
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
+    async with create_public_web_client(timeout=timeout) as client:
         try:
-            response = await client.get("https://html.duckduckgo.com/html/", params={"q": clean_query})
-            response.raise_for_status()
-            results = parse_duckduckgo_html(response.text, limit=limit)
+            html_text = await _bounded_public_get_text(
+                client,
+                "https://html.duckduckgo.com/html/",
+                params={"q": clean_query},
+                headers=headers,
+            )
+            results = parse_duckduckgo_html(html_text, limit=limit)
             if results:
                 return results
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError):
             pass
 
-        response = await client.get("https://www.bing.com/search", params={"q": clean_query, "format": "rss"})
-        response.raise_for_status()
-        results = parse_bing_rss(response.text, limit=limit)
+        rss_text = await _bounded_public_get_text(
+            client,
+            "https://www.bing.com/search",
+            params={"q": clean_query, "format": "rss"},
+            headers=headers,
+        )
+        results = parse_bing_rss(rss_text, limit=limit)
         if results:
             return results
 
-        response = await client.get("https://www.bing.com/search", params={"q": clean_query})
-        response.raise_for_status()
-        return parse_bing_html(response.text, limit=limit)
+        bing_html = await _bounded_public_get_text(
+            client,
+            "https://www.bing.com/search",
+            params={"q": clean_query},
+            headers=headers,
+        )
+        return parse_bing_html(bing_html, limit=limit)
 
 
 async def search_web(

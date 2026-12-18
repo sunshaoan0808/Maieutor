@@ -102,11 +102,17 @@ async def detect_and_create_wrong_questions(
             "你是错题检测器。" + time_line + "\n只输出 JSON 数组。\n"
             + language_instruction(locale)
         )
+        from app.services.silent_ai_policy import call_silent_chat
+
         await db.rollback()
-        raw = await provider.chat(
-            messages=[{"role": "user", "content": prompt}],
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt}],
             system_prompt=system_prompt,
             temperature=0.1,
+            base_max_tokens=1200,
+            reasoning_max_tokens=2400,
+            timeout=35.0,
         )
         ensure_complete_response(provider)
         items = parse_structured_json(raw)
@@ -257,11 +263,17 @@ async def capture_realtime_self_reported_gaps(
             "你是学习薄弱点语义识别器。" + time_line + "\n只输出 JSON 数组。\n"
             + language_instruction(locale)
         )
+        from app.services.silent_ai_policy import call_silent_chat
+
         await db.rollback()
-        raw = await provider.chat(
-            messages=[{"role": "user", "content": prompt}],
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt}],
             system_prompt=system_prompt,
             temperature=0.1,
+            base_max_tokens=1200,
+            reasoning_max_tokens=2400,
+            timeout=35.0,
         )
         ensure_complete_response(provider)
         items = parse_structured_json(raw)

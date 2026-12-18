@@ -296,12 +296,15 @@ async def describe_images_with_fallback(
                     "image_url": {"url": img["data_url"], "detail": detail},
                 }
             )
-        raw = await asyncio.wait_for(
-            provider.chat(
-                [{"role": "user", "content": content_parts}],
-                system_prompt=_VISION_TRANSCRIBE_SYSTEM_PROMPT,
-                temperature=0.1,
-            ),
+        from app.services.silent_ai_policy import call_silent_chat
+
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": content_parts}],
+            system_prompt=_VISION_TRANSCRIBE_SYSTEM_PROMPT,
+            temperature=0.1,
+            base_max_tokens=2400,
+            reasoning_max_tokens=4800,
             timeout=timeout,
         )
         cleaned = str(raw or "").strip()

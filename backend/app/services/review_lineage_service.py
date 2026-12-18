@@ -645,10 +645,18 @@ async def build_two_step_variant_review(
                 '"correct_answer":"A（若是choice）","hint":"一条不直接剧透答案的启发式提示",'
                 '"reference_answer":"标准核心结论与判断理由","explanation":"为什么这样判断"}'
             )
-            raw_reply = await active_provider.chat(
+            from app.services.silent_ai_policy import call_silent_chat
+
+            raw_reply = await call_silent_chat(
+                active_provider,
                 [{"role": "user", "content": prompt}],
                 system_prompt=language_instruction(locale),
+                temperature=None,
+                base_max_tokens=1200,
+                reasoning_max_tokens=2400,
+                timeout=45.0,
             )
+            ensure_complete_response(active_provider)
             parsed = _extract_json_obj(str(raw_reply))
             cand_q = str(parsed.get("question") or "").strip()
             if cand_q and cand_q != original_text.strip():
@@ -759,9 +767,16 @@ async def build_two_step_variant_review(
             owns_provider = True
             # The content route only reads. Scope, lineage and prompt are now detached.
             await db.rollback()
-        response = await active_provider.chat(
+        from app.services.silent_ai_policy import call_silent_chat
+
+        response = await call_silent_chat(
+            active_provider,
             [{"role": "user", "content": prompt}],
             system_prompt=language_instruction(locale),
+            temperature=None,
+            base_max_tokens=2000,
+            reasoning_max_tokens=4000,
+            timeout=60.0,
         )
         ensure_complete_response(active_provider)
         data = _extract_json_obj(response)

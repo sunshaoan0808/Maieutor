@@ -4,6 +4,8 @@ from app.services.user_today import user_today
 from app.utils.utc import utc_now_db, utc_today
 
 from datetime import datetime, timedelta, date
+import asyncio
+from types import SimpleNamespace
 from typing import Optional, List
 
 import numpy as np
@@ -17,7 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.i18n import t as tr, user_locale
-from app.services.study_export_formatter import build_export_tables, SHEET_NAMES
+from app.services.study_export_formatter import (
+    build_export_tables,
+    render_study_report_bytes,
+    SHEET_NAMES,
+)
+
+EXPORT_MAX_ROWS = 10_000
 from app.database import get_db
 from app.models.goal import Goal, Task
 from app.models.pomodoro import Pomodoro
@@ -563,48 +571,76 @@ async def export_study_report(
     since_dt = datetime.combine(start_date, datetime.min.time())
     until_dt = datetime.combine(end_date, datetime.max.time())
 
-    # 查询番茄钟数据
+    # 查询番茄钟数据（按时间倒序并限制单次导出上限，防止超大数据集 OOM）
     result = await db.execute(
-        select(Pomodoro).where(
+        select(Pomodoro)
+        .where(
             Pomodoro.user_id == current_user.id,
             Pomodoro.created_at >= since_dt,
             Pomodoro.created_at <= until_dt,
         )
+        .order_by(Pomodoro.created_at.desc(), Pomodoro.id.desc())
+        .limit(EXPORT_MAX_ROWS)
     )
     pomodoros = result.scalars().all()
 
-    # 查询错题数据
+    # 查询错题数据（设置单次导出上限）
     wq_result = await db.execute(
-        select(WrongQuestion).options(selectinload(WrongQuestion.question)).where(
+        select(WrongQuestion)
+        .options(selectinload(WrongQuestion.question))
+        .where(
             WrongQuestion.user_id == current_user.id,
         )
+        .order_by(WrongQuestion.id.desc())
+        .limit(EXPORT_MAX_ROWS)
     )
     wrong_questions = wq_result.scalars().all()
 
     locale = await user_locale(db, int(current_user.id))
-    df, wq_df = build_export_tables(pomodoros, wrong_questions, locale)
+
+    # Extract plain snapshots on the event loop so the worker thread never touches ORM objects.
+    pomodoro_rows = [
+        SimpleNamespace(
+            started_at=p.started_at,
+            created_at=p.created_at,
+            duration=p.duration,
+            completed=p.completed,
+            stop_reason=p.stop_reason,
+            task_name=p.task_name,
+        )
+        for p in pomodoros
+    ]
+    wq_rows = [
+        SimpleNamespace(
+            question=SimpleNamespace(content=wq.question.content) if wq.question else None,
+            knowledge_point=wq.knowledge_point,
+            wrong_count=wq.wrong_count,
+            review_count=wq.review_count,
+            recall_difficulty=wq.recall_difficulty,
+            mastery_score=wq.mastery_score,
+            mastery_status=wq.mastery_status,
+        )
+        for wq in wrong_questions
+    ]
+    await db.rollback()
+
+    payload = await asyncio.to_thread(
+        render_study_report_bytes, pomodoro_rows, wq_rows, locale, format
+    )
 
     # 导出
     if format == "excel":
-        buffer = io.BytesIO()
-        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-            df.to_excel(writer, sheet_name=SHEET_NAMES[locale][0], index=False)
-            wq_df.to_excel(writer, sheet_name=SHEET_NAMES[locale][1], index=False)
-        buffer.seek(0)
         filename = f"study_report_{start_date}_{end_date}.xlsx"
         return StreamingResponse(
-            buffer,
+            io.BytesIO(payload),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
     else:
         # CSV：只导出番茄钟（CSV 不支持多 sheet）
-        buffer = io.StringIO()
-        df.to_csv(buffer, index=False, encoding="utf-8-sig")
-        buffer.seek(0)
         filename = f"study_report_{start_date}_{end_date}.csv"
         return StreamingResponse(
-            io.BytesIO(buffer.getvalue().encode("utf-8-sig")),
+            io.BytesIO(payload),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )

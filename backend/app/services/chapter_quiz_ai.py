@@ -76,7 +76,17 @@ Use a DIFFERENT angle or application; never repeat followup.avoid_questions.
 Previous feedback is only for choosing topics, never evidence of the current answer.
 Return JSON: {{"questions":[{{"index":0,"question":"...","reference_answer":"...","concept_id":null}}, ...]}}.
 {block}{anchor_section}{exam_section}"""
-    raw = await provider.chat([{"role": "user", "content": prompt}], system_prompt=language)
+    from app.services.silent_ai_policy import call_silent_chat
+
+    raw = await call_silent_chat(
+        provider,
+        [{"role": "user", "content": prompt}],
+        system_prompt=language,
+        temperature=None,
+        base_max_tokens=2000,
+        reasoning_max_tokens=4000,
+        timeout=60.0,
+    )
     ensure_complete_response(provider)
     result = GeneratedQuiz.model_validate(parse_structured_json(raw))
     if sorted(q.index for q in result.questions) != [0, 1, 2]:
@@ -113,7 +123,17 @@ Explain why the learner's reasoning works or fails, flag a correct guess with a 
 and give a concrete next step. One slip alone is not evidence of a lasting misconception.
 Return JSON: {{"feedback":"brief overall feedback","items":[{{"index":0,"verdict":"partial","score":50,"explanation":"..." }}, ...]}}.
 {block}"""
-    raw = await provider.chat([{"role": "user", "content": prompt}], system_prompt=language)
+    from app.services.silent_ai_policy import call_silent_chat
+
+    raw = await call_silent_chat(
+        provider,
+        [{"role": "user", "content": prompt}],
+        system_prompt=language,
+        temperature=None,
+        base_max_tokens=2000,
+        reasoning_max_tokens=4000,
+        timeout=60.0,
+    )
     ensure_complete_response(provider)
     result = QuizGrade.model_validate(parse_structured_json(raw))
     if sorted(i.index for i in result.items) != [0, 1, 2]:

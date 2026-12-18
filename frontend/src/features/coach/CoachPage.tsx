@@ -9,6 +9,7 @@ import { ArrowDown, BookOpen, Brain, Compass, Layers, Lightbulb, MessagesSquare,
 import { BrandMark, Button, Dialog, Field, Input, Notice, Popover, Skeleton, Textarea, prefersReducedMotion, toast, useSoftReveal } from '../../ui'
 import { SPRINGS, getSpringTokens } from '../../design/springs'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
+import { consumePendingCoachImages } from '../../services/chatSession'
 import { listConversations, listProjects, type ChatProject } from '../../services/conversationApi'
 import { saveChapterMindmap } from '../../services/materialApi'
 import { getLearningFocus, type LearningFocusHook } from '../../services/coachApi'
@@ -588,6 +589,7 @@ export function CoachPage() {
     if (waitingForComposer) return
     const ctx = searchParams.get('context')
     const hasCaptureImg = searchParams.get('capture_img') === '1'
+    if (hasCaptureImg && !user?.id) return
     const askKey = `${ask}\0${ctx ?? ''}\0${searchParams.get('coach_nudge') ?? ''}\0${searchParams.get('material_id') ?? ''}\0${hasCaptureImg ? '1' : ''}`
     if (lastHandledAsk.current === askKey) return
     lastHandledAsk.current = askKey
@@ -596,19 +598,7 @@ export function CoachPage() {
       openReaderWithMaterial(sourceId)
     }
     if (ctx) setContext(ctx)
-    let handoffImages: string[] = []
-    if (hasCaptureImg) {
-      try {
-        const raw = sessionStorage.getItem('mx_pending_coach_images')
-        sessionStorage.removeItem('mx_pending_coach_images')
-        const parsed = raw ? JSON.parse(raw) : []
-        if (Array.isArray(parsed)) {
-          handoffImages = parsed.filter((u): u is string => typeof u === 'string' && u.startsWith('data:image/'))
-        }
-      } catch {
-        // ignore storage errors
-      }
-    }
+    const handoffImages = hasCaptureImg ? consumePendingCoachImages(user?.id) : []
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('ask')
@@ -627,7 +617,7 @@ export function CoachPage() {
     }
     composerRef.current?.fill(ask, { preserveDraft: true })
     composerRef.current?.focus()
-  }, [waitingForComposer, searchParams, setSearchParams])
+  }, [waitingForComposer, searchParams, setSearchParams, user?.id])
 
   const threadTitle =
     routeId && chat.conversationTitle && chat.conversationTitle !== '新对话' && chat.conversationTitle !== 'New chat'

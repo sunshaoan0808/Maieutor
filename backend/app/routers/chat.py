@@ -947,9 +947,9 @@ class ChatRequest(BaseModel):
     turn_id: UUID = Field(default_factory=uuid4)
     replace_reply_id: int | None = Field(None, gt=0)
     message: str
-    history: Optional[List[ChatMessage]] = None
+    history: Optional[List[ChatMessage]] = Field(default=None, max_length=200)
     material_id: Optional[int] = None
-    material_ids: Optional[List[int]] = None
+    material_ids: Optional[List[int]] = Field(default=None, max_length=50)
     conversation_id: Optional[int] = None
     study_session_id: Optional[int] = None
     image_data: Optional[List[str]] = Field(default=None, max_length=10)

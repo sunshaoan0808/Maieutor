@@ -945,10 +945,16 @@ async def _invoke_llm_markdown(
             except (NotImplementedError, AttributeError):
                 pass
 
-        result = await provider.chat(
-            messages=[{"role": "user", "content": user_prompt}],
+        from app.services.silent_ai_policy import call_silent_chat
+
+        result = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": user_prompt}],
             system_prompt=system_prompt,
             temperature=temperature,
+            base_max_tokens=3200,
+            reasoning_max_tokens=6400,
+            timeout=None,
         )
         return str(result or "").strip()
 

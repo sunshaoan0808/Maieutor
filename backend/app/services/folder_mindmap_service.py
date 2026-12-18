@@ -967,11 +967,18 @@ async def reorganize_folder_mindmap_with_ai(
         f"{context_block}"
     )
 
+    from app.services.silent_ai_policy import call_silent_chat
+
     failure_status = "invalid"
     try:
-        raw_reply = await ai_provider.chat(
-            messages=[{"role": "user", "content": prompt}],
+        raw_reply = await call_silent_chat(
+            ai_provider,
+            [{"role": "user", "content": prompt}],
             system_prompt=locale_instr or None,
+            temperature=None,
+            base_max_tokens=3000,
+            reasoning_max_tokens=6000,
+            timeout=60.0,
         )
     except Exception as exc:
         failure_status = _reorganization_failure(exc)

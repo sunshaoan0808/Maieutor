@@ -77,12 +77,12 @@ class MaterialClassificationRequest(BaseModel):
 class GenerateTasksRequest(BaseModel):
     # The path is authoritative; a redundant body material_id is optional.
     material_id: Optional[int] = None
-    question_types: Optional[List[str]] = None
-    days: int = 7
+    question_types: Optional[List[str]] = Field(default=None, max_length=20)
+    days: int = Field(default=7, ge=1, le=365)
 
 
 class AdaptiveReplanRequest(BaseModel):
-    days: int = 7
+    days: int = Field(default=7, ge=1, le=365)
     focus_mode: str = "balanced"  # balanced | weak_first | output_first
 
 

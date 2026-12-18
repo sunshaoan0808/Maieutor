@@ -70,8 +70,8 @@ class MaterialAssociate(BaseModel):
 
 
 class MaterialBatchUpdate(BaseModel):
-    add_material_ids: List[int] = []
-    remove_material_ids: List[int] = []
+    add_material_ids: List[int] = Field(default_factory=list, max_length=200)
+    remove_material_ids: List[int] = Field(default_factory=list, max_length=200)
 
 
 class MaterialArchiveResponse(BaseModel):
@@ -82,9 +82,9 @@ class MaterialArchiveResponse(BaseModel):
 
 
 class ProjectFoldersUpdate(BaseModel):
-    folder_paths: Optional[List[str]] = None
-    add_folders: Optional[List[str]] = None
-    remove_folders: Optional[List[str]] = None
+    folder_paths: Optional[List[str]] = Field(default=None, max_length=200)
+    add_folders: Optional[List[str]] = Field(default=None, max_length=200)
+    remove_folders: Optional[List[str]] = Field(default=None, max_length=200)
     detach_removed_materials: bool = False
 
 

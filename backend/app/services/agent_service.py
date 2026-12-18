@@ -1305,14 +1305,17 @@ async def _apply_llm_planner(
     try:
         from app.ai.factory import AIProviderFactory
 
+        from app.services.silent_ai_policy import call_silent_chat
+
         provider = await AIProviderFactory.create_provider(db=db, scenario="agent_planner", user_id=user_id)
         timeout = max(1.0, float(getattr(settings, "AGENT_LLM_PLANNER_TIMEOUT_SECONDS", 12.0) or 12.0))
-        raw = await asyncio.wait_for(
-            provider.chat(
-                messages=[{"role": "user", "content": _build_planner_prompt(context, rule_actions)}],
-                system_prompt="你是结构化学习计划生成器，只输出合法 JSON。\n" + language_instruction(await user_locale(db, user_id)),
-                temperature=0.2,
-            ),
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": _build_planner_prompt(context, rule_actions)}],
+            system_prompt="你是结构化学习计划生成器，只输出合法 JSON。\n" + language_instruction(await user_locale(db, user_id)),
+            temperature=0.2,
+            base_max_tokens=1200,
+            reasoning_max_tokens=2800,
             timeout=timeout,
         )
         data = _extract_json_object(raw)
@@ -2030,13 +2033,16 @@ async def _detect_agent_write_intent(db: AsyncSession, user_id: int, message: st
     try:
         from app.ai.factory import AIProviderFactory
 
+        from app.services.silent_ai_policy import call_silent_chat
+
         provider = await AIProviderFactory.create_provider(db=db, scenario="agent_planner", user_id=user_id)
-        raw = await asyncio.wait_for(
-            provider.chat(
-                messages=[{"role": "user", "content": prompt}],
-                system_prompt="你是学习系统的安全工具路由器，只输出 JSON。\n" + language_instruction(await user_locale(db, user_id)),
-                temperature=0.1,
-            ),
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt}],
+            system_prompt="你是学习系统的安全工具路由器，只输出 JSON。\n" + language_instruction(await user_locale(db, user_id)),
+            temperature=0.1,
+            base_max_tokens=800,
+            reasoning_max_tokens=2000,
             timeout=max(1.0, float(getattr(settings, "AGENT_LLM_PLANNER_TIMEOUT_SECONDS", 12.0) or 12.0)),
         )
         return _sanitize_write_intent(_extract_json_object(raw or ""), message, today)

@@ -384,11 +384,17 @@ async def chapter_extraction_source(db, material, chapter) -> ChapterExtractionS
 async def request_chapter_candidates(source: ChapterExtractionSource, provider: Any) -> dict:
     if not source.text.strip():
         return {"concepts": [], "edges": []}
+    from app.services.silent_ai_policy import call_silent_chat
+
     prompt = build_chapter_extraction_prompt(source.title, source.text)
-    raw = await provider.chat(
-        messages=[{"role": "user", "content": prompt}],
+    raw = await call_silent_chat(
+        provider,
+        [{"role": "user", "content": prompt}],
         system_prompt="你是概念抽取器，只输出 JSON。",
         temperature=0.1,
+        base_max_tokens=2400,
+        reasoning_max_tokens=4800,
+        timeout=60.0,
     )
     ensure_complete_response(provider)
     return parse_extraction_response(raw)

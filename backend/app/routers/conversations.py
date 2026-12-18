@@ -171,9 +171,9 @@ class ConversationTruncate(BaseModel):
 
 
 class ConversationMessageCreate(BaseModel):
-    role: str
+    role: Literal["user", "assistant"]
     content: str
-    image_data: Optional[List[str]] = None
+    image_data: Optional[List[str]] = Field(default=None, max_length=10)
 
 
 class MessageOut(BaseModel):
