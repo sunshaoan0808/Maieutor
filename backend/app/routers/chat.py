@@ -22,9 +22,10 @@ from app.services.teaching_demo import (
     DemoTail,
     candidate as demo_candidate,
     needs_early_stop_counterexample,
+    previous_demo,
 )
 from app.services.chat_delivery import (
-    action_response, convert_offered_question, delivery_events, guard_lesson_stream,
+    action_response, attach_after_explanation, convert_offered_question, delivery_events, guard_lesson_stream,
     offer_candidate, requested_action, sse, without_extra_request,
 )
 from app.services.question_action import QuestionAction, question_guidance, question_intent
@@ -73,7 +74,7 @@ from app.services.context_builder import (
 from app.services.learning_session_context import build_learning_session_context
 from app.services.learning_intent import TurnIntent, parse_turn_constraints
 from app.services.explanation_scope import (
-    SCOPE_PROMPTS, explanation_scope, requested_brief_answer, visual_worth_considering,
+    SCOPE_PROMPTS, explanation_scope, requested_brief_answer, requests_visual, visual_worth_considering,
 )
 from app.services.g7_chat_service import ChatTeachingTurn, prepare_feedback, record_chat_receipt, turn_metadata
 from app.services.prompt_assembler import (
@@ -523,6 +524,7 @@ async def _resolve_materials_and_build_prompt(
     explicit_action: bool = False,
     block_questions: bool = False,
     requested_practice: QuestionAction | None = None,
+    constraints: TurnIntent | None = None,
 ) -> tuple[str, List[dict], List[dict]]:
     """解析资料 ID 并构建系统提示词
 
@@ -632,7 +634,7 @@ async def _resolve_materials_and_build_prompt(
         include_practice_tools=include_practice_tools,
         block_questions=block_questions,
         requested_practice=requested_practice,
-        constraints=parse_turn_constraints(message),
+        constraints=constraints or parse_turn_constraints(message),
     )
     if explicit_action:
         # Resolve the same teaching restrictions, without adding personalization,
@@ -687,6 +689,7 @@ async def _resolve_materials_and_build_prompt(
                     chat_mode=chat_mode,
                     conversation_id=conversation_id,
                     explicit_skill_id=explicit_skill_id or None,
+                    constraints=prompt_parts.constraints,
                 )
             if auto_appendix:
                 prompt_parts.auto_appendix = auto_appendix
@@ -807,10 +810,12 @@ async def _resolve_materials_and_build_prompt(
                         if (inferred['allow_questions'] and not prompt_parts.classroom_continuation and active_task
                                 and step in ('resume_handoff', 'continue_task') and not session_context.get('retest')):
                             prompt_parts.classroom_continuation = await task_continuation(db, user_id, active_task)
-                if (turn.concept_id and inferred['allow_questions'] and not selected_skill
+                if (not selected_skill and not inferred['self_directed']
+                        and inferred['teaching_move'] not in ('pause', 'independent_check')
                         and session_context.get('scope_status') != 'choose_goal'):
                     async with db.begin_nested():
-                        await prepare_feedback(db, user_id, turn, move=inferred['teaching_move'], message=message)
+                        await prepare_feedback(db, user_id, turn, move=inferred['teaching_move'], message=message,
+                                               corrections_only=not inferred['allow_questions'])
             except Exception as exc:
                 logger.warning('教学观察暂不可用 error_type=%s', type(exc).__name__)
 
@@ -1152,6 +1157,7 @@ class _ChatPromptParts:
     project_source: str = ""
     practice_instructions: str = ""
     requested_practice: QuestionAction | None = None
+    card_after_explanation: bool = False
     include_practice_tools: bool = True
     session_context: dict[str, Any] | None = None
     g7_turn: ChatTeachingTurn | None = None
@@ -1159,6 +1165,7 @@ class _ChatPromptParts:
     block_questions: bool = False
     classroom_review: dict[str, Any] | None = None
     teaching_scene: str | None = None
+    prior_demo: dict | None = None
     classroom_continuation: str = ''
     chapter_focus_block: str = ""
     chapter_mode_block: str = ""
@@ -1210,12 +1217,11 @@ _OTHER_OPERATION = re.compile(
 )
 
 
-def _may_interrupt(message: str, veto: bool) -> bool:
+def _may_interrupt(intent: TurnIntent, veto: bool) -> bool:
     """Skip optional review lookup when the learner has limited the turn."""
-    intent = parse_turn_constraints(message)
-    return bool(not veto and intent.allow_questions and not intent.skip_review_today
+    return bool(not veto and intent.allow_questions and not intent.skip_review_today and not intent.hint_only
                 and explanation_scope(intent) not in ('brief', 'repair')
-                and (intent.available_minutes is None or intent.available_minutes > 10)
+                and intent.available_minutes is None
                 and turn_metadata(None, intent.cleaned_text).override == 'keep_current'
                 and not _DEMO_FIRST.search(intent.cleaned_text) and not _SELF_DIRECTED.search(intent.cleaned_text))
 
@@ -1250,26 +1256,41 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
         scope = explanation_scope(intent)
     if scope == 'brief' and _OTHER_OPERATION.search(intent.cleaned_text):
         scope = ''
-    if scope == 'brief' and parts.has_session_focus and not requested_brief_answer(intent):
-        scope = 'contextual_term'
-    if scope == 'brief':
+    if scope == 'brief' and not requested_brief_answer(intent):
+        # An inferred lookup must not discard the learner's context.
+        if parts.has_session_focus:
+            scope = 'contextual_term'
+        if move not in RESTRICTED_TOOL_MOVES:
+            move, demo = 'worked_example', False
+    elif scope == 'brief':
         move, demo = 'answer_directly', False
-    self_directed = bool(not requested and move not in ('pause', 'independent_check')
+    hint_only = bool(intent.hint_only and not requested and move not in ('pause', 'independent_check'))
+    if hint_only:
+        move, demo, scope = 'fade_support', False, ''
+        policy.update(hint_limit=None)
+    elif move == 'short_example' and scope == 'deep':
+        move, demo = 'worked_example', False
+    self_directed = bool(not requested and not hint_only and move not in ('pause', 'independent_check')
                          and _SELF_DIRECTED.search(intent.cleaned_text))
     if self_directed:
         move, demo = 'fade_support', False
         policy.update(hint_limit=0, scope_label=None, checkpoint_summary=None, user_intent_summary=None)
-    can_ask = (move not in RESTRICTED_TOOL_MOVES and not demo and intent.allow_questions and scope != 'repair'
+    lesson = (session or {}).get('teaching_move')
+    # A stated time budget alone is not a reason to add an exercise. An actual
+    # learner request or a scoped remediation opportunity can still justify it.
+    evidence_bound = isinstance(lesson, dict) and bool(lesson.get('basis_event_id'))
+    can_ask = (move not in RESTRICTED_TOOL_MOVES and not demo and intent.allow_questions
+               and scope not in ('brief', 'repair') and not hint_only
+               and (intent.available_minutes is None or intent.requests_practice or evidence_bound)
                and not self_directed and not intent.skip_review_today and not veto and not requested
                and turn.override == 'keep_current')
     # prepare_lesson_pause debits the prose allowance when it reserves a card.
     # Only its server-side binding + followup marker can explain that zero.
-    lesson = (session or {}).get('teaching_move')
     explanation_only = bool(parts and parts.chat_mode in ('normal', 'coach') and parts.project_id is None
                             and not requested and not (session or {}).get('skill')
                             and (demo or scope in ('brief', 'contextual_term', 'repair') or _EXPLANATION_ONLY.search(intent.cleaned_text)
                                  or (scope in ('connect', 'deep') and move == 'worked_example'
-                                     and not (isinstance(lesson, dict) and lesson.get('basis_event_id'))))
+                                      and not evidence_bound))
                             and not _OTHER_OPERATION.search(intent.cleaned_text)
                             and not intent.requests_practice)
     reserved = bool(can_ask and parts and parts.classroom_review and isinstance(lesson, dict)
@@ -1280,10 +1301,11 @@ def _lesson_turn_policy(message: str, parts: _ChatPromptParts | None, *, block_q
                        and 'direct_answer_requested' not in intent.reason_codes
                        and re.search(r'直接(?:给我)?(?:演示|展示)', intent.cleaned_text))
     policy.update(teaching_move=move, allow_questions=int(bool(can_ask and not reserved and policy['allow_questions'])),
-                  direct_demo=direct_demo,
+                  direct_demo=direct_demo, hint_only=hint_only,
                   review_reserved=reserved, demonstration=demo, block_questions=veto, self_directed=self_directed,
-                  explanation_only=explanation_only, explanation_scope=scope if not self_directed else '',
-                  visual_candidate=not requested and not self_directed and visual_worth_considering(intent))
+                  explanation_only=explanation_only or hint_only, explanation_scope=scope if not self_directed else '',
+                  visual_candidate=not requested and not self_directed and not hint_only and visual_worth_considering(intent),
+                  explicit_visual=not requested and not self_directed and not hint_only and requests_visual(intent))
     if move == 'independent_check':
         policy.update(hint_limit=0, scope_label=None, checkpoint_summary=None, user_intent_summary=None)
     if parts:
@@ -1727,7 +1749,8 @@ def assemble_chat_prompt_with_budget(
             and not parts.skill_appendix and not inferred['self_directed']
             and effective_move not in ('independent_check', 'pause')):
         continuity = (
-            '根据学员原话、本窗主线与最近问答判断本轮意图。先回答眼前问题；'
+            '根据学员原话、本窗主线与最近问答判断本轮意图。先回答眼前问题，按最新要求依次完成。'
+            '教法是参考，结合已会的步骤、具体卡点和帮助量选择深度；偏好不等于能力，明确限制始终优先。'
             '类比、插问和你举的例子不改变学习目标。续学或纠偏时回到原来的章节、停点和未解疑惑，'
             '从已核对的内容选下一步，不把提及或讲过当掌握。明确换课或要求深入时尊重选择；'
             '有歧义先核对本窗证据，不套用别处的进度。闲聊无需安排学习。'
@@ -1758,10 +1781,20 @@ def assemble_chat_prompt_with_budget(
         )
         if line and line.strip()
     ]
-    if parts.requested_practice and effective_move not in ('pause', 'independent_check'):
+    if parts.constraints and 'pause_progression' in parts.constraints.reason_codes and not independent:
+        meta_lines.insert(0, '暂不推进新内容，先完成学员同一条消息中的请求，保留当前断点。')
+    if (parts.g7_turn and parts.g7_turn.correction and not independent and not inferred['self_directed']
+            and not effective_allow_q and effective_move != 'pause'):
+        meta_lines.insert(0, parts.g7_turn.correction)
+    if parts.card_after_explanation and effective_move not in ('pause', 'independent_check'):
+        fragments.append(PromptFragment(name='explain_before_card', tier=0, source='policy:ordered_actions',
+            content='先按原话完成讲解，针对当前卡点说明关键条件。练习由系统随后单独生成，正文不要出题、泄题或声称已生成题卡。',
+            truncatable=False, required=True))
+    elif parts.requested_practice and effective_move not in ('pause', 'independent_check'):
         q = parts.requested_practice
+        prefix = '先按请求完成讲解，再' if q.explain_first else '本轮只'
         meta_lines.insert(0, q.error or (
-            f'本轮只以正文给出学习者指定的 {q.count} 道题，题型：{q.format or "自选"}。'
+            f'{prefix}以正文给出学习者指定的 {q.count} 道题，题型：{q.format or "自选"}。'
             '这是明确请求，不占主动追问额度。不要额外提问、提前揭答或声称已生成题卡。'
             + question_guidance(q)
         ))
@@ -2073,13 +2106,23 @@ def assemble_chat_prompt_with_budget(
             and parts.project_id is None and not parts.skill_appendix and not parts.is_custom_mode_prompt):
         fragments.append(PromptFragment(
             name='discussion_pacing', tier=3, source='policy:discussion_pacing',
-            content='本轮是和同伴讨论，不是编写教材。若未要求详解，首答只写三个短段落，合计约 300 字：判断、反例、如何验证。不要目录、表格或章节标题，讲到关键分歧就停。',
+            content='本轮是和同伴讨论。围绕关键分歧展开，必要时用反例或验证方法，不套固定格式。',
         ))
 
     if parts.teaching_scene and ((not restricted_move and inferred['visual_candidate'])
                                  or (effective_move == 'answer_directly' and inferred.get('direct_demo'))):
+        prompt = DEMO_PROMPTS[parts.teaching_scene]
+        if parts.prior_demo:
+            prompt += '\n' + wrap_untrusted_context('上轮教具初始数据，仅在延续原问题时参考',
+                json.dumps(parts.prior_demo, ensure_ascii=False), source='previous_demo', max_chars=2048)
         fragments.append(PromptFragment(name='teaching_demo', tier=3, source='presentation:teaching_demo',
-                                        content=DEMO_PROMPTS[parts.teaching_scene], truncatable=False, required=False))
+                                        content=prompt, truncatable=False, required=False))
+    elif not restricted_move and inferred.get('explicit_visual'):
+        fragments.append(PromptFragment(
+            name='visual_diagram_guidance', tier=3, source='presentation:visual_diagram',
+            content='学员明确希望借助图示直观理解。若当前问题适合图解，可用清晰的 Mermaid 图（```mermaid）或简明结构/几何示意图配合文字讲清关键关系与变化，不必局限于固定题型。',
+            truncatable=True, required=False,
+        ))
 
     assembler = PromptAssembler(
         default_token_budget=system_budget,
@@ -2088,8 +2131,9 @@ def assemble_chat_prompt_with_budget(
     assembled = assembler.assemble(
         teaching_move=effective_move,
         allow_questions=effective_allow_q,
-        requested_practice=bool(parts.requested_practice),
+        requested_practice=bool(parts.requested_practice and not parts.requested_practice.explain_first),
         self_directed=inferred['self_directed'],
+        hint_only=inferred['hint_only'],
         hint_limit=hint_limit,
         enabled_tools=enabled_policy_tools,
         fragments=fragments,
@@ -2139,7 +2183,9 @@ def assemble_chat_prompt_with_budget(
         # emergency prompt through the fallback builder's optional arguments.
         final_system_prompt = build_safe_fallback_prompt(
             teaching_move=effective_move, allow_questions=effective_allow_q,
-            self_directed=inferred['self_directed'], requested_practice=bool(parts.requested_practice),
+            self_directed=inferred['self_directed'],
+            requested_practice=bool(parts.requested_practice and not parts.requested_practice.explain_first),
+            hint_only=inferred['hint_only'],
             token_budget=system_budget,
         )
         # Only recover the already delimited window note. Never restore an
@@ -2385,6 +2431,17 @@ async def _record_terminal_turn(db, user_id, body, parts, bundle, provider, *, c
             logger.warning('教学回执写入失败 error_type=%s', type(exc).__name__)
 
 
+async def _bound_study_session(db, user_id, body):
+    """Both chat paths use the same server-owned, live task for assessment checks."""
+    from app.services.study_session_service import active_session, session_task_context
+
+    session = await active_session(db, user_id) if body.study_session_id else None
+    if not session or session.id != body.study_session_id:
+        body.study_session_id = None
+        return None, None
+    return session, await session_task_context(db, user_id, session)
+
+
 # ---- SSE streaming endpoint ----
 
 @router.post('/messages/{message_id}/question-card')
@@ -2431,15 +2488,8 @@ async def chat_send(
     # A06: never trust a client-supplied StudySession id. A stopped, timed
     # out, or foreign session is treated exactly as no session (without 404).
     # Explicit user-attached material IDs take priority over the active chapter.
-    from app.services.study_session_service import active_session, session_task_context
     requested_session = body.study_session_id
-    live_session = await active_session(db, int(user_id)) if requested_session else None
-    session_task = None
-    if live_session is None or live_session.id != requested_session:
-        body.study_session_id = None
-        live_session = None
-    else:
-        session_task = await session_task_context(db, int(user_id), live_session)
+    live_session, session_task = await _bound_study_session(db, user_id, body)
 
     # 合并手动选择的资料 ID（兼容旧的 material_id 字段）
     manual_ids: List[int] = list(body.material_ids or [])
@@ -2456,13 +2506,15 @@ async def chat_send(
     from app.services.tool_registry import SESSION_STATE_TOOLS, coach_tools_for_skill
     question, block_questions, can_offer_card = question_intent(body.message, selected_skill)
     action = requested_action(body, selected_skill, question)
+    lesson_first = bool(action and action.question and action.question.explain_first)
     if body.action and not action:
         raise HTTPException(422, '请在普通对话中选择资料后生成导图')
     if action and conv_obj.is_archived:
         raise HTTPException(409, '请先恢复该对话')
     if action and conv_obj.material_id and not conv_obj.chapter_id and not manual_ids and action.kind:
         manual_ids.append(conv_obj.material_id)
-    may_interrupt = not action and _may_interrupt(body.message, block_questions)
+    constraints = parse_turn_constraints(body.message)
+    may_interrupt = not action and not question and _may_interrupt(constraints, block_questions)
     context_builder = ContextBuilder()
     system_prompt, detected, auto_selected = await _resolve_materials_and_build_prompt(
         message=body.message,
@@ -2479,10 +2531,13 @@ async def chat_send(
                            and not body._resume_source_turn_id and not body.image_data and not body.steer_redirect),
         block_questions=block_questions,
         requested_practice=question,
-        **({'explicit_action': True} if action else {}),
+        constraints=constraints,
+        **({'explicit_action': True} if action and not lesson_first else {}),
     )
 
     prompt_parts: Optional[_ChatPromptParts] = getattr(context_builder, '_prompt_parts', None)
+    if lesson_first and prompt_parts:
+        prompt_parts.card_after_explanation = True
     move = _lesson_turn_policy(body.message, prompt_parts, block_questions=block_questions)
     independent = move['teaching_move'] == 'independent_check'
     session_event = {'type': 'study_session', 'session': (
@@ -2507,7 +2562,7 @@ async def chat_send(
 
     runtime_route = RuntimeRouteDecision(auto_retrieve=False, source='explicit') if action else await plan_runtime_route(
         db, user_id=user_id, user_message='请引导我进入独立复测。' if independent else body.message,
-        tool_names=[name for name in lesson_tools(coach_tools_for_skill(selected_skill), move)
+        tool_names=[name for name in lesson_tools(coach_tools_for_skill(selected_skill, message=body.message), move)
                     if name not in SESSION_STATE_TOOLS],
         has_explicit_materials=bool(manual_ids), has_image=bool(body.image_data),
         has_selected_skill=bool(selected_skill),
@@ -2543,7 +2598,7 @@ async def chat_send(
             )
         )
     )
-    history_rows = [] if action or independent else await load_coach_history(db, user_id, body.conversation_id,
+    history_rows = [] if (action and not lesson_first) or independent else await load_coach_history(db, user_id, body.conversation_id,
         exclude_turn_id=str(body.turn_id), include_last_exercise=include_last_exercise,
         **({'before_message_id': history_before} if history_before else {}))
     messages = [entry.wire() for entry in history_rows]
@@ -2552,6 +2607,7 @@ async def chat_send(
         or bool(getattr(conv_obj, "project_id", None))
         or body.chat_mode == "project"
     )
+    deferred_card = None
     if action:
         # Resolve the scope under the same policy as chat, before creating a provider
         # or budgeting the full tool list. Local actions need neither of those.
@@ -2593,10 +2649,14 @@ async def chat_send(
         if not action.kind and action.name != 'search_materials':
             materials = []
         task_id = live_session.task_id if live_session and session_task else None
-        await db.rollback()
-        return await action_response(uid=user_id, body=body, action=action, skill=selected_skill,
-            material_ids=mids, task_id=task_id, chapter_id=chapter_id, materials=materials, session_event=session_event,
-            locale=request_locale(request), teaching_move=move['teaching_move'], allow_questions=move['allow_questions'])
+        if lesson_first and not controlled and not independent:
+            deferred_card = dict(uid=user_id, body=body, action=action, skill=selected_skill,
+                material_ids=mids, task_id=task_id, chapter_id=chapter_id, locale=request_locale(request))
+        else:
+            await db.rollback()
+            return await action_response(uid=user_id, body=body, action=action, skill=selected_skill,
+                material_ids=mids, task_id=task_id, chapter_id=chapter_id, materials=materials, session_event=session_event,
+                locale=request_locale(request), teaching_move=move['teaching_move'], allow_questions=move['allow_questions'])
     if conv_obj and conv_obj.chapter_id and not (prompt_parts and prompt_parts.session_switched):
         from app.services.chapter_focus_service import build_chapter_focus_context
         chapter_focus = await build_chapter_focus_context(
@@ -2851,6 +2911,7 @@ async def chat_send(
             resume_context_prompt=body._resume_context_prompt,
             system_prompt=("" if prompt_parts is not None else system_prompt),
             lesson_policy=move,
+            message=body.message,
         )
         search_allowed = tool_caps.search_allowed
         # A direct JEV decision skips external capabilities, not this
@@ -2865,6 +2926,10 @@ async def chat_send(
             name: spec for name, spec in tool_caps.enabled_tools.items()
             if (state_allowed if name in SESSION_STATE_TOOLS else runtime_route.use_tools)
         }
+        if deferred_card:
+            # Only the pre-authorized second step may attach an artifact.
+            enabled_tools = {name: spec for name, spec in enabled_tools.items()
+                             if spec.kind == 'read' and spec.risk_level == 'read_only'}
         supports_tools = tool_caps.supports_tools
         use_tools_for_turn = bool(supports_tools and (runtime_route.use_tools or enabled_tools))
         from app.services.coach_chat_store import coach_tool_declarations
@@ -2891,7 +2956,18 @@ async def chat_send(
                 and body.chat_mode in ('normal', 'coach') and not is_project_scope and not selected_skill
                 and not (question or body.image_data or body._resume_source_turn_id or body.steer_redirect
                          or prompt_parts.opening_chapter or prompt_parts.is_custom_mode_prompt)):
-                prompt_parts.teaching_scene = demo_candidate(body.message, move, request.headers.get('X-Mnemox-Teaching-Demo'))
+                capability = request.headers.get('X-Mnemox-Teaching-Demo')
+                if prompt_parts.g7_turn and prompt_parts.g7_turn.suppress_implicit_diagram:
+                    from app.services.explanation_scope import requests_visual
+                    if not requests_visual(constraints):
+                        capability = None
+                if capability in ('1', '2') and (move['visual_candidate'] or move['direct_demo']):
+                    prior = await previous_demo(db, user_id, body.conversation_id, history_rows, body.message)
+                    prior_scene = prior.get('scene', 'flow') if prior else None
+                    scene = demo_candidate(body.message, move, capability, prior_scene=prior_scene)
+                    prompt_parts.teaching_scene = scene
+                    if scene and prior_scene == scene:
+                        prompt_parts.prior_demo = prior
             assembled_prompt_text, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts,
                 context_builder, independent=independent, declarations=declarations,
@@ -3002,10 +3078,12 @@ async def chat_send(
             }
             yield "data: " + json.dumps(study_session_event, ensure_ascii=False) + "\n\n"
         if progress and progress["existed"]:
+            if deferred_card and progress['content']:
+                yield sse({'content': progress['content']})
             if body.conversation_id:
                 for event in await delivery_events(user_id, body.conversation_id, str(body.turn_id)):
                     yield sse(event)
-            if progress["content"]:
+            if progress["content"] and not deferred_card:
                 yield f"data: {json.dumps({'content': progress['content']}, ensure_ascii=False)}\n\n"
             if progress["status"] == "completed":
                 yield "data: [DONE]\n\n"
@@ -3123,14 +3201,14 @@ async def chat_send(
                 DemoTail(
                     scene,
                     require_early_stop_counterexample=(
-                        scene == 'path' and needs_early_stop_counterexample(body.message)
+                        scene in ('path', 'choose') and needs_early_stop_counterexample(body.message)
                     ),
                 )
                 if scene and DEMO_PROMPTS[scene] in system_prompt
                 else None
             )
             guarded = guard_lesson_stream(demo.extract(stream) if demo else stream, records=runtime_records,
-                no_followup=not move['allow_questions'] and not move['review_reserved'] and not question)
+                no_followup=bool(deferred_card) or (not move['allow_questions'] and not move['review_reserved'] and not question))
             async for chunk in pump_durable_chunks(
                 guarded,
                 body=body,
@@ -3202,6 +3280,22 @@ async def chat_send(
                 yield sse({'content': full_reply})
             if not full_reply.strip():
                 raise ValueError("供应商没有返回回复内容，请重试")
+            if (deferred_card and not runtime_stop_reason and not has_block_tool
+                    and not getattr(provider, 'last_response_truncated', False)
+                    and not any(r.get('tool_name') == 'user_steer' for r in runtime_records)):
+                locale = request_locale(request)
+                yield sse({'type': 'action_progress', 'message': t('正在准备{label}…', locale, label=t('题卡', locale))})
+                missing, outcome = await attach_after_explanation(**deferred_card, text=full_reply)
+                has_block_tool = outcome == 'created'
+                yield sse({'type': 'action_result', 'tool': 'present_question_set', 'status': outcome})
+                if missing:
+                    notice = '\n\n' + missing
+                    full_reply += notice
+                    collected_reply.append(notice)
+                    timeline_recorder.record_text(notice)
+                    await save_chat_progress(body=body, user_id=user_id, content=full_reply, request_hash=request_hash,
+                                             timeline=timeline_recorder.snapshot())
+                    yield sse({'content': notice})
             try:
                 feedback = await detect_progress_feedback(body.message, full_reply, db)
                 if feedback:
@@ -3436,6 +3530,7 @@ async def chat_send_sync(
     if conv_obj_sync and conv_obj_sync.chapter_id and conv_obj_sync.material_id:
         manual_ids = [mid for mid in manual_ids if int(mid) != int(conv_obj_sync.material_id)]
 
+    live_session, session_task = await _bound_study_session(db, user_id, body)
     question, block_questions, _ = question_intent(body.message, selected_skill)
 
     context_builder = ContextBuilder()
@@ -3448,6 +3543,7 @@ async def chat_send_sync(
         chat_mode=body.chat_mode or "normal",
         context_builder=context_builder,
         browser_time_zone=(request.headers.get("X-Mnemox-Time-Zone") if request else None),
+        learning_task_id=live_session.task_id if live_session and session_task else None,
         selected_skill=selected_skill,
         include_practice_tools=False,
         block_questions=block_questions,

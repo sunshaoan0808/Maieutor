@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.structured import structured_llm_call
 from app.models.chat import ChatConversation, ChatProject, ChatProjectMaterial
-from app.models.concept import ConceptLink
+from app.models.concept import Concept, ConceptAlias, ConceptLink
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.question import Question, WrongQuestion
@@ -34,6 +34,7 @@ class QuestionAction:
     topic: str | None = None
     difficulty: Literal['easy', 'medium', 'hard'] | None = None
     avoid_stems: tuple[str, ...] = ()
+    explain_first: bool = False
 
 
 # Only interpret clear request modifiers, not parts of a subject such as
@@ -53,7 +54,8 @@ def question_guidance(action: QuestionAction) -> str:
         'medium': '中等：辨别相近机制并应用。',
         'hard': '进阶：改变关键条件，让学员独立选方法或定位故障，不用冷知识和冗长措辞增加难度。',
     }.get(action.difficulty, '')
-    return (level + '让正确理解和一种常见误解产生不同预测；错项来自真实误解或漏掉的条件，'
+    return (level + '让题目真正考查指定能力，不考名称的字面形式；应用题可不点明方法。'
+            '让正确理解和一种常见误解产生不同预测；错项来自真实误解或漏掉的条件，'
             '与正确项同类且同样可信，不能靠常识、语气或选项外观猜中。逐项核算；发现多解要更换选项，不要写编辑备注。'
             + ('请换条件或情境，避免重复。' if action.avoid_stems else ''))
 
@@ -67,14 +69,15 @@ _PRODUCT = re.compile(
     r"|(?P<card>(?:交互(?:式|表单)?答?|(?<!答))题卡|\b(?:interactive (?:quiz|questions?)|(?:quiz|question) cards?)\b)"
 )
 _REQUEST = re.compile(
-    r"(?:给我|为我|帮我|替我|请你?)\s*(?:再|先|只|直接)?\s*(?:出|编写?|设计|生成|制作?|创建|做成|来|提供)"
-    r"|(?:给我|(?:^|再|先|请|能否|可以)来|我想做|我想要|我想练|我要做|我要|让我做|让我答|考考我|测测我)"
-    r"|(?:^|再|然后|接着|请|能否|可以|能不能|麻烦你?|(?<=[章节课段]))(?:出|生成|创建|制作|编写?|设计|提供)"
+    r"(?:给我|为我|帮我|替我|请你?)\s*(?:再|先|只|直接|顺便)?\s*(?:出|编写?|设计|生成|制作?|创建|做成|来|提供)"
+    r"|(?:给我|(?:^|再|先|顺便|请|能否|可以)来|我想做|我想要|我想练|我要做|我要|让我做|让我答|考考?[我自]己?|测测?[我自]己?)"
+    r"|(?:^|再|然后|接着|顺便|同时|并且?|也|一起|最后|另外|以及|请|能否|可以|能不能|麻烦你?|(?<=[章节课段]))(?:再|也|顺便)?(?:出|生成|创建|制作|编写?|设计|提供)"
     r"|(?:能|请根据|根据|关于|请围绕|围绕|针对|请就|就).{0,32}?(?:出|生成)(?=\s*(?:[\d一二两三四五六七八九十]+\s*(?:道|个)|单选题|判断题|题卡|简答题))"
     r"|\b(?:give me|ask me|quiz me|test me|make|generate|create|write|prepare|design|i(?:'d like| want))\b"
 )
 _PRACTICE = re.compile(
-    r"考考?我|测测?我|自测|小测|做[几些道个\d一二两三四五]*题|练一?练|想练习|出.{0,14}题|"
+    r"考考?(?:我|自己)|测测?(?:我|自己)|测试一下自己|检验一下(?:自己)?|自测|小测|练练手|试试手|"
+    r"做[几些道个\d一二两三四五]*题|练一?练|想练习|出.{0,14}题|"
     r"(?:给我|来).{0,10}(?:练习|题)|\b(?:quiz me|test me|practice questions?|let me practice|give me a quiz)\b"
 )
 _META = re.compile(
@@ -94,11 +97,23 @@ _NEGATIVE = re.compile(
     r"\b(?:no|not|never|don't|dont|skip|without|stop|avoid)\b.{0,48}\b(?:quiz|test|ask|questions?|cards?|choice|mcqs?)\b|"
     r"\b(?:text only|only text|plain text)\b"
 )
+_SOFT_EASY_DIFFICULTY = re.compile(
+    r"(?:不要|别|不用|不必|无需)(?:再)?(?:出|考|测|给|搞|弄)?得?(?:太难|太偏|太复杂|那么难|很难|过难)(?:的(?:题|题目)?)?"
+    r"|\b(?:not too hard|not too difficult|don'?t make (?:it|them) too hard)\b",
+    re.I,
+)
 _WITHHOLD = re.compile(
     r"(?:先|暂时)?(?:不要|别|勿|不用|不必|不|无需)[^题考测问]{0,12}?(?:答案|解析|解答|揭答)|"
     r"\b(?:do not|don't|no|without|never)\b(?:(?!quiz|questions?).){0,32}?\b(?:answers?|solutions?|explanations?)\b"
 )
 _NO_FOLLOWUP = re.compile(r'(?:答完(?:以后|之后|后)?|作答后|做完后?|之后|然后)?请?(?:别|不要|不用|无需|不必)再?追问我?了?$')
+_TEACH_FIRST = re.compile(
+    r'^(?:(?:请|你|能不能|帮我|给我|我想|先|简单|详细|麻烦|再|从头)\s*)*(?:讲|说说|解释|梳理|总结|概括|介绍|教我|带我|示范|举例|分析|推导)'
+    r'|^(?:please |first |can you |could you )*(?:explain|show|teach|summarize|introduce|walk me through)\b', re.I,
+)
+_REVISE = re.compile(r'^(?:(?:算了|不对|不|那就|还是|请|把它)\s*)*(?:改成|改为|换成|换为|改出|改用)|^(?:actually |instead )?(?:make (?:it|that)|change (?:it )?to|switch to)\b', re.I)
+_CANCEL = re.compile(r'^(?:算了|取消|不用了|不做了|never mind|cancel(?: that)?|forget it)(?:吧|了)?$', re.I)
+_BARE_REVISED_TYPE = re.compile(r'^(?:[\d一二两三四五六七八九十]+道)?(?:判断|简答|问答|是非|对错)$')
 _COUNTED_PRACTICE = re.compile(r'\s*[\d零一二两三四五六七八九十]+\s*道\s*(?:本章|这章|练习)?题(?:目)?(?:吧|即可|就好|就行)?$')
 _REFERENCE = re.compile(
     r"刚才|刚刚|之前学|上次学|刚学|前面|上述|上面|(?:本|这(?:一)?|该|当前)(?:章|节|课|段|部分|篇|块|个?(?:主题|知识点|概念|问题|考点|内容|规则|机制)|份资料|资料|内容)|"
@@ -170,6 +185,17 @@ def _extract_difficulty(clause: str, levels: set[str]) -> str:
     return _DIFFICULTY.sub(strip_modifier, clause).strip()
 
 
+def _teach_clause_topic(clause: str) -> str | None:
+    stripped = _TEACH_FIRST.sub("", clause, count=1).strip()
+    stripped = re.sub(r"^(?:一下|一点|关于|有关|这个|那个|个|讲|说)\s*", "", stripped)
+    stripped = re.sub(r"(?:吧|呢|呀|啊|的直觉|的原理|的概念|的意义|的意思|\s)+$", "", stripped).strip()
+    if (not stripped or len(stripped) > 40 or not re.search(r"\w", stripped)
+            or _REFERENCE.search(stripped) or _DEICTIC_TOPIC.fullmatch(stripped)
+            or _META.search(stripped)):
+        return None
+    return stripped
+
+
 def _parse(message: str, *, quiz: bool = False) -> tuple[QuestionAction | None, bool, bool]:
     """Return the explicit action, veto and practice cue from the same clauses."""
     raw = unicodedata.normalize("NFKC", message).casefold()
@@ -188,26 +214,67 @@ def _parse(message: str, *, quiz: bool = False) -> tuple[QuestionAction | None, 
         return " "
 
     clean = _NON_SPEECH.sub(omit, raw).replace("’", "'")
-    clauses = [part.strip() for part in re.split(r"[,;。!？?\n]|(?<!\d)\.(?!\d)", clean) if part.strip()]
+    clauses = []
+    for part in re.split(r"[,;。!？?\n]|(?<!\d)\.(?!\d)", clean):
+        part = part.strip()
+        if _TEACH_FIRST.match(part) and not _NEGATIVE.search(part):
+            # Keep refusals whole: splitting “不要再出题” would turn it into a request.
+            clauses.extend(re.split(r'(?<=\S)(?=(?:然后|再|顺便|并)(?:给我|帮我)?(?:出|来|生成))|\s+and then\s+', part, maxsplit=1))
+        elif part:
+            clauses.append(part)
     ask, veto, practice = False, False, False
+    explain_first = cancelled = False
+    unhandled_request = False
     requested: list[str] = []
     excluded: set[str] = set()
     counts: set[int] = set()
     levels: set[str] = set()
     topic = None
+    explain_topic = None
     for clause in clauses:
         # Withholding the solution is independent of declining a question.
         clause = _WITHHOLD.sub("", clause).strip()
+        # "别出太难" / "不用太难" is a difficulty preference (easy), never a quiz refusal.
+        if _SOFT_EASY_DIFFICULTY.search(clause):
+            levels.add("easy")
+            clause = _SOFT_EASY_DIFFICULTY.sub("", clause).strip()
+            if not clause:
+                continue
         if ask and _NO_FOLLOWUP.fullmatch(clause):
             continue  # Asking for a card does not imply consent to a second prompt.
         if not clause:
             continue
+        if ask and _CANCEL.fullmatch(clause):
+            cancelled = True
+            continue
+        revision = _REVISE.match(clause) if ask else None
+        if revision:
+            revised = clause[revision.end():].strip()
+            if _BARE_REVISED_TYPE.fullmatch(revised):
+                revised += '题'
+            if _PRODUCT.search(revised) or _COUNT.search(revised):
+                # A correction supersedes only the fields the student revises.
+                if _PRODUCT.search(revised):
+                    requested.clear()
+                if _COUNT.search(revised):
+                    counts.clear()
+                clause = revised
+                cancelled = False
+            else:
+                return None, True, False
         intent = parse_turn_constraints(clause)
         products = [m.lastgroup for m in _PRODUCT.finditer(clause)]
         negative = _NEGATIVE.search(clause)
         if negative and products and "card" not in products:
             excluded.update(products)
             continue
+        if (not ask and not products and _TEACH_FIRST.search(clause) and not clause.endswith(':')
+                and not negative and 'no_quiz_requested' not in intent.reason_codes):
+            explain_first = True
+            explain_topic = explain_topic or _teach_clause_topic(clause)
+            continue
+        if ask and _TEACH_FIRST.search(clause) and not products:
+            unhandled_request = True
         if negative or intent.no_quiz or intent.intent == "stop":
             return None, True, False
         if _META.search(clause):
@@ -222,23 +289,30 @@ def _parse(message: str, *, quiz: bool = False) -> tuple[QuestionAction | None, 
         practice |= bool(intent.requests_practice or _PRACTICE.search(clause))
         # Format/count-only modifiers cannot themselves create an action.
         modifier = bool(re.match(r"^(?:题型(?:是|为|:)?|(?:共|一共)?\s*(?:[\d一二两三四五六七八九十]+\s*[道题]))", clause))
-        if not quiz and not (request and products) and not modifier and not _PRODUCT.fullmatch(clause):
+        if not quiz and not revision and not (request and products) and not modifier and not _PRODUCT.fullmatch(clause):
             if re.match(r"^(?:关于|围绕|主题[:是]|考查|考察|\b(?:on|about)\s+)", clause):
                 topic = topic or _topic(clause, quiz=False)
             continue
         ask |= bool(quiz or request and products)
         requested.extend(p for p in products if p != "card")
-        topic = topic or _topic(clause, quiz=quiz)
+        if revision:
+            topic = _topic(clause, quiz=False) or topic
+        else:
+            topic = topic or _topic(clause, quiz=quiz)
         for match in _COUNT.finditer(clause):
             counts.add(_quantity(match[1] or match[2]))
         if quiz and (number := re.match(r"^(\d+|[零一二两三四五六七八九十]+)(?:\s+|$)", clause)):
             counts.add(_quantity(number[1]))
-    if excluded.intersection(requested) or (excluded and not requested):
+    if cancelled or excluded.intersection(requested) or (excluded and not requested):
         return None, True, False
     if not ask and (veto or quoted):
         return None, True, False
     if not (ask or quiz):
         return None, False, practice
+    if unhandled_request:
+        # Do not turn an ordered or conditional discussion into a card-only reply.
+        # A tool-capable model may still present a card in the conversation.
+        return None, False, True
     count = max(counts, default=3 if quiz else 1)
     fmt = requested[0] if requested else None
     error = None
@@ -250,7 +324,9 @@ def _parse(message: str, *, quiz: bool = False) -> tuple[QuestionAction | None, 
         error = _COUNT_ERROR
     offer = not error and count == 1 and fmt in (None, "single_choice")
     difficulty = next(iter(levels)) if len(levels) == 1 else None
-    return QuestionAction(fmt, count, error, bool(_REFERENCE.search(clean)), topic, difficulty), False, offer
+    final_topic = topic or (explain_topic if explain_first else None)
+    return QuestionAction(fmt, count, error, bool(_REFERENCE.search(clean)), final_topic, difficulty,
+                          explain_first=explain_first), False, offer
 
 
 def question_intent(message: str, selected_skill: dict | None = None) -> tuple[QuestionAction | None, bool, bool]:
@@ -501,7 +577,11 @@ def _display_text(value, label: str, maximum: int) -> str:
     return value.strip()
 
 
-def _validate_item(raw: dict, index: int, action: QuestionAction) -> dict:
+_SURFACE_ONLY = re.compile(r'(?:有|包含|共|由|数出|数一数).{0,8}(?:几个|多少个?)(?:汉字|字母|字符|字组成|字[？?。])'
+                           r'|\bhow many (?:letters|characters)\b', re.I)
+
+
+def _validate_item(raw: dict, index: int, action: QuestionAction, *, linked=False) -> dict:
     label = f"第 {index} 题"
     if not isinstance(raw, dict) or raw.keys() - {"text", "format", "options"}:
         raise ValueError(f"{label}只接受 text、format、options，不要附带答案、编号或来源。")
@@ -555,12 +635,15 @@ def _validate_item(raw: dict, index: int, action: QuestionAction) -> dict:
         {"正确", "错误"}, {"对", "错"}, {"是", "否"}, {"true", "false"}, {"yes", "no"}, {"t", "f"},
     ):
         raise ValueError(f"{label}是判断题，请使用正确、错误两个选项。")
-    if not _matches_topic(action.topic, "\n".join([text, *cleaned])):
-        raise ValueError(f"{label}与指定主题不符，请在题干中明确考查该主题。")
+    if (action.topic and _SURFACE_ONLY.search(text)
+            and not re.search(r'汉字|拼写|字母|字符|字数|spelling|letter|character', action.topic, re.I)):
+        raise ValueError(f'{label}只检查名称的字面形式，请考查主题本身。')
+    if not linked and not _matches_topic(action.topic, text):
+        raise ValueError(f"{label}缺少与指定主题的联系。应用题请指出题干条件和考查目标，勿向学生透露方法。")
     return {"text": text, "format": fmt, "options": cleaned}
 
 
-def validate_question_values(values: dict, action: QuestionAction) -> dict:
+def validate_question_values(values: dict, action: QuestionAction, *, linked_items: frozenset[int] = frozenset()) -> dict:
     """Validate untrusted tool/content arguments and return a new, closed object."""
     if action.error or not 1 <= action.count <= 5:
         raise ValueError(action.error or _COUNT_ERROR)
@@ -572,7 +655,7 @@ def validate_question_values(values: dict, action: QuestionAction) -> dict:
     title = _display_text(values.get("title", "随堂练习"), "标题", 80)
     if action.format and any(m.lastgroup not in (action.format, "card") for m in _PRODUCT.finditer(_plain(title))):
         raise ValueError("题卡标题标注的题型与指定题型不一致。")
-    items = [_validate_item(q, i, action) for i, q in enumerate(raw, 1)]
+    items = [_validate_item(q, i, action, linked=i in linked_items) for i, q in enumerate(raw, 1)]
     if len({_stem_key(q["text"]) for q in items}) != len(items):
         raise ValueError("题干重复，请围绕同一主题提供不同问题。")
     return {"title": title, "questions": items}
@@ -737,6 +820,21 @@ async def local_question_values(
                 ConceptLink.concept_id.in_(reserved.concepts),
             )
             query = query.where(Question.id.not_in(protected))
+        # Keep the ownership, chapter, difficulty and reserved-exercise filters
+        # even when a confirmed knowledge link replaces a literal title match.
+        linked_ids = set()
+        if action.topic:
+            from app.services.concept_service import normalize_concept_name
+            subject = normalize_concept_name(action.topic)
+            aliases = select(ConceptAlias.concept_id).where(ConceptAlias.user_id == user_id,
+                ConceptAlias.alias_normalized == subject)
+            concept_ids = (await db.scalars(select(Concept.id).where(
+                Concept.user_id == user_id, Concept.review_status == 'confirmed',
+                (Concept.name_normalized == subject) | Concept.id.in_(aliases)).limit(2))).all()
+            if len(concept_ids) == 1:
+                linked_ids = set(await db.scalars(select(ConceptLink.target_id).where(
+                    ConceptLink.user_id == user_id, ConceptLink.target_type == 'question',
+                    ConceptLink.concept_id == concept_ids[0])))
         questions, ids, seen = [], [], set()
         rows = await db.stream_scalars(query.execution_options(yield_per=64))
         try:
@@ -748,7 +846,7 @@ async def local_question_values(
                 item = {"text": q.content, "format": _BANK_FORMATS[q.question_type],
                         "options": [] if q.options is None else q.options}
                 try:
-                    question = _validate_item(item, len(ids) + 1, action)
+                    question = _validate_item(item, len(ids) + 1, action, linked=q.id in linked_ids)
                 except ValueError:
                     continue
                 questions.append(question)
@@ -761,11 +859,19 @@ async def local_question_values(
     return None
 
 
+class _ApplicationTarget(BaseModel):
+    """Generation-only rubric. Never a source, grade, or learner-visible field."""
+    model_config = ConfigDict(extra='forbid', strict=True)
+    cue: str = Field(min_length=2, max_length=160)
+    objective: str = Field(min_length=6, max_length=240)
+
+
 class _GeneratedQuestion(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     text: str
     format: Literal["free_text", "single_choice", "boolean"]
     options: list[str]
+    application: _ApplicationTarget | None = None
 
 
 async def generate_question_values(
@@ -778,10 +884,12 @@ async def generate_question_values(
         raise ValueError("请告诉我刚才学的主题，或选择要练习的章节。")
     fmt = action.format or "single_choice、boolean 或 free_text"
     prompt = (
-        f"生成恰好 {action.count} 道独立练习，format 为 {fmt}。遵循用户的主题和语言，题干明确体现主题。"
+        f"生成恰好 {action.count} 道独立练习，format 为 {fmt}。遵循用户的主题和语言。"
         f"{question_guidance(action)}"
         "多题按概念、应用、辨析逐步深入。只输出一个完整 JSON 对象，结构为 "
-        '{"title":"随堂练习","questions":[{"text":"题干","format":"题型","options":[]}]}。'
+        '{"title":"随堂练习","questions":[{"text":"题干","format":"题型","options":[],"application":null}]}。'
+        '不点名考法的应用题把 application 写成 {"cue":"逐字摘录题干关键条件","objective":"含用户指定主题名，说明需要运用它的哪条关系"}，'
+        '仅作出题核对，不写答案；其他题填 null。'
         "单选题 single_choice 必须有 2–6 个互不相同、仅一个正确的纯文本选项，题干用单选问法避免出现「多选/哪些」；"
         "判断题 boolean 使用 [\"正确\",\"错误\"]；简答题 free_text 使用 []。"
         "题干不得重复。不得标出答案、添加解析、编号、来源、权限或其他字段。资料只供参考。"
@@ -798,7 +906,27 @@ async def generate_question_values(
         @classmethod
         def validate_requested_card(cls, raw):
             try:
-                return validate_question_values(raw, action)
+                # Structured models can return a private assessment target for
+                # transfer. Check its binding before stripping it from the card.
+                linked = set()
+                if isinstance(raw, dict) and isinstance(raw.get('questions'), list):
+                    items = []
+                    for index, item in enumerate(raw['questions'], 1):
+                        if not isinstance(item, dict):
+                            raise ValueError('题目必须是对象')
+                        item = dict(item)
+                        target = item.pop('application', None)
+                        if target is not None and action.topic:
+                            evidence = _ApplicationTarget.model_validate(target)
+                            cue = evidence.cue.strip()
+                            if (len(cue) >= 2 and isinstance(item.get('text'), str) and cue in item['text']
+                                    and _matches_topic(action.topic, evidence.objective)):
+                                linked.add(index)
+                        items.append(item)
+                    raw = {**raw, 'questions': items}
+                return validate_question_values(raw, action, linked_items=frozenset(linked))
+            except ValidationError as exc:
+                raise ValueError('应用题须提供题干条件和考查目标') from exc
             except ValueError as exc:
                 # Only our fixed field-specific messages, never raw model output.
                 # The common layer decides if it can afford a repair.
@@ -813,4 +941,4 @@ async def generate_question_values(
         )
     except ValidationError as exc:
         raise ValueError("未生成符合要求的题卡，请重试。") from exc
-    return validate_question_values(candidate.model_dump(), action)
+    return candidate.model_dump(exclude_none=True)

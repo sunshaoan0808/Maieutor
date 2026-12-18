@@ -144,23 +144,15 @@ async def update_material_doc_role_endpoint(
     material.doc_role = body.doc_role
     material.doc_role_source = "manual"
     material.updated_at = utc_now_db()
-    # Clear stale explicit include/exclude overrides for this material in folder mindmaps
-    # so changing e.g. exam -> textbook or textbook -> exam takes effect immediately.
+    # A role change can remove an old opt-in, but never undo a manual exclusion.
     mid = int(material.id)
     folder_rows = (
         await db.execute(select(FolderMindmap).where(FolderMindmap.user_id == int(current_user.id)))
     ).scalars().all()
     for fm in folder_rows:
         inc = list(fm.included_material_ids or [])
-        exc = list(fm.excluded_material_ids or [])
-        changed = False
         if mid in inc:
             fm.included_material_ids = [x for x in inc if x != mid]
-            changed = True
-        if mid in exc:
-            fm.excluded_material_ids = [x for x in exc if x != mid]
-            changed = True
-        if changed:
             fm.updated_at = utc_now_db()
     await db.commit()
     return {

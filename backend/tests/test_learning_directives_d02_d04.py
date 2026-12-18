@@ -71,6 +71,44 @@ class _StubProvider:
 class PureDirectiveParserAndLifecycleTests(unittest.TestCase):
     """Pure domain tests: 0 DB, 0 LLM, 0 implicit clock."""
 
+    def test_corrections_keep_the_relevant_time_and_negation(self):
+        for text, expected in [
+            ('下次咱们就从第三章接着往下学吧', [('next_time', 'start_at', 3)]),
+            ('下回我们从第五节继续讲', [('next_time', 'start_at', 5)]),
+            ('明天先第二章，算了，第三章吧', [('tomorrow', 'prefer_next', 3)]),
+            ('明天先学第二章，不，改成第四章', [('tomorrow', 'prefer_next', 4)]),
+            ('下次从第二章开始，改成第四章', [('next_time', 'start_at', 4)]),
+            ('明天先学第二章，明天改成第五章', [('tomorrow', 'prefer_next', 5)]),
+            ('今天不想复习第二章', [('today', 'avoid', 2)]),
+            ('明天先做我的项目，改成复习', [('tomorrow', 'prefer_next', None)]),
+            ('明天先学第二章，算了', []),
+            ('明天先第二章，还是先别学第二章', [('tomorrow', 'avoid', 2)]),
+            ('下次就别从第六章开始', [('next_time', 'avoid', 6)]),
+            ('明天先别学第二章，先学第三章', [('tomorrow', 'avoid', 2), ('tomorrow', 'prefer_next', 3)]),
+            ('今天不复习，明天先看第二章，改成第三章', [('today', 'avoid', None), ('tomorrow', 'prefer_next', 3)]),
+            ('Tomorrow, start with chapter 2, no, chapter 4 instead.', [('tomorrow', 'start_at', 4)]),
+            ('明天先学第二章还是第三章', []),
+            ('下次咱们就从第三章接着往下学吗？', []),
+            ('翻译：明天先学第二章，算了，第三章吧', []),
+            ('> 明天先学第二章\n这句话语气如何？', []),
+            ('```text\n明天先学第二章\n```\n下次从第五章开始', [('next_time', 'start_at', 5)]),
+            ('今天不懂这道题', []),
+        ]:
+            parsed = parse_user_directives(text)
+            self.assertEqual([(p.timing, p.kind, p.target_id) for p in parsed], expected, text)
+            self.assertTrue(all(p.raw_text == text for p in parsed))
+
+    def test_tomorrow_does_not_revoke_todays_veto_for_the_same_target(self):
+        now = datetime(2026, 12, 17, 19)
+        items = []
+        for p in parse_user_directives('今天不复习，明天先复习'):
+            directive = build_directive(p, user_id=1, scope='goal:10', source='chat_verbal',
+                                        local_day=now.date(), created_at=now, timezone='UTC')
+            items = upsert_directive(items, directive, local_day=now.date(), now=now)
+        for day, expected in ((now.date(), 'avoid'), (now.date() + timedelta(days=1), 'prefer_next')):
+            self.assertEqual([(d['kind'], d['target_kind']) for d in filter_active_directives(items, day)],
+                             [(expected, 'review')])
+
     def test_signoff_pauses_now_and_leaves_only_the_next_lesson_instruction(self):
         from app.services.learning_intent import parse_turn_intent
 
@@ -487,6 +525,63 @@ class DirectiveHandoffIntegrationTests(unittest.IsolatedAsyncioTestCase):
             conv.updated_at = moment
         db.add(ChatMessage(conversation_id=conv_id, role="user", content=text, created_at=moment))
         await db.flush()
+
+    async def test_latest_chapter_survives_refinement_and_is_consumed_by_actual_task_once(self):
+        from app.models.goal import Task
+        from app.services.learning_event_service import record_learning_event
+
+        now = datetime(2026, 12, 17, 15, 55)  # 23:55 Shanghai
+        later = now + timedelta(minutes=10)
+        text = '今天不复习，明天先第二章，算了，第三章吧'
+        async with self.sessions.begin() as db:
+            await self._seed_day_activity(db, 85, '检索任务的路由', now)
+            initial = await prepare_handoff(db, 1, goal_id=10, timezone='Asia/Shanghai', now=now)
+            changed = await apply_chat_instruction(db, 1, initial, text, timezone='Asia/Shanghai', now=now)
+            self.assertTrue(changed['applied'])
+            self.assertEqual([(d['kind'], d.get('bound_id')) for d in changed['directives']],
+                             [('avoid', None), ('prefer_next', 30)])
+        async with self.sessions() as db:
+            active = await get_active_directives(db, 1, 'goal:10', now.date(), now=now)
+            self.assertEqual([d['target_kind'] for d in active], ['review'])
+
+        async def refine(**kwargs):
+            return _StubProvider(dict(stage='当前阶段', next_lesson='第二章', completed=[],
+                                      pending_verification=[], next_step='先看旧章节'))
+
+        await run_due_handoffs(self.sessions, now=now, create_provider_fn=refine)
+        async with self.sessions.begin() as db:
+            view = await current_handoff(db, 1, goal_id=10, timezone='Asia/Shanghai', now=later)
+            self.assertIn('第三章', view['handoff']['next_step'])
+            self.assertNotIn('第二章', view['handoff']['next_step'])
+            self.assertEqual([d['bound_id'] for d in view['active_directives']], [30])
+            task = Task(title='检索练习', chapter_id=30, goal_id=10, status='completed', completed_at=later)
+            db.add(task)
+            await db.flush()
+            for _ in range(2):
+                await record_learning_event(db, 1, 'task.completed', source='tasks', task_id=task.id,
+                                            goal_id=10, occurred_at=later, dedupe_key='chapter-consume')
+        async with self.sessions() as db:
+            view = await current_handoff(db, 1, goal_id=10, timezone='Asia/Shanghai', now=later)
+            self.assertEqual(view['active_directives'], [])
+            self.assertEqual([d['status'] for d in view['user_directives']], ['expired', 'consumed'])
+
+    async def test_completed_turn_exposes_today_veto_before_background_enrichment(self):
+        from app.routers.chat import ChatRequest
+        from app.services.chat_progress import save_chat_progress
+        from app.services.chat_turn_persistence import persist_streamed_chat_turn_once
+        from app.utils.utc import utc_now_db
+
+        now = utc_now_db()
+        async with self.sessions.begin() as db:
+            await self._seed_day_activity(db, 88, '看一下课本', now)
+        body = ChatRequest(conversation_id=88, message='今天不复习，明天先第二章，算了，第三章吧')
+        await save_chat_progress(body=body, user_id=1, sessionmaker=self.sessions)
+        await persist_streamed_chat_turn_once(body=body, user_id=1, full_reply='先学新内容。', sessionmaker=self.sessions)
+        async with self.sessions() as db:
+            view = await current_handoff(db, 1, goal_id=10, now=now)
+            self.assertEqual([d['target_kind'] for d in view['active_directives']], ['review'])
+            self.assertEqual([(d['kind'], d.get('bound_id')) for d in view['user_directives']],
+                             [('avoid', None), ('prefer_next', 30)])
 
     async def test_f7_prefixed_en_and_rebuild_day1_day2_day7_never_resurrects(self):
         day0 = datetime(2026, 12, 11, 12, 0)

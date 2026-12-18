@@ -329,6 +329,8 @@ async def build_teaching_feedback_loop_report(
     hint_exposure: str = "none",
     outcome_type: str = "independent_retest",
     current_strategy: str | None = None,
+    scope_key: str | None = None,
+    material_id: int | None = None,
     user_override_text: str | None = None,
     user_denied: bool = False,
     recent_trial_outcomes_by_strategy: dict[str, list[bool]] | None = None,
@@ -356,8 +358,9 @@ async def build_teaching_feedback_loop_report(
     current = to_db_utc(now) if now is not None else utc_now_db()
     start = current - timedelta(days=safe_days)
 
-    window = evidence_window or await load_evidence_window(db, user_id, start, current)
-    events = [r for r in window.rows if r.user_id == user_id]
+    target_scope = scope_key
+    window = evidence_window or await load_evidence_window(db, user_id, start, current, scope_key=target_scope)
+    events = [r for r in window.rows if r.user_id == user_id and (not target_scope or event_scope(r) == target_scope)]
     revoked_ids = window.revoked
     attempts = linked_attempts(window)
     terminal = {str(r.event_data.get('receipt_id') or r.dedupe_key or r.id)
@@ -390,7 +393,18 @@ async def build_teaching_feedback_loop_report(
                 # The card(s) carry execution for this turn. Do not also count
                 # their parent as an additional unattempted strategy.
                 continue
-            if event.source == 'chat_question_sets':
+            if event.source == 'coach_chat':
+                # A chat policy/terminal event cannot stand in for delivered
+                # examples or a bank-calibrated exercise, including old rows.
+                has_feedback = bool(payload.get('strategy') == 'practice_feedback'
+                                    and payload.get('feedback_message_id') and payload.get('attempt_event_id')
+                                    and payload.get('execution_evidence_verified') is True)
+                payload = {**payload, 'execution_evidence_verified': has_feedback, 'difficulty_band': 'unknown'}
+            elif event.source == 'chat_question_sets':
+                # Source of truth is the joined display + submission, never
+                # the unverified strategy/hint fields of a bare receipt.
+                payload = {**payload, 'difficulty_band': 'unknown', 'strategy': (
+                    'natural_interleave' if payload.get('strategy') == 'natural_interleave' else 'question_set')}
                 parent = chat_turns.get(turn_key, {})
                 if parent.get('stream_interrupted'):
                     continue  # Only the interrupted parent is reportable.
@@ -406,8 +420,12 @@ async def build_teaching_feedback_loop_report(
                         and attempt.get('capability_id') == payload.get('capability_id')):
                     payload = {**payload, **attempt, 'learner_attempted': True,
                                'revoked': payload.get('revoked') or attempt['revoked']}
+                    if attempt.get('feedback_shown_at'):
+                        ts = to_utc(attempt['feedback_shown_at'])
                 elif payload.get('learner_attempted'):
                     payload = {**payload, 'difficulty_band': 'unknown'}
+            else:
+                payload = {**payload, 'execution_evidence_verified': False}
             raw_task_type = payload.get("task_type")
             clean_task_type = raw_task_type if raw_task_type in VALID_TASK_TYPES else None
             is_planned_only_event = et == "teaching.strategy.planned"
@@ -437,6 +455,8 @@ async def build_teaching_feedback_loop_report(
                     learner_attempted=not is_planned_only_event and payload.get("learner_attempted") is True,
                     attempt_id=payload.get("attempt_event_id") or payload.get("attempt_id"),
                     attempted_at=payload.get('attempted_at') if isinstance(payload.get('attempted_at'), datetime) else None,
+                    material_id=payload.get('material_id'),
+                    source_question_id=payload.get('source_question_id'),
                     revoked=(
                         bool(payload.get("revoked", False))
                         or receipt_id in revoked_ids
@@ -474,6 +494,8 @@ async def build_teaching_feedback_loop_report(
                 )
             )
         elif et in {"teaching.posttest.verified", "outcome.objective_assessed"}:
+            if et == 'teaching.posttest.verified' and event.source != 'outcome':
+                continue
             if et == 'outcome.objective_assessed':
                 if event.id not in window.objectives:
                     continue
@@ -496,6 +518,9 @@ async def build_teaching_feedback_loop_report(
                     outcome_type=str(payload.get("outcome_type") or "independent_retest"),
                     passed=passed_val if isinstance(passed_val, bool) else None,
                     observed_at=ts,
+                    material_id=payload.get('material_id'),
+                    source_question_id=payload.get('source_question_id'),
+                    answer_revealed_before_attempt=bool(payload.get('answer_revealed_before_attempt')),
                     goal_id=event_goal(event),
                     is_independent=payload.get("is_independent", payload.get("hint_exposure") == "none") is True,
                     verifiable=payload.get("verifiable", passed_val is not None) is True,
@@ -527,6 +552,7 @@ async def build_teaching_feedback_loop_report(
             hint_exposure=hint_exposure,
             outcome_type=outcome_type,
             current_strategy=current_strategy,
+            scope_key=target_scope, material_id=material_id,
             user_denied=effective_denied,
             revoked_event_ids=tuple(revoked_ids),
             recent_trial_outcomes_by_strategy=recent_trial_outcomes_by_strategy,

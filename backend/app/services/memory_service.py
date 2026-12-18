@@ -994,11 +994,11 @@ async def detect_progress_feedback(
     if not user_message or not assistant_reply:
         return None
 
-    user_lower = user_message.lower()
-    reply_lower = assistant_reply.lower()
+    user_lower = user_message.strip().casefold().rstrip('。！!. ')
+    reply_lower = assistant_reply.strip().casefold().lstrip('✅ *')
 
     # correction_accepted: user acknowledges a correction
-    if any(p in user_lower for p in _ACCEPTANCE_PATTERNS):
+    if user_lower in _ACCEPTANCE_PATTERNS:
         return {
             "feedback_type": "correction_accepted",
             "message": random.choice(_CORRECTION_ACCEPTED_TEMPLATES),
@@ -1006,7 +1006,9 @@ async def detect_progress_feedback(
         }
 
     # understanding: AI confirms user's understanding is correct
-    if any(m in reply_lower for m in _UNDERSTANDING_MARKERS):
+    # A quoted phrase, “不正确” or “正确答案是…” is not an affirmative verdict.
+    verdict = re.split(r'[。！!.,，：:\n]', reply_lower, maxsplit=1)[0].strip(' *')
+    if verdict in _UNDERSTANDING_MARKERS:
         return {
             "feedback_type": "understanding",
             "message": random.choice(_UNDERSTANDING_TEMPLATES),

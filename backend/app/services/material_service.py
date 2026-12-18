@@ -235,7 +235,7 @@ class MaterialService:
             resolved_doc_role = normalize_doc_role(doc_role)
             resolved_doc_role_source = str(doc_role_source or "manual")
         else:
-            resolved_doc_role = classify_doc_role(title, (content or "")[:800])
+            resolved_doc_role = classify_doc_role(title, content, headings=(e.get("title") for e in lazy_pdf_entries))
             resolved_doc_role_source = "auto"
 
         material = Material(
@@ -452,7 +452,7 @@ class MaterialService:
             # is a valid edited document, never an upload-extraction failure.
             material.content_status = "extracted"
         if (title is not None or content is not None) and (getattr(material, "doc_role_source", "auto") or "auto") != "manual":
-            material.doc_role = classify_doc_role(material.title, (material.content or "")[:800])
+            material.doc_role = classify_doc_role(material.title, material.content)
             material.doc_role_source = "auto"
         if is_image_material:
             # Renaming an image (or updating its annotation) must not create a
@@ -1022,6 +1022,8 @@ class MaterialService:
                 ):
                     material.content = "\n\n".join(f"## {ch.title}\n\n{ch.content}" for ch in top)
                     material.content_status = "extracted"
+                    if material.doc_role_source != "manual":
+                        material.doc_role = classify_doc_role(material.title, material.content)
                 await self.db.flush()
                 # Only top-level chapters of lazy/chapter-managed PDFs own incremental
                 # SQL chunks; sub-chapters share parent pages and ordinary full documents

@@ -97,10 +97,12 @@ export function resolveRoadmapNodeActionPath(node: RoadmapNode): string {
 
 function NodeDetails({
   node,
+  roadmap,
   isCurrentFocus,
   onNavigate,
 }: {
   node: RoadmapNode
+  roadmap: LearningRoadmap
   isCurrentFocus: boolean
   onNavigate: (path: string) => void
 }) {
@@ -108,6 +110,9 @@ function NodeDetails({
   const provenDims = dimEntries.filter(([, d]) => d.direct_count > 0).length
   const primaryLabel = node.review_due ? tr('去复习') : tr(node.action.label)
   const primaryPath = resolveRoadmapNodeActionPath(node)
+  const prerequisiteTitles = node.suggested_prerequisites.map(key => (
+    roadmap.stages.flatMap(stage => stage.nodes).find(n => n.key === key)?.title
+  )).filter(Boolean)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const prevKeyRef = useRef(node.key)
 
@@ -139,10 +144,12 @@ function NodeDetails({
         {/* Compact learner-facing signal: progress & prerequisite hint only (AI reasoning stays with the coach) */}
         <div className={s.nodeQuickMeta}>
           <span>{tr('能力实测')} <b>{provenDims}/{dimEntries.length || 5}</b></span>
-          {node.suggested_prerequisites.length > 0 && (
-            <span>{tr('先修')}：{node.suggested_prerequisites.slice(0, 2).join(' · ')}</span>
+          {prerequisiteTitles.length > 0 && (
+            <span>{tr('先修')}：{prerequisiteTitles.slice(0, 2).join(' · ')}</span>
           )}
         </div>
+
+        {node.source_current === false && <Notice tone="warning">{tr('章节已变化，保留原版进度，请核对新版资料。')}</Notice>}
 
         {/* Focused 1 primary + 1 secondary action */}
         <div className={s.nodePrimaryAction}>
@@ -161,16 +168,20 @@ function NodeDetails({
         <details key={`${node.key}:criteria`} className={s.nodeDisclosure}>
           <summary><span>{tr('完成条件')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
           <div className={s.markdownBody}><ReactMarkdown remarkPlugins={[remarkGfm]}>{node.assessment_criteria}</ReactMarkdown></div>
-          <div className={s.detailsSection}>
+          {node.why && <p>{node.why}</p>}
+          {roadmap.direction.key === 'ai_application' && /^v2_[ARGDEI]\d{2}$/.test(node.key) && <div className={s.detailsSection}>
             <h3>{tr('自测与验收')}</h3>
             <InterviewPracticePanel nodeKey={node.key} nodeTitle={node.title} />
-          </div>
+          </div>}
         </details>
 
         <details key={`${node.key}:evidence`} className={s.nodeDisclosure}>
-          <summary><span>{tr('五维证据与知识星图')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
+          <summary><span>{tr(roadmap.direction.key === 'ai_application' ? '五维证据与知识星图' : '学习证据与知识星图')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
           <div className={s.detailsSection}>
-            <h3>{tr('五维能力证据')}</h3>
+            <h3>{tr(roadmap.direction.key === 'ai_application' ? '五维能力证据' : '能力证据')}</h3>
+            {node.evidence_title && node.evidence_title !== node.title && (
+              <p>{tr('证据对应的原节点')}：{node.evidence_title}</p>
+            )}
             <div className={s.dimensions}>
               {dimEntries.map(([key, dimension]) => (
                 <div className={s.dimension} key={key}>
@@ -181,7 +192,8 @@ function NodeDetails({
                 </div>
               ))}
             </div>
-            <p className={s.smallPrint}>{tr('AI Coding 生成项目不算独立实现；证据不足时不推定掌握度。')}</p>
+            <p className={s.smallPrint}>{tr(roadmap.direction.key === 'ai_application'
+              ? 'AI Coding 生成项目不算独立实现；证据不足时不推定掌握度。' : '证据不足时不推定掌握度。')}</p>
           </div>
 
           <div className={s.detailsSection}>
@@ -351,7 +363,10 @@ function RoadmapContent() {
           </Notice>
         ) : data && !data.goal && !data.goal_options.length && !data.confirmed ? (
           <Notice title={tr('还没有学习路线')}>
-            <p>{tr('创建学习目标后，可以使用教练 /roadmap 规划并确认自己的学习路线。')}</p>
+            <p>{tr('可以直接提问或从资料开始学习，需要保存长期路线时再创建目标。')}</p>
+            <Button size="sm" variant="primary" onClick={() => navigate('/')}>
+              {tr('直接提问')}
+            </Button>
             <Button size="sm" variant="secondary" onClick={() => navigate('/goals')}>
               {tr('创建学习目标')}
             </Button>
@@ -375,6 +390,7 @@ function RoadmapContent() {
                 {activeNode && (
                   <NodeDetails
                     node={activeNode}
+                    roadmap={data}
                     isCurrentFocus={activeNode.key === (data.summary.next_node_key ?? data.stages[0]?.nodes[0]?.key)}
                     onNavigate={navigate}
                   />

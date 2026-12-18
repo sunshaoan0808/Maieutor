@@ -169,6 +169,11 @@ def _clean_note_content(text: str) -> str:
 
 
 def _extract_plan_items(text: str, today: date) -> list[dict[str, Any]]:
+    if request := literal_plan_request(text):
+        # Interpret the destination date, never a date mentioned in the title.
+        title, when = request
+        return [{'title': title, 'task_type': _task_type_for_title(title),
+                 'planned_date': _parse_agent_date(when, today).isoformat()}]
     cleaned = text.strip()
     cleaned = re.sub(r"^(?:add (?:to|a) |plan for |tomorrow(?:\x27s)? (?:plan|tasks?)\s*:?\s*|today(?:\x27s)? (?:plan|tasks?)\s*:?\s*)", "", cleaned, flags=re.I).strip()
     cleaned = re.sub(r"^(?:帮我|请帮我|麻烦)?(?:把|将)?", "", cleaned).strip()
@@ -212,6 +217,7 @@ def _goal_title_from_message(text: str) -> str:
     patterns = [
         r"(?i)(?:my goal is|create a goal(?: to|:)?|set a goal(?: to|:)?|create a task(?: to|:)?|add a task(?: to|:)?)\s*([^,.;\n]+)",
         r"(?:新建|创建|添加|建立|制定|设置)(?:一个)?(?:学习)?目标(?:是|为|：|:)?\s*([^，,。；;\n]+)",
+        r"(?:新建|创建|添加)(?:一个|一条)?(?:学习)?任务[:：]\s*([^，,。；;\n]+)",
         r"(?:我的目标|接下来我的目标|目标)(?:是|为|：|:)\s*([^，,。；;\n]+)",
         r"(?:接下来我要|我要)\s*([^，,。；;\n]+)",
     ]
@@ -1732,84 +1738,104 @@ async def execute_agent_action(
     return result
 
 
-def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
-    text = (message or "").strip()
-    lowered = text.lower()
-    note_triggers = [
-        "记个笔记",
-        "记一条笔记",
-        "记一个笔记",
-        "记个灵感",
-        "记一个灵感",
-        "记录一下",
-        "写入笔记",
-        "存到笔记",
-        "保存到笔记",
-        "记到笔记",
-        "记进笔记",
-        "突然有个想法",
-        "临时有个想法",
-        "有个想法",
-        "有一个想法",
-        "我想到",
-    ]
-    plan_triggers = [
-        "今天的任务",
-        "今天任务",
-        "今日任务",
-        "今天的计划",
-        "今天计划",
-        "今日计划",
-        "今天待办",
-        "今日待办",
-        "加入今天计划",
-        "加到今天计划",
-        "写到今天计划",
-        "安排到今天",
-        "明天的任务",
-        "明天任务",
-        "明日任务",
-        "明天的计划",
-        "明天计划",
-        "明日计划",
-        "明天待办",
-        "明日待办",
-        "安排到明天",
-        "后天的任务",
-        "后天计划",
-    ]
-    task_triggers = [
-        "新建目标",
-        "创建目标",
-        "添加目标",
-        "建立目标",
-        "制定目标",
-        "设置目标",
-        "目标：",
-        "目标:",
-        "创建任务",
-        "添加任务",
-        "加入任务",
-        "安排任务",
-        "制定任务",
-        "拆成任务",
-        "拆成子任务",
-        "拆解任务",
-        "生成任务",
-        "做成任务",
-        "目标是",
-        "我的目标",
-        "接下来我要",
-        "接下来我的目标",
-    ]
+_WRITE_PREFIX = re.compile(r'^(?:please\s+|(?:请你?|麻烦你?|你)?(?:帮我|给我|替我|为我)?\s*)', re.I)
+_POLITE_WRITE = re.compile(r'^(?:(?:能不能|可以|能否|能)(?=(?:请)?(?:帮我|给我|替我|为我))|(?:can|could|would) you\s+)', re.I)
+_NOTE_REQUEST = re.compile(
+    r'(?:记|写|做|创建|新建|保存)(?:一条|一篇|一个|个)?(?:笔记|灵感)|记录一下|记下来?|'
+    r'(?:写入|存到|保存到|记到|记进)(?:我的)?笔记|'
+    r'(?:(?:create|make|write|take|save) a note|save (?:this|it) as a note|add to my notes|remember this)\b', re.I)
+_PLAN_REQUEST = re.compile(
+    r'(?:今天|今日|明天|明日|后天)的?(?:任务|计划|待办)(?:是|为|[:：])\s*\S|'
+    r'(?:加入|加到|写到|安排到|放进|放到)(?:今天|今日|明天|明日|后天)|'
+    r'(?:plan for|add to (?:today|tomorrow)|(?:today|tomorrow)(?:\'s)? (?:tasks?|plan)\s*[:\-])', re.I)
+_TASK_REQUEST = re.compile(
+    r'(?:新建|创建|添加|加入|建立|制定|设置|安排|拆解|生成)(?:一个|一条)?(?:学习)?(?:目标|任务)|'
+    r'(?:接下来)?(?:我的)?目标(?:是|为|[:：])\s*\S|'
+    r'(?:create a goal|set a goal|my goal is|create a task|add a task)\b', re.I)
+_WRITE_VETO = re.compile(
+    r'算了|取消|(?:不(?:用|要|必|需要|想|许)?|别|无需|勿)(?:再|帮我|给我|做任何)*'
+    r'(?:记(?:笔记|录|下)|写入|保存|存到|创建|添加|安排|新建)|'
+    r'\b(?:cancel|never mind|(?:do not|don.t|never) (?:save|record|create|add|write))\b', re.I)
 
-    english_note = bool(re.match(r"(?i)^(?:please\s+)?(?:create a note|make a note|save (?:this|it) as a note|add to my notes|remember this)\b", text))
-    english_plan = bool(re.match(r"(?i)^(?:please\s+)?(?:plan for|add to (?:today|tomorrow)|today(?:'s)? (?:tasks?|plan)\s*[:\-]|tomorrow(?:'s)? (?:tasks?|plan)\s*[:\-])", text))
-    english_goal = bool(re.match(r"(?i)^(?:please\s+)?(?:create a goal|set a goal|my goal is|create a task|add a task)\b", text))
-    if english_note or any(trigger in text for trigger in note_triggers):
-        content = _clean_note_content(text)
-        if english_note:
-            content = re.sub(r"(?i)^(?:please\s+)?(?:create a note|make a note|save (?:this|it) as a note|add to my notes|remember this)\s*[:\-]?\s*", "", content).strip() or text
+
+def literal_plan_request(message: str) -> tuple[str, str] | None:
+    """Extract a single, explicitly supplied title and day without interpreting a lesson."""
+    text = message.strip()
+    if polite := _POLITE_WRITE.match(text):
+        text = text[polite.end():].rstrip('吗呢?？。 ')
+    text = _WRITE_PREFIX.sub('', text, count=1)
+    match = re.fullmatch(r'(?:把|将)\s*(.+?)\s*(?:加入|加到|安排到|放进|放到)'
+                         r'(今天|今日|明天|明日|后天)的?(?:学习)?(?:计划|待办|任务)(?:里|中)?[吧。！!]*', text)
+    if not match:
+        return None
+    title = match[1].strip()
+    if re.fullmatch(r'“[^”]+”|「[^」]+」|"[^"]+"', title):
+        title = title[1:-1].strip()
+    elif (not re.fullmatch(r'[\w +*/#%＝=·()（）\-]+', title)
+          or re.search(r'刚才|上面|之前|这[个些项条]|那[个些项条]|^它$|然后|顺便|再帮我|如果|还是|不要|别把|不加', title)):
+        return None
+    return (title, match[2]) if 0 < len(title) <= 120 and '\n' not in title else None
+
+
+def write_request_kind(message: str) -> str:
+    """Require a request addressed to the coach, not a noun or a model score."""
+    from app.services.learning_directives import strip_quoted_spans
+
+    text = strip_quoted_spans(message.strip()).strip()
+    if _WRITE_VETO.search(text):
+        return 'none'
+    polite = _POLITE_WRITE.match(text)
+    if polite:
+        text = text[polite.end():].rstrip('吗呢?？。 ')
+    # A question can itself be the *content* of an explicitly requested note.
+    head = re.split(r'[:：]', text, maxsplit=1)[0]
+    if re.search(r'[?？]|[吗呢么][。!！]?$|为什么|什么|如何|怎么|是否|是不是|要不要|还是|翻译|举例|\bor\b', head, re.I):
+        return 'none'
+    text = _WRITE_PREFIX.sub('', text, count=1)
+    if note := _NOTE_REQUEST.match(text):
+        if re.match(r'^(?:的|是|有|跟|和|会|能|失败|成功|出错|功能|按钮|很|好处|[了过])', text[note.end():]):
+            return 'none'
+        return 'create_note'
+    if re.search(r'[?？]|[吗呢么][。!！]?$|(?:成功|失败|出错)了?[。!！]?$', text):
+        return 'none'
+    if _PLAN_REQUEST.match(text):
+        return 'add_daily_plan_items'
+    if _TASK_REQUEST.match(text):
+        return 'create_goal_tasks'
+    if text.startswith(('把', '将')):
+        if re.search(r'(?:记|存|保存|写|整理)(?:成|为|到|入|进)(?:我的|一条|一篇|个)?笔记|记下来', text):
+            return 'create_note'
+        if re.search(r'(?:拆成|拆为|拆解成|生成|做成|转成|变成)子?任务', text):
+            return 'create_goal_tasks'
+        if _PLAN_REQUEST.search(text):
+            return 'add_daily_plan_items'
+    return 'none'
+
+
+def may_propose_write(message: str, intent: str) -> bool:
+    """A model may fulfil a distinct request after teaching, subject to later vetoes."""
+    from app.services.learning_directives import strip_quoted_spans
+
+    text = strip_quoted_spans(message)
+    if _WRITE_VETO.search(text) or re.match(r'^(?:比如|例如|如果|假设|翻译|举例|假如|translate\b|if\b)', text, re.I):
+        return False
+    return any(write_request_kind(clause) == intent for clause in re.split(
+        r'[。；;\n]|(?:[,，]\s*)?(?:然后|再帮我|并且|顺便|\band then\b)\s*', text, flags=re.I))
+
+
+def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
+    text = (message or '').strip()
+    kind = write_request_kind(text)
+    if polite := _POLITE_WRITE.match(text):
+        text = text[polite.end():].rstrip('吗呢?？。 ')
+    if kind == 'create_note':
+        request = _WRITE_PREFIX.sub('', text, count=1)
+        content = _NOTE_REQUEST.sub('', request, count=1).lstrip(' \t\n:：，,-')
+        if not content or request.startswith(('把', '将')):
+            return {'intent': 'none', 'confidence': 0.0, 'summary': '', 'draft': {}}
+        # Strip an optional destination, but never strip words inside the
+        # supplied note (for example a note about how to take notes).
+        content = re.sub(r'^(?:到|进)(?:我的)?笔记[里中]?[:：,，]\s*', '', content) or content
         title = _compact_text(content.splitlines()[0], 48) or "对话笔记"
         note_type, tags = _classify_note(content, text)
         if "对话记录" not in tags:
@@ -1826,7 +1852,7 @@ def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
             },
         }
 
-    if english_plan or any(trigger in text for trigger in plan_triggers):
+    if kind == 'add_daily_plan_items':
         tasks = _extract_plan_items(text, today)
         return {
             "intent": "add_daily_plan_items",
@@ -1839,7 +1865,7 @@ def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
             },
         }
 
-    if english_goal or any(trigger in text for trigger in task_triggers):
+    if kind == 'create_goal_tasks':
         draft = _goal_task_draft_from_message(text, today)
         goal_title = draft["goal_title"]
         tasks = draft["tasks"]
@@ -1859,21 +1885,15 @@ def _sanitize_write_intent(raw: dict[str, Any] | None, message: str, today: date
     if not raw:
         return fallback
     intent = str(raw.get("intent") or "none").strip()
-    if intent not in {"none", "create_note", "create_goal_tasks", "add_daily_plan_items"}:
+    if intent != write_request_kind(message):
         return fallback
     try:
         confidence = float(raw.get("confidence") or 0)
     except Exception:
         confidence = 0
     confidence = max(0.0, min(1.0, confidence))
-    if intent == "none":
-        if fallback.get("intent") != "none" and float(fallback.get("confidence") or 0) >= 0.65:
-            return fallback
-        return {"intent": "none", "confidence": confidence, "summary": "", "draft": {}}
-    if confidence < 0.55:
-        if fallback.get("intent") != "none" and float(fallback.get("confidence") or 0) >= 0.65:
-            return fallback
-        return {"intent": "none", "confidence": confidence, "summary": "", "draft": {}}
+    if intent == 'none' or confidence < 0.55:
+        return fallback
 
     if intent == "create_note":
         note = raw.get("note") if isinstance(raw.get("note"), dict) else raw.get("draft")
@@ -2080,7 +2100,7 @@ async def _annotate_write_draft_duplicates(db: AsyncSession, user_id: int, inten
 async def build_agent_write_draft(db: AsyncSession, user_id: int, message: str) -> dict[str, Any]:
     today = await user_today(db, user_id)
     heuristic = _heuristic_write_intent(message, today)
-    if heuristic.get("intent") != "none" and float(heuristic.get("confidence") or 0) >= 0.65:
+    if heuristic['intent'] != 'none' or write_request_kind(message) == 'none':
         return await _annotate_write_draft_duplicates(db, user_id, heuristic)
     detected = await _detect_agent_write_intent(db, user_id, message, today)
     return await _annotate_write_draft_duplicates(db, user_id, detected)
@@ -2120,17 +2140,26 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
                 'route': '/wrong-questions', 'message': '已新增错题'}
 
     if intent == "create_note":
+        await lock_user_mutation(db, user_id)
         duplicate_note_id = draft.get("duplicate_note_id")
         if duplicate_note_id:
             result = await db.execute(select(Note).where(Note.id == int(duplicate_note_id), Note.user_id == user_id))
             note = result.scalar_one_or_none()
             if note:
                 return {"status": "skipped_duplicate", "intent": intent, "created": None, "route": "/notes", "message": f"已存在笔记：{note.title}"}
+        title = _compact_text(draft.get('title') or '对话笔记', 120)
+        content = str(draft.get('content') or '').strip()[:8000]
+        # Recheck after locking: an earlier confirmation may have succeeded
+        # even if its response never reached the legacy draft editor.
+        if await db.scalar(select(Note.id).where(Note.user_id == user_id, Note.title == title,
+                                                 Note.content == content).limit(1)):
+            return {'status': 'skipped_duplicate', 'intent': intent, 'created': None,
+                    'route': '/notes', 'message': f'已存在笔记：{title}'}
         tags = draft.get("tags") if isinstance(draft.get("tags"), list) else []
         note = Note(
             user_id=user_id,
-            title=_compact_text(draft.get("title") or "对话笔记", 120),
-            content=str(draft.get("content") or "").strip()[:8000],
+            title=title,
+            content=content,
             note_type=str(draft.get("note_type") or "general")[:20],
             tags=json.dumps([_compact_text(t, 20) for t in tags if _compact_text(t, 20)][:6], ensure_ascii=False),
         )

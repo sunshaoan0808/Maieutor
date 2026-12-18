@@ -235,6 +235,13 @@ def _event_in_open_scope(
 
 async def validated_practice_events(db, uid, events):
     """Batch recheck original coach answers and their textbook source, not copies in summaries."""
+    candidates = [e.id for e in events if e.event_type == 'practice.answered' and e.source in COACH_PRACTICE_SOURCES]
+    if candidates:
+        target = LearningEvent.event_data['target_event_id'].as_integer()
+        disputed = set(await db.scalars(select(target).where(
+            LearningEvent.user_id == uid, LearningEvent.event_type == 'teaching.evidence.revoked',
+            LearningEvent.source == 'coach_chat', target.in_(candidates))))
+        events = [e for e in events if e.id not in disputed]
     structured = [e for e in events if (e.event_data or {}).get('assessment_version') == 'coach-practice-v3'
                   and e.event_data.get('concept_id')]
     if not structured:
@@ -293,6 +300,8 @@ async def _load_scoped_l1_records(
     from app.models.coach import CoachPreference
 
     prefs = await db.get(CoachPreference, uid)
+    if prefs is not None and not prefs.enabled:
+        return [], {}, {}
     same_conversation_only = prefs is not None and not prefs.cross_conversation_enabled
     if same_conversation_only and conversation_id is None:
         return [], {}, {}

@@ -18,14 +18,14 @@ from app.models.learning_event import LearningEvent
 from app.models.learning_roadmap import DiagnosticRun
 from app.services.learning_event_service import record_learning_event
 from app.services.learner_model_service import record_evidence
-from app.services.learning_roadmap_service import current_roadmap
+from app.services.learning_roadmap_service import TEMPLATE_VERSION, active_route, current_roadmap
 from app.services.learning_roadmap_templates import direction_for_goal, roadmap_template
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_utc_iso, utc_now_db
 
 DIRECTION_KEYS = frozenset({"ai_application", "english", "general"})
-PROMPT_VERSION = "roadmap-diagnostic-v1"
+PROMPT_VERSION = "roadmap-diagnostic-v2"
 EVALUATION_RELIABILITY = 0.65
 
 class RoadmapDiagnosticConflict(RuntimeError):
@@ -59,7 +59,7 @@ def node_dimension(node: dict[str, Any]) -> str:
 
 def template_nodes(direction_key: str, goal_title: str) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
-    for stage in roadmap_template(direction_key, goal_title)["stages"]:
+    for stage in roadmap_template(direction_key, goal_title, legacy=True)["stages"]:
         for node in stage["nodes"]:
             result.append({
                 **node,
@@ -73,7 +73,7 @@ def fallback_question(node: dict[str, Any]) -> dict[str, str]:
     return {
         "question": (
             f"围绕「{node['title']}」，请先不要查资料，用自己的话回答："
-            f"{node['assessment_criteria']}。如果确实不知道，可以直接说“不知道”。"
+            f"{node['assessment_criteria'].rstrip('。')}。如果确实不知道，可以直接说“不知道”。"
         ),
         "rubric": str(node["assessment_criteria"]),
         "dimension": node_dimension(node),
@@ -156,8 +156,7 @@ async def start_diagnostic(
         ))
         if owned_conversation is None:
             raise HTTPException(status_code=404, detail="对话不存在")
-    direction = direction_for_goal(goal.title) if direction_key == "auto" else direction_key
-    if direction not in DIRECTION_KEYS:
+    if direction_key != "auto" and direction_key not in DIRECTION_KEYS:
         raise HTTPException(status_code=422, detail="不支持的学习方向")
     await lock_user_mutation(db, user_id)
     existing = await db.scalar(select(DiagnosticRun).where(
@@ -166,14 +165,29 @@ async def start_diagnostic(
         DiagnosticRun.status == "active",
     ).order_by(DiagnosticRun.id.desc()))
     if existing is not None:
-        if existing.direction_key != direction:
+        if direction_key != "auto" and existing.direction_key != direction_key:
             raise RoadmapDiagnosticConflict(
                 "ACTIVE_DIAGNOSTIC_DIRECTION_MISMATCH",
                 "已有进行中的其他方向摸底，请先结束当前摸底。",
             )
         return diagnostic_dict(existing, goal.title)
 
-    nodes = template_nodes(direction, goal.title)
+    active = await active_route(db, user_id, goal_id)
+    direction = direction_key if direction_key != "auto" else (
+        active.direction_key if active else direction_for_goal(goal.title))
+    base = active if active and active.direction_key == direction else None
+    route = await current_roadmap(db, user_id, goal_id=goal_id, direction_key=direction,
+                                  preserve_goal_binding=bool(base), snapshot=base.stages_nodes_snapshot if base else None)
+    if route is None:
+        raise HTTPException(status_code=404, detail="目标不存在")
+    # Freeze only the question inputs, not the learner's full evidence or lesson text.
+    nodes = [
+        {"stage_key": stage["key"], "stage_title": stage["title"],
+         **{k: n[k] for k in ("key", "title", "assessment_criteria", "concept_ids", "source_ref") if k in n}}
+        for stage in route["stages"] for n in stage["nodes"] if n.get("source_current", True)
+    ]
+    if not nodes:
+        raise RoadmapDiagnosticConflict("SOURCE_CHANGED", "资料已变化，请先核对路线中的章节。")
     row = DiagnosticRun(
         user_id=user_id,
         goal_id=goal_id,
@@ -184,7 +198,9 @@ async def start_diagnostic(
             "_meta": {
                 "total_nodes": len(nodes),
                 "node_order": [node["key"] for node in nodes],
-                "template_version": "2026-11-14-v1",
+                "nodes": nodes,
+                "base_version_id": base.id if base else None,
+                "template_version": base.template_version if base else TEMPLATE_VERSION,
             }
         },
         prompt_version=PROMPT_VERSION,
@@ -212,12 +228,14 @@ async def get_diagnostic(db: AsyncSession, user_id: int, run_id: int) -> dict[st
 
 
 async def next_question(db: AsyncSession, user_id: int, run_id: int) -> dict[str, Any]:
+    await lock_user_mutation(db, user_id)
     row = await owned_run(db, user_id, run_id)
+    await db.refresh(row)
     if row.status != "active":
         raise RoadmapDiagnosticConflict("DIAGNOSTIC_NOT_ACTIVE", "该摸底已经结束。")
     goal = await owned_goal(db, user_id, int(row.goal_id))
     coverage = safe_coverage(row)
-    nodes = template_nodes(row.direction_key, goal.title)
+    nodes = coverage.get("_meta", {}).get("nodes") or template_nodes(row.direction_key, goal.title)
     node_by_key = {node["key"]: node for node in nodes}
     order = list(coverage.get("_meta", {}).get("node_order") or node_by_key)
 
@@ -273,6 +291,7 @@ async def evaluate_answer(
     question: str,
     rubric: str,
     answer: str,
+    release_read: bool = False,
 ) -> dict[str, Any]:
     normalized = answer.strip().lower()
     if normalized in {"不知道", "不会", "不清楚", "不懂", "idk", "i don't know", "dont know"}:
@@ -295,6 +314,8 @@ async def evaluate_answer(
     provider = None
     try:
         provider = await AIProviderFactory.create_provider(db=db, user_id=user_id, scenario="coach")
+        if release_read:
+            await db.rollback()
         provider.max_output_tokens = min(int(getattr(provider, "max_output_tokens", 500) or 500), 500)
         # A rejected protocol may fall back, but never solicit a second grade.
         parsed = await structured_request(
@@ -339,9 +360,8 @@ async def submit_answer(
 ) -> dict[str, Any]:
     if not answer.strip():
         raise HTTPException(status_code=422, detail="回答不能为空")
+    release_read = not db.in_transaction()
     row = await owned_run(db, user_id, run_id)
-    if row.status != "active":
-        raise RoadmapDiagnosticConflict("DIAGNOSTIC_NOT_ACTIVE", "该摸底已经结束。")
     goal = await owned_goal(db, user_id, int(row.goal_id))
     coverage = safe_coverage(row)
     entry = coverage.get(node_key)
@@ -356,6 +376,8 @@ async def submit_answer(
     ))
     if existing is not None:
         payload = existing.event_data if isinstance(existing.event_data, dict) else {}
+        if payload.get("node_key") != node_key:
+            raise RoadmapDiagnosticConflict("ANSWER_ID_REUSED", "本次提交编号已用于另一道题。")
         return {
             "created": False,
             "node_key": node_key,
@@ -363,12 +385,21 @@ async def submit_answer(
             "progress": diagnostic_dict(row, goal.title)["progress"],
         }
 
+    if row.status != "active" or entry.get("status") != "asked":
+        raise RoadmapDiagnosticConflict("DIAGNOSTIC_NOT_ACTIVE", "该题已经作答或摸底已结束。")
+    revision = row.revision
     evaluation = await evaluate_answer(
         db, user_id,
         question=str(entry["question"]),
         rubric=str(entry["rubric"]),
         answer=answer,
+        release_read=release_read,
     )
+    await lock_user_mutation(db, user_id)
+    await db.refresh(row)
+    await db.refresh(goal)
+    if row.revision != revision or row.status != "active":
+        raise RoadmapDiagnosticConflict("DIAGNOSTIC_CHANGED", "摸底已经变化，请刷新后继续。")
     event = await record_learning_event(
         db, user_id, "roadmap.diagnostic.answer",
         source="roadmap_stage_a",
@@ -388,12 +419,31 @@ async def submit_answer(
     )
 
     evidence_result = None
-    projection = await current_roadmap(
-        db, user_id, goal_id=int(row.goal_id), direction_key=row.direction_key,
-    )
-    projected_node = find_projection_node(projection or {}, node_key)
-    concept_ids = list((projected_node or {}).get("concept_ids") or [])
-    if evaluation.get("verdict") != "unverified" and concept_ids:
+    frozen = next((n for n in coverage.get("_meta", {}).get("nodes", []) if n["key"] == node_key), None)
+    if frozen is not None:
+        from app.models.concept import Concept
+
+        concept_ids = list(await db.scalars(select(Concept.id).where(
+            Concept.user_id == user_id, Concept.review_status == "confirmed",
+            Concept.id.in_(frozen["concept_ids"]),
+        ))) if len(frozen["concept_ids"]) == 1 else []
+        if frozen.get("source_ref"):
+            from app.services.goal_curriculum import chapter_reference, chapter_sources
+
+            books, links = await chapter_sources(db, goal)
+            ref = frozen["source_ref"]
+            if not any(chapter_reference(book, ch) == ref for book, rows in books for ch in rows):
+                entry["source_changed"] = True
+                concept_ids = []
+            elif concept_ids != links.get(ref["chapter_id"], []):
+                concept_ids = []
+    else:
+        # Old runs have only an order and the question already shown. Never
+        # reinterpret them as a new syllabus merely because the goal was renamed.
+        projection = await current_roadmap(db, user_id, goal_id=int(row.goal_id), direction_key=row.direction_key)
+        projected_node = find_projection_node(projection or {}, node_key)
+        concept_ids = list((projected_node or {}).get("concept_ids") or [])
+    if evaluation.get("verdict") != "unverified" and len(concept_ids) == 1:
         dimension = str(entry["dimension"])
         evidence_type = (
             "application"
@@ -427,7 +477,7 @@ async def submit_answer(
         "answered_at": to_utc_iso(utc_now_db()),
         "hint_used": bool(hint_used),
         "evaluation": evaluation,
-        "concept_id": int(concept_ids[0]) if concept_ids else None,
+        "concept_id": int(concept_ids[0]) if len(concept_ids) == 1 else None,
         "learner_evidence_id": (
             int(evidence_result["evidence"]["id"])
             if evidence_result and evidence_result.get("evidence") else None

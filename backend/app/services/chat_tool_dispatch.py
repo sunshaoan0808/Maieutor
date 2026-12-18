@@ -67,6 +67,7 @@ def resolve_turn_tool_capabilities(
     resume_context_prompt: Optional[str],
     system_prompt: str,
     lesson_policy: dict | None = None,
+    message: str | None = None,
 ) -> TurnToolCapabilities:
     """Resolve effective search policy, enabled tools, and provider declarations.
 
@@ -85,7 +86,7 @@ def resolve_turn_tool_capabilities(
     # Default main-coach chat (selected_skill is None) and the built-in /roadmap
     # workflow can prepare a pending route draft; never activate a version.
     # User-defined Skills never gain extra write/draft tools.
-    enabled_tools = lesson_tools(coach_tools_for_skill(selected_skill), lesson_policy)
+    enabled_tools = lesson_tools(coach_tools_for_skill(selected_skill, message=message), lesson_policy)
     if lesson_policy and (lesson_policy['teaching_move'] in ('independent_check', 'independent_evidence_check', 'pause')
                           or lesson_policy.get('self_directed')):
         search_allowed = False

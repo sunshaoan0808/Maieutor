@@ -201,6 +201,8 @@ class SubmitQuestionSetRequest(QuestionSetIdentity):
 
 class DisplayQuestionRequest(QuestionSetIdentity):
     question_id: int = Field(gt=0)
+    # Visibility of a particular returned feedback block, not the original question.
+    feedback_attempt_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class CreateQuestionSet(BaseModel):
@@ -325,6 +327,10 @@ async def create_question_set(db: AsyncSession, user_id: int, conversation_id: i
     goal_summary = context["goal_summary"]
     if not goal_summary or goal_summary["status"] != "active":
         raise HTTPException(409, "请在学习路线图里选择一个进行中的目标")
+    if (context.get('teaching_move') or {}).get('move') == 'independent_check':
+        from app.services.learning_focus_service import open_verifications
+        if await open_verifications(db, user_id, utc_now_db(), goal_id=goal_summary['id'], task_id=request.task_id):
+            raise HTTPException(409, '请先在原入口完成独立核验。')
     goal = await db.get(Goal, goal_summary["id"])
     active_task = context["active_task"]
     task = await db.get(Task, active_task["id"]) if active_task else None
@@ -590,6 +596,26 @@ async def _verify_and_snapshot_binding(
     uid = int(user_id)
     data = binding.model_dump()
 
+    if binding.kind == 'summary_cited' and binding.question_id and binding.content_revision and binding.task_id:
+        # A local practice card can carry a task without a goal. Resolve both
+        # and the concept through the actual bank, never the model's labels.
+        task_goal = (await db.execute(select(Task, Goal).join(Goal, Goal.id == Task.goal_id).where(
+            Task.id == binding.task_id, Goal.user_id == uid))).one_or_none()
+        if not task_goal or binding.goal_id not in (None, task_goal.Goal.id):
+            raise HTTPException(404, '绑定的学习任务不存在')
+        task, goal = task_goal
+        sources = await outcome_questions(db, uid, task, goal, await policy_for(db, uid, goal.id),
+                                          question_id=binding.question_id)
+        if sources:
+            source = sources[0]
+            if (_content_revision(source.question) != binding.content_revision
+                    or source.question.content.strip() != prompt.text):
+                raise HTTPException(409, '原题已更新，请重新出题')
+            concepts = await question_concepts(db, uid, source)
+            data.update(goal_id=goal.id, material_id=source.material_id, chapter_id=source.question.chapter_id,
+                        question_revision=source.revision, concept_id=concepts[0] if len(concepts) == 1 else None)
+        else:
+            data.update(concept_id=None, question_revision=None)
     if binding.kind in ("free_ai", "summary_cited"):
         return QuestionItemBinding.model_validate(data)
 
@@ -746,9 +772,32 @@ async def create_submittable_question_set(
         raise HTTPException(409, "请先恢复该对话")
 
     verified_prompts: list[QuestionPromptV2] = []
+    chapter_task = None
+    checked_chapter = False
     for raw_q in questions:
         prompt = raw_q.model_copy(deep=True) if isinstance(raw_q, QuestionPromptV2) else QuestionPromptV2.model_validate(raw_q)
         if prompt.binding is not None:
+            binding = prompt.binding
+            if (binding.kind == 'summary_cited' and not binding.task_id and not binding.goal_id
+                    and binding.chapter_id and conversation.chapter_id == binding.chapter_id
+                    and conversation.material_id == binding.material_id and binding.question_id):
+                # A chapter by itself is not a goal. Only use a unique active
+                # task explicitly bound to this exact classroom and book.
+                if not checked_chapter:
+                    from app.services.learning_handoff_service import HandoffError, resolve_handoff_scope
+
+                    checked_chapter = True
+                    try:
+                        linked, _ = await resolve_handoff_scope(db, uid, conversation_id=conversation.id)
+                    except HandoffError:
+                        linked = None
+                    if linked:
+                        tasks = list(await db.scalars(select(Task.id).where(
+                            Task.goal_id == linked.id, Task.chapter_id == binding.chapter_id,
+                            Task.status == 'in_progress').limit(2)))
+                        if len(tasks) == 1:
+                            chapter_task = tasks[0]
+                binding.task_id = chapter_task
             snap = await _verify_and_snapshot_binding(db, uid, prompt.binding, prompt)
             prompt = prompt.model_copy(update={"binding": snap})._sync_binding_flags()
         verified_prompts.append(prompt)
@@ -940,6 +989,28 @@ async def record_question_display(db: AsyncSession, uid: int, request: DisplayQu
     if not isinstance(prompt, QuestionPromptV2) or block.action != "submit_inline":
         raise HTTPException(404, "题目不存在")
     now = utc_now_db()
+    if request.feedback_attempt_id:
+        # A delayed/repeated visibility acknowledgement cannot replace the
+        # original display time or promote a different card/answer/version.
+        row = await db.scalar(select(LearningEvent).where(
+            LearningEvent.user_id == uid, LearningEvent.event_type == _QSET_SUBMITTED_EVENT,
+            LearningEvent.source == _QSET_SOURCE,
+            LearningEvent.dedupe_key == _attempt_dedupe_key(request.feedback_attempt_id)))
+        data = row.event_data if row else {}
+        receipt = data.get('receipt') or {}
+        identity = request.model_dump(mode='json', exclude={'feedback_attempt_id'})
+        if (message.status != 'completed' or not row or data.get('revoked') or data.get('retracted')
+                or not all(data.get(k) == v for k, v in identity.items())
+                or data.get('attempt_id') != request.feedback_attempt_id
+                or receipt.get('attempt_id') != request.feedback_attempt_id or receipt.get('committed') is not True
+                or receipt.get('status') != 'submitted' or not receipt.get('feedback_text')
+                or data.get('feedback_delivered') is not True):
+            raise HTTPException(404, '讲评不存在')
+        if not data.get('feedback_shown_at'):
+            row.event_data = {**data, 'feedback_shown_at': to_utc_iso(now),
+                              'feedback_digest': sha256(receipt['feedback_text'].encode()).hexdigest()}
+        await db.commit()
+        return {'ok': True}
     await _record_execution(db, uid, request, message, prompt, now=now)
     binding = prompt.binding or QuestionItemBinding()
     did = _display_id(request, prompt.id)
@@ -1002,7 +1073,9 @@ def _targeted_feedback(data: dict, locale: str = 'zh-CN') -> str:
     answer = data["user_answer"][:100]
     if data.get('choice_match') is not None and data.get('bank_explanation'):
         verdict = t("这次选对了。" if data['choice_match'] else "这次选择与题库答案不符。", locale)
-        return f"{verdict}{data['bank_explanation']} {_default_item_feedback(data, locale)}"
+        return t("第 {question_index} 题：你答「{answer}」。{comparison} {feedback}", locale,
+                 question_index=data['question_index'], answer=answer,
+                 comparison=verdict + data['bank_explanation'], feedback=_default_item_feedback(data, locale))
     if data["reference"]:
         comparison = t("请对照原题要点：{reference}", locale, reference=data['reference'][:240])
     elif data["options"]:
@@ -1167,6 +1240,7 @@ async def submit_question_set_answers(
 
         # ---------------- Route 1: Free AI / Summary-cited -> L1 ONLY ----------------
         if binding.kind in ("free_ai", "summary_cited"):
+            bank_ref = None
             if binding.kind == "summary_cited" and binding.question_id and binding.content_revision:
                 question = await _owned_question(db, uid, binding.question_id)
                 if (binding.content_revision != _content_revision(question)
@@ -1174,6 +1248,22 @@ async def submit_question_set_answers(
                     raise HTTPException(409, "原题已更新，请重新出题")
                 reference = question.answer or ""
                 bank_feedback = _bank_choice_feedback(question, prompt, clean_answer)
+                if bank_feedback and binding.question_revision and binding.concept_id and binding.goal_id:
+                    bank_ref = dict(question_id=question.id, revision=binding.question_revision,
+                                    difficulty=question.difficulty, task_id=binding.task_id,
+                                    explanation_digest=sha256(bank_feedback['bank_explanation'].encode()).hexdigest())
+                    if effective_hint == 'none':
+                        from app.services.transfer_verification_service import observed_practice_help
+
+                        # The learner may have continued chatting before submitting.
+                        # Never infer unaided work from the original card alone.
+                        later_reply = await db.scalar(select(ChatMessage.id).where(
+                            ChatMessage.conversation_id == request.conversation_id,
+                            ChatMessage.role == 'assistant', ChatMessage.id > request.message_id).limit(1))
+                        help_state = await observed_practice_help(
+                            db, uid, binding.task_id, bank_ref, _display_id(request, qid), now=now_db)
+                        if later_reply or help_state != 'none':
+                            effective_hint, used_hint = ('heavy', True) if help_state == 'assisted' else ('unknown', None)
             scope_key = build_open_scope_key(
                 goal_id=binding.goal_id,
                 material_id=binding.material_id,
@@ -1197,6 +1287,8 @@ async def submit_question_set_answers(
                 "goal_id": binding.goal_id,
                 "scope_key": scope_key,
                 "binding_kind": binding.kind,
+                **({'bank_ref': bank_ref, 'selection_correct': bank_feedback['choice_match']} if bank_ref else {}),
+                'is_independent': False,
                 "assessment_source": "classroom_question_set",
                 "evidence_tier": COACH_L1_EVIDENCE_TIER,
                 "verification": "unverified",

@@ -9,8 +9,10 @@ chapter turn and its replay; other cases only check fixtures and local intent.
 Add --lesson-cases to include a long guided chapter, a short demonstration and
 a direct question. Both require a synthetic fact beyond the old prefix cutoff.
 Use --continuity instead to replay a synthetic Agent lesson with an analogy,
-an off-topic answer, a correction and an explicit switch. Topic signals are
-smoke checks, not a teacher's assessment. Only this synthetic mode permits
+an off-topic answer, a correction and an explicit switch. --personalized uses
+the same question with three different histories and a correction, plus mixed
+pause and hint requests. Topic signals are smoke checks, not a teacher's
+assessment. Only these synthetic modes permit
 --show-replies, to read the answers locally without writing them to a report.
 For --live set EVAL_BASE_URL (HTTPS API root), EVAL_API_KEY and EVAL_MODEL in
 the environment. Repeat with a new report for each configuration. Use the same
@@ -64,6 +66,14 @@ CONTINUITY_CASES = {
     'correction': '我指的是 Agent 方面的呀。',
     'switch': '第二章先放一放，今天改学数据库的旁路缓存，直接讲写入顺序。',
 }
+PERSONALIZED_CASES = {
+    'intro': ('我刚开始学神经网络，还没学偏导。', '什么是反向传播？'),
+    'derive': ('我会链式法则，但不明白隐藏层怎样接到输出端的梯度。', '什么是反向传播？'),
+    'debug': ('我在排查训练中的梯度消失。两层的梯度范数分别为 0.12 和 0.00004。', '什么是反向传播？'),
+    'correct': ('我已经能自己推导，现在只想核对定义。', '什么是反向传播？只用一句话，不要提问。'),
+    'pause_and_ask': ('刚刚把 (x²−1)/(x−1) 约成了 x+1，原式 x≠1。', '先停一下，为什么不能把限制也约掉？'),
+    'hint_only': ('我自己试着解 3x + 1 = 13。', '只给一点提示，不要直接告诉我答案。'),
+}
 LESSON_HISTORY = [
     ('user', '我在学《深入理解 AI Agent》第二章上下文工程，帮我安排一下这章剩下的内容。'),
     ('assistant', '先弄懂前缀缓存，再把稳定前缀、工具结果追加、状态栏和上下文压缩串起来。'),
@@ -85,7 +95,8 @@ def arguments(argv=None):
     mode.add_argument("--live", action="store_true")
     parser.add_argument('--lesson-cases', action='store_true', help='also check grounded guided answers')
     parser.add_argument('--continuity', action='store_true', help='only run the synthetic multi-turn continuity cases')
-    parser.add_argument('--show-replies', action='store_true', help='print synthetic continuity answers locally')
+    parser.add_argument('--personalized', action='store_true', help='only run the synthetic personalization contrasts')
+    parser.add_argument('--show-replies', action='store_true', help='print synthetic answers locally')
     parser.add_argument("--report", type=Path, help="new JSON file (default: stdout)")
     parser.add_argument("--protocol", choices=(*PROTOCOLS, "gemini"), default="chat_completions")
     parser.add_argument("--window", type=int, help="omit to use the model profile")
@@ -95,10 +106,10 @@ def arguments(argv=None):
     parser.add_argument("--input-price-per-million", type=float)
     parser.add_argument("--output-price-per-million", type=float)
     args = parser.parse_args(argv)
-    if args.continuity and args.lesson_cases:
-        parser.error('--continuity is a dedicated test suite')
-    if args.show_replies and (not args.continuity or not args.live or args.report):
-        parser.error('--show-replies requires --continuity --live without --report')
+    if sum((args.continuity, args.personalized, args.lesson_cases)) > 1:
+        parser.error('select one test suite')
+    if args.show_replies and (not (args.continuity or args.personalized) or not args.live or args.report):
+        parser.error('--show-replies requires --continuity or --personalized, --live and no --report')
     if args.protocol == "gemini":
         args.protocol = "gemini_generate_content"
     if not 1 <= args.max_requests <= 24 or not 1 <= args.output_tokens <= 8192:
@@ -440,6 +451,8 @@ async def exercise(client, meter, result):
     from app.auth import create_access_token
     from app.services.question_action import question_intent
 
+    if meter.args.personalized:
+        return await exercise_personalized(client, meter, result)
     if meter.args.continuity:
         return await exercise_continuity(client, meter, result)
     case = meter.case
@@ -477,6 +490,58 @@ async def exercise(client, meter, result):
     finally:
         unchanged = baseline == await progress()
         result["progress_unchanged"] = unchanged and result.get("progress_unchanged", True)
+
+
+async def exercise_personalized(client, meter, result):
+    """Expose delivery and history facts only. Pedagogical quality needs human review."""
+    from app.auth import create_access_token
+    from app.database import async_session_maker
+    from app.models.chat import ChatConversation, ChatMessage, ChatTurn
+    from app.models.coach import CoachPreference
+    from app.models.user import User
+
+    case = meter.case
+    background, question = PERSONALIZED_CASES[case]
+    async with async_session_maker.begin() as db:
+        user = User(username='personalized-' + case, email=case + '@eval.invalid', hashed_password='disabled', locale='zh-CN')
+        db.add(user)
+        await db.flush()
+        uid = user.id
+        conv = ChatConversation(user_id=uid, title='学习讨论', created_at=NOW, updated_at=NOW)
+        db.add_all([conv, CoachPreference(user_id=uid, time_zone='UTC', max_tool_rounds=2)])
+        await db.flush()
+        cid = conv.id
+        db.add_all([ChatMessage(conversation_id=cid, role='user', content=background),
+                    ChatMessage(conversation_id=cid, role='assistant', content='好的，接着你刚才的思路。')])
+    if not meter.args.live:
+        result['status'] = 'fixture_only'
+        return
+    turn_id = str(uuid5(NAMESPACE_URL, 'personalized/' + case))
+    headers = {'Authorization': 'Bearer ' + create_access_token({'sub': str(uid)})}
+    before = await progress()
+    response = await asyncio.wait_for(client.post('/api/chat/send', headers=headers, json={
+        'conversation_id': cid, 'turn_id': turn_id, 'message': question, 'chat_mode': 'coach',
+        'web_search_enabled': False,
+    }), meter.args.timeout_seconds)
+    response.raise_for_status()
+    frames = [line[5:].strip() for line in response.text.splitlines() if line.startswith('data:')]
+    events = [json.loads(frame) for frame in frames if frame != '[DONE]']
+    answer = ''.join(e.get('content', '') for e in events).strip()
+    async with async_session_maker() as db:
+        turn = await db.get(ChatTurn, turn_id)
+        diag = json.loads(turn.context_diagnostics)
+        saved = await db.scalar(select(ChatMessage.content).where(ChatMessage.conversation_id == cid,
+            ChatMessage.turn_id == turn_id, ChatMessage.role == 'assistant', ChatMessage.status == 'completed'))
+    result.update(progress_unchanged=before == await progress(),
+                  retained_turns=diag.get('history_window', {}).get('retained_turns', 0),
+                  degraded=diag.get('prompt_assembly', {}).get('degraded_to_safe_fallback', False),
+                  inference_ok=bool(answer and frames[-1:] == ['[DONE]'] and (saved or '').strip() == answer
+                                    and not any(e.get('error') or e.get('type') == 'draft_created' for e in events)))
+    if meter.args.show_replies:
+        result['reply'] = answer.replace(meter.args.key, '[redacted]')
+    if (result['inference_ok'] and not result['degraded'] and result['retained_turns'] == 1
+            and any(c['case'] == case and 200 <= (c['status'] or 0) < 300 for c in meter.calls)):
+        result['status'] = 'delivered_for_review'
 
 
 async def exercise_continuity(client, meter, result):
@@ -617,7 +682,8 @@ async def run(args, folder, report):
             stack.enter_context(patch.object(agent_execution_stream, "utc_now_iso", new=lambda: NOW.isoformat() + "Z"))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://eval.invalid",
                                          trust_env=False) as client:
-                suite = CONTINUITY_CASES if args.continuity else (CASES | LESSON_CASES if args.lesson_cases else CASES)
+                suite = (PERSONALIZED_CASES if args.personalized else CONTINUITY_CASES if args.continuity
+                         else CASES | LESSON_CASES if args.lesson_cases else CASES)
                 for case in suite:
                     meter.case, meter.replay = case, False
                     start, offset, factories, denied = time.monotonic(), len(meter.calls), meter.factories, len(meter.denied)

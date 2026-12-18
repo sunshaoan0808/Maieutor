@@ -96,6 +96,7 @@ def _node_order(route: dict[str, Any]) -> list[dict[str, Any]]:
                 "stage_key": str(stage.get("key") or ""),
                 "stage_title": str(stage.get("title") or ""),
                 "assessment_criteria": str(node.get("assessment_criteria") or ""),
+                "chapter_id": (node.get("source_ref") or {}).get("chapter_id"),
             })
     return nodes
 
@@ -370,6 +371,9 @@ async def _active_route(
     route = await current_view(db, user_id, goal_id=goal_id)
     if route is None or not route.get("confirmed"):
         raise AdaptivePlanConflict("CONFIRMED_ROADMAP_REQUIRED", "正式学习路线不可用，请重新确认路线。")
+    if any(node.get("source_current") is False and node.get("required")
+           for stage in route["stages"] for node in stage["nodes"]):
+        raise AdaptivePlanConflict("SOURCE_CHANGED", "路线对应的资料已更新或移除，请先核对章节。")
     return active, route
 
 
@@ -546,6 +550,7 @@ async def build_adaptive_plan(
                 "task_id": None,
                 "virtual_key": f"route:{active.id}:{node['key']}",
                 "roadmap_node_key": node["key"],
+                "chapter_id": node["chapter_id"],
                 "title": node["title"],
                 "remaining_minutes": int(model["estimate_minutes"]),
                 "estimate_status": (
@@ -573,6 +578,7 @@ async def build_adaptive_plan(
             create_changes.append({
                 "virtual_key": candidate["virtual_key"],
                 "roadmap_node_key": candidate["roadmap_node_key"],
+                "chapter_id": candidate["chapter_id"],
                 "title": candidate["title"],
                 "estimated_minutes": int(candidate["remaining_minutes"]),
                 "estimate_source": candidate["estimate_source"],
@@ -797,6 +803,7 @@ async def confirm_adaptive_plan(
         ))
         task = Task(
             goal_id=int(goal_id),
+            chapter_id=item.get("chapter_id"),
             title=item["title"],
             description=item.get("assessment_criteria") or None,
             task_type=task_type,

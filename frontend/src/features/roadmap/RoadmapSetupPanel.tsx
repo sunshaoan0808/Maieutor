@@ -219,7 +219,7 @@ export function RoadmapSetupPanel({
                 >
                   <option value="ai_application">{tr('AI 应用开发 / Agent / RAG')}</option>
                   <option value="english">{tr('英语学习与表达')}</option>
-                  <option value="general">{tr('通用自定义学习目标')}</option>
+                  <option value="general">{roadmap.direction.key === 'general' ? goal.title : tr('通用自定义学习目标')}</option>
                 </select>
               </label>
               {roadmap.confirmed && roadmap.active_version && selectedDirection !== roadmap.active_version.direction_key && (
@@ -336,6 +336,15 @@ export function RoadmapSetupPanel({
                     <div>
                       <strong>{stage.title}</strong>
                       <small>{stage.nodes.length} {tr('个知识节点')} · {stage.exit_criteria}</small>
+                      <details>
+                        <summary>{tr('查看节点与练习')}</summary>
+                        {stage.nodes.map(node => (
+                          <p key={node.key}>
+                            <b>{node.title}</b> · {node.required ? tr('必修') : tr('选修')}
+                            <br />{node.assessment_criteria}
+                          </p>
+                        ))}
+                      </details>
                     </div>
                   </div>
                 ))}
@@ -365,6 +374,12 @@ export function RoadmapSetupPanel({
                 </Button>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(null)}>
                   {tr('返回摸底')}
+                </Button>
+                <Button size="sm" variant="secondary" disabled={busy} onClick={() => {
+                  setOpen(false)
+                  navigate(`/roadmap?goal_id=${draft.goal_id}&draft=${draft.id}`)
+                }}>
+                  {tr('在画布中编辑')}
                 </Button>
               </div>
             </section>

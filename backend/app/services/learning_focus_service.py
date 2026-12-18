@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.models.goal import Goal, Task
+from app.models.learning_event import LearningEvent
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.models.coach import CoachNudge
@@ -24,7 +25,7 @@ from app.models.concept import Concept, ConceptEdge, ConceptLink
 from app.models.chapter_quiz import ChapterQuizAttempt
 from app.services.learning_session_context import LearningScopeNotFound, _goal_view, _version, _label
 from app.services.learning_recommendation_service import compute_active_focus
-from app.models.material import Chapter
+from app.models.material import Chapter, Material
 from app.services.handoff_refinement import current_handoff, get_active_directives
 from app.services.learning_candidates import chapter_candidate, due_candidate, goal_material_ids
 from app.services.learning_decision_kernel import (
@@ -286,9 +287,82 @@ def _constraint(item):
     return DirectiveConstraint(
         directive_id=item["directive_id"], kind=item["kind"],
         target_kind=item.get("bound_kind") or item.get("target_kind"),
-        target_id=item.get("bound_id") or item.get("target_id"),
+        target_id=(item.get("bound_id") if item.get("target_kind") in ("chapter", "task")
+                   else item.get("bound_id") or item.get("target_id")),
         target_label=item.get("target_label"), version=item.get("version", 1),
     )
+
+
+async def _requested_study(db, uid, gid, directives, materials, day):
+    """Resolve the bound object, even if it isn't the last chapter or first due task.
+
+    A chapter number in the utterance is not a database ID. The handoff service
+    must already have resolved it uniquely and checked its lifecycle.
+    """
+    for item in reversed(directives):
+        if item["kind"] not in ("start_at", "prefer_next") or not item.get("bound_id"):
+            continue
+        key = item["bound_id"]
+        if item.get("bound_kind") == "task":
+            task = await db.scalar(select(Task).where(Task.goal_id == gid, Task.id == key,
+                Task.status.in_(("pending", "in_progress")),
+                or_(Task.planner_origin.is_(None), Task.planner_origin != "remediation")))
+            if task:
+                return _task_candidate(task, day)
+        if item.get("bound_kind") == "chapter":
+            chapter = (await db.execute(select(Chapter.title, Chapter.material_id).join(Material).where(
+                Chapter.id == key, Material.user_id == uid, Material.id.in_(materials),
+                Chapter.content_status != "failed"))).first()
+            if chapter:
+                return _lesson_candidate({
+                    "kind": "continue_chapter", "material_id": chapter.material_id, "chapter_id": key,
+                    "title": f"学习「{_label(chapter.title)}」", "reason": "按你上次的安排，先从这一章开始。",
+                    "label": "开始学习", "evidence_label": "你指定的下一章",
+                    "route": f"/?material_id={chapter.material_id}&chapter_id={key}",
+                }, gid)
+    return None
+
+
+async def open_verifications(db, uid, now, *, retest_ids=None, goal_id=None, task_id=None):
+    """A bank read is not a started test. Match a live, unanswered, displayed
+    revision within the same window as transfer_verification.current_prompt_display.
+    """
+    from app.services.transfer_verification_service import EXPOSURE_SOURCE, TRANSFER_EXPOSURE_EVENT
+
+    if not (retest_ids or goal_id or task_id):
+        return []
+    data = LearningEvent.event_data
+    # This query also serves the shared MCP context. Only read routing IDs
+    # and the flow flag, never the question, response or source body.
+    query = select(OutcomeRetest.id, OutcomeRetest.goal_id, OutcomeRetest.task_id, OutcomeRetest.evaluation_id,
+                   OutcomeRetest.source_ref['flow'].as_string().label('flow')).join(LearningEvent, (
+        (LearningEvent.task_id == OutcomeRetest.task_id) & (LearningEvent.goal_id == OutcomeRetest.goal_id)
+        & (data['retest_id'].as_integer() == OutcomeRetest.id))).where(
+        OutcomeRetest.user_id == uid, OutcomeRetest.status == 'scheduled', OutcomeRetest.completed_at.is_(None),
+        LearningEvent.user_id == uid, LearningEvent.event_type == TRANSFER_EXPOSURE_EVENT,
+        LearningEvent.source == EXPOSURE_SOURCE,
+        LearningEvent.timestamp.between(now - timedelta(hours=2), now),
+        data['exposure_source'].as_string() == 'retest', data['question_id'].as_integer() == OutcomeRetest.question_id,
+        data['prompt_exposed'].as_boolean().is_(True), data['solution_exposed'].as_boolean().is_(False),
+        data['revision'].as_string() != '', data['revision'].as_string() == OutcomeRetest.source_ref['revision'].as_string(),
+    ).order_by(LearningEvent.timestamp.desc(), LearningEvent.id.desc())
+    if retest_ids is not None:
+        query = query.where(OutcomeRetest.id.in_(retest_ids))
+    else:
+        query = query.limit(1)
+    if goal_id is not None:
+        query = query.where(OutcomeRetest.goal_id == goal_id)
+    if task_id is not None:
+        query = query.where(OutcomeRetest.task_id == task_id)
+    return (await db.execute(query)).unique().all()
+
+
+def retest_action_route(row, flow, *, take=True):
+    if flow == 'first_party_outcome_v1':
+        route = f'/practice/{row.task_id}?evaluation={row.evaluation_id}'
+        return route + (f'&retest_id={row.id}' if take else '')
+    return (f'/roadmap?goal_id={row.goal_id}&retest_id={row.id}' if take
+            else f'/roadmap?view=goal:{row.goal_id}')
 
 
 def _retest_candidate(row, kind, readiness, day):
@@ -309,14 +383,8 @@ def _retest_candidate(row, kind, readiness, day):
             meta.update(remediation_for=row.task_id,
                         overdue=bool(next_task.get("planned_date") and next_task["planned_date"] < day.isoformat()))
     ref = row.source_ref or {}
-    route = f"/roadmap?view=goal:{row.goal_id}"
-    if ref.get("flow") == "first_party_outcome_v1":
-        route = f"/practice/{row.task_id}?evaluation={row.evaluation_id}"
-        if kind == "take_retest":
-            route += f"&retest_id={row.id}"
-    elif kind == "take_retest":
-        route = f"/roadmap?goal_id={row.goal_id}&retest_id={row.id}"
     formal = kind == "take_retest"
+    route = retest_action_route(row, ref.get('flow'), take=formal)
     return ActionCandidate(
         action_id=f"retest:{row.id}", kind=kind, title=title, reason=reason, label=label, route=route,
         goal_id=row.goal_id, task_id=task_id, retest_id=row.id, priority_tier="P1", metadata=meta,
@@ -522,6 +590,7 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
         materials = await goal_material_ids(db, user_id, goal) if goal else [] if independent else None
         scope_key = f"goal:{gid}" if goal else (f"conversation:{recent_cid}" if recent_cid else None)
         active_directives = await get_active_directives(db, user_id, scope_key, day, now=moment) if scope_key else []
+        active_directives.sort(key=lambda d: (str(d.get("created_at") or ""), d.get("version") or 1))
         directives = tuple(_constraint(item) for item in active_directives)
         paused_review = turn_intent.skip_review_today or any(
             d.kind == "avoid" and d.target_kind == "review" for d in directives)
@@ -531,6 +600,11 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
 
         from app.services.rolling_study_service import compute_lesson_budget, rolling_study_brief
         candidates = [_retest_candidate(row, kind, readiness_map.get(row.id), day) for _, row, kind in options]
+        if candidates and any(d.kind in ("prefer_next", "start_at") for d in directives):
+            started = {row.id for row in await open_verifications(
+                db, user_id, moment, retest_ids=[c.retest_id for c in candidates if c.is_formal_retest])}
+            candidates = [replace(c, metadata={**c.metadata, "verification_in_progress": True})
+                          if c.retest_id in started else c for c in candidates]
         budget_task = task.id if task else None
         if candidates and not paused_review and not turn_intent.no_quiz:
             # Task specific time is reserved only for scheduled study, not a retest.
@@ -553,6 +627,10 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
         if goal and not checkpoint and task_id is None and needs_fallback:
             checkpoint = await current_handoff(db, user_id, goal_id=gid, now=moment)
         alternatives = []
+        requested = (await _requested_study(db, user_id, gid, active_directives, materials, day)
+                     if gid and not task_id and active_directives else None)
+        if requested:
+            alternatives.append(requested)
         if checkpoint and fresh_handoff(checkpoint, day):
             alternatives.append(_handoff_candidate(checkpoint))
         if review and not task_id:
@@ -561,13 +639,13 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             alternatives.append(_lesson_candidate(review, gid))
         for item in tasks:
             if item.status in ("pending", "in_progress"):
-                if not options or item.planner_origin != "remediation":
+                if (not requested or requested.task_id != item.id) and (not options or item.planner_origin != "remediation"):
                     alternatives.append(_task_candidate(item, day))
         if position is not None or (not task_id and not independent and needs_fallback and (
                 not alternatives or short or excluded_action_ids or directives or paused_review or turn_intent.no_quiz)):
             chapter = None if local_chat else await chapter_candidate(
                 db, user_id, materials, newer_than=position.activity_at if position else None)
-            if chapter:
+            if chapter and (not requested or chapter.get("chapter_id") != requested.chapter_id):
                 entry = _lesson_candidate(chapter, gid)
                 alternatives.append(replace(entry, metadata={**entry.metadata, "chapter_fallback": True}))
             elif position:
@@ -635,6 +713,8 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
             task = next((t for t in tasks if t.id == selected.task_id), None)
             if not task:
                 task = await db.scalar(select(Task).where(Task.goal_id == gid, Task.id == selected.task_id))
+        if decision.reason_code == "user_directive_preferred" and selected.chapter_id and not selected.task_id:
+            task = None  # Do not carry an unrelated task's retest gap into this chapter.
         # Load evidence for only the selected scope. The same pure decision supplies
         # the final lesson, version and receipt for every projection.
         teaching = adjustment = None
@@ -696,6 +776,7 @@ async def resolve_learning_focus(db: AsyncSession, user_id: int, *, goal_id: int
                 retest=chosen, primary=primary, moment=moment),
             "calibration_status": report["calibration"]["status"],
             "starter_hooks": [] if (paused_review or turn_intent.no_quiz or focus["protected"]
+                                     or (pending and decision.reason_code == "user_directive_preferred")
                                     or primary["kind"] in ("take_retest", "micro_action", "pause")) else
                 await _hooks(db, user_id, moment, primary, chosen, material_ids=materials, prefer_check=prefer_check)}
         if mcp:

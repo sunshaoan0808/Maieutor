@@ -32,12 +32,14 @@ RESTRICTED_TOOL_MOVES: frozenset[str] = frozenset(
 # Tier 0 compact boundary rules: always included, never exposes internal enum names or raw JSON.
 CORE_BOUNDARY_RULES = (
     "【核心边界】"
-    "1. 意图优先：本轮优先满足学习者明示需求；时间与精力限制只调整节奏，不篡改主题。"
+    "1. 意图优先：本轮优先满足学习者明示需求；时间与精力限制只调整节奏，不篡改主题。区分询问、引用、否定和改口。"
     "2. 权限与范围：未经明确确认不改正式计划、目标或任务；严守当前范围与免打扰边界，不跨目标借用内容。"
     "3. 证据诚实：绝不虚构掌握度或引用未核验通过；口头解释、有提示回答、沙盘推演与笔记均不等同于独立核验通过；错因只按假设处理，缺失依据直接说明。"
     "4. 不泄题不代做：绝不替学习者完成独立作答，到期核验前不提前泄露保留题答案或完整解法。"
     "5. 内部透明隔离：绝不向学习者暴露内部策略名、控制字段名或原始策略结构数据。"
 )
+
+HINT_ONLY = '只给下一步方向性提示，把判断留给学员；不透露结论、完整解法或正确选项，不另出题。'
 
 # Concise behavioral policy fragments keyed by canonical teaching_move.
 # Prose deliberately omits raw enum identifiers so small-context models never echo them.
@@ -51,24 +53,23 @@ MOVE_POLICY_MODULES: dict[str, str] = {
         "不催促复习或测验，不修改正式计划，不制造内疚或紧迫感。"
     ),
     "short_example": (
-        "【本轮教法】严格贴合当前短时段：只讲核心要点并配一个紧扣主题的简短具体例子；"
-        "保持低认知负荷，不展开整套课堂流程，严格遵守本轮追问上限。"
+        "【本轮教法】在学员给出的时间内讲清当前一步，必要时配短例。短时间也能深入一个问题；不要省略关键前提。"
     ),
     "worked_example": (
         "【本轮教法】先用大白话答到点上。一句话讲清就停；问原因则把必要前提和结果连起来，不省关键步骤。"
         "需要示范时用一个贴切例子。先说术语的作用再给名称；已会的直接用，不重讲。"
     ),
     "contrastive_examples": (
-        "【本轮教法】给出一组易混正反对照实例，精准定位关键区分条件与逻辑缺口；"
-        "将错因作为假设引导辨析；若连续两轮仍卡住，直接讲清原理与推导，不无限追问。"
+        "【本轮教法】若仍混淆，可以固定场景只换一个关键条件，让差别显现。错因是假设；"
+        "若已经解释清楚就继续，仍卡住则换一种表示，补上遗漏的推导，不反复追问。"
     ),
     "prerequisite_probe": (
-        "【本轮教法】只检查最可能薄弱的 1 个前置知识；若该前置已理解则立即换假设与表示方式"
-        "（图示、案例或分步演算），不重复照念原定义，不将当前卡壳记为长期失败。"
+        "【本轮教法】先区分前置知识缺失、题意不明和局部算错。只在必要时补一个前提，回到原问题；"
+        "不重复照念原定义，不将当前卡壳记为长期失败。"
     ),
     "fade_support": (
         "【本轮教法】逐步撤除支架。结合原答先说明判断为什么成立或不成立，答对但理由有误要指出区别。"
-        "答对后择一：换真实场景、只改一个关键变量，或由改变的条件引出下一知识点。若涉及未学内容先教，不能判作旧知识错误。"
+        "答对后可换场景或引出下一知识点，也可直接结束。若涉及未学内容先教，不能判作旧知识错误。"
         "默认先不给解法；卡住再给一点方向，必要时直接解释。不要要求自证没用提示，不机械加题。"
     ),
     "spaced_transfer": (
@@ -76,8 +77,8 @@ MOVE_POLICY_MODULES: dict[str, str] = {
         "说明取舍依据并自行检验结果；避免过早提示答案类别。"
     ),
     "active_recall": (
-        "【本轮教法】在给出完整解释前，请学习者用自己的话先回忆核心机制、关键条件或上一步结论；"
-        "已在本单元讲清的部分直接复用，不机械重复摸底。只问一个可独立作答的问题，不把多个判断串成一问。"
+        "【本轮教法】学员有足够依据且想试时，可让他先回忆关键条件；缺少起点就先讲。"
+        "已讲清的部分直接复用，不机械重复摸底。若提问，只问一个可独立作答的问题。"
     ),
     "independent_check": (
         "【本轮教法】先请学习者针对当前绑定题目独立作答；提交前严禁提供任何提示、示范、解题线索、"
@@ -87,7 +88,7 @@ MOVE_POLICY_MODULES: dict[str, str] = {
         "【本轮教法】围绕学习者提出的论文、源码或开放架构问题直接展开探讨；重点追踪其前提假设、"
         "约束条件、可追溯依据、推导过程与工程取舍（如可接受边界与代价），"
         "不强行套用 2~3 条标准要点打分，不把合理工程分歧判错；仅在学习者明确要求核对某段证明或代码行为时，才针对该项使用可验证判据。"
-        "默认先说判断、一个关键反例与一个验证方法，控制在三小段内。除非明确要求深入，不展开长篇教程、整套实验或附加推导。"
+        "按当前分歧选择有用的判断、反例或验证方法；根据要求和已有基础决定讲解深度。"
     ),
 }
 
@@ -115,7 +116,7 @@ TOOL_POLICY_MODULES: dict[str, str] = {
         "再调用 prepare_roadmap_changes 生成可编辑草案，将预览链接交由学习者确认，不直接落盘修改。"
     ),
     "anchor_case": (
-        "【主线演进案例工具】优先复用当前活跃主线案例并按单元自然推进，不做五段式八股；"
+        "【主线演进案例工具】仅在能解决当前疑问时复用已有案例；不需要案例时直接讲解；"
         "严格区分推演沙盘与学习者真实项目经验，仅深化原理时允许保持案例不变（no_case_change），"
         "需要改模式时静默更新，查词或时间紧时自动旁路。"
     ),
@@ -868,6 +869,7 @@ def build_safe_fallback_prompt(
     token_budget: int = 256,
     self_directed: bool = False,
     requested_practice: bool = False,
+    hint_only: bool = False,
 ) -> str:
     """Build a compact, deterministic, contradiction-free fallback prompt.
 
@@ -879,6 +881,8 @@ def build_safe_fallback_prompt(
         move_line = "一句平静收尾并保留当前断点，不提问（追问上限 0）。"
     elif teaching_move == "independent_check":
         move_line = "请学习者先独立完成当前指定题目；不给提示、示范、线索或答案。"
+    elif hint_only:
+        move_line = HINT_ONLY
     elif self_directed:
         move_line = '只给可查的记录，留给学习者自行判断，不点明解法或故障位置。'
     elif requested_practice:
@@ -944,6 +948,7 @@ class PromptAssembler:
         allow_questions: int = 1,
         requested_practice: bool = False,
         self_directed: bool = False,
+        hint_only: bool = False,
         hint_limit: str | int | None = None,
         enabled_tools: Iterable[str] = (),
         fragments: Sequence[PromptFragment] = (),
@@ -1023,7 +1028,9 @@ class PromptAssembler:
             )
 
         constraint_parts = [f"本轮追问上限：{effective_allow_questions}"]
-        if self_directed and teaching_move not in RESTRICTED_TOOL_MOVES:
+        if hint_only and teaching_move not in RESTRICTED_TOOL_MOVES:
+            constraint_parts.append(HINT_ONLY)
+        elif self_directed and teaching_move not in RESTRICTED_TOOL_MOVES:
             constraint_parts.append('只给可查事实与记录，把判断留给学习者；不在标题、图示或措辞中点明解法、故障位置或答案')
         elif requested_practice and teaching_move not in ('pause', 'independent_check'):
             constraint_parts.append('仅提供明确请求的练习，不追加追问、提示或答案')
@@ -1056,7 +1063,9 @@ class PromptAssembler:
 
         # 3. Build Tier 1 active move policy.
         move_rule = MOVE_POLICY_MODULES.get(teaching_move)
-        if self_directed and teaching_move not in RESTRICTED_TOOL_MOVES:
+        if hint_only and teaching_move not in RESTRICTED_TOOL_MOVES:
+            move_rule = '参考学员已尝试的步骤，只补卡住的那一点；已经想到的不用重复。'
+        elif self_directed and teaching_move not in RESTRICTED_TOOL_MOVES:
             move_rule = '【本轮教法】由学习者自行定位和验证。记录不足时说明缺少什么，不代做、不提示、不判分。'
         elif requested_practice and teaching_move not in ('pause', 'independent_check'):
             move_rule = '【本轮教法】按指定范围、题量和题型出题，作答前不示范解法。'
@@ -1170,6 +1179,7 @@ class PromptAssembler:
                 allow_questions=effective_allow_questions,
                 self_directed=self_directed,
                 requested_practice=requested_practice,
+                hint_only=hint_only,
                 scope_label=resolved_scope,
                 user_intent_summary=resolved_intent,
                 checkpoint_summary=resolved_checkpoint,
@@ -1241,6 +1251,7 @@ class PromptAssembler:
                 allow_questions=effective_allow_questions,
                 self_directed=self_directed,
                 requested_practice=requested_practice,
+                hint_only=hint_only,
                 scope_label=resolved_scope,
                 user_intent_summary=resolved_intent,
                 checkpoint_summary=resolved_checkpoint,

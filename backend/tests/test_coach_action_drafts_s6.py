@@ -34,6 +34,7 @@ async def fixture(tmp_path, monkeypatch):
         db.add(conv)
         await db.flush()
         turn_id = str(uuid4())
+        db.add(ChatMessage(conversation_id=conv.id, turn_id=turn_id, role='user', content='把例子整理成一条笔记'))
         response = ChatMessage(conversation_id=conv.id, turn_id=turn_id,
                                role='assistant', content='', status='streaming')
         db.add(response)

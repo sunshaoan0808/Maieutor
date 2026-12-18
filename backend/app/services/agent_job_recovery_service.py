@@ -173,13 +173,13 @@ async def recover_expired_agent_kernel_jobs(
     if jobs:
         await db.flush()
     proactive = await db.execute(update(AgentJob).where(
-        AgentJob.agent == "proactive_ai",
+        AgentJob.agent.in_(("proactive_ai", "note_diagnosis")),
         AgentJob.status == "running",
         AgentJob.lease_expires_at.is_not(None),
         AgentJob.lease_expires_at <= recovered_at,
     ).values(status="failed", finished_at=recovered_at, updated_at=recovered_at,
              lease_owner=None, lease_expires_at=None,
-             summary="Proactive AI process interrupted"))
+             summary="Background AI process interrupted"))
     return len(jobs) + proactive.rowcount
 
 

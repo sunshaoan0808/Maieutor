@@ -20,7 +20,7 @@ from app.models.chat import ChatConversation, ChatMessage
 from app.models.concept import Concept, ConceptEdge, ConceptLink
 from app.models.learning_event import LearningEvent
 from app.models.material import Chapter, ChapterLearningState, Material
-from app.services.chapter_source import chapter_source_text, focused_chapter_excerpt
+from app.services.chapter_source import chapter_passage, chapter_source_text
 from app.services.learning_intent import is_resume_utterance
 from app.services.material_service import MaterialService
 from app.services.material_workspace_service import material_route, next_route_chapter
@@ -234,6 +234,22 @@ async def build_chapter_focus_context(
     ]
     if not chapter_text.strip():
         sections.append('[本章没有可读正文] 不要按章节标题、摘要或导图推测原文或出题。')
+    fallback = session_focus_query
+    if not fallback and len(chapter_text) > 2000 and is_resume_utterance(focus_query):
+        from app.services.chapter_lesson import lesson_personalization_enabled
+        if await lesson_personalization_enabled(db, user_id):
+            state = ChapterLearningState
+            active_source = select(ChatConversation.id).where(
+                ChatConversation.id == state.last_conversation_id, ChatConversation.user_id == user_id,
+                ChatConversation.chapter_id == chapter.id, ChatConversation.material_id == material.id,
+                ChatConversation.project_id.is_(None), ChatConversation.is_archived.is_(False)).exists()
+            stop = await db.scalar(select(state.current_stop_point).where(
+                state.user_id == user_id, state.chapter_id == chapter.id,
+                state.last_conversation_id.is_(None) | active_source))
+            if stop:
+                fallback = stop[:300]
+    excerpt = await chapter_passage(db, user_id, chapter.id, chapter_text, focus_query,
+                                    fallback_queries=(fallback,))
     cue = None
     notes: list[str] = []
     if chapter_text.strip() and include_teaching:
@@ -250,7 +266,8 @@ async def build_chapter_focus_context(
             from app.services.side_thread_service import parked_for_chapter
             async with db.begin_nested():
                 cue = await _answered_point(db, user_id, chapter, chapter_text, teaching_move)
-                lesson = await lesson_context(db, user_id, material, chapter, chapter_text, current_message=focus_query)
+                lesson = await lesson_context(db, user_id, material, chapter, chapter_text,
+                                              current_message=focus_query, passage=excerpt)
                 parked = await parked_for_chapter(db, user_id, chapter) if is_opening_turn else ''
             if lesson:
                 notes.extend([
@@ -285,30 +302,10 @@ async def build_chapter_focus_context(
         if is_ocr and (ocr_status == "partial" or chapter.content_status == "partial"
                        or chapter_text != chapter.content):
             sections.append("[仅部分页面识别成功] 限于所列页码讲解，不要推断缺页内容；可重试识别缺页。")
-        query = focus_query
-        if session_focus_query and len(chapter_text) > 2000:
-            from app.services.chapter_source import _chapter_anchor
-            # A literal section/quote in the new message wins over the card;
-            # otherwise prefer the last verified position to guessing intent.
-            if _chapter_anchor(chapter_text, query) is None:
-                query = session_focus_query
-        elif len(chapter_text) > 2000 and is_resume_utterance(query):
-            from app.services.chapter_lesson import lesson_personalization_enabled
-            if await lesson_personalization_enabled(db, user_id):
-                state = ChapterLearningState
-                active_source = select(ChatConversation.id).where(
-                    ChatConversation.id == state.last_conversation_id, ChatConversation.user_id == user_id,
-                    ChatConversation.chapter_id == chapter.id, ChatConversation.material_id == material.id,
-                    ChatConversation.project_id.is_(None), ChatConversation.is_archived.is_(False)).exists()
-                stop = await db.scalar(select(state.current_stop_point).where(
-                    state.user_id == user_id, state.chapter_id == chapter.id,
-                    state.last_conversation_id.is_(None) | active_source))
-                if stop:
-                    query = stop[:300]
-        excerpt = focused_chapter_excerpt(chapter_text, query, max_chars=2000,
-                                          overview_chars=_MAX_CHAPTER_CONTEXT_CHARS)
-        if excerpt != chapter_text:
-            sections.append('以下为本章局部摘录，不能据此推断未包含的内容。')
+        if '\n…\n' in excerpt and excerpt not in chapter_text:
+            sections.append('未能唯一定位。以下仅为分隔的首尾概览，不可跨省略处引用或猜测指定段落、页码。')
+        elif excerpt != chapter_text:
+            sections.append('以下为本章局部摘录，不能据此推断未包含的内容。原文没有对应依据时说明缺失，不推断页码。')
         annotations = []
         if (isinstance(teaching_move, dict) and teaching_move.get('concept_id')
                 and explanation_scope in ('connect', 'repair', 'deep')
@@ -316,7 +313,7 @@ async def build_chapter_focus_context(
             link = ''
             try:
                 async with db.begin_nested():
-                    link = await _chapter_connection(db, user_id, chapter.id, teaching_move['concept_id'], excerpt, query)
+                    link = await _chapter_connection(db, user_id, chapter.id, teaching_move['concept_id'], excerpt, focus_query)
             except Exception as exc:
                 logger.warning('Chapter connection unavailable: %s', type(exc).__name__)
             if link:

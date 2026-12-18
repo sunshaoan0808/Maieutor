@@ -616,6 +616,7 @@ class RoadmapEditOperation(ToolArguments):
 class PrepareRoadmapChangesArguments(ToolArguments):
     goal_id: int = Field(gt=0)
     expected_active_version_id: int = Field(ge=0)
+    expected_draft_id: int | None = Field(default=None, gt=0)
     expected_draft_revision: int | None = Field(default=None, ge=1)
     operations: list[RoadmapEditOperation] = Field(min_length=1, max_length=8)
 
@@ -628,7 +629,8 @@ COACH_ROADMAP_TOOLS: dict[str, ToolSpec] = {
     "prepare_roadmap_changes": ToolSpec(
         "prepare_roadmap_changes",
         "当用户与你讨论好学习路线/学习顺序并希望写入或调整学习路线时，通过最多8个局部操作创建/修改待确认草案。"
-        "必须先调用 get_learning_roadmap 获取 goal_id、expected_active_version_id、pending_draft.revision 和节点/阶段 key；"
+        "必须先调用 get_learning_roadmap 获取 goal_id、expected_active_version_id 和节点/阶段 key；有草案时同时传入"
+        " pending_draft.id 和 revision 作为 expected_draft_id 与 expected_draft_revision。讨论、比较方案或否定编辑时不得写入。"
         "不激活正式版本，也不会将任何节点标记已掌握。"
         "成功后把返回的 preview_path 发给用户核查确认；不能假称已直接修改正式路线。",
         PrepareRoadmapChangesArguments, permission="owner_draft_write",
@@ -689,7 +691,7 @@ SESSION_STATE_TOOLS = {
 }
 
 
-def coach_tools_for_skill(skill: dict | None) -> dict[str, ToolSpec]:
+def coach_tools_for_skill(skill: dict | None, *, message: str | None = None) -> dict[str, ToolSpec]:
     """Skills cannot silently inherit ordinary chat's draft/direct-write tools.
 
     Default main-coach chat (skill is None) and the built-in /roadmap workflow
@@ -698,8 +700,15 @@ def coach_tools_for_skill(skill: dict | None) -> dict[str, ToolSpec]:
     """
     from app.config import settings
 
+    roadmap = COACH_ROADMAP_TOOLS.copy()
+    if message is not None:
+        from app.services.roadmap_action import allows_roadmap_draft
+
+        if not allows_roadmap_draft(message):
+            roadmap.pop('prepare_roadmap_changes', None)
+
     if skill is None:
-        tools = {**COACH_READ_TOOLS, **COACH_DRAFT_TOOLS, **COACH_PRACTICE_TOOLS, **COACH_ROADMAP_TOOLS,
+        tools = {**COACH_READ_TOOLS, **COACH_DRAFT_TOOLS, **COACH_PRACTICE_TOOLS, **roadmap,
                  **SESSION_STATE_TOOLS}
         if not settings.CHAT_QUESTION_SETS_ENABLED:
             tools.pop('present_question_set', None)
@@ -708,7 +717,7 @@ def coach_tools_for_skill(skill: dict | None) -> dict[str, ToolSpec]:
     read_only = {name: spec for name, spec in COACH_READ_TOOLS.items()
                  if spec.kind == "read" and spec.risk_level == "read_only"}
     if skill.get("id") == "roadmap" and skill.get("source") != "custom":
-        read_only.update(COACH_ROADMAP_TOOLS)
+        read_only.update(roadmap)
     elif (skill.get('id') == 'quiz' and skill.get('source', 'builtin') == 'builtin'
           and settings.CHAT_QUESTION_SETS_ENABLED):
         read_only['present_question_set'] = COACH_READ_TOOLS['present_question_set']

@@ -626,7 +626,8 @@ def test_directive_lifecycle_prefer_next_and_avoid():
     assert dec_d2.reason_code == "user_directive_preferred"
     assert dec_d2.constraints.active_directive_ids == ("dir-1",)
 
-    # Day 2 with ready blocking formal retest: ready formal retest still beats non-blocking prefer_next.
+    # AC-14 replaces the old ready==started assumption. A scheduled test stays
+    # reserved when the learner's explicit action wins; an ongoing test is protected.
     snap_d2_retest = LearningWorldSnapshot(
         scope=ScopeRef(user_id=1, scope_kind="goal", goal_id=1, material_ids=(11,)),
         local_date="2026-12-02",
@@ -637,7 +638,14 @@ def test_directive_lifecycle_prefer_next_and_avoid():
         directives=(dir_tomorrow,),
     )
     dec_d2_retest = decide_learning_action(snap_d2_retest, TurnInput(intent=parse_turn_intent(None)))
-    assert dec_d2_retest.primary.kind == "take_retest"
+    assert dec_d2_retest.primary.task_id == 42
+    assert dec_d2_retest.verification.hide_answer_key
+    assert f"retest:{retest.retest_id}" in dec_d2_retest.verification.reserved_question_ids
+    from dataclasses import replace
+    ongoing = replace(retest, metadata={"verification_in_progress": True})
+    taking = decide_learning_action(replace(snap_d2_retest, candidates=(ongoing, project_task)),
+                                      TurnInput(intent=parse_turn_intent(None)))
+    assert taking.primary.kind == "take_retest" and taking.verification.no_spoiler
 
     # Day 3 (after expires_date): expired directive never rolls forward!
     snap_d3 = LearningWorldSnapshot(

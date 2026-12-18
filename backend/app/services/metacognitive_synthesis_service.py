@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 
+from app.ai.base import close_provider_safely
 from app.models.anki import AnkiCard
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.coach import CoachMetacognitiveInsight, CoachNudge, CoachPreference
@@ -30,7 +31,7 @@ from app.models.outcome import OutcomeRetest
 from app.models.pomodoro import Pomodoro
 from app.models.progress import OutputEvaluation
 from app.models.question import Question, ReviewSchedule, WrongQuestion
-from app.services.coach_preference_service import get_or_create_coach_preferences
+from app.services.coach_preference_service import coach_preferences_to_dict, get_or_create_coach_preferences
 from app.services.coach_time_service import local_day_utc_bounds, normalize_coach_time_zone, quiet_hours_end_utc
 from app.services.cross_domain_transfer_service import (
     _call_provider_chat,
@@ -630,7 +631,7 @@ async def refresh_metacognitive_insights(
 ) -> dict:
     now = to_db_utc(now) if now else utc_now_db()
     # Phase 1: read-only collection so external LLM calls never hold DB locks.
-    prefs = await get_or_create_coach_preferences(db, user_id)
+    prefs = coach_preferences_to_dict(await db.get(CoachPreference, user_id))
     distillation_policy = await get_distillation_policy(db, user_id)
     existing_snapshot = list((await db.scalars(select(CoachMetacognitiveInsight).where(
         CoachMetacognitiveInsight.user_id == user_id,
@@ -668,18 +669,40 @@ async def refresh_metacognitive_insights(
         if has_enough_signal:
             active_provider = await _resolve_optional_provider(db, user_id, provider=provider)
             if active_provider is not None:
+                owns_provider = provider is None
                 policy_prompt = build_insight_policy_prompt(distillation_policy)
                 rule_titles = [c["title"] for c in candidates]
-                if release_db_during_llm and not db.new and not db.dirty and not db.deleted:
+                if (
+                    release_db_during_llm
+                    and not db.new
+                    and not db.dirty
+                    and not db.deleted
+                    and not db.in_nested_transaction()
+                ):
                     await db.rollback()
-                ai_candidates = await _synthesize_ai_insights(
-                    active_provider,
-                    packet=packet,
-                    catalog=catalog,
-                    policy_prompt=policy_prompt,
-                    existing_titles=existing_titles,
-                    rule_titles=rule_titles,
-                )
+                try:
+                    ai_candidates = await _synthesize_ai_insights(
+                        active_provider,
+                        packet=packet,
+                        catalog=catalog,
+                        policy_prompt=policy_prompt,
+                        existing_titles=existing_titles,
+                        rule_titles=rule_titles,
+                    )
+                finally:
+                    if owns_provider:
+                        await close_provider_safely(active_provider)
+
+    transfer_bridges: list[dict] = []
+    if prefs["cross_domain_transfer_enabled"]:
+        transfer_bridges = await find_cross_domain_transfer_bridges(
+            db,
+            user_id,
+            now=now,
+            allow_llm=True,
+            provider=provider,
+            release_db_during_llm=release_db_during_llm,
+        )
 
     # Phase 2: short locked write phase.
     await lock_user_mutation(db, user_id)
@@ -694,9 +717,7 @@ async def refresh_metacognitive_insights(
             row.status, row.delivery_mode, row.updated_at = "pending", "silent_board", now
             row.expires_at = now + timedelta(days=7)
     if prefs["cross_domain_transfer_enabled"]:
-        for bridge in await find_cross_domain_transfer_bridges(
-            db, user_id, now=now, allow_llm=True, provider=provider,
-        ):
+        for bridge in transfer_bridges:
             candidates.append(_candidate(
                 "cross_domain_transfer", "跨学科迁移",
                 f"已有旧知「{bridge['source_concept']}」（{bridge['source_material_title']}）"
@@ -876,32 +897,38 @@ async def grow_conversation_context(db, user_id, conversation_id) -> str:
     )
 
 
-async def run_silent_reflection(db, user_id: int, *, now=None, force=False) -> dict:
+async def run_silent_reflection(
+    db, user_id: int, *, now=None, force=False, release_db_during_llm: bool = False,
+) -> dict:
     now = to_db_utc(now) if now else utc_now_db()
-    await lock_user_mutation(db, user_id)
-    prefs = await get_or_create_coach_preferences(db, user_id)
     preference = await db.get(CoachPreference, user_id)
+    prefs = coach_preferences_to_dict(preference)
     if not prefs["enabled"] or (not force and not prefs["silent_reflection_enabled"]):
         return {"awakened": False, "reason": "disabled"}
-    if not force and preference.last_awakened_at and preference.last_awakened_at > now - timedelta(hours=6):
+    if not force and preference and preference.last_awakened_at and preference.last_awakened_at > now - timedelta(hours=6):
         return {"awakened": False, "reason": "not_due"}
     from app.services.memory_compaction_service import scan_memory_compaction
-    compaction = await scan_memory_compaction(db, user_id, background=True, now=now)
-    insights = await refresh_metacognitive_insights(db, user_id, now=now)
+    compaction = await scan_memory_compaction(
+        db, user_id, background=True, now=now, release_db_during_llm=release_db_during_llm,
+    )
+    insights = await refresh_metacognitive_insights(
+        db, user_id, now=now, release_db_during_llm=release_db_during_llm,
+    )
     return {"awakened": True, "compaction": compaction, "insights": insights}
 
 
 async def _run_silent_reflection_for_user(session_factory, user_id: int, now) -> bool:
     async with session_factory() as db:
-        await lock_user_mutation(db, user_id)
-        prefs = await get_or_create_coach_preferences(db, user_id)
         preference = await db.get(CoachPreference, user_id)
+        prefs = coach_preferences_to_dict(preference)
         if not prefs["enabled"] or not prefs["silent_reflection_enabled"]:
             return False
-        if preference.last_awakened_at and preference.last_awakened_at > now - timedelta(hours=6):
+        if preference and preference.last_awakened_at and preference.last_awakened_at > now - timedelta(hours=6):
             return False
         from app.services.memory_compaction_service import scan_memory_compaction
-        await scan_memory_compaction(db, user_id, background=True, now=now)
+        await scan_memory_compaction(
+            db, user_id, background=True, now=now, release_db_during_llm=True,
+        )
         await db.commit()
     async with session_factory() as db:
         await refresh_metacognitive_insights(

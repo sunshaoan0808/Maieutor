@@ -142,6 +142,22 @@ afterEach(async () => {
   qc.clear()
 })
 
+it('keeps uncertain sources usable without labelling them as personal notes', async () => {
+  mocks.getMaterialWorkspace.mockResolvedValue({
+    ...sampleWorkspace, doc_role: 'textbook', is_ground_truth_material: false,
+    ground_truth_warning: '暂缺独立核对依据',
+  })
+  await act(async () => {
+    root.render(<MemoryRouter><QueryClientProvider client={qc}>
+      <MaterialWorkspacePanel materialId={12} view="mindmap" />
+    </QueryClientProvider></MemoryRouter>)
+  })
+  await settle()
+  expect(host.textContent).toContain('暂缺独立核对依据')
+  expect(host.textContent).not.toContain('个人笔记与权威资料隔离提示')
+  expect(host.textContent).toContain('全书知识导图')
+})
+
 it('renders merged full-book mindmap view and exports merged mindmap to note', async () => {
   await act(async () => {
     root.render(

@@ -1,12 +1,14 @@
 """Deterministic document role classifier for uploaded/created study materials.
 
-Classifies materials into ``textbook``, ``notes``, ``exam``, or ``reference`` in <1ms
+Classifies materials into ``textbook``, ``notes``, ``exam``, or ``reference``
 with zero LLM calls so folder-level mindmaps automatically focus on study content
 while exam papers stay available for quiz difficulty calibration.
 """
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from typing import Any
 
 VALID_DOC_ROLES: tuple[str, ...] = ("textbook", "notes", "exam", "reference")
 VALID_DOC_ROLE_SET: frozenset[str] = frozenset(VALID_DOC_ROLES)
@@ -15,6 +17,21 @@ DEFAULT_DOC_ROLE: str = "textbook"
 _URL_RE = re.compile(r"^https?://", re.IGNORECASE)
 _KNOWN_EXT_RE = re.compile(
     r"\.(?:pdf|md|markdown|txt|docx?|pptx?|epub|html?|csv|png|jpe?g|gif|webp|svg)$",
+    re.IGNORECASE,
+)
+
+# Technical/CS phrases where "单元测试" (unit testing) or "作业" (OS job) is a subject, not an exam.
+_NON_EXAM_TECHNICAL_TERMS_RE = re.compile(
+    r"单元测试(?:入门|教程|实战|指南|框架|原理|设计|实践|详解|基础)|"
+    r"(?:(?:python|java|go|golang|rust|js|ts|react|vue|django|pytest|junit|jest)\s*单元测试)|"
+    r"(?:作业|任务)调度|批处理作业|后台作业|定时作业|系统作业",
+    re.IGNORECASE,
+)
+
+# Unambiguous exam / problem-set titles that win even alongside general course nouns
+_STRONG_EXAM_TITLE_RE = re.compile(
+    r"试卷|真题|模拟卷|模拟题|模考|期中|期末|月考|测试卷|习题集|习题册|押题|密卷|考卷|题库|参考答案|答案解析|试题|"
+    r"(?<![a-zA-Z])(?:exams?|midterms?|finals?|quiz(?:zes)?|test[\s_-]*papers?|worksheets?|problem[\s_-]*sets?|past[\s_-]*papers?)(?![a-zA-Z])",
     re.IGNORECASE,
 )
 
@@ -31,7 +48,7 @@ _EXAM_TITLE_EN_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Strong exam structure inside the first 800 chars of extracted content
+# Strong exam structure near the start of extracted content
 _EXAM_CONTENT_MARKERS_RE = re.compile(
     r"一、\s*选择|二、\s*填空|三、\s*计算|四、\s*解答|满分|考试时间|单项选择题|多项选择题"
 )
@@ -52,11 +69,13 @@ _NOTES_TITLE_EN_RE = re.compile(
 
 # Reference / appendix / glossary / lookup sheet title patterns
 _REFERENCE_TITLE_ZH_RE = re.compile(
-    r"附录|公式表|速查|词汇表|术语表|目录索引|参考文献"
+    r"附录|公式表|速查|词汇表|术语表|(?:目录|术语|人名|主题|关键词)索引|参考文献"
 )
 _REFERENCE_TITLE_EN_RE = re.compile(
     r"(?<![a-zA-Z])(?:"
-    r"appendix|appendices|glossary|references?|handbooks?|index"
+    r"appendix|appendices|glossary|references?|handbooks?|"
+    r"(?:(?:book|subject|author|term|topic|keyword|master|general)[\s_-]+)index(?![a-zA-Z])|"
+    r"^index(?:\s+of\b|$)"
     r")(?![a-zA-Z])",
     re.IGNORECASE,
 )
@@ -66,6 +85,11 @@ _TEXTBOOK_CHAPTER_RE = re.compile(
     r"第\s*[0-9一二三四五六七八九十百零两]+\s*[章讲课节回篇]|"
     r"教材|教程|讲义|"
     r"(?<![a-zA-Z])(?:chapter|ch\.?\s*\d+|lecture|textbook|tutorial)(?![a-zA-Z])",
+    re.IGNORECASE,
+)
+_TEXTBOOK_TOPIC_TITLE_RE = re.compile(
+    r"教材|教程|讲义|原理|指南|入门|导论|实战|设计|体系结构|详解|"
+    r"(?<![a-zA-Z])(?:tutorial|textbook|guide|principles?|fundamentals?|introduction|design|architecture)(?![a-zA-Z])",
     re.IGNORECASE,
 )
 
@@ -89,42 +113,102 @@ def extract_leaf_stem(title: str | None) -> str:
     return stem or leaf
 
 
-def classify_doc_role(title: str, content_preview: str | None = None) -> str:
-    """Classify a material's study role deterministically (<1ms, zero LLM cost).
+_SECTION = re.compile(
+    r"^\s*(?:#{1,6}\s*|第\s*[\d一二三四五六七八九十百零两]+\s*[章讲课节篇]|"
+    r"(?:chapter|lesson|section|lecture)\s+\d+|\d+\.\d+(?:\.\d+)*\s+|"
+    r"[一二三四五六七八九十]+、|\d+[、.]\s+)([^\n]{1,120})$", re.I
+)
+_PERSONAL = re.compile(r"个人笔记|我的(?:笔记|总结|错题|复盘)|错题整理|学习日记|个人草稿|my notes|personal notes", re.I)
+_INDEX_ENTRY = re.compile(r"^.{1,60}(?:[.．·…]{2,}|\s{2,})\s*\d+(?:\s*[,，–-]\s*\d+)*$")
 
-    Inspects the leaf filename (without folder prefix or extension) and the first
-    800 characters of ``content_preview``.
-    """
+
+def _has_sections(preview: str, headings: Iterable[str]) -> bool:
+    # A book may have a parsed PDF outline before the pages are extracted.
+    titles = {str(t).strip() for t in headings if t}
+    if len(titles) >= 2:
+        return True
+    for line in preview.splitlines():
+        if match := _SECTION.match(line):
+            titles.add(match[1].strip())
+            if len(titles) >= 2:
+                return True
+    return False
+
+
+def classify_doc_role(title: str, content_preview: str | None = None, *, headings: Iterable[str] = ()) -> str:
+    """Estimate the navigation role. A fallback textbook is not yet an evidence source."""
     leaf = extract_leaf_stem(title)
-    preview = str(content_preview or "")[:800]
-
-    # 1. Exam / exercise / answer key detection (title or strong exam content structure)
-    if leaf and (_EXAM_TITLE_ZH_RE.search(leaf) or _EXAM_TITLE_EN_RE.search(leaf)):
-        return "exam"
-
-    if preview:
-        marker_hits = _EXAM_CONTENT_MARKERS_RE.findall(preview)
-        if len(marker_hits) >= 2 or _EXAM_MCQ_RE.search(preview):
-            return "exam"
-
-    # 2. Study notes / summaries / cheatsheets
-    if leaf and (_NOTES_TITLE_ZH_RE.search(leaf) or _NOTES_TITLE_EN_RE.search(leaf)):
+    preview = (content_preview or "")[:16000]
+    if _PERSONAL.search(leaf) or _PERSONAL.search(preview[:200]):
         return "notes"
-
-    # 3. Reference sheets / appendices / glossaries (unless clearly a chapter/textbook)
+    front = preview[:1600]
+    exam_leaf = _NON_EXAM_TECHNICAL_TERMS_RE.sub(" ", leaf)
+    strong_exam_title = bool(_STRONG_EXAM_TITLE_RE.search(exam_leaf))
+    raw_exam_title = bool(_EXAM_TITLE_ZH_RE.search(exam_leaf) or _EXAM_TITLE_EN_RE.search(exam_leaf))
+    exam_title = strong_exam_title or (raw_exam_title and not _TEXTBOOK_TOPIC_TITLE_RE.search(leaf))
+    if len(set(_EXAM_CONTENT_MARKERS_RE.findall(front))) >= 2 or (
+        exam_title and re.search(r"试卷|考卷|真题|习题集|模拟卷|test[ _-]*paper|midterm", exam_leaf, re.I)
+    ) or (_EXAM_MCQ_RE.search(front) and (exam_title or _EXAM_CONTENT_MARKERS_RE.search(front))):
+        return "exam"
+    if sum(bool(_INDEX_ENTRY.match(line.strip())) for line in front.splitlines()) >= 3:
+        return "reference"
+    structured = _has_sections(preview, headings)
+    if structured and not re.search(r"笔记|错题|复盘|提纲|\bnotes?\b", leaf, re.I):
+        if not re.search(r"(?:索引|术语表|附录|参考文献|glossary|appendix|\bindex)$", leaf, re.I):
+            return "textbook"
+    if exam_title or _EXAM_MCQ_RE.search(front):
+        return "exam"
+    if _NOTES_TITLE_ZH_RE.search(leaf) or _NOTES_TITLE_EN_RE.search(leaf):
+        return "notes"
     if leaf and (_REFERENCE_TITLE_ZH_RE.search(leaf) or _REFERENCE_TITLE_EN_RE.search(leaf)):
         if not _TEXTBOOK_CHAPTER_RE.search(leaf):
             return "reference"
-
-    # 4. Default: textbook / chapter / lecture / general study material
     return DEFAULT_DOC_ROLE
 
 
+def effective_role(material: Any, *, headings: Iterable[str] = (), preview: str | None = None) -> str:
+    """Read old automatic classifications without mutating or overriding a manual role."""
+    stored = normalize_doc_role(material.doc_role)
+    if material.doc_role_source == "manual":
+        return stored
+    preview = (material.content or "")[:16000] if preview is None else preview
+    headings = tuple(headings)
+    inferred = classify_doc_role(material.title, preview, headings=headings)
+    if stored == "notes" and not re.search(r"总结|summary", extract_leaf_stem(material.title), re.I):
+        return stored
+    if inferred != DEFAULT_DOC_ROLE or _has_sections(preview, headings):
+        return inferred
+    return stored
+
+
 def is_authoritative_study_material(doc_role: str | None) -> bool:
-    """Return True for authoritative learning materials (non-personal-notes)."""
-    return normalize_doc_role(doc_role) != "notes"
+    """Role eligibility only. Use can_corroborate for an actual source."""
+    return doc_role in ("textbook", "reference")
+
+
+def can_corroborate(material: Any, *, body: str | None = None, note_text: str | None = None) -> bool:
+    """Require independent source signals; never elevate an unclassified long paste."""
+    text = (body if body is not None else material.content) or ""
+    preview = text[:16000].strip()
+    if not preview or material.content_status == "failed":
+        return False
+    if not is_authoritative_study_material(effective_role(material, preview=preview)):
+        return False
+    if note_text and (note_text.strip() == text.strip() or preview == note_text[:16000].strip()):
+        return False
+    leaf = extract_leaf_stem(material.title)
+    if _PERSONAL.search(leaf) or _PERSONAL.search(preview[:200]):
+        return False
+    if material.doc_role_source == "manual":
+        return True
+    titled = _TEXTBOOK_CHAPTER_RE.search(leaf)
+    if titled and (_SECTION.match(preview.splitlines()[0]) or _TEXTBOOK_CHAPTER_RE.search(preview[:200])
+                   or material.file_hash):
+        return True
+    return bool(_has_sections(preview, ()) and (material.file_hash or titled or
+                re.search(r"定义|推导|定理|例题|示例|定义域|definition|theorem|example", preview, re.I)))
 
 
 def is_ground_truth_curriculum_material(doc_role: str | None) -> bool:
     """Return True for canonical textbook/lecture sources used for roadmaps & mindmaps."""
-    return normalize_doc_role(doc_role) == "textbook"
+    return doc_role == "textbook"

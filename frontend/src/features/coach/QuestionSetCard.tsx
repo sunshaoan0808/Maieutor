@@ -273,31 +273,36 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
     return () => { activeSource.current = '' }
   }, [storageKey])
 
+  const displayed = useRef(new WeakMap<Element, string>())
   useEffect(() => {
     if (!supportsDirectSubmit || skipped || !section.current || typeof IntersectionObserver === 'undefined') return
-    const observed = new Set<Element>()
+    const observed = displayed.current
+    const identity = (target: Element) => `${storageKey}:${target.getAttribute('data-feedback-attempt') ?? ''}`
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
-        if (!entry.isIntersecting || document.visibilityState === 'hidden' || observed.has(entry.target)) continue
-        observed.add(entry.target)
+        if (!entry.isIntersecting || document.visibilityState === 'hidden' || !section.current?.contains(entry.target)
+          || observed.get(entry.target) === identity(entry.target)) continue
+        observed.set(entry.target, identity(entry.target))
         observer.unobserve(entry.target)
+        const attempt = entry.target.getAttribute('data-feedback-attempt')
         void apiFetch('/api/coach/question-sets/display', {
           method: 'POST', quiet: true,
           body: JSON.stringify({ conversation_id: conversationId, message_id: messageId, block_id: block.block_id,
-            version: blockVersion, question_id: Number(entry.target.getAttribute('data-prompt-id')) }),
-        }).catch(() => { /* A committed attempt also confirms display. */ })
+            version: blockVersion, question_id: Number(entry.target.getAttribute(attempt ? 'data-question-feedback' : 'data-prompt-id')),
+            ...(attempt ? { feedback_attempt_id: attempt } : {}) }),
+        }).catch(() => { /* A missing receipt must not block practice. */ })
       }
     })
     const observe = () => {
       if (document.visibilityState === 'hidden') return
-      section.current?.querySelectorAll('[data-prompt-id]').forEach(el => {
-        if (!observed.has(el)) { observer.unobserve(el); observer.observe(el) }
+      section.current?.querySelectorAll('[data-prompt-id], [data-feedback-attempt]').forEach(el => {
+        if (observed.get(el) !== identity(el)) { observer.unobserve(el); observer.observe(el) }
       })
     }
     observe()
     document.addEventListener('visibilitychange', observe)
     return () => { observer.disconnect(); document.removeEventListener('visibilitychange', observe) }
-  }, [supportsDirectSubmit, skipped, conversationId, messageId, block.block_id, blockVersion])
+  }, [supportsDirectSubmit, skipped, conversationId, messageId, block.block_id, blockVersion, storageKey, itemResults])
 
   const persistAttempts = (next: Record<number, AttemptEntry>) => {
     attemptsRef.current = next
@@ -714,6 +719,8 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
               <div
                 role="status"
                 data-question-feedback={question.id}
+                data-feedback-attempt={question.binding_kind === 'summary_cited' && itemResult.committed
+                  && itemResult.feedback_text ? itemResult.attempt_id : undefined}
                 className={s.questionResult}
               >
                 <strong>

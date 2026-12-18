@@ -209,6 +209,7 @@ it('shows a real empty state without a goal instead of sample nodes', async () =
   await render('/roadmap?view=goal:5')
   expect(host.textContent).toContain('还没有学习路线')
   expect(host.textContent).toContain('创建学习目标')
+  expect(host.textContent).toContain('直接提问')
   expect(host.textContent).not.toContain('Tool Calling / Schema')
 })
 

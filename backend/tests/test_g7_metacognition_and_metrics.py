@@ -806,7 +806,9 @@ async def _run_k11_contract_scenario(sessionmaker) -> dict:
         await db.flush()
         uid1, uid2 = int(u1.id), int(u2.id)
 
-        # 1. Execution receipt events: planned_only (from chat_turn_persistence), interrupted, complete_chain + duplicate replay
+        # PC-17: an old chat event with no actual method proof remains planned
+        # even on duplicate replay. The bank-backed complete chain is covered
+        # in test_personalized_teaching_receipts on the same migrated fixtures.
         await record_learning_event(
             db, uid1, "ai.question.asked", source="event_tracker",
             occurred_at=now - timedelta(days=5),
@@ -1433,11 +1435,11 @@ class G7DatabaseAndDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_k11_sqlite_contract_pairing_dedupe_and_unknowns(self) -> None:
         result = await _run_k11_contract_scenario(self.sessions)
-        self.assertEqual(result["planned_only"], 1)
+        self.assertEqual(result["planned_only"], 2)
         self.assertEqual(result["interrupted"], 1)
-        self.assertEqual(result["complete_chain"], 1)
+        self.assertEqual(result["complete_chain"], 0)
         self.assertEqual(result["receipt_dupes"], 1)
-        self.assertEqual(result["strategy_outcomes"]["contrastive_examples"]["pass_rate_pct"], 100.0)
+        self.assertEqual(result["strategy_outcomes"], {})
         self.assertTrue(result["aa_integrity_passed"])
         self.assertEqual(result["g1"]["exposed_count"], 1)
         self.assertEqual(result["g1"]["redirected_count"], 1)
@@ -1505,8 +1507,8 @@ async def test_k11_migrated_dual_db_contract(migrated_database) -> None:
     sessions = async_sessionmaker(migrated_database, expire_on_commit=False)
     res = await _run_k11_contract_scenario(sessions)
     assert res["aa_integrity_passed"] is True
-    assert res["complete_chain"] == 1
-    assert res["planned_only"] >= 1
+    assert res["complete_chain"] == 0
+    assert res["planned_only"] >= 2
     assert res["interrupted"] >= 1
     assert res["receipt_dupes"] >= 1
 

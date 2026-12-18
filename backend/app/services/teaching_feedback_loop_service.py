@@ -241,6 +241,8 @@ class TeachingExecutionReceipt:
     attempt_id: str | int | None = None
     revoked: bool = False
     attempted_at: datetime | None = None
+    source_question_id: int | None = None
+    material_id: int | None = None
 
     def normalized_occurred_at(self) -> datetime:
         return to_utc(self.occurred_at)
@@ -261,7 +263,7 @@ class TeachingExecutionReceipt:
             return "interrupted"
         if self.execution_evidence_verified is False:
             return "unknown"
-        if self.reply_completed and (self.question_displayed or self.execution_evidence_verified is True):
+        if self.reply_completed and self.execution_evidence_verified is True:
             return "verified"
         if self.reply_completed:
             return "unknown"
@@ -298,6 +300,9 @@ class VerifiablePosttestOpportunity:
     verifiable: bool = True
     revoked: bool = False
     dedupe_key: str | None = None
+    source_question_id: int | None = None
+    material_id: int | None = None
+    answer_revealed_before_attempt: bool = False
 
     def normalized_observed_at(self) -> datetime:
         return to_utc(self.observed_at)
@@ -336,6 +341,7 @@ class StrategyAttributionRecord:
     posttest_observed_at: str
     posttest_hint_exposure: str
     independent_attempt_condition_met: bool
+    material_id: int | None = None
 
     def pairing_tuple(self) -> tuple[Any, ...]:
         return (
@@ -371,6 +377,7 @@ class StrategyAttributionRecord:
             "posttest_observed_at": self.posttest_observed_at,
             "posttest_hint_exposure": self.posttest_hint_exposure,
             "independent_attempt_condition_met": self.independent_attempt_condition_met,
+            "material_id": self.material_id,
         }
 
 
@@ -546,10 +553,7 @@ def pair_execution_receipts(
             spot_check_ids.append(rid)
         pre_stage = receipt.pre_pairing_stage()
         final_stage[(int(receipt.user_id), rid)] = pre_stage
-        if (pre_stage == "attempted_no_posttest" and receipt.normalized_capability_id()
-                and not receipt.answer_revealed_before_attempt
-                and _norm_token(receipt.hint_exposure) not in _UNKNOWN_VALUES | {"solution_revealed"}
-                and _norm_token(receipt.strategy) not in _UNKNOWN_VALUES):
+        if pre_stage == "attempted_no_posttest" and receipt.normalized_capability_id():
             group_key = (
                 int(receipt.user_id),
                 receipt.normalized_scope_key(),
@@ -565,7 +569,8 @@ def pair_execution_receipts(
         scope_key = posttest.normalized_scope_key()
         cap_id = posttest.normalized_capability_id()
         if (not pid or not cap_id or not posttest.verifiable or not isinstance(posttest.passed, bool)
-                or not posttest.is_independent or _norm_token(posttest.hint_exposure) != "none"):
+                or not posttest.is_independent or posttest.answer_revealed_before_attempt
+                or _norm_token(posttest.hint_exposure) != "none"):
             unattributed.append(
                 UnattributedPosttest(
                     subsequent_event_id=pid,
@@ -634,11 +639,20 @@ def pair_execution_receipts(
             # difficulty is incomparable; never cherry-pick a later result.
             for r in same_goal_open:
                 consumed_receipt_keys.add((int(r.user_id), _norm_id(r.receipt_id)))
-            comparable = [
-                r
-                for r in same_goal_open
-                if _difficulty_comparable(r.difficulty_band, posttest.difficulty_band)
-            ]
+            # Select the last exposure BEFORE checking comparability. A newer
+            # unknown/revealed or differently assisted activity must never
+            # donate its outcome to an older, more convenient strategy.
+            latest_ts = max(r.normalized_occurred_at() for r in same_goal_open)
+            most_recent = [r for r in same_goal_open if r.normalized_occurred_at() == latest_ts]
+            comparable = [r for r in most_recent if (
+                _difficulty_comparable(r.difficulty_band, posttest.difficulty_band)
+                and not r.answer_revealed_before_attempt
+                and _norm_token(r.hint_exposure) in {'none', 'light', 'heavy', 'assisted'}
+                and _norm_token(r.strategy) not in _UNKNOWN_VALUES
+                and (r.material_id is None or r.material_id == posttest.material_id)
+                and (r.source_question_id is None or (posttest.source_question_id is not None
+                                                      and r.source_question_id != posttest.source_question_id))
+            )]
             if not comparable:
                 incomparable_rejections += 1
                 unattributed.append(
@@ -647,13 +661,11 @@ def pair_execution_receipts(
                         user_id=int(posttest.user_id),
                         scope_key=posttest.normalized_scope_key(),
                         capability_id=posttest.normalized_capability_id(),
-                        reason="incomparable_difficulty_band",
+                        reason=("incomparable_difficulty_band" if not _difficulty_comparable(
+                            most_recent[0].difficulty_band, posttest.difficulty_band) else 'incomparable_execution'),
                     )
                 )
                 continue
-
-            latest_ts = max(r.normalized_occurred_at() for r in comparable)
-            most_recent = [r for r in comparable if r.normalized_occurred_at() == latest_ts]
 
             if len(most_recent) > 1:
                 ambiguous_ties += 1
@@ -695,6 +707,7 @@ def pair_execution_receipts(
                     receipt_occurred_at=to_utc_iso(winner.normalized_occurred_at()),
                     posttest_observed_at=to_utc_iso(p_time),
                     posttest_hint_exposure=_norm_token(posttest.hint_exposure),
+                    material_id=winner.material_id,
                     independent_attempt_condition_met=(_norm_token(winner.hint_exposure) == 'none'
                                                        and not winner.answer_revealed_before_attempt),
                 )
@@ -1006,6 +1019,8 @@ def evaluate_layer2_task_type_observation(
     hint_exposure: str,
     outcome_type: str,
     current_strategy: str | None = None,
+    scope_key: str | None = None,
+    material_id: int | None = None,
     min_comparable_samples: int = 2,
     min_pass_rate_margin: float = 0.25,
     user_denied: bool = False,
@@ -1069,10 +1084,28 @@ def evaluate_layer2_task_type_observation(
             or attr.difficulty_band != target_diff
             or attr.hint_exposure != target_hint
             or attr.outcome_type != target_outcome
+            or (scope_key is not None and attr.scope_key != scope_key)
+            or (material_id is not None and attr.material_id != material_id)
         ):
             incomparable_excluded += 1
             continue
         comparable_records.append(attr)
+
+    # An unscoped report may describe several goals, but must never pool
+    # their samples to create an individual recommendation.
+    if len({(r.scope_key, r.material_id) for r in comparable_records}) > 1:
+        incomparable_excluded += len(comparable_records)
+        comparable_records.clear()
+
+    if comparable_records and comparable_records[0].material_id is not None:
+        # Only compare bank methods on concepts present under *both* methods.
+        # An extra easy concept seen only with the candidate cannot raise its rate.
+        controls = {r.capability_id for r in comparable_records if r.strategy == current_strategy}
+        alternatives = {r.capability_id for r in comparable_records if r.strategy != current_strategy}
+        shared = controls & alternatives
+        matched = [r for r in comparable_records if r.capability_id in shared]
+        incomparable_excluded += len(comparable_records) - len(matched)
+        comparable_records = matched
 
     by_strategy: dict[str, list[StrategyAttributionRecord]] = defaultdict(list)
     for attr in comparable_records:
@@ -1299,12 +1332,7 @@ def _is_verified_independent_output(output: ComparableLearnerOutput) -> bool:
     if output.is_independent is False:
         return False
     hint = _norm_token(output.hint_exposure, default="unknown")
-    if hint == "none":
-        return True
-    if hint in {"assisted", "guided", "full", "minimal", "hinted"}:
-        return False
-    # Unknown hint exposure: only allow if explicitly marked independent & not assisted
-    return output.is_independent is True and output.assisted is not True
+    return hint == 'none'
 
 
 def build_before_after_contrast(

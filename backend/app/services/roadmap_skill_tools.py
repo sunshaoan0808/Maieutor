@@ -198,13 +198,15 @@ async def prepare_roadmap_changes(
         if active_id != expected_active_id:
             raise HTTPException(409, "正式路线已有新版本，请先重新读取路线")
         pending = await editable_draft(db, user_id, goal, active_id)
+        if args.get("expected_draft_id") is not None and (not pending or args["expected_draft_id"] != pending["id"]):
+            raise HTTPException(409, "路线草案已更换，请重新读取路线。")
         if edit_scope is not None and (pending["id"] if pending else None) != expected_draft_id:
             raise HTTPException(409, "路线草案已更换，请重新读取路线。")
-        # A stored version predates live evidence added after confirmation. The
-        # canvas also checks evidence captured in the draft's own snapshot.
+        # Only a user-bound literal edit can rename an evidenced node. Generated
+        # operations must not transfer a learner's evidence to a different skill.
         renamed = {op.get("node_key"): op["title"] for op in operations
                    if op["action"] == "node_edit" and "title" in op}
-        if renamed and (pending or active):
+        if renamed and edit_scope is None and (pending or active):
             view = await current_view(db, user_id, goal_id=goal_id)
             if not view:
                 raise HTTPException(409, "学习路线已变化，请重新读取路线。")
@@ -262,5 +264,7 @@ async def execute_roadmap_skill_tool(user_id: int, name: str, args: dict) -> dic
     if name == "get_learning_roadmap":
         return await read_learning_roadmap(user_id, args)
     if name == "prepare_roadmap_changes":
+        if args.get("expected_draft_revision") is not None and not args.get("expected_draft_id"):
+            raise HTTPException(409, "请重新读取草案，同时提供草案编号和修订版本。")
         return await prepare_roadmap_changes(user_id, args)
     raise ValueError("unsupported_roadmap_tool")

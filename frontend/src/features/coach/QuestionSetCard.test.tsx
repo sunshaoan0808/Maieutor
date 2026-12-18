@@ -164,6 +164,34 @@ it('recovers submitted practice and its feedback on a new tab without another mo
   expect(Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === '提交回答')?.disabled).toBe(true)
 })
 
+it('acknowledges only the visible feedback for the exact submitted bank item', async () => {
+  let visible!: (target: Element) => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: (entries: { isIntersecting: boolean; target: Element }[]) => void) {
+      visible = target => cb([{ isIntersecting: true, target }])
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
+  const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true }))
+  vi.stubGlobal('fetch', send)
+  const [block] = readQuestionSets([{
+    version: 2, action: 'submit_inline', kind: 'question_set', title: '随堂短练',
+    block_id: '11111111-2222-4333-8444-555555555555',
+    questions: [{ id: 4, text: '选哪一个？', format: 'single_choice', options: ['甲', '乙'], binding_kind: 'summary_cited' }],
+    saved_practice: [{ question_id: 4, answer: '甲', attempt_id: 'shown-4', feedback_text: '核对两个条件。' }],
+  }])
+  await act(async () => root.render(<QuestionSetCard block={block} userId={1} conversationId={9} messageId={21} onAppend={() => true} />))
+  await act(async () => visible(host.querySelector('[data-prompt-id]')!))
+  expect(JSON.parse(String(send.mock.calls[0][1].body))).not.toHaveProperty('feedback_attempt_id')
+  for (let i = 0; i < 2; i++) await act(async () => visible(host.querySelector('[data-feedback-attempt]')!))
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(String(send.mock.calls[1][1].body))).toMatchObject({
+    conversation_id: 9, message_id: 21, block_id: block.block_id, version: 2, question_id: 4, feedback_attempt_id: 'shown-4',
+  })
+})
+
 it('does not mark a single choice completed on an empty receipt and restores the selected answer after retry', async () => {
   vi.stubGlobal('IntersectionObserver', undefined)
   const [block] = readQuestionSets([{

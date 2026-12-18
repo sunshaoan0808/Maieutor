@@ -11,15 +11,87 @@ from app.config import settings
 from app.models.agent import AgentJob
 from app.models.understanding import UnderstandingPreference, Experience, BehavioralHypothesis
 from app.services.agent_budget_service import reserve_understanding_call, settle_understanding_call
+from app.services.context_builder import estimate_tokens
 from app.services.experience_service import refresh_experiences, live_experiences, public_experience
 from app.services.hypothesis_service import SYSTEM_PROMPT, evaluate_all, save_candidates, hypothesis_dto
 from app.services.notification_service import record_notification
+from app.services.silent_ai_policy import classify_silent_ai_failure, silent_output_budget
 from app.i18n import t, user_locale
 from app.schemas.understanding import CandidateBatch
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import utc_now_db
 
 SCENARIO = 'dynamic_understanding_v1'
+UNDERSTANDING_MAX_INPUT_TOKENS = 12000
+
+
+def _fit_understanding_discovery_payload(
+    discovery,
+    old_dtos: list[dict],
+    *,
+    system_prompt: str,
+    schema: dict,
+    attempt_count: int = 1,
+    max_input_tokens: int = UNDERSTANDING_MAX_INPUT_TOKENS,
+):
+    """Bound full request input tokens (prompt + schema + hypotheses + experiences).
+
+    On retry attempts (``attempt_count >= 2``), progressively shrink the
+    experience window and token budget so repeated timeouts do not resend the
+    same oversized payload verbatim.
+    """
+    if not discovery:
+        return [], list(old_dtos), ''
+    attempt = max(1, int(attempt_count or 1))
+    if attempt == 1:
+        token_cap = max(2000, int(max_input_tokens))
+        item_cap = len(discovery)
+        old_cap = 10
+    elif attempt == 2:
+        token_cap = max(2000, int(max_input_tokens // 2))
+        item_cap = max(1, min(25, (len(discovery) + 1) // 2))
+        old_cap = 6
+    else:
+        token_cap = max(1600, int(max_input_tokens // 3))
+        item_cap = max(1, min(12, (len(discovery) + 3) // 4))
+        old_cap = 4
+
+    fitted_old = list(old_dtos[:old_cap])
+    shell = {
+        'schema': schema,
+        'experiences': [],
+        'previous_provisional_hypotheses': fitted_old,
+        'sampling': 'recent_bounded_not_representative',
+    }
+    fixed_tokens = estimate_tokens(system_prompt) + estimate_tokens(json.dumps(shell, ensure_ascii=False))
+    if fixed_tokens > token_cap - 600 and fitted_old:
+        fitted_old = fitted_old[:2]
+        shell['previous_provisional_hypotheses'] = fitted_old
+        fixed_tokens = estimate_tokens(system_prompt) + estimate_tokens(json.dumps(shell, ensure_ascii=False))
+
+    remaining_tokens = max(600, token_cap - fixed_tokens)
+    fitted_rows = []
+    fitted_public = []
+    used_tokens = 0
+    for row in discovery[:item_cap]:
+        pub = public_experience(row)
+        cost = estimate_tokens(json.dumps(pub, ensure_ascii=False)) + 8
+        if fitted_rows and used_tokens + cost > remaining_tokens:
+            break
+        fitted_rows.append(row)
+        fitted_public.append(pub)
+        used_tokens += cost
+
+    payload_text = json.dumps(
+        {
+            'schema': schema,
+            'experiences': fitted_public,
+            'previous_provisional_hypotheses': fitted_old,
+            'sampling': 'recent_bounded_not_representative',
+        },
+        ensure_ascii=False,
+    )
+    return fitted_rows, fitted_old, payload_text
 
 
 async def enqueue_understanding(db, user_id, *, task='refresh', run_key=None, payload=None):
@@ -92,7 +164,13 @@ class JobMeter:
         # Graphiti may ask concurrently; serializing protects per-provider usage
         # and the durable budget. No SQL transaction spans the external request.
         async with self.serial:
-            estimate = len(json.dumps([messages, system_prompt], ensure_ascii=False).encode()) + provider.max_output_tokens
+            output_budget = max(0, int(getattr(provider, 'max_output_tokens', 2400) or 2400))
+            estimate = estimate_tokens(json.dumps([messages, system_prompt], ensure_ascii=False)) + output_budget
+            _, reasoning_effort = silent_output_budget(
+                provider,
+                output_budget,
+                reasoning_max_tokens=max(output_budget, 2400),
+            )
             async with transaction(self.factory) as db:
                 await lock_user_mutation(db, self.user_id)
                 job = await self.owned(db)
@@ -104,6 +182,7 @@ class JobMeter:
             try:
                 raw = await asyncio.wait_for(structured_text_call(
                     provider, messages=messages, system_prompt=system_prompt, temperature=0.1,
+                    reasoning_effort=reasoning_effort,
                 ), timeout=settings.UNDERSTANDING_MODEL_TIMEOUT)
                 success = True
                 return raw
@@ -197,6 +276,7 @@ async def run_understanding_once(factory):
         candidate.payload = {**(candidate.payload or {}), 'preference_revision': pref.revision}
         candidate.checkpoint = {**(candidate.checkpoint or {}), 'fenced_sources': {}}
         task, payload = candidate.task, candidate.payload
+        attempt_count = int(candidate.attempt_count or 1)
         analysis_enabled, graph_enabled = pref.analysis_enabled, pref.graph_enabled
         saved_analysis = (candidate.checkpoint or {}).get('analysis_result')
         saved_graph = (candidate.checkpoint or {}).get('graph_result')
@@ -212,15 +292,22 @@ async def run_understanding_once(factory):
             discovery = discovery_window(live)
             if task == 'consolidate' and discovery_versions(live) != payload.get('source_versions'):
                 raise ValueError('understanding_consolidation_sources_changed')
-            source_versions = {r.id: r.source_version for r in discovery}
             cutoff = utc_now_db()
             old = (await db.scalars(select(BehavioralHypothesis).where(BehavioralHypothesis.user_id == uid,
                 BehavioralHypothesis.status.notin_(['deleted', 'withdrawn', 'superseded']),
                 BehavioralHypothesis.review_status != 'ignored').order_by(BehavioralHypothesis.updated_at.desc()).limit(10))).all()
             old_dtos = [hypothesis_dto(h) for h in old]
+            fitted_discovery, fitted_old_dtos, user_content = _fit_understanding_discovery_payload(
+                discovery,
+                old_dtos,
+                system_prompt=SYSTEM_PROMPT,
+                schema=CandidateBatch.model_json_schema(),
+                attempt_count=attempt_count,
+            )
+            source_versions = {r.id: r.source_version for r in fitted_discovery}
             # Refresh stays deterministic. Discovery is explicit analysis or
             # an opted-in, idle, deduplicated consolidation using the same budget.
-            if task in {'analyze', 'consolidate'} and analysis_enabled and discovery and saved_analysis is None:
+            if task in {'analyze', 'consolidate'} and analysis_enabled and fitted_discovery and saved_analysis is None:
                 job = await db.get(AgentJob, job_id)
                 job.checkpoint = {**(job.checkpoint or {}), 'fenced_sources': source_versions}
                 provider = await load_understanding_provider(db, uid)
@@ -228,11 +315,9 @@ async def run_understanding_once(factory):
         if saved_analysis is not None:
             outcome.update(saved_analysis)
         if task in {'analyze', 'consolidate'} and analysis_enabled and saved_analysis is None:
-            if discovery:
+            if fitted_discovery:
                 provider.configure_extraction(2400)
-                raw = await meter.call(provider, [{'role': 'user', 'content': json.dumps({
-                    'schema': CandidateBatch.model_json_schema(), 'experiences': [public_experience(r) for r in discovery],
-                    'previous_provisional_hypotheses': old_dtos, 'sampling': 'recent_bounded_not_representative'}, ensure_ascii=False)}], SYSTEM_PROMPT)
+                raw = await meter.call(provider, [{'role': 'user', 'content': user_content}], SYSTEM_PROMPT)
                 batch = CandidateBatch.model_validate(parse_structured_json(raw))
                 async with transaction(factory) as db:
                     await lock_user_mutation(db, uid)
@@ -269,7 +354,8 @@ async def run_understanding_once(factory):
             if job and job.lease_owner == lease and job.status == 'running':
                 # Structural error code only: no prompts, responses, credentials.
                 reason = str(exc) if isinstance(exc, ValueError) and str(exc).startswith(('understanding_', 'source_')) else type(exc).__name__
-                job.result = {'error': reason[:120]}
+                _, failure_code = classify_silent_ai_failure(exc)
+                job.result = {'error': reason[:120], 'failure_code': failure_code[:120]}
                 job.status = 'pending' if job.attempt_count < 3 else 'failed'
                 job.scheduled_for = utc_now_db() + timedelta(minutes=job.attempt_count)
                 job.finished_at = utc_now_db() if job.status == 'failed' else None

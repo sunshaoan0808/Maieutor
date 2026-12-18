@@ -1,15 +1,20 @@
 """A chapter reference belongs to the learner's actual passage, not a fixed prefix."""
 from datetime import timedelta
+import json
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
 import test_g2_open_evidence_f8 as f8
-from test_phase3_settlement_continuation import db_factory  # noqa: F401
+from test_phase3_settlement_continuation import db_factory, FakeProvider  # noqa: F401
+from test_cross_model_question_delivery import replay  # noqa: F401
 
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.coach import CoachPreference
 from app.models.learning_event import LearningEvent
-from app.models.material import Chapter, ChapterLearningState
+from app.models.material import Chapter, ChapterLearningState, Material
+from app.services import chapter_lesson as prep
+from app.utils.utc import utc_now_db
 from app.services.chapter_focus_service import build_chapter_focus_context
 from app.services.chapter_source import focused_chapter_excerpt
 from app.services.coach_answer_feedback import record_coach_practice_result
@@ -19,6 +24,120 @@ from app.services.learning_session_context import build_learning_session_context
 RULE = '只有各段耗时相同，才能直接按路段数量比较。'
 CHAPTER = ('开篇介绍。\n' * 3400 + '\n### 3.2.4 路段与耗时\n\n' + RULE
            + '\n|路线|分钟|\n|---|---|\n| A | 10 |\n\n' + '下一节的文字。\n' * 2000)
+
+CONDITION = '事件 B 已经发生时，只在 B 内计数，原样本空间缩小，分母也要随之改变。'
+PROBABILITY = ('## 3.1 排列组合\n' + '枚举有序结果。\n' * 3200 + '\n## 3.2 条件概率的定义与应用\n\n'
+               + CONDITION + '\n\n## 3.3 随机变量\n' + '求期望。\n' * 4200)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('query', ['讲 3.2', '讲条件概率', '已知 B 发生后为什么样本空间变了'])
+async def test_lesson_and_classroom_use_the_same_current_passage_not_an_old_section(db_factory, monkeypatch, query):
+    factory, uid, mid, cid = db_factory
+    now = utc_now_db() - timedelta(hours=1)
+    async with factory.begin() as db:
+        book = Material(user_id=uid, title='深度学习原理', file_type='md')
+        db.add(book)
+        await db.flush()
+        db.add(Chapter(material_id=book.id, title='第3章 反向传播与梯度', order_index=1,
+                       content='## 3.2 条件概率的定义与应用\n另一本书的解释'))
+        chapter = await db.get(Chapter, cid)
+        chapter.content = PROBABILITY
+        conv = ChatConversation(user_id=uid, material_id=mid, chapter_id=cid, updated_at=now)
+        db.add(conv)
+        await db.flush()
+        db.add(ChapterLearningState(user_id=uid, chapter_id=cid, last_conversation_id=conv.id,
+                                    current_stop_point='3.1 排列组合'))
+        msg = ChatMessage(conversation_id=conv.id, role='user', content=query, created_at=now)
+        db.add(msg)
+        await db.flush()
+        assert await prep.queue_chapter_lesson(db, uid, mid, cid, conv.id, msg.id)
+    model = FakeProvider(lambda *_: {'lessons': []})
+    monkeypatch.setattr(prep.AIProviderFactory, 'create_provider', AsyncMock(return_value=model))
+    await prep.run_due_chapter_lessons(factory)
+    sample = json.loads(model.calls[0])['chapters'][0]['excerpt']
+    assert sample in PROBABILITY and CONDITION in sample and len(sample) <= 2000
+    async with factory() as db:
+        context = await build_chapter_focus_context(db, user_id=uid, chapter_id=cid, focus_query=query,
+                                                    session_focus_query='3.1 排列组合')
+        assert CONDITION in context['source_block'] and '另一本书' not in context['prompt_block']
+        assert f'material:{mid}#chapter:{cid}' in context['source_block']
+        assert '3.1 排列组合' not in context['source_block']
+        for change in ('讲 3.1', '不是 3.2，我要讲 3.1'):
+            corrected = await build_chapter_focus_context(db, user_id=uid, chapter_id=cid, focus_query=change)
+            assert '3.1 排列组合' in corrected['source_block']
+            assert CONDITION not in corrected['prompt_block']
+        (await db.get(Chapter, cid)).content = PROBABILITY.replace(CONDITION, '新版不同原文。')
+        await db.commit()
+        revised = await build_chapter_focus_context(db, user_id=uid, chapter_id=cid, focus_query='讲 3.2')
+        assert '新版不同原文' in revised['source_block'] and CONDITION not in revised['prompt_block']
+
+
+def test_topic_match_is_scoped_and_requires_disambiguating_evidence():
+    text = ('简介。\n' * 1000 + '\n## 2.2 光的折射和传播\n\n折射率改变传播方向。\n' + '附录。\n' * 1400)
+    assert '折射率改变传播方向' in focused_chapter_excerpt(text, '想了解光的折射', max_chars=500)
+    for query in ('讲天体运动', '讲 2.8 光的折射', '“找不到的原文引文”'):
+        assert '折射率改变传播方向' not in focused_chapter_excerpt(text, query, max_chars=500)
+    # An earlier heading shares the noun; only the middle passage also
+    # describes what happens when the event has occurred.
+    more_sections = PROBABILITY.replace('3.1 排列组合', '3.1 样本空间的概念')
+    excerpt = focused_chapter_excerpt(more_sections, '已知 B 发生后为什么样本空间变了', max_chars=500)
+    assert CONDITION in excerpt and '3.2 条件概率' in excerpt
+    assert CONDITION in focused_chapter_excerpt(PROBABILITY, '不是 3.1，换成 3.2', max_chars=500)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('query', ['讲 3.2', '讲条件概率', '已知 B 发生后为什么样本空间变了'])
+async def test_live_chat_provider_receives_the_owned_source(replay, monkeypatch, query):
+    from app.routers import chat
+
+    async with replay.sessions.begin() as db:
+        conv = await db.get(ChatConversation, replay.conversation_id)
+        mat = Material(user_id=conv.user_id, title='概率论', content=PROBABILITY, file_type='md', content_status='extracted')
+        db.add(mat)
+        await db.flush()
+        ch = Chapter(material_id=mat.id, title='基本概率', content=PROBABILITY, source_start=0, source_end=len(PROBABILITY))
+        db.add(ch)
+        await db.flush()
+        conv.material_id, conv.chapter_id = mat.id, ch.id
+    prompts = []
+    provider = replay.model.provider()
+
+    async def answer(*args, **kwargs):
+        prompts.append(kwargs['system_prompt'])
+        yield '因为已知事件发生后，我们只在该事件内计数。'
+
+    provider.chat_stream = answer
+    monkeypatch.setattr(chat.AIProviderFactory, 'create_provider', AsyncMock(return_value=provider))
+    _, reply = await replay.send(query)
+    assert len(prompts) == 1 and CONDITION in prompts[0]
+    assert '只在该事件内计数' in reply['content']
+
+
+@pytest.mark.asyncio
+async def test_confirmed_concept_alias_can_locate_a_passage_but_cannot_replace_its_source(db_factory):
+    from app.models.concept import Concept, ConceptAlias, ConceptLink
+
+    factory, uid, mid, cid = db_factory
+    async with factory.begin() as db:
+        chapter = await db.get(Chapter, cid)
+        chapter.content = PROBABILITY
+        concept = Concept(user_id=uid, name='条件概率', name_normalized='条件概率', description='用户私有解释')
+        db.add(concept)
+        await db.flush()
+        db.add(ConceptAlias(user_id=uid, concept_id=concept.id, alias='conditional probability',
+                            alias_normalized='conditional probability'))
+        db.add(ConceptLink(user_id=uid, concept_id=concept.id, target_id=cid, target_type='chapter'))
+    async with factory() as db:
+        async def focus():
+            ctx = await build_chapter_focus_context(db, user_id=uid, chapter_id=cid,
+                                                    focus_query='Explain conditional probability')
+            return ctx['source_block']
+        block = await focus()
+        assert CONDITION in block and '用户私有解释' not in block
+        (await db.get(Concept, concept.id)).review_status = 'rejected'
+        await db.commit()
+        assert CONDITION not in await focus()
 
 
 @pytest.mark.parametrize('query', ['3.2.4 为什么？', '解释路段与耗时', '“各段耗时相同”是什么意思'])

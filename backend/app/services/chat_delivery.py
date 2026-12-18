@@ -35,6 +35,7 @@ from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
 
 logger = logging.getLogger(__name__)
+_DRAFT_COMMANDS = {'create_note', 'add_daily_plan_items', 'create_goal_tasks'}
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,7 @@ class ChatAction:
     name: str
     question: QuestionAction | None = None
     arguments: dict | None = None
+    preceding_explanation: str = ''
 
     @property
     def kind(self):
@@ -67,6 +69,9 @@ def requested_action(body, skill, question: QuestionAction | None) -> ChatAction
         if is_roadmap_edit(body.message, skill):
             return ChatAction('prepare_roadmap_changes')
     if not skill:
+        from app.services.roadmap_action import is_plain_roadmap_edit
+        if body.chat_mode != 'project' and is_plain_roadmap_edit(body.message):
+            return ChatAction('prepare_roadmap_changes')
         map_request = _mindmap_request(body.message)
         if (re.fullmatch(r'\s*(?:请|麻烦)?你?(?:帮我|给我|为我)?(?:画|做|生成|绘制|整理)(?:一[张幅份个])?'
                          r'[^，,；;。！？?\n]{0,60}思维导图[。！!\s]*', map_request)
@@ -75,6 +80,16 @@ def requested_action(body, skill, question: QuestionAction | None) -> ChatAction
         from app.services.explicit_coach_action import explicit_coach_action
         if request := explicit_coach_action(body.message):
             return ChatAction(request[0], arguments=request[1])
+        # Literal lists and single-task commands work without native tools.
+        # Discussions and multi-step plans still belong to the main coach.
+        from app.services.agent_service import literal_plan_request, write_request_kind
+        kind = write_request_kind(body.message)
+        if kind == 'add_daily_plan_items' and literal_plan_request(body.message):
+            return ChatAction(kind)
+        if (kind in ('add_daily_plan_items', 'create_goal_tasks')
+                and re.fullmatch(r'[^:：\n]{1,28}[:：]\s*[^\n?？]{1,120}', body.message.strip())
+                and not re.search(r'然后|顺便|再帮我|或者|还是|\band then\b', body.message, re.I)):
+            return ChatAction(kind)
     return None
 
 
@@ -233,7 +248,7 @@ async def delivery_events(uid: int, conversation_id: int, turn_id: str) -> list[
             events.append(dict(type='question_card_available', **ref))
         if preview := metadata.get('roadmap_preview_path'):
             events.append(dict(type='roadmap_draft_ready', preview_path=preview, **ref))
-        if metadata.get('requested_action') == 'create_note':
+        if metadata.get('requested_action') in _DRAFT_COMMANDS:
             from app.services.coach_drafts import get_drafts_for_messages
             drafts = await get_drafts_for_messages(db, uid, conversation_id, [row.id])
             events.extend(dict(type='draft_created', draft=d) for d in drafts.get(row.id, []) if d['status'] == 'pending')
@@ -295,6 +310,13 @@ async def _local_card(db, uid, body, question, material_ids, task_id):
                                              message=body.message, material_ids=material_ids, task_id=task_id)
         if not values:
             return None, question
+        # Only a fresh, standalone bank question can establish no preceding
+        # assistance. A prior explanation, replay or earlier lesson may cue it.
+        prior_assistant = await db.scalar(select(ChatMessage.id).where(
+            ChatMessage.conversation_id == cid, ChatMessage.role == 'assistant',
+            (ChatMessage.turn_id.is_(None) | (ChatMessage.turn_id != tid)),
+        ).limit(1))
+        unaided_delivery = not prior_assistant and not question.explain_first and not body.replace_reply_id
         source_id = await db.scalar(select(ChatMessage.id).where(
             ChatMessage.conversation_id == cid, ChatMessage.turn_id == tid, ChatMessage.role == 'assistant'))
         if not source_id:
@@ -305,7 +327,8 @@ async def _local_card(db, uid, body, question, material_ids, task_id):
             mid = await db.scalar(select(Chapter.material_id).where(Chapter.id == source.chapter_id))
             revision = cards._content_revision(source)
             binding = cards.QuestionItemBinding(kind='summary_cited', material_id=mid, chapter_id=source.chapter_id,
-                                                question_id=qid, task_id=task_id, content_revision=revision)
+                                                question_id=qid, task_id=task_id, content_revision=revision,
+                                                hint_exposure='none' if unaided_delivery else 'unknown')
             prompts.append(cards.QuestionPromptV2(id=i, **item, binding=binding))
             refs.append(cards.QuestionSource(material_id=mid, chapter_id=source.chapter_id,
                                              question_id=qid, revision=revision[:16]))
@@ -354,7 +377,7 @@ async def _generated_values(provider, action, skill, message, context, uid):
 async def _generation_context(db, uid, body, material_ids, chapter_id):
     """Read only after a local miss. Never substitute an image inventory or a book for a chapter."""
     if chapter_id:
-        from app.services.chapter_source import chapter_source_text, focused_chapter_excerpt
+        from app.services.chapter_source import chapter_passage, chapter_source_text
         row = (await db.execute(select(Chapter, Material).join(Material).where(
             Chapter.id == chapter_id, Material.id.in_(material_ids), Material.user_id == uid))).one_or_none()
         if not row:
@@ -364,7 +387,7 @@ async def _generation_context(db, uid, body, material_ids, chapter_id):
                 or chapter.content_status in {'image', 'failed', 'error', 'scanned'}):
             return ''
         text = (await chapter_source_text(db, material, chapter)).strip()
-        excerpt = focused_chapter_excerpt(text, body.message, max_chars=6000)
+        excerpt = await chapter_passage(db, uid, chapter_id, text, body.message, max_chars=6000)
         return f'{chapter.title}\n{excerpt}'[:6000] if excerpt else ''
     if re.search(r'本章|这一?章|当前章|\bthis chapter\b', body.message, re.I):
         return ''
@@ -410,9 +433,13 @@ async def _deliver_block(db, uid, body, action, skill, material_ids, task_id, ch
     q = action.question
     values = None
     if q:
-        result, q = await _local_card(db, uid, body, q, material_ids, task_id)
-        if result:
-            return result
+        if action.preceding_explanation and not q.topic:
+            # A random question from the chapter needn't test the point just taught.
+            q = await with_recent_stems(db, uid, cid, q)
+        else:
+            result, q = await _local_card(db, uid, body, q, material_ids, task_id)
+            if result:
+                return result
         action = replace(action, question=q)
     else:
         map_request = _mindmap_request(body.message)
@@ -429,6 +456,10 @@ async def _deliver_block(db, uid, body, action, skill, material_ids, task_id, ch
             has_topic = not references_source and bool(mindmap_topic(map_request))
         standalone = has_topic and not material_ids and not chapter_id
         context = '' if standalone else await _generation_context(db, uid, body, material_ids, chapter_id)
+        if (q and action.preceding_explanation and
+                (context or not (material_ids or chapter_id or q.needs_context or '《' in body.message))):
+            context = (context[:4000] + '\n本轮已完成的讲解，围绕该理解点换例子出题：\n'
+                       + action.preceding_explanation[:2000])
         if not context and not standalone:
             if q:
                 return {'status': 'needs_context', 'message': '想练习哪个主题？也可以选中刚才学的章节。'}
@@ -458,6 +489,24 @@ async def _deliver_block(db, uid, body, action, skill, material_ids, task_id, ch
     return await create_coach_mindmap(uid, cid, tid, values, scope=scope)
 
 
+async def attach_after_explanation(*, uid, body, action, skill, material_ids, task_id, chapter_id, locale, text):
+    """Run the second, explicitly requested step without reserving another turn."""
+    from app.database import async_session_maker
+    try:
+        async with async_session_maker() as db:
+            notice, _, outcome = await execute_chat_action(
+                db, uid=uid, body=body, action=replace(action, preceding_explanation=text), skill=skill,
+                material_ids=material_ids, task_id=task_id, chapter_id=chapter_id, locale=locale)
+        return (None if outcome == 'created' else notice), outcome
+    except Exception as exc:
+        logger.warning('Follow-up practice unavailable: %s', type(exc).__name__)
+        # A missing acknowledgement is not a reason to issue a second write.
+        events = await delivery_events(uid, body.conversation_id, str(body.turn_id))
+        if any(e.get('kind') == 'question_set' for e in events):
+            return None, 'created'
+        return t('本次未生成符合要求的{label}，请检查资料或模型后重试。', locale, label=t('题卡', locale)), 'not_delivered'
+
+
 def _web_result(hits, locale):
     from app.services.explicit_coach_action import explicit_action_reply
     from app.services.web_search import citation_url
@@ -473,7 +522,7 @@ async def execute_chat_action(db, *, uid, body, action, skill, material_ids, tas
     """Return visible text and typed events only after a business operation has finished."""
     if action.question and action.question.error:
         return t(action.question.error, locale), [], 'needs_input'
-    spec = coach_tools_for_skill(skill).get(action.name)
+    spec = coach_tools_for_skill(skill, message=body.message).get(action.name)
     if not spec or (action.kind and not settings.CHAT_QUESTION_SETS_ENABLED):
         return t('当前会话未启用这项操作。', locale), [], 'disabled'
     if action.kind:
@@ -500,7 +549,17 @@ async def execute_chat_action(db, *, uid, body, action, skill, material_ids, tas
 
     from app.services.explicit_coach_action import explicit_action_reply
     from app.services.search_settings_service import get_search_settings_dict, search_settings_for_request
-    args = spec.validate(action.arguments, user_id=uid)
+    arguments = action.arguments
+    if action.name in ('create_goal_tasks', 'add_daily_plan_items'):
+        from app.services.agent_service import _heuristic_write_intent
+        from app.services.user_today import user_today
+        candidate = _heuristic_write_intent(body.message, await user_today(db, uid))
+        if candidate['intent'] != action.name:
+            return t('本次未执行。', locale), [], 'not_delivered'
+        arguments = candidate['draft']
+        if action.name == 'add_daily_plan_items':
+            arguments = {'date': arguments['date'], 'items': arguments['items']}
+    args = spec.validate(arguments, user_id=uid)
     search = await get_search_settings_dict(db, uid) if action.name == 'web_search' else {}
     allowed = body.web_search_enabled is not False and search.get('coach_web_search_enabled', True)
     if action.name == 'web_search' and not allowed:
@@ -521,7 +580,7 @@ async def execute_chat_action(db, *, uid, body, action, skill, material_ids, tas
             return t('当前连接不支持带来源的托管搜索，未执行搜索。', locale), [], status
         return explicit_action_reply(action.name, result, locale), [], status
     if (spec.kind == 'write_draft' and result.get('id') and result.get('intent') == action.name
-            and result.get('status') == 'pending' and (result.get('payload') or {}).get('title')):
+            and result.get('status') == 'pending' and result.get('payload')):
         events.append({'type': 'draft_created', 'draft': result})
         status = 'pending'
     elif (spec.kind == 'memory_direct' and result.get('id') and result.get('value')

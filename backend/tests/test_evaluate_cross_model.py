@@ -101,7 +101,13 @@ def offline_sdk_check(protocol, cap, *flags):
             assert not tools.intersection({"web_search", "fetch_url", "inspect_material_image"})
             requests.append(request.url.path)
             text = "private reply synthetic-key"
-            if args.continuity:
+            if args.personalized:
+                payload = json.dumps(data, ensure_ascii=False)
+                assert '接着你刚才的思路' in payload
+                if '3x + 1' in payload:
+                    assert '只给下一步方向性提示' in payload and '直接给出清晰' not in payload
+                text = '合成回答，仅检查交付。'
+            elif args.continuity:
                 payload = json.dumps(data, ensure_ascii=False)
                 assert '上下文工程' in payload and 'KV Cache' in payload
                 assert 'update_session_state' in tools
@@ -181,6 +187,14 @@ def test_continuity_runs_all_forks_and_reports_only_signals_by_default(tmp_path)
     assert report['cases']['switch']['switched'] and report['cases']['switch']['state_revision'] == 2
     assert report['cases']['correction']['retained_turns'] == 5
     assert not report['cases']['resume']['switched']
+
+
+def test_personalized_delivery_requires_real_requests_for_every_learner(tmp_path):
+    raw = isolated(tmp_path, Path(__file__).resolve(), 'responses', '6', '--personalized')
+    report = json.loads(raw)
+    assert len(report['requests']) == 6 and report['summary']['failed'] == 0, report['cases']
+    assert all(item['status'] == 'delivered_for_review' for item in report['cases'].values())
+    assert '合成回答' not in raw and 'synthetic-key' not in raw
 
 
 @pytest.mark.parametrize("bad", [

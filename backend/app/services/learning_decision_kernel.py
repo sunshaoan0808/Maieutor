@@ -563,6 +563,8 @@ def _directive_matches_candidate(directive: DirectiveConstraint, candidate: Acti
     if tk == "task" and tid is not None:
         return candidate.task_id is not None and str(candidate.task_id) == str(tid)
     if tk == "chapter" and tid is not None:
+        if directive.kind in ("prefer_next", "start_at") and candidate.is_due_review:
+            return False  # a due card in the chapter isn't an instruction to review
         return candidate.chapter_id is not None and str(candidate.chapter_id) == str(tid)
     if tk == "concept" and tid is not None:
         return candidate.concept_id is not None and str(candidate.concept_id) == str(tid)
@@ -1058,19 +1060,25 @@ def _candidate_rank_key(
     respect_protection: bool,
 ) -> tuple[int, int, int, int, str, str]:
     """Deterministic ordering per Design G2 & Runbook 1.3."""
-    directive_matched = any(_directive_matches_candidate(d, candidate) for d in prefer_directives)
+    directive_order = next((index for index, d in enumerate(prefer_directives)
+                            if _directive_matches_candidate(d, candidate)), len(prefer_directives))
+    directive_matched = directive_order < len(prefer_directives)
     protected_match = respect_protection and _matches_protection(candidate, snapshot.protection)
 
-    if protected_match:
+    if candidate.is_formal_retest and candidate.metadata.get("verification_in_progress"):
+        tier = -1
+    elif protected_match:
         tier = 0
+    elif directive_matched:
+        # Readiness means a test is available, not that it has begun. Eligibility
+        # and spoiler exclusions are already enforced for every candidate.
+        tier = 5
     elif candidate.kind == "review_failed_retest":
         tier = 10
     elif candidate.kind == "complete_remediation" or (candidate.is_blocking and not candidate.is_formal_retest):
         tier = 11
     elif candidate.kind == "take_retest" or candidate.is_formal_retest:
         tier = 12
-    elif directive_matched:
-        tier = 20
     elif candidate.kind == "resume_handoff":
         tier = 30
     elif candidate.metadata.get("chapter_fallback"):
@@ -1105,7 +1113,7 @@ def _candidate_rank_key(
     stable_id = _candidate_canonical_id(candidate)
     return (
         tier,
-        0 if directive_matched else 1,
+        directive_order,
         scope_affinity,
         due_missing,
         due_sort,
@@ -1184,7 +1192,7 @@ def decide_learning_action(snapshot: LearningWorldSnapshot, turn: TurnInput) -> 
        evidence-driven teaching move if matching an in-scope concept (never forces unrelated retest).
     4. Candidate filtering (validity, scope isolation, incidental chat, expiry, spoiler, readiness,
        avoid directives, time feasibility, current-turn exclusions) and deterministic ranking
-       (protection -> blocking/ready P1 -> active prefer_next/start_at -> fresh handoff ->
+       (ongoing verification/protection -> active prefer_next/start_at -> ready P1 -> fresh handoff ->
        valid resumable position -> task -> due review -> new chapter).
     5. Safe micro-action fallback (distinct action_id, no spoiler, practice_only) when time-limited,
        or quiet pause/ask fallback when no safe material exists (never fabricates a verified test).
@@ -1200,7 +1208,8 @@ def decide_learning_action(snapshot: LearningWorldSnapshot, turn: TurnInput) -> 
     active_directives = tuple(
         d for d in snapshot.directives if _is_directive_effective(d, snapshot.local_date)
     )
-    prefer_directives = tuple(d for d in active_directives if d.kind in ("prefer_next", "start_at"))
+    # The loader preserves chronological order. More recent choices win ties.
+    prefer_directives = tuple(d for d in reversed(active_directives) if d.kind in ("prefer_next", "start_at"))
     avoid_directives = tuple(d for d in active_directives if d.kind == "avoid")
     pause_review_directive = any(
         d.kind == "pause_review" or (d.kind == "avoid" and (d.target_kind or "").lower() == "review")
@@ -1555,6 +1564,8 @@ def decide_learning_action(snapshot: LearningWorldSnapshot, turn: TurnInput) -> 
             chosen = min(
                 eligible_micro,
                 key=lambda c: (
+                    next((i for i, d in enumerate(prefer_directives) if _directive_matches_candidate(d, c)),
+                         len(prefer_directives)),
                     c.min_minutes,
                     0 if c.due_at else 1,
                     c.due_at or "",
@@ -1872,6 +1883,8 @@ def project_session_context(decision: LearningDecision) -> dict[str, Any]:
             step["study_date"] = p.handoff_summary["study_date"]
     if p.kind == "explicit_topic":
         step["topic"] = p.title
+    if p.chapter_id is not None and decision.reason_code == "user_directive_preferred":
+        step.update(chapter_id=p.chapter_id, material_id=p.material_id)
     if p.is_micro:
         step.update(goal_id=p.goal_id, verification_mode="practice_only")
         for key in ("card_id", "deferred_retest_id"):

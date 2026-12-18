@@ -673,7 +673,8 @@ async def test_auto_routing_zero_config_and_coach_dynamic_reconfigure(tmp_path):
     # 1. Domain auto-routing accuracy across all 4 modes without asking user to choose
     mode_agent, _, title_agent, _, bp_agent = infer_anchor_mode_and_starter("完成深入理解Agent全书")
     assert mode_agent == "evolving_system"
-    assert title_agent == "个人 AI Agent 助手"
+    # PC-12: generic Agent learning no longer implies one particular personal project.
+    assert "Agent" in title_agent and "个人 AI Agent 助手" not in title_agent
     assert any(m["key"] == "context" for m in bp_agent["modules"])
 
     mode_sys, _, _, _, bp_sys = infer_anchor_mode_and_starter("系统掌握分布式数据库与存储引擎")

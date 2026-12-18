@@ -30,7 +30,7 @@ import {
   type ConversationStudyMode,
 } from '../../services/conversationApi'
 import { getConversationPath } from '../../services/conversationRoute'
-import { draftAgentWrite, executeAgentWrite, type AgentWriteDraftResponse } from '../../services/agentApi'
+import { executeAgentWrite, type AgentWriteDraftResponse } from '../../services/agentApi'
 import { detectCoachChatEvent, evaluateCoach, recordOpeningProbeAnswer, type OpeningProbeAnswerPayload } from '../../services/coachApi'
 import { getStoredWebSearchMode, getStoredWebSearchProviderName, type AIProvider } from '../../services/aiSettingsApi'
 import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
@@ -185,24 +185,6 @@ function fromHistory(m: ConversationMessage): ChatMessage {
   }
 }
 
-const WRITE_TRIGGERS = [
-  '记个笔记', '记一条笔记', '记一个笔记', '记个灵感', '记一个灵感', '记录一下', '写入笔记', '存到笔记', '保存到笔记', '记到笔记', '记进笔记', '突然有个想法', '临时有个想法', '有个想法', '有一个想法', '我想到',
-  '今天的任务', '今天任务', '今日任务', '今天的计划', '今天计划', '今日计划', '今天待办', '今日待办', '加入今天计划', '加到今天计划', '写到今天计划', '安排到今天',
-  '创建任务', '添加任务', '加入任务', '安排任务', '制定任务', '拆成任务', '拆成子任务', '拆解任务', '生成任务', '做成任务', '目标是', '我的目标', '接下来我要', '接下来我的目标',
-  'create a note', 'make a note', 'save as a note', 'add to my notes', 'remember this',
-  'add to today', 'add to tomorrow', 'plan for', 'make a plan', 'create a task', 'add a task', 'create a goal', 'my goal is', 'remind me',
-]
-// Leave literal colon commands intact for explicit_coach_action; only the server
-// interprets the argument, checks permissions and decides whether to draft or write.
-const DIRECT_COMMAND = /^(?:记住|remember|(?:记|写|创建)(?:一条|一篇|个)?笔记|(?:take|create|save|write) a note|在我的(?:笔记|资料)[中里]搜索|(?:查|搜索)(?:我的)?(?:笔记|资料)|search my (?:notes|(?:study )?materials)|联网搜索|上网搜索|search the web|web search)$/
-export function shouldCheckAgentWrite(text: string) {
-  const clean = text.trim().toLocaleLowerCase()
-  const command = /^([^：:\r\n]+)[:：][ \t]*\S[^\r\n]*$/.exec(clean)?.[1]
-    .replace(/^(?:请帮我|请你?|麻烦你?|帮我|你帮我|please +)/, '').trim()
-  if (command && DIRECT_COMMAND.test(command)) return false
-  return WRITE_TRIGGERS.some(t => clean.includes(t))
-}
-
 export type OpeningProbeAttribution = Omit<OpeningProbeAnswerPayload, 'conversation_id' | 'turn_id'>
 
 export interface ConversationBinding {
@@ -304,8 +286,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
   const [streaming, setStreaming] = useState('')
   const [busy, setBusy] = useState(false)
   const [turn, setTurn] = useState<TurnContext>(EMPTY_CTX)
-  const [writeDraft, setWriteDraft] = useState<AgentWriteDraftResponse | null>(null)
-  const [writeSource, setWriteSource] = useState('')
+  const [writeDraft, setWriteDraft] = useState<(AgentWriteDraftResponse & { source?: string }) | null>(null)
   const [writeBusy, setWriteBusy] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const streamPromiseRef = useRef<Promise<boolean> | null>(null)
@@ -534,7 +515,6 @@ export function useChatController(conversationId: number | null, options: ChatCo
     setMessages([])
     setLoadingConversation(false)
     setWriteDraft(null)
-    setWriteSource('')
     setWriteBusy(false)
     convRef.current = conversationId
     if (conversationId === null) {
@@ -1476,7 +1456,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
     return run
   }, [ensureConversation, navigate, qc, refreshLists, updatePaused])
 
-  /** Entry point for the composer: may route through the agent write draft. */
+  /** Every composer turn goes to chat. Only its server receipts can offer a draft. */
   const send = useCallback(async (text: string, opts: SendOptions = {}, waitForDelivery = false): Promise<boolean> => {
     const clean = text.trim()
     if (!clean || loadingRef.current || busyRef.current || writeBusyRef.current || sendingRef.current) return false
@@ -1484,46 +1464,9 @@ export function useChatController(conversationId: number | null, options: ChatCo
     let handedOff = false
     const scope = captureApiSession()
     const requestedConversation = convRef.current
-    const inSameConversation = () => mounted.current && !scope.signal.aborted && convRef.current === requestedConversation
     try {
       recordCoachActivity(scope.userId)
-      let supportsTools = false
-      const checkWrite = !opts.action && !opts.skillId && !opts.images?.length && shouldCheckAgentWrite(clean)
-      if (checkWrite) {
-        try {
-          const params = new URLSearchParams()
-          if (opts.providerName) params.set('provider_name', opts.providerName)
-          if (opts.model) params.set('model', opts.model)
-          const support = await apiFetch<{ supports_tools: boolean }>(
-            '/api/chat/tool-support' + (params.toString() ? '?' + params.toString() : ''))
-          supportsTools = support.supports_tools
-        } catch {
-          // Older deployments cannot expose a tool model: keep safe draft fallback.
-        }
-      }
-      if (!inSameConversation()) return false
-      if (checkWrite && !supportsTools) {
-        const opId = ++writeOpRef.current
-        writeBusyRef.current = true
-        setWriteBusy(true)
-        try {
-          const draft = await draftAgentWrite(clean)
-          if (!inSameConversation()) return false
-          if (draft.requires_confirmation && draft.intent !== 'none') {
-            setWriteDraft(draft)
-            setWriteSource(clean)
-            return true
-          }
-        } catch (err) {
-          if (inSameConversation()) toast.error(err instanceof Error ? err.message : '草案生成失败，已按普通提问处理')
-        } finally {
-          if (writeOpRef.current === opId) {
-            writeBusyRef.current = false
-            if (mounted.current) setWriteBusy(false)
-          }
-        }
-      }
-      if (!inSameConversation()) return false
+      if (!mounted.current || scope.signal.aborted || convRef.current !== requestedConversation) return false
       handedOff = true
       const delivery = stream(clean, opts)
       if (waitForDelivery) return await delivery
@@ -1867,7 +1810,7 @@ export function useChatController(conversationId: number | null, options: ChatCo
         refreshLists()
         return
       }
-      const userEntry: ChatMessage = { role: 'user', content: writeSource }
+      const userEntry: ChatMessage = { role: 'user', content: writeDraft?.source || draft.summary || '' }
       const assistantEntry: ChatMessage = {
         role: 'assistant',
         content: result.message || (draft.intent === 'create_note' ? '已创建笔记。' : '已创建任务。'),
@@ -1885,7 +1828,6 @@ export function useChatController(conversationId: number | null, options: ChatCo
       messagesRef.current = nextMessages
       setMessages(nextMessages)
       setWriteDraft(null)
-      setWriteSource('')
       if (isNew) {
         skipNextLoadIdRef.current = convId
         if (optionsRef.current.embedded) {
@@ -1905,11 +1847,10 @@ export function useChatController(conversationId: number | null, options: ChatCo
         if (mounted.current) setWriteBusy(false)
       }
     }
-  }, [ensureConversation, navigate, qc, refreshLists, writeSource])
+  }, [ensureConversation, navigate, qc, refreshLists, writeDraft])
 
   const cancelWrite = useCallback(() => {
     setWriteDraft(null)
-    setWriteSource('')
   }, [])
 
   const refreshConversation = useCallback(async () => {

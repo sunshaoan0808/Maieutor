@@ -48,7 +48,9 @@ async def sessions(migrated_database, monkeypatch):
             db.add(User(id=uid, username=f"m07-{uid}", email=f"{uid}@example.org", hashed_password="x"))
         await db.flush()
         db.add_all([CoachPreference(user_id=1, time_zone="Asia/Shanghai"),
-                    Material(id=1, user_id=1, title="算法", content=FACT * 8, updated_at=NOW - timedelta(days=1)),
+                    # PC-11: this fixture needs a verified source, not just a long repeated string.
+                    Material(id=1, user_id=1, title="算法", content=FACT * 8, doc_role_source="manual",
+                             updated_at=NOW - timedelta(days=1)),
                     Concept(id=8, user_id=1, name="最短路", name_normalized="最短路")])
         await db.flush()
         db.add(Note(id=1, user_id=1, material_id=1, title="最短路", content=TEXT, created_at=NOW, updated_at=NOW))

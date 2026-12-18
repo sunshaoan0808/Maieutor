@@ -45,6 +45,40 @@ _PARKED_TANGENT_MARKERS = (
     "unrelated", "later when", "curious later",
 )
 
+_DEFER = re.compile(
+    r'(?:以后|回头|下次|下回|待会儿?|之后|稍后|晚点)(?:再|想)(?:讲|聊|问|看|研究|学|讨论|对比|说|处理)|'
+    r'先(?:帮我)?(?:记下|记一下|放一边|存着|放停车场)|暂存|'
+    r'\b(?:save (?:this |it )?for later|park (?:it|this)|(?:discuss|cover|revisit) (?:this )?later)\b', re.I)
+_ANSWER_NOW = re.compile(
+    r'(?:不(?:用|要|必)?|别|无需)(?:再|先)?(?:暂存|记|存|放|等|留|以后|下次)|'
+    r'现在(?:就|先)?(?:想|要)?(?:讲|说|解|看|学)|直接回答|\b(?:don.t (?:save|park)|(?:explain|answer) now)\b', re.I)
+
+
+def requests_side_deferral(question: str) -> bool:
+    """A possible tangent is context for a reply, not permission to park it."""
+    from app.services.learning_directives import strip_quoted_spans
+
+    text = strip_quoted_spans(question)
+    if re.search(r'翻译|怎么说|什么意思|要不要|是否|(?:吗|呢)[?？]?$|\b(?:translate|should we)\b', text, re.I):
+        return False
+    # A last-minute correction can reverse a request. Evaluate intent per
+    # clause so a negated "park" cannot itself count as a deferral.
+    for clause in reversed(re.split(r'[,，;；。！!\n]', text)):
+        if _ANSWER_NOW.search(clause):
+            return False
+        if _DEFER.search(clause):
+            return True
+    return False
+
+
+def deferred_branch(thread: ChatSideThread, question: str) -> str:
+    """Resolve a bare 'later' against this drawer, never the main conversation."""
+    rest = _DEFER.sub('', question).strip(' ，,。！!.')
+    if re.fullmatch(r'(?:(?:这个|那个|这|那)(?:问题|支线|部分|一步|证明)?)?(?:吧|了)?|please', rest, re.I):
+        return next((m['content'] for m in reversed(_chat_messages(thread.messages_json))
+                     if m['role'] == 'user'), thread.term)
+    return question
+
 _BLOCKING_PREREQ_MARKERS = (
     "前置", "先修", "前提", "基础概念", "怎么推导", "怎么推出来", "怎么来的",
     "为什么这里", "为什么能", "为什么必须", "为什么需要", "卡住", "卡在这",
@@ -94,24 +128,26 @@ def classify_side_question(question: str, *, main_context: str = "") -> str:
     Returns:
     - "blocking_prereq": prerequisite blocking current comprehension -> explain immediately.
     - "quick_lookup": term/symbol/definition lookup -> brief answer & return.
-    - "parked_tangent": non-essential tangent -> park linked to main problem & checkpoint,
-      surfacing only when relevant, NEVER creating a new to-do list.
+    - "parked_tangent": possible detour. Only an explicit deferral or the park
+      control changes its status; otherwise answer now and preserve the checkpoint.
     """
     cleaned = " ".join(str(question or "").strip().split())
     if not cleaned:
         return SIDE_KIND_QUICK_LOOKUP
     lowered = cleaned.lower()
 
+    if requests_side_deferral(cleaned):
+        return SIDE_KIND_PARKED_TANGENT
     if any(marker in lowered for marker in _DEEPEN_MARKERS) or "卡住" in lowered:
         return SIDE_KIND_BLOCKING_PREREQ
     if any(marker in lowered for marker in ('没听懂', '没看懂', '没跟上', '还是不懂', 'still confused')):
         return SIDE_KIND_BLOCKING_PREREQ
-    if any(marker in lowered for marker in _PARKED_TANGENT_MARKERS):
-        return SIDE_KIND_PARKED_TANGENT
     if any(marker in lowered for marker in _BLOCKING_PREREQ_MARKERS):
         return SIDE_KIND_BLOCKING_PREREQ
     if any(marker in lowered for marker in _QUICK_LOOKUP_MARKERS):
         return SIDE_KIND_QUICK_LOOKUP
+    if any(marker in lowered for marker in _PARKED_TANGENT_MARKERS):
+        return SIDE_KIND_PARKED_TANGENT
 
     ctx = " ".join(str(main_context or "").strip().split())
     if len(ctx) >= 10:
@@ -339,15 +375,18 @@ async def _prepare_side_reply_context(
         context_lines.append(
             wrap_untrusted_context("原段摘录", thread.source_excerpt[:1200], source="side_thread_excerpt")
         )
+    checkpoint = _checkpoint_meta(thread.messages_json).get('return_checkpoint')
+    if checkpoint and checkpoint != thread.source_excerpt:
+        context_lines.append(wrap_untrusted_context('主问题断点', checkpoint, source='side_thread_checkpoint', max_chars=500))
     side_kind = classify_side_question(question, main_context=thread.source_excerpt or thread.term or "")
     if getattr(thread, "status", None) == "parked":
         parked = _checkpoint_meta(thread.messages_json).get("parked_question") or thread.term
         context_lines.append(wrap_untrusted_context("暂存的原问题", parked, source="side_thread_parked"))
         context_lines.append("学习者主动接上暂存的问题，请现在直接回答，并按要求深入解释。")
     elif side_kind == SIDE_KIND_BLOCKING_PREREQ:
-        context_lines.append("处理策略：这是阻塞当前理解的前置知识，请立即讲清核心原理与因果，帮用户回到主问题。")
+        context_lines.append("可能缺一个前提；结合原段和上轮问答，补齐卡住的步骤，必要时再回到主问题。")
     elif side_kind == SIDE_KIND_QUICK_LOOKUP:
-        context_lines.append("处理策略：这是快速查词/符号确认，请用最简短的一两句答完，方便立即回到主线。")
+        context_lines.append("可能是查词或符号确认，优先简答；若实际在追问原理或仍没听懂，按需要展开。")
     else:
         context_lines.append("用户主动深入，请直接讲清这个问题。")
     system_prompt = SIDE_SYSTEM_PROMPT + "\n\n" + "\n".join(context_lines)
@@ -576,7 +615,7 @@ async def park_side_question(
     side_kind = classify_side_question(cleaned, main_context=main_context)
     checkpoint_text = (return_checkpoint or main_context or "").strip()[:1200] or None
 
-    if side_kind != SIDE_KIND_PARKED_TANGENT and not force_park:
+    if not force_park and not requests_side_deferral(cleaned):
         action = (
             "explain_immediately"
             if side_kind == SIDE_KIND_BLOCKING_PREREQ

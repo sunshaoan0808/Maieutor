@@ -27,6 +27,9 @@ export interface RoadmapNode {
   why: string
   status_reason: string
   assessment_criteria: string
+  evidence_title?: string
+  source_ref?: { material_id: number; chapter_id: number; version: string }
+  source_current?: boolean
   action: { label: string; path: string }
   suggested_prerequisites: string[]
   confirmed_prerequisites: string[]
@@ -73,7 +76,7 @@ export interface LearningRoadmap {
   direction: {
     key: 'ai_application' | 'english' | 'general'
     title: string
-    kind: 'curated_pilot' | 'conservative_fallback'
+    kind: 'curated_pilot' | 'conservative_fallback' | 'skill_chain' | 'material_outline' | 'coach_curriculum' | 'confirmed'
     is_preview: boolean
     reason: string
   }

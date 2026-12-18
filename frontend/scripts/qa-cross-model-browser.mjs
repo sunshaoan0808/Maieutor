@@ -117,6 +117,7 @@ async function answerWithLostReceipt(event) {
   assert.equal(result.l2_credited, false)
   assert.equal(result.schedule_updated, false)
   assert.match(result.feedback_text, /B\. 5/)
+  assert.match(result.feedback_text, /5 的正因数只有 1 和 5/)
   await card.locator('[data-question-feedback]').filter({ hasText: result.feedback_text }).waitFor()
   assert.equal(await card.getByRole('alert').count(), 0)
   assert(await send.isDisabled())
@@ -151,6 +152,19 @@ async function verifyReopen(context, event, result) {
   assert(await send.isDisabled())
   await card.screenshot({ path: `${work}/reopened.png`, animations: 'disabled' })
   console.log('PASS fresh tab restored one bank card, original selection and feedback without resubmission')
+  const desktop = page.viewportSize()
+  await page.setViewportSize({ width: 390, height: 844 })
+  const feedback = card.locator('[data-question-feedback]')
+  await feedback.scrollIntoViewIfNeeded()
+  for (const el of [card, feedback, send]) {
+    const bounds = await el.boundingBox()
+    assert(bounds && bounds.x >= -1 && bounds.x + bounds.width <= 391, 'question card overflows narrow screen')
+    assert(await el.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'question content clipped')
+  }
+  assert(await five.isChecked() && await send.isDisabled())
+  await card.screenshot({ path: `${work}/narrow-reopened.png`, animations: 'disabled' })
+  await page.setViewportSize(desktop)
+  console.log('PASS 390px: restored choice, controls and feedback fit the viewport')
 }
 
 async function verifyMindmap(context) {
@@ -208,6 +222,27 @@ async function verifyAnkiFailure() {
   console.log('PASS Anki generation: real missing-model 503 retained inputs and retry key')
 }
 
+async function verifyConversationNotDrafted() {
+  // No provider is configured in this fixture. Keep the real draft API, but
+  // supply a synthetic SSE answer so the ordinary chat path remains observable.
+  const drafts = []
+  page.on('request', request => {
+    if (request.url().endsWith('/agent/write/draft')) drafts.push(request.method())
+  })
+  const answer = '先看看这个反例改变了哪个前提。'
+  await page.route(origin + chat, route => route.fulfill({
+    status: 200, contentType: 'text/event-stream',
+    body: `data: ${JSON.stringify({ content: answer })}\n\ndata: [DONE]\n\n`,
+  }), { times: 1 })
+  const message = '我想到一个反例，能帮我看看吗？'
+  await page.locator('#mnemox-chat-input').fill(message)
+  const response = await postAndWait(page, '发送', chat)
+  assert.equal(response.request().postDataJSON().message, message)
+  await page.getByText(answer, { exact: true }).first().waitFor()
+  assert.deepEqual(drafts, [])
+  console.log('PASS counterexample discussion stayed in chat with no draft request (synthetic SSE)')
+}
+
 try {
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 960 },
     serviceWorkers: 'block', reducedMotion: 'reduce' })
@@ -241,8 +276,9 @@ try {
   const result = await answerWithLostReceipt(event)
   await verifyReopen(context, event, result)
   await verifyMindmap(context)
+  await verifyConversationNotDrafted()
   await verifyAnkiFailure()
-  assert.deepEqual(posts, [chat, submit, submit, chat, generate, generate])
+  assert.deepEqual(posts, [chat, submit, submit, chat, chat, generate, generate])
   assert.deepEqual(errors, [])
   assert.deepEqual(externalRequests, [], 'No requests left the local loopback browser')
 } catch (error) {

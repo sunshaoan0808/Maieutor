@@ -41,7 +41,9 @@ _EN_NUMERALS: dict[str, int] = {
 # Quoted spans stripped *before* ASCII-quote normalization so smart quotes and
 # English contractions ("I've", "let's") are handled cleanly.
 _QUOTED_SPAN_RE = re.compile(
-    r"“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』|\"[^\"\n]*\"|(?<![A-Za-z])'[^'\n]+'(?![A-Za-z])"
+    r'```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|^[ \t]*>[^\n]*|`[^`\n]*`|'
+    r'“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"|'
+    r"(?<![A-Za-z0-9])'(?:[^'\n]|(?<=[A-Za-z])'(?=[A-Za-z]))+'(?![A-Za-z0-9])", re.M,
 )
 
 # Translation commands (with or without explicit quotes).
@@ -63,13 +65,18 @@ _NON_SPEAKER_TIME_PREFIX_RE = re.compile(
 _QUESTION_END_RE = re.compile(r"(?:吗|么|嘛|\?|？)\s*$")
 _TIME_NOUN_MODIFIER_RE = re.compile(r"分钟\s*的\s*(?:例子|视频|课|课程|内容|题|练习|演讲|录音|文章|片段)")
 
+_DEPARTURE = re.compile(
+    r'^(?:我|还有|我还有)?\s*([零一二两三四五六七八九十\d]{1,4})\s*分钟(?:以|之)?后(?:我)?(?:就)?(?:得|要|必须)?(?:走|离开|出门|下线|上课|开会)'
+    r'|^i (?:have to|need to|must|will) (?:leave|go) in (\d{1,4}|[a-z-]+) min(?:ute)?s?\b', re.I,
+)
+
 # Speaker current-turn availability expressions (leading or standalone in a clause).
 _ZH_TIME_EXPR_RE = re.compile(
     r"^(?:"
     r"(?:我|现在|今天|这次|本次|目前|临时|暂时|一共|大概|就|还|只|总共|最多|能|可以|\s)*"
     r"(?:有|剩下?|学|用|空出|挤出|安排|给我|留给我|就)\s*"
     r"(?:(?P<zh_num>\d{1,4}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])\s*分钟"
-    r"|(?P<zh_half>半(?:个)?小时)|(?P<zh_quarter>一刻钟))"
+    r"|(?P<zh_half>半(?:个)?小时)|(?P<zh_quarter>一刻钟)|(?P<zh_hours>[一二两三四五六七八九十\d]{1,2})个?小时)"
     r"|(?P<zh_bare_zero>零|0)\s*分钟"
     r")"
     r"(?:的?时间|能学|可以学|可用|左右|了|啦|啊|学习|\s)*"
@@ -79,7 +86,7 @@ _EN_TIME_EXPR_RE = re.compile(
     r"(?:(?:i\s+(?:only\s+|just\s+)?have|i(?:'ve|\s+have)\s+(?:only\s+|just\s+)?got|"
     r"i\s+can\s+(?:study|spare)(?:\s+for)?|only|just)\s+(?:only\s+|just\s+)?"
     r"(?:(?P<en_num>\d{1,4}|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty-five|forty|sixty)"
-    r"\s*min(?:ute)?s?|(?P<en_half>half\s+an\s+hour))"
+    r"\s*min(?:ute)?s?\b|(?P<en_half>half\s+an\s+hour)|(?P<en_hours>\d{1,2}|one|an|two)\s+hours?\b)"
     r"|(?P<en_bare_zero>0|zero)\s*min(?:ute)?s?)"
     r"(?:\s+(?:left|today|to\s+study|right\s+now|available))*",
     re.I,
@@ -93,8 +100,10 @@ _STOP_RE = re.compile(
     re.I,
 )
 _END_LESSON = re.compile(
-    r'^(?:今天(?:就先|就|先)?到这(?:里|儿)?|今天不学了|结束学习|done\s+for\s+today)[吧啦了呀。！!\s]*$', re.I,
+    r'^(?:今天(?:就先|就|先)?(?:学)?到这(?:里|儿)?|今天不学了|结束学习|done\s+for\s+today)[吧啦了呀。！!\s]*$', re.I,
 )
+_FUTURE_CLAUSE = re.compile(r'^(?:明天|下次|下回|下节课|下一次|tomorrow\b|next time\b)', re.I)
+_FINISH_AFTER = re.compile(r'(?:再|然后|之后)(?:下课|结束(?:学习)?|停下)[吧了]?\s*$|\bthen (?:stop|finish)\s*$', re.I)
 
 # Fatigue cues (ephemeral current-turn modifier; only stops if not paired with continue/topic).
 _TIRED_RE = re.compile(
@@ -124,6 +133,35 @@ _DIRECT_EXPLAIN_RE = re.compile(
     r"(?:直接(?:给我)?(?:讲|解释|展示|演示)|只看(?:例子|示例)|先只看|\bjust\s+(?:explain|show)\b)",
     re.I,
 )
+
+_NEGATION = re.compile(
+    r"(?:不要|不想|不必|不用|不需要|不希望|别|勿|无需|禁止|不是|不|\b(?:not|never|don't|without))"
+    r"\s*(?:你|再|先|就|只|直接|just|directly|\s){0,4}$", re.I,
+)
+_HINT_REQUEST = re.compile(
+    r'(?:只(?:给|要)|给我|来)(?:我|个|一点|一条|些|点|一个|小){0,3}(?:提示|线索|思路|启发)'
+    r'|(?:先)?(?:带我理(?:一下|清)?思路|引导(?:我)?(?:一下|理思路)|给(?:我)?点启发|点拨(?:我)?一下)'
+    r'|\b(?:just (?:a |one )?|give me (?:a |one )?)hint\b', re.I,
+)
+_WITHHOLD_SOLUTION = re.compile(
+    r"(?:不太想|不要|别|勿|无需|不用|不想|先不|不希望)(?:你|再|先|直接|提前|现在|就|把|告诉我|给我|塞给我|甩给我|丢给我|给到|要|看|给|给出|说出|公布|揭晓|透露|显示|最终|标准|参考|完整|现成|的){0,6}(?:答案|解法|结论|解答)"
+    r"|\b(?:don't|do not|without|never)\b.{0,34}\b(?:answers?|solutions?)\b", re.I,
+)
+_STEPWISE_DERIVATION_RE = re.compile(
+    r"(?:完整推导|慢慢推(?:导)?|一步步(?:推|讲|算|证)|顺着推|从头推|展开讲|讲给我听|推给我看|详细(?:讲|推)|怎么推(?:导)?的"
+    r"|\b(?:full derivation|derive it step by step|walk me through the derivation)\b)",
+    re.I,
+)
+_SELF_ATTEMPT_RE = re.compile(
+    r"(?:自己|让我(?:先)?(?:试|想|做|推)|\b(?:myself|let me try|on my own)\b)",
+    re.I,
+)
+
+
+def negated_at(text: str, start: int) -> bool:
+    """Only the local modifier of a cue applies, not a refusal in another clause."""
+    return bool(_NEGATION.search(text[max(0, start - 22):start]))
+
 
 # Skip review today & alternative ("换一个") cues.
 _SKIP_REVIEW_RE = re.compile(
@@ -205,9 +243,14 @@ class TurnIntent:
     def requests_practice(self) -> bool:
         return bool(self.allow_questions and not self.no_quiz and not self.tired and not self.skip_review_today
                     and self.intent not in ('stop', 'direct_answer')
-                    and not re.search(r'不想练|别出题|不要出|不考|不要考|不想做题', self.cleaned_text)
-                    and re.search(r'考考?我|测测?我|出[一几道个\d\s]*题|练[一几\d\s]+[道个]?题|quiz me|test me',
-                                  self.cleaned_text, re.I))
+                    and any(not negated_at(self.cleaned_text, m.start()) for m in re.finditer(
+                        r'考考?(?:我|自己)|测测?(?:我|自己)|自测|练练手|试试手|检验一下自己|出[一几道个\d\s]*题|练[一几\d\s]+[道个]?题|quiz me|test me',
+                        self.cleaned_text, re.I)))
+
+    @property
+    def hint_only(self) -> bool:
+        # “Quiz me without showing the answer” explicitly asks for practice.
+        return 'withhold_solution' in self.reason_codes and not self.requests_practice
 
     def semantic_key(self) -> tuple[object, ...]:
         """Channel- and wording-independent key used for deterministic decision hashing."""
@@ -218,6 +261,7 @@ class TurnIntent:
             self.allow_questions,
             self.no_quiz,
             self.direct_style,
+            self.hint_only,
             self.tired,
             self.wants_deep_dive,
             self.skip_review_today,
@@ -246,10 +290,9 @@ class TurnIntent:
         }
 
 
-def _strip_quoted_spans(text: str) -> tuple[str, bool]:
+def strip_quoted_spans(text: str) -> str:
     """Remove quoted spans before cue extraction so quoted text cannot inject constraints."""
-    stripped, count = _QUOTED_SPAN_RE.subn(" ", text)
-    return stripped, count > 0
+    return _QUOTED_SPAN_RE.sub(' ', text or '')
 
 
 def _normalize_text(text: str) -> str:
@@ -289,6 +332,13 @@ def _extract_clause_minutes(clause: str) -> tuple[int | None, str]:
     if _TIME_NOUN_MODIFIER_RE.search(trimmed):
         return None, trimmed
 
+    departure = _DEPARTURE.match(trimmed)
+    if departure:
+        raw = (departure[1] or departure[2]).lower()
+        minutes = _parse_cn_number(raw) if departure[1] or raw.isdecimal() else _EN_NUMERALS.get(raw)
+        if minutes is not None and minutes <= MAX_DAILY_MINUTES:
+            return minutes, trimmed[departure.end():].strip()
+
     match = _ZH_TIME_EXPR_RE.match(trimmed)
     if match:
         rest = trimmed[match.end():].strip()
@@ -299,6 +349,9 @@ def _extract_clause_minutes(clause: str) -> tuple[int | None, str]:
             minutes: int | None = 30
         elif match.group("zh_quarter"):
             minutes = 15
+        elif match.group('zh_hours'):
+            hours = _parse_cn_number(match.group('zh_hours'))
+            minutes = hours * 60 if hours is not None else None
         elif match.group("zh_bare_zero") is not None:
             minutes = 0
         else:
@@ -312,6 +365,9 @@ def _extract_clause_minutes(clause: str) -> tuple[int | None, str]:
         rest = trimmed[match.end():].strip()
         if match.group("en_half"):
             minutes = 30
+        elif match.group('en_hours'):
+            hours = match.group('en_hours').lower()
+            minutes = (int(hours) if hours.isdecimal() else _EN_NUMERALS.get(hours, 1)) * 60
         elif match.group("en_bare_zero") is not None:
             minutes = 0
         else:
@@ -346,20 +402,7 @@ def _clean_topic_fragment(fragment: str) -> str | None:
 
 def parse_available_minutes(text: str | None) -> int | None:
     """Parse only a speaker's current-turn availability statement (never quotes/translations)."""
-    if not text or not text.strip():
-        return None
-    no_quotes, _ = _strip_quoted_spans(text)
-    normalized = _normalize_text(no_quotes)
-    if _is_translation_clause(normalized):
-        return None
-    for raw_clause in re.split(r"[,。.!;，！；\n]+", normalized):
-        clause = raw_clause.strip()
-        if not clause or _is_translation_clause(clause):
-            continue
-        minutes, _ = _extract_clause_minutes(clause)
-        if minutes is not None:
-            return minutes
-    return None
+    return parse_turn_constraints(text).available_minutes
 
 
 def is_resume_utterance(text: str | None) -> bool:
@@ -402,7 +445,7 @@ def _parse_turn(
     2. Time and fatigue are modifiers, never substitutes for topic or resume.
     3. ``available_minutes=None`` (unknown) is strictly distinct from ``0`` (zero minutes).
     4. All resume synonyms normalize to identical ``intent="resume"`` semantics (C05/F4).
-    5. Multiple constraints intersect rather than overwrite each other.
+    5. A revised duration replaces the earlier utterance, never the explicit UI cap.
     """
     raw = (text or "").strip()
     dedup_excluded = tuple(dict.fromkeys(str(aid).strip() for aid in excluded_action_ids if str(aid).strip()))
@@ -441,7 +484,8 @@ def _parse_turn(
         )
 
     # Step 1: Strip quoted spans *before* normalizing ASCII quotes/punctuation.
-    without_quotes, had_quotes = _strip_quoted_spans(raw)
+    without_quotes = strip_quoted_spans(raw)
+    had_quotes = without_quotes != raw
     normalized = _normalize_text(without_quotes)
 
     # Whole-utterance translation check before splitting on punctuation, so
@@ -487,6 +531,9 @@ def _parse_turn(
     parsed_minutes: int | None = None
     has_translation = False
     has_stop = False
+    has_current_request = False
+    withhold_solution = False
+    explicit_hint_request = False
     has_tired = False
     has_deep_dive = False
     has_no_quiz = False
@@ -509,7 +556,7 @@ def _parse_turn(
         # Extract speaker availability window if present.
         clause_minutes, remainder = _extract_clause_minutes(clause)
         if clause_minutes is not None:
-            parsed_minutes = clause_minutes if parsed_minutes is None else min(parsed_minutes, clause_minutes)
+            parsed_minutes = clause_minutes
             reason_codes.append("parsed_time_limit")
             clause = remainder
             if not clause:
@@ -551,15 +598,24 @@ def _parse_turn(
             if not clause:
                 continue
 
-        # Explicit stop cue.
-        if _STOP_RE.search(clause):
+        # Only a whole command can end the conversation. An object (pause a
+        # video), a question or a recap request must reach the coach intact.
+        command = re.sub(r'^(?:请|那就|please\s+)', '', clause, flags=re.I)
+        if (_STOP_RE.fullmatch(command) or _STOP_RE.fullmatch(command.rstrip('吧啦呀啊 '))
+                or _END_LESSON.fullmatch(command)):
             has_stop = True
             reason_codes.append("explicit_stop")
-            if _END_LESSON.fullmatch(clause):
+            if _END_LESSON.fullmatch(command):
                 reason_codes.append('end_lesson')
-            clause = _STOP_RE.sub(" ", clause).strip()
-            if not clause:
-                continue
+            continue
+        if ((finish := _FINISH_AFTER.search(clause)) and not _FUTURE_CLAUSE.match(clause)
+                and not negated_at(clause, finish.start())
+                and any(not _FUTURE_CLAUSE.match(c) and re.search(r'总结|回顾|复盘|recap|summari[sz]e', c, re.I)
+                        for c in cleaned_clauses[-2:])):
+            reason_codes.append('end_lesson')
+        if (clause.casefold() not in _NON_TOPIC_TOKENS | {'谢谢', '谢谢你'}
+                and (not classify_direction or not _FUTURE_CLAUSE.match(clause) or _QUESTION_END_RE.search(clause))):
+            has_current_request = True
 
         # No-quiz cue.
         if _NO_QUIZ_RE.search(clause):
@@ -569,10 +625,18 @@ def _parse_turn(
             if not clause:
                 continue
 
-        # Direct-answer cue ("只要答案", "直接告诉我", "just tell me").
-        if _DIRECT_ANSWER_RE.search(clause):
+        # A local refusal applies to the solution, not to the entire activity.
+        matched_hint = any(not negated_at(clause, m.start()) for m in _HINT_REQUEST.finditer(clause))
+        if _WITHHOLD_SOLUTION.search(clause) or matched_hint:
+            withhold_solution = True
+            if matched_hint:
+                explicit_hint_request = True
+            has_direct_answer = has_direct_explain = False
+            topic_fragments.append(clause)
+            continue
+        if any(not negated_at(clause, m.start()) for m in _DIRECT_ANSWER_RE.finditer(clause)):
+            withhold_solution = False
             has_direct_answer = True
-            has_no_quiz = True
             reason_codes.append("direct_answer_requested")
             clause = _DIRECT_ANSWER_RE.sub(" ", clause).strip()
             cleaned_direct = _clean_topic_fragment(clause)
@@ -581,9 +645,8 @@ def _parse_turn(
             continue
 
         # Direct explanation with a topic ("直接讲法语", "只看例子").
-        if _DIRECT_EXPLAIN_RE.search(clause):
+        if any(not negated_at(clause, m.start()) for m in _DIRECT_EXPLAIN_RE.finditer(clause)):
             has_direct_explain = True
-            has_no_quiz = True
             reason_codes.append("direct_explain_requested")
             cleaned_topic = _clean_topic_fragment(clause)
             if cleaned_topic:
@@ -627,6 +690,24 @@ def _parse_turn(
 
     if has_deep_dive:
         has_tired = False
+
+    if withhold_solution:
+        # "别直接给结论，慢慢推导/一步步推给我看" rejects a shortcut answer in favor
+        # of a full step-by-step derivation, rather than forbidding the coach from
+        # completing the derivation (hint_only). Keep hint_only when the learner asks
+        # for hints or wants to work it out themselves.
+        joined_cleaned = " ".join(cleaned_clauses)
+        wants_coach_derivation = (
+            not explicit_hint_request
+            and not _SELF_ATTEMPT_RE.search(joined_cleaned)
+            and bool(_STEPWISE_DERIVATION_RE.search(joined_cleaned))
+        )
+        if not wants_coach_derivation:
+            reason_codes.append('withhold_solution')
+        reason_codes = [code for code in reason_codes if code not in ('direct_answer_requested', 'direct_explain_requested')]
+    if has_stop and (has_current_request or has_translation):
+        has_stop = False
+        reason_codes.append('pause_progression')
 
     final_skip_review = bool(skip_review_today) or has_skip_review
     explicit_topic = " ".join(topic_fragments).strip() if topic_fragments else None
@@ -676,7 +757,8 @@ def _parse_turn(
     else:
         final_no_quiz = has_no_quiz or final_direct_style
 
-    if intent in ("stop", "direct_answer") or final_minutes == 0 or final_no_quiz or has_tired:
+    if (intent in ("stop", "direct_answer") or final_minutes == 0 or final_no_quiz or has_tired
+            or 'pause_progression' in reason_codes or 'end_lesson' in reason_codes):
         allow_questions = 0
     else:
         allow_questions = 1

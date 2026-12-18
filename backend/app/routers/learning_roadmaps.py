@@ -149,10 +149,12 @@ async def answer_diagnostic_question(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    user_id = int(current_user.id)
+    await db.rollback()  # release auth reads before remote grading
     try:
         return await submit_answer(
             db,
-            int(current_user.id),
+            user_id,
             run_id,
             node_key=body.node_key,
             answer=body.answer,
@@ -181,14 +183,21 @@ async def create_roadmap_draft(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return await create_draft(
-        db,
-        int(current_user.id),
-        goal_id=body.goal_id,
-        diagnostic_run_id=body.diagnostic_run_id,
-        direction_key=body.direction_key,
-        use_ai_summary=body.use_ai_summary,
-    )
+    user_id = int(current_user.id)
+    if body.use_ai_summary:
+        # End the auth lookup so generation owns a clean read-only transaction.
+        await db.rollback()
+    try:
+        return await create_draft(
+            db,
+            user_id,
+            goal_id=body.goal_id,
+            diagnostic_run_id=body.diagnostic_run_id,
+            direction_key=body.direction_key,
+            use_ai_summary=body.use_ai_summary,
+        )
+    except RoadmapVersionConflict as exc:
+        raise _conflict(exc) from exc
 
 
 @router.post("/drafts/import")

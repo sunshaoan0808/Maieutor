@@ -33,6 +33,14 @@ it('never attaches interview questions to another route or a misleading substrin
   expect(getInterviewQuestionForNode('v2_A01-extra')).toBeNull()
 })
 
+it('does not prefill a specific learner’s resume or project', () => {
+  for (const item of INTERVIEW_QUESTIONS) {
+    const prompt = buildInterviewPracticePrompt('练习', item)
+    expect(prompt).not.toMatch(/启问|招投标|标书系统|你简历中/)
+    expect(prompt).toContain('假设')
+  }
+})
+
 it('starts with a single question and makes the grading, provenance and mastery boundaries explicit', () => {
   const question = getInterviewQuestionForNode('v2_A01')!
   const prompt = buildInterviewPracticePrompt('A01 · Python 数据与异常', question)

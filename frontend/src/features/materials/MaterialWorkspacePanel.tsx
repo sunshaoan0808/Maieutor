@@ -328,7 +328,7 @@ export function MaterialWorkspacePanel({
       )}
 
       {workspace.ground_truth_warning && (
-        <Notice tone="ink" title={tr('个人笔记与权威资料隔离提示')}>
+        <Notice tone="ink" title={tr(workspace.doc_role === 'notes' ? '个人笔记与权威资料隔离提示' : '资料核对提示')}>
           <p>{workspace.ground_truth_warning}</p>
         </Notice>
       )}

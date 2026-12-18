@@ -12,17 +12,21 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.concept import Concept, ConceptAlias, ConceptEdge
 from app.models.goal import Goal, Task
+from app.models.learning_event import LearningEvent
+from app.models.learning_roadmap import LearningRoadmapVersion
 from app.models.learner_model import LearnerEvidence, UserConceptState
+from app.services.goal_topics import mentions
 from app.services.learning_roadmap_templates import direction_for_goal, roadmap_template
 from app.services.learner_model_service import counts_as_ability
+from app.utils.utc import to_utc_iso
 
 
-TEMPLATE_VERSION = "2026-11-14-v1"
+TEMPLATE_VERSION = "2026-12-18-v2"
 DIMENSIONS = (
     ("design", "需求与设计"),
     ("principle", "原理解释"),
@@ -53,7 +57,7 @@ def _norm(value: str) -> str:
 
 
 def _date(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
+    return to_utc_iso(value) if value else None
 
 
 def _signal(row: LearnerEvidence) -> dict[str, Any]:
@@ -121,10 +125,11 @@ def build_roadmap(
     confirmed_edges: list[ConceptEdge] | None = None,
     tasks: list[Task] | None = None,
     truncated: bool = False,
+    curriculum: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Pure renderer for independent, deterministic multi-user fixture tests."""
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    template = copy.deepcopy(roadmap_template(direction_key, goal.title if goal else ""))
+    template = curriculum or copy.deepcopy(roadmap_template(direction_key, goal.title if goal else ""))
     all_concepts = list(concepts or [])
     concept_by_id = {int(c.id): c for c in all_concepts}
     name_to_ids: dict[str, set[int]] = defaultdict(set)
@@ -153,9 +158,13 @@ def build_roadmap(
     all_node_ids: dict[str, set[int]] = {}
     for stage in template["stages"]:
         for n in stage["nodes"]:
-            ids: set[int] = set()
-            for name in (n["title"], *n["aliases"]):
-                ids.update(name_to_ids.get(_norm(name), set()))
+            # A learner can change a display label without rebinding the skill.
+            # Chapter names in particular are not globally unique concept IDs.
+            ids = {cid for cid in n.get("concept_ids", []) if cid in concept_by_id
+                   and concept_by_id[cid].review_status == "confirmed"}
+            if not n.get("source_ref") and not n.get("concept_ids") and not n.get("practice_origin"):
+                for name in (n.get("evidence_title", n["title"]), *n["aliases"]):
+                    ids.update(name_to_ids.get(_norm(name), set()))
             all_node_ids[n["key"]] = ids
 
     stages: list[dict[str, Any]] = []
@@ -167,14 +176,18 @@ def build_roadmap(
                 (signal for concept_id in ids for signal in by_concept.get(concept_id, [])),
                 key=lambda e: (e["observed_at"] or "", e["id"]), reverse=True,
             )
-            matched_tasks = [
-                task for task in task_list if
-                _norm(task.title) in {_norm(n["title"]), *(_norm(a) for a in n["aliases"])}
-            ]
+            labels = {_norm(n.get("evidence_title", n["title"])), *(_norm(a) for a in n["aliases"])}
+            matched_tasks = [task for task in task_list if (
+                task.roadmap_node_key == n["key"] if task.roadmap_node_key else
+                task.chapter_id == n["source_ref"]["chapter_id"] if n.get("source_ref") else
+                not n.get('practice_origin') and _norm(task.title) in labels
+            )]
             direct = [e for e in signals if e["category"] == "direct" and e["kind"] in DIRECT_TYPES]
             # Missing older evidence must never produce a new mastery claim.
             require_application = (direction_key == "ai_application" and stage["key"] != "diagnostic")
-            mastered = not truncated and _mastery_eligible(signals, require_application=require_application)
+            mastered = not truncated and bool(ids) and all(
+                _mastery_eligible(by_concept[cid], require_application=require_application) for cid in ids
+            )
             has_activity = bool(signals) or bool(matched_tasks)
             if mastered:
                 status = "mastered"
@@ -182,8 +195,6 @@ def build_roadmap(
                 status = "needs_validation"
             elif has_activity:
                 status = "learning"
-            elif goal and matched_tasks:
-                status = "not_started"
             else:
                 status = "needs_diagnosis"
             # Future-scheduled tasks can justify 'not started', but cannot
@@ -196,18 +207,23 @@ def build_roadmap(
                 and state_by_id[cid].next_review_at.replace(tzinfo=None) <= now
                 for cid in ids if cid in state_by_id
             )
-            suggested = n["suggested_prerequisites"]
+            suggested = [key for key in n["suggested_prerequisites"] if key in all_node_ids and key != n["key"]]
             confirmed_prereqs = [
                 other for other, other_ids in all_node_ids.items()
-                if other != n["key"] and any((from_id, to_id) in hard_edges for from_id in other_ids for to_id in ids)
+                if other != n["key"] and (other in n.get("confirmed_prerequisites", [])
+                    or any((from_id, to_id) in hard_edges for from_id in other_ids for to_id in ids))
             ]
             # A cycle/related_to does not become a hard lock. This first read-only
             # view surfaces user-confirmed dependencies without changing any plan.
+            dimensions = DIMENSIONS if direction_key == "ai_application" else (
+                ("principle", "原理解释"), ("application", "独立应用"), ("recall", "主动回忆"))
             supported_dimensions = {
                 key: {"label": label, "direct_count": sum(
-                    1 for e in signals if e["dimension"] == key and e["category"] == "direct"
+                    1 for e in signals if e["category"] == "direct" and (
+                        e["dimension"] == key if direction_key == "ai_application" else
+                        ("principle" if e["kind"] == "explanation" else e["kind"]) == key)
                 )}
-                for key, label in DIMENSIONS
+                for key, label in dimensions
             }
             why = n["why"]
             if status == "needs_diagnosis":
@@ -224,7 +240,10 @@ def build_roadmap(
                 "status_label": STATUS_LABELS[status], "required": n["required"],
                 "why": why, "status_reason": reason,
                 "assessment_criteria": n["assessment_criteria"],
-                "action": ACTION_ROUTES[n["default_action"]],
+                "action": n.get("action") or ACTION_ROUTES[n["default_action"]],
+                "evidence_title": n.get("evidence_title", n["title"]),
+                **({"source_ref": n["source_ref"], "source_current": n.get("source_current", True)}
+                   if n.get("source_ref") else {}),
                 "suggested_prerequisites": list(suggested),
                 "confirmed_prerequisites": confirmed_prereqs,
                 "blocked": False,  # Resolved in a second pass across all stages.
@@ -242,7 +261,8 @@ def build_roadmap(
                 },
                 "task_count": len(matched_tasks),
             })
-        stage_status = "mastered" if all(n["status"] == "mastered" for n in rendered_nodes if n["required"]) else (
+        required = [n for n in rendered_nodes if n["required"]]
+        stage_status = "mastered" if required and all(n["status"] == "mastered" for n in required) else (
             "learning" if any(n["status"] != "needs_diagnosis" for n in rendered_nodes) else "needs_diagnosis"
         )
         stages.append({
@@ -285,9 +305,9 @@ def build_roadmap(
     # Goal-dependent stage ordering is only a candidate ordering; it is not
     # saved as a confirmed user plan. RAG and Agent may be learned in parallel.
     goal_title = (goal.title or "").lower() if goal else ""
-    if direction_key == "ai_application" and (
-        ("agent" in goal_title or "智能体" in goal_title or "tool calling" in goal_title)
-        and not ("rag" in goal_title or "检索" in goal_title)
+    if direction_key == "ai_application" and template["kind"] == "curated_pilot" and (
+        mentions(goal_title, ("agent", "智能体", "tool calling"))
+        and not mentions(goal_title, ("rag", "检索"))
     ):
         stages.sort(key=lambda s: ({"diagnostic": 0, "foundations": 1, "agent": 2, "rag": 3, "system": 4, "interview": 5}.get(s["key"], 100)))
     required_nodes = [n for s in stages for n in s["nodes"] if n["required"]]
@@ -302,7 +322,7 @@ def build_roadmap(
         # Resume a task or validate an attempted node before opening a new one.
         order = {"needs_validation": 0, "learning": 1, "needs_diagnosis": 2, "not_started": 3}
         if candidates:
-            next_node = min(candidates, key=lambda n: (order.get(n["status"], 10), current_stage["nodes"].index(n)))
+            next_node = min(candidates, key=lambda n: (n["blocked"], order.get(n["status"], 10), current_stage["nodes"].index(n)))
     mastered_count = len(required_nodes) - len(remaining)
     evidenced_count = sum(n["evidence_counts"]["direct"] > 0 for n in required_nodes)
     return {
@@ -327,22 +347,35 @@ def build_roadmap(
             "current_stage_key": current_stage["key"] if current_stage else None,
             "next_node_key": next_node["key"] if next_node else None,
             "mastered_definition": "至少两个不同日期、独立无提示的可追溯直接证据；工程实操节点还需要一条独立应用或排错证据。",
-            "progress_denominator": "当前试点模板中的必修节点，不代表真实岗位胜任率",
+            "progress_denominator": "当前路线中的必修节点，不代表真实能力的百分比",
         },
         "limitations": [
             "目标标题与自述不等于独立能力证据；没有证据均标为待诊断。",
             "课程节点之间的建议先修关系不是已审核的个人知识图谱硬依赖。",
-            "阶段与顺序是即时只读候选，不保存、不自动创建任务；未来版本化/确认属于 M3/M4。",
+            "路线调整需确认后生效，不自动创建任务。",
             *(["用户证据超过只读查询上限；结果可能不完整，不据此认证新掌握。"] if truncated else []),
             *(["个人知识图谱存在先修依赖环；相关节点不应用作硬阻断，请核对关系。"] if cyclical else []),
         ],
     }
 
 
+async def active_route(db: AsyncSession, user_id: int, goal_id: int | None) -> LearningRoadmapVersion | None:
+    if goal_id is None:
+        goal_id = await db.scalar(select(Goal.id).where(Goal.user_id == user_id, Goal.status == "active")
+                                  .order_by(Goal.created_at.desc(), Goal.id.desc()).limit(1))
+    if goal_id is None:
+        return None
+    return await db.scalar(select(LearningRoadmapVersion).where(
+        LearningRoadmapVersion.user_id == user_id, LearningRoadmapVersion.goal_id == goal_id,
+        LearningRoadmapVersion.status == "active",
+    ).execution_options(populate_existing=True))
+
+
 async def current_roadmap(
     db: AsyncSession, user_id: int, *, goal_id: int | None = None,
     direction_key: str = "auto",
     preserve_goal_binding: bool = False,
+    snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     goals = (await db.scalars(select(Goal).where(Goal.user_id == user_id)
                               .order_by(Goal.created_at.desc(), Goal.id.desc()).limit(100))).all()
@@ -363,7 +396,7 @@ async def current_roadmap(
     # silently reinterpret or overwrite their existing goals.
     direction = (
         direction_for_goal(selected_goal.title) if direction_key == "auto" and selected_goal
-        else ("ai_application" if direction_key == "auto" else direction_key)
+        else ("general" if direction_key == "auto" else direction_key)
     )
     if (direction_key != "auto" and selected_goal
             and direction_for_goal(selected_goal.title) != direction
@@ -385,9 +418,13 @@ async def current_roadmap(
         aliases = list((await db.scalars(select(ConceptAlias).where(
             ConceptAlias.user_id == user_id, ConceptAlias.concept_id.in_(ids)
         ).limit(5000))).all())
-        evidences = list((await db.scalars(select(LearnerEvidence).where(
-            LearnerEvidence.user_id == user_id, LearnerEvidence.concept_id.in_(ids)
-        ).order_by(LearnerEvidence.observed_at.desc(), LearnerEvidence.id.desc())
+        signals = select(LearnerEvidence).outerjoin(
+            LearningEvent, LearningEvent.id == LearnerEvidence.source_event_id,
+        ).where(LearnerEvidence.user_id == user_id, LearnerEvidence.concept_id.in_(ids),
+                or_(LearnerEvidence.source_event_id.is_(None), LearningEvent.user_id == user_id))
+        if selected_goal:
+            signals = signals.where(or_(LearningEvent.goal_id.is_(None), LearningEvent.goal_id == selected_goal.id))
+        evidences = list((await db.scalars(signals.order_by(LearnerEvidence.observed_at.desc(), LearnerEvidence.id.desc())
             .limit(MAX_EVIDENCE + 1))).all())
         truncated |= len(evidences) > MAX_EVIDENCE
         evidence = evidences[:MAX_EVIDENCE]
@@ -402,11 +439,16 @@ async def current_roadmap(
             ConceptEdge.edge_type == "prerequisite_of",
         ))).all())
     tasks = []
+    curriculum = None
     if selected_goal is not None:
+        from app.services.goal_curriculum import goal_template, snapshot_template
+
+        curriculum = (await snapshot_template(db, selected_goal, direction, snapshot) if snapshot else
+                      await goal_template(db, selected_goal, direction))
         tasks = list((await db.scalars(select(Task).where(Task.goal_id == selected_goal.id)
                                        .order_by(Task.id).limit(500))).all())
     return build_roadmap(
         direction_key=direction, goal=selected_goal, goals=list(goals),
         concepts=concepts, aliases=aliases, evidence=evidence, states=states,
-        confirmed_edges=edges, tasks=tasks, truncated=truncated,
+        confirmed_edges=edges, tasks=tasks, truncated=truncated, curriculum=curriculum,
     )

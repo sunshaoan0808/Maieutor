@@ -24,11 +24,12 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.anchor_case import AnchorCase, AnchorCaseRevision
-from app.models.chat import ChatConversation
+from app.models.chat import ChatConversation, ChatProject, ChatProjectMaterial
 from app.models.concept import Concept, ConceptAlias
 from app.models.goal import Goal
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.material import Chapter, Material
+from app.services.goal_topics import mentions
 from app.services.learner_model_service import counts_as_ability
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_utc_iso, utc_now_db
@@ -90,6 +91,7 @@ _RECURRING_SCENARIO_KEYWORDS = (
 )
 _FRAMEWORK_ONLY_KEYWORDS = (
     "单词", "词汇", "背诵", "词表", "速查", "闪卡", "常识", "杂记", "碎片", "百科", "清单",
+    "vocabulary", "flashcards", "glossary", "quick reference",
 )
 
 
@@ -108,12 +110,53 @@ def _format_version_label(version_num: int) -> str:
     return f"V{max(1, int(version_num))}.0"
 
 
+def _agent_scenario(context: str, title: str) -> tuple[str, dict[str, Any]]:
+    """Modules describe the hypothetical task, never the learner's abilities."""
+    modules = []
+    tensions = []
+
+    def add(key, name, *concepts):
+        modules.append({"key": key, "name": name, "concept_names": list(concepts)})
+
+    support = ("客服", "工单", "售后", "customer service", "customer support", "helpdesk")
+    research = ("科研", "论文", "文献", "学术", "research", "citation", "literature")
+    # The stated application wins over incidental subject terms from other books.
+    if mentions(context, support) and not mentions(title, research):
+        title = "企业客服 · 请求处理与人工交接"
+        add("triage", "识别诉求与核对工单身份", "意图识别", "身份核验")
+        add("tool_calling", "查询订单与核验操作权限", "工具调用", "Tool Calling")
+        add("handoff", "政策冲突与转人工", "人工复核")
+        tensions.append("客户要求立即退款，但订单记录与客户描述不符。哪些信息应先核验，何时交给人工？")
+    elif mentions(context, research):
+        title = "科研检索 · 从问题到可追溯引用"
+        add("scope", "界定研究问题和纳入条件", "检索式")
+        add("retrieval", "多源文献检索与去重", "混合检索", "RAG")
+        add("citations", "原文定位与引用核验", "证据溯源")
+        add("conflict", "比较结论与适用条件", "反证")
+        tensions.append("两篇论文结论相反时，怎样回到原文核对样本、条件与引用？")
+    else:
+        title = f"{title[:48]} · 任务推演"
+        add("tool_calling", "工具调用 (Tool Calling)", "Tool Calling", "工具调用", "Function Calling")
+        modules[0].update(case_status="assumed", design_decision="教学示例提供一个可调用工具，尚未验证学习者能否实现。")
+        add("context", "上下文管理 (Context)", "上下文工程", "Context Management", "上下文窗口")
+        if mentions(context, ("缓存", "cache", "前缀")):
+            add("cache", "前缀缓存 (Prompt Cache)", "Prompt Cache", "KV Cache", "缓存")
+        if mentions(context, ("记忆", "memory")):
+            add("memory", "跨轮记忆与撤回", "长期记忆", "Memory")
+        if mentions(context, ("rag", "检索", "retrieval")):
+            add("retrieval", "检索与出处核验", "RAG", "混合检索")
+        add("runtime_eval", "失败恢复与评测", "Runtime", "Evaluation", "评测")
+        tensions.append("工具调用中途失败时，怎样保留已完成的步骤，又避免重复执行？")
+    return title, normalize_blueprint({"modules": modules, "open_tensions": tensions})
+
+
 def infer_anchor_mode_and_starter(
     goal_title: str,
     *,
     description: str | None = None,
     folder_path: str | None = None,
     material_title: str | None = None,
+    project_title: str | None = None,
     query: str | None = None,
     forced_mode: str | None = None,
 ) -> tuple[str, str, str, str, dict[str, Any]]:
@@ -122,27 +165,30 @@ def infer_anchor_mode_and_starter(
     Returns ``(anchor_mode, routing_reason, title, goal_summary, blueprint)``.
     """
     clean_title = " ".join((goal_title or "").split()).strip() or "当前学习目标"
-    hay = " ".join(
-        part for part in (goal_title, description, folder_path, material_title, query) if part
-    ).casefold()
-
-    is_agent = any(kw in hay for kw in _AGENT_KEYWORDS)
+    goal_context = " ".join(filter(None, (goal_title, description)))
+    sources = " ".join(filter(None, (folder_path, material_title, project_title)))
+    # A side question or unrelated folder must not turn an explicit domain into
+    # another course. Use supporting context to fill gaps and shape the example.
+    domains = (_AGENT_KEYWORDS + _SYSTEM_ENGINEERING_KEYWORDS + _PROBLEM_CHAIN_KEYWORDS
+               + _RECURRING_SCENARIO_KEYWORDS + _FRAMEWORK_ONLY_KEYWORDS)
+    hay = goal_context if mentions(goal_context, domains) else sources
+    is_agent = mentions(hay, _AGENT_KEYWORDS)
     if forced_mode in VALID_ANCHOR_MODES:
         mode = forced_mode
         reason = f"按指定模式路由为「{MODE_LABELS[mode]}」"
-    elif any(kw in hay for kw in _FRAMEWORK_ONLY_KEYWORDS) and not is_agent:
+    elif mentions(hay, _FRAMEWORK_ONLY_KEYWORDS):
         mode = "framework_only"
         reason = "检测到碎片/词表速查型目标，默认采用纯全局知识框架，不强行编造系统案例"
     elif is_agent:
         mode = "evolving_system"
         reason = "检测到 Agent / LLM 工程体系目标，自动路由为持续演进系统沙盘"
-    elif any(kw in hay for kw in _PROBLEM_CHAIN_KEYWORDS):
+    elif mentions(hay, _PROBLEM_CHAIN_KEYWORDS):
         mode = "problem_chain"
         reason = "检测到数理/算法/原理推导型目标，自动路由为核心问题演进链"
-    elif any(kw in hay for kw in _RECURRING_SCENARIO_KEYWORDS):
+    elif mentions(hay, _RECURRING_SCENARIO_KEYWORDS):
         mode = "recurring_scenario"
         reason = "检测到语言/面试/实务场景型目标，自动路由为核心场景复盘"
-    elif any(kw in hay for kw in _SYSTEM_ENGINEERING_KEYWORDS):
+    elif mentions(hay, _SYSTEM_ENGINEERING_KEYWORDS):
         mode = "evolving_system"
         reason = "检测到系统与工程架构类目标，自动路由为持续演进系统沙盘"
     else:
@@ -150,80 +196,8 @@ def infer_anchor_mode_and_starter(
         reason = "暂未限定单一工程系统，先以全局知识框架启动；教练将在后续对话中按真实内容自动升级模式"
 
     if mode == "evolving_system" and is_agent:
-        return (
-            mode,
-            reason,
-            "个人 AI Agent 助手",
-            f"围绕「{clean_title}」从 0 到 1 持续推演、重构并验真一套个人 AI Agent 架构。",
-            {
-                "modules": [
-                    {
-                        "key": "tool_calling",
-                        "name": "工具调用 (Tool Calling)",
-                        "case_status": "assumed",
-                        "concept_names": ["Tool Calling", "工具调用", "Function Calling"],
-                        "concept_ids": [],
-                        "design_decision": "预设已具备基础外部工具调用能力，便于直接聚焦后续模块；可随时回到本章独立验真。",
-                        "considered_alternatives": [],
-                        "user_locked": False,
-                    },
-                    {
-                        "key": "context",
-                        "name": "上下文管理 (Context)",
-                        "case_status": "unbuilt",
-                        "concept_names": ["上下文工程", "Context Management", "上下文窗口", "Context"],
-                        "concept_ids": [],
-                        "design_decision": "",
-                        "considered_alternatives": [],
-                        "user_locked": False,
-                    },
-                    {
-                        "key": "cache",
-                        "name": "前缀缓存 (Prompt Cache)",
-                        "case_status": "unbuilt",
-                        "concept_names": ["Prompt Cache", "KV Cache", "缓存", "前缀复用"],
-                        "concept_ids": [],
-                        "design_decision": "",
-                        "considered_alternatives": [],
-                        "user_locked": False,
-                    },
-                    {
-                        "key": "memory",
-                        "name": "长期记忆 (Memory)",
-                        "case_status": "unbuilt",
-                        "concept_names": ["长期记忆", "Memory", "记忆管理"],
-                        "concept_ids": [],
-                        "design_decision": "",
-                        "considered_alternatives": [],
-                        "user_locked": False,
-                    },
-                    {
-                        "key": "planning",
-                        "name": "规划与拆解 (Planning)",
-                        "case_status": "unbuilt",
-                        "concept_names": ["Planning", "任务规划", "ReAct"],
-                        "concept_ids": [],
-                        "design_decision": "",
-                        "considered_alternatives": [],
-                        "user_locked": False,
-                    },
-                    {
-                        "key": "runtime_eval",
-                        "name": "运行时与评测 (Runtime & Eval)",
-                        "case_status": "unbuilt",
-                        "concept_names": ["Runtime", "Evaluation", "评测", "状态恢复"],
-                        "concept_ids": [],
-                        "design_decision": "",
-                        "considered_alternatives": [],
-                        "user_locked": False,
-                    },
-                ],
-                "open_tensions": [
-                    "多轮对话变长后，上下文窗口容易超限且关键指令易被稀释——需要系统设计上下文结构与裁剪策略。"
-                ],
-                "refactored_decisions": [],
-            },
-        )
+        title, blueprint = _agent_scenario(f"{goal_context} {sources}", clean_title)
+        return mode, reason, title, f"围绕「{clean_title}」推演「{title}」，用失败情形检验方案。", blueprint
 
     if mode == "problem_chain":
         return (
@@ -802,6 +776,25 @@ async def _ensure_owned_scope(db: AsyncSession, user_id: int, owner_type: str, o
     return goal
 
 
+async def _case_sources(db: AsyncSession, user_id: int, goal: Goal) -> tuple[str | None, str | None]:
+    """Only use a uniquely linked, owned project as a scenario hint."""
+    from app.services.learning_candidates import goal_material_ids
+
+    ids = await goal_material_ids(db, user_id, goal)
+    if not ids:
+        return None, None
+    materials = (await db.execute(select(Material.id, Material.title).where(
+        Material.id.in_(ids), Material.user_id == user_id, Material.doc_role == "textbook",
+    ).order_by(Material.id).limit(12))).all()
+    if not materials:
+        return None, None
+    projects = (await db.execute(select(ChatProject.id, ChatProject.name).join(ChatProjectMaterial).where(
+        ChatProject.user_id == user_id, ChatProject.is_archived.is_(False),
+        ChatProjectMaterial.material_id.in_([m.id for m in materials]),
+    ).distinct().limit(2))).all()
+    return " ".join(m.title for m in materials), projects[0].name if len(projects) == 1 else None
+
+
 async def ensure_anchor_case_for_goal(
     db: AsyncSession,
     *,
@@ -811,6 +804,8 @@ async def ensure_anchor_case_for_goal(
     query: str = "",
 ) -> tuple[AnchorCase | None, bool]:
     """Ensure an active Goal has an auto-routed AnchorCase without ever resurrecting paused/archived cases."""
+    if int(goal.user_id) != int(user_id):
+        raise HTTPException(404, "学习目标不存在或无权访问")
     existing = await db.scalar(
         select(AnchorCase).where(
             AnchorCase.user_id == int(user_id),
@@ -821,6 +816,8 @@ async def ensure_anchor_case_for_goal(
     if existing is not None:
         return existing, False
     if str(goal.status or "active") != "active":
+        return None, False
+    if mentions(goal.title, _FRAMEWORK_ONLY_KEYWORDS):
         return None, False
 
     await lock_user_mutation(db, user_id)
@@ -834,20 +831,14 @@ async def ensure_anchor_case_for_goal(
     if existing_locked is not None:
         return existing_locked, False
 
-    eff_mat_title = material_title
-    if not eff_mat_title and goal.material_id:
-        eff_mat_title = await db.scalar(
-            select(Material.title).where(
-                Material.id == int(goal.material_id),
-                Material.user_id == int(user_id),
-            )
-        )
+    eff_mat_title, project_title = await _case_sources(db, user_id, goal)
 
     mode, reason, preset_title, preset_summary, preset_bp = infer_anchor_mode_and_starter(
         goal.title,
         description=getattr(goal, "description", None),
         folder_path=getattr(goal, "folder_path", None),
-        material_title=eff_mat_title,
+        material_title=eff_mat_title or material_title,
+        project_title=project_title,
         query=query,
     )
     final_bp = normalize_blueprint(preset_bp)
@@ -928,21 +919,20 @@ async def create_anchor_case(
     if existing is not None:
         return await project_anchor_case(db, user_id, existing, include_history=True)
 
-    mat_title = None
-    if goal.material_id:
-        mat_title = await db.scalar(
-            select(Material.title).where(Material.id == int(goal.material_id), Material.user_id == int(user_id))
-        )
+    mat_title, project_title = await _case_sources(db, user_id, goal)
     eff_mode, reason, preset_title, preset_summary, preset_bp = infer_anchor_mode_and_starter(
         goal.title,
         description=getattr(goal, "description", None),
         folder_path=getattr(goal, "folder_path", None),
         material_title=mat_title,
+        project_title=project_title,
         forced_mode=anchor_mode,
     )
-    final_title = (" ".join((title or "").split()).strip() or preset_title)[:200]
-    final_summary = (" ".join((goal_summary or "").split()).strip() or preset_summary)[:1000]
-    final_bp = normalize_blueprint(blueprint if blueprint is not None else preset_bp)
+    real = origin == "user_real_project"
+    final_title = (" ".join((title or "").split()).strip() or (goal.title if real else preset_title))[:200]
+    final_summary = (" ".join((goal_summary or "").split()).strip() or ("" if real else preset_summary))[:1000]
+    # Choosing a real project is not confirmation of any hypothetical module.
+    final_bp = normalize_blueprint(blueprint if blueprint is not None or real else preset_bp)
 
     now = utc_now_db()
     row = AnchorCase(
@@ -1315,6 +1305,7 @@ async def update_anchor_case_direct(
         case.anchor_mode = anchor_mode
         if (
             blueprint is None
+            and (origin or case.origin) == "pedagogical_sandbox"
             and old_mode != anchor_mode
             and anchor_mode != "framework_only"
             and not normalize_blueprint(case.blueprint_json)["modules"]
@@ -1512,7 +1503,7 @@ async def reconfigure_anchor_case(
         for m in bp["modules"]
     )
 
-    if new_mode != old_mode and new_mode != "framework_only" and (
+    if case.origin == "pedagogical_sandbox" and new_mode != old_mode and new_mode != "framework_only" and (
         not bp["modules"] or (not locked_modules and not has_designed and not module_updates)
     ):
         goal = await db.scalar(
@@ -1637,12 +1628,15 @@ async def _match_active_goal_for_context(
 ) -> tuple[Goal | None, str | None, list[Goal]]:
     """Match an active Goal from material/chapter context (direct material_id or folder_path)."""
     eff_material_id = material_id
-    if eff_material_id is None and chapter_id is not None:
-        eff_material_id = await db.scalar(
+    if chapter_id is not None:
+        chapter_material_id = await db.scalar(
             select(Chapter.material_id)
             .join(Material, Chapter.material_id == Material.id)
             .where(Chapter.id == int(chapter_id), Material.user_id == int(user_id))
         )
+        if chapter_material_id is None or eff_material_id not in (None, chapter_material_id):
+            return None, None, []
+        eff_material_id = chapter_material_id
 
     goals = list(
         (
@@ -1658,21 +1652,19 @@ async def _match_active_goal_for_context(
     matched_goal: Goal | None = None
     mat_title: str | None = None
     if eff_material_id is not None and goals:
-        for g in goals:
-            if g.material_id and int(g.material_id) == int(eff_material_id):
-                matched_goal = g
-                break
         mat_title = await db.scalar(
             select(Material.title).where(Material.id == int(eff_material_id), Material.user_id == int(user_id))
         )
-        if matched_goal is None and mat_title:
+        if not mat_title:
+            return None, None, goals
+        matches = [g for g in goals if g.material_id == eff_material_id]
+        if not matches:
             from app.services.project_folder_service import material_matches_folder
 
-            for g in goals:
-                fp = getattr(g, "folder_path", None)
-                if fp and material_matches_folder(mat_title, fp, include_subfolders=True):
-                    matched_goal = g
-                    break
+            matches = [g for g in goals if g.folder_path and material_matches_folder(
+                mat_title, g.folder_path, include_subfolders=True)]
+        if len(matches) == 1:
+            matched_goal = matches[0]
 
     return matched_goal, mat_title, goals
 
@@ -1719,6 +1711,8 @@ async def resolve_or_ensure_anchor_case_for_context(
         chapter_id=chapter_id,
     )
 
+    if matched_goal is None and (material_id is not None or chapter_id is not None):
+        return None, False
     if matched_goal is None and len(goals) == 1:
         matched_goal = goals[0]
 
@@ -1860,7 +1854,7 @@ async def build_anchor_case_hot_card(
         "模块状态（案例状态与用户掌握严格分离）：",
         *mod_lines,
         f"当前暴露痛点/下步钩子：{tension_text}",
-        "用法：默认围绕本主线案例组织讲解与出题，不要让用户手动开启或选模式；允许深化原理而保持版本不变（no_case_change）；若判断其他模式更贴合，直接调用 update_anchor_case(action='reconfigure') 自动切换。",
+        "用法：只在能帮助当前问题时引用这个案例，服从学习者本轮要求；允许深化原理而保持版本不变（no_case_change）。",
     ]
     prompt_block = "\n".join(lines)[:max_chars]
     return {
@@ -1988,15 +1982,16 @@ async def execute_anchor_case_tool(
                             )
                             if matched_goal is not None:
                                 goal_id = int(matched_goal.id)
+                            else:
+                                return {"status": "not_initialized", "message": "当前资料未唯一匹配学习目标，请指定目标。"}
                 if goal_id is None:
-                    first_goal = await db.scalar(
-                        select(Goal)
-                        .where(Goal.user_id == int(user_id), Goal.status == "active")
-                        .order_by(desc(Goal.updated_at), desc(Goal.id))
-                    )
-                    if first_goal is None:
+                    ids = list(await db.scalars(select(Goal.id).where(
+                        Goal.user_id == int(user_id), Goal.status == "active").limit(2)))
+                    if not ids:
                         return {"status": "no_goal", "message": "尚无活跃学习目标，无法初始化主线案例。"}
-                    goal_id = int(first_goal.id)
+                    if len(ids) > 1:
+                        return {"status": "not_initialized", "message": "有多个学习目标，请指定案例对应的目标。"}
+                    goal_id = int(ids[0])
                 created = await create_anchor_case(
                     db,
                     user_id=user_id,

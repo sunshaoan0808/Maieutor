@@ -44,12 +44,13 @@ COACH_PRACTICE_INSTRUCTIONS = """
 当用户实际回答你上一轮明确提出的练习、问题或复述任务时，第一行先给结论：
 「✅ 正确」「🟡 部分正确」「❌ 不正确」。再用一两句话指出对错，不正确时给正确答案或关键提示，最后给具体下一步。
 English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; explain what was right or wrong, give a correction or key hint when needed, and end with one concrete next step.
-苏格拉底式追问不能替代结论。普通聊天、用户提问、AI自己的例子都不是用户作答。
+苏格拉底式追问不能替代结论。普通聊天、用户提问、AI自己的例子都不是用户作答。接上一问的短答、公式、选项也可以是作答；若还带追问，先评判断，再答追问，只摘作答部分。自述懂了不是作答。
 仅当本轮可用工具包含record_practice_result且用户实际作答后才调用；question逐字摘自上一轮练习，user_answer逐字摘自本轮用户答案。若上轮有题卡，讲评和引用以题卡实际代码和选项为准，不把教材的示范当成这道题。若原题自相矛盾，先更正题面，不按错误题面评价学员。工具调用前后合计只输出一次判定；学员已自行纠正时，点明改对之处即可，不立即再考同一点。
 工具不可用或未返回recorded=true时，只反馈对错，不得声称已经记录；撤销后的记录不得重建。
 教材核对提供chapter_id、reference_quote（本章连续原文）、reference_answer（引文中的答案片段）；rubric_points逐项摘录引文作label，source_ref省略或填chapter:章节ID。探索讨论不强套判据；无法核对或信心不足用confidence=low。
 仅当学员自己解释时才填facets，明确attributed_to=learner，evidence_quote逐字摘自user_answer中的理由。例如“逐项相乘再相加，所以只得到一个数”可作mechanism依据；只选B、关键词、照抄原文或教练补出的理由均不填。即使信心高也不宣称已独立通过或掌握。
 明确讲错机制时用mechanism的contradicted，misconception_key按同一误解沿用稳定短名；讲清关键差别后用covered并引用纠正理由。hint_exposure如实填写，不明用unknown。
+学员自己构造反例、给出检验过程并改判时，可在 self_check 依次逐字摘出这三段不同的原话；仅自述、照做示范或缺任一步则省略。
 自动记录可撤销，不出记录草案。答错时保留实际作答供课后核对；仅在用户明确要求现在收录时用 add_wrong_question 提出待确认草案。
 不得据此创建目标或任务。
 """.strip()
@@ -59,7 +60,7 @@ COACH_PRACTICE_INSTRUCTIONS_NO_TOOLS = """
 当用户实际回答你上一轮明确提出的练习、问题或复述任务时，第一行先给结论：
 「✅ 正确」「🟡 部分正确」「❌ 不正确」。再用一两句话指出对错，不正确时给正确答案或关键提示，最后给具体下一步。
 English: Start with "✅ Correct", "🟡 Partly correct", or "❌ Not quite"; explain what was right or wrong, give a correction or key hint when needed, and end with one concrete next step.
-苏格拉底式追问不能替代结论。普通聊天、用户提问、AI自己的例子都不是用户作答。
+苏格拉底式追问不能替代结论。普通聊天、用户提问、AI自己的例子都不是用户作答。接上一问的短答、公式、选项也可以是作答；若还带追问，先评判断，再答追问，不补造理由。自述懂了不是作答。
 当前对话没有保存工具，只反馈用户真实作答的对错，不得声称已记录练习、掌握度已更新或已加入错题本；撤销后的记录不得重建。
 无法核对标准或信心不足时明确说明不确定。即使信心高也不宣称已独立通过或掌握。
 不得据此创建目标或任务。
@@ -87,6 +88,13 @@ class FacetObservationArgument(BaseModel):
     quote_only: bool = False
 
 
+class LearnerCheck(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    counterexample: str = Field(min_length=1, max_length=500)
+    verification: str = Field(min_length=1, max_length=500)
+    revision: str = Field(min_length=1, max_length=500)
+
+
 class PracticeResultArguments(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     question: str = Field(min_length=1, max_length=500)
@@ -105,6 +113,7 @@ class PracticeResultArguments(BaseModel):
     reasonable_disagreement: bool = False
     rubric_points: list[RubricPointArgument] | None = None
     facets: list[FacetObservationArgument] | None = None
+    self_check: LearnerCheck | None = None
     hint_exposure: HintExposure = "unknown"
     misconception_key: str | None = Field(default=None, max_length=120, description="同一机制误解沿用同一短名，例如 concat_instead_of_sum；缺少具体解释时省略")
     dimension: str | None = Field(default=None, max_length=80)
@@ -148,6 +157,13 @@ def _text(value: str | None) -> str:
     return " ".join((value or "").split())
 
 
+def feedback_matches_verdict(text, verdict):
+    """A completed turn need not have actually returned the tool's judgment."""
+    marker = {'correct': r'正确|correct\b', 'partial': r'部分正确|partly correct\b|partially correct\b',
+              'wrong': r'不正确|错误|not quite\b|incorrect\b'}.get(verdict)
+    return bool(marker and re.match(rf'^[\s#*✅🟡❌]*(?:{marker})', text or '', re.I))
+
+
 _CHOICE_WORDS = re.compile(
     r"我|认为|觉得|猜|的|正确|最终|答案|应该|就是|是|选项|选择|选|第|个|项|吧|了|为|答|这道题|这题|"
     r"\b(?:i|think|choose|pick|my|the|correct|final|answer|is|option|choice|and|or)\b",
@@ -156,18 +172,45 @@ _CHOICE_WORDS = re.compile(
 _QUOTE_PREFIX = re.compile(r"^(?:原文|教材|书中|题目|你)(?:里|上)?(?:写着|说过|说|写道|指出|是)?[：:\s]*")
 
 
+def _selection(text: str) -> bool:
+    normalized = unicodedata.normalize('NFKC', text)
+    remainder = _CHOICE_WORDS.sub('', normalized)
+    return bool(re.fullmatch(r'[\W_]*[a-h](?:[\W_]+[a-h])*[\W_]*', remainder, re.I))
+
+
+def _conclusion(text: str) -> str:
+    # Only compare literal notational variants. Don't remove negation, case,
+    # exponents, or algebraic conditions and never evaluate arbitrary expressions.
+    text = text.strip(' 。.!！`$')
+    text = re.sub(r'\s*([≠=<>≤≥()])\s*', r'\1', text)
+    return re.sub(r'(?<=[\u4e00-\u9fff])(?:等于|为)\s*(?=[零一二三四五六七八九十\d]+$)', '=', text)
+
+
+def _bare_result(text: str) -> bool:
+    value = _conclusion(text)
+    return bool(re.fullmatch(r'\w+=[零一二三四五六七八九十\d]+|[a-zA-Z0-9_+*/()≈≠=<>≤≥.^-]+', value))
+
+
+def _echo(text: str, source: str) -> bool:
+    excerpt = _QUOTE_PREFIX.sub('', text).strip(' "\'“”‘’《》「」.。!！')
+    compact = re.sub(r'[\s，,。；;：:“”`]', '', excerpt)
+    return bool(compact and compact in re.sub(r'[\s，,。；;：:“”`]', '', source))
+
+
 def _substantive_answer(text: str, chapter_text: str, prompt: str) -> bool:
     """Reject non-explanations even when the tool calls them learner reasoning."""
     normalized = unicodedata.normalize("NFKC", text)
-    compact = re.sub(r"[\W_]", "", normalized)
-    if len(compact) < 5:
+    if _selection(text) or re.fullmatch(r"[\W_a-h0-9一二三四五六七八九]*", _CHOICE_WORDS.sub("", normalized), re.IGNORECASE):
         return False
-    if re.fullmatch(r"[\W_a-h0-9一二三四五六七八九]*", _CHOICE_WORDS.sub("", normalized), re.IGNORECASE):
+    if _echo(text, chapter_text) or _echo(text, prompt):
         return False
-    excerpt = _QUOTE_PREFIX.sub("", text).strip(" \"'“”‘’《》「」.。!！")
-    if re.fullmatch(r"[a-zA-Z0-9_]+", unicodedata.normalize("NFKC", excerpt)):
+    # A bare identifier, scalar equality or formula is a result. For prose,
+    # look for a predicate or related clauses rather than a character count.
+    if re.fullmatch(r'[\x00-\x7f≠≤≥]+', normalized) and ' ' not in normalized.strip():
         return False
-    return excerpt not in chapter_text and excerpt not in prompt
+    return bool(re.search(
+        r'\w[，,；;。]\s*\w|因为|所以|导致|因此|如果|只有|才能|从而|不变|改变|相加|相乘|(?:是|把|将|先|再|就|要求|等于|返回|输出|得到|意味着|会)\s*\w'
+        r'|\b(?:because|thus|when|if|then|so|since|therefore|means|returns)\b|\w+\s+\w+\s+\w+', normalized, re.I))
 
 
 def learner_facet_quote(
@@ -180,9 +223,27 @@ def learner_facet_quote(
     if not all(isinstance(value, str) for value in (raw, answer, chapter_text, prompt)):
         return None
     quote = _text(raw)
-    if not quote or quote not in answer or not _substantive_answer(quote, chapter_text, prompt):
+    if not quote or quote not in answer or _bare_result(quote) or not _substantive_answer(quote, chapter_text, prompt):
         return None
     return quote
+
+
+def _check_spans(check, answer, earlier_examples, chapter_text, facets):
+    """Offsets into the already saved answer, not a second claim of mastery."""
+    if not check or not any(f['facet'] == 'counterexample' and f['verdict'] == 'covered'
+                            and _text(check.counterexample) in f['evidence_quote'] for f in facets):
+        return None
+    spans = []
+    start = 0
+    for value in check.model_dump().values():
+        excerpt = _text(value)
+        pos = answer.find(excerpt, start)
+        if (pos < 0 or not re.search(r'\w', excerpt) or _selection(excerpt) or _SELF_REPORT.fullmatch(excerpt)
+                or _echo(excerpt, earlier_examples) or _echo(excerpt, chapter_text)):
+            return None
+        start = pos + len(excerpt)
+        spans.append([pos, start])
+    return spans
 
 
 def _rubric_inputs(
@@ -253,6 +314,72 @@ _EXERCISE = re.compile(
     re.IGNORECASE,
 )
 _QUESTION = re.compile(r"^(?:请问|为什么|怎么|如何|什么是|能否|可以.*吗|what\b|why\b|how\b|can you\b|could you\b)", re.IGNORECASE)
+_FOLLOW_UP = re.compile(
+    r'(?:[，,；;。！!]|\.\s)\s*(?=(?:那|但|不过|还有|另外|接着|可)?(?:对吗|对吧|对不对|是吗|是这样吗|正确吗|没错吧|'
+    r'为什么|为啥|怎么|如何|什么|能否|能不能|请问|请再|可以|哪|.{0,24}呢[?？])|'
+    r'(?:right|correct|is that|am i|why|what|how|can you|could you)\b)', re.I)
+_SELF_REPORT = re.compile(
+    r'^(?:这[个道]?题)?(?:我)?(?:现在|已经|真的|还是|完全|终于|好像|都|还|没|不|看|听|学)*'
+    r'(?:懂了?|会了|明白了?|理解了?|掌握了?|知道了?|清楚了?|没思路|想不起来)[了啦吧。！!.\s]*$'
+    r'|^(?:这[个道]?题)?我(?:现在|还是|根本|还|完全|真的|也)*不会(?:做|解|答|算|写)?[了啦吧。！!.\s]*$'
+    r'|^(?:i (?:get it|understand|don.t know)|got it)[.!\s]*$', re.I)
+
+
+def _answer_span(message: str, quoted: str) -> tuple[str, bool] | None:
+    """Verify the claimed substring against its *whole* speech act first."""
+    if (not quoted or quoted not in message or _QUESTION.search(message)
+            or re.match(r'^(?:请)?(?:翻译|转述|假如|如果我说|你刚才说|你举的例子|你说的答案|同学说|老师说|translate\b|you said\b)',
+                        message, re.I)):
+        return None
+    follow = _FOLLOW_UP.search(message)
+    claim = message[:follow.start()].rstrip() if follow else message
+    if not follow and quoted != message and message.startswith(quoted) and re.match(
+            r'^[，,；;。.!！\s]+[^。！？?]+[?？]', message[len(quoted):]):
+        claim = quoted
+    if (not claim or re.search(r'[?？]|(?:吗|呢|是否|是不是|对不对)[。！!]*$', claim)
+            or _SELF_REPORT.fullmatch(claim) or re.match(r'^(?:是不是|是否|能不能|请你|请帮|能帮|请解释)', claim)):
+        return None
+    if follow and quoted == message:
+        quoted = claim
+    if quoted not in claim or not re.search(r'\w', quoted):
+        return None
+    # The model must not extract an affirmative answer out of a denial, a
+    # quotation, or a larger token (e.g. B in Big-O).
+    pos = claim.index(quoted)
+    if pos and (re.search(r'(?:[不没非未无“「"\']|不是|并非|说过|[a-zA-Z0-9])\s*$', claim[:pos])
+                or _QUOTE_PREFIX.match(claim)):
+        return None
+    if re.match(r'[a-zA-Z0-9]', claim[pos + len(quoted):]):
+        return None
+    return quoted, claim != message
+
+
+def _pending_question(raw: str, question: str) -> bool:
+    from app.services.classroom_lesson import reply_requests_answer
+
+    prompt = _text(raw)
+    if question not in prompt or not re.search(r'\w', question):
+        return False
+    before, _, after = prompt.rpartition(question)
+    if re.match(r'^[？?。.!！\s*]*?(?:因为|答案|所以|结论|示范|参考答案|because\b|the answer\b)', after, re.I):
+        return False
+    if re.search(r'(?:示例|例句|比如|例如|举例|参考答案|for example)\s*[:：]?\s*[「“"]?$', before, re.I):
+        return False
+    if re.search(r'^(?:[“「"]|(?:示例|例如|例句|参考答案)\s*[:：])', question):
+        return False
+    if _EXERCISE.search(before.split('。')[-1] + question) and not (
+            question.endswith(('?', '？')) and after and not reply_requests_answer(raw)):
+        return True
+    if not reply_requests_answer(raw):
+        return False
+    # A non-exercise check still needs an actual pending content question,
+    # rather than a greeting or an invitation to continue.
+    if re.search(r'心情|感觉如何|要不要|需要提示|听懂|明白了吗|继续吗|要继续|还好吗|准备好|are you ready|how are you', question, re.I):
+        return False
+    if not after.strip(' ?？*”」'):
+        return bool(question == prompt or reply_requests_answer(question)
+                    or after.startswith(('?', '？')) or before.endswith(('。', '：', '，', ':', ', ')))
+    return bool(reply_requests_answer(question) and not re.search(r'[?？]', after.strip(' ?？*”」')))
 
 _ASCII_SURFACE_RE = re.compile(r"^[a-z0-9][a-z0-9 _./+-]*$")
 _ANAPHORA_ZH_RE = re.compile(
@@ -747,6 +874,10 @@ async def revisited_exercise(db, uid, conversation_id, chapter_id, message, *, b
     ).order_by(LearningEvent.id.desc()).limit(3)))
     if not events:
         return None
+    from app.services.adaptive_teaching_service import validated_practice_events
+
+    if events[0] not in await validated_practice_events(db, uid, events):
+        return None
     data = events[0].event_data
     if (data.get('revoked') or not data.get('durable_diagnostic_allowed') or not data.get('concept_id')
             or not data.get('question') or any(e.event_data.get('concept_id') != data['concept_id'] for e in events)):
@@ -849,6 +980,10 @@ def _feedback(event: LearningEvent) -> dict[str, Any]:
         "mastery_model_version": data.get("mastery_model_version"),
         "progress_before": data.get("progress_before"), "progress_after": data.get("progress_after"),
         "assessment_source": "coach_ai",
+        "answer_kind": data.get('answer_kind', 'unknown'),
+        "has_follow_up": bool(data.get('has_follow_up')),
+        "conclusion_status": data.get('conclusion_status', 'unverified'),
+        "is_independent": False,
         "hint_exposure": data.get("hint_exposure", "unknown"),
         "verification": data.get("verification", "unverified"),
         # G2 D05-D07 open L1/L1.5 fields
@@ -940,19 +1075,21 @@ async def record_coach_practice_result(
         raise HTTPException(409, "本轮回答尚未保存")
     previous = await db.scalar(select(ChatMessage).where(
         ChatMessage.conversation_id == effective_conv_id,
-        ChatMessage.id < current.id, ChatMessage.role == "assistant",
-        ChatMessage.status == "completed").order_by(ChatMessage.id.desc()).limit(1))
+        ChatMessage.id < current.id, ChatMessage.role.in_(['user', 'assistant'])
+    ).order_by(ChatMessage.id.desc()).limit(1))
     answer, question = _text(body.user_answer), _text(body.question)
     message = _text(current.content)
-    if (not question or not answer or answer not in message or _QUESTION.search(message)
-            or message.endswith(("?", "？")) or previous is None):
+    span = _answer_span(message, answer)
+    if (not question or not span or previous is None or previous.role != 'assistant'
+            or previous.status != 'completed'):
         return {"recorded": False, "reason": "not_a_verified_practice_answer"}
+    answer, has_follow_up = span
     prompt = _text(previous.content)
-    if question not in prompt or not _EXERCISE.search(previous.content):
+    if not _pending_question(previous.content, question):
         from app.services.chat_question_sets import free_practice_prompts
         prompts = await free_practice_prompts(db, user_id, effective_conv_id, previous.id)
         matching = [p for p in prompts if question in _text(p)]
-        if len(matching) == 1 and len(question) >= 4:
+        if len(matching) == 1 and re.search(r'\w', question):
             prompt = _text(matching[0])
         else:
             revisited = await revisited_exercise(db, user_id, effective_conv_id, conv.chapter_id, message,
@@ -968,6 +1105,19 @@ async def record_coach_practice_result(
             prompt = question
             if body.hint_exposure == 'none':
                 body.hint_exposure = 'unknown'
+
+    if re.search(r'(?:提示|线索|hint|clue)\s*[:：]', prompt, re.I) and body.hint_exposure == 'none':
+        body.hint_exposure = 'light'
+    elif previous.turn_id and body.hint_exposure == 'none':
+        from app.services.learning_intent import parse_turn_constraints
+
+        original = await db.scalar(select(ChatMessage.content).where(
+            ChatMessage.conversation_id == effective_conv_id, ChatMessage.turn_id == previous.turn_id,
+            ChatMessage.role == 'user', ChatMessage.status == 'completed'))
+        if original and parse_turn_constraints(original).hint_only:
+            # A request is not proof of what the coach supplied. It does
+            # invalidate a model's unsupported claim of zero assistance.
+            body.hint_exposure = 'unknown'
 
     # Validate explicit ownership references (strict owner scoping).
     requested_chapter_id = body.chapter_id if body.chapter_id is not None else body.source_chapter_id
@@ -990,6 +1140,11 @@ async def record_coach_practice_result(
     )
     goal = await _owned_goal(db, user_id, body.goal_id)
     effective_goal_id = int(goal.id) if goal is not None else None
+    if body.task_id is not None:
+        task_goal = await db.scalar(select(Goal.id).join(Task, Task.goal_id == Goal.id).where(
+            Task.id == body.task_id, Goal.user_id == user_id))
+        if not task_goal or task_goal != effective_goal_id:
+            raise HTTPException(404, '学习任务不存在')
 
     digest = hashlib.sha256(question.encode()).hexdigest()[:32]
     explicit_attempt_id = (body.attempt_id or "").strip() or None
@@ -1057,13 +1212,14 @@ async def record_coach_practice_result(
     quote = _text(body.reference_quote)
     chapter_text = _text(chapter.content) if chapter is not None else ""
     ref_answer = _text(body.reference_answer)
-    quote_verified = (
-        chapter is not None and len(re.sub(r"[\W_]", "", quote)) >= 4 and quote in chapter_text
+    source_matches = (
+        chapter is not None and bool(quote) and quote in chapter_text
         and body.source_chapter_id in (None, chapter.id)
         and conv.chapter_id in (None, chapter.id)
         and conv.material_id in (None, chapter.material_id)
         and effective_material_id == chapter.material_id
     )
+    quote_verified = source_matches and len(re.sub(r"[\W_]", "", quote)) >= 4
     point_inputs = _rubric_inputs(body, quote if quote_verified else "", chapter.id if chapter else None)
     has_verifiable_reference = any(pt.has_source_grounding for pt in point_inputs)
 
@@ -1076,7 +1232,21 @@ async def record_coach_practice_result(
         file_extension=body.file_extension,
     )
 
-    substantive = _substantive_answer(answer, chapter_text, prompt)
+    selection = _selection(answer)
+    criterion = ref_answer if ref_answer and ref_answer in quote else ''
+    if not criterion and len(point_inputs) == 1 and point_inputs[0].has_source_grounding:
+        criterion = point_inputs[0].label
+    matches = bool(criterion and source_matches and (quote_verified or (quote == criterion and _bare_result(quote)))
+                   and _conclusion(answer) == _conclusion(criterion))
+    echo = bool(body.quote_only or (not selection and _echo(answer, prompt)))
+    if echo and not selection and body.hint_exposure == 'none':
+        # Repeating language in the question is not proof of answer display.
+        body.hint_exposure = 'unknown'
+    # A wrong numeric assertion can contradict a criterion, but a bare correct
+    # result never confirms the reasoning, even under a different paraphrase.
+    substantive = (not matches and not selection and not echo and not body.keyword_only
+                   and (body.verdict == 'wrong' or not _bare_result(answer))
+                   and _substantive_answer(answer, chapter_text, prompt))
     l1_eval = evaluate_l1_rubric_points(
         point_inputs,
         mode=mode_decision.mode,
@@ -1116,10 +1286,18 @@ async def record_coach_practice_result(
             "attempt_id": attempt_id,
             "turn_seq": turn_seq,
             "observed_at": to_utc_iso(obs_dt),
-            "hint_exposure": facet.hint_exposure or body.hint_exposure,
+            "hint_exposure": (body.hint_exposure if body.hint_exposure != 'none' else facet.hint_exposure or 'none'),
             "criterion_version": body.criterion_version,
             "quote_only": False,
         })
+
+    check_spans = None
+    if (body.self_check and learner_facets_payload and all(f['hint_exposure'] == 'none' for f in learner_facets_payload)
+            and body.hint_exposure == 'none' and body.verdict == 'correct'):
+        examples = await db.scalars(select(ChatMessage.content).where(
+            ChatMessage.conversation_id == effective_conv_id, ChatMessage.role == 'assistant',
+            ChatMessage.id < current.id).order_by(ChatMessage.id.desc()).limit(8))
+        check_spans = _check_spans(body.self_check, answer, '\n'.join(examples), chapter_text, learner_facets_payload)
 
     scope_key = build_open_scope_key(
         goal_id=effective_goal_id,
@@ -1149,6 +1327,12 @@ async def record_coach_practice_result(
         "question_message_id": previous.id,
         "question": question,
         "user_answer": answer,
+        "answer_kind": ('selection' if selection else 'echo' if echo else 'explanation' if substantive else 'conclusion'),
+        "conclusion_status": 'matches_reference' if matches and not echo else 'unverified',
+        "has_follow_up": has_follow_up,
+        "is_independent": False,
+        "quote_only": echo,
+        "answer_revealed_before_attempt": body.hint_exposure == 'solution_revealed',
         "verdict": body.verdict,
         "answer_start": start,
         "answer_end": end,
@@ -1175,7 +1359,7 @@ async def record_coach_practice_result(
         "mode_reason": mode_decision.reason,
         "outcome": effective_outcome,
         "durable_diagnostic_allowed": durable_diagnostic_allowed,
-        "misconception_key": (_text(body.misconception_key) or None),
+        "misconception_key": (_text(body.misconception_key) or None) if durable_diagnostic_allowed else None,
         "dimension": dimension_norm,
         "covered_points": list(l1_eval.covered_point_ids),
         "omitted_points": list(l1_eval.omitted_point_ids),
@@ -1193,6 +1377,7 @@ async def record_coach_practice_result(
             for pt in l1_eval.points
         ],
         "facets": learner_facets_payload,
+        **({'self_check_spans': check_spans} if check_spans else {}),
         "ignored_model_facets": sum(f.attributed_to == "model" for f in body.facets or ()),
         "scope_key": scope_key,
         "goal_id": effective_goal_id,
@@ -1228,6 +1413,10 @@ async def execute_coach_practice_tool(
     from app.database import async_session_maker
     factory = sessionmaker or async_session_maker
     async with factory() as db:
+        # Model calls cannot backdate an answer, change replay identity, or
+        # revoke another practice through an ID. Undo has its own owner API.
+        args = {k: v for k, v in args.items() if k not in (
+            'observed_at', 'evaluated_at', 'turn_seq', 'revoked', 'attempt_id')}
         result = await record_coach_practice_result(db, user_id, conversation_id, turn_id, args)
         await db.commit()
         return result

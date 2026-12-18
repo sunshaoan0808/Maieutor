@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat import ChatMessage
 from app.models.prompt_template import MODE_KEYS, PromptTemplate
+from app.services.learning_intent import TurnIntent, negated_at, parse_turn_constraints
 from app.routers.prompt_templates import DEFAULT_PROMPTS
 
 # Modes that naturally continue across adjacent user turns unless exited or switched.
@@ -62,20 +63,15 @@ _EXIT_INTERACTIVE_CUES: tuple[str, ...] = (
     "stop quizzing",
 )
 
-# Phrases that mean "give me the answer directly" ONLY when NOT preceded by a
-# negation such as "别直接告诉我答案" / "不要直接给答案" / "don't tell me the answer".
-_EXIT_DIRECT_ANSWER_RE = re.compile(
-    r"(?:(?<![别不要莫勿])(?:直接告诉我答案|直接给答案)|(?<!don't )(?<!do not )just tell me the answer)"
-)
-
 # Ordered by pedagogical specificity. `explain` is checked last and only added
 # when fewer than 2 higher-specificity modes matched.
 _MODE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "feynman",
         (
-            "费曼",
-            "feynman",
+            "用费曼",
+            "开始费曼",
+            "use feynman",
             "我讲给你听",
             "我来讲给你听",
             "讲给你听",
@@ -97,8 +93,9 @@ _MODE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "socratic",
         (
-            "苏格拉底",
-            "socratic",
+            "用苏格拉底",
+            "开始苏格拉底",
+            "use socratic",
             "反问我",
             "用提问引导",
             "通过提问引导",
@@ -258,10 +255,9 @@ def _normalize(text: str | None) -> str:
     return (text or "").strip().lower()
 
 
-def _has_exit_cue(text_lower: str) -> bool:
-    if any(cue in text_lower for cue in _EXIT_INTERACTIVE_CUES):
-        return True
-    return bool(_EXIT_DIRECT_ANSWER_RE.search(text_lower))
+def _exits_method(turn: TurnIntent) -> bool:
+    return (turn.no_quiz or turn.intent == 'stop' or turn.is_translation_or_quote
+            or any(cue in turn.cleaned_text.casefold() for cue in _EXIT_INTERACTIVE_CUES))
 
 
 def _match_single_message(text_lower: str, *, max_modes: int = 2) -> list[str]:
@@ -273,7 +269,7 @@ def _match_single_message(text_lower: str, *, max_modes: int = 2) -> list[str]:
             # Keep `explain` as a focused fallback rather than crowding out
             # explicit methods such as `feynman`, `socratic`, `quiz`, or `okr`.
             continue
-        if any(cue in text_lower for cue in cues):
+        if any((idx := text_lower.find(cue)) >= 0 and not negated_at(text_lower, idx) for cue in cues):
             matched.append(mode_key)
             if len(matched) >= max_modes:
                 break
@@ -286,13 +282,17 @@ def detect_implicit_prompt_modes(
     recent_user_messages: Sequence[str] | None = None,
     explicit_skill_id: str | None = None,
     max_modes: int = 2,
+    constraints: TurnIntent | None = None,
 ) -> list[str]:
     """Detect which Settings prompt templates should auto-activate for this turn."""
-    text_lower = _normalize(message)
+    turn = constraints or parse_turn_constraints(message)
+    text_lower = _normalize(turn.cleaned_text)
     if not text_lower:
         return []
 
-    exiting = _has_exit_cue(text_lower)
+    # Use the same speaker-only constraints for activation and carry-over.
+    # A declined quiz cannot become an invitation on the following turn.
+    exiting = _exits_method(turn)
     matched = _match_single_message(text_lower, max_modes=max_modes)
     if exiting:
         matched = [m for m in matched if m not in INTERACTIVE_CONTINUITY_MODES]
@@ -301,8 +301,9 @@ def detect_implicit_prompt_modes(
     # forward an interactive mode initiated in the immediately preceding 1-2 turns.
     if not matched and not exiting and recent_user_messages:
         for prev in recent_user_messages:
-            prev_lower = _normalize(prev)
-            if not prev_lower or _has_exit_cue(prev_lower):
+            prior = parse_turn_constraints(prev)
+            prev_lower = _normalize(prior.cleaned_text)
+            if not prev_lower or _exits_method(prior):
                 break
             prev_modes = _match_single_message(prev_lower, max_modes=max_modes)
             carry = [m for m in prev_modes if m in INTERACTIVE_CONTINUITY_MODES]
@@ -376,6 +377,7 @@ async def build_auto_activated_prompt_appendix(
     chat_mode: str = "normal",
     conversation_id: int | None = None,
     explicit_skill_id: str | None = None,
+    constraints: TurnIntent | None = None,
 ) -> tuple[str, list[str]]:
     """Resolve and format Settings prompt templates to inject into main Coach chat.
 
@@ -394,6 +396,7 @@ async def build_auto_activated_prompt_appendix(
         message,
         recent_user_messages=recent_turns,
         explicit_skill_id=explicit_skill_id,
+        constraints=constraints,
     )
     if not candidate_modes:
         return "", []
@@ -430,9 +433,8 @@ async def build_auto_activated_prompt_appendix(
         label = MODE_KEYS.get(mode_key, mode_key)
         source_tag = "用户自定义模板" if is_custom else "系统内置模板"
         sections.append(
-            f"【已自动激活「{label}」方法指导（{source_tag} · 可在设置中调整）】\n"
-            "请将其自然融入当前主对话，无需提醒用户切换页面或按钮；"
-            "若用户刚提出想用该方法但尚未指定知识点或尚未开始作答，先用 1-2 句温和引导其选定主题或开始作答。\n"
+            f"【可选「{label}」方法指导（{source_tag} · 可在设置中调整）】\n"
+            "仅在学员确实想用这种方法时参考；讨论方法或人物、已改口、与本轮要求冲突时忽略。\n"
             f"{cleaned}"
         )
         activated.append(mode_key)

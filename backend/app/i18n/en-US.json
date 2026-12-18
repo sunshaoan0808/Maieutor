@@ -317,6 +317,7 @@
   "已保存记忆：{value}": "Memory saved: {value}",
   "记忆待确认：{value}": "Memory awaiting confirmation: {value}",
   "笔记草案《{title}》待确认，确认后才会保存。": "The draft note “{title}” will be saved only after you confirm it.",
+  "草案已准备好，确认后才会保存。": "Your draft is ready to review. It will only be saved after you confirm it.",
   "草案已取消，本次未新增笔记。": "Draft canceled. No new note was added.",
   "已保存笔记 #{id}：{title}": "Saved note #{id}: {title}",
   "组成与分类": "Components and categories",

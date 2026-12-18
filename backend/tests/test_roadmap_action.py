@@ -87,6 +87,47 @@ async def pending(route):
         return await pending_canvas(db, 1, 11)
 
 
+@pytest.mark.asyncio
+async def test_polite_edit_is_a_preview_but_comparing_options_is_read_only(route):
+    from app.services.tool_registry import coach_tools_for_skill
+
+    for message in ('删掉还是后移？', '第二阶段是删掉还是后移？', '把第二阶段改名为进阶合适吗？',
+                    '请翻译“可以把第二阶段改名为进阶吗？”', '先别改路线，只讨论一下。'):
+        assert not action.allows_roadmap_draft(message)
+        assert not action.is_plain_roadmap_edit(message)
+        for skill in (None, SKILL):
+            tools = coach_tools_for_skill(skill, message=message)
+            assert 'prepare_roadmap_changes' not in tools and 'get_learning_roadmap' in tools
+        assert (await edit(message))['type'] == 'not_delivered'
+    assert not await pending(route)
+    assert not action.is_plain_roadmap_edit('删除节点“根”')
+    assert not action.allows_roadmap_draft('把函数名改为 foo')
+    message = '可以把第二阶段改名为进阶练习吗？'
+    assert action.is_plain_roadmap_edit(message) and action.is_roadmap_edit(message, SKILL)
+    assert action.allows_roadmap_draft(message)
+    assert (await edit(message))['requires_human_confirmation']
+    assert (await pending(route))['route']['stages'][1]['title'] == '进阶练习'
+    assert route.active['route']['stages'][1]['title'] == '进阶'
+
+
+@pytest.mark.asyncio
+async def test_native_edit_rejects_replacement_draft_even_with_same_revision(route):
+    from fastapi import HTTPException
+
+    async with route.sessions.begin() as db:
+        original = await create_draft(db, 1, goal_id=11, diagnostic_run_id=None, use_ai_summary=False)
+        replacement = await create_draft(db, 1, goal_id=11, diagnostic_run_id=None, use_ai_summary=False)
+    assert original['revision'] == replacement['revision']
+    with pytest.raises(HTTPException) as exc:
+        await action.tools.execute_roadmap_skill_tool(1, 'prepare_roadmap_changes', {
+            'goal_id': 11, 'expected_active_version_id': route.active['id'],
+            'expected_draft_id': original['id'], 'expected_draft_revision': original['revision'],
+            'operations': [route.operation],
+        })
+    assert exc.value.status_code == 409
+    assert (await pending(route))['route'] == replacement['route']
+
+
 def provider(route, *responses):
     fake = SimpleNamespace(chat=AsyncMock(side_effect=responses), aclose=AsyncMock())
     route.factory.side_effect = None

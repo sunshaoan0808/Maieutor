@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat import ChatConversation, ChatMessage, ChatToolCall, ChatTurn
 from app.models.chat_ui_block import ChatUIBlock
+from app.services.coach_answer_feedback import feedback_matches_verdict
 from app.services.chat_replacement import STAGING
 from app.models.coach_session_state import CoachSessionBatch, CoachSessionState
 from app.models.learning_event import LearningEvent
@@ -167,7 +168,15 @@ def session_state_short_view(state: dict) -> str:
     for item in observations:
         if item['status'] not in statuses:
             continue
-        lines.append(f"{labels[item['kind']]}（{statuses[item['status']]}）：{item['point'][:60]}")
+        detail = statuses[item['status']]
+        if item['kind'] == 'attempt' and not item.get('independent'):
+            if item.get('assessment_source') == 'coach_chat':
+                detail = '教练讲评' + detail if item.get('feedback_completed') else '已作答，讲评未确认'
+            if item.get('answer_kind') in ('selection', 'conclusion'):
+                detail += '，仅有结论，理由待核'
+            if item.get('hint_exposure') in ('light', 'heavy', 'solution_revealed'):
+                detail += '，得到过帮助'
+        lines.append(f"{labels[item['kind']]}（{detail}）：{item['point'][:60]}")
         if sum(map(len, lines)) >= 480:
             break
     return '\n'.join(lines)[:500]
@@ -434,7 +443,7 @@ async def _save(db, uid, cid, row, card):
     await db.flush()
 
 
-def _attach(card, event, message_id, turn_id, revision, *, label=None):
+def _attach(card, event, message_id, turn_id, revision, *, label=None, feedback_completed=False):
     """Preserve each submitted attempt, including earlier failures after a later pass."""
     ref = f'attempt:{event.id}'
     if ref in card.observations:
@@ -453,13 +462,15 @@ def _attach(card, event, message_id, turn_id, revision, *, label=None):
         'evidence': [{'ref': ref, 'quote': ''}], 'turn_id': turn_id, 'message_id': message_id,
         'revision': revision, 'assessment_source': event.source, 'question_message_id': (
             data.get('question_message_id') or data.get('message_id')),
+        'answer_kind': data.get('answer_kind'), 'hint_exposure': (receipt if formal else data).get('hint_exposure'),
+        'feedback_completed': feedback_completed,
         'independent': bool(formal and status == 'correct' and receipt.get('l2_credited') is True
                             and receipt.get('hint_exposure') == 'none'),
     }
     card.revision = revision
 
 
-async def _attach_chat_attempts(db, uid, current, card, revision):
+async def _attach_chat_attempts(db, uid, current, card, revision, *, reply=''):
     cid, turn_id = current.conversation_id, current.turn_id
     events = await db.scalars(_practice_events(uid).where(
         LearningEvent.session_id == turn_id, LearningEvent.source == 'coach_chat',
@@ -482,7 +493,8 @@ async def _attach_chat_attempts(db, uid, current, card, revision):
             prompts = await free_practice_prompts(db, uid, cid, data['question_message_id'])
             if not any(data['question'] in ' '.join(p.split()) for p in prompts):
                 continue
-        _attach(card, event, current.id, turn_id, revision)
+        _attach(card, event, current.id, turn_id, revision,
+                feedback_completed=feedback_matches_verdict(reply, data.get('verdict')))
 
 
 async def _matches_assessment(db, uid, question, receipt):
@@ -606,6 +618,17 @@ async def _apply_batches(db, uid, current, card, batches, revision, *, completed
             else:
                 result = _apply(card, change, base=batch.base_revision, message_id=current.id,
                                 turn_id=current.turn_id, revision=revision)
+                if not preview and result.get('status') == 'merged':
+                    item = card.observations.get(result['item_id'], {})
+                    if item.get('kind') == 'attempt' and item.get('status') in ('disputed', 'retracted'):
+                        # Withdraw the interpretation for future windows too.
+                        # Preserve the answer, objective score and schedule.
+                        from app.services.learning_event_service import record_learning_event
+
+                        event_id = int(item['item_id'].split(':')[1])
+                        await record_learning_event(db, uid, 'teaching.evidence.revoked', source='coach_chat',
+                            session_id=current.turn_id, dedupe_key=f'disputed-attempt:{event_id}',
+                            payload={'target_event_id': event_id, 'conversation_id': current.conversation_id})
             results.append({'index': operation['index'], **result})
         if not preview:
             batch.result = {'revision': card.revision, 'results': results}
@@ -630,7 +653,7 @@ async def publish_session_state(db: AsyncSession, user_id: int, conversation_id:
         if not answer or not answer.strip():
             return card.view()
     revision = card.revision + 1
-    await _attach_chat_attempts(db, uid, current, card, revision)
+    await _attach_chat_attempts(db, uid, current, card, revision, reply=answer if completed else '')
     batches = [b for b in await _turn_batches(db, uid, current) if b.result is None]
     await _apply_batches(db, uid, current, card, batches, revision, completed=completed)
     await _save(db, uid, cid, row, card)

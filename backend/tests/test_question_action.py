@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
 from app.models.chat import ChatConversation, ChatProject, ChatProjectMaterial
+from app.models.concept import Concept, ConceptAlias, ConceptLink
 from app.models.goal import Goal, Task
 from app.models.material import Chapter, Material
 from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
@@ -252,7 +253,7 @@ async def bank():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     tables = [model.__table__ for model in (
         ChatConversation, ChatProject, ChatProjectMaterial, Material, Chapter, Goal, Task, Question, WrongQuestion,
-        OutcomeRetest, GoalOutcomePolicy,
+        OutcomeRetest, GoalOutcomePolicy, Concept, ConceptAlias, ConceptLink,
     )]
     try:
         async with engine.begin() as conn:

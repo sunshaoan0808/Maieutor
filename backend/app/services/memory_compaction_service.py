@@ -23,18 +23,21 @@ import unicodedata
 import uuid
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import DateTime, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.coach import CoachEvent
+from app.ai.base import close_provider_safely
+from app.models.coach import CoachEvent, CoachPreference
 from app.models.memory import MemoryCompactionProposal, MemoryDeclaration, UserMemory
 from app.models.outcome import OutcomeRetest
 from app.models.progress import OutputEvaluation
-from app.services.coach_preference_service import get_or_create_coach_preferences
+from app.services.coach_preference_service import coach_preferences_to_dict, get_or_create_coach_preferences
 from app.services.memory_declaration_service import invalidate_derived_memory_profiles
+from app.services.silent_ai_policy import call_silent_chat
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
@@ -662,13 +665,67 @@ def _recency_sort_key(row: UserMemory) -> tuple[float, int]:
         return (0.0, int(row.id or 0))
 
 
+def _memory_llm_snapshot(row: UserMemory) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=int(row.id),
+        category=row.category,
+        material_id=row.material_id,
+        memory_key=row.memory_key,
+        memory_value=row.memory_value,
+        confidence=row.confidence,
+        is_locked=row.is_locked,
+        status=row.status,
+        last_seen_at=row.last_seen_at,
+        updated_at=row.updated_at,
+        created_at=row.created_at,
+    )
+
+
+def _collect_rule_groups(
+    memories: list[UserMemory],
+) -> tuple[list[tuple[list[UserMemory], str, str, str, bool, list, str | None, str | None, bool, dict[str, Any]]], set[int]]:
+    candidates: list[tuple[list[UserMemory], str, str, str, bool, list, str | None, str | None, bool, dict[str, Any]]] = []
+    consumed: set[int] = set()
+    for target in memories:
+        if target.id in consumed:
+            continue
+        group, conflict = [target], False
+        for source in memories:
+            if source.id <= target.id or source.id in consumed or source.material_id != target.material_id:
+                continue
+            similarity = _similarity(target.memory_value, source.memory_value)
+            same_key = normalize_memory(target.memory_key) == normalize_memory(source.memory_key)
+            av, bv = normalize_memory(target.memory_value), normalize_memory(source.memory_value)
+            contains = bool(av and bv and min(len(av), len(bv)) >= 12 and (av in bv or bv in av))
+            if similarity >= 0.9 or (same_key and (similarity >= 0.65 or contains)):
+                # Never merge distinct categories automatically.
+                if not same_key and _conflicting(target, source):
+                    continue
+                group.append(source)
+                conflict = conflict or _conflicting(target, source) or (similarity < 0.9 and not contains)
+        if len(group) < 2:
+            continue
+        consumed.update(m.id for m in group)
+        shortest = min(group, key=lambda m: len(normalize_memory(m.memory_value)))
+        longest = max(group, key=lambda m: len(normalize_memory(m.memory_value)))
+        enrich = normalize_memory(shortest.memory_value) in normalize_memory(longest.memory_value)
+        kind = "enrich" if enrich and len(normalize_memory(longest.memory_value)) > len(normalize_memory(shortest.memory_value)) else "dedupe"
+        proposed_value = longest.memory_value if kind == "enrich" else shortest.memory_value
+        if conflict:
+            # A review draft preserves both claims; never silently choose a side.
+            proposed_value = "；".join(dict.fromkeys(m.memory_value for m in group))
+        candidates.append((group, kind, proposed_value, target.category, conflict, [], None, None, True, {"origin": "rule"}))
+    return candidates, consumed
+
+
 async def _propose_semantic_groups_with_llm(
     db: AsyncSession,
     user_id: int,
     remaining: list[UserMemory],
     *,
     provider=None,
-) -> list[tuple[list[UserMemory], str, str, str, bool, list, str | None, str | None, bool, dict[str, Any]]]:
+    release_db_during_llm: bool = False,
+) -> list[tuple[list[Any], str, str, str, bool, list, str | None, str | None, bool, dict[str, Any]]]:
     """Optional LLM thinking pass for semantic dedupe, enrichment & preference abstraction.
 
     Silently degrades to ``[]`` when no AI provider is configured or on any failure.
@@ -682,12 +739,14 @@ async def _propose_semantic_groups_with_llm(
     if len(remaining) < 2 and not has_chapter_pref:
         return []
     active_provider = provider
+    owns_provider = False
     if active_provider is None:
         try:
             from app.ai.factory import AIProviderFactory
             active_provider = await AIProviderFactory.create_provider(
                 db=db, user_id=user_id, scenario="conversation_digest",
             )
+            owns_provider = True
         except (LookupError, ValueError):
             return []
         except Exception as exc:
@@ -696,7 +755,7 @@ async def _propose_semantic_groups_with_llm(
 
     # Prioritize the most recently active memories so new entries are never starved
     # behind older rows when a learner accumulates >50 memories.
-    sample = sorted(remaining, key=_recency_sort_key, reverse=True)[:_MAX_LLM_MEMORIES]
+    sample = [_memory_llm_snapshot(m) for m in sorted(remaining, key=_recency_sort_key, reverse=True)[:_MAX_LLM_MEMORIES]]
     by_id = {int(m.id): m for m in sample}
     items = [
         {
@@ -739,38 +798,24 @@ async def _propose_semantic_groups_with_llm(
         source="memory_semantic_compaction",
         max_chars=8500,
     )
+    if release_db_during_llm and not db.new and not db.dirty and not db.deleted and not db.in_nested_transaction():
+        await db.rollback()
     try:
-        sig = inspect.signature(active_provider.chat)
-        accepts_max_tokens = "max_tokens" in sig.parameters or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        raw = await call_silent_chat(
+            active_provider,
+            [{"role": "user", "content": user_msg}],
+            system_prompt=system_prompt,
+            temperature=0.1,
+            base_max_tokens=1600,
+            reasoning_max_tokens=2400,
+            timeout=_LLM_COMPACTION_TIMEOUT_SECONDS,
         )
-        if accepts_max_tokens:
-            coro = active_provider.chat(
-                [{"role": "user", "content": user_msg}],
-                system_prompt=system_prompt,
-                temperature=0.1,
-                max_tokens=1600,
-            )
-            raw = await asyncio.wait_for(coro, timeout=_LLM_COMPACTION_TIMEOUT_SECONDS)
-        else:
-            old_limit = getattr(active_provider, "max_output_tokens", None)
-            try:
-                if isinstance(old_limit, int) and old_limit > 0:
-                    active_provider.max_output_tokens = min(old_limit, 1600)
-                raw = await asyncio.wait_for(
-                    active_provider.chat(
-                        [{"role": "user", "content": user_msg}],
-                        system_prompt=system_prompt,
-                        temperature=0.1,
-                    ),
-                    timeout=_LLM_COMPACTION_TIMEOUT_SECONDS,
-                )
-            finally:
-                if old_limit is not None:
-                    active_provider.max_output_tokens = old_limit
     except Exception as exc:
         logger.warning("Semantic memory compaction LLM pass skipped: %s", type(exc).__name__)
         return []
+    finally:
+        if owns_provider:
+            await close_provider_safely(active_provider)
 
     parsed = _extract_compaction_json(str(raw or ""))
     raw_groups = parsed.get("groups") if isinstance(parsed, dict) else None
@@ -927,8 +972,32 @@ async def _propose_semantic_groups_with_llm(
 async def scan_memory_compaction(
     db: AsyncSession, user_id: int, *, apply_safe_auto: bool | None = None,
     background: bool = False, now=None, use_llm: bool = True, provider=None,
+    release_db_during_llm: bool = False,
 ) -> dict:
     now = to_db_utc(now) if now else utc_now_db()
+    # Phase 1: lock-free snapshot & optional external LLM call so slow models never
+    # hold the per-user write lock or occupy a DB transaction.
+    prefs_snap = coach_preferences_to_dict(await db.get(CoachPreference, user_id))
+    if background and prefs_snap["memory_compaction_mode"] == "off":
+        return {"scanned_memories": 0, "auto_merged_groups": 0, "auto_abstracted_groups": 0,
+                "pending_proposals": 0, "reduced_entries": 0, **await list_compaction_proposals(db, user_id)}
+
+    llm_groups: list[tuple[list[Any], str, str, str, bool, list, str | None, str | None, bool, dict[str, Any]]] = []
+    llm_snapshots_before: dict[int, dict[str, Any]] = {}
+    if use_llm:
+        memories_snap = [m for m in (await db.scalars(select(UserMemory).where(
+            UserMemory.user_id == user_id, UserMemory.status == "active", UserMemory.is_locked == 0,
+        ).order_by(UserMemory.id).execution_options(populate_existing=True))).all() if _eligible(m)
+                         and (m.expires_at is None or m.expires_at > now)]
+        _, rule_consumed_snap = _collect_rule_groups(memories_snap)
+        remaining_snap = [m for m in memories_snap if m.id not in rule_consumed_snap]
+        llm_snapshots_before = {int(m.id): memory_snapshot(m) for m in remaining_snap}
+        llm_groups = await _propose_semantic_groups_with_llm(
+            db, user_id, remaining_snap, provider=provider,
+            release_db_during_llm=release_db_during_llm,
+        )
+
+    # Phase 2: short locked write phase with fresh state validation.
     await lock_user_mutation(db, user_id)
     prefs = await get_or_create_coach_preferences(db, user_id)
     mode = prefs["memory_compaction_mode"]
@@ -942,47 +1011,32 @@ async def scan_memory_compaction(
                 and (m.expires_at is None or m.expires_at > now)]
     previous = (await db.scalars(select(MemoryCompactionProposal).where(
         MemoryCompactionProposal.user_id == user_id,
-    ))).all()
-    candidates: list[tuple[list[UserMemory], str, str, str, bool, list, str | None, str | None, bool, dict[str, Any]]] = []
-    consumed: set[int] = set()
-    for target in memories:
-        if target.id in consumed:
-            continue
-        group, conflict = [target], False
-        for source in memories:
-            if source.id <= target.id or source.id in consumed or source.material_id != target.material_id:
-                continue
-            similarity = _similarity(target.memory_value, source.memory_value)
-            same_key = normalize_memory(target.memory_key) == normalize_memory(source.memory_key)
-            av, bv = normalize_memory(target.memory_value), normalize_memory(source.memory_value)
-            contains = bool(av and bv and min(len(av), len(bv)) >= 12 and (av in bv or bv in av))
-            if similarity >= 0.9 or (same_key and (similarity >= 0.65 or contains)):
-                # Never merge distinct categories automatically.
-                if not same_key and _conflicting(target, source):
-                    continue
-                group.append(source)
-                conflict = conflict or _conflicting(target, source) or (similarity < 0.9 and not contains)
-        if len(group) < 2:
-            continue
-        consumed.update(m.id for m in group)
-        shortest = min(group, key=lambda m: len(normalize_memory(m.memory_value)))
-        longest = max(group, key=lambda m: len(normalize_memory(m.memory_value)))
-        enrich = normalize_memory(shortest.memory_value) in normalize_memory(longest.memory_value)
-        kind = "enrich" if enrich and len(normalize_memory(longest.memory_value)) > len(normalize_memory(shortest.memory_value)) else "dedupe"
-        proposed_value = longest.memory_value if kind == "enrich" else shortest.memory_value
-        if conflict:
-            # A review draft preserves both claims; never silently choose a side.
-            proposed_value = "；".join(dict.fromkeys(m.memory_value for m in group))
-        candidates.append((group, kind, proposed_value, target.category, conflict, [], None, None, True, {"origin": "rule"}))
+    ).execution_options(populate_existing=True))).all()
+    candidates, consumed = _collect_rule_groups(memories)
 
-    if use_llm:
-        remaining = [m for m in memories if m.id not in consumed]
-        llm_groups = await _propose_semantic_groups_with_llm(
-            db, user_id, remaining, provider=provider,
-        )
+    if llm_groups:
+        fresh_by_id = {int(m.id): m for m in memories}
         for item in llm_groups:
-            consumed.update(m.id for m in item[0])
-            candidates.append(item)
+            snap_rows = item[0]
+            fresh_rows: list[UserMemory] = []
+            valid = True
+            for snap_row in snap_rows:
+                mid = int(snap_row.id)
+                fresh = fresh_by_id.get(mid)
+                if (
+                    fresh is None
+                    or mid in consumed
+                    or fresh.is_locked != 0
+                    or fresh.status != "active"
+                    or memory_snapshot(fresh) != llm_snapshots_before.get(mid)
+                ):
+                    valid = False
+                    break
+                fresh_rows.append(fresh)
+            if not valid or not fresh_rows:
+                continue
+            consumed.update(int(r.id) for r in fresh_rows)
+            candidates.append((fresh_rows, *item[1:]))
 
     # Evolution requires a recent, verified independent retest >=48h after the
     # original evaluation, explicitly linked to this memory/concept/evidence.

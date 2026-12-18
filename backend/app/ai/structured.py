@@ -146,11 +146,23 @@ async def _call_once(provider: Any, method: str, invoke: Callable[..., Awaitable
 
 
 async def structured_text_call(provider: Any, *, messages: list[dict[str, Any]],
-                               system_prompt: str | None, temperature: float) -> str:
+                               system_prompt: str | None, temperature: float,
+                               reasoning_effort: str | None = None) -> str:
     """One text request for callers with an existing budget and domain validator."""
-    return await _call_once(provider, "chat", None, {
+    kwargs: dict[str, Any] = {
         "messages": messages, "system_prompt": system_prompt, "temperature": temperature,
-    })
+    }
+    if reasoning_effort is not None:
+        import inspect
+        try:
+            sig = inspect.signature(getattr(provider, "chat"))
+            if "reasoning_effort" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                kwargs["reasoning_effort"] = reasoning_effort
+        except (TypeError, ValueError):
+            pass
+    return await _call_once(provider, "chat", None, kwargs)
 
 
 async def structured_request(

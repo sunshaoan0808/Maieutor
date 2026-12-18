@@ -13,6 +13,7 @@ from typing import Any, Literal, Sequence
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.services.learning_intent import strip_quoted_spans
 from app.utils.utc import to_utc, to_utc_iso
 
 DirectiveSource = Literal["manual_edit", "chat_verbal"]
@@ -168,17 +169,6 @@ class ConsumptionResult:
 # Quote masking, sentence splitting, and non-directive exclusion
 # ---------------------------------------------------------------------------
 
-_QUOTE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"“[^”\n]*”"),
-    re.compile(r"‘[^’\n]*’"),
-    re.compile(r"「[^」\n]*」"),
-    re.compile(r"『[^』\n]*』"),
-    re.compile(r'"[^"\n]*"'),
-    re.compile(r"`[^`\n]*`"),
-    # Single-quoted spans while preserving English contractions (don't, let's, I'll).
-    re.compile(r"(?<![A-Za-z0-9])'(?:[^'\n]|(?<=[A-Za-z])'(?=[A-Za-z]))+'(?![A-Za-z0-9])"),
-)
-
 _SENTENCE_SPLIT_RE = re.compile(
     r"(?<=[。！？!?；;\n])|(?<!\be\.g)(?<!\bi\.e)(?<!\bch)(?<!\bsec)(?<!\bno)(?<!\bvs)(?<!\d)\.(?=\s|$)",
     re.IGNORECASE,
@@ -272,7 +262,7 @@ _LEADING_FILLER_RE = re.compile(
     r"反正|总之|顺便说一下|对了|ok|okay|alright|all right|sure|got it|understood|"
     r"thanks|thank you|great|cool|fine|well|so|anyway|actually|hey)[\s,，、!！]+|"
     r"(?:好的?|行|嗯+|哦|噢|明白(?:了)?|懂了|知道了|ok|okay|alright|well|so)[,，、!！]+\s*|"
-    r"那(?:就|么)?[\s,，]*(?=(?:今天|今日|今晚|明天|明日|明早|明晚|下次|下一次|下回|下一轮|下节课|"
+    r"(?:那(?:就|么)?|要不(?:然)?|不如|干脆|其实|这样吧|我看)[\s,，]*(?=(?:今天|今日|今晚|明天|明日|明早|明晚|下次|下一次|下回|下一轮|下节课|"
     r"以后|今后|长期|先|别|不要|不|从|取消|撤销|恢复)))",
     re.IGNORECASE,
 )
@@ -342,25 +332,27 @@ _CN_TIMING_MAP: dict[str, DirectiveTiming] = {
     "下节课": "next_time",
 }
 _CN_TIMING_LEAD_RE = re.compile(
-    r"^(今天|今日|今晚|明天|明日|明早|明晚|下次|下一次|下回|下一轮|下节课)[\s,，]*(?:我|我们|咱|咱们)?[\s,，]*(.+)$"
+    r"^(今天|今日|今晚|明天|明日|明早|明晚|下次|下一次|下回|下一轮|下节课)[\s,，]*(?:我们?|咱们?)?[\s,，]*(.+)$"
 )
 _CN_PAST_REPORT_RE = re.compile(
     r"^(?:已经|刚|刚刚)?(?:学|做|看|练|复习|写|讲|懂|明白|完成|过|刷)(?:了|过|完)"
 )
 
 _CN_AVOID_RE = re.compile(
-    r"^(?:先|暂时|暂)?(?:不要|别再|别|不用|暂停|跳过|不)"
+    r"^(?:先|暂时|暂)?(?:不要|别再|别|不用|暂停|跳过|不想|不)"
     r"(?:(?:再)?(?:学|做|看|练|刷|考|测|讲|写|搞|弄|碰|进|安排|继续))?"
     r"(.+?)[吧了呢。！!.\s]*$"
 )
 _CN_START_AT_RE = re.compile(
-    r"^(?:先|直接|还是先|就先)?从(.+?)(?:开始|接着|继续|学起|做起|讲起|推进|往后学)[吧了。！!.\s]*$"
+    r"^(?:先|直接|还是先)?从(.+?)(?:(?:开始|接着|继续)(?:往[下后])?(?:学(?:习)?|讲|看|做|练)?|"
+    r"学起|做起|讲起|看起|练起|刷起|读起|入手|切入|下手|推进|往[下后]学)[吧了。！!.\s]*$"
 )
 _CN_PREFER_RE = re.compile(
     r"^(?:(?:先|优先|改为|改成|换成|直接|还是先|就先|改做|改学)"
-    r"(?:做|学|看|练|写|搞|弄|接|推进|处理|完成|刷|跑|讲|过|研究|开始)?|"
-    r"(?:继续|接着)(?:做|学|看|练|推进|讲)?|"
-    r"(?:做|学|看|练|复习|接|推进))(.+?)[吧了。！!.\s]*$"
+    r"(?:搞定|攻克|过一遍|过一下|重点看|重点学|主攻|补一下|补一补|复习|推进|完成|处理|研究|开始|"
+    r"做|学|看|练|写|搞|弄|接|刷|跑|讲|过)?(?:一下|一遍)?|"
+    r"(?:继续|接着)(?:做|学|看|练|推进|讲|刷)?(?:一下|一遍)?|"
+    r"(?:搞定|攻克|重点看|重点学|主攻|复习|推进|做|学|看|练|接|刷)(?:一下|一遍)?)(.+?)[吧了。！!.\s]*$"
 )
 
 _EN_TIMING_PATTERNS: tuple[tuple[re.Pattern[str], DirectiveTiming], ...] = (
@@ -452,7 +444,7 @@ _CN_DIGITS: dict[str, int] = {
 }
 
 _GENERIC_PROJECT_LABELS = frozenset({"项目", "我的项目", "project", "my project"})
-_GENERIC_REVIEW_LABELS = frozenset({"复习", "错题复习", "review", "reviews", "reviewing"})
+_GENERIC_REVIEW_LABELS = frozenset({"复习", "错题", "错题本", "错题复习", "闪卡", "review", "reviews", "reviewing"})
 
 
 def _parse_int_token(token: str) -> int | None:
@@ -499,14 +491,6 @@ def chapter_number_matches(title: str, number: int) -> bool:
     return _extract_chapter_number(title) == number
 
 
-def strip_quoted_spans(text: str) -> str:
-    """Remove quoted spans while preserving English contractions."""
-    cleaned = text or ""
-    for pattern in _QUOTE_PATTERNS:
-        cleaned = pattern.sub(" ", cleaned)
-    return cleaned
-
-
 def _split_sentences(text: str) -> list[str]:
     if not text or not text.strip():
         return []
@@ -550,30 +534,29 @@ def _strip_leading_fillers(text: str) -> str:
 
 def segment_speaker_clauses(text: str) -> list[str]:
     """Segment speaker text into non-quoted, non-question, non-conditional clauses."""
-    unquoted = strip_quoted_spans(text)
+    return [clause for sentence in _split_sentences(strip_quoted_spans(text))
+            for clause in _sentence_clauses(sentence)]
+
+
+def _sentence_clauses(sentence: str) -> list[str]:
+    if _is_excluded_sentence(sentence):
+        return []
     clauses: list[str] = []
-    for sentence in _split_sentences(unquoted):
-        if _is_excluded_sentence(sentence):
-            continue
-        raw_parts = [p.strip() for p in re.split(r"[,，]", sentence) if p and p.strip()]
-        if not raw_parts:
-            continue
-        merged: list[str] = []
-        idx = 0
-        while idx < len(raw_parts):
-            chunk = raw_parts[idx]
-            while idx + 1 < len(raw_parts):
-                stripped = _strip_leading_fillers(chunk)
-                if not stripped or _BARE_FILLER_OR_TIMING_RE.fullmatch(chunk) or _BARE_FILLER_OR_TIMING_RE.fullmatch(stripped):
-                    sep = ", " if chunk.isascii() and raw_parts[idx + 1].isascii() else "，"
-                    chunk = f"{chunk}{sep}{raw_parts[idx + 1]}"
-                    idx += 1
-                else:
-                    break
-            cleaned = _strip_leading_fillers(chunk)
-            if cleaned:
-                clauses.append(cleaned)
+    raw_parts = [p.strip() for p in re.split(r"[,，]", sentence) if p.strip()]
+    idx = 0
+    while idx < len(raw_parts):
+        chunk = raw_parts[idx]
+        while idx + 1 < len(raw_parts):
+            stripped = _strip_leading_fillers(chunk)
+            if stripped and not _BARE_FILLER_OR_TIMING_RE.fullmatch(stripped):
+                break
             idx += 1
+            sep = ", " if chunk.isascii() and raw_parts[idx].isascii() else "，"
+            chunk = f"{chunk}{sep}{raw_parts[idx]}"
+        cleaned = _strip_leading_fillers(chunk)
+        if cleaned:
+            clauses.append(cleaned)
+        idx += 1
     return clauses
 
 
@@ -602,6 +585,8 @@ def _classify_target(raw_target: str) -> tuple[DirectiveTargetKind, int | str | 
     if (
         "复习" in target
         or "刷卡" in target
+        or "错题" in target
+        or "闪卡" in target
         or re.search(r"\b(?:review|reviews|reviewing|flashcards?|anki)\b", lower)
     ):
         return "review", None, target, False
@@ -647,8 +632,16 @@ def _parse_cn_clause(clause: str, raw_text: str) -> ParsedDirective | None:
 
     timing_word = m_lead.group(1)
     timing = _CN_TIMING_MAP[timing_word]
-    body = m_lead.group(2).strip()
-    if not body:
+    raw_body = re.sub(r'^(?:还是|就|请)+', '', m_lead.group(2).strip())
+    explicit_today_cue = bool(re.match(
+        r"^(?:只|先|优先|改为|改成|换成|直接|还是先|就先|改做|改学|继续|接着|(?:我|我们|咱们)?只想)",
+        raw_body,
+    ))
+    body = raw_body
+    if not re.match(r"^(?:先|暂时|暂)?(?:不要|别|不用|暂停|跳过|不想|不)", body):
+        body = re.sub(r"^(?:只)?(?:想|想要|打算|准备|计划|要|可以|干脆)(?:就)?", "", body).strip()
+    if (not body or re.search(r'还是|或者|要么', body)
+            or re.match(r'不(?:懂|明白|理解|会|清楚|知道|确定|是|能确定|想学了?$)', body)):
         return None
 
     # Past-tense progress report like "今天学了向量点积" is never a directive.
@@ -661,9 +654,8 @@ def _parse_cn_clause(clause: str, raw_text: str) -> ParsedDirective | None:
     m_avoid = _CN_AVOID_RE.match(body)
     if m_avoid:
         raw_target = m_avoid.group(1)
-        # Preserve bare "复习" when phrase was "先不复习" / "不要复习"
-        if re.match(r"^(?:先|暂时|暂)?(?:不要|别|不|暂停|跳过)复习", body):
-            raw_target = "复习"
+        if start := _CN_START_AT_RE.match(raw_target):
+            raw_target = start.group(1)
         t_kind, t_id, t_label, needs_clar = _classify_target(raw_target)
         return ParsedDirective(
             action="directive",
@@ -698,10 +690,11 @@ def _parse_cn_clause(clause: str, raw_text: str) -> ParsedDirective | None:
     # 3. Affirmative prefer_next ("先做...", "改为...", "做...")
     m_pref = _CN_PREFER_RE.match(body)
     if m_pref:
-        # For "今天", require an explicit priority/change cue ("先/优先/改为/改成/换成/直接/继续/接着")
+        # For "今天", require an explicit priority/change cue ("先/优先/改为/改成/换成/直接/继续/接着/只想")
         # so casual present statements don't trigger false positives.
-        if timing == "today" and not re.match(
-            r"^(?:先|优先|改为|改成|换成|直接|还是先|就先|改做|改学|继续|接着)", body
+        if timing == "today" and not (
+            explicit_today_cue
+            or re.match(r"^(?:先|优先|改为|改成|换成|直接|还是先|就先|改做|改学|继续|接着)", body)
         ):
             return None
         raw_target = m_pref.group(1)
@@ -816,15 +809,48 @@ def _parse_en_clause(clause: str, raw_text: str) -> ParsedDirective | None:
     return None
 
 
-def parse_user_directives(message: str) -> list[ParsedDirective]:
-    """Parse all valid speaker directives / cancel commands from CN or EN input."""
-    raw_text = (message or "").strip()
-    if not raw_text:
-        return []
+_RETRACT_CLAUSE = re.compile(r'(?:算了|不|不对|说错了|no|wait|never mind)[。！!. ]*', re.I)
+_CHANGE_CLAUSE = re.compile(r'^(?:改成|改为|换成|还是|不对|改学|改做|instead\b|actually\b)|\binstead[.! ]*$', re.I)
 
+
+def _continued_directive(previous: ParsedDirective, clause: str, *, correction: bool) -> ParsedDirective | None:
+    """Only inherit timing inside a sentence; never inherit a revoked target."""
+    if previous.timing not in ('today', 'tomorrow', 'next_time'):
+        return None
+    if clause.isascii():
+        timing = {'today': 'Today', 'tomorrow': 'Tomorrow', 'next_time': 'Next time'}[previous.timing]
+        tail = re.sub(r'^\s*(?:instead|actually)\s+|\s+instead[.! ]*$', '', clause, flags=re.I)
+        if correction and _EN_CHAPTER_RE.fullmatch(_clean_target_text(tail)):
+            verb = {'avoid': 'skip', 'start_at': 'start with'}.get(previous.kind, 'study')
+            tail = f'{verb} {tail}'
+        return _parse_en_clause(f'{timing}, {tail}', previous.raw_text)
+    timing = {'today': '今天', 'tomorrow': '明天', 'next_time': '下次'}[previous.timing]
+    tail = re.sub(r'^(?:还是|不对|就|改成|换成|改为)+', '', clause).strip()
+    if correction and _CN_CHAPTER_RE.fullmatch(_clean_target_text(tail)):
+        if previous.kind == 'start_at':
+            tail = f'从{_clean_target_text(tail)}开始'
+        else:
+            verb = '先别学' if previous.kind == 'avoid' else '先学'
+            tail = f'{verb}{tail}'
+    elif clause.startswith(('改成', '换成', '改为')) and tail and not tail.startswith(('别', '不', '从')):
+        tail = f'改成{tail}'
+    elif not re.match(r'^(?:先|从|别|不|改|跳过|暂停|优先)', tail):
+        return None
+    return _parse_cn_clause(timing + tail, previous.raw_text)
+
+
+def _sentence_directives(sentence: str, raw_text: str) -> list[ParsedDirective]:
     results: list[ParsedDirective] = []
-    for clause in segment_speaker_clauses(raw_text):
+    retracted = None
+    for clause in _sentence_clauses(sentence):
+        if results and results[-1].kind in ('start_at', 'prefer_next', 'avoid') and _RETRACT_CLAUSE.fullmatch(clause):
+            retracted = results.pop()
+            continue
+
         if _CN_CANCEL_RE.match(clause) or _EN_CANCEL_RE.match(clause):
+            if results and results[-1].action == 'directive' and clause.rstrip('。！!. ') in ('取消', '撤销'):
+                results.pop()
+                continue
             results.append(
                 ParsedDirective(
                     action="cancel",
@@ -839,12 +865,28 @@ def parse_user_directives(message: str) -> list[ParsedDirective]:
             )
             continue
 
-        parsed = _parse_cn_clause(clause, raw_text)
-        if parsed is None:
-            parsed = _parse_en_clause(clause, raw_text)
+        parsed = _parse_cn_clause(clause, raw_text) or _parse_en_clause(clause, raw_text)
+        previous = retracted or (results[-1] if results else None)
+        correction = bool(retracted or _CHANGE_CLAUSE.search(clause))
+        if not parsed and previous:
+            parsed = _continued_directive(previous, clause, correction=correction)
+        if parsed and previous and not retracted and parsed.timing == previous.timing:
+            same_target = (parsed.target_kind == previous.target_kind and
+                           (parsed.target_id or parsed.target_label) == (previous.target_id or previous.target_label))
+            reprioritized = parsed.kind in ACTIONABLE_OVERRIDE_KINDS and previous.kind in ACTIONABLE_OVERRIDE_KINDS
+            if correction or same_target or reprioritized:
+                results.pop()
+        retracted = None
         if parsed is not None:
             results.append(parsed)
     return results
+
+
+def parse_user_directives(message: str) -> list[ParsedDirective]:
+    """Resolve changes before binding targets so superseded chapters are never applied."""
+    raw_text = (message or '').strip()
+    return [item for sentence in _split_sentences(strip_quoted_spans(raw_text))
+            for item in _sentence_directives(sentence, raw_text)]
 
 
 def parse_user_directive(message: str) -> ParsedDirective | None:
@@ -1175,7 +1217,7 @@ def _targets_match(
     if d_kind == "review":
         if e_kind == "review":
             return True
-        return bool(e_norm and (e_norm in _GENERIC_REVIEW_LABELS or "复习" in e_norm or "review" in e_norm))
+        return bool(e_norm and (e_norm in _GENERIC_REVIEW_LABELS or "复习" in e_norm or "错题" in e_norm or "review" in e_norm))
 
     # task / goal / topic / general
     if e_kind in ("review", "chapter") and d_kind != e_kind:
@@ -1205,7 +1247,11 @@ def _should_replace(existing: UserDirective, incoming: UserDirective) -> bool:
         return False
     if existing.status in TERMINAL_STATUSES:
         return False
-    # Same target (e.g. "先学第三章" replaced by "先别学第三章", or vice versa) always replaces.
+    # "Skip review today; review first tomorrow" has no temporal conflict.
+    if (existing.expires_date and incoming.expires_date and
+            (existing.expires_date < incoming.effective_date or incoming.expires_date < existing.effective_date)):
+        return False
+    # Same target (e.g. "先学第三章" replaced by "先别学第三章", or vice versa).
     if (existing.bound_kind and existing.bound_kind == incoming.bound_kind
             and existing.bound_id == incoming.bound_id) or _targets_match(
         existing,

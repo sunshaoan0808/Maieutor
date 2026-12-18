@@ -151,10 +151,14 @@ class OpenAIProvider(AIProvider):
         return response_model.model_validate(parse_structured_json(content))
 
     async def _structured_completion(
-        self, messages: List[Dict[str, Any]], temperature: float, max_tokens: int, **options: Any,
+        self, messages: List[Dict[str, Any]], temperature: float, max_tokens: int,
+        reasoning_effort: str | None = None, **options: Any,
     ) -> str:
         """Exactly one SDK send per budgeted attempt, including text fallback."""
-        params = request_parameters(CHAT_COMPLETIONS, self.model, temperature, max_tokens, base_url=capability_scope(self))
+        params = request_parameters(
+            CHAT_COMPLETIONS, self.model, temperature, max_tokens,
+            base_url=capability_scope(self), reasoning_effort=reasoning_effort,
+        )
         client = self.client
         if isinstance(getattr(client, "max_retries", None), int) and client.max_retries:
             client = client.with_options(max_retries=0)
@@ -888,7 +892,10 @@ class OpenAIProvider(AIProvider):
             else self.max_output_tokens
         )
         if structured_call_active.get():
-            return await self._structured_completion(normalized_messages, temperature, effective_max_tokens)
+            return await self._structured_completion(
+                normalized_messages, temperature, effective_max_tokens,
+                reasoning_effort=reasoning_effort,
+            )
 
         async def _send(params):
             return await self.client.chat.completions.create(

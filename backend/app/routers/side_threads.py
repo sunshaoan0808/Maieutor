@@ -19,7 +19,6 @@ from app.models.user import User
 from app.services.chapter_mainline import chapter_detour, side_chapter
 from app.services.side_thread_service import (
     MAX_SIDE_MESSAGES,
-    SIDE_KIND_PARKED_TANGENT,
     attach_return_checkpoint,
     classify_side_question,
     close_and_return_to_main,
@@ -28,6 +27,8 @@ from app.services.side_thread_service import (
     generate_side_reply,
     list_relevant_parked_tangents,
     park_side_question,
+    requests_side_deferral,
+    deferred_branch,
     serialize_side_thread,
     stream_side_reply,
 )
@@ -169,12 +170,9 @@ async def create_side_thread(
     )
     kind = classify_side_question(term, main_context=checkpoint)
     attach_return_checkpoint(row, main_question_id=anchor, return_checkpoint=checkpoint, side_kind=kind, now=now)
-    mid, cid = await side_chapter(db, uid, row)
-    marker = await chapter_detour(db, uid, mid, cid, term)
-    if cid and not marker:
-        kind = 'quick_lookup' if kind == SIDE_KIND_PARKED_TANGENT else kind
-        attach_return_checkpoint(row, side_kind=kind, now=now)
-    if marker or kind == SIDE_KIND_PARKED_TANGENT:
+    if requests_side_deferral(term):
+        mid, cid = await side_chapter(db, uid, row)
+        marker = await chapter_detour(db, uid, mid, cid, term)
         await park_side_question(db, uid, question=term, thread=row, force_park=True, now=now, marker=marker)
     else:
         db.add(row)
@@ -204,11 +202,11 @@ async def _prepare_question(db, uid, row, body):
     question = body.question.strip()
     if not question:
         raise HTTPException(status_code=422, detail="提问内容不能为空")
-    kind = classify_side_question(question, main_context=row.source_excerpt or row.term)
     mid, cid = await side_chapter(db, uid, row)
-    marker = await chapter_detour(db, uid, mid, cid, question) if not body.deepen else None
-    if marker or (not cid and kind == SIDE_KIND_PARKED_TANGENT and not body.deepen):
-        parked = await park_side_question(db, uid, question=question, thread=row, force_park=True, marker=marker)
+    if not body.deepen and requests_side_deferral(question):
+        branch = deferred_branch(row, question)
+        marker = await chapter_detour(db, uid, mid, cid, branch if branch == question else f'先记下：{branch}')
+        parked = await park_side_question(db, uid, question=branch, thread=row, force_park=True, marker=marker)
         await db.commit()
         return parked["thread"]
     if len(serialize_side_thread(row)["messages"]) >= MAX_SIDE_MESSAGES:

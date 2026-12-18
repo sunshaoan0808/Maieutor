@@ -475,7 +475,8 @@ async def _record_outcome_event(
     event = await record_learning_event(
         db, user_id, CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED, source=_EVENT_SOURCE,
         payload=event_payload,
-        metadata={"transfer_classification": transfer_fields, **transfer_fields, "display_event_id": display_event},
+        metadata={"transfer_classification": transfer_fields, **transfer_fields, "display_event_id": display_event,
+                  "question_difficulty": question.difficulty if question is not None else None},
         occurred_at=observed_at,
         event_category=EventCategory.PRACTICE, goal_id=goal_id, task_id=evaluation.task_id,
         material_id=source["material_id"], chapter_id=source["chapter_id"], dedupe_key=key,

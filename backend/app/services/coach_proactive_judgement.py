@@ -33,12 +33,18 @@ from app.services.coach_proactivity_service import (
 )
 from app.services.learning_recommendation_service import list_learning_recommendations, compute_active_focus
 from app.services.learning_snapshot_service import build_learning_snapshot
+from app.services.silent_ai_policy import (
+    call_silent_structured_text,
+    classify_silent_ai_failure,
+    get_active_ai_config_state,
+    is_silent_agent_in_backoff,
+)
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_db_utc, utc_now_db
 
 log = logging.getLogger(__name__)
 MAX_CANDIDATES = 8
-MODEL_TIMEOUT_SECONDS = 20
+MODEL_TIMEOUT_SECONDS = 35
 MODEL_SCENARIO = "coach_proactive_judgement_v1"
 
 
@@ -653,7 +659,9 @@ async def _enrich_proactive_context(db, user_id, candidates, now, zone) -> dict:
 
 async def _settle(session_factory, user_id: int, job_id: str, ok: bool,
                   result: dict | None, error: str | None = None,
-                  provider_usage: dict | None = None) -> None:
+                  provider_usage: dict | None = None,
+                  failure_code: str | None = None,
+                  provider_fingerprint: str | None = None) -> None:
     async with session_factory() as db:
         await lock_user_mutation(db, user_id)
         job = await db.scalar(select(AgentJob).where(
@@ -680,6 +688,8 @@ async def _settle(session_factory, user_id: int, job_id: str, ok: bool,
             },
             "decision": (result or {}).get("decision") if ok else None,
             "failure": error[:100] if error else None,
+            "failure_code": (failure_code or error)[:100] if (failure_code or error) else None,
+            "provider_fingerprint": provider_fingerprint,
         }
         await db.commit()
 
@@ -722,6 +732,19 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
             return None
         candidates = await rule_candidates(db, user_id, current, zone)
         if not candidates:
+            return None
+        config_fp, config_updated_at = await get_active_ai_config_state(db, user_id)
+        if await is_silent_agent_in_backoff(
+            db,
+            user_id,
+            agent="proactive_ai",
+            now=current,
+            window_hours=12,
+            max_consecutive_failures=2,
+            config_fingerprint=config_fp,
+            config_updated_at=config_updated_at,
+        ):
+            log.info("proactive judgement paused by backoff user_id=%s", user_id)
             return None
         from app.ai.factory import AIProviderFactory
         from app.services.coach_persona_service import build_coach_persona_prompt
@@ -807,19 +830,22 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
     success = False
     validated: dict | None = None
     error: str | None = None
+    failure_code: str | None = None
     try:
-        provider.max_output_tokens = min(
-            int(getattr(provider, "max_output_tokens", 600) or 600), 600,
+        response = await call_silent_structured_text(
+            provider,
+            messages=[{"role": "user", "content": payload}],
+            system_prompt=instruction,
+            temperature=0.2,
+            base_max_tokens=900,
+            reasoning_max_tokens=2400,
+            timeout=MODEL_TIMEOUT_SECONDS,
         )
-        response = await asyncio.wait_for(structured_text_call(
-            provider, messages=[{"role": "user", "content": payload}],
-            system_prompt=instruction, temperature=0.2,
-        ), timeout=MODEL_TIMEOUT_SECONDS)
         validated = validate_proactive_judgement(response, candidates, locale)
         success = True
     except Exception as exc:
-        error = type(exc).__name__
-        log.info("proactive judgement fell back user_id=%s reason=%s", user_id, error)
+        error, failure_code = classify_silent_ai_failure(exc)
+        log.info("proactive judgement fell back user_id=%s reason=%s", user_id, failure_code)
     finally:
         usage_reader = getattr(provider, "get_last_usage", None)
         try:
@@ -828,7 +854,9 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
             usage = {}
         await close_provider_safely(provider)
         await _settle(session_factory, user_id, job_id, success, validated, error,
-                      provider_usage=usage if isinstance(usage, dict) else {})
+                      provider_usage=usage if isinstance(usage, dict) else {},
+                      failure_code=failure_code,
+                      provider_fingerprint=config_fp)
     if validated is None:
         return None
     chosen = next((c for c in candidates if c["candidate_id"] == validated["candidate_id"]), None)

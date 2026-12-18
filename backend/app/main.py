@@ -244,6 +244,7 @@ async def lifespan(app: FastAPI):
     external_connector_worker = None
     vault_scheduler_task = None
     note_diagnosis_task = None
+    rag_bg_index_task = None
     agent_runtime_worker = None
     agent_job_recovery_worker = None
     knowledge_extraction_worker = None
@@ -403,7 +404,7 @@ async def lifespan(app: FastAPI):
                             safe_exception_summary(e),
                         )
 
-                asyncio.create_task(_bg_index())
+                rag_bg_index_task = asyncio.create_task(_bg_index(), name="rag-bg-index")
         except Exception as e:
             logger.warning("RAG 服务初始化失败（不影响主流程）: %s", safe_exception_summary(e))
 
@@ -507,6 +508,9 @@ async def lifespan(app: FastAPI):
         if note_diagnosis_task is not None:
             note_diagnosis_task.cancel()
             await asyncio.gather(note_diagnosis_task, return_exceptions=True)
+        if rag_bg_index_task is not None:
+            rag_bg_index_task.cancel()
+            await asyncio.gather(rag_bg_index_task, return_exceptions=True)
         deletion_retry_task.cancel()
         export_cleanup_task.cancel()
         await asyncio.gather(deletion_retry_task, export_cleanup_task, return_exceptions=True)

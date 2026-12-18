@@ -18,11 +18,11 @@ from app.services.web_search import citation_url
 _COMMAND = re.compile(
     r'(?:(?:请你?|麻烦你?|请?帮我|你帮我)[ \t]*|please +)?(?:'
     r'(?P<remember>记住|remember)|'
-    r'(?P<create_note>(?:记|写|创建)(?:一条|一篇|个)?笔记|(?:take|create|save|write) a note)|'
+    r'(?P<create_note>(?:记|写|创建)(?:一条|一篇|一个|个)?(?:笔记|灵感)|(?:take|create|make|save|write) a note)|'
     r'(?P<search_notes>在我的笔记[中里]搜索|(?:查|搜索)(?:我的)?笔记|search my notes)|'
     r'(?P<search_materials>在我的资料[中里]搜索|(?:查|搜索)(?:我的)?资料|search my (?:study )?materials)|'
     r'(?P<web_search>联网搜索|上网搜索|search the web|web search)'
-    r')[ \t]*[:：][ \t]*', re.I,
+    r')[ \t]*(?(create_note)[:：,，]|[:：])[ \t]*', re.I,
 )
 _PREFERENCE = re.compile(r'(?:我(?:更?喜欢|偏好)|I (?:like|prefer|love) +)[ \t]*', re.I)
 # A single plain phrase, with optional final punctuation. In particular, no
@@ -154,6 +154,9 @@ def explicit_action_reply(name: str, result: dict, locale: str = 'zh-CN') -> str
                 return t('已保存记忆：{value}', locale, value=value)
             if status == 'needs_confirmation' and review == 'staged':
                 return t('记忆待确认：{value}', locale, value=value)
+    if (name in ('create_goal_tasks', 'add_daily_plan_items') and result.get('intent') == name
+            and _has_id(result) and status == 'pending' and result.get('payload')):
+        return t('草案已准备好，确认后才会保存。', locale)
     if name == 'create_note' and result.get('intent') == name and _has_id(result):
         payload = result.get('payload')
         if status == 'pending' and isinstance(payload, dict):

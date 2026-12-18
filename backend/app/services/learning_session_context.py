@@ -285,11 +285,22 @@ async def build_learning_session_context(
         else:
             goal, task, candidates, more_goals = await _resolve_scope(db, user_id,
                 primary["goal_id"] if primary else goal_id, task_id)
+        # An explicit request can skip a due review but not unlock answers to
+        # the displayed, unanswered verification in this particular study scope.
+        verification = None
+        if (goal and (task_id or goal_id) and turn_intent.intent != 'stop'
+                and not (primary and primary['kind'] == 'take_retest')):
+            from app.services.learning_focus_service import open_verifications, retest_action_route
+
+            shown = await open_verifications(db, user_id, moment, goal_id=goal.id, task_id=task_id)
+            if shown:
+                verification = shown[0]
         # Detach unrelated explicit topic from active goal's blocking retest (C04 / F4) while keeping
         # ambiguous multi-goal choose_goal intact when goal is None.
         detached_explicit_topic = False
         if (
             chat_constraints is None
+            and verification is None
             and turn_intent.intent == "explicit_topic"
             and goal is not None
             and bool(turn_intent.explicit_topic)
@@ -330,11 +341,13 @@ async def build_learning_session_context(
         evidence = {"status": "insufficient_evidence", "verified_attempts": 0, "refs": []}
         gaps, retest, teaching_adjustment = [], None, None
         teaching_task = None
-        if goal is not None and not detached_explicit_topic and turn_intent.intent not in {"stop", "direct_answer"} and turn_intent.available_minutes != 0:
+        if (goal is not None and not verification and not detached_explicit_topic
+                and turn_intent.intent not in {"stop", "direct_answer"} and turn_intent.available_minutes != 0):
             evidence, gaps = await _evidence(db, user_id, goal.id, task_id, (topic or "").strip()[:MAX_CONTEXT_TOPIC_CHARS])
             preloaded_ready = decision.get("_retest_readiness") if decision else None
             withheld = (turn_intent.no_quiz or turn_intent.skip_review_today or turn_intent.tired
                         or (decision and decision["_decision"].constraints.skip_review_today)
+                        or (primary and primary.get("reason_code") == "user_directive_preferred" and not primary["retest_id"])
                         or (primary and primary["kind"] in ("pause", "micro_action")))
             if not withheld:
                 retest = await _retest(db, user_id, goal.id, task_id, day,
@@ -349,7 +362,9 @@ async def build_learning_session_context(
                 pending_remediation=(retest or {}).get("pending_remediation", 0),
             )
         projected = project_session_context(decision["_decision"]) if decision else None
-        if projected:
+        if verification:
+            move = {'move': 'independent_check', 'questions': 0}
+        elif projected:
             lesson = projected["teaching_move"]
             move = {**(decision.get("_teaching") or {}), "move": lesson["move"], "questions": lesson["questions"]}
             if primary["kind"] == "micro_action":
@@ -368,7 +383,9 @@ async def build_learning_session_context(
     move.pop('rubric_evidence', None)
     # Explicit questions retain their own context; only a request for a default
     # next action should ever rank tasks, reviews or retests.
-    if projected:
+    if verification:
+        next_step = {'kind': 'take_retest', 'retest_id': verification.id}
+    elif projected:
         next_step = projected["recommended_next_step"]
     elif independent or (chat_constraints is not None and not task_id):
         next_step = {"kind": "answer_question"}
@@ -399,7 +416,9 @@ async def build_learning_session_context(
         "recommended_next_step": next_step,
         "allowed_actions": ["read"],
     }
-    if chat_constraints is not None:
+    if verification:
+        snapshot['action_route'] = retest_action_route(verification, verification.flow)
+    elif chat_constraints is not None:
         if turn_intent.available_minutes is not None:
             snapshot["lesson_plan"] = {"estimated_minutes": turn_intent.available_minutes}
         if local_chat:
@@ -427,7 +446,7 @@ async def build_learning_session_context(
             "focus": f"本轮围绕「{_label(turn_intent.explicit_topic)}」安排不超过 {turn_intent.available_minutes} 分钟，原有学习进度保留。",
             "month": "", "week": "", "deferred": False,
         }
-    if primary:
+    if primary and not verification:
         if primary["kind"] == "resume_handoff":
             if primary["goal_id"]:
                 saved = (await read_handoff(db, user_id, primary["goal_id"], timezone=zone, now=moment))["handoff"]

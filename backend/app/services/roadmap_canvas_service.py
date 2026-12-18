@@ -51,7 +51,7 @@ def new_node(title: str, original: dict | None = None,
         _normalize_coach_action(node.get("action"))
         return node
     return {
-        "key": key("node"), "title": title, "required": required,
+        "key": key("node"), "title": title, "evidence_title": title, "required": required,
         "status": "needs_diagnosis", "status_label": "待诊断",
         "why": why or "用户新增的学习节点，尚无相关学习证据。",
         "assessment_criteria": criteria or "独立解释原理并通过实践验证。",
@@ -196,8 +196,10 @@ def edit_route(route: dict, op: dict) -> None:
         for name, limit in (("title", 200), ("why", 1500), ("assessment_criteria", 1500)):
             if name in op:
                 value = field(op[name], name, limit, name == "title")
-                if name == "title" and value != node["title"] and (node.get("evidence_counts") or {}).get("direct", 0):
-                    raise RoadmapVersionConflict("EVIDENCED_NODE_RENAME", "该节点已有独立学习证据，不能直接改名成另一项技能。请新增节点保留历史证据。")
+                if name == "title" and value != node["title"]:
+                    # A rename is display-only; a different learning objective must
+                    # be added with a new ID. Never resolve evidence by the new name.
+                    node.setdefault("evidence_title", node["title"])
                 node[name] = value
                 if name == "title":
                     _normalize_coach_action(node.get("action"))
@@ -241,6 +243,8 @@ async def save_canvas(db: AsyncSession, user_id: int, draft_id: int, expected_re
     # remain acyclic. A preview with dangling edges cannot be confirmed safely.
     nodes_by_key = {n["key"]: n for st in stages for n in st["nodes"]}
     for node in nodes_by_key.values():
+        node["suggested_prerequisites"] = [k for k in node.get("suggested_prerequisites", [])
+                                           if k in nodes_by_key and k != node["key"]]
         for predecessor in node.get("confirmed_prerequisites") or []:
             if predecessor not in nodes_by_key or predecessor == node["key"]:
                 raise HTTPException(422, detail="先修节点不存在或形成自依赖，请调整路线")
@@ -416,11 +420,19 @@ async def import_canvas(db: AsyncSession, user_id: int, goal_id: int,
         used_nodes: set[str] = set()
         new_stages = []
         for item in source:
-            matched = next((s for s in existing if s["title"].casefold() == item["title"].casefold()), None)
+            matches = [s for s in existing if s["title"].casefold() == item["title"].casefold()]
+            matched = matches[0] if len(matches) == 1 else None
             stage = new_stage(item["title"], matched, item["objective"], item["exit"])
             for obj in item["nodes"]:
-                prior = next((n for s in existing for n in s["nodes"]
-                              if n["title"].casefold() == obj["title"].casefold() and n["key"] not in used_nodes), None)
+                # An external title alone must not inherit a different book's
+                # chapter binding, accomplishments or a duplicate's linked task.
+                candidates = [n for s in existing for n in s["nodes"]
+                              if n["title"].casefold() == obj["title"].casefold()]
+                if matched and len(candidates) > 1:
+                    candidates = [n for n in candidates if n in matched["nodes"]]
+                prior = candidates[0] if len(candidates) == 1 else None
+                if prior and (prior["key"] in used_nodes or (prior.get("source_ref") and not matched)):
+                    prior = None
                 if prior:
                     used_nodes.add(prior["key"])
                 stage["nodes"].append(new_node(

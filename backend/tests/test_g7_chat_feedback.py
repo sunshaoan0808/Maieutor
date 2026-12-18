@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.models.chat import ChatConversation
+from app.models.chat import ChatConversation, ChatMessage
 from app.models.learning_event import LearningEvent
 from app.routers.chat import ChatRequest, _ChatPromptParts, assemble_chat_prompt_with_budget, chat_send, chat_send_sync
 from app.services.context_builder import ContextBuilder
@@ -101,12 +101,13 @@ async def test_genuine_output_difference_reaches_model_once_and_only_in_scope():
         ctx = _sample_session_context(move='worked_example')
         ctx['teaching_move'].update(concept_id=42)
         for index, labels in enumerate([['读取'], ['读取', '更新一致性'], ['其他目标']]):
-            await record_learning_event(db, uid, 'practice.answered', source='coach_chat',
+            # The independent mirror requires an actual verified output source;
+            # chat grading alone cannot substantiate independence (PC-07/18).
+            await record_learning_event(db, uid, 'metacognition.learner_output.snapshot', source='coach',
                 goal_id=11 if index < 2 else 22, occurred_at=utc_now_db() - timedelta(hours=4-index),
-                payload={'concept_id': 42, 'attempt_id': f'a{index}', 'user_answer': 'private-output',
-                         'hint_exposure': 'none', 'criterion_version': 'v1', 'durable_diagnostic_allowed': True,
-                         'rubric_points': [{'label': label, 'status': 'covered', 'source_ref': 'ref',
-                                            'counts_as_understood': True} for label in labels]})
+                payload={'capability_id': 42, 'output_ref': f'a{index}', 'user_answer': 'private-output',
+                         'hint_exposure': 'none', 'criterion_version': 'v1', 'is_independent': True,
+                         'covered_points': labels})
         await db.commit()
         provider = _make_sync_provider()
         with (patch('app.routers.chat.AIProviderFactory.create_provider', AsyncMock(return_value=provider)),
@@ -119,7 +120,7 @@ async def test_genuine_output_difference_reaches_model_once_and_only_in_scope():
 
 
 @pytest.mark.asyncio
-async def test_comparable_trial_is_optional_bounded_and_revocable():
+async def test_unsupported_chat_strategy_is_not_evidence_and_lookup_is_bounded():
     async with evaluation_account('zh-CN', 'kind-mentor', 'fixture') as (db, uid):
         ctx = _sample_session_context(move='worked_example')
         ctx['teaching_move'].update(concept_id=42, difficulty_band='medium', hint_exposure='none',
@@ -129,7 +130,7 @@ async def test_comparable_trial_is_optional_bounded_and_revocable():
             await record_learning_event(db, uid, 'teaching.execution.receipt', source='coach_chat', goal_id=11,
                 occurred_at=utc_now_db() - timedelta(days=3), payload={**common, 'task_type': 'discrimination',
                     'strategy': 'contrastive_examples', 'reply_completed': True, 'question_displayed': True,
-                    'learner_attempted': True})
+                    'learner_attempted': True, 'execution_evidence_verified': True})
             await record_learning_event(db, uid, 'teaching.posttest.verified', source='outcome', goal_id=11,
                 occurred_at=utc_now_db() - timedelta(days=1), payload={**common, 'passed': True,
                     'subsequent_event_id': f'post-{cid}'})
@@ -145,19 +146,8 @@ async def test_comparable_trial_is_optional_bounded_and_revocable():
         finally:
             event.remove(db.bind.sync_engine, 'before_cursor_execute', capture)
         assert len(queries) == 1 and 'LIMIT' in queries[0] and 'event_type' in queries[0]
-        assert '仅本次' in turn.prompt and '撤销' in turn.prompt
-        parts = _ChatPromptParts(chat_mode='coach', message='继续', session_context=ctx, g7_turn=turn)
-        kwargs = dict(parts=parts, context_builder=ContextBuilder(), provider=_make_sync_provider(),
-                      current_message={'role': 'user', 'content': '继续'})
-        full, _, diag = assemble_chat_prompt_with_budget(**kwargs)
-        assert turn.prompt in full
-        small, _, tight = assemble_chat_prompt_with_budget(**kwargs, token_budget_override=diag['estimated_tokens']-20)
-        assert 'g7_feedback' in tight['dropped_fragments'] and '仅本次' not in small
-        assert 'move_policy' in tight['included_fragments']
-        await record_learning_event(db, uid, 'teaching.evidence.revoked', source='coach_chat',
-                                    payload={'subsequent_event_id': 'post-2'})
-        turn = turn_metadata(ctx, '继续')
-        await prepare_feedback(db, uid, turn, move='worked_example', message='继续')
+        # PC-17: a self-reported strategy label cannot earn a recommendation.
+        # Positive prompt budgeting and withdrawal now replay actual deliveries.
         assert not turn.prompt
 
 
@@ -231,10 +221,17 @@ async def test_committed_practice_is_distinct_from_planned_contrast_and_undoable
         ctx = _sample_session_context(move='contrastive_examples')
         ctx['teaching_move'].update(concept_id=42, difficulty_band='medium')
         turn_id = str(uuid4())
+        # PC-17: a tool result is not a displayed verdict. Use the actual
+        # completed reply and keep the context's difficulty out of the attempt.
+        db.add(ChatConversation(id=77, user_id=uid))
+        await db.flush()
+        db.add_all([ChatMessage(id=4, conversation_id=77, role='assistant', content='练习：这一步对吗？'),
+                    ChatMessage(id=5, conversation_id=77, turn_id=turn_id, role='user', content='private-answer'),
+                    ChatMessage(id=6, conversation_id=77, turn_id=turn_id, role='assistant', content='❌ 不正确。')])
         practice = await record_learning_event(db, uid, 'practice.answered', source='coach_chat', goal_id=11,
             session_id=turn_id, payload=dict(conversation_id=77, turn_id=turn_id, concept_id=42,
                 question_message_id=4, user_message_id=5, attempt_id='a', hint_exposure='none',
-                user_answer='private-answer', verdict='wrong'))
+                user_answer='private-answer', verdict='wrong', question='这一步对吗？', is_independent=False))
         await record_chat_receipt(db, uid, turn_id=turn_id, conversation_id=77, turn=turn_metadata(ctx, '继续'),
             diag={'teaching_move': 'contrastive_examples', 'included_fragments': ['move_policy']},
             model='mock', completed=True, entry='coach_chat', tools={'record_practice_result'})
@@ -243,8 +240,12 @@ async def test_committed_practice_is_distinct_from_planned_contrast_and_undoable
         await record_learning_event(db, uid, 'teaching.posttest.verified', source='outcome', goal_id=11,
             payload=dict(capability_id=42, difficulty_band='medium', passed=False, hint_exposure='none'))
         report = await build_teaching_feedback_loop_report(db, uid)
-        assert list(report['pairing']['strategy_outcomes']) == ['practice_feedback']
+        receipt = await db.scalar(select(LearningEvent.event_data).where(LearningEvent.event_type == 'teaching.execution.receipt'))
+        assert receipt['strategy'] == 'practice_feedback' and receipt['feedback_message_id'] == 6
+        assert not report['pairing']['strategy_outcomes']
+        assert report['pairing']['stages']['attempted_no_posttest']['count'] == 1
         assert not report['pairing']['stages']['planned_only']['count']
         await record_learning_event(db, uid, 'practice.revoked', source='coach_chat', payload={'event_id': practice['id']})
         report = await build_teaching_feedback_loop_report(db, uid)
         assert not report['pairing']['attributions']
+        assert report['pairing']['revoked_receipt_count'] == 1

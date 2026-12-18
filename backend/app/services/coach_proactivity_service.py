@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import hashlib
-import statistics
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from statistics import median
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -20,7 +20,7 @@ MODEL_CAPS = {"quiet": 0, "medium": 4, "active": 7}
 
 
 def proactivity_level(prefs: dict) -> str:
-    if not prefs.get("proactive_enabled", False):
+    if not prefs.get('enabled', True) or not prefs.get("proactive_enabled", False):
         return "quiet"
     level = prefs.get("proactivity_level")
     return level if level in {"medium", "active"} else "medium"
@@ -32,26 +32,85 @@ def nudge_cap(prefs: dict) -> int:
     return min(ceiling, max(1, value)) if ceiling else 0
 
 
-async def study_window_minutes(db, user_id: int, now: datetime, zone: str) -> tuple[int, bool]:
+_DEFAULT_STUDY = (19 * 60, True)
+_LEAD = 30
+
+
+def _clock_delta(minute: int, center: int) -> int:
+    return (minute - center + 720) % 1440 - 720
+
+
+def _study_peak(starts, feedback, today: date, weekend: bool) -> tuple[int, bool]:
+    """Choose a supported local peak. A busy day has one vote per peak."""
+    matching = [s for s in starts if (s[0].weekday() >= 5) == weekend]
+    # A sparse day type may borrow support from other days only if it has
+    # evidence for that same peak. Never transplant a weekday into a weekend.
+    if not matching:
+        return _DEFAULT_STUDY
+    if len({day for day, _ in matching}) >= 3:
+        starts = matching
+    feedback = [f for f in feedback if (f[0].weekday() >= 5) == weekend]
+    candidates = []
+    for center in sorted({minute for _, minute in matching}):
+        by_day = {}
+        for day, minute in starts:
+            offset = _clock_delta(minute, center)
+            if abs(offset) <= 60 and abs(offset) < abs(by_day.get(day, 61)):
+                by_day[day] = offset
+        if len(by_day) < 3:
+            continue
+        peak = (center + int(median(by_day.values()))) % 1440
+        slot = (peak - _LEAD) % 1440
+        # Repeated sessions or feedback cannot manufacture a new cluster.
+        weight = sum(2 if (today - day).days < 7 else 1 for day in by_day)
+        responses = {day: vote for day, minute, vote in feedback if abs(_clock_delta(minute, slot)) <= 45}
+        score = weight + sum(responses.values())
+        candidates.append((score, len(by_day), max(by_day), -sum(map(abs, by_day.values())), slot))
+    return (max(candidates)[-1], False) if candidates else _DEFAULT_STUDY
+
+
+async def _study_peaks(db, user_id: int, now: datetime, zone: str) -> dict[bool, tuple[int, bool]]:
     from app.models.session import StudySession
     from app.models.pomodoro import Pomodoro
-    from app.models.goal import Task, Goal
 
+    tz = ZoneInfo(zone)
+    today = to_utc(now).astimezone(tz).date()
+    now = to_db_utc(now)
     start = now - timedelta(days=14)
-    minutes = []
-    for model, column in ((StudySession, StudySession.started_at), (Pomodoro, Pomodoro.started_at),
-                          (Task, Task.completed_at)):
-        if model is Task:
-            query = select(column).join(Goal, Goal.id == Task.goal_id).where(
-                Goal.user_id == user_id, Task.status == "completed", column >= start, column <= now)
-        else:
-            query = select(column).where(model.user_id == user_id, column >= start, column <= now)
-        for stamp in (await db.scalars(query)).all():
-            local = to_utc(stamp).astimezone(ZoneInfo(zone))
-            minutes.append(local.hour * 60 + local.minute)
-    if not minutes:
-        return 19 * 60, True
-    return (int(statistics.median(minutes)) - 30) % 1440, False
+    # Match the behavior-evidence clock contract. Reconstructed offline
+    # starts and synthetic clocks are not observed local study starts.
+    query = select(StudySession.started_at).where(
+        StudySession.user_id == user_id, StudySession.started_at.between(start, now),
+        StudySession.ended_at.is_(None) | (StudySession.ended_at >= StudySession.started_at),
+    ).union(select(Pomodoro.started_at).where(
+        Pomodoro.user_id == user_id, Pomodoro.started_at.between(start, now),
+        Pomodoro.time_basis == 'utc', Pomodoro.record_origin.not_in(('simulation', 'demo', 'offline_estimated')),
+        Pomodoro.ended_at.is_(None) | (Pomodoro.ended_at >= Pomodoro.started_at),
+    ))
+    starts = set()
+    for stamp in await db.scalars(query):
+        local = to_utc(stamp).astimezone(tz)
+        starts.add((local.date(), local.hour * 60 + local.minute))
+    if len({day for day, _ in starts}) < 3:
+        return {False: _DEFAULT_STUDY, True: _DEFAULT_STUDY}
+
+    # A shown/expired nudge is not a refusal. Only use explicit outcomes of
+    # visible proactive nudges at their original delivery time.
+    votes = {'accepted': 1, 'started': 1, 'completed': 1, 'snoozed': -1, 'dismissed': -1}
+    feedback = []
+    for stamp, status in await db.execute(select(CoachNudge.created_at, CoachNudge.status).where(
+        CoachNudge.user_id == user_id, CoachNudge.created_at.between(start, now),
+        CoachNudge.status.in_(votes), CoachNudge.channel.not_in(('silent_prep', 'chat_inline')),
+    ).order_by(CoachNudge.created_at, CoachNudge.id)):
+        local = to_utc(stamp).astimezone(tz)
+        feedback.append((local.date(), local.hour * 60 + local.minute, votes[status]))
+    ordered = sorted(starts)
+    return {weekend: _study_peak(ordered, feedback, today, weekend) for weekend in (False, True)}
+
+
+async def study_window_minutes(db, user_id: int, now: datetime, zone: str) -> tuple[int, bool]:
+    peaks = await _study_peaks(db, user_id, now, zone)
+    return peaks[to_utc(now).astimezone(ZoneInfo(zone)).weekday() >= 5]
 
 
 def _resolve_local_wall_time(value: datetime, zone: str) -> datetime:
@@ -103,15 +162,18 @@ async def schedule_context(db, user_id: int, prefs: dict, now: datetime | None =
     current = to_db_utc(now) if now else utc_now_db()
     zone = normalize_coach_time_zone(prefs.get("time_zone"))
     day = to_utc(current).astimezone(ZoneInfo(zone)).date()
-    study, default = await study_window_minutes(db, user_id, current, zone)
     level = proactivity_level(prefs)
+    peaks = await _study_peaks(db, user_id, current, zone) if level != 'quiet' else dict.fromkeys((False, True), _DEFAULT_STUDY)
+    study, default = peaks[day.weekday() >= 5]
     today = routine_windows(user_id, day, zone, level, study)
     upcoming = []
     current_window = None
     # A late study slot can spill into the next civil day. Include yesterday
     # when looking for a window active just after midnight.
     for delta in range(-1, 3):
-        for window in routine_windows(user_id, day + timedelta(days=delta), zone, level, study):
+        target_day = day + timedelta(days=delta)
+        slot, _ = peaks[target_day.weekday() >= 5]
+        for window in routine_windows(user_id, target_day, zone, level, slot):
             if window["wake"] <= current < window["end"]:
                 current_window = window
             if window["wake"] > current and not is_quiet_time(window["wake"], time_zone=zone,
@@ -249,14 +311,24 @@ async def window_already_evaluated(db, user_id: int, window: dict) -> bool:
     The AgentJob row is the durable ownership record; no model call is needed.
     """
     from app.models.agent import AgentJob
-    day = str(window['id']).split(':', 1)[0]
+    day, minute = str(window['id']).split(':', 1)
+    same_day = AgentJob.run_key.like(f'proactive-learning:{day}:%')
+    if 'study' in window['kinds'] and int(minute) < 90:
+        # A small shift of the learned start can move a previously claimed
+        # late slot to just after midnight. This is still one opportunity.
+        previous = date.fromisoformat(day) - timedelta(days=1)
+        same_day = same_day | AgentJob.run_key.like(f'proactive-learning:{previous}:%')
     rows = (await db.scalars(select(AgentJob).where(
         AgentJob.user_id == user_id,
         AgentJob.scenario == 'proactive_learning_v1',
-        AgentJob.run_key.like(f'proactive-learning:{day}:%'),
+        same_day,
         AgentJob.status.in_(('completed', 'skipped')),
     ))).all()
     for job in rows:
+        if not job.run_key.startswith(f'proactive-learning:{day}:'):
+            prev_minute = job.run_key.rsplit(':', 1)[-1]
+            if not prev_minute.isdigit() or 1440 + int(minute) - int(prev_minute) >= 90:
+                continue
         if job.run_key == f"proactive-learning:{window['id']}":
             return True
         if set((job.payload or {}).get('window_kinds') or ()) & set(window['kinds']):

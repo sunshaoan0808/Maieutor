@@ -1143,11 +1143,11 @@ async def current_prompt_display(
     return None
 
 
-async def observed_practice_help(db, uid, task_id, ref, display_id, *, retest_id=None):
+async def observed_practice_help(db, uid, task_id, ref, display_id, *, retest_id=None, now=None):
     """Use the rendered, prompt-only exercise and actual help, never a missing checkbox."""
     if not display_id or not ref or not ref.get('revision'):
         return 'unknown'
-    now = utc_now_db()
+    now = to_db_utc(now) if now is not None else utc_now_db()
     shown = await current_prompt_display(db, uid, task_id, ref, str(display_id), retest_id, now)
     if not shown:
         return 'unknown'

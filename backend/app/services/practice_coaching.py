@@ -66,7 +66,9 @@ async def reading_practice(db, uid, task, goal, *, index=0, previous=None):
 
 def local_coaching(prompt, answer, reference='', passed=None):
     """Compare against visible evidence, not a made-up interpretation of a short answer."""
-    if re.search(r'不会|不懂|不知道|没思路|不清楚|想不起来', answer):
+    if re.fullmatch(r'\s*(?:这[道个]?题)?(?:我)?(?:还|真的|完全|实在|也|暂时)*'
+                    r'(?:不会(?:做|答|写|算|解)?|不懂|不知道|没思路|不清楚|想不起来)'
+                    r'(?:这[道个]?题|怎么(?:做|写|答|算|解)|了)?[。！!.\s]*', answer):
         return '先找出题目给了哪些条件，再看要判断什么。' + (f'对照一下：{reference[:200]}' if reference else '先说你能确定的那一步就好。')
     if '费曼' in prompt and '初学者' in prompt:
         recall = bool(re.search('重组|重建|回忆|复述|表达|输出|组织|讲出来|不看|脱离|重新', answer))
@@ -307,19 +309,22 @@ async def classroom_continuation(db, uid, conversation_id, *, review_only: bool 
         if not block:
             block = entry.get('block_id')
         if entry.get('block_id') == block:
-            latest.setdefault(entry['question_id'], entry.get('receipt') or {})
+            latest.setdefault(entry['question_id'], {**(entry.get('receipt') or {}),
+                              'shown': bool(entry.get('feedback_shown_at'))})
     if not block or not latest:
         return ''
     ids = [r['learning_event_id'] for r in latest.values()
            if r.get('route') == 'l1_coach_feedback' and r.get('learning_event_id')]
     if not ids:
         return ''
-    rows = await db.execute(select(LearningEvent.id, data).where(
+    from app.services.adaptive_teaching_service import validated_practice_events
+
+    rows = await db.scalars(select(LearningEvent).where(
         LearningEvent.user_id == uid, LearningEvent.id.in_(ids), LearningEvent.source == 'coach_practice_feedback',
         LearningEvent.event_type == 'practice.answered',
         select(ChatUIBlock.block_id).where(ChatUIBlock.block_id == block, ChatUIBlock.user_id == uid,
                                             ChatUIBlock.conversation_id == conversation_id).exists()))
-    originals = dict(rows.all())
+    originals = {row.id: row.event_data for row in await validated_practice_events(db, uid, rows.all())}
     content, moves = [], []
     for qid, receipt in latest.items():
         original = originals.get(receipt.get('learning_event_id'))
@@ -329,7 +334,9 @@ async def classroom_continuation(db, uid, conversation_id, *, review_only: bool 
             continue
         moves.append(receipt.get('teaching_move', 'clarify'))
         content.append({'题号': receipt['question_index'], '题目': _compact(original.get('question'), 110),
-                        '原答': _compact(original.get('user_answer'), 150), '讲评': _compact(receipt.get('feedback_text'), 160)})
+                        '原答': _compact(original.get('user_answer'), 150), '帮助': original.get('hint_exposure', 'unknown'),
+                        '讲评': _compact(receipt.get('feedback_text'), 160),
+                        '讲评展示': '已展示' if receipt['shown'] else '未知，不假设学员看过'})
     if not content:
         return ''
     from app.utils.prompt_safety import wrap_untrusted_context

@@ -150,6 +150,8 @@ class BackgroundTaskRunner:
 chat_turn_enrichment_runner = BackgroundTaskRunner("chat-turn-enrichment", max_concurrency=4)
 # Material vectorization calls the embedding provider for every chunk.
 material_projection_runner = BackgroundTaskRunner("material-projection", max_concurrency=2)
+# Review auto-tagging calls external LLM providers for Anki cards & wrong questions.
+review_auto_tag_runner = BackgroundTaskRunner("review-auto-tag", max_concurrency=4)
 
 
 async def drain_background_runners(timeout: float) -> None:
@@ -159,6 +161,7 @@ async def drain_background_runners(timeout: float) -> None:
     await asyncio.gather(
         chat_turn_enrichment_runner.drain(timeout),
         material_projection_runner.drain(timeout),
+        review_auto_tag_runner.drain(timeout),
         account_export_runner.drain(timeout),
         account_deletion_runner.drain(timeout),
     )

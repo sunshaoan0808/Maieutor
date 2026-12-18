@@ -75,6 +75,34 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
         self.temp.cleanup()
 
+    async def test_side_questions_are_answered_until_the_learner_explicitly_defers(self):
+        base = '/api/side-threads'
+        checkpoint = '将两个多项式的公共因式约去，先保留定义域'
+        for question in ['为什么这里能约分？', '顺便问一下，为什么这里能约分？',
+                         '别暂存，为什么这里能约分？', '顺便聊聊，为什么这两种写法的取值范围不一样？',
+                         '以后再看，算了，现在就讲为什么这里能约分',
+                         '“以后再看”用英语怎么说？']:
+            thread = (await self.client.post(base, json={'term': '约分', 'conversation_id': self.c1_id,
+                                                        'return_checkpoint': checkpoint})).json()
+            provider = FakeProvider(['因为公共因式在原式定义域内非零。'])
+            url = f"{base}/{thread['id']}"
+            with patch('app.services.side_thread_service.AIProviderFactory.create_provider', AsyncMock(return_value=provider)):
+                reply = (await self.client.post(url + '/messages', json={'question': question})).json()
+            self.assertEqual(reply['status'], 'open', question)
+            self.assertIn('非零', reply['messages'][-1]['content'])
+            self.assertEqual(provider.calls[0]['messages'][-1]['content'], question)
+            self.assertIn(checkpoint, provider.calls[0]['system_prompt'])
+            returned = (await self.client.post(url + '/return', json={})).json()
+            self.assertEqual(returned['return_to_main']['return_checkpoint'], checkpoint)
+        thread = (await self.client.post(base, json={'term': '约分', 'conversation_id': self.c1_id})).json()
+        with patch('app.services.side_thread_service.AIProviderFactory.create_provider') as create:
+            result = await self.client.post(f"{base}/{thread['id']}/messages", json={'question': '这个证明以后再看'})
+            self.assertEqual(result.json()['status'], 'parked')
+            self.assertEqual(result.json()['parked_question'], '约分')
+            result = await self.client.post(url + '/messages', json={'question': '以后再看吧'})
+            self.assertEqual(result.json()['parked_question'], question)
+            create.assert_not_called()
+
     async def test_main_coach_can_answer_a_detour_and_drawer_can_still_park_it(self):
         from uuid import uuid4
         from app.models.material import Chapter, Material
@@ -128,6 +156,9 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
             create.reset_mock()
             base = '/api/side-threads'
             thread = (await self.client.post(base, json={'term': 'tool', 'conversation_id': self.c1_id})).json()
+            # A different chapter can locate a deferred branch, but it does not
+            # decide when to defer. Keep the cross-chapter marker check.
+            question = '先记下，KV Cache 的全部优化以后再讲'
             reply = await self.client.post(f"{base}/{thread['id']}/messages", json={'question': question})
             self.assertEqual(reply.json()['status'], 'parked')
             self.assertIn('第二章 KV Cache', reply.json()['parking_note'])

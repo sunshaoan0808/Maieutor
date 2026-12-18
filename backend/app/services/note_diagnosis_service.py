@@ -1,7 +1,7 @@
 """夜间后台个人笔记复盘诊断 → 次日苏格拉底反例引导服务。
 
 核心设计纪律：
-1. 严格双源对照（零幻觉）：只将个人笔记与用户资料库里的权威学习资料（doc_role != 'notes'）
+1. 严格双源对照（零幻觉）：只将个人笔记与用户资料库里的独立学习资料
    进行对照；找不到相关权威资料原文依据时静默跳过，绝不凭空编造问题。
 2. 按内容哈希幂等（零重复扫描）：以 (user_id, note_id, sha256(title+content)) 作为唯一键，
    未修改的笔记绝不重复扫描；如果用户后续修改了笔记，旧哈希的探针会自动失效退出。
@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
@@ -40,7 +40,13 @@ from app.services.agent_budget_service import get_agent_kernel_daily_budget
 from app.services.coach_intervention_service import intervention_blocks, note_intents
 from app.services.coach_redline_service import guard_generated_copy
 from app.services.coach_time_service import is_quiet_time, local_day_utc_bounds
-from app.services.doc_role_service import is_authoritative_study_material
+from app.services.doc_role_service import can_corroborate
+from app.services.silent_ai_policy import (
+    call_silent_structured_text,
+    classify_silent_ai_failure,
+    get_active_ai_config_state,
+    is_silent_agent_in_backoff,
+)
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_db_utc, to_utc, to_utc_iso, utc_now_db
@@ -51,8 +57,9 @@ MIN_NOTE_CHARS = 45
 VALID_ISSUE_TYPES = frozenset({"deviation", "missing_boundary", "confusion", "none"})
 NIGHTLY_START_HOUR = 22
 NIGHTLY_END_HOUR = 6
+NIGHTLY_NOTE_DIAGNOSIS_CAP = 3
 SCHEDULER_POLL_SECONDS = 1800  # Check every 30 minutes
-DIAGNOSIS_TIMEOUT_SECONDS = 20
+DIAGNOSIS_TIMEOUT_SECONDS = 40
 
 _CJK_TOKEN_RE = re.compile(r"[\u4e00-\u9fff]{2,6}")
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_\-]{1,24}")
@@ -124,7 +131,7 @@ async def find_authoritative_material_evidence(
     user_id: int,
     note: Note,
 ) -> Optional[dict[str, Any]]:
-    """严格仅从权威学习资料（doc_role != 'notes'）中为该笔记寻找可对照的原文证据。"""
+    """角色只决定候选范围；另查正文结构和独立来源。"""
     note_text = f"{note.title or ''}\n{note.content or ''}"
     tokens = _extract_search_tokens(note_text, limit=24)
 
@@ -148,10 +155,10 @@ async def find_authoritative_material_evidence(
             ).all()
         )
         for mat in linked_rows:
-            if not is_authoritative_study_material(getattr(mat, "doc_role", None)):
+            if mat.doc_role == "notes":
                 continue
             body = await _load_material_body(db, mat)
-            if len(body) >= 40:
+            if len(body) >= 40 and can_corroborate(mat, body=body, note_text=note.content):
                 return {
                     "material_id": int(mat.id),
                     "material_title": str(mat.title or ""),
@@ -175,10 +182,10 @@ async def find_authoritative_material_evidence(
     best_score = 0
 
     for mat in all_materials:
-        if not is_authoritative_study_material(getattr(mat, "doc_role", None)):
+        if mat.doc_role == "notes":
             continue
         body = await _load_material_body(db, mat)
-        if len(body) < 40:
+        if len(body) < 40 or not can_corroborate(mat, body=body, note_text=note.content):
             continue
         score = _score_material_overlap(f"{mat.title or ''}\n{body[:8000]}", tokens)
         if folder_prefix and (mat.title or "").lower().startswith(folder_prefix):
@@ -250,29 +257,74 @@ async def _diagnosis_zone(db, user_id):
     return (pref.time_zone if pref else None) or "Asia/Shanghai"
 
 
-async def _claim_diagnosis(db, user_id, note_id, digest, estimate):
-    """Use the existing study prep ledger: one bounded attempt per revision and local day."""
+def local_night_window_key(now_utc: datetime, time_zone: str) -> str:
+    """Anchor an overnight 22:00-06:00 window to one stable evening date key.
+
+    Hours before ``NIGHTLY_END_HOUR`` (00:00-05:59 local time) belong to the
+    previous evening's night window so 23:30 and 00:30 share one quota.
+    """
+    try:
+        tz = ZoneInfo(time_zone)
+    except Exception:
+        tz = ZoneInfo("UTC")
+    local_dt = to_utc(now_utc).astimezone(tz)
+    anchor_date = local_dt.date() - timedelta(days=1) if local_dt.hour < NIGHTLY_END_HOUR else local_dt.date()
+    return anchor_date.isoformat()
+
+
+async def _claim_diagnosis(
+    db,
+    user_id,
+    note_id,
+    digest,
+    estimate,
+    *,
+    now: datetime | None = None,
+    config_fingerprint: str | None = None,
+    config_updated_at: datetime | None = None,
+):
+    """Independent per-night diagnosis quota bounded by the shared daily user budget."""
     await lock_user_mutation(db, user_id)
-    now = utc_now_db()
+    now = to_db_utc(now) if now is not None else utc_now_db()
     zone = await _diagnosis_zone(db, user_id)
     if not zone:
         return None
+    if await is_silent_agent_in_backoff(
+        db,
+        user_id,
+        agent="note_diagnosis",
+        now=now,
+        window_hours=12,
+        max_consecutive_failures=2,
+        config_fingerprint=config_fingerprint,
+        config_updated_at=config_updated_at,
+    ):
+        logger.info("Note diagnosis skipped: backoff user=%s", user_id)
+        return None
     day, _, _ = local_day_utc_bounds(now, time_zone=zone)
-    key = f"note-probe:{note_id}:{digest}:{day}"
+    night = local_night_window_key(now, zone)
+    key = f"note-probe:{note_id}:{digest}:{night}"
     prior = await db.scalar(select(AgentJob).where(AgentJob.user_id == user_id, AgentJob.run_key == key))
     if prior:
         if prior.status == "running" and prior.lease_expires_at and prior.lease_expires_at <= now:
             prior.status, prior.finished_at, prior.lease_expires_at = "failed", now, None
-            prior.result = {**prior.result, "error": "lease_expired"}
+            prior.result = {**(prior.result or {}), "error": "lease_expired", "failure_code": "lease_expired"}
         return None
-    from app.services.study_brief_prep_service import DAILY_PREP_MODEL_CAP
-    utc_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    used = await db.scalar(select(func.count()).select_from(AgentJob).where(
-        AgentJob.user_id == user_id, AgentJob.agent == "study_brief_gen", AgentJob.started_at >= utc_day,
-        func.coalesce(AgentJob.result["usage"]["run_model_calls"].as_integer(), 1) > 0,
-        AgentJob.started_at < utc_day + timedelta(days=1)))
-    if used >= DAILY_PREP_MODEL_CAP:
-        logger.info("Note diagnosis skipped: prep_cap user=%s", user_id)
+    recent_diag_jobs = list((await db.scalars(select(AgentJob).where(
+        AgentJob.user_id == user_id,
+        AgentJob.agent == "note_diagnosis",
+        AgentJob.started_at >= now - timedelta(hours=36),
+        AgentJob.status.in_(("running", "completed", "failed")),
+    ))).all())
+    used = sum(
+        1
+        for item in recent_diag_jobs
+        if isinstance(item.payload, dict)
+        and item.payload.get("night") == night
+        and int(((item.result or {}).get("usage") or {}).get("run_model_calls", 1)) > 0
+    )
+    if used >= NIGHTLY_NOTE_DIAGNOSIS_CAP:
+        logger.info("Note diagnosis skipped: night_cap user=%s night=%s", user_id, night)
         return None
     budget = await get_agent_kernel_daily_budget(db, user_id, now=now,
         model_call_limit=settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER,
@@ -280,9 +332,9 @@ async def _claim_diagnosis(db, user_id, note_id, digest, estimate):
     if budget["remaining_model_calls"] < 1 or budget["remaining_estimated_tokens"] < estimate:
         logger.info("Note diagnosis skipped: daily_budget user=%s", user_id)
         return None
-    job = AgentJob(id=uuid4().hex, user_id=user_id, agent="study_brief_gen", task="note_probe",
+    job = AgentJob(id=uuid4().hex, user_id=user_id, agent="note_diagnosis", task="note_probe",
         scenario="note_diagnosis_v1", run_key=key, status="running", started_at=now,
-        lease_expires_at=now + timedelta(seconds=90), payload={"day": str(day)},
+        lease_expires_at=now + timedelta(seconds=90), payload={"day": str(day), "night": night},
         result={"usage": {"run_model_calls": 1, "run_estimated_total_tokens": estimate}})
     db.add(job)
     return job.id
@@ -318,12 +370,13 @@ async def diagnose_note(
         evidence = await find_authoritative_material_evidence(reader, user_id, live)
         if evidence is None:
             return existing
+        config_fp, config_updated_at = await get_active_ai_config_state(reader, user_id)
         provider = await _create_diagnosis_provider(reader, user_id)
     if provider is None:
         logger.info("Note diagnosis skipped: no_provider user=%s", user_id)
         return existing
 
-    job_id = error = None
+    job_id = error = failure_code = None
     actual_tokens, cost = 0, 0.0
     try:
         note_block = wrap_untrusted_context(
@@ -355,22 +408,32 @@ async def diagnose_note(
         from app.services.context_builder import estimate_tokens
         estimate = estimate_tokens(system_prompt + note_block + material_block) + 900
         async with sessions.begin() as claim:
-            job_id = await _claim_diagnosis(claim, user_id, note.id, content_hash, estimate)
+            job_id = await _claim_diagnosis(
+                claim,
+                user_id,
+                note.id,
+                content_hash,
+                estimate,
+                config_fingerprint=config_fp,
+                config_updated_at=config_updated_at,
+            )
         if not job_id:
             return existing
-        provider.max_output_tokens = min(int(getattr(provider, "max_output_tokens", 800) or 800), 800)
-        raw = await asyncio.wait_for(structured_text_call(
+        raw = await call_silent_structured_text(
             provider,
             messages=[{"role": "user", "content": f"{note_block}\n\n{material_block}"}],
             system_prompt=system_prompt,
             temperature=0.15,
-        ), timeout=DIAGNOSIS_TIMEOUT_SECONDS)
+            base_max_tokens=1000,
+            reasoning_max_tokens=2400,
+            timeout=DIAGNOSIS_TIMEOUT_SECONDS,
+        )
         parsed = parse_structured_json(raw)
         if not isinstance(parsed, dict) or not isinstance(parsed.get("has_issue"), bool):
             raise ValueError("invalid_diagnosis")
     except Exception as exc:
-        error = type(exc).__name__
-        logger.warning("Note diagnosis failed note=%s reason=%s", note.id, error)
+        error, failure_code = classify_silent_ai_failure(exc)
+        logger.warning("Note diagnosis failed note=%s reason=%s", note.id, failure_code)
         if not job_id:
             return existing
     finally:
@@ -391,8 +454,12 @@ async def diagnose_note(
             return existing
         now = utc_now_db()
         zone = await _diagnosis_zone(writer, user_id)
-        if (not zone or now >= job.lease_expires_at or
-                str(local_day_utc_bounds(now, time_zone=zone)[0]) != job.payload["day"]):
+        expected_night = (job.payload or {}).get("night")
+        if (
+            not zone
+            or now >= job.lease_expires_at
+            or (expected_night and local_night_window_key(now, zone) != expected_night)
+        ):
             error = error or "stale_or_revoked"
         job.finished_at, job.lease_expires_at = now, None
         latest = await writer.scalar(select(Note).options(selectinload(Note.links)).where(
@@ -404,7 +471,8 @@ async def diagnose_note(
         job.status = "failed" if error else "completed"
         job.result = {"usage": {"run_model_calls": 1, "run_estimated_total_tokens": max(estimate, actual_tokens),
             "run_actual_usage_calls": int(actual_tokens > 0), "run_actual_total_tokens": actual_tokens,
-            "run_configured_cost_usd": cost}, "error": error}
+            "run_configured_cost_usd": cost}, "error": error, "failure_code": failure_code or error,
+            "provider_fingerprint": config_fp}
         if error:
             return existing
         current = await writer.scalar(identity)
@@ -546,9 +614,9 @@ async def list_active_note_probes(
     identities = await note_intents(db, user_id, {row.note_id for row, *_ in rows})
     active: list[NoteDiagnosisRecord] = []
     seen = set(blocked)
-    for row, title, content, doc_role in rows:
+    for row, title, content, material, preview in rows:
         keys = identities[row.note_id]
-        if not keys.isdisjoint(seen) or not _valid_probe(row, title, content, doc_role):
+        if not keys.isdisjoint(seen) or not _valid_probe(row, title, content, material, preview):
             continue
         seen.update(keys)
         active.append(row)
@@ -558,7 +626,9 @@ async def list_active_note_probes(
 
 
 def _valid_probe_query(user_id: int, moment: datetime, max_age_days: int = 7):
-    return (select(NoteDiagnosisRecord, Note.title, Note.content, Material.doc_role)
+    return (select(NoteDiagnosisRecord, Note.title, Note.content, Material, func.substr(Material.content, 1, 16000))
+            .options(load_only(Material.title, Material.doc_role, Material.doc_role_source,
+                               Material.file_hash, Material.content_status))
             .join(Note, Note.id == NoteDiagnosisRecord.note_id)
             .join(Material, Material.id == NoteDiagnosisRecord.material_id)
             .where(NoteDiagnosisRecord.user_id == user_id, Note.user_id == user_id, Material.user_id == user_id,
@@ -568,8 +638,8 @@ def _valid_probe_query(user_id: int, moment: datetime, max_age_days: int = 7):
                    NoteDiagnosisRecord.created_at.between(moment - timedelta(days=max_age_days), moment)))
 
 
-def _valid_probe(row, title, content, doc_role) -> bool:
-    return bool(is_authoritative_study_material(doc_role) and row.material_evidence.strip()
+def _valid_probe(row, title, content, material, preview) -> bool:
+    return bool(can_corroborate(material, body=preview or "", note_text=content) and row.material_evidence.strip()
                 and compute_note_hash(title, content) == row.note_content_hash
                 and sanitize_socratic_probe(row.socratic_probe))
 

@@ -278,7 +278,11 @@ async def run_digest_job(session_factory, user_id: int, conversation_id: int, *,
                 async with session_factory() as compact_db:
                     await asyncio.wait_for(
                         scan_memory_compaction(
-                            compact_db, user_id, background=True, now=now or utc_now_db(),
+                            compact_db,
+                            user_id,
+                            background=True,
+                            now=now or utc_now_db(),
+                            release_db_during_llm=True,
                         ),
                         timeout=_TIMEOUT,
                     )

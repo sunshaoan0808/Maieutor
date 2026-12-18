@@ -289,6 +289,8 @@ it('runs a diagnostic, previews a conservative route and confirms only after exp
     direction_key: 'ai_application',
   }))
   expect(document.body.textContent).toContain('AI 路线说明')
+  expect(document.body.textContent).toContain('查看节点与练习')
+  expect(button('在画布中编辑').disabled).toBe(false)
   expect(document.body.textContent).toContain('学习方向不变')
 
   await click('确认并保存正式路线')

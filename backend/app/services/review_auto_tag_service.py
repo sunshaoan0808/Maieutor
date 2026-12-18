@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+from types import SimpleNamespace
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import or_, select
@@ -29,11 +30,15 @@ from app.models.anki import AnkiCard
 from app.models.concept import Concept
 from app.models.material import Chapter, Material
 from app.models.question import Question, WrongQuestion
+from app.services.background_runner import review_auto_tag_runner
 from app.services.concept_service import link_concept, upsert_concept
+from app.services.silent_ai_policy import call_silent_chat
+from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import utc_now_db
 
 logger = logging.getLogger(__name__)
+AUTO_TAG_LLM_TIMEOUT_SECONDS = 25.0
 
 WRONG_QUESTION_ERROR_TYPES: tuple[str, ...] = (
     "概念混淆",
@@ -357,13 +362,11 @@ async def _create_classifier_provider(db: AsyncSession, user_id: int):
     return None
 
 
-async def _llm_classify_anki(
-    db: AsyncSession,
-    user_id: int,
-    card: AnkiCard,
+async def _run_llm_classify_anki(
+    provider,
+    card: Any,
     taxonomy: dict[str, Any],
 ) -> Optional[dict[str, Any]]:
-    provider = await _create_classifier_provider(db, user_id)
     if provider is None:
         return None
     try:
@@ -395,10 +398,14 @@ async def _llm_classify_anki(
             "3. matched_concept: 如果命中核心知识点概念，给出规范概念名（2-20字），否则为 null。\n"
             '输出格式：{"category": "...", "tags": ["...", "..."], "matched_concept": "..."}'
         )
-        raw = await provider.chat(
-            messages=[{"role": "user", "content": user_payload}],
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": user_payload}],
             system_prompt=system_prompt,
             temperature=0.1,
+            base_max_tokens=500,
+            reasoning_max_tokens=1800,
+            timeout=AUTO_TAG_LLM_TIMEOUT_SECONDS,
         )
         parsed = _extract_json_object(raw)
         category = normalize_category(parsed.get("category"))
@@ -419,14 +426,22 @@ async def _llm_classify_anki(
         await close_provider_safely(provider)
 
 
-async def _llm_classify_wrong_question(
+async def _llm_classify_anki(
     db: AsyncSession,
     user_id: int,
-    wq: WrongQuestion,
-    question: Optional[Question],
+    card: AnkiCard,
     taxonomy: dict[str, Any],
 ) -> Optional[dict[str, Any]]:
     provider = await _create_classifier_provider(db, user_id)
+    return await _run_llm_classify_anki(provider, card, taxonomy)
+
+
+async def _run_llm_classify_wrong_question(
+    provider,
+    wq: Any,
+    question: Any,
+    taxonomy: dict[str, Any],
+) -> Optional[dict[str, Any]]:
     if provider is None:
         return None
     try:
@@ -458,10 +473,14 @@ async def _llm_classify_wrong_question(
             "4. matched_concept: 对应的核心概念名（2-20字），可与 knowledge_point 一致。\n"
             '输出格式：{"knowledge_point": "...", "error_type": "概念混淆", "tags": ["...", "..."], "matched_concept": "..."}'
         )
-        raw = await provider.chat(
-            messages=[{"role": "user", "content": user_payload}],
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": user_payload}],
             system_prompt=system_prompt,
             temperature=0.1,
+            base_max_tokens=500,
+            reasoning_max_tokens=1800,
+            timeout=AUTO_TAG_LLM_TIMEOUT_SECONDS,
         )
         parsed = _extract_json_object(raw)
         kp = normalize_category(parsed.get("knowledge_point"))
@@ -484,25 +503,25 @@ async def _llm_classify_wrong_question(
         await close_provider_safely(provider)
 
 
-async def classify_anki_card(
+async def _llm_classify_wrong_question(
+    db: AsyncSession,
+    user_id: int,
+    wq: WrongQuestion,
+    question: Optional[Question],
+    taxonomy: dict[str, Any],
+) -> Optional[dict[str, Any]]:
+    provider = await _create_classifier_provider(db, user_id)
+    return await _run_llm_classify_wrong_question(provider, wq, question, taxonomy)
+
+
+async def _apply_anki_classification(
     db: AsyncSession,
     user_id: int,
     card: AnkiCard,
+    result: dict[str, Any],
     *,
     force: bool = False,
-    allow_llm: bool = True,
 ) -> dict[str, Any]:
-    """静默为单张 Anki 记忆卡归类并打标。"""
-    if not force and getattr(card, "tags_source", "auto") == "manual":
-        return {"updated": False, "skipped": True, "reason": "manual_locked", "via": "none"}
-
-    taxonomy = await _load_user_taxonomy(db, user_id, chapter_id=card.chapter_id)
-    result: Optional[dict[str, Any]] = None
-    if allow_llm:
-        result = await _llm_classify_anki(db, user_id, card, taxonomy)
-    if result is None:
-        result = _heuristic_classify_anki(card, taxonomy)
-
     changed = False
     new_category = result.get("category")
     if new_category and (force or not card.category):
@@ -555,30 +574,37 @@ async def classify_anki_card(
     }
 
 
-async def classify_wrong_question(
+async def classify_anki_card(
     db: AsyncSession,
     user_id: int,
-    wq: WrongQuestion,
+    card: AnkiCard,
     *,
     force: bool = False,
     allow_llm: bool = True,
 ) -> dict[str, Any]:
-    """静默为单道错题归类知识点、错因类型与标签。"""
-    if not force and getattr(wq, "tags_source", "auto") == "manual":
+    """静默为单张 Anki 记忆卡归类并打标。"""
+    if not force and getattr(card, "tags_source", "auto") == "manual":
         return {"updated": False, "skipped": True, "reason": "manual_locked", "via": "none"}
 
-    question = wq.__dict__.get("question")
-    if question is None and wq.question_id is not None:
-        question = await db.scalar(select(Question).where(Question.id == wq.question_id))
-
-    chapter_id = question.chapter_id if question is not None else None
-    taxonomy = await _load_user_taxonomy(db, user_id, chapter_id=chapter_id)
+    taxonomy = await _load_user_taxonomy(db, user_id, chapter_id=card.chapter_id)
     result: Optional[dict[str, Any]] = None
     if allow_llm:
-        result = await _llm_classify_wrong_question(db, user_id, wq, question, taxonomy)
+        result = await _llm_classify_anki(db, user_id, card, taxonomy)
     if result is None:
-        result = _heuristic_classify_wrong_question(wq, question, taxonomy)
+        result = _heuristic_classify_anki(card, taxonomy)
 
+    return await _apply_anki_classification(db, user_id, card, result, force=force)
+
+
+async def _apply_wrong_question_classification(
+    db: AsyncSession,
+    user_id: int,
+    wq: WrongQuestion,
+    chapter_id: Optional[int],
+    result: dict[str, Any],
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
     changed = False
     new_kp = result.get("knowledge_point")
     if new_kp and (force or not (wq.knowledge_point or "").strip()):
@@ -635,6 +661,33 @@ async def classify_wrong_question(
         "tags": wq.tags,
         "concept_id": wq.concept_id,
     }
+
+
+async def classify_wrong_question(
+    db: AsyncSession,
+    user_id: int,
+    wq: WrongQuestion,
+    *,
+    force: bool = False,
+    allow_llm: bool = True,
+) -> dict[str, Any]:
+    """静默为单道错题归类知识点、错因类型与标签。"""
+    if not force and getattr(wq, "tags_source", "auto") == "manual":
+        return {"updated": False, "skipped": True, "reason": "manual_locked", "via": "none"}
+
+    question = wq.__dict__.get("question")
+    if question is None and wq.question_id is not None:
+        question = await db.scalar(select(Question).where(Question.id == wq.question_id))
+
+    chapter_id = question.chapter_id if question is not None else None
+    taxonomy = await _load_user_taxonomy(db, user_id, chapter_id=chapter_id)
+    result: Optional[dict[str, Any]] = None
+    if allow_llm:
+        result = await _llm_classify_wrong_question(db, user_id, wq, question, taxonomy)
+    if result is None:
+        result = _heuristic_classify_wrong_question(wq, question, taxonomy)
+
+    return await _apply_wrong_question_classification(db, user_id, wq, chapter_id, result, force=force)
 
 
 async def backfill_unclassified_anki_cards(
@@ -722,6 +775,10 @@ async def backfill_unclassified_wrong_questions(
 
 async def _run_anki_auto_tag_task(card_id: int, user_id: int) -> None:
     try:
+        card_snap = None
+        taxonomy: dict[str, Any] | None = None
+        provider = None
+        # Phase 1: short read session; release DB connection completely before LLM call.
         for delay in (0.25, 0.5, 1.0):
             await asyncio.sleep(delay)
             async with async_session_maker() as db:
@@ -730,11 +787,47 @@ async def _run_anki_auto_tag_task(card_id: int, user_id: int) -> None:
                 )
                 if card is None:
                     continue
-                if card.retracted_at is not None:
+                if card.retracted_at is not None or getattr(card, "tags_source", "auto") == "manual":
                     return
-                await classify_anki_card(db, user_id, card, force=False, allow_llm=True)
-                await db.commit()
+                card_snap = SimpleNamespace(
+                    id=int(card.id),
+                    front=card.front,
+                    back=card.back,
+                    note=card.note,
+                    category=card.category,
+                    tags=card.tags,
+                    chapter_id=card.chapter_id,
+                    concept_id=card.concept_id,
+                    tags_source=getattr(card, "tags_source", "auto"),
+                    sync_version=int(getattr(card, "sync_version", 1) or 1),
+                )
+                taxonomy = await _load_user_taxonomy(db, user_id, chapter_id=card.chapter_id)
+                provider = await _create_classifier_provider(db, user_id)
+                break
+        if card_snap is None or taxonomy is None:
+            return
+
+        result = await _run_llm_classify_anki(provider, card_snap, taxonomy)
+        if result is None:
+            result = _heuristic_classify_anki(card_snap, taxonomy)
+
+        # Phase 2: short locked write after re-checking version & manual lock.
+        async with async_session_maker() as db:
+            await lock_user_mutation(db, user_id)
+            card = await db.scalar(
+                select(AnkiCard)
+                .where(AnkiCard.id == card_id, AnkiCard.user_id == user_id)
+                .execution_options(populate_existing=True)
+            )
+            if (
+                card is None
+                or card.retracted_at is not None
+                or getattr(card, "tags_source", "auto") == "manual"
+                or int(getattr(card, "sync_version", 1) or 1) != card_snap.sync_version
+            ):
                 return
+            await _apply_anki_classification(db, user_id, card, result, force=False)
+            await db.commit()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -743,6 +836,12 @@ async def _run_anki_auto_tag_task(card_id: int, user_id: int) -> None:
 
 async def _run_wrong_question_auto_tag_task(wrong_question_id: int, user_id: int) -> None:
     try:
+        wq_snap = None
+        question_snap = None
+        taxonomy: dict[str, Any] | None = None
+        provider = None
+        chapter_id: Optional[int] = None
+        # Phase 1: short read session; release DB connection completely before LLM call.
         for delay in (0.25, 0.5, 1.0):
             await asyncio.sleep(delay)
             async with async_session_maker() as db:
@@ -755,11 +854,59 @@ async def _run_wrong_question_auto_tag_task(wrong_question_id: int, user_id: int
                 ).scalar_one_or_none()
                 if wq is None:
                     continue
-                if wq.retracted_at is not None:
+                if wq.retracted_at is not None or getattr(wq, "tags_source", "auto") == "manual":
                     return
-                await classify_wrong_question(db, user_id, wq, force=False, allow_llm=True)
-                await db.commit()
+                question = wq.__dict__.get("question")
+                if question is None and wq.question_id is not None:
+                    question = await db.scalar(select(Question).where(Question.id == wq.question_id))
+                chapter_id = question.chapter_id if question is not None else None
+                wq_snap = SimpleNamespace(
+                    id=int(wq.id),
+                    question_id=wq.question_id,
+                    knowledge_point=wq.knowledge_point,
+                    error_type=wq.error_type,
+                    tags=wq.tags,
+                    concept_id=wq.concept_id,
+                    tags_source=getattr(wq, "tags_source", "auto"),
+                    sync_version=int(getattr(wq, "sync_version", 1) or 1),
+                )
+                question_snap = (
+                    SimpleNamespace(
+                        content=question.content,
+                        answer=question.answer,
+                        explanation=question.explanation,
+                        chapter_id=question.chapter_id,
+                    )
+                    if question is not None
+                    else None
+                )
+                taxonomy = await _load_user_taxonomy(db, user_id, chapter_id=chapter_id)
+                provider = await _create_classifier_provider(db, user_id)
+                break
+        if wq_snap is None or taxonomy is None:
+            return
+
+        result = await _run_llm_classify_wrong_question(provider, wq_snap, question_snap, taxonomy)
+        if result is None:
+            result = _heuristic_classify_wrong_question(wq_snap, question_snap, taxonomy)
+
+        # Phase 2: short locked write after re-checking version & manual lock.
+        async with async_session_maker() as db:
+            await lock_user_mutation(db, user_id)
+            wq = await db.scalar(
+                select(WrongQuestion)
+                .where(WrongQuestion.id == wrong_question_id, WrongQuestion.user_id == user_id)
+                .execution_options(populate_existing=True)
+            )
+            if (
+                wq is None
+                or wq.retracted_at is not None
+                or getattr(wq, "tags_source", "auto") == "manual"
+                or int(getattr(wq, "sync_version", 1) or 1) != wq_snap.sync_version
+            ):
                 return
+            await _apply_wrong_question_classification(db, user_id, wq, chapter_id, result, force=False)
+            await db.commit()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -774,27 +921,29 @@ def _should_schedule_background() -> bool:
     return True
 
 
-def _track_task(coro) -> Optional[asyncio.Task[Any]]:
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        coro.close()
-        return None
-    task = loop.create_task(coro)
-    _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
-    return task
-
-
 def schedule_anki_auto_tag(card_id: int, user_id: int) -> Optional[asyncio.Task[Any]]:
-    """非阻塞调度 Anki 卡片后台静默归类。"""
+    """非阻塞调度 Anki 卡片后台静默归类（有界并发 + 优雅停机）。"""
     if not _should_schedule_background():
         return None
-    return _track_task(_run_anki_auto_tag_task(int(card_id), int(user_id)))
+    cid, uid = int(card_id), int(user_id)
+    try:
+        return review_auto_tag_runner.submit(
+            ("anki", cid),
+            lambda: _run_anki_auto_tag_task(cid, uid),
+        )
+    except RuntimeError:
+        return None
 
 
 def schedule_wrong_question_auto_tag(wrong_question_id: int, user_id: int) -> Optional[asyncio.Task[Any]]:
-    """非阻塞调度错题后台静默归类。"""
+    """非阻塞调度错题后台静默归类（有界并发 + 优雅停机）。"""
     if not _should_schedule_background():
         return None
-    return _track_task(_run_wrong_question_auto_tag_task(int(wrong_question_id), int(user_id)))
+    wid, uid = int(wrong_question_id), int(user_id)
+    try:
+        return review_auto_tag_runner.submit(
+            ("wrong_question", wid),
+            lambda: _run_wrong_question_auto_tag_task(wid, uid),
+        )
+    except RuntimeError:
+        return None

@@ -8,12 +8,12 @@ from app.utils.async_cleanup import close_stream
 DEMO_PROMPT = '''【可选交互教具：两种流程用时】先用一两句讲清原因，正文脱离卡片也成立。仅当改变一个耗时能回答当前疑问时，在最后另起一行追加且仅追加一个 ```teach-demo 围栏，下一行写单个 JSON 对象，再另起一行用 ``` 结束。不适用时只给正文。不写脚本、网址、控件说明或额外问题。
 对象字段严格为 v=1，unit 取 ms、s、min、h，label 是变量的简短名称（最多16字），x 为 [最小,最大,初值] 三个整数（1至100，最小<最大），names 为两个不同的方案短名数组（每个最多8字），plans 为两棵任务树的数组。树的叶子是 [步骤名,耗时]，步骤名最多8字，耗时为1至100的整数或字符串 "x"。串行写 ["seq",子树,子树,...]（2至5项）；并行写 ["all",子树,子树]（同时开始、等两支都完成）。最多三层组合，共至多12个叶子、一个并行组。至少一处用 x，各处 x 同步。图和数值由系统计算。题中已知的量、单位、先后关系按原题，不偷换；自拟示例在正文说明是假设。条件不足、有争用无法建模或用户不想看图就不附卡。有卡时，除非用户要求推导，省去逐档表格和重复计算。'''
 
-_TOPIC = re.compile(r'并行|串行|并发|耗时|用时|时延|延迟|哪.{0,6}(?:更快|先到)|同时开始|等车|分钟|毫秒|parallel|latency|sequential', re.I)
+_TOPIC = re.compile(r'并行|串行|并发|耗时|用时|时延|延迟|哪.{0,6}(?:更快|先到)|同时开始|等车|parallel|latency|sequential', re.I)
 _SCENES = {
     'section': re.compile(r'立方体|正方体|长方体|\bcub(?:e|oid)\b', re.I),
     'path': re.compile(r'dijkstra|迪杰?克斯特拉|最短路|shortest path', re.I),
     'sort': re.compile(r'插入排序|冒泡排序|(?:insertion|bubble) sort', re.I),
-    'curve': re.compile(r'导数|切线|割线|斜率|二次函数|三次函数|抛物线|derivative|tangent|secant|parabola', re.I),
+    'curve': re.compile(r'导数|切线|割线|斜率|二次函数|三次函数|抛物线|derivative|tangent|secant|parabola|[a-z]\s*(?:[²³]|(?:\^|\*\*)\s*\{?[23]\b)', re.I),
 }
 _SCENE_PROMPT = '''【可选交互教具】先用简洁正文讲清关键原因，单独阅读也能懂。若学生需要看变化且以下能力恰能演示，在正文末尾另起一行写 ```teach-demo，下一行写单个 JSON 对象，另起一行写 ``` 结束。不得加字段或写脚本。用题中数据，若需自拟例子请在正文明确是假设。条件不符就只讲解，不提协议。不要重复罗列各步或追问。
 对象必须包含 v=2、scene="{scene}" 和下列字段：'''
@@ -24,21 +24,66 @@ _FIELDS = {
     'sort': 'method 为 "bubble"（从左到右冒泡）或 "insertion"（相邻交换插入）；values 是3至8个 1 到 99 的整数数组。升序，相等时不交换。',
 }
 PROMPTS = {'flow': DEMO_PROMPT, **{k: _SCENE_PROMPT.format(scene=k) + v for k, v in _FIELDS.items()}}
-_SKIP = re.compile(r'翻译|译成|润色|一句话|只(?:报|给|要|说)(?:数字|结果|答案)|(?:不要|不想|不用|别|无需|不需要|先不)(?:再|给我|直接|动态|交互){0,3}(?:画|看图|图|演示|展示|动画|卡片|教具)|只用文字|纯文字|纯文本|先停|复测|交卷|translate|text only|no (?:diagram|animation|visual)', re.I)
+_SKIP = re.compile(r'翻译|译成|润色|只(?:报|给|要|说)(?:数字|结果|答案)|(?:不要|不想|不用|别|无需|不需要|先不)(?:再|给我|直接|动态|交互){0,3}(?:画|看图|图|演示|展示|动画|卡片|教具)|只用文字|纯文字|纯文本|复测|交卷|translate|text only|no (?:diagram|animation|visual)', re.I)
+_DECLINED_SUBJECT = re.compile(r'(?:不想|不要|别|不用|不看|无需|换掉|\b(?:not|instead of)\b)[^，,。；;!?！？\n]{0,32}$', re.I)
+_REFERENCE = re.compile(r'刚才|上(?:面|一|次)|这(?:个|里|条|两|几)|那(?:个|条|两|几)|再(?:拖|动|放|看)|\b(?:those|that|previous|again)\b', re.I)
+_UNSUPPORTED_PATH = re.compile(r'(?<!非)负(?:权|边)|有向图|\bnegative (?:edge|weight)|\bdirected graph', re.I)
+_INTERACTION = re.compile(r'拖(?:动|拽)|滑块|交互|动画|动态演示|\b(?:drag|interactive|animate|animation)\b', re.I)
+
+# The model can choose a representation even when a learner does not name the
+# subject. Send this larger contract only for an explicit interactive request.
+PROMPTS['choose'] = (
+    '【可选交互教具】结合本轮问题和上文选择最能说明变化的一种表示；不适合就只讲正文，不能改题来套教具。'
+    '先正常讲解，正文末尾可另起一行追加一个 ```teach-demo 围栏，下一行单个 JSON，另起一行用 ``` 结束。'
+    '对象仅含 v=2、scene 和该场景列出的字段，不写代码或网址。\n'
+    + '\n'.join(f'{name}: {fields}' for name, fields in _FIELDS.items())
+)
 
 
-def candidate(message, move, capability):
-    if capability not in ('1', '2') or move['review_reserved'] or move['self_directed'] or _SKIP.search(message):
+def candidate(message, move, capability, *, prior_scene=None):
+    """Offer a supported representation; the model may always choose prose."""
+    if (capability not in ('1', '2') or move['review_reserved'] or move['self_directed']
+            or move.get('hint_only') or _SKIP.search(message)):
         return None
     if move['teaching_move'] not in ('worked_example', 'short_example', 'contrastive_examples', 'exploratory_discussion'):
         if move['teaching_move'] != 'answer_directly' or not move.get('direct_demo'):
             return None
-    for scene, pattern in _SCENES.items():
-        if pattern.search(message):
-            if scene == 'path' and re.search(r'(?<!非)负(?:权|边)|有向图|\bnegative (?:edge|weight)|\bdirected graph', message, re.I):
-                return None
-            return scene if capability == '2' else None
-    return 'flow' if _TOPIC.search(message) else None
+    matches, declined = set(), set()
+    for name, pattern in (*_SCENES.items(), ('flow', _TOPIC)):
+        for match in pattern.finditer(message):
+            prefix = message[max(0, match.start() - 50):match.start()]
+            if _DECLINED_SUBJECT.search(prefix):
+                declined.add(name)
+            else:
+                matches.add(name)
+    if len(matches) > 1:
+        # Timing vocabulary occurs inside other exercises too (e.g. shortest paths).
+        matches.discard('flow')
+    scene = next(iter(matches)) if len(matches) == 1 else None
+    if not matches and prior_scene in PROMPTS and prior_scene not in declined and _REFERENCE.search(message):
+        scene = prior_scene
+    if (not scene and not declined and capability == '2' and _INTERACTION.search(message)
+            and not _UNSUPPORTED_PATH.search(message)):
+        return 'choose'
+    if scene == 'path' and _UNSUPPORTED_PATH.search(message):
+        return None
+    return scene if capability == '2' or scene == 'flow' else None
+
+
+async def previous_demo(db, uid, conversation_id, history, message):
+    """Use only a validated card actually delivered on the last visible reply."""
+    if not history or history[-1].role != 'assistant' or not _REFERENCE.search(message):
+        return None
+    from sqlalchemy import select
+    from app.models.chat_ui_block import ChatUIBlock
+
+    payload = await db.scalar(select(ChatUIBlock.payload).where(
+        ChatUIBlock.user_id == uid, ChatUIBlock.conversation_id == conversation_id,
+        ChatUIBlock.source_message_id == history[-1].id,
+        ChatUIBlock.payload['kind'].as_string() == 'teaching_demo',
+    ).limit(1))
+    spec = payload.get('spec') if isinstance(payload, dict) else None
+    return spec if valid_demo(spec) else None
 
 
 def _ints(values, size, low, high):
@@ -232,8 +277,9 @@ class DemoTail:
             if match:
                 try:
                     spec = json.loads(match[1], object_pairs_hook=_unique)
-                    if valid_demo(spec) and spec.get('scene', 'flow') == self.scene:
-                        if self.scene == 'path' and self.require_early_stop_counterexample and not path_refutes_early_stop(spec):
+                    if valid_demo(spec) and (spec.get('scene', 'flow') == self.scene
+                                             or (self.scene == 'choose' and spec.get('scene') in _FIELDS)):
+                        if spec.get('scene') == 'path' and self.require_early_stop_counterexample and not path_refutes_early_stop(spec):
                             return
                         self.spec = spec
                 except (ValueError, RecursionError):

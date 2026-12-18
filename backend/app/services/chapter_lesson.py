@@ -26,7 +26,7 @@ from app.services.agent_budget_service import get_agent_kernel_daily_budget
 from app.services.behavior_evidence_service import resolve_analysis_time_zone
 from app.services.chapter_continuation_service import active_chapter_checks
 from app.services.chapter_mainline import teaching_message
-from app.services.chapter_source import chapter_source_text, focused_chapter_excerpt
+from app.services.chapter_source import chapter_passage, chapter_source_text
 from app.services.coach_time_service import local_day_utc_bounds
 from app.services.context_builder import estimate_tokens
 from app.services.learning_intent import (
@@ -356,8 +356,11 @@ async def _inputs(db, uid, payload, now):
         text = (await chapter_source_text(db, material, ch)).strip()
         if len(text) < 6 or ch.content_status in ('scanned', 'failed'):
             break  # Never jump over an unreadable prerequisite.
-        query = '\n'.join([*points, *pending, *gaps, checkpoint]) if target == cid else ''
-        sample = focused_chapter_excerpt(text, query, max_chars=2000)
+        # Resolve the live question before a stale numbered stop or prior
+        # topic. Multiple historical references must not cancel one another.
+        fallback = (evidence['stop'], *reversed(recent[:-1]), *gaps, *pending, *points) if target == cid else ()
+        sample = await chapter_passage(db, uid, target, text, latest if target == cid else '',
+                                       fallback_queries=fallback)
         sources.append(dict(chapter_id=target, title=ch.title, excerpt=sample, digest=_hash(text)))
         if target == cid:
             # A legacy job's unverified labels can limit scope but never supply a diagnosis.
@@ -430,7 +433,8 @@ def _grounded_goal(goal, excerpt, context):
 def _fingerprint(data, after_turn):
     # Match actual learning needs, not signal IDs, lesson capacity, or dates.
     keys = ('current', 'need_hash', 'intent', 'route_hash', 'content_hash', 'topics', 'gaps', 'blocker', 'pending', 'locale')
-    return _hash(['source-bound-v2', {k: data[k] for k in keys}, data['chapters'][0]['digest'],
+    return _hash(['source-bound-v3', {k: data[k] for k in keys}, data['chapters'][0]['digest'],
+                  data['chapters'][0]['excerpt'],
                   None if after_turn else _substance(data['checkpoint'])])
 
 
@@ -545,7 +549,7 @@ async def _valid_basis(db, uid, result, *, target=None, text=''):
     return target is None or not await _newer_answer(db, uid, source, target, evidence)
 
 
-async def lesson_context(db, uid, material, chapter, text, *, brief=False, current_message=''):
+async def lesson_context(db, uid, material, chapter, text, *, brief=False, current_message='', passage=None):
     """Read only the requested chapter. Never publish notes as mastery or a saved map."""
     if material.user_id != uid or chapter.material_id != material.id or _changes_judgement(current_message or ''):
         return ''
@@ -556,6 +560,7 @@ async def lesson_context(db, uid, material, chapter, text, *, brief=False, curre
     result = row.result if row and row.result else {}
     note = result.get('lessons', {}).get(str(chapter.id))
     if (not note or not text.strip() or note['digest'] != _hash(text.strip())
+            or (passage is not None and note.get('quote') and note['quote'] not in passage)
             or result['content_hash'] != material.content_hash or result['route_hash'] != _hash(material.dynamic_roadmap_json)
             or not await lesson_personalization_enabled(db, uid)
             or not await _valid_basis(db, uid, result, target=chapter.id, text=text)

@@ -66,6 +66,14 @@ def _command(message: str) -> tuple[re.Match | None, str] | None:
     if goal:
         text = re.sub(r'^(?:请你?)?(?:帮我)?\s*', '', text[goal.end():])
     text = re.sub(r'^(?:修改|调整|更新)?(?:当前|现有|我的)?(?:学习)?路线(?:草案)?\s*[:：，,]\s*', '', text)
+    # Strip only the outer request form. Retain the inner question/negation
+    # vetoes, quotes, and exact object and value checks below.
+    polite = re.fullmatch(r'(?:能否|可否|可以|能不能|能|可不可以)(?:请你|帮我|帮忙|麻烦你)?\s*'
+                          r'(.+?)(?:吗|么)?[?？]?', text)
+    if polite:
+        text = polite[1].strip()
+    elif english := re.fullmatch(r'(?:can|could|would) you (?:please )?((?:rename|remove|delete) .+?)\??', text, re.I):
+        text = english[1].strip()
     text = _PREVIEW.sub('', text)
     visible = _mask(text)
     if _VETO.search(visible):
@@ -82,6 +90,43 @@ def is_roadmap_edit(message: str, skill: dict | None) -> bool:
     # The actual registry entries omit source; custom prompt-only skills set it.
     return bool(skill and skill.get('id') == 'roadmap' and skill.get('source', 'builtin') == 'builtin'
                 and skill.get('command', '/roadmap') == '/roadmap' and _command(message))
+
+
+def is_plain_roadmap_edit(message: str) -> bool:
+    """Only a single literal route operation can bypass ordinary conversation."""
+    cmd = _command(message)
+    if not cmd:
+        return False
+    visible = _mask(cmd[1])
+    # “删除节点” alone can be a graph exercise. Require a route anchor or a
+    # numbered stage, and leave compound discussions to the main coach.
+    route_anchor = re.search(r'路线|第[\d一二三四五六七八九十]+阶段|\broadmap\b', _mask(message), re.I)
+    return bool((route_anchor or cmd[0]) and re.search(r'节点|阶段|\b(?:node|stage)\b', visible, re.I)
+                and not _SECOND_COMMAND.search(visible)
+                and re.search(rf'{_RENAME}|{_MOVE}|{_REMOVE}|{_ADD}|\b(?:rename|remove|delete)\b', visible, re.I)
+                and not re.search(r'[,，;；。]|(?:解释|讲解|告诉我|评价|对比|比较|是否|怎么样|好吗)', visible))
+
+
+_SOFT_ROADMAP_SUFFIX = re.compile(
+    r"(?:[,，;；]\s*(?:顺便|并|再)?(?:给点|提点|给些|说说|提供)?(?:建议|意见|看法|思路)"
+    r"|[,，;；]\s*(?:或者|也可以)[^？?]{2,40}?(?:也行|都可以|就行|吧))+$"
+)
+
+
+def allows_roadmap_draft(message: str) -> bool:
+    """Use the same user text boundary for native tools and the local preview."""
+    if cmd := _command(message):
+        return bool(cmd[0] or re.search(r'节点|阶段|路线|验收|考核标准|通过标准|\b(?:node|stage)\b|(?:v2_)?[A-Z]\d+',
+                                       _mask(cmd[1]), re.I) or re.search(r'路线|roadmap', _mask(message), re.I))
+    visible = _mask(_PREVIEW.sub('', message.strip().rstrip('。！!.')))
+    check_visible = visible
+    if not re.search(r'[？?]|合适吗|是否|怎么|如何|为什么|还是', visible):
+        check_visible = _SOFT_ROADMAP_SUFFIX.sub('', visible).strip()
+    if _VETO.search(check_visible) or re.search(r'\n|```|^>|^[-*#]|不.*(?:写|动|建|保存|删|调)|仅讨论', check_visible):
+        return False
+    return bool(re.search(r'(?:写入|加入|纳入|保存为|生成|创建|更新|调整|修改|重新规划).{0,24}(?:路线|草案)'
+                          r'|(?:路线|草案).{0,20}(?:写入|加入|调整|修改|新增|移动|删掉|改名)'
+                          r'|\b(?:create|update|edit|save)\b.{0,30}\b(?:roadmap|draft)\b', check_visible, re.I))
 
 
 def _literal(text: str) -> str:
@@ -298,6 +343,8 @@ async def prepare_roadmap_action(*, user_id: int, message: str, provider_name: s
 
         change = _edit(stages, text)
         if isinstance(change, _Suggestion):
+            if change.field == 'title' and (change.target.get('evidence_counts') or {}).get('direct'):
+                raise HTTPException(422, '该节点已有证据，请明确指定新名称。')
             change = await _suggest(user_id, provider_name, model, text, change)
         args = COACH_ROADMAP_TOOLS['prepare_roadmap_changes'].validate({
             'goal_id': goal_id, 'expected_active_version_id': active_id,

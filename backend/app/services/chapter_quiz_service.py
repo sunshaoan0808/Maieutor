@@ -68,8 +68,10 @@ async def get_sibling_exam_reference(
     prefix = folder_path + FOLDER_SEP
     same_dir: list[tuple[str, Material]] = []
     sub_dir: list[tuple[str, Material]] = []
+    from app.services.doc_role_service import effective_role
+
     for cand in candidates:
-        if not (cand.content or "").strip():
+        if not (cand.content or "").strip() or effective_role(cand) != "exam":
             continue
         cand_folder, _cleaf, cand_display = parse_material_folder_parts(cand.title)
         if cand_folder == folder_path:

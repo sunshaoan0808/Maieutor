@@ -386,7 +386,8 @@ it('restores conversion offers and validated roadmap previews on both open and r
   expect(api.convert).not.toHaveBeenCalled()
 })
 
-it.each(['帮我记一条笔记：积分要换上下限', '记个笔记：积分换元要改上下限', '记住：我喜欢先看今天的计划',
+it.each(['我想到一个反例', '今天的任务完成了吗', '不用记录，只解释', '怎么把这段保存到笔记？',
+  '帮我记一条笔记：积分要换上下限', '记个笔记：积分换元要改上下限', '记住：我喜欢先看今天的计划',
   'Please create a note: Vector spaces', '查我的笔记：今天的任务'])('sends the literal command %s through server-side action checks', async text => {
   await render()
   await act(async () => { await chat.send(text) })
@@ -394,6 +395,26 @@ it.each(['帮我记一条笔记：积分要换上下限', '记个笔记：积分
   expect(api.apiFetch.mock.calls.some(([path]) => path.startsWith('/api/chat/tool-support'))).toBe(false)
   expect(api.draftWrite).not.toHaveBeenCalled()
   expect(api.executeWrite).not.toHaveBeenCalled()
+})
+
+it.each(['enabled', 'disabled', 'offline'])('uses a single server draft when tool discovery is %s', async mode => {
+  if (mode === 'offline') api.apiFetch.mockRejectedValue(new Error('offline'))
+  else api.apiFetch.mockResolvedValue({ supports_tools: mode === 'enabled' })
+  await render()
+  await act(async () => { await chat.send('记个笔记，积分换元要改上下限') })
+  const draft = { id: 12, conversation_id: 1, tool_call_id: 'explicit-1', status: 'pending' as const,
+    intent: 'create_note' as const, payload: { title: '积分', content: '积分换元要改上下限' } }
+  act(() => {
+    lastStreamParams.callbacks.onDraftCreated?.(draft)
+    lastStreamParams.callbacks.onDraftCreated?.(draft)
+    lastStreamParams.callbacks.onChunk('笔记草案待确认。')
+    lastStreamParams.callbacks.onDone()
+  })
+  expect(api.stream).toHaveBeenCalledOnce()
+  expect(chat.messages[1].drafts).toEqual([draft])
+  expect(api.draftWrite).not.toHaveBeenCalled()
+  expect(api.executeWrite).not.toHaveBeenCalled()
+  expect(api.apiFetch.mock.calls.some(([path]) => path.startsWith('/api/chat/tool-support'))).toBe(false)
 })
 
 it('does not call a turn with only an unverified tool receipt completed', async () => {
@@ -683,15 +704,15 @@ it('confirmWrite in a new conversation appends messages before navigating, skips
     return { ok: true }
   })
 
-  api.draftWrite.mockResolvedValueOnce({
+  await render('/')
+  // Only an explicitly opened editor may use this legacy confirmation API.
+  act(() => chat.setWriteDraft({
+    source: '记个笔记，积分换元要改上下限',
     intent: 'create_note',
     requires_confirmation: true,
     draft: { title: '积分要点', content: '换元时记得改上下限' },
     summary: '准备创建笔记',
-  })
-
-  await render('/')
-  await act(async () => { await chat.send('记个笔记，积分换元要改上下限') })
+  }))
   expect(chat.writeDraft?.intent).toBe('create_note')
   const draft = chat.writeDraft!
 

@@ -51,7 +51,10 @@ async def scan_compaction(
 ):
     from app.services.memory_compaction_service import scan_memory_compaction
     result = await scan_memory_compaction(
-        db, int(current_user.id), apply_safe_auto=body.apply_safe_auto if body else None,
+        db,
+        int(current_user.id),
+        apply_safe_auto=body.apply_safe_auto if body else None,
+        release_db_during_llm=True,
     )
     await db.commit()
     return result

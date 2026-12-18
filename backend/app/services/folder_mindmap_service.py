@@ -41,7 +41,7 @@ from app.services.chapter_mindmap_service import (
     prune_non_knowledge_mindmap_source,
     sanitize_mindmap_label,
 )
-from app.services.doc_role_service import extract_leaf_stem, normalize_doc_role
+from app.services.doc_role_service import effective_role, extract_leaf_stem
 from app.services.mindmap_action import is_specific_mindmap_label
 from app.services.project_folder_service import normalize_folder_path as _normalize_slash_folder
 from app.utils.ai_errors import classify_ai_failure
@@ -154,6 +154,7 @@ def natural_sort_key(text: str | None) -> tuple[tuple[int, int, str], ...]:
 def resolve_folder_inclusion(
     materials: Sequence[Material],
     record: Optional[FolderMindmap],
+    *, roles: dict[int, str] | None = None,
 ) -> dict[int, bool]:
     """Compute included/skipped state for each material in a folder.
 
@@ -174,7 +175,7 @@ def resolve_folder_inclusion(
         elif mid in included_set:
             resolved[mid] = True
         else:
-            role = normalize_doc_role(getattr(m, "doc_role", None))
+            role = roles[mid] if roles is not None else effective_role(m)
             resolved[mid] = role in DEFAULT_INCLUDED_ROLES
     return resolved
 
@@ -552,6 +553,7 @@ async def _load_folder_context(
         items.append(
             {
                 "material": m,
+                "role": effective_role(m, headings=(ch.title for ch in chapters_by_material.get(mid, []))),
                 "sub_folder": sub_folder,
                 "display_name": display_name,
                 "chapters": chapters_by_material.get(mid, []),
@@ -595,7 +597,7 @@ def _build_folder_mindmap_payload(
     record: Optional[FolderMindmap],
 ) -> dict[str, Any]:
     materials = [item["material"] for item in items]
-    inclusion_map = resolve_folder_inclusion(materials, record)
+    inclusion_map = resolve_folder_inclusion(materials, record, roles={i["material"].id: i["role"] for i in items})
 
     included_items: list[dict[str, Any]] = []
     files_payload: list[dict[str, Any]] = []
@@ -607,7 +609,7 @@ def _build_folder_mindmap_payload(
         m: Material = item["material"]
         mid = int(m.id)
         m_chapters: list[Chapter] = item["chapters"]
-        role = normalize_doc_role(getattr(m, "doc_role", None))
+        role = item["role"]
         role_source = str(getattr(m, "doc_role_source", None) or "auto")
         included = bool(inclusion_map.get(mid, False))
         has_detailed = any(ch.mindmap_source and _extract_mindmap_children(ch.mindmap_source, base_indent=0)
@@ -764,10 +766,8 @@ async def update_folder_mindmap(
         record.folder_path = target
 
     folder_map: dict[int, Material] = {int(item["material"].id): item["material"] for item in items}
-    default_inc: dict[int, bool] = {
-        mid: normalize_doc_role(getattr(mat, "doc_role", None)) in DEFAULT_INCLUDED_ROLES
-        for mid, mat in folder_map.items()
-    }
+    roles = {item["material"].id: item["role"] for item in items}
+    default_inc = {mid: role in DEFAULT_INCLUDED_ROLES for mid, role in roles.items()}
 
     if included_material_ids is not None and excluded_material_ids is None:
         # Full selection list from UI: store minimal explicit overrides relative to defaults
@@ -778,9 +778,8 @@ async def update_folder_mindmap(
     elif included_material_ids is not None and excluded_material_ids is not None:
         valid_exc = {int(mid) for mid in excluded_material_ids if int(mid) in folder_map}
         valid_inc = {int(mid) for mid in included_material_ids if int(mid) in folder_map and int(mid) not in valid_exc}
-        # Persist only minimal explicit overrides relative to doc_role defaults so
-        # later role changes (e.g. exam -> textbook) take effect immediately.
-        record.excluded_material_ids = sorted(mid for mid in valid_exc if default_inc[mid])
+        # An explicit exclusion is durable even when the current role already excludes it.
+        record.excluded_material_ids = sorted(valid_exc)
         record.included_material_ids = sorted(mid for mid in valid_inc if not default_inc[mid])
     elif excluded_material_ids is not None:
         valid_exc = {int(mid) for mid in excluded_material_ids if int(mid) in folder_map}
@@ -788,7 +787,7 @@ async def update_folder_mindmap(
         record.excluded_material_ids = sorted(valid_exc)
         record.included_material_ids = sorted(prev_inc - valid_exc)
 
-    if reset_to_merged and not any(resolve_folder_inclusion(list(folder_map.values()), record).values()):
+    if reset_to_merged and not any(resolve_folder_inclusion(list(folder_map.values()), record, roles=roles).values()):
         await db.rollback()
         raise HTTPException(422, "暂无纳入导图的资料，请先选择资料。")
     if reset_to_merged or (not record.is_custom_edited and mindmap_source is None
@@ -818,7 +817,7 @@ def _build_reorganize_digest(
         mat: Material = item["material"]
         sub = item["sub_folder"]
         name = item["display_name"]
-        role = normalize_doc_role(getattr(mat, "doc_role", None))
+        role = item["role"]
         header = f"{idx}. [{role}] {f'{sub} / ' if sub else ''}{name}"
         details = _collect_material_detail_lines(mat, item["chapters"], display_name=name)
         lines = [header]
@@ -879,7 +878,8 @@ def _validated_reorganization(raw: str, folder_name: str, digest: str) -> str:
 
 
 def _reorganization_inputs(folder_name: str, items: list[dict], record: FolderMindmap | None) -> tuple:
-    scope = resolve_folder_inclusion([item["material"] for item in items], record)
+    scope = resolve_folder_inclusion([item["material"] for item in items], record,
+                                     roles={i["material"].id: i["role"] for i in items})
     included = [item for item in items if scope[item["material"].id]]
     return _build_reorganize_digest(folder_name, included), _folder_revision(items, record)
 
