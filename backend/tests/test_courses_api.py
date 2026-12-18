@@ -199,7 +199,7 @@ class CoursesApiTests(unittest.IsolatedAsyncioTestCase):
         material_id, chapter_ids = await self.create_material(
             self.user_id, "课程资料", [("第 1 章", 0, "内容" * 10), ("第 4 章 印刷工艺", 1, "字" * 5500)],
         )
-        await self.create_goal(
+        goal_id = await self.create_goal(
             self.user_id, "课程", material_id, current_chapter_id=chapter_ids[1],
         )
 
@@ -208,22 +208,24 @@ class CoursesApiTests(unittest.IsolatedAsyncioTestCase):
         action = response.json()
         self.assertEqual(action["kind"], "lesson")
         self.assertIn("第 4 章 印刷工艺", action["title"])
-        self.assertEqual(action["target"], f"/materials/{material_id}")
+        self.assertEqual(action["target"], f"/lesson/{goal_id}/{chapter_ids[1]}")
         self.assertIn("进度 1/2", action["subtitle"])
 
     async def test_next_action_prefers_unfinished_today_task(self):
-        material_id, _chapter_ids = await self.create_material(
+        material_id, chapter_ids = await self.create_material(
             self.user_id, "课程资料", [("第 1 章", 0, "内容" * 10)],
         )
         goal_id = await self.create_goal(self.user_id, "课程", material_id)
-        await self.create_task(goal_id, "读第 1 章", task_type="learn")
+        await self.create_task(
+            goal_id, "读第 1 章", task_type="learn", chapter_id=chapter_ids[0],
+        )
 
         response = await self.client.get("/api/next-action", headers=self.auth)
         self.assertEqual(response.status_code, 200, response.text)
         action = response.json()
         self.assertEqual(action["kind"], "task")
         self.assertEqual(action["title"], "读第 1 章")
-        self.assertEqual(action["target"], "/today")
+        self.assertEqual(action["target"], f"/lesson/{goal_id}/{chapter_ids[0]}")
 
     async def test_next_action_clears_review_backlog_above_threshold(self):
         material_id, _chapter_ids = await self.create_material(

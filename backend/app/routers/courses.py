@@ -260,26 +260,32 @@ async def get_next_action(
                 kind="lesson",
                 title=f"继续{chapter['title']}",
                 subtitle=f"预计 {est_minutes} 分钟 · 进度 {progress['done']}/{progress['total']}",
-                target=f"/materials/{primary['material_id']}" if primary.get("material_id") else "/materials",
+                target=f"/lesson/{primary['goal_id']}/{chapter_id}",
                 reason="上次学到一半",
             )
 
     today = await user_today(db, user_id)
     rows = await load_daily_task_rows(db, user_id=user_id, day=today, max_roadmap=None)
     pending = [
-        task for task, _material_id in rows
+        (task, material_id) for task, material_id in rows
         if task.status != "completed" and task.task_type in ("learn", "practice", None)
     ]
 
     # 2. Today's unfinished reading/practice task.
     if pending:
-        task = pending[0]
+        task, material_id = pending[0]
         minutes = int(task.estimated_minutes or 25)
+        if task.chapter_id and task.goal_id:
+            target = f"/lesson/{task.goal_id}/{task.chapter_id}"
+        elif material_id:
+            target = f"/materials?id={material_id}"
+        else:
+            target = f"/pomodoro?task_id={task.id}"
         return NextActionResponse(
             kind="task",
             title=task.title,
             subtitle=f"今天安排 · 预计 {minutes} 分钟",
-            target="/today",
+            target=target,
             reason="今天的任务还没完成",
         )
 
