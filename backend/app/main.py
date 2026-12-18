@@ -801,6 +801,8 @@ from app.routers import app_version
 app.include_router(app_version.router, prefix="/api/app", tags=["App 版本与下载"])
 from app.routers import api_batch
 app.include_router(api_batch.router, tags=["前端批量读取"])
+from app.routers import teaching_packs
+app.include_router(teaching_packs.router, prefix="/api/teaching-packs", tags=["教学包"])
 
 
 ensure_data_dirs()
