@@ -37,7 +37,7 @@ import { ApiRequestError } from '../../services/apiClient'
 import { usePageChrome, useShell } from '../../app/shell/shellStore'
 import { qk, invalidateToday } from '../../app/queryClient'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
-import { asEvaluationTask, requiresTaskEvaluation } from '../learning/taskEvaluation'
+import { asEvaluationTask, isPilotGateError, requiresTaskEvaluation } from '../learning/taskEvaluation'
 import { appendTasks, checklistOf, toggleLine } from '../plans/planModel'
 import { useCompanion } from '../companion/companionStore'
 import { TodayDataNotices } from './TodayDataNotices'
@@ -506,7 +506,12 @@ function TodayTasksCard({
         qc.invalidateQueries({ queryKey: ['plans', 'day', data.today] }),
       ])
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '更新任务失败')
+      if (isPilotGateError(error)) {
+        setEvalTask(asEvaluationTask(task))
+        toast.info('先完成试点验收，80 分以上才记为完成')
+      } else {
+        toast.error(error instanceof Error ? error.message : '更新任务失败')
+      }
     } finally {
       setPendingTaskId(null)
     }

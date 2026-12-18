@@ -20,6 +20,7 @@ from app.models.material import Material, Chapter
 from app.auth import get_current_user
 from app.models.user import User
 from app.services.learning_event_service import record_learning_event
+from app.services.pilot_gate import PILOT_NODE_PREFIX, pilot_goal_ids
 from app.services.task_completion import complete_task
 from app.utils.pydantic_compat import provided_model_fields
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation, flush_sync_mutation, require_matching_version
@@ -97,8 +98,9 @@ def _goal_item(g: Goal, material_title: Optional[str] = None) -> dict:
     }
 
 
-def _task_item(t: Task, chapter_title: Optional[str] = None) -> dict:
+def _task_item(t: Task, chapter_title: Optional[str] = None, *, pilot_gate: bool = False) -> dict:
     return {
+        "pilot_gate": bool(pilot_gate or (t.roadmap_node_key or "").startswith(PILOT_NODE_PREFIX)),
         "id": t.id,
         "goal_id": t.goal_id,
         "parent_task_id": t.parent_task_id,
@@ -200,7 +202,8 @@ async def get_task(task_id: int, db: AsyncSession = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
     from app.services.study_session_service import owned_task
     task = await owned_task(db, int(current_user.id), task_id)
-    return _task_item(task)
+    pilot_ids = await pilot_goal_ids(db, int(current_user.id), [int(task.goal_id)])
+    return _task_item(task, pilot_gate=int(task.goal_id) in pilot_ids)
 
 
 @router.put("/tasks/{task_id}")
@@ -228,6 +231,8 @@ async def update_task(
     goal_result = await db.execute(select(Goal).where(Goal.id == task.goal_id, Goal.user_id == current_user.id))
     if not goal_result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="任务不存在")
+    pilot_ids = await pilot_goal_ids(db, int(current_user.id), [int(task.goal_id)])
+    pilot_gate = int(task.goal_id) in pilot_ids
     require_matching_version(task.sync_version, if_match)
 
     if body.chapter_id is not None:
@@ -292,7 +297,7 @@ async def update_task(
         # Flush first: async refresh must not discard those pending mutations.
         await flush_sync_mutation(db)
         await db.refresh(task)
-        item = _task_item(task)
+        item = _task_item(task, pilot_gate=pilot_gate)
         item["day_progress"] = {
             "done": completion.day_done, "total": completion.day_total,
             "all_done_now": completion.day_all_done_now,
@@ -313,7 +318,7 @@ async def update_task(
             goal_id=int(task.goal_id), task_id=int(task.id),
             dedupe_key=f"task.updated:{task.id}:{utc_now_db().strftime('%Y%m%d%H%M%S')}",
         )
-        item = _task_item(task)
+        item = _task_item(task, pilot_gate=pilot_gate)
     await complete_idempotent_operation(db, operation, item)
     return item
 
@@ -553,10 +558,15 @@ async def list_daily_tasks(
         chapter_map = {chapter.id: chapter for chapter in ch_result.scalars().all()}
 
     out = []
+    pilot_ids = await pilot_goal_ids(
+        db, int(current_user.id),
+        {int(task.goal_id) for task, _ in tasks_and_materials},
+    )
     for task, goal_material_id in tasks_and_materials:
         chapter = chapter_map.get(task.chapter_id) if task.chapter_id else None
         out.append({
-            **_task_item(task, chapter.title if chapter else None),
+            **_task_item(task, chapter.title if chapter else None,
+                         pilot_gate=int(task.goal_id) in pilot_ids),
             "material_id": chapter.material_id if chapter else goal_material_id,
             # Presentation-only annotation; does not change the task's date.
             "is_carryover": bool(task.planned_date and task.planned_date < day),
@@ -679,7 +689,8 @@ async def list_goal_tasks(
     current_user: User = Depends(get_current_user),
 ):
     goal_result = await db.execute(select(Goal).where(Goal.id == goal_id, Goal.user_id == current_user.id))
-    if not goal_result.scalar_one_or_none():
+    goal = goal_result.scalar_one_or_none()
+    if not goal:
         raise HTTPException(status_code=404, detail="目标不存在")
 
     result = await db.execute(
@@ -701,9 +712,10 @@ async def list_goal_tasks(
         chapter_map = {c.id: c.title for c in ch_result.scalars().all()}
 
     out = []
+    pilot_ids = await pilot_goal_ids(db, int(current_user.id), [int(goal_id)])
     for t in tasks:
         chapter_title = chapter_map.get(t.chapter_id) if t.chapter_id else None
-        out.append(_task_item(t, chapter_title))
+        out.append(_task_item(t, chapter_title, pilot_gate=int(goal_id) in pilot_ids))
     return out
 
 
@@ -722,7 +734,8 @@ async def create_goal_task(
     if operation.replay is not None:
         return operation.replay
     goal_result = await db.execute(select(Goal).where(Goal.id == goal_id, Goal.user_id == current_user.id))
-    if not goal_result.scalar_one_or_none():
+    goal = goal_result.scalar_one_or_none()
+    if not goal:
         raise HTTPException(status_code=404, detail="目标不存在")
 
     if body.chapter_id:
@@ -762,7 +775,8 @@ async def create_goal_task(
         task_id=int(task.id),
         dedupe_key=f"task.created:{task.id}",
     )
-    item = _task_item(task)
+    pilot_ids = await pilot_goal_ids(db, int(current_user.id), [int(goal_id)])
+    item = _task_item(task, pilot_gate=int(goal_id) in pilot_ids)
     await complete_idempotent_operation(db, operation, item)
     return item
 

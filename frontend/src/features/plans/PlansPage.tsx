@@ -36,7 +36,7 @@ import { usePlanDoc } from './usePlanDoc'
 import { dayPlanContents } from './planTaskSource'
 import { useOfflineGoalTasks, type OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
 import { EvalDialog } from '../learning/EvalDialog'
-import { requiresTaskEvaluation } from '../learning/taskEvaluation'
+import { isPilotGateError, requiresTaskEvaluation } from '../learning/taskEvaluation'
 import { syncEngine } from '../../sync/SyncEngine'
 import { PlanRail, type DayCellMeta } from './PlanRail'
 import { AiAttributionBanner, NorthStarStrip, type AiAttributionInfo } from './PlanContextStrip'
@@ -403,7 +403,12 @@ export function PlansPage() {
         })
         refreshEvaluation()
       } catch (error) {
-        toast.error(getApiErrorMessage(error, '更新任务失败'))
+        if (isPilotGateError(error) && task) {
+          setEvalTask(task)
+          toast.info('先完成试点验收，80 分以上才记为完成')
+        } else {
+          toast.error(getApiErrorMessage(error, '更新任务失败'))
+        }
       }
     } else if (entry.documentLine !== undefined) {
       void syncEngine.syncAll()

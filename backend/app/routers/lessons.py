@@ -54,6 +54,7 @@ from app.services import (
     reading_state_service,
 )
 from app.services.lesson_pack import generate_lesson_pack
+from app.services.pilot_gate import is_pilot_task, task_has_passed_evaluation
 from app.services.task_completion import complete_task
 from app.services.user_today import user_today
 from app.utils.mutation_lock import lock_user_mutation
@@ -338,6 +339,12 @@ async def complete_lesson(
     )).scalars().all())
     completed_task_ids: list[int] = []
     for task in pending_tasks:
+        # Pilot tasks are completed only through the >=80 acceptance flow;
+        # "finish lesson" may advance the lesson but must not bypass eval.
+        if await is_pilot_task(db, task) and not await task_has_passed_evaluation(
+            db, user_id, int(task.id),
+        ):
+            continue
         result = await complete_task(db, user_id, task, source="lesson")
         if result.newly_completed:
             completed_task_ids.append(int(task.id))

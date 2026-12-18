@@ -9,8 +9,10 @@ import { useAuthStore } from '../../stores/authStore'
 import { setApiSessionUser } from '../../services/sessionScope'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
 import { getTaskEvaluations, type OutputEvalResult } from '../../services/learningApi'
+import { getGoalTask } from '../../services/goalApi'
 import { submitEvaluationAttempt } from './evalAttempt'
 vi.mock('../../services/learningApi', () => ({getTaskEvaluations:vi.fn()}))
+vi.mock('../../services/goalApi', () => ({getGoalTask:vi.fn()}))
 vi.mock('./evalAttempt', () => ({submitEvaluationAttempt:vi.fn()}))
 vi.mock('../../sync/adoptServerTask', () => ({adoptServerTask:vi.fn().mockResolvedValue(true)}))
 vi.mock('../../sync/SyncEngine', () => ({syncEngine:{syncAll:vi.fn()}}))
@@ -28,6 +30,7 @@ beforeEach(() => {
   localStorage.clear(); setApiSessionUser(7); useLocaleStore.getState().setLocale('zh-CN')
   useAuthStore.setState({user:{id:7} as never})
   vi.mocked(getTaskEvaluations).mockResolvedValue([])
+  vi.mocked(getGoalTask).mockResolvedValue({ planner_origin: 'roadmap', roadmap_node_key: null } as never)
   vi.mocked(submitEvaluationAttempt).mockResolvedValue(result)
   host=document.createElement('div'); document.body.append(host); root=createRoot(host)
 })
@@ -35,9 +38,9 @@ afterEach(() => {
   act(() => root.unmount()); host.remove()
   vi.clearAllMocks(); useAuthStore.setState({user:null}); setApiSessionUser(null)
 })
-async function render() {
+async function render(dialogTask: OfflineGoalTaskItem = task) {
   await act(async () => root.render(<MemoryRouter><EvalDialog open onOpenChange={() => {}}
-    task={task} studySessionId={9} onEvaluated={onEvaluated} onSkip={() => {}} /></MemoryRouter>))
+    task={dialogTask} studySessionId={9} onEvaluated={onEvaluated} onSkip={() => {}} /></MemoryRouter>))
 }
 async function click(label:string) {
   const button=Array.from(document.querySelectorAll('button')).find(b=>b.textContent?.trim()===label)
@@ -48,6 +51,28 @@ async function answer(text:string) {
   const input=document.querySelector<HTMLTextAreaElement>('#eval-output')!
   await act(async () => {input.value=text;Simulate.change(input)})
 }
+it('keeps the skip button for non-pilot tasks', async () => {
+  await render()
+  expect([...document.querySelectorAll('button')].some(b => b.textContent?.includes('跳过评估'))).toBe(true)
+})
+it('solder pilot tasks must pass evaluation and cannot be skipped', async () => {
+  vi.mocked(getGoalTask).mockResolvedValue({
+    planner_origin: 'roadmap', roadmap_node_key: 'solder-foundations',
+  } as never)
+  await render()
+  await act(async () => { await Promise.resolve() })
+  expect([...document.querySelectorAll('button')].some(b => b.textContent?.includes('跳过评估'))).toBe(false)
+  expect(document.body.textContent).toContain('试点验收')
+})
+it('pilot goal tasks without a node key still require evaluation', async () => {
+  vi.mocked(getGoalTask).mockResolvedValue({
+    planner_origin: null, roadmap_node_key: null, pilot_gate: true,
+  } as never)
+  await render()
+  await act(async () => { await Promise.resolve() })
+  expect([...document.querySelectorAll('button')].some(b => b.textContent?.includes('跳过评估'))).toBe(false)
+  expect(document.body.textContent).toContain('试点验收')
+})
 it('restores saved server feedback and shows factual change without a mastery percentage', async () => {
   vi.mocked(getTaskEvaluations).mockResolvedValue([result])
   await render()
@@ -56,6 +81,12 @@ it('restores saved server feedback and shows factual change without a mastery pe
   expect(document.body.textContent).toContain('本次反馈已保存')
   expect(document.querySelector('[data-feedback-comparison]')?.textContent).not.toContain('%')
   expect(onEvaluated).not.toHaveBeenCalled()
+})
+it('completed tasks can still show their saved evaluation history', async () => {
+  vi.mocked(getTaskEvaluations).mockResolvedValue([{...result, score:89, passed:true}])
+  await render({...task, status:'completed'} as OfflineGoalTaskItem)
+  expect(document.body.textContent).toContain('本次反馈已保存')
+  expect(document.body.textContent).toContain('89')
 })
 it('preserves a draft through close/reopen instead of replacing it with old server feedback', async () => {
   await render(); await answer('An unfinished explanation')

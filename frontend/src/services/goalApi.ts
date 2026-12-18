@@ -30,6 +30,7 @@ export interface GoalTaskItem {
       Today's view may surface it without changing its original planned date. */
   is_carryover?: boolean
   roadmap_node_key?: string | null
+  pilot_gate?: boolean
   roadmap_version_id?: number | null
   planner_origin?: string | null
   status: 'pending' | 'in_progress' | 'completed' | string

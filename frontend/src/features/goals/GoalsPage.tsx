@@ -9,6 +9,7 @@ import {
   CheckCheck,
   ChevronDown,
   CircleCheck,
+  ClipboardCheck,
   CloudOff,
   Flag,
   ListTree,
@@ -42,6 +43,7 @@ import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { GoalDialog, PlanDialog, TaskDialog } from './GoalDialogs'
 import { EvalDialog } from '../learning/EvalDialog'
+import { isPilotGateError } from '../learning/taskEvaluation'
 import { PlanProposalSheet } from '../learning/PlanProposalSheet'
 import {
   buildTaskTree,
@@ -162,7 +164,12 @@ export function GoalsPage() {
         })
       }
     } catch (error) {
-      toast.error(getApiErrorMessage(error, '更新任务失败'))
+      if (isPilotGateError(error)) {
+        setEvalTask(t)
+        toast.info('先完成试点验收，80 分以上才记为完成')
+      } else {
+        toast.error(getApiErrorMessage(error, '更新任务失败'))
+      }
     } finally {
       setBusy(t, false)
     }
@@ -299,6 +306,7 @@ export function GoalsPage() {
           onStartTask={t => void setStatus(t, 'in_progress')}
           onStartSession={t => void startSession(t)}
           onEndSession={t => void endSession(t)}
+          onViewEvaluation={t => setEvalTask(t)}
           onPlan={() => setPlanOpen(true)}
           onNextWeek={() => void nextWeek()}
         />
@@ -570,6 +578,7 @@ interface DocHandlers {
   onStartTask: (t: OfflineGoalTaskItem) => void
   onStartSession: (t: OfflineGoalTaskItem) => void
   onEndSession: (t: OfflineGoalTaskItem) => void
+  onViewEvaluation: (t: OfflineGoalTaskItem) => void
   onPlan: () => void
   onNextWeek: () => void
 }
@@ -796,7 +805,7 @@ function GoalDocument({
 
 type RowProps = Pick<
   DocHandlers,
-  'onAddTask' | 'onEditTask' | 'onDeleteTask' | 'onToggleDone' | 'onStartTask' | 'onStartSession' | 'onEndSession'
+  'onAddTask' | 'onEditTask' | 'onDeleteTask' | 'onToggleDone' | 'onStartTask' | 'onStartSession' | 'onEndSession' | 'onViewEvaluation'
 > & {
   sessionByTask: Map<number, StudySessionItem>
   busyTask: Record<string, boolean>
@@ -911,6 +920,8 @@ function TaskItem({ node, sessionByTask, busyTask, ...h }: RowProps & { node: Ta
   const navigate = useNavigate()
 
   const menu: MenuEntry[] = [
+    ...(done && t._serverId != null && !isMilestone ? [{ key: 'review', label: '查看评估记录', icon: <ClipboardCheck />,
+      onSelect: () => h.onViewEvaluation(t) } as MenuEntry] : []),
     ...(t._serverId && !isMilestone ? [{ key: 'exercise', label: '练习与复测', icon: <BookOpen />,
       onSelect: () => navigate('/practice/' + t._serverId) } as MenuEntry] : []),
     ...(!done && t.status !== 'in_progress' ? [{ key: 'start', label: '标记为进行中', icon: <Play />, onSelect: () => h.onStartTask(t) } as MenuEntry] : []),

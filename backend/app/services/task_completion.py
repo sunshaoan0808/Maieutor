@@ -9,11 +9,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.goal import Goal, Task
 from app.services.learning_event_service import record_learning_event
+from app.services.pilot_gate import is_pilot_task, task_has_passed_evaluation
 from app.services.review_schedule_identity import ensure_review_schedule
 from app.services.user_today import user_today
 from app.utils.sync import flush_sync_mutation
@@ -54,6 +56,12 @@ async def complete_task(
 
     moment = completed_at or utc_now_db()
     newly_completed = task.status != "completed"
+    if newly_completed and await is_pilot_task(db, task):
+        if not await task_has_passed_evaluation(db, user_id, int(task.id)):
+            raise HTTPException(
+                status_code=409,
+                detail="试点任务需先通过 80 分验收，不能直接完成",
+            )
     if newly_completed:
         task.status = "completed"
         task.completed_at = moment

@@ -2,6 +2,179 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-18 试点任务直接完成只弹原始 409、已完成任务无评估记录入口（已修，待部署）
+
+**现象**
+- 在 Goals / Today / Plans 对试点任务直接勾完成时（尤其 `review`/`milestone` 类型，或离线镜像还没有 `pilot_gate`），会发出 `PUT /api/goals/tasks/{id}` 并收到 409，界面只显示错误文本，不会引导去验收。
+- 已完成的试点任务勾选框只会把状态改回 pending，没有入口重新查看已通过的评估记录。
+
+**病根**
+- `requiresTaskEvaluation()` 没有把 `pilot_gate` 算进去，且直接排除 milestone/review；三个页面的 catch 只做通用报错。
+- Goals 任务菜单没有针对已完成任务的「查看评估记录」项。
+
+**修法**
+- `frontend/src/features/learning/taskEvaluation.ts`：`requiresTaskEvaluation()` 对 `pilot_gate` 始终返回 true；新增 `isPilotGateError()` 识别服务端 409 文案或 `detail`。
+- `GoalsPage.tsx` / `TodayPage.tsx` / `PlansPage.tsx`：命中试点 409 时自动打开 `EvalDialog` 并提示「先完成试点验收，80 分以上才记为完成」。
+- `GoalsPage.tsx`：已完成且非里程碑的任务菜单增加「查看评估记录」，打开同一 `EvalDialog` 恢复历史评估；不改变勾选/回退行为。
+
+**验证证据**
+- `npx vitest run src/features/learning/taskEvaluation.test.ts src/features/learning/EvalDialog.test.tsx` → `15 passed`，`VITEST_EXIT=0`（含 `pilot_gate` 强制评估、409 识别、已完成任务恢复 89 分历史）。
+- `npx tsc --noEmit` → `TSC_EXIT=0`；`npm run lint` → `LINT_EXIT=0`；`npm run build` → `BUILD_EXIT=0`。
+- 尚未部署，线上仍是旧前端产物。
+
+## 2026-12-18 试点验收门禁对旧课时任务不生效、后端可绕过（已修，已部署）
+
+**现象**
+- 生产实跑发现：用户 2 的焊点目标下 6 个已有课时任务 `roadmap_node_key` 均为空，`EvalDialog` 只按节点 key 前缀判断试点，因此不显示「试点验收」，仍可跳过评估直接完成。
+- 后端完成路径（`PUT /api/goals/tasks/{id}`、课时结课、学习会话完成）没有服务端限制，直接调 API 仍可把试点任务置为 completed。
+
+**病根**
+- 试点判定只绑定 `task.roadmap_node_key.startswith('solder-')`，没有绑定目标方向；旧导入/生成的课时任务没有节点 key。
+- 强制 80 分验收只在前端隐藏按钮，`complete_task()` 未校验评估记录。
+
+**修法**
+- 新增 `backend/app/services/pilot_gate.py`：按目标标题方向或 active 路线 `direction_key='solder_reliability'` 判定试点目标；任务接口输出 `pilot_gate`（原有 `solder-` 节点 key 仍兼容）。
+- `routers/goals.py` 的 `_task_item` 及获取/更新/列表/创建任务接口统一带 `pilot_gate`；`EvalDialog.tsx` 优先使用 `item.pilot_gate`。
+- `services/task_completion.py` 在所有完成入口统一拦截：试点任务无已通过评估（`passed=True`）时返回 409「试点任务需先通过 80 分验收，不能直接完成」；学习评估通过后正常放行。
+- `routers/lessons.py` 的「完成本课」跳过未验收的试点任务，`routers/study_sessions.py` 关闭会话时不把未验收试点任务置为完成。
+
+**验证证据**
+- 新增 `backend/tests/test_pilot_task_gate.py`：3 passed（试点任务返回 `pilot_gate=true`、无评估/未通过评估 PUT completed 均 409、通过后 200；普通任务旧行为不变；完成本课不绕过门禁）。
+- 回归 `tests/test_lp1_task_completion.py tests/test_a06_study_sessions.py tests/test_pilot_task_gate.py tests/test_lp2_task_source.py tests/test_learner_profiles.py` → 37 passed，`REGRESS_EXIT=0`。
+- 前端 `EvalDialog.test.tsx` → 9 passed，含「无节点 key 但 `pilot_gate=true` 仍不可跳过」；`tsc --noEmit`、`npm run lint`、`npm run build` 均 `EXIT=0`。
+- **2026-12-18 部署验证**：备份 `maieutor_pre_deploy_20261218T012332Z.sql.gz`（3,603,755 B，gzip 通过）；`docker compose up -d --build backend frontend` → `DEPLOY_EXIT=0`；三容器运行、db healthy；公网/本地 `/health` 200 `{"status":"ok"}`；生产 API `GET /api/goals/tasks/18` 返回 `pilot_gate=True`、`roadmap_node_key=None`、`status=pending`；公网 `EvalDialog-y9sGtTwX.js` 含 `pilot_gate` 与「试点验收」；容器 `task_completion.py` 含 409 门禁代码；DB 6 个任务仍 `pending`，`alembic_version=20261218_115_profile_ctx` 未变。
+
+## 2026-12-17 六阶段学习导师试点：差距盘点与焊点试点路线（阶段 0–3 已部署）
+
+**现象**
+- 用户提出「费曼学习法 + 苏格拉底式教学」六阶段方法（摸底、知识地图、通俗讲解、互动追问、实际应用、费曼验收），强调知识分层/互动追问/理解验收；希望先拿「焊点可靠性」做试点，不改全局教学策略。
+- 对照代码发现能力分散在路线摸底、课程辅导、EvalDialog 与聊天 Skill 中，没有统一闭环；路线模板只为 AI/英语提供 `curated_pilot`，焊点目标只能落入通用 3 阶段兜底。
+
+**病根**
+- 路线方向仅支持 `ai_application / english / general`，缺少焊点可靠性内容模板；统一闭环、强制验收门禁、失败重讲与结构化学习者画像仍未实现（详见 `.hermes/plans/2026-12-17_smt-tutor-pilot.md` 差距清单）。
+
+**修法**
+- 暂不改全局教学策略，先加 `solder_reliability` 试点方向：`learning_roadmap_templates.py` 新增 4 阶段 8 节点（物理基础与失效模式 → 寿命模型与参数边界 → 仿真与试验闭环 → 工程应用与验收），基于 material 22 的 6 讲内容；方向识别 `焊点/焊料/solder/电子封装可靠性`。
+- 接通后端 `roadmap_diagnostic_service.py`、`routers/learning_roadmaps.py`、`mcp/server.py` 与前端 `learningRoadmapApi.ts`、`RoadmapSetupPanel.tsx` 的方向枚举/下拉选项。
+- 阶段 1：`learning_roadmap_templates.py` 为试点模板附 `material_keywords=("焊点","可靠性")` 与节点章节序号 `SOLDER_CHAPTER_ORDER`（不硬编码任何素材/章节 ID）；`learning_roadmap_service.py` 按当前用户自己的素材标题解析对应章节，输出每节点 `material_chapter`（无匹配则 `None`，不产生死链）；路线节点详情新增「去学这一讲」按钮跳 `/lesson/{goalId}/{chapterId}`。
+- 阶段 2：`lesson_tutor_ai.py` 对命中试点素材标题的课时在 partial/fail 时强制 `next_explain` 换讲法（生活/工程类比 → 原文变量与因果）并换角度追问，校验层缺 `next_explain` 自动重试；非试点素材不加该提示，不改全局教练 prompt。
+- 阶段 3：`EvalDialog.tsx` 对 `solder-` 前缀路线节点隐藏「跳过评估，直接完成」并阻止 `skip()`，非试点不变；`learner_profiles` 新增 `occupation` / `knowledge_level` / `learning_goal`（模型/服务/路由校验 + 迁移 `20261218_115`）及画像面板输入；`RoadmapPage.tsx` 焊点路线顶部新增「六阶段试点学习」横幅，直达下一步绑定课时，缺章节不显示。
+
+**验证证据**
+- 阶段 0：后端 `pytest -q -p no:cacheprovider tests/test_learning_roadmap_m0_m2.py` → `11 passed`；前端 `RoadmapSetupPanel.test.tsx` → `3 passed`。
+- 阶段 1：同文件后端 `12 passed`（新增按用户隔离的素材绑定测试），`PYTEST_EXIT=0`；前端 `RoadmapPage.test.tsx` + `RoadmapSetupPanel.test.tsx` → `12 passed`，`VITEST_EXIT=0`。
+- `npx tsc --noEmit`：`TSC_EXIT=0`；`npm run lint`：`LINT_EXIT=0`；`npm run build`：`BUILD_EXIT=0`。
+- 生产库只读核验（`current_roadmap(user=2, goal=2)`）：8 个节点全部解析到 material 22 的 ch54–ch59，无空绑定。
+- 阶段 2：`tests/test_lesson_tutor.py` 新增「试点 partial/fail 换讲法」测试（首轮缺 `next_explain` 触发重试，二次落库换讲法 explain，step 不推进）并通过；非试点 partial 断言不含试点提示。
+- 阶段 3：`tests/test_learner_profiles.py` 通过（新增字段默认值/创建更新/非法水平 422 断言）；前端 `ProfileSwitcher.test.tsx` + `EvalDialog.test.tsx` + `RoadmapPage.test.tsx` 定向通过；`tsc`/`lint`/`build` 均 `EXIT=0`；`alembic heads` 为 `20261218_115_profile_ctx (head)`（Alembic `alembic_version.version_num` 上限 32 字符，首版修订号 43 字符致生产迁移回滚，已缩短并重新部署）。
+- 阶段 0–3 已于 2026-12-18 部署（仅 backend + frontend；部署前备份 `/root/backups/maieutor_pre_deploy_20261218T004056Z.sql.gz`）；首次迁移因修订号超 32 字符回滚，缩短为 `20261218_115_profile_ctx` 后重建 backend 成功执行，`alembic_version=20261218_115_profile_ctx`，`learner_profiles` 已具备三个新字段；`/health={"status":"ok"}`，公网 `RoadmapPage-B3mRo9tH.js` 含「六阶段试点学习」、`EvalDialog-mUDqTMpz.js` 含「试点验收」。
+- **2026-12-18 P0 生产复验**：生产 `/goals` 打开任务 18 评估弹窗，显示「试点验收：用自己的话讲清楚，AI 按标准打分，80 分以上才记为完成（不可跳过）。」，且无「跳过评估，直接完成」按钮；临时建同目标测试任务验证 `PUT /api/goals/tasks/{id}` 置 completed 返回 409（状态仍 pending），随后删除测试任务，生产目标 2 仍为 6 个 pending / 0 completed。
+- **2026-12-18 P0 全链路隔离复验**：从生产备份克隆临时库并起临时 backend 端口 18091（不动生产账号），用真实 AI 评估任务 18：首次回答 62 分（未通过，任务保持未完成），补充第 2–3 页证据后 89 分（`passed=true`、`task_completed_now=true`、任务 completed）；测试后临时容器/库已清理，生产任务保持 pending。
+- **2026-12-18 P1 内容回填**：先备份 `maieutor_pre_p1_brief_20261218T022350Z.sql.gz`（3,607,460 B，`gzip -t` 通过），为 material 22 的章节 55–59 写入新的 `lesson_json.brief` 与 `lesson_json.summary`（风格对齐第 54 讲）；DB 现 6/6 章均含 brief，生产 API `GET /api/lessons/chapters/55` 返回 200 且 `length(brief)=1155`、`length(summary)=411`。
+
+## 2026-12-17 资料页「对话精读」跳回今天页并显示 SMT 内容（已修，待部署）
+
+**现象**
+- 打开《电子元件焊点可靠性寿命预测模型研究进展》（material 22）资料页，点击「对话精读」后 URL 落到 `/today`，顶部显示「12月17日 星期四」，看到的是当前学习路线里的 SMT 表面贴装内容，而不是焊点寿命资料的原文精读面板。
+
+**病根**
+- 首页已改为 Today，`/` 直接 `<Navigate to="/today" replace />` 并丢弃 query；但资料页「对话精读」仍跳 `/?material_id=22&reader=1`。`CoachPage` 挂在 `/coach` 与 `/conversations/:id`，query 到不了；旧链接 `/?ask=`、`/?probe=`、`/?project_id=` 等同样被吞掉，统一落到今天页。今天页的当前学习路线恰好是用户此前在学的 SMT，于是看到 SMT 内容。
+
+**修法**
+- `MaterialReader.tsx`「对话精读」与 `Turns.tsx` 兜底来源 chip 改为 `/coach?material_id=...&reader=1`。
+- `App.tsx` 根路由换成 `RootRedirect`：根路径带 query 时保留参数转到 `/coach${search}`，无 query 才去 `/today`，兼容旧书签/旧外链。
+- 新增 `App.rootRedirect.test.tsx`，`MaterialReader.test.tsx` 增加点击后目标 URL 断言。
+
+**验证证据**
+- 本地 Vite 4175 + Chromium 实测（`/materials?id=22` → 点击「对话精读」）：`URL=/coach`，`ASIDES=['主导航','精读原文面板','上下文','快捷工具栏']`，精读面板正文为「电子元件焊点可靠性寿命预测模型研究进展（集成技术 2026）」；未出现「12月17日 星期四」。
+- 旧深链 `/?material_id=22&reader=1` → `/coach` 且精读面板打开；裸 `/` → `/today`。
+- `npx vitest run App.rootRedirect.test.tsx MaterialReader.test.tsx`：25 passed；`tsc --noEmit`、`lint`、`build` EXIT=0。
+- 生产尚未部署，当前线上仍为旧前端产物。
+
+## 2026-12-17 选项点选后文字变浅、背景不变，浅底浅字看不清（已修，待部署）
+
+**现象**
+- 点选选项/排序项/匹配项后，文字变浅（白字）但背景仍是浅色，看不清；再点另一项，前一项失去悬停后恢复黑底白字。
+
+**病根**
+- 选中样式 `.option[data-selected='true']` 优先级为 (0,2,0)，只能压过默认样式；`:hover:not(:disabled)` 优先级更高 (0,3,0)，且悬停规则只覆盖了 `background`，没覆盖 `color`。鼠标/安卓触摸粘滞悬停停留在已选项时，就出现“背景被改回浅色、文字保持白色”的组合。
+
+**修法**
+- `InteractiveChallenge.module.css` 的悬停规则排除选中/已配对状态：`:not([data-selected='true'])` / `:not([data-paired='true'])`。
+
+**验证证据**
+- Chromium 计算样式实测：选中项在悬停前后均为 `background rgb(17,17,17)`、`color rgb(255,255,255)`。
+
+## 2026-12-17 错题本工具只返回题干，助手看不到选项原文与用户所选答案（已修，待部署）
+
+**现象**
+- 用户就 3 分钟挑战「炉温测试」错题追问“为什么我选的是错误的”，助手回复称“错题本里只存了题干，看不到选项原文，也看不到你当时选的是哪一项”，要求用户把所选内容发来。
+- 对话 16 消息 50 的 `search_wrong_questions` 工具结果只有 `id / question / knowledge_point / mastery_status / next_review_at`，确实没有选项与作答记录。用户追问消息 52 的关键词「炉温 再流焊 预热 设置 步骤」还因整串匹配返回空 `[]`。
+
+**病根**
+1. 3 分钟挑战把每题选项/排序项、正确键、用户首次与最终答案完整存在 `chapter_quiz_attempts.questions_json` / `answers_json`，并通过 `wrong_question_ids_json` 关联错题 id；但 `coach_tools.py` 与 `agents/chat_agent.py` 的 `search_wrong_questions` 只查 `questions` + `wrong_questions` 两表并返回题干，未回查来源 attempt。
+2. 关键词检索用整串 `contains`，多词查询任一词不在题干就整条不命中（如「预热」只在该错题的错误选项/另一题里）。
+
+**修法**
+- 新增 `backend/app/services/wrong_question_detail.py`：按 `wrong_question_ids_json` 反查来源 `ChapterQuizAttempt`（兼容旧版存 Question.id 的记录），返回题型、展示项（options/items/left/right/sentences）、正确键、参考答案、首次答案与最终答案的原文解码、作答次数、把握度、解析和来源 attempt id。
+- `coach_tools.py`、`agents/chat_agent.py`：错题检索改为按空格分词 OR 匹配（覆盖题干/知识点/解析），按命中词数 + 错题 id 排序；结果统一附带完整作答明细。
+- `chapter_challenge_ai.py` 出题提示新增排序题门槛：步骤必须严格因果依赖（任意相邻两步交换都会导致错误），禁止把可并行/可挪动的准备步骤编进排序；若教材编号步骤含此类步骤，题干必须明确写“按教材原文的步骤顺序排列”，解析要点名具体错位步骤，并在存在等价实用顺序时明说，不能只判“全错”。
+
+**验证证据**
+- `tests/test_chapter_challenge.py -k core_knowledge_prompt_and_low_value_gate`：1 passed，`EXIT=0`（断言新提示词已生效）。
+- `tests/test_a04_coach_memory_search.py` 新增 `test_challenge_wrong_question_exposes_options_and_selected_answer`；连同 `test_coach_s15_regressions.py`、`test_coach_tool_loop_s2.py` 共 39 passed，`EXIT=0`。
+- 用本地新代码以只读临时容器连生产库实测 `execute_coach_read_tool(2, 'search_wrong_questions', {'query': '炉温 再流焊 预热 设置 步骤'})`：`TOP_IDS [12, 13]`；错题 12 返回 5 个排序项、`correct_order=[3,0,1,4,2]`、`first_answer="[0,1,3,4,2]"`、`first_answer_text` 完整解码、`user_answer="不会"`、`source_attempt_id=eaca5f2e-4064-4983-903c-f2d52d41e6ff`。
+
+## 2026-12-17 3 分钟挑战填空题答错后无判分反馈、卡住无法跳过（已修，已部署）
+
+**现象**
+- 用户反馈填空题输入答案后「没判对错，也无法自动跳过」。
+- 后台 `chapter_quiz_attempts` attempt 17 第 2 题（`fill_blank`，参考答案「填充率」）留档：`first_answer="印刷转移比"`、`attempts=1`、`completed=false`、`correct=null`、`score=null`；日志显示 `POST /api/chapters/13/interactive-challenge/17/answer` 已返回 200。
+
+**病根**
+- 挑战题设计为「首错给提示、再答一次」，后端首次答错返回 `completed=false` 且不给 `correct`，属于预期；但前端在 `feedback && !feedback.completed` 时仍走答题输入分支，清空输入后只显示原有的提示框，没有任何「回答错误」判定，也没有明显的跳过/下一题入口；用户只能看到输入被清空，误以为没有判分，也无法继续。填空题回车键也未绑定提交，进一步加重「没反应」的感受。
+
+**修法**
+- `InteractiveChallengeDialog.tsx`：重试态新增醒目的「回答不正确，还有 1 次机会」提示和「跳过看答案」按钮（调用既有 `answerUnknown`，随后正常显示判定/参考答案与下一题）；首答阶段保留「不会」按钮但重试态隐藏以免重复混淆。
+- 填空题输入框绑定 Enter 提交（兼容中文输入法 composing），满足把握度已选且答案非空时触发提交。
+- `InteractiveChallenge.module.css`：新增 `.retryNotice` 样式（危险色浅底 + 按钮）。
+
+**验证证据**
+- `npx vitest run src/features/learning/InteractiveChallengeDialog.test.tsx`：10 passed，`VITEST_EXIT=0`（新增断言覆盖重试提示与「跳过看答案」按钮）。
+- `npx tsc --noEmit`：`TSC_EXIT=0`；`npm run lint`：`LINT_EXIT=0`；`npm run build`：`BUILD_EXIT=0`（7.41s）。
+
+**部署**
+- 2026-12-17 已部署 backend + frontend（`DEPLOY_EXIT=0`）；部署前备份 `/root/backups/maieutor_pre_deploy_20261217T143847Z.sql.gz`（3,494,873 字节）。
+- 容器 `/health` 返回 `{"status":"ok"}`，公网 200；前端新包 `assets/index-WEqNELU9.js`，懒加载块 `InteractiveChallengeDialog-CL178FnY.js` 含「跳过看答案」；近 1 分钟后端日志 0 error/traceback/exception。
+- 代码尚未 commit/push。
+
+## 2026-12-17 3 分钟挑战提示「题目暂时生成失败」（已修，已部署）
+
+**现象**
+- 生成 3 分钟挑战时返回 `generation_failed`，前端提示「题目暂时生成失败 本次尚未生成有效题目或分数，可以重试。」
+- 生产日志：`chapter_challenge_service.py:338 generation failed — ValueError: Challenge generation returned invalid output: JSONDecodeError`。
+- 重放同一章（attempt 17）发现即使拿到合法 JSON，模型生成的 `source_quote` 常带标点/空格差异，严格子串校验会抛 `source_quote is not grounded in the chapter`。
+
+**病根**
+1. `parse_json` 只移除首尾 ``` 围栏；模型加一句前言/思考标签/尾部说明就 JSON 解析失败。
+2. 原文引用校验只做空白归一化后的严格子串匹配，模型把中文标点、空格或符号写法改写即判不通过，导致两次重试都失败。
+
+**修法**
+- `chapter_quiz_ai.py`：`parse_json` 支持剥离思考标签、提取任意 fenced 代码块、回退到首尾 `{...}` 片段。
+- `chapter_challenge_ai.py`：新增 `_quote_is_grounded`，严格匹配失败后按去标点/空白的关键字符做连续子串校验（至少 8 字符）。
+- `chapter_draw_ai.py`：抽卡校验复用 `_quote_is_grounded`，避免同类引用误判。
+
+**验证证据**
+- `tests/test_json_parse.py`、`tests/test_quote_grounding.py`、`tests/test_lesson_wrapup_ai.py`：18 passed。
+- `tests/test_chapter_challenge.py` + `tests/test_chapter_draw.py` 的 grounding/validate/generation_failure 用例：3 passed。
+- 容器内用生产 provider 重放 attempt 17 原始数据可拿到合法 5 题 JSON；修复后引用标点差异可被接受。
+
+**部署**
+- 2026-12-17 已部署 backend + frontend（`DEPLOY_EXIT=0`）；部署前备份 `/root/backups/maieutor_pre_deploy_20261217T142443Z.sql.gz`。
+- 容器代码核对：`_quote_is_grounded` 在 `chapter_challenge_ai.py` 与 `chapter_draw_ai.py` 各 2 处，`parse_json` 新逻辑已生效；`/health` 返回 `{"status":"ok"}`，公网 200，前端新包 `index-DUfT0F6D.js`。
+- 容器内用新代码重放 attempt 17：`CHALLENGE_OK 5 ['single_choice','fill_blank','ordering','matching','spot_error']`。
+- 代码尚未 commit/push。
+
 ## 2026-12-10 RAG 知识库 degraded，问答引用不到教材正文（已修）
 
 **现象**
@@ -1073,6 +1246,18 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - **病根**：AI 预算表新增的 `monthly_token_limit/input_tokens/output_tokens/total_tokens` 含敏感词 `token` 但未登记导出安全列；把握度列应只走 Alembic 迁移 `20261217_114_answer_confidence`，不应写进冻结的 legacy catch-up。
 - **修法**：在 `account_data_graph.SAFE_SENSITIVE_COLUMNS` 登记 4 个预算数值列（非凭据，可导出）；从 `database._run_lightweight_migrations` 移除 `answer_confidence` DDL，保持迁移链唯一。
 - **验证**：相关 5 个测试文件 `30 passed / EXIT=0`；全量后端回归 `3436 passed, 186 skipped, EXIT=0`（1:19:57）。
+
+---
+
+### 2026-12-17 首屏第二阶段收尾、P1-A 启动恢复与桌面弹窗操作区加固
+
+- **背景**：首屏启动链第二阶段已完成（ui barrel 拆分、sync 按需加载、App/Shell 懒加载、vendor chunk 拆分、自实现 Menu/原生 select、forms 拆分、`maieutorCalligraphy` 解耦、`studyDbLoader` 懒加载 dexie），全量 vitest `235 files / 1430 passed / 6 skipped / VITEST_EXIT=0`，`tsc/lint/build` 均 `EXIT=0`，modulepreload 从 27 个 /537.8KB 降到 25 个 /442.9KB，`vendor-db` 不再进首屏；canary 4G 手机端列表 ≈3676ms、总传输 529.8KB。
+- **问题 1**：P1-A 章节生成 runner 只在进程内运行，服务重启时 `generating` 行丢失任务，要等 180s lease 过期；抽卡 `draw_pregen` 由夜间调度器负责，启动补跑策略需要与日常调度幂等统一。
+- **修法 1**：新增 `backend/app/services/chapter_generation_recovery.py`：启动时找出全部 `generating` 行，按 `source_json.mode` 重新提交 quiz（兼容无 `mode` 的旧行）/ challenge / 渐进抽卡，复用持久化 lease token 或 background token 由既有 token 校验防重；`draw_pregen` 刻意跳过，交给调度器/`draw_pregen_catchup()` 复用已有卡池续跑；`main.py` lifespan 启动时调用恢复并记录异常摘要。夜间 `draw_pregen_worker.run_scheduler` 启动首轮 `last_day=None`，若已过 `DRAW_PREGEN_HOUR` 立即补跑当天预生成，已就绪卡池直接跳过、无需额外模型调用。
+- **问题 2**：桌面端弹窗底部按钮在矮视口/长内容/按钮换行时可能被挤出或裁切。
+- **修法 2**：`frontend/src/ui/overlays.module.css` 的 `.dialog` 增加 `100dvh` 上限与 `overflow: hidden`，`.dialogHead`/`.dialogFoot` 设 `flex: none`，`.dialogFoot` 支持换行、自身可滚动（`max-height: 40vh`）与安全区内边距，footer 子元素不压缩；`.dialogBody` 加 `overscroll-behavior: contain`。`LessonPage.tsx` 复核抽卡/挑战/讨论入口与状态处理，未发现需要改动的确定缺陷。
+- **其他清理**：`release-notes-v2.14.1.md`、`CHANGELOG.md` 的 APK versionCode `214141`→`214142`；`chapters.content` 清理前备份 `/root/backups/maieutor_pre_content_cleanup_20261217T131042Z.sql.gz`（2.9M），核查 material 7/9 共 53 章 content 均为空、material 22 有 6 行非空，本轮未删数据。
+- **验证**：新增 `backend/tests/test_chapter_generation_recovery.py` 6 passed、`tests/test_app_version.py` + `tests/test_background_runner.py` 10 passed、`import app.main` OK；前端 `npx tsc --noEmit` / `npm run lint` / `npm run build` 均 `EXIT=0`（modulepreload 25 个 /442.9KB raw，`vendor-db` 不在首屏）；相关 vitest 2 文件 29 passed。后端全量 pytest 基线耗时约 80 分钟（`-n 4`），本轮超时窗口内未跑完，未以局部结果冒称全量全绿；上次全量基线在 `ff1e05f` 为全绿。
 
 ---
 

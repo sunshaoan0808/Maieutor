@@ -62,6 +62,7 @@ export function EvalDialog({
   const [result, setResult] = useState<OutputEvalResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [skipping, setSkipping] = useState(false)
+  const [pilotGate, setPilotGate] = useState(false)
   const [history, setHistory] = useState<OutputEvalResult | null>(null)
   const [historyFailed, setHistoryFailed] = useState(false)
   const [quizChapterId, setQuizChapterId] = useState<number | null>(null)
@@ -80,6 +81,7 @@ export function EvalDialog({
     setOutput(draft?.output_text ?? '')
     setRubric(draft?.rubric ?? DEFAULT_RUBRIC)
     setDraftWarning(false)
+    setPilotGate(false)
     setBusy(false)
     setResult(null)
     setHistory(null)
@@ -97,6 +99,9 @@ export function EvalDialog({
         const question = item.planner_origin === 'roadmap' && item.roadmap_node_key
           ? getInterviewQuestionForNode(item.roadmap_node_key) : null
         setInterviewQuestion(question)
+        // Solder pilot tasks require passing the evaluation; skipping is disabled.
+        // Backend marks whole pilot goals too (legacy tasks may lack node keys).
+        setPilotGate(!!item.pilot_gate || !!item.roadmap_node_key?.startsWith('solder-'))
         if (question && (oralDraft || !draft)) setEvaluationMode('interview')
       }).catch(() => { /* Network failure leaves the original evaluation available. */ })
       void getTaskEvaluations(task._serverId).then(rows => {
@@ -202,6 +207,7 @@ export function EvalDialog({
   }
 
   const skip = async () => {
+    if (pilotGate) return
     setSkipping(true)
     try {
       await onSkip()
@@ -226,11 +232,13 @@ export function EvalDialog({
       description={
         result ? undefined : oralActive
           ? '先独立回答知识题和变化场景追问，再查看错因反馈。口头达到 80 分也不自动完成工程验收。'
-          : '用自己的话写下这次的产出：要点、推导、例子都可以。AI 会按标准打分，80 分以上记为完成。'
+          : pilotGate
+            ? '试点验收：用自己的话讲清楚，AI 按标准打分，80 分以上才记为完成（不可跳过）。'
+            : '用自己的话写下这次的产出：要点、推导、例子都可以。AI 会按标准打分，80 分以上记为完成。'
       }
       width={38}
       footerStart={
-        !result && !oralActive && (
+        !result && !oralActive && !pilotGate && (
           <Button variant="ghost" size="sm" loading={skipping} onClick={() => void skip()}>
             跳过评估，直接完成
           </Button>
@@ -272,7 +280,7 @@ export function EvalDialog({
       )}
       {!canEvaluate && !result && (
         <Notice tone="warning" title="这个任务还没同步">
-          同步完成后才能评估。也可以先跳过评估直接完成。
+          同步完成后才能评估。{pilotGate ? '试点任务必须完成验收。' : '也可以先跳过评估直接完成。'}
         </Notice>
       )}
       {!result && history && <EvaluationHistory latest={history} onRevise={(answer, previousRubric) => {
