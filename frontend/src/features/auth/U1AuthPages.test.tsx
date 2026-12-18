@@ -1,6 +1,6 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
@@ -9,6 +9,7 @@ import { getPublicSystemConfig } from '../../services/systemApi'
 import { checkPasswordReset } from '../../services/authApi'
 import { LoginPage } from './LoginPage'
 import { ResetPasswordPage } from './ResetPasswordPage'
+import { RegisterRedirect } from '../../App'
 
 vi.mock('../../services/systemApi', () => ({ getPublicSystemConfig: vi.fn() }))
 vi.mock('../../services/authApi', async importOriginal => {
@@ -106,4 +107,22 @@ it('removes reset token from browser history without losing the request token', 
   expect(window.location.href).not.toContain('very-long-and-secret-reset-code')
   expect(vi.mocked(checkPasswordReset)).toHaveBeenCalledWith('very-long-and-secret-reset-code')
   expect(host.textContent).toContain('设置新密码')
+})
+
+it('redirects /register directly to /login?mode=register and preserves invite query params', async () => {
+  let finalLocation = ''
+  function LocationEcho() {
+    const loc = useLocation()
+    finalLocation = `${loc.pathname}${loc.search}${loc.hash}`
+    return <LoginPage />
+  }
+  await render(
+    <Routes>
+      <Route path="/register" element={<RegisterRedirect />} />
+      <Route path="/login" element={<LocationEcho />} />
+    </Routes>,
+    '/register?invite=PROMO-2026#signup',
+  )
+  expect(finalLocation).toBe('/login?invite=PROMO-2026&mode=register#signup')
+  expect(host.querySelector('#register-email')).not.toBeNull()
 })

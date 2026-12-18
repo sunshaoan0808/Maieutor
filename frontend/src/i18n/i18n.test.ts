@@ -139,4 +139,20 @@ describe('global locale', () => {
     expect(strings.has('呢？')).toBe(false)
     expect(strings.has('其他界面文案')).toBe(true)
   })
+
+  it('syncs document.title with locale switches while preserving transient custom titles', () => {
+    document.title = '启问 Maieutor · AI 学习教练'
+    useLocaleStore.getState().setLocale('en-US')
+    expect(document.documentElement.lang).toBe('en-US')
+    expect(document.title).toBe('Maieutor · AI Learning Coach')
+
+    useLocaleStore.getState().setLocale('zh-CN')
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(document.title).toBe('启问 Maieutor · AI 学习教练')
+
+    document.title = '✓ 专注完成 · 启问'
+    useLocaleStore.getState().setLocale('en-US')
+    expect(document.title).toBe('✓ 专注完成 · 启问')
+    document.title = '启问 Maieutor · AI 学习教练'
+  })
 })

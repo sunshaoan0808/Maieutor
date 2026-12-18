@@ -87,6 +87,14 @@ export function CoachRedirect() {
   return <Navigate to={`/${search}${hash}`} replace />
 }
 
+/** Direct /register links route cleanly to /login?mode=register, preserving query params such as ?invite=... */
+export function RegisterRedirect() {
+  const { search, hash } = useLocation()
+  const params = new URLSearchParams(search)
+  params.set('mode', 'register')
+  return <Navigate to={`/login?${params.toString()}${hash}`} replace />
+}
+
 /** Legacy /mastery deep links route cleanly into Learning Map or Knowledge Nebula, while preserving guided practice flows. */
 export function MasteryRedirect() {
   const { search } = useLocation()
@@ -184,6 +192,7 @@ function App() {
             <Routes key={userId ?? 'guest'}>
               <Route path="/welcome" element={<LandingPage />} />
               <Route path="/login" element={<LoginPage />} />
+              <Route path="/register" element={<RegisterRedirect />} />
               <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route path="/verify-email" element={<VerifyEmailPage />} />
               <Route path="/privacy" element={<PrivacyPage />} />
