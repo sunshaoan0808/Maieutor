@@ -15,6 +15,12 @@ vi.mock('../../services/profilesApi', () => ({
     { value: 'other', label: '其他' },
     { value: 'unspecified', label: '不透露' },
   ],
+  LEVEL_OPTIONS: [
+    { value: 'unknown', label: '不确定' },
+    { value: 'beginner', label: '入门' },
+    { value: 'intermediate', label: '进阶' },
+    { value: 'advanced', label: '熟练' },
+  ],
   LANGUAGE_OPTIONS: [
     { value: 'zh-CN', label: '简体中文' },
     { value: 'en-US', label: 'English' },
@@ -158,6 +164,17 @@ describe('ProfileSwitcher', () => {
     const input = host.querySelector('input[id="profile-name"]') as HTMLInputElement
     expect(input).toBeTruthy()
     await typeInto(input, '  日语酱  ')
+    const occupation = host.querySelector('input[id="profile-occupation"]') as HTMLInputElement
+    await typeInto(occupation, '  工艺工程师  ')
+    const level = host.querySelector('select[id="profile-level"]') as HTMLSelectElement
+    expect(level).toBeTruthy()
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(level), 'value')?.set
+      setter?.call(level, 'intermediate')
+      level.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const goal = host.querySelector('input[id="profile-goal"]') as HTMLInputElement
+    await typeInto(goal, ' 能独立做寿命预测 ')
 
     const saveBtn = findButton(host, '保存')
     await click(saveBtn)
@@ -166,6 +183,9 @@ describe('ProfileSwitcher', () => {
       name: '日语酱',
       gender: 'unspecified',
       teaching_language: 'zh-CN',
+      occupation: '工艺工程师',
+      knowledge_level: 'intermediate',
+      learning_goal: '能独立做寿命预测',
     })
     expect(host.textContent).toContain('日语酱')
     expect(host.textContent).toContain('学习档案 1/5')
@@ -218,6 +238,9 @@ describe('ProfileSwitcher', () => {
       name: '新名字',
       gender: 'unspecified',
       teaching_language: 'zh-CN',
+      occupation: '',
+      knowledge_level: 'unknown',
+      learning_goal: '',
     })
     expect(host.textContent).toContain('新名字')
   })

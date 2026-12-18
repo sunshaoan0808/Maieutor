@@ -474,7 +474,7 @@ def create_mcp_bridge(config, session_factory):
             return denied
         if goal_id < 1 or not 3 <= len(outline) <= 80000:
             raise ToolError("goal_id must be positive and outline must be 3-80000 characters")
-        if direction_key not in {"auto", "ai_application", "english", "general"}:
+        if direction_key not in {"auto", "ai_application", "english", "solder_reliability", "general"}:
             raise ToolError("invalid direction_key")
         user_id, session_id = current_user_id(ctx), external_session_id(ctx)
         async with session_factory() as db:

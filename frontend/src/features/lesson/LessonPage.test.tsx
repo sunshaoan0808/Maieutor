@@ -572,6 +572,19 @@ describe('LessonPage', () => {
     expect(host.textContent).toContain('印刷工艺的核心是刮刀角度与压力控制锡膏量')
   })
 
+  it('renders the key-information brief card at the top of the lesson side panel', async () => {
+    setLesson({
+      ...detail,
+      lesson: { ...lesson, brief: '适用场景→温度循环；主因→ΔT；方案→C-M 忽略蠕变。' },
+    })
+
+    await renderPage()
+    await settle()
+
+    expect(host.textContent).toContain('关键信息速览')
+    expect(host.textContent).toContain('适用场景→温度循环；主因→ΔT；方案→C-M 忽略蠕变。')
+  })
+
   it('renders quick_checks card after key points with 3 items, questions visible, answers hidden', async () => {
     setLesson({ ...detail, lesson })
 

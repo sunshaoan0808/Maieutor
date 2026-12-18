@@ -500,6 +500,13 @@
   font-size: var(--mx-type-display);
   font-weight: 650;
 }
+.briefText {
+  margin: 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-ui);
+  line-height: 1.7;
+  white-space: pre-line;
+}
 .doneText {
   margin: 0 auto 1rem;
   max-width: 34rem;

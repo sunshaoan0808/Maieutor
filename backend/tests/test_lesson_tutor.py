@@ -328,6 +328,7 @@ class LessonTutorRouteTests(unittest.IsolatedAsyncioTestCase):
         state = result["state"]
         self.assertEqual(state["step"], 1)  # 留在 step 1
         self.assertEqual(state["today_tokens"], 250)
+        self.assertNotIn("试点换讲法", provider_eval.calls[0]["system_prompt"])
 
         # 验证落库：user answer + feedback + follow-up explain + follow-up question
         self.assertEqual(await self._count_rows(), 6)
@@ -338,6 +339,64 @@ class LessonTutorRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rows[3].verdict, "partial")
             self.assertEqual(rows[4].step, 1)
             self.assertEqual(rows[5].step, 1)
+
+    async def test_solder_pilot_partial_uses_different_explanation(self):
+        async with self.factory.begin() as db:
+            material = Material(
+                user_id=self.uid,
+                title="电子元件焊点可靠性寿命预测模型研究进展（集成技术 2026）",
+            )
+            db.add(material)
+            await db.flush()
+            chapter = Chapter(
+                material_id=material.id,
+                title="第 1 讲 焊点可靠性的物理基础",
+                content="温度循环下焊点因热膨胀系数失配产生剪切应变。",
+                order_index=0,
+                lesson_json=None,
+            )
+            db.add(chapter)
+            await db.flush()
+            pilot_chapter = chapter.id
+
+        provider_start = StubProvider(
+            [_question_payload("热膨胀系数失配会产生剪切应变。", "温度循环下焊点为什么会产生应变？")],
+            tokens=100,
+        )
+        with self._patch_provider(provider_start):
+            await self.client.post(
+                f"/api/lessons/chapters/{pilot_chapter}/tutor",
+                json={"action": "start"},
+                headers=self._headers(),
+            )
+
+        # First attempt omits next_explain: pilot validation must retry.
+        provider_eval = StubProvider(
+            [
+                _eval_payload("fail", "还没抓住失配这个原因。", "", "焊点为什么会被剪切？"),
+                _eval_payload(
+                    "fail",
+                    "把焊点想成两块受热膨胀不同的金属夹住的一层薄胶。",
+                    "可以想成两层金属受热膨胀不同，夹在中间的焊料被迫被拉扯，于是产生剪切应变。",
+                    "那如果两种材料的热膨胀系数更接近，应变会怎样？",
+                ),
+            ],
+            tokens=150,
+        )
+        with self._patch_provider(provider_eval):
+            response = await self.client.post(
+                f"/api/lessons/chapters/{pilot_chapter}/tutor",
+                json={"action": "answer", "answer": "因为温度变了。"},
+                headers=self._headers(),
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(provider_eval.calls), 2)
+        self.assertIn("试点换讲法", provider_eval.calls[0]["system_prompt"])
+        state = _frames(response.text)[-1]["state"]
+        self.assertEqual(state["step"], 1)
+        explains = [t for t in state["turns"] if t["kind"] == "explain" and t["step"] == 1]
+        self.assertTrue(any("两层金属" in t["content"] for t in explains))
 
     async def test_answer_fail_stays_same_step(self):
         provider_start = StubProvider(

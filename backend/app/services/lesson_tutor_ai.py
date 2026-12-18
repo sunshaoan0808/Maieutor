@@ -100,10 +100,18 @@ def validate_question_payload(payload: TutorQuestionPayload) -> TutorQuestionPay
     return payload
 
 
+_PILOT_RETRY_SUFFIX = """
+【试点换讲法（仅当 verdict 为 partial 或 fail 时必须遵守）】
+5. next_explain 必填且不能为空：换一种讲法重讲当前这一个核心机制——先用一个生活/工程类比或具体场景，再回到原文的变量与因果；不超过 150 字，不直接报出标准答案。
+6. next_question 换一个角度追问同一 key point，用来验证换讲法后是否真的理解。"""
+
+
 def validate_evaluation_payload(
     payload: TutorEvaluationPayload,
     step: int,
     total_steps: int,
+    *,
+    pilot_retry: bool = False,
 ) -> TutorEvaluationPayload:
     """校验 verdict 合法；step=3 时 next_question 必须为 null；next_explain/next_question 长度合规。"""
     if payload.verdict not in ("pass", "partial", "fail"):
@@ -115,6 +123,9 @@ def validate_evaluation_payload(
     if payload.next_question is not None and not payload.next_question.strip():
         # 空字符串视为 null
         payload = payload.model_copy(update={"next_question": None})
+
+    if pilot_retry and payload.verdict in ("partial", "fail") and not payload.next_explain.strip():
+        raise ValueError("pilot partial/fail requires next_explain")
 
     return payload
 
@@ -174,12 +185,15 @@ async def generate_tutor_question(
 
 
 async def evaluate_tutor_answer(
-    provider, context: dict, language: str, step: int, total_steps: int
+    provider, context: dict, language: str, step: int, total_steps: int,
+    *, pilot_retry: bool = False,
 ) -> TutorEvaluationPayload:
     """评估用户回答，产出 verdict + feedback + 下一步引导/问题。"""
     context = context or {}
     block = build_context_block(context)
     system_prompt = f"{_EVALUATION_SYSTEM}\n{language}" if language else _EVALUATION_SYSTEM
+    if pilot_retry:
+        system_prompt += _PILOT_RETRY_SUFFIX
 
     base_prompt = (
         "请根据下面的课时上下文和用户回答，评估掌握程度并给出反馈。只输出 JSON。\n" + block
@@ -197,7 +211,9 @@ async def evaluate_tutor_answer(
                 [{"role": "user", "content": prompt}], system_prompt=system_prompt
             )
             payload = TutorEvaluationPayload.model_validate(parse_json(raw))
-            return validate_evaluation_payload(payload, step, total_steps)
+            return validate_evaluation_payload(
+                payload, step, total_steps, pilot_retry=pilot_retry
+            )
         except Exception as exc:
             last_error = exc
             logger.warning("tutor evaluation attempt %s failed: %s", attempt + 1, exc)

@@ -15,6 +15,7 @@ from app.models.concept import Concept, ConceptEdge
 from app.models.goal import Goal, Task
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.learning_event import LearningEvent
+from app.models.material import Chapter, Material
 from app.models.user import User
 from app.routers.learning_roadmaps import get_current_learning_roadmap
 from app.services.learning_roadmap_service import build_roadmap, current_roadmap
@@ -245,11 +246,57 @@ class RoadmapM0M2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(n["key"] == "rag-retrieval" for s in r["stages"] for n in s["nodes"]))
         self.assertEqual(len(r["stages"]), 3)
 
+    async def test_solder_pilot_binds_only_the_learners_own_material(self):
+        async with self.sessions() as db:
+            goal = Goal(user_id=self.bob, title="焊点可靠性寿命预测模型精读", status="active")
+            material = Material(user_id=self.bob, title="电子元件焊点可靠性寿命预测模型研究进展（集成技术 2026）")
+            other = Material(user_id=self.alice, title="电子元件焊点可靠性寿命预测模型研究进展（集成技术 2026）")
+            db.add_all([goal, material, other])
+            await db.flush()
+            for i in range(6):
+                db.add(Chapter(material_id=material.id, title=f"第{i + 1}讲", order_index=i))
+                db.add(Chapter(material_id=other.id, title=f"别人的第{i + 1}讲", order_index=i))
+            await db.commit()
+            goal_id, material_id = int(goal.id), int(material.id)
+
+        async with self.sessions() as db:
+            roadmap = await current_roadmap(db, self.bob, goal_id=goal_id)
+        self.assertIsNotNone(roadmap)
+        first = find_node(roadmap, "solder-scenario")["material_chapter"]
+        self.assertEqual(first["material_id"], material_id)
+        self.assertEqual(first["chapter_id"], int(first["chapter_id"]))
+        self.assertEqual(first["chapter_title"], "第1讲")
+        self.assertEqual(find_node(roadmap, "solder-defense")["material_chapter"]["chapter_title"], "第6讲")
+
     def test_direction_detection_and_pure_projection(self):
         self.assertEqual(direction_for_goal("准备雅思 IELTS"), "english")
         self.assertEqual(direction_for_goal("准备 RAG / Agent 面试"), "ai_application")
+        self.assertEqual(direction_for_goal("焊点可靠性寿命预测模型学习"), "solder_reliability")
         self.assertEqual(direction_for_goal("学习插花"), "general")
         ai = build_roadmap(direction_key="ai_application")
         self.assertEqual(ai["summary"]["mastered"], 0)
         self.assertEqual(ai["summary"]["required_total"], 17)
         self.assertTrue(ai["direction"]["is_preview"])
+        solder = build_roadmap(direction_key="solder_reliability")
+        self.assertEqual(solder["direction"]["key"], "solder_reliability")
+        self.assertEqual(solder["direction"]["title"], "焊点可靠性寿命预测（试点）")
+        self.assertEqual([stage["key"] for stage in solder["stages"]],
+                         ["solder-foundations", "solder-models", "solder-validation", "solder-defense"])
+        self.assertEqual(solder["summary"]["required_total"], 8)
+        self.assertIn("温度循环", find_node(solder, "solder-scenario")["assessment_criteria"])
+        self.assertEqual(find_node(solder, "solder-defense")["suggested_prerequisites"], ["solder-case"])
+        self.assertIsNone(find_node(solder, "solder-scenario")["material_chapter"])
+
+        # Binding is resolved from this learner's own materials, never fixed ids.
+        bound = build_roadmap(direction_key="solder_reliability", materials=[
+            {"id": 1, "title": "SMT 表面贴装技术", "chapters": [{"id": 999, "title": "无关素材"}]},
+            {"id": 22, "title": "电子元件焊点可靠性寿命预测模型研究进展（集成技术 2026）",
+             "chapters": [{"id": 54 + i, "title": f"第{i + 1}讲"} for i in range(6)]},
+        ])
+        first = find_node(bound, "solder-scenario")["material_chapter"]
+        self.assertEqual(first["material_id"], 22)
+        self.assertEqual(first["chapter_id"], 54)
+        self.assertIn("第1讲", first["chapter_title"])
+        last = find_node(bound, "solder-defense")["material_chapter"]
+        self.assertEqual(last["chapter_id"], 59)
+        self.assertEqual(find_node(bound, "solder-strain-model")["material_chapter"]["chapter_id"], 55)

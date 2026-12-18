@@ -11,6 +11,7 @@ from app.models.learner_profile import (
     LearnerProfile,
     MAX_PROFILES,
     SUPPORTED_GENDERS,
+    SUPPORTED_KNOWLEDGE_LEVELS,
     SUPPORTED_LANGUAGES,
 )
 from app.utils.mutation_lock import lock_user_mutation
@@ -20,6 +21,22 @@ from app.utils.utc import utc_now_db
 DEFAULT_NAME = "学习者"
 DEFAULT_GENDER = "unspecified"
 DEFAULT_LANGUAGE = "zh-CN"
+DEFAULT_KNOWLEDGE_LEVEL = "unknown"
+
+
+def _validate_text(value: str | None, field: str, limit: int) -> str:
+    cleaned = str(value or "").strip()
+    if len(cleaned) > limit:
+        raise HTTPException(422, f"{field}不能超过 {limit} 个字符")
+    return cleaned
+
+
+def _validate_knowledge_level(level: str | None) -> str:
+    if level is None or level == "":
+        return DEFAULT_KNOWLEDGE_LEVEL
+    if level not in SUPPORTED_KNOWLEDGE_LEVELS:
+        raise HTTPException(422, "当前水平取值不合法")
+    return level
 
 
 def _validate_name(name: str) -> str:
@@ -53,6 +70,9 @@ def _serialize(profile: LearnerProfile) -> dict[str, Any]:
         "name": profile.name,
         "gender": profile.gender,
         "teaching_language": profile.teaching_language,
+        "occupation": profile.occupation or "",
+        "knowledge_level": profile.knowledge_level or DEFAULT_KNOWLEDGE_LEVEL,
+        "learning_goal": profile.learning_goal or "",
         "is_active": bool(profile.is_active),
     }
 
@@ -109,10 +129,16 @@ async def create_profile(
     name: str,
     gender: str | None = None,
     teaching_language: str | None = None,
+    occupation: str | None = None,
+    knowledge_level: str | None = None,
+    learning_goal: str | None = None,
 ) -> dict[str, Any]:
     cleaned_name = _validate_name(name)
     cleaned_gender = _validate_gender(gender)
     cleaned_language = _validate_language(teaching_language)
+    cleaned_occupation = _validate_text(occupation, "职业", 60)
+    cleaned_level = _validate_knowledge_level(knowledge_level)
+    cleaned_goal = _validate_text(learning_goal, "目标深度", 200)
 
     await _ensure_default_profile(db, user_id)
     await lock_user_mutation(db, user_id)
@@ -128,6 +154,9 @@ async def create_profile(
         name=cleaned_name,
         gender=cleaned_gender,
         teaching_language=cleaned_language,
+        occupation=cleaned_occupation,
+        knowledge_level=cleaned_level,
+        learning_goal=cleaned_goal,
         is_active=is_active,
     )
     db.add(profile)
@@ -146,6 +175,9 @@ async def update_profile(
     name: str | None = None,
     gender: str | None = None,
     teaching_language: str | None = None,
+    occupation: str | None = None,
+    knowledge_level: str | None = None,
+    learning_goal: str | None = None,
 ) -> dict[str, Any]:
     profile = await db.scalar(
         select(LearnerProfile).where(
@@ -161,6 +193,12 @@ async def update_profile(
         profile.gender = _validate_gender(gender)
     if teaching_language is not None:
         profile.teaching_language = _validate_language(teaching_language)
+    if occupation is not None:
+        profile.occupation = _validate_text(occupation, "职业", 60)
+    if knowledge_level is not None:
+        profile.knowledge_level = _validate_knowledge_level(knowledge_level)
+    if learning_goal is not None:
+        profile.learning_goal = _validate_text(learning_goal, "目标深度", 200)
 
     await db.commit()
     await db.refresh(profile)

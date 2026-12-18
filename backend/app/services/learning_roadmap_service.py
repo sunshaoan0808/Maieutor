@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.concept import Concept, ConceptAlias, ConceptEdge
 from app.models.goal import Goal, Task
 from app.models.learner_model import LearnerEvidence, UserConceptState
+from app.models.material import Chapter, Material
 from app.services.learning_roadmap_templates import direction_for_goal, roadmap_template
 
 
@@ -108,6 +109,38 @@ def _mastery_eligible(records: list[dict[str, Any]], *, require_application: boo
     return True
 
 
+def _resolve_material_chapter(
+    node_item: dict[str, Any], template: dict[str, Any],
+    materials: list[dict[str, Any]] | None,
+) -> dict[str, Any] | None:
+    """Bind a curated node to the learner's own material/chapter at runtime.
+
+    The template only stores title keywords and an ordinal; ids are resolved
+    against this user's materials so other learners never receive dead links.
+    """
+    raw_order = template.get("chapter_order")
+    order = raw_order.get(node_item["key"]) if isinstance(raw_order, dict) else None
+    raw_keywords = template.get("material_keywords")
+    keywords: tuple[str, ...] = tuple(raw_keywords) if isinstance(raw_keywords, (list, tuple)) else ()
+    if order is None or not keywords:
+        return None
+    for material in materials or []:
+        title = (material.get("title") or "").lower()
+        if not all(str(keyword).lower() in title for keyword in keywords):
+            continue
+        chapters = material.get("chapters") or []
+        if not (0 <= int(order) < len(chapters)):
+            continue
+        chapter = chapters[int(order)]
+        return {
+            "material_id": int(material["id"]),
+            "material_title": material.get("title") or "",
+            "chapter_id": int(chapter["id"]),
+            "chapter_title": chapter.get("title") or "",
+        }
+    return None
+
+
 def build_roadmap(
     *,
     direction_key: str,
@@ -119,6 +152,7 @@ def build_roadmap(
     states: list[UserConceptState] | None = None,
     confirmed_edges: list[ConceptEdge] | None = None,
     tasks: list[Task] | None = None,
+    materials: list[dict[str, Any]] | None = None,
     truncated: bool = False,
 ) -> dict[str, Any]:
     """Pure renderer for independent, deterministic multi-user fixture tests."""
@@ -224,6 +258,7 @@ def build_roadmap(
                 "why": why, "status_reason": reason,
                 "assessment_criteria": n["assessment_criteria"],
                 "action": ACTION_ROUTES[n["default_action"]],
+                "material_chapter": _resolve_material_chapter(n, template, materials),
                 "suggested_prerequisites": list(suggested),
                 "confirmed_prerequisites": confirmed_prereqs,
                 "blocked": False,  # Resolved in a second pass across all stages.
@@ -404,8 +439,31 @@ async def current_roadmap(
     if selected_goal is not None:
         tasks = list((await db.scalars(select(Task).where(Task.goal_id == selected_goal.id)
                                        .order_by(Task.id).limit(500))).all())
+    materials: list[dict[str, Any]] = []
+    if direction == "solder_reliability":
+        material_rows = (await db.execute(
+            select(Material.id, Material.title).where(Material.user_id == user_id)
+            .order_by(Material.id.desc()).limit(50)
+        )).all()
+        material_ids = [int(row.id) for row in material_rows]
+        chapters_by_material: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if material_ids:
+            chapter_rows = (await db.execute(
+                select(Chapter.id, Chapter.material_id, Chapter.title)
+                .where(Chapter.material_id.in_(material_ids), Chapter.parent_id.is_(None))
+                .order_by(Chapter.material_id, Chapter.order_index, Chapter.id)
+            )).all()
+            for row in chapter_rows:
+                chapters_by_material[int(row.material_id)].append(
+                    {"id": int(row.id), "title": row.title or ""}
+                )
+        materials = [
+            {"id": int(row.id), "title": row.title or "",
+             "chapters": chapters_by_material[int(row.id)]}
+            for row in material_rows
+        ]
     return build_roadmap(
         direction_key=direction, goal=selected_goal, goals=list(goals),
         concepts=concepts, aliases=aliases, evidence=evidence, states=states,
-        confirmed_edges=edges, tasks=tasks, truncated=truncated,
+        confirmed_edges=edges, tasks=tasks, materials=materials, truncated=truncated,
     )

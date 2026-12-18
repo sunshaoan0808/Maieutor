@@ -74,6 +74,9 @@ class LearnerProfilesRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["name"], "学习者")
         self.assertEqual(first["gender"], "unspecified")
         self.assertEqual(first["teaching_language"], "zh-CN")
+        self.assertEqual(first["occupation"], "")
+        self.assertEqual(first["knowledge_level"], "unknown")
+        self.assertEqual(first["learning_goal"], "")
         self.assertTrue(first["is_active"])
         self.assertEqual(state["active_profile_id"], first["id"])
 
@@ -85,7 +88,14 @@ class LearnerProfilesRouteTests(unittest.IsolatedAsyncioTestCase):
         await self._state()
         response = await self.client.post(
             "/api/profiles",
-            json={"name": "  英语小将  ", "gender": "male", "teaching_language": "en-US"},
+            json={
+                "name": "  英语小将  ",
+                "gender": "male",
+                "teaching_language": "en-US",
+                "occupation": "  工艺工程师  ",
+                "knowledge_level": "intermediate",
+                "learning_goal": "  能独立做寿命预测  ",
+            },
             headers=self._headers(),
         )
         self.assertEqual(response.status_code, 201)
@@ -95,6 +105,9 @@ class LearnerProfilesRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created["name"], "英语小将")
         self.assertEqual(created["gender"], "male")
         self.assertEqual(created["teaching_language"], "en-US")
+        self.assertEqual(created["occupation"], "工艺工程师")
+        self.assertEqual(created["knowledge_level"], "intermediate")
+        self.assertEqual(created["learning_goal"], "能独立做寿命预测")
         self.assertFalse(created["is_active"])
         self.assertEqual(state["active_profile_id"], state["profiles"][0]["id"])
 
@@ -136,6 +149,14 @@ class LearnerProfilesRouteTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(bad_language.status_code, 422)
 
+        bad_level = await self.client.post(
+            "/api/profiles",
+            json={"name": "甲", "knowledge_level": "expert"},
+            headers=self._headers(),
+        )
+        self.assertEqual(bad_level.status_code, 422)
+        self.assertIn("当前水平取值不合法", bad_level.text)
+
     async def test_create_enforces_max_five(self):
         await self._state()
         for index in range(2, 6):
@@ -161,7 +182,14 @@ class LearnerProfilesRouteTests(unittest.IsolatedAsyncioTestCase):
 
         patched = await self.client.patch(
             f"/api/profiles/{target_id}",
-            json={"name": "日语改名", "gender": "other", "teaching_language": "ja-JP"},
+            json={
+                "name": "日语改名",
+                "gender": "other",
+                "teaching_language": "ja-JP",
+                "occupation": "教师",
+                "knowledge_level": "advanced",
+                "learning_goal": "能读懂原版教材",
+            },
             headers=self._headers(),
         )
         self.assertEqual(patched.status_code, 200)
@@ -170,6 +198,9 @@ class LearnerProfilesRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(target["name"], "日语改名")
         self.assertEqual(target["gender"], "other")
         self.assertEqual(target["teaching_language"], "ja-JP")
+        self.assertEqual(target["occupation"], "教师")
+        self.assertEqual(target["knowledge_level"], "advanced")
+        self.assertEqual(target["learning_goal"], "能读懂原版教材")
         self.assertFalse(target["is_active"])
         self.assertEqual(state["active_profile_id"], state["profiles"][0]["id"])
 

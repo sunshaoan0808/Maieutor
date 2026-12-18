@@ -12,11 +12,16 @@ export type TeachingLanguage =
   | 'es-ES'
   | 'pt-BR'
 
+export type KnowledgeLevel = 'unknown' | 'beginner' | 'intermediate' | 'advanced'
+
 export interface LearnerProfile {
   id: number
   name: string
   gender: LearnerGender
   teaching_language: TeachingLanguage
+  occupation?: string
+  knowledge_level?: KnowledgeLevel
+  learning_goal?: string
   is_active: boolean
 }
 
@@ -31,6 +36,13 @@ export const GENDER_OPTIONS: { value: LearnerGender; label: string }[] = [
   { value: 'male', label: '男' },
   { value: 'other', label: '其他' },
   { value: 'unspecified', label: '不透露' },
+]
+
+export const LEVEL_OPTIONS: { value: KnowledgeLevel; label: string }[] = [
+  { value: 'unknown', label: '不确定' },
+  { value: 'beginner', label: '入门' },
+  { value: 'intermediate', label: '进阶' },
+  { value: 'advanced', label: '熟练' },
 ]
 
 export const LANGUAGE_OPTIONS: { value: TeachingLanguage; label: string }[] = [
@@ -54,6 +66,9 @@ export function createProfile(input: {
   name: string
   gender?: LearnerGender
   teaching_language?: TeachingLanguage
+  occupation?: string
+  knowledge_level?: KnowledgeLevel
+  learning_goal?: string
 }): Promise<ProfilesState> {
   return apiFetch<ProfilesState>(PATH, {
     method: 'POST',
@@ -67,6 +82,9 @@ export function updateProfile(
     name?: string
     gender?: LearnerGender
     teaching_language?: TeachingLanguage
+    occupation?: string
+    knowledge_level?: KnowledgeLevel
+    learning_goal?: string
   }
 ): Promise<ProfilesState> {
   return apiFetch<ProfilesState>(`${PATH}/${id}`, {

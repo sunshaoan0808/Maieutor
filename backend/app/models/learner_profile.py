@@ -16,6 +16,7 @@ from app.utils.utc import utc_now_db
 
 MAX_PROFILES = 5
 SUPPORTED_GENDERS = ("female", "male", "other", "unspecified")
+SUPPORTED_KNOWLEDGE_LEVELS = ("unknown", "beginner", "intermediate", "advanced")
 SUPPORTED_LANGUAGES = (
     "zh-CN",
     "en-US",
@@ -44,5 +45,12 @@ class LearnerProfile(Base):
     name: Mapped[str] = mapped_column(String(30), default="")
     gender: Mapped[str] = mapped_column(String(16), default="unspecified")
     teaching_language: Mapped[str] = mapped_column(String(12), default="zh-CN")
+    occupation: Mapped[str] = mapped_column(String(60), default="", server_default="")
+    knowledge_level: Mapped[str] = mapped_column(
+        String(16), default="unknown", server_default="unknown"
+    )
+    learning_goal: Mapped[str] = mapped_column(
+        String(200), default="", server_default=""
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_db)

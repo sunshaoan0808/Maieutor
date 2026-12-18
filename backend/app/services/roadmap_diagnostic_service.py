@@ -24,7 +24,7 @@ from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_utc_iso, utc_now_db
 
-DIRECTION_KEYS = frozenset({"ai_application", "english", "general"})
+DIRECTION_KEYS = frozenset({"ai_application", "english", "solder_reliability", "general"})
 PROMPT_VERSION = "roadmap-diagnostic-v1"
 EVALUATION_RELIABILITY = 0.65
 

@@ -17,12 +17,18 @@ class ProfileCreateRequest(BaseModel):
     name: str = Field(..., max_length=30)
     gender: str | None = Field(None, max_length=16)
     teaching_language: str | None = Field(None, max_length=12)
+    occupation: str | None = Field(None, max_length=60)
+    knowledge_level: str | None = Field(None, max_length=16)
+    learning_goal: str | None = Field(None, max_length=200)
 
 
 class ProfilePatchRequest(BaseModel):
     name: str | None = Field(None, max_length=30)
     gender: str | None = Field(None, max_length=16)
     teaching_language: str | None = Field(None, max_length=12)
+    occupation: str | None = Field(None, max_length=60)
+    knowledge_level: str | None = Field(None, max_length=16)
+    learning_goal: str | None = Field(None, max_length=200)
 
 
 @router.get("")
@@ -40,7 +46,14 @@ async def create_profile(
     current_user: User = Depends(get_current_user),
 ):
     return await learner_profile_service.create_profile(
-        db, int(current_user.id), body.name, body.gender, body.teaching_language
+        db,
+        int(current_user.id),
+        body.name,
+        body.gender,
+        body.teaching_language,
+        body.occupation,
+        body.knowledge_level,
+        body.learning_goal,
     )
 
 
@@ -59,6 +72,9 @@ async def patch_profile(
         name=fields.get("name"),
         gender=fields.get("gender"),
         teaching_language=fields.get("teaching_language"),
+        occupation=fields.get("occupation"),
+        knowledge_level=fields.get("knowledge_level"),
+        learning_goal=fields.get("learning_goal"),
     )
 
 

@@ -7,7 +7,9 @@ import {
   activateProfile,
   type LearnerProfile,
   type ProfilesState,
+  type KnowledgeLevel,
   GENDER_OPTIONS,
+  LEVEL_OPTIONS,
   LANGUAGE_OPTIONS,
 } from '../../services/profilesApi'
 import styles from './ProfileSwitcher.module.css'
@@ -23,7 +25,17 @@ export default function ProfileSwitcher({ onChanged }: { onChanged?: () => void 
     name: string
     gender: LearnerProfile['gender']
     teaching_language: LearnerProfile['teaching_language']
-  }>({ name: '', gender: 'unspecified', teaching_language: 'zh-CN' })
+    occupation: string
+    knowledge_level: KnowledgeLevel
+    learning_goal: string
+  }>({
+    name: '',
+    gender: 'unspecified',
+    teaching_language: 'zh-CN',
+    occupation: '',
+    knowledge_level: 'unknown',
+    learning_goal: '',
+  })
   const [formError, setFormError] = useState<string | null>(null)
 
   const load = async () => {
@@ -91,7 +103,14 @@ export default function ProfileSwitcher({ onChanged }: { onChanged?: () => void 
 
   const startCreate = () => {
     if (profiles.length >= max_profiles) return
-    setFormValues({ name: '', gender: 'unspecified', teaching_language: 'zh-CN' })
+    setFormValues({
+      name: '',
+      gender: 'unspecified',
+      teaching_language: 'zh-CN',
+      occupation: '',
+      knowledge_level: 'unknown',
+      learning_goal: '',
+    })
     setFormError(null)
     setCreating(true)
   }
@@ -102,6 +121,9 @@ export default function ProfileSwitcher({ onChanged }: { onChanged?: () => void 
       name: profile.name,
       gender: profile.gender,
       teaching_language: profile.teaching_language,
+      occupation: profile.occupation ?? '',
+      knowledge_level: profile.knowledge_level ?? 'unknown',
+      learning_goal: profile.learning_goal ?? '',
     })
     setFormError(null)
   }
@@ -125,18 +147,18 @@ export default function ProfileSwitcher({ onChanged }: { onChanged?: () => void 
     setFormError(null)
     try {
       let newState: ProfilesState
+      const payload = {
+        name: trimmed,
+        gender: formValues.gender,
+        teaching_language: formValues.teaching_language,
+        occupation: formValues.occupation.trim(),
+        knowledge_level: formValues.knowledge_level,
+        learning_goal: formValues.learning_goal.trim(),
+      }
       if (isCreate) {
-        newState = await createProfile({
-          name: trimmed,
-          gender: formValues.gender,
-          teaching_language: formValues.teaching_language,
-        })
+        newState = await createProfile(payload)
       } else if (editingId != null) {
-        newState = await updateProfile(editingId, {
-          name: trimmed,
-          gender: formValues.gender,
-          teaching_language: formValues.teaching_language,
-        })
+        newState = await updateProfile(editingId, payload)
       } else {
         return
       }
@@ -248,6 +270,43 @@ export default function ProfileSwitcher({ onChanged }: { onChanged?: () => void 
           </div>
 
           <div className={styles.field}>
+            <label htmlFor="profile-occupation" className={styles.label}>
+              职业 / 背景
+            </label>
+            <input
+              id="profile-occupation"
+              name="occupation"
+              type="text"
+              className={styles.input}
+              value={formValues.occupation}
+              onChange={handleChange}
+              maxLength={60}
+              disabled={Boolean(busy)}
+              placeholder="如：工艺工程师、在读研究生"
+            />
+          </div>
+
+          <div className={styles.field}>
+            <label htmlFor="profile-level" className={styles.label}>
+              当前水平
+            </label>
+            <select
+              id="profile-level"
+              name="knowledge_level"
+              className={styles.select}
+              value={formValues.knowledge_level}
+              onChange={handleChange}
+              disabled={Boolean(busy)}
+            >
+              {LEVEL_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className={styles.field}>
             <label htmlFor="profile-gender" className={styles.label}>
               性别
             </label>
@@ -285,6 +344,23 @@ export default function ProfileSwitcher({ onChanged }: { onChanged?: () => void 
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className={styles.field}>
+            <label htmlFor="profile-goal" className={styles.label}>
+              目标深度
+            </label>
+            <input
+              id="profile-goal"
+              name="learning_goal"
+              type="text"
+              className={styles.input}
+              value={formValues.learning_goal}
+              onChange={handleChange}
+              maxLength={200}
+              disabled={Boolean(busy)}
+              placeholder="如：能独立做寿命预测与试验设计"
+            />
           </div>
 
           {formError && (

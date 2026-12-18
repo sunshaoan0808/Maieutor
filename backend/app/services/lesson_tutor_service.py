@@ -21,6 +21,7 @@ from app.schemas.lesson import (
     LessonTutorTurnOut,
 )
 from app.services import lesson_wrapup_service
+from app.services.learning_roadmap_templates import matches_pilot_material
 from app.services.lesson_tutor_ai import (
     evaluate_tutor_answer,
     generate_tutor_hint,
@@ -315,6 +316,7 @@ async def stream_tutor(
         "summary": summary,
         "excerpt": excerpt,
         "total_steps": TOTAL_STEPS,
+        "pilot_retry": matches_pilot_material(getattr(_material, "title", "")),
     }
 
     # 历史最近 8 条
@@ -488,7 +490,8 @@ async def stream_tutor(
                     "user_answer": answer_text,
                 }
                 eval_payload = await evaluate_tutor_answer(
-                    provider, context, language, step, TOTAL_STEPS
+                    provider, context, language, step, TOTAL_STEPS,
+                    pilot_retry=bool(base_context.get("pilot_retry")),
                 )
                 tokens_used = _provider_tokens(provider)
                 model_name = _model_name(provider)

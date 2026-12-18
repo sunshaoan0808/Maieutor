@@ -1246,6 +1246,12 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
         <aside className={s.side}>
           {lesson ? (
             <>
+              {lesson.brief && lesson.brief.trim() && (
+                <section className={s.card} aria-label={tr('关键信息速览')}>
+                  <h2 className={s.cardTitle}>{tr('关键信息速览')}</h2>
+                  <p className={s.briefText}>{lesson.brief}</p>
+                </section>
+              )}
               <section className={s.card} aria-label={tr('本课目标')}>
                 <h2 className={s.cardTitle}>{tr('本课目标')}</h2>
                 <p className={s.cardMuted}>{lesson.objective}</p>

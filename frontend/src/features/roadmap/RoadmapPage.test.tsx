@@ -47,6 +47,7 @@ const common = {
   goal_options: [
     { id: 3, title: 'AI 应用开发', direction_key: 'ai_application' },
     { id: 4, title: '英语听说', direction_key: 'english' },
+    { id: 6, title: '焊点可靠性寿命预测模型', direction_key: 'solder_reliability' },
   ],
   limitations: ['目标标题不是掌握度证据'],
 }
@@ -86,6 +87,22 @@ const proven: LearningRoadmap = {
   }]}],
   summary:{...ai.summary,mastered:1,with_direct_evidence:1,next_node_key:null},
 }
+const solder: LearningRoadmap = {
+  ...ai,
+  goal: { id: 6, title: '焊点可靠性寿命预测模型' },
+  direction: { key: 'solder_reliability', title: '焊点可靠性寿命预测（试点）', kind: 'curated_pilot',
+    is_preview: true, reason: '只读候选，无自动任务' },
+  stages: [{ key: 'solder-foundations', title: '物理基础与失效模式', objective: '分清机制',
+    exit_criteria: '指出主导机制', status: 'needs_diagnosis', nodes: [
+      { ...aiNode, key: 'solder-scenario', title: '载荷场景与主导损伤机制',
+        material_chapter: {
+          material_id: 22, material_title: '电子元件焊点可靠性寿命预测模型研究进展（集成技术 2026）',
+          chapter_id: 54, chapter_title: '第1讲 导读与引言：焊点为什么难做寿命预测',
+        } },
+    ] }],
+  summary: { ...ai.summary, required_total: 1, current_stage_key: 'solder-foundations',
+    next_node_key: 'solder-scenario' },
+}
 
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>()
@@ -96,7 +113,8 @@ vi.mock('@tanstack/react-query', async importOriginal => {
       return {
         data: key === 'goal:4' ? en :
           key === 'goal:3' ? proven : key === 'goal:5'
-            ? { ...ai, goal: null, goal_options: [] } : ai,
+            ? { ...ai, goal: null, goal_options: [] } :
+            key === 'goal:6' ? solder : ai,
         isLoading: false, isError: false, refetch: vi.fn(),
       }
     },
@@ -159,6 +177,18 @@ it('uses the identical page for an English goal but changes nodes', async () => 
   expect(host.textContent).toContain('英语学习与表达')
   expect(host.textContent).toContain('基础句型与语法')
   expect(host.textContent).not.toContain('Tool Calling / Schema 校验')
+})
+
+it('links a solder pilot node to its resolved material chapter', async () => {
+  await render()
+  await select('goal:6')
+  expect(host.textContent).toContain('焊点可靠性寿命预测（试点）')
+  const link = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('去学这一讲'))
+  expect(link).toBeTruthy()
+  expect(link?.getAttribute('title')).toBe('第1讲 导读与引言：焊点为什么难做寿命预测')
+  expect(host.textContent).toContain('六阶段试点学习')
+  expect(host.textContent).toContain('已掌握 0/1')
+  expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('进入试点学习'))).toBe(true)
 })
 
 it('ignores obsolete pilot-direction links instead of rendering sample roadmaps', async () => {

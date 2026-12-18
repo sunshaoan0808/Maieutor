@@ -182,10 +182,129 @@ ENGLISH_STAGES = [
 ]
 
 
+SOLDER_MATERIAL_KEYWORDS = ("焊点", "可靠性")
+
+# Runtime resolves the learner's own material by title keywords; never hard-code
+# chapter ids here because another learner may not own this material.
+SOLDER_CHAPTER_ORDER = {
+    "solder-scenario": 0,
+    "solder-failure": 0,
+    "solder-strain-model": 1,
+    "solder-damage-accel": 2,
+    "solder-fem": 3,
+    "solder-wlcsp": 4,
+    "solder-case": 5,
+    "solder-defense": 5,
+}
+
+
+SOLDER_RELIABILITY_STAGES = [
+    {
+        "key": "solder-foundations",
+        "title": "物理基础与失效模式",
+        "objective": "先分清载荷场景、主导损伤机制与界面/几何约束，不急着套公式",
+        "exit_criteria": "给定温度循环或高温贮存场景，能指出主导机制（热疲劳/蠕变/IMC 脆化）并说明依据",
+        "nodes": [
+            node(
+                "solder-scenario", "载荷场景与主导损伤机制",
+                aliases=("温度循环", "热疲劳", "蠕变", "随机振动", "寿命预测"),
+                why="焊点寿命预测没有万能模型，选型首先取决于载荷场景和主导损伤机制",
+                criterion="对比温度循环、高温长保温、随机振动三类场景，说出各自的主导损伤与关键因素",
+            ),
+            node(
+                "solder-failure", "焊点失效机理与界面约束",
+                aliases=("IMC", "界面脆化", "SAC", "焊点几何", "应力集中"),
+                why="微缩后 IMC 占比升高、扩散路径缩短，失效可能转向界面脆性；几何与约束改变损伤集中",
+                criterion="解释 IMC 增厚/界面脆化、焊点几何与应力集中如何改变寿命，并举一个失效边界案例",
+                action="learn", prereqs=("solder-scenario",),
+            ),
+        ],
+    },
+    {
+        "key": "solder-models",
+        "title": "寿命模型与参数边界",
+        "objective": "掌握 C-M、Engelmaier、Syed、Dasgupta+Miner、N-L 的假设、参数与适用条件",
+        "exit_criteria": "能按工况选择模型家族，指出至少两个不可外推边界，并说明需要哪些标定数据",
+        "nodes": [
+            node(
+                "solder-strain-model", "塑性应变与能量模型：C-M / Engelmaier / Syed",
+                aliases=("Coffin-Manson", "Engelmaier", "Syed", "塑性应变", "蠕变应变能"),
+                why="C-M 以塑性应变为核心，Syed 等显式纳入蠕变/能量损伤，模型必须匹配本构与焊点类型",
+                criterion="说清 C-M 与 Engelmaier 的差异，解释 Syed 何时更合适，并指出参数标定来源",
+                action="learn", prereqs=("solder-failure",),
+            ),
+            node(
+                "solder-damage-accel", "累积损伤、相对位移与 N-L 加速模型",
+                aliases=("Dasgupta", "Miner", "N-L", "Norris-Landzberg", "加速因子"),
+                why="复杂载荷与贮存场景需要损伤累积以及温度/频率/保温时间的加速修正",
+                criterion="比较 Dasgupta+Miner、Engelmaier 相对位移与 N-L 的输入参数，解释温度、频率、保温时间如何进入加速因子",
+                action="learn", prereqs=("solder-strain-model",),
+            ),
+        ],
+    },
+    {
+        "key": "solder-validation",
+        "title": "仿真与试验闭环",
+        "objective": "把模型放回有限元与加速试验中验证，理解模型-仿真-实验-修正闭环",
+        "exit_criteria": "给定仿真与试验寿命，能设计对照、识别偏差来源并提出一次参数或网格修正",
+        "nodes": [
+            node(
+                "solder-fem", "有限元建模与试验对照",
+                aliases=("有限元", "FEM", "网格", "模型-仿真-实验-修正"),
+                why="仿真寿命必须与加速试验特征寿命对照，才能判断模型是否可信",
+                criterion="说明从建模到特征寿命的流程，列出至少三类偏差来源（本构/网格/边界或材料参数）并给出修正动作",
+                action="practice", prereqs=("solder-damage-accel",),
+            ),
+            node(
+                "solder-wlcsp", "WLCSP 加速试验与多尺度表征",
+                aliases=("WLCSP", "菊花链", "原位表征", "EBSD", "改进 N-L"),
+                why="升温速率与保温时间解耦、微观表征决定加速模型能否外推",
+                criterion="解释 WLCSP 案例中改进 N-L 的动机，说明宏观寿命统计与微观机制解释如何互补",
+                action="practice", prereqs=("solder-fem",),
+            ),
+        ],
+    },
+    {
+        "key": "solder-defense",
+        "title": "工程应用与验收",
+        "objective": "面向真实工况独立选型、说明边界并通过费曼复述验收",
+        "exit_criteria": "对给定封装/载荷场景独立写出模型选择、假设、试验计划与风险；能无提示讲给非专家并回答追问",
+        "nodes": [
+            node(
+                "solder-case", "真实工况选型案例",
+                aliases=("模型选型", "适用边界", "工程案例"),
+                why="会背模型名称不等于会做工程判断",
+                criterion="给定温度循环/贮存/振动组合，选出主模型与辅助模型，写明假设、参数来源、验证计划和一个不可外推情形",
+                action="practice", prereqs=("solder-wlcsp",),
+            ),
+            node(
+                "solder-defense", "费曼复述与边界追问",
+                aliases=("费曼", "讲解验收", "边界条件"),
+                why="真正掌握要能用自己的话讲清因果、假设和失效边界",
+                criterion="不看资料用 5 分钟讲清一个寿命预测方案，并回答至少三次『为什么/什么时候不成立』追问",
+                action="practice", prereqs=("solder-case",),
+            ),
+        ],
+    },
+]
+
+
+def matches_pilot_material(title: str, direction: str = "solder_reliability") -> bool:
+    """Whether a material title belongs to an opt-in pilot template."""
+    template = roadmap_template(direction)
+    raw_keywords = template.get("material_keywords")
+    if not raw_keywords:
+        return False
+    lowered = (title or "").lower()
+    return all(str(keyword).lower() in lowered for keyword in raw_keywords)
+
+
 def direction_for_goal(title: str) -> str:
     title = (title or "").lower()
     if any(k in title for k in ("英语", "english", "ielts", "雅思", "托福", "toefl")):
         return "english"
+    if any(k in title for k in ("焊点", "焊料", "solder", "电子封装可靠性")):
+        return "solder_reliability"
     if any(k in title for k in ("ai", "agent", "rag", "llm", "智能体", "大模型", "人工智能", "投标", "标书")):
         return "ai_application"
     return "general"
@@ -198,6 +317,11 @@ def roadmap_template(direction: str, goal_title: str = "") -> dict[str, Any]:
     if direction == "english":
         return {"key": direction, "title": "英语学习与表达",
                 "stages": ENGLISH_STAGES, "kind": "curated_pilot"}
+    if direction == "solder_reliability":
+        return {"key": direction, "title": "焊点可靠性寿命预测（试点）",
+                "stages": SOLDER_RELIABILITY_STAGES, "kind": "curated_pilot",
+                "material_keywords": SOLDER_MATERIAL_KEYWORDS,
+                "chapter_order": SOLDER_CHAPTER_ORDER}
     # Unknown goals must not be misrepresented as an AI course.
     goal = (goal_title or "自定义学习目标").strip()[:80]
     return {

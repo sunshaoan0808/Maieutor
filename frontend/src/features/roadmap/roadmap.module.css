@@ -504,3 +504,32 @@
   .columns{grid-template-columns:minmax(0,1fr);}
 }
 
+.pilotBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--mx-hairline);
+  border-radius: 12px;
+  background: var(--mx-sunken);
+  color: var(--mx-text-1);
+}
+
+.pilotText {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.pilotText strong {
+  font-size: 0.95rem;
+}
+
+.pilotText span {
+  font-size: 0.82rem;
+  color: var(--mx-text-2);
+}
+

@@ -48,6 +48,35 @@ export function findRoadmapNode(data: LearningRoadmap | undefined, key: string |
     nodes[0]
 }
 
+function PilotEntry({ data, onNavigate }: {
+  data: LearningRoadmap
+  onNavigate: (to: string) => void
+}) {
+  if (data.direction.key !== 'solder_reliability' || !data.goal?.id) return null
+  const nodes = data.stages.flatMap(stage => stage.nodes)
+  const next = nodes.find(node => node.key === data.summary.next_node_key && node.material_chapter)
+    ?? nodes.find(node => node.material_chapter)
+  const chapter = next?.material_chapter
+  if (!next || !chapter) return null
+  return (
+    <section className={s.pilotBanner} aria-label={tr('试点学习入口')}>
+      <div className={s.pilotText}>
+        <strong>{tr('六阶段试点学习')}</strong>
+        <span>
+          {tr('下一步')}：{next.title} · {chapter.chapter_title} · {tr('已掌握')} {data.summary.mastered}/{data.summary.required_total}
+        </span>
+      </div>
+      <Button
+        size="sm"
+        icon={<BookOpenCheck size={14} aria-hidden="true" />}
+        onClick={() => onNavigate(`/lesson/${data.goal!.id}/${chapter.chapter_id}`)}
+      >
+        {tr('进入试点学习')}
+      </Button>
+    </section>
+  )
+}
+
 function StateTag({ node }: { node: RoadmapNode }) {
   const Icon = STATE_ICON[node.status]
   return (
@@ -59,7 +88,11 @@ function StateTag({ node }: { node: RoadmapNode }) {
   )
 }
 
-function NodeDetails({ node, onNavigate }: { node: RoadmapNode; onNavigate: (path: string) => void }) {
+function NodeDetails({ node, goalId, onNavigate }: {
+  node: RoadmapNode
+  goalId: number
+  onNavigate: (path: string) => void
+}) {
   const dimEntries = Object.entries(node.dimensions ?? {})
   const provenDims = dimEntries.filter(([, d]) => d.direct_count > 0).length
   const primaryLabel = node.review_due ? tr('去复习') : tr(node.action.label)
@@ -95,6 +128,16 @@ function NodeDetails({ node, onNavigate }: { node: RoadmapNode; onNavigate: (pat
         >
           <Timer size={14} aria-hidden="true" /> {tr('带此节点去专注')}
         </Button>
+        {node.material_chapter && goalId > 0 && (
+          <Button
+            variant="secondary"
+            size="sm"
+            title={node.material_chapter.chapter_title}
+            onClick={() => onNavigate(`/lesson/${goalId}/${node.material_chapter!.chapter_id}`)}
+          >
+            <BookOpenCheck size={14} aria-hidden="true" /> {tr('去学这一讲')}
+          </Button>
+        )}
       </div>
 
       <details className={s.nodeDisclosure}>
@@ -296,6 +339,7 @@ export function RoadmapPage() {
             onConfirmed={() => query.refetch()} />
         ) : data ? (
           <>
+            <PilotEntry data={data} onNavigate={navigate} />
             <div className={s.columns}>
               <RoadmapMap
                 stages={data.stages}
@@ -304,7 +348,9 @@ export function RoadmapPage() {
                 onSelect={key => setSelected(key)}
               />
               <div className={s.detailColumn}>
-                {activeNode && <NodeDetails node={activeNode} onNavigate={navigate} />}
+                {activeNode && (
+                  <NodeDetails node={activeNode} goalId={data.goal?.id ?? 0} onNavigate={navigate} />
+                )}
               </div>
             </div>
 

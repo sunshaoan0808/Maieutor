@@ -30,7 +30,7 @@ from app.services.roadmap_version_service import (
 
 router = APIRouter()
 
-DirectionKey = Literal["auto", "ai_application", "english", "general"]
+DirectionKey = Literal["auto", "ai_application", "english", "solder_reliability", "general"]
 
 
 class DiagnosticStartRequest(BaseModel):
