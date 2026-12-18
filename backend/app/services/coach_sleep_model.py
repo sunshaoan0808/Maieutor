@@ -135,8 +135,12 @@ async def process_sleep_day(factory, user_id: int, day: date, time_zone: str,
             try:
                 from app.ai.factory import AIProviderFactory
                 provider = await AIProviderFactory.create_provider(db=db, user_id=user_id, scenario="coach")
+                owns_provider = True
             except (LookupError, ValueError):
                 provider = None
+                owns_provider = False
+        else:
+            owns_provider = False
         if provider is None:
             from app.services.coach_sleep_service import create_template_sleep
             state = await create_template_sleep(db, user_id, day, time_zone, now=now)
@@ -159,6 +163,9 @@ async def process_sleep_day(factory, user_id: int, day: date, time_zone: str,
                 db.add(run)
                 await db.flush()
         except IntegrityError:
+            if owns_provider:
+                from app.ai.base import close_provider_safely
+                await close_provider_safely(provider)
             return "already_exists"
         from app.services.context_builder import estimate_tokens
         estimate = min(10_000, max(1_500, estimate_tokens(payload) + 1_500))
@@ -170,6 +177,9 @@ async def process_sleep_day(factory, user_id: int, day: date, time_zone: str,
         except ValueError:
             # The reservation failed; rollback the attempt and remain model-free.
             await db.rollback()
+            if owns_provider:
+                from app.ai.base import close_provider_safely
+                await close_provider_safely(provider)
             from app.services.coach_sleep_service import create_template_sleep
             state = await create_template_sleep(db, user_id, day, time_zone, now=now)
             await db.commit()
@@ -215,6 +225,9 @@ async def process_sleep_day(factory, user_id: int, day: date, time_zone: str,
                 usage = reader() or {}
             except Exception:
                 usage = {}
+        if owns_provider:
+            from app.ai.base import close_provider_safely
+            await close_provider_safely(provider)
     if not successful:
         return await _finalize_template(factory, run_id, job_id, user_id, day, included,
                                         error=error, reservation_index=reservation_index,

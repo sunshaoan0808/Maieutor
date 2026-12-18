@@ -101,6 +101,7 @@ class ChatToolCall(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "conversation_id", "turn_id", "call_id",
                          name="uq_chat_tool_call_turn"),
+        Index("ix_chat_tool_calls_user_created", "user_id", "created_at"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -163,6 +164,10 @@ class ChatActionDraft(Base):
 class ChatTurn(Base):
     """Durable stream identity; progress is committed before its SSE payload."""
     __tablename__ = "chat_turns"
+    __table_args__ = (
+        Index("ix_chat_turns_user_conv_updated", "user_id", "conversation_id", "updated_at"),
+        Index("ix_chat_turns_conv_status", "conversation_id", "status"),
+    )
     id = Column(String(36), primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     conversation_id = Column(Integer, ForeignKey("chat_conversations.id", ondelete="CASCADE"))

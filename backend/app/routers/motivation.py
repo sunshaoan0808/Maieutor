@@ -448,6 +448,9 @@ async def generate_quote(
     prompt = build_motivation_prompt(snapshot)
     author = "AI"
 
+    from app.ai.base import close_provider_safely
+
+    provider = None
     try:
         provider = await AIProviderFactory.create_provider(
             db=db,
@@ -471,6 +474,8 @@ async def generate_quote(
         locale = await user_locale(db, user_id)
         text = ("Do one meaningful learning step today. Small progress compounds." if locale == "en-US" else build_fallback_motivation_quote(snapshot))
         author = "System" if locale == "en-US" else "系统"
+    finally:
+        await close_provider_safely(provider)
     if not text:
         raise HTTPException(status_code=500, detail="生成激励失败")
 

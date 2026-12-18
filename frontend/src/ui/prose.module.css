@@ -1035,3 +1035,21 @@
     opacity: 1;
   }
 }
+
+@media (max-width: 720px) {
+  .prose blockquote {
+    padding: 0.625em 0.875em 0.625em 1em;
+  }
+
+  .prose pre {
+    font-size: 0.84em;
+  }
+
+  .prose table {
+    font-size: 0.875em;
+  }
+
+  .figureHoverCard {
+    width: min(280px, calc(100vw - 20px));
+  }
+}

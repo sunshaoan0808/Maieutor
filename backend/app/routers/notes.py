@@ -781,6 +781,9 @@ async def assist_note_with_ai(
         selected_text=(body.selected_text or "").strip(),
     )
 
+    from app.ai.base import close_provider_safely
+
+    provider = None
     try:
         provider = await AIProviderFactory.create_provider(
             db=db,
@@ -804,6 +807,8 @@ async def assist_note_with_ai(
             safe_exception_summary(e),
         )
         raise HTTPException(status_code=502, detail="AI 笔记辅助生成失败，请稍后重试") from e
+    finally:
+        await close_provider_safely(provider)
 
     suggestion = (suggestion or "").strip()
     if not suggestion:
@@ -941,6 +946,9 @@ async def suggest_note_metadata(
         )
     )
 
+    from app.ai.base import close_provider_safely
+
+    provider = None
     try:
         provider = await AIProviderFactory.create_provider(
             db=db,
@@ -971,3 +979,5 @@ async def suggest_note_metadata(
         return {"title": title[:50], "tags": tags}
     except Exception:
         return fallback
+    finally:
+        await close_provider_safely(provider)

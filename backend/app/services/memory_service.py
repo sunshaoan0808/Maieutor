@@ -179,6 +179,7 @@ async def _extract_facts_with_llm(
         f"{safe_assistant_reply}\n"
     )
 
+    provider = None
     try:
         from app.ai.factory import AIProviderFactory
 
@@ -195,6 +196,10 @@ async def _extract_facts_with_llm(
         return _parse_llm_memories(raw)
     except Exception:
         return None
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(provider)
 
 
 async def build_memory_prompt_fragment(
@@ -605,6 +610,7 @@ async def run_conversation_reflection(conversation_id: int, db: AsyncSession, us
         f"对话内容：\n{safe_conv_text}\n"
     )
 
+    provider = None
     try:
         from app.ai.factory import AIProviderFactory
 
@@ -620,6 +626,10 @@ async def run_conversation_reflection(conversation_id: int, db: AsyncSession, us
         )
     except Exception:
         return
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(provider)
 
     data = _parse_reflection_json(raw)
     if not data:

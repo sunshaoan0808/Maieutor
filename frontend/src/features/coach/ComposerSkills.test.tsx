@@ -395,15 +395,21 @@ it('dims unavailable models in the chat picker and resets selection when AI sett
   }
 })
 
-it('omits verbose footer disclaimer and provides image upload inside the + attachment menu', async () => {
+it('omits verbose footer disclaimer and provides direct one-click image upload', async () => {
   await render()
   expect(host.textContent).not.toContain('回答会标注参考来源')
   expect(host.querySelector('button[aria-label="关闭本轮联网搜索"], button[aria-label="开启本轮联网搜索"]')).toBeNull()
 
-  const plusBtn = host.querySelector<HTMLButtonElement>('button[aria-label="添加内容"]')!
-  expect(plusBtn).not.toBeNull()
-  await act(async () => { plusBtn.click() })
-  expect(document.body.textContent).toContain('上传图片')
+  const uploadBtn = host.querySelector<HTMLButtonElement>('button[aria-label="上传图片"]')!
+  expect(uploadBtn).not.toBeNull()
+  const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!
+  const clickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {})
+  try {
+    await act(async () => { uploadBtn.click() })
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+  } finally {
+    clickSpy.mockRestore()
+  }
 })
 
 it('collapses built-in methodology skills under a toggle on bare slash and reveals matches when typing', async () => {
@@ -584,7 +590,7 @@ it('does not erase a newer edit when an earlier send resolves', async () => {
   await key('Enter')
   expect(onSubmit).toHaveBeenCalledTimes(1)
   await type('发送中的下一句')
-  const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="添加内容"]')!
+  const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="上传图片"]')!
   await act(async () => { toggle.focus() })
   await act(async () => accept(true))
   expect(document.activeElement).toBe(toggle)

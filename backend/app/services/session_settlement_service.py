@@ -776,6 +776,7 @@ async def _settle(db, user_id, conversation_id, trigger, provider, lesson):
                           and wq.source_conversation_id == conversation_id}
 
     locale = await user_locale(db, user_id)
+    owns_provider = False
     if lesson:
         def build_prompt(window, scale):
             return _build_settlement_prompt(
@@ -799,9 +800,17 @@ async def _settle(db, user_id, conversation_id, trigger, provider, lesson):
             user_id=user_id,
             scenario="conversation_digest",
         )
+        owns_provider = True
 
     # Release DB read transaction before network LLM calls
-    await db.rollback()
+    try:
+        await db.rollback()
+    except BaseException:
+        if owns_provider:
+            from app.ai.base import close_provider_safely
+
+            await close_provider_safely(provider)
+        raise
 
     windows = lesson.cached["windows"] if lesson else _sliding_windows(raw_snapshots)
     merged_cards: list[SettledCardCandidate] = []
@@ -918,6 +927,10 @@ async def _settle(db, user_id, conversation_id, trigger, provider, lesson):
     finally:
         if not lesson and hasattr(provider, "max_output_tokens"):
             provider.max_output_tokens = old_limit
+        if owns_provider:
+            from app.ai.base import close_provider_safely
+
+            await close_provider_safely(provider)
 
     # Re-enter write phase under owner mutation lock
     await lock_user_mutation(db, user_id)

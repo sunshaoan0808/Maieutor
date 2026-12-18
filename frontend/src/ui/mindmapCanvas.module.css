@@ -478,3 +478,29 @@
   backdrop-filter: var(--mx-glass-blur, blur(14px));
   -webkit-backdrop-filter: var(--mx-glass-blur, blur(14px));
 }
+
+.viewport .relToggle:focus-visible,
+.viewport .inspectorClose:focus-visible,
+.viewport .inspectorZoomBtn:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .viewport {
+    height: var(--mx-mindmap-height, clamp(280px, 48vh, 400px));
+  }
+
+  .inspectorCard {
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    width: auto;
+    max-height: calc(100% - 48px);
+  }
+
+  .bottomLeftBar {
+    left: 8px;
+    bottom: 6px;
+  }
+}

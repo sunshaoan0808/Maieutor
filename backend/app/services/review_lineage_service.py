@@ -621,14 +621,16 @@ async def build_two_step_variant_review(
         )
 
         # Try LLM to craft a rich concrete scenario-shifted variant (non-fatal fallback)
+        active_provider = provider
+        owns_provider = False
         try:
-            active_provider = provider
             if active_provider is None:
                 from app.ai.factory import AIProviderFactory
 
                 active_provider = await AIProviderFactory.create_provider(
                     db=db, scenario="review", user_id=int(user_id)
                 )
+                owns_provider = True
             source_block = wrap_untrusted_context(
                 "原始错题与概念",
                 f"核心概念：{kp}\n原题：{original_text}\n原解析：{(question.explanation if question else '') or ''}",
@@ -665,6 +667,11 @@ async def build_two_step_variant_review(
                 }
         except Exception as exc:
             logger.debug("Variant question LLM generation fell back deterministically: %s", safe_exception_summary(exc))
+        finally:
+            if owns_provider:
+                from app.ai.base import close_provider_safely
+
+                await close_provider_safely(active_provider)
 
         return {
             "item_type": "question",
@@ -738,16 +745,18 @@ async def build_two_step_variant_review(
   ]
 }}"""
 
+    active_provider = provider
+    owns_provider = False
     try:
         if not (chapter.content or '').strip() or is_spoiler_leak(chapter.content[:6000], reserved.protected):
             raise ValueError('no usable chapter text')
-        active_provider = provider
         if active_provider is None:
             from app.ai.factory import AIProviderFactory
 
             active_provider = await AIProviderFactory.create_provider(
                 db=db, scenario="review", user_id=int(user_id)
             )
+            owns_provider = True
             # The content route only reads. Scope, lineage and prompt are now detached.
             await db.rollback()
         response = await active_provider.chat(
@@ -770,3 +779,8 @@ async def build_two_step_variant_review(
             chapter_title=title,
         )
         return _chapter_content(scope, lineage, summary, [fallback_q], 'self_recall')
+    finally:
+        if owns_provider:
+            from app.ai.base import close_provider_safely
+
+            await close_provider_safely(active_provider)

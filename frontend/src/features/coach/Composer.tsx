@@ -13,7 +13,6 @@ import {
   MessageSquareQuote,
   Pencil,
   Play,
-  Plus,
   Square,
   X,
 } from 'lucide-react'
@@ -952,41 +951,19 @@ export const Composer = forwardRef<
               e.target.value = ''
             }}
           />
-          <Popover
-            align="start"
-            side={compact ? 'top' : 'bottom'}
-            sideOffset={8}
-            width={184}
-            className={s.plusPopover}
-            trigger={
-              <button
-                type="button"
-                className={s.plusBtn}
-                aria-label={tr('添加内容')}
-                title={tr('添加图片或附件')}
-                onMouseDown={e => {
-                  const active = document.activeElement
-                  if (e.button === 0 && active instanceof HTMLTextAreaElement && composerRef.current?.contains(active)) e.preventDefault()
-                }}
-              >
-                <Plus size={17} strokeWidth={1.85} aria-hidden="true" />
-              </button>
-            }
+          <button
+            type="button"
+            className={s.plusBtn}
+            aria-label={tr('上传图片')}
+            title={tr('上传图片')}
+            onMouseDown={e => {
+              const active = document.activeElement
+              if (e.button === 0 && active instanceof HTMLTextAreaElement && composerRef.current?.contains(active)) e.preventDefault()
+            }}
+            onClick={() => fileRef.current?.click()}
           >
-            <div className={s.plusMenu} role="menu" aria-label={tr('添加内容')}>
-              <PopoverClose asChild>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={s.plusMenuItem}
-                  onClick={() => fileRef.current?.click()}
-                >
-                  <ImagePlus size={15} strokeWidth={1.65} aria-hidden="true" />
-                  <span>{tr('上传图片')}</span>
-                </button>
-              </PopoverClose>
-            </div>
-          </Popover>
+            <ImagePlus size={17} strokeWidth={1.7} aria-hidden="true" />
+          </button>
           <span className={s.barSpacer} />
           <Popover
             align="end"

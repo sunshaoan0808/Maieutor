@@ -3305,46 +3305,6 @@ button.srcChip:active {
   background: var(--mx-hover);
   color: var(--mx-text);
 }
-.plusBtn[data-state='open'] svg {
-  transform: rotate(45deg);
-}
-.plusPopover {
-  padding: 0.3125rem;
-}
-.plusMenu {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.plusMenuItem {
-  display: flex;
-  align-items: center;
-  gap: 0.5625rem;
-  width: 100%;
-  padding: 0.5rem 0.625rem;
-  border: 0;
-  border-radius: var(--mx-r-sm);
-  background: transparent;
-  color: var(--mx-text);
-  font-size: var(--mx-type-meta);
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--mx-t-fast) var(--mx-ease),
-    transform var(--mx-t-press) var(--mx-ease-press);
-}
-.plusMenuItem:hover {
-  background: var(--mx-hover);
-}
-.plusMenuItem:active {
-  transform: scale(0.985);
-}
-.plusMenuItem svg {
-  color: var(--mx-text-2);
-  flex: none;
-}
-
 .jumpToBottomWrap {
   position: relative;
   width: 100%;

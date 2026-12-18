@@ -451,3 +451,27 @@
     opacity: 0.85;
   }
 }
+
+@media (max-width: 720px) {
+  .card {
+    margin: 1.05em 0;
+  }
+
+  .expanded {
+    inset: 0.5rem;
+  }
+
+  .actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+
+  .streamingCard {
+    padding: 0.9rem 1rem 1rem;
+  }
+
+  .skelKpis {
+    grid-template-columns: 1fr;
+  }
+}

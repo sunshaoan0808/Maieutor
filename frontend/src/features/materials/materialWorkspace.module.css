@@ -106,11 +106,15 @@
   background: var(--mx-surface);
   color: var(--mx-text);
   font-size: var(--mx-type-meta);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease);
 }
 
 .intentInput:focus {
   outline: none;
   border-color: var(--mx-border-strong);
+  box-shadow: 0 0 0 3px var(--mx-live-soft);
 }
 
 .preparingRow {

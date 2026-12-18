@@ -96,6 +96,9 @@
     color var(--mx-t-fast) var(--mx-ease-tactile),
     transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
+.inputRow:focus-within {
+  border-bottom-color: color-mix(in srgb, var(--mx-focus-color) 52%, var(--mx-hairline));
+}
 .inputRow:focus-within > svg {
   color: var(--mx-ink);
   transform: scale(1.06);

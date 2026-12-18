@@ -849,6 +849,10 @@ async def run_kernel(
             "error": "kernel_execution_failed",
             "job_id": job_id,
         }
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(provider)
 
     await db.refresh(job, attribute_names=["status", "lease_owner", "result"])
     if lease_lost or job.lease_owner != run_owner:
