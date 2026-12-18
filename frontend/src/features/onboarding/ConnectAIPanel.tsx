@@ -35,6 +35,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   const [error, setError] = useState('')
   const [showProviderChoice, setShowProviderChoice] = useState(false)
   const [showMcp, setShowMcp] = useState(false)
+  const showAdvanced = advanced || showProviderChoice
   const guide = useQuery({ queryKey: ['public', 'system-config'], queryFn: getPublicSystemConfig, staleTime: 60_000 })
   const qc = useQueryClient()
   const revision = useRef(0)
@@ -44,6 +45,13 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
       : `qc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
   )
   const requestConnection = () => setAttempt(value => value + 1)
+  const handleKeyPaste = (event: React.ClipboardEvent<HTMLInputElement>) => {
+    if (showAdvanced) return
+    const pasted = event.clipboardData?.getData('text')?.trim() ?? ''
+    if (/^(?:sk-ant-|AIza|gsk_|xai-)/.test(pasted)) {
+      requestConnection()
+    }
+  }
   const providerOptions = useMemo(
     () => [
       { value: AUTO_PROVIDER, label: '自动识别' },
@@ -113,7 +121,6 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   }
 
   const configured = guide.data
-  const showAdvanced = advanced || showProviderChoice
   return (
     <section aria-label="连接 AI" className={s.connectPanel}>
       <div className={s.connectHead}>
@@ -130,9 +137,9 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
             autoComplete="off"
             invalid={Boolean(error)}
             value={apiKey}
-            onPaste={requestConnection}
+            onPaste={handleKeyPaste}
             onChange={event => { setApiKey(event.target.value); setError('') }}
-            placeholder="粘贴 API Key（自动识别、检测并保存）"
+            placeholder="粘贴 API Key（使用中转站请先展开下方高级选项）"
           />
           <div className={s.connectActionRow}>
             <Button
@@ -165,7 +172,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
                 aria-label="自定义 Base URL"
                 placeholder="Base URL（可选，例如 https://example.com/v1）"
                 value={baseUrl}
-                onChange={event => setBaseUrl(event.target.value)}
+                onChange={event => { setBaseUrl(event.target.value); setAttempt(0); setError('') }}
               />
               <Select
                 id="connect-ai-provider"
@@ -173,6 +180,8 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
                 value={providerHint || AUTO_PROVIDER}
                 onValueChange={value => {
                   setProviderHint(value === AUTO_PROVIDER ? '' : value)
+                  setAttempt(0)
+                  setError('')
                 }}
                 options={providerOptions}
               />
@@ -181,7 +190,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
                 aria-label="模型 ID"
                 placeholder="模型 ID（可选，列表为空或无 /models 接口时填写，如 gpt-4o-mini）"
                 value={manualModel}
-                onChange={event => setManualModel(event.target.value)}
+                onChange={event => { setManualModel(event.target.value); setAttempt(0); setError('') }}
               />
             </div>
           )}

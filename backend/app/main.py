@@ -244,6 +244,7 @@ async def lifespan(app: FastAPI):
     external_connector_worker = None
     vault_scheduler_task = None
     note_diagnosis_task = None
+    coach_tool_review_task = None
     rag_bg_index_task = None
     agent_runtime_worker = None
     agent_job_recovery_worker = None
@@ -462,9 +463,12 @@ async def lifespan(app: FastAPI):
             vault_scheduler_task = asyncio.create_task(run_scheduler(async_session_maker))
         if settings.ENVIRONMENT.lower() not in {"test", "testing"}:
             from app.services.note_diagnosis_service import run_note_diagnosis_scheduler
+            from app.services.coach_tool_review_service import run_coach_tool_review_scheduler
 
             note_diagnosis_task = asyncio.create_task(run_note_diagnosis_scheduler(async_session_maker))
             logger.info("nightly note diagnosis scheduler started")
+            coach_tool_review_task = asyncio.create_task(run_coach_tool_review_scheduler(async_session_maker))
+            logger.info("coach daily tool self-review scheduler started")
         if _agent_runtime_worker_allowed():
             from app.services.agent_runtime_worker import AgentRuntimeWorker
 
@@ -508,6 +512,9 @@ async def lifespan(app: FastAPI):
         if note_diagnosis_task is not None:
             note_diagnosis_task.cancel()
             await asyncio.gather(note_diagnosis_task, return_exceptions=True)
+        if coach_tool_review_task is not None:
+            coach_tool_review_task.cancel()
+            await asyncio.gather(coach_tool_review_task, return_exceptions=True)
         if rag_bg_index_task is not None:
             rag_bg_index_task.cancel()
             await asyncio.gather(rag_bg_index_task, return_exceptions=True)

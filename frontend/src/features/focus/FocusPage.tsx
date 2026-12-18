@@ -542,7 +542,10 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
               aria-label="这次专注做什么"
               value={taskName}
               onChange={e => setTaskName(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && !customOpen && start()}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter' && !customOpen) start()
+              }}
             />
             <div className={s.presets} role="group" aria-label={en ? 'Focus duration' : '专注时长'}>
               {FOCUS_PRESETS.map(m => (
@@ -583,6 +586,7 @@ function AccountFocusPage({ accountId }: { accountId: number | 'guest' }) {
                     setCustomError('')
                   }}
                   onKeyDown={e => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
                     if (e.key === 'Enter') applyCustomMinutes()
                     if (e.key === 'Escape') {
                       setCustomOpen(false)

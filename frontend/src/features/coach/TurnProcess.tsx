@@ -46,6 +46,7 @@ const toolNamesEn: Record<string, string> = {
   create_goal_tasks: 'Goal draft', propose_study_plan: 'Study plan draft',
   add_daily_plan_items: 'Plan draft', create_review_cards: 'Review cards',
   add_wrong_question: 'Mistake draft', user_steer: 'Live steer',
+  load_tools: 'Load tools', load_skill: 'Load skill',
 }
 
 const stops: Record<string, [string, string]> = {
@@ -325,7 +326,7 @@ export function TurnProcess({
             <RotateCcw size={13} aria-hidden />
             {recovering ? en ? 'Checking…' : '查询中…' : en ? 'View saved steps' : '查看已保存步骤'}
           </button>}
-          {snapshot && <span><History size={12} aria-hidden />{en ? 'Reconstructed from stored receipts, not an exact SSE replay' : '根据已保存调用记录恢复，非完整流式回放'}</span>}
+          {snapshot && <span><History size={12} aria-hidden />{en ? 'Loaded from saved session records' : '根据已保存调用记录恢复，非完整流式回放'}</span>}
           {snapshot && (
             <div className={s.eventJournal}>
               {journal?.events?.length ? (

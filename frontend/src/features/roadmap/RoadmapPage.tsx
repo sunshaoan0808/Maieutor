@@ -305,7 +305,7 @@ function RoadmapContent() {
       ...data.goal_options.map(goal => ({
         value: `goal:${goal.id}`,
         label: goal.title,
-        hint: goal.id === data.goal?.id && confirmedAiCourseV2(data) ? tr('课程 V2') : undefined,
+        hint: goal.id === data.goal?.id && confirmedAiCourseV2(data) ? tr('标准课程') : undefined,
       })),
     ]
   }, [data])

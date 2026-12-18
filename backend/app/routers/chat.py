@@ -17,13 +17,6 @@ from typing import Any, Iterable, List, Optional, Literal, Sequence
 
 from app.services.chat_skill_service import resolve_chat_skill_for_user, selected_skill_system_appendix
 from app.services.chat_progress import chat_request_hash, save_chat_progress
-from app.services.teaching_demo import (
-    PROMPTS as DEMO_PROMPTS,
-    DemoTail,
-    candidate as demo_candidate,
-    needs_early_stop_counterexample,
-    previous_demo,
-)
 from app.services.chat_delivery import (
     action_response, attach_after_explanation, convert_offered_question, delivery_events, guard_lesson_stream,
     offer_candidate, requested_action, sse, without_extra_request,
@@ -2114,20 +2107,34 @@ def assemble_chat_prompt_with_budget(
             content='本轮是和同伴讨论。围绕关键分歧展开，必要时用反例或验证方法，不套固定格式。',
         ))
 
-    if parts.teaching_scene and ((not restricted_move and inferred['visual_candidate'])
-                                 or (effective_move == 'answer_directly' and inferred.get('direct_demo'))):
-        prompt = DEMO_PROMPTS[parts.teaching_scene]
-        if parts.prior_demo:
-            prompt += '\n' + wrap_untrusted_context('上轮教具初始数据，仅在延续原问题时参考',
-                json.dumps(parts.prior_demo, ensure_ascii=False), source='previous_demo', max_chars=2048)
-        fragments.append(PromptFragment(name='teaching_demo', tier=3, source='presentation:teaching_demo',
-                                        content=prompt, truncatable=False, required=False))
-    elif not restricted_move and inferred.get('explicit_visual'):
+    if not restricted_move and inferred.get('explicit_visual'):
         fragments.append(PromptFragment(
             name='visual_diagram_guidance', tier=3, source='presentation:visual_diagram',
-            content='学员明确希望借助图示直观理解。若当前问题适合图解，可用清晰的 Mermaid 图（```mermaid）或简明结构/几何示意图配合文字讲清关键关系与变化，不必局限于固定题型。',
+            content=(
+                '学员明确希望借助图示或交互直观理解。若适合参数试算、比例拆解或实时对比，可调用 '
+                'load_skill("interactive_card") 获取规范后输出自包含的 ```visual-html 交互卡片；'
+                '若适合流程、架构或时序，可用清晰的 ```mermaid 图配合文字讲清关键关系。'
+                if 'load_skill' in enabled_tool_names else
+                '学员明确希望借助图示直观理解。若当前问题适合图解，可用清晰的 Mermaid 图（```mermaid）或简明结构/几何示意图配合文字讲清关键关系与变化，不必局限于固定题型。'
+            ),
             truncatable=True, required=False,
         ))
+    elif (
+        not restricted_move
+        and 'load_skill' in enabled_tool_names
+        and not inferred['self_directed']
+        and not parts.skill_appendix
+    ):
+        from app.services.explanation_scope import suppresses_visual
+        if not suppresses_visual(parts.message):
+            fragments.append(PromptFragment(
+                name='interactive_card_guidance', tier=3, source='presentation:interactive_card',
+                content=(
+                    '当本轮概念涉及多变量公式、比例拆解、参数敏感度或动态对比，且动手试算能显著加深理解时，'
+                    '可自主调用 load_skill("interactive_card") 在完整讲解后附一张轻交互卡片；纯文字已够清晰时不必硬加。'
+                ),
+                truncatable=True, required=False,
+            ))
 
     assembler = PromptAssembler(
         default_token_budget=system_budget,
@@ -2941,7 +2948,41 @@ async def chat_send(
         supports_tools = tool_caps.supports_tools
         use_tools_for_turn = bool(supports_tools and (runtime_route.use_tools or enabled_tools))
         from app.services.coach_chat_store import coach_tool_declarations
-        declarations = coach_tool_declarations(provider, enabled_tools) if use_tools_for_turn else []
+        from app.services.coach_tool_review_service import get_user_tool_review
+        from app.services.explanation_scope import suppresses_visual
+        from app.services.tool_registry import build_progressive_tool_surface
+
+        allow_skill_loading = bool(
+            use_tools_for_turn
+            and runtime_route.use_tools
+            and selected_skill is None
+            and not independent
+            and not deferred_card
+            and not body._resume_source_turn_id
+            and not move['self_directed']
+            and move['teaching_move'] not in ('independent_check', 'independent_evidence_check', 'pause')
+        )
+        excluded_skill_ids: set[str] = set()
+        if suppresses_visual(body.message) or move['review_reserved']:
+            excluded_skill_ids.update(('interactive_card', 'diagram'))
+        if move['teaching_move'] == 'answer_directly' and not move.get('direct_demo'):
+            excluded_skill_ids.update(('feynman', 'socratic', 'quiz'))
+        tool_review = await get_user_tool_review(db, user_id) if (use_tools_for_turn and enabled_tools) else None
+        tool_surface = build_progressive_tool_surface(
+            enabled_tools,
+            hot_tool_names=tool_review.hot_tools if tool_review else (),
+            demoted_tool_names=tool_review.demoted_tools if tool_review else frozenset(),
+            preferred_skill_ids=tool_review.ranked_skills if tool_review else (),
+            excluded_skill_ids=excluded_skill_ids,
+            message=body.message,
+            selected_skill=selected_skill,
+            allow_skill_loading=allow_skill_loading,
+        ) if use_tools_for_turn else None
+        initial_tools = tool_surface.initial_tools if tool_surface is not None else {}
+        deferred_tools = tool_surface.deferred_tools if tool_surface is not None else {}
+        authorized_tools = tool_surface.all_authorized_tools if tool_surface is not None else {}
+        loadable_skill_ids = tool_surface.loadable_skill_ids if tool_surface is not None else frozenset()
+        declarations = coach_tool_declarations(provider, initial_tools) if use_tools_for_turn else []
         time_line = await _coach_current_time_line(db, user_id, request)
         language_line = language_instruction(request_locale(request))
         from app.services.coach_persona_service import build_coach_persona_prompt
@@ -2960,33 +3001,22 @@ async def chat_send(
             prompt_parts.language_line = language_line
             prompt_parts.persona_prompt = persona_prompt
             prompt_parts.skill_appendix = skill_appendix
-            if (request and settings.CHAT_QUESTION_SETS_ENABLED and body.conversation_id
-                and body.chat_mode in ('normal', 'coach') and not is_project_scope and not selected_skill
-                and not (question or body.image_data or body._resume_source_turn_id or body.steer_redirect
-                         or prompt_parts.opening_chapter or prompt_parts.is_custom_mode_prompt)):
-                capability = request.headers.get('X-Mnemox-Teaching-Demo')
-                if prompt_parts.g7_turn and prompt_parts.g7_turn.suppress_implicit_diagram:
-                    from app.services.explanation_scope import requests_visual
-                    if not requests_visual(constraints):
-                        capability = None
-                if capability in ('1', '2') and (move['visual_candidate'] or move['direct_demo']):
-                    prior = await previous_demo(db, user_id, body.conversation_id, history_rows, body.message)
-                    prior_scene = prior.get('scene', 'flow') if prior else None
-                    scene = demo_candidate(body.message, move, capability, prior_scene=prior_scene)
-                    prompt_parts.teaching_scene = scene
-                    if scene and prior_scene == scene:
-                        prompt_parts.prior_demo = prior
             assembled_prompt_text, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts,
                 context_builder, independent=independent, declarations=declarations,
-                tool_names=tuple(enabled_tools) if use_tools_for_turn else (), compact_status=compaction_status,
+                tool_names=tuple(authorized_tools) if use_tools_for_turn else (), compact_status=compaction_status,
             )
             assembly_diag = context_bundle.diagnostics['prompt_assembly']
             if assembly_diag['degraded_to_safe_fallback']:
                 enabled_tools = {}
+                initial_tools = {}
+                deferred_tools = {}
+                authorized_tools = {}
+                loadable_skill_ids = frozenset()
                 use_tools_for_turn = search_allowed = False
                 budget_plan = plan_context_budget(provider, assembled_prompt_text, messages[-1])
-            assembly_diag['runtime_tools'] = sorted(enabled_tools) if use_tools_for_turn else []
+            assembly_diag['runtime_tools'] = sorted(initial_tools) if use_tools_for_turn else []
+            assembly_diag['deferred_tools_count'] = len(deferred_tools) if use_tools_for_turn else 0
             if compacted_messages or db.dirty:
                 # Persist digest coverage and quote cooldown before releasing reads.
                 await db.commit()
@@ -3163,7 +3193,8 @@ async def chat_send(
                     primary_supports_images=primary_supports_images,
                     primary_provider_name=primary_provider_name,
                     primary_model=getattr(provider, "model", None),
-                    enabled_tools=enabled_tools,
+                    enabled_tools=authorized_tools,
+                    loadable_skill_ids=loadable_skill_ids,
                     session_state_revision=prompt_parts.session_state_revision if state_allowed else 0,
                     question_limit=move['allow_questions'],
                     collected_reply=collected_reply,
@@ -3181,7 +3212,8 @@ async def chat_send(
 
                 stream = run_turn(
                     provider=provider, messages=messages, system_prompt=system_prompt,
-                    user_id=user_id, enabled_tools=enabled_tools,
+                    user_id=user_id, enabled_tools=initial_tools,
+                    deferred_tools=deferred_tools,
                     max_rounds=tool_round_limit,
                     execute=dispatch_coach_tool,
                     records=runtime_records, on_tool_receipt=durable_tool_receipt,
@@ -3204,18 +3236,7 @@ async def chat_send(
                     stream_method, provider, messages, system_prompt, 0.7,
                     **({"reasoning_effort": body.reasoning_effort} if body.reasoning_effort is not None else {}))
             await db.rollback()
-            scene = prompt_parts.teaching_scene if prompt_parts else None
-            demo = (
-                DemoTail(
-                    scene,
-                    require_early_stop_counterexample=(
-                        scene in ('path', 'choose') and needs_early_stop_counterexample(body.message)
-                    ),
-                )
-                if scene and DEMO_PROMPTS[scene] in system_prompt
-                else None
-            )
-            guarded = guard_lesson_stream(demo.extract(stream) if demo else stream, records=runtime_records,
+            guarded = guard_lesson_stream(stream, records=runtime_records,
                 no_followup=bool(deferred_card) or (not move['allow_questions'] and not move['review_reserved'] and not question))
             async for chunk in pump_durable_chunks(
                 guarded,
@@ -3336,11 +3357,6 @@ async def chat_send(
                                     or r.get('draft_id') for r in runtime_records)
                         and not learner_turn_used(full_reply)):
                     body._classroom_review = prompt_parts.classroom_review
-                if (demo and demo.spec and not has_block_tool and not runtime_stop_reason
-                        and not body._offer_question_card and not body._classroom_review
-                        and not getattr(provider, 'last_response_truncated', False)
-                        and not any(r.get('tool_name') == 'user_steer' or r.get('draft_id') for r in runtime_records)):
-                    body._teaching_demo = demo.spec
                 from app.services.coach_chat_store import persist_tool_receipts
                 if body.replace_reply_id:
                     if runtime_stop_reason or getattr(provider, 'last_response_truncated', False):

@@ -360,7 +360,7 @@ function ModelLimitSubpanel({ providerName, modelId, initialValues, busy, onSave
             placeholder={`${tr('默认')}：${defaultContext.toLocaleString()} (${formatTokenLimit(defaultContext)})`}
             value={context}
             onChange={e => { setContext(e.target.value); setDirty(true); setError('') }}
-            onKeyDown={e => { if (e.key === 'Enter' && dirty && !inputDisabled) { e.preventDefault(); handleSave() } }}
+            onKeyDown={e => { if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === 'Enter' && dirty && !inputDisabled) { e.preventDefault(); handleSave() } }}
           />
         </Field>
         <Field label="最大输出上限（tokens）" htmlFor={`sub-out-${safeId}`}>
@@ -374,7 +374,7 @@ function ModelLimitSubpanel({ providerName, modelId, initialValues, busy, onSave
             placeholder={`${tr('默认')}：${defaultOutput.toLocaleString()} (${formatTokenLimit(defaultOutput)})`}
             value={output}
             onChange={e => { setOutput(e.target.value); setDirty(true); setError('') }}
-            onKeyDown={e => { if (e.key === 'Enter' && dirty && !inputDisabled) { e.preventDefault(); handleSave() } }}
+            onKeyDown={e => { if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === 'Enter' && dirty && !inputDisabled) { e.preventDefault(); handleSave() } }}
           />
         </Field>
       </div>

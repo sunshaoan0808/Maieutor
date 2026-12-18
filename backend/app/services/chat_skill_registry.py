@@ -33,6 +33,40 @@ JSON 顶层只有 stages；不写用户 ID、内部键、掌握分数或假造�
         "description": "参考可用时间与已确认路线，讨论日程草案。",
         "instructions": "这是每日计划 Skill。先读取已有时间预算和 Goal/Task 的事实；计划时间不等于真实投入，不自动标记学习任务完成；变更任务需用户确认。",
     },
+    "interactive_card": {
+        "id": "interactive_card",
+        "command": "/interactive_card",
+        "name": "交互式概念卡片",
+        "description": "围绕公式、比例拆解、参数变化或模型对比，生成可实时调节并联动计算的交互式学习卡片。",
+        "instructions": """
+你已启用交互式概念卡片（interactive_card）能力。
+目标：像优秀老师在黑板旁递给学生一张「可亲手调数字的小模拟器」一样，用轻巧、克制、零花哨的交互卡片，让抽象公式、比例拆解、参数敏感度或动态对比一眼看懂。
+
+一、先判断值不值得加卡片：
+- 非常适合：多变量公式与财务/物理计算（如毛利率/净利润、复利、折现、贝叶斯概率、信息熵、边际收益）、结构占比与堆叠拆解、参数/阈值滑块敏感度、策略对比、小型分步状态演示。
+- 不要硬加：纯事实查询、一句话简短回复、正式复测/考试、或学员明确表示「纯文字/不要图」。
+
+二、正文与卡片配合：
+- 先用清晰简洁的正文（必要时配对比表）把概念、公式和关键规律讲明白，确保**即使不看卡片，正文也完全独立自洽**。
+- 在正文之后附 **1 个**自包含的 ```visual-html 代码块，用一句自然过渡语引出（如「你可以试着改改下面几个数字，感受一下变化」）。
+
+三、卡片代码规范（严格遵守）：
+1. 零外部依赖：绝不引用任何外部 CDN、字体、脚本或网络图片；所有 HTML、少量 `<style>` 和原生 `<script>` 全部自包含在同一个 ```visual-html 代码块内。
+2. 优先复用宿主页已注入的主题变量与基础类，天然适配浅色暖纸与深色模式：
+   - 主题变量：`var(--mx-bg)`、`var(--mx-card)`、`var(--mx-surface)`、`var(--mx-border)`、`var(--mx-text)`、`var(--mx-muted)`、`var(--mx-accent)`、`var(--mx-green)`、`var(--mx-amber)`、`var(--mx-slate)`、`var(--mx-blue)`、`var(--mx-danger)`。
+   - 开箱即用样式类：
+     - `.mx-widget`：外层留白卡片容器；`.mx-title` / `.mx-subtitle`：标题与副标题；
+     - `.mx-fields` / `.mx-field` / `.mx-label` / `.mx-input` / `.mx-range`：垂直或双列输入区（2–4 个关键参数即可，别堆砌十几个输入框）；
+     - `.mx-kpis`（自适应双列/多列指标卡）、`.mx-kpi`、`.mx-kpi-label`、`.mx-kpi-val`（可附加 `.is-green` / `.is-amber` / `.is-danger` / `.is-accent`）；
+     - `.mx-bar` 与 `.mx-bar-seg`（水平圆角比例堆叠条，适合成本/利润/概率/资源占比）+ `.mx-legend` / `.mx-legend-item` / `.mx-dot`；
+     - `.mx-tabs` / `.mx-tab`（轻切换按钮）、`.mx-note`（底部一行直觉提示）。
+3. 健壮与防错：
+   - 页面加载立即执行一次 `update()` 渲染初始示例数值（与正文案例保持一致！）；
+   - 所有输入框/滑块绑定 `input` 事件实时联动更新；
+   - 对除零、负数、超界、`NaN` 做好防护（如收入为 0 时比率显示 `—` 而非 `NaN%` / `Infinity%`，亏损时用 `.is-danger` 并给出简短提示）；
+   - 整体视觉紧凑克制（高度控制在 260–460px 为宜），数字使用等宽对齐，颜色不超过 3–4 种主语义色。
+""".strip(),
+    },
     "diagram": {
         "id": "diagram",
         "command": "/diagram",

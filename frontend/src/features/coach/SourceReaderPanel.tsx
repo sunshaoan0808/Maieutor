@@ -429,6 +429,7 @@ export function SourceReaderPanel({
                 value={materialQuery}
                 onChange={e => setMaterialQuery(e.target.value)}
                 onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
                   if (e.key === 'Enter' && filteredMaterials.length === 1) {
                     e.preventDefault()
                     onSelectMaterial(filteredMaterials[0].id)

@@ -21,11 +21,46 @@ describe('RichVisualBlock helpers', () => {
     expect(classifyVisualBlock('python', 'print(1)')).toBeNull()
   })
 
-  it('wraps sandboxed html with strict no-network CSP and height reporter', () => {
-    const out = buildSandboxedHtml('<svg><rect width="10" height="10"/></svg>', 'svg', 'test-frame', false)
+  it('wraps sandboxed html with strict no-network CSP, Maieutor theme tokens, and height reporter', () => {
+    const out = buildSandboxedHtml('<div class="mx-widget"><h3 class="mx-title">利润模拟</h3></div>', 'visual-html', 'test-frame', false)
     expect(out).toContain("default-src 'none'")
     expect(out).toContain('mx-visual-height')
-    expect(out).toContain('<svg><rect width="10" height="10"/></svg>')
+    expect(out).toContain('--mx-bg:')
+    expect(out).toContain('--mx-green:')
+    expect(out).toContain('.mx-widget')
+    expect(out).toContain('.mx-kpis')
+    expect(out).toContain('.mx-bar')
+    expect(out).toContain('<div class="mx-widget"><h3 class="mx-title">利润模拟</h3></div>')
+
+    const fullDoc = buildSandboxedHtml('<!doctype html><html><head><title>x</title></head><body><div class="mx-widget">ok</div></body></html>', 'visual-html', 'full-doc', true)
+    expect(fullDoc).toContain("default-src 'none'")
+    expect(fullDoc).toContain('--mx-bg: #1A1916')
+    expect(fullDoc).toContain('mx-visual-height')
+  })
+
+  it('shows a polished streaming placeholder while visual-html is streaming instead of raw code', () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    act(() => {
+      root.render(
+        <RichVisualBlock
+          lang="visual-html"
+          code="<div class='mx-widget'>partial"
+          kind="html"
+          autoPreview={true}
+          streaming={true}
+        >
+          <code>{'<div class="mx-widget">partial'}</code>
+        </RichVisualBlock>,
+      )
+    })
+    expect(host.textContent).toContain('交互卡片')
+    expect(host.textContent).toContain('正在构建交互卡片…')
+    expect(host.querySelector('pre')).toBeNull()
+
+    act(() => root.unmount())
+    host.remove()
   })
 
   it('preserves Mermaid foreignObject text labels while stripping script tags', () => {

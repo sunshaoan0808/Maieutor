@@ -319,6 +319,13 @@ class OpenAIProvider(AIProvider):
         reason = self._get_attr_or_key(details, "reason", "")
         if event_type == "response.incomplete" or status == "incomplete" or reason == "max_output_tokens":
             self.last_response_truncated = True
+        usage = self._get_attr_or_key(response, "usage", None) if response is not None else None
+        if usage:
+            self.record_last_usage(
+                input_tokens=self._get_attr_or_key(usage, "input_tokens", 0) or 0,
+                output_tokens=self._get_attr_or_key(usage, "output_tokens", 0) or 0,
+                total_tokens=self._get_attr_or_key(usage, "total_tokens", 0) or 0,
+            )
 
     def _responses_instructions(self, instructions: Optional[str]) -> str:
         text = (instructions or "").strip()

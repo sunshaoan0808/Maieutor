@@ -1050,7 +1050,7 @@
   "后端检索后注入": "Inject after backend retrieval",
   "后续独立分组：支持": "Future independent groups: support",
   "后一天": "Next day",
-  "忽略": "Ignore",
+  "忽略": "Dismiss",
   "忽略这条候选记忆？": "Ignore this candidate memory?",
   "画像操作失败，请刷新后重试": "Profile action failed. Refresh and try again.",
   "画像修正记录 ·": "Profile correction history ·",
@@ -7400,7 +7400,6 @@
   "另一窗口已更新正文。本页暂存了未保存的草稿，请先复制后再加载最新版。": "This document changed in another window. Your unsaved draft is kept here—copy it before loading the latest version.",
   "复制草稿": "Copy draft",
   "当前文档暂时无法继续保存，已暂存你的草稿，请先复制后再重新打开。": "This document cannot be saved right now. Your draft has been kept—copy it before reopening.",
-  "忽略": "Dismiss",
   "恢复未保存草稿": "Restore unsaved draft",
   "恢复本次输入": "Restore input",
   "放弃草稿": "Discard draft",
@@ -7408,5 +7407,13 @@
   "正在核对保存结果…": "Checking save status…",
   "终端环境": "Shell environment",
   "连接中断，暂无法确认替换是否已保存，请联网后刷新核对": "Connection lost before confirmation. Refresh once reconnected to verify whether the replacement saved.",
-  "重新加载最新版失败，已保留当前草稿": "Failed to load the latest version. Your current draft was kept."
+  "重新加载最新版失败，已保留当前草稿": "Failed to load the latest version. Your current draft was kept.",
+  "三步接入：部署启问 → 创建并保存令牌 → 在 MCP 客户端配置上方地址。若不希望上传后续对话，请关闭客户端内的对话同步选项。": "Setup: deploy Maieutor; create and save the token; configure your MCP client with the URL above. Disable conversation sync in your client when you do not want future conversations uploaded.",
+  "适用于支持 Authorization 请求头的通用 MCP 客户端。完整令牌只显示一次，可随时撤销。": "For MCP clients that accept an Authorization header. The full token is shown only once. Revoke it at any time.",
+  "粘贴 API Key（使用中转站请先展开下方高级选项）": "Paste API Key (expand Advanced below first if using a custom proxy)",
+  "知识提取引擎": "Knowledge extraction engine",
+  "知识提取引擎当前未启用": "Knowledge extraction engine is currently disabled",
+  "标准课程": "Standard course",
+  "交互卡片": "Interactive card",
+  "正在构建交互卡片…": "Building interactive card…"
 }

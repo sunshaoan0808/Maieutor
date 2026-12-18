@@ -104,17 +104,215 @@ export function buildSandboxedHtml(code: string, lang: string, frameId: string, 
   const trimmed = code.trim()
   const csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;"
   const baseCss = `
-    :root { color-scheme: ${dark ? 'dark' : 'light'}; }
+    :root {
+      color-scheme: ${dark ? 'dark' : 'light'};
+      --mx-bg: ${dark ? '#1A1916' : '#FAF8F4'};
+      --mx-card: ${dark ? '#23211D' : '#FFFFFF'};
+      --mx-surface: ${dark ? '#2B2823' : '#F4F1EA'};
+      --mx-border: ${dark ? 'rgba(255,255,255,0.11)' : 'rgba(28,25,23,0.10)'};
+      --mx-border-strong: ${dark ? 'rgba(255,255,255,0.18)' : 'rgba(28,25,23,0.18)'};
+      --mx-text: ${dark ? '#F3EFE7' : '#1E1B18'};
+      --mx-muted: ${dark ? '#A69F95' : '#6F685F'};
+      --mx-accent: ${dark ? '#60A5FA' : '#2563EB'};
+      --mx-green: ${dark ? '#34D399' : '#2B8A6E'};
+      --mx-amber: ${dark ? '#F59E0B' : '#D99036'};
+      --mx-slate: ${dark ? '#94A3B8' : '#8E9AA8'};
+      --mx-blue: ${dark ? '#60A5FA' : '#3B82F6'};
+      --mx-danger: ${dark ? '#F87171' : '#DC2626'};
+      --mx-radius: 14px;
+    }
     * { box-sizing: border-box; }
     html, body {
-      margin: 0; padding: 14px;
-      background: ${dark ? '#18191d' : '#fcfcfd'};
-      color: ${dark ? '#eceef2' : '#1e2028'};
-      font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-      line-height: 1.6;
+      margin: 0;
+      padding: 16px;
+      background: var(--mx-bg);
+      color: var(--mx-text);
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
       overflow-x: auto;
     }
     svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+    .mx-widget {
+      background: var(--mx-card);
+      border: 1px solid var(--mx-border);
+      border-radius: var(--mx-radius);
+      padding: 18px 20px;
+      box-shadow: ${dark
+        ? 'inset 0 1px 0 rgba(255,255,255,0.06), 0 1px 3px rgba(0,0,0,0.28)'
+        : 'inset 0 1px 0 rgba(255,255,255,0.7), 0 1px 3px rgba(28,25,23,0.05)'};
+    }
+    .mx-title {
+      margin: 0 0 4px;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      color: var(--mx-text);
+    }
+    .mx-subtitle {
+      margin: 0 0 14px;
+      font-size: 12.5px;
+      color: var(--mx-muted);
+    }
+    .mx-fields {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .mx-fields.is-2col {
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    }
+    .mx-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .mx-label, label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--mx-muted);
+    }
+    .mx-input, input[type="number"], input[type="text"], select {
+      width: 100%;
+      height: 38px;
+      padding: 0 14px;
+      border: 1px solid var(--mx-border);
+      border-radius: 999px;
+      background: ${dark ? 'rgba(255,255,255,0.04)' : '#FFFFFF'};
+      color: var(--mx-text);
+      font-family: inherit;
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+      outline: none;
+      box-shadow: inset 0 1px 2px rgba(0,0,0,${dark ? '0.2' : '0.04'});
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+    .mx-input:focus, input[type="number"]:focus, input[type="text"]:focus, select:focus {
+      border-color: var(--mx-green);
+      box-shadow: 0 0 0 3px ${dark ? 'rgba(52,211,153,0.18)' : 'rgba(43,138,110,0.14)'};
+    }
+    .mx-range, input[type="range"] {
+      width: 100%;
+      accent-color: var(--mx-green);
+      cursor: pointer;
+    }
+    .mx-kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 12px 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--mx-border);
+    }
+    .mx-kpi {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .mx-kpi-label {
+      font-size: 12px;
+      color: var(--mx-muted);
+    }
+    .mx-kpi-val {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      color: var(--mx-text);
+    }
+    .mx-kpi-val.is-green { color: var(--mx-green); }
+    .mx-kpi-val.is-amber { color: var(--mx-amber); }
+    .mx-kpi-val.is-danger { color: var(--mx-danger); }
+    .mx-kpi-val.is-accent { color: var(--mx-accent); }
+    .mx-bar {
+      display: flex;
+      width: 100%;
+      height: 14px;
+      margin-top: 14px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--mx-surface);
+    }
+    .mx-bar-seg {
+      height: 100%;
+      transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .mx-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      margin-top: 9px;
+      font-size: 12px;
+      color: var(--mx-muted);
+    }
+    .mx-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .mx-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex: none;
+    }
+    .mx-tabs {
+      display: inline-flex;
+      gap: 4px;
+      padding: 3px;
+      margin-bottom: 12px;
+      border-radius: 10px;
+      background: var(--mx-surface);
+    }
+    .mx-tab, .mx-btn {
+      border: 0;
+      border-radius: 7px;
+      padding: 5px 11px;
+      background: transparent;
+      color: var(--mx-muted);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .mx-tab.is-active, .mx-tab[aria-selected="true"] {
+      background: var(--mx-card);
+      color: var(--mx-text);
+      box-shadow: 0 1px 2px rgba(0,0,0,${dark ? '0.28' : '0.08'});
+    }
+    .mx-btn {
+      background: var(--mx-surface);
+      color: var(--mx-text);
+      border: 1px solid var(--mx-border);
+    }
+    .mx-btn:hover { border-color: var(--mx-border-strong); }
+    .mx-note {
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--mx-muted);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    th, td {
+      padding: 7px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--mx-border);
+    }
+    th {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--mx-muted);
+    }
   `
   const heightScript = `<script>
     (function(){
@@ -129,6 +327,9 @@ export function buildSandboxedHtml(code: string, lang: string, frameId: string, 
         } catch(e) {}
       }
       window.addEventListener('load', send);
+      window.addEventListener('input', send, true);
+      window.addEventListener('change', send, true);
+      window.addEventListener('click', function(){ setTimeout(send, 20); }, true);
       if (typeof ResizeObserver !== 'undefined' && document.body) {
         new ResizeObserver(send).observe(document.body);
       }
@@ -138,7 +339,7 @@ export function buildSandboxedHtml(code: string, lang: string, frameId: string, 
   </script>`
 
   if (/^<!doctype\s+html/i.test(trimmed) || /<html[\s>]/i.test(trimmed)) {
-    const injectHead = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">`
+    const injectHead = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}</style>`
     let doc = trimmed
     if (/<head[\s>]/i.test(doc)) {
       doc = doc.replace(/<head([^>]*)>/i, `<head$1>${injectHead}`)
@@ -462,7 +663,7 @@ export function RichVisualBlock({
 
   const badgeLabel = kind === 'mermaid'
     ? detectMermaidBadge(lang, effectiveCode, Boolean(parsedMindmap))
-    : (lang === 'svg' ? tr('SVG 图形') : tr('HTML 图卡'))
+    : (lang === 'svg' ? tr('SVG 图形') : (lang === 'visual-html' || lang === 'html-preview' ? tr('交互卡片') : tr('HTML 图卡')))
 
   const showVisual = (parsedMindmap || mode === 'preview') && !streaming && !renderError
   const block: ChatDraggableBlock = kind === 'mermaid'
@@ -667,6 +868,23 @@ export function RichVisualBlock({
             )}
           </div>
         )
+      ) : (streaming && kind === 'html' && mode === 'preview') ? (
+        <div className={s.streamingCard} role="status" aria-live="polite">
+          <div className={s.streamingHead}>
+            <Loader2 size={14} className={s.spinner} aria-hidden />
+            <span>{tr('正在构建交互卡片…')}</span>
+          </div>
+          <div className={s.streamingSkeleton} aria-hidden>
+            <div className={s.skelRow} />
+            <div className={s.skelInput} />
+            <div className={s.skelInput} />
+            <div className={s.skelKpis}>
+              <div className={s.skelKpi} />
+              <div className={s.skelKpi} />
+            </div>
+            <div className={s.skelBar} />
+          </div>
+        </div>
       ) : (
         <pre className={s.codePre}>{children}</pre>
       )}

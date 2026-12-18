@@ -107,6 +107,7 @@ export function NoteTreeDialogs({
           value={newFolderName}
           onChange={e => onNewFolderNameChange(e.target.value)}
           onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === 'Enter') onSubmitNewFolder()
           }}
         />
@@ -137,6 +138,7 @@ export function NoteTreeDialogs({
           value={renameNoteTitle}
           onChange={e => onRenameNoteTitleChange(e.target.value)}
           onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === 'Enter' && renameNoteTitle.trim()) void onSubmitRenameNote()
           }}
         />
@@ -248,6 +250,7 @@ export function NoteTreeDialogs({
           value={renameFolderName}
           onChange={e => onRenameFolderNameChange(e.target.value)}
           onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === 'Enter') void onSubmitRenameFolder()
           }}
         />

@@ -319,6 +319,7 @@ export function ProjectDialog({
             value={name}
             onChange={event => setName(event.target.value)}
             onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return
               if (event.key === 'Enter') void save()
             }}
           />

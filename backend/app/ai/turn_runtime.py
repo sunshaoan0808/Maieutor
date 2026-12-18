@@ -434,10 +434,24 @@ def _digest_result(name: str, value: Any) -> str:
         'save_persona_quote': '收藏角色语录',
         'get_distillation_policy': '提炼与洞察策略',
         'update_distillation_policy': '调整提炼与洞察策略',
+        'load_tools': '按需加载工具',
+        'load_skill': '加载教学能力',
     }
     label = labels.get(name, name)
     if not isinstance(value, dict):
         return f'{label}：返回完成'
+    if name == 'load_tools':
+        loaded = [str(item) for item in (value.get('loaded') or []) if item]
+        active = [str(item) for item in (value.get('already_active') or []) if item]
+        if loaded:
+            return f'按需加载工具：{", ".join(loaded[:4])}'
+        if active:
+            return f'工具已就绪：{", ".join(active[:4])}'
+        return '按需加载工具：无新增可用工具'
+    if name == 'load_skill':
+        sname = str(value.get('name') or value.get('skill_id') or '').strip()
+        if sname and not value.get('error'):
+            return f'已加载教学能力：{sname}'
     if value.get('error'):
         if value.get('status') == 'needs_refinement':
             return f'{label}：需按细粒度要求补充后重试'
@@ -559,6 +573,7 @@ async def run_turn(
     user_id: int,
     execute: ToolExecutor,
     enabled_tools: dict[str, ToolSpec] | None = None,
+    deferred_tools: dict[str, ToolSpec] | None = None,
     max_rounds: int = MAX_ROUNDS,
     tool_stage_seconds: float = TOOL_STAGE_SECONDS,
     heartbeat_interval: float = 15.0,
@@ -581,6 +596,7 @@ async def run_turn(
     profile = provider.model_profile
     max_rounds = min(MAX_ROUNDS, max(1, int(max_rounds)))
     tool_specs = dict(COACH_READ_TOOLS if enabled_tools is None else enabled_tools)
+    deferred_pool = dict(deferred_tools or {})
     history = _wire_messages(codec.protocol, messages, system_prompt)
     cache: dict[str, tuple[str, str, list[dict], list[dict]]] = {}
     inflight: dict[str, asyncio.Task] = {}
@@ -618,9 +634,36 @@ async def run_turn(
                 raise ValueError(error_code)
             validated = spec.validate(args, user_id=user_id)
             key = json.dumps([name, validated], ensure_ascii=False, sort_keys=True)
-            # A conflict reread must see the current revision, not the turn cache.
-            cacheable = spec.kind == 'read' and name not in SESSION_STATE_TOOLS
-            if cacheable and key in cache:
+            # A conflict reread or dynamic tool load must not be served from stale cache.
+            cacheable = spec.kind == 'read' and name not in SESSION_STATE_TOOLS and name != 'load_tools'
+            if name == 'load_tools':
+                loaded_names: list[str] = []
+                already_active: list[str] = []
+                unavailable: list[str] = []
+                for req_name in validated.get('names') or []:
+                    if req_name in tool_specs and req_name != 'load_tools':
+                        already_active.append(req_name)
+                    elif req_name in deferred_pool:
+                        tool_specs[req_name] = deferred_pool.pop(req_name)
+                        loaded_names.append(req_name)
+                    else:
+                        unavailable.append(req_name)
+                value = {
+                    'status': 'ok',
+                    'loaded': loaded_names,
+                    'already_active': already_active,
+                    'unavailable': unavailable,
+                    'remaining_deferred_count': len(deferred_pool),
+                    'hint': (
+                        '已加载的工具现已在下一轮工具列表中生效，可直接调用。'
+                        if loaded_names else
+                        '所选工具已就绪或当前回合不可用，请基于现有工具继续。'
+                    ),
+                }
+                content = _truncate_result(value, min(spec.result_cap, 32000))
+                digest = _digest_result(name, value)
+                cached_sources = []
+            elif cacheable and key in cache:
                 content, digest, cached_sources, attachments = cache[key]
                 status = 'cached'
                 value = None
@@ -657,10 +700,14 @@ async def run_turn(
                 if isinstance(value, dict) and '_vision_attachments' in value:
                     attachments = _vision_attachments(value['_vision_attachments'])
                     value = {k: v for k, v in value.items() if k != '_vision_attachments'}
-                content = wrap_untrusted_context(
-                    f'工具 {name} 的查询结果',
-                    _truncate_result(value, min(spec.result_cap, 32000)),
-                    source=f'coach_tool:{name}')
+                if name == 'load_skill':
+                    # Trusted built-in Skill specification returned verbatim so the model follows it.
+                    content = _truncate_result(value, min(spec.result_cap, 32000))
+                else:
+                    content = wrap_untrusted_context(
+                        f'工具 {name} 的查询结果',
+                        _truncate_result(value, min(spec.result_cap, 32000)),
+                        source=f'coach_tool:{name}')
                 problem = _business_error(name, value)
                 digest = problem or _digest_result(name, value)
                 cached_sources = _sources(value)

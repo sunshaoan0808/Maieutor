@@ -235,43 +235,56 @@ async def test_scoped_transfer_uses_confirmed_bank_link_without_naming_method(re
 
 
 @pytest.mark.asyncio
-async def test_demo_can_follow_up_on_the_actual_previous_card(replay):
-    from test_teaching_demo import SCENES
-    replay.client.headers['X-Mnemox-Teaching-Demo'] = '2'
-    msg, spec = SCENES[0]
-    replay.model.text = '看这条线。\n```teach-demo\n' + json.dumps(spec) + '\n```'
-    await replay.send(msg)
+async def test_interactive_card_skill_replaces_hardcoded_scenes_across_any_domain(replay):
+    """Any subject (e.g. finance, probability, calculus) gets load_skill(interactive_card) without fixed scene lock-in."""
+    replay.model.native = ()
     provider = chat.AIProviderFactory.create_provider.return_value
-    prompts = []
+    captured_tools = []
+    captured_prompts = []
 
-    async def capture(**kwargs):
-        prompts.append(kwargs['system_prompt'])
-        yield '观察两点间距。'
+    async def capture(**body):
+        captured_tools.append([tool['function'] for tool in body.get('tools', [])])
+        sys_msg = next((m.get('content', '') for m in body.get('messages', []) if m.get('role') == 'system'), '')
+        captured_prompts.append(sys_msg)
+        return await replay.model.create(**body)
 
-    provider.chat_stream = capture
-    response = await replay.client.post('/api/chat/send', json={
-        'conversation_id': replay.conversation_id, 'message': '能让我拖动刚才那两个点吗？',
-        'turn_id': '00000000-0000-4000-8000-000000000991', 'chat_mode': 'normal'})
-    assert response.status_code == 200 and '上轮教具初始数据' in prompts[0] and 'scene="curve"' in prompts[0]
-
-
-@pytest.mark.asyncio
-async def test_model_may_choose_an_existing_representation_without_keyword(replay):
-    from test_teaching_demo import SCENES
-    replay.client.headers['X-Mnemox-Teaching-Demo'] = '2'
-    spec = SCENES[-1][1]
-    replay.model.text = '相邻两个数逆序就交换。\n```teach-demo\n' + json.dumps(spec) + '\n```'
-    _, reply = await replay.send('用动画演示一下，从左往右比较相邻两个数，如何把最大的换到最后？')
-    assert reply['ui_blocks'][0]['spec'] == spec
+    provider.client.chat.completions.create = capture
+    replay.model.text = '毛利润 = 收入 - 直接成本；净利润进一步扣除经营费用与税费。'
+    _, reply = await replay.send('给我讲一下毛利率、利润、净利润、毛利的区别')
+    assert reply['content'] == replay.model.text
+    tool_names = [t['name'] for t in captured_tools[0]]
+    assert len(tool_names) <= 10
+    assert 'load_skill' in tool_names
+    load_skill_desc = next(t['description'] for t in captured_tools[0] if t['name'] == 'load_skill')
+    assert 'interactive_card' in load_skill_desc
+    assert 'interactive_card' in captured_prompts[0]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('message,scene', [
-    ('我只有两分钟，帮我画图解释条件概率', None),
-    ('我不想看正方体，给我演示一下抛物线的切线怎么变', 'curve'),
-    ('为什么 y=x² 在原点附近越来越平？用动画演示一下', 'curve'),
+async def test_no_visual_preference_suppresses_interactive_card_skill(replay):
+    replay.model.native = ()
+    provider = chat.AIProviderFactory.create_provider.return_value
+    captured_tools = []
+
+    async def capture(**body):
+        captured_tools.append([tool['function'] for tool in body.get('tools', [])])
+        return await replay.model.create(**body)
+
+    provider.client.chat.completions.create = capture
+    replay.model.text = '只用文字解释：毛利只扣直接成本，净利扣全部费用。'
+    await replay.send('不要图，纯文字解释一下毛利和净利润的区别')
+    load_skill = next((t for t in captured_tools[0] if t['name'] == 'load_skill'), None)
+    assert load_skill is not None
+    assert 'interactive_card' not in load_skill['description']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('message', [
+    '我只有两分钟，帮我画图解释条件概率',
+    '我不想看正方体，给我演示一下抛物线的切线怎么变',
+    '为什么 y=x² 在原点附近越来越平？用动画演示一下',
 ])
-async def test_media_choice_is_about_the_question_not_time_or_exclusions(replay, message, scene):
+async def test_media_choice_is_about_the_question_not_time_or_exclusions(replay, message):
     from app.services.teaching_demo import PROMPTS
     replay.client.headers['X-Mnemox-Teaching-Demo'] = '2'
     provider = chat.AIProviderFactory.create_provider.return_value
@@ -283,7 +296,8 @@ async def test_media_choice_is_about_the_question_not_time_or_exclusions(replay,
 
     provider.chat_stream = capture
     await replay.send(message)
-    assert [k for k, value in PROMPTS.items() if value in prompts[0]] == ([scene] if scene else [])
+    assert [k for k, value in PROMPTS.items() if value in prompts[0]] == []
+    assert 'mermaid' in prompts[0].lower() or 'visual-html' in prompts[0]
 
 
 @pytest.mark.asyncio

@@ -46,6 +46,10 @@ def requested_brief_answer(turn: TurnIntent) -> bool:
     return turn.direct_style or _explicit_short(turn.cleaned_text)
 
 
+def suppresses_visual(text: str) -> bool:
+    return bool(text and _NO_VISUAL.search(text))
+
+
 def requests_visual(turn: TurnIntent) -> bool:
     return (not turn.is_translation_or_quote and not _NO_VISUAL.search(turn.cleaned_text)
             and any(not negated_at(turn.cleaned_text, match.start()) for match in _VISUAL.finditer(turn.cleaned_text)))

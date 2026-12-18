@@ -1037,6 +1037,7 @@ export function ChatSidebarSection({
           value={renaming?.title ?? ''}
           onChange={event => setRenaming(prev => (prev ? { ...prev, title: event.target.value } : null))}
           onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
             if (event.key === 'Enter') void saveTitle()
           }}
         />

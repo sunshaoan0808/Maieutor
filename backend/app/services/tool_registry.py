@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Callable, Any
+import re
+from typing import AbstractSet, Literal, Callable, Any, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -741,3 +742,248 @@ def coach_tool_schema(spec: ToolSpec, protocol: str) -> dict[str, Any]:
                 'parameters': schema, 'strict': False}
     return {'type': 'function', 'function': {'name': spec.name,
             'description': spec.description, 'parameters': schema}}
+
+
+# ---------------------------------------------------------------------------
+# Progressive Disclosure: 2-tier hot tool surface + on-demand load_tools / load_skill
+# ---------------------------------------------------------------------------
+
+PROGRESSIVE_DISCLOSURE_MAX_INITIAL = 10
+META_TOOL_NAMES = frozenset({"load_tools", "load_skill"})
+
+CORE_HOT_TOOLS: tuple[str, ...] = (
+    "search_materials",
+    "read_material",
+    "search_notes",
+    "update_session_state",
+)
+
+DEFAULT_DYNAMIC_HOT_TOOLS: tuple[str, ...] = (
+    "web_search",
+    "present_mindmap",
+    "present_question_set",
+    "create_note",
+)
+
+LOADABLE_SKILL_SUMMARIES: dict[str, str] = {
+    "interactive_card": "生成可调参数/实时计算的交互式HTML学习卡片",
+    "diagram": "绘制Mermaid流程图/架构图/时序图与图文拆解",
+    "compare": "易混概念多维对比表、误用坑点与场景辨析",
+    "feynman": "费曼大白话复述检验与逻辑跳步纠偏",
+    "socratic": "苏格拉底最小脚手架逐步追问引导",
+    "deepread": "原文核心论点、前提假设与难句深度精读",
+    "quiz": "围绕当前主题生成递进自测题卡",
+    "roadmap": "学习路线结构梳理与局部草案修改",
+}
+
+_CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (re.compile(r"路线|学习路径|阶段|roadmap", re.I), ("get_learning_roadmap", "prepare_roadmap_changes")),
+    (re.compile(r"原图|配图|插图|截图|图中|看图|图片"), ("list_material_images", "inspect_material_image")),
+    (re.compile(r"错题|出题|测验|题卡|自测|考考我|练习题|quiz", re.I), ("present_question_set", "search_wrong_questions")),
+    (re.compile(r"思维导图|脑图|导图|mindmap", re.I), ("present_mindmap",)),
+    (re.compile(r"记笔记|写进笔记|整理成笔记|存到笔记"), ("create_note",)),
+    (re.compile(r"复习|排期|遗忘|闪卡|记忆卡|anki|fsrs", re.I), ("get_review_queue", "create_review_cards")),
+    (re.compile(r"今日任务|今天任务|学习计划|待办|安排.*计划|目标进度"), ("get_today_tasks", "get_goals_and_plans")),
+    (re.compile(r"记住|记忆|忘掉|别忘了|长期偏好"), ("search_memories", "remember")),
+    (re.compile(r"历史对话|上次聊|之前说过|前面讲过"), ("search_conversations", "read_conversation")),
+    (re.compile(r"https?://|网页|联网|最新|搜一下|查一下网上", re.I), ("web_search", "fetch_url")),
+    (re.compile(r"图谱|前置知识|依赖关系|知识网络"), ("trace_concept_graph", "concept_neighborhood")),
+)
+
+
+class LoadToolsArguments(ToolArguments):
+    names: list[str] = Field(min_length=1, max_length=6)
+
+    @field_validator("names")
+    @classmethod
+    def _clean_names(cls, value: list[str]) -> list[str]:
+        cleaned = [str(item or "").strip() for item in value if str(item or "").strip()]
+        if not cleaned:
+            raise ValueError("names must contain at least one tool name")
+        return list(dict.fromkeys(cleaned))[:6]
+
+
+class LoadSkillArguments(ToolArguments):
+    skill_id: str = Field(min_length=1, max_length=40)
+
+    @field_validator("skill_id")
+    @classmethod
+    def _clean_skill_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not cleaned:
+            raise ValueError("skill_id must not be empty")
+        return cleaned
+
+
+@dataclass(frozen=True)
+class ProgressiveToolSurface:
+    initial_tools: dict[str, ToolSpec]
+    deferred_tools: dict[str, ToolSpec]
+    all_authorized_tools: dict[str, ToolSpec]
+    loadable_skill_ids: frozenset[str]
+
+
+def _make_load_tools_spec(deferred_tools: dict[str, ToolSpec]) -> ToolSpec:
+    entries = [
+        f"{name}({spec.label or spec.description[:14]})"
+        for name, spec in deferred_tools.items()
+    ]
+    catalog = "、".join(entries)
+    return ToolSpec(
+        name="load_tools",
+        description=(
+            "按需展开更多可用工具的完整参数定义（同轮立即生效，一次最多加载6个）。"
+            f"当前可按需加载：{catalog}"
+        ),
+        arguments=LoadToolsArguments,
+        permission="owner_read",
+        risk_level="read_only",
+        timeout_seconds=5,
+        kind="read",
+        label="按需加载工具",
+        result_cap=4000,
+        parallel_safe=False,
+    )
+
+
+def _make_load_skill_spec(ordered_skill_ids: Sequence[str]) -> ToolSpec:
+    entries = [
+        f"{sid}({LOADABLE_SKILL_SUMMARIES[sid]})"
+        for sid in ordered_skill_ids
+        if sid in LOADABLE_SKILL_SUMMARIES
+    ]
+    catalog = "；".join(entries)
+    return ToolSpec(
+        name="load_skill",
+        description=(
+            "当本轮教学适合采用特定高阶展示或引导方法时，按需读取对应 Skill 规范并在本轮直接执行"
+            "（纯方法指导，不额外扩大数据写入权限）。"
+            f"可选：{catalog}"
+        ),
+        arguments=LoadSkillArguments,
+        permission="owner_read",
+        risk_level="read_only",
+        timeout_seconds=5,
+        kind="read",
+        label="加载教学能力",
+        result_cap=6000,
+        parallel_safe=True,
+    )
+
+
+def build_progressive_tool_surface(
+    all_enabled_tools: dict[str, ToolSpec],
+    *,
+    hot_tool_names: Sequence[str] = (),
+    demoted_tool_names: AbstractSet[str] = frozenset(),
+    preferred_skill_ids: Sequence[str] = (),
+    excluded_skill_ids: AbstractSet[str] = frozenset(),
+    message: str = "",
+    selected_skill: dict | None = None,
+    allow_skill_loading: bool = True,
+    max_initial_tools: int = PROGRESSIVE_DISCLOSURE_MAX_INITIAL,
+) -> ProgressiveToolSurface:
+    """Split policy-authorized tools into a compact initial hot pool (<= 10) + deferred pool.
+
+    Never grants any tool outside ``all_enabled_tools``.
+    """
+    if not all_enabled_tools:
+        return ProgressiveToolSurface(
+            initial_tools={},
+            deferred_tools={},
+            all_authorized_tools={},
+            loadable_skill_ids=frozenset(),
+        )
+
+    cap = max(2, int(max_initial_tools))
+    offer_load_skill = bool(allow_skill_loading and selected_skill is None)
+    ordered_skills: list[str] = []
+    if offer_load_skill:
+        for sid in preferred_skill_ids:
+            if sid in LOADABLE_SKILL_SUMMARIES and sid not in excluded_skill_ids and sid not in ordered_skills:
+                ordered_skills.append(sid)
+        for sid in LOADABLE_SKILL_SUMMARIES:
+            if sid not in excluded_skill_ids and sid not in ordered_skills:
+                ordered_skills.append(sid)
+
+    skill_slot = 1 if (offer_load_skill and ordered_skills) else 0
+    needs_deferral = len(all_enabled_tools) > (cap - skill_slot)
+
+    if not needs_deferral:
+        initial_tools = dict(all_enabled_tools)
+        deferred_tools: dict[str, ToolSpec] = {}
+    else:
+        regular_budget = max(1, cap - skill_slot - 1)  # reserve 1 slot for load_tools
+        initial_tools = {}
+
+        def _add(tool_name: str) -> bool:
+            if len(initial_tools) >= regular_budget:
+                return False
+            if tool_name in all_enabled_tools and tool_name not in initial_tools:
+                initial_tools[tool_name] = all_enabled_tools[tool_name]
+                return True
+            return False
+
+        # 1. Contextual immediate tools (at most 2, strictly from all_enabled_tools)
+        contextual: list[str] = []
+        if selected_skill and selected_skill.get("id") == "roadmap" and selected_skill.get("source") != "custom":
+            contextual.extend(("get_learning_roadmap", "prepare_roadmap_changes"))
+        if message:
+            for pattern, candidates in _CONTEXTUAL_TOOL_HINTS:
+                if pattern.search(message):
+                    for candidate in candidates:
+                        if candidate in all_enabled_tools and candidate not in contextual:
+                            contextual.append(candidate)
+        added_contextual = 0
+        for name in contextual:
+            if added_contextual >= 2:
+                break
+            if _add(name):
+                added_contextual += 1
+
+        # 2. Fixed core hot tools
+        for name in CORE_HOT_TOOLS:
+            _add(name)
+
+        # 3. User-personalized hot tools from daily tool review (skipping demoted tools)
+        for name in hot_tool_names:
+            if name in demoted_tool_names:
+                continue
+            _add(name)
+
+        # 4. Cold-start default dynamic hot tools (skipping demoted tools)
+        for name in DEFAULT_DYNAMIC_HOT_TOOLS:
+            if name in demoted_tool_names:
+                continue
+            _add(name)
+
+        # 5. Fill any leftover slots deterministically (non-demoted first)
+        for name in all_enabled_tools:
+            if name not in demoted_tool_names:
+                _add(name)
+        for name in all_enabled_tools:
+            _add(name)
+
+        deferred_tools = {
+            name: spec for name, spec in all_enabled_tools.items()
+            if name not in initial_tools
+        }
+        if deferred_tools:
+            initial_tools["load_tools"] = _make_load_tools_spec(deferred_tools)
+
+    loadable_ids: frozenset[str] = frozenset()
+    if skill_slot:
+        initial_tools["load_skill"] = _make_load_skill_spec(ordered_skills)
+        loadable_ids = frozenset(ordered_skills)
+
+    all_authorized = dict(all_enabled_tools)
+    for meta_name in META_TOOL_NAMES:
+        if meta_name in initial_tools:
+            all_authorized[meta_name] = initial_tools[meta_name]
+
+    return ProgressiveToolSurface(
+        initial_tools=initial_tools,
+        deferred_tools=deferred_tools,
+        all_authorized_tools=all_authorized,
+        loadable_skill_ids=loadable_ids,
+    )

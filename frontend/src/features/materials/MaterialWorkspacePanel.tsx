@@ -405,6 +405,7 @@ export function MaterialWorkspacePanel({
                 onChange={e => setUserIntent(e.target.value)}
                 placeholder={tr('例如：两周后要考矩阵分解，基础概念我已经学过，重点攻破应用题')}
                 onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
                   if (e.key === 'Enter') void handleReprepare(true)
                 }}
               />

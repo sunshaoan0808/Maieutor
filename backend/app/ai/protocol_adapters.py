@@ -15,7 +15,8 @@ from app.ai.gemini_provider import GeminiProvider
 from app.ai.openai_provider import OpenAIProvider
 from app.ai.request_params import request_with_parameter_retry, stream_with_parameter_retry
 from app.ai.tool_compat import (
-    capability_scope, is_tool_unsupported_error, provider_tools_available, remember_provider_tool_unsupported,
+    cached_rejections, capability_scope, is_tool_unsupported_error, key as compat_key,
+    provider_tools_available, remember_provider_tool_unsupported, remember_rejection,
 )
 from app.ai.protocols import (
     CHAT_COMPLETIONS,
@@ -195,6 +196,52 @@ class ResponsesAdapter(OpenAIProvider):
                         parts.append(str(text))
         return "".join(parts)
 
+    @staticmethod
+    def _requires_streaming_error(exc: Exception) -> bool:
+        records = error_records(exc)
+        for item in records:
+            msg = error_message(item)
+            if not msg:
+                continue
+            if (
+                ("stream" in msg and any(k in msg for k in (
+                    "must be set to true",
+                    "must be true",
+                    "is required",
+                    "only support",
+                    "required",
+                    "cannot be false",
+                    "not supported",
+                )))
+                or any(k in msg for k in ("必须开启流式", "仅支持流式", "请开启流式"))
+            ):
+                return True
+        return False
+
+    async def _chat_via_stream(
+        self,
+        messages: List[Dict[str, Any]],
+        system_prompt: Optional[str],
+        temperature: float,
+        effective_max_tokens: int,
+        reasoning_effort: str | None = None,
+    ) -> str:
+        old_max = self.max_output_tokens
+        self.max_output_tokens = effective_max_tokens
+        self.last_response_truncated = False
+        chunks: list[str] = []
+        try:
+            async for chunk in self._stream_responses_content(
+                input_items=self._responses_input(messages),
+                instructions=system_prompt,
+                temperature=temperature,
+                **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
+            ):
+                chunks.append(chunk)
+        finally:
+            self.max_output_tokens = old_max
+        return "".join(chunks)
+
     async def chat(
         self,
         messages: List[Dict[str, Any]],
@@ -204,27 +251,38 @@ class ResponsesAdapter(OpenAIProvider):
         max_tokens: int | None = None,
     ) -> str:
         self.clear_last_usage()
+        self.last_response_truncated = False
         effective_max_tokens = (
             min(self.max_output_tokens, int(max_tokens))
             if isinstance(max_tokens, int) and max_tokens > 0
             else self.max_output_tokens
         )
+        scope = capability_scope(self)
+        cache_key = compat_key(RESPONSES, scope, self.model)
+        if "non_streaming" in cached_rejections(cache_key):
+            return await self._chat_via_stream(
+                messages, system_prompt, temperature, effective_max_tokens, reasoning_effort,
+            )
+
         async def _send(params):
             return await self.client.responses.create(
                 model=self.model, input=self._responses_input(messages),
                 instructions=self._responses_instructions(system_prompt), **params,
             )
-        response = await request_with_parameter_retry(
-            RESPONSES, self.model, self.base_url, temperature, effective_max_tokens, _send, on_error=self.observe_request_error,
-            reasoning_effort=reasoning_effort,
-        )
+        try:
+            response = await request_with_parameter_retry(
+                RESPONSES, self.model, scope, temperature, effective_max_tokens, _send,
+                on_error=self.observe_request_error,
+                reasoning_effort=reasoning_effort,
+            )
+        except Exception as exc:
+            if not self._requires_streaming_error(exc):
+                raise
+            remember_rejection(cache_key, "non_streaming")
+            return await self._chat_via_stream(
+                messages, system_prompt, temperature, effective_max_tokens, reasoning_effort,
+            )
         self._observe_response_event({"type": "", "response": response})
-        usage = self._get_attr_or_key(response, "usage", {}) or {}
-        self.record_last_usage(
-            input_tokens=self._get_attr_or_key(usage, "input_tokens", 0),
-            output_tokens=self._get_attr_or_key(usage, "output_tokens", 0),
-            total_tokens=self._get_attr_or_key(usage, "total_tokens", 0),
-        )
         return self._response_text(response)
 
     async def chat_stream(

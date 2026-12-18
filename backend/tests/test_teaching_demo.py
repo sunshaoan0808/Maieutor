@@ -66,8 +66,10 @@ async def test_split_before_persistence():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('tools,question', [(False, QUESTION), (True, QUESTION), (True, '直接演示并行耗时的变化，别考我')])
-async def test_demo_attaches_once_to_completed_reply(replay, tools, question, monkeypatch):
+async def test_fixed_teaching_demo_scenes_are_retired_in_favor_of_interactive_cards(replay, tools, question, monkeypatch):
     from app.routers import chat
+    from app.services.teaching_demo import PROMPTS
+
     original = chat.assemble_chat_prompt_with_budget
     prompts = []
 
@@ -77,18 +79,17 @@ async def test_demo_attaches_once_to_completed_reply(replay, tools, question, mo
         return result
 
     monkeypatch.setattr(chat, 'assemble_chat_prompt_with_budget', capture)
-    replay.client.headers['X-Mnemox-Teaching-Demo'] = '1'
+    replay.client.headers['X-Mnemox-Teaching-Demo'] = '2'
     replay.model.native = () if tools else None
-    replay.model.text = TEXT + TAIL
+    replay.model.text = (
+        '并行部分要等最慢的一支。\n\n'
+        '```visual-html\n<div class="mx-widget"><h3 class="mx-title">耗时模拟</h3></div>\n```'
+    )
     events, reply = await replay.send(question)
-    assert DEMO_PROMPT in prompts[-1]
-    assert reply['content'].strip() == TEXT.strip()
-    block, = reply['ui_blocks']
-    assert block['kind'] == 'teaching_demo' and block['spec'] == SPEC
-    assert [e['block_id'] for e in events if e.get('type') == 'ui_block_created'] == [block['block_id']]
-    assert 'teach-demo' not in json.dumps(reply.get('timeline'))
-    _, saved = await replay.send(question)
-    assert saved['ui_blocks'] == [block] and replay.model.calls == 1
+    assert all(prompt not in prompts[-1] for prompt in PROMPTS.values())
+    assert '```visual-html' in reply['content']
+    assert not any(e.get('kind') == 'teaching_demo' for e in events)
+    assert not reply.get('ui_blocks')
 
 
 SCENES = [
@@ -102,9 +103,10 @@ SCENES = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('message,spec', SCENES)
-async def test_scoped_scene_delivery(replay, message, spec, monkeypatch):
+async def test_retired_scenes_never_inject_hardcoded_demo_prompts(replay, message, spec, monkeypatch):
     from app.services.teaching_demo import PROMPTS
     from app.routers import chat
+
     original = chat.assemble_chat_prompt_with_budget
     prompts = []
 
@@ -115,13 +117,12 @@ async def test_scoped_scene_delivery(replay, message, spec, monkeypatch):
 
     monkeypatch.setattr(chat, 'assemble_chat_prompt_with_budget', capture)
     replay.client.headers['X-Mnemox-Teaching-Demo'] = '2'
-    replay.model.text = '观察变化。\n```teach-demo\n' + json.dumps(spec) + '\n```'
+    replay.model.native = ()
+    replay.model.text = '观察变化。'
     events, reply = await replay.send(message)
-    assert [k for k, v in PROMPTS.items() if v in prompts[-1]] == [spec['scene']]
+    assert [k for k, v in PROMPTS.items() if v in prompts[-1]] == []
     assert reply['content'].strip() == '观察变化。'
-    assert [b['spec'] for b in reply['ui_blocks']] == [spec]
-    assert sum(e.get('kind') == 'teaching_demo' for e in events) == 1
-    assert not candidate(message, chat._lesson_turn_policy(message, None), '1')
+    assert not any(e.get('kind') == 'teaching_demo' for e in events)
     assert not valid_demo(dict(spec, extra=0))
 
 
@@ -132,11 +133,3 @@ def test_invalid_scene_inputs():
                 dict(sort, values=[1,2,False]), dict(sort, method='quick'), dict(graph, nodes=['A','B','C','T']),
                 dict(graph, edges=[['A','B',-1],['A','T',3]]), dict(graph, edges=[['A','B',0],['B','A',4]])]:
         assert not valid_demo(bad)
-
-
-@pytest.mark.asyncio
-async def test_mismatched_scene_stays_prose(replay):
-    replay.client.headers['X-Mnemox-Teaching-Demo'] = '2'
-    replay.model.text = TEXT + TAIL
-    _, reply = await replay.send(SCENES[0][0])
-    assert reply['content'].strip() == TEXT.strip() and not reply.get('ui_blocks')

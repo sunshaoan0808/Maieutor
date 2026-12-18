@@ -5,7 +5,22 @@ import { localeTag, tr } from '../i18n'
 const TOKEN_KEY = 'study_assistant_token'
 const CJK_MESSAGE = /[\u3400-\u9fff]/
 
+const FRIENDLY_ERROR_CODES: Record<string, { zh: string; en: string }> = {
+  agent_job_not_found: { zh: '任务记录不存在或已过期。', en: 'The task was not found or has expired.' },
+  prepared_job_id_not_allowed: { zh: '当前操作不支持指定预备任务编号。', en: 'A prepared job ID is not allowed for this action.' },
+  agent_job_not_resumable: { zh: '该任务当前状态无法恢复，请重新发起。', en: 'This task cannot be resumed in its current state.' },
+  agent_job_still_active: { zh: '该任务仍在执行中，请稍候。', en: 'This task is still running. Please wait a moment.' },
+  conflicting_kernel_job_ids: { zh: '提交的任务编号冲突，请刷新后重试。', en: 'Conflicting task IDs were provided. Refresh and try again.' },
+  agent_job_not_runnable: { zh: '该任务已完成或无法再次运行。', en: 'This task has already finished or cannot be run.' },
+  agent_job_not_pending: { zh: '该任务已开始处理，无需重复启动。', en: 'This task is already being processed.' },
+  agent_job_not_streamable: { zh: '该任务当前不支持实时流式查看。', en: 'Live streaming is not available for this task.' },
+  agent_job_not_cancellable: { zh: '该任务已结束，无法取消。', en: 'This task has already ended and cannot be cancelled.' },
+  agent_execution_failed: { zh: '后台任务执行失败，请稍后重试。', en: 'The background task failed. Please try again later.' },
+}
+
 function localizeSystemError(message: string, status?: number): string {
+  const mapped = FRIENDLY_ERROR_CODES[message.trim()]
+  if (mapped) return localeTag() === 'en-US' ? mapped.en : mapped.zh
   if (localeTag() !== 'en-US' || !CJK_MESSAGE.test(message)) return message
   const translated = tr(message)
   if (!CJK_MESSAGE.test(translated)) return translated

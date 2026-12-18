@@ -153,6 +153,7 @@ def build_coach_tool_dispatcher(
     primary_provider_name: Optional[str] = None,
     primary_model: Optional[str] = None,
     enabled_tools: dict[str, Any] | None = None,
+    loadable_skill_ids: frozenset[str] | None = None,
     question_limit: int | None = None,
     collected_reply: list[str] | None = None,
     session_state_revision: int = 0,
@@ -173,6 +174,26 @@ def build_coach_tool_dispatcher(
         nonlocal session_state_revision
         if allowed is not None and name not in allowed:
             raise ValueError('unsupported_tool')
+        if name == "load_skill":
+            from app.services.chat_skill_registry import BUILTIN_CHAT_SKILLS
+
+            skill_id = str(args.get("skill_id") or "").strip().lower()
+            allowed_skills = loadable_skill_ids or frozenset()
+            if skill_id not in allowed_skills or skill_id not in BUILTIN_CHAT_SKILLS:
+                return {
+                    "status": "unavailable",
+                    "error": "skill_unavailable",
+                    "available_skills": sorted(allowed_skills),
+                    "message": f"当前回合不可加载 Skill：{skill_id}",
+                }
+            skill = BUILTIN_CHAT_SKILLS[skill_id]
+            return {
+                "status": "loaded",
+                "skill_id": skill["id"],
+                "name": skill["name"],
+                "instructions": skill["instructions"],
+                "hint": "请直接在本轮按该 Skill 规范输出内容，不要向用户暴露工具调用过程。",
+            }
         if name in SESSION_STATE_TOOLS:
             if selected_skill is not None or not conversation_id or allowed is None:
                 raise ValueError('unsupported_tool')

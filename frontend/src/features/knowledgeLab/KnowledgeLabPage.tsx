@@ -198,7 +198,7 @@ export function KnowledgeLabPage() {
       ) : (
         !booting &&
         !ready.enabled && (
-          <Notice tone="warning" title="Knowledge V2 当前未启用" className={s.block}>
+          <Notice tone="warning" title="知识提取引擎当前未启用" className={s.block}>
             需要在服务端开启 <code>KNOWLEDGE_V2_ENABLED</code>；联想和先修路径还需要各自的功能开关。
           </Notice>
         )
@@ -311,7 +311,7 @@ export function KnowledgeLabPage() {
 
 function RuntimePanel({ loading, counts, ready }: { loading: boolean; counts?: { sources: number; claims: number; confirmed_claim_links: number; pending_resolution: number }; ready: Readiness }) {
   const flags: Array<{ label: string; value: string; on: boolean }> = [
-    { label: 'Knowledge V2', value: ready.enabled ? '开启' : '关闭', on: ready.enabled },
+    { label: '知识提取引擎', value: ready.enabled ? '开启' : '关闭', on: ready.enabled },
     { label: '图后端', value: ready.backend, on: ready.backend === 'neo4j' },
     { label: '主库就绪', value: ready.primaryReady ? '是' : '否', on: ready.primaryReady },
     { label: '服务就绪', value: ready.servingReady ? '是' : '否', on: ready.servingReady },
