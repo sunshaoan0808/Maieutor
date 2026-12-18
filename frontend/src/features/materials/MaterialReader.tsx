@@ -571,6 +571,7 @@ export const MaterialReader = memo(function MaterialReader({
   const [savedProposalId, setSavedProposalId] = useState<number | null>(null)
   const [studyResult, setStudyResult] = useState<LearningAnalysisResponse | null>(null)
   const [alreadyPlanned, setAlreadyPlanned] = useState(false)
+  const [nextStudyRoute, setNextStudyRoute] = useState<string | null>(null)
   const [retrying, setRetrying] = useState(false)
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false)
   const [pdfChoice, setPdfChoice] = useState<{ materialId: number; mode: 'text' | 'pdf' } | null>(null)
@@ -1713,7 +1714,7 @@ export const MaterialReader = memo(function MaterialReader({
 
   const learn = async () => {
     if (alreadyPlanned) {
-      navigate('/goals')
+      navigate(nextStudyRoute || '/today')
       return
     }
     if (savedProposalId) {
@@ -1727,8 +1728,8 @@ export const MaterialReader = memo(function MaterialReader({
       if (r.status === 'already_planned') {
         setAlreadyPlanned(true)
         toast.info('这份资料已经安排过学习任务', {
-          description: '前往目标页，继续完成尚未学完的任务。',
-          actions: [{ label: '查看目标', onClick: () => navigate('/goals') }],
+          description: '直接回到下一课，继续完成尚未学完的任务。',
+          actions: [{ label: '继续学习', onClick: () => navigate(nextStudyRoute || '/today') }],
         })
       } else if (r.status === 'no_text') {
         toast.warning('这份资料里没有能识别的文字', {
@@ -2433,7 +2434,18 @@ export const MaterialReader = memo(function MaterialReader({
         } : null}
         onClose={() => setProposalId(null)}
         onDiscuss={discussPlan}
-        onConfirmed={() => setAlreadyPlanned(true)}
+        onStartLesson={route => navigate(route)}
+        onConfirmed={result => {
+          const firstChapterId = result.first_task?.chapter_id
+          setNextStudyRoute(
+            firstChapterId
+              ? `/lesson/${result.goal_id}/${firstChapterId}`
+              : result.goal.material_id
+                ? `/materials/${result.goal.material_id}`
+                : '/today',
+          )
+          setAlreadyPlanned(true)
+        }}
       />
 
       <SelectionPopover

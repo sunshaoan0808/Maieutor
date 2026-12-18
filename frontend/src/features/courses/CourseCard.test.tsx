@@ -65,6 +65,36 @@ describe('CourseCard', () => {
     expect(onContinue).toHaveBeenCalledTimes(1)
   })
 
+  it('uses a non-lesson next action as the single card action', async () => {
+    const onContinue = vi.fn()
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <CourseCard
+            course={course}
+            nextAction={{
+              kind: 'review',
+              title: '清掉 9 项到期复习',
+              subtitle: '趁记忆还热，先复习一遍',
+              target: '/review',
+              reason: '到期复习已经积压',
+            }}
+            onContinue={onContinue}
+          />
+        </MemoryRouter>,
+      )
+    })
+
+    expect(host.textContent).toContain('下一步')
+    expect(host.textContent).toContain('清掉 9 项到期复习')
+    expect(host.textContent).toContain('去复习')
+    const button = [...host.querySelectorAll('button')]
+      .find(node => node.textContent?.includes('去复习'))!
+    expect(button.getAttribute('data-next-action')).toBe('review')
+    await act(async () => { button.click() })
+    expect(onContinue).toHaveBeenCalledTimes(1)
+  })
+
   it('falls back to a start label for a course without chapters', async () => {
     await act(async () => {
       root.render(

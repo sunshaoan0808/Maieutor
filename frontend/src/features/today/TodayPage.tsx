@@ -256,7 +256,7 @@ export function TodayPage() {
               <CourseCard
                 course={primaryCourse}
                 nextAction={nextAction}
-                onContinue={() => navigate(courseEntryPath(primaryCourse))}
+                onContinue={() => navigate(nextAction?.target || courseEntryPath(primaryCourse))}
               />
             ) : (
               <section className={s.bentoCard} aria-label={tr('主课程')}>
@@ -271,13 +271,24 @@ export function TodayPage() {
                   size="sm"
                   variant="editorial"
                   iconRight={<ArrowRight size={12} />}
-                  onClick={() => navigate('/materials')}
+                  onClick={() => navigate(nextAction?.target || '/materials')}
                 >
                   {tr('去资料库建第一门课')}
                 </Button>
               </section>
             )
           )}
+        </div>
+      </div>
+
+      <details className={s.focusMore}>
+        <summary className={s.focusMoreSummary}>
+          <span>{tr('今日其他')}</span>
+          <span className={s.focusMoreHint}>{tr('任务、复习与学习数据')}</span>
+        </summary>
+        <div className={s.focusMoreBody}>
+          <div className={s.bentoGrid}>
+            <div className={s.colMain}>
 
           {challengeChapter && (
             <ChallengeEntryCard
@@ -354,6 +365,8 @@ export function TodayPage() {
           className={s.handoffStrip}
         />
       </div>
+        </div>
+      </details>
     </div>
   )
 }

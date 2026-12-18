@@ -302,3 +302,27 @@ it('mounts RightUtilityRail on desktop, hides it on mobile/immersive, and reflec
   expect(host.querySelector('main button[aria-label="依据"]')).not.toBeNull()
 })
 
+it('enters a chrome-free focus shell on a lesson route', async () => {
+  backendState.ready = true
+  await Promise.all([import('./Sidebar'), import('./RightUtilityRail'), import('./CommandPalette')])
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={['/lesson/12/101']}>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route path="/lesson/:goalId/:chapterId" element={<div data-testid="lesson-content">课时正文</div>} />
+            </Route>
+          </Routes>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  ))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+
+  expect(host.querySelector('[data-lesson-focus="true"]')).not.toBeNull()
+  expect(host.querySelector('[data-testid="right-utility-rail"]')).toBeNull()
+  expect(button('打开导航')).toBeNull()
+  expect(host.querySelector('[data-testid="lesson-content"]')).not.toBeNull()
+})
+

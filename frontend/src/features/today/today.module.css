@@ -1725,7 +1725,62 @@ button.qDot:active {
   }
 }
 
+/* 专注实验：首屏只保留「下一步」主卡，其余内容折叠到今日其他 */
+.focusMore {
+  margin-top: 1rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-lg, 18px);
+  background: var(--mx-surface);
+  overflow: hidden;
+}
+.focusMoreSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1.1rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-ui, 0.9375rem);
+  font-weight: 560;
+  cursor: pointer;
+  list-style: none;
+}
+.focusMoreSummary::-webkit-details-marker {
+  display: none;
+}
+.focusMoreSummary::after {
+  content: '⌄';
+  color: var(--mx-text-3);
+  transition: transform var(--mx-t-fast, 160ms) var(--mx-ease, ease);
+}
+.focusMore[open] .focusMoreSummary::after {
+  transform: rotate(180deg);
+}
+.focusMoreHint {
+  margin-left: auto;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption, 0.8125rem);
+  font-weight: 450;
+}
+.focusMoreBody {
+  padding: 0 1rem 1rem;
+}
+
 /* 主课程卡：下一课的章标题单独一行，最多两行，避免挤爆按钮 */
+.nextStepBadge {
+  display: inline-block;
+  margin-top: 0.75rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption, 0.8125rem);
+  font-weight: 560;
+  letter-spacing: 0.04em;
+}
+.nextActionSub {
+  margin: 0.2rem 0 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption, 0.8125rem);
+  line-height: 1.55;
+}
 .nextChapter {
   display: -webkit-box;
   -webkit-box-orient: vertical;

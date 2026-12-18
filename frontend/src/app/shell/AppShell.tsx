@@ -262,8 +262,9 @@ export function AppShell() {
     if (!chrome.aside && asideOpen) setAsideOpen(false)
   }, [chrome.aside, asideOpen, setAsideOpen])
 
-  const hasAside = Boolean(chrome.aside)
-  const showRightRail = !mobile && !immersive
+  const lessonFocus = /^\/lesson\/\d+\/\d+/.test(location.pathname)
+  const hasAside = Boolean(chrome.aside) && !lessonFocus
+  const showRightRail = !mobile && !immersive && !lessonFocus
   const coachChapterMatch = /^\/lesson\/\d+\/(\d+)/.exec(location.pathname)
   const coachChapterId = coachChapterMatch ? Number(coachChapterMatch[1]) : undefined
   return (
@@ -276,18 +277,19 @@ export function AppShell() {
       data-quick-note={showRightRail && quickNotePinned ? 'pinned' : undefined}
       data-mobile-nav={mobileNavOpen ? 'open' : undefined}
       data-immersive={immersive || undefined}
+      data-lesson-focus={lessonFocus || undefined}
     >
       {bgImage && (
         <div className={s.bgImage} aria-hidden style={{ backgroundImage: `url(${bgImage})`, opacity: bgOpacity }} />
       )}
-      {(!mobile || navOpen) && (
+      {!lessonFocus && (!mobile || navOpen) && (
         <Suspense fallback={null}>
           <Sidebar ready={ready} inert={!mobile && immersive} mobile={mobile} />
         </Suspense>
       )}
 
       <main className={s.main} id="mx-main" data-nav-background>
-        <ChromeTopbar ready={ready} showOffline={showOfflinePill} showRail={showRightRail} />
+        {!lessonFocus && <ChromeTopbar ready={ready} showOffline={showOfflinePill} showRail={showRightRail} />}
         <div className={s.scroll} data-bare={chrome.bare || undefined} id="mx-scroll">
           {ready || allowOfflineRoute ? (
             <ErrorBoundary key={routeKey(location.pathname)} scope="page">
@@ -313,9 +315,11 @@ export function AppShell() {
         {ready && <DayCompletionFeedback />}
       </div>
 
-      <aside data-nav-background className={s.aside} aria-label={chrome.asideLabel ?? '上下文'} aria-hidden={!(hasAside && asideOpen)}>
-        <div className={s.asideInner}>{chrome.aside}</div>
-      </aside>
+      {!lessonFocus && (
+        <aside data-nav-background className={s.aside} aria-label={chrome.asideLabel ?? '上下文'} aria-hidden={!(hasAside && asideOpen)}>
+          <div className={s.asideInner}>{chrome.aside}</div>
+        </aside>
+      )}
 
       {showRightRail && (
         <Suspense fallback={null}>

@@ -517,8 +517,50 @@
 .doneActions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
   gap: 0.5rem;
+}
+.afterClass,
+.practiceDrawer {
+  margin-top: 0.875rem;
+  border: 1px solid var(--mx-border);
+  border-radius: var(--mx-r-md);
+  background: var(--mx-sunken);
+  text-align: left;
+}
+.afterClassSummary,
+.practiceDrawerSummary {
+  padding: 0.75rem 0.9rem;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  font-weight: 560;
+  cursor: pointer;
+}
+.afterClass[open] .afterClassSummary,
+.practiceDrawer[open] .practiceDrawerSummary {
+  border-bottom: 1px solid var(--mx-hairline);
+}
+.afterClass > :not(summary) {
+  padding: 0 0.75rem 0.75rem;
+}
+.practiceDrawerBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.75rem;
+}
+.regenDetails {
+  margin-top: 0.25rem;
+  text-align: left;
+}
+.regenDetails summary {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+  cursor: pointer;
+}
+.regenDetails > button {
+  margin-top: 0.5rem;
 }
 
 .noticeGap {

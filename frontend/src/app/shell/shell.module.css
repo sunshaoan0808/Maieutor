@@ -30,6 +30,18 @@
   --sb-w: 0px;
   --right-rail-col: 0px;
 }
+.shell[data-lesson-focus='true'] {
+  --sb-w: 0px;
+  --right-rail-col: 0px;
+  grid-template-columns: 0 minmax(0, 1fr) 0 0;
+}
+/* 左侧栏卸载后 main 不能再依赖自动排布，否则会落进 0px 的第一列 */
+.shell[data-lesson-focus='true'] .main {
+  grid-column: 2;
+}
+.shell[data-lesson-focus='true'][data-evidence='open'] {
+  grid-template-columns: 0 minmax(0, 1fr) 0 0;
+}
 
 /* ---------- Sidebar: sculpted warm-paper rail ---------- */
 .sidebar {

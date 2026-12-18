@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, CalendarClock, ChevronDown, GraduationCap, MessageSquareText } from 'lucide-react'
+import { CheckCircle2, CalendarClock, ChevronDown, GraduationCap, MessageSquareText, ArrowRight } from 'lucide-react'
 import { Button, Dialog, Notice, Skeleton, toast } from '../../ui'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
@@ -23,6 +23,7 @@ interface Props {
   analysis?: { status: string; ai: string; chapterCount: number; withoutPoints: number } | null
   onClose: () => void
   onConfirmed?: (result: StudyPlanResult) => void
+  onStartLesson?: (route: string) => void
   onDiscuss?: () => void
 }
 type PreviewState = { signature: string; data: StudyPlanPreviewResponse }
@@ -30,7 +31,7 @@ type PreviewState = { signature: string; data: StudyPlanPreviewResponse }
 const minStart = (value: string) => value < localDay() ? localDay() : value
 
 export function PlanProposalSheet(props: Props) {
-  const { proposalId, analysis, onClose, onConfirmed, onDiscuss } = props
+  const { proposalId, analysis, onClose, onConfirmed, onStartLesson, onDiscuss } = props
   const query = usePlanProposal(proposalId)
   const qc = useQueryClient()
   const locale = useLocaleStore(state => state.locale)
@@ -233,7 +234,20 @@ export function PlanProposalSheet(props: Props) {
         savedResult ? (
           <>
             <Button variant="ghost" onClick={onClose}>{t('关闭', 'Close')}</Button>
-            <Button variant="primary" onClick={onClose}>{t('完成', 'Done')}</Button>
+            {!reschedule && savedResult.first_task?.chapter_id ? (
+              <Button
+                variant="primary"
+                iconRight={<ArrowRight size={14} />}
+                onClick={() => {
+                  onClose()
+                  onStartLesson?.(`/lesson/${savedResult.goal_id}/${savedResult.first_task!.chapter_id}`)
+                }}
+              >
+                {t('开始第一课', 'Start first lesson')}
+              </Button>
+            ) : (
+              <Button variant="primary" onClick={onClose}>{t('完成', 'Done')}</Button>
+            )}
           </>
         ) : (
           <>

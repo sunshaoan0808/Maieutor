@@ -857,51 +857,54 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             {lesson?.summary || tr('你已经完成本章的学习，进度已更新。')}
           </p>
           <div className={s.doneActions}>
-            <Button
-              loading={savingNote}
-              disabled={!lesson || noteSaved}
-              onClick={() => void saveNote()}
-            >
-              {noteSaved ? tr('已存为笔记') : tr('存为笔记')}
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => askCoach(buildReviewContext(coachInfo), chapter?.id ?? null)}
-            >
-              {tr('找教练复盘')}
-            </Button>
             {result.next_chapter ? (
               <Button
+                variant="primary"
                 iconRight={<ArrowRight size={14} />}
                 onClick={() => navigate(`/lesson/${goalId}/${result.next_chapter!.id}`)}
               >
                 {trf('下一课 · {0}', [result.next_chapter.title])}
               </Button>
             ) : (
-              <Link to="/courses">
-                <Button>{tr('返回课程')}</Button>
-              </Link>
+              <Button variant="primary" iconRight={<ArrowRight size={14} />} onClick={() => navigate('/courses')}>
+                {tr('返回课程')}
+              </Button>
             )}
-          </div>
-          <div className={s.doneActions} style={{ marginTop: '1rem' }}>
-            <CardCountPicker
-              value={cardCount}
-              onChange={setCardCount}
-              disabled={generateCards.isPending}
-            />
-            <Button
-              variant="editorial"
-              loading={generateCards.isPending}
-              disabled={generateCards.isPending}
-              onClick={() => generateCards.mutate()}
-            >
-              {generateCards.isPending ? tr('生成中…') : tr('生成记忆卡')}
-            </Button>
             <Link to="/today" style={{ color: 'var(--mx-text-2)', fontSize: 'var(--mx-type-caption)' }}>
               {tr('回到今天')}
             </Link>
           </div>
-          <LessonWrapup chapterId={chapter.id} />
+          <details className={s.afterClass}>
+            <summary className={s.afterClassSummary}>{tr('课后整理：笔记、教练复盘、记忆卡')}</summary>
+            <div className={s.doneActions} style={{ marginTop: '0.75rem' }}>
+              <Button
+                loading={savingNote}
+                disabled={!lesson || noteSaved}
+                onClick={() => void saveNote()}
+              >
+                {noteSaved ? tr('已存为笔记') : tr('存为笔记')}
+              </Button>
+              <Button
+                onClick={() => askCoach(buildReviewContext(coachInfo), chapter?.id ?? null)}
+              >
+                {tr('找教练复盘')}
+              </Button>
+              <CardCountPicker
+                value={cardCount}
+                onChange={setCardCount}
+                disabled={generateCards.isPending}
+              />
+              <Button
+                variant="editorial"
+                loading={generateCards.isPending}
+                disabled={generateCards.isPending}
+                onClick={() => generateCards.mutate()}
+              >
+                {generateCards.isPending ? tr('生成中…') : tr('生成记忆卡')}
+              </Button>
+            </div>
+            <LessonWrapup chapterId={chapter.id} />
+          </details>
         </section>
       </div>
     )
@@ -1318,13 +1321,18 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
             </section>
           )}
 
-          <LessonTutorCard chapterId={chapter.id} />
-          <ChallengeEntryCard
-            chapterId={chapter.id}
-            chapterTitle={chapter.title ?? null}
-            variant="lesson"
-          />
-          <SelfTest chapterId={chapter.id} latestAttemptId={data.latest_attempt_id ?? null} />
+          <details className={s.practiceDrawer}>
+            <summary className={s.practiceDrawerSummary}>{tr('练一练 · 带学 / 挑战 / 自测')}</summary>
+            <div className={s.practiceDrawerBody}>
+              <LessonTutorCard chapterId={chapter.id} />
+              <ChallengeEntryCard
+                chapterId={chapter.id}
+                chapterTitle={chapter.title ?? null}
+                variant="lesson"
+              />
+              <SelfTest chapterId={chapter.id} latestAttemptId={data.latest_attempt_id ?? null} />
+            </div>
+          </details>
 
           {lesson && (
             <section className={s.card} aria-label={tr('完成本课')}>
@@ -1337,13 +1345,16 @@ function LessonView({ goalId, chapterId }: { goalId: number; chapterId: number }
                   {complete.isPending ? tr('正在完成…') : tr('完成本课')}
                 </Button>
                 {complete.isPending && <CompleteWaiting />}
-                <Button
-                  size="sm"
-                  loading={generate.isPending}
-                  onClick={() => generate.mutate(true)}
-                >
-                  {tr('重新生成本课讲解')}
-                </Button>
+                <details className={s.regenDetails}>
+                  <summary>{tr('讲解不满意？')}</summary>
+                  <Button
+                    size="sm"
+                    loading={generate.isPending}
+                    onClick={() => generate.mutate(true)}
+                  >
+                    {tr('重新生成本课讲解')}
+                  </Button>
+                </details>
               </div>
             </section>
           )}
