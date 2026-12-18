@@ -154,22 +154,30 @@ async def preview_persona(db, user_id: int, checked: dict, *, use_ai: bool, loca
         raise ValueError("检查后剩下的可用设定少于 20 字")
     if not use_ai:
         return fallback
+    from app.ai.base import close_provider_safely
     from app.ai.factory import AIProviderFactory
+    from app.services.silent_ai_policy import silent_output_budget
     try:
         provider = await AIProviderFactory.create_provider(db=db, user_id=user_id, scenario="chat")
     except ValueError:
         return fallback
-    await reserve_preview(db, user_id, checked["fingerprint"])
-    from app.routers.chat import COACH_SYSTEM_PROMPT
-    provider.max_output_tokens = min(int(getattr(provider, "max_output_tokens", 512) or 512), 512)
-    prompt = COACH_SAFETY_RULES + "\n" + COACH_SYSTEM_PROMPT + "\nSynthetic examples only. Do not read learner records or call tools. "
-    prompt += "Return one JSON object with string keys greeting and review. Each is at most 120 characters. "
-    prompt += "Use " + ("English." if locale == "en-US" else "Chinese.")
-    prompt += "\n" + render_persona_block({"card": imported_card(checked)}, locale=locale)
     try:
+        await reserve_preview(db, user_id, checked["fingerprint"])
+        from app.routers.chat import COACH_SYSTEM_PROMPT
+        effective_limit, effort = silent_output_budget(
+            provider, base_max_tokens=512, reasoning_max_tokens=2000,
+        )
+        provider.max_output_tokens = effective_limit
+        prompt = COACH_SAFETY_RULES + "\n" + COACH_SYSTEM_PROMPT + "\nSynthetic examples only. Do not read learner records or call tools. "
+        prompt += "Return one JSON object with string keys greeting and review. Each is at most 120 characters. "
+        prompt += "Use " + ("English." if locale == "en-US" else "Chinese.")
+        prompt += "\n" + render_persona_block({"card": imported_card(checked)}, locale=locale)
+        chat_kwargs: dict = {"system_prompt": prompt, "temperature": 0.6}
+        if effort is not None:
+            chat_kwargs["reasoning_effort"] = effort
         output = await asyncio.wait_for(provider.chat(
             [{"role": "user", "content": "演示打招呼和提醒复习。仅用虚构示例：概念递归，2 张到期卡。"}],
-            system_prompt=prompt, temperature=0.6), timeout=20)
+            **chat_kwargs), timeout=20)
         raw = output.strip()
         if raw.startswith(chr(96) * 3) and raw.endswith(chr(96) * 3):
             raw = raw[raw.find("\n") + 1:-3].strip()
@@ -186,6 +194,8 @@ async def preview_persona(db, user_id: int, checked: dict, *, use_ai: bool, loca
         return fallback
     except Exception:
         return fallback  # Never expose provider exceptions/credentials.
+    finally:
+        await close_provider_safely(provider)
 
 
 async def owned_persona(db, user_id: int, persona_id: str) -> CoachPersona:

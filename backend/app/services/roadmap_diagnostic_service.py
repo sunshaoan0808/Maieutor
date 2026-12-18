@@ -311,12 +311,17 @@ async def evaluate_answer(
         "返回 JSON：verdict 只能 correct/partial/incorrect，score 0~1，feedback 简洁。"
     )
     prompt = f"{safe_question}\n{safe_rubric}\n{safe_answer}"
+    from app.services.silent_ai_policy import silent_output_budget
+
     provider = None
     try:
         provider = await AIProviderFactory.create_provider(db=db, user_id=user_id, scenario="coach")
         if release_read:
             await db.rollback()
-        provider.max_output_tokens = min(int(getattr(provider, "max_output_tokens", 500) or 500), 500)
+        effective_limit, _effort = silent_output_budget(
+            provider, base_max_tokens=500, reasoning_max_tokens=2400,
+        )
+        provider.max_output_tokens = effective_limit
         # A rejected protocol may fall back, but never solicit a second grade.
         parsed = await structured_request(
             provider, messages=[{"role": "user", "content": prompt}],

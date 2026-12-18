@@ -2558,7 +2558,7 @@ async def chat_send(
         block_questions=block_questions,
         requested_practice=question,
         constraints=constraints,
-        **({'explicit_action': True} if action and not lesson_first else {}),
+        **({'explicit_action': True} if action and not lesson_first and not is_tool_preferred_search else {}),
     )
 
     prompt_parts: Optional[_ChatPromptParts] = getattr(context_builder, '_prompt_parts', None)
@@ -2589,7 +2589,7 @@ async def chat_send(
         frames.extend([sse({'content': controlled}), 'data: [DONE]\n\n'])
         return StreamingResponse(iter(frames), media_type='text/event-stream')
 
-    runtime_route = RuntimeRouteDecision(auto_retrieve=False, source='explicit') if action else await plan_runtime_route(
+    runtime_route = RuntimeRouteDecision(auto_retrieve=False, source='explicit') if (action and not is_tool_preferred_search) else await plan_runtime_route(
         db, user_id=user_id, user_message='请引导我进入独立复测。' if independent else body.message,
         tool_names=[name for name in lesson_tools(coach_tools_for_skill(selected_skill, message=body.message), move)
                     if name not in SESSION_STATE_TOOLS],

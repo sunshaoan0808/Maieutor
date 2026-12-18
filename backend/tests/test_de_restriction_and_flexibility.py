@@ -59,11 +59,71 @@ async def test_out_of_card_practice_requests_reach_coach_llm_instead_of_hard_ref
 @pytest.mark.asyncio
 async def test_colon_search_on_tool_capable_model_reaches_main_coach_for_synthesis(replay):
     replay.model.native = ()
+    provider = chat.AIProviderFactory.create_provider.return_value
+    captured_prompts = []
+
+    async def capture(**body):
+        sys_msg = next((m.get("content", "") for m in body.get("messages", []) if m.get("role") == "system"), "")
+        captured_prompts.append(sys_msg)
+        return await replay.model.create(**body)
+
+    provider.client.chat.completions.create = capture
     replay.model.text = "综合检索结果来看，KV Cache 的核心原理是缓存历史 Token 的 Key/Value 张量。"
     events, reply = await replay.send("查资料：KV Cache 原理")
     assert replay.model.calls >= 1
     assert not [e for e in events if e.get("type") == "action_result"]
     assert "KV Cache" in reply["content"]
+    # Verify full PromptAssembler ran (not bare BASE_SYSTEM_PROMPT from explicit_action=True)
+    assert "【核心边界】" in captured_prompts[0]
+
+
+def test_proactive_normalizer_recovers_mild_length_and_cross_candidate_ids_without_allowing_fabrications():
+    from app.services.coach_proactive_judgement import (
+        _normalize_proactive_model_output,
+        validate_proactive_judgement,
+    )
+
+    c1 = {"candidate_id": "cand-1", "evidence_ids": ["event:10", "material:5"], "supports_plan": False}
+    c2 = {"candidate_id": "cand-2", "evidence_ids": ["event:20"], "supports_plan": False}
+
+    # 1. Mildly over-120 Chinese message + harmless cross-candidate real ID + duplicate ID
+    overlong = "你在上一章推导前缀缓存时卡在了注意力掩码的复用边界。" * 6  # ~156 chars
+    raw = {
+        "decision": "prepare_silently",
+        "candidate_id": "cand-1",
+        "message": overlong,
+        "evidence_ids": ["event:10", "event:10", "event:20"],
+        "reason": "帮助学员巩固关键边界",
+    }
+    norm = _normalize_proactive_model_output(raw, [c1, c2], "zh-CN")
+    validated = validate_proactive_judgement(norm, [c1, c2], "zh-CN")
+    assert len(validated["message"]) <= 120
+    assert validated["evidence_ids"] == ["event:10"]
+
+    # 2. Fabricated evidence ID not present in ANY candidate MUST STILL FAIL
+    fabricated = {**raw, "evidence_ids": ["event:10", "fabricated:999"]}
+    with pytest.raises(ValueError, match="unverified_evidence"):
+        validate_proactive_judgement(
+            _normalize_proactive_model_output(fabricated, [c1, c2], "zh-CN"),
+            [c1, c2],
+            "zh-CN",
+        )
+
+    # 3. decision="none" with null optional fields normalizes cleanly
+    none_raw = {
+        "decision": "none",
+        "candidate_id": None,
+        "message": None,
+        "evidence_ids": None,
+        "reason": "今天无需打扰",
+        "title": None,
+    }
+    validated_none = validate_proactive_judgement(
+        _normalize_proactive_model_output(none_raw, [c1, c2], "zh-CN"),
+        [c1, c2],
+        "zh-CN",
+    )
+    assert validated_none["decision"] == "none" and validated_none["message"] == ""
 
 
 def test_persona_and_interactive_card_guidance_survive_tier2_pdf_trim_on_modern_budget():

@@ -64,6 +64,65 @@ def _candidate(identifier: str, kind: str, event_type: str, summary: str,
     }
 
 
+def _trim_sentence(text: str, limit: int) -> str:
+    clean = " ".join(str(text or "").split()).strip()
+    if len(clean) <= limit:
+        return clean
+    clipped = clean[:limit]
+    for sep in ("？", "?", "。", "！", "!", "；", ";", "，", ","):
+        idx = clipped.rfind(sep)
+        if idx >= max(24, limit // 2):
+            return clipped[: idx + 1].strip()
+    return clipped[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _normalize_proactive_model_output(raw: str | dict, candidates: list[dict], locale: str) -> dict:
+    """Normalize benign formatting slips from live models before strict validation.
+
+    Preserves every security invariant: never invents evidence, never drops
+    fabricated unknown IDs, never bypasses redline or candidate-scope checks.
+    """
+    value = parse_structured_json(raw) if isinstance(raw, str) else raw
+    if not isinstance(value, dict):
+        raise ValueError("invalid_model_shape")
+    out = dict(value)
+    decision = out.get("decision")
+    if decision == "none":
+        for key in ("candidate_id", "message", "title", "starter_prompt", "action_label"):
+            if key in out and out[key] is None:
+                out[key] = ""
+        if out.get("evidence_ids") is None:
+            out["evidence_ids"] = []
+        if isinstance(out.get("reason"), str) and len(out["reason"]) > 300:
+            out["reason"] = _trim_sentence(out["reason"], 300)
+        return out
+
+    known = {item["candidate_id"]: item for item in candidates}
+    all_real_evidence = {
+        str(eid) for item in candidates for eid in (item.get("evidence_ids") or ())
+    }
+    chosen = known.get(out.get("candidate_id"))
+    if chosen is not None:
+        chosen_evidence = {str(eid) for eid in (chosen.get("evidence_ids") or ())}
+        raw_ids = out.get("evidence_ids")
+        if isinstance(raw_ids, list) and all(type(item) in (int, str) for item in raw_ids):
+            deduped = list(dict.fromkeys(str(item) for item in raw_ids))
+            # Only strip harmless cross-candidate real IDs when every ID is real
+            # AND at least one cited ID belongs to the chosen candidate.
+            # Fabricated IDs not present in any candidate still trigger unverified_evidence.
+            if deduped and all(item in all_real_evidence for item in deduped):
+                scoped = [item for item in deduped if item in chosen_evidence]
+                if scoped:
+                    out["evidence_ids"] = scoped
+        msg_limit = 240 if locale == "en-US" else 120
+        if isinstance(out.get("message"), str) and msg_limit < len(out["message"]) <= msg_limit * 3:
+            out["message"] = _trim_sentence(out["message"], msg_limit)
+        for key, limit in (("reason", 300), ("title", 80), ("starter_prompt", 300), ("action_label", 32)):
+            if isinstance(out.get(key), str) and len(out[key]) > limit:
+                out[key] = _trim_sentence(out[key], limit)
+    return out
+
+
 def validate_proactive_judgement(raw: str | dict, candidates: list[dict], locale: str) -> dict:
     """Strict JSON, input-scoped IDs, bounded copy and independent R4 safety."""
     value = parse_structured_json(raw) if isinstance(raw, str) else raw
@@ -816,12 +875,13 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
         "prepare_silently (L2): routine due reviews, ordinary backlog, or no specific detail hook; prepare without disturbing. "
         "suggest (L3): ONLY for retest_ready or goal_near recovery with an interrupted, expiring time window. "
         "Routine reviews, knowledge bridges and high-score sparks must prefer prepare_silently (L2), "
-        "for on-demand chat or CoachPage consumption, never Push. Include one concrete learning detail "
-        "and one compelling thinking question. Also return title (<=24 Chinese characters), starter_prompt "
+        "for on-demand chat or CoachPage consumption, never Push. "
+        "Keep message concise (<=110 Chinese characters or <=220 English characters, 1-2 sentences) with one concrete "
+        "learning detail and one sharp thinking question. Also return title (<=24 Chinese characters), starter_prompt "
         "(<=300 characters, a user first-person question to start a coach conversation), action_label (<=32 characters). "
         "propose_plan (L4): draft-only, supports_plan=true, and a genuinely necessary plan adjustment. "
         "Prefer prepare_silently or none; never manufacture a message to fill a quota. "
-        "For non-none choose one candidate and cite only its evidence_ids. "
+        "For non-none choose one candidate and copy 1-2 evidence_ids verbatim ONLY from that candidate's evidence_ids list. "
         "No guilt, threats, dependence, or false personal history. "
         "Use English, <=240 chars, when locale=en-US; otherwise Chinese <=120 chars. "
         "No tool calls, no markdown.\n" + persona
@@ -841,7 +901,8 @@ async def prepare_proactive_judgement(session_factory, user_id: int,
             reasoning_max_tokens=2400,
             timeout=MODEL_TIMEOUT_SECONDS,
         )
-        validated = validate_proactive_judgement(response, candidates, locale)
+        normalized = _normalize_proactive_model_output(response, candidates, locale)
+        validated = validate_proactive_judgement(normalized, candidates, locale)
         success = True
     except Exception as exc:
         error, failure_code = classify_silent_ai_failure(exc)
