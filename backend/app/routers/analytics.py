@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from scipy import stats as sp_stats
 from sqlalchemy import select, func, and_, case
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
@@ -231,7 +231,12 @@ async def predict_goal_completion(
     基于历史任务完成速度，用线性回归预测目标完成日期。
     """
     # 查询目标
-    query = select(Goal).where(Goal.user_id == current_user.id, Goal.status == "active")
+    query = (
+        select(Goal)
+        .where(Goal.user_id == current_user.id, Goal.status == "active")
+        .order_by(Goal.id.desc())
+        .limit(200)
+    )
     if goal_id:
         query = query.where(Goal.id == goal_id)
     goal_result = await db.execute(query)
@@ -240,16 +245,23 @@ async def predict_goal_completion(
     if not goals:
         return []
 
+    goal_ids = [g.id for g in goals]
+    all_tasks_result = await db.execute(
+        select(Task)
+        .where(Task.goal_id.in_(goal_ids))
+        .options(load_only(Task.id, Task.goal_id, Task.status, Task.completed_at))
+        .limit(10_000)
+    )
+    tasks_by_goal: dict[int, list[Task]] = {}
+    for t in all_tasks_result.scalars().all():
+        tasks_by_goal.setdefault(int(t.goal_id), []).append(t)
+
     predictions: List[PredictionResponse] = []
     locale = await user_locale(db,int(current_user.id))
     today = await user_today(db, int(current_user.id))
 
     for goal in goals:
-        # 查询该目标下所有任务
-        task_result = await db.execute(
-            select(Task).where(Task.goal_id == goal.id)
-        )
-        tasks = task_result.scalars().all()
+        tasks = tasks_by_goal.get(int(goal.id), [])
         total_tasks = len(tasks)
 
         if total_tasks == 0:
@@ -462,14 +474,17 @@ async def get_review_forecast(
     today = await user_today(db, int(current_user.id), now=now)
     end_date = today + timedelta(days=days)
 
-    # 查询所有 pending 的复习任务
+    # 仅投影所需字段并限制上限，避免加载完整 ORM 对象
     result = await db.execute(
-        select(ReviewSchedule).where(
+        select(ReviewSchedule.scheduled_date, ReviewSchedule.item_type)
+        .where(
             ReviewSchedule.user_id == current_user.id,
             ReviewSchedule.status == "pending",
         )
+        .order_by(ReviewSchedule.scheduled_date.asc(), ReviewSchedule.id.asc())
+        .limit(10_000)
     )
-    schedules = result.scalars().all()
+    schedules = result.all()
 
     # 按日期分桶
     overdue_count = 0
@@ -478,8 +493,7 @@ async def get_review_forecast(
         d = today + timedelta(days=i)
         day_buckets[d] = {"question": 0, "chapter": 0}
 
-    for s in schedules:
-        sched_date = s.scheduled_date
+    for sched_date, raw_item_type in schedules:
         if not sched_date:
             continue
         # 处理 datetime 和 date 类型
@@ -489,10 +503,10 @@ async def get_review_forecast(
             overdue_count += 1
             # 逾期的算到今天
             if today in day_buckets:
-                item_type = s.item_type or "question"
+                item_type = raw_item_type or "question"
                 day_buckets[today][item_type] = day_buckets[today].get(item_type, 0) + 1
         elif s_date <= end_date and s_date in day_buckets:
-            item_type = s.item_type or "question"
+            item_type = raw_item_type or "question"
             day_buckets[s_date][item_type] = day_buckets[s_date].get(item_type, 0) + 1
 
     forecast_days_list: List[ReviewForecastDay] = []

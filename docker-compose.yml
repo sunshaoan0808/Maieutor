@@ -195,6 +195,12 @@ services:
       - /root/hkvps-vault:/app/data/obsidian-auto:ro
       # 壳版本接口要读的发布清单（只读挂载，容器内 /app/release-manifest）
       - ./release-manifest:/app/release-manifest:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   frontend:
     restart: unless-stopped
@@ -212,6 +218,12 @@ services:
         MNEMOX_REVISION: ${MNEMOX_REVISION:-unknown}
     depends_on:
       - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/index.html >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # Optional graph server profile. The default deployment does not start Neo4j.
   # `graph-shadow` remains as a compatibility alias for the Stage 6 workflow;

@@ -1,5 +1,7 @@
 """FastAPI 应用入口"""
 import logging
+import os
+import time
 from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -247,6 +249,7 @@ async def lifespan(app: FastAPI):
     external_connector_worker = None
     vault_scheduler_task = None
     draw_pregen_task = None
+    upload_image_gc_task = None
     agent_runtime_worker = None
     agent_job_recovery_worker = None
     knowledge_extraction_worker = None
@@ -516,6 +519,12 @@ async def lifespan(app: FastAPI):
 
             draw_pregen_task = asyncio.create_task(run_draw_pregen_scheduler(async_session_maker))
             logger.info("draw pregen scheduler started hour=%s cards=%s", settings.DRAW_PREGEN_HOUR, settings.DRAW_PREGEN_CARDS)
+
+        if settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+            from app.services.upload_image_gc_service import run_upload_image_gc_scheduler
+
+            upload_image_gc_task = asyncio.create_task(run_upload_image_gc_scheduler(async_session_maker))
+            logger.info("upload image orphan GC scheduler started")
         if _agent_runtime_worker_allowed():
             from app.services.agent_runtime_worker import AgentRuntimeWorker
 
@@ -559,6 +568,9 @@ async def lifespan(app: FastAPI):
         if draw_pregen_task is not None:
             draw_pregen_task.cancel()
             await asyncio.gather(draw_pregen_task, return_exceptions=True)
+        if upload_image_gc_task is not None:
+            upload_image_gc_task.cancel()
+            await asyncio.gather(upload_image_gc_task, return_exceptions=True)
         deletion_retry_task.cancel()
         export_cleanup_task.cancel()
         await asyncio.gather(deletion_retry_task, export_cleanup_task, return_exceptions=True)
@@ -963,6 +975,16 @@ async def get_uploaded_file(file_path: str, request: Request):
     if not owned:
         # 与不存在同样返回 404，避免泄露他人文件是否存在
         raise HTTPException(status_code=404, detail="文件不存在")
+
+    # Touch active user images at most once per day so actively displayed legacy
+    # client-side wallpapers stay protected from orphan GC.
+    if relative.parts[:1] == ("images",):
+        try:
+            st = target.stat()
+            if time.time() - st.st_mtime > 86400:
+                os.utime(target, None)
+        except OSError:
+            pass
 
     headers = {
         "Cache-Control": "private, no-store",

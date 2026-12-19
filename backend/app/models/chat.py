@@ -26,6 +26,10 @@ class ChatProject(Base):
 class ChatProjectMaterial(Base):
     """项目-资料关联表"""
     __tablename__ = "chat_project_materials"
+    __table_args__ = (
+        Index("ix_chat_project_materials_project_material", "project_id", "material_id"),
+        Index("ix_chat_project_materials_material_id", "material_id"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     project_id = Column(Integer, ForeignKey("chat_projects.id", ondelete="CASCADE"), nullable=False)
