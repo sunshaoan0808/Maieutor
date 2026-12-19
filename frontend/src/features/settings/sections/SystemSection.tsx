@@ -119,7 +119,7 @@ export function SystemSection() {
                 {desk?.phase === 'downloading' ? `下载中 ${Math.round(desk.progressPercent ?? 0)}%` : '下载并安装'}
               </Button>
             ) : openUrl ? (
-              <Button size="sm" variant="primary" icon={<Download />} onClick={() => window.open(openUrl, '_blank', 'noopener')}>
+              <Button size="sm" variant="primary" icon={<Download />} onClick={() => window.open(openUrl, '_blank', 'noopener,noreferrer')}>
                 {info?.download_url ? '下载更新' : '查看更新'}
               </Button>
             ) : undefined
