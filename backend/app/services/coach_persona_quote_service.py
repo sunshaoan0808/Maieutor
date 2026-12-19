@@ -510,10 +510,16 @@ async def discover_persona_quotes(
             "不要包含自伤、死亡威胁或情感绑架内容。只输出 JSON 数组，不要其他解释。\n\n"
             + json.dumps(snippets, ensure_ascii=False)[:5000]
         )
-        raw = await provider.chat(
-            messages=[{"role": "user", "content": prompt}],
+        from app.services.silent_ai_policy import call_silent_chat
+
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt}],
             system_prompt="Return a valid JSON array only.",
             temperature=0.2,
+            base_max_tokens=1200,
+            reasoning_max_tokens=2400,
+            timeout=35.0,
         )
         match = re.search(r"\[[\s\S]*\]", str(raw or ""))
         if match:

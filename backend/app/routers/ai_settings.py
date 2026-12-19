@@ -99,7 +99,7 @@ class ProviderUpdate(BaseModel):
     api_key: Optional[str] = None
     base_url: Optional[str] = None
     model: Optional[str] = None
-    available_models: Optional[List[str]] = None
+    available_models: Optional[List[str]] = Field(default=None, max_length=500)
     max_context_tokens: Optional[int] = None
     max_output_tokens: Optional[int] = None
     input_price_per_million: Optional[float] = None
@@ -121,7 +121,7 @@ class ProviderCreate(BaseModel):
     api_key: Optional[str] = None
     base_url: Optional[str] = None
     model: Optional[str] = None
-    available_models: Optional[List[str]] = None
+    available_models: Optional[List[str]] = Field(default=None, max_length=500)
     max_context_tokens: Optional[int] = None
     max_output_tokens: Optional[int] = None
     input_price_per_million: Optional[float] = None

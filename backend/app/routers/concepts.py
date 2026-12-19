@@ -197,7 +197,7 @@ async def backfill_wrong_questions(
 
 class AssociateRequest(BaseModel):
     text: str
-    limit: int = 3
+    limit: int = Field(default=3, ge=1, le=50)
 
 
 @router.post("/associate")

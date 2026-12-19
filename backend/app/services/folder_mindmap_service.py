@@ -849,10 +849,18 @@ async def reorganize_folder_mindmap_with_ai(
         f"{context_block}"
     )
 
+    from app.services.silent_ai_policy import call_silent_chat
+
+    failure_status = "invalid"
     try:
-        raw_reply = await ai_provider.chat(
+        raw_reply = await call_silent_chat(
+            ai_provider,
             [{"role": "user", "content": prompt}],
             system_prompt=locale_instr or None,
+            temperature=None,
+            base_max_tokens=3000,
+            reasoning_max_tokens=6000,
+            timeout=60.0,
         )
         if not isinstance(raw_reply, str) or not _is_valid_ai_mindmap_response(raw_reply):
             raise ValueError("AI response did not contain a valid Mermaid mindmap")

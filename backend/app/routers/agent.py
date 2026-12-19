@@ -135,7 +135,7 @@ class AgentToolCallRequest(BaseModel):
         "get_recent_feedback",
     ]
     query: str | None = None
-    limit: int | None = 5
+    limit: int | None = Field(default=5, ge=1, le=50)
 
 
 class AgentFeedbackRequest(BaseModel):

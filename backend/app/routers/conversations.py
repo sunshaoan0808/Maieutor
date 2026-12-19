@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, or_, func, delete, update
 from pydantic import BaseModel, Field
-from typing import Any, Optional, List
+from typing import Any, Optional, List, Literal
 
 from app.config import settings
 from app.database import get_db
@@ -165,9 +165,9 @@ class ConversationTruncate(BaseModel):
 
 
 class ConversationMessageCreate(BaseModel):
-    role: str
+    role: Literal["user", "assistant"]
     content: str
-    image_data: Optional[List[str]] = None
+    image_data: Optional[List[str]] = Field(default=None, max_length=10)
 
 
 class MessageOut(BaseModel):

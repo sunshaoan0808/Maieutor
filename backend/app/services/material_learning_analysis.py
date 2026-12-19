@@ -110,11 +110,17 @@ async def _ai_provider(db: AsyncSession, user_id: int):
 
 
 async def _chat_outline(provider, prompt: str, *, locale: str) -> list[dict]:
-    reply = await provider.chat(
-        messages=[{"role": "user", "content": prompt}],
+    from app.services.silent_ai_policy import call_silent_chat
+
+    reply = await call_silent_chat(
+        provider,
+        [{"role": "user", "content": prompt}],
         system_prompt="Return strict JSON only; do not invent material headings.\n"
                       + language_instruction(locale),
         temperature=0.1,
+        base_max_tokens=2400,
+        reasoning_max_tokens=4800,
+        timeout=60.0,
     )
     return _json_chapters(reply)
 

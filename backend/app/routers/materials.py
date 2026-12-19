@@ -10,11 +10,11 @@ import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from fastapi import APIRouter, Depends, Request, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, Depends, Query, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from typing import Any, List, Optional
+from typing import Annotated, Any, List, Optional
 from pydantic import BaseModel, Field, model_validator
 
 logger = logging.getLogger(__name__)
@@ -1065,8 +1065,8 @@ async def create_material(
 
 @router.get("/", response_model=List[MaterialResponse])
 async def list_materials(
-    skip: int = 0,
-    limit: int = 100,
+    skip: Annotated[int, Query(ge=0, le=100000)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -1129,7 +1129,7 @@ async def list_materials(
 async def search_materials(
     query: str,
     project_id: Optional[int] = None,
-    top_k: int = 8,
+    top_k: Annotated[int, Query(ge=1, le=50)] = 8,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):

@@ -2,17 +2,16 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 from typing import Any, Awaitable, Callable, Optional
 
-from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.factory import AIProviderFactory
 from app.ai.base import close_provider_safely
+from app.ai.structured import ensure_complete_response, parse_structured_json
 from app.i18n import language_instruction, t, user_locale
 from app.services.background_runner import chat_turn_enrichment_runner
 from app.services.chat_progress import save_chat_progress
@@ -41,6 +40,11 @@ CORRECTION_MARKERS = [
 ]
 
 
+def _candidate_text(item: dict, key: str) -> str:
+    value = item.get(key)
+    return value.strip() if isinstance(value, str) else ''
+
+
 async def detect_and_create_wrong_questions(
     user_msg: str,
     ai_reply: str,
@@ -54,8 +58,10 @@ async def detect_and_create_wrong_questions(
     """After a completed reply, propose evidence-backed mistakes for confirmation."""
     # Asking a question does not demonstrate a misconception. Only the user's
     # own declarative answers can become candidate wrong questions.
+    from app.services.session_settlement_service import _USER_CORRECTION, _review_terms
+
     cleaned_user = " ".join((user_msg or "").split())
-    if not cleaned_user or cleaned_user.endswith(("?", "？")):
+    if not cleaned_user or cleaned_user.endswith(("?", "？")) or _USER_CORRECTION.search(cleaned_user):
         return
     if not any(marker in (ai_reply or "").lower() for marker in CORRECTION_MARKERS):
         return
@@ -96,32 +102,35 @@ async def detect_and_create_wrong_questions(
             "你是错题检测器。" + time_line + "\n只输出 JSON 数组。\n"
             + language_instruction(locale)
         )
+        from app.services.silent_ai_policy import call_silent_chat
+
         await db.rollback()
-        raw = await provider.chat(
-            messages=[{"role": "user", "content": prompt}],
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt}],
             system_prompt=system_prompt,
             temperature=0.1,
+            base_max_tokens=1200,
+            reasoning_max_tokens=2400,
+            timeout=35.0,
         )
-        reply = (raw or "").strip()
-        if reply.startswith("###"):
-            return
-        if reply.startswith("```"):
-            reply = re.sub(r"^```(?:json)?", "", reply, flags=re.IGNORECASE).strip()
-            if reply.endswith("```"):
-                reply = reply[:-3].strip()
-        items = json.loads(reply)
+        ensure_complete_response(provider)
+        items = parse_structured_json(raw)
         if not isinstance(items, list):
             return
         accepted = 0
+        seen_evidence = set()
         for item in items[:2]:
             if not isinstance(item, dict):
                 continue
-            evidence = " ".join(str(item.get("evidence") or "").split())
-            if len(evidence) < 4 or evidence not in cleaned_user:
+            evidence = " ".join(_candidate_text(item, 'evidence').split())
+            if len(evidence) < 4 or evidence not in cleaned_user or evidence in seen_evidence:
                 continue
-            content = str(item.get("content") or "").strip()
-            if not content:
+            content = _candidate_text(item, 'content')
+            answer = _candidate_text(item, 'answer')
+            if not content or not answer or not _review_terms(evidence) & _review_terms(f'{content} {answer}'):
                 continue
+            seen_evidence.add(evidence)
             draft = await create_action_draft(
                 user_id,
                 conversation_id,
@@ -130,8 +139,8 @@ async def detect_and_create_wrong_questions(
                 "add_wrong_question",
                 {
                     "content": content,
-                    "answer": str(item.get("answer") or ""),
-                    "explanation": str(item.get("explanation") or ""),
+                    "answer": answer,
+                    "explanation": _candidate_text(item, 'explanation'),
                 },
             )
             if draft.get("status") == "pending":
@@ -152,6 +161,268 @@ async def detect_and_create_wrong_questions(
             await db.flush()
     except Exception as exc:
         logger.warning("错题候选检测失败: %s", safe_exception_summary(exc))
+    finally:
+        await close_provider_safely(provider)
+
+
+# Broad semantic/pragmatic cues for real-time self-reported gap analysis (never a rigid exact-match gate).
+_REALTIME_GAP_CUE_RE = re.compile(
+    r"(?:不太清楚|不是很清楚|不太了解|不太明白|不太懂|模棱两可|模糊|说不清|没把握|不确定|不太确定|"
+    r"似懂非懂|记不清|记不太清|印象不深|不太会|有点晕|忘了|忘记|搞混|弄混|弄错|记反|一直以为|"
+    r"大概猜|猜的|蒙的|不确定对不对|不太熟|生疏|薄弱|没掌握|理解不深|讲不清|说不好|"
+    r"not\s+sure|unclear|fuzzy|vague|ambiguous|unsure|confused|forgot|guessing|shaky)",
+    re.IGNORECASE,
+)
+_NUMBERED_ANSWER_RE = re.compile(r"(?:^|\n)\s*(?:[1-5][.、)）:]|第[一二三四五]题)")
+_PRACTICE_FEEDBACK_RE = re.compile(
+    r"(?:✅|🟡|❌|部分正确|不完全正确|不够完整|核心区别|容易混淆|需要补强|薄弱点|准确地说)",
+    re.IGNORECASE,
+)
+
+
+def _should_analyze_realtime_gap(user_msg: str, ai_reply: str) -> bool:
+    cleaned_user = " ".join((user_msg or "").split())
+    if not cleaned_user:
+        return False
+    if _REALTIME_GAP_CUE_RE.search(cleaned_user):
+        return True
+    if _NUMBERED_ANSWER_RE.search(user_msg or "") and len(cleaned_user) >= 16:
+        return True
+    if len(cleaned_user) >= 24 and _PRACTICE_FEEDBACK_RE.search(ai_reply or ""):
+        return True
+    return False
+
+
+async def capture_realtime_self_reported_gaps(
+    user_msg: str,
+    ai_reply: str,
+    conversation_id: int,
+    db: AsyncSession,
+    user_id: int,
+    *,
+    turn_id: str,
+    create_provider_fn: Optional[Callable[..., Awaitable[Any]]] = None,
+) -> list[int]:
+    """Layer-1 real-time semantic detector for high-sensitivity learner-exposed knowledge gaps.
+
+    Unlike factual wrong-question drafts (which wait for confirmation), when a learner
+    semantically expresses fuzziness, ambiguity, uncertainty, or lack of mastery on a
+    concrete concept during Q&A/practice, we capture it directly as an active review card
+    (deduped against existing/retracted cards and chapter state) so it is never dropped.
+    Layer-2 lossless session settlement remains the full-transcript fallback & retraction pass.
+    """
+    if not _should_analyze_realtime_gap(user_msg, ai_reply):
+        return []
+
+    from datetime import timedelta
+    from sqlalchemy import select
+    from app.models.anki import AnkiCard
+    from app.models.chat import ChatConversation, ChatMessage
+    from app.models.question import ReviewSchedule
+    from app.services.behavior_evidence_service import resolve_analysis_time_zone
+    from app.services.coach_time_service import current_time_line
+    from app.services.session_settlement_service import (
+        _gap_topics, _is_duplicate_topic, _normalize_topic, _review_evidence_index,
+    )
+    from app.utils.mutation_lock import lock_user_mutation
+    from app.utils.utc import utc_now_db
+
+    cleaned_user = " ".join((user_msg or "").split())
+    zone, origin = await resolve_analysis_time_zone(db, user_id)
+    time_line = current_time_line(zone, unknown_time_zone=(origin != "coach_preference"))
+
+    prompt = (
+        "你是高敏感学习薄弱点实时识别器。请从**语义**（而非字面关键词）判断：\n"
+        "用户在本次消息中，是否暴露了自己对某个**具体知识点**的不太了解、模棱两可、概念模糊、没把握、遗忘或似懂非懂？\n"
+        "判断纪律：\n"
+        "1. 只要语义上明确暴露了某具体知识点的薄弱/模糊（即使措辞委婉，例如答题时说明某几点不太清楚、记不清区别、大概蒙的），就必须提取，不要遗漏。\n"
+        "2. 纯礼貌寒暄、纯提问开启新话题（未作答也未暴露已有薄弱点）、或用户已经完全答对且表达清晰的内容，严禁提取，直接输出 []。\n"
+        "3. 最多输出 2 条高价值复习卡 JSON 数组，每项字段：\n"
+        '[{"topic":"简短知识点名(<=40字)","front":"面向该模糊点的场景辨析提问","back":"模糊点/误区：...\\n正确本质：...\\n关键边界：...","tags":"逗号分隔标签","evidence":"用户表达模糊或卡壳的原话片段"}]\n'
+        "没有具体薄弱点就输出 []；只输出 JSON，不要解释。\n"
+        + time_line
+        + "\n"
+        + wrap_untrusted_context(
+            "本轮问答对话",
+            f"用户消息：{user_msg[:1800]}\nAI回复：{ai_reply[:1800]}",
+            source="chat_turn_realtime_gap",
+        )
+    )
+
+    provider = None
+    try:
+        provider_factory = create_provider_fn or AIProviderFactory.create_provider
+        try:
+            provider = await provider_factory(db, user_id=user_id, scenario="wrong_detect")
+        except TypeError:
+            provider = await provider_factory(db, user_id=user_id)
+        if not provider:
+            return []
+        locale = await user_locale(db, user_id)
+        system_prompt = (
+            "你是学习薄弱点语义识别器。" + time_line + "\n只输出 JSON 数组。\n"
+            + language_instruction(locale)
+        )
+        from app.services.silent_ai_policy import call_silent_chat
+
+        await db.rollback()
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt}],
+            system_prompt=system_prompt,
+            temperature=0.1,
+            base_max_tokens=1200,
+            reasoning_max_tokens=2400,
+            timeout=35.0,
+        )
+        ensure_complete_response(provider)
+        items = parse_structured_json(raw)
+        if not isinstance(items, list) or not items:
+            return []
+
+        await lock_user_mutation(db, user_id)
+        conv = await db.scalar(
+            select(ChatConversation).where(
+                ChatConversation.id == conversation_id,
+                ChatConversation.user_id == user_id,
+            )
+        )
+        if conv is None or conv.is_archived or not turn_id:
+            return []
+        user_msg_row = await db.scalar(
+            select(ChatMessage)
+            .where(
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.turn_id == turn_id,
+                ChatMessage.role == "user",
+                ChatMessage.status == "completed",
+            )
+            .order_by(ChatMessage.id.desc())
+        )
+        if user_msg_row is None or ' '.join(user_msg_row.content.split()) != cleaned_user:
+            return []
+        mid = int(user_msg_row.id)
+        evidence_ids = [mid]
+        user_messages = dict((await db.execute(select(ChatMessage.id, ChatMessage.content).where(
+            ChatMessage.conversation_id == conversation_id, ChatMessage.id >= mid, ChatMessage.role == 'user',
+            ChatMessage.status == 'completed',
+        ))).all())
+        receipts, retracted = await _review_evidence_index(db, user_id, conversation_id, {mid})
+        chapter_id = int(conv.chapter_id) if getattr(conv, "chapter_id", None) else None
+
+        existing_cards = list(
+            (
+                await db.scalars(
+                    select(AnkiCard).where(
+                        AnkiCard.user_id == user_id,
+                        AnkiCard.source_conversation_id == conversation_id,
+                    )
+                )
+            ).all()
+        )
+        existing_norms: set[str] = set()
+        for card in existing_cards:
+            existing_norms.add(_normalize_topic(card.front))
+            if card.back:
+                existing_norms.add(_normalize_topic(card.back[:120]))
+
+        now = utc_now_db()
+        created_ids: list[int] = []
+        captured_topics: list[str] = []
+        for item in items[:2]:
+            if not isinstance(item, dict):
+                continue
+            front = _candidate_text(item, 'front')
+            back = _candidate_text(item, 'back')
+            topic = _candidate_text(item, 'topic')
+            evidence = ' '.join(_candidate_text(item, 'evidence').split())
+            if not (4 <= len(front) <= 600 and 8 <= len(back) <= 1800 and len(topic) <= 120):
+                continue
+            if not evidence or evidence not in cleaned_user or not _REALTIME_GAP_CUE_RE.search(evidence):
+                continue
+            terms = _gap_topics(evidence_ids, user_messages, f'{front} {back}').get(mid)
+            if not terms or receipts.get(mid, set()) & terms or retracted.get(mid, set()) & terms:
+                continue
+            if _is_duplicate_topic(front, existing_norms) or (topic and _is_duplicate_topic(topic, existing_norms)):
+                continue
+
+            from app.services.review_auto_tag_service import join_tags, normalize_tag_list, schedule_anki_auto_tag
+
+            tags_raw = _candidate_text(item, 'tags')
+            clean_tags = join_tags(normalize_tag_list(tags_raw, max_tags=3, drop_noise=True), drop_noise=True)
+            card = AnkiCard(
+                user_id=user_id,
+                chapter_id=chapter_id,
+                front=front,
+                back=back,
+                source="ai",
+                tags=clean_tags,
+                tags_source="auto",
+                note=f"会话 #{conversation_id} 实时薄弱点识别",
+                source_conversation_id=conversation_id,
+                evidence_message_ids=evidence_ids,
+                distill_tier="explicit_self_report",
+                due_at=now,
+                interval_days=1,
+                ease_factor=250,
+                repetitions=0,
+            )
+            db.add(card)
+            await db.flush()
+            schedule_anki_auto_tag(int(card.id), int(user_id))
+            created_ids.append(int(card.id))
+            receipts.setdefault(mid, set()).update(terms)
+            existing_norms.add(_normalize_topic(front))
+            if topic:
+                existing_norms.add(_normalize_topic(topic))
+                captured_topics.append(topic)
+            else:
+                captured_topics.append(front[:60])
+
+        if created_ids and chapter_id is not None:
+            from app.services.chapter_continuation_service import upsert_chapter_learning_state
+            from app.services.review_schedule_identity import ensure_review_schedule
+
+            confusions_payload = [
+                {
+                    "topic": t_name,
+                    "conversation_id": conversation_id,
+                    "message_ids": evidence_ids,
+                    "review_refs": [f"card:{card_id}"],
+                }
+                for t_name, card_id in zip(captured_topics, created_ids, strict=True)
+            ]
+            await upsert_chapter_learning_state(
+                db,
+                user_id=user_id,
+                chapter_id=chapter_id,
+                last_conversation_id=conversation_id,
+                unresolved_confusions=confusions_payload,
+                pending_checks=captured_topics,
+            )
+            existing_sched = await db.scalar(
+                select(ReviewSchedule).where(
+                    ReviewSchedule.user_id == user_id,
+                    ReviewSchedule.item_type == "chapter",
+                    ReviewSchedule.item_id == chapter_id,
+                )
+            )
+            if existing_sched is None:
+                await ensure_review_schedule(
+                    db,
+                    user_id=user_id,
+                    item_type="chapter",
+                    item_id=chapter_id,
+                    scheduled_date=now + timedelta(days=2),
+                    interval_days=2,
+                    ease_factor=250,
+                    repetitions=0,
+                    status="pending",
+                )
+        return created_ids
+    except Exception as exc:
+        logger.warning("实时薄弱点识别失败: %s", safe_exception_summary(exc))
+        return []
     finally:
         await close_provider_safely(provider)
 
@@ -187,23 +458,46 @@ async def persist_streamed_chat_turn_once(
     if consulted is not None:
         kwargs["consulted"] = consulted
     await saver(**kwargs)
+    if body.conversation_id:
+        from app.services.learning_directives import parse_user_directives
 
-    # 洞见沉淀：这一轮问的是哪份资料，只有这里还看得见（会话上不一定绑了 material_id）。
-    material_id = getattr(body, "material_id", None)
-    if material_id and getattr(body, "conversation_id", None):
-        try:
-            from app.services import insight_service
+        if parse_user_directives(body.message):
+            # A verbal edit must be visible when the client invalidates its
+            # handoff query at [DONE], even if later enrichment is offline.
+            async with sessionmaker() as db:
+                await _checkpoint_turn(db, user_id, body.conversation_id, str(body.turn_id), body.message)
 
-            await insight_service.capture_turn_insight(
-                sessionmaker=sessionmaker,
-                user_id=user_id,
-                material_id=int(material_id),
-                question=str(getattr(body, "message", "") or ""),
-                answer=full_reply,
-                conversation_id=int(body.conversation_id),
-            )
-        except Exception as exc:
-            logger.warning("问答洞见落库失败: %s", safe_exception_summary(exc))
+
+async def _checkpoint_turn(db, user_id, conversation_id, turn_id, message):
+    from app.services.handoff_refinement import apply_chat_instruction
+    from app.services.learning_handoff_service import auto_sync_daily_handoff
+
+    try:
+        checkpoint = await auto_sync_daily_handoff(db, user_id, conversation_id=conversation_id, allow_llm=False)
+        if checkpoint:
+            await apply_chat_instruction(db, user_id, checkpoint, message, turn_id=turn_id)
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        logger.debug("每日学习交接卡静默同步跳过: %s", safe_exception_summary(exc))
+
+
+async def _finish_lesson(db, uid, cid, turn_id):
+    """Explicit end, not a pause. A delayed job must never close the next lesson."""
+    from sqlalchemy import select
+    from app.models.chat import ChatConversation, ChatMessage
+    from app.services.coach_idle_digest_worker import _user_has_configured_ai_key
+    from app.services.coach_session_state import read_session_state
+    from app.services.session_settlement_service import settle_conversation_session
+
+    last = (await db.execute(select(ChatMessage.id, ChatMessage.turn_id).join(ChatConversation).where(
+        ChatConversation.user_id == uid, ChatConversation.id == cid, ChatConversation.project_id.is_(None),
+    ).order_by(ChatMessage.id.desc()).limit(1))).first()
+    if not last or last.turn_id != turn_id or not await _user_has_configured_ai_key(db, uid):
+        return
+    revision = (await read_session_state(db, uid, cid))['revision']
+    await settle_conversation_session(db, uid, cid, trigger='end', boundary=(uid, cid, last.id, revision))
+    await db.commit()
 
 
 async def enrich_streamed_chat_turn(
@@ -215,10 +509,14 @@ async def enrich_streamed_chat_turn(
     turn_id: str,
     user_id: int,
     sessionmaker,
+    teaching_move: dict | None = None,
     detect_wrong_questions_fn: Optional[Callable[..., Awaitable[None]]] = None,
     create_provider_fn: Optional[Callable[..., Awaitable[Any]]] = None,
 ) -> None:
-    """Best-effort summary, memory, reflection, mistake and event enrichment."""
+    """Keep compaction, objective events and the lightweight checkpoint in class."""
+    from app.services.conversation_digest_service import post_lesson_enabled
+
+    legacy = not post_lesson_enabled()
     detect_fn = detect_wrong_questions_fn or (
         lambda u_msg, a_rep, conv_id, enrich_session, *, user_id, turn_id: detect_and_create_wrong_questions(
             u_msg,
@@ -235,7 +533,8 @@ async def enrich_streamed_chat_turn(
             try:
                 from app.services.coach_idle_digest_worker import run_digest_job
 
-                await run_digest_job(sessionmaker, user_id, conversation_id)
+                if legacy:
+                    await run_digest_job(sessionmaker, user_id, conversation_id)
             except Exception as e:
                 await enrich_db.rollback()
                 logger.warning("对话摘要调度失败 code=%s", classify_ai_failure(e).code)
@@ -250,52 +549,46 @@ async def enrich_streamed_chat_turn(
                 logger.warning("后台上下文预整理失败: %s", safe_exception_summary(e))
 
             try:
-                await detect_fn(
-                    message,
-                    full_reply,
-                    conversation_id,
-                    enrich_db,
-                    user_id=user_id,
-                    turn_id=turn_id,
-                )
-                await enrich_db.commit()
+                if legacy:
+                    await detect_fn(
+                        message, full_reply, conversation_id, enrich_db, user_id=user_id, turn_id=turn_id,
+                    )
+                    await enrich_db.commit()
             except Exception as e:
                 await enrich_db.rollback()
                 logger.warning("错题自动检测失败: %s", safe_exception_summary(e))
 
             try:
-                from app.models.chat import ChatConversation
-                from app.services import insight_service
-
-                _conv = await enrich_db.scalar(
-                    select(ChatConversation).where(ChatConversation.id == conversation_id)
-                )
-                _material_id = getattr(_conv, "material_id", None) if _conv else None
-                if _material_id:
-                    await insight_service.capture_turn_insight(
-                        sessionmaker=sessionmaker,
-                        user_id=user_id,
-                        material_id=int(_material_id),
-                        question=message,
-                        answer=full_reply,
-                        conversation_id=conversation_id,
+                if legacy:
+                    await capture_realtime_self_reported_gaps(
+                        message, full_reply, conversation_id, enrich_db, user_id=user_id,
+                        turn_id=turn_id, create_provider_fn=create_provider_fn,
                     )
+                    await enrich_db.commit()
             except Exception as e:
                 await enrich_db.rollback()
-                logger.warning("问答洞见落库失败: %s", safe_exception_summary(e))
+                logger.warning("实时薄弱点捕获失败: %s", safe_exception_summary(e))
 
             try:
                 from app.models.learning_event import EventType as _EVT
                 from app.services.event_tracker import EventTracker as _ET
+                from app.models.chat import ChatConversation
+                from sqlalchemy import select
 
                 _tracker = _ET(enrich_db, user_id=user_id)
+                chapter = await enrich_db.scalar(select(ChatConversation.chapter_id).where(
+                    ChatConversation.id == conversation_id, ChatConversation.user_id == user_id))
                 await _tracker.track(
                     event_type=_EVT.AI_QUESTION_ASKED,
+                    chapter_id=chapter,
+                    dedupe_key=f"chat-turn:{conversation_id}:{turn_id}" if turn_id else None,
                     event_data={
                         "conversation_id": conversation_id,
                         "message_len": len(message),
                         "reply_len": len(full_reply),
                         "chat_mode": chat_mode,
+                        **({"teaching_move": {k: teaching_move[k] for k in ("move", "concept_id", "basis_event_id")
+                                               if k in teaching_move}} if teaching_move else {}),
                     },
                     session_id=str(conversation_id),
                 )
@@ -303,6 +596,24 @@ async def enrich_streamed_chat_turn(
             except Exception as e:
                 await enrich_db.rollback()
                 logger.warning("学习事件追踪失败: %s", safe_exception_summary(e))
+
+            if legacy:
+                await _checkpoint_turn(enrich_db, user_id, conversation_id, turn_id, message)
+            else:
+                from app.models.coach_session_state import CoachSessionState
+                from app.config import settings
+                from app.services.learning_directives import parse_user_directives
+                from app.services.learning_intent import parse_turn_constraints
+                if (chat_mode in ('normal', 'coach') and settings.COACH_IDLE_DIGEST_ENABLED
+                        and 'end_lesson' in parse_turn_constraints(message).reason_codes):
+                    await _finish_lesson(enrich_db, user_id, conversation_id, turn_id)
+                    return
+                # A live working card already carries the stop point. Ordinary
+                # analogies must not overwrite a daily cross-window handoff.
+                if parse_user_directives(message) or not await enrich_db.get(
+                    CoachSessionState, (user_id, conversation_id)
+                ):
+                    await _checkpoint_turn(enrich_db, user_id, conversation_id, turn_id, message)
         except Exception as exc:
             await enrich_db.rollback()
             logger.warning(
@@ -321,6 +632,7 @@ async def persist_streamed_chat_turn(
     sessionmaker=None,
     timeline: Optional[list[dict]] = None,
     consulted: Optional[dict] = None,
+    teaching_move: dict | None = None,
     persist_once_fn: Optional[Callable[..., Awaitable[None]]] = None,
     sleep_fn: Optional[Callable[[float], Awaitable[Any]]] = None,
     enrich_fn: Optional[Callable[..., Awaitable[None]]] = None,
@@ -328,8 +640,7 @@ async def persist_streamed_chat_turn(
     """Persist the recoverable part of a streamed chat turn before SSE success.
 
     Post-turn enrichment is detached from the stream and returned as a task:
-    the client gets ``[DONE]`` without waiting for extra model calls, and a
-    disconnect after the core save can no longer cancel memory extraction.
+    the client gets ``[DONE]`` without waiting for event or checkpoint updates.
     """
     if not (body.conversation_id or body.study_session_id):
         return None
@@ -394,5 +705,6 @@ async def persist_streamed_chat_turn(
             turn_id=str(body.turn_id),
             user_id=int(user_id),
             sessionmaker=sessionmaker,
+            **({"teaching_move": teaching_move} if teaching_move else {}),
         ),
     )
