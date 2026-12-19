@@ -428,40 +428,49 @@ async def route_runtime_capabilities(
         log.warning('JEV routing unavailable, preserving default runtime (%s)', type(exc).__name__)
         return RuntimeRouteDecision(source='fallback')
 
-    router.max_output_tokens = min(int(getattr(router, 'max_output_tokens', 256) or 256), 256)
-    prompt = (
-        '你是学习系统的只读意图路由器，不得调用工具、读取数据库或执行任务。'
-        '严格只输出 JSON 对象：'
-        '{"tool_route":"tools|direct","retrieval_route":"retrieve|skip",'
-        '"tool_confidence":0.0,"retrieval_confidence":0.0}。'
-        '两个判断互相独立，都可以为需要。'
-        'tool_route=tools：需要查找个人数据、联网、工具、操作或新建待确认任务；'
-        'direct：不依赖任何工具的纯知识问答。'
-        'retrieval_route=retrieve：需要从学习材料、文档、笔记等证据来源获取信息；'
-        'skip：纯常识性说明，不需要自动检索任何资料。'
-        '遇到不确定、需要个人学习记录、包含引用/回顾/提问上下文时，默认 tools 和 retrieve。'
-        '不能猜测任何检索结果或承诺已经执行动作。'
-        '可用工具名称：' + ', '.join(tool_names[:45])
-    )
-    messages = [{'role': 'user', 'content': message[:1800]}]
-    for attempt in range(1, ROUTER_ATTEMPTS + 1):
-        try:
-            response = await asyncio.wait_for(
-                router.chat(messages=messages, system_prompt=prompt, temperature=0.0),
-                ROUTER_TIMEOUT,
-            )
-            decision = parse_runtime_route_response(str(response))
-            guarded = _apply_safety_guard(decision, message,
-                                         has_explicit_materials=has_explicit_materials,
-                                         has_image=has_image,
-                                         has_selected_skill=has_selected_skill)
-            return RuntimeRouteDecision(use_tools=guarded.use_tools,
-                                        auto_retrieve=guarded.auto_retrieve,
-                                        source='jev', attempts=attempt)
-        except Exception as exc:
-            if attempt == ROUTER_ATTEMPTS:
-                log.warning('JEV route failed after 2 retries; full runtime fallback (%s)', type(exc).__name__)
-    return RuntimeRouteDecision(source='fallback', attempts=ROUTER_ATTEMPTS)
+    from app.ai.base import close_provider_safely
+    from app.services.silent_ai_policy import silent_output_budget
+
+    try:
+        effective_limit, effort = silent_output_budget(
+            router, base_max_tokens=256, reasoning_max_tokens=1600,
+        )
+        router.max_output_tokens = effective_limit
+        prompt = (
+            '你是学习系统的只读意图路由器，不得调用工具、读取数据库或执行任务。'
+            '严格只输出 JSON 对象：'
+            '{"tool_route":"tools|direct","retrieval_route":"retrieve|skip",'
+            '"tool_confidence":0.0,"retrieval_confidence":0.0}。'
+            '两个判断互相独立，都可以为需要。'
+            'tool_route=tools：需要查找个人数据、联网、工具、操作或新建待确认任务；'
+            'direct：不依赖任何工具的纯知识问答。'
+            'retrieval_route=retrieve：需要从学习材料、文档、笔记等证据来源获取信息；'
+            'skip：纯常识性说明，不需要自动检索任何资料。'
+            '遇到不确定、需要个人学习记录、包含引用/回顾/提问上下文时，默认 tools 和 retrieve。'
+            '不能猜测任何检索结果或承诺已经执行动作。'
+            '可用工具名称：' + ', '.join(tool_names[:45])
+        )
+        messages = [{'role': 'user', 'content': message[:1800]}]
+        chat_kwargs: dict[str, Any] = {'messages': messages, 'system_prompt': prompt, 'temperature': 0.0}
+        if effort is not None:
+            chat_kwargs['reasoning_effort'] = effort
+        for attempt in range(1, ROUTER_ATTEMPTS + 1):
+            try:
+                response = await asyncio.wait_for(router.chat(**chat_kwargs), ROUTER_TIMEOUT)
+                decision = parse_runtime_route_response(str(response))
+                guarded = _apply_safety_guard(decision, message,
+                                             has_explicit_materials=has_explicit_materials,
+                                             has_image=has_image,
+                                             has_selected_skill=has_selected_skill)
+                return RuntimeRouteDecision(use_tools=guarded.use_tools,
+                                            auto_retrieve=guarded.auto_retrieve,
+                                            source='jev', attempts=attempt)
+            except Exception as exc:
+                if attempt == ROUTER_ATTEMPTS:
+                    log.warning('JEV route failed after 2 retries; full runtime fallback (%s)', type(exc).__name__)
+        return RuntimeRouteDecision(source='fallback', attempts=ROUTER_ATTEMPTS)
+    finally:
+        await close_provider_safely(router)
 
 
 async def should_use_primary_tool_loop(
