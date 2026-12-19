@@ -1277,6 +1277,15 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - **其他清理**：`release-notes-v2.14.1.md`、`CHANGELOG.md` 的 APK versionCode `214141`→`214142`；`chapters.content` 清理前备份 `/root/backups/maieutor_pre_content_cleanup_20261217T131042Z.sql.gz`（2.9M），核查 material 7/9 共 53 章 content 均为空、material 22 有 6 行非空，本轮未删数据。
 - **验证**：新增 `backend/tests/test_chapter_generation_recovery.py` 6 passed、`tests/test_app_version.py` + `tests/test_background_runner.py` 10 passed、`import app.main` OK；前端 `npx tsc --noEmit` / `npm run lint` / `npm run build` 均 `EXIT=0`（modulepreload 25 个 /442.9KB raw，`vendor-db` 不在首屏）；相关 vitest 2 文件 29 passed。后端全量 pytest 基线耗时约 80 分钟（`-n 4`），本轮超时窗口内未跑完，未以局部结果冒称全量全绿；上次全量基线在 `ff1e05f` 为全绿。
 
+### 2026-12-19 上游 12-18 加固合入并上线（上游追平）
+
+- **范围**：上游 `wlohf/Maieutor` 12-18 连续 11 个提交（`0ede87f..a7f345c`，241 文件 +12789/-2357）。在隔离 worktree `merge/upstream-20261219` 逐提交 cherry-pick，可独立合的 7 个全部落盘；4 个教练大改提交（`abe7612`/`7d05fe7`/`573d263`/`6004614`）试摘冲突 76/16/12/18 个文件，依赖我们已删的 `g7_chat_service`/`explicit_coach_action`/`prompt_intent_service`/`note_diagnosis_service`，整段跳过。
+- **合入内容**：Wave 1 静默 AI 预算/入参边界/导出安全/图片清理/safe search；Wave 2 迁移 `20261218_109` 索引（down_revision 改接我们链 `20261218_107` 保持单 head）/worker 退避与 LRU 上限/有界查询/healthcheck/孤儿图片 GC；Wave 3 思维导图 CSS token/键盘可达性/demo 守卫/用户级系统偏好 + i18n 键并集 807 键；另加 compose `SLEEP_MODEL_ENABLED` 默认 true、CSP/RAG 租户隔离/AI 设置索引、教练预算加固、热索引+worker 退避。
+- **冲突取舍**：`learning.py` 取上游 load_only 字段扩展、`wrong_questions.py`/`notes.py` 保留我们版；`Prose`/`MindmapCanvas`/mindmap css 保留我们版；`FocusPieChart`/`coach_tool_review_service` 维持删除；`main.py` 只加 `upload_image_gc_task`（其余调度器依赖缺失模块不加）；上游 `test_wave1_hardening` 里两条测旧路径用例标 skip。
+- **验证**：后端合批 `130 passed, 13 skipped`（含 wave1/2/3 新测试、chapter_quiz、mindmap、web_search、notifications、rerank、pilot、connector/outbox worker）；前端 `tsc` 0 错、eslint 无输出、vitest `20 passed`；alembic 单 head。
+- **上线**：合并进 `feat/focus-learning-flow`（`14c0ee2`）已 push fork；备份 `/root/backups/maieutor_pre_hardening_20261219T081003Z.sql.gz`（3.6M）；重建 backend/frontend，`alembic_version=20261218_109`，`/health=200`、`/`=200、ROOT 资产 `index-CVLDkDGV.js`（08:12）、`en-US-CshTAY8T.js` 含新键，未鉴权 `/api/auth/me=401`。启动日志有一条既有 `draw pregen failed user=2`（预生成 worker catch，非本轮引入）。
+- **未做**：Wave 2 中被跳过的学习统计/错题/笔记路由重构与 4 个教练提交；生产版本号仍 2.16.0（仅代码加固，未发新 tag）。
+
 ---
 
 下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。
