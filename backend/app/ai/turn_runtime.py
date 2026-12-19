@@ -666,6 +666,16 @@ async def run_turn(
                         )
                     ),
                 }
+                if loaded_names:
+                    from app.services.prompt_assembler import TOOL_POLICY_MODULES
+                    from app.services.teaching_policy_service import resolve_policy_tool_modules
+                    loaded_guidelines = {
+                        module_key: TOOL_POLICY_MODULES[module_key]
+                        for module_key in resolve_policy_tool_modules(loaded_names)
+                        if module_key in TOOL_POLICY_MODULES
+                    }
+                    if loaded_guidelines:
+                        value['tool_guidelines'] = loaded_guidelines
                 content = _truncate_result(value, min(spec.result_cap, 32000))
                 digest = _digest_result(name, value)
                 cached_sources = []

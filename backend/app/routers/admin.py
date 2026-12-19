@@ -85,6 +85,11 @@ async def create_user(
         db.add(user)
         await db.flush()
         await db.refresh(user)
+        try:
+            from app.services.understanding_runtime import ensure_default_understanding_preferences
+            await ensure_default_understanding_preferences(db, int(user.id))
+        except Exception:
+            pass
         token, expires = await new_reset_token(
             db, user, days=settings.ADMIN_SETUP_LINK_DAYS, creator_id=int(admin.id))
         await account_event(db, "user_created_by_admin", actor_id=int(admin.id), target_id=int(user.id))

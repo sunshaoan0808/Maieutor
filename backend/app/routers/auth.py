@@ -235,6 +235,11 @@ async def register(
             await seed_user_providers(db, user.id)
         except Exception:
             pass
+        try:
+            from app.services.understanding_runtime import ensure_default_understanding_preferences
+            await ensure_default_understanding_preferences(db, int(user.id))
+        except Exception:
+            pass
         if mail_enabled():
             # Persist the registered user and token before the background mail
             # task starts; delivery errors must not undo a successful signup.

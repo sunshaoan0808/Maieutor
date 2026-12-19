@@ -408,6 +408,8 @@ async def _make_active(db: AsyncSession, row: AIProviderSetting) -> None:
             .values(is_active=(AIProviderSetting.provider_name == row.provider_name))
         )
     row.is_active = True
+    from app.utils.utc import utc_now_db
+    row.updated_at = utc_now_db()
 
 
 def _to_out(
@@ -1461,6 +1463,8 @@ async def update_provider(
         await _make_active(db, row)
 
     if connection_changed:
+        from app.utils.utc import utc_now_db
+        row.updated_at = utc_now_db()
         await clear_provider_availability(db, current_user.id, row.provider_name)
         await clear_rejections(db, original_scope)
 
@@ -1469,6 +1473,9 @@ async def update_provider(
         await recover_user_issues(db, current_user.id, provider_name=row.provider_name)
 
     await db.commit()
+    if connection_changed or body.make_active or row.is_active:
+        from app.services.coach_tool_review_service import clear_tool_review_cache
+        clear_tool_review_cache(current_user.id)
     await db.refresh(row)
     limits_by_provider, statuses_by_provider = await _load_provider_model_preferences(
         db, current_user.id, row.provider_name,
@@ -1669,6 +1676,8 @@ async def set_active_provider(
         from app.services.ai_issue_service import recover_user_issues
         await recover_user_issues(db, current_user.id)
     await db.commit()
+    from app.services.coach_tool_review_service import clear_tool_review_cache
+    clear_tool_review_cache(current_user.id)
     await db.refresh(target)
     limits_by_provider, statuses_by_provider = await _load_provider_model_preferences(
         db, current_user.id, target.provider_name,
@@ -1992,11 +2001,16 @@ async def update_routing(
     else:
         row.provider_name = provider_name
         row.model = model
+        from app.utils.utc import utc_now_db
+        row.updated_at = utc_now_db()
 
     from app.services.ai_issue_service import recover_user_issues
     await recover_user_issues(db, current_user.id, operation=scenario)
 
     await db.commit()
+    if scenario == "coach":
+        from app.services.coach_tool_review_service import clear_tool_review_cache
+        clear_tool_review_cache(current_user.id)
     await db.refresh(row)
     return RoutingOut(
         scenario=row.scenario,
