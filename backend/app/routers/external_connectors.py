@@ -24,6 +24,7 @@ from app.schemas.external_connector import (
     EventCreate, EventReceipt, EventSubmission,
 )
 from app.services import external_connector_service as connectors
+from app.utils.demo_guard import is_locked_demo_account
 
 logger = logging.getLogger(__name__)
 MAX_CONNECTOR_BODY_BYTES = 8 * 1024
@@ -93,6 +94,12 @@ class _ConnectorRoute(APIRoute):
 async def _first_party_user(
     request: Request, user: Annotated[User, Depends(get_current_user)],
 ) -> User:
+    if request.method in _WRITE_METHODS and is_locked_demo_account(user):
+        raise connectors.error(
+            403,
+            "DEMO_ACCOUNT_LOCKED",
+            "演示账号已锁定外部连接写入操作；如需自定义配置或管理账号，请注册个人账号使用。",
+        )
     origin = request.headers.get("origin")
     if request.method in _WRITE_METHODS and origin is not None:
         request_origin = f"{request.url.scheme}://{request.url.netloc}"

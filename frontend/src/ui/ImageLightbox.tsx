@@ -302,6 +302,15 @@ export function ImageLightbox({
               setNaturalSize({ w: el.naturalWidth, h: el.naturalHeight })
             }
           }}
+          role="button"
+          tabIndex={0}
+          onKeyDown={e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              e.stopPropagation()
+              setZoom(z => (z === 1 ? 1.75 : 1))
+            }
+          }}
           onClick={e => {
             e.stopPropagation()
             if (clickSuppressed()) return
