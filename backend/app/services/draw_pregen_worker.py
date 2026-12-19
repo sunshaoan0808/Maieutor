@@ -78,7 +78,15 @@ async def run_draw_pregen_once(session_factory, *, day: str | None = None, now: 
                     result.get("generated"),
                 )
         except Exception as exc:
-            log.warning("draw pregen failed user=%s: %s", user_id, exc)
+            detail = getattr(exc, "detail", None) or str(exc)
+            if isinstance(detail, dict):
+                detail = detail.get("code") or detail.get("message") or detail
+            log.warning(
+                "draw pregen failed user=%s: %s: %s",
+                user_id,
+                type(exc).__name__,
+                detail,
+            )
             results.append({"user_id": int(user_id), "status": "failed", "reason": type(exc).__name__})
     return {"day": target_day, "users": len(user_ids), "results": results}
 
