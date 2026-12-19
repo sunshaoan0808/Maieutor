@@ -3,7 +3,6 @@ import { tr } from '../i18n'
 import {
   BookOpenCheck,
   Brain,
-  CalendarRange,
   ChartNoAxesColumn,
   CircleX,
   Compass,
@@ -17,10 +16,8 @@ import {
   MessagesSquare,
   Sparkles,
   Store,
-  Route,
   NotebookPen,
   Sunrise,
-  Target,
   Timer,
   Waypoints,
 } from 'lucide-react'
@@ -28,9 +25,9 @@ import {
 /*
  * Navigation model: four daily tabs plus a quiet "more" group.
  *   今天 / 课程 / 资料 / 复习          — primary tabs (资料 and 复习 are hubs)
- *   更多: 教练 / 番茄钟 / 学习路线 / 计划 / 洞察
- * Each hub is a set of tabs over the existing pages, so every route the
- * backend deep-links to (/review, /goals, /pomodoro …) keeps working as is.
+ *   更多: 教练 / 世界 / 番茄钟 / 洞察
+ * 路线 / 计划 / 目标 收拢在课程详情页的 tabs 里（/roadmap、/plans、/goals
+ * 保留为兼容重定向）；/review、/pomodoro 等后端深链路径继续可用。
  */
 
 export type BadgeKey = 'reviewDue' | 'memoryPending'
@@ -80,7 +77,7 @@ export const HUB_NAV: NavEntry[] = [
 
 export const PRIMARY_NAV: NavEntry[] = [
   { key: 'today', path: '/today', get label() { return tr('今天') }, icon: <Sunrise />, match: ['/dashboard', '/agent', '/intervention'] },
-  { key: 'courses', path: '/courses', get label() { return tr('课程') }, icon: <GraduationCap /> },
+  { key: 'courses', path: '/courses', get label() { return tr('课程') }, icon: <GraduationCap />, match: ['/goals', '/plans', '/roadmap', '/progress'] },
   ...HUB_NAV,
 ]
 
@@ -96,14 +93,6 @@ export const MORE_NAV: NavEntry[] = [
     ],
   },
   { key: 'focus', path: '/pomodoro', get label() { return tr('番茄钟') }, icon: <Timer /> },
-  { key: 'roadmap', path: '/roadmap', get label() { return tr('学习路线') }, icon: <Route />, match: ['/progress'] },
-  {
-    key: 'plan', path: '/plans', get label() { return tr('计划') }, icon: <CalendarRange />,
-    tabs: [
-      { path: '/plans', get label() { return tr('学习计划') }, icon: <CalendarRange />, keywords: 'plan 计划 日程' },
-      { path: '/goals', get label() { return tr('目标') }, icon: <Target />, keywords: 'goal 目标 任务' },
-    ],
-  },
   {
     key: 'insight', path: '/eda', get label() { return tr('洞察') }, icon: <Lightbulb />, badgeKey: 'memoryPending',
     tabs: [

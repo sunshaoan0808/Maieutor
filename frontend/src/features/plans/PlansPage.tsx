@@ -51,7 +51,22 @@ function parseScope(raw: string | null): PlanScope {
   return 'day'
 }
 
-export function PlansPage() {
+interface PlansPageProps {
+  /** Embedded inside CourseDetailPage: no page chrome. */
+  embedded?: boolean
+}
+
+export function PlansPage({ embedded = false }: PlansPageProps = {}) {
+  if (embedded) return <PlansPageBody />
+  return <PlansPageWithChrome />
+}
+
+function PlansPageWithChrome() {
+  usePageChrome({ title: '学习计划', bare: true })
+  return <PlansPageBody />
+}
+
+function PlansPageBody() {
   const qc = useQueryClient()
   const [params, setParams] = useSearchParams()
   const today = localDay()
@@ -245,8 +260,6 @@ export function PlansPage() {
     retry: false,
   })
   const [confirming, setConfirming] = useState(false)
-
-  usePageChrome({ title: '学习计划', bare: true })
 
   const goDay = (nextDay: string) => {
     void doc.flush()

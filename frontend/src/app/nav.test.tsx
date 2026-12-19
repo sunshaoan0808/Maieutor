@@ -1,11 +1,14 @@
 import { expect, it } from 'vitest'
 import { ALL_NAV, EXTRA_DESTINATIONS, MORE_NAV, PAGE_DESTINATIONS, findActiveEntry, findActiveTab } from './nav'
 
-it('exposes the four daily tabs followed by the more group', () => {
-  expect(ALL_NAV.map(entry => entry.label)).toEqual(['今天', '课程', '资料', '复习', '教练对话', '世界', '番茄钟', '学习路线', '计划', '洞察'])
+it('exposes the four daily tabs followed by the more group (roadmap/plan folded into courses)', () => {
+  expect(ALL_NAV.map(entry => entry.label)).toEqual(['今天', '课程', '资料', '复习', '教练对话', '世界', '番茄钟', '洞察'])
   expect(findActiveEntry('/courses')?.key).toBe('courses')
   expect(findActiveEntry('/pomodoro')?.key).toBe('focus')
-  expect(findActiveEntry('/roadmap')?.key).toBe('roadmap')
+  expect(findActiveEntry('/roadmap')?.key).toBe('courses')
+  expect(findActiveEntry('/plans')?.key).toBe('courses')
+  expect(findActiveEntry('/goals')?.key).toBe('courses')
+  expect(MORE_NAV.some(entry => entry.key === 'roadmap' || entry.key === 'plan')).toBe(false)
 })
 
 it.each([
@@ -15,8 +18,6 @@ it.each([
   ['/materials', '资料', '资料库'],
   ['/materials/12', '资料', '资料库'],
   ['/notes', '资料', '笔记'],
-  ['/plans', '计划', '学习计划'],
-  ['/goals', '计划', '目标'],
   ['/eda', '洞察', '学习报告'],
   ['/profile', '洞察', '学习报告'],
   ['/mastery', '洞察', '知识星图'],
@@ -28,7 +29,7 @@ it.each([
   expect(findActiveTab(path, entry)?.label).toBe(tab)
 })
 
-it.each([['/today', '今天'], ['/courses', '课程'], ['/agent', '今天'], ['/coach', '教练对话'], ['/conversations/5', '教练对话'], ['/pomodoro', '番茄钟'], ['/roadmap', '学习路线'], ['/progress', '学习路线']])(
+it.each([['/today', '今天'], ['/courses', '课程'], ['/agent', '今天'], ['/coach', '教练对话'], ['/conversations/5', '教练对话'], ['/pomodoro', '番茄钟'], ['/roadmap', '课程'], ['/progress', '课程'], ['/goals', '课程'], ['/plans', '课程']])(
   'maps %s to %s without tabs', (path, label) => {
     const entry = findActiveEntry(path)
     expect(entry?.label).toBe(label)
@@ -37,9 +38,13 @@ it.each([['/today', '今天'], ['/courses', '课程'], ['/agent', '今天'], ['/
 
 it('keeps every page reachable from the command palette', () => {
   const paths = PAGE_DESTINATIONS.map(d => d.path)
-  for (const path of ['/today', '/courses', '/coach', '/review', '/wrong-questions', '/anki', '/materials', '/notes', '/plans', '/goals',
-    '/pomodoro', '/roadmap', '/eda', '/graph', '/memory']) {
+  for (const path of ['/today', '/courses', '/coach', '/review', '/wrong-questions', '/anki', '/materials', '/notes',
+    '/pomodoro', '/eda', '/graph', '/memory']) {
     expect(paths).toContain(path)
+  }
+  // 路线 / 计划 / 目标不再作为顶层页面出现在命令面板，而是课程详情内的 tabs
+  for (const path of ['/roadmap', '/plans', '/goals']) {
+    expect(paths).not.toContain(path)
   }
   expect(new Set(paths).size).toBe(paths.length)
 })

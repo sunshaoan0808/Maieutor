@@ -26,6 +26,12 @@ import { confirmedAiCourseV2 } from './courseLabel'
 import { GoalOutcomePanel } from './GoalOutcomePanel'
 import { MaterialMasteryPanel } from './MaterialMasteryPanel'
 
+interface RoadmapPageProps {
+  /** Embedded in CourseDetailPage: no page chrome, local route/materials tab state, goalId from prop. */
+  embedded?: boolean
+  goalId?: number
+}
+
 const STATE_ICON: Record<RoadmapStatus, typeof CircleHelp> = {
   needs_diagnosis: CircleHelp,
   not_started: Compass,
@@ -216,8 +222,17 @@ function NodeDetails({ node, goalId, onNavigate }: {
   )
 }
 
-export function RoadmapPage() {
+export function RoadmapPage(props: RoadmapPageProps = {}) {
+  if (props.embedded) return <RoadmapPageBody {...props} />
+  return <RoadmapPageWithChrome {...props} />
+}
+
+function RoadmapPageWithChrome(props: RoadmapPageProps) {
   usePageChrome({ title: '学习路线' })
+  return <RoadmapPageBody {...props} />
+}
+
+function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPageProps) {
   const navigate = useNavigate()
   const location = useLocation()
   const [params, setParams] = useSearchParams()
@@ -240,8 +255,19 @@ export function RoadmapPage() {
     setParams(next, { replace: true })
     navigate({ pathname: location.pathname, search: next.toString() ? '?' + next.toString() : '' }, { replace: true, state: null })
   }
-  const activeTab: 'route' | 'materials' = params.get('tab') === 'materials' ? 'materials' : 'route'
+  // embedded 模式用内部 state 管 route/materials，避免和外层课程详情的 ?tab= 冲突；
+  // 旧深链 /roadmap?tab=materials 会带上 rm=materials，用于初始化这个 state。
+  const [embeddedTab, setEmbeddedTab] = useState<'route' | 'materials'>(() => (
+    params.get('rm') === 'materials' ? 'materials' : 'route'
+  ))
+  const activeTab: 'route' | 'materials' = embedded
+    ? embeddedTab
+    : (params.get('tab') === 'materials' ? 'materials' : 'route')
   const switchTab = (nextTab: 'route' | 'materials') => {
+    if (embedded) {
+      setEmbeddedTab(nextTab)
+      return
+    }
     const next = new URLSearchParams(params)
     if (nextTab === 'materials') next.set('tab', 'materials')
     else next.delete('tab')
@@ -249,7 +275,7 @@ export function RoadmapPage() {
   }
   const choice = isChoice(params.get('view')) ? params.get('view') as RoadmapChoice : 'auto'
   const [selected, setSelected] = useState<string | null>(null)
-  const linkGoalId = Number(params.get('goal_id')) || undefined
+  const linkGoalId = embedded ? propGoalId : (Number(params.get('goal_id')) || undefined)
   const query = useQuery({
     queryKey: ['learning-roadmap', 'current', choice, linkGoalId],
     queryFn: () => getLearningRoadmap(choice, linkGoalId),
@@ -259,12 +285,20 @@ export function RoadmapPage() {
   const activeNode = useMemo(() => findRoadmapNode(data, selected), [data, selected])
 
   const pickChoice = (value: RoadmapChoice) => {
-    setParams(value === 'auto' ? {} : { view: value })
+    if (embedded) {
+      setParams(prev => {
+        const next = new URLSearchParams(prev)
+        if (value === 'auto') next.delete('view')
+        else next.set('view', value)
+        return next
+      }, { replace: true })
+    } else {
+      setParams(value === 'auto' ? {} : { view: value })
+    }
     setSelected(null)
   }
 
-  return (
-    <Page width="wide">
+  const content = (
       <div className={s.page}>
         {/* Single clean top bar: route switcher + view toggle + single manage button */}
         <header className={s.compactBar}>
@@ -430,6 +464,7 @@ export function RoadmapPage() {
           </>
         ) : null}
       </div>
-    </Page>
   )
+  if (embedded) return content
+  return <Page width="wide">{content}</Page>
 }

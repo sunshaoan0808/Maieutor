@@ -6,7 +6,7 @@ import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { getCourses, type CourseItem } from '../../services/courseApi'
 import { tr } from '../../i18n'
-import { CourseCard, courseEntryPath } from './CourseCard'
+import { CourseCard } from './CourseCard'
 import s from '../today/today.module.css'
 
 export function CoursesPage() {
@@ -20,7 +20,7 @@ export function CoursesPage() {
   usePageChrome({ title: tr('课程') })
 
   const openCourse = (course: CourseItem) => {
-    navigate(courseEntryPath(course))
+    navigate(`/courses/${course.goal_id}`)
   }
 
   if (courses.isError) {

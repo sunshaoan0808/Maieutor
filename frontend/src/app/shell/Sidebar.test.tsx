@@ -170,8 +170,10 @@ it('always shows 洞察 for newcomers and defaults coach chat collapsed outside 
   await act(async () => { navBtn('coach').click() })
   expect(toggle().getAttribute('aria-expanded')).toBe('true')
 
-  // Leaving coach route collapses it again while still unpersisted
-  await act(async () => { navBtn('roadmap').click() })
+  // Leaving coach route collapses it again while still unpersisted (路线/计划 now live in course detail tabs)
+  expect(navBtn('roadmap')).toBeNull()
+  expect(navBtn('plan')).toBeNull()
+  await act(async () => { navBtn('courses').click() })
   expect(toggle().getAttribute('aria-expanded')).toBe('false')
 
   // Explicitly collapsing on coach route pins the preference collapsed
