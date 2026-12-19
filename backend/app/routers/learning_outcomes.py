@@ -6,6 +6,7 @@ mastered; objective imported answer keys may verify only the exam outcome.
 from __future__ import annotations
 import json
 from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -20,16 +21,26 @@ from app.models.outcome import GoalOutcomePolicy, OutcomeRetest
 from app.models.progress import OutputEvaluation
 from app.models.question import Question
 from app.models.user import User
-from app.services.practice_bank_import import import_practice_bank
+from app.routers.admin import get_current_admin
+from app.services.practice_bank_import import import_practice_bank, read_bank
+from app.services.practice_coaching import enqueue_coaching, local_coaching, next_practice, reading_practice
 from app.services.starter_practice import open_starter_practice
 from app.services.evaluation_service import owned_task
+from app.services.output_submission import OUTPUT_FLOW
 from app.services.outcome_attempt_service import attempt_data, submit_attempt, submit_first_party_retest
-from app.services.outcome_question_service import FIRST_PARTY_OUTCOME, outcome_questions, retest_question
+from app.services.outcome_question_service import (
+    FIRST_PARTY_OUTCOME, extract_question_transfer_metadata, outcome_questions, public_explanation, question_concepts,
+    retest_question, task_discrimination,
+)
 from app.services.outcome_service import (
     owned_goal, policy_data, policy_for, retest_data, schedule_bounded_remediation,
-    objective_answer_matches, retest_readiness,
+    live_retest_question, objective_answer_matches, retest_readiness, skip_retest,
 )
 from app.services.projection_outbox_service import _lock_projection_users
+from app.services.transfer_verification_service import (
+    ARTIFACT_CRITERIA, display_key, list_artifact_verifications, rebuild_artifact_projections,
+    observed_practice_help, record_transfer_exposure, review_task_artifact, revoke_artifact_verification, submit_task_artifact,
+)
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation
 from app.utils.utc import utc_now_db
@@ -41,7 +52,7 @@ class AssessmentPolicyBody(BaseModel):
     mode: Literal["goal_based", "interview", "past_exam", "practice", "source_based"]
     source_material_id: int | None = Field(default=None, ge=1)
     daily_remediation_limit: Literal[1, 2] = 2
-    auto_schedule: bool = False
+    auto_schedule: bool = True
     retest_delay_days: int = Field(default=2, ge=1, le=7)
 
 
@@ -107,6 +118,10 @@ async def import_task_questions(
     uid = int(current_user.id)
     await lock_user_mutation(db, uid)
     task, goal = await owned_task(db, uid, task_id)
+    # Never accept a copied bank-side attestation as a learner-imported review.
+    if any(extract_question_transfer_metadata(Question(explanation=item.get("explanation")))["tags_verified"]
+           for item in read_bank(body.csv_text)):
+        raise HTTPException(422, "导入的解析不能包含核验签名")
     result = await import_practice_bank(db, uid, task, goal, body.csv_text)
     await db.commit()
     response.headers["Cache-Control"] = "no-store"
@@ -126,15 +141,83 @@ def _nonblank_answer(value: str) -> str:
     return value
 
 
+class ReadingExerciseRef(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    revision: str = Field(pattern=r'^[a-f0-9]{64}$')
+    index: int = Field(ge=0, le=1000000)
+    previous_id: int | None = Field(default=None, ge=1)
+
+
 class AttemptBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     attempt_id: UUID
+    display_id: UUID | None = None
     question_ref: OutcomeQuestionRef | None = None
+    exercise_ref: ReadingExerciseRef | None = None
     answer_text: str = Field(min_length=1, max_length=10000)
-    hint_exposure: Literal["none", "assisted", "unknown"] = "unknown"
+    hint_exposure: Literal["none", "assisted", "unknown", "observed"] = "unknown"
 
     validate_answer = field_validator("answer_text")(_nonblank_answer)
+
+
+class DisplayBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_id: UUID
+    question_ref: OutcomeQuestionRef
+    retest_id: int | None = Field(default=None, ge=1)
+    feedback_evaluation_id: int | None = Field(default=None, ge=1)
+
+
+@router.post("/outcomes/tasks/{task_id}/exposures")
+async def record_display(
+    task_id: int, body: DisplayBody, response: Response,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """A visible prompt or graded explanation; a bank GET is not a display."""
+    uid = int(current_user.id)
+    await lock_user_mutation(db, uid)
+    task, goal = await owned_task(db, uid, task_id)
+    policy = await policy_for(db, uid, goal.id)
+    ref = body.question_ref
+    sources = await outcome_questions(db, uid, task, goal, policy, question_id=ref.question_id, lock_source=True)
+    if not sources:
+        raise HTTPException(404, "题源不存在")
+    source = sources[0]
+    if source.revision != ref.revision:
+        raise HTTPException(409, "题源已更新")
+    feedback = body.feedback_evaluation_id is not None
+    if body.retest_id is not None:
+        row = await db.scalar(select(OutcomeRetest).where(
+            OutcomeRetest.id == body.retest_id, OutcomeRetest.user_id == uid,
+            OutcomeRetest.task_id == task.id, OutcomeRetest.goal_id == goal.id,
+        ))
+        if row is None:
+            raise HTTPException(404, "复测不存在")
+        live = await live_retest_question(db, row)
+        if feedback or not live or live.get("revision") != ref.revision or not (await retest_readiness(db, row))["ready"]:
+            raise HTTPException(409, "复测题源未开放或已更新")
+    elif feedback:
+        attempt = await _owned_attempt(db, uid, body.feedback_evaluation_id)
+        if (attempt.task_id != task.id or attempt.score is None or not public_explanation(source.question)
+                or (attempt.source_ref or {}).get("revision") != ref.revision):
+            raise HTTPException(409, "解析与本次作答不匹配")
+    event = await record_transfer_exposure(
+        db, uid, goal_id=goal.id, task_id=task.id, capability_ids=await question_concepts(db, uid, source),
+        question_id=ref.question_id, revision=ref.revision, retest_id=body.retest_id,
+        feedback_evaluation_id=body.feedback_evaluation_id, prompt_text=source.question.content,
+        question_family=source.question_family, scenario_key=source.scenario_key, solution_exposed=feedback,
+        source="graded_feedback" if feedback else "retest" if body.retest_id else "task_practice",
+        dedupe_key=display_key(task.id, str(body.display_id), feedback=feedback),
+    )
+    if any(event["payload"].get(k) != v for k, v in {
+        "revision": ref.revision, "retest_id": body.retest_id, "feedback_evaluation_id": body.feedback_evaluation_id,
+    }.items()):
+        raise HTTPException(409, "展示编号已用于其他题源")
+    await db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {"event_id": event["id"], "solution_exposed": feedback}
 
 
 async def _retest_view(db: AsyncSession, row: OutcomeRetest) -> dict:
@@ -143,6 +226,14 @@ async def _retest_view(db: AsyncSession, row: OutcomeRetest) -> dict:
     ref = row.source_ref or {}
     if not readiness["ready"] or row.response_text is not None:
         return result
+    live = await live_retest_question(db, row) if row.question_id else None
+    if row.status == "skipped" or (row.question_id and not live):
+        result["readiness"] = {**readiness, "ready": False, "reason": "question_unavailable"}
+        result["question_text"] = None
+        return result
+    if live and ref.get('flow') != FIRST_PARTY_OUTCOME:
+        ref = {**ref, 'revision': live['revision']}
+        result['source_ref'] = ref
     # Only a due, unanswered retest needs live options or a replacement.
     if row.question_id and "options" not in ref:
         question = await db.scalar(select(Question).where(
@@ -164,6 +255,15 @@ async def _retest_view(db: AsyncSession, row: OutcomeRetest) -> dict:
             if candidate:
                 result["suggested_question"] = candidate[0].view()
     return result
+
+
+@router.get("/outcomes/tasks/{task_id}/discrimination")
+async def read_discrimination(task_id: int, response: Response, db: AsyncSession = Depends(get_db),
+                              current_user: User = Depends(get_current_user)):
+    uid = int(current_user.id)
+    task, goal = await owned_task(db, uid, task_id)
+    response.headers["Cache-Control"] = "no-store"
+    return await task_discrimination(db, uid, task, goal, await policy_for(db, uid, goal.id))
 
 
 @router.get("/outcomes/tasks/{task_id}/questions")
@@ -189,6 +289,7 @@ async def list_outcome_questions(
         raise HTTPException(404, "作答记录不存在")
     retest = None
     feedback = None
+    followup = None
     if latest is not None:
         row = await db.scalar(select(OutcomeRetest).where(
             OutcomeRetest.user_id == uid, OutcomeRetest.evaluation_id == latest.id,
@@ -203,8 +304,19 @@ async def list_outcome_questions(
                 direct = await outcome_questions(db, uid, task, goal, policy, question_id=ref["question_id"])
                 source = next((q for q in direct if q.revision == ref.get("revision")), None)
             if source is not None:
-                feedback = source.question.explanation
+                feedback = public_explanation(source.question)
+        if not retest or latest.passed is False:
+            followup = await next_practice(db, uid, task, latest, questions)
+            if retest or latest.passed is False:
+                followup['question_id'] = None
+    exercise = None
+    if (not after_id and not retest and task.planner_origin != 'remediation' and (not latest or latest.passed is not False)
+            and (not questions or (followup and not followup.get('question_id') and not followup.get('route')))):
+        previous = (latest.assessment_meta.get('exercise') or {}) if latest else {}
+        index = previous.get('index', -1) + 1
+        exercise, _ = await reading_practice(db, uid, task, goal, index=index, previous=latest)
     return {
+        'exercise': exercise, 'followup': followup,
         "task_title": task.title, "goal_id": goal.id,
         "material_id": (policy.source_material_id if policy else None) or goal.material_id,
         "remediation_parent_id": task.parent_task_id if task.planner_origin == "remediation" else None,
@@ -245,19 +357,56 @@ async def create_outcome_attempt(
     task, goal = await owned_task(db, uid, task_id)
     operation = await begin_idempotent_operation(
         db, user_id=uid, idempotency_key=str(body.attempt_id), method="POST",
-        path=f"/api/learning/outcomes/tasks/{task_id}/attempts", body=body.model_dump(mode="json"),
+        path=f"/api/learning/outcomes/tasks/{task_id}/attempts",
+        body=body.model_dump(mode="json", exclude={"display_id"} if body.exercise_ref else {"display_id", "exercise_ref"}),
     )
+    review = None
     if operation.replay is not None:
         result = await _owned_attempt(db, uid, json.loads(operation.replay.body)["evaluation_id"])
     else:
+        ref = body.question_ref.model_dump() if body.question_ref else None
+        exercise, reference = None, ''
+        if body.exercise_ref:
+            if ref or task.planner_origin == 'remediation':
+                raise HTTPException(422, '请使用当前练习的题目')
+            previous = None
+            if body.exercise_ref.previous_id:
+                previous = await _owned_attempt(db, uid, body.exercise_ref.previous_id)
+                if previous.task_id != task.id:
+                    raise HTTPException(409, '原作答与任务不匹配')
+            exercise, reference = await reading_practice(db, uid, task, goal, index=body.exercise_ref.index, previous=previous)
+            if exercise['revision'] != body.exercise_ref.revision:
+                raise HTTPException(409, '资料已更新，请重新打开本题')
+        help_state = body.hint_exposure
+        if help_state == 'observed':
+            help_state = await observed_practice_help(db, uid, task_id, ref, body.display_id)
         result = await submit_attempt(
             db, uid, task, goal, attempt_id=str(body.attempt_id),
-            question_ref=body.question_ref.model_dump() if body.question_ref else None,
-            answer_text=body.answer_text, hint_exposure=body.hint_exposure,
+            question_ref=ref, answer_text=body.answer_text, hint_exposure=help_state,
+            display_id=str(body.display_id) if body.display_id else None, exercise=exercise,
         )
+        # Only the first accepted attempt can start a review. Retries return its saved feedback.
+        if (body.hint_exposure == 'observed' and result.attempt_id == str(body.attempt_id)
+                and (exercise or ref) and 'local_feedback' not in result.assessment_meta):
+            prompt = (exercise or result.source_ref)['question_text']
+            if ref:
+                question = await db.get(Question, ref['question_id'])
+                reference = public_explanation(question) or question.answer or ''
+            fallback = local_coaching(prompt, result.output_text, reference, result.passed)
+            result.assessment_meta = {**result.assessment_meta, 'local_feedback': fallback,
+                                      'coaching_pending': result.score is None}
+            if result.score is None:
+                from app.services.learning_event_service import record_learning_event
+                await record_learning_event(db, uid, 'practice.answered', source='task_practice',
+                    goal_id=goal.id, task_id=task.id, chapter_id=result.chapter_id, material_id=result.material_id,
+                    dedupe_key=f'open-practice:{result.id}', payload={'evaluation_id': result.id,
+                        'attempt_id': result.attempt_id, 'verification': 'unverified', 'hint_exposure': help_state})
+                review = (result.id, prompt, result.output_text, reference)
         # The synced receipt retains only the reference, never private text.
         await complete_idempotent_operation(db, operation, {"evaluation_id": result.id})
     await db.commit()
+    if review:
+        enqueue_coaching(db.bind, uid, *review)
     response.headers["Cache-Control"] = "no-store"
     return attempt_data(result)
 
@@ -294,6 +443,7 @@ async def remediate_evaluation(
 @router.get("/outcomes/retests")
 async def list_retests(
     response: Response, goal_id: int | None = Query(default=None, ge=1),
+    retest_id: int | None = Query(default=None, ge=1, le=2147483647),
     ready_only: bool = Query(default=False),
     limit: int = Query(default=30, ge=1, le=100),
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
@@ -302,6 +452,8 @@ async def list_retests(
     if goal_id is not None and not await owned_goal(db, uid, goal_id):
         raise HTTPException(404, "目标不存在")
     query = select(OutcomeRetest).where(OutcomeRetest.user_id == uid)
+    if retest_id is not None:
+        query = query.where(OutcomeRetest.id == retest_id)
     if goal_id:
         query = query.where(OutcomeRetest.goal_id == goal_id)
     if ready_only:
@@ -326,8 +478,10 @@ async def list_retests(
 
 
 class RetestAnswerBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_id: UUID | None = None
     answer_text: str = Field(min_length=1, max_length=10000)
-    without_hints: bool
+    without_hints: bool | None = None
     # For non-objective learning, a learner may supply a question from their
     # own study material. This is NOT automatically marked correct.
     question_text: str | None = Field(default=None, min_length=12, max_length=4000)
@@ -350,7 +504,19 @@ async def answer_retest(
         OutcomeRetest.id == retest_id, OutcomeRetest.user_id == uid).with_for_update())
     if item is None or not await owned_goal(db, uid, item.goal_id):
         raise HTTPException(404, "复测不存在")
+    if item.status == "skipped":
+        raise HTTPException(409, "这项复测目前无法作答，请回到今天查看最新安排。")
     first_party = (item.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME
+    without_hints = body.without_hints
+    if without_hints is None:
+        if item.response_text is not None:
+            without_hints = item.answer_without_hints
+        else:
+            ref = body.question_ref.model_dump() if body.question_ref else item.source_ref
+            if not first_party and item.question_id:
+                ref = await live_retest_question(db, item)
+            help_state = await observed_practice_help(db, uid, item.task_id, ref, body.display_id, retest_id=item.id)
+            without_hints = {'none': True, 'assisted': False, 'unknown': None}[help_state]
     if first_party:
         response.headers["Cache-Control"] = "no-store"
     if first_party and item.response_text is not None:
@@ -359,7 +525,7 @@ async def answer_retest(
             and body.question_ref.revision == item.source_ref.get("revision")
         )
         matches_text = body.question_text is None or (item.question_text or "").strip() == body.question_text.strip()
-        if (item.response_text == body.answer_text and item.answer_without_hints == body.without_hints
+        if (item.response_text == body.answer_text and item.answer_without_hints == without_hints
                 and matches_ref and matches_text):
             return retest_data(item)
         raise HTTPException(409, "本次复测已提交，历史作答不能覆盖")
@@ -375,14 +541,15 @@ async def answer_retest(
             raise HTTPException(404, "复测所属任务不存在")
         await submit_first_party_retest(
             db, uid, task, goal, original, item, answer_text=body.answer_text,
-            without_hints=body.without_hints, question_text=body.question_text,
+            without_hints=without_hints, question_text=body.question_text,
+            display_id=str(body.display_id) if body.display_id else None,
             question_ref=body.question_ref.model_dump() if body.question_ref else None,
         )
         await db.commit()
         return retest_data(item)
     if item.response_text is not None:
         if (item.response_text == body.answer_text.strip()
-                and item.answer_without_hints == body.without_hints):
+                and item.answer_without_hints == without_hints):
             return retest_data(item)
         raise HTTPException(409, "本次复测已提交，历史作答不能覆盖")
     if item.question_id is None and not (item.question_text or body.question_text):
@@ -390,13 +557,15 @@ async def answer_retest(
     if item.question_id is None and body.question_text:
         item.question_text = body.question_text.strip()
         item.source_ref = {"type": "learner_provided", "trusted_answer_key": False}
+    if item.question_id and not await live_retest_question(db, item):
+        raise HTTPException(409, "这项复测目前无法作答，请回到今天查看最新安排。")
     question = await db.scalar(select(Question).where(
         Question.id == item.question_id, Question.user_id == uid,
     )) if item.question_id else None
     item.response_text = body.answer_text.strip()
-    item.answer_without_hints = body.without_hints
+    item.answer_without_hints = without_hints
     objective = question is not None and question.question_type in ("choice", "fill_blank")
-    if objective and question.answer and body.without_hints:
+    if objective and question.answer and without_hints:
         correct = objective_answer_matches(question, item.response_text)
         item.response_score = 100 if correct else 0
         item.status = "passed" if correct else "failed"
@@ -433,7 +602,7 @@ async def attach_retest_review(
     first_party = (item.source_ref or {}).get("flow") == FIRST_PARTY_OUTCOME
     if first_party:
         response.headers["Cache-Control"] = "no-store"
-    if first_party and item.evidence_quality == "answer_key":
+    if item.evidence_quality == "answer_key":
         raise HTTPException(409, "复测已有客观题判分")
     evaluation = await db.scalar(select(OutputEvaluation).where(
         OutputEvaluation.id == body.evaluation_id, OutputEvaluation.user_id == uid,
@@ -441,8 +610,10 @@ async def attach_retest_review(
     ))
     if evaluation is None or evaluation.id == item.evaluation_id:
         raise HTTPException(404, "独立复测评估不存在")
-    if first_party and (evaluation.assessment_meta or {}).get("flow") == FIRST_PARTY_OUTCOME:
+    if (evaluation.assessment_meta or {}).get("flow") == FIRST_PARTY_OUTCOME:
         raise HTTPException(409, "另一道题的结果不能充当本次复测评估")
+    if (evaluation.assessment_meta or {}).get("flow") == OUTPUT_FLOW:
+        raise HTTPException(409, "任务讲评不能替代独立复测评估。")
     # An existing high score may not be recycled as proof of a later retest.
     # The independent evaluation must be created after this answer was saved.
     if (evaluation.created_at is None or item.completed_at is None
@@ -450,16 +621,111 @@ async def attach_retest_review(
             or evaluation.created_at.date() < item.due_date
             or not evaluation.output_text or evaluation.output_text.strip() != item.response_text):
         raise HTTPException(409, "复测评估必须在到期后针对本次真实回答独立完成")
-    if item.linked_evaluation_id is not None:
+    if item.linked_evaluation_id is not None and item.response_score is not None:
         if item.linked_evaluation_id == evaluation.id:
             return retest_data(item)
         raise HTTPException(409, "已有评估结果，不得覆盖")
+    if evaluation.score is None or not 0 <= evaluation.score <= 100:
+        # Leave the review slot open for a later, scored evaluation of this answer.
+        raise HTTPException(409, "这份评估尚无有效评分，复测仍待复核。请在评分后重新关联。")
     item.linked_evaluation_id = evaluation.id
     item.response_score = evaluation.score
-    if not first_party:
-        item.status = "passed" if evaluation.score is not None and evaluation.score >= 80 else "failed"
     # AI grading does not become an objective answer key or L3 practical proof.
+    item.status = 'awaiting_review'
     item.evidence_quality = "ai_assessed"
-    item.completed_at = utc_now_db()
     await db.commit()
     return retest_data(item)
+
+
+@router.post("/outcomes/retests/{retest_id}/skip")
+async def skip_outcome_retest(
+    retest_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """明确跳过一次延迟复测：标记 skipped 且绝不偷偷重排。"""
+    uid = int(current_user.id)
+    await lock_user_mutation(db, uid)
+    data = await skip_retest(db, uid, retest_id)
+    if data is None:
+        raise HTTPException(404, "复测不存在")
+    await db.commit()
+    return data
+
+
+def _work_reference(value: str) -> str:
+    # References are never fetched. Do not persist credentials or signed URL parameters in the ledger.
+    parts = urlsplit(value)
+    if (parts.scheme not in {"https", "git", "doc"} or not parts.hostname or parts.username is not None
+            or parts.query or parts.fragment or not parts.path.strip("/") or any(c.isspace() or ord(c) < 32 for c in value)):
+        raise ValueError("请填写具体版本的作品或核验记录地址，不含账号和查询参数")
+    return value
+
+
+class ArtifactBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    artifact_ref: str = Field(min_length=1, max_length=500)
+    evaluation_id: int | None = Field(default=None, ge=1)
+    validate_ref = field_validator("artifact_ref")(_work_reference)
+
+
+class ArtifactReviewBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    artifact_ref: str = Field(min_length=1, max_length=500)
+    criterion_version: str = Field(min_length=1, max_length=64)
+    covered_criteria: list[str] = Field(min_length=1, max_length=len(ARTIFACT_CRITERIA))
+    verification_passed: bool = Field(strict=True)
+    author_attribution: Literal["learner_owned", "collaborative", "unknown", "ai_demo"]
+    assistance_level: Literal["none", "unknown", "collaborative", "assisted"]
+    review_ref: str = Field(min_length=1, max_length=500)
+    validate_ref = field_validator("review_ref", "artifact_ref")(_work_reference)
+
+
+@router.get("/outcomes/tasks/{task_id}/artifacts")
+async def task_artifacts(task_id: int, response: Response, db: AsyncSession = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    uid = int(current_user.id)
+    _, goal = await owned_task(db, uid, task_id)
+    response.headers["Cache-Control"] = "no-store"
+    items = await list_artifact_verifications(db, uid, task_id=task_id, goal_id=goal.id, include_revoked=True)
+    return {"items": items, "criteria": ARTIFACT_CRITERIA}
+
+
+@router.post("/outcomes/tasks/{task_id}/artifacts")
+async def add_task_artifact(task_id: int, body: ArtifactBody, response: Response, db: AsyncSession = Depends(get_db),
+                            current_user: User = Depends(get_current_user)):
+    item = await submit_task_artifact(db, int(current_user.id), task_id, **body.model_dump())
+    await db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return item
+
+
+@router.post("/outcomes/artifacts/{submission_id}/review")
+async def human_artifact_review(submission_id: str, body: ArtifactReviewBody, response: Response,
+                                db: AsyncSession = Depends(get_db), reviewer: User = Depends(get_current_admin)):
+    item = await review_task_artifact(db, int(reviewer.id), submission_id, **body.model_dump())
+    await db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return {key: item[key] for key in ("submission_id", "artifact_status", "formal_pass", "partial_coverage")}
+
+
+@router.post("/outcomes/tasks/{task_id}/artifacts/{submission_id}/revoke")
+async def withdraw_task_artifact(task_id: int, submission_id: str, db: AsyncSession = Depends(get_db),
+                                 current_user: User = Depends(get_current_user)):
+    uid = int(current_user.id)
+    await _lock_projection_users(db, [uid])
+    await owned_task(db, uid, task_id)
+    result = await revoke_artifact_verification(db, uid, submission_id, task_id=task_id)
+    await db.commit()
+    return {key: result[key] for key in ("revoked", "already_revoked", "deleted_evidence_rows")}
+
+
+@router.post("/outcomes/tasks/{task_id}/artifacts/rebuild")
+async def rebuild_task_artifacts(task_id: int, db: AsyncSession = Depends(get_db),
+                                 current_user: User = Depends(get_current_user)):
+    uid = int(current_user.id)
+    await _lock_projection_users(db, [uid])
+    await owned_task(db, uid, task_id)
+    result = await rebuild_artifact_projections(db, uid, task_id=task_id)
+    await db.commit()
+    return {key: result[key] for key in ("replayed_events", "skipped_revoked", "projected_evidence_rows")}

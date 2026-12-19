@@ -1794,3 +1794,47 @@ button.qDot:active {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+/* Server-side primary action card */
+.primaryActionBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.primaryActionTitle {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-type-ui);
+  font-weight: 620;
+  line-height: 1.4;
+}
+.primaryActionReason {
+  margin: 0;
+  color: var(--mx-text-2);
+  font-size: var(--mx-type-caption);
+  line-height: 1.5;
+}
+.primaryActionMeta {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--mx-r-full);
+  background: var(--mx-m4);
+  color: var(--mx-ink);
+  font-size: var(--mx-type-meta);
+  font-weight: 560;
+}
+.metaItem {
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-meta);
+  font-variant-numeric: tabular-nums;
+}
+.primaryActionCta {
+  margin-top: 0.25rem;
+}

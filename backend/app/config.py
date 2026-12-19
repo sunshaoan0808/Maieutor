@@ -41,6 +41,8 @@ class Settings(BaseSettings):
 
     # MCP is an optional adapter in this API, not a separate server.
     COACH_IDLE_DIGEST_ENABLED: bool = True
+    COACH_POST_LESSON_ENABLED: bool = True
+    COACH_IDLE_DIGEST_MINUTES: int = Field(default=30, ge=1, le=240)
     COACH_IDLE_DIGEST_POLL_SECONDS: int = Field(default=60, ge=30, le=3600)
     COACH_IDLE_DIGEST_MAX_ATTEMPTS: int = 3
     MCP_ENABLED: bool = False
@@ -81,6 +83,7 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4"
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    DEFAULT_VISION_FALLBACK_MODEL: str = "gpt-6.2-sol"
 
     # OpenAI-compatible custom endpoint (optional; disabled unless explicitly configured)
     OPENCODE_API_KEY_GGBOOM: str = ""
@@ -366,7 +369,7 @@ class Settings(BaseSettings):
     )
     # Obsidian vault 同步根目录白名单；生产环境必须配置后才允许 vault 同步（决策 D6）
     OBSIDIAN_VAULT_ROOT: str = ""
-    CHAT_QUESTION_SETS_ENABLED: bool = False
+    CHAT_QUESTION_SETS_ENABLED: bool = True
     OBSIDIAN_SCHEDULE_ENABLED: bool = False
     OBSIDIAN_SCHEDULE_ROOT: str = ""
 

@@ -119,3 +119,36 @@ export async function submitReviewAnswers(
 ): Promise<ReviewResult> {
   return submitReviewAttempt<ReviewResult>(`/api/review/${taskId}/submit`, data)
 }
+
+export type HonestReviewStatus =
+  | 'independent_mastered'
+  | 'assisted_correct'
+  | 'pending_independent_retest'
+  | 'self_rated'
+  | 'assisted'
+  | 'unverified'
+
+export interface ReviewHelp {
+  used_hint?: boolean | null
+  answer_revealed_before_attempt?: boolean
+}
+
+export interface ConceptLineageNode {
+  id?: number | null
+  name: string
+  relation_type?: 'prerequisite' | 'next' | 'related' | string
+  relation_hint?: string
+  description?: string
+}
+
+export interface ConceptLineage {
+  current: {
+    id?: number | null
+    name: string
+    description?: string
+  }
+  prerequisites: ConceptLineageNode[]
+  related_or_next: ConceptLineageNode[]
+  lineage_prompt?: string
+}
+

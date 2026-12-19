@@ -17,7 +17,7 @@ import inspect
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -44,6 +44,7 @@ from app.services.distillation_policy_service import get_distillation_policy
 from app.services.learning_snapshot_service import build_learning_snapshot
 from app.services.period_plan_service import (
     PeriodWindow,
+    build_plan_preview,
     extract_unfinished_checklist_items,
     month_key_for_date,
     parse_checklist_stats,
@@ -55,6 +56,7 @@ from app.services.period_plan_service import (
     week_key_for_date,
     weeks_overlapping_month,
 )
+from app.utils.error_safety import redact_sensitive_text
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.utc import to_utc, utc_now_db
 
@@ -68,8 +70,198 @@ _MAX_WRONGS = 3
 _MAX_ANKI_PREVIEW = 5
 _SYNTHETIC_ORIGINS = {"demo", "simulation"}
 _TASK_MARKER_RE = re.compile(r"<!--\s*task:(\d+):v(\d+)\s*-->")
+_GOAL_ID_MARKER_RE = re.compile(r"(?:\bgoal\s*[:#]\s*|目标\s*#?\s*)(\d+)", re.IGNORECASE)
 _FENCE_START_RE = re.compile(r"^```(?:markdown|md)?\s*\n", re.IGNORECASE)
 _FENCE_END_RE = re.compile(r"\n```\s*$")
+_PLAN_CHECK = re.compile(r"^(\s*)[-*+]\s+\[([ xX])\](.*)$")
+_NO_PLAN_ITEMS = "AI 未返回有效的待办清单，已改用规则排程"
+
+
+def attribute_period_entry_to_goal(
+    entry: str,
+    goals: Sequence[tuple[int, str]],
+) -> int | None:
+    """Return a single unambiguous ``goal_id`` for a period-plan entry, or None if global/ambiguous."""
+    clean = " ".join(str(entry or "").split()).strip()
+    if not clean or not goals:
+        return None
+    norm = clean.casefold()
+    known_ids = {int(gid) for gid, _ in goals}
+
+    # 1. Explicit goal ID markers (e.g. `goal:2`, `[goal:2]`, `目标#2`)
+    explicit_ids: set[int] = set()
+    for match in _GOAL_ID_MARKER_RE.finditer(clean):
+        try:
+            gid = int(match.group(1))
+        except (TypeError, ValueError):
+            continue
+        if gid not in known_ids:
+            return None
+        explicit_ids.add(gid)
+    if len(explicit_ids) > 1:
+        return None
+
+    # 2. Explicit goal title mentions (with longest-match disambiguation for prefix titles)
+    title_matches: list[tuple[int, str]] = []
+    for gid, raw_title in goals:
+        t = " ".join(str(raw_title or "").split()).strip().casefold()
+        if len(t) < 2:
+            continue
+        if t in norm:
+            title_matches.append((int(gid), t))
+
+    filtered_title_ids: set[int] = set()
+    for gid, title in title_matches:
+        shadowed = any(
+            other_gid != gid and title in other_title and len(other_title) > len(title)
+            for other_gid, other_title in title_matches
+        )
+        if not shadowed:
+            filtered_title_ids.add(gid)
+
+    combined = explicit_ids | filtered_title_ids
+    if len(combined) == 1:
+        return next(iter(combined))
+    return None
+
+
+def partition_period_priorities_by_goal(
+    content: str,
+    goals: Sequence[tuple[int, str]],
+) -> dict[str, Any]:
+    """Partition open period-plan entries into unambiguous goal-scoped entries and global entries."""
+    lines = [line for line in (content or "").splitlines() if not _TASK_MARKER_RE.search(line)]
+    text = "\n".join(lines)
+    items = extract_unfinished_checklist_items(text, limit=50)
+    if not items and not parse_checklist_stats(text)[0]:
+        items = [
+            re.sub(r"^[-*+>\s]+", "", line).strip()
+            for line in lines
+            if line.strip() and not line.strip().startswith("#") and line.strip() != "---"
+        ]
+
+    by_goal: dict[int, list[str]] = {int(gid): [] for gid, _ in goals}
+    global_entries: list[str] = []
+    for item in items:
+        clean_item = " ".join(str(item or "").split()).strip()
+        if not clean_item:
+            continue
+        owner_id = attribute_period_entry_to_goal(clean_item, goals)
+        if owner_id is not None and owner_id in by_goal:
+            by_goal[owner_id].append(clean_item)
+        else:
+            global_entries.append(clean_item)
+    return {"by_goal": by_goal, "global": global_entries}
+
+
+async def _current_period_rows(db: AsyncSession, user_id: int, day: date):
+    keys = {"month": month_key_for_date(day), "week": week_key_for_date(day)}
+    return (await db.execute(select(PeriodPlan.period_type, PeriodPlan.content).where(
+        PeriodPlan.user_id == user_id,
+        or_(*(and_(PeriodPlan.period_type == kind, PeriodPlan.period_key == key)
+              for kind, key in keys.items())),
+    ))).all()
+
+
+async def shared_plan_inputs(db: AsyncSession, user_id: int, day: date,
+                             goals: Sequence[tuple[int, str]]) -> tuple[dict, dict]:
+    """Read account-wide plans once. Only today's explicitly scoped slots bind time."""
+    priorities = {gid: {} for gid, _ in goals}
+    for kind, content in await _current_period_rows(db, user_id, day):
+        for gid, entries in partition_period_priorities_by_goal(content, goals)["by_goal"].items():
+            if entries:
+                priorities[gid][kind] = redact_sensitive_text(entries[0], max_chars=56)
+    daily = await db.scalar(select(DailyPlan.content).where(
+        DailyPlan.user_id == user_id, DailyPlan.date == day.isoformat()))
+    windows = {gid: [] for gid, _ in goals}
+    for gid, entries in partition_period_priorities_by_goal(daily or "", goals)["by_goal"].items():
+        for entry in entries:
+            ranges = re.findall(r"(?<!\d)\d{1,2}:\d\d\s*[-~–—]\s*\d{1,2}:\d\d(?!\d)", entry)
+            if ranges:
+                windows[gid].extend(ranges)
+            else:
+                windows[gid].extend(re.findall(
+                    r"上午|下午|白天|晚间|晚上|\b(?:morning|afternoon|daytime|evening)\b", entry, re.I))
+    return priorities, windows
+
+
+async def rolling_period_priorities(
+    db: AsyncSession,
+    user_id: int,
+    day: date,
+    *,
+    goal_id: int | None = None,
+    goal_title: str | None = None,
+    all_goals: Sequence[tuple[int, str]] | None = None,
+) -> dict[str, str]:
+    """Read one open priority per current period, without generating a plan.
+
+    Period plans are account-wide free text. When ``goal_id`` or ``goal_title`` is
+    provided, ONLY entries with unambiguous attribution to that goal are projected
+    into the goal scope; ambiguous entries stay global and never leak across goals.
+    """
+    rows = await _current_period_rows(db, user_id, day)
+    if not rows:
+        return {}
+
+    scoped = goal_id is not None or bool((goal_title or "").strip())
+    known_goals: list[tuple[int, str]] = []
+    target_id: int | None = None
+    if scoped:
+        if all_goals is not None:
+            known_goals = [(int(gid), str(gtitle or "")) for gid, gtitle in all_goals]
+        else:
+            goal_rows = (await db.execute(
+                select(Goal.id, Goal.title).where(
+                    Goal.user_id == user_id,
+                    Goal.status == "active",
+                )
+            )).all()
+            known_goals = [(int(gid), str(gtitle or "")) for gid, gtitle in goal_rows]
+
+        by_id = {gid: title for gid, title in known_goals}
+        if goal_id is not None:
+            target_id = int(goal_id)
+            if target_id not in by_id:
+                known_goals.append((target_id, str(goal_title or "")))
+            elif goal_title and not by_id[target_id]:
+                known_goals = [
+                    (gid, str(goal_title) if gid == target_id else title)
+                    for gid, title in known_goals
+                ]
+        else:
+            norm_target = " ".join(str(goal_title or "").split()).strip().casefold()
+            matched = next(
+                (gid for gid, title in known_goals if " ".join(title.split()).strip().casefold() == norm_target),
+                None,
+            )
+            if matched is not None:
+                target_id = matched
+            else:
+                target_id = -1
+                known_goals.append((target_id, str(goal_title or "")))
+
+    priorities: dict[str, str] = {}
+    for kind, content in rows:
+        if scoped and target_id is not None:
+            partition = partition_period_priorities_by_goal(content, known_goals)
+            goal_items = partition["by_goal"].get(target_id) or []
+            if not goal_items:
+                continue
+            priority = goal_items[0]
+        else:
+            lines = [line for line in content.splitlines() if not _TASK_MARKER_RE.search(line)]
+            text = "\n".join(lines)
+            items = extract_unfinished_checklist_items(text, limit=1)
+            if items:
+                priority = items[0]
+            elif not parse_checklist_stats(text)[0]:
+                priority = build_plan_preview(text, max_chars=256)
+            else:
+                continue
+        if priority:
+            priorities[kind] = redact_sensitive_text(priority, max_chars=56)
+    return priorities
 
 
 @dataclass
@@ -1070,12 +1262,12 @@ async def generate_month_plan(
                 user_prompt=user_prompt,
                 temperature=0.35,
             )
-            if len(llm_content) >= 20:
-                content = llm_content
+            content = _plan_markdown(llm_content)
+            if content:
                 generator = "llm"
                 fallback_reason = None
             else:
-                fallback_reason = "AI 返回内容为空，已平滑降级为规则排程"
+                fallback_reason = _NO_PLAN_ITEMS
         except Exception as exc:
             logger.warning("Monthly AI plan generation failed, falling back to rules: %s", type(exc).__name__)
             fallback_reason = _sanitize_fallback_reason(exc)
@@ -1092,6 +1284,7 @@ async def generate_month_plan(
             due_review_count=total_due_reviews,
             signals=signals,
         )
+        content = _validated_rules_plan(content)
 
     return {
         "period_type": "month",
@@ -1433,12 +1626,12 @@ async def generate_week_plan(
                 user_prompt=user_prompt,
                 temperature=0.35,
             )
-            if len(llm_content) >= 20:
-                content = llm_content
+            content = _plan_markdown(llm_content)
+            if content:
                 generator = "llm"
                 fallback_reason = None
             else:
-                fallback_reason = "AI 返回内容为空，已平滑降级为规则排程"
+                fallback_reason = _NO_PLAN_ITEMS
         except Exception as exc:
             logger.warning("Weekly AI plan generation failed, falling back to rules: %s", type(exc).__name__)
             fallback_reason = _sanitize_fallback_reason(exc)
@@ -1457,6 +1650,7 @@ async def generate_week_plan(
             due_review_count=total_due_reviews,
             signals=signals,
         )
+        content = _validated_rules_plan(content)
 
     return {
         "period_type": "week",
@@ -1473,10 +1667,80 @@ async def generate_week_plan(
     }
 
 
-# ==============================================================================
-# 3. Daily Plan Generation (Hierarchical + Habit-Calibrated)
-# ==============================================================================
+def _validated_rules_plan(content: str, items: Sequence[dict[str, Any]] = ()) -> str:
+    draft = _plan_markdown(content, items)
+    if not draft:
+        raise HTTPException(422, "未能整理出可保存的待办清单，请检查上游计划后重试")
+    return draft
 
+
+def _plan_markdown(content: str, items: Sequence[dict[str, Any]] = ()) -> str:
+    """Require usable pending rows *before* appending any missing server tasks.
+
+    Only a known pending task may carry a link. A generated tick must never
+    cause save_plan to complete a task, even when the model knows its ID.
+    """
+    if len(content) > 100_000:
+        return ""
+    linked = {str(it["task_id"]): it for it in items if "task_id" in it and "task_version" in it}
+    lines: list[str] = []
+    seen_ids: set[str] = set()
+    seen_text: set[str] = set()
+    fence = ""
+    in_comment = False
+    for raw in content.splitlines():
+        stripped = raw.lstrip()
+        if fence:
+            if stripped.startswith(fence):
+                fence = ""
+            continue
+        if stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+            continue
+        if in_comment:
+            in_comment = "-->" not in raw
+            continue
+        line = re.sub(r"<!--.*?-->", "", raw).rstrip()
+        if "<!--" in line:
+            in_comment = True
+            line = line.partition("<!--")[0].rstrip()
+        check = _PLAN_CHECK.match(line)
+        if not check:
+            lines.append(line)
+            continue
+        indent, tick, body = check.groups()
+        text = body.strip()
+        if tick != " " or not body.startswith((" ", "\t")) or not any(c.isalnum() for c in text):
+            continue
+        key = " ".join(text.split()).casefold()
+        markers = _TASK_MARKER_RE.findall(raw)
+        matches = [tid for tid, item in linked.items() if item.get("raw_title") and item["raw_title"] in text]
+        tid = markers[0][0] if len(markers) == 1 else None
+        if not markers and len(matches) == 1:
+            tid = matches[0]
+        if tid is not None and tid in matches:
+            if tid in seen_ids:
+                continue
+            seen_ids.add(tid)
+            text += f" <!-- task:{tid}:v{linked[tid]['task_version']} -->"
+        elif key in seen_text:
+            continue
+        seen_text.add(key)
+        lines.append(f"{indent}- [ ] {text}")
+
+    if not seen_text:
+        return ""
+    missing = [it for tid, it in linked.items() if tid not in seen_ids]
+    if missing:
+        lines.extend(["", "## 关联任务清单"])
+        for it in missing:
+            label = re.sub(r"<!--.*?-->", "", " ".join(it["label"].splitlines())).strip()
+            lines.append(f"- [ ] {it['emoji']} {label} <!-- task:{it['task_id']}:v{it['task_version']} -->")
+    result = "\n".join(lines).strip()
+    return result if len(result) <= 100_000 else ""
+
+
+# ==============================================================================
 def _ensure_linked_task_markers(content: str, items: list[dict[str, Any]]) -> str:
     """Ensure LLM output keeps canonical `<!-- task:ID:vVER -->` markers without duplicates."""
     linked_items = [it for it in items if "task_id" in it and "task_version" in it]
@@ -1538,6 +1802,8 @@ def _ensure_linked_task_markers(content: str, items: list[dict[str, Any]]) -> st
 
     return "\n".join(normalized_lines).strip()
 
+# 3. Daily Plan Generation (Hierarchical + Habit-Calibrated)
+# ==============================================================================
 
 def _build_daily_rules_draft(
     target_date: str,
@@ -1604,7 +1870,7 @@ def _build_daily_rules_draft(
             for g in goals[:2]:
                 lines.append(f"- [ ] 🎯 围绕「{g['title']}」完成 1 个 25-30 分钟核心学习块")
         else:
-            lines.append("今日暂无待办，自由学习吧！🎉")
+            lines.append("- [ ] 选一个想学的主题，写下今天希望弄懂的一个问题")
 
     lines += [
         "",
@@ -1984,12 +2250,12 @@ async def generate_daily_plan(
                 user_prompt=user_prompt,
                 temperature=0.35,
             )
-            if len(llm_content) >= 20:
-                content = _ensure_linked_task_markers(llm_content, items)
+            content = _ensure_linked_task_markers(_plan_markdown(llm_content, items), items)
+            if content:
                 generator = "llm"
                 fallback_reason = None
             else:
-                fallback_reason = "AI 返回内容为空，已平滑降级为规则排程"
+                fallback_reason = _NO_PLAN_ITEMS
         except Exception as exc:
             logger.warning("Daily AI plan generation failed, falling back to rules: %s", type(exc).__name__)
             fallback_reason = _sanitize_fallback_reason(exc)
@@ -2006,6 +2272,7 @@ async def generate_daily_plan(
             goals=goals_data,
             signals=signals,
         )
+        content = _validated_rules_plan(content, items)
 
     # Clean public items payload (strip internal raw_title helper key)
     public_items = [

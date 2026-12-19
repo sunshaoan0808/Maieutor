@@ -17,10 +17,11 @@ class ChatProject(Base):
     color = Column(String(20), default="#1890ff", comment="项目颜色")
     is_archived = Column(Boolean, default=False, comment="是否归档")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="��新时间")
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
 
     conversations = relationship("ChatConversation", back_populates="project")
     materials = relationship("ChatProjectMaterial", back_populates="project", cascade="all, delete-orphan")
+    folders = relationship("ChatProjectFolder", back_populates="project", cascade="all, delete-orphan")
 
 
 class ChatProjectMaterial(Base):
@@ -39,6 +40,22 @@ class ChatProjectMaterial(Base):
     project = relationship("ChatProject", back_populates="materials")
 
 
+class ChatProjectFolder(Base):
+    """项目-文件夹动态绑定表（文件夹内已有及后续新增资料自动归入该项目）"""
+    __tablename__ = "chat_project_folders"
+    __table_args__ = (
+        UniqueConstraint("project_id", "folder_path", name="uq_chat_project_folders_project_path"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Integer, ForeignKey("chat_projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    folder_path = Column(String(400), nullable=False, comment="规范化的虚拟文件夹路径，例如 深入理解agent 或 课程/AI")
+    include_subfolders = Column(Boolean, nullable=False, default=True, server_default="1", comment="是否包含子文件夹内资料")
+    created_at = Column(DateTime, server_default=func.now())
+
+    project = relationship("ChatProject", back_populates="folders")
+
+
 class ChatConversation(Base):
     """对话表"""
     __tablename__ = "chat_conversations"
@@ -49,6 +66,7 @@ class ChatConversation(Base):
     project_id = Column(Integer, ForeignKey("chat_projects.id", ondelete="SET NULL"), nullable=True, index=True, comment="所属项目")
     material_id = Column(Integer, ForeignKey("materials.id", ondelete="SET NULL"), nullable=True, index=True, comment="关联学习资料")
     chapter_id = Column(Integer, ForeignKey("chapters.id", ondelete="SET NULL"), nullable=True, index=True, comment="关联章节")
+    study_mode = Column(String(20), nullable=True, comment="学习入口模式: guided | diagnostic | free")
     title = Column(String(200), default="", comment="对话标题")
     summary = Column(Text, comment="对话摘要")
     is_pinned = Column(Boolean, default=False, comment="是否置顶")

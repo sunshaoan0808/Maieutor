@@ -1,7 +1,7 @@
 """学习资料相关模型"""
 import hashlib
 
-from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey, Index, Integer, JSON, SmallInteger, String, Text, UniqueConstraint, event
+from sqlalchemy import Boolean, Column, Integer, JSON, String, Text, DateTime, ForeignKey, Float, UniqueConstraint, event, SmallInteger, Index, CheckConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func, false
 from app.database import Base
@@ -122,6 +122,29 @@ class ChapterPrepJob(Base):
     available_at = Column(DateTime, nullable=False, server_default=func.now())
     created_at = Column(DateTime, nullable=False, server_default=func.now())
     updated_at = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class ChapterLearningState(Base):
+    """章节级学习状态与交接卡（跨多对话窗口学同一章时共享）"""
+    __tablename__ = "chapter_learning_states"
+    __table_args__ = (
+        UniqueConstraint("user_id", "chapter_id", name="uq_chapter_learning_states_user_chapter"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True, comment="所属用户")
+    chapter_id = Column(Integer, ForeignKey("chapters.id", ondelete="CASCADE"), nullable=False, index=True, comment="所属章节")
+    mastered_points = Column(JSON, nullable=True, comment="已掌握要点列表")
+    current_stop_point = Column(Text, nullable=True, comment="当前停点（下一次从哪里接续）")
+    unresolved_confusions = Column(
+        JSON, nullable=True, comment="未解疑惑列表: [{topic, conversation_id, message_ids}]"
+    )
+    pending_checks = Column(JSON, nullable=True, comment="待验证/待复测知识点列表")
+    preferred_example_style = Column(Text, nullable=True, comment="用户偏好的例子风格与解释方式")
+    last_conversation_id = Column(
+        Integer, ForeignKey("chat_conversations.id", ondelete="SET NULL"), nullable=True, index=True, comment="最近一次学习该章的对话ID"
+    )
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), comment="更新时间")
 
 
 class MaterialOcrPage(Base):

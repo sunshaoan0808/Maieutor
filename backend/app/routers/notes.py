@@ -12,7 +12,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import select, or_, delete
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 from sqlalchemy.sql import Select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,6 +55,7 @@ class NoteCreate(BaseModel):
     title: str
     content: str
     note_type: Optional[str] = "general"
+    folder_path: Optional[str] = None
     material_id: Optional[int] = None
     chapter_id: Optional[int] = None
     tags: Optional[List[str]] = None
@@ -65,6 +66,7 @@ class NoteUpdate(BaseModel):
     title: Optional[str] = None
     content: Optional[str] = None
     note_type: Optional[str] = None
+    folder_path: Optional[str] = None
     material_id: Optional[int] = None
     chapter_id: Optional[int] = None
     tags: Optional[List[str]] = None
@@ -72,6 +74,20 @@ class NoteUpdate(BaseModel):
 
     def provided_fields(self) -> set[str]:
         return provided_model_fields(self)
+
+
+class NoteFolderRenameRequest(BaseModel):
+    old_path: str
+    new_path: str = ""
+
+
+def _normalize_folder_path(raw: Optional[str]) -> Optional[str]:
+    if raw is None:
+        return None
+    parts = [seg.strip() for seg in str(raw).replace("\\", "/").split("/") if seg.strip()]
+    if not parts:
+        return None
+    return " / ".join(parts)[:500]
 
 
 class NoteAIAssistRequest(BaseModel):
@@ -131,6 +147,7 @@ def _to_item(note: Note) -> dict:
         "title": note.title,
         "content": note.content,
         "note_type": note.note_type,
+        "folder_path": getattr(note, "folder_path", None),
         "material_id": note.material_id,
         "chapter_id": note.chapter_id,
         "tags": _safe_tags(note.tags),
@@ -422,6 +439,7 @@ def _safe_tags(raw: Optional[str]) -> List[str]:
 async def list_notes(
     q: Optional[str] = Query(None),
     note_type: Optional[str] = Query(None),
+    folder_path: Optional[str] = Query(None),
     link_type: Optional[str] = Query(None),
     link_id: Optional[int] = Query(None),
     tag: Optional[str] = Query(None),
@@ -433,6 +451,17 @@ async def list_notes(
         query = query.where(or_(Note.title.ilike(f"%{q}%"), Note.content.ilike(f"%{q}%")))
     if note_type:
         query = query.where(Note.note_type == note_type)
+    if folder_path is not None:
+        normalized_folder = _normalize_folder_path(folder_path)
+        if normalized_folder is None:
+            query = query.where(or_(Note.folder_path.is_(None), Note.folder_path == ""))
+        else:
+            query = query.where(
+                or_(
+                    Note.folder_path == normalized_folder,
+                    Note.folder_path.like(f"{normalized_folder} / %"),
+                )
+            )
 
     query = _scope_notes_to_owned_relations(query, int(current_user.id))
     result = await db.execute(query.order_by(Note.updated_at.desc(), Note.id.desc()))
@@ -449,6 +478,110 @@ async def list_notes(
                 continue
         out.append(_to_item(n))
     return out
+
+
+@router.get("/diagnosis-probes")
+async def get_note_diagnosis_probes(
+    limit: int = Query(3, ge=1, le=10),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.note_diagnosis_service import list_active_note_probes, serialize_diagnosis_probe
+    from app.services.learning_focus_service import resolve_learning_focus
+
+    now = utc_now_db()
+    focus = await resolve_learning_focus(db, int(current_user.id), action_only=True, now=now)
+    rows = await list_active_note_probes(db, int(current_user.id), limit=limit, now=now, primary=focus["primary_focus"])
+    return {"items": [serialize_diagnosis_probe(r) for r in rows]}
+
+
+@router.post("/diagnose-recent")
+async def trigger_recent_note_diagnosis(
+    lookback_hours: int = Query(48, ge=1, le=336),
+    limit: int = Query(5, ge=1, le=20),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.note_diagnosis_service import diagnose_recent_notes_for_user
+
+    result = await diagnose_recent_notes_for_user(
+        db,
+        int(current_user.id),
+        lookback_hours=lookback_hours,
+        limit=limit,
+        allow_llm=True,
+    )
+    return result
+
+
+@router.post("/diagnosis-probes/{probe_id}/dismiss")
+async def dismiss_note_diagnosis_probe(
+    probe_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.note_diagnosis_service import serialize_diagnosis_probe, update_note_probe_status
+
+    updated = await update_note_probe_status(db, int(current_user.id), probe_id, "dismissed")
+    if updated is None:
+        raise HTTPException(status_code=404, detail="诊断引导记录不存在")
+    return {"ok": True, "item": serialize_diagnosis_probe(updated)}
+
+
+@router.post("/diagnosis-probes/{probe_id}/surface")
+@router.post("/diagnosis-probes/{probe_id}/resolve", deprecated=True)
+async def resolve_note_diagnosis_probe(
+    probe_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.note_diagnosis_service import serialize_diagnosis_probe, update_note_probe_status
+
+    updated = await update_note_probe_status(db, int(current_user.id), probe_id, "surfaced")
+    if updated is None:
+        raise HTTPException(status_code=404, detail="诊断引导记录不存在")
+    return {"ok": True, "item": serialize_diagnosis_probe(updated)}
+
+
+@router.post("/folders/rename")
+async def rename_note_folder(
+    body: NoteFolderRenameRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    old_norm = _normalize_folder_path(body.old_path)
+    if not old_norm:
+        raise HTTPException(status_code=400, detail="原文件夹路径不能为空")
+    new_norm = _normalize_folder_path(body.new_path)
+    rows = list(
+        (
+            await db.scalars(
+                select(Note)
+                .options(defer(Note.content))
+                .where(
+                    Note.user_id == current_user.id,
+                    or_(
+                        Note.folder_path == old_norm,
+                        Note.folder_path.like(f"{old_norm} / %"),
+                    ),
+                )
+                .limit(5000)
+            )
+        ).all()
+    )
+    updated = 0
+    prefix = f"{old_norm} / "
+    for row in rows:
+        cur = row.folder_path or ""
+        if cur == old_norm:
+            row.folder_path = new_norm
+        elif cur.startswith(prefix):
+            suffix = cur[len(prefix):]
+            row.folder_path = _normalize_folder_path(f"{new_norm} / {suffix}" if new_norm else suffix)
+        updated += 1
+    if updated:
+        await flush_sync_mutation(db)
+    return {"ok": True, "updated": updated, "old_path": old_norm, "new_path": new_norm or ""}
 
 
 @router.get("/{note_id}")
@@ -484,6 +617,7 @@ async def create_note(
         content=body.content,
         tags=json.dumps(body.tags or [], ensure_ascii=False),
         note_type=body.note_type,
+        folder_path=_normalize_folder_path(body.folder_path),
         material_id=body.material_id,
         chapter_id=body.chapter_id,
     )
@@ -556,6 +690,8 @@ async def _update_note_locked(
         setattr(note, "content", body.content)
     if body.note_type is not None:
         setattr(note, "note_type", body.note_type)
+    if "folder_path" in provided:
+        setattr(note, "folder_path", _normalize_folder_path(body.folder_path))
     if body.tags is not None:
         setattr(note, "tags", json.dumps(body.tags, ensure_ascii=False))
     if "material_id" in provided:

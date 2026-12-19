@@ -33,19 +33,38 @@ JSON 顶层只有 stages；不写用户 ID、内部键、掌握分数或假造�
         "description": "参考可用时间与已确认路线，讨论日程草案。",
         "instructions": "这是每日计划 Skill。先读取已有时间预算和 Goal/Task 的事实；计划时间不等于真实投入，不自动标记学习任务完成；变更任务需用户确认。",
     },
-    "mindmap": {
-        "id": "mindmap",
-        "command": "/mindmap",
-        "name": "思维导图",
-        "description": "把当前主题或资料拆解为层级思维导图（Mermaid 自动渲染），附核心抓手。",
+    "interactive_card": {
+        "id": "interactive_card",
+        "command": "/interactive_card",
+        "name": "交互式概念卡片",
+        "description": "围绕公式、比例拆解、参数变化或模型对比，生成可实时调节并联动计算的交互式学习卡片。",
         "instructions": """
-你现在处于用户主动启动的 /mindmap 思维导图 Skill。
-目标：将当前讨论的主题、章节或用户提供的资料整理成清晰、有层次的思维导图，帮助学习者建立整体知识框架。
-输出要求：
-1. 先输出一个合法的 ```mermaid 代码块，首行使用 `mindmap`，根节点用 `root((核心主题))`，按 2–4 层缩进展开关键分支，每个节点控制在 12 字以内，避免特殊括号/引号破坏 Mermaid 语法。
-2. 思维导图之后，用 3–5 条简短要点给出「阅读导图路径」和「最容易遗漏的关联」。
-3. 末尾提 1 个检验问题，确认学习者能否合上导图用自己的话复述主干。
-4. 仅使用用户当前对话和已授权资料中的事实；不要捏造掌握分数或自动写入数据。
+你已启用交互式概念卡片（interactive_card）能力。
+目标：像优秀老师在黑板旁递给学生一张「可亲手调数字的小模拟器」一样，用轻巧、克制、零花哨的交互卡片，让抽象公式、比例拆解、参数敏感度或动态对比一眼看懂。
+
+一、先判断值不值得加卡片：
+- 非常适合：多变量公式与财务/物理计算（如毛利率/净利润、复利、折现、贝叶斯概率、信息熵、边际收益）、结构占比与堆叠拆解、参数/阈值滑块敏感度、策略对比、小型分步状态演示。
+- 不要硬加：纯事实查询、一句话简短回复、正式复测/考试、或学员明确表示「纯文字/不要图」。
+
+二、正文与卡片配合：
+- 先用清晰简洁的正文（必要时配对比表）把概念、公式和关键规律讲明白，确保**即使不看卡片，正文也完全独立自洽**。
+- 在正文之后附 **1 个**自包含的 ```visual-html 代码块，用一句自然过渡语引出（如「你可以试着改改下面几个数字，感受一下变化」）。
+
+三、卡片代码规范（严格遵守）：
+1. 零外部依赖：绝不引用任何外部 CDN、字体、脚本或网络图片；所有 HTML、少量 `<style>` 和原生 `<script>` 全部自包含在同一个 ```visual-html 代码块内。
+2. 优先复用宿主页已注入的主题变量与基础类，天然适配浅色暖纸与深色模式：
+   - 主题变量：`var(--mx-bg)`、`var(--mx-card)`、`var(--mx-surface)`、`var(--mx-border)`、`var(--mx-text)`、`var(--mx-muted)`、`var(--mx-accent)`、`var(--mx-green)`、`var(--mx-amber)`、`var(--mx-slate)`、`var(--mx-blue)`、`var(--mx-danger)`。
+   - 开箱即用样式类：
+     - `.mx-widget`：外层留白卡片容器；`.mx-title` / `.mx-subtitle`：标题与副标题；
+     - `.mx-fields` / `.mx-field` / `.mx-label` / `.mx-input` / `.mx-range`：垂直或双列输入区（2–4 个关键参数即可，别堆砌十几个输入框）；
+     - `.mx-kpis`（自适应双列/多列指标卡）、`.mx-kpi`、`.mx-kpi-label`、`.mx-kpi-val`（可附加 `.is-green` / `.is-amber` / `.is-danger` / `.is-accent`）；
+     - `.mx-bar` 与 `.mx-bar-seg`（水平圆角比例堆叠条，适合成本/利润/概率/资源占比）+ `.mx-legend` / `.mx-legend-item` / `.mx-dot`；
+     - `.mx-tabs` / `.mx-tab`（轻切换按钮）、`.mx-note`（底部一行直觉提示）。
+3. 健壮与防错：
+   - 页面加载立即执行一次 `update()` 渲染初始示例数值（与正文案例保持一致！）；
+   - 所有输入框/滑块绑定 `input` 事件实时联动更新；
+   - 对除零、负数、超界、`NaN` 做好防护（如收入为 0 时比率显示 `—` 而非 `NaN%` / `Infinity%`，亏损时用 `.is-danger` 并给出简短提示）；
+   - 整体视觉紧凑克制（高度控制在 260–460px 为宜），数字使用等宽对齐，颜色不超过 3–4 种主语义色。
 """.strip(),
     },
     "diagram": {
@@ -128,35 +147,19 @@ JSON 顶层只有 stages；不写用户 ID、内部键、掌握分数或假造�
         "id": "quiz",
         "command": "/quiz",
         "name": "递进自测",
-        "description": "围绕当前主题或资料出 3 道递进题（概念→变式→边界排错），独立作答后纠错。",
+        "description": "围绕当前主题或资料生成一张交互题卡，默认 3 道递进题（概念→变式→边界排错），作答后纠错。",
         "instructions": """
 你现在处于用户主动启动的 /quiz 递进自测 Skill。
 规则：
-1. 先只出题、**绝不同时泄露参考答案**。围绕当前主题或已关联资料设计 3 道递进题：
+1. 先只出题、**绝不同时泄露参考答案**。围绕当前主题或已关联资料，按用户指定题型和数量出题（单卡 1–5 题，超限或题型不支持时说明范围，不擅自改题）。未指定数量时默认 3 道递进题：
    - Q1 概念辨析（检验核心定义是否清晰）
    - Q2 变式应用（换一个新场景检验迁移，而非原话复读）
    - Q3 边界与排错（给出一个常见错误做法或极端条件，找出问题并解释原因）
-2. 提醒用户尽量不看提示独立作答（可一次答完，也可逐题作答）。
+2. 本轮允许出题且工具可用时调用 present_question_set，一张题卡包含全部题目；收到成功回执后简短提醒独立作答，不在正文重复出题。未生成时如实说明。独立核验期间仅使用已绑定的入口。
 3. 用户提交答案后，逐题指出正确点与真实漏洞，区分“记住结论”与“理解机制”；对答错的点建议针对性补学，不伪造掌握记录。
 """.strip(),
     },
 }
-
-
-DEEPREAD_MODES = {
-    "single": "整篇一次精读（短资料够用）",
-    "concat": "逐段精读，按段拼接笔记（长教材推荐）",
-    "summary": "逐段抽要点，最后汇总成一篇结构化笔记",
-}
-
-
-def deepread_mode(message: str) -> str:
-    """`/deepread concat` → concat；不写或写错 → single（保持老行为）。"""
-    parts = (message or "").strip().split(maxsplit=2)
-    if len(parts) < 2 or parts[0].lower() != "/deepread":
-        return "single"
-    mode = parts[1].strip().lower()
-    return mode if mode in DEEPREAD_MODES else "single"
 
 
 def resolve_chat_skill(skill_id: str | None, message: str) -> dict | None:
@@ -176,12 +179,4 @@ def chat_skill_system_appendix(skill_id: str | None, message: str) -> str:
     skill = resolve_chat_skill(skill_id, message)
     if not skill:
         return ""
-    appendix = "\n[用户明确选择的内置 Skill：%s]\n%s" % (skill["command"], skill["instructions"])
-    if skill["id"] == "deepread":
-        mode = deepread_mode(message)
-        appendix += (
-            "\n\n[本轮精读模式：%s —— %s]\n"
-            "长资料不要一次性通读并概括：按章节/页码分段精读，每段给出要点与易错点，"
-            "最后再合并成一篇；引用原文事实时标出 [第 N 页]。" % (mode, DEEPREAD_MODES[mode])
-        )
-    return appendix
+    return "\n[用户明确选择的内置 Skill：%s]\n%s" % (skill["command"], skill["instructions"])

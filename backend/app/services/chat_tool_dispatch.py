@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Awaitable, Callable, Optional
 
 
@@ -16,6 +17,47 @@ class TurnToolCapabilities:
     system_prompt: str
 
 
+def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
+    """Intersect provider/skill permissions with the resolved lesson, never grant tools."""
+    from app.services.tool_registry import SESSION_STATE_TOOLS
+
+    enabled = dict(tools)
+    if policy is None:
+        return enabled
+    move = policy['teaching_move']
+    if move in ('independent_check', 'independent_evidence_check', 'pause'):
+        return {}
+    if policy.get('self_directed'):
+        return {name: spec for name, spec in enabled.items() if name in (
+            'search_materials', 'read_material', 'list_material_images', 'inspect_material_image', 'read_conversation')}
+    if policy.get('explanation_only'):
+        # No grades, plan drafts or preference writes for a one-off explanation.
+        # Preserve primary sources and read-only presentation tools (e.g. mindmap)
+        # so the model can still choose to visualize a knowledge structure when helpful.
+        enabled = {name: spec for name, spec in enabled.items() if name in (
+            'search_materials', 'read_material', 'list_material_images', 'inspect_material_image',
+            'search_notes', 'search_conversations', 'read_conversation', 'get_tool_result',
+            'web_search', 'fetch_url', 'get_anchor_case', 'present_mindmap', *SESSION_STATE_TOOLS)}
+        if policy.get('explanation_scope') in ('connect', 'repair', 'deep'):
+            enabled.update({name: tools[name] for name in ('trace_concept_graph', 'concept_neighborhood') if name in tools})
+    if not policy['allow_questions'] or policy.get('block_questions'):
+        enabled.pop('present_question_set', None)
+    if move == 'answer_directly' or policy.get('review_reserved'):
+        enabled.pop('present_mindmap', None)
+    if move == 'answer_directly' or policy.get('demonstration'):
+        enabled.pop('record_practice_result', None)
+    return enabled
+
+
+def learner_turn_used(reply: str) -> bool:
+    """Check prose and complete option lists, excluding clearly quoted exercises."""
+    from app.services.classroom_lesson import reply_requests_answer
+    from app.services.question_action import text_card_candidate
+
+    prose = re.sub(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"', '引文', reply)
+    return reply_requests_answer(prose) or bool(text_card_candidate(prose))
+
+
 def resolve_turn_tool_capabilities(
     *,
     provider: Any,
@@ -25,6 +67,8 @@ def resolve_turn_tool_capabilities(
     resume_source_turn_id: Optional[str],
     resume_context_prompt: Optional[str],
     system_prompt: str,
+    lesson_policy: dict | None = None,
+    message: str | None = None,
 ) -> TurnToolCapabilities:
     """Resolve effective search policy, enabled tools, and provider declarations.
 
@@ -33,16 +77,20 @@ def resolve_turn_tool_capabilities(
     - ``False``: explicitly disable web search / URL fetching for this turn.
     - ``True``: allow web search iff the user's ``coach_web_search_enabled`` is ``True``.
     """
-    from app.ai.tool_compat import tool_available
+    from app.ai.tool_compat import provider_tools_available
     from app.services.coach_chat_store import coach_tool_declarations
-    from app.services.tool_registry import coach_tools_for_skill
+    from app.services.tool_registry import SESSION_STATE_TOOLS, coach_tools_for_skill
 
     global_search_allowed = bool((search_settings or {}).get("coach_web_search_enabled", True))
     search_allowed = global_search_allowed and (request_web_search_enabled is not False)
 
-    # Only the built-in /roadmap workflow can create a pending route draft;
-    # it cannot activate a version. User-defined Skills never gain extra tools.
-    enabled_tools = dict(coach_tools_for_skill(selected_skill))
+    # Default main-coach chat (selected_skill is None) and the built-in /roadmap
+    # workflow can prepare a pending route draft; never activate a version.
+    # User-defined Skills never gain extra write/draft tools.
+    enabled_tools = lesson_tools(coach_tools_for_skill(selected_skill, message=message), lesson_policy)
+    if lesson_policy and (lesson_policy['teaching_move'] in ('independent_check', 'independent_evidence_check', 'pause')
+                          or lesson_policy.get('self_directed')):
+        search_allowed = False
     updated_prompt = system_prompt
 
     if resume_source_turn_id:
@@ -52,7 +100,7 @@ def resolve_turn_tool_capabilities(
         enabled_tools = {
             name: spec
             for name, spec in enabled_tools.items()
-            if spec.kind == "read"
+            if spec.kind == "read" and name not in SESSION_STATE_TOOLS
         }
         updated_prompt += (
             "\n恢复模式：只允许读取工具；已完成的步骤不得重复写入，待确认草案交还用户手动处理。"
@@ -80,11 +128,7 @@ def resolve_turn_tool_capabilities(
     supports_tools = (
         getattr(provider, "codec", None) is not None
         and provider.supports_tool_calling()
-        and tool_available(
-            provider.api_protocol,
-            getattr(provider, "base_url", ""),
-            provider.model,
-        )
+        and provider_tools_available(provider)
     )
     declarations = coach_tool_declarations(provider, enabled_tools) if supports_tools else []
     return TurnToolCapabilities(
@@ -104,25 +148,66 @@ def build_coach_tool_dispatcher(
     selected_skill: Optional[dict],
     search_settings: Optional[dict],
     search_allowed: bool,
+    material_ids: list[int] | None = None,
+    primary_supports_images: bool = True,
+    primary_provider_name: Optional[str] = None,
+    primary_model: Optional[str] = None,
+    enabled_tools: dict[str, Any] | None = None,
+    loadable_skill_ids: frozenset[str] | None = None,
+    question_limit: int | None = None,
+    collected_reply: list[str] | None = None,
+    session_state_revision: int = 0,
 ) -> Callable[..., Awaitable[Any]]:
     """Create the owner-scoped tool dispatcher passed into ``run_turn``."""
-    from app.services.ai_permission import gate_tool_call, tool_is_write
     from app.services.coach_drafts import create_action_draft
     from app.services.coach_tools import execute_coach_read_tool
-    from app.services.tool_registry import (
-        COACH_DRAFT_TOOLS,
-        COACH_ROADMAP_TOOLS,
-        coach_tools_for_skill,
-    )
+    from app.services.tool_registry import COACH_DRAFT_TOOLS, COACH_ROADMAP_TOOLS, SESSION_STATE_TOOLS
 
     turn_id_str = str(turn_id)
-    available_specs = coach_tools_for_skill(selected_skill)
+    allowed = frozenset(enabled_tools) if enabled_tools is not None else None
     effective_search_settings = {
         **(search_settings or {}),
         "coach_web_search_enabled": search_allowed,
     }
 
-    async def _execute_coach_tool(name: str, args: dict, call_id: Optional[str]):
+    async def dispatch_coach_tool(name: str, args: dict, *, call_id: Optional[str] = None):
+        nonlocal session_state_revision
+        if allowed is not None and name not in allowed:
+            raise ValueError('unsupported_tool')
+        if name == "load_skill":
+            from app.services.chat_skill_registry import BUILTIN_CHAT_SKILLS
+
+            skill_id = str(args.get("skill_id") or "").strip().lower()
+            allowed_skills = loadable_skill_ids or frozenset()
+            if skill_id not in allowed_skills or skill_id not in BUILTIN_CHAT_SKILLS:
+                return {
+                    "status": "unavailable",
+                    "error": "skill_unavailable",
+                    "available_skills": sorted(allowed_skills),
+                    "message": f"当前回合不可加载 Skill：{skill_id}",
+                }
+            skill = BUILTIN_CHAT_SKILLS[skill_id]
+            return {
+                "status": "loaded",
+                "skill_id": skill["id"],
+                "name": skill["name"],
+                "instructions": skill["instructions"],
+                "hint": "请直接在本轮按该 Skill 规范输出内容，不要向用户暴露工具调用过程。",
+            }
+        if name in SESSION_STATE_TOOLS:
+            if selected_skill is not None or not conversation_id or allowed is None:
+                raise ValueError('unsupported_tool')
+            from app.services.coach_session_state import execute_session_tool
+
+            result = await execute_session_tool(
+                user_id, conversation_id, turn_id_str, name, args, call_id=call_id,
+                frozen_revision=session_state_revision, material_ids=material_ids,
+            )
+            # Only a real reread can move the turn's version fence. A conflict
+            # receipt and a model-supplied base_revision cannot grant access.
+            if name == 'read_session_state' and 'revision' in result:
+                session_state_revision = result['revision']
+            return result
         if name == "record_practice_result":
             from app.services.coach_answer_feedback import execute_coach_practice_tool
 
@@ -135,12 +220,41 @@ def build_coach_tool_dispatcher(
             return await remember_direct_statement(
                 user_id, conversation_id, turn_id_str, args
             )
+        if name == "present_question_set":
+            from app.services.chat_question_sets import create_coach_question_set
+            if question_limit is not None and (question_limit <= 0 or len(args.get('questions', ())) > question_limit
+                    or (collected_reply and learner_turn_used(''.join(collected_reply)))):
+                return {'status': 'disabled', 'error': 'question_budget_exceeded'}
+            return await create_coach_question_set(
+                user_id, conversation_id, turn_id_str, args
+            )
+        if name == "present_mindmap":
+            from app.services.chat_mindmaps import create_coach_mindmap
+
+            return await create_coach_mindmap(
+                user_id, conversation_id, turn_id_str, args
+            )
         if name in ("search_persona_quotes", "save_persona_quote"):
             from app.services.coach_persona_quote_service import execute_persona_quote_tool
 
             return await execute_persona_quote_tool(user_id, name, args)
+        if name in ("get_distillation_policy", "update_distillation_policy"):
+            from app.services.distillation_policy_service import execute_distillation_policy_tool
+
+            return await execute_distillation_policy_tool(user_id, name, args)
+        if name in ("get_anchor_case", "update_anchor_case"):
+            from app.services.anchor_case_service import execute_anchor_case_tool
+
+            return await execute_anchor_case_tool(
+                user_id, name, args, conversation_id=conversation_id
+            )
         if name in COACH_ROADMAP_TOOLS:
-            if not selected_skill or selected_skill.get("id") != "roadmap":
+            is_builtin_roadmap_skill = (
+                selected_skill is not None
+                and selected_skill.get("id") == "roadmap"
+                and selected_skill.get("source") != "custom"
+            )
+            if selected_skill is not None and not is_builtin_roadmap_skill:
                 raise ValueError("roadmap_skill_required")
             from app.services.roadmap_skill_tools import execute_roadmap_skill_tool
 
@@ -161,29 +275,12 @@ def build_coach_tool_dispatcher(
             name,
             args,
             conversation_id=conversation_id,
+            **({'material_ids': material_ids} if name in ('search_materials', 'search_notes') and material_ids is not None else {}),
             search_settings=effective_search_settings,
+            primary_supports_images=primary_supports_images,
+            primary_provider_name=primary_provider_name,
+            primary_model=primary_model,
         )
-
-    async def dispatch_coach_tool(name: str, args: dict, *, call_id: Optional[str] = None):
-        spec = available_specs.get(name)
-        if spec is not None and tool_is_write(spec):
-            from app.database import async_session_maker
-
-            async with async_session_maker() as gate_db:
-                return await gate_tool_call(
-                    gate_db,
-                    user_id,
-                    spec,
-                    name,
-                    args,
-                    lambda: _execute_coach_tool(name, args, call_id),
-                    context={
-                        "conversation_id": conversation_id,
-                        "turn_id": turn_id_str,
-                        "call_id": call_id,
-                    },
-                )
-        return await _execute_coach_tool(name, args, call_id)
 
     return dispatch_coach_tool
 

@@ -43,6 +43,8 @@ import { useCompanion } from '../companion/companionStore'
 import { TodayDataNotices } from './TodayDataNotices'
 import { CoachSuggestion, todayCoachSuggestion } from './CoachSuggestion'
 import { LearningHandoff } from './LearningHandoff'
+import { NoteMorningProbeCard } from './NoteMorningProbeCard'
+import { getTodayPrimaryAction, type TodayPrimaryActionResponse } from '../../services/todayApi'
 import { CourseCard, courseEntryPath } from '../courses/CourseCard'
 import { ChallengeEntryCard } from '../learning/ChallengeEntryCard'
 import { tr, trf } from '../../i18n'
@@ -168,6 +170,16 @@ export function TodayPage() {
   })
   const hasCoachSuggestion = Boolean(todayCoachSuggestion(nudges.data ?? null))
 
+  // Server-side primary action from /api/today/primary-action
+  const primaryActionQuery = useQuery<TodayPrimaryActionResponse, Error>({
+    queryKey: ['today', 'primary-action', userId],
+    queryFn: () => getTodayPrimaryAction({}),
+    enabled: userId != null && data.secondaryReady,
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
+  })
+  const primaryAction = primaryActionQuery.data?.primary_action ?? null
+
   // Review summary: cards, wrong questions, tasks
   const reviewSummary = useQuery({
     queryKey: ['review', 'summary'],
@@ -280,6 +292,44 @@ export function TodayPage() {
           )}
         </div>
       </div>
+
+      {/* Server-side primary action card */}
+      {data.secondaryReady && primaryAction && (
+        <section className={s.bentoCard} aria-label={tr('今日主行动')}>
+          <div className={s.cardHead}>
+            <div className={s.cardTitleWrap}>
+              <Target size={16} aria-hidden />
+              <h2 className={s.cardTitle}>{tr('今日主行动')}</h2>
+            </div>
+          </div>
+          <div className={s.primaryActionBody}>
+            <p className={s.primaryActionTitle}>{primaryAction.title}</p>
+            <p className={s.primaryActionReason}>{primaryAction.handoff}</p>
+            <div className={s.primaryActionMeta}>
+              {primaryAction.badge && <span className={s.badge}>{primaryAction.badge}</span>}
+              {primaryAction.estimated_minutes && (
+                <span className={s.metaItem}>
+                  <span className="mx-num">{primaryAction.estimated_minutes}</span> {tr('分钟')}
+                </span>
+              )}
+            </div>
+            <div className={s.primaryActionCta}>
+              <Button
+                size="sm"
+                variant="primary"
+                iconRight={<ArrowRight size={12} />}
+                onClick={() => navigate(primaryAction.route)}
+              >
+                {primaryAction.cta}
+              </Button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <Suspense fallback={null}>
+        <NoteMorningProbeCard />
+      </Suspense>
 
       <details className={s.focusMore}>
         <summary className={s.focusMoreSummary}>

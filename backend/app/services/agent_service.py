@@ -20,6 +20,7 @@ from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.user_today import user_today
+from app.services import agent_action_preview as previews
 from app.models.agent import AgentExecutionLog
 from app.models.daily_plan import DailyPlan
 from app.services.plan_integrity_service import render_plan
@@ -38,6 +39,7 @@ from app.i18n import language_instruction, t, user_locale
 from app.i18n.agent_copy import translate_agent_explanation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.error_safety import safe_exception_summary
+from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import to_utc_iso, utc_now_db, utc_today
 
 logger = logging.getLogger(__name__)
@@ -167,6 +169,11 @@ def _clean_note_content(text: str) -> str:
 
 
 def _extract_plan_items(text: str, today: date) -> list[dict[str, Any]]:
+    if request := literal_plan_request(text):
+        # Interpret the destination date, never a date mentioned in the title.
+        title, when = request
+        return [{'title': title, 'task_type': _task_type_for_title(title),
+                 'planned_date': _parse_agent_date(when, today).isoformat()}]
     cleaned = text.strip()
     cleaned = re.sub(r"^(?:add (?:to|a) |plan for |tomorrow(?:\x27s)? (?:plan|tasks?)\s*:?\s*|today(?:\x27s)? (?:plan|tasks?)\s*:?\s*)", "", cleaned, flags=re.I).strip()
     cleaned = re.sub(r"^(?:帮我|请帮我|麻烦)?(?:把|将)?", "", cleaned).strip()
@@ -210,6 +217,7 @@ def _goal_title_from_message(text: str) -> str:
     patterns = [
         r"(?i)(?:my goal is|create a goal(?: to|:)?|set a goal(?: to|:)?|create a task(?: to|:)?|add a task(?: to|:)?)\s*([^,.;\n]+)",
         r"(?:新建|创建|添加|建立|制定|设置)(?:一个)?(?:学习)?目标(?:是|为|：|:)?\s*([^，,。；;\n]+)",
+        r"(?:新建|创建|添加)(?:一个|一条)?(?:学习)?任务[:：]\s*([^，,。；;\n]+)",
         r"(?:我的目标|接下来我的目标|目标)(?:是|为|：|:)\s*([^，,。；;\n]+)",
         r"(?:接下来我要|我要)\s*([^，,。；;\n]+)",
     ]
@@ -1546,6 +1554,13 @@ def _task_draft_from_action(brief: dict[str, Any], action: dict[str, Any]) -> di
     active_goals = tasks.get("active_goals") or []
     target = action.get("target") or {}
     goal_id = target.get("goal_id") or target.get("id")
+    # The planner may reuse a rule ID, but it cannot select a goal outside
+    # this user's active context or invent the goal title shown in the draft.
+    if action.get("source") == "llm":
+        target_goal = next((g for g in active_goals if g.get("id") == goal_id), None)
+        goal_id = target_goal["id"] if target_goal else None
+        if action.get("id") == "make_today_minimum_plan":
+            target = target_goal or {}
     if action.get("id") in {"weakness_drill", "reduce_distraction", "maintain_rhythm"} and active_goals:
         goal_id = active_goals[0].get("id")
 
@@ -1586,24 +1601,91 @@ def _task_draft_from_action(brief: dict[str, Any], action: dict[str, Any]) -> di
     }
 
 
+def _action_draft(brief: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
+    executable_ids = {"make_today_minimum_plan", "weakness_drill", "reduce_distraction", "maintain_rhythm"}
+    if action["id"].startswith("llm_action_") or action["id"] in executable_ids:
+        return _task_draft_from_action(brief, action)
+    return {"operation": "navigate", "route": action.get("route") or "/agent", "planned_date": brief["date"]}
+
+
+async def snapshot_planner_actions(db: AsyncSession, user_id: int, brief: dict[str, Any]) -> None:
+    """Bind the advanced brief to its actions before returning it to the page."""
+    await lock_user_mutation(db, user_id)
+    actions = []
+    for action in brief["next_actions"]:
+        row = await previews.store_preview(
+            db, user_id, action, _action_draft(brief, action), use_llm=True, suggested=True,
+        )
+        actions.append({**action, "preview_id": row.id})
+    brief["next_actions"] = actions
+
+
 async def build_agent_action_draft(
     db: AsyncSession,
     user_id: int,
     action_id: str,
     use_llm: bool = False,
+    preview_id: str | None = None,
 ) -> dict[str, Any]:
-    brief = await build_agent_brief(db, user_id, use_llm=use_llm)
-    action = _find_action(brief, action_id)
-    if not action:
-        raise ValueError("行动建议已变化，请刷新 Agent 简报后重试")
-
-    executable_ids = {"make_today_minimum_plan", "weakness_drill", "reduce_distraction", "maintain_rhythm"}
-    if str(action_id).startswith("llm_action_") or action_id in executable_ids:
-        draft = _task_draft_from_action(brief, action)
+    if preview_id is None and use_llm:
+        suggestion = await previews.latest_suggestion(db, user_id, action_id)
+        if suggestion is not None:
+            preview_id = suggestion.id
+    if preview_id is None:
+        brief = await build_agent_brief(db, user_id, use_llm=use_llm)
+        action = _find_action(brief, action_id)
+        if not action:
+            raise ValueError("行动建议已变化，请刷新 Agent 简报后重试")
+        await lock_user_mutation(db, user_id)
+        row = await previews.store_preview(db, user_id, action, _action_draft(brief, action), use_llm=use_llm)
     else:
-        draft = {"operation": "navigate", "route": action.get("route") or "/agent"}
-
-    return {"action": action, "draft": draft, "requires_confirmation": draft.get("operation") == "create_task"}
+        await lock_user_mutation(db, user_id)
+        row = await previews.get_preview(db, user_id, action_id, preview_id)
+    await previews.validate_preview(db, row)
+    if row.status == "suggested":
+        row.status = "prepared"
+        await db.flush()
+    if row.status not in {"prepared", "completed"}:
+        raise previews.PreviewConflict("行动草案不可用，请重新预览")
+    draft = row.draft
+    already_applied = row.status == "completed"
+    auto_apply_recommended = False
+    if draft.get("operation") == "create_task":
+        planned_date = date.fromisoformat(draft["planned_date"])
+        existing = await db.scalar(
+            select(Task.id)
+            .where(
+                Task.goal_id == draft["goal_id"],
+                Task.title == draft["title"],
+                Task.planned_date == planned_date,
+            )
+            .limit(1)
+        )
+        if existing is not None:
+            already_applied = True
+        elif not already_applied:
+            if action_id == "weakness_drill":
+                auto_apply_recommended = True
+            elif action_id == "make_today_minimum_plan":
+                pending_active = await db.scalar(
+                    select(Task.id)
+                    .join(Goal, Goal.id == Task.goal_id)
+                    .where(Goal.user_id == user_id, Goal.status == "active", Task.status != "completed")
+                    .limit(1)
+                )
+                today_total = await db.scalar(
+                    select(Task.id)
+                    .join(Goal, Goal.id == Task.goal_id)
+                    .where(Goal.user_id == user_id, Task.planned_date == planned_date)
+                    .limit(1)
+                )
+                auto_apply_recommended = pending_active is None and today_total is None
+    return {
+        "preview_id": row.id, "action": row.action_snapshot, "draft": draft,
+        "requires_confirmation": draft["operation"] == "create_task",
+        "auto_apply_recommended": auto_apply_recommended,
+        "already_applied": already_applied,
+    }
 
 
 async def execute_agent_action(
@@ -1611,122 +1693,164 @@ async def execute_agent_action(
     user_id: int,
     action_id: str,
     use_llm: bool = False,
+    preview_id: str | None = None,
 ) -> dict[str, Any]:
-    payload = await build_agent_action_draft(db, user_id, action_id, use_llm=use_llm)
-    action = payload["action"]
-    draft = payload["draft"]
-    if draft.get("operation") != "create_task":
-        await remember_agent_feedback(db, user_id, action_id, "navigated", "用户选择跳转执行 Agent 建议", None, action)
-        return {"status": "navigated", "action": action, "draft": draft, "created_task": None, "route": draft.get("route")}
+    # Only the historical, rule-only direct endpoint can lack any preview.
+    # Do its read-side work before the short mutation lock (never call the planner).
+    if preview_id is None and not use_llm and await previews.legacy_preview(db, user_id, action_id, False) is None:
+        await build_agent_action_draft(db, user_id, action_id, use_llm=False)
 
-    goal_id = draft.get("goal_id")
-    goal_result = await db.execute(select(Goal).where(Goal.id == goal_id, Goal.user_id == user_id, Goal.status == "active"))
-    if not goal_result.scalar_one_or_none():
-        raise ValueError("目标不存在或已不可用，请刷新 Agent 简报后重试")
+    await lock_user_mutation(db, user_id)
+    if preview_id is not None:
+        row = await previews.get_preview(db, user_id, action_id, preview_id)
+    else:
+        row = await previews.legacy_preview(db, user_id, action_id, use_llm)
+    if row is None or row.status not in {"prepared", "completed"}:
+        raise previews.PreviewConflict("请先预览这条行动再确认")
+    if row.status == "completed":
+        return {**row.result, "idempotent": True}
 
-    task = Task(
-        goal_id=goal_id,
-        title=draft["title"],
-        description=draft.get("description"),
-        task_type=draft.get("task_type") or "learn",
-        planned_date=date.fromisoformat(draft["planned_date"]),
-        status="pending",
-    )
-    db.add(task)
-    await db.flush()
-    await db.refresh(task)
-    created = {
-        "id": task.id,
-        "goal_id": task.goal_id,
-        "title": task.title,
-        "description": task.description,
-        "task_type": task.task_type,
-        "planned_date": task.planned_date.isoformat() if task.planned_date else None,
-        "status": task.status,
-        "route": "/goals",
+    await previews.validate_preview(db, row)
+    action, draft = row.action_snapshot, row.draft
+    result = {
+        "preview_id": row.id, "idempotent": False, "action": action, "draft": draft,
+        "status": "navigated", "created_task": None, "route": draft["route"],
     }
-    await remember_agent_feedback(db, user_id, action_id, "accepted", f"已创建任务：{task.title}", 0.8, action)
-    return {"status": "created", "action": action, "draft": draft, "created_task": created, "route": "/goals"}
+    if draft["operation"] == "create_task":
+        planned_date = date.fromisoformat(draft["planned_date"])
+        existing = await db.scalar(select(Task.id).where(
+            Task.goal_id == draft["goal_id"], Task.title == draft["title"], Task.planned_date == planned_date,
+        ).limit(1))
+        if existing is not None:
+            result.update(status="skipped_duplicate", route="/goals")
+        else:
+            task = Task(
+                goal_id=draft["goal_id"], title=draft["title"], description=draft["description"],
+                task_type=draft["task_type"], planned_date=planned_date, status="pending",
+                estimated_minutes=draft["estimated_minutes"], estimate_source="agent",
+            )
+            db.add(task)
+            await db.flush()
+            result.update(status="created", route="/goals", created_task={
+                "id": task.id, "goal_id": task.goal_id, "title": task.title, "description": task.description,
+                "task_type": task.task_type, "planned_date": task.planned_date.isoformat(),
+                "estimated_minutes": task.estimated_minutes, "status": task.status, "route": "/goals",
+            })
+            await remember_agent_feedback(db, user_id, action_id, "accepted", f"已创建任务：{task.title}", 0.8, action)
+    else:
+        await remember_agent_feedback(db, user_id, action_id, "navigated", "用户选择跳转执行 Agent 建议", None, action)
+    row.status = "completed"
+    row.confirmed_at = utc_now_db()
+    row.result = result
+    await db.flush()
+    return result
+
+
+_WRITE_PREFIX = re.compile(r'^(?:please\s+|(?:请你?|麻烦你?|你)?(?:帮我|给我|替我|为我)?\s*)', re.I)
+_POLITE_WRITE = re.compile(
+    r'^(?:(?:能不能|可以|能否|能)(?=(?:请)?(?:帮我|给我|替我|为我|把|将|记|写|存|加|安排|创建|新建|添加))'
+    r'|(?:can|could|would) you\s+)', re.I,
+)
+_NOTE_REQUEST = re.compile(
+    r'(?:记|写|做|创建|新建|保存)(?:一条|一篇|一个|个)?(?:笔记|灵感)|记录一下|记下来?|'
+    r'(?:写入|存到|保存到|记到|记进|存成|整理成|写成)(?:我的|一条|一篇|个)?笔记|'
+    r'(?:(?:create|make|write|take|save) a note|save (?:this|it) as a note|'
+    r'save .{0,48}?(?:to|into|as) (?:my )?notes?|add .{0,48}?to my notes?|remember this)\b', re.I)
+_PLAN_REQUEST = re.compile(
+    r'(?:今天|今日|明天|明日|后天)的?(?:任务|计划|待办)(?:是|为|[:：])\s*\S|'
+    r'(?:今天|今日|明天|明日|后天)(?:请|麻烦)?(?:帮我|给我|先)?(?:安排|计划|加入|放进|排)(?:一下)?\s*\S|'
+    r'(?:加入|加到|写到|安排到|放进|放到)(?:今天|今日|明天|明日|后天)|'
+    r'(?:plan for|add .{0,48}?to (?:today|tomorrow)(?:\'s)?(?:\s+(?:plan|tasks?|schedule|todo))?|'
+    r'(?:today|tomorrow)(?:\'s)? (?:tasks?|plan)\s*[:\-])', re.I)
+_TASK_REQUEST = re.compile(
+    r'(?:新建|创建|添加|加入|建立|制定|设置|安排|拆解|生成)(?:一个|一条|两个|几个|\d+个?)?(?:学习|练习|复习)?(?:目标|子?任务)|'
+    r'(?:给|为|在)[^，,。；;：:\n]{1,24}(?:目标|项目)?(?:里|中)?(?:添加|加|加上|新建|创建|补充)(?:一个|一条|两个|几个|\d+个?)?(?:学习|练习|复习)?子?任务|'
+    r'(?:接下来)?(?:我的)?目标(?:是|为|[:：])\s*\S|'
+    r'(?:create a goal|set a goal|my goal is|(?:create|add) (?:\d+\s+|a\s+|an\s+|two\s+|three\s+)?(?:practice\s+|study\s+)?tasks?)\b', re.I)
+_WRITE_VETO = re.compile(
+    r'算了|取消|(?:不(?:用|要|必|需要|想|许)?|别|无需|勿)(?:再|帮我|给我|做任何)*'
+    r'(?:记(?:笔记|录|下)|写入|保存|存到|创建|添加|安排|新建)|'
+    r'\b(?:cancel|never mind|(?:do not|don.t|never) (?:save|record|create|add|write))\b', re.I)
+
+
+def literal_plan_request(message: str) -> tuple[str, str] | None:
+    """Extract a single, explicitly supplied title and day without interpreting a lesson."""
+    text = message.strip()
+    if polite := _POLITE_WRITE.match(text):
+        text = text[polite.end():].rstrip('吗呢?？。 ')
+    text = _WRITE_PREFIX.sub('', text, count=1)
+    match = re.fullmatch(r'(?:把|将)\s*(.+?)\s*(?:加入|加到|安排到|放进|放到)'
+                         r'(今天|今日|明天|明日|后天)的?(?:学习)?(?:计划|待办|任务)(?:里|中)?[吧。！!]*', text)
+    if not match:
+        return None
+    title = match[1].strip()
+    if re.fullmatch(r'“[^”]+”|「[^」]+」|"[^"]+"', title):
+        title = title[1:-1].strip()
+    elif (not re.fullmatch(r'[\w +*/#%＝=·()（）\-]+', title)
+          or re.search(r'刚才|上面|之前|这[个些项条]|那[个些项条]|^它$|然后|顺便|再帮我|如果|还是|不要|别把|不加', title)):
+        return None
+    return (title, match[2]) if 0 < len(title) <= 120 and '\n' not in title else None
+
+
+def write_request_kind(message: str) -> str:
+    """Require a request addressed to the coach, not a noun or a model score."""
+    from app.services.learning_directives import strip_quoted_spans
+
+    text = strip_quoted_spans(message.strip()).strip()
+    if _WRITE_VETO.search(text):
+        return 'none'
+    polite = _POLITE_WRITE.match(text)
+    if polite:
+        text = text[polite.end():].rstrip('吗呢?？。 ')
+    # A question can itself be the *content* of an explicitly requested note.
+    head = re.split(r'[:：]', text, maxsplit=1)[0]
+    if re.search(r'[?？]|[吗呢么][。!！]?$|为什么|什么|如何|怎么|是否|是不是|要不要|还是|翻译|举例|\bor\b', head, re.I):
+        return 'none'
+    text = _WRITE_PREFIX.sub('', text, count=1)
+    if note := _NOTE_REQUEST.match(text):
+        if re.match(r'^(?:的|是|有|跟|和|会|能|失败|成功|出错|功能|按钮|很|好处|[了过])', text[note.end():]):
+            return 'none'
+        return 'create_note'
+    if re.search(r'[?？]|[吗呢么][。!！]?$|(?:成功|失败|出错)了?[。!！]?$', text):
+        return 'none'
+    if _PLAN_REQUEST.match(text):
+        return 'add_daily_plan_items'
+    if _TASK_REQUEST.match(text):
+        return 'create_goal_tasks'
+    if text.startswith(('把', '将')):
+        if re.search(r'(?:记|存|保存|写|整理)(?:成|为|到|入|进)(?:我的|一条|一篇|个)?笔记|记下来', text):
+            return 'create_note'
+        if re.search(r'(?:拆成|拆为|拆解成|生成|做成|转成|变成)子?任务', text):
+            return 'create_goal_tasks'
+        if _PLAN_REQUEST.search(text):
+            return 'add_daily_plan_items'
+    return 'none'
+
+
+def may_propose_write(message: str, intent: str) -> bool:
+    """A model may fulfil a distinct request after teaching, subject to later vetoes."""
+    from app.services.learning_directives import strip_quoted_spans
+
+    text = strip_quoted_spans(message)
+    if _WRITE_VETO.search(text) or re.match(r'^(?:比如|例如|如果|假设|翻译|举例|假如|translate\b|if\b)', text, re.I):
+        return False
+    return any(write_request_kind(clause) == intent for clause in re.split(
+        r'[。；;\n]|(?:[,，]\s*)?(?:然后|再帮我|并且|顺便|\band then\b)\s*', text, flags=re.I))
 
 
 def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
-    text = (message or "").strip()
-    lowered = text.lower()
-    note_triggers = [
-        "记个笔记",
-        "记一条笔记",
-        "记一个笔记",
-        "记个灵感",
-        "记一个灵感",
-        "记录一下",
-        "写入笔记",
-        "存到笔记",
-        "保存到笔记",
-        "记到笔记",
-        "记进笔记",
-        "突然有个想法",
-        "临时有个想法",
-        "有个想法",
-        "有一个想法",
-        "我想到",
-    ]
-    plan_triggers = [
-        "今天的任务",
-        "今天任务",
-        "今日任务",
-        "今天的计划",
-        "今天计划",
-        "今日计划",
-        "今天待办",
-        "今日待办",
-        "加入今天计划",
-        "加到今天计划",
-        "写到今天计划",
-        "安排到今天",
-        "明天的任务",
-        "明天任务",
-        "明日任务",
-        "明天的计划",
-        "明天计划",
-        "明日计划",
-        "明天待办",
-        "明日待办",
-        "安排到明天",
-        "后天的任务",
-        "后天计划",
-    ]
-    task_triggers = [
-        "新建目标",
-        "创建目标",
-        "添加目标",
-        "建立目标",
-        "制定目标",
-        "设置目标",
-        "目标：",
-        "目标:",
-        "创建任务",
-        "添加任务",
-        "加入任务",
-        "安排任务",
-        "制定任务",
-        "拆成任务",
-        "拆成子任务",
-        "拆解任务",
-        "生成任务",
-        "做成任务",
-        "目标是",
-        "我的目标",
-        "接下来我要",
-        "接下来我的目标",
-    ]
-
-    english_note = bool(re.match(r"(?i)^(?:please\s+)?(?:create a note|make a note|save (?:this|it) as a note|add to my notes|remember this)\b", text))
-    english_plan = bool(re.match(r"(?i)^(?:please\s+)?(?:plan for|add to (?:today|tomorrow)|today(?:'s)? (?:tasks?|plan)\s*[:\-]|tomorrow(?:'s)? (?:tasks?|plan)\s*[:\-])", text))
-    english_goal = bool(re.match(r"(?i)^(?:please\s+)?(?:create a goal|set a goal|my goal is|create a task|add a task)\b", text))
-    if english_note or any(trigger in text for trigger in note_triggers):
-        content = _clean_note_content(text)
-        if english_note:
-            content = re.sub(r"(?i)^(?:please\s+)?(?:create a note|make a note|save (?:this|it) as a note|add to my notes|remember this)\s*[:\-]?\s*", "", content).strip() or text
+    text = (message or '').strip()
+    kind = write_request_kind(text)
+    if polite := _POLITE_WRITE.match(text):
+        text = text[polite.end():].rstrip('吗呢?？。 ')
+    if kind == 'create_note':
+        request = _WRITE_PREFIX.sub('', text, count=1)
+        content = _NOTE_REQUEST.sub('', request, count=1).lstrip(' \t\n:：，,-')
+        if not content or request.startswith(('把', '将')):
+            return {'intent': 'none', 'confidence': 0.0, 'summary': '', 'draft': {}}
+        # Strip an optional destination, but never strip words inside the
+        # supplied note (for example a note about how to take notes).
+        content = re.sub(r'^(?:到|进)(?:我的)?笔记[里中]?[:：,，]\s*', '', content) or content
         title = _compact_text(content.splitlines()[0], 48) or "对话笔记"
         note_type, tags = _classify_note(content, text)
         if "对话记录" not in tags:
@@ -1743,7 +1867,7 @@ def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
             },
         }
 
-    if english_plan or any(trigger in text for trigger in plan_triggers):
+    if kind == 'add_daily_plan_items':
         tasks = _extract_plan_items(text, today)
         return {
             "intent": "add_daily_plan_items",
@@ -1756,7 +1880,7 @@ def _heuristic_write_intent(message: str, today: date) -> dict[str, Any]:
             },
         }
 
-    if english_goal or any(trigger in text for trigger in task_triggers):
+    if kind == 'create_goal_tasks':
         draft = _goal_task_draft_from_message(text, today)
         goal_title = draft["goal_title"]
         tasks = draft["tasks"]
@@ -1776,21 +1900,15 @@ def _sanitize_write_intent(raw: dict[str, Any] | None, message: str, today: date
     if not raw:
         return fallback
     intent = str(raw.get("intent") or "none").strip()
-    if intent not in {"none", "create_note", "create_goal_tasks", "add_daily_plan_items"}:
+    if intent != write_request_kind(message):
         return fallback
     try:
         confidence = float(raw.get("confidence") or 0)
     except Exception:
         confidence = 0
     confidence = max(0.0, min(1.0, confidence))
-    if intent == "none":
-        if fallback.get("intent") != "none" and float(fallback.get("confidence") or 0) >= 0.65:
-            return fallback
-        return {"intent": "none", "confidence": confidence, "summary": "", "draft": {}}
-    if confidence < 0.55:
-        if fallback.get("intent") != "none" and float(fallback.get("confidence") or 0) >= 0.65:
-            return fallback
-        return {"intent": "none", "confidence": confidence, "summary": "", "draft": {}}
+    if intent == 'none' or confidence < 0.55:
+        return fallback
 
     if intent == "create_note":
         note = raw.get("note") if isinstance(raw.get("note"), dict) else raw.get("draft")
@@ -2005,7 +2123,7 @@ async def _annotate_write_draft_duplicates(db: AsyncSession, user_id: int, inten
 async def build_agent_write_draft(db: AsyncSession, user_id: int, message: str) -> dict[str, Any]:
     today = await user_today(db, user_id)
     heuristic = _heuristic_write_intent(message, today)
-    if heuristic.get("intent") != "none" and float(heuristic.get("confidence") or 0) >= 0.65:
+    if heuristic['intent'] != 'none' or write_request_kind(message) == 'none':
         return await _annotate_write_draft_duplicates(db, user_id, heuristic)
     detected = await _detect_agent_write_intent(db, user_id, message, today)
     return await _annotate_write_draft_duplicates(db, user_id, detected)
@@ -2029,7 +2147,7 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
                 current_user=SimpleNamespace(id=user_id)))
         return {'status': 'created', 'intent': intent,
                 'created': {'cards': [{'id': c['id'], 'front': c['front']} for c in cards]},
-                'route': '/cards', 'message': f'已新增 {len(cards)} 张复习卡'}
+                'route': '/anki', 'message': f'已新增 {len(cards)} 张复习卡'}
 
     if intent == 'add_wrong_question':
         from app.routers.wrong_questions import WrongQuestionCreate, create_wrong_question
@@ -2045,17 +2163,26 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
                 'route': '/wrong-questions', 'message': '已新增错题'}
 
     if intent == "create_note":
+        await lock_user_mutation(db, user_id)
         duplicate_note_id = draft.get("duplicate_note_id")
         if duplicate_note_id:
             result = await db.execute(select(Note).where(Note.id == int(duplicate_note_id), Note.user_id == user_id))
             note = result.scalar_one_or_none()
             if note:
                 return {"status": "skipped_duplicate", "intent": intent, "created": None, "route": "/notes", "message": f"已存在笔记：{note.title}"}
+        title = _compact_text(draft.get('title') or '对话笔记', 120)
+        content = str(draft.get('content') or '').strip()[:8000]
+        # Recheck after locking: an earlier confirmation may have succeeded
+        # even if its response never reached the legacy draft editor.
+        if await db.scalar(select(Note.id).where(Note.user_id == user_id, Note.title == title,
+                                                 Note.content == content).limit(1)):
+            return {'status': 'skipped_duplicate', 'intent': intent, 'created': None,
+                    'route': '/notes', 'message': f'已存在笔记：{title}'}
         tags = draft.get("tags") if isinstance(draft.get("tags"), list) else []
         note = Note(
             user_id=user_id,
-            title=_compact_text(draft.get("title") or "对话笔记", 120),
-            content=str(draft.get("content") or "").strip()[:8000],
+            title=title,
+            content=content,
             note_type=str(draft.get("note_type") or "general")[:20],
             tags=json.dumps([_compact_text(t, 20) for t in tags if _compact_text(t, 20)][:6], ensure_ascii=False),
         )
@@ -2076,7 +2203,6 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         # Confirmed coach plans create actual Tasks; Markdown is only a view.
         # This whole operation is in the caller's transaction so a failed
         # plan update cannot leave behind orphaned tasks.
-        from app.utils.mutation_lock import lock_user_mutation
         from app.services.plan_integrity_service import save_plan, render_plan
         from app.services.learning_event_service import record_learning_event
         from types import SimpleNamespace
@@ -2087,13 +2213,13 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
         raw_items = (draft.get("items") if isinstance(draft.get("items"), list) else [])[:12]
         request_items = []
         for raw in raw_items:
-            if not isinstance(raw, dict):
+            if not isinstance(raw, dict) or not isinstance(raw.get("title"), str):
                 continue
             title = _compact_text(raw.get("title"), 120)
             # Markdown checklist markers have a defined meaning. The user's
             # draft title cannot supply an alternate forged task ID.
             title = re.sub(r"<!--.*?-->", "", title, flags=re.S).replace("\n", " ").strip()
-            if not title:
+            if not any(c.isalnum() for c in title):
                 continue
             planned = _parse_agent_date(raw.get("planned_date") or draft.get("date"), today)
             task_type = str(raw.get("task_type") or "learn")
@@ -2111,6 +2237,8 @@ async def execute_agent_write_draft(db: AsyncSession, user_id: int, intent: str,
                 "goal_id": goal_id, "duplicate": bool(raw.get("duplicate")),
             })
 
+        if not request_items:
+            raise ValueError("计划草案没有有效的待办事项，请重新预览")
         days = {item["planned_date"] for item in request_items}
         existing_tasks = (await db.scalars(
             select(Task).join(Goal, Goal.id == Task.goal_id).where(

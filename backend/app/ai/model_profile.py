@@ -14,32 +14,35 @@ from app.ai.model_catalog import lookup_model
 DEFAULT_CONTEXT_WINDOW = 258_000
 DEFAULT_MAX_OUTPUT = 128_000
 
-
-# 名字里带这些标记的模型按「可接图」处理（免费视觉模型多为自研命名，不在厂商白名单里）。
 _VISION_NAME_HINTS = (
-    "-vl-",
-    "-vl",
-    "vl-",
-    "vision",
-    "omni",
-    "llava",
-    "pixtral",
-    "internvl",
-    "minicpm-v",
-    "glm-4v",
-    "step-1v",
-    "mimo-",
+    "-vl-", "-vl", "vl-", "vision", "omni",
+    "llava", "pixtral", "internvl", "minicpm-v",
+    "glm-4v", "glm-4.5v", "glm-5v", "step-1v",
+    "mimo-", "kimi-vl",
 )
 
 
 def model_supports_images(model: str) -> bool:
-    """Shared conservative fallback; explicit capability metadata takes priority."""
-    name = (model or '').lower().rsplit('/', 1)[-1]
-    if name.startswith(('gpt-4o', 'gpt-4.1', 'gpt-4-turbo', 'gpt-4-vision', 'gpt-4v',
-                        'gpt-5', 'o3', 'o4', 'gemini-', 'claude-3',
-                        'claude-sonnet-', 'claude-opus-', 'claude-haiku-')) and not name.startswith('o3-mini'):
+    """Shared conservative fallback; explicit capability metadata takes priority.
+
+    合并两边口径：保留本 fork 免费视觉模型（mimo-/nemotron-vl/qwen-vl/gpt-4o-mini）
+    的可接图判定；同时按上游口径把已退役的 gpt-4o、claude-3-*、o3-mini 视为纯文本。
+    """
+    name = (model or '').lower().rsplit('/', 1)[-1].strip()
+    if not name:
+        return False
+    if name.startswith('o3-mini'):
+        return False
+    if name.startswith((
+        'gpt-4o-mini', 'gpt-4.1', 'gpt-4-turbo', 'gpt-4-vision', 'gpt-4v',
+        'gpt-5', 'gpt-6', 'gpt-7', 'gpt-8', 'gpt-9',
+        'o3', 'o4',
+        'gemini-',
+        'claude-sonnet-', 'claude-opus-', 'claude-haiku-',
+        'claude-fable-', 'claude-mythos-',
+    )):
         return True
-    if 'qwen' in name and ('vl' in name or 'vision' in name):
+    if 'qwen' in name and any(tag in name for tag in ('vl', 'vision', 'omni')):
         return True
     return any(hint in name for hint in _VISION_NAME_HINTS)
 

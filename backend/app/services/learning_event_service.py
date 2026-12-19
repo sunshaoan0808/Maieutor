@@ -233,6 +233,12 @@ async def record_learning_event(
     # This happens before the caller commits, so the event and outbox cannot
     # become durable independently.
     await _ensure_projection_outbox(db, event)
+    # Dedupe returns above must never replay an old action against a later edit.
+    if normalized_type in {CanonicalEventType.OUTCOME_OBJECTIVE_ASSESSED, "task.evaluated",
+                           "task.completed", "practice.answered", "artifact.verified"}:
+        from app.services.handoff_refinement import consume_learning_action
+
+        await consume_learning_action(db, event)
     # Routine study times are learned from recent activity. When new study
     # evidence arrives, wake the worker to recompute its persisted schedule;
     # otherwise the UI can show an earlier time than the worker actually polls.
@@ -396,6 +402,10 @@ async def record_review_completed_event(
     concept_id: int | None = None,
     normalized_score: float | None = None,
     user_answer: str | None = None,
+    verification: str = "unverified",
+    effective_quality: int | None = None,
+    used_hint: bool | None = None,
+    answer_revealed_before_attempt: bool | None = None,
     occurred_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Record a completed review against the opportunity that was due."""
@@ -412,6 +422,10 @@ async def record_review_completed_event(
         "item_type": str(item_type or "")[:40],
         "item_id": item_id,
         "quality": quality,
+        "effective_quality": quality if effective_quality is None else effective_quality,
+        "verification": verification,
+        "used_hint": used_hint,
+        "answer_revealed_before_attempt": answer_revealed_before_attempt,
         "user_answer": user_answer,
         "next_due_at": _to_iso(next_due_at),
         "scheduler": str(scheduler or "")[:20],
@@ -420,6 +434,10 @@ async def record_review_completed_event(
             float(normalized_score) if normalized_score is not None else None
         ),
     }
+    if is_wrong_question_review(source, payload):
+        # The schedule's legacy "question" ID is a WrongQuestion primary key.
+        # Keep it for scheduling, but make the evidence namespace explicit.
+        payload.update(target_type='wrong_question', target_id=item_id)
     return await record_learning_event(
         db,
         user_id,
@@ -430,6 +448,11 @@ async def record_review_completed_event(
         occurred_at=occurred_at,
         metadata={"schema_version": EVENT_SCHEMA_VERSION, "review_key": review_key},
     )
+
+
+def is_wrong_question_review(source: str, payload: dict) -> bool:
+    return (source in {'review_router', 'wrong_questions_router', 'chat_question_sets', 'first_party_outcome'}
+            and payload.get('entity_type') == 'review_schedule' and payload.get('item_type') == 'question')
 
 
 async def list_recent_learning_events(

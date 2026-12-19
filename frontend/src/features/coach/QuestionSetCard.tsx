@@ -1,41 +1,135 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { Button, Textarea } from '../../ui'
-import { getApiErrorMessage } from '../../services/apiClient'
+import { Check, GripVertical, NotebookPen } from 'lucide-react'
+import { Button, Spinner, Textarea, prefersReducedMotion } from '../../ui'
+import { formatQuestionSetAsMarkdown, requestInsertBlockToNotes, useBlockHeaderDrag } from '../../lib/chatBlockDrag'
+import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import { appendQuestionSet } from '../../services/conversationApi'
+import { tr, trf } from '../../i18n'
 import s from './coach.module.css'
 
-type Prompt = { id: number; text: string; format: 'free_text' }
+type PromptFormat = 'free_text' | 'single_choice' | 'boolean'
+type BindingKind = 'free_ai' | 'summary_cited' | 'anki_card' | 'wrong_question' | 'formal_outcome'
+type QuestionSetAction = 'append_to_draft' | 'submit_inline'
+
+type Prompt = {
+  id: number
+  text: string
+  format: PromptFormat
+  options?: string[]
+  binding_kind?: BindingKind
+  requires_self_rating?: boolean
+}
 type Source = { question_id: number; material_id: number; chapter_id: number; revision: string }
-type QuestionSet = {
+
+export type QuestionSet = {
+  saved_practice?: Array<{ question_id: number; attempt_id: string; answer: string; feedback_text: string }>
+  version?: 1 | 2
+  action?: QuestionSetAction
+  natural_interleave?: boolean
   block_id: string
   title: string
   questions: Prompt[]
   source_refs: Source[]
 }
 
-const positiveInt = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0
+export type QuestionSetItemResult = {
+  question_id: number
+  question_index: number
+  attempt_id: string
+  status: 'submitted' | 'needs_self_rating' | 'failed'
+  committed: boolean
+  idempotent_replay?: boolean
+  route?: string
+  binding_kind?: BindingKind
+  requires_self_rating?: boolean
+  passed?: boolean | null
+  score?: number | null
+  assessment_status?: string | null
+  l2_credited?: boolean
+  schedule_updated?: boolean
+  already_scheduled?: boolean
+  next_due_at?: string | null
+  feedback_status?: 'ready' | 'degraded'
+  feedback_text?: string
+  feedback_error?: string
+}
+
+export type QuestionSetSubmitResponse = {
+  conversation_id: number
+  message_id: number
+  block_id: string
+  version: number
+  committed_count: number
+  pending_rating_count: number
+  unanswered_question_ids: number[]
+  results: QuestionSetItemResult[]
+}
+
+type AttemptEntry = { signature: string; attemptId: string; result?: QuestionSetItemResult }
+
+const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F']
+const SELF_RATING_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 1, label: '没想起' },
+  { value: 3, label: '勉强' },
+  { value: 4, label: '记得' },
+  { value: 5, label: '很熟' },
+]
+
+const positiveInt = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function isPromptFormat(value: unknown): value is PromptFormat {
+  return value === 'free_text' || value === 'single_choice' || value === 'boolean'
+}
+
+function isBindingKind(value: unknown): value is BindingKind {
+  return value === 'free_ai'
+    || value === 'summary_cited'
+    || value === 'anki_card'
+    || value === 'wrong_question'
+    || value === 'formal_outcome'
+}
 
 function isQuestionSet(value: unknown): value is QuestionSet {
   if (!isRecord(value)) return false
   const { version, kind, action, block_id, title, questions, source_refs } = value
-  return version === 1 && kind === 'question_set' && action === 'append_to_draft'
+  const refs = source_refs === undefined ? [] : source_refs
+  const validVersionAction = (version === 1 && action === 'append_to_draft')
+    || (version === 2 && (action === 'submit_inline' || action === 'append_to_draft'))
+  return validVersionAction && kind === 'question_set'
     && typeof block_id === 'string' && /^[a-f\d-]{36}$/.test(block_id)
     && typeof title === 'string' && title.length > 0 && title.length <= 80
-    && Array.isArray(questions) && questions.length >= 1 && questions.length <= 4
-    && questions.every(q => isRecord(q) && positiveInt(q.id) && q.format === 'free_text'
-      && typeof q.text === 'string' && q.text.length > 0 && Array.from(q.text).length <= 1200)
+    && Array.isArray(questions) && questions.length >= 1 && questions.length <= 5
+    && questions.every(q => {
+      if (!isRecord(q) || !positiveInt(q.id) || !isPromptFormat(q.format)) return false
+      if (typeof q.text !== 'string' || q.text.length === 0 || Array.from(q.text).length > 1200) return false
+      if (q.binding_kind !== undefined && q.binding_kind !== null && !isBindingKind(q.binding_kind)) return false
+      if (q.requires_self_rating !== undefined && typeof q.requires_self_rating !== 'boolean') return false
+      if (q.format === 'single_choice') {
+        return Array.isArray(q.options) && q.options.length >= 2 && q.options.length <= 6
+          && q.options.every(o => typeof o === 'string' && o.trim().length > 0)
+      }
+      return true
+    })
     && new Set(questions.map(q => q.id)).size === questions.length
-    && Array.isArray(source_refs) && source_refs.length === questions.length
-    && source_refs.every((ref, i) => isRecord(ref) && ref.question_id === questions[i].id
-      && positiveInt(ref.material_id) && positiveInt(ref.chapter_id)
-      && typeof ref.revision === 'string' && /^[a-f\d]{16}$/.test(ref.revision))
+    && Array.isArray(refs) && (refs.length === 0 || (refs.length === questions.length
+      // Source IDs refer to the question bank, while prompt IDs are local to the block.
+      && refs.every(ref => isRecord(ref) && positiveInt(ref.question_id)
+        && positiveInt(ref.material_id) && positiveInt(ref.chapter_id)
+        && typeof ref.revision === 'string' && /^[a-f\d]{16}$/.test(ref.revision))))
 }
 
 export function readQuestionSets(raw: unknown): QuestionSet[] {
-  return Array.isArray(raw) ? raw.slice(0, 4).filter(isQuestionSet) : []
+  if (!Array.isArray(raw)) return []
+  const unique = new Map(raw.slice(0, 4).filter(isQuestionSet).map(item => [item.block_id, item]))
+  return [...unique.values()].map(item => ({
+    ...item,
+    version: item.version === 2 ? 2 : 1,
+    action: item.action === 'submit_inline' ? 'submit_inline' : 'append_to_draft',
+    source_refs: Array.isArray(item.source_refs) ? item.source_refs : [],
+  }))
 }
 
 const MAX_ANSWER = 2000
@@ -53,7 +147,68 @@ function readAnswers(key: string): Record<number, string> {
   } catch { return {} }
 }
 
+function readRatings(key: string): Record<number, number> {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+    const ratings: Record<number, number> = {}
+    if (isRecord(saved)) {
+      for (const [id, rating] of Object.entries(saved)) {
+        if (positiveInt(Number(id)) && typeof rating === 'number' && SELF_RATING_OPTIONS.some(opt => opt.value === rating)) {
+          ratings[Number(id)] = rating
+        }
+      }
+    }
+    return ratings
+  } catch { return {} }
+}
+
+function readAttempts(key: string): Record<number, AttemptEntry> {
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+    const out: Record<number, AttemptEntry> = {}
+    if (isRecord(value)) {
+      for (const [id, entry] of Object.entries(value)) {
+        if (/^\d+$/.test(id) && isRecord(entry) && typeof entry.signature === 'string' && typeof entry.attemptId === 'string') {
+          const result = entry.result
+          out[Number(id)] = { signature: entry.signature, attemptId: entry.attemptId }
+          if (isRecord(result) && result.question_id === Number(id) && result.attempt_id === entry.attemptId
+            && result.committed === true && result.status === 'submitted' && typeof result.feedback_text === 'string') {
+            out[Number(id)].result = result as QuestionSetItemResult
+          }
+        }
+      }
+    }
+    return out
+  } catch { return {} }
+}
+
+function makeAttemptId(questionId: number): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `qset-${questionId}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+}
+
+function itemSignature(answerText: string, selfRating?: number): string {
+  return JSON.stringify({ answer: answerText.trim(), rating: selfRating ?? null })
+}
+
+function resultBadge(result: QuestionSetItemResult): string {
+  if (result.status === 'needs_self_rating') return '待自评'
+  if (result.route === 'formal_outcome') {
+    if (result.passed === true) return '✅ 通过'
+    if (result.passed === false) return '❌ 未通过'
+    return '🟡 待核验'
+  }
+  if (result.feedback_status === 'degraded') return '已保存（简要反馈）'
+  return '已提交'
+}
+
 const sourceLabel = (source: Source) => `资料 #${source.material_id} · 题目 #${source.question_id} · ${source.revision.slice(0, 8)}`
+const compactQuestionPreview = (text: string) => {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  return clean.length > 36 ? clean.slice(0, 36) + '…' : clean
+}
 
 export function QuestionSetCard({ block, userId, conversationId, messageId, onAppend }: {
   block: QuestionSet
@@ -65,41 +220,573 @@ export function QuestionSetCard({ block, userId, conversationId, messageId, onAp
   const titleId = useId()
   const sourceId = `${conversationId}:${messageId}:${block.block_id}`
   const storageKey = `mnemox.question-answers:${userId}:${sourceId}`
-  const [answers, setAnswers] = useState(() => readAnswers(storageKey))
+  const attemptsStorageKey = `${storageKey}:attempts`
+  const ratingsStorageKey = `${storageKey}:ratings`
+  const blockVersion = block.version === 2 ? 2 : 1
+  const supportsDirectSubmit = blockVersion === 2 && block.action === 'submit_inline'
+    && positiveInt(userId) && positiveInt(conversationId) && positiveInt(messageId)
+    && Boolean(block.block_id)
+
+  const section = useRef<HTMLElement>(null)
+  const [skipped, setSkipped] = useState(false)
+  const [initialAnswers] = useState(() => readAnswers(storageKey))
+  const [initialAttempts] = useState(() => {
+    const local = readAttempts(attemptsStorageKey)
+    if (!Array.isArray(block.saved_practice)) return local
+    for (const saved of block.saved_practice) {
+      const index = block.questions.findIndex(q => q.id === saved?.question_id)
+      if (index < 0 || typeof saved.answer !== 'string' || typeof saved.feedback_text !== 'string'
+        || typeof saved.attempt_id !== 'string') continue
+      const draft = initialAnswers[saved.question_id]
+      if (draft != null && draft.trim() !== saved.answer.trim()) continue
+      local[saved.question_id] = { signature: itemSignature(saved.answer), attemptId: saved.attempt_id,
+        result: { question_id: saved.question_id, question_index: index + 1, attempt_id: saved.attempt_id,
+          status: 'submitted', committed: true, feedback_text: saved.feedback_text } }
+    }
+    return local
+  })
+  const attemptsRef = useRef(initialAttempts)
+  const [answers, setAnswers] = useState(() => {
+    const restored = { ...initialAnswers }
+    if (Array.isArray(block.saved_practice)) for (const item of block.saved_practice) {
+      if (item && initialAttempts[item.question_id]?.attemptId === item.attempt_id) restored[item.question_id] ??= item.answer
+    }
+    return restored
+  })
+  const [selfRatings, setSelfRatings] = useState(() => readRatings(ratingsStorageKey))
+  const [itemResults, setItemResults] = useState<Record<number, QuestionSetItemResult>>(() =>
+    Object.fromEntries(Object.entries(initialAttempts).flatMap(([id, a]) => a.result ? [[id, a.result]] : [])))
+  const [committedSignatures, setCommittedSignatures] = useState<Record<number, string>>(() =>
+    Object.fromEntries(Object.entries(initialAttempts).flatMap(([id, a]) => a.result ? [[id, a.signature]] : [])))
+  const [itemErrors, setItemErrors] = useState<Record<number, string>>({})
+  const [submitting, setSubmitting] = useState(false)
   const [feedback, setFeedback] = useState('')
+
+  const submittingRef = useRef(false)
+  const inFlight = useRef(new Set<string>())
+  const [pending, setPending] = useState<Record<number, string>>({})
+  const progressive = supportsDirectSubmit && block.questions.length > 1 && !block.natural_interleave
+    && block.questions.every(q => !q.requires_self_rating && (q.binding_kind === 'free_ai' || q.binding_kind === 'summary_cited'))
+  const activeSource = useRef(storageKey)
+  useEffect(() => {
+    activeSource.current = storageKey
+    return () => { activeSource.current = '' }
+  }, [storageKey])
+
+  const displayed = useRef(new WeakMap<Element, string>())
+  useEffect(() => {
+    if (!supportsDirectSubmit || skipped || !section.current || typeof IntersectionObserver === 'undefined') return
+    const observed = displayed.current
+    const identity = (target: Element) => `${storageKey}:${target.getAttribute('data-feedback-attempt') ?? ''}`
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || document.visibilityState === 'hidden' || !section.current?.contains(entry.target)
+          || observed.get(entry.target) === identity(entry.target)) continue
+        observed.set(entry.target, identity(entry.target))
+        observer.unobserve(entry.target)
+        const attempt = entry.target.getAttribute('data-feedback-attempt')
+        void apiFetch('/api/coach/question-sets/display', {
+          method: 'POST', quiet: true,
+          body: JSON.stringify({ conversation_id: conversationId, message_id: messageId, block_id: block.block_id,
+            version: blockVersion, question_id: Number(entry.target.getAttribute(attempt ? 'data-question-feedback' : 'data-prompt-id')),
+            ...(attempt ? { feedback_attempt_id: attempt } : {}) }),
+        }).catch(() => { /* A missing receipt must not block practice. */ })
+      }
+    })
+    const observe = () => {
+      if (document.visibilityState === 'hidden') return
+      section.current?.querySelectorAll('[data-prompt-id], [data-feedback-attempt]').forEach(el => {
+        if (observed.get(el) !== identity(el)) { observer.unobserve(el); observer.observe(el) }
+      })
+    }
+    observe()
+    document.addEventListener('visibilitychange', observe)
+    return () => { observer.disconnect(); document.removeEventListener('visibilitychange', observe) }
+  }, [supportsDirectSubmit, skipped, conversationId, messageId, block.block_id, blockVersion, storageKey, itemResults])
+
+  const persistAttempts = (next: Record<number, AttemptEntry>) => {
+    attemptsRef.current = next
+    try { sessionStorage.setItem(attemptsStorageKey, JSON.stringify(next)) } catch { /* ignore */ }
+  }
+
+  const getStableAttemptId = (questionId: number, answerText: string, selfRating?: number): string => {
+    const signature = itemSignature(answerText, selfRating)
+    const existing = attemptsRef.current[questionId]
+    if (existing && existing.signature === signature) {
+      return existing.attemptId
+    }
+    const nextEntry: AttemptEntry = { signature, attemptId: makeAttemptId(questionId) }
+    persistAttempts({ ...attemptsRef.current, [questionId]: nextEntry })
+    return nextEntry.attemptId
+  }
+
+  const persistAnswers = (next: Record<number, string>) => {
+    setAnswers(next)
+    setItemErrors(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => next[Number(id)] === answers[Number(id)])))
+    setFeedback('')
+    try { sessionStorage.setItem(storageKey, JSON.stringify(next)) }
+    catch { setFeedback('本次填写只能在当前页面保留。') }
+  }
+
+  const persistRatings = (next: Record<number, number>) => {
+    setSelfRatings(next)
+    setFeedback('')
+    try { sessionStorage.setItem(ratingsStorageKey, JSON.stringify(next)) }
+    catch { setFeedback('自评只能在当前页面保留。') }
+  }
+
   const draft = block.questions.map((question, index) => {
     const answer = answers[question.id]?.trim()
-    return answer ? `Q${index + 1}（${sourceLabel(block.source_refs[index])}）\n${answer}` : ''
+    if (!answer) return ''
+    const ref = block.source_refs[index]
+    const heading = ref
+      ? `Q${index + 1}（${sourceLabel(ref)}）`
+      : `Q${index + 1}（${compactQuestionPreview(question.text)}）`
+    return `${heading}\n${answer}`
   }).filter(Boolean).join('\n\n')
 
+  const pendingSubmitQuestions = block.questions.filter(q => {
+    const text = answers[q.id]?.trim()
+    if (!text) return false
+    const sig = itemSignature(text, selfRatings[q.id])
+    return committedSignatures[q.id] !== sig && pending[q.id] !== sig
+  })
+
+  const handleDirectSubmit = async (onlyId?: number) => {
+    if (!supportsDirectSubmit || submittingRef.current) return
+    const background = onlyId !== undefined
+    if (background && !progressive) return
+    const itemsToSubmit = block.questions.flatMap(q => {
+      if (background && q.id !== onlyId) return []
+      const answerText = answers[q.id]?.trim()
+      if (!answerText) return []
+      const rating = selfRatings[q.id]
+      const sig = itemSignature(answerText, rating)
+      if (committedSignatures[q.id] === sig || attemptsRef.current[q.id]?.signature === sig && attemptsRef.current[q.id]?.result) return []
+      const attemptId = getStableAttemptId(q.id, answerText, rating)
+      if (inFlight.current.has(attemptId)) return []
+      return [{
+        question_id: q.id,
+        attempt_id: attemptId,
+        answer_text: q.binding_kind === 'formal_outcome' && q.format === 'single_choice'
+          ? answerText.split('.')[0] : answerText,
+        ...(rating !== undefined ? { self_rating: rating } : {}),
+      }]
+    })
+    if (itemsToSubmit.length === 0) return
+
+    for (const item of itemsToSubmit) inFlight.current.add(item.attempt_id)
+    if (!background) {
+      submittingRef.current = true
+      setSubmitting(true)
+    }
+    const signatures = Object.fromEntries(itemsToSubmit.map(i => [i.question_id, attemptsRef.current[i.question_id].signature]))
+    setPending(prev => ({ ...prev, ...signatures }))
+    setFeedback('')
+    setItemErrors(prev => {
+      const next = { ...prev }
+      for (const item of itemsToSubmit) delete next[item.question_id]
+      return next
+    })
+
+    try {
+      const response = await apiFetch<QuestionSetSubmitResponse>('/api/coach/question-sets/submit', {
+        method: 'POST',
+        quiet: background,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversation_id: conversationId,
+          message_id: messageId,
+          block_id: block.block_id,
+          version: blockVersion,
+          items: itemsToSubmit,
+        }),
+      })
+      if (activeSource.current !== storageKey) return
+      if ((response.conversation_id != null && response.conversation_id !== conversationId)
+        || (response.message_id != null && response.message_id !== messageId)
+        || (response.block_id != null && response.block_id !== block.block_id)) {
+        throw new Error(tr('提交失败，请重试失败项'))
+      }
+      const nextResults: Record<number, QuestionSetItemResult> = {}
+      const nextCommitted: Record<number, string> = {}
+      const attempts = { ...attemptsRef.current }
+      const failures: Record<number, string> = {}
+      for (const item of itemsToSubmit) {
+        if (attempts[item.question_id]?.attemptId !== item.attempt_id) continue
+        const res = response.results?.find(r => r.question_id === item.question_id && r.attempt_id === item.attempt_id)
+        if (!res || (res.status !== 'needs_self_rating' && (res.status !== 'submitted' || res.committed !== true || response.committed_count === 0))) {
+          failures[item.question_id] = tr(res?.feedback_error || '提交失败，请重试失败项')
+          continue
+        }
+        nextResults[res.question_id] = res
+        if (res.committed && res.status === 'submitted') {
+          const text = answers[res.question_id]?.trim() ?? ''
+          nextCommitted[res.question_id] = itemSignature(text, selfRatings[res.question_id])
+          attempts[res.question_id] = { ...attempts[res.question_id], result: res }
+        }
+      }
+      persistAttempts(attempts)
+      if (background) captureActiveAnchor()
+      setItemErrors(prev => ({ ...prev, ...failures }))
+      setItemResults(prev => ({ ...prev, ...nextResults }))
+      setCommittedSignatures(prev => ({ ...prev, ...nextCommitted }))
+      if (background) return
+      const committed = Object.keys(nextCommitted).length
+      if (Object.keys(failures).length) {
+        if (committed) setFeedback(trf('已保存 {0} 题，重试只会提交未保存的回答。', [committed]))
+      } else if (Object.values(nextResults).some(result => result.status === 'needs_self_rating')) {
+        setFeedback('部分绑定复习项需先选择自评熟悉度后再提交。')
+      } else if (!committed) {
+        setFeedback(tr('提交失败，请重试失败项'))
+      } else if (block.natural_interleave) {
+        setFeedback('已完成这次回想，继续原来的问题。')
+      } else if (block.questions.some(q => !attempts[q.id]?.result)) {
+        setFeedback(trf('已提交 {0} 题，未答题目仍保留可继续作答。', [committed]))
+      } else {
+        setFeedback('已提交并生成对应反馈。')
+      }
+    } catch (err) {
+      if (activeSource.current !== storageKey) return
+      const msg = getApiErrorMessage(err, '提交失败，请重试失败项')
+      setItemErrors(prev => {
+        const next = { ...prev }
+        for (const item of itemsToSubmit) {
+          if (attemptsRef.current[item.question_id]?.attemptId === item.attempt_id) next[item.question_id] = msg
+        }
+        return next
+      })
+      if (!background) setFeedback(msg)
+    } finally {
+      for (const item of itemsToSubmit) inFlight.current.delete(item.attempt_id)
+      setPending(prev => {
+        const next = { ...prev }
+        for (const item of itemsToSubmit) {
+          if (next[item.question_id] === signatures[item.question_id]) delete next[item.question_id]
+        }
+        return next
+      })
+      if (!background) {
+        submittingRef.current = false
+        setSubmitting(false)
+      }
+    }
+  }
+
+  const activePromptIdRef = useRef<number | null>(null)
+  const pendingScrollAnchorRef = useRef<{ promptId: number; top: number } | null>(null)
+
+  // Prevent progressive feedback expansion above the active question from pushing the learner's textarea down.
+  useLayoutEffect(() => {
+    const anchor = pendingScrollAnchorRef.current
+    pendingScrollAnchorRef.current = null
+    if (!anchor || !section.current) return
+    const activeEl = section.current.querySelector<HTMLElement>(`[data-prompt-id="${anchor.promptId}"]`)
+    const scroller = section.current.closest<HTMLElement>(`.${s.scroller}`)
+    if (!activeEl || !scroller) return
+    const delta = activeEl.getBoundingClientRect().top - anchor.top
+    if (Math.abs(delta) > 3) {
+      scroller.scrollTop += delta
+    }
+  }, [itemResults, pending])
+
+  const captureActiveAnchor = () => {
+    const activeId = activePromptIdRef.current
+    if (activeId == null || !section.current) return
+    const activeEl = section.current.querySelector<HTMLElement>(`[data-prompt-id="${activeId}"]`)
+    if (activeEl) {
+      pendingScrollAnchorRef.current = { promptId: activeId, top: activeEl.getBoundingClientRect().top }
+    }
+  }
+
+  const questionMarkdown = formatQuestionSetAsMarkdown({
+    title: block.title,
+    questions: block.questions.map(q => ({ prompt: q.text, options: q.options })),
+  })
+  const headerDrag = useBlockHeaderDrag({ kind: 'question-set', markdown: questionMarkdown, title: block.title })
+  const answered = block.questions.filter(q => answers[q.id]?.trim()).length
+
+  if (skipped) return <Button size="sm" variant="ghost" onClick={() => setSkipped(false)}>已跳过，重新展开这道复习题</Button>
+
   return (
-    <section className={s.questionSet} aria-labelledby={titleId}>
-      <h3 id={titleId}>{block.title}</h3>
-      {block.questions.map((question, index) => (
-        <label key={question.id} className={s.questionPrompt}>
-          <span id={`${titleId}-q${index}`}>{index + 1}. {question.text}</span>
-          <span className={s.questionSource}>{sourceLabel(block.source_refs[index])}</span>
-          <Textarea
-            aria-label={`第 ${index + 1} 题答案`}
-            aria-describedby={`${titleId}-q${index}`}
-            maxLength={MAX_ANSWER}
-            value={answers[question.id] ?? ''}
-            rows={2}
-            onChange={event => {
-              const next = { ...answers, [question.id]: event.target.value }
-              setAnswers(next)
-              setFeedback('')
-              try { sessionStorage.setItem(storageKey, JSON.stringify(next)) }
-              catch { setFeedback('本次填写只能在当前页面保留。') }
-            }}
-          />
-        </label>
-      ))}
+    <section ref={section} className={s.questionSet} data-mx-drag-card="" aria-labelledby={titleId}>
+      <div className={s.questionSetHead} {...headerDrag}>
+        <h3 id={titleId}>{block.title}</h3>
+        <div className={s.questionSetTools} data-no-recall-hotkeys="">
+          <span
+            className={s.questionDragHandle}
+            title={tr('拖拽到笔记')}
+            aria-label={tr('拖拽题卡到笔记')}
+          >
+            <GripVertical size={13} aria-hidden />
+          </span>
+          <button
+            type="button"
+            className={s.questionNoteBtn}
+            onClick={() =>
+              requestInsertBlockToNotes({
+                kind: 'question-set',
+                markdown: questionMarkdown,
+                title: block.title,
+              })
+            }
+          >
+            <NotebookPen size={12} aria-hidden />
+            <span>{tr('移入笔记')}</span>
+          </button>
+        </div>
+      </div>
+      {block.questions.length > 1 && <div className={s.questionNav}>
+        <span>{trf('已答 {0}/{1}', [answered, block.questions.length])}</span>
+        {block.questions.map((q, i) => {
+          const value = answers[q.id]?.trim()
+          const isPending = Boolean(pending[q.id])
+          const isError = Boolean(itemErrors[q.id])
+          const saved = Boolean(value && committedSignatures[q.id] === itemSignature(value, selfRatings[q.id]))
+          const res = saved ? itemResults[q.id] : undefined
+          const dot = isError
+            ? 'error'
+            : isPending
+              ? 'pending'
+              : saved
+                ? res?.passed === true
+                  ? 'correct'
+                  : res?.passed === false
+                    ? 'review'
+                    : 'saved'
+                : undefined
+          const stateText = isError
+            ? tr('提交失败')
+            : isPending
+              ? tr('正在讲评')
+              : saved
+                ? tr('已保存讲评')
+                : value
+                  ? tr('已填未交')
+                  : tr('未答')
+          return (
+            <button
+              key={q.id}
+              type="button"
+              disabled={submitting}
+              aria-label={trf('跳到第 {0} 题 · {1}', [i + 1, stateText])}
+              data-answered={!!value || undefined}
+              data-saved={saved || undefined}
+              data-error={isError || undefined}
+              data-dot={dot}
+              onClick={() => {
+                const prompt = section.current?.querySelector(`[data-prompt-id="${q.id}"]`)?.parentElement
+                const input = prompt?.querySelector<HTMLElement>('textarea, [role="radio"][tabindex="0"]')
+                input?.focus({ preventScroll: true })
+                prompt?.scrollIntoView?.({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+              }}
+            >
+              {i + 1}
+            </button>
+          )
+        })}
+        {progressive && <small className={s.questionFeedback}>{tr('进入下一题时自动讲评上一题，答案可以修改。')}</small>}
+      </div>}
+      {block.questions.map((question, index) => {
+        const ref = block.source_refs[index]
+        const selected = answers[question.id] ?? ''
+        const choiceOptions = question.format === 'boolean'
+          ? (question.options?.length ? question.options : ['正确', '错误'])
+          : (question.options ?? [])
+        const itemResult = committedSignatures[question.id] && committedSignatures[question.id] !== itemSignature(selected, selfRatings[question.id])
+          ? undefined : itemResults[question.id]
+        const itemError = itemErrors[question.id]
+        const showSelfRating = supportsDirectSubmit && (
+          question.requires_self_rating === true
+          || question.binding_kind === 'anki_card'
+          || question.binding_kind === 'wrong_question'
+          || itemResult?.requires_self_rating === true
+        )
+        const currentRating = selfRatings[question.id]
+        const formattedOptions = choiceOptions.map((option, i) => {
+          const letter = OPTION_LETTERS[i]
+          const label = question.format === 'single_choice' ? option.replace(new RegExp(`^${letter}[.、:：)）．]\\s*`, 'i'), '') : option
+          return { label, formatted: question.format === 'single_choice' ? `${letter}. ${label}` : option }
+        })
+        const checkedIndex = formattedOptions.findIndex(o => o.formatted === selected)
+        return (
+          <div key={question.id} className={s.questionPrompt} onFocus={event => {
+            activePromptIdRef.current = question.id
+            if (progressive && index > 0 && !event.currentTarget.contains(event.relatedTarget)) {
+              void handleDirectSubmit(block.questions[index - 1].id)
+            }
+          }}>
+            <span id={`${titleId}-q${index}`} data-prompt-id={question.id} className={s.questionText}>{index + 1}. {question.text}</span>
+            {ref && <span className={s.questionSource}>{sourceLabel(ref)}</span>}
+            {question.format === 'single_choice' || question.format === 'boolean' ? (
+              <div
+                className={s.questionOptions}
+                data-short={formattedOptions.every(o => o.label.length <= 22) || undefined}
+                role="radiogroup"
+                aria-labelledby={`${titleId}-q${index}`}
+              >
+                {formattedOptions.map(({ label, formatted }, optIdx) => {
+                  const active = selected === formatted
+                  return (
+                    <button
+                      key={`${question.id}-${optIdx}`}
+                      type="button"
+                      role="radio"
+                      tabIndex={optIdx === Math.max(0, checkedIndex) ? 0 : -1}
+                      onKeyDown={event => {
+                        if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
+                        const count = formattedOptions.length
+                        const directions: Record<string, number> = {
+                          ArrowRight: optIdx + 1, ArrowDown: optIdx + 1, ArrowLeft: optIdx - 1, ArrowUp: optIdx - 1,
+                          Home: 0, End: count - 1,
+                        }
+                        if (typeof directions[event.key] !== 'number') return
+                        event.preventDefault()
+                        const next = (directions[event.key] + count) % count
+                        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus()
+                        persistAnswers({ ...answers, [question.id]: formattedOptions[next].formatted })
+                      }}
+                      disabled={submitting}
+                      aria-checked={active}
+                      data-selected={active || undefined}
+                      className={s.questionOptionBtn}
+                      onClick={() => {
+                        const next = { ...answers }
+                        if (active) delete next[question.id]
+                        else next[question.id] = formatted
+                        persistAnswers(next)
+                      }}
+                    >
+                      {question.format === 'single_choice' && (
+                        <span className={s.questionOptionBadge} aria-hidden>
+                          {OPTION_LETTERS[optIdx] ?? optIdx + 1}
+                        </span>
+                      )}
+                      <span>{label}</span>
+                      <Check className={s.choiceCheck} size={15} aria-hidden />
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              <Textarea
+                aria-label={`第 ${index + 1} 题答案`}
+                aria-describedby={`${titleId}-q${index}`}
+                maxLength={MAX_ANSWER}
+                disabled={submitting}
+                value={selected}
+                rows={2}
+                placeholder={tr('输入你的思路或答案…')}
+                onChange={event => {
+                  persistAnswers({ ...answers, [question.id]: event.target.value })
+                }}
+              />
+            )}
+            {showSelfRating && (
+              <div
+                role="group"
+                aria-label={`第 ${index + 1} 题自评熟悉度`}
+                className={s.questionRating}
+              >
+                <span className={s.questionFeedback}>自评：</span>
+                {SELF_RATING_OPTIONS.map(opt => {
+                  const active = currentRating === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={submitting}
+                      data-rating-selected={active || undefined}
+                      className={s.questionOptionBtn}
+                      onClick={() => {
+                        const next = { ...selfRatings }
+                        if (active) delete next[question.id]
+                        else next[question.id] = opt.value
+                        persistRatings(next)
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+            {pending[question.id] === itemSignature(selected, selfRatings[question.id]) && (
+              <span className={s.questionWaiting} role="status"><Spinner size={13} />{tr('正在讲评…')}</span>
+            )}
+            {itemResult && (
+              <div
+                role="status"
+                data-question-feedback={question.id}
+                data-feedback-attempt={question.binding_kind === 'summary_cited' && itemResult.committed
+                  && itemResult.feedback_text ? itemResult.attempt_id : undefined}
+                className={s.questionResult}
+              >
+                <strong>
+                  Q{index + 1} · {resultBadge(itemResult)}
+                  {itemResult.idempotent_replay ? '（已同步原提交）' : ''}
+                </strong>
+                <span>{itemResult.feedback_text || itemResult.feedback_error || '已收到作答。'}</span>
+                {itemResult.feedback_status === 'degraded' && (
+                  <span className={s.questionFeedback}>作答已保存，无需重复提交。</span>
+                )}
+              </div>
+            )}
+            {itemError && (
+              <div
+                role="alert"
+                data-question-error={question.id}
+                className={s.questionResult}
+              >
+                Q{index + 1} 提交未完成：{itemError}
+              </div>
+            )}
+          </div>
+        )
+      })}
       <div className={s.questionActions}>
-        <Button size="sm" variant="soft" disabled={!draft} onClick={() =>
-          setFeedback(onAppend(draft, sourceId) ? '已填入草稿，可以继续修改。' : '草稿已包含这张题卡，或对话正在处理。')
-        }>填入聊天草稿</Button>
-        {feedback && <span role="status">{feedback}</span>}
+        {supportsDirectSubmit ? (
+          <>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={submitting}
+              disabled={submitting || pendingSubmitQuestions.length === 0}
+              onClick={() => void handleDirectSubmit()}
+            >
+              提交回答
+            </Button>
+            {block.natural_interleave && !Object.keys(committedSignatures).length && (
+              <Button size="sm" variant="ghost" disabled={submitting} onClick={() => setSkipped(true)}>跳过，回到主线</Button>
+            )}
+            <Button
+              size="sm"
+              variant="soft"
+              disabled={!draft || submitting}
+              onClick={() =>
+                setFeedback(onAppend(draft, sourceId) ? '已填入草稿，可继续补充后发送。' : '草稿已包含这张题卡，或对话正在处理。')
+              }
+            >
+              补充后发送
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" variant="soft" disabled={!draft} onClick={() =>
+            setFeedback(onAppend(draft, sourceId) ? '已填入草稿，可继续补充后发送。' : '草稿已包含这张题卡，或对话正在处理。')
+          }>填入聊天草稿</Button>
+        )}
+        {draft && (
+          <Button size="sm" variant="ghost" disabled={submitting} onClick={() => {
+            persistAnswers({})
+            persistAttempts({})
+            persistRatings({})
+            setItemResults({})
+            setCommittedSignatures({})
+            setItemErrors({})
+          }}>{tr('清空')}</Button>
+        )}
+        {feedback && <span role="status" className={s.questionFeedback}>{feedback}</span>}
       </div>
     </section>
   )

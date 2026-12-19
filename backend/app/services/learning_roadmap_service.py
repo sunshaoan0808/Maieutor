@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.concept import Concept, ConceptAlias, ConceptEdge
 from app.models.goal import Goal, Task
+from app.models.learning_roadmap import LearningRoadmapVersion
 from app.models.learner_model import LearnerEvidence, UserConceptState
 from app.models.material import Chapter, Material
 from app.services.learning_roadmap_templates import direction_for_goal, roadmap_template
@@ -371,6 +372,19 @@ def build_roadmap(
             *(["个人知识图谱存在先修依赖环；相关节点不应用作硬阻断，请核对关系。"] if cyclical else []),
         ],
     }
+
+
+
+async def active_route(db: AsyncSession, user_id: int, goal_id: int | None) -> LearningRoadmapVersion | None:
+    if goal_id is None:
+        goal_id = await db.scalar(select(Goal.id).where(Goal.user_id == user_id, Goal.status == "active")
+                                  .order_by(Goal.created_at.desc(), Goal.id.desc()).limit(1))
+    if goal_id is None:
+        return None
+    return await db.scalar(select(LearningRoadmapVersion).where(
+        LearningRoadmapVersion.user_id == user_id, LearningRoadmapVersion.goal_id == goal_id,
+        LearningRoadmapVersion.status == "active",
+    ).execution_options(populate_existing=True))
 
 
 async def current_roadmap(

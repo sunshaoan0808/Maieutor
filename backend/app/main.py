@@ -246,6 +246,7 @@ async def lifespan(app: FastAPI):
     deletion_retry_task = asyncio.create_task(_deletion_retry_loop())
 
     outbox_worker = None
+    note_diagnosis_task = None
     external_connector_worker = None
     vault_scheduler_task = None
     draw_pregen_task = None
@@ -262,6 +263,7 @@ async def lifespan(app: FastAPI):
     app.state.memory_index_worker = None
     app.state.coach_idle_digest_worker = None
     app.state.projection_outbox_worker = None
+    note_diagnosis_task = None
     app.state.external_connector_worker = None
     app.state.agent_runtime_worker = None
     app.state.agent_job_recovery_worker = None
@@ -525,6 +527,11 @@ async def lifespan(app: FastAPI):
 
             upload_image_gc_task = asyncio.create_task(run_upload_image_gc_scheduler(async_session_maker))
             logger.info("upload image orphan GC scheduler started")
+        if settings.ENVIRONMENT.lower() not in {"test", "testing"}:
+            from app.services.note_diagnosis_service import run_note_diagnosis_scheduler
+
+            note_diagnosis_task = asyncio.create_task(run_note_diagnosis_scheduler(async_session_maker))
+            logger.info("note diagnosis scheduler started")
         if _agent_runtime_worker_allowed():
             from app.services.agent_runtime_worker import AgentRuntimeWorker
 
@@ -571,6 +578,9 @@ async def lifespan(app: FastAPI):
         if upload_image_gc_task is not None:
             upload_image_gc_task.cancel()
             await asyncio.gather(upload_image_gc_task, return_exceptions=True)
+        if note_diagnosis_task is not None:
+            note_diagnosis_task.cancel()
+            await asyncio.gather(note_diagnosis_task, return_exceptions=True)
         deletion_retry_task.cancel()
         export_cleanup_task.cancel()
         await asyncio.gather(deletion_retry_task, export_cleanup_task, return_exceptions=True)
@@ -837,6 +847,8 @@ app.include_router(obsidian_import.router, prefix="/api/obsidian", tags=["Obsidi
 from app.routers import knowledge_wiki_vault
 app.include_router(knowledge_wiki_vault.router, prefix="/api/knowledge-wiki", tags=["知识 Wiki"])
 app.include_router(motivation.router, prefix="/api/motivation", tags=["今日激励"])
+from app.routers import today as today_router
+app.include_router(today_router.router, prefix="/api/today", tags=["今日页"])
 app.include_router(interventions.router, prefix="/api/interventions", tags=["主动干预"])
 app.include_router(agent.router, prefix="/api/agent", tags=["自主学习 Agent"])
 app.include_router(agent_memory.router, prefix="/api/agent/memory", tags=["Agent 记忆"])

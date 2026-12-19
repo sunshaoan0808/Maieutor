@@ -81,13 +81,41 @@ def normalize_scene(scene: str | None) -> str:
     return cleaned if cleaned in SUPPORTED_SCENES else "general"
 
 
+_TECH_FALSE_EMOTION_RE = re.compile(
+    r'(?:梯度|训练|模型|系统|程序|服务|进程|内存|内核|数据库|页面|网络|应用|集群|节点)\s*(?:会|总是|经常|容易|已经)?\s*(?:崩溃|躺平|摆烂)'
+    r'|(?:什么是|什么叫|解释|讲讲|分析)?拖延症.{0,16}(?:机制|原因|原理|定义|心理学|怎么形成)'
+    r'|(?:什么是|什么叫)拖延',
+    re.I,
+)
+_HARD_BUT_ASKING_HELP_RE = re.compile(
+    r'(?:帮我|请你?|给我|一步步|拆解|讲解|解释|推导|梳理|怎么|如何)',
+    re.I,
+)
+_STRONG_FRUSTRATION_RE = re.compile(
+    r'又错了|怎么又错|心态崩|好蠢|好笨|受挫|考砸|怀疑自己|资质太差|好难受|挫败|做不出来|学不会'
+    r'|\b(?:frustrated|stuck again|keep failing|feel stupid)\b',
+    re.I,
+)
+
+
 def detect_quote_scene(message: str | None) -> str | None:
     """Zero-cost rule detector: returns a scene only on clear emotional/milestone signals."""
-    text = str(message or "").strip()
-    if not text or len(text) > 1200:
+    from app.services.learning_intent import parse_turn_constraints, strip_quoted_spans
+
+    raw = str(message or "").strip()
+    if not raw or len(raw) > 1200:
+        return None
+    turn = parse_turn_constraints(raw)
+    if turn.is_translation_or_quote:
+        return None
+    text = _TECH_FALSE_EMOTION_RE.sub(" ", strip_quoted_spans(raw)).strip()
+    if not text:
         return None
     for scene, pattern in _SCENE_PATTERNS:
         if pattern.search(text):
+            if scene == "frustration" and not _STRONG_FRUSTRATION_RE.search(text) and _HARD_BUT_ASKING_HELP_RE.search(text):
+                # "这个动态规划的状态转移太难了，帮我一步步拆解" is a concrete study help request.
+                continue
             return scene
     return None
 

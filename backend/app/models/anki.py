@@ -19,12 +19,17 @@ class AnkiCard(Base):
     tags_source = Column(String(16), nullable=False, server_default="auto", default="auto", index=True, comment="标签归类来源: auto | manual")
     ai_classified_at = Column(DateTime, nullable=True, comment="最近一次 AI 自动归类时间")
     note = Column(Text, nullable=True, comment="备注")
-    chapter_id = Column(Integer, nullable=True, index=True, comment="关联章节（可空，用于章节主题聚类）")
-    concept_id = Column(Integer, nullable=True, index=True, comment="关联概念 ID（AI 归类回填；无 FK，避免 SQLite 表重建）")
-    source_conversation_id = Column(Integer, nullable=True, index=True, comment="来源对话 ID（溯源用）")
-    evidence_message_ids = Column(JSON, nullable=True, comment="来源对话消息 ID 列表（溯源高亮用）")
+
+    # 阶段三：章节与原文溯源、分层提炼与误判撤回字段
+    chapter_id = Column(Integer, ForeignKey("chapters.id", ondelete="SET NULL"), nullable=True, index=True, comment="关联章节")
+    concept_id = Column(Integer, ForeignKey("concepts.id", ondelete="SET NULL"), nullable=True, index=True, comment="关联概念")
+    source_conversation_id = Column(
+        Integer, ForeignKey("chat_conversations.id", ondelete="SET NULL"), nullable=True, index=True, comment="来源对话"
+    )
+    evidence_message_ids = Column(JSON, nullable=True, comment="溯源原始消息ID列表")
     source_ref = Column(JSON, nullable=True, comment="来源证据快照（高亮/资料定位等）")
-    retracted_at = Column(DateTime, nullable=True, index=True, comment="被标为误判并移出复习队列的时间")
+    distill_tier = Column(String(20), nullable=True, comment="提炼层级: explicit_self_report | verified_gap")
+    retracted_at = Column(DateTime, nullable=True, index=True, comment="误判撤回时间（非空则移出复习队列且不再重复沉淀）")
 
     # 调度字段（legacy SM-2 字段保留一个版本周期，见决策 D1）
     due_at = Column(DateTime, index=True, nullable=False, server_default=func.now(), comment="下次到期时间")

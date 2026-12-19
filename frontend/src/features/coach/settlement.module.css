@@ -1,0 +1,295 @@
+/* Phase 3: Session settlement bar & 3-layer chapter continuation banners */
+
+.settlementWrap {
+  display: flex;
+  flex-direction: column;
+  max-height: min(44rem, 100dvh - 7rem);
+  min-height: 0;
+  overflow: hidden;
+  animation: settlementPanelIn var(--mx-t-fast) var(--mx-ease-apple) both;
+}
+
+@keyframes settlementPanelIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 0.75rem 0.5rem 1rem;
+  font-size: var(--mx-type-body);
+}
+.panelHead button { margin-inline-start: auto; }
+.scopes { padding: 0 0.75rem 0.75rem; }
+.empty {
+  margin: 1.5rem auto 2.25rem;
+  color: var(--mx-text-3);
+  font-size: var(--mx-type-caption);
+}
+
+.settlementBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.9rem;
+  background: color-mix(in srgb, var(--mx-sunken) 70%, var(--mx-surface));
+}
+
+.settlementMeta {
+  color: var(--mx-text-3);
+  font-size: 0.75rem;
+}
+
+.retractBanner {
+  padding: 0.45rem 0.9rem;
+  border-top: 1px solid var(--mx-border);
+  background: color-mix(in srgb, var(--mx-success) 10%, var(--mx-surface));
+  color: var(--mx-text-2);
+  font-size: 0.78rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.settlementList {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  list-style: none;
+  margin: 0;
+  padding: 0.5rem 0.75rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border-top: 1px solid var(--mx-border);
+}
+
+.settledCard {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  align-items: flex-start;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+  padding: 0.875rem;
+  border-radius: 10px;
+  border: 0.5px solid var(--mx-hairline-outer);
+  background: var(--mx-raised);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  transition:
+    border-color var(--mx-t-fast) var(--mx-ease-apple),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
+}
+
+.settledCard:hover {
+  border-color: var(--mx-border-strong);
+  box-shadow: var(--mx-shadow-card-hover);
+  transform: translateY(-1px);
+}
+
+.settledTitle {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--mx-text);
+  line-height: 1.4;
+}
+
+.settledPreview {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--mx-text-2);
+  line-height: 1.6;
+  white-space: pre-line;
+}
+
+.settledActions {
+  margin-top: 0.25rem;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+  flex-wrap: wrap;
+}
+
+.inlineActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.58rem;
+  border-radius: 7px;
+  border: 0;
+  background: var(--mx-btn-paper-bg);
+  box-shadow: var(--mx-btn-paper-shadow);
+  color: var(--mx-text-2);
+  font-size: 0.75rem;
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    background var(--mx-t-fast) var(--mx-ease-tactile),
+    color var(--mx-t-fast) var(--mx-ease-tactile),
+    box-shadow var(--mx-t-fast) var(--mx-ease-apple),
+    transform var(--mx-t-instant) var(--mx-ease-tactile);
+}
+
+.inlineActionBtn:hover:not(:disabled) {
+  background: var(--mx-btn-paper-bg-hover);
+  color: var(--mx-text);
+  box-shadow: var(--mx-btn-paper-shadow-hover);
+}
+
+.inlineActionBtn:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale));
+}
+
+.inlineActionBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.inlineDangerBtn:hover:not(:disabled) {
+  color: var(--mx-danger);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    0 0 0 0.5px color-mix(in srgb, var(--mx-danger) 45%, var(--mx-border)),
+    var(--mx-shadow-xs);
+}
+
+/* Chapter continuation banners (top of stream) */
+.continuationStack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.nudgeBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.6rem 0.85rem;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--mx-warning) 35%, var(--mx-border));
+  background: color-mix(in srgb, var(--mx-warning) 8%, var(--mx-surface));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  font-size: 0.8125rem;
+  color: var(--mx-text);
+  animation: settlementPanelIn 240ms var(--mx-ease-apple) both;
+}
+
+.nudgeText {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.handoffCard {
+  border-radius: 12px;
+  border: 0.5px solid var(--mx-hairline-outer);
+  background: color-mix(in srgb, var(--mx-ink-line) 7%, var(--mx-surface));
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
+  overflow: hidden;
+  transition: box-shadow var(--mx-t-fast) var(--mx-ease-apple);
+}
+
+.handoffToggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.55rem 0.85rem;
+  border: 0;
+  background: transparent;
+  color: var(--mx-text);
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--mx-t-fast) var(--mx-ease-tactile);
+}
+
+.handoffToggle:hover {
+  background: var(--mx-hover);
+}
+
+.handoffHeadLeft {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.handoffStopPreview {
+  color: var(--mx-text-2);
+  font-size: 0.78rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 26rem;
+}
+
+.handoffBody {
+  padding: 0.55rem 0.85rem 0.75rem;
+  border-top: 1px solid var(--mx-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--mx-text-2);
+  animation: handoffReveal 220ms var(--mx-ease-apple) both;
+}
+
+@keyframes handoffReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.handoffRow {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  line-height: 1.45;
+}
+
+.handoffLabel {
+  color: var(--mx-text);
+  font-weight: 600;
+  flex: none;
+}
+
+.handoffLinks {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-top: 0.15rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settlementWrap,
+  .nudgeBanner,
+  .handoffBody {
+    animation: none !important;
+  }
+  .settledCard,
+  .inlineActionBtn,
+  .handoffCard,
+  .handoffToggle {
+    transition: none !important;
+  }
+}

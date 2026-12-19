@@ -2,9 +2,12 @@
 from app.models.user import User  # noqa: F401
 from app.models.account import SystemSetting, InviteCode, AccountToken, AccountEvent  # noqa: F401
 from app.models.account_export import AccountExport  # noqa: F401
+from app.models.coach_session_state import CoachSessionBatch, CoachSessionState  # noqa: F401
+from app.models.anchor_case import AnchorCase, AnchorCaseRevision  # noqa: F401
+from app.models.coach_settlement import CoachLessonWakeup, CoachSettlementProposal  # noqa: F401
 from app.models.auth_desktop_code import AuthDesktopCode  # noqa: F401
 from app.models.revoked_session_token import RevokedSessionToken  # noqa: F401
-from app.models.chat import ChatProject, ChatProjectMaterial, ChatConversation, ChatMessage, ChatToolCall, ChatActionDraft, ChatExecutionResume  # noqa: F401
+from app.models.chat import ChatProject, ChatProjectFolder, ChatProjectMaterial, ChatConversation, ChatMessage, ChatToolCall, ChatActionDraft, ChatExecutionResume  # noqa: F401
 from app.models.execution_journal import ChatExecutionEvent  # noqa: F401
 from app.models.external_chat import (  # noqa: F401
     ExternalChatCheckpoint,
@@ -21,6 +24,7 @@ from app.models.material import (  # noqa: F401
     Material,
     Chapter,
     ChapterPrepJob,
+    ChapterLearningState,
     FolderMindmap,
     MaterialOcrJob,
     MaterialOcrPage,
@@ -41,6 +45,7 @@ from app.models.adaptive_schedule import LearningAvailability, LearningDayOverri
 from app.models.session import StudySession, Conversation  # noqa: F401
 from app.models.question import Question, QuizRecord, WrongQuestion, ReviewSchedule  # noqa: F401
 from app.models.note import Note, NoteLink  # noqa: F401
+from app.models.note_diagnosis import NoteDiagnosisRecord  # noqa: F401
 from app.models.pomodoro import Pomodoro  # noqa: F401
 from app.models.daily_plan import DailyPlan  # noqa: F401
 from app.models.period_plan import PeriodPlan, PeriodPlanRevision  # noqa: F401
@@ -51,7 +56,7 @@ from app.models.search_settings import AISearchSettings  # noqa: F401
 from app.models.search_cache import WebSearchCache  # noqa: F401
 from app.models.ai_routing import AIRoutingSetting  # noqa: F401
 from app.models.ai_permission import AiActionLog, AiPendingAction, AiPermissionSetting  # noqa: F401
-from app.models.memory import ConversationSummary, MemoryDeclaration, UserMemory, ChatMemoryEvent  # noqa: F401
+from app.models.memory import ConversationSummary, MemoryDeclaration, UserMemory, ChatMemoryEvent, MemoryCompactionProposal  # noqa: F401
 from app.models.progress import MaterialProfile, OutputEvaluation  # noqa: F401
 from app.models.chapter_quiz import ChapterQuizAttempt  # noqa: F401
 from app.models.daily_feedback import DayCompletionAck  # noqa: F401
@@ -61,7 +66,7 @@ from app.models.learning_event import LearningEvent  # noqa: F401
 from app.models.anki import AnkiCard  # noqa: F401
 from app.models.sync import SyncReceipt  # noqa: F401
 from app.models.agent import AgentActionConfirmation, AgentJob, AgentExecutionLog  # noqa: F401
-from app.models.coach import CoachActionAttempt, CoachEvent, CoachNudge, CoachPreference, CoachSkillStats, CoachWorkflow  # noqa: F401
+from app.models.coach import CoachActionAttempt, CoachEvent, CoachNudge, CoachPreference, CoachSkillStats, CoachWorkflow, CoachMetacognitiveInsight  # noqa: F401
 from app.models.coach_sleep import CoachJournalEntry, MemorySleepRun  # noqa: F401
 from app.models.coach_persona import CoachPersona  # noqa: F401
 from app.models.coach_persona_preview import CoachPersonaPreviewUsage  # noqa: F401
@@ -117,14 +122,15 @@ from sqlalchemy.orm import Session as _Session
 # carry a column-level DEFAULT 1, so an omitted owner must fail before INSERT
 # instead of silently attributing the row to another account.
 OWNER_REQUIRED_MODELS = (
-    AIProviderSetting, AIRoutingSetting, AnkiCard, ChatConversation, ChatProject,
+    AIProviderSetting, AIRoutingSetting, AnkiCard, ChapterLearningState, ChatConversation, ChatProject,
     ConversationSummary, ChatToolCall, ChatActionDraft, ChatMemoryEvent, DailyPlan, PeriodPlan, PeriodPlanRevision, Goal, LearningEvent, Material, MotivationQuote,
-    Note, Question, ReviewSchedule, StudySession, UserMemory, WrongQuestion,
+    Note, NoteDiagnosisRecord, Question, ReviewSchedule, StudySession, UserMemory, WrongQuestion,
     OutputEvaluation, ChapterQuizAttempt, DayCompletionAck, DiagnosticRun, LearningRoadmapVersion,
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,
     ConnectorConnection, ExternalEventInbox, ObsidianSyncSchedule, ChatUIBlock, ChatSideThread,
     AiPendingAction, AiActionLog, MaterialInsight, World, LearnerProfile,
     AIBudgetSetting, AIUsageMonthly,
+    AnchorCase, AnchorCaseRevision,
 )
 
 

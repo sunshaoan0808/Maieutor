@@ -62,9 +62,6 @@ class WrongQuestion(Base):
     tags_source = Column(String(16), nullable=False, server_default="auto", default="auto", index=True, comment="归类打标来源: auto | manual")
     ai_classified_at = Column(DateTime, nullable=True, comment="最近一次 AI 自动归类时间")
     concept_id = Column(Integer, ForeignKey("concepts.id"), nullable=True, index=True, comment="关联概念（决策 D1 回填）")
-    source_conversation_id = Column(Integer, nullable=True, index=True, comment="来源对话 ID（溯源用）")
-    evidence_message_ids = Column(JSON, nullable=True, comment="来源对话消息 ID 列表（溯源高亮用）")
-    retracted_at = Column(DateTime, nullable=True, index=True, comment="被标为误判并移出错题队列的时间")
     recall_difficulty = Column(
         String(20),
         comment="回忆难度标签: easy(很快做出来) / hard(有点卡但能做出来) / forgot(完全想不起来)"
@@ -75,6 +72,11 @@ class WrongQuestion(Base):
         comment="挑战作答前把握度: certain / unsure / guess",
     )
     mastery_score = Column(Float, default=0.0, comment="掌握度评分 0-100，基于回忆难度+复习次数+间隔天数综合计算")
+    source_conversation_id = Column(
+        Integer, ForeignKey("chat_conversations.id", ondelete="SET NULL"), nullable=True, index=True, comment="来源对话"
+    )
+    evidence_message_ids = Column(JSON, nullable=True, comment="溯源原始消息ID列表")
+    retracted_at = Column(DateTime, nullable=True, index=True, comment="误判撤回时间（非空则移出复习队列）")
     created_at = Column(DateTime, server_default=func.now(), comment="创建时间")
     sync_version = Column(Integer, nullable=False, server_default=text("1"), default=1, comment="离线同步版本")
 

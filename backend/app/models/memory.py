@@ -1,9 +1,34 @@
 """AI 记忆模型：会话摘要 + 长期记忆"""
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
 from app.database import Base
+
+
+class MemoryCompactionProposal(Base):
+    """Reviewable, reversible memory rewrite; snapshots retain every old column."""
+
+    __tablename__ = "memory_compaction_proposals"
+
+    id = Column(String(40), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    compaction_type = Column(String(20), nullable=False)
+    status = Column(String(20), nullable=False, default="pending", index=True)
+    auto_applied = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    title = Column(String(120), nullable=False)
+    reason = Column(Text, nullable=False)
+    target_memory_id = Column(Integer, nullable=True)
+    source_memory_ids = Column(JSON, nullable=False, default=list)
+    snapshot_before = Column(JSON, nullable=False, default=dict)
+    proposed_key = Column(String(100), nullable=False)
+    proposed_value = Column(Text, nullable=False)
+    proposed_category = Column(String(50), nullable=False)
+    proposed_confidence = Column(Float, nullable=False)
+    merged_evidence = Column(JSON, nullable=False, default=list)
+    merge_group_id = Column(String(40), nullable=True, index=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    applied_at = Column(DateTime, nullable=True)
 
 
 class ConversationSummary(Base):
@@ -13,12 +38,14 @@ class ConversationSummary(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True, comment="所属用户")
     conversation_id = Column(Integer, ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False, index=True)
-    summary = Column(Text, comment="会话摘要")
+    summary = Column(Text, comment="会话提炼或外部来源摘要，不作为上下文覆盖依据")
     key_points = Column(Text, comment="JSON 列表，关键点")
     todo_items = Column(Text, comment="JSON 列表，后续待办")
     message_count = Column(Integer, default=0, comment="摘要时的消息数")
-    covers_until_message_id = Column(Integer, nullable=True, comment="累计摘要完整覆盖的最后一条消息 ID")
+    compaction_summary = Column(Text, nullable=True, comment="仅供上下文压缩的累计摘要")
+    covers_until_message_id = Column(Integer, nullable=True, comment="压缩摘要完整覆盖的最后一条消息 ID")
     digest_until_message_id = Column(Integer, nullable=True)
+    settled_until_message_id = Column(Integer, nullable=True, comment="无损结算水位线（独立于上下文压缩水位线）")
     decisions = Column(Text, nullable=True)
     open_questions = Column(Text, nullable=True)
     topics = Column(Text, nullable=True)
@@ -46,6 +73,8 @@ class UserMemory(Base):
     confidence = Column(Float, default=0.7, comment="置信度")
     status = Column(String(20), default="active", index=True, comment="状态: active, staged, ignored")
     is_locked = Column(Integer, default=0, comment="是否锁定（1=锁定，不自动覆盖）")
+    merged_into_id = Column(Integer, nullable=True, index=True)
+    merge_group_id = Column(String(40), nullable=True, index=True)
     source_conversation_id = Column(Integer, ForeignKey("chat_conversations.id", ondelete="SET NULL"))
     source_type = Column(String(50), nullable=True, comment="来源类型: learning_event/agent/user/system")
     source_id = Column(String(100), nullable=True, comment="来源对象ID或幂等键")

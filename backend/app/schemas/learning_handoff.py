@@ -40,3 +40,12 @@ class HandoffSave(BaseModel):
     study_date: date | None = None
     time_zone: Zone | None = None
     expected_version: Version | None = None
+
+
+class HandoffNextStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope_key: str = Field(pattern=r"^(goal|conversation):[1-9][0-9]{0,9}$")
+    study_date: date
+    expected_version: Version
+    next_step: Line | None
+    cancel_directive_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)] | None = None
