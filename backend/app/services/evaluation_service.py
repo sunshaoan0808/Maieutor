@@ -96,6 +96,7 @@ async def evaluation_snapshot(db, user_id, body):
             "material_id": material.id if material else None,
             "chapter_id": chapter.id if chapter else None,
             "chapter_title": chapter.title if chapter else None,
+            "roadmap_node_key": task.roadmap_node_key,
             "output_text": output, "rubric": rubric, "grounding": grounding,
             "source_ref": source_ref, "reference_text": text, "concepts": concepts,
             "answer_hash": answer_hash,

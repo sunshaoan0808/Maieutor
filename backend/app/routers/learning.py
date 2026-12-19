@@ -1019,6 +1019,7 @@ async def evaluate_output(
         EVALUATION_PATH, evaluation_snapshot, matched_concepts,
         owned_task, owned_live_session, record_evaluation_evidence, evaluation_item,
     )
+    from app.services.pilot_stage_service import pilot_stage_for, pilot_stage_prompt
     from app.services.review_attempts import (
         replay_review_attempt, reserve_review_attempt, finish_review_attempt,
     )
@@ -1058,13 +1059,20 @@ async def evaluate_output(
             source=f"task:{snapshot['task_id']}",
         )
     )
+    # 试点阶段 4-5 验收口径追加
+    node_key = snapshot.get("roadmap_node_key")
+    stage_prompt = pilot_stage_prompt(node_key, locale)
+    if stage_prompt:
+        prompt += "\n" + stage_prompt
     try:
         provider = await AIProviderFactory.create_provider(
             db=db, scenario="output_evaluate", user_id=uid,
         )
+        # 试点阶段 4-5 用 task-eval-v3，非试点保持 task-eval-v2
+        prompt_version = "task-eval-v3" if stage_prompt else "task-eval-v2"
         evaluator = {"provider": str(getattr(provider, "provider_name", provider.__class__.__name__)),
                      "model": str(getattr(provider, "model", "unknown")),
-                     "prompt_version": "task-eval-v2"}
+                     "prompt_version": prompt_version}
     except Exception as exc:
         await db.rollback()
         raise HTTPException(503, "AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
@@ -1097,7 +1105,7 @@ async def evaluate_output(
     fresh = await evaluation_snapshot(db, uid, body)
     require_matching_version(fresh["task_version"], str(snapshot["task_version"]))
     if any(fresh[key] != snapshot[key] for key in (
-            "goal_id", "material_id", "chapter_id", "reference_text", "source_ref", "concepts")):
+            "goal_id", "material_id", "chapter_id", "reference_text", "source_ref", "concepts", "roadmap_node_key")):
         raise HTTPException(409, "评估依据已更新，请重新提交")
     task, _ = await owned_task(db, uid, body.task_id)
     session = await owned_live_session(db, uid, task.id, body.study_session_id)
@@ -1129,6 +1137,7 @@ async def evaluate_output(
         "mastery_reason": (after["reason"] if after else "no_chapter"),
         "mastery_model_version": after["model_version"] if after else None,
         "projection": after, "projection_before": before, "evidence_count": evidence_count,
+        "pilot_stage": pilot_stage_for(node_key),
     }
     if evidence_count and before and after and (
             before["model_version"] == after["model_version"]
