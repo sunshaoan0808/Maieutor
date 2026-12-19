@@ -4,6 +4,7 @@
   "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.16.0",
   "published_at": "2026-12-19T12:42:11+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.16.0/Maieutor-Setup-2.16.0.exe"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.16.0/Maieutor-Setup-2.16.0.exe",
+    "android": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.16.0/maieutor-thin.apk"
   }
 }
