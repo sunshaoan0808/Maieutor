@@ -178,6 +178,9 @@
 .titleInput::placeholder {
   color: var(--mx-text-4);
 }
+.titleInput:focus-visible {
+  box-shadow: inset 0 -1.5px 0 0 var(--mx-focus-color);
+}
 .tagsRow {
   display: flex;
   flex-wrap: wrap;
@@ -197,6 +200,9 @@
 }
 .tagInput::placeholder {
   color: var(--mx-text-4);
+}
+.tagInput:focus-visible {
+  box-shadow: inset 0 -1.5px 0 0 var(--mx-focus-color);
 }
 .tag {
   display: inline-flex;

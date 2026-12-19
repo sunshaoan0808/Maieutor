@@ -497,6 +497,7 @@ async def discover_persona_quotes(
     used_ai = False
 
     # If user has an AI model configured, extract clean authentic lines strictly grounded in the web snippets.
+    provider = None
     try:
         from app.ai.factory import AIProviderFactory
 
@@ -543,6 +544,10 @@ async def discover_persona_quotes(
                 used_ai = bool(candidates)
     except Exception:
         used_ai = False
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(provider)
 
     if not candidates:
         candidates = _extract_candidates_heuristic(snippets, default_source, limit)

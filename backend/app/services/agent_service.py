@@ -1293,6 +1293,7 @@ async def _apply_llm_planner(
     rule_actions: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], str | None, str | None, dict[str, Any]]:
     metadata: dict[str, Any] = {"source": "rules", "error": None}
+    provider = None
     try:
         from app.ai.factory import AIProviderFactory
 
@@ -1325,6 +1326,10 @@ async def _apply_llm_planner(
         metadata["error"] = safe_exception_summary(exc, max_chars=240)
         logger.info("Agent LLM planner skipped or failed: %s", metadata["error"])
         return rule_actions, None, None, metadata
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(provider)
 
 
 def _compute_scores(context: dict[str, Any]) -> tuple[float, str, str]:
@@ -1903,6 +1908,7 @@ async def _detect_agent_write_intent(db: AsyncSession, user_id: int, message: st
         f"今天日期：{today.isoformat()}\n"
         f"用户消息：{message[:3000]}"
     )
+    provider = None
     try:
         from app.ai.factory import AIProviderFactory
 
@@ -1919,6 +1925,10 @@ async def _detect_agent_write_intent(db: AsyncSession, user_id: int, message: st
     except Exception as exc:
         logger.info("Agent write intent detection fell back to heuristics: %s", exc)
         return _heuristic_write_intent(message, today)
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(provider)
 
 
 async def _annotate_write_draft_duplicates(db: AsyncSession, user_id: int, intent: dict[str, Any]) -> dict[str, Any]:

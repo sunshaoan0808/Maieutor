@@ -102,18 +102,26 @@ class ExternalConnectorWorker:
         self._task = None
 
     async def _run(self) -> None:
+        base_interval = self._poll_interval
+        max_idle_interval = min(30.0, base_interval * 15.0)
+        current_interval = base_interval
         while not self._stop.is_set():
             self._wake.clear()
             self._polls += 1
+            had_work = False
             try:
-                await self.run_once()
+                result = await self.run_once()
+                had_work = bool(isinstance(result, dict) and any(int(v or 0) > 0 for v in result.values()))
             except Exception as exc:
                 self._poll_failures += 1
                 self._poll_failed = True
                 logger.warning("External connector poll failed error_type=%s", type(exc).__name__)
             else:
                 self._poll_failed = False
+            current_interval = base_interval if had_work else min(max_idle_interval, current_interval * 2.0)
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=self._poll_interval)
+                await asyncio.wait_for(self._wake.wait(), timeout=current_interval)
+                # Explicit wake signal immediately resets to fast polling.
+                current_interval = base_interval
             except asyncio.TimeoutError:
                 pass
