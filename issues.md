@@ -2,7 +2,25 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
-## 2026-12-18 试点任务直接完成只弹原始 409、已完成任务无评估记录入口（已修，待部署）
+## 2026-12-19 学习流程收口：课程详情四 tab + 试点阶段 4–5 验收口径（已修，已部署）
+
+**现象**
+- 课程 / 目标 / 计划 / 路线分散在「更多」与路线画布里，进入课程后还要在多个页面之间跳。
+- 试点路线阶段 4（真实工况选型）与阶段 5（费曼复述与边界追问）评估仍走通用评分口径，未按五要素 / 因果链+三边界把关。
+
+**病根**
+- 前端没有单课程详情页，路线与计划各自独立入口；`evaluate_output` 不区分 roadmap 节点，prompt 固定 `task-eval-v2`。
+
+**修法**
+- 新增 `/courses/:goalId` `CourseDetailPage`（学习 / 路线 / 计划 / 评估四 tab），`LegacyCourseRedirect` 兼容旧 `/goals` `/plans` `/roadmap`，导航移除「学习路线」「计划」；`RoadmapPage` / `PlansPage` 支持 `embedded` 内嵌。
+- 新增 `pilot_stage_service.py`：`solder-case` 五要素、`solder-defense` 因果链+三边界，缺项 score 上限 79 且 `gaps` 逐条点名；`evaluate_output` 对这两个节点追加 `【试点阶段验收口径】` 并升 `task-eval-v3`，`assessment_meta.pilot_stage` 落值；非试点节点保持 v2。
+
+**验证**
+- 前端：`tsc --noEmit` / `npm run lint` / `npm run build` EXIT=0；全量 `vitest` 238 files 1453 passed（旧 `Sidebar.test` 一处断言随导航收口更新后 6 passed）；新增 `CourseDetailPage.test` 与 `LegacyCourseRedirect.test`。
+- 后端：`test_pilot_stage_eval.py` 8 passed、`test_a02_evaluation_attempts.py` 14 passed、`test_learning_roadmap_m0_m2.py` 12 passed。
+- 边界：阶段 4–5 落的是评估验收口径（prompt + 门禁），交互式「3 个边界追问」问答流程未做。
+
+## 2026-12-18 试点任务直接完成只弹原始 409、已完成任务无评估记录入口（已修，已部署）
 
 **现象**
 - 在 Goals / Today / Plans 对试点任务直接勾完成时（尤其 `review`/`milestone` 类型，或离线镜像还没有 `pilot_gate`），会发出 `PUT /api/goals/tasks/{id}` 并收到 409，界面只显示错误文本，不会引导去验收。
@@ -72,7 +90,7 @@
 - **2026-12-18 P0 全链路隔离复验**：从生产备份克隆临时库并起临时 backend 端口 18091（不动生产账号），用真实 AI 评估任务 18：首次回答 62 分（未通过，任务保持未完成），补充第 2–3 页证据后 89 分（`passed=true`、`task_completed_now=true`、任务 completed）；测试后临时容器/库已清理，生产任务保持 pending。
 - **2026-12-18 P1 内容回填**：先备份 `maieutor_pre_p1_brief_20261218T022350Z.sql.gz`（3,607,460 B，`gzip -t` 通过），为 material 22 的章节 55–59 写入新的 `lesson_json.brief` 与 `lesson_json.summary`（风格对齐第 54 讲）；DB 现 6/6 章均含 brief，生产 API `GET /api/lessons/chapters/55` 返回 200 且 `length(brief)=1155`、`length(summary)=411`。
 
-## 2026-12-17 资料页「对话精读」跳回今天页并显示 SMT 内容（已修，待部署）
+## 2026-12-17 资料页「对话精读」跳回今天页并显示 SMT 内容（已修，已部署）
 
 **现象**
 - 打开《电子元件焊点可靠性寿命预测模型研究进展》（material 22）资料页，点击「对话精读」后 URL 落到 `/today`，顶部显示「12月17日 星期四」，看到的是当前学习路线里的 SMT 表面贴装内容，而不是焊点寿命资料的原文精读面板。
@@ -89,9 +107,9 @@
 - 本地 Vite 4175 + Chromium 实测（`/materials?id=22` → 点击「对话精读」）：`URL=/coach`，`ASIDES=['主导航','精读原文面板','上下文','快捷工具栏']`，精读面板正文为「电子元件焊点可靠性寿命预测模型研究进展（集成技术 2026）」；未出现「12月17日 星期四」。
 - 旧深链 `/?material_id=22&reader=1` → `/coach` 且精读面板打开；裸 `/` → `/today`。
 - `npx vitest run App.rootRedirect.test.tsx MaterialReader.test.tsx`：25 passed；`tsc --noEmit`、`lint`、`build` EXIT=0。
-- 生产尚未部署，当前线上仍为旧前端产物。
+- 已上线（2026-12-18 生产构建，2026-12-19 随 2.16.0 发版）。
 
-## 2026-12-17 选项点选后文字变浅、背景不变，浅底浅字看不清（已修，待部署）
+## 2026-12-17 选项点选后文字变浅、背景不变，浅底浅字看不清（已修，已部署）
 
 **现象**
 - 点选选项/排序项/匹配项后，文字变浅（白字）但背景仍是浅色，看不清；再点另一项，前一项失去悬停后恢复黑底白字。
@@ -105,7 +123,7 @@
 **验证证据**
 - Chromium 计算样式实测：选中项在悬停前后均为 `background rgb(17,17,17)`、`color rgb(255,255,255)`。
 
-## 2026-12-17 错题本工具只返回题干，助手看不到选项原文与用户所选答案（已修，待部署）
+## 2026-12-17 错题本工具只返回题干，助手看不到选项原文与用户所选答案（已修，已部署）
 
 **现象**
 - 用户就 3 分钟挑战「炉温测试」错题追问“为什么我选的是错误的”，助手回复称“错题本里只存了题干，看不到选项原文，也看不到你当时选的是哪一项”，要求用户把所选内容发来。
@@ -668,7 +686,7 @@
 - 全量回归：前端 **211 文件 / 1265 passed**；`tsc --noEmit` 干净；`vite build` rc=0 6.91s；`lint` 仅剩存量 `TodayPage.tsx` 1 条（与本轮无关）。
 - **未做**：B3 后端 `reading_state`（现用 localStorage 记章节，spec 已标为临时）；浏览器双端人工复核（iframe 正文写入属浏览器行为，jsdom 不实现 browsing context）。
 
-## 2026-12-13 EPUB 续读被清零（已修，待部署）
+## 2026-12-13 EPUB 续读被清零（已修，已部署）
 
 **现象**：新设备或清缓存后打开 EPUB，进度从「4/14」回到「1/14」，服务端记录被写成 `mode=text, offset=0`。
 
@@ -1161,7 +1179,7 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - **现象**：挑战弹窗每道题只有作答与反馈，没有常驻 AI 入口，用户无法带着当前题目直接展开讨论。
 - **根因**：`InteractiveChallengeDialog` 未接入教练 QuickChat；QuickChat 的页面上下文只在手动输入后随问题注入，没有「点击后立即开聊」的一次性首问机制。
 - **修法**：每题题干下新增「和 AI 讨论」按钮，携带章节、题号/题型、完整题目载荷（选项/原句/排序项/配对项/句子）、当前草稿或已提交作答、参考答案/解析/原文；点击后关闭挑战弹窗并打开教练 QuickChat。`companionStore.askAbout` 增加 `starter` 选项，`QuickChat` 新增一次性 `autoPrompt` 自动发送首轮苏格拉底式引导提问并清空上下文，避免重复发送。挑战进度由服务端持久化，重新进入可继续未完成题目。
-- **验证**：定向 `npx vitest run src/features/learning/InteractiveChallengeDialog.test.tsx src/features/companion/QuickChat.test.tsx` **18 passed / 2 files / EXIT=0**；`npx tsc --noEmit` / `npm run lint` / `npm run build` 均 **EXIT=0**。代码已本地修复并验证，**待部署上线**。
+- **验证**：定向 `npx vitest run src/features/learning/InteractiveChallengeDialog.test.tsx src/features/companion/QuickChat.test.tsx` **18 passed / 2 files / EXIT=0**；`npx tsc --noEmit` / `npm run lint` / `npm run build` 均 **EXIT=0**。代码已修复并验证，已随 2.16.0 部署上线。
 
 ### 2026-12-16 挑战题出现「照目录抄答案」的弱智题（缺陷修复）
 
