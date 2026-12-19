@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, or_, func, delete, update
 from pydantic import BaseModel, Field
-from typing import Any, Optional, List
+from typing import Any, Optional, List, Literal
 
 from app.config import settings
 from app.database import get_db
@@ -165,9 +165,9 @@ class ConversationTruncate(BaseModel):
 
 
 class ConversationMessageCreate(BaseModel):
-    role: str
+    role: Literal["user", "assistant"]
     content: str
-    image_data: Optional[List[str]] = None
+    image_data: Optional[List[str]] = Field(default=None, max_length=10)
 
 
 class MessageOut(BaseModel):
@@ -709,17 +709,19 @@ async def fork_conversation(
     if not source:
         raise HTTPException(status_code=404, detail="对话不存在")
 
+    max_fork_messages = 2000
+    fetch_limit = (
+        max_fork_messages
+        if body.up_to_index is None
+        else max(0, min(body.up_to_index + 1, max_fork_messages))
+    )
     msg_result = await db.execute(
         select(ChatMessage)
         .where(ChatMessage.conversation_id == conversation_id)
         .order_by(ChatMessage.id)
+        .limit(fetch_limit)
     )
-    source_messages = msg_result.scalars().all()
-    if body.up_to_index is None:
-        messages_to_copy = source_messages
-    else:
-        copy_count = max(0, min(len(source_messages), body.up_to_index + 1))
-        messages_to_copy = source_messages[:copy_count]
+    messages_to_copy = msg_result.scalars().all()
 
     fork = ChatConversation(
         user_id=current_user.id,

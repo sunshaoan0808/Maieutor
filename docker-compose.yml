@@ -78,6 +78,11 @@ services:
       RAG_EMRANK_MODEL: ${RAG_EMRANK_MODEL:-}
       RAG_EMRANK_EMBEDDING_DIMENSION: ${RAG_EMRANK_EMBEDDING_DIMENSION:-0}
       MEMORY_SEMANTIC_ALLOWED_USER_IDS: ${MEMORY_SEMANTIC_ALLOWED_USER_IDS:-}
+      COACH_POST_LESSON_ENABLED: ${COACH_POST_LESSON_ENABLED:-true}
+      SLEEP_MODEL_ENABLED: ${SLEEP_MODEL_ENABLED:-true}
+      COACH_IDLE_DIGEST_ENABLED: ${COACH_IDLE_DIGEST_ENABLED:-true}
+      COACH_IDLE_DIGEST_MINUTES: ${COACH_IDLE_DIGEST_MINUTES:-30}
+      COACH_IDLE_DIGEST_POLL_SECONDS: ${COACH_IDLE_DIGEST_POLL_SECONDS:-60}
       RETRIEVAL_RERANK_ENABLED: ${RETRIEVAL_RERANK_ENABLED:-false}
       RETRIEVAL_RERANK_ALLOWED_USER_IDS: ${RETRIEVAL_RERANK_ALLOWED_USER_IDS:-}
       CLAUDE_API_KEY: ${CLAUDE_API_KEY:-}
@@ -190,6 +195,12 @@ services:
       - /root/hkvps-vault:/app/data/obsidian-auto:ro
       # 壳版本接口要读的发布清单（只读挂载，容器内 /app/release-manifest）
       - ./release-manifest:/app/release-manifest:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   frontend:
     restart: unless-stopped
@@ -207,6 +218,12 @@ services:
         MNEMOX_REVISION: ${MNEMOX_REVISION:-unknown}
     depends_on:
       - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/index.html >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # Optional graph server profile. The default deployment does not start Neo4j.
   # `graph-shadow` remains as a compatibility alias for the Stage 6 workflow;

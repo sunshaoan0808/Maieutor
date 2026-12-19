@@ -427,6 +427,9 @@ JSON 格式：
 """
     user_prompt = f"""请生成 {max_questions} 个追问。\n{wrap_untrusted_context('用户今日复盘', reflection, source='daily_reflection', max_chars=6000)}"""
 
+    from app.ai.base import close_provider_safely
+
+    provider = None
     try:
         provider = await AIProviderFactory.create_provider(scenario="coach", db=db, user_id=int(current_user.id))
         raw = await provider.chat(
@@ -441,6 +444,8 @@ JSON 格式：
         fallback = _fallback_probe_questions(reflection, max_questions)
         fallback.date = target_date
         return fallback
+    finally:
+        await close_provider_safely(provider)
 
 
 @router.get("/{date}", response_model=PlanResponse)

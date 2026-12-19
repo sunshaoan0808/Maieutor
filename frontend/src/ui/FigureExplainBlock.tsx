@@ -286,6 +286,14 @@ export function FigureExplainBlock({
                   }
                 }}
                 onError={() => setImgFailed(true)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setLightboxOpen(true)
+                  }
+                }}
                 onClick={() => setLightboxOpen(true)}
               />
               {hasRegions && (
@@ -331,6 +339,16 @@ export function FigureExplainBlock({
                     key={`${region.label}-${idx}`}
                     className={s.regionItem}
                     data-active={isActive || undefined}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isActive}
+                    onKeyDown={e => {
+                      if (e.target !== e.currentTarget) return
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setActiveIdx(idx)
+                      }
+                    }}
                     onClick={() => setActiveIdx(idx)}
                   >
                     <span className={s.itemNum}>{idx + 1}</span>
@@ -382,6 +400,16 @@ export function FigureExplainBlock({
                 key={`${region.label}-${idx}`}
                 className={s.splitCard}
                 data-active={idx === clampedActive || undefined}
+                role="button"
+                tabIndex={0}
+                aria-pressed={idx === clampedActive}
+                onKeyDown={e => {
+                  if (e.target !== e.currentTarget) return
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setActiveIdx(idx)
+                  }
+                }}
                 onClick={() => setActiveIdx(idx)}
               >
                 <div className={s.splitCardHead}>

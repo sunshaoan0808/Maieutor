@@ -85,4 +85,22 @@ describe('update display helpers', () => {
     expect(hasDirectDownloadUrl(systemInfo)).toBe(true)
     expect(getUpdateOpenUrl(systemInfo)).toBe(systemInfo.download_url)
   })
+
+  it('rejects non-https and javascript update URLs', () => {
+    const unsafe: SystemUpdateInfo = {
+      has_update: true,
+      current_version: '1.0.6',
+      latest_version: '1.0.7',
+      download_url: 'javascript:alert(1)',
+      release_page: 'http://insecure.example/release',
+      checked_at: '2026-06-06T00:00:00Z',
+    }
+    expect(getUpdateOpenUrl(unsafe)).toBeNull()
+
+    const fallbackSafe: SystemUpdateInfo = {
+      ...unsafe,
+      release_page: 'https://github.com/wlohf/Maieutor/releases/tag/v1.0.7',
+    }
+    expect(getUpdateOpenUrl(fallbackSafe)).toBe('https://github.com/wlohf/Maieutor/releases/tag/v1.0.7')
+  })
 })

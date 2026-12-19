@@ -782,12 +782,12 @@ class ChatRequest(BaseModel):
     _resume_context_prompt: str | None = PrivateAttr(default=None)
     turn_id: UUID = Field(default_factory=uuid4)
     message: str
-    history: Optional[List[ChatMessage]] = None
+    history: Optional[List[ChatMessage]] = Field(default=None, max_length=200)
     material_id: Optional[int] = None
-    material_ids: Optional[List[int]] = None
+    material_ids: Optional[List[int]] = Field(default=None, max_length=50)
     conversation_id: Optional[int] = None
     study_session_id: Optional[int] = None
-    image_data: Optional[List[str]] = None
+    image_data: Optional[List[str]] = Field(default=None, max_length=10)
     chat_mode: Optional[str] = "normal"  # "normal" | "coach"
     skill_id: Optional[str] = Field(default=None, max_length=64)
     provider_name: Optional[str] = None

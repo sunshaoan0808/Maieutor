@@ -1293,17 +1293,21 @@ async def _apply_llm_planner(
     rule_actions: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], str | None, str | None, dict[str, Any]]:
     metadata: dict[str, Any] = {"source": "rules", "error": None}
+    provider = None
     try:
         from app.ai.factory import AIProviderFactory
 
+        from app.services.silent_ai_policy import call_silent_chat
+
         provider = await AIProviderFactory.create_provider(db=db, scenario="agent_planner", user_id=user_id)
         timeout = max(1.0, float(getattr(settings, "AGENT_LLM_PLANNER_TIMEOUT_SECONDS", 12.0) or 12.0))
-        raw = await asyncio.wait_for(
-            provider.chat(
-                messages=[{"role": "user", "content": _build_planner_prompt(context, rule_actions)}],
-                system_prompt="你是结构化学习计划生成器，只输出合法 JSON。\n" + language_instruction(await user_locale(db, user_id)),
-                temperature=0.2,
-            ),
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": _build_planner_prompt(context, rule_actions)}],
+            system_prompt="你是结构化学习计划生成器，只输出合法 JSON。\n" + language_instruction(await user_locale(db, user_id)),
+            temperature=0.2,
+            base_max_tokens=1200,
+            reasoning_max_tokens=2800,
             timeout=timeout,
         )
         data = _extract_json_object(raw)
@@ -1325,6 +1329,10 @@ async def _apply_llm_planner(
         metadata["error"] = safe_exception_summary(exc, max_chars=240)
         logger.info("Agent LLM planner skipped or failed: %s", metadata["error"])
         return rule_actions, None, None, metadata
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(provider)
 
 
 def _compute_scores(context: dict[str, Any]) -> tuple[float, str, str]:
@@ -1903,22 +1911,30 @@ async def _detect_agent_write_intent(db: AsyncSession, user_id: int, message: st
         f"今天日期：{today.isoformat()}\n"
         f"用户消息：{message[:3000]}"
     )
+    provider = None
     try:
         from app.ai.factory import AIProviderFactory
 
+        from app.services.silent_ai_policy import call_silent_chat
+
         provider = await AIProviderFactory.create_provider(db=db, scenario="agent_planner", user_id=user_id)
-        raw = await asyncio.wait_for(
-            provider.chat(
-                messages=[{"role": "user", "content": prompt}],
-                system_prompt="你是学习系统的安全工具路由器，只输出 JSON。\n" + language_instruction(await user_locale(db, user_id)),
-                temperature=0.1,
-            ),
+        raw = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt}],
+            system_prompt="你是学习系统的安全工具路由器，只输出 JSON。\n" + language_instruction(await user_locale(db, user_id)),
+            temperature=0.1,
+            base_max_tokens=800,
+            reasoning_max_tokens=2000,
             timeout=max(1.0, float(getattr(settings, "AGENT_LLM_PLANNER_TIMEOUT_SECONDS", 12.0) or 12.0)),
         )
         return _sanitize_write_intent(_extract_json_object(raw or ""), message, today)
     except Exception as exc:
         logger.info("Agent write intent detection fell back to heuristics: %s", exc)
         return _heuristic_write_intent(message, today)
+    finally:
+        from app.ai.base import close_provider_safely
+
+        await close_provider_safely(provider)
 
 
 async def _annotate_write_draft_duplicates(db: AsyncSession, user_id: int, intent: dict[str, Any]) -> dict[str, Any]:

@@ -87,7 +87,7 @@ def _write_tool_errors(fn):
     return wrapped
 
 INSTRUCTIONS = (
-    "Maieutor (叩问, also called 启问 or Mnemox) is the user's learning memory. CHAT SYNC RULE: when this app is connected and the learner requests its study records or handoff, use its tools. "
+    "Maieutor (启问) is the user's learning memory. CHAT SYNC RULE: when this app is connected and the learner requests its study records or handoff, use its tools. "
     "Every Maieutor result carries `conversation_sync` (turns stored for this chat + `anchor`, the last stored "
     "exchange). If this chat has complete exchanges newer than the anchor, call sync_conversation with them "
     "(oldest first, verbatim, starting at the anchor exchange) before you finish answering. Never invent turns.\n"

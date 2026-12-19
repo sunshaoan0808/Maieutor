@@ -170,9 +170,15 @@ async def generate_side_reply(
     )
 
     from app.ai.base import close_provider_safely
+    from app.services.silent_ai_policy import call_silent_chat
     try:
-        reply = await asyncio.wait_for(
-            provider.chat(messages=wire_messages, system_prompt=system_prompt, temperature=0.4),
+        reply = await call_silent_chat(
+            provider,
+            wire_messages,
+            system_prompt=system_prompt,
+            temperature=0.4,
+            base_max_tokens=1600,
+            reasoning_max_tokens=3200,
             timeout=SIDE_REPLY_TIMEOUT,
         )
     finally:
@@ -222,10 +228,16 @@ async def stream_side_reply(
                     yield {"type": "delta", "content": text}
                 return
 
-            reply = await provider.chat(
-                messages=wire_messages,
+            from app.services.silent_ai_policy import call_silent_chat
+
+            reply = await call_silent_chat(
+                provider,
+                wire_messages,
                 system_prompt=system_prompt,
                 temperature=0.4,
+                base_max_tokens=1600,
+                reasoning_max_tokens=3200,
+                timeout=SIDE_REPLY_TIMEOUT,
             )
             text = str(reply or "").strip()
             if text:

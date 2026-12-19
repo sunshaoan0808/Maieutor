@@ -495,11 +495,11 @@ def _prefilter_terms(
     return [token for _, token in fallback[:max_terms]]
 
 
-def _chunk_material_text(content: str) -> List[str]:
+def _chunk_material_text(content: str, *, user_id: Optional[int] = None) -> List[str]:
     """Use the same Markdown/sentence-aware chunking settings as Chroma indexing."""
     if not content:
         return []
-    cfg = load_rag_settings()
+    cfg = load_rag_settings(user_id=user_id)
     chunk_size = int(cfg.get("chunk_size") or settings.RAG_CHUNK_SIZE)
     chunk_overlap = int(cfg.get("chunk_overlap") or settings.RAG_CHUNK_OVERLAP)
     return split_text_into_chunks(
@@ -802,7 +802,7 @@ class KeywordMaterialRetrievalBackend:
                     docs.append((material_id, chunk_index, chunk_id, texts.get(chunk_id), stats))
         # Materials without a current manifest are chunked from canonical text.
         for material_id, body in bodies.items():
-            for chunk_index, chunk in enumerate(_chunk_material_text(body)):
+            for chunk_index, chunk in enumerate(_chunk_material_text(body, user_id=scope.user_id)):
                 stats = _chunk_token_stats(chunk)
                 if stats[1]:
                     docs.append((material_id, chunk_index, None, chunk, stats))

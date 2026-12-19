@@ -384,6 +384,7 @@ async def retry_retrieval_projection(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_not_locked_demo_account(current_user, "重试资料检索索引")
     service = RetrievalProjectionService(db)
     projection = await service.get_projection(int(current_user.id), material_id)
     if projection is None:
@@ -401,6 +402,7 @@ async def reindex_material(
     current_user: User = Depends(get_current_user),
 ):
     """重新索引指定资料。"""
+    ensure_not_locked_demo_account(current_user, "重建资料检索索引")
     if not settings.RAG_ENABLED:
         return {"ok": False, "message": "RAG 未启用"}
 
@@ -434,6 +436,7 @@ async def reindex_all(
     current_user: User = Depends(get_current_user),
 ):
     """重新索引当前用户的所有资料，不清空其他用户的 Chroma chunk。"""
+    ensure_not_locked_demo_account(current_user, "全量重建向量索引")
     if not settings.RAG_ENABLED:
         return {"ok": False, "message": "RAG 未启用"}
 

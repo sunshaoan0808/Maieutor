@@ -518,6 +518,14 @@ export function SourceReaderPanel({
               loading="lazy"
               decoding="async"
               title={tr('点击放大查看原图')}
+              role="button"
+              tabIndex={0}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  setImageLightboxOpen(true)
+                }
+              }}
               onClick={() => setImageLightboxOpen(true)}
             />
             <ImageLightbox

@@ -4,6 +4,8 @@ from app.services.user_today import user_today
 from app.utils.utc import utc_now_db, utc_today
 
 from datetime import datetime, timedelta, date
+import asyncio
+from types import SimpleNamespace
 from typing import Optional, List
 
 import numpy as np
@@ -12,12 +14,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from scipy import stats as sp_stats
 from sqlalchemy import select, func, and_, case
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.i18n import t as tr, user_locale
-from app.services.study_export_formatter import build_export_tables, SHEET_NAMES
+from app.services.study_export_formatter import (
+    build_export_tables,
+    render_study_report_bytes,
+    SHEET_NAMES,
+)
+
+EXPORT_MAX_ROWS = 10_000
 from app.database import get_db
 from app.models.goal import Goal, Task
 from app.models.pomodoro import Pomodoro
@@ -223,7 +231,12 @@ async def predict_goal_completion(
     基于历史任务完成速度，用线性回归预测目标完成日期。
     """
     # 查询目标
-    query = select(Goal).where(Goal.user_id == current_user.id, Goal.status == "active")
+    query = (
+        select(Goal)
+        .where(Goal.user_id == current_user.id, Goal.status == "active")
+        .order_by(Goal.id.desc())
+        .limit(200)
+    )
     if goal_id:
         query = query.where(Goal.id == goal_id)
     goal_result = await db.execute(query)
@@ -232,16 +245,23 @@ async def predict_goal_completion(
     if not goals:
         return []
 
+    goal_ids = [g.id for g in goals]
+    all_tasks_result = await db.execute(
+        select(Task)
+        .where(Task.goal_id.in_(goal_ids))
+        .options(load_only(Task.id, Task.goal_id, Task.status, Task.completed_at))
+        .limit(10_000)
+    )
+    tasks_by_goal: dict[int, list[Task]] = {}
+    for t in all_tasks_result.scalars().all():
+        tasks_by_goal.setdefault(int(t.goal_id), []).append(t)
+
     predictions: List[PredictionResponse] = []
     locale = await user_locale(db,int(current_user.id))
     today = await user_today(db, int(current_user.id))
 
     for goal in goals:
-        # 查询该目标下所有任务
-        task_result = await db.execute(
-            select(Task).where(Task.goal_id == goal.id)
-        )
-        tasks = task_result.scalars().all()
+        tasks = tasks_by_goal.get(int(goal.id), [])
         total_tasks = len(tasks)
 
         if total_tasks == 0:
@@ -454,14 +474,17 @@ async def get_review_forecast(
     today = await user_today(db, int(current_user.id), now=now)
     end_date = today + timedelta(days=days)
 
-    # 查询所有 pending 的复习任务
+    # 仅投影所需字段并限制上限，避免加载完整 ORM 对象
     result = await db.execute(
-        select(ReviewSchedule).where(
+        select(ReviewSchedule.scheduled_date, ReviewSchedule.item_type)
+        .where(
             ReviewSchedule.user_id == current_user.id,
             ReviewSchedule.status == "pending",
         )
+        .order_by(ReviewSchedule.scheduled_date.asc(), ReviewSchedule.id.asc())
+        .limit(10_000)
     )
-    schedules = result.scalars().all()
+    schedules = result.all()
 
     # 按日期分桶
     overdue_count = 0
@@ -470,8 +493,7 @@ async def get_review_forecast(
         d = today + timedelta(days=i)
         day_buckets[d] = {"question": 0, "chapter": 0}
 
-    for s in schedules:
-        sched_date = s.scheduled_date
+    for sched_date, raw_item_type in schedules:
         if not sched_date:
             continue
         # 处理 datetime 和 date 类型
@@ -481,10 +503,10 @@ async def get_review_forecast(
             overdue_count += 1
             # 逾期的算到今天
             if today in day_buckets:
-                item_type = s.item_type or "question"
+                item_type = raw_item_type or "question"
                 day_buckets[today][item_type] = day_buckets[today].get(item_type, 0) + 1
         elif s_date <= end_date and s_date in day_buckets:
-            item_type = s.item_type or "question"
+            item_type = raw_item_type or "question"
             day_buckets[s_date][item_type] = day_buckets[s_date].get(item_type, 0) + 1
 
     forecast_days_list: List[ReviewForecastDay] = []
@@ -563,48 +585,76 @@ async def export_study_report(
     since_dt = datetime.combine(start_date, datetime.min.time())
     until_dt = datetime.combine(end_date, datetime.max.time())
 
-    # 查询番茄钟数据
+    # 查询番茄钟数据（按时间倒序并限制单次导出上限，防止超大数据集 OOM）
     result = await db.execute(
-        select(Pomodoro).where(
+        select(Pomodoro)
+        .where(
             Pomodoro.user_id == current_user.id,
             Pomodoro.created_at >= since_dt,
             Pomodoro.created_at <= until_dt,
         )
+        .order_by(Pomodoro.created_at.desc(), Pomodoro.id.desc())
+        .limit(EXPORT_MAX_ROWS)
     )
     pomodoros = result.scalars().all()
 
-    # 查询错题数据
+    # 查询错题数据（设置单次导出上限）
     wq_result = await db.execute(
-        select(WrongQuestion).options(selectinload(WrongQuestion.question)).where(
+        select(WrongQuestion)
+        .options(selectinload(WrongQuestion.question))
+        .where(
             WrongQuestion.user_id == current_user.id,
         )
+        .order_by(WrongQuestion.id.desc())
+        .limit(EXPORT_MAX_ROWS)
     )
     wrong_questions = wq_result.scalars().all()
 
     locale = await user_locale(db, int(current_user.id))
-    df, wq_df = build_export_tables(pomodoros, wrong_questions, locale)
+
+    # Extract plain snapshots on the event loop so the worker thread never touches ORM objects.
+    pomodoro_rows = [
+        SimpleNamespace(
+            started_at=p.started_at,
+            created_at=p.created_at,
+            duration=p.duration,
+            completed=p.completed,
+            stop_reason=p.stop_reason,
+            task_name=p.task_name,
+        )
+        for p in pomodoros
+    ]
+    wq_rows = [
+        SimpleNamespace(
+            question=SimpleNamespace(content=wq.question.content) if wq.question else None,
+            knowledge_point=wq.knowledge_point,
+            wrong_count=wq.wrong_count,
+            review_count=wq.review_count,
+            recall_difficulty=wq.recall_difficulty,
+            mastery_score=wq.mastery_score,
+            mastery_status=wq.mastery_status,
+        )
+        for wq in wrong_questions
+    ]
+    await db.rollback()
+
+    payload = await asyncio.to_thread(
+        render_study_report_bytes, pomodoro_rows, wq_rows, locale, format
+    )
 
     # 导出
     if format == "excel":
-        buffer = io.BytesIO()
-        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-            df.to_excel(writer, sheet_name=SHEET_NAMES[locale][0], index=False)
-            wq_df.to_excel(writer, sheet_name=SHEET_NAMES[locale][1], index=False)
-        buffer.seek(0)
         filename = f"study_report_{start_date}_{end_date}.xlsx"
         return StreamingResponse(
-            buffer,
+            io.BytesIO(payload),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
     else:
         # CSV：只导出番茄钟（CSV 不支持多 sheet）
-        buffer = io.StringIO()
-        df.to_csv(buffer, index=False, encoding="utf-8-sig")
-        buffer.seek(0)
         filename = f"study_report_{start_date}_{end_date}.csv"
         return StreamingResponse(
-            io.BytesIO(buffer.getvalue().encode("utf-8-sig")),
+            io.BytesIO(payload),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
