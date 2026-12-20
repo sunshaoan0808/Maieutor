@@ -5,6 +5,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from types import SimpleNamespace
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -24,6 +25,8 @@ from app.models.note_diagnosis import NoteDiagnosisRecord
 from app.models.user import User
 from app.services.learning_focus_service import resolve_learning_focus
 from app.services.note_diagnosis_service import (
+    _apply_diagnosis,
+    _material_evidence_grounded,
     diagnose_note,
     diagnose_recent_notes_for_user,
     list_active_note_probes,
@@ -128,6 +131,46 @@ class NoteDiagnosisServiceTests(unittest.IsolatedAsyncioTestCase):
             "如果一个长对话里缓存命中率 α 很高、但每次都要追加很大一段状态 S，你觉得「追加一定更省」还会成立吗？"
         )
         self.assertIsNotNone(good)
+
+    def test_combined_multi_page_material_evidence_still_grounds_probe(self):
+        excerpt = (
+            "[第 1 页]\n第一章 再流焊基础\n"
+            "再流焊通过焊膏印刷、贴装、回流三个阶段完成焊接，峰值温度通常在 235℃ 左右。\n\n"
+            "[第 2 页]\n第二章 波峰焊基础\n"
+            "波峰焊利用熔融焊料波峰一次完成通孔元件焊接，焊料槽温度约 250℃，需要助焊剂配合。\n\n"
+            "[第 3 页]\n第三章 工艺对比\n"
+            "再流焊适合细间距 SMT 器件，波峰焊适合通孔与混装板；两者焊料施加与热量传递方式不同。"
+        )
+        combined_quote = (
+            "再流焊通过焊膏印刷、贴装、回流三个阶段完成焊接，峰值温度通常在 235℃ 左右。"
+            "波峰焊利用熔融焊料波峰一次完成通孔元件焊接，焊料槽温度约 250℃。"
+            "再流焊适合细间距 SMT 器件，波峰焊适合通孔与混装板；两者焊料施加与热量传递方式不同。"
+        )
+        self.assertTrue(_material_evidence_grounded(combined_quote, excerpt))
+        self.assertFalse(_material_evidence_grounded("再流焊峰值温度通常在 800℃ 左右。", excerpt))
+
+        note_text = (
+            "再流焊的峰值温度一般在 300℃ 左右，而且再流焊和波峰焊的焊料施加方式完全相同，"
+            "都适合细间距 SMT 器件。"
+        )
+        parsed = {
+            "has_issue": True,
+            "issue_type": "deviation",
+            "note_excerpt": note_text,
+            "material_evidence": combined_quote,
+            "socratic_probe": "若一块混装板同时有细间距 SMT 器件和通孔元件，波峰焊能直接完成细间距 SMT 焊接吗？",
+            "internal_gap_summary": "把再流焊峰值温度高估约 65℃ 并混同两种焊料施加方式。",
+        }
+        record = SimpleNamespace()
+        note = SimpleNamespace(title="QA 晨间诊断临时笔记", content=note_text)
+        _apply_diagnosis(record, note, {
+            "material_id": 20,
+            "material_title": "QA 精读面板验证资料",
+            "excerpt": excerpt,
+        }, parsed)
+        self.assertEqual(record.status, "probe_ready")
+        self.assertEqual(record.issue_type, "deviation")
+        self.assertIn("235℃", record.material_evidence)
 
     async def test_zero_hallucination_skips_notes_without_authoritative_material(self):
         stub = _StubDiagnosisProvider({"has_issue": True, "issue_type": "deviation"})

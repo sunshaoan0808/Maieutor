@@ -2,6 +2,53 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-20 晨间笔记诊断有偏差却静默判 no_issue（修复中）
+
+**现象**
+- QA 账号 6 建临时笔记（material 20，内容故意写错“再流焊峰值 300℃、两种焊料施加方式相同”），调 `POST /api/notes/diagnose-recent` 返回 `scanned=1, probes_created=0`，`note_diagnosis_records.id=1` 落 `status=no_issue/issue_type=none/socratic_probe=NULL`，但 `internal_gap_summary` 明明写着“高估约65℃，把焊料施加方式与适用器件范围混同”。
+- 同请求日志 `agent_jobs` completed；Today 页无晨间探针可显示。
+
+**病根**
+- 复放同 prompt：模型返回 `has_issue=true`、`issue_type=deviation`，probe 也可用；但模型把跨页的 3 句资料原文合并进 `material_evidence`（省略第 2 页句尾“需要助焊剂配合”，并用句号拼接），而 `note_diagnosis_service._apply_diagnosis` 用整串精确子串检查 `mat_evidence in evidence["excerpt"]` → False → 强制降级 `no_issue`，探针被丢弃且不报错。
+- 另：用 `doc_role_source=auto` 的 248 字 QA 资料触发 `can_corroborate` 为 false 时也会静默跳过（已临时把 QA 素材 20 标 manual 做诊断取证，验完还原）。
+
+**修法**
+- 增加 `_material_evidence_grounded()`：先整串归一化匹配，失败时按句切分逐句（去空白/标点，至少 6 字）核对是否都出自 excerpt，允许跨页多句引用但拒绝编造句；`_apply_diagnosis` 用该函数替换精确子串检查。补回归单测；部署后用同一临时笔记复验 probe_ready。
+
+## 2026-12-20 合并后今日页 `/api/review/summary` 500（修复中）
+
+**现象**
+- QA 账号登录桌面 Today 页，今日主行动下方显示「批量子请求异常 (500)」，`/api/_batch` 返回的 `/api/review/summary` 子请求状态 500；直接请求 `GET /api/review/summary` 也是 500 Internal Server Error。
+
+**病根**
+- 合并后的 `backend/app/routers/review.py` 的 `get_review_summary()` 使用 `func.count(...)` 与 `AnkiCard`，但文件顶部只导入 `select`、未导入 `func` 和 `AnkiCard`，运行时抛 `NameError: name 'func' is not defined`（`review.py:660`）。上游分支同文件同样缺失，已有路由测试尚未覆盖该接口。
+
+**修法**
+- `review.py` 补 `from sqlalchemy import func, select` 与 `from app.models.anki import AnkiCard`。待隔离验证/部署后更新状态与证据。
+
+## 2026-12-20 合并前生产快照含孤儿 `account_events`，原样恢复会触发外键失败（待确认）
+
+**现象**
+- 用 `maieutor_pre_upstream_merge_20261220_022330.sql.gz` 恢复到临时 PostgreSQL 库时，`psql ON_ERROR_STOP=1` 在添加 `account_events_target_user_id_fkey` 时失败退出；生产库当前也能查到 `account_events.id=6` 的 `target_user_id=5` 没有对应 `users` 行，而该 FK 的 `convalidated=t`。
+
+**病根**
+- 生产库在某个时点写入了/遗留了无对应用户的 `account_events` 行（疑似禁用触发器期间删除用户或历史绕过约束写入），导致 `pg_dump` 备份虽能导出但无法按标准约束顺序完整恢复。合并迁移本身不受影响：忽略此约束错误恢复后的 109 快照可正常升级到 `20261220_121`。
+
+**修法**
+- 待确认业务含义后备份并清理孤儿 `account_events` 行（或归档），再做一次标准恢复演练；本次不动生产数据。
+
+## 2026-12-20 课时页「本课自测」点击后卡在空白，没有轮询生成结果（修复中）
+
+**现象**
+- QA 账号在 `/lesson/3/72` 展开「练一练」点「开始自测」，按钮变成 waiting 但 180 秒内页面没有题目/错误/重试，只显示「本课自测」标题；同时 DB `chapter_quiz_attempts.id=25` 7 秒后就已是 `status=ready`。刷新后页面只显示「开始自测」，不恢复已生成好的 attempt 25。
+- 再次点击会新建 attempt，生成中的 attempt 被 UI 丢弃；章节正文正常。
+
+**病根**
+- 保留的 `LessonPage.tsx` 内联 `SelfTest` 合并后仍只覆盖 `ready/completed/failed`：`start()` 把 `generating` 状态直接塞进 `quiz` 后没有任何轮询/提示；`latest` query 只用 `completed` 取上次分数，不用它恢复 `ready/generating` 的最新 attempt。上游较新的 `ChapterQuizDialog` 已有 2 秒轮询与本地草稿恢复，但内联 SelfTest 未同步。
+
+**修法**
+- 给内联 `SelfTest` 补 `latest` 恢复与 `generating/grading` 轮询；`generating` 时显示加载态，完成后自动进入题目，失败时显示重试。待验证后更新状态。
+
 ## 2026-12-19 学习流程收口：课程详情四 tab + 试点阶段 4–5 验收口径（已修，已部署）
 
 **现象**

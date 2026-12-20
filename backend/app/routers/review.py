@@ -10,13 +10,14 @@ from app.services.review_attempts import (
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
 from app.database import get_db
 from app.i18n import t, user_locale
 from app.config import settings
+from app.models.anki import AnkiCard
 from app.models.question import Question, ReviewSchedule, WrongQuestion
 from app.models.material import Chapter, Material
 from app.auth import get_current_user

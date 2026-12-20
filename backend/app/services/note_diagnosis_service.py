@@ -486,6 +486,29 @@ async def diagnose_note(
         return record
 
 
+_EVIDENCE_NOISE_RE = re.compile(r"[\s，。！？；、,.!?;:：\"'“”‘’()（）\[\]【】\-—…]+")
+
+
+def _material_evidence_grounded(material_evidence: str, excerpt: str) -> bool:
+    """Allow a model quote to combine multiple source sentences (possibly across pages)."""
+    evidence = (material_evidence or "").strip()
+    source = (excerpt or "").strip()
+    if not evidence or not source:
+        return False
+    evidence_key = _EVIDENCE_NOISE_RE.sub("", evidence).lower()
+    source_key = _EVIDENCE_NOISE_RE.sub("", source).lower()
+    if len(evidence_key) < 6:
+        return False
+    if evidence_key in source_key:
+        return True
+    pieces = [
+        _EVIDENCE_NOISE_RE.sub("", piece).lower()
+        for piece in re.split(r"(?<=[。！？!?；;\n])", evidence)
+    ]
+    pieces = [piece for piece in pieces if len(piece) >= 6]
+    return bool(pieces) and all(piece in source_key for piece in pieces)
+
+
 def _apply_diagnosis(record, note, evidence, parsed):
     has_issue = parsed["has_issue"]
     issue_type = str(parsed.get("issue_type") or "none").strip().lower()
@@ -500,7 +523,8 @@ def _apply_diagnosis(record, note, evidence, parsed):
     gap_summary = str(parsed.get("internal_gap_summary") or "").strip()[:300] or None
 
     # Require both grounded material evidence and a clean Socratic probe to surface
-    if not (has_issue and issue_type != "none" and probe and mat_evidence and mat_evidence in evidence["excerpt"]):
+    if not (has_issue and issue_type != "none" and probe and mat_evidence
+            and _material_evidence_grounded(mat_evidence, evidence["excerpt"])):
         status = "no_issue"
         issue_type = "none"
         probe = None
