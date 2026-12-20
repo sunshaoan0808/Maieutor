@@ -2,7 +2,7 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
-## 2026-12-20 教练页重新打开为空，历史记录看似没有保存（已修，本地验证通过，待部署）
+## 2026-12-20 教练页重新打开为空，历史记录看似没有保存（已修，已提交并部署）
 
 **现象**
 - 手机/桌面上进入「教练对话」（`/coach`）时聊天区为空；但数据库里用户 2 的 `chat_conversations` 23/24 及对应 `chat_messages` 都在，直接打开 `/conversations/24` 能看到历史消息。用户重新打开教练页后被新建空会话替代，产生“记录没保存”的观感。
@@ -19,7 +19,8 @@
 **验证证据**
 - 生产库只读核对：用户 2 最近教练会话 id 23/24 均 `is_archived=f`，`chat_messages` 有实际问答；`GET /api/conversations/24` 返回完整消息。
 - 真实浏览器（桌面 1280×900、移动 390×844，临时 Vite `127.0.0.1:5174` 连生产只读 API）：打开 `/conversations/24` 有旧问答 → 去 `/today` → 回 `/coach`，两端均自动到 `/conversations/24` 并显示旧消息；桌面从会话页点击真实「新对话」按钮到 `/coach?new=1` 展示空白开题页、旧消息不出现，离开再回 `/coach` 仍恢复 24；移动直开 `/coach?project_id=none` 重载仍保持 `?new=1` 不恢复；无 JS 报错。
-- `npx vitest run src/features/coach/CoachPage.test.tsx`：8 passed；`npm run build` 成功（EXIT=0）。未改生产服务/数据库，待批准后提交推送并部署。
+- `npx vitest run src/features/coach/CoachPage.test.tsx`：8 passed；`npm run build` 成功（EXIT=0）。
+- 部署验收：`5aa5e9d` 已推 `fork/merge/upstream-a7f345c`；前端重建上线，容器 healthy、`https://maieutor.310808.xyz/` HTTP 200，新产物 `CoachPage-BSUBZPvN.js`（13:55 UTC）；未动后端/数据库。公网真浏览器（桌面 1280×900、移动 390×844）复跑：直开 `/conversations/24` 有旧消息，去 `/today` 再回 `/coach` 均自动落到 `/conversations/24` 且有旧消息；桌面点「新对话」到 `/coach?new=1` 为空白开题页无旧消息，移动该页刷新仍保持；无 JS 报错。
 
 ## 2026-12-20 试点阶段 5 只有静态口径，缺交互式三边界追问（已修，已提交并部署）
 
