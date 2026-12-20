@@ -1504,7 +1504,33 @@ function SelfTest({ chapterId, latestAttemptId }: {
   const result = quiz?.result
   const question = quiz?.questions[index]
   const failed = quiz?.status === 'generation_failed' || quiz?.status === 'grading_failed'
+  const pending = quiz?.status === 'generating' || quiz?.status === 'grading'
   const previousScore = latest.data?.status === 'completed' ? latest.data.score : null
+
+  useEffect(() => {
+    const value = latest.data
+    if (!quiz && value && ['ready', 'grading', 'generating'].includes(value.status)) {
+      setQuiz(value)
+      setAnswers(value.answers ?? {})
+      const first = value.questions.findIndex(item => !value.answers?.[String(item.index)]?.trim())
+      setIndex(first < 0 ? 0 : first)
+    }
+  }, [latest.data, quiz])
+
+  useEffect(() => {
+    if (!quiz || !['generating', 'grading'].includes(quiz.status)) return
+    let cancelled = false
+    const timer = window.setInterval(() => {
+      void getChapterQuiz(quiz.id).then(value => {
+        if (cancelled || ['generating', 'grading'].includes(value.status)) return
+        setQuiz(value)
+        setAnswers(value.answers ?? {})
+        const first = value.questions.findIndex(item => !value.answers?.[String(item.index)]?.trim())
+        setIndex(first < 0 ? 0 : first)
+      }).catch(() => { /* 保留 durable attempt，等待下一轮或重试 */ })
+    }, 2000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [quiz?.id, quiz?.status])
 
   return (
     <section className={s.card} aria-label={tr('本课自测')}>
@@ -1528,6 +1554,9 @@ function SelfTest({ chapterId, latestAttemptId }: {
         >
           {tr('没有生成有效题目或分数，可以重试这次自测。')}
         </Notice>
+      )}
+      {pending && (
+        <p className={s.cardMuted}>{tr('正在准备…')}</p>
       )}
       {!quiz && !failed && (
         <>
