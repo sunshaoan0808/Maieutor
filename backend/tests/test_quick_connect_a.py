@@ -82,6 +82,26 @@ class QuickConnectTests(unittest.IsolatedAsyncioTestCase):
             (self.user.id, current.provider_name), (other_user.id, other.provider_name),
         }
 
+    async def test_switching_model_clears_stale_scenario_route(self):
+        from app.ai.factory import AIProviderFactory
+        current = await create_provider(ProviderCreate(
+            display_name="primary", model="old-model", api_key="test-key", make_active=True,
+            available_models=["old-model"],
+        ), self.db, self.user)
+        route = (await self.db.scalars(select(AIRoutingSetting).where(
+            AIRoutingSetting.scenario == 'chat_main'))).one()
+        route.provider_name, route.model = current.provider_name, "removed-model"
+        await self.db.commit()
+        await update_provider(current.provider_name, ProviderUpdate(
+            model="new-model", available_models=["new-model"],
+        ), self.db, self.user)
+        await self.db.refresh(route)
+        assert route.provider_name == current.provider_name
+        assert route.model is None
+        provider = await AIProviderFactory.create_provider(
+            db=self.db, user_id=self.user.id, scenario="chat_main")
+        assert (provider.provider_name, provider.model) == (current.provider_name, "new-model")
+
     async def test_failed_probe_never_saves_provider_or_key(self):
         fake=SimpleNamespace(chat=AsyncMock(side_effect=RuntimeError('upstream failed')))
         with patch('app.routers.ai_settings.validate_ai_provider_url', new=AsyncMock(return_value='https://api.anthropic.com')), \

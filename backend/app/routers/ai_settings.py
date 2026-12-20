@@ -295,6 +295,31 @@ def _dump_available_models(models: List[str], fallback_model: str = "") -> str:
     return json.dumps(list(dict.fromkeys(cleaned)), ensure_ascii=False)
 
 
+async def _clear_stale_scenario_routes(
+    db: AsyncSession, user_id: int, provider_name: str, catalog: List[str],
+) -> None:
+    """Drop route model overrides that disappeared from the provider catalog."""
+    if not catalog:
+        return
+    result = await db.execute(
+        select(AIRoutingSetting).where(
+            AIRoutingSetting.user_id == user_id,
+            AIRoutingSetting.provider_name == provider_name,
+            AIRoutingSetting.model.is_not(None),
+        )
+    )
+    routes = result.scalars().all()
+    if not routes:
+        return
+    from app.utils.utc import utc_now_db
+
+    now = utc_now_db()
+    for route in routes:
+        if route.model and route.model not in catalog:
+            route.model = None
+            route.updated_at = now
+
+
 def _get_effective_values(row: AIProviderSetting) -> tuple[str, str, str]:
     env_attrs = _ENV_MAP.get(row.provider_name, (None, None, None))
     stored_key = user_provider_key(row)
@@ -1446,6 +1471,10 @@ async def update_provider(
             )
     if body.available_models is not None:
         row.available_models = _dump_available_models(body.available_models, row.model or "")
+    await _clear_stale_scenario_routes(
+        db, current_user.id, row.provider_name,
+        _parse_available_models(row.available_models, ""),
+    )
     if "max_context_tokens" in body.model_fields_set:
         row.max_context_tokens = _clamp_token_limit(body.max_context_tokens, low=4000, high=2_000_000)
     if "max_output_tokens" in body.model_fields_set:

@@ -5,6 +5,7 @@ factory for an AIProvider; the factory selects a protocol adapter using the
 stored api_protocol field.
 """
 
+import json
 import logging
 from typing import Callable, Optional
 
@@ -32,6 +33,23 @@ from app.config import settings
 from app.utils.provider_credentials import user_provider_key
 
 logger = logging.getLogger(__name__)
+
+
+def _explicit_available_models(row) -> list[str]:
+    """Return only the provider's explicitly stored model catalog.
+
+    An empty catalog is treated as unknown (legacy rows/tests), never as a
+    reason to reject a route model.
+    """
+    raw = getattr(row, "available_models", "") or ""
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(m).strip() for m in parsed if str(m).strip()]
+
 
 # Runtime names predate the configurable settings scenarios. Resolve aliases
 # here so every caller uses the same user-owned route (including its model).
@@ -162,6 +180,7 @@ class AIProviderFactory:
 
             await ensure_ai_budget(db, int(user_id))
             resolved_provider_name = provider_name
+            scenario_route_model = False
 
             if not resolved_provider_name and scenario:
                 from app.models.ai_routing import AIRoutingSetting
@@ -221,6 +240,7 @@ class AIProviderFactory:
                     resolved_provider_name = route_row.provider_name
                 if route_row and route_row.model and not model:
                     model = route_row.model
+                    scenario_route_model = True
 
             if resolved_provider_name:
                 provider_query = select(AIProviderSetting).where(
@@ -256,6 +276,15 @@ class AIProviderFactory:
                 # the model's vendor/catalog limits.
                 from app.models.ai_model_preference import AIModelPreference
                 selected_model = model or row.model
+                if scenario_route_model and model and row.model and model != row.model:
+                    catalog = _explicit_available_models(row)
+                    if catalog and model not in catalog:
+                        logger.warning(
+                            "Ignoring stale scenario route model %s for provider %s; "
+                            "falling back to connection model %s",
+                            model, row.provider_name, row.model,
+                        )
+                        selected_model = row.model
                 override = await db.scalar(select(AIModelPreference).where(
                     AIModelPreference.user_id == user_id,
                     AIModelPreference.provider_name == row.provider_name,
