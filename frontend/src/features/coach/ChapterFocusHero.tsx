@@ -8,6 +8,7 @@ import { listConversations, type ConversationStudyMode } from '../../services/co
 import { getConversationPath } from '../../services/conversationRoute'
 import { Button, Notice, Skeleton } from '../../ui'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
+import { ChapterDistillationBar, useMaterialDistillation } from '../materials/DistillationProgressBar'
 import s from './chapterFocus.module.css'
 
 export function ChapterFocusHero({
@@ -31,6 +32,7 @@ export function ChapterFocusHero({
     queryFn: () => getMaterialWorkspace(materialId),
     staleTime: 20_000,
   })
+  const distillationQuery = useMaterialDistillation(materialId)
 
   const recentConvQuery = useQuery({
     queryKey: ['conversations', 'chapter', chapterId],
@@ -135,6 +137,14 @@ export function ChapterFocusHero({
         </div>
       )}
 
+      <ChapterDistillationBar
+        materialId={materialId}
+        chapterId={chapterId}
+        variant="card"
+        data={distillationQuery.data}
+        showBookSummary
+      />
+
       <div className={s.entryButtons}>
         <Button
           variant="primary"
@@ -172,6 +182,7 @@ export function ChapterFocusBanner({
     queryFn: () => getMaterialWorkspace(materialId),
     staleTime: 60_000,
   })
+  const distillationQuery = useMaterialDistillation(materialId)
   const workspace = workspaceQuery.data
   const chapter = workspace?.chapters.find(ch => ch.id === chapterId)
   if (!workspace || !chapter) return null
@@ -193,6 +204,12 @@ export function ChapterFocusBanner({
         )}
       </span>
       <span className={s.modeBadge}>{modeTag}</span>
+      <ChapterDistillationBar
+        materialId={materialId}
+        chapterId={chapterId}
+        variant="pill"
+        data={distillationQuery.data}
+      />
       <button
         type="button"
         className={s.linkBtn}

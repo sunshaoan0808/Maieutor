@@ -11,6 +11,7 @@ import { uploadImage } from '../../services/imageApi'
 import { stagePendingCoachImages } from '../../services/chatSession'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { MaterialWorkspacePanel } from './MaterialWorkspacePanel'
+import { ChapterDistillationBar } from './DistillationProgressBar'
 import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
 import { useCompanion } from '../companion/companionStore'
@@ -1713,6 +1714,13 @@ export const MaterialReader = memo(function MaterialReader({
                   <span className={s.outlineActionLabel}>
                     {trf('已定位到「{0}」', [shortTitle])}
                   </span>
+                  {targetChapter && (
+                    <ChapterDistillationBar
+                      materialId={material.id}
+                      chapterId={targetChapter.id}
+                      variant="pill"
+                    />
+                  )}
                   <div className={s.outlineActionBtns}>
                     <Button
                       size="sm"

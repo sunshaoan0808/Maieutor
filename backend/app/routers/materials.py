@@ -1973,6 +1973,14 @@ async def get_material_distillation_overview(
         elif r.scope == "chapter" and r.chapter_id is not None and int(r.chapter_id) not in seen_ch:
             seen_ch.add(int(r.chapter_id))
             chapters.append(item)
+    from app.services.material_distillation_service import get_material_distillation_progress
+
+    progress = await get_material_distillation_progress(
+        db,
+        int(current_user.id),
+        int(material.id),
+        material=material,
+    )
     return {
         "material_id": int(material.id),
         "title": material.title,
@@ -1980,6 +1988,103 @@ async def get_material_distillation_overview(
         "book": book,
         "exam": exam,
         "chapters": chapters,
+        "progress": progress,
+    }
+
+
+class MaterialDistillationTriggerBody(BaseModel):
+    chapter_id: Optional[int] = None
+
+
+@router.post("/{material_id}/distillation/trigger")
+async def trigger_material_distillation(
+    material_id: int,
+    body: Optional[MaterialDistillationTriggerBody] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Prioritize distilling a specific chapter (Priority 0) or kick off whole-book/exam distillation."""
+    from sqlalchemy import select as sa_select
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+    from app.services.doc_role_service import effective_role
+    from app.services.material_distillation_service import (
+        content_hash as _trig_hash,
+        queue_book_background_chapters,
+        queue_chapter_distillation,
+    )
+
+    material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+    uid = int(current_user.id)
+    target_chapter_id = body.chapter_id if body is not None else None
+    queued_count = 0
+
+    if target_chapter_id is not None:
+        ch = await db.scalar(
+            sa_select(Chapter).where(
+                Chapter.id == int(target_chapter_id),
+                Chapter.material_id == int(material.id),
+            )
+        )
+        if ch is None:
+            raise HTTPException(status_code=404, detail="章节不存在")
+        ch_text = str(ch.content or "").strip()
+        if ch.content_status == "scanned" and len(ch_text) < 40:
+            raise HTTPException(status_code=400, detail="当前章节为纯扫描页，请先执行 OCR 提取文字")
+        if len(ch_text) < 40 and ch.page_start is not None and ch.page_end is not None:
+            try:
+                service = MaterialService(db)
+                hydrated = await service.ensure_chapter_content(int(material.id), int(ch.id), uid)
+                ch_text = str(hydrated.get("content") or "").strip()
+            except Exception:
+                ch_text = str(ch.content or "").strip()
+        s_hash = _trig_hash(ch_text) if len(ch_text) >= 40 else ""
+        if await queue_chapter_distillation(
+            db,
+            uid,
+            int(material.id),
+            int(ch.id),
+            source_hash_val=s_hash,
+            priority=0,
+            force_retry=True,
+        ):
+            queued_count += 1
+        queued_count += await queue_book_background_chapters(
+            db,
+            uid,
+            int(material.id),
+            exclude_chapter_ids=(int(ch.id),),
+            initial_delay_seconds=30,
+            stagger_seconds=12,
+        )
+        await db.commit()
+        trigger_idle_digest_wakeup("distill_chapter_trigger")
+    elif effective_role(material) == "exam" and (material.content or "").strip():
+        from app.services.exam_distillation_service import queue_exam_distillation
+        if await queue_exam_distillation(
+            db,
+            uid,
+            int(material.id),
+            source_hash_val=_trig_hash(material.content),
+        ):
+            queued_count += 1
+        await db.commit()
+        trigger_idle_digest_wakeup("distill_exam_trigger")
+    else:
+        queued_count += await queue_book_background_chapters(
+            db,
+            uid,
+            int(material.id),
+            initial_delay_seconds=0,
+            stagger_seconds=10,
+            force_retry=True,
+        )
+        await db.commit()
+        trigger_idle_digest_wakeup("distill_book_trigger")
+
+    overview = await get_material_distillation_overview(material_id, db=db, current_user=current_user)
+    return {
+        **overview,
+        "queued_count": queued_count,
     }
 
 
@@ -1998,6 +2103,7 @@ async def export_material_distillation_skill(
         # Kickstart priority background distillation so the user doesn't wait in vain.
         try:
             material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+            from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
             from app.services.doc_role_service import effective_role
             from app.services.material_distillation_service import (
                 content_hash as _exp_hash,
@@ -2010,8 +2116,12 @@ async def export_material_distillation_skill(
                     source_hash_val=_exp_hash(material.content),
                 )
             else:
-                await queue_book_background_chapters(db, int(current_user.id), int(material.id))
+                await queue_book_background_chapters(
+                    db, int(current_user.id), int(material.id),
+                    initial_delay_seconds=0, stagger_seconds=10,
+                )
             await db.commit()
+            trigger_idle_digest_wakeup("distill_export_kickstart")
         except Exception:
             await db.rollback()
         raise HTTPException(status_code=404, detail="已为你加入后台静默蒸馏队列，通常几十秒即可完成，请稍后再点导出")

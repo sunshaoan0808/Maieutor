@@ -1071,7 +1071,7 @@ class MaterialService:
                             queue_book_background_chapters,
                             queue_chapter_distillation,
                         )
-                        await queue_chapter_distillation(
+                        queued_p0 = await queue_chapter_distillation(
                             self.db, user_id, material_id, chapter_id,
                             source_hash_val=_ch_distill_hash(next_content),
                             priority=0,
@@ -1087,6 +1087,9 @@ class MaterialService:
                                 source_hash_val=_ch_distill_hash(material.content),
                             )
                         await self.db.commit()
+                        if queued_p0:
+                            from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+                            trigger_idle_digest_wakeup("distill_chapter_open")
                     except Exception:
                         await self.db.rollback()
                 ch_title = str(chapter.title or "")
@@ -1126,7 +1129,7 @@ class MaterialService:
                         queue_book_background_chapters,
                         queue_chapter_distillation,
                     )
-                    await queue_chapter_distillation(
+                    queued_p0 = await queue_chapter_distillation(
                         self.db, user_id, material_id, chapter_id,
                         source_hash_val=_ch_distill_hash(ch_content),
                         priority=0,
@@ -1136,6 +1139,9 @@ class MaterialService:
                         exclude_chapter_ids=(chapter_id,),
                     )
                     await self.db.commit()
+                    if queued_p0:
+                        from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+                        trigger_idle_digest_wakeup("distill_chapter_open")
                 except Exception:
                     await self.db.rollback()
 

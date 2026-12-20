@@ -65,6 +65,8 @@ vi.mock('../../services/materialApi', () => ({
   getMaterialWorkspace: vi.fn(async () => ({
     title: 'Python 教程', chapters: [{ id: 14, title: '异常的处理', content_status: 'ready' }],
   })),
+  getMaterialDistillation: vi.fn(async () => null),
+  triggerMaterialDistillation: vi.fn(async () => null),
 }))
 vi.mock('../../services/coachApi', () => ({
   getLearningFocus: vi.fn(async () => ({ starter_hooks: [] })),

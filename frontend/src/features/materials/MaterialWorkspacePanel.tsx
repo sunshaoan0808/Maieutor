@@ -35,6 +35,11 @@ import { adoptServerNote } from '../../sync/adoptServerNote'
 import { syncEngine } from '../../sync/SyncEngine'
 import { Button, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
+import {
+  BookDistillationBar,
+  ChapterDistillationBar,
+  useMaterialDistillation,
+} from './DistillationProgressBar'
 import s from './materialWorkspace.module.css'
 
 function hasMapNodes(source: string) {
@@ -118,6 +123,7 @@ export function MaterialWorkspacePanel({
     queryFn: () => getMaterialWorkspace(materialId),
     staleTime: 20_000,
   })
+  const distillationQuery = useMaterialDistillation(materialId)
 
   const workspace = workspaceQuery.data
   const loaded = Boolean(workspace)
@@ -245,6 +251,7 @@ export function MaterialWorkspacePanel({
       toast.success(tr('已导出知识 Skill (SKILL.md)'), { description: file })
     } catch (err) {
       toast.error(getApiErrorMessage(err, tr('导出知识 Skill 失败，请稍后重试')))
+      void qc.invalidateQueries({ queryKey: ['material', 'distillation', materialId] })
     } finally {
       setExportingSkill(false)
     }
@@ -353,6 +360,8 @@ export function MaterialWorkspacePanel({
           <p>{workspace.ground_truth_warning}</p>
         </Notice>
       )}
+
+      <BookDistillationBar materialId={materialId} data={distillationQuery.data} />
 
       <section className={s.section} aria-label={tr('全书知识导图')}>
         {showMap ? (
@@ -478,6 +487,12 @@ export function MaterialWorkspacePanel({
                         {ch && <span className={s.stepPages}>{chapterMetaText(ch)}</span>}
                       </div>
                       <p className={s.stepReason}>{step.skip_reason || step.reason}</p>
+                      <ChapterDistillationBar
+                        materialId={materialId}
+                        chapterId={step.chapter_id}
+                        variant="inline"
+                        data={distillationQuery.data}
+                      />
                       {prereqNames.length > 0 && (
                         <p className={s.stepPrereq}>
                           {tr('建议前置：')} {prereqNames.join(' · ')}

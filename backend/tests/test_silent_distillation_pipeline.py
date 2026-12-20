@@ -562,3 +562,122 @@ async def test_stage2_priority_first_and_background_book_sweep(tmp_path):
     finally:
         await engine.dispose()
 
+
+@pytest.mark.asyncio
+async def test_stage2_progress_tracking_book_and_chapters_and_retry(tmp_path):
+    """Book-level & chapter-level progress tracks queued/running/completed/scanned and retries cleanly."""
+    from app.services.material_distillation_service import (
+        get_material_distillation_progress,
+        run_book_distillation,
+    )
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'progress_track.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="prog", email="prog@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add(Material(id=1, user_id=1, title="高等数学.pdf", file_type="pdf", content="preview"))
+            await db.flush()
+            for idx in range(1, 4):
+                db.add(Chapter(
+                    id=idx, material_id=1, title=f"第{idx}章 零点与连续", order_index=idx,
+                    page_start=(idx - 1) * 10 + 1, page_end=idx * 10,
+                    content=(
+                        f"第{idx}章：若函数在闭区间上连续，且两端函数值异号，则在开区间内至少有一个零点。"
+                        "该定理只保证存在性，不能单独断言唯一性。"
+                    ),
+                    content_status="ready",
+                ))
+            db.add(Chapter(
+                id=4, material_id=1, title="第4章 扫描附录", order_index=4,
+                page_start=31, page_end=40, content="", content_status="scanned",
+            ))
+            await db.flush()
+
+            # 1) Initial idle snapshot (scanned chapter counted separately, not blocking completion)
+            p0 = await get_material_distillation_progress(db, 1, 1)
+            assert p0["is_active"] is False
+            assert p0["book"]["total_chapters"] == 3
+            assert p0["book"]["scanned_chapters"] == 1
+            assert p0["book"]["percent"] == 0
+            assert p0["book"]["status"] == "idle"
+            assert p0["chapters_by_id"]["4"]["status"] == "scanned"
+            assert p0["chapters_by_id"]["1"]["status"] == "idle"
+
+            # 2) Queue Chapter 1 at Priority 0 and Chapters 2, 3 at Priority 1
+            assert await queue_chapter_distillation(db, 1, 1, 1, priority=0, now=NOW) is True
+            assert await queue_book_background_chapters(db, 1, 1, exclude_chapter_ids=(1,), now=NOW) == 2
+
+            p1 = await get_material_distillation_progress(db, 1, 1)
+            assert p1["is_active"] is True
+            assert p1["book"]["status"] == "queued"
+            assert p1["chapters_by_id"]["1"]["status"] == "queued_priority"
+            assert p1["chapters_by_id"]["1"]["percent"] == 25
+            assert p1["chapters_by_id"]["2"]["status"] == "queued"
+            assert p1["chapters_by_id"]["2"]["can_trigger"] is True
+
+            # 3) Simulate Chapter 2 failing and verify force_retry reuses same run_key with zero IntegrityError
+            j2 = await db.scalar(
+                select(AgentJob).where(AgentJob.user_id == 1, AgentJob.run_key.like("chdistill:1:2:%"))
+            )
+            assert j2 is not None
+            j2.status = "failed"
+            await db.flush()
+            pf = await get_material_distillation_progress(db, 1, 1)
+            assert pf["chapters_by_id"]["2"]["status"] == "failed"
+            assert await queue_chapter_distillation(db, 1, 1, 2, priority=0, force_retry=True, now=NOW) is True
+
+        # 4) Run all 3 chapters + book synthesis with a stub provider and verify 100% completion
+        fake_ch_payload = {
+            "summary_index": "闭区间连续且两端异号推出至少存在一个零点，不能推出唯一零点。",
+            "concepts": [{
+                "title": "零点存在定理",
+                "quote": "若函数在闭区间上连续，且两端函数值异号，则在开区间内至少有一个零点。",
+                "requires": ["闭区间上连续", "两端函数值异号"],
+                "supports": "开区间内至少存在一个零点",
+                "does_not_establish": ["不能断言零点恰好只有一个"],
+                "counterexample": {"text": "f(x)=x^3-x 在 [-2,2] 有三个零点", "origin": "model_derived"},
+                "probe": "连续且异号能否保证只有一个零点？",
+                "rubric": "能指出仅保证存在而不保证唯一",
+            }],
+        }
+        fake_book_payload = {
+            "summary_index": "全书围绕连续性、极限存在性与反例辨析展开。",
+            "mental_models": [{"name": "存在性 vs 唯一性", "mechanism": "存在定理不自动给唯一性", "when_to_use": "判断零点个数", "pitfalls": ["把至少当成恰好"]}],
+            "concept_chain": ["连续 -> 零点存在 -> 单调性补充唯一性"],
+            "honest_limits": ["仅覆盖文本章节"],
+        }
+
+        for cid in (1, 2, 3):
+            res = await run_chapter_distillation(
+                sessions, 1, 1, cid,
+                now=NOW,
+                provider_override=_StubChatProvider(fake_ch_payload),
+                force=True,
+            )
+            assert res["status"] == "completed"
+        book_res = await run_book_distillation(
+            sessions, 1, 1,
+            now=NOW,
+            provider_override=_StubChatProvider(fake_book_payload),
+            force=True,
+        )
+        assert book_res["status"] == "completed"
+
+        async with sessions() as db:
+            p_done = await get_material_distillation_progress(db, 1, 1)
+            assert p_done["book"]["distilled_chapters"] == 3
+            assert p_done["book"]["total_chapters"] == 3
+            assert p_done["book"]["book_synthesis_status"] == "ready"
+            assert p_done["book"]["percent"] == 100
+            assert p_done["book"]["status"] == "completed"
+            assert p_done["chapters_by_id"]["1"]["status"] == "completed"
+            assert p_done["chapters_by_id"]["1"]["percent"] == 100
+            assert p_done["chapters_by_id"]["1"]["concepts_count"] == 1
+    finally:
+        await engine.dispose()
+

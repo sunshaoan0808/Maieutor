@@ -578,6 +578,72 @@ export async function exportFolderMindmapToNote(
   )
 }
 
+export interface ChapterDistillationProgress {
+  chapter_id: number
+  title: string
+  parent_id: number | null
+  status: 'completed' | 'needs_review' | 'running' | 'queued_priority' | 'queued' | 'failed' | 'scanned' | 'idle'
+  percent: number
+  concepts_count: number
+  label: string
+  priority: number | null
+  updated_at: string | null
+  can_trigger: boolean
+}
+
+export interface BookDistillationProgress {
+  status: 'completed' | 'running' | 'queued' | 'partial' | 'failed' | 'scanned_only' | 'idle'
+  percent: number
+  distilled_chapters: number
+  total_chapters: number
+  scanned_chapters: number
+  running_chapters: number
+  queued_chapters: number
+  failed_chapters: number
+  needs_review_chapters: number
+  book_synthesis_status: 'ready' | 'running' | 'queued' | 'pending_chapters' | 'not_needed' | 'idle'
+  label: string
+  detail: string
+  can_trigger: boolean
+}
+
+export interface MaterialDistillationProgress {
+  doc_role: string
+  is_active: boolean
+  book: BookDistillationProgress
+  chapters: ChapterDistillationProgress[]
+  chapters_by_id: Record<string, ChapterDistillationProgress>
+}
+
+export interface MaterialDistillationOverview {
+  material_id: number
+  title: string
+  ready: boolean
+  book: Record<string, unknown> | null
+  exam: Record<string, unknown> | null
+  chapters: Array<Record<string, unknown>>
+  progress?: MaterialDistillationProgress
+}
+
+export async function getMaterialDistillation(
+  materialId: number,
+): Promise<MaterialDistillationOverview> {
+  return apiFetch<MaterialDistillationOverview>(`/api/materials/${materialId}/distillation`)
+}
+
+export async function triggerMaterialDistillation(
+  materialId: number,
+  chapterId?: number,
+): Promise<MaterialDistillationOverview & { queued_count: number }> {
+  return apiFetch<MaterialDistillationOverview & { queued_count: number }>(
+    `/api/materials/${materialId}/distillation/trigger`,
+    {
+      method: 'POST',
+      body: JSON.stringify(chapterId != null ? { chapter_id: chapterId } : {}),
+    },
+  )
+}
+
 export async function exportMaterialDistillationSkill(
   materialId: number,
   fallbackFilename?: string,

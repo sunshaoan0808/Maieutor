@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   prepareMaterialWorkspace: vi.fn(),
   saveChapterMindmap: vi.fn(),
   exportMaterialMindmapToNote: vi.fn(),
+  getMaterialDistillation: vi.fn(),
+  triggerMaterialDistillation: vi.fn(),
   listConversations: vi.fn(),
 }))
 
@@ -24,6 +26,8 @@ vi.mock('../../services/materialApi', async importOriginal => {
     prepareMaterialWorkspace: (...args: unknown[]) => mocks.prepareMaterialWorkspace(...args),
     saveChapterMindmap: (...args: unknown[]) => mocks.saveChapterMindmap(...args),
     exportMaterialMindmapToNote: (...args: unknown[]) => mocks.exportMaterialMindmapToNote(...args),
+    getMaterialDistillation: (...args: unknown[]) => mocks.getMaterialDistillation(...args),
+    triggerMaterialDistillation: (...args: unknown[]) => mocks.triggerMaterialDistillation(...args),
   }
 })
 
@@ -128,6 +132,102 @@ beforeEach(() => {
     material_id: 12,
     scope: 'merged',
   })
+  mocks.getMaterialDistillation.mockReset().mockResolvedValue({
+    material_id: 12,
+    title: '深度学习精要',
+    ready: true,
+    book: null,
+    exam: null,
+    chapters: [],
+    progress: {
+      doc_role: 'textbook',
+      is_active: false,
+      book: {
+        status: 'partial',
+        percent: 33,
+        distilled_chapters: 1,
+        total_chapters: 3,
+        scanned_chapters: 0,
+        running_chapters: 0,
+        queued_chapters: 0,
+        failed_chapters: 0,
+        needs_review_chapters: 0,
+        book_synthesis_status: 'pending_chapters',
+        label: '已蒸馏 1/3 章',
+        detail: '再完成 2 章将自动合成全书总纲',
+        can_trigger: true,
+      },
+      chapters: [],
+      chapters_by_id: {
+        '101': {
+          chapter_id: 101,
+          title: '前言与导论',
+          parent_id: null,
+          status: 'idle',
+          percent: 0,
+          concepts_count: 0,
+          label: '待蒸馏',
+          priority: null,
+          updated_at: null,
+          can_trigger: true,
+        },
+        '102': {
+          chapter_id: 102,
+          title: '第一章 梯度下降',
+          parent_id: null,
+          status: 'running',
+          percent: 65,
+          concepts_count: 0,
+          label: '正在蒸馏本章…',
+          priority: 0,
+          updated_at: null,
+          can_trigger: false,
+        },
+        '103': {
+          chapter_id: 103,
+          title: '第二章 反向传播',
+          parent_id: null,
+          status: 'completed',
+          percent: 100,
+          concepts_count: 4,
+          label: '已完成 · 4 个核心知识卡',
+          priority: 0,
+          updated_at: null,
+          can_trigger: false,
+        },
+      },
+    },
+  })
+  mocks.triggerMaterialDistillation.mockReset().mockImplementation(async (mid: number, cid?: number) => ({
+    material_id: mid,
+    title: '深度学习精要',
+    ready: true,
+    book: null,
+    exam: null,
+    chapters: [],
+    queued_count: cid ? 1 : 2,
+    progress: {
+      doc_role: 'textbook',
+      is_active: true,
+      book: {
+        status: 'queued',
+        percent: 33,
+        distilled_chapters: 1,
+        total_chapters: 3,
+        scanned_chapters: 0,
+        running_chapters: 0,
+        queued_chapters: 2,
+        failed_chapters: 0,
+        needs_review_chapters: 0,
+        book_synthesis_status: 'pending_chapters',
+        label: '后台蒸馏排队中（已完成 1/3 章 · 队列 2 章）',
+        detail: '再完成 2 章将自动合成全书总纲',
+        can_trigger: false,
+      },
+      chapters: [],
+      chapters_by_id: {},
+    },
+  }))
   mocks.listConversations.mockReset().mockResolvedValue([])
   host = document.createElement('div')
   document.body.append(host)
@@ -362,4 +462,61 @@ it('supports online editing of a mindmap in RichVisualBlock and saves back via o
   await settle()
 
   expect(onSaveMindmap).toHaveBeenCalledWith('mindmap\n  root((反向传播))\n    链式法则新节点')
+})
+
+it('renders both whole-book and per-chapter distillation progress bars and supports triggering', async () => {
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <MaterialWorkspacePanel materialId={12} view="roadmap" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  })
+  await settle()
+
+  // Book-level progress bar
+  const bookBar = host.querySelector('[role="progressbar"][aria-label="整本书知识蒸馏进度"]')
+  expect(bookBar).not.toBeNull()
+  expect(bookBar?.getAttribute('aria-valuenow')).toBe('33')
+  expect(host.textContent).toContain('1/3 章 · 33%')
+  expect(host.textContent).toContain('再完成 2 章将自动合成全书总纲')
+
+  // Chapter-level inline progress bars inside roadmap steps
+  const ch102Bar = host.querySelector('[role="progressbar"][aria-label="「第一章 梯度下降」蒸馏进度"]')
+  expect(ch102Bar?.getAttribute('aria-valuenow')).toBe('65')
+  expect(host.textContent).toContain('正在蒸馏本章…')
+
+  const triggerBookBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+    b.textContent?.includes('补全其余章节'),
+  )
+  expect(triggerBookBtn).toBeDefined()
+  await act(async () => { triggerBookBtn!.click() })
+  await settle()
+  expect(mocks.triggerMaterialDistillation).toHaveBeenCalledWith(12)
+})
+
+it('renders chapter distillation progress card with book summary inside ChapterFocusHero', async () => {
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ChapterFocusHero
+            materialId={12}
+            chapterId={103}
+            busy={false}
+            onStartMode={vi.fn()}
+            onExit={vi.fn()}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  })
+  await settle()
+
+  const chCardBar = host.querySelector('[role="progressbar"][aria-label="本章知识蒸馏进度"]')
+  expect(chCardBar?.getAttribute('aria-valuenow')).toBe('100')
+  expect(host.textContent).toContain('已完成 · 4 个核心知识卡')
+  expect(host.textContent).toContain('整本书进度：1/3 章')
 })

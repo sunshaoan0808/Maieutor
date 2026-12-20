@@ -399,6 +399,7 @@ async def queue_chapter_distillation(
     source_hash_val: str = "",
     priority: int = 0,
     delay_seconds: int = 0,
+    force_retry: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue a silent distillation job for a chapter.
@@ -419,6 +420,7 @@ async def queue_chapter_distillation(
                 MaterialDistillation.scope_key == scope_key,
                 MaterialDistillation.source_hash == source_hash_val,
                 MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
             )
         )
         if existing_distill is not None:
@@ -462,19 +464,35 @@ async def queue_chapter_distillation(
             return True
         return False
 
-    if source_hash_val:
-        already_completed = await db.scalar(
-            select(AgentJob.id).where(
-                AgentJob.user_id == int(user_id),
-                AgentJob.agent == CHAPTER_DISTILL_AGENT,
-                AgentJob.run_key == run_key,
-                AgentJob.status == "completed",
-            )
-        )
-        if already_completed is not None:
-            return False
-
     scheduled_at = current + timedelta(seconds=max(0, int(delay_seconds))) if priority > 0 else current
+
+    # Respect uq_agent_jobs_user_run_key: reuse/reset any prior job with the same run_key.
+    same_key_job = await db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == int(user_id),
+            AgentJob.run_key == run_key,
+        ).limit(1)
+    )
+    if same_key_job is not None:
+        if same_key_job.status == "completed" and not force_retry:
+            return False
+        if same_key_job.status != "failed" and not force_retry:
+            return False
+        same_key_job.status = "pending"
+        same_key_job.scheduled_for = scheduled_at
+        same_key_job.started_at = None
+        same_key_job.finished_at = None
+        same_key_job.result = None
+        same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
+        same_key_job.payload = {
+            "material_id": int(material_id),
+            "chapter_id": int(chapter_id),
+            "source_hash": source_hash_val,
+            "priority": int(priority),
+        }
+        await db.flush()
+        return True
+
     db.add(AgentJob(
         id=uuid4().hex,
         user_id=int(user_id),
@@ -504,6 +522,9 @@ async def queue_book_background_chapters(
     exclude_chapter_ids: tuple[int, ...] = (),
     now: datetime | None = None,
     max_chapters: int = 24,
+    initial_delay_seconds: int = 60,
+    stagger_seconds: int = 15,
+    force_retry: bool = False,
 ) -> int:
     """Queue remaining top-level book chapters at low background priority (priority=1).
 
@@ -521,12 +542,19 @@ async def queue_book_background_chapters(
         .order_by(Chapter.order_index.asc(), Chapter.id.asc())
         .limit(max(1, int(max_chapters)))
     )).all())
+    if not chapters:
+        chapters = list((await db.scalars(
+            select(Chapter)
+            .where(Chapter.material_id == int(material_id))
+            .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+            .limit(max(1, int(max_chapters)))
+        )).all())
     queued = 0
     for idx, ch in enumerate(chapters):
         cid = int(ch.id)
         if cid in excluded:
             continue
-        if ch.content_status == "scanned":
+        if ch.content_status == "scanned" and len(str(ch.content or "").strip()) < 40:
             continue
         ch_text = str(ch.content or "").strip()
         # Allow ready chapters OR lazy text-layer PDF chapters that have a known page range.
@@ -540,13 +568,328 @@ async def queue_book_background_chapters(
             int(material_id),
             cid,
             source_hash_val=s_hash,
-            priority=1,
-            delay_seconds=60 + idx * 15,
+            priority=0 if (initial_delay_seconds == 0 and idx == 0) else 1,
+            delay_seconds=max(0, int(initial_delay_seconds)) + idx * max(0, int(stagger_seconds)),
+            force_retry=force_retry,
             now=current,
         )
         if added:
             queued += 1
     return queued
+
+
+async def get_material_distillation_progress(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+    *,
+    material: Material | None = None,
+) -> dict[str, Any]:
+    """Compute live book-level & per-chapter distillation progress from DB rows + AgentJob queue."""
+    from app.services.doc_role_service import effective_role
+
+    mat = material or await db.scalar(
+        select(Material).where(Material.id == int(material_id), Material.user_id == int(user_id))
+    )
+    doc_role = effective_role(mat) if mat is not None else "textbook"
+
+    all_chapters = list((await db.scalars(
+        select(Chapter)
+        .where(Chapter.material_id == int(material_id))
+        .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+    )).all())
+    top_chapters = [c for c in all_chapters if c.parent_id is None] or all_chapters
+
+    distill_rows = list((await db.scalars(
+        select(MaterialDistillation)
+        .where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id == int(material_id),
+            MaterialDistillation.status != "reverted",
+        )
+        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+    )).all())
+
+    book_row: MaterialDistillation | None = None
+    exam_row: MaterialDistillation | None = None
+    chapter_distill_map: dict[int, MaterialDistillation] = {}
+    for row in distill_rows:
+        if row.scope == "book" and book_row is None:
+            book_row = row
+        elif row.scope == "exam" and exam_row is None:
+            exam_row = row
+        elif row.scope == "chapter" and row.chapter_id is not None:
+            cid = int(row.chapter_id)
+            if cid not in chapter_distill_map:
+                chapter_distill_map[cid] = row
+
+    jobs = list((await db.scalars(
+        select(AgentJob)
+        .where(
+            AgentJob.user_id == int(user_id),
+            AgentJob.agent.in_((CHAPTER_DISTILL_AGENT, "exam_distill")),
+        )
+        .order_by(AgentJob.created_at.desc(), AgentJob.id.desc())
+        .limit(300)
+    )).all())
+
+    chapter_job_map: dict[int, AgentJob] = {}
+    book_job: AgentJob | None = None
+    exam_job: AgentJob | None = None
+    for job in jobs:
+        payload = job.payload or {}
+        try:
+            job_mid = int(payload.get("material_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if job_mid != int(material_id):
+            continue
+        if job.agent == "exam_distill" and exam_job is None:
+            exam_job = job
+        elif job.task == "distill_book" and book_job is None:
+            book_job = job
+        elif job.task == "distill_chapter":
+            try:
+                job_cid = int(payload.get("chapter_id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if job_cid > 0 and job_cid not in chapter_job_map:
+                chapter_job_map[job_cid] = job
+
+    chapters_progress: list[dict[str, Any]] = []
+    chapters_by_id: dict[str, dict[str, Any]] = {}
+    for ch in all_chapters:
+        cid = int(ch.id)
+        drow = chapter_distill_map.get(cid)
+        cjob = chapter_job_map.get(cid)
+        ch_text_len = len(str(ch.content or "").strip())
+        has_page_range = ch.page_start is not None and ch.page_end is not None
+        is_scanned = ch.content_status == "scanned" and ch_text_len < 40
+        is_distillable = (not is_scanned) and (ch_text_len >= 40 or has_page_range)
+
+        concepts_count = len(((drow.payload_json or {}).get("concepts") or [])) if drow is not None else 0
+        job_priority = int(((cjob.payload or {}).get("priority") if cjob is not None else 1) or 0)
+        updated_iso = to_utc_iso(drow.updated_at) if drow is not None else (
+            to_utc_iso(cjob.finished_at or cjob.started_at or cjob.created_at) if cjob is not None else None
+        )
+
+        if drow is not None and drow.status in ("auto_verified", "human_confirmed"):
+            ch_status = "completed"
+            ch_pct = 100
+            ch_label = f"已完成 · {concepts_count} 个核心知识卡" if concepts_count else "已完成蒸馏"
+            can_trigger = False
+        elif drow is not None and drow.status == "needs_review":
+            ch_status = "needs_review"
+            ch_pct = 100
+            ch_label = "已提取（待核对）"
+            can_trigger = True
+        elif cjob is not None and cjob.status == "running":
+            ch_status = "running"
+            ch_pct = 65
+            ch_label = "正在蒸馏本章…"
+            can_trigger = False
+        elif cjob is not None and cjob.status == "pending":
+            if job_priority == 0:
+                ch_status = "queued_priority"
+                ch_pct = 25
+                ch_label = "优先队列中（即将开始）"
+                can_trigger = False
+            else:
+                ch_status = "queued"
+                ch_pct = 15
+                ch_label = "后台排队中"
+                can_trigger = True  # Allow promoting to Priority 0
+        elif is_scanned:
+            ch_status = "scanned"
+            ch_pct = 0
+            ch_label = "纯扫描页，OCR 后自动蒸馏"
+            can_trigger = False
+        elif cjob is not None and cjob.status == "failed":
+            ch_status = "failed"
+            ch_pct = 0
+            ch_label = "蒸馏暂未完成，可重试"
+            can_trigger = is_distillable
+        else:
+            ch_status = "idle"
+            ch_pct = 0
+            ch_label = "待蒸馏" if is_distillable else "正文过短，暂不蒸馏"
+            can_trigger = is_distillable
+
+        entry = {
+            "chapter_id": cid,
+            "title": ch.title,
+            "parent_id": ch.parent_id,
+            "status": ch_status,
+            "percent": ch_pct,
+            "concepts_count": concepts_count,
+            "label": ch_label,
+            "priority": job_priority if cjob is not None else None,
+            "updated_at": updated_iso,
+            "can_trigger": can_trigger,
+        }
+        chapters_progress.append(entry)
+        chapters_by_id[str(cid)] = entry
+
+    top_ids = {int(c.id) for c in top_chapters}
+    top_entries = [e for e in chapters_progress if int(e["chapter_id"]) in top_ids]
+    scanned_count = sum(1 for e in top_entries if e["status"] == "scanned")
+    distillable_entries = [
+        e for e in top_entries
+        if e["status"] != "scanned" and e["label"] != "正文过短，暂不蒸馏"
+    ]
+    distillable_total = len(distillable_entries)
+    distilled_count = sum(1 for e in distillable_entries if e["status"] == "completed")
+    needs_review_count = sum(1 for e in distillable_entries if e["status"] == "needs_review")
+    running_count = sum(1 for e in distillable_entries if e["status"] == "running")
+    queued_count = sum(1 for e in distillable_entries if e["status"] in ("queued", "queued_priority"))
+    failed_count = sum(1 for e in distillable_entries if e["status"] == "failed")
+    running_titles = [e["title"] for e in distillable_entries if e["status"] == "running"]
+
+    if book_row is not None and book_row.status in ("auto_verified", "human_confirmed"):
+        book_synth = "ready"
+    elif book_job is not None and book_job.status == "running":
+        book_synth = "running"
+    elif book_job is not None and book_job.status == "pending":
+        book_synth = "queued"
+    elif distillable_total < BOOK_MIN_CHAPTERS:
+        book_synth = "not_needed"
+    elif distilled_count < BOOK_MIN_CHAPTERS:
+        book_synth = "pending_chapters"
+    else:
+        book_synth = "idle"
+
+    if doc_role == "exam":
+        if exam_row is not None:
+            book_status = "completed"
+            book_pct = 100
+            book_label = "试卷命题套路蒸馏已完成"
+            book_detail = "已拆解整卷题型、高频考点与举一反三变式规则"
+            can_trigger_book = False
+        elif exam_job is not None and exam_job.status == "running":
+            book_status = "running"
+            book_pct = 55
+            book_label = "正在蒸馏试卷命题套路…"
+            book_detail = "正在按题拆解并提取高频考点与陷阱"
+            can_trigger_book = False
+        elif exam_job is not None and exam_job.status == "pending":
+            book_status = "queued"
+            book_pct = 20
+            book_label = "已加入试卷蒸馏队列…"
+            book_detail = "后台即将开始拆题与套路提炼"
+            can_trigger_book = False
+        elif exam_job is not None and exam_job.status == "failed":
+            book_status = "failed"
+            book_pct = 0
+            book_label = "试卷蒸馏暂未成功"
+            book_detail = "可点击重新开始后台蒸馏"
+            can_trigger_book = bool((mat.content or "").strip()) if mat is not None else False
+        else:
+            book_status = "idle"
+            book_pct = 0
+            book_label = "尚未开始试卷蒸馏"
+            book_detail = "点击即可在后台自动拆解全卷考点与套路"
+            can_trigger_book = bool((mat.content or "").strip()) if mat is not None else False
+        is_active = book_status in ("running", "queued")
+    else:
+        if distillable_total == 0:
+            if scanned_count > 0:
+                book_status = "scanned_only"
+                book_pct = 0
+                book_label = "纯扫描版 PDF（等待按章 OCR）"
+                book_detail = f"共 {scanned_count} 章无可选文字层；对章节执行 OCR 后将自动蒸馏"
+                can_trigger_book = False
+            elif book_row is not None:
+                book_status = "completed"
+                book_pct = 100
+                book_label = "全书知识蒸馏已完成"
+                book_detail = "已提炼核心认知骨架"
+                can_trigger_book = False
+            else:
+                book_status = "idle"
+                book_pct = 0
+                book_label = "暂无可蒸馏章节"
+                book_detail = "当前资料尚未拆出带页码或正文的章节"
+                can_trigger_book = False
+        else:
+            if distillable_total >= BOOK_MIN_CHAPTERS:
+                ch_pct_part = round(min(1.0, distilled_count / distillable_total) * 90)
+                synth_bonus = (
+                    10 if book_synth == "ready"
+                    else (6 if book_synth == "running" else (2 if book_synth == "queued" else 0))
+                )
+                run_bump = 3 if (running_count > 0 and ch_pct_part < 87) else 0
+                book_pct = 100 if (distilled_count >= distillable_total and book_synth == "ready") else min(99, ch_pct_part + synth_bonus + run_bump)
+            else:
+                ch_pct_part = round(min(1.0, distilled_count / distillable_total) * 100)
+                run_bump = 15 if (running_count > 0 and ch_pct_part < 85) else 0
+                book_pct = 100 if distilled_count >= distillable_total else min(99, ch_pct_part + run_bump)
+
+            if book_pct >= 100:
+                book_status = "completed"
+                book_label = f"全书蒸馏完成（{distilled_count}/{distillable_total} 章）"
+            elif running_count > 0 or book_synth == "running":
+                book_status = "running"
+                if book_synth == "running":
+                    book_label = f"正在合成全书认知骨架…（{distilled_count}/{distillable_total} 章）"
+                else:
+                    active_name = running_titles[0][:18] if running_titles else "当前章节"
+                    book_label = f"正在蒸馏「{active_name}」…（已完成 {distilled_count}/{distillable_total} 章）"
+            elif queued_count > 0 or book_synth == "queued":
+                book_status = "queued"
+                book_label = f"后台蒸馏排队中（已完成 {distilled_count}/{distillable_total} 章 · 队列 {queued_count} 章）"
+            elif distilled_count > 0:
+                book_status = "partial"
+                book_label = f"已蒸馏 {distilled_count}/{distillable_total} 章"
+            elif failed_count > 0:
+                book_status = "failed"
+                book_label = "部分章节蒸馏未成功"
+            else:
+                book_status = "idle"
+                book_label = f"尚未开始全书蒸馏（共 {distillable_total} 章）"
+
+            detail_parts: list[str] = []
+            if book_synth == "ready":
+                mm_count = len(((book_row.payload_json or {}).get("mental_models") or [])) if book_row is not None else 0
+                detail_parts.append(f"全书骨架已合成（{mm_count} 个心智模型）" if mm_count else "全书骨架已合成")
+            elif book_synth == "running":
+                detail_parts.append("全书心智模型骨架合成中")
+            elif book_synth == "queued":
+                detail_parts.append("全书心智模型骨架已排队")
+            elif book_synth == "pending_chapters":
+                need_more = max(1, BOOK_MIN_CHAPTERS - distilled_count)
+                detail_parts.append(f"再完成 {need_more} 章将自动合成全书总纲")
+            if needs_review_count > 0:
+                detail_parts.append(f"{needs_review_count} 章待核对")
+            if scanned_count > 0:
+                detail_parts.append(f"已跳过 {scanned_count} 章纯扫描页")
+            book_detail = " · ".join(detail_parts) if detail_parts else "点开任意章节会自动优先蒸馏该章，其余章节后台静默补全"
+
+            unqueued_remaining = distillable_total - distilled_count - running_count - queued_count
+            can_trigger_book = unqueued_remaining > 0
+
+        is_active = bool(running_count > 0 or queued_count > 0 or book_synth in ("running", "queued"))
+
+    return {
+        "doc_role": doc_role,
+        "is_active": is_active,
+        "book": {
+            "status": book_status,
+            "percent": int(book_pct),
+            "distilled_chapters": distilled_count,
+            "total_chapters": distillable_total,
+            "scanned_chapters": scanned_count,
+            "running_chapters": running_count,
+            "queued_chapters": queued_count,
+            "failed_chapters": failed_count,
+            "needs_review_chapters": needs_review_count,
+            "book_synthesis_status": book_synth,
+            "label": book_label,
+            "detail": book_detail,
+            "can_trigger": can_trigger_book,
+        },
+        "chapters": chapters_progress,
+        "chapters_by_id": chapters_by_id,
+    }
 
 
 async def run_chapter_distillation(
