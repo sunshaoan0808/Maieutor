@@ -224,7 +224,10 @@ class AISettingsModelCatalogTests(unittest.IsolatedAsyncioTestCase):
             enabled=True,
         )
         fake_db = SimpleNamespace(
-            execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: row)),
+            execute=AsyncMock(return_value=SimpleNamespace(
+                scalar_one_or_none=lambda: row,
+                scalars=lambda: SimpleNamespace(all=lambda: []),
+            )),
             commit=AsyncMock(),
             refresh=AsyncMock(),
         )

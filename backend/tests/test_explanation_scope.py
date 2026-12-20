@@ -63,7 +63,8 @@ async def test_request_retains_grounding_without_automatic_classroom_baggage(rep
     assert '两个任务需要全部完成' in prompt and expected in prompt
     assert '```teach-demo' not in prompt
     tools = {item['function']['name'] for item in requests[0]['tools']}
-    assert not tools.intersection({'present_mindmap', 'propose_study_plan', 'create_goal_tasks'})
+    assert not tools.intersection({'propose_study_plan', 'create_goal_tasks'})
+    assert 'present_mindmap' in tools
     if expected == '一句大白话':
         assert 'trace_concept_graph' not in tools and '从头带我学' not in prompt
     else:
