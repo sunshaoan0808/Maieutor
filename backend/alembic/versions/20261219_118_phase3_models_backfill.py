@@ -24,7 +24,7 @@ def upgrade() -> None:
     sa.Column('user_id', sa.Integer(), nullable=False),
     sa.Column('compaction_type', sa.String(length=20), nullable=False),
     sa.Column('status', sa.String(length=20), nullable=False),
-    sa.Column('auto_applied', sa.Boolean(), server_default=sa.text('(false)'), nullable=False),
+    sa.Column('auto_applied', sa.Boolean(), server_default=sa.false(), nullable=False),
     sa.Column('title', sa.String(length=120), nullable=False),
     sa.Column('reason', sa.Text(), nullable=False),
     sa.Column('target_memory_id', sa.Integer(), nullable=True),
@@ -50,7 +50,7 @@ def upgrade() -> None:
     sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
     sa.Column('project_id', sa.Integer(), nullable=False),
     sa.Column('folder_path', sa.String(length=400), nullable=False, comment='规范化的虚拟文件夹路径，例如 深入理解agent 或 课程/AI'),
-    sa.Column('include_subfolders', sa.Boolean(), server_default='1', nullable=False, comment='是否包含子文件夹内资料'),
+    sa.Column('include_subfolders', sa.Boolean(), server_default=sa.true(), nullable=False, comment='是否包含子文件夹内资料'),
     sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=True),
     sa.ForeignKeyConstraint(['project_id'], ['chat_projects.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
@@ -117,9 +117,9 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column('study_mode', sa.String(length=20), nullable=True, comment='学习入口模式: guided | diagnostic | free'))
 
     with op.batch_alter_table('coach_preferences', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('silent_reflection_enabled', sa.Boolean(), server_default=sa.text('1'), nullable=False))
+        batch_op.add_column(sa.Column('silent_reflection_enabled', sa.Boolean(), server_default=sa.true(), nullable=False))
         batch_op.add_column(sa.Column('memory_compaction_mode', sa.String(length=20), server_default='semi_auto', nullable=False))
-        batch_op.add_column(sa.Column('cross_domain_transfer_enabled', sa.Boolean(), server_default=sa.text('1'), nullable=False))
+        batch_op.add_column(sa.Column('cross_domain_transfer_enabled', sa.Boolean(), server_default=sa.true(), nullable=False))
         batch_op.add_column(sa.Column('last_awakened_at', sa.DateTime(), nullable=True))
 
     with op.batch_alter_table('concept_edges', schema=None) as batch_op:
