@@ -392,6 +392,7 @@ class MaterialService:
                             material.page_crop_json = serialized
             except Exception as exc:
                 logger.warning("PDF 裁边计算降级: %s", safe_exception_summary(exc))
+        await sync_material_to_bound_project_folders(self.db, user_id=int(user_id), material=material)
         if is_image_material:
             await self.db.commit()
             await self.db.refresh(material)
@@ -588,7 +589,9 @@ class MaterialService:
         if content is not None:
             material.content = content
             material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest() if content.strip() else None
-            material.content_status = "extracted" if (content.strip() or not material.file_path) else "failed"
+            # An explicit PATCH is a user-owned edit, including an intentional
+            # clear of an uploaded TXT; only extraction failures mark "failed".
+            material.content_status = "extracted"
         if (title is not None or content is not None) and (getattr(material, "doc_role_source", "auto") or "auto") != "manual":
             material.doc_role = classify_doc_role(material.title, (material.content or "")[:800])
             material.doc_role_source = "auto"
@@ -998,7 +1001,8 @@ class MaterialService:
         mat_content = material.content or ""
         mat_content_status = str(material.content_status or "")
         ch_title = str(chapter.title or "")
-        ch_content = chapter.content or ""
+        stored_content = chapter.content or ""
+        ch_content = await chapter_source_text(self.db, material, chapter) if stored_content else ""
         ch_status = str(chapter.content_status or "")
         ch_page_start = chapter.page_start
         ch_page_end = chapter.page_end
@@ -1016,6 +1020,19 @@ class MaterialService:
         is_pdf = file_type.lower().lstrip(".") == "pdf"
         lazy_pdf = is_pdf and mat_content_status in ("partial", "pending")
         source = from_repo_relative(file_path) if is_pdf and file_path else None
+
+        # OCR owns its page blocks. Native preparation must neither append image
+        # references to them nor turn a partly recognized chapter into a full one.
+        if is_pdf and stored_content.startswith("[P.") and ch_status in ("extracted", "partial", "ready"):
+            return {
+                "chapter_id": chapter_id, "material_id": material_id, "title": ch_title,
+                "page_start": ch_page_start, "page_end": ch_page_end,
+                "content_status": ("scanned" if not ch_content else
+                                   "partial" if ch_content != stored_content else ch_status),
+                "content": ch_content,
+                "extracted_now": False, "is_scanned": not ch_content,
+                "subchapters_created": 0, "subchapters": children_summary,
+            }
 
         # Already classified as scanned with no text layer: return immediately
         # without respawning subprocess extraction on every subsequent turn.
@@ -1052,7 +1069,8 @@ class MaterialService:
                     extracted_now = True
                 else:
                     next_status = "scanned"
-            elif mat_content and ch_source_start is not None and ch_source_end is not None:
+            elif (mat_content and ch_source_start is not None and ch_source_end is not None
+                  and 0 <= ch_source_start < ch_source_end <= len(mat_content)):
                 text = mat_content[int(ch_source_start):int(ch_source_end)].strip()
                 if text:
                     next_content, next_status = text, "ready"
@@ -1060,7 +1078,7 @@ class MaterialService:
 
         new_prepared_hash = ch_prepared_hash
         pending_subchapters: list[dict[str, Any]] = []
-        needs_write = extracted_now or (next_status != ch_status)
+        needs_write = extracted_now or (next_status != ch_status) or ch_content != stored_content
         if next_content.strip() and next_status != "scanned":
             if next_status != "ready":
                 next_status = "ready"
@@ -1125,6 +1143,10 @@ class MaterialService:
                 ).execution_options(populate_existing=True))
                 if chapter is None:
                     raise ValueError(f"章节不存在: {chapter_id}")
+                if ((chapter.content or "") != stored_content or (material.content or "") != mat_content
+                        or (chapter.page_start, chapter.page_end) != (ch_page_start, ch_page_end)
+                        or (chapter.source_start, chapter.source_end) != (ch_source_start, ch_source_end)):
+                    raise ValueError("章节或资料内容已变化，请重新加载")
                 children = list((await self.db.scalars(select(Chapter).where(
                     Chapter.material_id == material_id, Chapter.parent_id == chapter_id,
                 ).order_by(Chapter.order_index, Chapter.id))).all())
@@ -1152,11 +1174,13 @@ class MaterialService:
                 if is_pdf and material.pdf_text_layer is None and extracted_now:
                     material.pdf_text_layer = True
                 top = [ch for ch in all_chapters if ch.parent_id is None]
-                if is_pdf and material.content_status in ("pending", "partial") and top and all(
+                if is_pdf and not mat_content.startswith("[P.") and material.content_status in ("pending", "partial") and top and all(
                     ch.content_status == "ready" and (ch.content or "").strip() for ch in top
                 ):
                     material.content = "\n\n".join(f"## {ch.title}\n\n{ch.content}" for ch in top)
                     material.content_status = "extracted"
+                    if material.doc_role_source != "manual":
+                        material.doc_role = classify_doc_role(material.title, material.content)
                 await self.db.flush()
                 # Only top-level chapters of lazy/chapter-managed PDFs own incremental
                 # SQL chunks; sub-chapters share parent pages and ordinary full documents
@@ -1169,6 +1193,7 @@ class MaterialService:
                         )
                 await checkpoint()
                 await self.db.commit()
+                prepare_exercises(user_id, material_id, next_content, cid=chapter_id, title=ch_title)
                 ch_title = str(chapter.title or "")
                 ch_page_start, ch_page_end = chapter.page_start, chapter.page_end
                 ch_status = str(chapter.content_status or "ready")
@@ -1184,6 +1209,13 @@ class MaterialService:
             ).execution_options(populate_existing=True))
             if chapter is None:
                 raise ValueError(f"章节不存在: {chapter_id}")
+            if (chapter.content or "") != stored_content:
+                raise ValueError("章节内容已变化，请重新加载")
+            if stored_content and not ch_content:
+                chapter.content = None
+                chapter.prepared_content_hash = None
+                if next_status == "ready":
+                    next_status = "pending"
             if next_status != chapter.content_status:
                 chapter.content_status = next_status
             await checkpoint()

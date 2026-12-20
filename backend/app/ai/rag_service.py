@@ -899,8 +899,6 @@ class RAGService:
                     model=model,
                 )
 
-            # 确保 ChromaDB client 和 collection 存在
-            self._ensure_chroma_collection()
             if rebuild_splitter or self._splitter is None:
                 self._splitter = TextChunkSplitter(
                     chunk_size=new_chunk_size,

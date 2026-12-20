@@ -408,7 +408,9 @@ class MaterialServiceHybridContextTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertFalse(db.in_transaction())
                 self.assertIn("BELL_OFFSET_9000", reply)
-                sent_prompt = fake_provider.chat.await_args.kwargs["messages"][0]["content"]
+                call = fake_provider.chat.await_args
+                sent_messages = call.kwargs.get("messages") or call.args[0]
+                sent_prompt = sent_messages[0]["content"]
                 self.assertIn("BELL_OFFSET_9000", sent_prompt)
                 self.assertIn("local hidden variable", sent_prompt)
 

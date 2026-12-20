@@ -971,10 +971,8 @@ class MaterialIndexRebuilder:
         get_runtime = getattr(self.rag, "get_retrieval_runtime", None)
         runtime = await get_runtime(user_id) if get_runtime is not None else None
         if runtime is None:
-            # Legacy/global RAG configuration has no per-user runtime.
-            collection = getattr(self.rag, "_collection", None)
-            if collection is not None:
-                await asyncio.to_thread(collection.delete, where={"user_id": str(user_id)})
+            # Legacy/global RAG configuration has no per-user runtime. ChromaDB
+            # was removed in SQL-native mode; never delete from a legacy collection.
             return
 
         def _delete() -> None:
