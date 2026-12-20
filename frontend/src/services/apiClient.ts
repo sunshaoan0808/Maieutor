@@ -284,3 +284,53 @@ export function scopedApiFetch(): typeof apiFetch {
   const session = captureApiSession()
   return <T = any>(url: string, options: RequestInit = {}) => apiFetch<T>(url, options, session)
 }
+
+/** Download an authenticated text/markdown file attachment (e.g. SKILL.md) via browser save. */
+export async function apiDownloadTextFile(
+  url: string,
+  fallbackFilename: string,
+): Promise<string> {
+  const session = captureApiSession()
+  session.assertActive()
+  const headers = new Headers()
+  headers.set('Accept-Language', localeTag())
+  headers.set('X-Mnemox-Locale', localeTag())
+  headers.set('X-Mnemox-Time-Zone', Intl.DateTimeFormat().resolvedOptions().timeZone)
+  if (session.userId !== null) headers.set('X-Mnemox-User-Id', String(session.userId))
+
+  const res = await fetch(url, {
+    method: 'GET',
+    headers,
+    signal: session.signal,
+    redirect: 'follow',
+    credentials: 'same-origin',
+  })
+  session.assertActive()
+  if (!res.ok) {
+    const errorText = await res.text()
+    const parsed = parseErrorBody(errorText, res.status)
+    throw new ApiRequestError(parsed.message || `HTTP ${res.status}`, {
+      status: res.status,
+      code: parsed.code,
+      detail: parsed.detail,
+      body: errorText,
+    })
+  }
+  const text = await res.text()
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const match = disposition.match(/filename="?([^";\n]+)"?/i)
+  const filename = (match?.[1] || fallbackFilename).trim() || fallbackFilename
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
+  const blobUrl = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = blobUrl
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+  }
+  return filename
+}

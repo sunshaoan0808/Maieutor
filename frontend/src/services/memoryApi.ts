@@ -1,4 +1,4 @@
-import { apiFetch } from './apiClient'
+import { apiDownloadTextFile, apiFetch } from './apiClient'
 
 export interface MemoryItem {
   id: number
@@ -349,4 +349,8 @@ export async function narrowMemoryCompaction(
   } catch {
     return null
   }
+}
+
+export async function exportLearnerDnaSkill(): Promise<string> {
+  return apiDownloadTextFile('/api/memory/learner-dna/export-skill', 'learning-dna-SKILL.md')
 }

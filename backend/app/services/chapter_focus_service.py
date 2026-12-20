@@ -275,6 +275,29 @@ async def build_chapter_focus_context(
                 ])
             if parked:
                 notes.extend(['下面是以前暂缓的问题，讲到对应概念时用作例子，自然接回，不另加任务。', parked])
+            try:
+                from app.services.material_distillation_service import (
+                    content_hash as _focus_distill_hash,
+                    get_verified_book_distillation,
+                    queue_book_background_chapters,
+                    queue_chapter_distillation,
+                )
+                async with db.begin_nested():
+                    book_distill = await get_verified_book_distillation(db, user_id, int(material.id))
+                    if book_distill and book_distill.get('summary_index'):
+                        notes.append(f"[全书认知骨架参考（望远镜视野，细则以本章原文为准）]\n{book_distill['summary_index']}")
+                    if len(chapter_text) >= 40:
+                        await queue_chapter_distillation(
+                            db, user_id, int(material.id), int(chapter.id),
+                            source_hash_val=_focus_distill_hash(chapter_text),
+                            priority=0,
+                        )
+                        await queue_book_background_chapters(
+                            db, user_id, int(material.id),
+                            exclude_chapter_ids=(int(chapter.id),),
+                        )
+            except Exception:
+                pass
         except Exception as exc:
             logger.warning('Chapter teaching notes unavailable: %s', type(exc).__name__)
     if include_teaching and chapter.mindmap_source and chapter.mindmap_source.strip():

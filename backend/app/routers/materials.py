@@ -1995,7 +1995,26 @@ async def export_material_distillation_skill(
 
     overview = await get_material_distillation_overview(material_id, db=db, current_user=current_user)
     if not overview["ready"]:
-        raise HTTPException(status_code=404, detail="该资料尚未生成静默蒸馏内容，阅读章节或稍后将自动完成")
+        # Kickstart priority background distillation so the user doesn't wait in vain.
+        try:
+            material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+            from app.services.doc_role_service import effective_role
+            from app.services.material_distillation_service import (
+                content_hash as _exp_hash,
+                queue_book_background_chapters,
+            )
+            if effective_role(material) == "exam" and (material.content or "").strip():
+                from app.services.exam_distillation_service import queue_exam_distillation
+                await queue_exam_distillation(
+                    db, int(current_user.id), int(material.id),
+                    source_hash_val=_exp_hash(material.content),
+                )
+            else:
+                await queue_book_background_chapters(db, int(current_user.id), int(material.id))
+            await db.commit()
+        except Exception:
+            await db.rollback()
+        raise HTTPException(status_code=404, detail="已为你加入后台静默蒸馏队列，通常几十秒即可完成，请稍后再点导出")
     chapter_items = [
         {"chapter_id": c["chapter_id"], "status": c["status"], "concepts": (c.get("payload") or {}).get("concepts") or []}
         for c in overview["chapters"]

@@ -1,4 +1,4 @@
-import { ApiRequestError, apiFetch } from './apiClient'
+import { ApiRequestError, apiDownloadTextFile, apiFetch } from './apiClient'
 import type { RetrievalProjectionStatus } from './aiSettingsApi'
 
 export interface KnowledgeExtractionStatus {
@@ -575,5 +575,15 @@ export async function exportFolderMindmapToNote(
         ...(title ? { title } : {}),
       }),
     },
+  )
+}
+
+export async function exportMaterialDistillationSkill(
+  materialId: number,
+  fallbackFilename?: string,
+): Promise<string> {
+  return apiDownloadTextFile(
+    `/api/materials/${materialId}/distillation/export-skill`,
+    fallbackFilename || `material-${materialId}-SKILL.md`,
   )
 }

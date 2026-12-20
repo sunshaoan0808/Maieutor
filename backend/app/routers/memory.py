@@ -694,7 +694,16 @@ async def export_my_learner_dna_skill(
     )
     item = await get_learner_dna(db, int(current_user.id))
     if item is None:
-        raise HTTPException(status_code=404, detail="尚未生成学习 DNA，完成更多学习对话后将自动静默生成")
+        try:
+            from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
+            await queue_learner_dna_distillation(db, int(current_user.id), reason="export_click")
+            await db.commit()
+        except Exception:
+            await db.rollback()
+        raise HTTPException(
+            status_code=404,
+            detail="尚未生成学习 DNA（需至少 8 轮有效学习对话）；已加入后台检查队列，满足条件后将自动静默生成",
+        )
     md = export_learner_dna_skill_md(item["dna"], label=f"{current_user.username}-learning-dna")
     return PlainTextResponse(
         content=md,

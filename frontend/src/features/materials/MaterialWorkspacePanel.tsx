@@ -8,6 +8,7 @@ import {
   CalendarDays,
   CheckCircle2,
   Compass,
+  Download,
   FileWarning,
   GitBranch,
   Loader2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import {
+  exportMaterialDistillationSkill,
   exportMaterialMindmapToNote,
   getMaterialWorkspace,
   prepareMaterialWorkspace,
@@ -104,6 +106,7 @@ export function MaterialWorkspacePanel({
   const [userIntent, setUserIntent] = useState('')
   const [preparing, setPreparing] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [exportingSkill, setExportingSkill] = useState(false)
   const [scheduling, setScheduling] = useState(false)
   const [proposalId, setProposalId] = useState<number | null>(null)
   const [planned, setPlanned] = useState(false)
@@ -234,6 +237,19 @@ export function MaterialWorkspacePanel({
     }
   }
 
+  const handleExportSkill = async () => {
+    if (exportingSkill) return
+    setExportingSkill(true)
+    try {
+      const file = await exportMaterialDistillationSkill(materialId)
+      toast.success(tr('已导出知识 Skill (SKILL.md)'), { description: file })
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, tr('导出知识 Skill 失败，请稍后重试')))
+    } finally {
+      setExportingSkill(false)
+    }
+  }
+
   const openChapterCoach = (chapterId: number) => {
     navigate(`/?material_id=${materialId}&chapter_id=${chapterId}`)
   }
@@ -312,6 +328,11 @@ export function MaterialWorkspacePanel({
         onClick={() => void handleExportMergedNote()}>
         {exporting ? <Loader2 size={14} className={s.spin} aria-hidden /> : <BookmarkPlus size={14} aria-hidden />}
         {tr('导出总导图到笔记')}
+      </Button>
+      <Button size="sm" variant="secondary" disabled={exportingSkill}
+        onClick={() => void handleExportSkill()}>
+        {exportingSkill ? <Loader2 size={14} className={s.spin} aria-hidden /> : <Download size={14} aria-hidden />}
+        {tr('导出知识 Skill')}
       </Button>
     </>
   )

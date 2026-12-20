@@ -1068,11 +1068,17 @@ class MaterialService:
                     try:
                         from app.services.material_distillation_service import (
                             content_hash as _ch_distill_hash,
+                            queue_book_background_chapters,
                             queue_chapter_distillation,
                         )
                         await queue_chapter_distillation(
                             self.db, user_id, material_id, chapter_id,
                             source_hash_val=_ch_distill_hash(next_content),
+                            priority=0,
+                        )
+                        await queue_book_background_chapters(
+                            self.db, user_id, material_id,
+                            exclude_chapter_ids=(chapter_id,),
                         )
                         if became_full_extracted and material.doc_role == "exam" and material.content:
                             from app.services.exam_distillation_service import queue_exam_distillation
@@ -1113,6 +1119,25 @@ class MaterialService:
             ch_page_start, ch_page_end = chapter.page_start, chapter.page_end
             ch_status = str(chapter.content_status or next_status)
             ch_content = chapter.content or ""
+            if ch_content and len(ch_content.strip()) >= 40 and ch_status != "scanned":
+                try:
+                    from app.services.material_distillation_service import (
+                        content_hash as _ch_distill_hash,
+                        queue_book_background_chapters,
+                        queue_chapter_distillation,
+                    )
+                    await queue_chapter_distillation(
+                        self.db, user_id, material_id, chapter_id,
+                        source_hash_val=_ch_distill_hash(ch_content),
+                        priority=0,
+                    )
+                    await queue_book_background_chapters(
+                        self.db, user_id, material_id,
+                        exclude_chapter_ids=(chapter_id,),
+                    )
+                    await self.db.commit()
+                except Exception:
+                    await self.db.rollback()
 
         return {
             "chapter_id": chapter_id, "material_id": material_id, "title": ch_title,

@@ -15,7 +15,7 @@ import hashlib
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -396,34 +396,85 @@ async def queue_chapter_distillation(
     material_id: int,
     chapter_id: int,
     *,
-    source_hash_val: str,
+    source_hash_val: str = "",
+    priority: int = 0,
+    delay_seconds: int = 0,
     now: datetime | None = None,
 ) -> bool:
-    """Idempotently enqueue a silent lazy distillation job for a ready chapter."""
+    """Idempotently enqueue a silent distillation job for a chapter.
+
+    - ``priority=0`` (active chapter the learner just opened / asked about):
+      scheduled immediately (``now``); if a lower-priority background job is already
+      pending for this chapter, promotes it to the front of the queue right away.
+    - ``priority=1`` (background full-book sweep): scheduled after ``delay_seconds``
+      so active study chapters always finish first.
+    """
     current = now or utc_now_db()
     scope_key = f"ch:{int(chapter_id)}"
-    existing_distill = await db.scalar(
-        select(MaterialDistillation.id).where(
-            MaterialDistillation.user_id == int(user_id),
-            MaterialDistillation.material_id == int(material_id),
-            MaterialDistillation.scope_key == scope_key,
-            MaterialDistillation.source_hash == source_hash_val,
-            MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+    if source_hash_val:
+        existing_distill = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope_key == scope_key,
+                MaterialDistillation.source_hash == source_hash_val,
+                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+            )
         )
+        if existing_distill is not None:
+            return False
+    else:
+        existing_any = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope_key == scope_key,
+                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+            )
+        )
+        if existing_any is not None:
+            return False
+
+    run_key = (
+        f"chdistill:{user_id}:{chapter_id}:{source_hash_val[:16]}:{EXTRACTOR_VERSION}"
+        if source_hash_val else
+        f"chdistill:{user_id}:{chapter_id}:bg:{EXTRACTOR_VERSION}"
     )
-    if existing_distill is not None:
-        return False
-    run_key = f"chdistill:{user_id}:{chapter_id}:{source_hash_val[:16]}:{EXTRACTOR_VERSION}"
     existing_job = await db.scalar(
-        select(AgentJob.id).where(
+        select(AgentJob).where(
             AgentJob.user_id == int(user_id),
             AgentJob.agent == CHAPTER_DISTILL_AGENT,
-            AgentJob.run_key == run_key,
-            AgentJob.status.in_(("pending", "running", "completed")),
-        )
+            AgentJob.task == "distill_chapter",
+            AgentJob.status.in_(("pending", "running")),
+        ).where(AgentJob.run_key.like(f"chdistill:{user_id}:{chapter_id}:%"))
+        .limit(1)
     )
     if existing_job is not None:
+        if priority == 0 and existing_job.status == "pending":
+            existing_job.scheduled_for = current
+            existing_job.payload = {
+                **(existing_job.payload or {}),
+                "priority": 0,
+                **({"source_hash": source_hash_val} if source_hash_val else {}),
+            }
+            await db.flush()
+            return True
         return False
+
+    if source_hash_val:
+        already_completed = await db.scalar(
+            select(AgentJob.id).where(
+                AgentJob.user_id == int(user_id),
+                AgentJob.agent == CHAPTER_DISTILL_AGENT,
+                AgentJob.run_key == run_key,
+                AgentJob.status == "completed",
+            )
+        )
+        if already_completed is not None:
+            return False
+
+    scheduled_at = current + timedelta(seconds=max(0, int(delay_seconds))) if priority > 0 else current
     db.add(AgentJob(
         id=uuid4().hex,
         user_id=int(user_id),
@@ -436,12 +487,66 @@ async def queue_chapter_distillation(
             "material_id": int(material_id),
             "chapter_id": int(chapter_id),
             "source_hash": source_hash_val,
+            "priority": int(priority),
         },
-        scheduled_for=current,
+        scheduled_for=scheduled_at,
         created_at=current,
     ))
     await db.flush()
     return True
+
+
+async def queue_book_background_chapters(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+    *,
+    exclude_chapter_ids: tuple[int, ...] = (),
+    now: datetime | None = None,
+    max_chapters: int = 24,
+) -> int:
+    """Queue remaining top-level book chapters at low background priority (priority=1).
+
+    Active chapters opened by the learner run first (priority=0); once they complete,
+    the idle worker steadily distills the remaining chapters and updates the full-book skeleton.
+    """
+    current = now or utc_now_db()
+    excluded = {int(cid) for cid in exclude_chapter_ids}
+    chapters = list((await db.scalars(
+        select(Chapter)
+        .where(
+            Chapter.material_id == int(material_id),
+            Chapter.parent_id.is_(None),
+        )
+        .order_by(Chapter.order_index.asc(), Chapter.id.asc())
+        .limit(max(1, int(max_chapters)))
+    )).all())
+    queued = 0
+    for idx, ch in enumerate(chapters):
+        cid = int(ch.id)
+        if cid in excluded:
+            continue
+        if ch.content_status == "scanned":
+            continue
+        ch_text = str(ch.content or "").strip()
+        # Allow ready chapters OR lazy text-layer PDF chapters that have a known page range.
+        has_page_range = ch.page_start is not None and ch.page_end is not None
+        if len(ch_text) < 40 and not has_page_range:
+            continue
+        s_hash = content_hash(ch_text) if len(ch_text) >= 40 else ""
+        added = await queue_chapter_distillation(
+            db,
+            int(user_id),
+            int(material_id),
+            cid,
+            source_hash_val=s_hash,
+            priority=1,
+            delay_seconds=60 + idx * 15,
+            now=current,
+        )
+        if added:
+            queued += 1
+    return queued
 
 
 async def run_chapter_distillation(
@@ -487,6 +592,22 @@ async def run_chapter_distillation(
         if material is None or chapter is None:
             return {"status": "skipped", "reason": "not_found"}
         text = str(chapter.content or "").strip()
+        needs_lazy_hydrate = (
+            len(text) < 40
+            and chapter.content_status != "scanned"
+            and chapter.page_start is not None
+            and chapter.page_end is not None
+            and (material.file_type or "").lower().lstrip(".") == "pdf"
+        )
+        if needs_lazy_hydrate:
+            try:
+                from app.services.material_service import MaterialService
+                hydrated = await MaterialService(db).ensure_chapter_content(
+                    int(material_id), int(chapter_id), user_id=int(user_id),
+                )
+                text = str((hydrated or {}).get("content") or "").strip()
+            except Exception:
+                text = ""
         if len(text) < 40:
             return {"status": "skipped", "reason": "too_short"}
         s_hash = content_hash(text)

@@ -51,6 +51,8 @@ from app.services.material_distillation_service import (
     get_verified_book_distillation,
     get_verified_chapter_distillation,
     has_conclusion_overreach,
+    queue_book_background_chapters,
+    queue_chapter_distillation,
     run_book_distillation,
     run_chapter_distillation,
     verify_chapter_distillation,
@@ -515,4 +517,48 @@ def test_migration_20261220_110_upgrade_downgrade_idempotent(tmp_path):
             assert "material_distillations" not in tables_after
     finally:
         eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stage2_priority_first_and_background_book_sweep(tmp_path):
+    """Opening Chapter 3 promotes it to priority=0 ahead of background full-book sweep chapters."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'prio_sweep.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="prio", email="prio@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add(Material(id=1, user_id=1, title="教材.pdf", file_type="pdf", content="preview"))
+            await db.flush()
+            for idx in range(1, 5):
+                db.add(Chapter(
+                    id=idx, material_id=1, title=f"第{idx}章", order_index=idx,
+                    page_start=(idx - 1) * 10 + 1, page_end=idx * 10,
+                    content=f"这是第 {idx} 章足够长的正文内容，包含核心定义、定理前提、推理边界与反例示例。" * 2,
+                    content_status="ready",
+                ))
+            await db.flush()
+            # 1) Background sweep queues all 4 chapters at priority=1 (delayed)
+            queued = await queue_book_background_chapters(db, 1, 1, now=NOW)
+            assert queued == 4
+            # 2) Learner jumps straight to Chapter 3 -> promoted immediately to priority=0 (scheduled_for=NOW)
+            promoted = await queue_chapter_distillation(db, 1, 1, 3, priority=0, now=NOW)
+            assert promoted is True
+
+        async with sessions() as db:
+            jobs = list((await db.scalars(
+                select(AgentJob)
+                .where(AgentJob.agent == "chapter_distill", AgentJob.status == "pending")
+                .order_by(AgentJob.scheduled_for.asc(), AgentJob.created_at.asc())
+            )).all())
+            assert len(jobs) == 4
+            assert jobs[0].payload["chapter_id"] == 3
+            assert jobs[0].payload["priority"] == 0
+            assert jobs[0].scheduled_for == NOW
+            assert jobs[1].scheduled_for > NOW
+    finally:
+        await engine.dispose()
 
