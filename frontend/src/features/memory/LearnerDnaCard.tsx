@@ -140,7 +140,7 @@ export function LearnerDnaCard() {
                 ? tr('提纯中…')
                 : tr('排队中')
               : ready && item
-                ? `v${item.version} · ${tr('已自动注入教练')}`
+                ? `v${item.version ?? dna?.version ?? 1} · ${tr('已自动注入教练')}`
                 : tr('待提纯')}
           </span>
         </div>

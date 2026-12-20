@@ -17,6 +17,7 @@ import { HandsOnLesson } from './HandsOnLesson'
 import { ProactiveCoachShowcase } from './ProactiveCoachShowcase'
 import { StrategyLab } from './StrategyLab'
 import { BookTour, KnowledgeTour } from './RagAndNebula'
+import { DistillationShowcase } from './DistillationShowcase'
 import { TourSection } from './TourSection'
 import { AmbientParticles } from './AmbientParticles'
 import { handleTiltLeave, handleTiltMove } from './useSpotlight'
@@ -83,8 +84,8 @@ export function LandingPage() {
   const navigation = [
     ['next-lesson', tr('教练备课'), tr('备课')], ['roadmap', tr('学习路线'), tr('路线')],
     ['questions', tr('怎么出题'), tr('出题')], ['workspace', tr('学习工作台'), tr('工作台')],
-    ['compare', tr('如何续学'), tr('续学')], ['explore', tr('动手试试'), tr('演示')],
-    ['practice', tr('练完以后'), tr('练习')], ['deploy', tr('开源自部署'), tr('开源')],
+    ['explore', tr('交互卡片'), tr('卡片')], ['distillation', tr('静默蒸馏'), tr('蒸馏')],
+    ['compare', tr('如何续学'), tr('续学')], ['deploy', tr('开源自部署'), tr('开源')],
   ]
 
   // Screenshots, language changes and interactive examples can change the reading length.
@@ -157,9 +158,9 @@ export function LandingPage() {
   const marqueeTop = [
     tr('没听懂，换个例子'),
     tr('先别告诉我答案'),
-    tr('把这一步画出来'),
+    tr('画张交互卡片让我调参数'),
     tr('今天只有十分钟'),
-    tr('换道题让我试试'),
+    tr('帮我把这章蒸馏成骨架'),
     tr('为什么不能反过来？'),
     tr('用我的教材讲'),
     tr('我想自己推一遍'),
@@ -167,11 +168,11 @@ export function LandingPage() {
 
   const marqueeBottom = [
     tr('昨天卡在哪儿了？'),
-    tr('这句话在书里哪一页？'),
+    tr('扫描版这一页帮我读一下'),
     tr('听听我讲得对不对'),
     tr('只给一点提示'),
     tr('帮我理一张导图'),
-    tr('从上次那道题接着讲'),
+    tr('导出成 SKILL.md'),
     tr('能不能演示一下？'),
     tr('我刚才不是这个意思'),
   ]
@@ -316,6 +317,7 @@ export function LandingPage() {
         <HandsOnLesson />
         <PracticePreview signedIn={isAuthenticated} />
         <BookTour />
+        <DistillationShowcase />
         <TourSection id="showcase" label={tr('精读一篇论文')} icon={BookOpen}
           title={tr('临时问个词，不打断整堂课。')}
           summary={tr('生词在旁边问，原文点一下就能核对。值得再想的那一句，可以留下做成复习卡。')}>
@@ -332,23 +334,23 @@ export function LandingPage() {
           summary={tr('用网页版就能开始。想自己保管学习资料，也可以把启问装在自己的电脑或服务器上。')} bodyClassName={s.deployGrid}>
               <div className={s.capabilityList}>
                 <div className={s.capabilityRow}>
-                  <h3 className={s.capabilityTitle}>{tr('自由选择云端或本地模型')}</h3>
+                  <h3 className={s.capabilityTitle}>{tr('四大主流协议与本地模型自由切换')}</h3>
                   <p className={s.capabilityBody}>
-                    {tr('用你熟悉的 AI 来上课。可以选在线服务，也能在自己的电脑上运行。')}
+                    {tr('支持 OpenAI Chat Completions / Responses、Anthropic Messages 与 Gemini 四大主流协议，也能直连本机 Ollama / LM Studio。')}
                   </p>
                 </div>
 
                 <div className={s.capabilityRow}>
-                  <h3 className={s.capabilityTitle}>{tr('在 ChatGPT 里学的，也能带回来')}</h3>
+                  <h3 className={s.capabilityTitle}>{tr('单 PostgreSQL 轻量化自部署，也能接回 ChatGPT')}</h3>
                   <p className={s.capabilityBody}>
-                    {tr('连接后，可把 ChatGPT 里的学习内容带回启问，作为待确认的学习记录。')}
+                    {tr('零外置向量库与图库，一套 Docker 即可跑齐检索、图谱、蒸馏与记忆；也可通过 MCP 把 ChatGPT 里的学习记录带回启问。')}
                   </p>
                 </div>
 
                 <div className={s.capabilityRow}>
-                  <h3 className={s.capabilityTitle}>{tr('学习档案能导出，笔记能同步到 Obsidian')}</h3>
+                  <h3 className={s.capabilityTitle}>{tr('蒸馏骨架一键导出 SKILL.md，笔记同步 Obsidian')}</h3>
                   <p className={s.capabilityBody}>
-                    {tr('换个工具，也不用把花了几个月整理的内容留在原地。')}
+                    {tr('单章、整书或整个文件夹的认知骨架均可导出为标准 SKILL.md，学习档案与笔记随时带走，知识资产完全归你所有。')}
                   </p>
                 </div>
               </div>

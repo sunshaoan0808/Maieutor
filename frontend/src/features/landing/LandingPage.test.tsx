@@ -170,6 +170,21 @@ describe('LandingPage', () => {
   it('keeps a quoted step when the learner moves on, and clears it for another example', async () => {
     await renderLanding()
     const demo = host.querySelector('#explore')!
+    expect(demo.querySelector('[data-scene=profit-simulator]')).not.toBeNull()
+    await clickButton('引用这一步')
+    const profitQuote = demo.querySelector('blockquote')!.textContent
+    expect(profitQuote).toContain('40.0%')
+
+    const revenueSlider = demo.querySelector<HTMLInputElement>('input[aria-label="营业收入（元）"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(revenueSlider, '20000')
+      revenueSlider.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(demo.textContent).toContain('70.0%')
+    expect(demo.querySelector('blockquote')?.textContent).toBe(profitQuote)
+
+    await act(async () => findButton('咖啡快了两分钟').click())
+    expect(demo.querySelector('blockquote')).toBeNull()
     await clickButton('引用这一步')
     const quote = demo.querySelector('blockquote')!.textContent
     expect(quote).toContain('3 分钟')
@@ -183,6 +198,24 @@ describe('LandingPage', () => {
     await act(async () => findButton('两点重合了').click())
     expect(demo.querySelector('blockquote')).toBeNull()
     expect(demo.querySelector('[data-scene=curve]')).not.toBeNull()
+  })
+
+  it('switches distillation showcase tabs, previews SKILL.md export, and translates cleanly to English', async () => {
+    await renderLanding()
+    const section = host.querySelector('#distillation')!
+    expect(section.textContent).toContain('整书认知骨架')
+    await act(async () => findButton('预览 SKILL.md 导出').click())
+    expect(section.textContent).toContain('概念先修链')
+
+    await act(async () => findButton('我的学习 DNA').click())
+    expect(section.textContent).toContain('6.4')
+    expect(section.textContent).toContain('9.3')
+
+    await clickButton('中 / EN')
+    expect(section.textContent).toContain('Learner DNA')
+    expect(section.textContent).not.toMatch(/[\u3400-\u9fff]/)
+    await act(async () => findButton('Book & folder cognitive skeleton').click())
+    expect(section.textContent).not.toMatch(/[\u3400-\u9fff]/)
   })
 
   it('switches the next step and withdraws the worked answer when the learner wants to try', async () => {

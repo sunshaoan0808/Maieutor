@@ -108,8 +108,73 @@ def _clean_text(value: Any, limit: int) -> str:
     return text[:limit]
 
 
+def _coerce_raw_learner_dna(raw: Any) -> dict[str, Any]:
+    """Pre-trim verbose LLM output gracefully before Pydantic validation."""
+    if not isinstance(raw, dict):
+        return {}
+    voice_raw = raw.get("voice_and_boundaries")
+    if not isinstance(voice_raw, dict):
+        voice_raw = {}
+    avoid_raw = voice_raw.get("avoid")
+    avoid_list = (
+        [str(x).strip()[:120] for x in avoid_raw if str(x or "").strip()][:6]
+        if isinstance(avoid_raw, list)
+        else ([str(avoid_raw).strip()[:120]] if str(avoid_raw or "").strip() else [])
+    )
+
+    spots_out: list[dict[str, Any]] = []
+    for item in (raw.get("recurring_blind_spots") or []) if isinstance(raw.get("recurring_blind_spots"), list) else []:
+        if isinstance(item, str) and len(item.strip()) >= 2:
+            spots_out.append({"pattern": item.strip()[:180], "evidence_count": 1, "scope": ""})
+        elif isinstance(item, dict):
+            pat = str(item.get("pattern") or "").strip()[:180]
+            if len(pat) >= 2:
+                try:
+                    ev = max(1, min(999, int(item.get("evidence_count") or 1)))
+                except (TypeError, ValueError):
+                    ev = 1
+                spots_out.append({
+                    "pattern": pat,
+                    "evidence_count": ev,
+                    "scope": str(item.get("scope") or "").strip()[:100],
+                })
+        if len(spots_out) >= 5:
+            break
+
+    shots_out: list[dict[str, str]] = []
+    for item in (raw.get("calibration_shots") or []) if isinstance(raw.get("calibration_shots"), list) else []:
+        if isinstance(item, dict):
+            good = str(item.get("good_example") or "").strip()[:220]
+            bad = str(item.get("bad_example") or "").strip()[:220]
+            if len(good) >= 2:
+                shots_out.append({"good_example": good, "bad_example": bad})
+        if len(shots_out) >= 3:
+            break
+
+    limits_raw = raw.get("honest_limits")
+    limits_list = (
+        [str(x).strip()[:180] for x in limits_raw if str(x or "").strip()][:4]
+        if isinstance(limits_raw, list)
+        else ([str(limits_raw).strip()[:180]] if str(limits_raw or "").strip() else [])
+    )
+
+    return {
+        "version": max(1, int(raw.get("version") or 1)) if str(raw.get("version") or "").isdigit() else 1,
+        "absorption_style": str(raw.get("absorption_style") or "").strip()[:320],
+        "voice_and_boundaries": {
+            "preferred_tone": str(voice_raw.get("preferred_tone") or "").strip()[:200],
+            "avoid": avoid_list,
+            "visual_preference": str(voice_raw.get("visual_preference") or "").strip()[:200],
+        },
+        "recurring_blind_spots": spots_out,
+        "study_rhythm": str(raw.get("study_rhythm") or "").strip()[:200],
+        "calibration_shots": shots_out,
+        "honest_limits": limits_list,
+    }
+
+
 def sanitize_learner_dna(raw: dict[str, Any], *, version: int = 1) -> dict[str, Any]:
-    parsed = LearnerDnaSchema.model_validate(raw)
+    parsed = LearnerDnaSchema.model_validate(_coerce_raw_learner_dna(raw))
     voice = parsed.voice_and_boundaries
     avoid = [_clean_text(item, 80) for item in voice.avoid]
     avoid = [item for item in avoid if item][:6]

@@ -88,8 +88,8 @@ function readingSteps() {
     {
       num: '02',
       icon: <Layers size={16} aria-hidden />,
-      title: tr('优先准备当前章'),
-      desc: tr('文字能选中的 PDF，可以先读这一章，剩下的慢慢准备。'),
+      title: tr('优先准备并蒸馏当前章'),
+      desc: tr('先处理并蒸馏你点开的这一章，全书其余章节在后台静默完成；扫描版 PDF 翻到哪页按需视觉 OCR，无需苦等整本解析。'),
       badge: tr('优先处理 · 3.2'),
     },
     {
@@ -133,20 +133,20 @@ function studyTools() {
     {
       id: 'memory',
       icon: <Brain size={18} aria-hidden />,
-      kicker: tr('长期学习记忆 & 洞察'),
-      title: tr('教练记下了什么，随时能查'),
-      frontSummary: tr('学习偏好和容易混淆的概念，都可以回头核对。'),
-      backDesc: tr('小结里有原话出处的条目可以点回去看。发现误判，就把这条错题或复习卡移出。'),
-      metric: tr('核对记录'),
+      kicker: tr('我的学习 DNA & 长期记忆'),
+      title: tr('教练蒸出了什么画像，随时可查可改'),
+      frontSummary: tr('学习切入偏好、弹性节奏与易混概念，全部透明可见。'),
+      backDesc: tr('支持在线查看、手工微调或一键恢复 AI 自动版学习 DNA；小结里有原话出处的条目可随时溯源，误判一键移出。'),
+      metric: tr('学习 DNA'),
     },
     {
       id: 'skills',
       icon: <Sparkles size={18} aria-hidden />,
-      kicker: tr('自定义学习方法'),
-      title: tr('习惯的学法，留着下次用'),
-      frontSummary: tr('想精读、做对照，或先测一测，都能选。'),
-      backDesc: tr('也可以导入自己整理的学习方法，下一次换本书，照样能用。'),
-      metric: tr('我的学法'),
+      kicker: tr('渐进式 Skill 与导出 SKILL.md'),
+      title: tr('常用学法自动靠前，书本骨架随时带走'),
+      frontSummary: tr('工具与教学 Skill 按需渐进式披露，不塞爆提示词。'),
+      backDesc: tr('可导入自定义学法，也可把单章、整书或文件夹蒸馏出的认知骨架一键导出为标准 SKILL.md，带去任意 AI 工具复用。'),
+      metric: tr('导出 SKILL.md'),
     },
   ]
 }
