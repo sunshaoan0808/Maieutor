@@ -204,7 +204,7 @@ async def _load_user_taxonomy(
     ]
 
     chapter_title: Optional[str] = None
-    material_title: Optional[str] = None
+    material_title: Optional[str] = materials[0] if materials else None
     if chapter_id is not None:
         ch_row = (
             await db.execute(
