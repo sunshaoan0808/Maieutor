@@ -346,3 +346,7 @@ Maieutor/
 - **开源协议**：[MIT License](LICENSE)
 
 > **名字的由来**：「启」源自《论语》“不愤不启，不悱不发”；**Maieutor** 源自苏格拉底的产婆术（*maieutics*）——不直接把结论塞给你，而是用恰到好处的追问与验证，帮助你把知识真正想明白。
+>
+> 微信交流群：
+> <img width="1272" height="2800" alt="5ffddf098edb34e0cf3985c489023b20" src="https://github.com/user-attachments/assets/ff1937bd-4d83-4a39-8466-d2a4a5b302d4" />
+
