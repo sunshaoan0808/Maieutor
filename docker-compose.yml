@@ -165,7 +165,6 @@ services:
       MCP_ENABLED: ${MCP_ENABLED:-false}
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
-      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
       MCP_RATE_LIMIT_PER_MINUTE: ${MCP_RATE_LIMIT_PER_MINUTE:-120}
       # hkvps Obsidian Vault：OBSIDIAN_VAULT_ROOT 白名单指向挂载下的 Maieutor 子目录
       OBSIDIAN_VAULT_ROOT: ${OBSIDIAN_VAULT_ROOT:-/app/data/obsidian-vault/Maieutor}
@@ -236,3 +235,5 @@ volumes:
   runtime_data:
   pgdata:
   uploads:
+  chromadb:
+  neo4j_shadow_data:
