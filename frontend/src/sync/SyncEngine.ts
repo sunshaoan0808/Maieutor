@@ -55,7 +55,9 @@ export class SyncEngine {
   private localSyncTimerId: ReturnType<typeof setTimeout> | null = null
   private started = false
   private readonly syncIntervalMs = 5 * 60_000
+  private readonly focusSyncCooldownMs = 45_000
   private readonly localSyncDebounceMs = 150
+  private lastSyncCompletedAt = 0
   private currentSyncPromise: Promise<void> | null = null
   private followUpRequested = false
   private followUpOptions: SyncOptions = {}
@@ -100,7 +102,12 @@ export class SyncEngine {
   }
 
   private handleFocus = () => {
-    if (this.authenticated && document.visibilityState !== 'hidden') void this.syncAll()
+    if (!this.authenticated || document.visibilityState === 'hidden') return
+    if (this.currentSyncPromise) return
+    if (this.lastSyncCompletedAt > 0 && Date.now() - this.lastSyncCompletedAt < this.focusSyncCooldownMs) {
+      return
+    }
+    void this.syncAll()
   }
 
   private clearLocalSyncTimer() {
@@ -142,6 +149,7 @@ export class SyncEngine {
   stop() {
     this.authenticated = false
     this.started = false
+    this.lastSyncCompletedAt = 0
     ++this.generation
     this.followUpRequested = false
     this.followUpOptions = {}
@@ -249,6 +257,7 @@ export class SyncEngine {
           lastError: undefined,
         })
       } else {
+        this.lastSyncCompletedAt = Date.now()
         this.setState({ status: 'idle', online: true, failedCount: 0, conflictCount: 0, lastError: undefined })
       }
     } catch (e) {

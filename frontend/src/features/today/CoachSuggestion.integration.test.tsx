@@ -1,10 +1,10 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
-import type { CoachNudge } from '../../services/coachApi'
+import type { CoachMetacognitiveInsight, CoachNudge } from '../../services/coachApi'
 import { CoachSuggestion } from './CoachSuggestion'
 
 const api = vi.hoisted(() => ({
@@ -12,6 +12,9 @@ const api = vi.hoisted(() => ({
   startCoachNudgeAction: vi.fn(), getCoachNudgeDraft: vi.fn(),
   confirmCoachNudgeDraft: vi.fn(), getCoachPersonas: vi.fn(),
   markCoachNudgeShown: vi.fn(),
+  listCoachInsights: vi.fn(),
+  markCoachInsightShown: vi.fn(),
+  respondToCoachInsight: vi.fn(),
   isSilentPrepNudge: (nudge: CoachNudge | null | undefined) => Boolean(
     nudge && (
       nudge.channel === 'silent_prep'
@@ -57,6 +60,9 @@ beforeEach(() => {
   api.getCoachPersonas.mockResolvedValue([{ id: 'warm', name: '温和前辈', active: true }])
   api.recordCoachNudgeFeedback.mockResolvedValue({ ok: true })
   api.markCoachNudgeShown.mockResolvedValue({ id: 'cn_p4', status: 'shown' })
+  api.listCoachInsights.mockResolvedValue(null)
+  api.markCoachInsightShown.mockResolvedValue(true)
+  api.respondToCoachInsight.mockResolvedValue({ ok: true, id: 'ci_1', status: 'discussed', conversation_id: 88 })
 })
 afterEach(async () => {
   await act(async () => { root.unmount() })
@@ -89,7 +95,7 @@ it('shows only one proactive suggestion, reports exposure once, and persists lat
   api.listCoachNudges.mockResolvedValue([nudge()])
   await renderCard()
   expect(host.textContent).toContain('今天做两道检索练习')
-  expect(host.textContent).toContain('最近一次评估')
+  expect(host.textContent).not.toContain('依据：')
   expect(host.textContent).toContain('温和前辈')
   expect(api.markCoachNudgeShown).toHaveBeenCalledTimes(1)
   expect(api.markCoachNudgeShown).toHaveBeenCalledWith('cn_p4')
@@ -140,4 +146,82 @@ it('never writes a plan before explicit dialog confirmation', async () => {
   await click('确认保存')
   expect(api.startCoachNudgeAction).toHaveBeenCalledWith('cn_p4')
   expect(api.confirmCoachNudgeDraft).toHaveBeenCalledWith('cn_p4', 'attempt-1')
+})
+
+it('renders metacognitive insight card cleanly without evidence chips or quick reply clutter and launches GROW dialogue via reply form', async () => {
+  const insight: CoachMetacognitiveInsight = {
+    id: 'ci_transfer',
+    pattern_type: 'cross_domain_transfer',
+    pattern_label: '跨学科迁移',
+    severity: 'gentle',
+    title: '用操作系统页表理解数据库索引',
+    observation: '你已经熟练掌握虚拟内存多级页表，而在 B+ 树索引页查找上还容易卡壳。',
+    reflection_question: '把多级页表按页目录逐层定位的逻辑搬到 B+ 树，你觉得两者最像和最不同的地方在哪？',
+    quick_replies: ['页目录很像非叶子节点', '帮我对比一下边界差异'],
+    evidence_refs: [{ type: 'wrong_question', id: 'wq_9', label: 'B+ 树回表错题', route: '/wrong-questions' }],
+    transfer_bridge: {
+      source_domain: '操作系统',
+      source_concept: '多级页表',
+      source_material_title: 'OSTEP 第 20 章',
+      target_domain: '数据库系统',
+      target_concept: 'B+ 树索引',
+      shared_mechanism: '都通过分层目录把大空间映射拆成固定页大小的多次查找。',
+      key_difference: '页表由硬件 MMU 查物理帧号；B+ 树支持范围扫描并维护叶子有序链表。',
+    },
+    delivery_mode: 'silent_board',
+    status: 'pending',
+    created_at: new Date().toISOString(),
+  }
+  api.listCoachInsights.mockResolvedValue({ items: [insight], silent_reflection_enabled: true })
+  api.listCoachNudges.mockResolvedValue([])
+  api.respondToCoachInsight.mockResolvedValue({
+    ok: true,
+    id: 'ci_transfer',
+    status: 'discussed',
+    conversation_id: 91,
+    route: '/conversations/91',
+  })
+
+  let currentPath = ''
+  function Probe() {
+    const loc = useLocation()
+    currentPath = `${loc.pathname}${loc.search}`
+    return null
+  }
+  await act(async () => {
+    root.render(
+      <MemoryRouter initialEntries={['/today']}>
+        <QueryClientProvider client={client}>
+          <TooltipProvider>
+            <CoachSuggestion />
+            <Probe />
+          </TooltipProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
+
+  expect(host.textContent).toContain('教练旁观者视角')
+  expect(host.textContent).toContain('跨学科迁移')
+  expect(host.textContent).toContain('多级页表')
+  expect(host.textContent).toContain('B+ 树索引')
+  expect(host.textContent).toContain('底层共通机制')
+  expect(host.textContent).toContain('关键边界差异')
+  expect(host.textContent).not.toContain('B+ 树回表错题')
+  expect(host.textContent).not.toContain('页目录很像非叶子节点')
+  expect(api.markCoachInsightShown).toHaveBeenCalledWith('ci_transfer')
+
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="回复教练反思问题"]')!
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  await act(async () => {
+    setter?.call(input, '页目录很像非叶子节点')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('开启反思对话')
+  expect(api.respondToCoachInsight).toHaveBeenCalledWith('ci_transfer', {
+    action: 'discuss',
+    reply_text: '页目录很像非叶子节点',
+  })
+  expect(currentPath).toBe('/conversations/91')
 })

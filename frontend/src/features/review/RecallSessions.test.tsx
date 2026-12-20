@@ -1,9 +1,11 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
+import { qk } from '../../app/queryClient'
+import * as apiClient from '../../services/apiClient'
 import { ReviewPage } from './ReviewPage'
 import { StudySession } from '../cards/StudySession'
 import { WrongQuestionsPage } from '../wrong/WrongQuestionsPage'
@@ -13,9 +15,10 @@ import type { StudyCard } from '../cards/cardModel'
 import { nextReviewLabel } from './reviewFeedback'
 
 const api = vi.hoisted(() => ({
-  listReviewTasks: vi.fn(), beginReviewTask: vi.fn(), completeReviewTask: vi.fn(),
-  getReviewContent: vi.fn(), submitReviewAnswers: vi.fn(), deleteReviewTask: vi.fn(),
+  listReviewTasks: vi.fn(), getDueReviewCount: vi.fn(), beginReviewTask: vi.fn(), completeReviewTask: vi.fn(),
+  getReviewContent: vi.fn(), submitReviewAnswers: vi.fn(), deleteReviewTask: vi.fn(), skipReviewTask: vi.fn(),
   listWrongQuestions: vi.fn(), beginWrongQuestionReview: vi.fn(), reviewWrongQuestion: vi.fn(),
+  autoTagUnclassifiedWrongQuestions: vi.fn(),
   updateWrongQuestion: vi.fn(), createWrongQuestion: vi.fn(), deleteWrongQuestion: vi.fn(),
 }))
 vi.mock('../../services/reviewApi', () => api)
@@ -35,13 +38,19 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.resetAllMocks()
   api.listWrongQuestions.mockResolvedValue([wrong])
+  api.autoTagUnclassifiedWrongQuestions.mockResolvedValue(null)
   api.listReviewTasks.mockResolvedValue([])
+  vi.spyOn(apiClient, 'scopedApiFetch').mockReturnValue(vi.fn().mockResolvedValue([]))
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
 })
 afterEach(() => { act(() => root.unmount()); host.remove(); client.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
-async function render(node: React.ReactNode) {
-  await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider>{node}</TooltipProvider></MemoryRouter></QueryClientProvider>))
+function Location() {
+  const location = useLocation()
+  return <span data-location={location.pathname + location.search} />
+}
+async function render(node: React.ReactNode, url = '/') {
+  await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[url]}><Location /><TooltipProvider>{node}</TooltipProvider></MemoryRouter></QueryClientProvider>))
   await vi.waitFor(async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) }) })
 }
 async function click(text: string) {
@@ -53,6 +62,146 @@ function key(target: EventTarget, value: string, init: KeyboardEventInit = {}) {
   act(() => target.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...init })))
 }
 async function ready(text: string) { await vi.waitFor(() => expect(host.textContent).toContain(text)) }
+function answer(value: string) {
+  const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="我的回答"]')!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, value)
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+it('opens just the requested due task, preserves the coach attempt and stops after one answer', async () => {
+  const target = { ...task(42, '2020-01-01'), item_id: 1, next_review_at: '2099-01-01' }
+  api.listReviewTasks.mockResolvedValue([{ ...task(1, '2020-01-01'), item_id: 42 }, target])
+  api.completeReviewTask.mockResolvedValue(target)
+  await render(<ReviewPage />, '/review?start=1&task_id=42&coach_attempt=attempt42')
+  await ready('1 / 1')
+  expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/review?coach_attempt=attempt42')
+  expect(host.textContent).toContain('任务42')
+  expect(api.getReviewContent).toHaveBeenCalledWith(42)
+  await click('显示答案')
+  expect(api.completeReviewTask).not.toHaveBeenCalled()
+  await click('想起来了')
+  expect(api.completeReviewTask).toHaveBeenCalledWith(42, 4, 'attempt42', '', expect.objectContaining({ answer_revealed_before_attempt: true }))
+  await click('继续')
+  await ready('这一轮复习做完了')
+  await click('返回复习列表')
+  await ready('开始复习 2 项')
+  expect(api.beginReviewTask).toHaveBeenCalledTimes(1)
+})
+
+it('starts a single chapter directly, without submitting its questions', async () => {
+  api.listReviewTasks.mockResolvedValue([task(1, '2020-01-01'), task(2, '2020-01-02', 'chapter')])
+  api.getReviewContent.mockResolvedValue({ summary: ['指定章节要点'], questions: [] })
+  await render(<ReviewPage />, '/review?start=1&task_id=2')
+  await ready('指定章节要点')
+  expect(host.textContent).toContain('1 / 1')
+  expect(host.textContent).not.toContain('开始答题')
+  expect(host.textContent).toContain('没有可提交的题目')
+  expect(api.submitReviewAnswers).not.toHaveBeenCalled()
+})
+
+it('finds a later due task even when missing sources shortened the first server page', async () => {
+  api.listReviewTasks.mockResolvedValue([task(1, '2020-01-01')])
+  const fetch = vi.fn().mockResolvedValue([task(51, '2020-01-02')])
+  vi.spyOn(apiClient, 'scopedApiFetch').mockReturnValue(fetch)
+  await render(<ReviewPage />, '/review?start=1&task_id=51')
+  await ready('1 / 1')
+  expect(host.textContent).toContain('任务51')
+  expect(fetch).toHaveBeenCalledWith('/api/review/tasks?scope=due&task_id=51', expect.anything())
+})
+
+it('never starts from the cached due list after a failed permission check', async () => {
+  client.setQueryData(qk.reviewTasks('due', 'all'), [task(1, '2020-01-01')])
+  api.listReviewTasks.mockRejectedValue(new Error('Forbidden'))
+  await render(<ReviewPage />, '/review?start=1&task_id=1')
+  await ready('复习任务没能加载')
+  expect(host.textContent).not.toContain('任务1')
+  expect(api.beginReviewTask).not.toHaveBeenCalled()
+  api.listReviewTasks.mockResolvedValue([task(1, '2020-01-01')])
+  await click('重试')
+  await ready('开始复习 1 项')
+  expect(api.beginReviewTask).not.toHaveBeenCalled()
+})
+
+it('rechecks a fresh Today cache and consumes a skipped target without redirecting or attributing another review', async () => {
+  const skipped = task(2, '2020-01-02')
+  const due = task(1, '2020-01-01')
+  const key = qk.reviewTasks('due', 'all')
+  client.setQueryDefaults(key, { staleTime: 60_000 })
+  client.setQueryData(key, [skipped])
+  api.listReviewTasks.mockResolvedValue([due])
+  await render(<ReviewPage />, '/review?start=1&task_id=2&coach_attempt=old&coach_nudge=old&from=today')
+  await ready('暂时无法开始这条建议')
+  expect(api.listReviewTasks).toHaveBeenCalledTimes(1)
+  expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/review?from=today')
+  await act(async () => { client.setQueryData(key, [due, skipped]); await new Promise(resolve => setTimeout(resolve, 0)) })
+  expect(api.beginReviewTask).not.toHaveBeenCalled()
+  await click('开始复习 2 项')
+  await click('显示答案')
+  await click('想起来了')
+  expect(api.completeReviewTask).toHaveBeenCalledWith(1, 4, null, '', expect.anything())
+})
+
+it.each(['', '1e0', '1&task_id=2', '2', '3', '4', '999'])('does not substitute another task for an unavailable target %s', async id => {
+  api.listReviewTasks.mockResolvedValue([
+    task(1, '2020-01-01'), { ...task(2, '2020-01-01'), status: 'skipped' },
+    task(3, '2099-01-01'), { ...task(4, '2020-01-01', 'chapter'), content: '' },
+  ])
+  await render(<ReviewPage />, `/review?start=1&task_id=${id}`)
+  await ready('暂时无法开始这条建议')
+  expect(api.beginReviewTask).not.toHaveBeenCalled()
+  await click('回到今天')
+  expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/today')
+})
+
+it('retains legacy full-queue review links', async () => {
+  api.listReviewTasks.mockResolvedValue([task(1, '2020-01-01'), task(2, '2020-01-02')])
+  await render(<ReviewPage />, '/review?start=1')
+  await ready('1 / 2')
+  expect(host.querySelector('[data-location]')?.getAttribute('data-location')).toBe('/review')
+})
+
+it('keeps legacy markers separate from verification during quick recall, feedback and settlement', async () => {
+  const due = { ...task(1, '2026-12-01'), mastery_status: 'mastered', honest_status_label: '已独立掌握' }
+  api.listReviewTasks.mockResolvedValue([due, task(2, '2026-12-02')])
+  api.completeReviewTask.mockResolvedValue({
+    ...due, honest_status: 'self_rated', mastery_status_before: 'partial', mastery_status_after: 'mastered',
+  })
+  await render(<ReviewPage />)
+  await ready('开始复习 2 项')
+  expect(host.textContent).toContain('历史标记')
+  expect(host.textContent).not.toMatch(/已独立掌握|提示后答对/)
+  await act(async () => host.querySelector<HTMLButtonElement>('li button')!.click())
+  answer('  ')
+  key(window, ' ')
+  await click('想起来了')
+  expect(api.completeReviewTask).toHaveBeenCalledWith(1, 4, null, '', expect.objectContaining({
+    used_hint: false, answer_revealed_before_attempt: true,
+  }))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('仅自评')
+  expect(host.textContent).not.toContain('已独立掌握')
+  await click('继续')
+  expect(host.textContent).toContain('仅自评')
+  expect(host.textContent).not.toMatch(/已独立掌握|提示后答对|答对了|明天再来/)
+})
+
+it('sends a written answer without help and respects the server verdict rather than the rating', async () => {
+  const due = task(1, '2026-12-01')
+  api.listReviewTasks.mockResolvedValue([due])
+  api.completeReviewTask.mockResolvedValue({ ...due, honest_status: 'unverified', honest_status_label: '已独立掌握' })
+  await render(<ReviewPage />)
+  await ready('开始复习 1 项')
+  await click('开始复习')
+  answer('我的解释')
+  await click('显示答案')
+  await click('很轻松')
+  expect(api.completeReviewTask).toHaveBeenCalledWith(1, 5, null, '我的解释', expect.objectContaining({
+    used_hint: false, answer_revealed_before_attempt: false,
+  }))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('待核验')
+  expect(host.textContent).not.toMatch(/已独立掌握|提示后答对/)
+})
 
 it('uses due API boundaries unchanged and starts the complete selected all-time list', async () => {
   // Backend due-count/tasks use pending scheduled_date <= now, not next_review_at or local midnight.
@@ -75,15 +224,19 @@ it('uses due API boundaries unchanged and starts the complete selected all-time 
 
 it('includes the actual chapter score, quality zero, feedback and schedule in the completion summary', async () => {
   api.listReviewTasks.mockResolvedValue([task(2, '2026-11-28T12:00:00Z', 'chapter')])
-  api.getReviewContent.mockResolvedValue({ summary: ['要点'], questions: [{ id: 1, type: 'choice', question: '选择', options: ['A. 选项'] }] })
-  api.submitReviewAnswers.mockResolvedValue({ score: 0, quality: 0, feedback: '需要重新理解概念', next_review_date: '2026-12-01T12:00:00Z' })
+  api.getReviewContent.mockResolvedValue({ summary: ['要点'], source: 'question_bank', review_token: 'v1',
+    questions: [{ id: 31, type: 'choice', question: '选择', options: ['数字一', '数字二'] }] })
+  api.submitReviewAnswers.mockResolvedValue({ schedule_updated: true, score: 0, quality: 0, feedback: '需要重新理解概念', next_review_date: '2026-12-01T12:00:00Z' })
   await render(<ReviewPage />)
   await ready('开始复习 1 项')
   await click('开始复习 1 项')
   await ready('开始答题')
   await click('开始答题')
-  await click('A. 选项')
+  await click('数字二')
   await click('提交答案')
+  expect(api.submitReviewAnswers).toHaveBeenCalledWith(2, {
+    review_token: 'v1', answers: [{ question_id: 31, answer: '数字二' }], coach_action_attempt_id: null,
+  }, expect.anything())
   await ready('需要重新理解概念')
   await click('继续')
   expect(host.textContent).toContain('这一轮复习做完了')
@@ -91,6 +244,30 @@ it('includes the actual chapter score, quality zero, feedback and schedule in th
   expect(summary.textContent).toContain('任务2 · 0/5 · 0分')
   expect(summary.textContent).toContain('需要重新理解概念')
   expect(summary.textContent).toContain(nextReviewLabel('2026-12-01T12:00:00Z'))
+})
+
+it('shows an AI reference without a score or a completion, and only schedules on explicit self-rating', async () => {
+  const chapter = task(2, '2020-01-02T12:00:00Z', 'chapter')
+  api.listReviewTasks.mockResolvedValue([chapter])
+  const question = { id: 1, type: 'choice', question: '选择', options: ['选项一', '选项二'] }
+  api.getReviewContent.mockResolvedValue({ source: 'free_ai', summary: ['要点'], review_token: 'v2', questions: [question] })
+  api.submitReviewAnswers.mockResolvedValue({ assessment_source: 'free_ai', score: null, quality: null, next_review_date: null,
+    items: [{ ...question, reference_answer: '选项一', user_answer: '选项二', correct: null }],
+    schedule_updated: false, expected_due_at: chapter.scheduled_date, feedback: '未改变排期' })
+  api.completeReviewTask.mockResolvedValue({ ...chapter, honest_status: 'self_rated' })
+  await render(<ReviewPage />, '/review?start=1&task_id=2')
+  await ready('AI 自拟练习')
+  await click('开始答题')
+  await click('选项二')
+  await click('提交答案')
+  await ready('未改变排期')
+  expect(host.textContent).toContain('AI 参考答案（待核验）')
+  expect(host.textContent).not.toMatch(/答错了|复习已记录|0\/5|已完成/)
+  expect(api.completeReviewTask).not.toHaveBeenCalled()
+  await click('很轻松')
+  expect(api.completeReviewTask).toHaveBeenCalledWith(2, 5, null, undefined,
+    { expected_due_at: chapter.scheduled_date, chapter_rating: true })
+  await ready('自评 5/5')
 })
 
 it('protects ReviewPage grading from Ctrl+number and menus, but allows an unmodified grade', async () => {
@@ -212,12 +389,22 @@ it('locks wrong-question grading synchronously until success and allows an expli
   dialog.remove()
   act(() => { button.click(); button.click(); button.click() })
   expect(api.reviewWrongQuestion).toHaveBeenCalledOnce()
-  await act(async () => resolve(wrong))
+  expect(api.reviewWrongQuestion).toHaveBeenCalledWith(1, 4, 'hard', {
+    user_answer: '', used_hint: false, answer_revealed_before_attempt: true,
+  })
+  await act(async () => resolve({ ...wrong, mastery_status: 'mastered', honest_status: 'self_rated' }))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('仅自评')
+  expect(host.querySelector('[role="status"]')?.textContent).not.toContain('已掌握')
   await click('再练一次')
+  answer('B')
   await click('对答案')
   await click('想起来了')
   expect(api.reviewWrongQuestion).toHaveBeenCalledTimes(2)
-  await act(async () => resolve(wrong))
+  expect(api.reviewWrongQuestion).toHaveBeenLastCalledWith(1, 4, 'hard', {
+    user_answer: 'B', used_hint: false, answer_revealed_before_attempt: false,
+  })
+  await act(async () => resolve({ ...wrong, honest_status: 'independent_mastered' }))
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('历史标记：已掌握')
 })
 it('releases the wrong-question lock after errors and ignores responses after unmount', async () => {
   api.reviewWrongQuestion.mockRejectedValueOnce(new Error('失败'))

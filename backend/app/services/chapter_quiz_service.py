@@ -1,10 +1,13 @@
 """Durable active-practice attempts, isolated from formal review scheduling."""
 import hashlib
+import json
 import logging
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import select
+from app.ai.base import close_provider_safely
 from app.ai.factory import AIProviderFactory
 from app.i18n import language_instruction, user_locale
 from app.models.chapter_quiz import ChapterQuizAttempt
@@ -12,8 +15,11 @@ from app.models.concept import Concept, ConceptLink
 from app.models.material import Chapter, Material
 from app.models.question import Question, WrongQuestion, ReviewSchedule
 from app.models.session import StudySession
+from app.ai.structured import IncompleteResponse
 from app.services.background_runner import chapter_generation_runner
 from app.services.chapter_quiz_ai import generate_quiz, grade_quiz
+from app.services.anchor_case_service import build_anchor_case_quiz_snapshot
+from app.services.chapter_source import chapter_source_text, looks_like_summary
 from app.services.chapter_mastery_service import get_chapter_mastery
 from app.services.folder_mindmap_service import (
     FOLDER_SEP,
@@ -23,6 +29,7 @@ from app.services.folder_mindmap_service import (
 from app.services.learner_model_service import record_evidence
 from app.services.learning_event_service import record_learning_event
 from app.services.review_schedule_identity import ensure_review_schedule
+from app.services.textbook_exercises import reading_source
 from app.utils.mutation_lock import lock_user_mutation
 from app.utils.utc import utc_now_db, to_utc_iso
 
@@ -135,9 +142,84 @@ async def get_sibling_exam_reference(
     }
 
 
+async def get_sibling_exam_reference(
+    db,
+    uid: int,
+    material_id: int,
+    *,
+    max_materials: int = 2,
+    max_chars: int = 1200,
+) -> dict | None:
+    """Find up to ``max_materials`` sibling ``doc_role == 'exam'`` materials in the same folder.
+
+    Returns a bounded excerpt (<= ``max_chars``) used as optional style & difficulty
+    calibration when generating chapter quizzes, or ``None`` if no sibling exams exist.
+    """
+    material = await db.scalar(
+        select(Material).where(Material.id == int(material_id), Material.user_id == int(uid))
+    )
+    if material is None:
+        return None
+    folder_path, _leaf, _display = parse_material_folder_parts(material.title)
+    if not folder_path:
+        return None
+
+    candidates = list(
+        (
+            await db.scalars(
+                select(Material).where(
+                    Material.user_id == int(uid),
+                    Material.id != int(material_id),
+                    Material.doc_role == "exam",
+                )
+            )
+        ).all()
+    )
+    if not candidates:
+        return None
+
+    prefix = folder_path + FOLDER_SEP
+    same_dir: list[tuple[str, Material]] = []
+    sub_dir: list[tuple[str, Material]] = []
+    from app.services.doc_role_service import effective_role
+
+    for cand in candidates:
+        if not (cand.content or "").strip() or effective_role(cand) != "exam":
+            continue
+        cand_folder, _cleaf, cand_display = parse_material_folder_parts(cand.title)
+        if cand_folder == folder_path:
+            same_dir.append((cand_display, cand))
+        elif cand_folder.startswith(prefix):
+            sub_dir.append((cand_display, cand))
+
+    same_dir.sort(key=lambda item: (natural_sort_key(item[0]), int(item[1].id)))
+    sub_dir.sort(key=lambda item: (natural_sort_key(item[0]), int(item[1].id)))
+    selected = (same_dir + sub_dir)[:max_materials]
+    if not selected:
+        return None
+
+    sep = "\n\n"
+    per_doc_budget = max(120, (max_chars - len(sep) * (len(selected) - 1)) // len(selected))
+    chunks: list[str] = []
+    titles: list[str] = []
+    for display_name, cand in selected:
+        titles.append(display_name)
+        header = f"[{display_name}]\n"
+        body_budget = max(40, per_doc_budget - len(header))
+        snippet = (cand.content or "").strip()[:body_budget]
+        chunks.append(header + snippet)
+
+    excerpt = sep.join(chunks)[:max_chars]
+    return {
+        "folder_path": folder_path,
+        "titles": titles,
+        "excerpt": excerpt,
+    }
+
+
 async def owned_chapter(db, uid, chapter_id):
     chapter = await db.scalar(select(Chapter).join(Material).where(
-        Chapter.id == chapter_id, Material.user_id == uid))
+        Chapter.id == chapter_id, Material.user_id == uid).execution_options(populate_existing=True))
     if chapter is None:
         raise HTTPException(404, "Chapter not found")
     return chapter
@@ -177,20 +259,33 @@ def busy(row):
 
 
 async def _provider(db, uid):
-    provider = await AIProviderFactory.create_provider(db=db, scenario="review", user_id=uid)
     language = language_instruction(await user_locale(db, uid))
-    # All expensive external work is outside the write transaction.
-    await db.commit()
+    provider = await AIProviderFactory.create_provider(db=db, scenario="review", user_id=uid)
+    try:
+        # Release the lookup transaction before generation or grading.
+        await db.commit()
+    except BaseException:
+        await close_provider_safely(provider)
+        raise
     return provider, language
 
 
-async def _failure(db, uid, row_id, token, status):
+@asynccontextmanager
+async def _quiz_provider(db, uid):
+    provider, language = await _provider(db, uid)
+    try:
+        yield provider, language
+    finally:
+        await close_provider_safely(provider)
+
+
+async def _failure(db, uid, row_id, token, status, error_code=None):
     await db.rollback()
     await lock_user_mutation(db, uid)
     row = await owned_attempt(db, uid, row_id)
     if row.lease_token == token:
         row.status = status
-        row.error_code = "generation_unavailable" if status == "generation_failed" else "grading_unavailable"
+        row.error_code = error_code or ("generation_unavailable" if status == "generation_failed" else "grading_unavailable")
         row.lease_token = None
         row.updated_at = utc_now_db()
     await db.commit()
@@ -201,9 +296,9 @@ async def _run_quiz_generation(row_id, uid, token, source):
     factory = _background_factory()
     try:
         async with factory() as bg:
-            provider, language = await _provider(bg, uid)
-            questions = await generate_quiz(provider, source, language)
-            model = str(getattr(provider, "model", type(provider).__name__))[:200]
+            async with _quiz_provider(bg, uid) as (provider, language):
+                questions = await generate_quiz(provider, source, language)
+                model = str(getattr(provider, "model", type(provider).__name__))[:200]
             await lock_user_mutation(bg, uid)
             row = await owned_attempt(bg, uid, row_id)
             if row.lease_token == token:
@@ -211,11 +306,14 @@ async def _run_quiz_generation(row_id, uid, token, source):
                 row.source_json = {**source, "generation_model": model}
                 row.updated_at = utc_now_db()
             await bg.commit()
-    except Exception:
+    except Exception as exc:
         logger.exception("chapter quiz generation failed for attempt %s", row_id)
+        error_code = ("generation_ambiguous"
+                      if isinstance(exc, (json.JSONDecodeError, IncompleteResponse))
+                      else None)
         try:
             async with factory() as bg:
-                await _failure(bg, uid, row_id, token, "generation_failed")
+                await _failure(bg, uid, row_id, token, "generation_failed", error_code=error_code)
         except Exception:
             logger.exception(
                 "chapter quiz failure persistence failed for attempt %s", row_id
@@ -239,7 +337,8 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
             raise HTTPException(409, "Attempt ID is already bound to different practice")
         if existing_attempt.status not in ("generation_failed", "generating") or busy(existing_attempt):
             return await serialize(db, uid, existing_attempt)
-    if not (chapter.content or "").strip() and chapter.content_status != "scanned":
+    if ((not (chapter.content or "").strip() and chapter.content_status != "scanned")
+            or looks_like_summary(chapter.content)):
         from app.services.chapter_prep_service import schedule_chapter_prefetch
         from app.services.material_service import MaterialService
         try:
@@ -267,6 +366,28 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
             raise HTTPException(409, "Attempt ID is already bound to different practice")
         if row.status not in ("generation_failed", "generating") or busy(row):
             return await serialize(db, uid, row)
+    material = await db.get(Material, chapter.material_id)
+    body = await chapter_source_text(db, material, chapter)
+    sanitized_ocr = ((material.file_type or "").lower().lstrip(".") == "pdf"
+                     and (chapter.content or "").startswith("[P.") and bool(body.strip()))
+    partial_ocr = False
+    if sanitized_ocr:
+        from app.services.pdf_ocr_service import ocr_projection_status
+        partial_ocr = ocr_projection_status(
+            body, page_start=chapter.page_start or 1,
+            page_end=chapter.page_end or chapter.page_start,
+        ) != "extracted"
+    from app.services.chapter_source import source_slice
+    recovered_legacy = (looks_like_summary(chapter.content) and bool(body.strip())
+                        and body == source_slice(material, chapter))
+    if not body.strip() or (body != chapter.content and not sanitized_ocr and not recovered_legacy):
+        if chapter.content_status == "scanned" or (chapter.content or "").startswith("[P."):
+            raise HTTPException(422, "该章节缺少可用扫描页，请先执行视觉识别（OCR）后再生成测验")
+        raise HTTPException(422, "Chapter has no source content for a quiz")
+    body_hash = hashlib.sha256(body.encode()).hexdigest()
+    if row:
+        if row.source_json.get("source_hash") != body_hash:
+            raise HTTPException(409, "章节正文已更新，请重新发起测验")
     else:
         if not (chapter.content or "").strip():
             if chapter.content_status == "scanned":
@@ -281,11 +402,12 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
         linked = [{"id": c.id, "name": c.name} for c in concepts]
         followup = await quiz_followup(db, uid, chapter, linked)
         exam_reference = await get_sibling_exam_reference(db, uid, chapter.material_id)
-        excerpt = chapter.content[:16000]
+        excerpt = body[:16000]
         source_payload = {
             "chapter_id": chapter_id, "chapter_title": chapter.title, "content": excerpt,
-            "source_hash": hashlib.sha256(chapter.content.encode()).hexdigest(),
-            "source_excerpt_only": len(chapter.content) > len(excerpt),
+            "source_hash": body_hash,
+            "source_excerpt_only": (len(body) > len(excerpt) or chapter.content_status == "partial"
+                                    or partial_ocr),
             "concepts": linked, "followup": followup,
             "rubric_version": "chapter-quiz-v1",
         }
@@ -343,45 +465,30 @@ async def submit_quiz(db, uid, row_id, answers):
     token, source, questions = row.lease_token, dict(row.source_json), list(row.questions_json)
     await db.commit()  # Preserve the actual answers even if the model fails.
     try:
-        provider, language = await _provider(db, uid)
-        grade = await grade_quiz(provider, source, questions, answers, language)
-        model = str(getattr(provider, "model", type(provider).__name__))[:200]
+        async with _quiz_provider(db, uid) as (provider, language):
+            grade = await grade_quiz(provider, source, questions, answers, language)
+            model = str(getattr(provider, "model", type(provider).__name__))[:200]
     except Exception:
         return await _failure(db, uid, row_id, token, "grading_failed")
     await lock_user_mutation(db, uid)
     row = await owned_attempt(db, uid, row_id)
     if row.lease_token != token:
         return await serialize(db, uid, row)
-    before = await get_chapter_mastery(db, uid, row.chapter_id)
-    event = await record_learning_event(db, uid, "practice.answered", source="chapter_quiz",
+    # The model supplies both the short-answer key and the grade. Retain its
+    # per-item feedback for follow-up, without scoring the learner's concepts.
+    assessment = {"assessment_source": "chapter_quiz_ai", "hint_exposure": "unknown",
+                  "verification": "unverified"}
+    await record_learning_event(db, uid, "practice.answered", source="chapter_quiz",
         chapter_id=row.chapter_id, session_id=str(row.study_session_id) if row.study_session_id else None,
         dedupe_key=f"chapter-quiz:{row.attempt_id}",
-        payload={"quiz_attempt_id": row.id, "attempt_id": row.attempt_id, "score": grade["score"],
+        payload={**assessment, "quiz_attempt_id": row.id, "attempt_id": row.attempt_id, "score": grade["score"],
                  "items": grade["items"], "model": model, "rubric_version": source["rubric_version"]})
-    # Revalidate concept ownership/link at submit time. Deleted mappings yield no evidence.
-    grouped = {}
-    for item in grade["items"]:
-        if item.get("concept_id") is not None:
-            grouped.setdefault(item["concept_id"], []).append(item)
-    for concept_id, items in grouped.items():
-        valid = await db.scalar(select(Concept.id).join(ConceptLink, ConceptLink.concept_id == Concept.id).where(
-            Concept.id == concept_id, Concept.user_id == uid, ConceptLink.user_id == uid,
-            ConceptLink.target_type == "chapter", ConceptLink.target_id == row.chapter_id))
-        if valid is not None:
-            await record_evidence(db, uid, concept_id, "answer",
-                score=sum(i["score"] for i in items) / (100 * len(items)), reliability=.6,
-                source_event_id=event["id"], source_type="chapter_quiz",
-                source_id=f"chapter-quiz:{row.attempt_id}:concept:{concept_id}", dimension="recall",
-                payload={"items": items, "quiz_attempt_id": row.id, "chapter_id": row.chapter_id, "model": model,
-                         "rubric_version": source["rubric_version"], "source_hash": source["source_hash"]})
-    after = await get_chapter_mastery(db, uid, row.chapter_id)
-    comparable = before["model_version"] == after["model_version"] and before["estimate"] is not None and after["estimate"] is not None
+    progress = await get_chapter_mastery(db, uid, row.chapter_id)
     from app.services.feedback_continuity import quiz_comparison
     grade["comparison"] = quiz_comparison(source, grade, model)
-    grade.update({"mastery_before": before["estimate"] if comparable else None,
-                  "mastery_after": after["estimate"] if comparable else None,
-                  "mastery_reason": after.get("reason"), "mastery": after,
-                  "progress_before": before, "progress_after": after,
+    grade.update({**assessment, "mastery_before": None, "mastery_after": None,
+                  "mastery_reason": "ai_feedback_only", "mastery": progress,
+                  "progress_before": progress, "progress_after": progress,
                   "chapter_title": source["chapter_title"],
                   "next_steps": [{"index": i["index"], "concept_id": i.get("concept_id"),
                                   "question": i["question"], "reference_answer": i["reference_answer"]}

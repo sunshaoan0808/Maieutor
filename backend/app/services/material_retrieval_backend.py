@@ -342,7 +342,11 @@ class ChromaMaterialRetrievalBackend:
                         safe_hits.append(hit)
                 return safe_hits
         except Exception as exc:
-            if self.rag._looks_like_dimension_mismatch(exc):
+            if (
+                hasattr(self.rag, "_looks_like_dimension_mismatch")
+                and self.rag._looks_like_dimension_mismatch(exc)
+                and hasattr(self.rag, "mark_vector_incompatible")
+            ):
                 # The collection is shared: pause and let the lifecycle handler
                 # reset it once, rather than wiping every user's vectors here.
                 self.rag.mark_vector_incompatible(exc, user_id=scope.user_id)
@@ -947,20 +951,16 @@ def create_material_retrieval_backend(
     mode: str = "hybrid",
     rag: Optional[RAGService] = None,
 ) -> MaterialRetrievalBackend:
+    del rag
     normalized = (mode or "hybrid").strip().lower()
-    semantic = ChromaMaterialRetrievalBackend(db, rag=rag)
     keyword = KeywordMaterialRetrievalBackend(db)
-    if normalized in {"chroma", "semantic"}:
-        return semantic
-    if normalized in {"keyword", "bm25", "sparse"}:
+    if normalized in {"hybrid", "keyword", "bm25", "sparse", "sql", "chroma", "semantic"}:
         return keyword
-    if normalized == "hybrid":
-        return HybridMaterialRetrievalBackend(semantic, keyword)
     raise ValueError(f"Unsupported material retrieval backend: {mode}")
 
 
 class MaterialIndexRebuilder:
-    """User-scoped one-click Chroma rebuild without clearing other users' chunks."""
+    """User-scoped SQL retrieval projection rebuilder (ChromaDB removed)."""
 
     def __init__(self, db: AsyncSession, rag: Optional[RAGService] = None) -> None:
         self.db = db

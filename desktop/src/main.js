@@ -1,7 +1,8 @@
-const { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, nativeImage, nativeTheme, shell, ipcMain, safeStorage } = require('electron')
+const { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, nativeImage, nativeTheme, shell, ipcMain, safeStorage, powerMonitor } = require('electron')
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
+const { registerHandoffResume } = require('./handoffResume')
 const {
   createAutoUpdateManager,
   readUpdateSettings,
@@ -20,6 +21,7 @@ const {
 const { createDesktopAuthStore } = require('./desktopAuth')
 const { normalizeCoachNotificationPayload } = require('./desktopCoach')
 const { createDesktopPreferenceStore } = require('./desktopPreferences')
+const { resolveSafeUploadPath, showUploadInFolder } = require('./desktopFiles')
 const { createReminderManager } = require('./desktopReminder')
 const { isSafeExternalUrl, isTrustedRendererUrl } = require('./desktopSecurity')
 const {
@@ -493,6 +495,14 @@ function registerDesktopCoachNotifications() {
   })
 }
 
+function registerDesktopFiles() {
+  const options = { userData: app.getPath('userData') }
+  handleTrustedIpc('desktop-files:resolve-path', (filePath) => resolveSafeUploadPath(filePath, options))
+  handleTrustedIpc('desktop-files:show-in-folder', (filePath) =>
+    showUploadInFolder(filePath, { ...options, shellImpl: shell }),
+  )
+}
+
 async function maybeAutoCheckForUpdates() {
   const { autoCheck, intervalMinutes, lastCheckedAt } = readUpdateSettings(updateSettingsPath)
 
@@ -515,6 +525,7 @@ async function maybeAutoCheckForUpdates() {
 if (singleInstanceLock) {
   app.whenReady().then(async () => {
     try {
+      registerHandoffResume(powerMonitor, () => mainWindow)
       updateSettingsPath = path.join(app.getPath('userData'), 'desktop-update-settings.json')
       registerDesktopPreferences()
       const splashTheme = resolveSplashTheme({
@@ -534,6 +545,7 @@ if (singleInstanceLock) {
       await startBackend()
       registerAutoUpdater()
       registerDesktopAuth()
+      registerDesktopFiles()
       registerDesktopReminder()
       registerDesktopCoachNotifications()
       splashState.markBackendReady()

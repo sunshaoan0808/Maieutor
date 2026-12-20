@@ -1,18 +1,16 @@
 # 公网部署：Caddy + Docker Compose
 
-本文记录当前 Mnemox 的单机公网部署方式。它以 Caddy 统一处理 HTTPS，应用本身只加入 Caddy 已使用的 Docker `web` 网络；PostgreSQL、后端和持久化卷都不发布到公网。
+本文记录启问的单机公网部署方式：宿主机 Caddy 处理 HTTPS，反代到只绑定回环的前端。PostgreSQL、后端和持久化卷不发布到公网。
 
 ## 前提
 
 - 域名 A/AAAA 记录已经指向服务器，并已开放 80/443。
-- Caddy 容器（或主机 Caddy）已接入名为 `web` 的 Docker 网络。
+- Caddy 在宿主机运行，能访问 `127.0.0.1:18181`。
 - 根目录 `.env` 只保存在服务器上，至少设置强随机的 `DB_PASSWORD`、`SECRET_KEY` 和 `AI_KEY_ENCRYPTION_SECRET`；不要提交该文件。
 
-首次在该服务器使用时，确认网络存在：
+首次安装可执行 `python3 scripts/init_local_env.py` 生成随机密钥，不覆盖现有 `.env`。设置 `PUBLIC_BASE_URL=https://example.com`（换成自己的 HTTPS 域名，末尾不带斜杠）；默认仅允许该域名，多个来源可另设 `CORS_ORIGINS` JSON 数组。完成首位管理员注册后再向公众开放。
 
-```bash
-docker network inspect web >/dev/null 2>&1 || docker network create web
-```
+`SLEEP_MODEL_ENABLED` 默认关闭夜间记忆整理的模型调用，备课、课后结算及笔记诊断各有独立逻辑。启用 MCP 后，连接地址默认使用本站 `/api/mcp`，也可显式指定 `MCP_PUBLIC_URL`。仅私有本地模式允许选择 `ALLOW_PRIVATE_AI_ENDPOINTS=true`。
 
 ## Caddy 站点
 
@@ -25,7 +23,7 @@ example.com {
         # 200 MB 文件加上 multipart 边界的缓冲。
         max_size 205MB
     }
-    reverse_proxy mnemox-frontend:80 {
+    reverse_proxy 127.0.0.1:18181 {
         transport http {
             read_timeout 360s
             write_timeout 360s
@@ -38,17 +36,33 @@ example.com {
 
 ## 启动和更新
 
-公网环境使用专用 Compose 覆盖文件，它会：
+### 从干净的发布副本构建
 
-- 将前端加入 `web` 网络并固定别名为 `mnemox-frontend`；
-- 只接受对应 HTTPS 域名的跨域请求；
-- 不发布应用、后端或数据库端口。
+先比对实际运行的前后端镜像版本，再从已提交的目标版本创建独立发布副本，构建时将 `MNEMOX_REVISION` 设为该提交的完整 SHA。沿用生产 Compose 项目名 `mnemox`，用 `--env-file` 引用服务器已有的环境文件；备份脚本使用 `COMPOSE_PROJECT_NAME` 和 `COMPOSE_ENV_FILES`。在副本中运行 `python3 scripts/verify_deployment.py --expected-revision <完整 SHA>` 核对部署。
+
+若发布进程的 `umask` 为 `077`，新检出的文件可能只有属主可读。Vite 复制 `frontend/public/` 时会保留权限，导致 Nginx 返回 403；恢复演练中的只读挂载也可能使 UID 10001 无法读取 `backend/app/config.py`。在权限受限的父目录下，以 `umask 022` 创建只含 Git 跟踪文件的发布副本。若已有副本，仅在副本中对 `frontend/public`、`backend/app`、`backend/alembic`、`backend/alembic.ini`、`backend/run_migrations.py` 补齐 `a+rX`，然后重建并复验。切换前以 `nginx` 用户检查镜像中静态文件可读，切换后核对公网 `/theme-init.js`、`/favicon.svg` 和实际构建资源。不要对服务器 `.env`、工作目录或数据卷递归放宽权限。
+
+自建公网服务使用 `docker-compose.selfhost.yml`，域名未设置时配置检查会失败。`docker-compose.public.yml` 为 maieutor.com 官网保留原有演示账号和默认域名。下面自建命令均从仓库根目录执行。
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build
+MNEMOX_REVISION="$(git rev-parse HEAD)" docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build
 ```
 
 更新代码后重复同一命令即可。数据保存在 Docker 命名卷中；更新前应对 PostgreSQL 卷做可恢复备份。
+
+### 仅更新宣传页等前端内容
+
+先核对线上容器的真实版本和源码，从同一基线提交需要的前端改动，在干净发布副本构建、验收。保留旧前端镜像、静态资源和容器信息。切换只使用 `up -d --no-deps --no-build frontend`，不重启后端、不执行迁移、不变更数据库。
+
+前后端版本不同时，显式提供保留的后端提交：
+
+```bash
+python3 scripts/verify_deployment.py \
+  --expected-revision <前端完整提交SHA> \
+  --expected-backend-revision <保留的后端完整提交SHA>
+```
+
+后端仍按当前发布副本逐文件核对，因此这个选项不能掩盖混入的后端代码。前端私有清单、构建资源和 Nginx 配置照常验证。保留旧版带哈希的静态资源可避免已打开页面在切换时加载旧分块失败；新增的保留资源也必须写入镜像私有清单。回退只切回旧前端镜像，后端与数据保持原状。
 
 ## PostgreSQL 备份
 
@@ -83,11 +97,11 @@ docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build
 演练通过只能证明当前 dump 可恢复、当前迁移可在副本上完成，不能替代“把新版本切换为正式服务”的发布决定。正式升级仍应先冻结写入并停止旧后端，再构建新镜像、显式运行迁移入口，最后启动服务：
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.public.yml build backend frontend
-docker compose -f docker-compose.yml -f docker-compose.public.yml stop backend
+MNEMOX_REVISION="$(git rev-parse HEAD)" docker compose -f docker-compose.yml -f docker-compose.selfhost.yml build backend frontend
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml stop backend
 ./scripts/rehearse_postgres_release.sh /srv/backups/mnemox
-docker compose -f docker-compose.yml -f docker-compose.public.yml run --rm --no-deps backend python run_migrations.py
-docker compose -f docker-compose.yml -f docker-compose.public.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml run --rm --no-deps backend python run_migrations.py
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d
 ```
 
 任何一步失败都不要让旧应用连接已部分升级的库；保留失败日志和备份，按发布决定从独立恢复库切换连接并同步回退应用版本。项目不依赖自动 Alembic downgrade。
@@ -97,7 +111,7 @@ docker compose -f docker-compose.yml -f docker-compose.public.yml up -d
 ```bash
 curl -fsS https://example.com/ >/dev/null
 curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/api/auth/me
-docker compose -f docker-compose.yml -f docker-compose.public.yml ps
+docker compose -f docker-compose.yml -f docker-compose.selfhost.yml ps
 docker exec mnemox-backend-1 alembic check
 ```
 

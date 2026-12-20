@@ -198,6 +198,7 @@ class MaterialResponse(BaseModel):
     file_path: Optional[str] = None
     file_type: Optional[str] = None
     content: Optional[str] = None
+    content_revision: Optional[str] = None
     content_status: Optional[str] = None
     outline_status: Optional[str] = None
     doc_role: str = "textbook"
@@ -225,6 +226,9 @@ class MaterialSearchResponse(BaseModel):
     title: str
     score: float
     text: str
+    source: str
+    degraded: bool = False
+    retrieval_mode: str | None = None
 
 
 class MaterialExtractionReportResponse(BaseModel):
@@ -244,6 +248,14 @@ class MaterialChapterResponse(BaseModel):
     title: str
     parent_id: Optional[int] = None
     order_index: Optional[int] = None
+    page_start: Optional[int] = None
+    page_end: Optional[int] = None
+    content_status: Optional[str] = None
+    has_content: bool = False
+    ai_summary: dict[str, Any] | None = None
+    has_mindmap: bool = False
+    mindmap_source: Optional[str] = None
+    mindmap_updated_at: Optional[str] = None
     mastery_level: Optional[float] = None
     mastery_projection: Optional[dict] = None
 
@@ -299,6 +311,8 @@ def _build_material_response(
         file_path=str(file_path) if file_path is not None else None,
         file_type=str(file_type) if file_type is not None else None,
         content=content_text if content_text is None else str(content_text),
+        content_revision=(None if preview or 'content' not in material_dict else
+                          hashlib.sha256((content_text or '').encode('utf-8')).hexdigest()),
         content_status=str(content_status) if content_status is not None else None,
         outline_status=str(outline_status) if outline_status is not None else None,
         doc_role=doc_role,
@@ -345,6 +359,8 @@ class MaterialUpdate(BaseModel):
 
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
     content: Optional[str] = None
+    expected_content_revision: str | None = Field(None, pattern=r'^[0-9a-f]{64}$')
+    expected_title: Optional[str] = Field(default=None, min_length=1, max_length=200)
 
     @model_validator(mode="after")
     def require_change(self):
@@ -754,9 +770,10 @@ async def _ingest_saved_material(
         await maybe_auto_start_scanned_pdf_ocr(db, material, user_id=uid)
         await db.refresh(material)
         projection = await material_service.projections.get_projection(uid, mat_id)
+        project_ids = await material_service.projections.project_ids(mat_id, uid)
         response = _build_material_response(
             material,
-            project_ids=[],
+            project_ids=project_ids,
             retrieval_projection=serialize_projection(projection),
             knowledge_extraction=await _material_extraction_summary(
                 db,
@@ -1048,9 +1065,10 @@ async def create_material(
         )
         mat_id = int(material.id)
         projection = await material_service.projections.get_projection(uid, mat_id)
+        project_ids = await material_service.projections.project_ids(mat_id, uid)
         return _build_material_response(
             material,
-            project_ids=[],
+            project_ids=project_ids,
             retrieval_projection=serialize_projection(projection),
             knowledge_extraction=await _material_extraction_summary(
                 db,
@@ -1133,7 +1151,7 @@ async def search_materials(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """在资料库中进行语义检索（可按项目过滤）。"""
+    """在资料库中检索，区分正常片段和降级的资料预览。"""
     q = (query or "").strip()
     if not q:
         raise HTTPException(status_code=400, detail="检索内容不能为空")
@@ -1171,15 +1189,67 @@ async def search_materials(
         project_id=project_id,
         top_k=top_k_value,
     )
+    allowed = set(material_ids)
+    from app.services.pdf_ocr_service import filtered_ocr_bodies
+    ocr_ids = {int(hit.source_id) for hit in hits if hit.source_type == "material"
+               and hit.source_id in allowed}
+    candidates = (await db.scalars(sa_select(Material).where(
+        Material.user_id == int(current_user.id), Material.id.in_(ocr_ids),
+        Material.content.like("[P.%"),
+    ))).all() if ocr_ids else []
+    sanitized = {}
+    for source in candidates:
+        body = source.content or ""
+        clean = await filtered_ocr_bodies(db, source, {int(source.id): body})
+        if int(source.id) in clean and clean[int(source.id)] != body:
+            sanitized[int(source.id)] = clean[int(source.id)]
     return [
         MaterialSearchResponse(
             material_id=int(hit.source_id),
             title=str(hit.title),
             score=float(hit.score),
             text=str(hit.excerpt),
+            source=hit.metadata.get("source") or hit.key,
+            degraded=bool(hit.metadata.get("degraded")),
+            retrieval_mode=hit.metadata.get("retrieval_mode") or hit.metadata.get("backend"),
         )
-        for hit in hits
+        for hit in hits if hit.source_type == "material" and hit.source_id in allowed and hit.excerpt.strip()
+        and (int(hit.source_id) not in sanitized or hit.excerpt in sanitized[int(hit.source_id)])
     ]
+
+
+@router.get("/{material_id}/first-lesson")
+async def material_first_lesson(
+    material_id: int,
+    chapter_id: int | None = Query(default=None, ge=1),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.chapter_prep_service import resolve_first_lesson_entry
+
+    try:
+        entry = await resolve_first_lesson_entry(db, material_id, user_id=current_user.id,
+                                                 requested_chapter_id=chapter_id)
+        if entry.get('action'):
+            from app.services.textbook_exercises import reading_source
+            items, _ = await reading_source(db, current_user.id, material_id, entry.get('chapter_id'))
+            if items:
+                entry['exercise'] = {'question': items[0].prompt, 'line': items[0].line}
+        return entry
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="资料或章节不存在") from exc
+
+
+@router.post("/{material_id}/first-lesson/start")
+async def start_material_lesson(
+    material_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.material_workspace_service import prepare_text_lesson
+
+    await prepare_text_lesson(db, int(current_user.id), material_id)
+    return await material_first_lesson(material_id, chapter_id=None, db=db, current_user=current_user)
 
 
 @router.get("/{material_id}/chapters", response_model=List[MaterialChapterResponse])
@@ -1189,7 +1259,7 @@ async def list_material_chapters(
     current_user: User = Depends(get_current_user),
 ):
     """List chapters owned through the canonical material boundary."""
-    await get_owned_row(
+    material = await get_owned_row(
         db,
         Material,
         material_id,
@@ -1198,6 +1268,10 @@ async def list_material_chapters(
     )
     from sqlalchemy import select as sa_select
     from app.models.material import Chapter
+    from app.models.progress import MaterialProfile
+    from app.services.chapter_source import (
+        is_legacy_summary, matching_summary, profile_chapters, source_slice, summary_items,
+    )
 
     result = await db.execute(
         sa_select(Chapter)
@@ -1205,16 +1279,53 @@ async def list_material_chapters(
         .order_by(Chapter.order_index.asc(), Chapter.id.asc())
     )
     chapters = list(result.scalars().all())
+    raw = await db.scalar(sa_select(MaterialProfile.structure_json).where(MaterialProfile.material_id == material_id))
+    summaries = profile_chapters(raw, material)
+    from app.services.pdf_ocr_service import filtered_ocr_bodies, ocr_projection_status
+    cleaned = await filtered_ocr_bodies(db, material, {ch.id: ch.content or "" for ch in chapters})
+
+    def chapter_fields(ch):
+        item = summaries.get(ch.title, {})
+        legacy = is_legacy_summary(ch, material, item)
+        body = source_slice(material, ch) if legacy else cleaned.get(ch.id, ch.content or "")
+        status = ch.content_status or "ready"
+        if ch.id in cleaned:
+            status = ocr_projection_status(
+                body, page_start=ch.page_start or 1, page_end=ch.page_end or ch.page_start,
+            )
+        elif legacy and not body:
+            status = "pending"
+        summary = None
+        if legacy or matching_summary(item, material, ch):
+            points = summary_items(item.get("key_points"), 200)
+            forms = summary_items(item.get("question_types"), 100)
+            if points or forms:
+                summary = {"source": "ai_unverified", "key_points": points, "question_types": forms}
+        return {"has_content": bool(body.strip()), "ai_summary": summary, "content_status": status}
+
     from app.services.chapter_mastery_service import get_chapter_masteries
     projections = await get_chapter_masteries(
         db, int(current_user.id), [chapter.id for chapter in chapters], include_concepts=True)
     # Do not mutate ORM legacy columns while serializing a pure read endpoint.
     return [{
-        "id": chapter.id, "title": chapter.title, "parent_id": chapter.parent_id,
+        "id": chapter.id,
+        "title": chapter.title,
+        "parent_id": chapter.parent_id,
         "order_index": chapter.order_index,
+        "page_start": chapter.page_start,
+        "page_end": chapter.page_end,
+        **chapter_fields(chapter),
+        "has_mindmap": bool(chapter.mindmap_source and chapter.mindmap_source.strip()),
+        "mindmap_source": chapter.mindmap_source,
+        "mindmap_updated_at": to_utc_iso(chapter.mindmap_updated_at) if chapter.mindmap_updated_at else None,
         "mastery_level": projections[chapter.id]["estimate"],
         "mastery_projection": projections[chapter.id],
     } for chapter in chapters]
+
+
+class WorkspacePrepareBody(BaseModel):
+    user_intent: Optional[str] = Field(default=None, max_length=400)
+    force_refresh: bool = False
 
 
 class ChapterMindmapUpdateBody(BaseModel):
@@ -1225,6 +1336,37 @@ class MindmapExportNoteBody(BaseModel):
     scope: str = Field(default="merged", pattern="^(chapter|merged)$")
     chapter_id: Optional[int] = None
     title: Optional[str] = Field(default=None, max_length=200)
+
+
+@router.get("/{material_id}/workspace")
+async def get_material_workspace_endpoint(
+    material_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """获取资料学习总览（全书静态大纲导图 + 合并导图 + AI 动态推荐路线 + 章节列表）。"""
+    from app.services.material_workspace_service import get_material_workspace
+
+    return await get_material_workspace(db, int(current_user.id), int(material_id))
+
+
+@router.post("/{material_id}/workspace/prepare")
+async def prepare_material_workspace_endpoint(
+    material_id: int,
+    body: WorkspacePrepareBody = WorkspacePrepareBody(),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """一键自动规划资料学习工作台（全书导图 + AI 动态路线，免审批草案直接生效）。"""
+    from app.services.material_workspace_service import auto_prepare_material_workspace
+
+    return await auto_prepare_material_workspace(
+        db,
+        int(current_user.id),
+        int(material_id),
+        user_intent=body.user_intent,
+        force_refresh=bool(body.force_refresh),
+    )
 
 
 @router.post("/{material_id}/chapters/{chapter_id}/extract")
@@ -1750,7 +1892,7 @@ async def get_material(
     project_ids = [row[0] for row in proj_result.all()]
 
     projection = await RetrievalProjectionService(db).get_projection(int(current_user.id), material_id)
-    return _build_material_response(
+    response = _build_material_response(
         material,
         project_ids=project_ids,
         retrieval_projection=serialize_projection(projection),
@@ -1760,6 +1902,14 @@ async def get_material(
             material_id=int(material.id),
         ),
     )
+    if (response.file_type or "").lower().lstrip(".") == "pdf" and (response.content or "").startswith("[P."):
+        from app.services.pdf_ocr_service import filtered_ocr_bodies, ocr_projection_status
+        clean = await filtered_ocr_bodies(db, material, {int(material.id): response.content})
+        if int(material.id) in clean:
+            response.content = clean[int(material.id)]
+            response.content_status = (ocr_projection_status(response.content, page_end=material.page_count)
+                                       if response.content else "pending")
+    return response
 
 
 @router.get("/{material_id}/extraction-report", response_model=MaterialExtractionReportResponse)
@@ -1816,6 +1966,9 @@ async def update_material(
         user_id=int(current_user.id),
         title=material_data.title,
         content=material_data.content,
+        expected_content_revision=material_data.expected_content_revision,
+        expected_title=material_data.expected_title,
+        require_content_revision=True,
     )
     if material is None:
         raise HTTPException(status_code=404, detail="资料不存在")

@@ -29,8 +29,10 @@ from app.services.agent_service import (
     execute_agent_write_draft,
     collect_agent_profile_control_logs,
     remember_agent_feedback,
+    snapshot_planner_actions,
     update_agent_profile_item,
 )
+from app.services.agent_action_preview import PreviewConflict, PreviewNotFound
 from app.services.goal_context_service import build_goal_context
 from app.services.learning_event_service import record_learning_event
 from app.services.weekly_learning_report_service import build_weekly_learning_report
@@ -63,6 +65,7 @@ AGENT_JOB_TERMINAL_STATUSES = {"completed", "failed", "cancelled", "skipped"}
 
 class AgentAction(BaseModel):
     id: str
+    preview_id: str | None = None
     title: str
     reason: str
     action_type: str
@@ -89,12 +92,22 @@ class AgentBriefResponse(BaseModel):
 
 
 class AgentActionDraftResponse(BaseModel):
+    preview_id: str
     action: AgentAction
     draft: dict[str, Any]
     requires_confirmation: bool
+    auto_apply_recommended: bool = False
+    already_applied: bool = False
+
+
+class AgentActionConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preview_id: str = Field(min_length=1, max_length=32)
 
 
 class AgentActionExecuteResponse(BaseModel):
+    preview_id: str
+    idempotent: bool
     status: str
     action: AgentAction
     draft: dict[str, Any]
@@ -1191,12 +1204,20 @@ async def call_chat_agent_tool(
 
 @router.get("/brief", response_model=AgentBriefResponse)
 async def get_agent_brief(
-    use_llm: bool = Query(False, description="是否尝试使用 LLM Planner 增强行动规划，失败会回退规则引擎"),
+    use_llm: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """获取 Agent 今日简报：感知当前状态并给出下一步行动建议。"""
-    return await build_agent_brief(db, int(current_user.id), use_llm=use_llm)
+    user_id = int(current_user.id)
+    brief = await build_agent_brief(db, user_id, use_llm=use_llm)
+    if use_llm:
+        try:
+            await snapshot_planner_actions(db, user_id, brief)
+            await db.commit()
+        except PreviewConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+    return brief
 
 
 @router.get("/goal-context")
@@ -1294,13 +1315,22 @@ async def get_agent_prompt_fragment(
 @router.get("/actions/{action_id}/draft", response_model=AgentActionDraftResponse)
 async def get_agent_action_draft(
     action_id: str,
-    use_llm: bool = Query(False, description="是否按 LLM Planner 生成的行动查找草案"),
+    use_llm: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    preview_id: str | None = None,
 ):
-    """把某个 Agent 行动转成可确认的执行草案；默认只预览，不写入数据。"""
+    """保存行动预览，确认前不创建任务。"""
     try:
-        return await build_agent_action_draft(db, int(current_user.id), action_id, use_llm=use_llm)
+        payload = await build_agent_action_draft(
+            db, int(current_user.id), action_id, use_llm=use_llm, preview_id=preview_id,
+        )
+        await db.commit()
+        return payload
+    except PreviewNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except PreviewConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
 
@@ -1315,10 +1345,7 @@ async def draft_agent_goal_context_action(
     """Goal cockpit 的行动草案入口；复用现有 Agent 草稿契约。"""
     if body and body.message and body.message.strip():
         return await build_agent_write_draft(db, int(current_user.id), body.message)
-    try:
-        return await build_agent_action_draft(db, int(current_user.id), action_id, use_llm=False)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
+    return await get_agent_action_draft(action_id, db=db, current_user=current_user)
 
 
 @router.post("/goal-context/actions/{action_id}/feedback")
@@ -1373,14 +1400,19 @@ async def record_agent_goal_context_action_feedback(
 @router.post("/actions/{action_id}/execute", response_model=AgentActionExecuteResponse)
 async def execute_agent_action_endpoint(
     action_id: str,
-    use_llm: bool = Query(False, description="是否按 LLM Planner 生成的行动执行"),
+    use_llm: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    body: AgentActionConfirmRequest | None = None,
 ):
     """确认执行一个 Agent 行动。当前只自动创建低风险任务，其余行动记录反馈后跳转。"""
     try:
         user_id = int(current_user.id)
-        result = await execute_agent_action(db, user_id, action_id, use_llm=use_llm)
+        result = await execute_agent_action(
+            db, user_id, action_id, use_llm=use_llm, preview_id=body.preview_id if body else None,
+        )
+        if result["idempotent"]:
+            return result
         action = result.get("action") or {}
         created_task = result.get("created_task") or {}
         if created_task.get("id"):
@@ -1412,10 +1444,14 @@ async def execute_agent_action_endpoint(
             },
             goal_id=int(created_task["goal_id"]) if created_task.get("goal_id") else None,
             task_id=int(created_task["id"]) if created_task.get("id") else None,
-            dedupe_key=f"agent:action:{action_id}:feedback:{result.get('status')}",
+            dedupe_key=f"agent:action:{result['preview_id']}:feedback",
         )
         await db.commit()
         return result
+    except PreviewNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except PreviewConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_sensitive_text(exc)) from exc
 

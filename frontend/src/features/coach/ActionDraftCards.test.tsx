@@ -216,10 +216,18 @@ describe('ActionDraftCards', () => {
     expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
     expect(mocks.apiFetch).toHaveBeenCalledWith('/api/chat/action-drafts/31/confirm', expect.any(Object))
 
-    // Draft #2's confirm button must stay enabled while draft #1 is in flight
+    // Draft #1 soft-locks via aria-busy + aria-disabled (keeping focus), while draft #2 stays enabled
     const updatedConfirmBtns = findButtons('确认写入')
-    expect(updatedConfirmBtns[0].disabled).toBe(true)
+    expect(updatedConfirmBtns[0].getAttribute('aria-busy')).toBe('true')
+    expect(updatedConfirmBtns[0].getAttribute('aria-disabled')).toBe('true')
+    expect(updatedConfirmBtns[1].getAttribute('aria-busy')).not.toBe('true')
     expect(updatedConfirmBtns[1].disabled).toBe(false)
+
+    // Clicking soft-locked draft #1 again must still never fire a duplicate POST
+    await act(async () => {
+      updatedConfirmBtns[0].click()
+    })
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
 
     await act(async () => {
       updatedConfirmBtns[1].click()

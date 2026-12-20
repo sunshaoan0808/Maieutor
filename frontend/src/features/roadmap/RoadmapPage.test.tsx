@@ -147,21 +147,37 @@ async function click(label: string) {
   expect(button, `Missing button: ${label}`).toBeTruthy()
   await act(async () => {button!.click()})
 }
+const routeLabels: Record<string, string> = {
+  'goal:4': '英语听说',
+  'goal:6': '焊点可靠性寿命预测模型',
+}
+async function openRouteSelect() {
+  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="切换目标或方向"]')!
+  if (!Element.prototype.hasPointerCapture) {
+    Element.prototype.hasPointerCapture = () => false
+  }
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {}
+  }
+  await act(async () => { trigger.click() })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  return [...document.body.querySelectorAll<HTMLElement>('[role="option"]')]
+}
 async function select(value: string) {
-  const input = host.querySelector('select')!
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
-    setter.call(input, value)
-    input.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const options = await openRouteSelect()
+  const label = routeLabels[value] ?? value
+  const option = options.find(item => item.textContent?.includes(label))
+  expect(option, `Missing option: ${value}`).toBeTruthy()
+  await act(async () => { option!.click() })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
 }
 
 it('shows the same route shell with an honest unknown state and visible next node', async () => {
   await render()
   expect(host.textContent).toContain('AI 应用开发 / Agent / RAG')
-  const options = [...host.querySelectorAll('select option')].map(item => item.textContent)
-  expect(options).not.toContain('查看 AI 应用开发试点')
-  expect(options).not.toContain('查看英语学习试点')
+  const options = (await openRouteSelect()).map(item => item.textContent ?? '')
+  expect(options.join('\n')).not.toContain('查看 AI 应用开发试点')
+  expect(options.join('\n')).not.toContain('查看英语学习试点')
   expect(host.textContent).toContain('Tool Calling / Schema')
   expect(host.textContent).toContain('0/1')
   expect(host.textContent).toContain('待诊断')
@@ -174,7 +190,7 @@ it('shows the same route shell with an honest unknown state and visible next nod
 it('uses the identical page for an English goal but changes nodes', async () => {
   await render()
   await select('goal:4')
-  expect(host.textContent).toContain('英语学习与表达')
+  expect(host.textContent).toContain('英语听说')
   expect(host.textContent).toContain('基础句型与语法')
   expect(host.textContent).not.toContain('Tool Calling / Schema 校验')
 })
@@ -182,7 +198,7 @@ it('uses the identical page for an English goal but changes nodes', async () => 
 it('links a solder pilot node to its resolved material chapter', async () => {
   await render()
   await select('goal:6')
-  expect(host.textContent).toContain('焊点可靠性寿命预测（试点）')
+  expect(host.textContent).toContain('焊点可靠性寿命预测模型')
   const link = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('去学这一讲'))
   expect(link).toBeTruthy()
   expect(link?.getAttribute('title')).toBe('第1讲 导读与引言：焊点为什么难做寿命预测')
@@ -194,8 +210,9 @@ it('links a solder pilot node to its resolved material chapter', async () => {
 it('ignores obsolete pilot-direction links instead of rendering sample roadmaps', async () => {
   await render('/roadmap?view=english')
   expect(host.textContent).toContain('AI 应用开发 / Agent / RAG')
-  expect(host.querySelector('option[value="english"]')).toBeNull()
-  expect(host.querySelector('option[value="ai_application"]')).toBeNull()
+  await openRouteSelect()
+  expect(document.body.textContent).not.toContain('查看英语学习试点')
+  expect(document.body.textContent).not.toContain('查看 AI 应用开发试点')
 })
 
 it('shows a real empty state without a goal instead of sample nodes', async () => {
@@ -229,8 +246,7 @@ it('node details give criteria, dimensions and source without writing a task', a
   await act(async () => criteria.querySelector('summary')!.click())
   expect(criteria.open).toBe(true)
   expect(host.textContent).toContain('带此节点去专注')
-  expect(host.textContent).toContain('路线版图')
-  expect(host.textContent).toContain('资料掌握谱')
+  expect(host.textContent).toContain('章节与资料掌握')
   expect(findRoadmapNode(ai, 'missing')?.key).toBe('tool-calling')
 })
 

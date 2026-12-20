@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from app.services.chat_progress import save_chat_progress
 from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -18,6 +19,8 @@ from app.models.chat import (
     ChatToolCall, ChatTurn,
 )
 from app.models.chat_ui_block import ChatUIBlock
+from app.models.coach_session_state import CoachSessionState
+from app.models.memory import ConversationSummary
 from app.models.execution_journal import ChatExecutionEvent
 from app.models.side_thread import ChatSideThread
 from app.models.user import User
@@ -99,67 +102,100 @@ async def seeded(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_truncate_cleans_only_suffix_and_can_send_again(seeded):
+async def test_retry_is_private_until_completed_and_cannot_replace_a_newer_reply(seeded):
     s = seeded
-    response = await s.client.post(f"/api/conversations/{s.conv_id}/truncate", json={"keep_count": 2})
-    assert response.status_code == 200, response.text
-    assert response.json() == {"id": s.conv_id, "kept_count": 2, "deleted_count": 2}
-    async with s.factory() as db:
-        conv = await db.get(ChatConversation, s.conv_id)
-        assert conv.summary is None
-        assert conv.title == "Keep title" and conv.updated_at > datetime(2020, 1, 1)
-        assert [m.content for m in (await db.scalars(select(ChatMessage).order_by(ChatMessage.id))).all()] == [
-            "kept-turn:user", "kept-turn:assistant"]
-        for model in (ChatToolCall, ChatUIBlock, ChatTurn, ChatExecutionEvent, ChatSideThread):
-            assert await db.scalar(select(func.count()).select_from(model)) == 1
-        assert await db.scalar(select(func.count()).select_from(ChatExecutionResume)) == 0
-        assert (await db.scalar(select(ChatActionDraft))).message_id is None
+    path = f'/api/conversations/{s.conv_id}'
+    async def visible():
+        return (await s.client.get(path)).json()['messages']
 
-    class Provider:
-        max_context_tokens = None
+    before = await visible()
+    async def start():
+        body = ChatRequest(message='new', conversation_id=s.conv_id, replace_reply_id=before[-1]['id'])
+        args = dict(body=body, user_id=s.owner_id, sessionmaker=s.factory)
+        await save_chat_progress(**args)
+        await save_chat_progress(**args, content='partial')
+        return args
 
-        async def chat_stream(self, **kwargs):
-            yield "New answer"
-
-    with ExitStack() as stack:
-        for name, replacement in (
-            ("app.database.async_session_maker", s.factory),
-            ("app.routers.chat._resolve_materials_and_build_prompt", AsyncMock(return_value=("", [], []))),
-            ("app.routers.chat.search_note_context", AsyncMock(return_value=[])),
-            ("app.routers.chat.detect_progress_feedback", AsyncMock(return_value=None)),
-            ("app.routers.chat.enrich_streamed_chat_turn", AsyncMock()),
-            ("app.routers.chat.AIProviderFactory.create_provider", AsyncMock(return_value=Provider())),
-        ):
-            stack.enter_context(patch(name, replacement))
-        async with s.factory() as db:
-            response = await chat_send(ChatRequest(message="Try again", conversation_id=s.conv_id),
-                                       db, SimpleNamespace(id=s.owner_id))
-            frames = [frame async for frame in response.body_iterator]
-        assert any("[DONE]" in frame for frame in frames), frames
-    async with s.factory() as db:
-        rows = (await db.scalars(select(ChatMessage).order_by(ChatMessage.id))).all()
-        assert [m.content for m in rows] == [
-            "kept-turn:user", "kept-turn:assistant", "Try again", "New answer"]
-        assert all(m.conversation_id == s.conv_id for m in rows)
-        assert await db.scalar(select(func.count()).select_from(ChatConversation)) == 1
+    failed = await start()
+    assert await visible() == before
+    await save_chat_progress(**failed, content='partial', status='interrupted')
+    assert await visible() == before
+    winner, loser = await start(), await start()
+    await save_chat_progress(**winner, content='successful', status='completed')
+    with pytest.raises(HTTPException) as error:
+        await save_chat_progress(**loser, content='stale', status='completed')
+    assert error.value.status_code == 409
+    await save_chat_progress(**loser, content='stale', status='interrupted')
+    after = await visible()
+    assert after[:2] == before[:2]
+    assert [m['content'] for m in after[2:]] == ['new', 'successful']
+    assert all(m['status'] == 'completed' for m in after)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("keep_count,remaining,deleted", [(0, 0, 4), (1, 1, 3), (99, 4, 0)])
-async def test_truncate_boundaries(seeded, keep_count, remaining, deleted):
+@pytest.mark.parametrize("keep_count", [0, 1, 2, 99])
+async def test_r1_legacy_truncate_endpoint_is_blocked_and_preserves_all_history(seeded, keep_count):
+    """R1: Old browser tabs calling legacy /truncate must receive 409 and never wipe messages."""
     s = seeded
     response = await s.client.post(f"/api/conversations/{s.conv_id}/truncate", json={"keep_count": keep_count})
-    assert response.status_code == 200, response.text
-    assert response.json() == {"id": s.conv_id, "kept_count": remaining, "deleted_count": deleted}
+    assert response.status_code == 409, response.text
     async with s.factory() as db:
-        assert await db.scalar(select(func.count()).select_from(ChatMessage)) == remaining
-        conv = await db.get(ChatConversation, s.conv_id)
-        assert conv.summary == (None if deleted else "Old summary")
-        if keep_count == 1:
-            assert (await db.scalar(select(ChatMessage))).turn_id is None
-        if keep_count == 0:
-            for model in (ChatTurn, ChatToolCall, ChatUIBlock, ChatExecutionEvent, ChatExecutionResume):
-                assert await db.scalar(select(func.count()).select_from(model)) == 0
+        rows = (await db.scalars(select(ChatMessage).order_by(ChatMessage.id))).all()
+        assert len(rows) == 4
+        assert [m.content for m in rows] == [
+            "kept-turn:user", "kept-turn:assistant", "removed-turn:user", "removed-turn:assistant"
+        ]
+        assert await db.scalar(select(func.count()).select_from(ChatUIBlock)) == 2
+
+
+@pytest.mark.asyncio
+async def test_r9_submitted_question_set_blocks_replacement_and_skips_unanswered_fork_clone(seeded):
+    """R9: Submitted practice answers cannot be silently wiped by replacement or cloned as unanswered in a fork."""
+    from app.models.learning_event import LearningEvent
+    from app.services.chat_question_sets import _QSET_SOURCE, _QSET_SUBMITTED_EVENT
+    from app.services.chat_replacement import replacement_target
+
+    s = seeded
+    async with s.factory.begin() as db:
+        msgs = (await db.scalars(select(ChatMessage).where(
+            ChatMessage.conversation_id == s.conv_id,
+        ).order_by(ChatMessage.id))).all()
+        last_assistant = msgs[-1]
+        db.add(ChatUIBlock(
+            user_id=s.owner_id,
+            conversation_id=s.conv_id,
+            source_message_id=last_assistant.id,
+            block_id="qs_submitted",
+            version=1,
+            payload={"kind": "question_set", "block_id": "qs_submitted", "action": "submit_inline", "questions": []},
+        ))
+        db.add(LearningEvent(
+            user_id=s.owner_id,
+            event_type=_QSET_SUBMITTED_EVENT,
+            source=_QSET_SOURCE,
+            event_data={
+                "conversation_id": s.conv_id,
+                "message_id": int(last_assistant.id),
+                "block_id": "qs_submitted",
+                "question_id": 1,
+            },
+        ))
+
+    # 1. Direct in-place replacement targeting the answered reply must be rejected with 409
+    async with s.factory() as db:
+        with pytest.raises(HTTPException) as err:
+            await replacement_target(db, s.conv_id, int(last_assistant.id))
+        assert err.value.status_code == 409
+
+    # 2. Forking a conversation with that answered block must NOT clone it as an unanswered card
+    fork_resp = await s.client.post(f"/api/conversations/{s.conv_id}/fork", json={"title": "分支测试"})
+    assert fork_resp.status_code == 200, fork_resp.text
+    fork_id = fork_resp.json()["id"]
+    async with s.factory() as db:
+        fork_blocks = (await db.scalars(select(ChatUIBlock).where(ChatUIBlock.conversation_id == fork_id))).all()
+        assert all(b.block_id != "qs_submitted" for b in fork_blocks)
+        # Non-submitted blocks from earlier turns are still preserved
+        assert len(fork_blocks) == 2
 
 
 @pytest.mark.asyncio

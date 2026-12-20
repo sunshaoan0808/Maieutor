@@ -6,6 +6,7 @@ import httpx
 from app.utils.outbound_transport import create_claude_http_client
 from app.ai.base import AIProvider
 from app.ai.protocols import MESSAGES
+from app.ai.tool_compat import capability_scope
 from app.utils.ai_errors import AIProviderResponseError
 from app.ai.request_params import is_thinking_model, request_with_parameter_retry, stream_with_parameter_retry
 
@@ -16,7 +17,7 @@ class ClaudeProvider(AIProvider):
     def __init__(
         self,
         api_key: str,
-        model: str = "claude-3-opus-20240229",
+        model: str = "claude-sonnet-5-5",
         base_url: Optional[str] = None,
         max_context_tokens: Optional[int] = None,
         max_output_tokens: Optional[int] = None,
@@ -57,8 +58,9 @@ class ClaudeProvider(AIProvider):
         await super().aclose()
 
     def _supports_image_input(self) -> bool:
-        model_name = (self.model or "").lower()
-        return "claude" in model_name or "vision" in model_name
+        from app.ai.model_profile import model_supports_images
+
+        return model_supports_images(self.model)
 
     def _convert_messages(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Convert OpenAI-format image_url blocks to Claude's image format.
@@ -80,8 +82,18 @@ class ClaudeProvider(AIProvider):
                     for part in content
                     if isinstance(part, dict) and part.get("type") == "text"
                 ]
+                dropped_images = sum(
+                    1 for part in content
+                    if isinstance(part, dict) and part.get("type") in ("image_url", "input_image", "image")
+                )
                 text = "".join(text_parts).strip()
-                if not text:
+                if dropped_images:
+                    notice = (
+                        f"[图片未传入（共 {dropped_images} 张）：当前模型不支持图像输入，"
+                        "严禁猜测或编造图片内容；请如实说明无法看图]"
+                    )
+                    text = f"{text}\n\n{notice}" if text else notice
+                elif not text:
                     text = "[图片已省略：当前模型不支持图像输入]"
                 converted.append({"role": msg.get("role"), "content": text})
                 continue
@@ -118,6 +130,7 @@ class ClaudeProvider(AIProvider):
         system_prompt: Optional[str] = None,
         temperature: float = 0.7,
         reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         """同步对话"""
         self.clear_last_usage()
@@ -125,6 +138,11 @@ class ClaudeProvider(AIProvider):
         payload: Dict[str, Any] = {"model": self.model, "messages": converted_messages}
         if system_prompt:
             payload["system"] = system_prompt
+        effective_max_tokens = (
+            min(self.max_output_tokens, int(max_tokens))
+            if isinstance(max_tokens, int) and max_tokens > 0
+            else self.max_output_tokens
+        )
 
         async def _send(params: Dict[str, Any]):
             async with self._http_client() as client:
@@ -135,7 +153,7 @@ class ClaudeProvider(AIProvider):
                 return response.json()
 
         data = await request_with_parameter_retry(
-            MESSAGES, self.model, self.base_url, temperature, self.max_output_tokens, _send, on_error=self.observe_request_error,
+            MESSAGES, self.model, capability_scope(self), temperature, effective_max_tokens, _send, on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         )
         self.last_response_truncated = data.get("stop_reason") == "max_tokens"
@@ -190,7 +208,7 @@ class ClaudeProvider(AIProvider):
                             continue
 
         async for event in stream_with_parameter_retry(
-            MESSAGES, self.model, self.base_url, temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
+            MESSAGES, self.model, capability_scope(self), temperature, self.max_output_tokens, _events, on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         ):
             if event.get("type") == "error":

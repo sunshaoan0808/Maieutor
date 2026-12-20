@@ -1,12 +1,25 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Eye, FilePlus2, FolderSync, Import, Pencil, Save, Search, Trash2, Undo2, X } from 'lucide-react'
-import { Button, Chip, Confirm, Empty, IconButton, Input, Menu, Segmented, Skeleton, toast } from '../../ui'
-import { Prose } from '../../ui/Prose'
+import { Columns2, FilePlus2, FolderPlus, FolderSync, Import, Search, X } from 'lucide-react'
+import { Button, Chip, Empty, IconButton, Input, Menu, Skeleton, toast } from '../../ui'
+import { tr } from '../../i18n'
+import { useAuthStore } from '../../stores/authStore'
+import { FOLDER_SEP, buildNoteTree, normalizeFolderPath, type MaterialTreeNode } from '../materials/folderDrop'
+import { NoteTreeSection } from '../materials/NoteTreeSection'
+import { NoteTreeDialogs } from '../materials/NoteTreeDialogs'
+import type { OfflineNoteItem } from '../../hooks/useOfflineNotes'
+import { getNote, renameNoteFolder } from '../../services/noteApi'
+import { adoptServerNote } from '../../sync/adoptServerNote'
+import { syncEngine } from '../../sync/SyncEngine'
+import { useReadingPrefs } from '../../ui/useReadingPrefs'
+import { ReadingPrefsPopover } from '../../ui/ReadingPrefsPopover'
+import { CompactOutlinePopover, DocumentOutlineRail, useNoteOutline } from '../../ui/DocumentOutline'
+import { formatCount, readingMinutes, textLength } from '../materials/materialModel'
 import { uploadImage } from '../../services/imageApi'
 import type { MarkdownLiveEditorHandle, MarkdownLiveEditorImageResult } from '../../ui/MarkdownLiveEditor'
 import { usePageChrome } from '../../app/shell/shellStore'
-import { excerpt, useNotesEditor, type FolderKey } from './useNotesEditor'
+import { useNotesEditor, type FolderKey } from './useNotesEditor'
+import { openNoteInSplitPanel } from './splitNoteEvents'
 import { ImportDialog, NoteContextPanel, VaultDialog } from './NotePanels'
 import { getObsidianCapabilities } from '../../services/obsidianImportApi'
 import { formatMonthDay, localDay, parseServerTime } from '../../lib/dates'
@@ -27,14 +40,185 @@ function when(iso: string | null | undefined) {
 
 export function NotesPage() {
   const ed = useNotesEditor()
+  const userId = useAuthStore(st => st.user?.id ?? null)
   const [params, setParams] = useSearchParams()
-  const [mode, setMode] = useState<'write' | 'read'>('write')
   const [tagDraft, setTagDraft] = useState('')
-  const [deleting, setDeleting] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [vaultOpen, setVaultOpen] = useState(false)
   const [vaultSupported, setVaultSupported] = useState(false)
   const [vaultSchedules, setVaultSchedules] = useState(false)
+  const noteCustomFolderKey = `maieutor:note-custom-folders:${userId ?? 'guest'}`
+  const [customFolders, setCustomFolders] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(noteCustomFolderKey)
+      const parsed = raw ? JSON.parse(raw) : []
+      return Array.isArray(parsed) ? parsed.map(x => normalizeFolderPath(String(x))).filter(Boolean) : []
+    } catch {
+      return []
+    }
+  })
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set())
+  const [filterCollapsedFolders, setFilterCollapsedFolders] = useState<Set<string>>(() => new Set())
+  const [newFolderOpen, setNewFolderOpen] = useState(false)
+  const [newFolderParent, setNewFolderParent] = useState('')
+  const [newFolderName, setNewFolderName] = useState('')
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null)
+  const [renameFolderName, setRenameFolderName] = useState('')
+  const [movingFolder, setMovingFolder] = useState<string | null>(null)
+  const [deletingFolder, setDeletingFolder] = useState<MaterialTreeNode<OfflineNoteItem> | null>(null)
+  const [renamingNote, setRenamingNote] = useState<OfflineNoteItem | null>(null)
+  const [renameNoteTitle, setRenameNoteTitle] = useState('')
+  const [movingNote, setMovingNote] = useState<OfflineNoteItem | null>(null)
+  const [deletingTreeNote, setDeletingTreeNote] = useState<OfflineNoteItem | null>(null)
+  const noteTreeMeta = useMemo(() => buildNoteTree(ed.notes, customFolders), [ed.notes, customFolders])
+  const isFiltering = ed.folder !== 'all' || ed.query.trim().length > 0
+  const filteredTreeMeta = useMemo(
+    () => (isFiltering ? buildNoteTree(ed.visible, []) : noteTreeMeta),
+    [isFiltering, ed.visible, noteTreeMeta],
+  )
+
+  useEffect(() => {
+    setFilterCollapsedFolders(new Set())
+  }, [ed.folder, ed.query])
+
+  const effectiveExpandedFolders = useMemo(() => {
+    if (!isFiltering) return expandedFolders
+    const next = new Set(filteredTreeMeta.allFolders)
+    for (const p of filterCollapsedFolders) next.delete(p)
+    return next
+  }, [isFiltering, expandedFolders, filteredTreeMeta.allFolders, filterCollapsedFolders])
+
+  const saveCustomFolders = (next: string[]) => {
+    const unique = Array.from(new Set(next.map(normalizeFolderPath).filter(Boolean)))
+    setCustomFolders(unique)
+    try {
+      window.localStorage.setItem(noteCustomFolderKey, JSON.stringify(unique))
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  const toggleFolder = (path: string) => {
+    if (isFiltering) {
+      setFilterCollapsedFolders(prev => {
+        const next = new Set(prev)
+        if (next.has(path)) next.delete(path)
+        else next.add(path)
+        return next
+      })
+      return
+    }
+    setExpandedFolders(prev => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+
+  const expandFolderAncestors = useCallback((path: string) => {
+    const segs = normalizeFolderPath(path).split(FOLDER_SEP).filter(Boolean)
+    if (segs.length === 0) return
+    setExpandedFolders(prev => {
+      const next = new Set(prev)
+      for (let i = 1; i <= segs.length; i++) next.add(segs.slice(0, i).join(FOLDER_SEP))
+      return next
+    })
+  }, [])
+
+  const createFolder = () => {
+    const cleanInput = normalizeFolderPath(newFolderName)
+    if (!cleanInput) return
+    const fullPath = normalizeFolderPath(newFolderParent ? `${newFolderParent}/${cleanInput}` : cleanInput)
+    if (!fullPath) return
+    saveCustomFolders([...customFolders, fullPath])
+    expandFolderAncestors(fullPath)
+    setNewFolderParent('')
+    setNewFolderName('')
+    setNewFolderOpen(false)
+    toast.success(`已新建笔记文件夹「${fullPath}」`)
+  }
+
+  const submitRenameFolder = async () => {
+    if (!renamingFolder) return
+    const nextLeaf = normalizeFolderPath(renameFolderName)
+    if (!nextLeaf) return
+    const parentSegs = renamingFolder.split(FOLDER_SEP).slice(0, -1)
+    const nextPath = normalizeFolderPath([...parentSegs, nextLeaf].join(FOLDER_SEP))
+    if (!nextPath || nextPath === renamingFolder) {
+      setRenamingFolder(null)
+      return
+    }
+    const prefix = `${renamingFolder}${FOLDER_SEP}`
+    const affected = ed.notes.filter(
+      n => n.folder_path === renamingFolder || (n.folder_path ?? '').startsWith(prefix),
+    )
+    for (const n of affected) {
+      const cur = n.folder_path ?? ''
+      const updatedPath = cur === renamingFolder ? nextPath : `${nextPath}${FOLDER_SEP}${cur.slice(prefix.length)}`
+      await ed.updateNote(n._localId, { folder_path: updatedPath })
+    }
+    void renameNoteFolder(renamingFolder, nextPath)
+    saveCustomFolders(
+      customFolders.map(fp =>
+        fp === renamingFolder ? nextPath : fp.startsWith(prefix) ? `${nextPath}${FOLDER_SEP}${fp.slice(prefix.length)}` : fp,
+      ),
+    )
+    expandFolderAncestors(nextPath)
+    setRenamingFolder(null)
+    toast.success(`已重命名为「${nextPath}」`)
+  }
+
+  const submitMoveFolder = async (targetParent: string) => {
+    if (!movingFolder) return
+    const leaf = movingFolder.split(FOLDER_SEP).filter(Boolean).pop() ?? movingFolder
+    const cleanParent = normalizeFolderPath(targetParent)
+    const nextPath = normalizeFolderPath(cleanParent ? `${cleanParent}${FOLDER_SEP}${leaf}` : leaf)
+    if (!nextPath || nextPath === movingFolder) {
+      setMovingFolder(null)
+      return
+    }
+    const prefix = `${movingFolder}${FOLDER_SEP}`
+    const affected = ed.notes.filter(
+      n => n.folder_path === movingFolder || (n.folder_path ?? '').startsWith(prefix),
+    )
+    for (const n of affected) {
+      const cur = n.folder_path ?? ''
+      const updatedPath = cur === movingFolder ? nextPath : `${nextPath}${FOLDER_SEP}${cur.slice(prefix.length)}`
+      await ed.updateNote(n._localId, { folder_path: updatedPath })
+    }
+    void renameNoteFolder(movingFolder, nextPath)
+    saveCustomFolders(
+      customFolders.map(fp =>
+        fp === movingFolder ? nextPath : fp.startsWith(prefix) ? `${nextPath}${FOLDER_SEP}${fp.slice(prefix.length)}` : fp,
+      ),
+    )
+    expandFolderAncestors(nextPath)
+    setMovingFolder(null)
+    toast.success(cleanParent ? `已移入「${cleanParent}」` : '已移至笔记根目录')
+  }
+
+  const handleDeleteFolder = async (node: MaterialTreeNode<OfflineNoteItem>) => {
+    const targetPath = node.path
+    const prefix = `${targetPath}${FOLDER_SEP}`
+    const affected = ed.notes.filter(
+      n => n.folder_path === targetPath || (n.folder_path ?? '').startsWith(prefix),
+    )
+    for (const n of affected) {
+      await ed.deleteNote(n._localId)
+    }
+    saveCustomFolders(customFolders.filter(fp => fp !== targetPath && !fp.startsWith(prefix)))
+    toast.success(`已删除文件夹「${node.name}」`)
+  }
+
+  const submitRenameNote = async () => {
+    if (!renamingNote) return
+    const nextTitle = renameNoteTitle.trim()
+    if (!nextTitle) return
+    await ed.updateNote(renamingNote._localId, { title: nextTitle })
+    setRenamingNote(null)
+    toast.success('已重命名笔记')
+  }
   useEffect(() => {
     let cancelled = false
     getObsidianCapabilities().then(caps => {
@@ -47,8 +231,80 @@ export function NotesPage() {
   }, [])
   const [listOpen, setListOpen] = useState(false)
   const editorRef = useRef<MarkdownLiveEditorHandle | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const titleAreaRef = useRef<HTMLTextAreaElement | null>(null)
+  const progressBarRef = useRef<HTMLDivElement | null>(null)
+  const lastNoteIdRef = useRef<string | null>(null)
+  const [barScrolled, setBarScrolled] = useState(false)
+  const [barTitleVisible, setBarTitleVisible] = useState(false)
+  const { prefs: readingPrefs, update: updateReadingPrefs, styleVars: readingStyleVars } = useReadingPrefs()
 
-  const dirty = ed.status === 'dirty' || ed.status === 'saved' || ed.status === 'restored'
+  const activeNoteId = ed.active?._localId ?? null
+  useEffect(() => {
+    if (!activeNoteId || activeNoteId === lastNoteIdRef.current) return
+    lastNoteIdRef.current = activeNoteId
+    scrollRef.current?.scrollTo?.({ top: 0 })
+  }, [activeNoteId])
+
+  const outline = useNoteOutline(ed.content, scrollRef)
+  const hasOutlineRail = outline.items.length >= 2
+
+  // Auto-grow multi-line title textarea
+  useLayoutEffect(() => {
+    const el = titleAreaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [ed.title, activeNoteId])
+
+  // Sticky vibrancy bar + reading progress hairline
+  useEffect(() => {
+    const root = scrollRef.current
+    if (!root) return
+    let raf = 0
+    const syncBar = () => {
+      raf = 0
+      const top = root.scrollTop
+      const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight)
+      const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, top / maxScroll)) : 0
+      progressBarRef.current?.style.setProperty('--read-progress', ratio.toFixed(4))
+      setBarScrolled(prev => {
+        const next = top > 12
+        return prev === next ? prev : next
+      })
+      setBarTitleVisible(prev => {
+        const next = top > 110
+        return prev === next ? prev : next
+      })
+    }
+    const onScroll = () => {
+      if (raf) return
+      raf = window.requestAnimationFrame(syncBar)
+    }
+    root.addEventListener('scroll', onScroll, { passive: true })
+    syncBar()
+    return () => {
+      root.removeEventListener('scroll', onScroll)
+      if (raf) window.cancelAnimationFrame(raf)
+    }
+  }, [activeNoteId])
+
+  const dirty = ed.status === 'dirty' || ed.status === 'error'
+  const lastToastedErrorRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (ed.saveError && ed.saveError !== lastToastedErrorRef.current) {
+      lastToastedErrorRef.current = ed.saveError
+      toast.error(ed.saveError)
+    } else if (!ed.saveError) {
+      lastToastedErrorRef.current = null
+    }
+  }, [ed.saveError])
+
+  // Trigger a background refresh on mount so externally created/synced notes stay up to date.
+  useEffect(() => {
+    void syncEngine.syncAll()
+  }, [])
 
   // /notes?new=1 from the command palette
   useEffect(() => {
@@ -59,38 +315,83 @@ export function NotesPage() {
     void ed.create()
   }, [])
 
-  const save = useCallback(async () => {
-    if (!ed.active || !dirty || ed.saving) return
-    const saved = await ed.save()
-    if (saved) toast.success('已保存')
-    else toast.error('保存失败')
-  }, [dirty, ed])
+  // /notes?noteId=<serverId|localId> from toast actions or deep links
+  const requestedNoteId = params.get('noteId')?.trim() || ''
+  const fetchedNoteIdRef = useRef<string | null>(null)
+  const { openCreated: openCreatedNote } = ed
+  useEffect(() => {
+    if (!requestedNoteId) {
+      fetchedNoteIdRef.current = null
+      return
+    }
+    const target = ed.notes.find(
+      n => n._localId === requestedNoteId || (n._serverId != null && String(n._serverId) === requestedNoteId),
+    )
+    if (target) {
+      fetchedNoteIdRef.current = null
+      openCreatedNote(target)
+      if (target.folder_path) expandFolderAncestors(target.folder_path)
+      setListOpen(false)
+      const next = new URLSearchParams(params)
+      next.delete('noteId')
+      setParams(next, { replace: true })
+      return
+    }
+    if (!ed.loaded || fetchedNoteIdRef.current === requestedNoteId) return
+    fetchedNoteIdRef.current = requestedNoteId
+    const numericId = Number(requestedNoteId)
+    let cancelled = false
+    void (async () => {
+      if (Number.isSafeInteger(numericId) && numericId > 0) {
+        const fetched = await getNote(numericId)
+        if (cancelled) return
+        if (fetched) {
+          const adopted = await adoptServerNote(fetched)
+          if (cancelled) return
+          if (adopted) return
+        }
+      }
+      await syncEngine.syncAll()
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [requestedNoteId, ed.notes, ed.loaded, openCreatedNote, expandFolderAncestors, params, setParams])
 
-  // Ctrl+S saves only when there are unsaved changes and no save is in flight
+  const { active: activeNote, save: saveActiveNote, setContent: setActiveContent } = ed
+  const flushSaveNow = useCallback(async (): Promise<boolean> => {
+    if (!activeNote) return false
+    const saved = await saveActiveNote()
+    return Boolean(saved)
+  }, [activeNote, saveActiveNote])
+
+  // Ctrl+S / Cmd+S immediately flushes any debounced edit without waiting
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        if (dirty && !ed.saving) void save()
+        void flushSaveNow()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dirty, ed.saving, save])
+  }, [flushSaveNow])
 
   const aside = useMemo(
     () => (
       <NoteContextPanel
-        note={ed.active}
+        note={activeNote}
         dirty={dirty}
+        saveError={ed.saveError}
+        onEnsureSaved={flushSaveNow}
         editorRef={editorRef}
         onApply={(how, text) => {
-          ed.setContent(prev => (how === 'append' ? `${prev.trimEnd()}\n\n${text.trim()}\n` : text.trim()))
-          toast.info(how === 'append' ? '已追加到末尾，记得保存' : '已替换全文，记得保存')
+          setActiveContent(prev => (how === 'append' ? `${prev.trimEnd()}\n\n${text.trim()}\n` : text.trim()))
+          toast.info(how === 'append' ? '已追加到末尾，将自动保存' : '已替换全文，将自动保存')
         }}
       />
     ),
-    [ed.active, dirty],
+    [activeNote, dirty, ed.saveError, flushSaveNow, setActiveContent],
   )
 
   const actions = useMemo(
@@ -139,18 +440,21 @@ export function NotesPage() {
   }
 
   const statusText =
-    ed.saving
-      ? '正在保存…'
-      : ed.status === 'dirty'
-        ? '有未保存的修改'
-        : ed.status === 'saved'
-          ? `草稿已暂存 ${when(ed.savedAt)}`
-          : ed.status === 'restored'
-            ? '已恢复上次未保存的草稿'
-            : ed.active && ed.active._syncStatus !== 'synced'
-              ? '等待同步'
-              : '已同步'
-  const statusState = ed.saving ? 'dirty' : ed.status !== 'clean' ? ed.status : ed.active && ed.active._syncStatus !== 'synced' ? 'pending' : 'clean'
+    ed.status === 'error'
+      ? '自动保存失败，点击重试'
+      : ed.saving || ed.status === 'dirty'
+        ? '正在保存…'
+        : ed.active && ed.active._syncStatus !== 'synced'
+          ? '等待同步'
+          : '已同步'
+  const statusState =
+    ed.status === 'error'
+      ? 'error'
+      : ed.saving || ed.status === 'dirty'
+        ? 'saving'
+        : ed.active && ed.active._syncStatus !== 'synced'
+          ? 'pending'
+          : 'clean'
 
   return (
     <div className={s.root} data-list={listOpen ? 'open' : undefined}>
@@ -158,7 +462,17 @@ export function NotesPage() {
         <div className={s.listHead}>
           <div className={s.listTools}>
             <Input size="sm" prefix={<Search />} placeholder="搜索标题或正文" value={ed.query} onChange={e => ed.setQuery(e.target.value)} aria-label="搜索笔记" wrapperClassName="" />
-            <IconButton label="新建笔记" onClick={() => void ed.create().then(() => setListOpen(false))}>
+            <IconButton
+              label="新建文件夹"
+              onClick={() => {
+                setNewFolderParent('')
+                setNewFolderName('')
+                setNewFolderOpen(true)
+              }}
+            >
+              <FolderPlus />
+            </IconButton>
+            <IconButton label="新建笔记" onClick={() => void ed.create(ed.active?.folder_path ?? null).then(() => setListOpen(false))}>
               <FilePlus2 />
             </IconButton>
           </div>
@@ -171,12 +485,18 @@ export function NotesPage() {
           </div>
         </div>
         <div className={s.listScroll}>
-          {ed.visible.length === 0 ? (
+          {ed.visible.length === 0 && (isFiltering || customFolders.length === 0) ? (
             <Empty
-              title={ed.query ? '没有找到' : '还没有笔记'}
-              body={ed.query ? '换个关键词试试。' : '记下今天讲不顺的地方，教练回答时会引用它们。'}
+              title={ed.query.trim() ? '没有找到' : isFiltering ? '该分类下暂无笔记' : '还没有笔记'}
+              body={
+                ed.query.trim()
+                  ? '换个关键词试试。'
+                  : isFiltering
+                    ? '切换其他分类，或新建一条笔记。'
+                    : '记下今天讲不顺的地方，教练回答时会引用它们。'
+              }
               actions={
-                !ed.query && (
+                !ed.query.trim() && (
                   <Button size="sm" variant="secondary" icon={<FilePlus2 />} onClick={() => void ed.create()}>
                     新建笔记
                   </Button>
@@ -184,90 +504,144 @@ export function NotesPage() {
               }
             />
           ) : (
-            ed.visible.map(n => (
-              <button
-                key={n._localId}
-                type="button"
-                className={s.item}
-                aria-current={n._localId === ed.active?._localId ? 'true' : undefined}
-                onClick={() => {
-                  ed.open(n)
+            <NoteTreeSection
+              notes={ed.visible}
+              customFolders={isFiltering ? [] : customFolders}
+              expandedFolders={effectiveExpandedFolders}
+              selectedLocalId={ed.active?._localId ?? null}
+              onToggleFolder={toggleFolder}
+              onSelectNote={n => {
+                ed.open(n)
+                setListOpen(false)
+              }}
+              onCreateNoteInFolder={fp => {
+                void ed.create(fp).then(() => {
+                  if (fp) expandFolderAncestors(fp)
                   setListOpen(false)
-                }}
-              >
-                <span className={s.itemTitle}>
-                  {n._syncStatus !== 'synced' && <i className={s.syncDot} data-state={n._syncStatus} aria-label="未同步" />}
-                  <span>{n.title || '未命名笔记'}</span>
-                </span>
-                <span className={s.itemExcerpt}>{excerpt(n.content)}</span>
-                <span className={s.itemMeta}>
-                  {when(n.updated_at)}
-                  {(n.tags || []).slice(0, 2).map(t => (
-                    <span key={t}>#{t}</span>
-                  ))}
-                </span>
-              </button>
-            ))
+                })
+              }}
+              onCreateSubfolder={parentPath => {
+                setNewFolderParent(parentPath)
+                setNewFolderName('')
+                setNewFolderOpen(true)
+              }}
+              onRenameFolder={folderPath => {
+                const leaf = folderPath.split(FOLDER_SEP).filter(Boolean).pop() ?? folderPath
+                setRenamingFolder(folderPath)
+                setRenameFolderName(leaf)
+              }}
+              onMoveFolder={folderPath => setMovingFolder(folderPath)}
+              onDeleteFolder={node => setDeletingFolder(node)}
+              onMoveNoteToFolder={(n, fp) => {
+                void ed.updateNote(n._localId, { folder_path: fp || null }).then(() => {
+                  if (fp) expandFolderAncestors(fp)
+                  toast.success(fp ? `已移入「${fp}」` : '已移至笔记根目录')
+                })
+              }}
+              onRenameNote={n => {
+                setRenamingNote(n)
+                setRenameNoteTitle(n.title || '')
+              }}
+              onRequestMoveNote={n => setMovingNote(n)}
+              onDeleteNote={n => setDeletingTreeNote(n)}
+            />
           )}
         </div>
       </nav>
 
       <section className={s.editor} aria-label="笔记编辑">
         {ed.active ? (
-          <>
-            <div className={s.editorBar}>
+          <div className={s.pageScroll} ref={scrollRef}>
+            <div
+              className={s.editorBar}
+              data-scrolled={barScrolled || undefined}
+              data-title-visible={barTitleVisible || undefined}
+            >
               <Button size="sm" variant="ghost" className="mx-show-compact" onClick={() => setListOpen(true)}>
                 全部笔记
               </Button>
-              <span className={s.status} data-state={statusState} role="status">
-                <i aria-hidden />
-                {statusText}
+              {ed.status === 'error' ? (
+                <button
+                  type="button"
+                  className={s.statusBtn}
+                  data-state="error"
+                  role="status"
+                  title={ed.saveError || '自动保存失败，点击重试'}
+                  onClick={() => void flushSaveNow()}
+                >
+                  <i aria-hidden />
+                  {statusText}
+                </button>
+              ) : (
+                <span className={s.status} data-state={statusState} role="status">
+                  <i aria-hidden />
+                  {statusText}
+                </span>
+              )}
+              <span className={s.barTitle} title={ed.title || '未命名笔记'}>
+                {ed.title || '未命名笔记'}
               </span>
               <span className={s.barSpacer} />
-              <Segmented
-                size="sm"
-                ariaLabel="编辑或阅读"
-                value={mode}
-                onChange={setMode}
-                options={[
-                  { value: 'write', label: '编辑', icon: <Pencil /> },
-                  { value: 'read', label: '阅读', icon: <Eye /> },
-                ]}
+              {hasOutlineRail && (
+                <CompactOutlinePopover {...outline} className={s.compactOutlineTrigger} />
+              )}
+              <ReadingPrefsPopover
+                prefs={readingPrefs}
+                onChange={updateReadingPrefs}
               />
-              {dirty && (
-                <IconButton label="放弃未保存的修改" size="sm" onClick={ed.discardDraft}>
-                  <Undo2 />
+              {ed.active && (
+                <IconButton
+                  label={tr('分栏对照打开')}
+                  size="sm"
+                  onClick={() => openNoteInSplitPanel(ed.active!._localId)}
+                >
+                  <Columns2 />
                 </IconButton>
               )}
-              <IconButton label="删除笔记" size="sm" onClick={() => setDeleting(true)}>
-                <Trash2 />
-              </IconButton>
-              <Button size="sm" variant="primary" icon={<Save />} loading={ed.saving} disabled={!dirty} onClick={() => void save()}>
-                保存
-              </Button>
+              <div className={s.progressTrack} aria-hidden>
+                <div ref={progressBarRef} className={s.progressFill} />
+              </div>
             </div>
-            <div className={s.pageScroll}>
+
+            <div
+              className={s.noteBody}
+              style={readingStyleVars}
+              data-no-outline={!hasOutlineRail || undefined}
+            >
               <article className={s.page}>
-                <input
-                  className={s.titleInput}
-                  value={ed.title}
-                  onChange={e => ed.setTitle(e.target.value)}
-                  placeholder="标题"
-                  aria-label="笔记标题"
-                  readOnly={mode === 'read'}
-                />
-                <div className={s.tagsRow}>
-                  {ed.tags.map(t => (
-                    <span key={t} className={s.tag}>
-                      #{t}
-                      {mode === 'write' && (
+                <header className={s.noteHead}>
+                  <div className={s.noteKicker}>
+                    <span>{when(ed.active.updated_at) || '刚刚'}</span>
+                    {ed.content.trim() && (
+                      <span>
+                        约 {formatCount(textLength(ed.content))} 字 · 读完约 {readingMinutes(ed.content)} 分钟
+                      </span>
+                    )}
+                  </div>
+                  <textarea
+                    ref={titleAreaRef}
+                    rows={1}
+                    className={s.titleInput}
+                    value={ed.title}
+                    onChange={e => ed.setTitle(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault()
+                        editorRef.current?.focus()
+                      }
+                    }}
+                    placeholder="标题"
+                    aria-label="笔记标题"
+                  />
+                  <div className={s.tagsRow}>
+                    {ed.tags.map(t => (
+                      <span key={t} className={s.tag}>
+                        #{t}
                         <button type="button" aria-label={`移除标签 ${t}`} onClick={() => ed.setTags(ed.tags.filter(x => x !== t))}>
                           <X />
                         </button>
-                      )}
-                    </span>
-                  ))}
-                  {mode === 'write' && (
+                      </span>
+                    ))}
                     <input
                       className={s.tagInput}
                       value={tagDraft}
@@ -283,30 +657,28 @@ export function NotesPage() {
                       placeholder={ed.tags.length ? '+ 标签' : '添加标签，回车确认'}
                       aria-label="添加标签"
                     />
-                  )}
+                  </div>
+                </header>
+                <div className={`${s.md} mx-md`}>
+                  <Suspense fallback={<Skeleton height={320} radius={10} />}>
+                    <MarkdownLiveEditor
+                      key={ed.active._localId}
+                      ref={editorRef}
+                      value={ed.content}
+                      onChange={ed.setContent}
+                      onUploadImage={uploadForEditor}
+                      height="auto"
+                      placeholder="从一个问题开始写：我今天真正理解了什么？"
+                    />
+                  </Suspense>
                 </div>
-                {mode === 'write' ? (
-                  <div className={`${s.md} mx-md`}>
-                    <Suspense fallback={<Skeleton height={320} radius={10} />}>
-                      <MarkdownLiveEditor
-                        key={ed.active._localId}
-                        ref={editorRef}
-                        value={ed.content}
-                        onChange={ed.setContent}
-                        onUploadImage={uploadForEditor}
-                        height="auto"
-                        placeholder="从一个问题开始写：我今天真正理解了什么？"
-                      />
-                    </Suspense>
-                  </div>
-                ) : (
-                  <div className={s.preview}>
-                    {ed.content.trim() ? <Prose>{ed.content}</Prose> : <p style={{ color: 'var(--mx-text-3)' }}>这篇笔记还是空的。</p>}
-                  </div>
-                )}
               </article>
+
+              {hasOutlineRail && (
+                <DocumentOutlineRail {...outline} className={s.noteOutlineRail} />
+              )}
             </div>
-          </>
+          </div>
         ) : (
           <Empty
             title="选择或新建一篇笔记"
@@ -320,22 +692,54 @@ export function NotesPage() {
         )}
       </section>
 
-      <Confirm
-        open={deleting}
-        onOpenChange={setDeleting}
-        tone="danger"
-        title="删除这篇笔记？"
-        description={`「${ed.active?.title || '未命名笔记'}」会在同步后从所有设备删除。`}
-        confirmLabel="删除"
-        onConfirm={async () => {
-          const ok = await ed.remove()
-          if (!ok) {
-            toast.error('删除失败')
-            throw new Error('delete failed')
-          }
-          toast.success('已删除')
+      <NoteTreeDialogs
+        allFolders={noteTreeMeta.allFolders}
+        newFolderOpen={newFolderOpen}
+        newFolderParent={newFolderParent}
+        newFolderName={newFolderName}
+        onNewFolderNameChange={setNewFolderName}
+        onCloseNewFolder={() => {
+          setNewFolderOpen(false)
+          setNewFolderParent('')
+          setNewFolderName('')
         }}
+        onSubmitNewFolder={createFolder}
+        renamingNote={renamingNote}
+        renameNoteTitle={renameNoteTitle}
+        onRenameNoteTitleChange={setRenameNoteTitle}
+        onCloseRenameNote={() => setRenamingNote(null)}
+        onSubmitRenameNote={submitRenameNote}
+        movingNote={movingNote}
+        onCloseMoveNote={() => setMovingNote(null)}
+        onMoveNoteToFolder={async (n, fp) => {
+          await ed.updateNote(n._localId, { folder_path: fp || null })
+          if (fp) expandFolderAncestors(fp)
+          toast.success(fp ? `已移入「${fp}」` : '已移至笔记根目录')
+        }}
+        onAddCustomFolder={fp => saveCustomFolders([...customFolders, fp])}
+        deletingNote={deletingTreeNote}
+        onCloseDeleteNote={() => setDeletingTreeNote(null)}
+        onConfirmDeleteNote={async n => {
+          if (ed.active?._localId === n._localId) {
+            await ed.remove()
+          } else {
+            await ed.deleteNote(n._localId)
+          }
+          toast.success('已删除笔记')
+        }}
+        renamingFolder={renamingFolder}
+        renameFolderName={renameFolderName}
+        onRenameFolderNameChange={setRenameFolderName}
+        onCloseRenameFolder={() => setRenamingFolder(null)}
+        onSubmitRenameFolder={submitRenameFolder}
+        movingFolder={movingFolder}
+        onCloseMoveFolder={() => setMovingFolder(null)}
+        onSubmitMoveFolder={submitMoveFolder}
+        deletingFolder={deletingFolder}
+        onCloseDeleteFolder={() => setDeletingFolder(null)}
+        onConfirmDeleteFolder={handleDeleteFolder}
       />
+
       <ImportDialog
         open={importOpen}
         onOpenChange={setImportOpen}

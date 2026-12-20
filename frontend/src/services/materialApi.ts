@@ -62,6 +62,7 @@ export interface MaterialItem {
   file_type?: string | null
   content?: string | null
   content_status?: string | null
+  content_revision?: string | null
   outline_status?: string | null
   page_count?: number | null
   book_mindmap_source?: string | null
@@ -112,6 +113,7 @@ export interface MaterialChapter {
   mindmap_updated_at?: string | null
   mastery_level?: number | null
   mastery_projection?: import('./learningApi').ChapterMasteryProjection
+  ai_summary?: { source: 'ai_unverified'; key_points: string[]; question_types: string[] } | null
 }
 
 export async function listMaterials(limit = 100, skip = 0): Promise<MaterialItem[]> {
@@ -349,6 +351,9 @@ export interface MaterialWorkspace {
   material_id: number
   title: string
   file_type?: string | null
+  doc_role?: 'textbook' | 'notes' | 'exam' | 'reference' | string
+  is_ground_truth_material?: boolean
+  ground_truth_warning?: string | null
   page_count?: number | null
   outline_status: string
   is_scanned: boolean
@@ -357,6 +362,7 @@ export interface MaterialWorkspace {
   merged_mindmap_source: string
   chapters_with_mindmap: number
   dynamic_roadmap: DynamicMaterialRoadmap
+  roadmap_status?: 'generated' | 'retained' | 'rules' | 'empty' | 'cached'
   chapters: MaterialChapter[]
 }
 

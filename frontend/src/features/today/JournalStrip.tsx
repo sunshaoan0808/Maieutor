@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, NotebookPen, X } from 'lucide-react'
+import { ChevronDown, NotebookPen, X } from 'lucide-react'
 import { getYesterdayJournal, restoreSleepMemory, undoSleepMemory, type RememberedMemory } from '../../services/coachJournalApi'
 import { toast } from '../../ui'
 import { tr, trf } from '../../i18n'
@@ -76,7 +76,7 @@ export function JournalStrip() {
         <NotebookPen size={15} aria-hidden="true" />
         <span className={s.head}>{summaryParts.join(' · ')}</span>
         <span className={s.preview}>{tr('查看 / 撤销')}</span>
-        {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+        <ChevronDown size={15} className={s.chevron} aria-hidden="true" />
       </button>
       {expanded && (
         <div className={s.body}>

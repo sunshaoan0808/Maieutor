@@ -825,6 +825,95 @@ def format_ocr_pages_markdown(
     return "\n\n".join(blocks)
 
 
+def usable_ocr_text(raw: object) -> str:
+    """Apply the same acceptance test to fresh responses and historical cache hits."""
+    if not isinstance(raw, str):
+        return ""
+    text = _strip_outer_markdown_fence(raw)
+    if not text or _PAGE_MARKER_LINE_RE.fullmatch(text) or not any(c.isalnum() for c in text):
+        return ""
+    if "[OCR_UNAVAILABLE]" in text or looks_like_vision_refusal(text):
+        return ""
+    probe = re.sub(r"^(?:\[P\.\d+\]|\[第\s*\d+\s*页\]|```(?:text|json)?)\s*", "", text[:500], flags=re.I)
+    probe = " ".join(probe.split()).replace("’", "'").strip("# *`>[]【】()（）\ufeff")
+    if re.fullmatch(
+        r"(?:ocr[_ -]?(?:unavailable|failed|error)|null|undefined|none|n/?a|blank(?: page)?|unreadable|illegible|"
+        r"空白页?|无(?:可识别|可读|有效)?(?:文字|文本|内容)|未识别|识别失败|无法识别|(?:模糊/)?无法辨认|抱歉|sorry)[。.!！]*",
+        probe,
+        re.I,
+    ):
+        return ""
+    return text
+
+
+def _validated_pages(rows, page_count: int) -> dict[int, str]:
+    return {int(p): clean for p, text in rows
+            if 1 <= p and (not page_count or p <= page_count) and (clean := usable_ocr_text(text))}
+
+
+def ocr_projection_status(body: str | None, *, page_start: int = 1, page_end: int | None = None) -> str:
+    pages = {int(n) for n in re.findall(r"^\[P\.(\d{1,8})\]\n", body or "", re.M)}
+    if not pages:
+        return "scanned"
+    if page_end is not None and page_start > 0 and page_end >= page_start:
+        coverage = sum(page_start <= page <= page_end for page in pages)
+        return "extracted" if coverage == page_end - page_start + 1 else "partial"
+    return "partial"
+
+
+def _is_ocr_projection(body: str | None, previous: dict[int, str]) -> bool:
+    """Only replace a projection we can reproduce, never native text or user edits."""
+    if not (body or "").strip():
+        return True
+    if not body.startswith("[P."):
+        return False
+    pages = [int(n) for n in re.findall(r"^\[P\.(\d{1,8})\]\n", body, re.M)]
+    return bool(pages) and body == format_ocr_pages_markdown(previous, pages)
+
+
+async def filtered_ocr_bodies(db: AsyncSession, material: Material, bodies: dict[int, str]) -> dict[int, str]:
+    """Return cache-verified OCR projections with unusable pages removed."""
+    by_id = {key: [int(n) for n in re.findall(r"^\[P\.(\d{1,8})\]\n", body, re.M)]
+             for key, body in bodies.items() if (body or "").startswith("[P.")}
+    numbers = {n for pages in by_id.values() for n in pages}
+    if not numbers:
+        return {}
+    rows = (await db.execute(select(MaterialOcrPage.page_number, MaterialOcrPage.content).where(
+        MaterialOcrPage.user_id == material.user_id, MaterialOcrPage.material_id == material.id,
+        MaterialOcrPage.page_number.in_(numbers),
+    ))).all()
+    previous = dict(rows)
+    pages = _validated_pages(rows, material.page_count or 0)
+    return {key: format_ocr_pages_markdown(pages, nums) for key, nums in by_id.items()
+            if _is_ocr_projection(bodies[key], previous)}
+
+
+async def filter_legacy_ocr(db: AsyncSession, material: Material, body: str) -> str:
+    """Read a historical OCR projection without presenting refusals as text."""
+    return (await filtered_ocr_bodies(db, material, {material.id: body})).get(material.id, body)
+
+
+def _sync_ocr_chapter(chapter: Chapter, pages: dict[int, str], previous: dict[int, str]) -> None:
+    start, end = chapter.page_start, chapter.page_end or chapter.page_start
+    if not start or end < start or not _is_ocr_projection(chapter.content, previous):
+        return
+    numbers = [page for page in pages if start <= page <= end]
+    if not numbers and not chapter.content:
+        return
+    text = format_ocr_pages_markdown(pages, numbers)
+    if text != chapter.content:
+        chapter.content = text or None
+        chapter.prepared_content_hash = None
+    chapter.content_status = ("extracted" if len(numbers) == end - start + 1
+                              else "partial" if numbers else "scanned")
+
+
+def _terminal_status(completed: int, total: int, failed: int) -> str:
+    if not completed:
+        return "failed"
+    return "completed" if completed == total and not failed else "partial"
+
+
 def job_to_dict(job: MaterialOcrJob | None) -> dict[str, Any] | None:
     if job is None:
         return None

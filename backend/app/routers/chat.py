@@ -1070,6 +1070,8 @@ def _chat_provider_error(
     provider_name: Optional[str] = None,
     model: Optional[str] = None,
 ) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
     failure = classify_ai_failure(exc)
     detail = failure.metadata()
     if creating and failure.configuration:
@@ -3007,6 +3009,8 @@ async def chat_send(
             or (last_assistant_reply and learner_turn_used(last_assistant_reply))
         ):
             contextual_tools.append("record_practice_result")
+        if move.get('explanation_scope') in ('connect', 'repair', 'deep'):
+            contextual_tools.extend(("trace_concept_graph", "concept_neighborhood"))
         tool_review = await get_user_tool_review(db, user_id) if (use_tools_for_turn and enabled_tools) else None
         tool_surface = build_progressive_tool_surface(
             enabled_tools,

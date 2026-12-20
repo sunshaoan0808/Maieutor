@@ -42,42 +42,18 @@ async def test_failed_tool_savepoint_preserves_outer_transaction(isolated_databa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["knowledge", "memory"])
 async def test_embedding_key_rotation_rebuilds_without_collection_change(monkeypatch, kind):
-    import chromadb
-    from app.ai import rag_service
-    from app.config import settings
     from app.services.knowledge_embedding_service import ChromaKnowledgeEmbeddingIndex
     from app.services.memory_embedding_service import ChromaMemoryIndex
-    from app.utils import outbound_url
-    monkeypatch.setattr(settings, "KNOWLEDGE_EMBEDDING_ENABLED", True)
-    monkeypatch.setattr(settings, "MEMORY_SEMANTIC_ENABLED", True)
     saved = {"api_key": "old-key", "base_url": "https://example.test/v1", "model": "embed"}
-    monkeypatch.setattr(rag_service, "load_rag_settings", lambda: saved)
-    monkeypatch.setattr("app.services.knowledge_embedding_service.load_rag_settings", lambda: saved)
-    monkeypatch.setattr(outbound_url, "validate_ai_provider_url", AsyncMock(side_effect=lambda url: url))
-    monkeypatch.setattr("app.services.knowledge_embedding_service.validate_ai_provider_url",
-                        AsyncMock(side_effect=lambda url: url))
-    collections, keys = [], []
-    def collection(**kwargs):
-        collections.append(kwargs["name"])
-        return object()
-    client = SimpleNamespace(get_or_create_collection=collection)
-    monkeypatch.setattr(chromadb, "PersistentClient", lambda **kwargs: client)
-    def embed(**kwargs):
-        keys.append(kwargs["api_key"])
-        return object()
-    monkeypatch.setattr(rag_service, "create_embedding_model", embed)
-    monkeypatch.setattr("app.services.knowledge_embedding_service.create_embedding_model", embed)
+    monkeypatch.setattr("app.services.knowledge_embedding_service.load_rag_settings", lambda **_kwargs: saved)
     index = ChromaKnowledgeEmbeddingIndex() if kind == "knowledge" else ChromaMemoryIndex()
-    if kind == "knowledge":
-        index._client = client
-    ready = index._ensure_ready if kind == "knowledge" else index._ready
-    first = await ready()
-    await asyncio.gather(ready(), ready())
+    first = index.configuration()
     saved["api_key"] = "new-key"
-    second = await ready()
-    assert keys == ["old-key", "new-key"]
+    second = index.configuration()
     assert first.fingerprint == second.fingerprint
-    assert collections[0] == collections[1]
+    assert first.collection == second.collection
+    assert first.enabled is False and second.enabled is False
+    assert "old-key" not in first.fingerprint and "new-key" not in second.fingerprint
 
 
 @pytest.mark.asyncio
@@ -208,17 +184,25 @@ async def test_truncated_vault_uses_regular_interval_and_retains_warning(monkeyp
 @pytest.mark.asyncio
 async def test_mcp_checkpoint_cursor_and_idle_billing_boundary(migrated_database):
     from app.mcp.schemas import Checkpoint, CompleteTurn
+    from app.models.ai_settings import AIProviderSetting
     from app.models.chat import ChatMessage
     from app.models.memory import ConversationSummary
     from app.services.coach_idle_digest_worker import _eligible_jobs
     from app.services.external_chat_checkpoint_service import apply_checkpoint
     from app.services.external_chat_service import sync_external_conversation
     from app.services.external_chat_settings_service import set_memory_source
+    from app.utils.secret_crypto import encrypt_secret
     from app.utils.utc import utc_now_db
     async with migrated_database.begin() as connection:
         await _add_user(connection, 1)
     sessions = async_sessionmaker(migrated_database, expire_on_commit=False)
     async with sessions.begin() as db:
+        db.add(AIProviderSetting(
+            user_id=1, provider_name="openai", display_name="OpenAI",
+            api_protocol="chat_completions", api_key=encrypt_secret("sk-mcp-test"),
+            credential_source="user", base_url="https://api.openai.com/v1",
+            model="gpt-4o", enabled=True, is_active=True,
+        ))
         await set_memory_source(db, 1, "mcp")
         result = await sync_external_conversation(db, user_id=1, external_session_id="p1-session",
             turns=[CompleteTurn(user="What is a savepoint?", assistant="A nested rollback boundary.")])

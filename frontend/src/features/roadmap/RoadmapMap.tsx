@@ -9,6 +9,7 @@ import {
   LockKeyhole,
 } from 'lucide-react'
 import type { RoadmapStage, RoadmapStatus } from '../../services/learningRoadmapApi'
+import { prefersReducedMotion, useFocusPulse } from '../../ui/motion'
 import {
   connectedMapNodes,
   extractNodeDimensions,
@@ -18,6 +19,27 @@ import {
   type NodeDimensionSlot,
 } from './roadmapMapModel'
 import s from './roadmapMap.module.css'
+
+const DIMS_STORAGE_PREFIX = 'mx-roadmap-dims:'
+
+function readProvenDimsSnapshot(scopeKey: string): Record<string, string[]> {
+  try {
+    const raw = sessionStorage.getItem(DIMS_STORAGE_PREFIX + scopeKey)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeProvenDimsSnapshot(scopeKey: string, snapshot: Record<string, string[]>): void {
+  try {
+    sessionStorage.setItem(DIMS_STORAGE_PREFIX + scopeKey, JSON.stringify(snapshot))
+  } catch {
+    /* private mode */
+  }
+}
 
 const COMPACT_MEDIA_QUERY = '(max-width: 700px)'
 const ROMAN = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ', 'Ⅷ', 'Ⅸ', 'Ⅹ']
@@ -81,11 +103,13 @@ export function RoadmapMap({
   stages,
   selectedKey,
   currentKey,
+  scopeKey = 'default',
   onSelect,
 }: {
   stages: RoadmapStage[]
   selectedKey: string | null
   currentKey: string | null
+  scopeKey?: string
   onSelect: (nodeKey: string, stageKey: string) => void
 }) {
   const compact = useCompactMap()
@@ -94,10 +118,39 @@ export function RoadmapMap({
   const related = useMemo(() => connectedMapNodes(layout, selectedKey), [layout, selectedKey])
   const hasPrereqFocus = related.size > 1
   const viewport = useRef<HTMLDivElement>(null)
+  const nodeRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const initializedSig = useRef<string | null>(null)
+  const focusPulse = useFocusPulse()
+  const [freshArcs, setFreshArcs] = useState<Set<string>>(() => new Set())
 
   const nodeKey = currentKey && byKey.has(currentKey) ? currentKey : layout.points[0]?.key ?? null
   const activeIndex = layout.points.findIndex(point => point.key === (selectedKey ?? nodeKey))
+
+  useEffect(() => {
+    if (!layout.points.length) return
+    const prev = readProvenDimsSnapshot(scopeKey)
+    const next: Record<string, string[]> = { ...prev }
+    const newlyProven = new Set<string>()
+    for (const point of layout.points) {
+      const provenKeys = extractNodeDimensions(point.node)
+        .filter(d => d.proven)
+        .map(d => d.key)
+      const hadSnapshot = Object.prototype.hasOwnProperty.call(prev, point.key)
+      const prevSet = new Set(prev[point.key] ?? [])
+      if (hadSnapshot) {
+        for (const dimKey of provenKeys) {
+          if (!prevSet.has(dimKey)) newlyProven.add(`${point.key}:${dimKey}`)
+        }
+      }
+      next[point.key] = Array.from(new Set([...prevSet, ...provenKeys]))
+    }
+    writeProvenDimsSnapshot(scopeKey, next)
+    if (newlyProven.size > 0 && !prefersReducedMotion()) {
+      setFreshArcs(newlyProven)
+    } else if (freshArcs.size > 0) {
+      setFreshArcs(new Set())
+    }
+  }, [layout.points, scopeKey])
 
   const stats = useMemo(() => {
     const totalNodes = layout.points.length
@@ -115,20 +168,48 @@ export function RoadmapMap({
     }
   }, [layout])
 
-  const scrollToNode = useCallback(
-    (key: string | null, smooth = true) => {
+  const targetScrollTopFor = useCallback(
+    (key: string | null) => {
       const point = key ? byKey.get(key) : undefined
       const el = viewport.current
-      if (!point || !el) return
-      const targetTop = Math.max(0, point.y - Math.max(160, el.clientHeight * 0.38))
+      if (!point || !el) return null
+      return Math.max(0, point.y - Math.max(160, el.clientHeight * 0.38))
+    },
+    [byKey],
+  )
+
+  const scrollToNode = useCallback(
+    (key: string | null, smooth = true) => {
+      const targetTop = targetScrollTopFor(key)
+      const el = viewport.current
+      if (targetTop === null || !el) return
+      const behavior: ScrollBehavior = smooth && !prefersReducedMotion() ? 'smooth' : 'auto'
       if (typeof el.scrollTo === 'function') {
-        el.scrollTo({ top: targetTop, behavior: smooth ? 'smooth' : 'auto' })
+        el.scrollTo({ top: targetTop, behavior })
       } else {
         el.scrollTop = targetTop
       }
     },
-    [byKey],
+    [targetScrollTopFor],
   )
+
+  const locateCurrent = useCallback(() => {
+    if (!nodeKey) return
+    const point = byKey.get(nodeKey)
+    const el = viewport.current
+    const targetTop = targetScrollTopFor(nodeKey)
+    const alreadyCentered = el != null && targetTop !== null
+      && Math.abs(el.scrollTop - targetTop) <= Math.max(72, el.clientHeight * 0.16)
+
+    if (alreadyCentered && selectedKey !== nodeKey && point) {
+      // Stage 2: already in viewport center -> synchronize right detail pane.
+      onSelect(point.key, point.stage.key)
+    } else {
+      // Stage 1: scroll viewport to focus node without clobbering right detail pane.
+      scrollToNode(nodeKey, true)
+    }
+    focusPulse(nodeRefs.current.get(nodeKey) ?? null)
+  }, [byKey, focusPulse, nodeKey, onSelect, scrollToNode, selectedKey, targetScrollTopFor])
 
   useEffect(() => {
     const sig = stages.map(stage => stage.key).join('|') + ':' + layout.points.length
@@ -214,9 +295,9 @@ export function RoadmapMap({
           <button
             type="button"
             className={s.locateIconBtn}
-            title="定位到当前重点节点"
+            title={selectedKey && nodeKey && selectedKey !== nodeKey ? '定位当前重点节点（已居中时再点同步详情）' : '定位到当前重点节点'}
             aria-label="定位当前节点"
-            onClick={() => scrollToNode(nodeKey)}
+            onClick={locateCurrent}
           >
             <Focus size={14} aria-hidden="true" />
           </button>
@@ -380,6 +461,10 @@ export function RoadmapMap({
             return (
               <button
                 key={node.key}
+                ref={el => {
+                  if (el) nodeRefs.current.set(node.key, el)
+                  else nodeRefs.current.delete(node.key)
+                }}
                 type="button"
                 className={s.node}
                 data-status={node.status}
@@ -410,13 +495,18 @@ export function RoadmapMap({
                     {node.review_due && (
                       <circle cx="24" cy="24" r="22.5" className={s.dueHalo} />
                     )}
-                    {arcs.map(arc => (
-                      <path
-                        key={arc.key}
-                        d={arc.d}
-                        className={arc.proven ? s.dimArcProven : s.dimArcEmpty}
-                      />
-                    ))}
+                    {arcs.map(arc => {
+                      const isFresh = arc.proven && freshArcs.has(`${node.key}:${arc.key}`)
+                      return (
+                        <path
+                          key={arc.key}
+                          d={arc.d}
+                          pathLength={isFresh ? 1 : undefined}
+                          data-fresh-proven={isFresh ? 'true' : undefined}
+                          className={arc.proven ? s.dimArcProven : s.dimArcEmpty}
+                        />
+                      )
+                    })}
                   </svg>
                   <span className={s.orb}>
                     <Icon size={15} strokeWidth={2.2} />

@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.coach import CoachNudge
+from app.models.coach import CoachNudge, CoachMetacognitiveInsight
 from app.models.daily_plan import DailyPlan
 from app.models.goal import Goal, Task
 from app.models.memory import UserMemory
@@ -345,9 +345,22 @@ async def _collect_coach_state(
         .limit(1)
     )
     last = last_result.scalar_one_or_none()
+    insight_count = await db.scalar(select(func.count(CoachMetacognitiveInsight.id)).where(
+        CoachMetacognitiveInsight.user_id == user_id,
+        CoachMetacognitiveInsight.delivery_mode == "orb_whisper",
+        CoachMetacognitiveInsight.created_at >= day_start_utc,
+        CoachMetacognitiveInsight.created_at < day_end_utc,
+        CoachMetacognitiveInsight.created_at <= now,
+    ))
+    last_insight = await db.scalar(select(func.max(CoachMetacognitiveInsight.created_at)).where(
+        CoachMetacognitiveInsight.user_id == user_id,
+        CoachMetacognitiveInsight.delivery_mode == "orb_whisper",
+        CoachMetacognitiveInsight.created_at <= now,
+    ))
+    times = [t for t in (last.created_at if last else None, last_insight) if t]
     return {
-        "today_nudge_count": int(nudges_today_result.scalar() or 0),
-        "last_nudge_at": _to_iso(last.created_at) if last else None,
+        "today_nudge_count": int(nudges_today_result.scalar() or 0) + int(insight_count or 0),
+        "last_nudge_at": _to_iso(max(times)) if times else None,
         "last_nudge_skill_id": last.skill_id if last else None,
         "last_nudge_status": last.status if last else None,
     }
@@ -417,8 +430,9 @@ async def build_learning_snapshot(
         ),
     }
     from app.services.understanding_context_service import understanding_context
+    from app.services.context_presentation import learner_context_view
     from app.services.context_policy import ContextRequest
-    snapshot["understanding"] = (await understanding_context(db, user_id, context_query,
+    snapshot["understanding"] = learner_context_view(await understanding_context(db, user_id, context_query,
         request=ContextRequest.from_query(context_query, now=current, time_zone=clean_time_zone),
         allow_external_models=allow_external_models)) if include_understanding else {}
     snapshot["risk_flags"] = _compute_risk_flags(snapshot)

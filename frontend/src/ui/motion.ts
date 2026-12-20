@@ -6,6 +6,11 @@ export function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+/** Returns true when timed exit/settle animations should be skipped (reduced motion or headless test DOM without WAAPI). */
+export function skipTimedMotion(): boolean {
+  return prefersReducedMotion() || typeof document === 'undefined' || typeof document.documentElement?.animate !== 'function'
+}
+
 /**
  * Subtle staggered entrance reveal for elements marked with `[data-reveal]`
  * inside `containerRef`. Uses the native Web Animations API (0 extra deps),
@@ -93,4 +98,42 @@ export function useFocusPulse() {
       },
     )
   }, [])
+}
+
+let activeBookmarkAnim: Animation | null = null
+
+/**
+ * Interruptible single-shot 3px amber bookmark highlight when jumping to an
+ * outline heading or evidence paragraph. Cancels cleanly on rapid re-triggers
+ * or user scroll.
+ */
+export function pulseAmberBookmark(el: HTMLElement | null, delayMs = 180): void {
+  if (!el || prefersReducedMotion() || typeof el.animate !== 'function') return
+  try {
+    activeBookmarkAnim?.cancel()
+  } catch {
+    // Ignore cancel errors.
+  }
+  activeBookmarkAnim = el.animate(
+    [
+      { boxShadow: 'inset 3px 0 0 transparent', backgroundColor: 'transparent' },
+      { boxShadow: 'inset 3px 0 0 var(--mx-evidence)', backgroundColor: 'var(--mx-evidence-soft)', offset: 0.22 },
+      { boxShadow: 'inset 3px 0 0 var(--mx-evidence)', backgroundColor: 'var(--mx-evidence-soft)', offset: 0.54 },
+      { boxShadow: 'inset 3px 0 0 transparent', backgroundColor: 'transparent' },
+    ],
+    {
+      delay: delayMs,
+      duration: 960,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    },
+  )
+}
+
+export function cancelAmberBookmark(): void {
+  try {
+    activeBookmarkAnim?.cancel()
+  } catch {
+    // Ignore cancel errors.
+  }
+  activeBookmarkAnim = null
 }

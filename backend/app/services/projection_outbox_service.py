@@ -13,14 +13,14 @@ from typing import Any
 from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.concept import Concept, ConceptLink
+from app.models.concept import Concept
 from app.models.learner_model import (
     ProjectionOutbox,
     ProjectionOutboxRetryPolicy,
     ProjectionOutboxWorkerHeartbeat,
 )
 from app.models.learning_event import LearningEvent
-from app.services.learner_model_service import record_evidence, record_review_result_evidence
+from app.services.learner_model_service import record_evidence, record_review_result_evidence, review_target, review_concepts
 from app.services.learning_event_service import CanonicalEventType
 from app.utils.error_safety import (
     safe_error_diagnostic,
@@ -844,18 +844,13 @@ async def _project_event(
     quality = payload.get("quality")
     if quality is not None and event_type in {"review.completed", "review_complete"}:
         quality = max(0, min(5, int(float(quality))))
-        target_type = str(payload.get("target_type") or payload.get("item_type") or "")
-        target_id = payload.get("target_id") or payload.get("item_id")
+        target_type, target_id = review_target(event)
         if target_type and target_id is not None:
             return await record_review_result_evidence(
                 db, row.user_id, target_type=target_type, target_id=int(target_id),
                 quality=quality, source_event_id=event.id, observed_at=event.timestamp or _now(),
                 next_review_at=_parse_datetime(payload.get("next_due_at")), concept_id=row.concept_id,
-                normalized_score=(
-                    float(payload["normalized_score"])
-                    if payload.get("normalized_score") is not None
-                    else None
-                ),
+                verification=payload.get("verification"),
             )
     if row.concept_id is None:
         return 0
@@ -929,23 +924,14 @@ async def _event_targets_concept(
         return concept_id in (payload.get("concept_ids") or [])
     if str(event.event_type or "") not in {"review.completed", "review_complete"}:
         return False
-    target_type = str(payload.get("target_type") or payload.get("item_type") or "").strip()
-    target_id = payload.get("target_id") or payload.get("item_id")
-    if not target_type or target_id is None:
+    target_type, target_id = review_target(event)
+    if payload.get("concept_id") is not None or target_type == "chapter" or not target_type or target_id is None:
         return False
     try:
         normalized_target_id = int(target_id)
     except (TypeError, ValueError):
         return False
-    linked = await db.scalar(
-        select(ConceptLink.id).where(
-            ConceptLink.user_id == int(event.user_id),
-            ConceptLink.concept_id == int(concept_id),
-            ConceptLink.target_type == target_type,
-            ConceptLink.target_id == normalized_target_id,
-        )
-    )
-    return linked is not None
+    return concept_id in await review_concepts(db, event.user_id, target_type, normalized_target_id)
 
 
 async def _lock_projection_users(

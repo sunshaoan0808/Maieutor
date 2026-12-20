@@ -56,6 +56,7 @@ export interface ChapterMasteryProjection extends Partial<ChapterProgressSnapsho
   confidence: number
   observed_concepts: number
   total_concepts: number
+  recent_missed_concepts?: number
   source_counts: { quiz: number; review: number; application: number; explanation: number }
   model_version: string
   evidence_insufficient: boolean
@@ -99,7 +100,7 @@ export interface ProgressMaterialItem {
   task_completion_rate?: number
   task_type_coverage?: number
   task_execution_quality?: number
-  output_quality: number
+  output_quality: number | null
   overall_progress: number | null
   structure?: any
 }
@@ -133,6 +134,8 @@ export interface FeedbackComparison {
 }
 
 export interface OutputEvalResult {
+  feedback_status?: 'unscored' | 'unavailable' | 'reviewed'
+  output_policy?: import('./goalApi').OutputPolicy
   study_session_id?: number | null
   comparison?: FeedbackComparison | null
   next_step?: { kind: 'quiz' | 'revise'; chapter_id: number | null; material_id: number | null;
@@ -161,11 +164,11 @@ export interface OutputEvalResult {
   day_progress?: { done: number; total: number; all_done_now: boolean } | null
   task_id: number
   task_title: string
-  score: number
+  score: number | null
   strengths: string[]
   gaps: string[]
   next_actions: string[]
-  verdict: string
+  verdict: string | null
 }
 
 export async function getDashboard(): Promise<DashboardData> {
@@ -283,6 +286,12 @@ export interface OutputEvaluateInput {
   attempt_id?: string
 }
 
+export interface OutputSubmissionInput extends Omit<OutputEvaluateInput, 'mark_task_completed' | 'attempt_id'> {
+  task_version: number
+  mark_task_completed?: boolean
+  expected_policy?: import('./goalApi').OutputPolicy
+}
+
 export interface InterviewAttemptRecord {
   id: number
   task_id: number
@@ -293,8 +302,8 @@ export interface InterviewAttemptRecord {
   followup_question: string
   followup_answer: string
   hint_used: boolean
-  score: number
-  verdict: string
+  score: number | null
+  verdict: string | null
   strengths: string[]
   gaps: string[]
   next_actions: string[]
@@ -318,8 +327,14 @@ export async function confirmInterviewRemediation(
 }
 
 export async function getTaskEvaluations(taskId: number): Promise<OutputEvalResult[]> {
-  const response = await apiFetch<{ evaluations: OutputEvalResult[] }>(`/api/learning/evaluations?task_id=${taskId}`)
+  const response = await apiFetch<{ evaluations: OutputEvalResult[] }>(`/api/learning/evaluations?task_id=${taskId}&output_only=true`)
   return response.evaluations
+}
+
+export function requestOutputFeedback(attemptId: string): Promise<OutputEvalResult> {
+  return apiFetch(`/api/learning/output-submissions/${encodeURIComponent(attemptId)}/feedback`, {
+    method: 'POST', quiet: true, timeoutMs: 70_000,
+  })
 }
 
 export async function evaluateTaskOutput(data: OutputEvaluateInput): Promise<OutputEvalResult> {
@@ -347,6 +362,13 @@ export interface LearningAnalysisResponse {
 
 export async function startLearningPipeline(materialId: number): Promise<LearningAnalysisResponse> {
   return apiFetch<LearningAnalysisResponse>(`/api/learning/materials/${materialId}/start-learning`, { method: 'POST' })
+}
+
+export function scheduleMaterialRoute(materialId: number, chapterIds: number[]) {
+  return apiFetch<{ status: 'pending' | 'already_planned'; proposal_id: number | null }>(
+    `/api/learning/materials/${materialId}/route-schedule`,
+    { method: 'POST', body: JSON.stringify({ chapter_ids: chapterIds }) },
+  )
 }
 
 // Batch endpoint only analyzes materials and returns drafts. Creating goals/tasks

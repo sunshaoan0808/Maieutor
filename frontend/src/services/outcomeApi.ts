@@ -22,7 +22,7 @@ export interface OutcomeRetest {
   status: 'scheduled' | 'needs_question' | 'awaiting_review' | 'passed' | 'failed'
   question_id: number | null
   question_text: string | null
-  source_ref: { flow?: string; type?: string; question_id?: number; revision?: string; trusted_answer_key?: boolean; options?: string[] | null } | null
+  source_ref: { flow?: string; type?: string; question_id?: number; revision?: string; trusted_answer_key?: boolean; options?: string[] | null; post_answer_explanation?: string; concept_alignment?: string } | null
   suggested_question?: PracticeQuestion
   response_text?: string | null
   response_score: number | null
@@ -71,13 +71,15 @@ export function createBoundedRemediation(evaluationId: number, actions?: string[
 }
 
 export function submitOutcomeRetest(
-  retestId: number, answerText: string, withoutHints: boolean, questionText?: string,
+  retestId: number, answerText: string, questionText?: string,
   source?: Pick<PracticeQuestion, 'question_id' | 'revision'>,
+  displayId?: string,
 ): Promise<OutcomeRetest> {
   return apiFetch('/api/learning/outcomes/retests/' + retestId + '/answer', {
     method: 'POST',
     body: JSON.stringify({
-      answer_text: answerText, without_hints: withoutHints,
+      answer_text: answerText,
+      display_id: displayId,
       question_text: questionText?.trim() || undefined,
       question_ref: source && { question_id: source.question_id, revision: source.revision },
     }),
@@ -97,6 +99,16 @@ export interface PracticeQuestion {
   question_type: string
   options: string[] | null
   has_answer_key: boolean
+  criterion_version?: string | null
+  tags_verified?: boolean
+}
+
+export interface ReadingExercise {
+  previous_id?: number | null
+  question_text: string
+  revision: string
+  index: number
+  origin: string
 }
 
 export interface PracticeAttempt {
@@ -107,6 +119,10 @@ export interface PracticeAttempt {
   hint_exposure: 'none' | 'assisted' | 'unknown'
   next_actions: string[]
   source_ref: PracticeQuestion | null
+  exercise?: ReadingExercise | null
+  coaching_feedback?: string | null
+  coaching_pending?: boolean
+  remediation?: { retest?: OutcomeRetest | null } | null
 }
 
 export interface TaskPractice {
@@ -119,6 +135,8 @@ export interface TaskPractice {
   latest_attempt: PracticeAttempt | null
   retest: OutcomeRetest | null
   feedback: string | null
+  exercise?: ReadingExercise | null
+  followup?: { move: string; guidance: string; question_id: number | null; route?: string } | null
 }
 
 export function importTaskQuestions(taskId: number, csvText: string): Promise<{ added: number; duplicates: number; first_question_id: number }> {
@@ -137,12 +155,77 @@ export function getTaskPractice(taskId: number, afterId = 0, evaluationId?: numb
   return apiFetch('/api/learning/outcomes/tasks/' + taskId + '/questions?' + params)
 }
 
-export function submitPractice(taskId: number, question: PracticeQuestion, answer: string, withoutHints: boolean, requestId: string): Promise<PracticeAttempt> {
+export function submitPractice(taskId: number, question: PracticeQuestion | ReadingExercise, answer: string, requestId: string, displayId?: string): Promise<PracticeAttempt> {
   return apiFetch('/api/learning/outcomes/tasks/' + taskId + '/attempts', {
     method: 'POST',
     body: JSON.stringify({
-      attempt_id: requestId, question_ref: { question_id: question.question_id, revision: question.revision },
-      answer_text: answer, hint_exposure: withoutHints ? 'none' : 'assisted',
+      attempt_id: requestId, display_id: displayId,
+      ...('question_id' in question ? { question_ref: { question_id: question.question_id, revision: question.revision } }
+        : { exercise_ref: { index: question.index, revision: question.revision, previous_id: question.previous_id } }),
+      answer_text: answer, hint_exposure: 'observed',
     }),
+  })
+}
+
+export function recordQuestionDisplay(taskId: number, body: {
+  display_id: string; question_ref: Pick<PracticeQuestion, 'question_id' | 'revision'>
+  retest_id?: number; feedback_evaluation_id?: number
+}): Promise<{ event_id: number; solution_exposed: boolean }> {
+  return apiFetch(`/api/learning/outcomes/tasks/${taskId}/exposures`, {
+    method: 'POST', body: JSON.stringify(body), quiet: true, timeoutMs: 3000,
+  })
+}
+
+type PracticeSource = { question_id: number; revision: string; evaluation_id: number }
+export interface DiscriminationPlan {
+  mode: 'unavailable' | 'interleaved_discrimination' | 'separate_worked_examples'
+  grants_mastery: false
+  prompts: Array<PracticeSource & { prompt_text: string; task_instruction: string }>
+  worked_examples: Array<PracticeSource & { method_name: string; worked_example: string }>
+}
+
+export function getDiscriminationPlan(taskId: number): Promise<DiscriminationPlan> {
+  return apiFetch(`/api/learning/outcomes/tasks/${taskId}/discrimination`)
+}
+
+export interface TaskArtifact {
+  submission_id: string
+  artifact_ref: { uri: string; evaluation_id?: number | null; review_ref?: string } | string
+  artifact_status: string
+  criterion_version: string
+  verification_passed?: boolean
+  result_verified: boolean
+  formal_pass: boolean
+  partial_coverage?: boolean
+  verified_result_criteria?: string[]
+  revoked: boolean
+}
+
+const artifactsPath = (taskId: number) => `/api/learning/outcomes/tasks/${taskId}/artifacts`
+
+export function getTaskArtifacts(taskId: number): Promise<{ items: TaskArtifact[]; criteria: string[] }> {
+  return apiFetch(artifactsPath(taskId))
+}
+
+export function submitTaskArtifact(taskId: number, artifactRef: string, evaluationId?: number): Promise<TaskArtifact> {
+  return apiFetch(artifactsPath(taskId), {
+    method: 'POST', body: JSON.stringify({ artifact_ref: artifactRef, evaluation_id: evaluationId }),
+  })
+}
+
+export function revokeTaskArtifact(taskId: number, submissionId: string): Promise<{ revoked: boolean }> {
+  return apiFetch(`${artifactsPath(taskId)}/${encodeURIComponent(submissionId)}/revoke`, { method: 'POST' })
+}
+
+export function rebuildTaskArtifacts(taskId: number): Promise<{ projected_evidence_rows: number; skipped_revoked: number }> {
+  return apiFetch(`${artifactsPath(taskId)}/rebuild`, { method: 'POST' })
+}
+
+export function reviewTaskArtifact(submissionId: string, review: {
+  criterion_version: string; artifact_ref: string; review_ref: string; covered_criteria: string[]; verification_passed: boolean
+  author_attribution: string; assistance_level: string
+}): Promise<Pick<TaskArtifact, 'artifact_status' | 'formal_pass'>> {
+  return apiFetch(`/api/learning/outcomes/artifacts/${encodeURIComponent(submissionId)}/review`, {
+    method: 'POST', body: JSON.stringify(review),
   })
 }

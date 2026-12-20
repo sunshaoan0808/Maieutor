@@ -1,14 +1,16 @@
 """Google Gemini 提供商实现。"""
-import base64
 from typing import AsyncIterator, Dict, List, Optional
 
 from google import genai
 from google.genai import types
 
 from app.ai.base import AIProvider
+from app.ai.codecs.gemini import gemini_content_parts, gemini_usage
 from app.ai.protocols import GEMINI_GENERATE_CONTENT, gemini_api_root
-from app.utils.outbound_transport import create_ai_http_transport
 from app.ai.request_params import request_parameters, request_with_parameter_retry, stream_with_parameter_retry
+from app.ai.tool_compat import capability_scope
+from app.utils.async_cleanup import close_stream
+from app.utils.outbound_transport import create_ai_http_transport
 
 
 class GeminiProvider(AIProvider):
@@ -17,7 +19,7 @@ class GeminiProvider(AIProvider):
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-1.5-flash",
+        model: str = "gemini-3.8-flash",
         max_context_tokens: Optional[int] = None,
         max_output_tokens: Optional[int] = None,
         input_price_per_million: Optional[float] = None,
@@ -82,9 +84,10 @@ class GeminiProvider(AIProvider):
                      reasoning_effort: str | None = None):
         config_kwargs = {
             "system_instruction": system_prompt,
+            "automatic_function_calling": {"disable": True},
             **(params if params is not None else request_parameters(
                 GEMINI_GENERATE_CONTENT, self.model, temperature, self.max_output_tokens,
-                reasoning_effort=reasoning_effort,
+                base_url=capability_scope(self), reasoning_effort=reasoning_effort,
             )),
         }
         if hasattr(self, "_extraction_http_options"):
@@ -95,25 +98,7 @@ class GeminiProvider(AIProvider):
         conversation = []
         for msg in messages:
             role = "model" if msg.get("role") == "assistant" else "user"
-            content = msg.get('content', '')
-            parts = []
-            if isinstance(content, list):
-                for block in content:
-                    if not isinstance(block, dict):
-                        continue
-                    if block.get('type') in ('text', 'input_text'):
-                        parts.append(types.Part.from_text(text=block.get('text', '')))
-                    elif block.get('type') in ('image_url', 'input_image'):
-                        url = block.get('image_url') or ''
-                        url = url.get('url', '') if isinstance(url, dict) else url
-                        if url.startswith('data:'):
-                            header, sep, data = url.partition(',')
-                            if sep and header.endswith(';base64') and header[5:].startswith('image/'):
-                                parts.append(types.Part.from_bytes(data=base64.b64decode(data, validate=True), mime_type=header[5:-7]))
-                        elif url.startswith(('https://', 'http://', 'gs://')):
-                            parts.append(types.Part.from_uri(file_uri=url))
-            else:
-                parts.append(types.Part.from_text(text=str(content or '')))
+            parts = gemini_content_parts(msg.get('content', ''))
             if parts:
                 conversation.append(types.Content(role=role, parts=parts))
         return conversation
@@ -124,9 +109,15 @@ class GeminiProvider(AIProvider):
         system_prompt: str = None,
         temperature: float = 0.7,
         reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         """同步对话。"""
         self.clear_last_usage()
+        effective_max_tokens = (
+            min(self.max_output_tokens, int(max_tokens))
+            if isinstance(max_tokens, int) and max_tokens > 0
+            else self.max_output_tokens
+        )
         async def _send(params):
             return await self.client.aio.models.generate_content(
                 model=self.model,
@@ -135,16 +126,12 @@ class GeminiProvider(AIProvider):
             )
         response = await request_with_parameter_retry(
             GEMINI_GENERATE_CONTENT, self.model, self.base_url,
-            temperature, self.max_output_tokens, _send,
+            temperature, effective_max_tokens, _send,
+            on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         )
         self.last_response_truncated = self._is_truncated(response)
-        usage = getattr(response, "usage_metadata", None)
-        self.record_last_usage(
-            input_tokens=getattr(usage, "prompt_token_count", 0),
-            output_tokens=getattr(usage, "candidates_token_count", 0),
-            total_tokens=getattr(usage, "total_token_count", 0),
-        )
+        self.record_last_usage(**gemini_usage(getattr(response, "usage_metadata", None)))
         return response.text or ""
 
     @staticmethod
@@ -161,7 +148,7 @@ class GeminiProvider(AIProvider):
         reasoning_effort: str | None = None,
     ) -> AsyncIterator[str]:
         """流式对话。"""
-        self.last_response_truncated = False
+        self.clear_last_usage()
 
         async def _chunks(params):
             stream = await self.client.aio.models.generate_content_stream(
@@ -169,15 +156,21 @@ class GeminiProvider(AIProvider):
                 contents=self._convert_messages(messages),
                 config=self._chat_config(system_prompt, temperature, params),
             )
-            async for chunk in stream:
-                yield chunk
+            try:
+                async for chunk in stream:
+                    yield chunk
+            finally:
+                await close_stream(stream)
 
         async for chunk in stream_with_parameter_retry(
             GEMINI_GENERATE_CONTENT, self.model, self.base_url,
             temperature, self.max_output_tokens, _chunks,
+            on_error=self.observe_request_error,
             reasoning_effort=reasoning_effort,
         ):
             if self._is_truncated(chunk):
                 self.last_response_truncated = True
+            if usage := getattr(chunk, "usage_metadata", None):
+                self.record_last_usage(**gemini_usage(usage))
             if chunk.text:
                 yield chunk.text

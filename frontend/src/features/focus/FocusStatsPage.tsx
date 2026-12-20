@@ -1,26 +1,51 @@
 
 import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, BarChart3, CalendarDays, ChevronLeft, ChevronRight, RefreshCcw } from 'lucide-react'
-import { Button, Segmented } from '../../ui'
+import { Button, Chip, Segmented } from '../../ui'
 import { getLocale } from '../../i18n'
 import { useAuthStore } from '../../stores/authStore'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { getFocusStudyEvidence, getFocusHistoryEvidence } from '../../services/pomodoroApi'
 import { focusPeriodBounds, formatFocusMinutes, moveFocusPeriod, summarizeFocusEvidence, type FocusRange } from './focusStatsModel'
+import {
+  DEFAULT_SET_ID,
+  filterEvidenceBySet,
+  normalizeFocusTitle,
+  readFocusSets,
+  readFocusTasks,
+  summarizeBySet,
+} from './focusTodoSets'
+import { FocusPieChart } from './FocusPieChart'
 import s from './focusStats.module.css'
 
 export function FocusStatsPage() {
   const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
   const accountId = useAuthStore(state => state.user?.id)
   const [range, setRange] = useState<FocusRange>('day')
   const [selectedDay, setSelectedDay] = useState<string | null>(null)
   const [anchor, setAnchor] = useState<string | null>(null)
+  const [pieGroupMode, setPieGroupMode] = useState<'task' | 'set'>('task')
   const en = getLocale() === 'en-US'
   const t = (zh: string, english: string) => en ? english : zh
   const pendingCount = usePomodoroStore(state => state.records.filter(r => r.synced !== true).length)
+
+  const focusSets = useMemo(() => readFocusSets(accountId), [accountId])
+  const focusTasks = useMemo(() => readFocusTasks(accountId), [accountId])
+  const customSets = useMemo(() => focusSets.filter(x => x.id !== DEFAULT_SET_ID), [focusSets])
+  const setParam = params.get('set') || 'all'
+  const selectedSet = setParam === 'all' || focusSets.some(x => x.id === setParam) ? setParam : 'all'
+  const selectSet = (nextSet: string) => {
+    const next = new URLSearchParams(params)
+    next.set('view', 'stats')
+    if (nextSet === 'all') next.delete('set')
+    else next.set('set', nextSet)
+    setParams(next, { replace: true })
+    setSelectedDay(null)
+  }
 
   usePageChrome({ title: t('学习统计', 'Study statistics') })
   const evidence = useQuery({
@@ -44,7 +69,11 @@ export function FocusStatsPage() {
     refetchOnWindowFocus: true,
   })
   const activeQuery = custom ? historical : evidence
-  const report = activeQuery.data
+  const rawReport = activeQuery.data
+  const report = useMemo(
+    () => (rawReport ? filterEvidenceBySet(rawReport, selectedSet, focusTasks, focusSets) : undefined),
+    [rawReport, selectedSet, focusTasks, focusSets],
+  )
   const overview = useMemo(() => report ? summarizeFocusEvidence(report, range) : null, [report, range])
   const selectedDate = overview && selectedDay && selectedDay >= overview.from && selectedDay <= overview.to
     ? selectedDay : overview?.to ?? null
@@ -52,11 +81,31 @@ export function FocusStatsPage() {
     report && selectedDate ? summarizeFocusEvidence(report, 'day', selectedDate) : null,
     [report, selectedDate],
   )
+  const currentDay = evidence.data?.window.last_local_date ?? null
+  const pieSlices = useMemo(() => {
+    if (!overview) return { totalMinutes: 0, items: [] }
+    if (selectedSet === 'all' && pieGroupMode === 'set' && report) {
+      return summarizeBySet(report, range, anchor || currentDay || overview.to, focusTasks, focusSets, en)
+    }
+    return {
+      totalMinutes: overview.minutes,
+      items: overview.tasks.map(task => {
+        const matched = focusTasks.find(item => normalizeFocusTitle(item.title) === normalizeFocusTitle(task.title))
+        return {
+          id: task.title,
+          label: task.title,
+          minutes: task.minutes,
+          percent: task.percent,
+          count: task.count,
+          color: matched?.color ?? '',
+        }
+      }),
+    }
+  }, [overview, selectedSet, pieGroupMode, report, range, anchor, currentDay, focusTasks, focusSets, en])
   const mostMinutes = Math.max(1, ...(overview?.daily.map(d => d.minutes) ?? []))
   const rangeTitle = range === 'all' ? t('全部历史', 'All time') :
     anchor ? t('所选周期', 'Selected period') :
       range === 'day' ? t('今天', 'Today') : range === 'week' ? t('本周', 'This week') : t('本月', 'This month')
-  const currentDay = evidence.data?.window.last_local_date ?? null
   const stepPeriod = (offset: number) => {
     const base = anchor || currentDay
     if (!base || range === 'all') return
@@ -109,6 +158,20 @@ export function FocusStatsPage() {
         </button>
       </div>
 
+      {customSets.length > 0 && (
+        <div className={s.setFilterRow} role="group" aria-label={t('按待办集筛选', 'Filter by todo collection')}>
+          <span className={s.setFilterLabel}>{t('待办集范围', 'Collection')}</span>
+          <Chip selected={selectedSet === 'all'} onClick={() => selectSet('all')}>
+            {t('全部待办集', 'All collections')}
+          </Chip>
+          {focusSets.map(setItem => (
+            <Chip key={setItem.id} selected={selectedSet === setItem.id} onClick={() => selectSet(setItem.id)}>
+              {setItem.id === DEFAULT_SET_ID ? t('独立待办', 'Standalone') : setItem.name}
+            </Chip>
+          ))}
+        </div>
+      )}
+
       {!accountId ? <div className={s.state}>{t('登录后可查看已保存的学习统计。', 'Sign in to view your saved study records.')}</div> :
         activeQuery.isPending ? <div className={s.state}>{t('正在整理学习记录…', 'Loading study records…')}</div> :
         activeQuery.isError ? <div className={s.state} role="alert">
@@ -126,16 +189,6 @@ export function FocusStatsPage() {
                 <span>{t('专注次数', 'Focus sessions')}</span>
                 <strong>{overview.count}</strong>
                 <small>{t('其中完成 ' + overview.completedCount + ' 次', overview.completedCount + ' finished')}</small>
-              </div>
-              <div className={s.metric}>
-                <span>{t('学习任务', 'Study tasks')}</span>
-                <strong>{overview.tasks.length}</strong>
-                <small>{t('按任务名称归并', 'Grouped by task name')}</small>
-              </div>
-              <div className={s.metric}>
-                <span>{t('有记录的天数', 'Days with sessions')}</span>
-                <strong>{overview.activeDays}</strong>
-                <small>{t('仅统计有专注记录的日期', 'Days with saved sessions')}</small>
               </div>
               <div className={s.metric}>
                 <span>{t('学习日均时长', 'Average per active day')}</span>
@@ -159,28 +212,34 @@ export function FocusStatsPage() {
             <div className={s.reportGrid}>
               <section className={s.card} aria-labelledby="focus-task-share">
                 <div className={s.cardHead}>
-                  <div>
-                    <h2 id="focus-task-share">{t('任务时长占比', 'Time by task')}</h2>
-                    <p>{t('本周期每项任务占总专注时长的比例', 'Share of measured time in this period')}</p>
+                  <div className={s.cardHeadSplit}>
+                    <div>
+                      <h2 id="focus-task-share">{t('任务时长占比', 'Time by task')}</h2>
+                      <p>{selectedSet === 'all' && pieGroupMode === 'set'
+                        ? t('本周期各待办集占总专注时长的比例', 'Share of measured time by collection')
+                        : t('本周期每项待办占总专注时长的比例', 'Share of measured time in this period')}</p>
+                    </div>
+                    {selectedSet === 'all' && customSets.length > 0 && (
+                      <Segmented
+                        size="sm"
+                        ariaLabel={t('饼图统计维度', 'Pie chart grouping')}
+                        value={pieGroupMode}
+                        onChange={v => setPieGroupMode(v as 'task' | 'set')}
+                        options={[
+                          { value: 'task', label: t('按待办', 'By todo') },
+                          { value: 'set', label: t('按待办集', 'By set') },
+                        ]}
+                      />
+                    )}
                   </div>
                 </div>
-                {overview.tasks.length === 0 ? <div className={s.empty}>{t('这一时段还没有有效专注记录。', 'No eligible study sessions in this period.')}</div> : (
-                  <ol className={s.taskList}>
-                    {overview.tasks.map(task => (
-                      <li key={task.title} className={s.taskRow}>
-                        <div className={s.taskLine}>
-                          <strong title={task.title}>{task.title}</strong>
-                          <span>{formatFocusMinutes(task.minutes)} · {task.percent.toFixed(1)}%</span>
-                        </div>
-                        <div className={s.track} role="progressbar" aria-label={task.title}
-                          aria-valuemin={0} aria-valuemax={100} aria-valuenow={task.percent}>
-                          <span className={s.fill} style={{ width: task.percent + '%' }} />
-                        </div>
-                        <small>{t(task.count + ' 次专注', task.count + ' sessions')}{task.missingDurationCount ? t(' · ' + task.missingDurationCount + ' 次缺少用时', ' · ' + task.missingDurationCount + ' without time') : ''}</small>
-                      </li>
-                    ))}
-                  </ol>
-                )}
+                <div className={s.pieBody}>
+                  <FocusPieChart
+                    en={en}
+                    items={pieSlices.items}
+                    totalMinutes={pieSlices.totalMinutes}
+                  />
+                </div>
               </section>
 
               <section className={s.card} aria-labelledby="focus-daily-trend">

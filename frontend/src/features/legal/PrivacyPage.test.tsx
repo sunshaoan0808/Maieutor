@@ -76,3 +76,41 @@ it('shows fallback error only when fetch fails and links back to /login when sig
   expect(host.querySelector('a')?.getAttribute('href')).toBe('/login')
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('隐私说明暂时不可用')
 })
+
+it('fetches /privacy.en-US.md and localizes fallback error in en-US locale (R7)', async () => {
+  const fetchMock = vi.fn().mockResolvedValueOnce(
+    new Response('# Privacy Notice\n\nYour study data stays under your control.', {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    }),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  useLocaleStore.getState().setLocale('en-US')
+
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <PrivacyPage />
+      </MemoryRouter>,
+    )
+  })
+  expect(fetchMock).toHaveBeenCalledWith('/privacy.en-US.md', expect.objectContaining({ cache: 'no-store' }))
+  await vi.waitFor(() => {
+    expect(host.textContent).toContain('Privacy Notice')
+  }, { timeout: 5000 })
+
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+  await act(async () => {
+    root.render(
+      <MemoryRouter>
+        <PrivacyPage />
+      </MemoryRouter>,
+    )
+    await new Promise(resolve => setTimeout(resolve, 20))
+  })
+  const alertText = host.querySelector('[role="alert"]')?.textContent ?? ''
+  expect(alertText).toContain('The privacy notice is temporarily unavailable')
+  expect(alertText).not.toContain('隐私说明暂时不可用')
+})

@@ -19,7 +19,7 @@ from test_first_party_outcome_loop import (  # noqa: F401
 from test_mcp_bridge import HEADERS, make_config
 
 from app.mcp.server import mcp_lifespan, mount_mcp
-from app.models.chat import ChatConversation, ChatProject
+from app.models.chat import ChatConversation, ChatMessage, ChatProject
 from app.models.coach import CoachPreference
 from app.models.external_chat import ExternalChatSession
 from app.models.goal import Goal, Task
@@ -120,7 +120,7 @@ async def test_coach_and_mcp_read_same_verified_snapshot(site, bank, migrated_da
     assert {k: v for k, v in external.items() if k != "generated_at"} == {
         k: v for k, v in selected.content.items() if k != "generated_at"
     }
-    assert external["due_reviews"] == {"count": 1, "scope": "account"}
+    assert external["due_reviews"] == {"count": 1, "scope": "goal"}
     assert external["evidence_summary"]["verified_attempts"] == 1
     assert external["evidence_summary"]["refs"][0]["id"] == first["source_event_id"]
     assert external["suspected_gaps"][0]["concept_id"] == bank.concept_id
@@ -139,6 +139,7 @@ async def test_read_only_empty_and_ambiguous_goals_are_explicit(site, migrated_d
     async with site.sessions() as db:
         empty = await build_learning_session_context(db, 2)
     assert empty["scope_status"] == "no_active_goal"
+    assert empty["due_reviews"] == {"count": 0, "scope": "account"}
     assert empty["evidence_summary"]["status"] == "insufficient_evidence"
     assert empty["recommended_next_step"] == {"kind": "clarify_goal"}
     async with site.sessions.begin() as db:
@@ -289,6 +290,25 @@ async def test_sync_contract_is_preserved_without_loading_history(site, bank):
     assert other_session.encode() not in serialized(context)
 
 
+async def test_chat_prompt_uses_existing_thread_but_new_window_can_resume_goal(site, bank):
+    async with site.sessions.begin() as db:
+        db.add_all([ChatConversation(id=70, user_id=1), ChatConversation(id=71, user_id=1)])
+        await db.flush()
+        db.add_all([ChatMessage(conversation_id=70, role="user", content="查个词"),
+                    ChatMessage(conversation_id=70, role="assistant", content="词义说明")])
+    async with site.sessions() as db:
+        for cid in (70, 71):
+            builder = ContextBuilder()
+            await _resolve_materials_and_build_prompt("接着学", [], cid, db, 1, context_builder=builder)
+            ctx = next(i.content for i in builder.build().items if i.source == "learning_session:shared")
+            if cid == 70:
+                assert ctx["action_route"] == "/conversations/70"
+                assert ctx["goal_summary"] is None
+            else:
+                assert ctx["goal_summary"]["id"] == bank.goal_id
+                assert ctx["active_task"]["id"] == bank.task_id
+
+
 async def test_project_chat_keeps_its_material_scope_and_teaching_rules(site, bank):
     async with site.sessions.begin() as db:
         project = ChatProject(user_id=1, name="Only project materials")
@@ -341,4 +361,4 @@ async def test_failed_independent_retest_is_exposed_to_coach_without_false_maste
     assert coach.status_code == 200, coach.text
     assert coach.json()["kind"] == "review_failed_retest"
     assert "错因" in coach.json()["reason"]
-    assert coach.json()["route"].startswith("/roadmap")
+    assert coach.json()["route"] == context["action_route"]

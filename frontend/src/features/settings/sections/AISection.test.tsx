@@ -745,7 +745,7 @@ it('renders the concise search provider selector and hides redundant depth/limit
   expect(host.textContent).not.toContain('失败时使用兜底搜索')
   expect(host.querySelector('[aria-label="默认联网方式"]')).toBeNull()
   const promoLink = host.querySelector<HTMLAnchorElement>('a[href="https://api.xyleisure.site/"]')
-  expect(promoLink).toBeTruthy()
+  expect(promoLink).toBeNull()
   qc.clear()
 })
 
@@ -1084,4 +1084,51 @@ it('dims persisted unavailable models and upstream-removed models in ModelConnec
   expect(findRow('gemini-4-neon-xhigh')?.dataset.status).toBe('passed')
   expect(findRow('gemini-4-neon-xhigh')?.textContent).toContain('测试正常')
   expect(onAvailabilityChanged).toHaveBeenCalledTimes(2)
+})
+
+it('allows renaming display_name on an existing provider while keeping provider_name read-only', async () => {
+  const existing: AIProvider = {
+    provider_name: 'custom-relay',
+    display_name: '中转站 A',
+    api_protocol: 'chat_completions',
+    api_key_masked: 'sk-***1234',
+    base_url: 'https://relay.example.com/v1',
+    model: 'gpt-5',
+    available_models: ['gpt-5'],
+    is_active: true,
+    enabled: true,
+  }
+  const updated: AIProvider = { ...existing, display_name: '我的主力中转站' }
+  api.updateProvider.mockResolvedValue(updated)
+  const onSaved = vi.fn()
+
+  await act(async () => root.render(
+    <TooltipProvider>
+      <ModelConnection
+        provider={existing}
+        primary={existing}
+        locked={false}
+        onLock={vi.fn()}
+        onDeleted={vi.fn()}
+        onSaved={onSaved}
+      />
+    </TooltipProvider>,
+  ))
+
+  const nameInput = host.querySelector<HTMLInputElement>('#ai-name')!
+  const idInput = host.querySelector<HTMLInputElement>('#ai-identifier')!
+  expect(nameInput).toBeTruthy()
+  expect(nameInput.value).toBe('中转站 A')
+  expect(idInput).toBeTruthy()
+  expect(idInput.value).toBe('custom-relay')
+  expect(idInput.disabled).toBe(true)
+
+  await setInput('ai-name', '我的主力中转站')
+  await clickButton('仅保存')
+
+  expect(api.updateProvider).toHaveBeenCalledWith(
+    'custom-relay',
+    expect.objectContaining({ display_name: '我的主力中转站' }),
+  )
+  expect(onSaved).toHaveBeenCalledWith(updated)
 })

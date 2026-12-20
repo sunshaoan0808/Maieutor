@@ -341,7 +341,7 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             transport=httpx.ASGITransport(app=app),
             base_url="http://testserver",
         ) as client:
-            # 1. GET folder mindmap: auto-includes textbook + notes, auto-skips exam + reference
+            # 1. GET folder mindmap: auto-includes authoritative textbook only; auto-skips notes, exam & reference
             res = await client.get(
                 "/api/materials/folders/mindmap",
                 params={"folder": "高等数学"},
@@ -352,9 +352,9 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             assert data["folder_path"] == "高等数学"
             assert data["folder_name"] == "高等数学"
             assert data["is_custom_edited"] is False
-            assert data["included_count"] == 4  # m01, m02, m10, m_sub
+            assert data["included_count"] == 3  # m01, m10, m_sub (m02 notes excluded by default for ground-truth isolation)
             assert data["skipped_exam_count"] == 2  # m_exam1, m_exam2
-            assert data["skipped_other_count"] == 1  # m_ref
+            assert data["skipped_other_count"] == 2  # m02 (notes) + m_ref (reference)
             assert data["updated_at"].endswith("Z")
 
             # Verify natural numeric sorting & cross-user isolation
@@ -368,6 +368,7 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             assert file_map[m01.id]["chapter_count"] == 2
             assert file_map[m01.id]["page_count"] == 48
             assert file_map[m01.id]["included"] is True
+            assert file_map[m02.id]["included"] is False
             assert file_map[m_sub.id]["sub_folder"] == "微积分"
             assert file_map[m_exam1.id]["included"] is False
             assert file_map[m_ref.id]["included"] is False
@@ -379,12 +380,12 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             assert "单调有界必有极限" in mm
             assert "第2节 函数连续性" in mm
             assert "常数项级数" in mm
-            assert "求导法则" in mm
+            assert "求导法则" not in mm  # personal notes excluded by default
             assert "微积分" in mm
             assert "牛顿-莱布尼茨公式" in mm
             assert "2024期末真题" not in mm
             assert "常用公式表" not in mm
-            assert mm.index("01-函数与极限") < mm.index("02-导数笔记") < mm.index("10-无穷级数")
+            assert mm.index("01-函数与极限") < mm.index("10-无穷级数")
 
             # Nested subfolder query works with both "/" and " / "
             sub_res = await client.get(
@@ -481,12 +482,24 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
                 headers={"x-user": str(u1_id)},
                 json={
                     "folder_path": "高等数学",
+                    "expected_updated_at": after_add["revision"],
                     "mindmap_source": "```mermaid\nmindmap\n  root((高等数学))\n    自定义核心主线\n      极限与连续\n```",
                 },
             )
             assert edit_res.status_code == 200
             assert edit_res.json()["is_custom_edited"] is True
             assert "自定义核心主线" in edit_res.json()["mindmap_source"]
+
+            stale_reset = await client.put(
+                "/api/materials/folders/mindmap",
+                headers={"x-user": str(u1_id)},
+                json={"folder_path": "高等数学", "reset_to_merged": True, "expected_updated_at": after_add["revision"]},
+            )
+            assert stale_reset.status_code == 409
+            preserved = await client.get(
+                "/api/materials/folders/mindmap", params={"folder": "高等数学"}, headers={"x-user": str(u1_id)},
+            )
+            assert preserved.json()["mindmap_source"] == edit_res.json()["mindmap_source"]
 
             reset_res = await client.put(
                 "/api/materials/folders/mindmap",
@@ -538,7 +551,7 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
             assert reorg_ok.status_code == 200, reorg_ok.text
             reorg_data = reorg_ok.json()
             assert reorg_data["reorganized_by_ai"] is True
-            assert reorg_data["is_custom_edited"] is True
+            assert reorg_data["is_custom_edited"] is False
             assert "微积分基础" in reorg_data["mindmap_source"]
             assert "积分与方程" in reorg_data["mindmap_source"]
 
@@ -563,7 +576,7 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
                 assert "微积分基础" in note.content
                 assert "01-函数与极限" in note.content
 
-        # Direct service call with explicit provider argument also works
+        # A shallow reply must not replace the previous, usable AI map.
         async with sessions() as db:
             direct = await reorganize_folder_mindmap_with_ai(
                 db,
@@ -573,15 +586,16 @@ async def test_folder_mindmap_full_lifecycle(tmp_path):
                     chat=AsyncMock(return_value="mindmap\n  root((高等数学))\n    直接调用重组\n")
                 ),
             )
-            assert direct["reorganized_by_ai"] is True
-            assert "直接调用重组" in direct["mindmap_source"]
+            assert direct["reorganized_by_ai"] is False
+            assert direct["mindmap_source"] == reorg_data["mindmap_source"]
             row = await db.scalar(
                 select(FolderMindmap).where(
                     FolderMindmap.user_id == u1_id,
                     FolderMindmap.folder_path == "高等数学",
                 )
             )
-            assert row is not None and row.is_custom_edited is True
+            assert row is not None and row.is_custom_edited is False
+            assert row.mindmap_source == reorg_data["mindmap_source"]
     finally:
         await engine.dispose()
 
@@ -725,5 +739,158 @@ async def test_sibling_exam_reference_for_quiz_calibration(tmp_path):
             grade_prompt = provider.chat.call_args_list[1].args[0][0]["content"]
             assert "exam_reference" not in grade_prompt
             assert "计算极限" not in grade_prompt
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_folder_mindmap_filters_non_knowledge_chapters_and_ai_postprocessing(tmp_path):
+    # 1. Deterministic folder merge guards chapter-tree and book_mindmap_source fallbacks
+    mat_with_chapters = SimpleNamespace(
+        id=1,
+        title="深入理解Agent / 02-上下文工程.pdf",
+        content="plain body without markdown headings",
+        book_mindmap_source=None,
+    )
+    ch_core = SimpleNamespace(
+        id=10,
+        parent_id=None,
+        order_index=1,
+        title="第2章 上下文工程",
+        mindmap_source=(
+            "mindmap\n"
+            "  root((第2章 上下文工程))\n"
+            "    KV Cache 前缀复用\n"
+            "    实验2-1\n"
+            "    研究延伸\n"
+        ),
+    )
+    ch_sub_core = SimpleNamespace(id=11, parent_id=10, order_index=1, title="2.1 稳定前缀设计", mindmap_source=None)
+    ch_sub_fluff = SimpleNamespace(id=12, parent_id=10, order_index=2, title="实验2-2", mindmap_source=None)
+    ch_fluff = SimpleNamespace(id=13, parent_id=None, order_index=2, title="课后习题", mindmap_source=None)
+    ch_fluff_sub = SimpleNamespace(id=14, parent_id=13, order_index=1, title="思考题", mindmap_source=None)
+
+    mat_with_book_mm = SimpleNamespace(
+        id=2,
+        title="深入理解Agent / 03-记忆机制.pdf",
+        content="",
+        book_mindmap_source=(
+            "mindmap\n"
+            "  root((记忆机制))\n"
+            "    长期记忆检索\n"
+            "    实验3-1\n"
+            "    研究延伸\n"
+        ),
+    )
+
+    deterministic = merge_folder_mindmaps(
+        "深入理解Agent",
+        [
+            {
+                "material": mat_with_chapters,
+                "chapters": [ch_core, ch_sub_core, ch_sub_fluff, ch_fluff, ch_fluff_sub],
+                "sub_folder": "",
+                "display_name": "02-上下文工程",
+            },
+            {
+                "material": mat_with_book_mm,
+                "chapters": [],
+                "sub_folder": "",
+                "display_name": "03-记忆机制",
+            },
+        ],
+    )
+    assert "KV Cache 前缀复用" in deterministic
+    assert "2.1 稳定前缀设计" in deterministic
+    assert "长期记忆检索" in deterministic
+    for forbidden in ("实验2-1", "实验2-2", "实验3-1", "课后习题", "思考题", "研究延伸"):
+        assert forbidden not in deterministic
+
+    # 2. AI folder mindmap reorganization strips non-knowledge leaves via server-side post-processing
+    engine = create_async_engine("sqlite+aiosqlite:///" + str(tmp_path / "folder_ai_prune.sqlite"))
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+        async with sessions() as db:
+            user = User(username="fp_u", email="fp@example.invalid", hashed_password="h", is_active=True)
+            db.add(user)
+            await db.flush()
+            uid = int(user.id)
+
+            mat = Material(
+                user_id=uid,
+                title="深入理解Agent / 02-上下文工程.md",
+                file_type="md",
+                doc_role="textbook",
+                doc_role_source="auto",
+                content="# 02-上下文工程\n## KV Cache 前缀复用\n## 工具协议约束\n",
+            )
+            db.add(mat)
+            await db.commit()
+
+            # Provider ignores prompt and emits fluff leaves + an empty fluff branch
+            noisy_provider = SimpleNamespace(
+                chat=AsyncMock(
+                    return_value=(
+                        "```mermaid\n"
+                        "mindmap\n"
+                        "  root((深入理解Agent))\n"
+                        "    上下文工程\n"
+                        "      KV Cache 前缀复用\n"
+                        "      实验2-1\n"
+                        "      研究延伸\n"
+                        "    课后习题\n"
+                        "      思考题\n"
+                        "```"
+                    )
+                )
+            )
+            res = await reorganize_folder_mindmap_with_ai(
+                db,
+                uid,
+                "深入理解Agent",
+                provider=noisy_provider,
+            )
+            assert res["reorganized_by_ai"] is True
+            assert "KV Cache 前缀复用" in res["mindmap_source"]
+            for forbidden in ("实验2-1", "研究延伸", "课后习题", "思考题"):
+                assert forbidden not in res["mindmap_source"]
+
+            # Persisted DB row must also be clean
+            row = await db.scalar(
+                select(FolderMindmap).where(
+                    FolderMindmap.user_id == uid,
+                    FolderMindmap.folder_path == "深入理解Agent",
+                )
+            )
+            assert row is not None and row.mindmap_source is not None
+            assert "实验2-1" not in row.mindmap_source
+            assert "课后习题" not in row.mindmap_source
+            assert "KV Cache 前缀复用" in row.mindmap_source
+
+            # Provider returning ONLY fluff falls back cleanly to deterministic merge
+            all_fluff_provider = SimpleNamespace(
+                chat=AsyncMock(
+                    return_value=(
+                        "mindmap\n"
+                        "  root((深入理解Agent))\n"
+                        "    实验2-1\n"
+                        "    研究延伸\n"
+                        "    课后习题\n"
+                        "      思考题\n"
+                    )
+                )
+            )
+            fallback_res = await reorganize_folder_mindmap_with_ai(
+                db,
+                uid,
+                "深入理解Agent",
+                provider=all_fluff_provider,
+            )
+            assert fallback_res["reorganized_by_ai"] is False
+            assert "KV Cache 前缀复用" in fallback_res["mindmap_source"]
+            assert "实验2-1" not in fallback_res["mindmap_source"]
     finally:
         await engine.dispose()

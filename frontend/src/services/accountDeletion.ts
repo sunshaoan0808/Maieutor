@@ -27,6 +27,7 @@ function shouldPurgeKey(key: string, uid: string, isSessionStorage: boolean): bo
     || key === `mnemox_onboarding_dismissed_${uid}`
     || key === `mnemox.today.taskLimit.${uid}`
     || key.startsWith(`mx_quickchat:${uid}:`)
+    || key.startsWith(`mx_composer_draft:u${uid}:`)
     || key.startsWith(`mx_friction_optout:${uid}:`)
     || key.startsWith(`mx_coach_hooks_muted:${uid}:`)
     || key.startsWith(`mnemox.review-attempt:${uid}:`)

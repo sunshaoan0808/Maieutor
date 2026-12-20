@@ -26,7 +26,11 @@ def _parse_since(raw: str | None):
 
 async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                                   *, conversation_id: int | None = None,
-                                  search_settings: dict | None = None) -> Any:
+                                  material_ids: list[int] | None = None,
+                                  search_settings: dict | None = None,
+                                  primary_supports_images: bool = True,
+                                  primary_provider_name: str | None = None,
+                                  primary_model: str | None = None) -> Any:
     if user_id <= 0 or name not in COACH_READ_TOOLS:
         raise ValueError('unsupported_tool')
     if name in ('web_search', 'fetch_url'):
@@ -36,6 +40,24 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
             from app.services.safe_web_fetch import fetch_public_url_text
             return await fetch_public_url_text(args['url'])
         cfg = search_settings or {}
+        if cfg.get('default_mode') in ('provider_hosted', 'grok_summary'):
+            from app.ai.base import close_provider_safely
+            from app.ai.factory import AIProviderFactory
+            from app.database import async_session_maker
+
+            provider = None
+            try:
+                async with async_session_maker() as db:
+                    provider = await AIProviderFactory.create_provider(
+                        db=db, user_id=user_id, scenario='chat_main', provider_name=primary_provider_name,
+                        model=primary_model)
+                search_sources = getattr(provider, 'search_sources', None)
+                if not callable(search_sources):
+                    return {'error': 'provider_hosted_search_unavailable'}
+                sources = await search_sources(args['query'], limit=max(1, min(int(args.get('limit', 5)), 10)))
+                return {'query': args['query'], 'results': sources, 'status': 'ok'}
+            finally:
+                await close_provider_safely(provider)
         effective_cfg = {**cfg, 'enabled': bool(cfg.get('tavily_api_key')),
                          'fallback_enabled': cfg.get('fallback_enabled', True)}
         session_key = f"conv:{conversation_id}" if conversation_id else None
@@ -74,6 +96,21 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
 
     from app.database import async_session_maker
     async with async_session_maker() as db:
+        if name in ('search_materials', 'search_notes') and conversation_id:
+            from app.models.chat import ChatConversation, ChatProject
+            from app.agents.base import AgentRunContext
+            from app.agents.chat_agent import ChatAgent
+
+            conv = await db.scalar(select(ChatConversation).where(
+                ChatConversation.id == conversation_id, ChatConversation.user_id == user_id,
+                ChatConversation.is_archived.is_(False)))
+            if conv is None or (conv.project_id and not await db.scalar(select(ChatProject.id).where(
+                    ChatProject.id == conv.project_id, ChatProject.user_id == user_id,
+                    ChatProject.is_archived.is_(False)))):
+                return {'error': 'conversation_not_available'}
+            scope = material_ids if material_ids is not None else ([conv.material_id] if conv.material_id else None)
+            ctx = AgentRunContext(db, user_id, name, {'material_ids': scope, 'project_id': conv.project_id})
+            return await ChatAgent().call_tool(ctx, name, args.get('query', ''), args.get('limit', 5))
         if name in ('list_material_images', 'inspect_material_image'):
             from app.services.material_image_service import (
                 list_material_images, search_material_images, load_material_image_for_vision)
@@ -107,10 +144,37 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                         'note': 'SVG 矢量原图，可根据元素文本与结构精准讲解，引用原图请使用 url。'}
             payload.update({key: result.get(key) for key in (
                 'width', 'height', 'rendered_width', 'rendered_height', 'crop')})
-            payload['_vision_attachments'] = [{
-                'data_url': result['data_url'],
-                'label': f"{result['material_title']} ({asset_path})",
-                'url': result['url'], 'detail': 'high' if crop else 'auto'}]
+            if primary_supports_images:
+                payload['_vision_attachments'] = [{
+                    'data_url': result['data_url'],
+                    'label': f"{result['material_title']} ({asset_path})",
+                    'url': result['url'], 'detail': 'high' if crop else 'auto'}]
+                return payload
+            from app.services.vision_fallback_service import describe_images_with_fallback
+            vf = await describe_images_with_fallback(
+                db,
+                user_id,
+                [{
+                    'data_url': result['data_url'],
+                    'label': f"{result['material_title']} ({asset_path})",
+                    'detail': 'high' if crop else 'auto',
+                }],
+                primary_model=primary_model or '',
+                primary_provider_name=primary_provider_name,
+                context_label=f"资料原图：{result['material_title']} ({asset_path})",
+            )
+            if vf.ok:
+                payload['vision_mode'] = 'fallback_transcribed'
+                payload['vision_fallback_model'] = vf.model
+                payload['vision_description'] = vf.text
+                payload['note'] = (
+                    f"主模型不支持直接看图，已由识图兜底模型 {vf.model} 客观转写原图内容；"
+                    "请依据 vision_description 忠实讲解，不要编造未在描述中出现的细节，引用原图请使用 url。"
+                )
+            else:
+                payload['vision_mode'] = 'unavailable'
+                payload['vision_unavailable_reason'] = vf.error_reason
+                payload['notice'] = vf.notice
             return payload
 
         if name in ('search_conversations', 'read_conversation'):
@@ -196,6 +260,25 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                 payload['hint'] = f"调用 inspect_material_image(material_id={row.id}) 直接查看原图。"
             return payload
 
+        if name == 'trace_concept_graph':
+            from app.services.knowledge_path_service import diagnose_concept_graph
+            return await diagnose_concept_graph(
+                db,
+                user_id=user_id,
+                concept_query=str(args['concept']),
+                target_concept_query=args.get('target_concept'),
+                depth=int(args.get('depth', 2)),
+            )
+
+        if name == 'get_learning_timeline':
+            from app.services.cognitive_evolution_service import build_cognitive_evolution_timeline
+            return await build_cognitive_evolution_timeline(
+                db,
+                user_id=user_id,
+                query=str(args.get('query') or ''),
+                limit=int(args.get('limit', 8)),
+            )
+
         if name == 'search_memories':
             from app.services.context_policy import ContextRequest
             from app.services.memory_context_service import select_memory_context, select_memory_candidates
@@ -218,7 +301,10 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
             from app.services.wrong_question_detail import build_wrong_question_details
             query = select(WrongQuestion, Question).join(
                 Question, Question.id == WrongQuestion.question_id).where(
-                WrongQuestion.user_id == user_id, Question.user_id == user_id)
+                WrongQuestion.user_id == user_id,
+                Question.user_id == user_id,
+                WrongQuestion.retracted_at.is_(None),
+            )
             if args.get('mastery_status'):
                 query = query.where(WrongQuestion.mastery_status == args['mastery_status'])
             since = _parse_since(args.get('since'))
@@ -302,7 +388,7 @@ async def execute_coach_read_tool(user_id: int, name: str, args: dict[str, Any],
                     'period': {k: v for k, v in period.items() if k not in ('start_utc', 'end_utc')},
                     'quiz_attempts': len(attempts),
                     'quiz_accuracy': round(sum(known) / len(known), 3) if known else None,
-                    'note': '复习次数来自 review.completed 事件；项目数按 review_key 去重，质量≥3算记住。按用户时区自然日统计，days=7为本自然周。正确率只统计有明确对错的测验；无数据不推断连续天数。'}
+                    'note': '复习次数来自 review.completed 事件；项目数按 review_key 去重。reviews_remembered 是调度质量≥3的次数，包含自评和辅助练习，不能据此判定答对或独立掌握。按用户时区自然日统计，days=7为本自然周。正确率只统计有明确对错的测验；无数据不推断连续天数。'}
 
         # Remaining tools are the previously reviewed AgentKernel read
         # implementations with enforced owner scope, run in separate sessions.

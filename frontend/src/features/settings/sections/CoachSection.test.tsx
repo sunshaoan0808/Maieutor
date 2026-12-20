@@ -114,3 +114,27 @@ it('saves companion orb name immediately via inline button, Enter, or blur',asyn
   expect(api.updateCoachPreferences).toHaveBeenCalledTimes(1)
   expect(api.updateCoachPreferences).toHaveBeenCalledWith({orb_name:'青玉'})
 })
+
+it('shows background silent reflection and automatic memory compaction as always-on without manual switches', async () => {
+  prefs.enabled = false
+  prefs.proactivity_level = 'quiet'
+  prefs.proactive_enabled = false
+  prefs.silent_reflection_enabled = true
+  prefs.memory_compaction_mode = 'semi_auto'
+  prefs.cross_domain_transfer_enabled = true
+  prefs.last_awakened_at = '2026-11-12T10:30:00Z'
+  await render()
+
+  expect(document.body.textContent).toContain('后台静默思考与记忆整理')
+  expect(document.body.textContent).toContain('课后复盘与记忆整理')
+  expect(document.body.textContent).toContain('最近后台整理：')
+
+  // Manual toggles/mode switchers for silent reflection, sleep consolidation, compaction, and transfer are omitted.
+  expect(Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+    .find(b => b.textContent?.trim() === '仅生成提案')).toBeUndefined()
+  expect(document.querySelector('[aria-label="记忆自动精简合并"]')).toBeNull()
+  expect(Array.from(document.querySelectorAll<HTMLButtonElement>('button[role="switch"]'))
+    .find(sw => sw.closest('label, div')?.textContent?.includes('睡眠整理'))).toBeUndefined()
+  expect(document.body.textContent).toContain('夜间整理默认使用模板')
+  expect(document.body.textContent).toContain('可能消耗模型额度')
+})

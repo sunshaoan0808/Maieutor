@@ -1,5 +1,5 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import { getMe, isAuthUnreachableError, login as apiLogin, logoutSession, updateUserLocale, type UserInfo } from '../services/authApi'
+import { getMe, isAuthUnreachableError, login as apiLogin, register, logoutSession, updateUserLocale, type UserInfo } from '../services/authApi'
 import { getLocale, type Locale } from '../i18n'
 import { clearToken } from '../services/apiClient'
 import { clearSavedLogin, getSavedLogin, saveLoginIfAvailable } from '../services/desktopAuth'
@@ -15,6 +15,7 @@ import { resetShellSession } from '../app/shell/shellStore'
 export const OFFLINE_SESSION_SNAPSHOT_KEY = 'mnemox.offline-session-user'
 
 interface LoginOptions {
+  signup?: { email: string; invite: string; onCreated: () => void }
   rememberPassword?: boolean
   autoLogin?: boolean
 }
@@ -167,7 +168,8 @@ function suspendAccount(): number {
   setApiSessionUser(null)
   clearChatSessionSelections()
   resetShellSession()
-  queryClient.clear()
+  queryClient.removeQueries({ predicate: query => !(query.queryKey[0] === 'system' && query.queryKey[1] === 'public-config') })
+  queryClient.getMutationCache().clear()
   void switchPomodoroAccount(null)
   requestSyncStop()
   closeStudyDatabaseLazy()
@@ -189,14 +191,21 @@ export const useAuthStore: UseBoundStore<StoreApi<AuthState>> = create<AuthState
     announceSessionChange()
     set({ user: null, isAuthenticated: false, isLoading: true, offlineSession: false })
     try {
-      await mutateCookie(async () => {
+      const created = await mutateCookie(async () => {
         assertGeneration(current)
+        if (options.signup) {
+          const result = await register(username, options.signup.email, password, options.signup.invite)
+          assertGeneration(current)
+          options.signup.onCreated()
+          void queryClient.invalidateQueries({ queryKey: ['system', 'public-config'] })
+          return result
+        }
         await apiLogin(username, password)
       })
       assertGeneration(current)
       const user = await getMe()
       assertGeneration(current)
-      if (!user) throw new Error('登录成功但获取用户信息失败，请重试')
+      if (!user || (created && created.id !== user.id)) throw new Error('登录成功但获取用户信息失败，请重试')
       if (options.rememberPassword) {
         await saveLoginIfAvailable({ username, password, autoLogin: options.autoLogin === true })
       } else if (options.rememberPassword === false) {

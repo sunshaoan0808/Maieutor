@@ -136,7 +136,13 @@ async def main(api, llm_port):
         check("client-supplied history ignored", "INJECTED-CLIENT-HISTORY" not in sent)
         check("first request max_tokens", True, str(BODIES[0].get("max_tokens") if BODIES else None))
         tools_sent = [t["function"]["name"] for t in (BODIES[0].get("tools") or [])] if BODIES else []
-        check("tools offered to model", len(tools_sent) >= 15, f"{len(tools_sent)}: {tools_sent}")
+        load_tools = next((t["function"] for t in (BODIES[0].get("tools") or [])
+                           if t.get("function", {}).get("name") == "load_tools"), {}) if BODIES else {}
+        deferred_catalog = load_tools.get("description", "")
+        check("tools offered to model", 0 < len(tools_sent) <= 10 and "load_tools" in tools_sent
+              and "search_wrong_questions" in (set(tools_sent) | {deferred_catalog})
+              and "create_note" in deferred_catalog,
+              f"{len(tools_sent)}: {tools_sent}")
 
         # Reload: process restored from DB
         await asyncio.sleep(1.0)

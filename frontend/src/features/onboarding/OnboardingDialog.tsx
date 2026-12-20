@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Check, Sparkles } from 'lucide-react'
+import { ArrowRight, Check, Sparkles, Upload } from 'lucide-react'
 import { ConnectAIPanel } from './ConnectAIPanel'
 import { startSamplePractice } from '../../services/outcomeApi'
 import { getApiErrorMessage } from '../../services/apiClient'
@@ -27,7 +27,6 @@ export function OnboardingDialog() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const status = useQuery({ queryKey: qk.onboarding, queryFn: getOnboardingStatus, staleTime: 30_000 })
-  const [finishing, setFinishing] = useState(false)
   const [seeding, setSeeding] = useState(false)
   const [openingPractice, setOpeningPractice] = useState(false)
   const [connectingAI, setConnectingAI] = useState(false)
@@ -37,20 +36,15 @@ export function OnboardingDialog() {
   const done = new Set(status.data?.completed_steps ?? [])
   const counts = status.data?.counts ?? {}
 
-  const finish = async (path?: string) => {
-    if (finishing) return
-    setFinishing(true)
-    try {
-      await completeProactivityOnboarding()
-      await qc.invalidateQueries({ queryKey: qk.coachPreferences })
-      setConnectingAI(false)
-      setOpen(false)
-      if (path) navigate(path)
-    } catch {
-      toast.error('教练设置保存失败，请重试。')
-    } finally {
-      setFinishing(false)
-    }
+  const finish = (path?: string) => {
+    if (!useShell.getState().onboardingOpen) return
+    setConnectingAI(false)
+    setOpen(false)
+    if (path) navigate(path)
+    // The guide is already dismissed. A preference refresh must not gate a lesson.
+    void completeProactivityOnboarding()
+      .then(() => qc.invalidateQueries({ queryKey: qk.coachPreferences }))
+      .catch(() => { /* Keep the user's existing reminder preferences. */ })
   }
   const close = () => void finish()
   const go = (path: string) => void finish(path)
@@ -59,7 +53,7 @@ export function OnboardingDialog() {
     setOpeningPractice(true)
     try {
       const result = await startSamplePractice()
-      await finish('/practice/' + result.task_id)
+      finish('/practice/' + result.task_id)
     } catch (cause) {
       toast.error(getApiErrorMessage(cause, '练习暂时无法打开，请重试。'))
     } finally {
@@ -74,7 +68,8 @@ export function OnboardingDialog() {
       toast.success(res.already_seeded ? '示例数据已经在你的工作台里了' : '示例学习闭环已准备好', {
         description: '从「今天」开始，按复习、任务、专注、复盘的顺序走一遍。',
       })
-      await qc.invalidateQueries()
+      // Old drafts belong to the pre-seed brief. Only the new brief may request its drafts.
+      void qc.invalidateQueries({ predicate: query => query.queryKey[1] !== 'action-draft' })
       go('/today')
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '导入示例数据失败，请稍后重试')
@@ -113,7 +108,7 @@ export function OnboardingDialog() {
           </ol>
 
           <div className={s.choices}>
-            <section className={s.choice} data-primary>
+            <section className={s.choice} data-primary={hasAI || undefined}>
               <div className={s.choiceHead}>
                 <span className={s.choiceBadge}>{tr('方式 1')}</span>
                 <strong className={s.choiceTitle}>{tr('写下你的学习目标')}</strong>
@@ -133,8 +128,8 @@ export function OnboardingDialog() {
               </Field>
               <div className={s.choiceActions}>
                 <Button
-                  variant="primary"
-                  disabled={!learningGoal.trim() || openingPractice || seeding || finishing}
+                  variant={hasAI || learningGoal.trim() ? 'primary' : 'secondary'}
+                  disabled={!learningGoal.trim() || openingPractice || seeding}
                   onClick={() => {
                     if (hasAI) go('/coach?draft=' + encodeURIComponent(learningGoal.trim()))
                     else setConnectingAI(true)
@@ -142,10 +137,18 @@ export function OnboardingDialog() {
                 >
                   从这个目标开始
                 </Button>
+                <Button
+                  variant="secondary"
+                  icon={<Upload />}
+                  disabled={openingPractice || seeding}
+                  onClick={() => finish('/materials?upload=1')}
+                >
+                  {tr('用我的教材')}
+                </Button>
               </div>
             </section>
 
-            <section className={s.choice}>
+            <section className={s.choice} data-primary={!hasAI || undefined}>
               <div className={s.choiceHead}>
                 <span className={s.choiceBadge}>{tr('方式 2')}</span>
                 <strong className={s.choiceTitle}>{tr('1 分钟体验示例或样题')}</strong>
@@ -155,22 +158,22 @@ export function OnboardingDialog() {
               </p>
               <div className={s.choiceActions}>
                 <Button
-                  variant="secondary"
-                  icon={<Sparkles />}
-                  loading={seeding}
-                  disabled={finishing || openingPractice}
-                  onClick={() => void seed()}
-                >
-                  {seeding ? '正在准备示例…' : '用示例数据体验'}
-                </Button>
-                <Button
-                  variant="ghost"
+                  variant={!hasAI && !learningGoal.trim() ? 'primary' : 'ghost'}
                   iconRight={<ArrowRight />}
                   loading={openingPractice}
-                  disabled={finishing || seeding}
+                  disabled={seeding}
                   onClick={() => void practice()}
                 >
                   {tr('试做一道样题')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  icon={<Sparkles />}
+                  loading={seeding}
+                  disabled={openingPractice}
+                  onClick={() => void seed()}
+                >
+                  {seeding ? '正在准备示例…' : '用示例数据体验'}
                 </Button>
               </div>
             </section>
@@ -178,7 +181,7 @@ export function OnboardingDialog() {
 
           <div className={s.foot}>
             <span className={s.footHint}>{tr('教练风格与提醒频率可随时在设置中调整。')}</span>
-            <Button variant="ghost" size="sm" loading={finishing} onClick={close}>
+            <Button variant="ghost" size="sm" onClick={close}>
               稍后再说
             </Button>
           </div>

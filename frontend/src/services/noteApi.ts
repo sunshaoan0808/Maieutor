@@ -22,17 +22,20 @@ export interface NoteItem {
   title: string
   content: string
   note_type?: string | null
+  folder_path?: string | null
   material_id?: number | null
   chapter_id?: number | null
   tags?: string[]
   links: NoteLink[]
   created_at?: string | null
   updated_at?: string | null
+  sync_version?: number | null
 }
 
 export async function listNotes(params?: {
   q?: string
   note_type?: string
+  folder_path?: string
   link_type?: string
   link_id?: number
   tag?: string
@@ -40,6 +43,7 @@ export async function listNotes(params?: {
   const query = new URLSearchParams()
   if (params?.q) query.set('q', params.q)
   if (params?.note_type) query.set('note_type', params.note_type)
+  if (params?.folder_path !== undefined) query.set('folder_path', params.folder_path)
   if (params?.link_type) query.set('link_type', params.link_type)
   if (params?.link_id !== undefined) query.set('link_id', String(params.link_id))
   if (params?.tag) query.set('tag', params.tag)
@@ -51,10 +55,19 @@ export async function listNotes(params?: {
   }
 }
 
+export async function getNote(id: number): Promise<NoteItem | null> {
+  try {
+    return await apiFetch<NoteItem>(`/api/notes/${id}`)
+  } catch {
+    return null
+  }
+}
+
 export async function createNote(data: {
   title: string
   content: string
   note_type?: string
+  folder_path?: string | null
   material_id?: number | null
   chapter_id?: number | null
   tags?: string[]
@@ -86,6 +99,75 @@ export async function updateNote(id: number, data: Record<string, any>): Promise
 export async function deleteNote(id: number): Promise<boolean> {
   try {
     await apiFetch(`/api/notes/${id}`, { method: 'DELETE' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function renameNoteFolder(oldPath: string, newPath: string): Promise<{ ok: boolean; updated: number } | null> {
+  try {
+    return await apiFetch<{ ok: boolean; updated: number }>('/api/notes/folders/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+    })
+  } catch {
+    return null
+  }
+}
+
+export interface NoteDiagnosisProbe {
+  id: number
+  note_id: number
+  note_title: string
+  issue_type?: 'deviation' | 'missing_boundary' | 'confusion' | 'none' | string | null
+  status: 'probe_ready' | 'surfaced' | 'resolved' | 'dismissed' | 'no_issue' | string
+  note_excerpt?: string | null
+  material_id?: number | null
+  material_title?: string | null
+  material_evidence?: string | null
+  socratic_probe?: string | null
+  created_at?: string | null
+  surfaced_at?: string | null
+  resolved_at?: string | null
+}
+
+export async function listNoteDiagnosisProbes(limit = 3): Promise<NoteDiagnosisProbe[]> {
+  try {
+    const res = await apiFetch<{ items: NoteDiagnosisProbe[] }>(`/api/notes/diagnosis-probes?limit=${limit}`)
+    return res.items ?? []
+  } catch {
+    return []
+  }
+}
+
+export async function triggerRecentNoteDiagnosis(
+  lookbackHours = 48,
+  limit = 5,
+): Promise<{ scanned: number; probes_created: number; probes: NoteDiagnosisProbe[] } | null> {
+  try {
+    return await apiFetch<{ scanned: number; probes_created: number; probes: NoteDiagnosisProbe[] }>(
+      `/api/notes/diagnose-recent?lookback_hours=${lookbackHours}&limit=${limit}`,
+      { method: 'POST' },
+    )
+  } catch {
+    return null
+  }
+}
+
+export async function dismissNoteDiagnosisProbe(probeId: number): Promise<boolean> {
+  try {
+    await apiFetch(`/api/notes/diagnosis-probes/${probeId}/dismiss`, { method: 'POST' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function resolveNoteDiagnosisProbe(probeId: number): Promise<boolean> {
+  try {
+    await apiFetch(`/api/notes/diagnosis-probes/${probeId}/resolve`, { method: 'POST' })
     return true
   } catch {
     return false
@@ -219,62 +301,5 @@ export async function askAgentAboutNote(
     })
   } catch {
     return null
-  }
-}
-
-export interface NoteDiagnosisProbe {
-  id: number
-  note_id: number
-  note_title: string
-  issue_type?: 'deviation' | 'missing_boundary' | 'confusion' | 'none' | string | null
-  status: 'probe_ready' | 'surfaced' | 'resolved' | 'dismissed' | 'no_issue' | string
-  note_excerpt?: string | null
-  material_id?: number | null
-  material_title?: string | null
-  material_evidence?: string | null
-  socratic_probe?: string | null
-  created_at?: string | null
-  surfaced_at?: string | null
-  resolved_at?: string | null
-}
-
-export async function listNoteDiagnosisProbes(limit = 3): Promise<NoteDiagnosisProbe[]> {
-  try {
-    const res = await apiFetch<{ items: NoteDiagnosisProbe[] }>(`/api/notes/diagnosis-probes?limit=${limit}`)
-    return res.items ?? []
-  } catch {
-    return []
-  }
-}
-
-export async function triggerRecentNoteDiagnosis(
-  lookbackHours = 48,
-  limit = 5,
-): Promise<{ scanned: number; probes_created: number; probes: NoteDiagnosisProbe[] } | null> {
-  try {
-    return await apiFetch<{ scanned: number; probes_created: number; probes: NoteDiagnosisProbe[] }>(
-      `/api/notes/diagnose-recent?lookback_hours=${lookbackHours}&limit=${limit}`,
-      { method: 'POST' },
-    )
-  } catch {
-    return null
-  }
-}
-
-export async function dismissNoteDiagnosisProbe(probeId: number): Promise<boolean> {
-  try {
-    await apiFetch(`/api/notes/diagnosis-probes/${probeId}/dismiss`, { method: 'POST' })
-    return true
-  } catch {
-    return false
-  }
-}
-
-export async function resolveNoteDiagnosisProbe(probeId: number): Promise<boolean> {
-  try {
-    await apiFetch(`/api/notes/diagnosis-probes/${probeId}/resolve`, { method: 'POST' })
-    return true
-  } catch {
-    return false
   }
 }

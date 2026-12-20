@@ -114,7 +114,7 @@ def test_one_per_window_and_evening_f11():
 
 
 @pytest.mark.asyncio
-async def test_study_median_uses_owned_14_day_evidence_and_task_goal_join(db):
+async def test_a_single_study_start_plus_a_task_completion_is_not_a_habit(db):
     from app.models.session import StudySession
     from app.models.goal import Goal, Task
     db.add_all([StudySession(user_id=1,started_at=NOW-timedelta(days=1), ended_at=NOW),
@@ -124,8 +124,93 @@ async def test_study_median_uses_owned_14_day_evidence_and_task_goal_join(db):
     db.add(Task(goal_id=goal.id,title="t",status="completed",completed_at=NOW-timedelta(hours=1)))
     await db.flush()
     minute,default=await study_window_minutes(db,1,NOW,"UTC")
-    assert (minute,default) == (12*60+25-30,False)
+    assert (minute,default) == (1140,True)
     assert await study_window_minutes(db,99,NOW,"UTC") == (1140,True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('hours', [[(23, 50), (0, 10)], [(7, 10), (20, 30)]])
+async def test_study_candidates_follow_real_local_peaks_and_never_average_two_modes(db, hours):
+    from app.models.session import StudySession
+    from app.models.pomodoro import Pomodoro
+    for i in range(1, 9):
+        hour, minute = hours[i % 2]
+        stamp = NOW.replace(hour=hour, minute=minute) - timedelta(days=i, hours=8)
+        db.add(StudySession(user_id=1, started_at=stamp, ended_at=stamp + timedelta(minutes=25)))
+        db.add(Pomodoro(user_id=1, started_at=stamp.replace(hour=4), record_origin='simulation', time_basis='utc'))
+    await db.flush()
+    minute, default = await study_window_minutes(db, 1, NOW, 'Asia/Shanghai')
+    assert not default
+    assert min(abs((minute - h*60 - m + 720) % 1440 - 720) for h, m in hours) <= 60
+
+
+@pytest.mark.asyncio
+async def test_weekend_and_weekday_use_distinct_days_not_repeated_clock_starts(db):
+    from app.models.session import StudySession
+    from app.models.pomodoro import Pomodoro
+    saturday = datetime(2026, 11, 14, 0, 30)
+    for i in range(1, 14):
+        day = saturday - timedelta(days=i)
+        start = day.replace(hour=10 if day.weekday() >= 5 else 19)
+        db.add(StudySession(user_id=1, started_at=start, ended_at=start + timedelta(minutes=25)))
+    for _ in range(35):
+        db.add(Pomodoro(user_id=1, started_at=saturday - timedelta(hours=9), record_origin='recorded', time_basis='utc'))
+    await db.flush()
+    friday = saturday - timedelta(hours=1)
+    prefs = {'time_zone': 'UTC', 'proactive_enabled': True, 'proactivity_level': 'medium'}
+    assert await study_window_minutes(db, 1, friday, 'UTC') == (19*60, False)
+    assert await study_window_minutes(db, 1, saturday, 'UTC') == (10*60, False)
+    schedule = await schedule_context(db, 1, prefs, friday)
+    assert schedule['next'].date() == saturday.date() and schedule['next'].hour == 10
+    assert not (await schedule_context(db, 1, {**prefs, 'enabled': False}, friday))['next']
+
+
+@pytest.mark.asyncio
+async def test_sparse_weekend_does_not_inherit_a_contradictory_workday_or_estimated_clock(db):
+    from app.models.pomodoro import Pomodoro
+    saturday = datetime(2026, 11, 14, 15)
+    for age in range(1, 6):
+        db.add(Pomodoro(user_id=1, started_at=(saturday - timedelta(days=age)).replace(hour=8),
+                        record_origin='recorded', time_basis='utc'))
+    for age in (0, 6, 7, 13):
+        db.add(Pomodoro(user_id=1, started_at=(saturday - timedelta(days=age)).replace(hour=14),
+                        record_origin='offline_estimated' if age else 'recorded', time_basis='utc'))
+    await db.flush()
+    assert await study_window_minutes(db, 1, saturday, 'UTC') == (19*60, True)
+
+
+@pytest.mark.asyncio
+async def test_actual_nudge_feedback_breaks_a_tie_without_creating_a_new_peak(db):
+    from app.models.pomodoro import Pomodoro
+    for age in (1, 2, 5, 6):
+        day = NOW - timedelta(days=age)
+        for hour in (7, 20):
+            db.add(Pomodoro(user_id=1, started_at=day.replace(hour=hour, minute=30),
+                            record_origin='recorded', time_basis='utc'))
+    for hour, status in ((7, 'accepted'), (20, 'snoozed'), (15, 'completed')):
+        db.add(CoachNudge(id=f'n-{hour}', user_id=1, skill_id='learning_priority', priority='medium',
+                          channel='in_app_nudge', status=status, title='复习', body='内容',
+                          created_at=day.replace(hour=hour, minute=10)))
+    await db.flush()
+    assert await study_window_minutes(db, 1, NOW, 'UTC') == (7*60, False)
+    (await db.get(CoachNudge, 'n-7')).status = 'dismissed'
+    (await db.get(CoachNudge, 'n-20')).status = 'accepted'
+    await db.flush()
+    assert await study_window_minutes(db, 1, NOW, 'UTC') == (20*60, False)
+
+
+def test_an_inferred_peak_never_overrides_quiet_settings_or_focus_protection():
+    event = dict(event_type='learning.priority_detected', source='agent_runtime', payload={'window_key': 'day:1430'})
+    prefs = dict(enabled=True, proactive_enabled=True, time_zone='Asia/Shanghai')
+    snapshot = dict(generated_at='2026-11-11T15:55:00Z')
+    for changes, expected in [({'enabled': False}, 'coach_disabled'),
+                              ({'proactive_enabled': False}, 'proactive_disabled'),
+                              ({'quiet_hours_start': '22:30', 'quiet_hours_end': '08:00'}, 'quiet_hours')]:
+        policy = evaluate_coach_policy(event, snapshot, {**prefs, **changes}, [])
+        assert not policy['should_intervene'] and policy['reason'] == expected
+    protected = {**snapshot, 'focus_protection': {'protected': True}}
+    policy = evaluate_coach_policy(event, protected, prefs, [])
+    assert not policy['should_intervene'] or policy['channel'] == 'silent_prep'
 
 
 @pytest.mark.asyncio
@@ -288,8 +373,8 @@ def test_dst_windows_have_real_positive_duration(local_day, study_minutes):
 async def test_schedule_includes_previous_local_day_after_midnight(monkeypatch):
     import app.services.coach_proactivity_service as service
     async def fixed_study(*_args):
-        return 23 * 60 + 55, False
-    monkeypatch.setattr(service, 'study_window_minutes', fixed_study)
+        return dict.fromkeys((False, True), (23 * 60 + 55, False))
+    monkeypatch.setattr(service, '_study_peaks', fixed_study)
     for user_id in range(1, 100):
         previous = routine_windows(user_id, date(2026, 11, 12), 'UTC', 'medium', 23*60+55)
         study = next(w for w in previous if 'study' in w['kinds'])
@@ -302,6 +387,32 @@ async def test_schedule_includes_previous_local_day_after_midnight(monkeypatch):
             break
     else:
         pytest.fail('Could not find deterministic cross-midnight jitter')
+
+
+@pytest.mark.asyncio
+async def test_claim_remains_spent_across_midnight_drift_and_dst_fold(db):
+    from app.models.agent import AgentJob
+    from app.models.pomodoro import Pomodoro
+    from app.services.coach_proactivity_service import window_already_evaluated
+
+    for key in ('2026-10-29:1430', '2026-11-01:70'):
+        db.add(AgentJob(id=key, user_id=1, agent='runtime', task='proactive_learning', status='completed',
+                        scenario='proactive_learning_v1', run_key=f'proactive-learning:{key}',
+                        payload={'window_kinds': ['study']}))
+    for day in (24, 25, 31):
+        # 01:40 EDT starts imply a 01:10 local reminder, before the fold.
+        db.add(Pomodoro(user_id=1, started_at=datetime(2026, 10, day, 5, 40), time_basis='utc', record_origin='recorded'))
+    await db.flush()
+    async def evaluated(key):
+        return await window_already_evaluated(db, 1, {'id': key, 'kinds': ['study']})
+    assert await evaluated('2026-10-30:10')
+    assert not await evaluated('2026-10-30:90')
+    assert not await evaluated('2026-11-02:70')
+    prefs = {'time_zone': 'America/New_York', 'proactive_enabled': True}
+    first = await schedule_context(db, 1, prefs, datetime(2026, 11, 1, 5, 32))
+    second = await schedule_context(db, 1, prefs, datetime(2026, 11, 1, 6, 32))
+    assert first['current']['id'] == '2026-11-01:70' and await evaluated(first['current']['id'])
+    assert second['current'] is None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('cycle_name', [
@@ -455,18 +566,17 @@ async def test_real_snapshot_with_understanding_disabled_ai_never_reaches_model_
                                   analysis_enabled=False, graph_enabled=True))
     await db.flush()
     calls = []
-    class Model:
-        def get_text_embedding(self, text):
-            calls.append(text)
-            return [0.0, 1.0]
-    class Collection:
-        def query(self, **kwargs):
-            return {'metadatas': [[]], 'distances': [[]]}
-    index = ChromaMemoryIndex()
-    index._model = Model()
-    index._collection = Collection()
-    index._fingerprint = 'offline-test'
-    monkeypatch.setattr(index, '_ready', AsyncMock())
+    class SpyMemoryIndex:
+        async def query(self, *, user_id, text="", **kwargs):
+            calls.append((user_id, text))
+            return []
+        async def search(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return []
+        async def upsert(self, *args, **kwargs):
+            calls.append(("upsert", args, kwargs))
+            return {}
+    index = SpyMemoryIndex()
     monkeypatch.setattr('app.services.memory_embedding_service.get_memory_index', lambda: index)
     monkeypatch.setattr(settings, 'MEMORY_SEMANTIC_ENABLED', True)
     monkeypatch.setattr(settings, 'UNDERSTANDING_ENABLED', True)
@@ -551,8 +661,8 @@ async def test_reevaluated_same_kind_after_study_time_drift_is_not_claimed(db, m
         payload={'window_kinds': ['study'], 'window_id': '2026-11-11:1135'}))
     await db.commit()
     async def fixed_study(*_args):
-        return 1140, False
-    monkeypatch.setattr(coach_proactivity_service, 'study_window_minutes', fixed_study)
+        return dict.fromkeys((False, True), (1140, False))
+    monkeypatch.setattr(coach_proactivity_service, '_study_peaks', fixed_study)
     engine = db.bind
     factory = async_sessionmaker(engine, expire_on_commit=False)
     result = await AgentRuntimeWorker(factory)._run_user(1, current)
@@ -601,9 +711,11 @@ async def test_real_start_task_session_replans_worker_and_does_not_repeat_claim(
     db.add(CoachPreference(user_id=1, enabled=True, proactive_enabled=True,
         proactivity_level='medium', ai_judgement_enabled=False, time_zone='UTC',
         proactive_next_evaluate_at=today.replace(hour=19, minute=14)))
-    db.add(StudySession(user_id=1, started_at=today - timedelta(days=1) +
-        timedelta(hours=6, minutes=35), ended_at=today - timedelta(days=1) +
-        timedelta(hours=7, minutes=5)))
+    # A stable cluster, rather than yesterday's evening and one afternoon
+    # sample averaged into a fictitious peak, drives the same 17:xx worker test.
+    for age in (1, 2, 3):
+        start = today.replace(hour=17, minute=30) - timedelta(days=age)
+        db.add(StudySession(user_id=1, started_at=start, ended_at=start + timedelta(minutes=30)))
     goal = Goal(user_id=1, title='Study schedule')
     db.add(goal)
     await db.flush()
@@ -631,8 +743,8 @@ async def test_real_start_task_session_replans_worker_and_does_not_repeat_claim(
     assert len(rows) == 1 and 'study' in (rows[0].payload or {}).get('window_kinds', [])
     # Same study kind moves slightly but must not be claimed twice that day.
     async def shifted_study(*_args):
-        return 17*60 + 6, False
-    monkeypatch.setattr(coach_proactivity_service, 'study_window_minutes', shifted_study)
+        return dict.fromkeys((False, True), (17*60 + 6, False))
+    monkeypatch.setattr(coach_proactivity_service, '_study_peaks', shifted_study)
     await refresh_proactivity_schedule(db, 1, now=today.replace(hour=17, minute=26))
     await db.commit()
     again = await worker.run_once(now=today.replace(hour=17, minute=27))

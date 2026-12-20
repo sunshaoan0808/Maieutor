@@ -16,7 +16,7 @@ export function usePublicConfig() {
   return useQuery({
     queryKey: ['system', 'public-config'],
     queryFn: getPublicSystemConfig,
-    staleTime: 60 * 60_000,
+    staleTime: 60_000,
     retry: false,
   })
 }

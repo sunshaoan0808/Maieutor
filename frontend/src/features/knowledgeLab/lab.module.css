@@ -68,7 +68,7 @@
   border: 1px solid var(--mx-border);
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
-  box-shadow: var(--mx-shadow-sm);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
 }
 .flags {
   display: flex;
@@ -95,6 +95,7 @@
 .flags li[data-on='true'] i {
   border-color: var(--mx-success);
   background: var(--mx-success);
+  box-shadow: 0 0 0 3px var(--mx-success-soft);
 }
 .flags b {
   color: var(--mx-text);
@@ -115,7 +116,7 @@
   border: 1px solid var(--mx-border);
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
-  box-shadow: var(--mx-shadow-sm);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
 }
 .sourcesPane {
   display: flex;
@@ -128,34 +129,91 @@
   background: var(--mx-sunken);
 }
 .dropzone {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 0.25rem;
   padding: 1.125rem 0.75rem;
   border: 1.5px dashed var(--mx-border-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
   color: var(--mx-text-2);
   text-align: center;
   cursor: pointer;
   transition:
     border-color var(--mx-t-fast) var(--mx-ease),
-    background-color var(--mx-t-fast) var(--mx-ease);
+    background-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple),
+    transform var(--mx-t-spring-snap) var(--mx-spring);
 }
 .dropzone svg {
   width: 1.25rem;
   height: 1.25rem;
   margin-bottom: 0.25rem;
   color: var(--mx-text-3);
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-pop),
+    color var(--mx-t-fast) var(--mx-ease);
 }
-.dropzone:hover:not(:disabled),
+.dropzone:hover:not(:disabled) {
+  border-color: var(--mx-evidence);
+  background: var(--mx-evidence-soft);
+  box-shadow: var(--mx-shadow-card-hover);
+  transform: translateY(-1.5px);
+}
+.dropzone:hover:not(:disabled) svg {
+  color: var(--mx-evidence);
+  transform: translateY(-3px) scale(1.08);
+}
+.dropzone:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale));
+}
 .dropzone[data-dragging='true'] {
   border-color: var(--mx-evidence);
   background: var(--mx-evidence-soft);
+  box-shadow: var(--mx-drop-glow);
+  transform: scale(1.02);
+  animation: labDropPulse 1.8s var(--mx-ease-in-out) infinite;
+}
+.dropzone[data-dragging='true'] svg {
+  color: var(--mx-evidence);
+  animation: labDropLift 1.4s var(--mx-ease-in-out) infinite;
+}
+@keyframes labDropPulse {
+  0%, 100% {
+    box-shadow: var(--mx-drop-glow);
+  }
+  50% {
+    box-shadow: 0 0 0 5px var(--mx-evidence-soft), var(--mx-drop-glow);
+  }
+}
+@keyframes labDropLift {
+  0%, 100% {
+    transform: translateY(-3px) scale(1.1);
+  }
+  50% {
+    transform: translateY(-7px) scale(1.16);
+  }
 }
 .dropzone:disabled {
   cursor: progress;
+  opacity: 0.85;
+}
+.dropzone:disabled::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--mx-progress-sheen);
+  transform: translateX(-100%);
+  animation: labDropSheen 1.6s var(--mx-ease-in-out) infinite;
+  pointer-events: none;
+}
+@keyframes labDropSheen {
+  0% { transform: translateX(-100%); }
+  75%, 100% { transform: translateX(130%); }
 }
 .dropTitle {
   color: var(--mx-text);
@@ -188,7 +246,10 @@
   color: var(--mx-text-2);
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--mx-t-fast) var(--mx-ease);
+  transition:
+    background-color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .material > svg {
   flex: none;
@@ -200,9 +261,12 @@
 .material:hover {
   background: var(--mx-hover);
 }
+.material:active {
+  transform: scale(var(--mx-press-scale));
+}
 .material[aria-current='true'] {
   background: var(--mx-surface);
-  box-shadow: var(--mx-shadow-sm);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
   color: var(--mx-text);
 }
 .material[aria-current='true'] > svg {
@@ -553,7 +617,7 @@
   width: 0.8125rem;
   height: 0.8125rem;
   transform: rotate(-90deg);
-  transition: transform var(--mx-t-fast) var(--mx-ease);
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring);
 }
 .disclosure[open] summary svg {
   transform: none;
@@ -866,7 +930,21 @@
 
 @media (prefers-reduced-motion: reduce) {
   .disclosure summary svg,
-  .dropzone {
+  .dropzone,
+  .dropzone svg,
+  .material {
     transition: none;
+  }
+  .dropzone[data-dragging='true'],
+  .dropzone[data-dragging='true'] svg,
+  .dropzone:disabled::after {
+    animation: none;
+  }
+  .dropzone:hover:not(:disabled),
+  .dropzone:hover:not(:disabled) svg,
+  .dropzone:active:not(:disabled),
+  .dropzone[data-dragging='true'],
+  .material:active {
+    transform: none;
   }
 }

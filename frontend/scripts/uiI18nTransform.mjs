@@ -92,6 +92,22 @@ function calleeName(node) {
   return ''
 }
 
+function localeFallbackBranch(node) {
+  if (!ts.isConditionalExpression(node) || !ts.isBinaryExpression(node.condition)) return null
+  const { left, operatorToken, right } = node.condition
+  const isEq = operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+    || operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken
+  const isNeq = operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken
+    || operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken
+  if (!isEq && !isNeq) return null
+  const matchesEn = (a, b) =>
+    ts.isIdentifier(a) && a.text === 'locale' && ts.isStringLiteralLike(b) && b.text === 'en-US'
+  if (!matchesEn(left, right) && !matchesEn(right, left)) return null
+  // When an explicit `locale === 'en-US'` branch renders dedicated English JSX/text,
+  // its opposite branch is Chinese-only and must not be audited or wrapped as missing English copy.
+  return isEq ? 'false' : 'true'
+}
+
 function preserveJsxWhitespace(raw, expr, factory) {
   const leading = raw.match(/^\s*/)?.[0] ?? ''
   const trailing = raw.match(/\s*$/)?.[0] ?? ''
@@ -133,6 +149,12 @@ export function collectUiStrings(code, id = 'file.tsx') {
   }
 
   function visit(node) {
+    const zhOnlyBranch = localeFallbackBranch(node)
+    if (zhOnlyBranch) {
+      visit(node.condition)
+      visit(zhOnlyBranch === 'false' ? node.whenTrue : node.whenFalse)
+      return
+    }
     if (ts.isJsxText(node) && hasCjk(node.text)) {
       const text = normalizeSource(node.text)
       if (text) out.add(text)
@@ -229,6 +251,22 @@ export function uiI18nTransformPlugin() {
         }
 
         const visit = node => {
+          const zhOnlyBranch = localeFallbackBranch(node)
+          if (zhOnlyBranch) {
+            const nextCond = ts.visitNode(node.condition, visit)
+            const nextTrue = zhOnlyBranch === 'true' ? node.whenTrue : ts.visitNode(node.whenTrue, visit)
+            const nextFalse = zhOnlyBranch === 'false' ? node.whenFalse : ts.visitNode(node.whenFalse, visit)
+            if (nextCond === node.condition && nextTrue === node.whenTrue && nextFalse === node.whenFalse) return node
+            return factory.updateConditionalExpression(
+              node,
+              nextCond,
+              node.questionToken,
+              nextTrue,
+              node.colonToken,
+              nextFalse,
+            )
+          }
+
           if (ts.isJsxText(node) && hasCjk(node.text)) {
             const core = node.text.trim()
             if (!core) return node

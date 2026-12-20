@@ -71,22 +71,31 @@
   width: 100%;
   padding: 0.625rem 0.625rem 0.625rem 0.5rem;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: var(--mx-r-control);
   background: transparent;
   color: inherit;
   text-align: left;
+  cursor: pointer;
   transition:
     background-color var(--mx-t-fast) var(--mx-ease),
     border-color var(--mx-t-fast) var(--mx-ease),
-    box-shadow var(--mx-t-base) var(--mx-ease);
+    box-shadow var(--mx-t-base) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .goalRow:hover {
   background: var(--mx-hover);
+  transform: translateY(-0.5px);
+}
+.goalRow:active {
+  background: var(--mx-press);
+  transform: scale(var(--mx-press-scale));
+  transition-duration: var(--mx-t-instant);
 }
 .goalRow[aria-current='true'] {
   border-color: var(--mx-border);
   background: var(--mx-surface);
-  box-shadow: var(--mx-shadow-sm);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-sm);
+  transform: none;
 }
 .goalRowText {
   min-width: 0;
@@ -260,11 +269,17 @@
   animation-delay: calc(var(--i, 0) * 14ms);
   transition:
     background-color var(--mx-t-slow) var(--mx-ease),
-    transform var(--mx-t-fast) var(--mx-ease);
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    box-shadow var(--mx-t-fast) var(--mx-ease);
 }
 .tick:hover,
 .tick:focus-visible {
-  transform: scaleY(1.35);
+  transform: scaleY(1.48);
+  box-shadow: 0 2px 6px -1px var(--mx-ink-soft);
+}
+.tick:active {
+  transform: scaleY(0.92);
+  transition-duration: var(--mx-t-instant);
 }
 @keyframes tickIn {
   from {
@@ -282,17 +297,30 @@
   background: color-mix(in srgb, var(--mx-warning) 45%, transparent);
 }
 .bar {
+  position: relative;
   height: 0.375rem;
   overflow: hidden;
-  border-radius: 3px;
-  background: var(--mx-border);
+  border-radius: var(--mx-r-full);
+  background: var(--mx-sunken);
+  box-shadow: inset 0 0 0 0.5px var(--mx-hairline);
 }
 .barFill {
+  position: relative;
   height: 100%;
+  overflow: hidden;
   border-radius: inherit;
   background: var(--mx-ink);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--mx-sheen) 45%, transparent);
   transform-origin: left;
-  transition: transform var(--mx-t-reveal) var(--mx-ease);
+  transition: transform 640ms var(--mx-ease-expo);
+}
+.barFill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--mx-progress-sheen);
+  transform: translateX(-100%);
+  animation: goalBarSheen 2.4s var(--mx-ease-in-out) infinite;
 }
 .progressCaption {
   display: flex;
@@ -318,16 +346,25 @@
   border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-full);
   background: var(--mx-surface);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top), var(--mx-shadow-xs);
   color: var(--mx-text-2);
   font: inherit;
   cursor: pointer;
   transition:
     border-color var(--mx-t-fast) var(--mx-ease),
-    color var(--mx-t-fast) var(--mx-ease);
+    color var(--mx-t-fast) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .nextUp:hover {
   border-color: var(--mx-ink-line);
   color: var(--mx-text);
+  box-shadow: var(--mx-shadow-card-hover);
+  transform: translateY(-1px);
+}
+.nextUp:active {
+  transform: scale(var(--mx-press-scale));
+  transition-duration: var(--mx-t-instant);
 }
 .nextUpTag {
   flex: none;
@@ -389,6 +426,12 @@
   font-size: 0.71875rem;
   font-variant-numeric: tabular-nums;
   font-weight: 660;
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
+  transition:
+    background-color var(--mx-t-base) var(--mx-ease),
+    border-color var(--mx-t-base) var(--mx-ease),
+    color var(--mx-t-base) var(--mx-ease),
+    box-shadow var(--mx-t-base) var(--mx-ease);
 }
 .msNode svg {
   width: 0.9375rem;
@@ -398,6 +441,9 @@
   border-color: transparent;
   background: var(--mx-success-soft);
   color: var(--mx-success);
+}
+.milestone[data-status='completed'] .msNode svg {
+  animation: goalCheckPop var(--mx-t-spring-pop) var(--mx-spring-pop) both;
 }
 .msLine {
   flex: 1;
@@ -435,10 +481,14 @@
   background: none;
   color: inherit;
   text-align: left;
+  cursor: pointer;
   transition: background-color var(--mx-t-fast) var(--mx-ease);
 }
 .msToggle:hover {
   background: var(--mx-hover);
+}
+.msToggle:active {
+  background: var(--mx-press);
 }
 .msChev {
   flex: none;
@@ -446,7 +496,7 @@
   height: 0.9375rem;
   color: var(--mx-text-3);
   transform: rotate(-90deg);
-  transition: transform var(--mx-t-base) var(--mx-ease);
+  transition: transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .milestone[data-open='true'] .msChev {
   transform: none;
@@ -458,19 +508,31 @@
   gap: 0.4375rem;
 }
 .msMiniBar {
+  position: relative;
   width: 2.75rem;
   height: 0.25rem;
   overflow: hidden;
   border-radius: var(--mx-r-full);
-  background: var(--mx-border);
+  background: var(--mx-sunken);
+  box-shadow: inset 0 0 0 0.5px var(--mx-hairline);
 }
 .msMiniBar i {
+  position: relative;
   display: block;
   width: 100%;
   height: 100%;
+  overflow: hidden;
   background: var(--mx-ink);
   transform-origin: left;
-  transition: transform var(--mx-t-base) var(--mx-ease);
+  transition: transform 540ms var(--mx-ease-expo);
+}
+.milestone:not([data-status='completed']) .msMiniBar i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--mx-progress-sheen);
+  transform: translateX(-100%);
+  animation: goalBarSheen 2.6s var(--mx-ease-in-out) infinite;
 }
 .milestone[data-status='completed'] .msMiniBar i {
   background: var(--mx-success);
@@ -478,13 +540,18 @@
 .msBody {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows var(--mx-t-base) var(--mx-ease);
+  transition: grid-template-rows var(--mx-t-spring-soft) var(--mx-spring-soft);
 }
 .milestone[data-open='true'] .msBody {
   grid-template-rows: 1fr;
 }
 .msBodyInner {
   overflow: hidden;
+  opacity: 0;
+  transition: opacity var(--mx-t-base) var(--mx-ease-apple);
+}
+.milestone[data-open='true'] .msBodyInner {
+  opacity: 1;
 }
 .msTitle {
   min-width: 0;
@@ -611,31 +678,36 @@
   border-radius: 50%;
   background: var(--mx-surface);
   color: var(--mx-on-ink);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-top);
+  cursor: pointer;
   transition:
     border-color var(--mx-t-fast) var(--mx-ease),
     background-color var(--mx-t-base) var(--mx-ease),
-    transform var(--mx-t-instant) var(--mx-ease);
+    box-shadow var(--mx-t-fast) var(--mx-ease),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap);
 }
 .check svg {
   width: 0.75rem;
   height: 0.75rem;
   stroke-width: 2.8;
   opacity: 0;
-  transform: scale(0.5);
+  transform: scale(0.45);
   transition:
     opacity var(--mx-t-fast) var(--mx-ease),
-    transform var(--mx-t-base) var(--mx-ease-expo);
+    transform var(--mx-t-spring-pop) var(--mx-spring-pop);
 }
-.check:hover {
+.check:hover:not(:disabled) {
   border-color: var(--mx-ink);
+  box-shadow: 0 0 0 4px var(--mx-ink-soft);
 }
-.check:hover svg {
+.check:hover:not(:disabled) svg {
   opacity: 0.35;
   transform: none;
   color: var(--mx-ink);
 }
-.check:active {
-  transform: scale(0.88);
+.check:active:not(:disabled) {
+  transform: scale(var(--mx-press-scale-sm));
+  transition-duration: var(--mx-t-instant);
 }
 .check:disabled {
   cursor: progress;
@@ -657,12 +729,36 @@
 .task[data-status='completed'] > .taskRow .check {
   border-color: var(--mx-ink);
   background: var(--mx-ink);
-  animation: inkDrop 380ms var(--mx-ease-expo);
+  box-shadow: inset 0 1px 0 var(--mx-bezel-ink-top), var(--mx-shadow-xs);
+  animation: inkDrop 420ms var(--mx-spring-pop);
 }
 .task[data-status='completed'] > .taskRow .check svg {
   opacity: 1;
   transform: none;
   color: var(--mx-on-ink);
+  animation: goalCheckPop var(--mx-t-spring-pop) var(--mx-spring-pop) both;
+}
+@keyframes goalBarSheen {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(220%);
+  }
+}
+@keyframes goalCheckPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 @keyframes inkDrop {
   0% {
@@ -1047,9 +1143,30 @@
   .seal,
   .live i,
   .msBody,
+  .msBodyInner,
   .msChev,
-  .task[data-status='completed'] > .taskRow .check {
+  .barFill,
+  .barFill::after,
+  .msMiniBar i,
+  .milestone:not([data-status='completed']) .msMiniBar i::after,
+  .milestone[data-status='completed'] .msNode svg,
+  .task[data-status='completed'] > .taskRow .check,
+  .task[data-status='completed'] > .taskRow .check svg,
+  .goalRow,
+  .nextUp,
+  .check,
+  .check svg {
     animation: none;
     transition: none;
+  }
+  .goalRow:hover,
+  .goalRow:active,
+  .nextUp:hover,
+  .nextUp:active,
+  .tick:hover,
+  .tick:focus-visible,
+  .tick:active,
+  .check:active:not(:disabled) {
+    transform: none;
   }
 }

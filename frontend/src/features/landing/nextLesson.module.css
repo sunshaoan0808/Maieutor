@@ -1,0 +1,55 @@
+.board {
+  background: radial-gradient(ellipse at 45% 0%, #1b544d, transparent 80%), #0e332f;
+  color: #fff9e9;
+  position: relative;
+  isolation: isolate;
+  padding-block: clamp(2.8rem, 5vw, 4.8rem);
+}
+.board::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: linear-gradient(#e4fff409 1px, transparent 1px), linear-gradient(90deg,#e4fff409 1px,transparent 1px);
+  background-size: 34px 34px;
+  mask-image: linear-gradient(110deg,black,transparent 46%,black);
+}
+.intro { text-align: center; text-wrap: balance; }
+.intro span,.move { display: flex; align-items: center; gap: .5rem; font-size: .85rem; font-weight: 600; }
+.intro span { color: #b2dcc7; justify-content: center; }
+.intro h2 { font: 660 clamp(1.65rem,3.3vw,2.8rem)/1.38 var(--mx-font-serif); margin-block: .65rem .8rem; }
+.intro p,.fork p { color: #e1eee4; line-height: 1.75; font-size: clamp(.94rem,1.25vw,1.05rem); }
+.intro p { max-width: 46em; margin-inline: auto; }
+.intro strong { display: block; margin-top: 1.1rem; font-weight: 580; line-height: 1.65; }
+.fork {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: clamp(1.5rem, 2.5vw, 2.25rem);
+}
+.fork article {
+  --chalk: #ffc180;
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 5;
+  padding-inline: clamp(1.35rem, 4vw, 4.5rem);
+}
+.fork article + article { --chalk: #93e5c5; border-left: 1px solid #bce6d641; }
+.fork h3 { font: 560 clamp(1.08rem, 1.65vw, 1.36rem)/1.6 var(--mx-font-serif); }
+.fork mark { color: var(--chalk); background: linear-gradient(transparent 85%,color-mix(in srgb,var(--chalk) 21%,transparent) 85%); }
+.study { width: 100%; max-width: 25rem; margin: 1.15rem auto; color: #cae6debf; }
+.move { color: var(--chalk); margin-top: .8rem; }
+.fork p { text-wrap: pretty; }
+.fork .why { color: #b6d7ca; font-size: var(--mx-type-ui); margin-top: .75rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .board[data-visible='true'] .study polygon { stroke-dasharray: 1; animation: trace 1.1s .25s ease both; }
+  @keyframes trace { from { stroke-dashoffset: 1; fill-opacity: 0; } to { stroke-dashoffset: 0; } }
+}
+@media (max-width: 720px) {
+  .fork { grid-template-columns: minmax(0, 1fr); gap: 1.65rem; max-width: 27rem; margin-inline: auto; }
+  .fork article { padding: 0; display: block; }
+  .fork article + article { border: 0; border-top: 1px solid #bce6d641; padding-top: 1.5rem; }
+  .intro h2 { font-size: clamp(1.28rem, 5.7vw, 1.7rem); }
+  .intro strong:lang(zh) { word-break: keep-all; }
+  .intro p,.fork p { font-size: .92rem; }
+  .study { max-width: 19rem; margin-block: .75rem; }
+}

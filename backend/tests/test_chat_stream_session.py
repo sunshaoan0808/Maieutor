@@ -1,5 +1,6 @@
 import unittest
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app.models.user import User
@@ -10,7 +11,7 @@ from app.services.coach_chat_store import HistoryMessage
 
 class _FakeScalarResult:
     def scalar_one_or_none(self):
-        return object()
+        return SimpleNamespace(chapter_id=None, material_id=None)
 
 
 class _FakeDb:
@@ -112,7 +113,8 @@ class ChatStreamSessionTests(unittest.IsolatedAsyncioTestCase):
         search.start()
         self.addCleanup(search.stop)
 
-        async def load_persisted_history(db, user_id, conversation_id, *, exclude_turn_id=None):
+        async def load_persisted_history(db, user_id, conversation_id, *, exclude_turn_id=None,
+                                         include_last_exercise=False):
             assert user_id == 1 and conversation_id == 1
             entries = [item.model_dump() if hasattr(item, 'model_dump') else item
                        for item in db.persisted_history]

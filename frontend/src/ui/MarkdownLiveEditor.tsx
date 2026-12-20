@@ -1,6 +1,8 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import ToastUIEditor from '@toast-ui/editor'
 import { toEditorMarkdown, fromEditorMarkdown, taskMarkerRule, taskMarkerDOM } from '../lib/editorTaskMarkers'
+import { createObsidianLivePlugin, type ObsidianLiveHelpers } from './obsidianLivePlugin'
+import type { ChatDraggableBlock } from '../lib/chatBlockDrag'
 import { toast } from './toast'
 import '@toast-ui/editor/dist/toastui-editor.css'
 import './MarkdownLiveEditor.css'
@@ -52,13 +54,18 @@ export interface MarkdownLiveEditorProps {
   onChange: (next: string) => void
   placeholder?: string
   height?: string
+  compact?: boolean
+  showToolbar?: boolean
   className?: string
+  resolveImageSrc?: (src: string) => string
   onUploadImage?: (file: File) => Promise<MarkdownLiveEditorImageResult | null>
+  onBlockDropped?: (block: ChatDraggableBlock) => void
 }
 
 export interface MarkdownLiveEditorHandle {
   focus: () => void
   insertText: (text: string) => void
+  insertMarkdownBlock: (markdown: string, coords?: { left: number; top: number }) => boolean
   setMarkdown: (text: string) => void
   getMarkdown: () => string
   getSelectedText: () => string
@@ -71,8 +78,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       onChange,
       placeholder = '输入 Markdown 内容...',
       height = '420px',
+      compact = false,
+      showToolbar = false,
       className,
+      resolveImageSrc,
       onUploadImage,
+      onBlockDropped,
     },
     ref,
   ) {
@@ -85,6 +96,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const lastNormalizedRef = useRef('')
     const onChangeRef = useRef(onChange)
     const onUploadImageRef = useRef(onUploadImage)
+    const resolveImageSrcRef = useRef(resolveImageSrc)
+    const onBlockDroppedRef = useRef(onBlockDropped)
+    const liveHelpersRef = useRef<ObsidianLiveHelpers | null>(null)
 
     useEffect(() => {
       onChangeRef.current = onChange
@@ -93,6 +107,14 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     useEffect(() => {
       onUploadImageRef.current = onUploadImage
     }, [onUploadImage])
+
+    useEffect(() => {
+      resolveImageSrcRef.current = resolveImageSrc
+    }, [resolveImageSrc])
+
+    useEffect(() => {
+      onBlockDroppedRef.current = onBlockDropped
+    }, [onBlockDropped])
 
     useEffect(() => {
       unmountedRef.current = false
@@ -104,71 +126,56 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         minHeight: height,
         initialValue: toEditorMarkdown(value || ''),
         widgetRules: [{ rule: taskMarkerRule, toDOM: taskMarkerDOM }],
+        plugins: [
+          createObsidianLivePlugin({
+            getResolveImageSrc: () => resolveImageSrcRef.current,
+            onRegisterHelpers: helpers => {
+              liveHelpersRef.current = helpers
+            },
+            onBlockDropped: block => {
+              onBlockDroppedRef.current?.(block)
+            },
+          }),
+        ],
         initialEditType: 'wysiwyg',
         hideModeSwitch: true,
         previewStyle: 'vertical',
         placeholder,
         usageStatistics: false,
         autofocus: false,
-        toolbarItems: [
-          ['heading', 'bold', 'italic', 'strike'],
-          ['hr', 'quote'],
-          ['ul', 'ol', 'task'],
-          ['table', 'image', 'link'],
-          ['code', 'codeblock'],
-        ],
+        toolbarItems: showToolbar
+          ? compact
+            ? [
+                ['heading', 'bold', 'italic'],
+                ['ul', 'ol', 'task'],
+                ['image', 'code'],
+              ]
+            : [
+                ['heading', 'bold', 'italic', 'strike'],
+                ['hr', 'quote'],
+                ['ul', 'ol', 'task'],
+                ['table', 'image', 'link'],
+                ['code', 'codeblock'],
+              ]
+          : [],
       }
 
       const editor = new ToastUIEditor(options as any) as ToastEditorInstance
       lastPropValueRef.current = value || ''
       lastNormalizedRef.current = fromEditorMarkdown(editor.getMarkdown())
-      const tryConvertTaskShortcut = () => {
-        const [from, to] = editor.getSelection()
-        if (from !== to) return false
-
-        const nodeInfo = editor.getRangeInfoOfNode(from)
-        const range = nodeInfo?.range
-        if (!nodeInfo || !Array.isArray(range) || range.length !== 2) return false
-
-        const [lineStart, lineEnd] = range as [number, number]
-        const lineText = editor.getSelectedText(lineStart, lineEnd)
-        const matched = lineText.match(/^\s*[-*+]\s\[[ xX]\]\s*(.*)$/)
-        if (!matched) return false
-
-        const taskText = matched[1] || ''
-        editor.replaceSelection(taskText, lineStart, lineEnd)
-        editor.setSelection(lineStart)
-        editor.exec('taskList')
-        return true
-      }
 
       editor.on('change', () => {
         if (syncingRef.current || unmountedRef.current || editorRef.current !== editor) return
-        if (tryConvertTaskShortcut()) return
         const nextMd = fromEditorMarkdown(editor.getMarkdown())
         if (nextMd === lastNormalizedRef.current) return
         lastNormalizedRef.current = nextMd
         lastPropValueRef.current = nextMd
         onChangeRef.current(nextMd)
       })
-      let keyupTimer: number | null = null
-      editor.on('keyup', (_editorType: string, ev: KeyboardEvent) => {
-        if (![']', ' ', 'Enter'].includes(ev.key)) return
-        if (keyupTimer !== null) window.clearTimeout(keyupTimer)
-        keyupTimer = window.setTimeout(() => {
-          keyupTimer = null
-          if (unmountedRef.current || editorRef.current !== editor) return
-          tryConvertTaskShortcut()
-        }, 0)
-      })
 
       editorRef.current = editor
       return () => {
         unmountedRef.current = true
-        if (keyupTimer !== null) {
-          window.clearTimeout(keyupTimer)
-          keyupTimer = null
-        }
         editor.destroy()
         editorRef.current = null
       }
@@ -292,10 +299,28 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       ref,
       () => ({
         focus: () => {
+          if (liveHelpersRef.current?.ensureEditableFocus()) return
           editorRef.current?.focus()
         },
         insertText: (text: string) => {
           editorRef.current?.insertText(text)
+        },
+        insertMarkdownBlock: (markdown: string, coords?: { left: number; top: number }) => {
+          const clean = (markdown || '').trim()
+          if (!clean) return false
+          if (liveHelpersRef.current?.insertMarkdownBlock(clean, coords)) {
+            return true
+          }
+          const editor = editorRef.current
+          if (!editor) return false
+          const current = fromEditorMarkdown(editor.getMarkdown())
+          const next = current.trim() ? `${current.trimEnd()}\n\n${clean}\n` : `${clean}\n`
+          editor.setMarkdown(toEditorMarkdown(next), false)
+          const normalized = fromEditorMarkdown(editor.getMarkdown())
+          lastPropValueRef.current = normalized
+          lastNormalizedRef.current = normalized
+          onChangeRef.current(normalized)
+          return true
         },
         setMarkdown: (text: string) => {
           editorRef.current?.setMarkdown(toEditorMarkdown(text || ''), false)
@@ -306,6 +331,17 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       [],
     )
 
-    return <div className={`markdown-live-editor ${className || ''}`} ref={mountRef} />
+    return (
+      <div
+        className={`markdown-live-editor ${className || ''}`}
+        data-compact={compact ? 'true' : undefined}
+        data-no-toolbar={!showToolbar ? 'true' : undefined}
+        onMouseDownCapture={e => {
+          // A header drag must not start Toast UI's multi-cell selection as well.
+          if (e.button === 0 && (e.target as Element).closest('thead[draggable="true"]')) e.stopPropagation()
+        }}
+        ref={mountRef}
+      />
+    )
   },
 )

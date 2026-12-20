@@ -4,9 +4,34 @@
 >
 > 最近核查：2026-11-20
 >
-> 前端软件包仍标记 v1.3.0；**生产后端现已叠加 V2.2 Beta 的多轮学习纠错和外部 Embedding 隐私门禁（Alembic `20261118_78`），前端仍是 V2.1 基础版**。SiliconFlow 的 Qwen Embedding/Reranker 模型名已经预设，**API Key 未配置、外部数据传输开关全关闭**，所以还没有真实模型 A/B 质量结论，也尚未验证真实用户的长期学习提升。详见 [V2.2 模型与 P1 收口](updates/2026/2026-11-20_v22-siliconflow-p1-learning-closure.md)、[V2.1 基础版发布](updates/2026/2026-11-20_v21-production-release.md)。旧日期的记录均属历史快照。
+> 2026-11-20 历史快照：前端软件包标记 v1.3.0，生产后端叠加 V2.2 Beta 的多轮学习纠错和外部 Embedding 隐私门禁（Alembic `20261118_78`），前端仍是 V2.1 基础版。SiliconFlow 的 Qwen Embedding/Reranker 模型名已预设，当时尚未启用外部数据传输。V2.2 模型与 P1 收口、V2.1 基础版发布记录为历史归档。
 
 需求范围见 [需求基线](requirements.md)，工程实现见 [技术基线](technical.md)，执行顺序以 [路线图](roadmap.md) 为唯一权威来源。
+
+## 2026-12-12：学习成长闭环 1.2（用户路径复核，未发布）
+
+已完成 [GPT-6.3 Astra 正常窗口 T01–T09 回放](updates/2026/2026-12-12-growth-12-live-model.md)，修复真实课堂暴露的题卡讲评、收尾与次日先讲、复测入口和证据归属问题。受限窗口、Windows 真机与连续自用未验。
+
+第二轮复核已补上独立题库与交接归属、课堂追问和选项完整性、曝光回执时序、解锁唤醒。独立题库关键场景双库 8/8。
+
+[五批修复与用户路径验收](updates/2026/2026-12-12-growth-12-entry-review.md)：`a7d59c4` 的模块验收遗漏了真实业务入口和边界。已将复现的 14 条反例、真实课堂挂卡与分流回流、F5 查询上限及未绑定题批查纳入 `qa_beta_core.sh` 双库门禁。下列各阶段结果保留为历史对照，真模型、Windows 休眠恢复和长期效果另验。
+
+本地基线 `5b36232`，已将 M01–M09 复核结果与三项发布约束并入[产品设计](superpowers/specs/2026-12-12-learning-growth-design.md)和[实施与验收手册](superpowers/plans/2026-12-12-learning-growth-runbook.md)。A–D 内部验收，C 完成就开始连续真机自用。此前 13 项回归及 F1–F9 仅为基线。开工时抽查运行容器：`learning_focus_service.py`、`learning_session_context.py` 与 `6aefd77` 一致，尚无 `learning_candidates.py` 和 `rolling_study_service.py`。不据此推断完整部署版本。
+
+- [G1/C01 目标隔离](updates/2026/2026-12-12-growth-g1-scope.md)：修复空目标借用其他课程的复习和开场，隔离双库定向通过，未发布。阶段状态见[路线图](roadmap.md)。
+- [G1/D01 对话与默认主线](updates/2026/2026-12-12-growth-g1-scope.md)：首页保留阻塞性学习任务，已进入的无绑定对话可以独立继续。已验证到模型上下文，尚未发布。
+- [G1/C02 长间隔续学](updates/2026/2026-12-12-growth-g1-scope.md)：无目标用户隔 4、7、30 天回来可恢复原对话位置，不再重放过期交接文本。双库定向通过，未发布。
+- [G1/D02–D04 指令生命周期与 C03–C05 意图/时间冲突](updates/2026/2026-12-12-growth-g1-scope.md)：新增纯函数 `learning_directives.py`、`learning_intent.py`、`learning_decision_kernel.py`，修复 F3/F4/F7。纯单测 52 项 + SQLite 166 项 + PostgreSQL 16 28 项通过，G1 本地收口，未发布。
+- [G2 统一决策、开放式 L1/L1.5、PromptAssembler 与错题分离](updates/2026/2026-12-12-growth-g2-evidence.md)：打通 F8 无题库教材与探索分流、L1.5 深度理解与异步乱序合并、分层动态 `PromptAssembler`、D08 错题前后端分离与 C10/F5 批量查询（F5 83→47 SQL，10→100 复测 21→21 O(1)）。SQLite 147+ 项、PostgreSQL 16 37 项、前端 `wrongModel` 11 项与 `tsc` 0 错误通过；里程碑 A/B 本地收口，未发布。
+- [里程碑 C（G3–G5 日常体验、专注保护、桌面唤醒与堂内复习）](updates/2026/2026-12-12-growth-g3-g5-daily-loop.md)：完成内容优先微行动、海明威桥自然收尾、首课定位、今日页懒加载与快控、多目标共享时间窗、专注三点拦截、认知停车场、双轨计时、SQLite 唤醒信号与 F9 精修状态修复、随堂版本化一键提交、自然穿插与复习分流。SQLite 215 项、PostgreSQL 16 27 项、前端 Vitest 77 项与生产构建全通过，未发布。
+- [里程碑 D（G6 真实迁移与作品核验、G7 执行回执与冷启动诊断）](updates/2026/2026-12-12-growth-g6-g7-transfer-metacognition.md)：阶段模块测试 SQLite 212 项 + PostgreSQL 16 25 项通过。真实任务入口、反馈回执、曝光与报表的一致性见上方入口复核。
+
+## 2026-12-12：无感学习专项
+
+- [M01 学习证据判定](updates/2026/2026-12-12-m01-learning-evidence.md)：普通自评只影响复习安排，能力验证单独判定。本地定向通过，未发布。
+- [M02 每日交接](updates/2026/2026-12-12-m02-daily-handoff.md)：按目标或对话隔离，后台精修、原位纠偏。本地定向通过，未发布。
+- [M03 统一决策](updates/2026/2026-12-12-m03-shared-focus.md)、[M04 动作直达](updates/2026/2026-12-12-m04-direct-study.md)：今日、教练与 MCP 共享续学建议；一次进入对应练习。本地定向通过，未发布。
+- [M05–M09 教练闭环](updates/2026/2026-12-12-m05-m09-coach-loop.md)：按时间预算备课、严格等价复习、低打扰干预、按概念调整教法以及效果观察。实现与实际效果分开验收；尚未发布。
 
 ## 2026-11-20：V2.2 Beta 稳定化第一批（真实 Test 演示 / 记忆 / Coach）
 
@@ -14,7 +39,7 @@
 - **Test 演示**：在现有 `test` 账号中增加 894 条明确 QA 合成数据，账号身份匹配、播种幂等、其他用户隔离、真实共享教学上下文和记忆 SQL 准入 12/12 符合预期。数据只用于功能/压力验收，不参与真实用户效果统计。
 - **自动化门禁**：`bash scripts/qa_beta_core.sh core`，记忆/教练 135 项通过+10 子测试，SQLite 学习与 Coach 17 项通过、PostgreSQL 同样 17 项通过；真实账号效果指标见 `scripts/qa_real_learning_metrics.py`，当前输出评估和延迟复测仍为 0。
 - **后续阻断**：真正的 Embedding Provider/记忆准确率、连续错误复测的再次补学与新题、真实模型/跨日学习效果、外部连接器与题卡开关灰度、Git 工作树发布可追溯性和全历史秘密扫描。**未推送 GitHub、未宣布 Beta 毕业。**
-- 详见 [V2.2 Beta 进度与验收](updates/2026/2026-11-20_v22-beta-stability-and-demo-acceptance.md)。
+- 历史归档：V2.2 Beta 进度与验收（2026-11-20）。
 
 ## 2026-10-07：记忆学习修复、新版本刷新提示
 

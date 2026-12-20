@@ -11,6 +11,7 @@ import { tr, trf } from '../../i18n'
 import { aiIssuesKeyPrefix, useAIIssues } from '../aiIssues/useAIIssues'
 import { formatStamp } from '../../lib/dates'
 import { getApiErrorMessage } from '../../services/apiClient'
+import type { AccountExportJob } from '../../services/accountApi'
 import { startCoachNudgeAction } from '../../services/coachApi'
 import { captureApiSession, type ApiSessionScope } from '../../services/sessionScope'
 import {
@@ -52,7 +53,10 @@ function destination(item: UserNotification): string | null {
 
 const isCoachNudge = (item: UserNotification) => item.kind === 'coach' && item.source_type === 'coach_nudge' && !!item.source_id
 const isAIIssue = (item: UserNotification) => item.source_type === 'ai_issue'
-const canOpen = (item: UserNotification) => isAIIssue(item) || item.kind === 'app_update' || isCoachNudge(item) || destination(item) !== null
+const isAccountExport = (item: UserNotification) =>
+  item.source_type === 'account_export' || destination(item) === '/settings?section=account'
+const canOpen = (item: UserNotification) =>
+  isAIIssue(item) || isAccountExport(item) || item.kind === 'app_update' || isCoachNudge(item) || destination(item) !== null
 
 /**
  * The bell keeps every notification Mnemox sent on its own for 30 days. It never pops anything up:
@@ -102,7 +106,18 @@ function AccountNotificationBell({ userId, ready }: { userId: number; ready: boo
       return listNotifications({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, unreadOnly }, signal, scope)
     },
     enabled: ready && active && open,
-    staleTime: 5_000, refetchOnWindowFocus: true, retry: false,
+    staleTime: 0, refetchOnWindowFocus: true, retry: false,
+    // Settings may have closed before its first status refresh. Only recheck
+    // the open first page while waiting for a recently requested export.
+    refetchInterval: query => {
+      if (!open || page !== 0 || query.state.error) return false
+      const exports = qc.getQueryState<AccountExportJob[]>(['account', 'exports', userId])
+      const job = exports?.data?.[0]
+      if (!job || !exports || Date.now() - exports.dataUpdatedAt > 60_000) return false
+      if (job.status !== 'pending' && job.status !== 'running') return false
+      const delivered = query.state.data?.items.some(item => isAccountExport(item) && item.source_id === String(job.id))
+      return delivered ? false : 2500
+    },
   })
 
   useEffect(() => {
@@ -121,6 +136,11 @@ function AccountNotificationBell({ userId, ready }: { userId: number; ready: boo
     if (item.kind === 'app_update') { useShell.getState().openSettings('system'); return }
     const route = destination(item)
     if (isAIIssue(item)) { useShell.getState().openSettings('ai', 'issues'); return }
+    if (isAccountExport(item)) {
+      void qc.invalidateQueries({ queryKey: ['account', 'exports', userId] })
+      useShell.getState().openSettings('account')
+      return
+    }
     if (isCoachNudge(item)) {
       // The same action the coach popup offers; an expired suggestion falls back to its page or the workbench.
       const started = await startCoachNudgeAction(item.source_id!)

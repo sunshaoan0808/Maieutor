@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronDown, ExternalLink } from 'lucide-react'
+import { Check, ChevronDown } from 'lucide-react'
 import { Button, Field, Input, Notice, Select, toast } from '../../ui'
 import { ApiRequestError, getApiErrorMessage } from '../../services/apiClient'
 import { modelRequestError } from '../../services/modelFailure'
 import { getPublicSystemConfig } from '../../services/systemApi'
+import { tr } from '../../i18n'
 import { quickConnectAI, updateProvider, notifyAIProvidersUpdated, type QuickConnectResult } from '../../services/aiSettingsApi'
 import { qk } from '../../app/queryClient'
 import s from './onboarding.module.css'
@@ -25,19 +26,32 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   const [apiKey, setApiKey] = useState('')
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl)
   const [providerHint, setProviderHint] = useState('')
+  const [manualModel, setManualModel] = useState('')
   const [advanced, setAdvanced] = useState(!!initialBaseUrl)
   const [connecting, setConnecting] = useState(false)
-  const [connectRequested, setConnectRequested] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<QuickConnectResult | null>(null)
   const [model, setModel] = useState('')
   const [error, setError] = useState('')
   const [showProviderChoice, setShowProviderChoice] = useState(false)
   const [showMcp, setShowMcp] = useState(false)
+  const showAdvanced = advanced || showProviderChoice
   const guide = useQuery({ queryKey: ['public', 'system-config'], queryFn: getPublicSystemConfig, staleTime: 60_000 })
   const qc = useQueryClient()
   const revision = useRef(0)
-  const handled = useRef('')
-  const signature = useMemo(() => JSON.stringify([apiKey.trim(), baseUrl.trim(), providerHint]), [apiKey, baseUrl, providerHint])
+  const clientSessionId = useRef(
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `qc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+  )
+  const requestConnection = () => setAttempt(value => value + 1)
+  const handleKeyPaste = (event: React.ClipboardEvent<HTMLInputElement>) => {
+    if (showAdvanced) return
+    const pasted = event.clipboardData?.getData('text')?.trim() ?? ''
+    if (/^(?:sk-ant-|AIza|gsk_|xai-)/.test(pasted)) {
+      requestConnection()
+    }
+  }
   const providerOptions = useMemo(
     () => [
       { value: AUTO_PROVIDER, label: '自动识别' },
@@ -51,28 +65,38 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   )
 
   useEffect(() => {
-    if (!connectRequested || !apiKey.trim() || apiKey.trim().length < 12 || result) return
-    if (handled.current === signature) return
+    if (!attempt || result) return
+    setConnecting(false)
+    if (apiKey.trim().length < 12) {
+      setError(apiKey.trim() ? tr('Key 太短，请检查是否粘贴完整。') : '')
+      return
+    }
     const current = ++revision.current
+    const controller = new AbortController()
     const timer = setTimeout(async () => {
-      handled.current = signature
       setConnecting(true)
       setError('')
       try {
         const connected = await quickConnectAI({
           api_key: apiKey.trim(), base_url: baseUrl.trim() || undefined,
           provider_hint: providerHint || undefined,
-        })
+          model: manualModel.trim() || undefined,
+          client_session_id: clientSessionId.current,
+          attempt: current,
+        }, controller.signal)
         if (current !== revision.current) return
         setResult(connected)
         setModel(connected.model)
         setApiKey('')
         setShowProviderChoice(false)
-        await qc.invalidateQueries({ queryKey: qk.providers })
+        void qc.invalidateQueries({ queryKey: qk.providers })
         notifyAIProvidersUpdated({ providerName: connected.provider_name, model: connected.model, resetChatModel: true })
       } catch (reason) {
         if (current !== revision.current) return
-        if (reason instanceof ApiRequestError && reason.code === 'unknown_provider') {
+        if (
+          reason instanceof ApiRequestError &&
+          (reason.code === 'unknown_provider' || reason.code === 'model_required')
+        ) {
           setShowProviderChoice(true)
         }
         setError(modelRequestError(reason))
@@ -80,8 +104,8 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
         if (current === revision.current) setConnecting(false)
       }
     }, 600)
-    return () => { clearTimeout(timer); revision.current++ }
-  }, [signature, apiKey, baseUrl, providerHint, qc, result, connectRequested])
+    return () => { clearTimeout(timer); revision.current++; controller.abort() }
+  }, [apiKey, baseUrl, providerHint, manualModel, qc, result, attempt])
 
   const chooseModel = async (chosen: string) => {
     if (!result || !chosen || chosen === model) return
@@ -97,12 +121,11 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
   }
 
   const configured = guide.data
-  const showAdvanced = advanced || showProviderChoice
   return (
     <section aria-label="连接 AI" className={s.connectPanel}>
       <div className={s.connectHead}>
         <strong className={s.connectTitle}>先连上一个 AI</strong>
-        <p className={s.connectLead}>启问用你自己的 Key 调用模型，Key 在服务端加密保存。</p>
+        <p className={s.connectLead}>Key 在服务端加密保存。对话、备课和课后整理可能调用你的模型并消耗额度。</p>
       </div>
       {!result ? (
         <>
@@ -114,19 +137,16 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
             autoComplete="off"
             invalid={Boolean(error)}
             value={apiKey}
-            onPaste={() => setConnectRequested(true)}
-            onChange={event => { setApiKey(event.target.value); setError(''); handled.current = '' }}
-            placeholder="粘贴 API Key（自动识别、检测并保存）"
+            onPaste={handleKeyPaste}
+            onChange={event => { setApiKey(event.target.value); setError('') }}
+            placeholder="粘贴 API Key（使用中转站请先展开下方高级选项）"
           />
           <div className={s.connectActionRow}>
             <Button
               variant="primary"
               size="sm"
               disabled={connecting || !apiKey.trim()}
-              onClick={() => {
-                handled.current = ''
-                setConnectRequested(true)
-              }}
+              onClick={requestConnection}
             >
               {connecting ? '连接中…' : '手动连接'}
             </Button>
@@ -143,7 +163,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
               data-open={showAdvanced || undefined}
               aria-hidden="true"
             />
-            <span>高级：中转 Base URL / 手动选供应商</span>
+            <span>高级：中转 Base URL / 供应商 / 手填模型 ID</span>
           </button>
           {showAdvanced && (
             <div className={s.connectAdvanced}>
@@ -152,7 +172,7 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
                 aria-label="自定义 Base URL"
                 placeholder="Base URL（可选，例如 https://example.com/v1）"
                 value={baseUrl}
-                onChange={event => { setBaseUrl(event.target.value); handled.current = '' }}
+                onChange={event => { setBaseUrl(event.target.value); setAttempt(0); setError('') }}
               />
               <Select
                 id="connect-ai-provider"
@@ -160,9 +180,17 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
                 value={providerHint || AUTO_PROVIDER}
                 onValueChange={value => {
                   setProviderHint(value === AUTO_PROVIDER ? '' : value)
-                  handled.current = ''
+                  setAttempt(0)
+                  setError('')
                 }}
                 options={providerOptions}
+              />
+              <Input
+                id="connect-ai-model-id"
+                aria-label="模型 ID"
+                placeholder="模型 ID（可选，列表为空或无 /models 接口时填写，如 gpt-4o-mini）"
+                value={manualModel}
+                onChange={event => { setManualModel(event.target.value); setError('') }}
               />
             </div>
           )}
@@ -208,18 +236,6 @@ export function ConnectAIPanel({ onConnected, onSkip, initialBaseUrl = '' }: {
         </>
       )}
       <div className={s.connectLinks}>
-        {configured?.ai_setup_guide_url?.startsWith('https://') && (
-          <a
-            href={configured.ai_setup_guide_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={s.connectLink}
-            onClick={() => { setBaseUrl(configured.ai_setup_guide_base_url || ''); setAdvanced(true); handled.current = '' }}
-          >
-            没有 Key？去 {configured.ai_setup_guide_name || '供应商'} 获取
-            <ExternalLink size={12} aria-hidden="true" />
-          </a>
-        )}
         <button type="button" className={s.connectTextBtn} onClick={() => setShowMcp(value => !value)}>
           我主要在 ChatGPT 里学（不需要 Key）
         </button>

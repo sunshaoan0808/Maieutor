@@ -10,10 +10,16 @@ export interface GoalItem {
   status: 'active' | 'completed' | 'paused' | string
   material_id?: number | null
   material_title?: string | null
+  folder_path?: string | null
+  folder_material_count?: number | null
   created_at?: string | null
 }
 
+export type OutputPolicy = 'submit' | 'manual' | 'verification'
+
 export interface GoalTaskItem {
+  /** Resolved by the single-task endpoint against current verification requirements. */
+  output_policy?: OutputPolicy
   day_progress?: { done: number; total: number; all_done_now: boolean }
   sync_version?: number | null
   id: number
@@ -47,7 +53,8 @@ export async function createGoal(data: {
   description?: string
   target_level?: string
   deadline?: string
-  material_id?: number
+  material_id?: number | null
+  folder_path?: string | null
 }): Promise<GoalItem | null> {
   return await apiFetch<GoalItem>('/api/goals', {
     method: 'POST',

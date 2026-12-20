@@ -232,6 +232,7 @@ class AIProvider(ABC):
         system_prompt: str = None,
         temperature: float = 0.7,
         reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         """
         同步对话

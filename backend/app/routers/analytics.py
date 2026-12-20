@@ -98,7 +98,7 @@ async def get_north_star_metrics(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Return the four behavior metrics with their evidence and coverage state."""
+    """Return behavior, learning quality and content-free cold_start_diagnostics for one period."""
 
     try:
         return await build_north_star_metrics(

@@ -81,7 +81,7 @@ class Settings(BaseSettings):
 
     # OpenAI
     OPENAI_API_KEY: str = ""
-    OPENAI_MODEL: str = "gpt-4"
+    OPENAI_MODEL: str = "gpt-6.2-sol"
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     DEFAULT_VISION_FALLBACK_MODEL: str = "gpt-6.2-sol"
 
@@ -97,11 +97,11 @@ class Settings(BaseSettings):
 
     # Gemini
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-1.5-flash"
+    GEMINI_MODEL: str = "gemini-3.8-flash"
 
     # DeepSeek
     DEEPSEEK_API_KEY: str = ""
-    DEEPSEEK_MODEL: str = "deepseek-chat"
+    DEEPSEEK_MODEL: str = "deepseek-v4.1-flash"
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
 
     # Qwen
@@ -138,7 +138,7 @@ class Settings(BaseSettings):
     # One rule-based supplemental retrieval when the primary evidence is thin.
     RAG_SUPPLEMENT_ENABLED: bool = True
     RAG_COLLECTION_NAME: str = "study_materials"
-    SMALL_MATERIAL_THRESHOLD: int = 4000
+    SMALL_MATERIAL_THRESHOLD: int = 30000
     MATERIAL_UPLOAD_MAX_MB: int = 200
     IMAGE_UPLOAD_MAX_MB: int = 50
     MAX_REQUEST_BODY_MB: int = 20
@@ -172,29 +172,15 @@ class Settings(BaseSettings):
     PUBLIC_DEMO_LOGIN_PASSWORD: str = ""
     PUBLIC_DEMO_ACCESS_KEY: str = ""
     AGENT_LLM_PLANNER_TIMEOUT_SECONDS: float = 12.0
-    # Mnemox V2 feature flags remain opt-in. Stage 6 ended 2026-09-04 with
-    # Neo4j/Graphiti default-runtime NO-GO. Stage 7 adds an explicit graph
-    # backend selector while keeping SQL as the default and canonical source.
+    # Canonical graph & temporal memory run natively on PostgreSQL / SQLite.
     KNOWLEDGE_V2_ENABLED: bool = False
     KNOWLEDGE_LLM_EXTRACTION_ENABLED: bool = False
     ASSOCIATION_V2_ENABLED: bool = False
     ASSOCIATION_V2_SHADOW: bool = False
     ASSOCIATION_MULTIHOP_EXPLANATION_ENABLED: bool = False
-    KNOWLEDGE_PATH_ENABLED: bool = False
+    KNOWLEDGE_PATH_ENABLED: bool = True
     KNOWLEDGE_SEMANTIC_AUTO_RESOLVE_ENABLED: bool = False
-    GRAPH_BACKEND: Literal["sql", "neo4j"] = "sql"
-    # Stage 7 rollout gate. When Neo4j is selected, reads still require the
-    # current user to be admitted by this stable cohort policy and to have a
-    # caught-up projection. Explicit user IDs are useful for canary accounts.
-    NEO4J_GRAPH_ROLLOUT_PERCENT: int = Field(default=100, ge=0, le=100)
-    NEO4J_GRAPH_ROLLOUT_USER_IDS: str = Field(default="", max_length=2_000)
-    NEO4J_GRAPH_ENABLED: bool = False
-    NEO4J_GRAPH_SHADOW: bool = False
-    NEO4J_URI: str = Field(default="bolt://localhost:7687", max_length=500)
-    NEO4J_USER: str = Field(default="neo4j", max_length=120)
-    NEO4J_PASSWORD: str = Field(default="", max_length=500)
-    NEO4J_DATABASE: str = Field(default="neo4j", min_length=1, max_length=120)
-    NEO4J_GRAPH_SHADOW_TIMEOUT_SECONDS: float = Field(default=2.0, ge=0.1, le=30.0)
+    GRAPH_BACKEND: Literal["sql"] = "sql"
     # Separate opt-ins: SQL understanding is available without Neo4j.
     # Memory projections are disposable. Existing SQL records remain authoritative.
     MEMORY_MULTIGRAIN_ENABLED: bool = True
@@ -205,9 +191,9 @@ class Settings(BaseSettings):
     MEMORY_CONTINUATION_ENABLED: bool = True
     MEMORY_HOT_DAYS: int = Field(default=7, ge=1, le=365)
     MEMORY_COLD_DAYS: int = Field(default=90, ge=1, le=3650)
-    # M7 paid model calls require an explicit deployment-level authorization.
-    # The user-facing preference alone cannot enable billable requests.
-    SLEEP_MODEL_ENABLED: bool = False
+    # Nightly sleep consolidation uses the learner's configured primary model by default,
+    # falling back gracefully to template journals when no AI provider is configured.
+    SLEEP_MODEL_ENABLED: bool = True
     MEMORY_CONSOLIDATION_ENABLED: bool = True
     MEMORY_CONSOLIDATION_IDLE_SECONDS: int = Field(default=1800, ge=60, le=86400)
     MEMORY_CONSOLIDATION_INTERVAL_SECONDS: int = Field(default=43200, ge=300, le=604800)
@@ -235,14 +221,9 @@ class Settings(BaseSettings):
     TYPESAFE_MODEL: str = "jev-latest"
 
     UNDERSTANDING_ENABLED: bool = True
-    GRAPHITI_EPISODES_ENABLED: bool = False
     UNDERSTANDING_DAILY_MODEL_CALLS: int = Field(default=40, ge=1, le=500)
     UNDERSTANDING_DAILY_TOKENS: int = Field(default=160000, ge=1024, le=2000000)
     UNDERSTANDING_MODEL_TIMEOUT: float = Field(default=35, ge=1, le=120)
-
-    GRAPHITI_ENABLED: bool = False
-    GRAPHITI_SHADOW: bool = False
-    GRAPHITI_SHADOW_TIMEOUT_SECONDS: float = Field(default=5.0, ge=0.1, le=60.0)
     # Initial extraction safety and budget defaults. Stage 0 records and
     # validates them but does not start an extraction worker or model call.
     KNOWLEDGE_EXTRACTION_MAX_UNIT_CHARS: int = Field(default=8_000, ge=512, le=50_000)
@@ -451,7 +432,7 @@ class Settings(BaseSettings):
             self.OPENAI_BASE_URL = self.OPENCODE_BASE_URL_GGBOOM
 
         if (
-            (not self.OPENAI_MODEL or self.OPENAI_MODEL == "gpt-4")
+            (not self.OPENAI_MODEL or self.OPENAI_MODEL == "gpt-6.2-sol")
             and self.OPENCODE_MODEL_GGBOOM
         ):
             self.OPENAI_MODEL = self.OPENCODE_MODEL_GGBOOM
@@ -481,10 +462,12 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # 启动时校验 SECRET_KEY：开发环境警告，生产环境拒绝启动。
-_INSECURE_SECRET_KEY = "change-me-in-production"
+_INSECURE_SECRET_KEYS = {"change-me-in-production", "replace_with_random_secret_at_least_32_chars"}
 _secret_key = settings.SECRET_KEY.strip()
 _is_production = settings.ENVIRONMENT.lower() in {"prod", "production"} or bool(os.environ.get("DB_PASSWORD"))
-if settings.SECRET_KEY == _INSECURE_SECRET_KEY or len(_secret_key) < 32:
+if _is_production and os.getenv('DB_PASSWORD', '').strip() == 'replace_with_strong_database_password':
+    raise RuntimeError('DB_PASSWORD must be changed from the example value before starting.')
+if _secret_key in _INSECURE_SECRET_KEYS or len(_secret_key) < 32:
     _secret_message = (
         "\n⚠️  CRITICAL: SECRET_KEY 未安全配置！"
         "\n   请在 .env 文件中设置一个至少 32 字符的随机密钥。"

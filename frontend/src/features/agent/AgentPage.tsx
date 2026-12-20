@@ -105,7 +105,7 @@ export function AgentPage() {
   const runtimeEnabled = showDebug || profileHistoryOpen || Boolean(activeJob)
 
   // Eager queries (4): brief, goal context, nudges, proactive checks.
-  const brief = useQuery({ queryKey: qk.brief(useLlm), queryFn: () => getAgentBrief(useLlm), placeholderData: prev => prev })
+  const brief = useQuery({ queryKey: qk.brief(useLlm), queryFn: () => getAgentBrief(useLlm) })
   const goal = useQuery({ queryKey: qk.goalContext(), queryFn: () => getAgentGoalContext() })
   const proactive = useQuery({ queryKey: agentKey.proactive, queryFn: getAgentProactiveRuntimeStatus })
   const nudges = useQuery({ queryKey: agentKey.nudges, queryFn: () => listCoachNudges(undefined, 8) })
@@ -321,9 +321,9 @@ export function AgentPage() {
 
   const openDraft = async (action: AgentAction) => {
     setDrafting(action.id)
-    const data = await getAgentActionDraft(action.id, useLlm)
+    const data = await getAgentActionDraft(action.id, useLlm, action.preview_id)
     setDrafting(null)
-    if (!data) {
+    if (!data || (action.preview_id && data.preview_id !== action.preview_id)) {
       toast.error('生成行动草案失败，请刷新后重试')
       return
     }
@@ -376,17 +376,25 @@ export function AgentPage() {
       await executeKernelDraft(draft)
       return
     }
-    setExecuting(true)
-    const result = await executeAgentAction(draft.action.id, useLlm)
-    setExecuting(false)
-    if (!result) {
-      toast.error('执行行动失败，请刷新后重试')
+    if (!draft.preview_id) {
+      toast.error('缺少行动预览凭据，请刷新后重新预览')
       return
     }
-    toast.success(result.status === 'created' ? '已创建今日任务' : '已记录行动')
+    setExecuting(true)
+    const result = await executeAgentAction(draft.action.id, useLlm, draft.preview_id)
+    setExecuting(false)
+    if (!result || result.preview_id !== draft.preview_id) {
+      toast.error('暂时无法确认结果，可重试原草案。若草案失效，请刷新后重新预览。')
+      return
+    }
+    if (result.idempotent) toast.info('这条行动已经确认过，没有重复创建')
+    else if (result.status === 'skipped_duplicate') toast.info('同名今日任务已存在，没有重复创建')
+    else toast.success(result.status === 'created' ? '已创建今日任务' : '已记录行动')
     setDraft(null)
     if (result.status === 'created') tasksWritten()
-    void refreshAll()
+    void qc.invalidateQueries({ queryKey: ['agent', 'goal-context'] })
+    void qc.invalidateQueries({ queryKey: qk.brief(false) })
+    void qc.invalidateQueries({ queryKey: qk.brief(true), refetchType: 'none' })
     if (result.route) navigate(result.route)
   }
 

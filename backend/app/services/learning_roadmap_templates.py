@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.goal_topics import mentions
+
 
 def node(key: str, title: str, *, aliases: tuple[str, ...] = (),
          why: str, criterion: str, action: str = "diagnose",
@@ -23,17 +25,17 @@ def node(key: str, title: str, *, aliases: tuple[str, ...] = (),
 AI_STAGES = [
     {
         "key": "diagnostic", "title": "全领域能力摸底",
-        "objective": "先覆盖简历与岗位主要领域，不因一道错误无限追问",
+        "objective": "通过一个假设任务了解应用架构、证据引用和运行边界",
         "exit_criteria": "完成主要技术方向的独立短答，未知项明确标为待评估",
         "nodes": [
-            node("diagnostic-architecture", "项目架构与 AI Coding 复盘",
-                 aliases=("AI Coding", "项目架构"), why="区分 AI 写出的功能与自己能解释、测试、修复的部分",
-                 criterion="独立描述一条真实数据流、一个异常路径及最小测试"),
+            node("diagnostic-architecture", "应用架构与数据流",
+                 aliases=("AI Coding", "项目架构"), why="区分模型生成与应用实际执行的步骤",
+                 criterion="假设做一个问答应用，描述从提问到回复的数据流、一个异常路径及最小测试"),
             node("diagnostic-documents", "文档证据与多存储摸底",
-                 aliases=("DocumentIR", "TableIR", "文档解析"), why="验证企业标书与 RAG 项目中最重要的原文可信度",
-                 criterion="解释跨页表格/原文定位，并举出一次证据错配处理"),
+                 aliases=("文档解析",), why="检查检索结果是否支持回答中的结论",
+                 criterion="给出一个引用错配的例子，说明怎样回到原文核对"),
             node("diagnostic-routing", "模型路由与部署摸底",
-                 aliases=("模型路由", "Docker", "Linux"), why="覆盖简历中容易被追问的服务运维与路由选择",
+                 aliases=("模型路由", "Docker", "Linux"), why="区分服务故障与模型能力限制",
                  criterion="口述一次超时、路由失败或部署故障的排查步骤"),
         ],
     },
@@ -59,16 +61,16 @@ AI_STAGES = [
     {
         "key": "rag", "title": "RAG 与文档证据",
         "objective": "区分语义相关性与业务事实的硬身份约束",
-        "exit_criteria": "用 10–20 个真实问题评测召回与证据，定位一个错型号案例",
+        "exit_criteria": "用一组可复核的问题评测召回与证据，定位一处引用错误",
         "nodes": [
             node("rag-retrieval", "Chunk / Embedding / 混合检索",
                  aliases=("Chunk", "Embedding", "Dense Retrieval", "BM25", "RRF"),
                  why="检索候选质量决定后续证据是否可能正确",
                  criterion="用例子解释 Dense、BM25、RRF 和 Rerank 的取舍", action="learn",
                  prereqs=("python-fastapi",)),
-            node("rag-identity", "精确型号与可追溯证据",
-                 aliases=("原文证据", "Metadata Filter", "产品型号", "DocumentIR", "TableIR"),
-                 why="语义相近不代表型号或合同版本相同",
+            node("rag-identity", "来源标识与可追溯证据",
+                 aliases=("原文证据", "Metadata Filter"),
+                 why="语义相近不代表来源或版本相同",
                  criterion="通过 ID/版本过滤证据并独立定位错误引用", action="practice",
                  prereqs=("rag-retrieval",)),
             node("rag-evaluation", "RAG 评测与错误分析",
@@ -102,7 +104,7 @@ AI_STAGES = [
     },
     {
         "key": "system", "title": "可靠系统与多存储",
-        "objective": "把真实项目代码、数据一致性和部署回滚连成因果链",
+        "objective": "用可复现实验关联数据一致性和部署回滚",
         "exit_criteria": "展示一条可复核的故障排查与数据一致性案例",
         "nodes": [
             node("queues-outbox", "任务队列 / Outbox / 幂等",
@@ -110,30 +112,30 @@ AI_STAGES = [
                  why="重试、重复投递和崩溃恢复是服务端关键",
                  criterion="独立解释一次重试恢复并验证不会重复写", action="practice",
                  prereqs=("sql-transaction",)),
-            node("multistore", "PG / Qdrant / MinIO 一致性",
-                 aliases=("Qdrant", "MinIO", "多存储", "Source Claim Evidence"),
+            node("multistore", "数据库与检索索引一致性",
+                 aliases=("多存储", "索引一致性"),
                  why="业务数据和检索索引的可重建性需要清楚边界",
                  criterion="画出一次数据写入、索引失败和重建的处理流程", action="practice",
                  prereqs=("queues-outbox",)),
             node("routing-ops", "模型路由 / VPS / Docker",
-                 aliases=("Jev", "模型路由", "Docker", "Linux"),
+                 aliases=("模型路由", "Docker", "Linux"),
                  why="实际服务要有成本、日志排查、备份和回滚策略",
-                 criterion="对一次真实线上故障提供日志、原因及恢复步骤", action="practice",
+                 criterion="模拟一次服务故障，提供日志、原因及恢复步骤", action="practice",
                  prereqs=("llm-api",)),
         ],
     },
     {
-        "key": "interview", "title": "项目答辩与迁移验收",
+        "key": "interview", "title": "方案讲解与迁移验收",
         "objective": "把自述、代码、可复现实验严格分离",
-        "exit_criteria": "完成两次项目讲解，提供能复核的测试与迁移依据",
+        "exit_criteria": "讲解方案，提供能复核的测试与迁移依据",
         "nodes": [
-            node("project-defense", "投标系统与启问项目答辩",
+            node("project-defense", "自选场景的方案演示",
                  aliases=("项目答辩", "面试复盘"),
-                 why="简历写了什么就要能说出数据流、权衡和局限",
-                 criterion="独立进行 5–10 分钟演示并回答至少三次追问", action="practice"),
+                 why="区分设想、亲自实现和已经测试的部分",
+                 criterion="自选真实或假设任务，画出数据流，说明一项技术取舍并设计验证方法", action="practice"),
             node("transfer", "跨场景举一反三",
                  aliases=("跨场景迁移", "举一反三"),
-                 why="检验原则能否迁移到合同版本和异步消息等新任务",
+                 why="检验原则能否迁移到条件变化后的新任务",
                  criterion="给出可复核的跨场景正确与失败边界", action="practice",
                  prereqs=("rag-identity", "queues-outbox")),
         ],
@@ -301,7 +303,7 @@ def matches_pilot_material(title: str, direction: str = "solder_reliability") ->
 
 def direction_for_goal(title: str) -> str:
     title = (title or "").lower()
-    if any(k in title for k in ("英语", "english", "ielts", "雅思", "托福", "toefl")):
+    if mentions(title, ("英语", "english", "ielts", "雅思", "托福", "toefl")):
         return "english"
     if any(k in title for k in ("焊点", "焊料", "solder", "电子封装可靠性")):
         return "solder_reliability"
@@ -310,7 +312,40 @@ def direction_for_goal(title: str) -> str:
     return "general"
 
 
-def roadmap_template(direction: str, goal_title: str = "") -> dict[str, Any]:
+# Candidate skill chains when there is no attached syllabus. The codes name the
+# skill, not its ordinal, localized label, goal name or observed learner status.
+_SKILL_CHAINS = (
+    (("线性代数", "线代", "linear algebra"), (
+        ("linear-combination", "向量与线性组合", "用两个给定向量表示一个目标向量，说明何时无解"),
+        ("matrix-rank", "矩阵消元与秩", "对增广矩阵做消元，用秩判断方程组解的个数"),
+        ("linear-map", "线性变换与基", "写出同一变换在两组基下的矩阵，代入同一向量核对结果"),
+        ("eigenvectors", "特征值与特征向量", "算出一个二维矩阵的特征对并代回验证，解释几何意义"),
+    )),
+    (("临床医学", "临床诊断", "clinical medicine"), (
+        ("history", "病史采集与危险信号", "阅读模拟病例，列出主诉、时间线、遗漏信息和需优先排查的危险信号"),
+        ("differential", "鉴别诊断与证据", "对同一模拟病例比较两种解释，逐项标出支持和反对证据"),
+        ("case-review", "检查结果与病例复核", "加入一项检查结果，说明判断如何变化以及仍需核实的条件"),
+    )),
+    (("django",), (
+        ("django-view", "Django URL 路由与视图", "让一个视图响应参数化请求，用测试客户端验证成功与 404"),
+        ("django-orm", "模型、迁移与 ORM 查询", "在测试库创建关联模型，运行迁移并断言查询返回的记录"),
+        ("django-auth", "表单验证与访问控制", "分别用未登录和非所有者提交表单，验证拒绝写入且数据未变"),
+        ("django-tests", "请求链路与回归测试", "串联视图和数据库，在测试库复现一次失败并提交可重复的回归测试"),
+    )),
+    (("法规", "法律", "法考", "立法", "regulation", "regulations"), (
+        ("legal-scope", "法规效力与适用范围", "选择现行条文，核对颁布机关、生效日期、适用主体和例外"),
+        ("legal-conditions", "要件与事实对照", "将假设案例的事实逐一对应到条文要件，标出缺少的证据"),
+        ("legal-argument", "案例论证", "替换一项关键事实，引用条款并解释结论是否改变"),
+    )),
+    (("语法", "grammar"), (
+        ("sentence", "句子成分与基本语序", "在三句目标语言例句中标出谓语和其他成分，归纳语序"),
+        ("contrast", "句式辨析与改写", "对照肯定句和否定句，改写两句并说明形式与含义的差别"),
+        ("expression", "情境表达", "独立写一段新对话，圈出并解释两处句式选择"),
+    )),
+)
+
+
+def roadmap_template(direction: str, goal_title: str = "", *, legacy: bool = False) -> dict[str, Any]:
     if direction == "ai_application":
         return {"key": direction, "title": "AI 应用开发 / Agent / RAG",
                 "stages": AI_STAGES, "kind": "curated_pilot"}
@@ -324,6 +359,20 @@ def roadmap_template(direction: str, goal_title: str = "") -> dict[str, Any]:
                 "chapter_order": SOLDER_CHAPTER_ORDER}
     # Unknown goals must not be misrepresented as an AI course.
     goal = (goal_title or "自定义学习目标").strip()[:80]
+    for terms, chain in _SKILL_CHAINS:
+        if legacy or not mentions(goal, terms):
+            continue
+        stages = []
+        for index, (key, title, criterion) in enumerate(chain):
+            why = (f"先用「{goal}」中的具体例子核对起点。" if not index else
+                   f"在「{chain[index - 1][1]}」的基础上，检验能否独立应用。")
+            stages.append({
+                "key": f"stage-{key}", "title": title, "objective": why, "exit_criteria": criterion,
+                "nodes": [node(key, f"{goal} · {title}" if not index else title, aliases=(title,),
+                               why=why, criterion=criterion, action="diagnose" if not index else "learn",
+                               prereqs=(chain[index - 1][0],) if index else ())],
+            })
+        return {"key": direction, "title": goal, "kind": "skill_chain", "stages": stages}
     return {
         "key": "general", "title": goal,
         "kind": "conservative_fallback",
@@ -332,7 +381,7 @@ def roadmap_template(direction: str, goal_title: str = "") -> dict[str, Any]:
              "objective": "明确真实目标、已有证据和能力缺口",
              "exit_criteria": "用户独立描述目标与已知/未知内容",
              "nodes": [
-                 node("custom-goal", "澄清目标与验收", why=f"确认「{goal}」需要的可验证结果",
+                 node("custom-goal", "澄清目标与验收" if legacy else f"{goal} · 目标与验收", why=f"确认「{goal}」需要的可验证结果",
                       criterion="用自己的话描述成功条件及实际证据"),
                  node("custom-baseline", "已知与待诊断清单", why="避免模型推断你已掌握",
                       criterion="逐项记录独立回答与无法判断的内容"),
@@ -341,8 +390,8 @@ def roadmap_template(direction: str, goal_title: str = "") -> dict[str, Any]:
              "objective": "选择一项真实的学习缺口进行练习",
              "exit_criteria": "能独立完成一次贴合目标的最小任务",
              "nodes": [
-                 node("custom-learning", "概念理解与最小实践", why=f"只围绕「{goal}」已有证据展开",
-                      criterion="解释核心概念并完成一次独立练习", action="learn"),
+                 node("custom-learning", "概念理解与最小实践" if legacy else f"{goal} · 实例辨析", why=f"只围绕「{goal}」已有证据展开",
+                       criterion="解释核心概念并完成一次独立练习" if legacy else f"给出「{goal}」的一个实例和一个反例，说明决定差异的条件", action="learn"),
              ]},
             {"key": "custom-review", "title": "复盘与验收",
              "objective": "检查一次独立迁移与跨天复习",

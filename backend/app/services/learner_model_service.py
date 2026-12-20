@@ -26,7 +26,9 @@ FEEDBACK_SOURCES = frozenset({
 
 
 def _feedback_only(kind: str, source: str, payload: dict) -> bool:
-    if source in FEEDBACK_SOURCES or payload.get("assessment_source") == "self_rated_structured_practice":
+    if source in FEEDBACK_SOURCES and not (source == "chapter_quiz" and payload.get("mode") == "challenge"):
+        return True
+    if payload.get("assessment_source") == "self_rated_structured_practice":
         return True
     if payload.get("verification") in ("assisted", "unverified", "self_rated"):
         return True

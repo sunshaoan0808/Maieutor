@@ -27,6 +27,9 @@ export interface RoadmapNode {
   why: string
   status_reason: string
   assessment_criteria: string
+  evidence_title?: string
+  source_ref?: { material_id: number; chapter_id: number; version: string }
+  source_current?: boolean
   action: { label: string; path: string }
   material_chapter?: {
     material_id: number
@@ -79,7 +82,7 @@ export interface LearningRoadmap {
   direction: {
     key: 'ai_application' | 'english' | 'solder_reliability' | 'general'
     title: string
-    kind: 'curated_pilot' | 'conservative_fallback'
+    kind: 'curated_pilot' | 'conservative_fallback' | 'skill_chain' | 'material_outline' | 'coach_curriculum' | 'confirmed'
     is_preview: boolean
     reason: string
   }
@@ -283,9 +286,16 @@ export async function importRoadmapCanvas(
   })
 }
 
+export type RoadmapNodeSuggestion = {
+  draft_id: number; revision: number; node_key: string; reason: string; applied: false
+} & (
+  | { status: 'suggested'; suggested: Pick<RoadmapNode, 'title' | 'why' | 'assessment_criteria'> }
+  | { status: 'not_generated' | 'unchanged'; suggested: null }
+)
+
 export async function suggestRoadmapNodeEdit(
   draftId: number, revision: number, nodeKey: string, instruction: string,
-): Promise<{ draft_id: number; revision: number; node_key: string; suggested: { title: string; why: string; assessment_criteria: string }; reason: string; applied: false }> {
+): Promise<RoadmapNodeSuggestion> {
   return apiFetch('/api/learning-roadmaps/drafts/' + draftId + '/suggest-node', {
     method: 'POST', body: JSON.stringify({ expected_revision: revision, node_key: nodeKey, instruction }),
   })

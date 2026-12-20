@@ -80,11 +80,26 @@ def _outbox_worker_allowed() -> bool:
     return bool(settings.OUTBOX_WORKER_ENABLED and not _is_sqlite())
 
 
+def trigger_recovery_wakeup(app_obj: FastAPI | None = None, *, reason: str = "wakeup") -> bool:
+    """Coalesceable hook for startup, desktop wake, or post-settlement recovery.
+
+    Reuses the single CoachIdleDigestWorker when enabled; returns False without
+    spawning any new timer or worker when COACH_IDLE_DIGEST_ENABLED is off.
+    """
+    if app_obj is not None:
+        worker = getattr(getattr(app_obj, "state", None), "coach_idle_digest_worker", None)
+        if worker is not None:
+            return bool(worker.trigger_wakeup(reason))
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+
+    return trigger_idle_digest_wakeup(reason)
+
+
 def _coach_idle_digest_worker_allowed() -> bool:
     """Use the server PostgreSQL scheduler, not the desktop SQLite process.
 
-    SQLite already receives post-turn digest and 70% pre-compaction; periodic
-    multi-process scans would create competing SQLite writers.
+    SQLite drains only queued window IDs and retries. A broad raw history
+    sweep would create competing desktop writers.
     """
     return bool(settings.COACH_IDLE_DIGEST_ENABLED and not _is_sqlite())
 
@@ -122,14 +137,9 @@ def _knowledge_projection_worker_allowed() -> bool:
         str(settings.KNOWLEDGE_SPARSE_BACKEND or "reference").strip().casefold()
         != "reference"
     )
-    graph_enabled = bool(
-        str(settings.GRAPH_BACKEND or "sql").strip().casefold() == "neo4j"
-        or settings.NEO4J_GRAPH_SHADOW
-        or settings.NEO4J_GRAPH_ENABLED
-    )
     return bool(
         settings.KNOWLEDGE_V2_ENABLED
-        and (settings.KNOWLEDGE_EMBEDDING_ENABLED or sparse_enabled or graph_enabled)
+        and (settings.KNOWLEDGE_EMBEDDING_ENABLED or sparse_enabled)
     )
 
 
@@ -460,7 +470,7 @@ async def lifespan(app: FastAPI):
                             safe_exception_summary(e),
                         )
 
-                asyncio.create_task(_bg_index())
+                rag_bg_index_task = asyncio.create_task(_bg_index(), name="rag-bg-index")
         except Exception as e:
             logger.warning("RAG 服务初始化失败（不影响主流程）: %s", safe_exception_summary(e))
 
@@ -494,14 +504,22 @@ async def lifespan(app: FastAPI):
             memory_index_worker.start()
         scan_idle_digests = _coach_idle_digest_worker_allowed()
         if settings.COACH_IDLE_DIGEST_ENABLED:
-            from app.services.coach_idle_digest_worker import CoachIdleDigestWorker
+            from app.services.coach_idle_digest_worker import (
+                CoachIdleDigestWorker,
+                register_idle_digest_worker,
+            )
             coach_idle_digest_worker = CoachIdleDigestWorker(
                 async_session_maker, interval=settings.COACH_IDLE_DIGEST_POLL_SECONDS,
                 retry_only=not scan_idle_digests,
             )
             app.state.coach_idle_digest_worker = coach_idle_digest_worker
+            app.state.trigger_recovery_wakeup = lambda reason="wakeup": coach_idle_digest_worker.trigger_wakeup(reason)
+            register_idle_digest_worker(coach_idle_digest_worker)
             coach_idle_digest_worker.start()
+            coach_idle_digest_worker.trigger_wakeup("startup")
             logger.info('Conversation digest scheduler started retry_only=%s', not scan_idle_digests)
+        else:
+            app.state.trigger_recovery_wakeup = lambda reason="wakeup": False
         if _outbox_worker_allowed():
             outbox_worker = create_projection_outbox_worker(async_session_maker)
             app.state.projection_outbox_worker = outbox_worker
@@ -600,6 +618,8 @@ async def lifespan(app: FastAPI):
                 logger.warning("chapter prep worker shutdown failed: %s", safe_exception_summary(exc))
         if coach_idle_digest_worker is not None:
             try:
+                from app.services.coach_idle_digest_worker import register_idle_digest_worker
+                register_idle_digest_worker(None)
                 await coach_idle_digest_worker.stop()
             except Exception as exc:
                 logger.warning('idle digest worker shutdown failed: %s', safe_exception_summary(exc))
@@ -861,8 +881,9 @@ app.include_router(system.router, prefix="/api/system", tags=["系统"])
 app.include_router(concepts.router, prefix="/api/concepts", tags=["概念图谱"])
 app.include_router(knowledge.router, prefix="/api/knowledge", tags=["Claim 抽取"])
 app.include_router(learner_model.router, prefix="/api/learner-model", tags=["学习者模型"])
-from app.routers import learning_roadmaps, adaptive_learning
+from app.routers import learning_roadmaps, adaptive_learning, anchor_cases
 app.include_router(learning_roadmaps.router, prefix="/api/learning-roadmaps", tags=["学习路线图"])
+app.include_router(anchor_cases.router, prefix="/api/anchor-cases", tags=["主线演进案例"])
 app.include_router(adaptive_learning.router, prefix="/api", tags=["自适应学习日程"])
 from app.routers import coach_answer_feedback
 app.include_router(coach_answer_feedback.router, prefix="/api/learner-model", tags=["练习反馈"])

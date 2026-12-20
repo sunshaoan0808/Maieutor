@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.structured import structured_request
 from app.config import settings
 from app.models.knowledge import (
     Claim,
@@ -109,19 +110,6 @@ def _clean_statement(value: str) -> str:
 
 def _clean_concept(value: str) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip(" -*_`#：:，,。.;；")[:120]
-
-
-def _json_object(raw: str) -> dict[str, Any]:
-    text = str(raw or "").strip()
-    if len(text) > int(settings.KNOWLEDGE_EXTRACTION_MAX_OUTPUT_CHARS):
-        raise ValueError("抽取输出超过允许的最大长度。")
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\s*```$", "", text)
-    value = json.loads(text)
-    if not isinstance(value, dict):
-        raise ValueError("抽取输出必须是 JSON 对象。")
-    return value
 
 
 class DeterministicKnowledgeExtractor:
@@ -227,11 +215,16 @@ class LLMKnowledgeExtractor:
 
     async def _call(self, method: str, **kwargs):
         if self.invoke is not None:
-            return await self.invoke(method, kwargs)
-        return await asyncio.wait_for(
-            getattr(self.provider, method)(**kwargs),
-            timeout=float(settings.KNOWLEDGE_EXTRACTION_TIMEOUT_SECONDS),
-        )
+            # The runtime reserves and settles every attempt, including fallback.
+            response = await self.invoke(method, kwargs)
+        else:
+            response = await asyncio.wait_for(
+                getattr(self.provider, method)(**kwargs),
+                timeout=float(settings.KNOWLEDGE_EXTRACTION_TIMEOUT_SECONDS),
+            )
+        if isinstance(response, str) and len(response) > int(settings.KNOWLEDGE_EXTRACTION_MAX_OUTPUT_CHARS):
+            raise ValueError("抽取输出超过允许的最大长度。")
+        return response
 
     @staticmethod
     def _prompt(unit: KnowledgeUnit) -> str:
@@ -253,50 +246,12 @@ class LLMKnowledgeExtractor:
             max_chars=int(settings.KNOWLEDGE_EXTRACTION_MAX_UNIT_CHARS),
         )
 
-    @staticmethod
-    def _structured_unsupported(exc: BaseException) -> bool:
-        if isinstance(exc, (AttributeError, NotImplementedError, TypeError)):
-            return True
-        text = str(exc).casefold()
-        return any(
-            marker in text
-            for marker in (
-                "response_format",
-                "json_schema",
-                "structured output",
-                "not support",
-                "unsupported",
-                "unknown parameter",
-            )
-        )
-
     async def extract(self, unit: KnowledgeUnit) -> KnowledgeExtractionResult:
-        prompt = self._prompt(unit)
-        messages = [{"role": "user", "content": prompt}]
-        response: Any = None
-        supports_structured = bool(
-            getattr(self.provider, "supports_structured_output", lambda: False)()
+        result = await structured_request(
+            self.provider, messages=[{"role": "user", "content": self._prompt(unit)}],
+            response_model=KnowledgeExtractionResult, system_prompt="你是保守的知识 Claim 抽取器，只输出 JSON。",
+            invoke=self._call, max_attempts=2,
         )
-        if supports_structured:
-            try:
-                response = await self._call(
-                    'chat_structured', messages=messages, response_model=KnowledgeExtractionResult,
-                    system_prompt='你是保守的知识 Claim 抽取器。只返回指定结构。', temperature=0.1,
-                )
-            except Exception as exc:
-                if not self._structured_unsupported(exc):
-                    raise
-        if response is None:
-            response = await self._call(
-                'chat', messages=messages, system_prompt='你是保守的知识 Claim 抽取器，只输出 JSON。',
-                temperature=0.1,
-            )
-        if isinstance(response, KnowledgeExtractionResult):
-            result = response
-        elif isinstance(response, str):
-            result = KnowledgeExtractionResult.model_validate(_json_object(response))
-        else:
-            result = KnowledgeExtractionResult.model_validate(response)
         if len(result.model_dump_json()) > int(settings.KNOWLEDGE_EXTRACTION_MAX_OUTPUT_CHARS):
             raise ValueError("抽取输出超过允许的最大长度。")
         max_claims = int(settings.KNOWLEDGE_EXTRACTION_MAX_CLAIMS_PER_UNIT)

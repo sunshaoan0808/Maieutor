@@ -301,13 +301,19 @@ export function FocusInstrument({
           strokeDashoffset={DIAL_CIRC * (1 - dialRatio)}
         />
         {!active ? (
-          <g className={s.dialKnob}>
-            <circle cx={knobX} cy={knobY} r="10.5" className={s.dialKnobHalo} />
-            <circle cx={knobX} cy={knobY} r="7.5" className={s.dialKnobOuter} />
-            <circle cx={knobX} cy={knobY} r="3" className={s.dialKnobCore} />
+          <g className={s.dialKnob} transform={`translate(${knobX} ${knobY})`}>
+            <g className={s.dialKnobInner}>
+              <circle cx="0" cy="0" r="11" className={s.dialKnobHalo} />
+              <circle cx="0" cy="0" r="7.5" className={s.dialKnobOuter} />
+              <circle cx="0" cy="0" r="3" className={s.dialKnobCore} />
+              <circle cx="-2.1" cy="-2.1" r="1.4" className={s.dialKnobSpec} />
+            </g>
           </g>
         ) : (
-          <circle cx={knobX} cy={knobY} r="4.5" className={s.dialActiveTip} />
+          <g className={s.dialActiveTipGroup} transform={`translate(${knobX} ${knobY})`}>
+            {isRunning && <circle cx="0" cy="0" r="9.5" className={s.dialActivePulse} />}
+            <circle cx="0" cy="0" r="4.5" className={s.dialActiveTip} />
+          </g>
         )}
       </svg>
 

@@ -37,6 +37,8 @@ export function Select({
   disabled,
   id,
   className,
+  contentClassName,
+  align = 'start',
   ariaLabel,
   invalid,
 }: {
@@ -49,6 +51,8 @@ export function Select({
   disabled?: boolean
   id?: string
   className?: string
+  contentClassName?: string
+  align?: 'start' | 'center' | 'end'
   ariaLabel?: string
   invalid?: boolean
 }) {
@@ -77,7 +81,13 @@ export function Select({
         </RSelect.Icon>
       </RSelect.Trigger>
       <RSelect.Portal>
-        <RSelect.Content className={s.selectContent} position="popper" sideOffset={6} collisionPadding={8}>
+        <RSelect.Content
+          className={cx(s.selectContent, contentClassName)}
+          position="popper"
+          align={align}
+          sideOffset={6}
+          collisionPadding={8}
+        >
           <RSelect.Viewport className={s.selectViewport}>
             {options?.map(renderItem)}
             {groups?.map((g, i) => (
@@ -239,6 +249,7 @@ export function Segmented<T extends string>({
     if (!el || !wrap.current) return
     const measure = () => setThumb({ x: el.offsetLeft, w: el.offsetWidth })
     measure()
+    if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(measure)
     ro.observe(wrap.current)
     return () => ro.disconnect()

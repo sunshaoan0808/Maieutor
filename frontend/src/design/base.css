@@ -183,6 +183,22 @@ input[type='search']::-webkit-search-decoration {
   }
 }
 
+@keyframes mx-btn-reject {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  20% {
+    translate: -3px 0;
+  }
+  45% {
+    translate: 2.5px 0;
+  }
+  72% {
+    translate: -1.5px 0;
+  }
+}
+
 .mx-shimmer {
   background: linear-gradient(
       100deg,
@@ -292,8 +308,23 @@ html[data-mx-theme-swap] *::after {
 /* Fallback cross-fade when startViewTransition runs without radial origin */
 html:not([data-mx-vt])::view-transition-old(root),
 html:not([data-mx-vt])::view-transition-new(root) {
-  animation-duration: 320ms;
+  animation-duration: 180ms;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Universal tactile lift/settle animation for draggable content blocks */
+[data-mx-drag-card] {
+  transition:
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    opacity var(--mx-t-fast) var(--mx-ease-apple),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple);
+}
+[data-mx-drag-card][data-mx-block-dragging='true'] {
+  opacity: 0.5;
+  transform: scale(0.986);
+  box-shadow:
+    0 0 0 1.5px var(--mx-evidence),
+    var(--mx-shadow-md);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -303,7 +334,7 @@ html:not([data-mx-vt])::view-transition-new(root) {
     background: none;
   }
 
-  *,
+  *:not([data-mx-motion='essential']),
   *::before,
   *::after {
     animation-duration: 1ms !important;
@@ -312,5 +343,11 @@ html:not([data-mx-vt])::view-transition-new(root) {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
+  }
+
+  /* Keep essential busy spinners gently turning so reduced-motion users know work is in progress. */
+  [data-mx-motion='essential'] {
+    animation-duration: 2.2s !important;
+    animation-iteration-count: infinite !important;
   }
 }

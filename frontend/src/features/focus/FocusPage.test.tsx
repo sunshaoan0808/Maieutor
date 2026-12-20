@@ -433,3 +433,58 @@ it('updates the countdown clock on remainingTime ticks without recomputing page 
   expect(host.textContent).toContain('24:57')
   expect(getStatsSpy.mock.calls.length).toBe(callsAfterMount)
 })
+
+it('lets the user customize break duration and organize todos in 2-level sets', async () => {
+  usePomodoroStore.setState({ isRunning: false, isPaused: false, timerMode: 'focus', needsOvertimeConfirm: false, breakDuration: 5 })
+  await render()
+  expect(host.textContent).toContain('休息 5 分钟')
+
+  const breakToggle = host.querySelector<HTMLButtonElement>('button[aria-label="调整休息时长"]')
+  expect(breakToggle).toBeTruthy()
+  await act(async () => { breakToggle!.click() })
+  const popover = host.querySelector<HTMLElement>('[role="dialog"][aria-label="休息时长设置"]')
+  expect(popover).toBeTruthy()
+  const preset10 = [...popover!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '10m')
+  expect(preset10).toBeTruthy()
+  await act(async () => { preset10!.click() })
+  expect(usePomodoroStore.getState().breakDuration).toBe(10)
+  expect(host.textContent).toContain('休息 10 分钟')
+
+  const slider = popover!.querySelector<HTMLInputElement>('input[aria-label="自定义休息分钟数"]')
+  expect(slider).toBeTruthy()
+
+  const newSetBtn = host.querySelector<HTMLButtonElement>('button[aria-label="新建待办集"]')
+  expect(newSetBtn).toBeTruthy()
+  await act(async () => { newSetBtn!.click() })
+  const setInput = document.querySelector<HTMLInputElement>('#ft-set')
+  expect(setInput).toBeTruthy()
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  await act(async () => {
+    setter?.call(setInput, '学习 Agent')
+    setInput!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const createSetSubmit = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '创建')
+  expect(createSetSubmit).toBeTruthy()
+  await act(async () => { createSetSubmit!.click() })
+  expect(host.textContent).toContain('学习 Agent')
+  expect(host.textContent).toContain('查看此待办集统计')
+
+  const filterBar = host.querySelector('[role="tablist"][aria-label="待办集筛选"]')
+  const allChip = [...(filterBar?.querySelectorAll('button') ?? [])].find(b => b.textContent?.trim() === '全部')
+  expect(allChip).toBeTruthy()
+  await act(async () => { allChip!.click() })
+
+  const addInSetBtn = host.querySelector<HTMLButtonElement>('button[aria-label="在「学习 Agent」新增待办"]')
+  expect(addInSetBtn).toBeTruthy()
+  await act(async () => { addInSetBtn!.click() })
+  const taskInput = document.querySelector<HTMLInputElement>('#ft-title')
+  expect(taskInput).toBeTruthy()
+  await act(async () => {
+    setter?.call(taskInput, '精读第 2 章')
+    taskInput!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const saveTaskBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '保存')
+  expect(saveTaskBtn).toBeTruthy()
+  await act(async () => { saveTaskBtn!.click() })
+  expect(host.textContent).toContain('精读第 2 章')
+})

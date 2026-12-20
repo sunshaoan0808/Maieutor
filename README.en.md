@@ -2,24 +2,26 @@
 
 **English** · [中文](README.md)
 
-<img src="frontend/public/favicon.svg" alt="Maieutor logo" width="68" />
+<img src="frontend/public/favicon.svg" alt="Maieutor Logo" width="68" />
 
-# Maieutor · 启问
+# Maieutor
 
-**Learn how to learn.** · *不替你学，教你会学*
+**Don't let AI learn for you — learn how to learn.**
 
-**An open-source, self-hosted AI learning coach (formerly Mnemox) uniting private hybrid RAG, Socratic coaching, Feynman checks, adaptive roadmaps, Pomodoro focus, FSRS flashcards, and a Knowledge Nebula.**
+**An open-source, self-hostable AI learning coach for real mastery: silent lesson preparation grounded in textbooks and learning evidence, feedback on your own recalled answers, textbook exercises, interactive teaching aids, and cross-day continuation with transfer checks.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f6f4e.svg)](LICENSE)
-[![Docker](https://img.shields.io/badge/Docker-GHCR%20Prebuilt-2496ed.svg)](#self-host-in-5-minutes)
-[![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#architecture--tech-stack)
-[![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#architecture--tech-stack)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ed.svg)](#deployment-copy-to-your-ai-agent)
+[![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#tech-stack--repository-map)
+[![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#tech-stack--repository-map)
 
-[Live Demo](https://maieutor.com) · [Windows Desktop (.exe)](https://github.com/wlohf/Maieutor/releases/latest) · [Features & Screenshots](#features--screenshots) · [Architecture](#architecture--tech-stack) · [Self-Host](#self-host-in-5-minutes) · [Docs](docs/README.md)
+[Live Demo](https://maieutor.com) · [Windows v2.4.0](https://github.com/wlohf/Maieutor/releases/tag/v2.4.0) · [Why Maieutor](#why-maieutor) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
+
+Try a sample exercise after signup without a key. Chat requires your own model. Preparation and follow-up may use your model credits. The web app updates separately from Windows releases.
 
 <br />
 
-<img src="docs/assets/maieutor-landing.png" alt="Maieutor landing page and four-act learning loop showcase" width="96%" />
+<img src="docs/assets/maieutor-landing.png" alt="Maieutor Landing & Core Learning Loop" width="96%" />
 
 </div>
 
@@ -27,69 +29,179 @@
 
 ## Why Maieutor?
 
-Generic AI chats hand out fluent answers that easily create an **illusion of competence**. Maieutor encodes evidence-based cognitive science directly into its product interactions and data loop:
+Real learning takes effort, yet most study apps and generic AI chats fail in four predictable ways:
 
-- **Questions before ready-made answers:** built-in Socratic coaching (`/socratic`), Feynman plain-language checks (`/feynman`), and progressive quizzes (`/quiz`) expose conceptual gaps first, then confirm mastery only through independent answers and delayed retests.
-- **Traceable suggestions, confirm-before-write:** every daily recommendation links back to your real materials, mistakes, focus logs, and review records; notes, tasks, wrong questions, flashcards, and roadmap edits are always **drafted first and saved only after your confirmation**.
-- **Side clarification threads keep the main flow clean:** highlight any unfamiliar term in chat or source reading to open an isolated side clarification drawer; a fast model distills the blind spot and sends it straight to your FSRS flashcard inbox.
-- **Cross-tool learning middle layer with full ownership:** connect **ChatGPT via MCP / OAuth**, schedule **Obsidian** sync, or run locally with **Ollama / LM Studio**. Licensed under MIT, all data lives strictly in your own database and volumes.
+1. **The Fluency Illusion**: Getting direct answers from a chatbot or passively highlighting feels productive, but falls apart the next day or on an unfamiliar problem.
+2. **Tool Overhead Kills Momentum**: Requiring learners to split textbooks, pick methodology buttons, curate error logs, and manage review schedules turns the study tool itself into work.
+3. **Lost Focus, Lossy Compression & AI Misjudgments**: Feeding a 400-page PDF into a chat window loses focus; compressing a 50-turn thread erases key examples; and mid-chat AI misunderstandings pollute review decks and long-term memory with false mistakes.
+4. **Isolated Flashcards Don't Transfer**: Drilling disconnected prompts teaches verbatim recall rather than understanding how concepts connect and applying them in new scenarios.
+
+**Maieutor's philosophy**: You decide what to learn. Maieutor helps organize the chapters, plan the next lesson, practice recall, review original answers and try a variation later.
 
 ---
 
-## Features & Screenshots
+## Core Capabilities & Differentiators
 
-> All screenshots below are captured from an isolated demo environment populated with synthetic multi-domain study data (zero real learner data). Maieutor supports **Warm Paper** and **Dark Ink** themes along with bilingual Chinese/English UI.
+### v2.4.0 Teaching Highlights
 
-### 1. AI Learning Coach, Built-in Skills, Mindmap Canvas & Side-Thread Clarifications
+- **Silent lesson preparation & direct chapter access:** during idle time, prepare lessons from textbook passages, the last stopping point, and observed misconceptions; unify the chapter roadmap and revisit parked tangents in relevant lessons.
+- **Recall-based feedback on original answers:** generate feedback on the learner’s actual response in the background and carry it into subsequent practice and remediation; distinguish reading, understanding, and independent performance, with delayed variant retests.
+- **Textbook exercises:** surface identified end-of-chapter exercises in the reader and main coach; filter in-class questions by difficulty and remove weak, duplicate, or editorially incomplete items.
+- **Five interactive teaching aids (web coach):** cube-plane cross-sections, serial versus parallel workflow timing, secants approaching a tangent, Dijkstra shortest paths, and insertion versus bubble sort; reference a snapshot of current parameters in follow-up questions.
+- **Cross-model reliability:** strengthen structured-output and Gemini / OpenAI / Anthropic protocol validation, isolate model capability rejection records, and restore question cards, mindmaps, and action receipts through reconnect replay.
 
-- **10+ Built-in Learning Skills & Custom Import:** type `/` to invoke `/mindmap`, `/diagram`, `/deepread`, `/socratic`, `/feynman`, `/compare`, `/quiz`, `/roadmap`, `/review`, and `/plan`, or drag-and-drop local `.md/.json` custom Skills.
-- **Interactive Visual Rendering:** native interactive Mindmap Canvas (zoom, layout switching, SVG export, save to notes), Mermaid diagrams, and sandboxed HTML/SVG visual cards.
-- **Mid-stream Turn Steering & Project Workspaces:** steer generation mid-flight, organize chats and source files by study project, customize coach personas with scene quotes, and access quick guidance from the floating coach orb.
-- **Temporary Side-Thread Clarifications:** branch off to clarify unfamiliar concepts without polluting the main conversation; distill the exact misconception and turn it into an Anki card in one click.
+[Full v2.4.0 release notes (Chinese)](release-notes-v2.4.0.md)
 
-<p align="center">
-  <img src="docs/assets/maieutor-coach.png" alt="Maieutor AI Coach with interactive mindmap canvas and side-thread clarification drawer" width="96%" />
-</p>
 
-### 2. Daily Action Focus & Adaptive Learning Roadmaps
+| Dimension | Generic AI Chat / Note Apps | Maieutor |
+|---|---|---|
+| **Large & Scanned PDFs** | Whole-book prompts overflow context; scanned PDFs break | **P0/P1/P2 priority chapter queue + jump preemption + incremental chapter search**; built-in **scanned PDF lazy visual OCR, instant page capture & vision fallback chain** |
+| **Materials & Notes** | Reference sources mixed with personal notes; clunky toolbars | **Unified Materials & Notes file tree** (strict ground-truth vs learner-note isolation) + **Obsidian-style toolbar-free live Markdown editor** (live `- [ ] ` checkboxes, inline Mermaid/mindmaps, silent autosave) |
+| **Mindmaps & Roadmaps** | Static, uneditable outline dumps | **XMind-style canvas editor** (in-place add/edit/delete/undo, multiline nodes, coach `present_mindmap`), **folder-level mindmaps** and chapter-based book outlines |
+| **Study Plans & Habits** | Manual checklists disconnected from real pace | **3-tier Month/Week/Day plans + habit-aware AI hierarchical planner** synthesizing upstream plans, Pomodoro rhythm, completion rate & due reviews |
+| **Mistakes & Memory** | Misjudgments and manual tagging | **Transcript-based lesson review**, links back to original answers, corrections, automatic tagging and next-day follow-up questions |
+| **Long-Term Governance** | New chats lose context; bloated memory stores | **3-layer cross-window handoff** + **proactive metacognitive radar, reversible memory compaction, cross-domain transfer, daily decision limits & single-layer AI observer insights** |
+| **Verification & Ops** | Isolated verbatim flashcards; heavy multi-DB infra | **48h concept-lineage + variant retests**; **converged PostgreSQL / SQL single-database architecture** (zero external vector/graph DBs, dramatically lower RAM & simpler self-hosting) |
 
-- **Today's Priority Action:** synthesizes due reviews, active roadmap milestones, focus rhythm, and mistake patterns into one clear next action with traceable reasoning.
-- **Diagnostic Roadmap Canvas:** import structured outlines or AI-coached plans as drafts, refine stages, prerequisites, and independent exit criteria, then track progress with five-dimensional evidence and delayed retests.
+---
 
-<p align="center">
-  <img src="docs/assets/maieutor-today.png" alt="Maieutor Today dashboard and prioritized action" width="49%" />
-  <img src="docs/assets/maieutor-roadmap.png" alt="Maieutor adaptive learning roadmap canvas" width="49%" />
-</p>
+### 1. Unified Materials & Notes Tree, Priority PDF Prep & Scanned Lazy OCR
 
-### 3. Multi-Format Materials Library, Hybrid RAG & Page-Linked Close Reading
-
-- **Bulk Import & Safe Web Clipping:** drag and drop files, nested folders, or `.zip` archives (**PDF, DOCX, PPTX, EPUB, Markdown, HTML, TXT, and source code**), or clip public web URLs into Markdown with built-in SSRF protection.
-- **Hybrid Retrieval Pipeline:** semantic chunking + PostgreSQL `pg_trgm` sparse prefiltering + ChromaDB dense vector recall + Reciprocal Rank Fusion (RRF) + optional Cross-Encoder reranking.
-- **Side-by-Side Source Reader:** open a resizable PDF or Markdown reader next to your coaching thread with clickable `[P.N]` page citation jumps and selection-triggered clarifications.
-
-<p align="center">
-  <img src="docs/assets/maieutor-materials.png" alt="Maieutor materials library and chapter mastery outline" width="96%" />
-</p>
-
-### 4. Inkstone Pomodoro Focus & FSRS Spaced Flashcards
-
-- **Focus Instruments:** switch between **Inkstone Sundial** and **Liquid Hourglass** focus modes, bind timers directly to today's tasks, and review daily/weekly/lifetime focus statistics.
-- **FSRS Active Recall Loop:** schedule flashcards and mistake reviews via the FSRS spaced-repetition algorithm, with an integrated inbox that converts side-thread blind spots into flashcards in one click.
+- **Unified Library & Ground-Truth Isolation**: Manage authoritative study materials and personal Markdown notes side by side in one persistent file tree while strictly isolating personal notes from reference retrieval. Bind folders to projects once or dynamically; on Windows Desktop, open files directly in Explorer or copy paths in one click.
+- **Obsidian-Style Toolbar-Free Live Markdown Editor**: Distraction-free live preview where typing `- [ ] ` instantly renders interactive task checkboxes, Mermaid diagrams and interactive mindmaps render in place, screenshots paste/drop seamlessly, and edits autosave silently in the background with instant note switching.
+- **Priority Chapter Preparation Queue (P0/P1/P2)**: Large PDFs build their TOC tree in seconds and prepare retrieval chunks & page figures incrementally in the background. Jumping to any chapter immediately preempts at **P0 priority** so you can study and search without waiting for the entire book — protected by background zero-LLM-cost guardrails.
+- **Scanned PDF Lazy Visual OCR & Vision Fallback Chain**: Automatically detects image-only scanned PDFs and supports on-demand lazy visual OCR plus instant reading-pane page capture, gracefully falling back when no vision model is configured.
+- **Multi-Format Batch Import & Folder-Level Mindmaps**: Drag-and-drop files, nested folders, or `.zip` archives (**PDF, DOCX, PPTX, EPUB, Markdown, HTML, TXT, source code**) plus SSRF-safe web clipping, generating static book maps, folder-level aggregated mindmaps, and AI dependency roadmaps.
 
 <p align="center">
-  <img src="docs/assets/maieutor-focus.png" alt="Maieutor Inkstone Pomodoro timer and focus checklist" width="49%" />
-  <img src="docs/assets/maieutor-cards.png" alt="Maieutor FSRS flashcards and side-thread blindspot inbox" width="49%" />
+  <img src="docs/assets/maieutor-materials.png" alt="Unified Materials & Notes Tree, Outline Reader & Mastery Progress" width="96%" />
 </p>
 
-### 5. Knowledge Nebula & Dynamic Learning Insights
+### 2. Implicit Coaching Loop, XMind-Style Canvas Mindmaps & Resizable Workspace
 
-- **Multi-Domain Knowledge Nebula:** visualize concepts, prerequisite chains, and cross-domain bridges extracted from your materials and practice; switch between mastery coloring and material-nebula clustering to spot weak or unconfirmed concepts immediately.
-- **Analytics & Long-Term Memory Governance:** track peak study windows, completion rates, and rhythm trends; inspect, confirm, lock, or correct staged long-term memories before they influence coaching.
+- **Pedagogy Built In, Not Bolted On**: Automatically activates your configured prompt templates and moves naturally from plain-language analogies and Socratic probing to side-thread concept clarifications and Feynman checks. Power skills (`/mindmap`, `/diagram`, custom `.md/.json` skills) stay neatly tucked in the skill picker.
+- **Graphical Mindmap Editor**: Coaches can render structured mindmaps with cross-branch relations via `present_mindmap`. Edit nodes in place, undo or redo changes, enter multiple lines with `Shift+Enter`, and combine chapter maps into a book outline.
+- **Interactive Form Cards (`QuestionSetCard`) & Resizable Chat Column**: The AI coach emits structured single-choice, true/false, and short-answer cards straight into the composer; drag to resize both the chat column and the side-by-side reader pane.
+- **Streaming Conversation Digests & Provider UX**: 3-stage streaming digest timeouts with 30-minute cached preflight probes + post-failure triage and full thinking-model compatibility; rename custom AI provider display names anytime after creation.
 
 <p align="center">
-  <img src="docs/assets/maieutor-graph.png" alt="Maieutor Knowledge Nebula interactive concept graph" width="49%" />
-  <img src="docs/assets/maieutor-report.png" alt="Maieutor dynamic learning report and focus analytics" width="49%" />
+  <img src="docs/assets/maieutor-coach.png" alt="Coach Socratic Dialogue, Editable XMind-Style Mindmap & Side-Thread Clarification" width="96%" />
 </p>
+
+### 3. 3-Tier Month / Week / Day Plans & Habit-Aware AI Hierarchical Planner
+
+- **Cohesive 3-Tier Planning Workspace**: Switch smoothly across **Month / Week / Day** plans with an Apple-grade calendar & collapsible week strip. Daily plans automatically surface upstream weekly focus and monthly goals while staying in live two-way sync with goal tasks and the Today checklist.
+- **Habit-Aware AI Hierarchical Planner**: Instead of generating generic checklists, the planner reads your **upstream month/week priorities, Pomodoro focus rhythm, recent completion rate, and due FSRS review load** to draft realistic, actionable plans.
+
+<p align="center">
+  <img src="docs/assets/maieutor-plans.png" alt="3-Tier Month/Week/Day Study Plans & Habit-Aware AI Planner" width="96%" />
+</p>
+
+### 4. Lesson Review, Silent Auto-Tagging & Nightly Note Diagnosis
+
+- **Post-lesson review**: The coach checks original messages and later clarifications before suggesting review cards. Check the **`[Source turn]`** or use **`[× Misjudged, remove]`** to correct an entry.
+- **Silent AI Auto-Classification & Tagging**: Newly created or imported Anki flashcards and wrong questions are automatically categorized and tagged in the background with zero manual deck housekeeping.
+- **Nightly Background Note Diagnosis + Next-Day Socratic Probes**: Analyzes your daily notes overnight to spot hidden misconceptions or reasoning leaps, surfacing a single gentle **Socratic counterexample probe** on the Today page the next morning.
+
+<p align="center">
+  <img src="docs/assets/maieutor-cards.png" alt="FSRS Spaced-Repetition Cards, Auto-Tagging & Mistake Distillation" width="49%" />
+  <img src="docs/assets/maieutor-graph.png" alt="Knowledge Nebula Concept Graph & Cross-Domain Connections" width="49%" />
+</p>
+
+### 5. 3-Layer Cross-Window Continuation & Long-Term Memory Governance
+
+- **Multi-Window Same-Chapter Learning**: Progress attaches to chapters rather than one endless chat. Open a fresh continuation window anytime and automatically carry over **① an uncompressed Structured Chapter Handoff Card + ② Verbatim Tail Hot Replay (last 4–6 turns) + ③ Citation-Anchored Summary (`[conv#ID msg#range]`) backed by `read_conversation`**.
+- **Memory Governance & Adaptive Coaching**: Features **proactive metacognitive radar, reversible memory compaction, and cross-domain transfer**; caps daily decision-queue items and streamlines reviews into a **single-layer AI observer insight panel**; unifies **5-tab batch multi-select delete & collapsible category groups**; and equips the agent with internal adaptive distillation-policy tools.
+
+### 6. 48h Concept-Lineage Retests, Today Cockpit & Converged PostgreSQL Architecture
+
+- **Automated 48h Concept-Lineage + Variant Retests**: Opens every due retest with a clickable **Concept Lineage Bar** (`Prerequisite → [Current] → Downstream / Confusable`), followed by a **scenario-shifted variant** (never verbatim repetition). Honest mastery tracking records hint-assisted passes as **`Solved with hint`** and preserves an independent 48h check.
+- **Single-Primary-Action Today Cockpit & 4-Item Sidebar**: Arbitrates **`Due lineage retest > Resume unfinished chapter > Next AI roadmap step`** into one focused hero card; folds Today's tasks, monthly square focus heatmap, and project progress neatly underneath.
+- **Converged PostgreSQL / SQL Storage, Offline Sync & Open Ecosystem**: RAG (`pg_trgm` sparse matching + SQL retrieval projection + RRF + optional rerank), concept graph, and temporal memory all run natively on **PostgreSQL 16 / SQLite** — zero external vector or graph databases required. Includes Dexie IndexedDB offline sync, per-scenario BYOK routing (**OpenAI / Claude / Gemini / DeepSeek / SiliconFlow / Ollama / LM Studio**), **ChatGPT MCP / OAuth**, and **Obsidian** sync under the MIT license.
+
+<p align="center">
+  <img src="docs/assets/maieutor-today.png" alt="Today Primary-Action Cockpit, Synced Tasks & Monthly Heatmap" width="49%" />
+  <img src="docs/assets/maieutor-roadmap.png" alt="Adaptive Learning Roadmap & Mastery Progress" width="49%" />
+</p>
+
+---
+
+## Deployment (Copy to Your AI Agent)
+
+Instead of manually typing commands step by step, pick your scenario and **copy-paste the prompt straight to your AI coding agent** (Claude Code, Codex, Cursor, Windsurf, Antigravity, etc.).
+
+### Scenario 1: Local Docker Build from Source
+
+> **First-Time Setup (Copy to Agent)**
+> ```text
+> Please deploy https://github.com/wlohf/Maieutor.git locally using Docker:
+> 1. Clone the repo and run python3 scripts/init_local_env.py from the root. Keep any existing .env private and intact.
+> 2. Start it with: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+> 3. Wait for the database, verify backend /health returns 200 and `alembic current` is at head, then give me the local URL and remind me where to add my AI key in Settings.
+> ```
+
+> **Upgrade an existing prebuilt deployment with GHCR pull access**
+> ```text
+> Back up PostgreSQL and uploads, keep the existing .env and update the repo. Run these commands in order, stopping on failure. Verify `alembic current` and `/health` afterwards.
+> docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml pull
+> docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d --no-build
+> ```
+
+### Scenario 2: Public HTTPS Server (Build from Source + Reverse Proxy)
+
+> **Production Build + Domain HTTPS (Copy to Agent)**
+> ```text
+> Please deploy https://github.com/wlohf/Maieutor.git in production mode on this Linux server for https://<YOUR_DOMAIN>:
+> 1. Clone the repo, create .env from .env.example with strong DB_PASSWORD and SECRET_KEY, and set CORS_ORIGINS='["https://<YOUR_DOMAIN>"]', PUBLIC_BASE_URL="https://<YOUR_DOMAIN>", TRUST_PROXY_HEADERS=true, TRUSTED_PROXY_HOPS=2.
+> 2. Build and start with: MNEMOX_REVISION="$(git rev-parse HEAD)" docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build (publishes only 127.0.0.1:18181). Register the first administrator before opening access.
+> 3. Configure host Caddy (or Nginx with proxy_buffering off for SSE) to reverse proxy https://<YOUR_DOMAIN> to 127.0.0.1:18181, then verify HTTPS access and /health 200.
+> ```
+
+> **Connect Local Ollama / LM Studio on Host (Copy to Agent)**
+> ```text
+> Please enable my Dockerized Maieutor instance to reach Ollama (port 11434) or LM Studio (port 1234) on the host: set ALLOW_PRIVATE_AI_ENDPOINTS=true in .env, verify host.docker.internal mapping, restart backend, test connectivity from inside the container, and tell me the exact Base URL to enter under Settings -> AI Models.
+> ```
+
+### Scenario 3: Local Dev Mode (SQLite, No Docker)
+
+> **Run Backend + Frontend Locally (Copy to Agent)**
+> ```text
+> Please start Maieutor locally in dev mode without Docker (SQLite default):
+> 1. Set up a Python venv in backend/, install requirements.txt, and start uvicorn app.main:app --reload --port 8000.
+> 2. Install npm packages in frontend/ and run npm run dev.
+> 3. Confirm both the frontend URL and backend /health work.
+> ```
+
+### Scenario 4: Windows Desktop App
+
+Download the latest **`Maieutor-Setup-x.y.z.exe`** from [GitHub Releases](https://github.com/wlohf/Maieutor/releases/latest) and run it directly (bundled SQLite & backend — no Python, Node.js, or Docker required).
+
+<details>
+<summary><strong>Quick Reference for Agents & Manual Ops</strong></summary>
+
+| Item | Value |
+|---|---|
+| **Prebuilt Local** | `docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d` (`http://localhost`) |
+| **Source Build Local** | `docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build` |
+| **Production Reverse Proxy** | `MNEMOX_REVISION="$(git rev-parse HEAD)" docker compose -f docker-compose.yml -f docker-compose.selfhost.yml up -d --build` (`127.0.0.1:18181`) |
+| **Required `.env` Secrets** | `DB_PASSWORD`, `SECRET_KEY` (≥32 chars) |
+| **Public Proxy `.env`** | `CORS_ORIGINS`, `PUBLIC_BASE_URL`, `TRUST_PROXY_HEADERS=true`, `TRUSTED_PROXY_HOPS=2` |
+| **Host Ollama / LM Studio** | `ALLOW_PRIVATE_AI_ENDPOINTS=true` + `http://host.docker.internal:11434/v1` in Settings → AI Models |
+| **Ops Guides** | [Deployment](docs/deployment.md) · [Backup & Restore](docs/daily-backup.md) · [Security](docs/security.md) |
+
+</details>
+
+---
+
+## Common Pitfalls
+
+Only the real gotchas that frequently trip people up:
+
+1. **Replace `.env` placeholder secrets & keep personal AI keys out of `.env`**: Startup requires strong `DB_PASSWORD` and ≥32-char `SECRET_KEY`. Logged-in users configure their own encrypted model keys in **Settings → AI Models**; `.env` AI keys are not used for authenticated user chats.
+2. **Docker cannot reach host Ollama / LM Studio**: Use `http://host.docker.internal:11434/v1` (not `localhost`) **and** set `ALLOW_PRIVATE_AI_ENDPOINTS=true` in `.env` (private endpoints are blocked by default for SSRF safety).
+3. **Public reverse proxy breaks auth/OAuth or stalls streaming**: Always set `CORS_ORIGINS`, `PUBLIC_BASE_URL`, `TRUST_PROXY_HEADERS=true`, and `TRUSTED_PROXY_HOPS=2`, and disable response buffering (`proxy_buffering off;`) for SSE streaming.
+4. **Admin promotion & password recovery without SMTP**: Only the very first registered user on a fresh database becomes admin. On existing instances, run `docker compose exec backend python -m app.cli.accounts promote <username>` (or `reset-link` / `set-password` for recovery).
+5. **Image-only scanned PDFs & visual OCR**: Maieutor now includes **scanned PDF lazy visual OCR, instant reading-pane page capture, and a vision fallback chain** (with background zero-LLM-cost guardrails by default so whole scanned textbooks never silently drain API credits). Configure a vision-capable model under **Settings → AI Models** to recognize pages on demand; if no vision model is configured yet, you can still paste screenshots of any page into chat or quick notes.
 
 ---
 
@@ -99,35 +211,34 @@ Generic AI chats hand out fluent answers that easily create an **illusion of com
 
 ```mermaid
 flowchart TB
-    subgraph Client["Clients & External Entry Points"]
-        Web["Web Workspace<br/>React 18 · TypeScript · Vite · IndexedDB Offline Sync"]
-        Desktop["Windows Desktop App<br/>Electron · Splash Screen · Auto-Updater · Bundled Backend"]
+    subgraph Client["Client & External Entry Layer"]
+        Web["Web Workspace<br/>React 18 · TypeScript · Vite · 4-Core Sidebar · Persistent Utility Rail · IndexedDB Sync"]
+        Desktop["Windows Desktop App<br/>Electron · Splash · Auto-Update · Explorer File Actions · Managed Local Backend"]
         Ext["External Ecosystem<br/>ChatGPT MCP / OAuth · Scheduled Obsidian Sync"]
     end
 
-    subgraph Gateway["API & Protocol Gateway (FastAPI · Uvicorn)"]
-        REST["REST API & SSE Streaming Engine<br/>JWT Auth · Rate Limiting · Mid-Stream Turn Steering"]
-        MCP["Streamable HTTP MCP Server<br/>OAuth 2.0 / PAT · External Memory Bridge"]
+    subgraph Gateway["API & Protocol Gateway (FastAPI · Uvicorn · Pure ASGI Middleware)"]
+        REST["REST API & SSE Streaming Engine<br/>JWT Auth · Rate Limiting · Mid-Stream Steering · 3-Stage Digest Timeouts"]
+        MCP["Streamable HTTP MCP Server<br/>OAuth 2.0 / PAT · External Learning Memory Bridge"]
     end
 
-    subgraph Core["Core Intelligence & Pedagogy Engine (app/services & app/agents)"]
-        Coach["Proactive Learning Coach Agent<br/>Policy Engine · Personas · Redline Guardrails · Draft Confirmation"]
-        Skills["Skills & Side-Thread Runtime<br/>10+ Slash Skills · Isolated Concept Drawers · Fast Distillation"]
-        RAG["Hybrid RAG Pipeline<br/>Semantic Chunking · pg_trgm Sparse Filter · Dense Recall · RRF · Rerank"]
-        Loop["Learning Loop & Scheduling<br/>Roadmap Canvas · FSRS Scheduler · Delayed Retests · 5D Evidence"]
+    subgraph Core["Core Intelligence & Teaching Engine (app/services & app/agents)"]
+        Coach["Proactive Study Coach Agent<br/>teaching-v2 Policy · Auto Prompt Activation · Form Quizzes · present_mindmap · Vision Fallback"]
+        Continuity["Lesson Review & Memory Governance<br/>Idle Review · Nightly Note Diagnosis · 3-Layer Handoff · Metacognitive Radar · Compaction"]
+        RAG["Priority Material Prep & Unified Retrieval<br/>P0/P1/P2 Chapter Queue · Scanned Lazy OCR · Unified Library Tree · pg_trgm + SQL Projection + RRF"]
+        Loop["Learning Loop & Hierarchical Planner<br/>3-Tier Habit-Aware AI Plans · Folder/Book Mindmaps · FSRS · 48h Lineage Retests · Today Cockpit"]
     end
 
-    subgraph AI["Model & Tool Routing Layer (app/ai)"]
-        Router["Role-Based Tool Router<br/>Dedicated Models for Chat / Fast Distill / Embedding / Rerank"]
-        Providers["Multi-Protocol Provider Codecs<br/>OpenAI · Claude · Gemini · DeepSeek · SiliconFlow · Ollama / LM Studio"]
-        WebTools["Safe External Tools<br/>Multi-Provider Web Search · Cache · SSRF-Safe Web Fetch"]
+    subgraph AI["AI Model & Tool Routing (app/ai)"]
+        Router["Multi-Scenario Model Router & Probing<br/>Chat / Fast Digest / Vision OCR / Rerank · 30-Min Cached Preflight & Post-Failure Triage"]
+        Providers["Multi-Protocol Providers<br/>OpenAI · Claude · Gemini · DeepSeek · SiliconFlow · Ollama / LM Studio (Editable Display Names)"]
+        WebTools["Safe External Tools<br/>Multi-Source Web Search · Cache · SSRF-Safe Web Fetch"]
     end
 
-    subgraph Storage["Canonical Storage & Async Projection"]
-        SQL[("Canonical SQL Database<br/>SQLite (Local) / PostgreSQL 16 (Prod)<br/>88 Alembic Revisions")]
-        Vector[("Vector & File Store<br/>ChromaDB · Local Upload Volumes")]
-        Outbox["Projection Outbox & Workers<br/>Retrieval Projection · Memory Consolidation · Digests · External Inbox"]
-        Graph[("Optional Graph Backends<br/>Neo4j Path Traversal · Graphiti Temporal Slice")]
+    subgraph Storage["Converged PostgreSQL / SQL Storage & Async Projection"]
+        SQL[("Canonical SQL Single Source of Truth<br/>SQLite (Local/Desktop) / PostgreSQL 16 + pg_trgm (Prod)<br/>102 Alembic Revisions · RAG Projections · Concept Graph · Temporal Memory")]
+        Files[("Local Upload & Media Volumes<br/>Source Docs · Extracted Page Figures · Note Images · OCR Cache")]
+        Outbox["Projection Outbox & Background Workers<br/>Priority Chapter Queue · Retrieval Projection · Nightly Diagnosis · Auto-Tagging · Memory Consolidation"]
     end
 
     Web -->|REST / SSE| REST
@@ -135,163 +246,72 @@ flowchart TB
     Ext -->|MCP / OAuth| MCP
 
     REST --> Coach
-    REST --> Skills
+    REST --> Continuity
     REST --> RAG
     REST --> Loop
     MCP --> Coach
     MCP --> Loop
 
     Coach --> Router
-    Skills --> Router
+    Continuity --> Router
     RAG --> Router
+    Loop --> Router
     Router --> Providers
     Coach --> WebTools
 
     Coach --> SQL
+    Continuity --> SQL
     Loop --> SQL
     RAG --> SQL
-    RAG --> Vector
+    RAG --> Files
     SQL --> Outbox
-    Outbox --> Vector
-    Outbox -.->|Optional Rollout| Graph
+    Outbox --> SQL
+    Outbox --> Files
 ```
 
 ### Core Learning Loop & Data Flow
 
 ```mermaid
 flowchart LR
-    A["1. Ingest Sources<br/>PDF / Office / ZIP / Web Clip / Obsidian"] --> B["2. Knowledge Indexing<br/>Chunking · Hybrid RAG · Concept Extraction"]
-    B --> C["3. Guided Study<br/>Socratic & Feynman Coach<br/>Mindmaps + Side Clarifications"]
-    C --> D["4. Confirm-Before-Write<br/>Drafts -> User Approval<br/>Notes / Mistakes / Cards / Roadmaps"]
-    D --> E["5. Focus & Active Recall<br/>Pomodoro · FSRS Reviews<br/>Delayed Independent Retests"]
-    E --> F["6. Evidence Feedback<br/>Update Mastery & Nebula<br/>Power Tomorrow's Priority Action"]
+    A["1. Ingest & Priority Prep<br/>Unified Materials/Notes Tree · P0 Chapter Preempt · Lazy Visual OCR"] --> B["2. Mindmaps, Roadmap & 3-Tier Plans<br/>XMind Canvas Maps · AI Roadmap · Habit-Aware Month/Week/Day Planner"]
+    B --> C["3. Guided Chapter Study<br/>Seamless Prompt Templates · Form Cards<br/>Toolbar-Free Live Notes + Side Threads"]
+    C --> D["4. Lesson Review & Diagnosis<br/>Original Answers · Silent Auto-Tagging<br/>Nightly Note Diagnosis · 3-Layer Handoff"]
+    D --> E["5. 48h Lineage + Variant Retest<br/>FSRS Scheduling · Concept Lineage<br/>Novel-Scenario Variants · Honest Mastery"]
+    E --> F["6. Today Single Primary Action<br/>Next-Day Counterexample Probe + #1 Highest-Leverage Step"]
     F -.->|Closed Loop| C
 ```
 
-### Tech Stack
+### Tech Stack & Repository Map
 
-| Layer | Technologies |
-| --- | --- |
-| **Frontend** | React 18, TypeScript 5, Vite, React Router 6, TanStack Query, Zustand, CSS Modules + Design Tokens |
-| **Visuals & Offline** | Custom MindmapCanvas, Mermaid, Sandboxed HTML/SVG, PDF.js, ECharts, KaTeX, Toast UI Editor, Dexie (IndexedDB Sync) |
-| **Backend** | Python 3.10+, FastAPI, Uvicorn, Pydantic Settings, MCP Streamable HTTP |
-| **Data & Retrieval** | SQLAlchemy 2 Async, SQLite (local) / PostgreSQL 16 + `pg_trgm` (production), Alembic, ChromaDB, optional Neo4j / Graphiti |
-| **AI Providers** | Unified codecs for OpenAI (Chat / Responses), Anthropic Messages, Google Gemini, DeepSeek, SiliconFlow, Ollama, LM Studio |
-| **Desktop & Ops** | Electron (splash screen, rotating logs, auto-update), Docker Compose, GHCR prebuilt images, GitHub Actions CI & Secret Scan |
-
-### Repository Layout
+- **Backend**: Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic (102 revisions) · PostgreSQL 16 (`pg_trgm` + converged SQL retrieval, concept graph & temporal memory) / SQLite · `py-fsrs` · `pypdf`
+- **Frontend**: React 18 · TypeScript · Vite · TanStack Query · Zustand · Dexie (IndexedDB sync) · CodeMirror Toolbar-Free Live Markdown Editor · KaTeX · Mermaid · Custom XMind-Style Mindmap Canvas
+- **Desktop & Ecosystem**: Electron (Windows) · Streamable HTTP MCP Server (OAuth 2.0 / PAT) · Obsidian Sync
 
 ```text
 Maieutor/
-├── backend/                  # FastAPI API, learning services, hybrid RAG, MCP server, Alembic migrations
-│   ├── app/ai/               # Multi-protocol model codecs, catalog, tool routing, RAG service
-│   ├── app/agents/           # Agent kernel and study plan execution runtime
-│   ├── app/mcp/              # ChatGPT MCP server, OAuth auth, and learning import bridge
-│   ├── app/models/           # Canonical SQLAlchemy domain models
-│   ├── app/routers/          # Domain-scoped REST & SSE API routes
-│   ├── app/services/         # Coach policy, hybrid retrieval, FSRS, roadmaps, side threads, outbox workers
-│   └── alembic/versions/     # Unified SQLite / PostgreSQL schema migrations
-├── frontend/                 # React + TypeScript learning workspace and Landing Page
-│   └── src/features/         # Domain modules: landing, today, coach, roadmap, materials, focus, cards, graph, report, memory, settings
-├── desktop/                  # Windows Electron shell, backend lifecycle manager, auto-updater
-├── integrations/             # External ecosystem plugins (e.g., DSH-Maieutor MCP bridge)
-├── docs/                     # ADRs, technical baseline, deployment & backup guides, visual assets
-└── docker-compose*.yml       # Local, prebuilt GHCR, and public reverse-proxy Compose definitions
+├── backend/
+│   ├── app/ai/               # Multi-provider adapters, scenario routing, preflight/post-failure probing & vision fallback
+│   ├── app/agents/           # Agent kernel, adaptive memory distillation tools, review & hierarchical plan executors
+│   ├── app/mcp/              # Streamable HTTP MCP server, OAuth 2.0 / PAT auth & external learning memory bridge
+│   ├── app/models/           # SQLAlchemy models (PeriodPlan, ChapterPrepJob, NoteDiagnosis, SQL concept graph & temporal memory)
+│   ├── app/routers/          # REST / SSE routers (chat, materials, plans, memory, review, today, anki, wrong_questions ...)
+│   ├── app/services/         # Lesson review, 3-layer handoff, lineage retests, priority PDF prep & lazy OCR, PostgreSQL RAG, nightly diagnosis
+│   └── alembic/versions/     # Unified SQLite / PostgreSQL migrations (102 revisions)
+├── frontend/src/
+│   ├── app/                  # 4-core sidebar, AppShell, Right Utility Rail, command palette & offline Query client
+│   ├── features/             # today / coach / materials / notes / plans / memory / review / cards / wrong / roadmap / graph / focus / report / settings
+│   └── sync/                 # Dexie local DB & idempotent incremental sync engine
+├── desktop/                  # Windows Electron shell, native Explorer actions & managed local backend
+├── docs/                     # Architecture notes, deployment, backup & security guides
+└── docker-compose*.yml       # Local, prebuilt GHCR & public reverse-proxy Compose overlays
 ```
 
 ---
 
-## Self-Host in 5 Minutes
+## Docs, Community & License
 
-### Option 1: Windows Desktop Installer (Zero Setup)
+- **Docs**: [Docs Index](docs/README.md) · [Technical Baseline](docs/technical.md) · [Deployment](docs/deployment.md) · [Backup & Restore](docs/daily-backup.md) · [Security](docs/security.md) · [Contributing](CONTRIBUTING.md)
+- **Community**: [LINUX DO](https://linux.do/)
+- **License**: [MIT License](LICENSE)
 
-Download the latest **`Maieutor-Setup-x.y.z.exe`** from [GitHub Releases](https://github.com/wlohf/Maieutor/releases/latest) and run it locally with bundled SQLite and backend (no Python, Node.js, or Docker required).
-
-### Option 2: Prebuilt Docker Images (Recommended, no local build)
-
-```bash
-git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
-cp .env.example .env && nano .env
-docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.local.yml up -d
-```
-
-### Option 3: Build from Source
-
-```bash
-git clone https://github.com/wlohf/Maieutor.git && cd Maieutor
-cp .env.example .env && nano .env
-docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
-```
-
-Replace **`DB_PASSWORD`** with a strong random password and **`SECRET_KEY`** with a random string of at least 32 characters (`python -c "import secrets; print(secrets.token_urlsafe(48))"`). **Never commit `.env`.**
-
-Open [http://localhost](http://localhost) and create your account (the first user on a fresh installation automatically becomes an administrator).
-
-### Option 4: Local Development Setup
-
-```bash
-# 1. Start backend (uses local SQLite with automatic migrations by default)
-cd backend && python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-
-# 2. Start frontend in a second terminal
-cd frontend && npm install && npm run dev
-```
-
-### Configure AI Models & Tool Routing in the Web App
-
-- **One-Click Presets:** open onboarding or **Settings → AI Models** to pick **DeepSeek, OpenAI, Claude, SiliconFlow, Ollama, or LM Studio**, paste your API key (or local URL), and verify connectivity.
-- **Role-Based Routing:** assign separate models or direct credentials for primary coaching, fast side-thread distillation/digests, vector embeddings, and Cross-Encoder reranking.
-- **Docker + Host Ollama / LM Studio:** set the endpoint to `http://host.docker.internal:11434/v1` and enable `ALLOW_PRIVATE_AI_ENDPOINTS=true` in `.env`.
-
-See the [Deployment Guide](docs/deployment.md) and [Backup & Recovery](docs/daily-backup.md) for public HTTPS hosting, security hardening, and upgrades.
-
----
-
-## FAQ
-
-<details>
-<summary><strong>1. Do I need an API key to use Maieutor?</strong></summary>
-
-No. Materials, PDF/Markdown close reading, planning, Pomodoro focus, mistake notebook, FSRS flashcards, Knowledge Nebula, and demo exploration all work without a model key. You only need an AI provider for native coaching, semantic vector search, or fast distillation; you can also reuse ChatGPT through the MCP bridge.
-</details>
-
-<details>
-<summary><strong>2. Who becomes administrator, and how are sign-ups controlled?</strong></summary>
-
-On a fresh install, the first registered account becomes an administrator. Existing instances **never auto-promote** users; explicitly run `python -m app.cli.accounts promote <username>` on the server. Administrators can then toggle open, invite-only, or closed registration and issue invite codes or one-time reset links in **Settings → User administration** (no SMTP required).
-</details>
-
-<details>
-<summary><strong>3. Forgot password or want email verification?</strong></summary>
-
-- **Without SMTP:** ask an administrator to generate a one-time reset link in **Settings → User administration**. Administrators can run `docker compose exec backend python -m app.cli.accounts reset-link <username>` or `set-password <username>` on the server. All prior sessions are revoked after a reset.
-- **With SMTP (optional):** configure `SMTP_HOST`, `SMTP_FROM`, `PUBLIC_BASE_URL`, plus `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_SECURITY` (`starttls`, `ssl`, or `none`) in `.env` and restart the backend.
-</details>
-
-<details>
-<summary><strong>4. How do data export and account deletion work?</strong></summary>
-
-Under **Settings → Account → Your data**, export learning records, notes, and original uploads as a ZIP (available for 24 hours; excludes passwords and API keys).
-
-Account deletion disables sign-in immediately and runs a durable, retryable cleanup across SQL rows, vector/graph projections, and uploads. Keep the independent `data/account_deletions.jsonl` journal outside database snapshot restores and run `python -m app.cli.accounts reapply-deletions` after any restore; see [Backup & Recovery](docs/daily-backup.md).
-</details>
-
-<details>
-<summary><strong>5. Where is my data stored?</strong></summary>
-
-Everything stays in your own database and volumes. Backups, access control, and upgrades are under your control; see [Deployment Guide](docs/deployment.md). Missing release manifests on private forks are handled quietly without disrupting any feature.
-</details>
-
----
-
-## Documentation & Contributing
-
-- [Docs Index](docs/README.md) · [Technical Baseline](docs/technical.md) · [Deployment Guide](docs/deployment.md) · [Security](docs/security.md) · [Contributing](CONTRIBUTING.md)
-
-## License
-
-Released under the [MIT License](LICENSE): free to use, modify, copy, distribute, and use commercially while retaining copyright and license notices, with no network copyleft requirement.
-
-> **About the name:** **启 (Qǐ)** draws on Confucius's *"do not enlighten until the learner strives to understand"*; **Maieutor** alludes to Socratic *maieutics*—helping learners give birth to genuine understanding through thoughtful questions.
+> **Origin of the name**: **Maieutor** comes from Socratic *maieutics* (midwifery of ideas) — instead of handing you answers to memorize, it asks the right questions and verifies real transfer.

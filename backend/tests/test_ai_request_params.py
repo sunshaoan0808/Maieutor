@@ -48,6 +48,21 @@ class RequestParameterRulesTests(unittest.TestCase):
                 self.assertEqual(params[field], expected if protocol == CHAT_COMPLETIONS else {"effort": expected})
             self.assertNotIn(field, request_parameters(protocol, "gpt-5", .7, 32000))
 
+    def test_deepseek_flash_and_v4_classified_as_thinking_models(self):
+        for model in ("deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-reasoner"):
+            self.assertTrue(is_thinking_model(model), model)
+            self.assertEqual(default_output_tokens(model, None), 16000, model)
+        self.assertFalse(is_thinking_model("deepseek-chat"))
+        self.assertEqual(default_output_tokens("deepseek-chat", None), 4096)
+        self.assertEqual(
+            request_parameters(CHAT_COMPLETIONS, "deepseek-flash", 0.0, 16000, reasoning_effort="low")["reasoning_effort"],
+            "low",
+        )
+        self.assertEqual(
+            request_parameters(RESPONSES, "deepseek-v4.1-flash", 0.0, 16000, reasoning_effort="low")["reasoning"],
+            {"effort": "low"},
+        )
+
     def test_reasoning_effort_ignores_ordinary_models_and_validates(self):
         for protocol, model in [
             (CHAT_COMPLETIONS, "gpt-4o"), (RESPONSES, "gpt-4.1"),
@@ -397,6 +412,51 @@ class ProviderWireTests(unittest.IsolatedAsyncioTestCase):
         ))
         self.assertEqual(await responses.chat(self.messages), "partial")
         self.assertTrue(responses.last_response_truncated)
+
+    async def test_responses_chat_stream_resets_last_response_truncated(self):
+        responses = ResponsesAdapter(api_key="test", model="gpt-5",
+                                     base_url="https://relay.example/v1")
+
+        class _FakeStream:
+            def __init__(self, events):
+                self._events = list(events)
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if not self._events:
+                    raise StopAsyncIteration
+                return self._events.pop(0)
+
+            async def close(self):
+                pass
+
+        incomplete_events = [
+            SimpleNamespace(type="response.output_text.delta", delta="half"),
+            SimpleNamespace(
+                type="response.incomplete",
+                response=SimpleNamespace(
+                    status="incomplete",
+                    incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+                ),
+            ),
+        ]
+        complete_events = [
+            SimpleNamespace(type="response.output_text.delta", delta="full answer"),
+            SimpleNamespace(type="response.completed", response=SimpleNamespace(status="completed")),
+        ]
+        responses.client.responses.create = AsyncMock(
+            side_effect=[_FakeStream(incomplete_events), _FakeStream(complete_events)]
+        )
+
+        first = [chunk async for chunk in responses.chat_stream(self.messages)]
+        self.assertEqual("".join(first), "half")
+        self.assertTrue(responses.last_response_truncated)
+
+        second = [chunk async for chunk in responses.chat_stream(self.messages)]
+        self.assertEqual("".join(second), "full answer")
+        self.assertFalse(responses.last_response_truncated)
 
     async def test_connection_probe_for_claude_opus_5_and_gpt_5(self):
         claude = ClaudeProvider(api_key="test", model="claude-opus-5")

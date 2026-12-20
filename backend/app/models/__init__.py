@@ -9,6 +9,8 @@ from app.models.auth_desktop_code import AuthDesktopCode  # noqa: F401
 from app.models.revoked_session_token import RevokedSessionToken  # noqa: F401
 from app.models.chat import ChatProject, ChatProjectFolder, ChatProjectMaterial, ChatConversation, ChatMessage, ChatToolCall, ChatActionDraft, ChatExecutionResume  # noqa: F401
 from app.models.execution_journal import ChatExecutionEvent  # noqa: F401
+from app.models.coach_session_state import CoachSessionBatch, CoachSessionState  # noqa: F401
+from app.models.coach_settlement import CoachLessonWakeup, CoachSettlementProposal  # noqa: F401
 from app.models.external_chat import (  # noqa: F401
     ExternalChatCheckpoint,
     ExternalChatSession,
@@ -110,6 +112,7 @@ from app.models.learner_model import (  # noqa: F401
 from app.models.obsidian_sync_schedule import ObsidianSyncSchedule  # noqa: F401
 from app.models.chat_ui_block import ChatUIBlock  # noqa: F401
 from app.models.side_thread import ChatSideThread  # noqa: F401
+from app.models.anchor_case import AnchorCase, AnchorCaseRevision  # noqa: F401
 
 from app.models.world import World, WorldCompanion  # noqa: F401
 from app.models.learner_profile import LearnerProfile  # noqa: F401

@@ -105,6 +105,7 @@ async def output_context(db, user_id, task, goal, output, rubric):
             "chapter_title": chapter.title if chapter else None,
             "output_text": output, "rubric": rubric, "grounding": grounding,
             "source_ref": source_ref, "reference_text": text, "concepts": concepts,
+            "roadmap_node_key": getattr(task, "roadmap_node_key", None),
             "answer_hash": answer_hash,
             "chapter_content_hash": hashlib.sha256((chapter.content or "").encode()).hexdigest() if chapter else None}
 

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Tooltip } from '../../ui'
 import { getLocale, tr, trf } from '../../i18n'
@@ -32,6 +32,7 @@ export function StudyHeatmap({
   loading?: boolean
 }) {
   const navigate = useNavigate()
+  const [focusedDay, setFocusedDay] = useState(today)
   const { cells, activeDays, totalMinutes } = useMemo(() => {
     const minutesByDay = new Map<string, number>()
     for (const row of days) {
@@ -91,6 +92,27 @@ export function StudyHeatmap({
     })
   }, [])
 
+  const tabDay = cells.some(cell => cell.day === focusedDay && !cell.isFuture) ? focusedDay : today
+  const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.metaKey || event.shiftKey || event.defaultPrevented) return
+    const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+    const index = Array.from(buttons).findIndex(button => button === event.target)
+    if (index < 0) return
+    const weekStart = index - index % 7
+    let next: number
+    switch (event.key) {
+      case 'ArrowLeft': next = index - 1; break
+      case 'ArrowRight': next = index + 1; break
+      case 'ArrowUp': next = index - 7; break
+      case 'ArrowDown': next = index + 7; break
+      case 'Home': next = event.ctrlKey ? 0 : weekStart; break
+      case 'End': next = event.ctrlKey ? buttons.length - 1 : Math.min(weekStart + 6, buttons.length - 1); break
+      default: return
+    }
+    event.preventDefault()
+    buttons[next]?.focus()
+  }
+
   return (
     <section className={s.bentoCard} aria-label={tr('近一月学习热力图')}>
       <div className={s.cardHead}>
@@ -113,22 +135,29 @@ export function StudyHeatmap({
           ))}
         </div>
 
-        <div className={s.heatmapGrid} role="grid" aria-label={tr('近 35 天每日学习强度')}>
-          {cells.map(cell => (
-            <Tooltip key={cell.day} label={cell.label} disabled={cell.isFuture}>
-              <button
-                type="button"
-                role="gridcell"
-                className={s.heatmapCell}
-                data-day={cell.day}
-                data-level={cell.level}
-                data-today={cell.isToday || undefined}
-                data-future={cell.isFuture || undefined}
-                disabled={cell.isFuture}
-                aria-label={cell.label}
-                onClick={() => navigate(`/plans?date=${cell.day}`)}
-              />
-            </Tooltip>
+        <div className={s.heatmapGrid} role="grid" aria-label={tr('近 35 天每日学习强度')} onKeyDown={moveFocus}>
+          {Array.from({ length: 5 }, (_, week) => (
+            <div role="row" key={week} className={s.heatmapWeek}>
+              {cells.slice(week * 7, week * 7 + 7).map(cell => (
+                <Tooltip key={cell.day} label={cell.label} disabled={cell.isFuture}>
+                  <button
+                    type="button"
+                    role="gridcell"
+                    className={s.heatmapCell}
+                    data-day={cell.day}
+                    data-level={cell.level}
+                    data-today={cell.isToday || undefined}
+                    data-future={cell.isFuture || undefined}
+                    disabled={cell.isFuture}
+                    aria-current={cell.isToday ? 'date' : undefined}
+                    aria-label={cell.label}
+                    tabIndex={cell.day === tabDay ? 0 : -1}
+                    onFocus={() => setFocusedDay(cell.day)}
+                    onClick={() => navigate(`/plans?date=${cell.day}`)}
+                  />
+                </Tooltip>
+              ))}
+            </div>
           ))}
         </div>
 

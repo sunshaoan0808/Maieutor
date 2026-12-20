@@ -123,39 +123,65 @@ def _fk_name(table: str, constrained: list[str]) -> str | None:
 
 
 def downgrade() -> None:
+    def has_index(table: str, name: str) -> bool:
+        return name in {i["name"] for i in sa.inspect(op.get_bind()).get_indexes(table)}
+
+    def columns(table: str) -> set[str]:
+        return {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
+
+    chat_cols, chunk_cols, mat_cols, chap_cols = (
+        columns("chat_conversations"),
+        columns("retrieval_projection_chunks"),
+        columns("materials"),
+        columns("chapters"),
+    )
     with op.batch_alter_table("chat_conversations") as batch:
-        batch.drop_index("ix_chat_conversations_chapter_id")
-        batch.drop_index("ix_chat_conversations_material_id")
+        for index in ("ix_chat_conversations_chapter_id", "ix_chat_conversations_material_id"):
+            if has_index("chat_conversations", index):
+                batch.drop_index(index)
         name = _fk_name("chat_conversations", ["chapter_id"])
         if name:
             batch.drop_constraint(name, type_="foreignkey")
         name = _fk_name("chat_conversations", ["material_id"])
         if name:
             batch.drop_constraint(name, type_="foreignkey")
-        batch.drop_column("chapter_id")
-        batch.drop_column("material_id")
+        if "chapter_id" in chat_cols:
+            batch.drop_column("chapter_id")
+        if "material_id" in chat_cols:
+            batch.drop_column("material_id")
     with op.batch_alter_table("retrieval_projection_chunks") as batch:
-        batch.drop_index("ix_retrieval_chunks_projection_chapter")
+        if has_index("retrieval_projection_chunks", "ix_retrieval_chunks_projection_chapter"):
+            batch.drop_index("ix_retrieval_chunks_projection_chapter")
         name = _fk_name("retrieval_projection_chunks", ["chapter_id"])
         if name:
             batch.drop_constraint(name, type_="foreignkey")
-        batch.drop_column("page_end")
-        batch.drop_column("page_start")
-        batch.drop_column("chapter_id")
-    op.drop_table("chapter_prep_jobs")
+        for col in ("page_end", "page_start", "chapter_id"):
+            if col in chunk_cols:
+                batch.drop_column(col)
+    if "chapter_prep_jobs" in set(sa.inspect(op.get_bind()).get_table_names()):
+        op.drop_table("chapter_prep_jobs")
     with op.batch_alter_table("materials") as batch:
-        batch.drop_index("ix_materials_doc_role")
-        batch.drop_column("dynamic_roadmap_json")
-        batch.drop_column("book_mindmap_source")
-        batch.drop_column("pdf_text_layer")
-        batch.drop_column("page_count")
-        batch.drop_column("doc_role_source")
-        batch.drop_column("doc_role")
-        batch.drop_column("outline_status")
+        if has_index("materials", "ix_materials_doc_role"):
+            batch.drop_index("ix_materials_doc_role")
+        for col in (
+            "dynamic_roadmap_json",
+            "book_mindmap_source",
+            "pdf_text_layer",
+            "page_count",
+            "doc_role_source",
+            "doc_role",
+            "outline_status",
+        ):
+            if col in mat_cols:
+                batch.drop_column(col)
     with op.batch_alter_table("chapters") as batch:
-        batch.drop_column("mindmap_updated_at")
-        batch.drop_column("mindmap_source")
-        batch.drop_column("prepared_content_hash")
-        batch.drop_column("content_status")
-        batch.drop_column("page_end")
-        batch.drop_column("page_start")
+        for col in (
+            "mindmap_updated_at",
+            "mindmap_source",
+            "prepared_content_hash",
+            "content_status",
+            "page_end",
+            "page_start",
+        ):
+            if col in chap_cols:
+                batch.drop_column(col)

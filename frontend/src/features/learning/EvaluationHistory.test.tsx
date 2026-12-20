@@ -41,3 +41,10 @@ it('makes missing legacy answers explicit and does not offer an empty revision',
   expect(host.textContent).toContain('这次评估没有保存原回答')
   expect(host.querySelector('button')).toBeNull()
 })
+
+it('shows an ungraded answer without claiming the reference has been checked',()=>{
+  const host = render({...result,score:null,verdict:null,feedback_status:'unavailable',strengths:[],gaps:[],next_actions:[]})
+  expect(host.textContent).toContain('未评分')
+  expect(host.textContent).toContain('My own explanation')
+  expect(host.textContent).not.toContain('对照了')
+})

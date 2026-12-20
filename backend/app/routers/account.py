@@ -33,10 +33,16 @@ from app.utils.demo_guard import ensure_not_locked_demo_account
 router = APIRouter()
 
 
-def _job(row: AccountExport) -> dict:
+def _job(row: AccountExport, *, now=None) -> dict:
+    status = row.status
+    if status == "ready" and row.expires_at is not None:
+        current = now if now is not None else utc_now_db()
+        expires_at = row.expires_at.replace(tzinfo=None) if row.expires_at.tzinfo else row.expires_at
+        if expires_at <= current:
+            status = "expired"
     return {
         "id": int(row.id),
-        "status": row.status,
+        "status": status,
         "size_bytes": row.size_bytes,
         "error": row.error,
         "created_at": to_utc_iso(row.created_at) if row.created_at else None,
@@ -90,10 +96,11 @@ async def list_exports(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    now = utc_now_db()
     rows = (await db.scalars(select(AccountExport).where(
         AccountExport.user_id == current_user.id
     ).order_by(AccountExport.id.desc()).limit(20))).all()
-    return [_job(row) for row in rows]
+    return [_job(row, now=now) for row in rows]
 
 
 @router.get("/export/{export_id}/download")

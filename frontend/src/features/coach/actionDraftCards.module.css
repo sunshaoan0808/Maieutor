@@ -24,7 +24,9 @@
   gap: 0.75rem;
   max-width: 100%;
   padding: 0.3rem 0.35rem 0.3rem 0.9rem;
+  border-radius: var(--mx-r-full);
   pointer-events: auto;
+  animation: draftCardIn var(--mx-t-spring-soft) var(--mx-spring-soft) both;
 }
 
 .batchHint {
@@ -48,17 +50,53 @@
   border: 1px dashed var(--mx-ink-line);
   border-radius: var(--mx-r-card, 12px);
   background: linear-gradient(var(--mx-ink-soft), var(--mx-ink-soft)), var(--mx-surface);
-  box-shadow: var(--mx-shadow-xs);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    var(--mx-shadow-xs);
+  animation: draftCardIn 260ms var(--mx-ease-apple) both;
   transition:
-    border-color var(--mx-t-base, 200ms) var(--mx-ease, ease),
-    background var(--mx-t-base, 200ms) var(--mx-ease, ease),
-    opacity var(--mx-t-base, 200ms) var(--mx-ease, ease);
+    border-color var(--mx-t-base) var(--mx-ease-apple),
+    background var(--mx-t-base) var(--mx-ease-apple),
+    box-shadow var(--mx-t-base) var(--mx-ease-apple),
+    transform var(--mx-t-spring-snap) var(--mx-spring-snap),
+    opacity var(--mx-t-base) var(--mx-ease-apple);
+}
+
+.card:not([data-status='confirmed']):not([data-status='dismissed']):not([data-status='expired']):hover {
+  border-color: var(--mx-ink);
+  box-shadow: var(--mx-shadow-card-hover);
+  transform: translateY(-1px);
 }
 
 .card[data-status='confirmed'] {
   border-style: solid;
-  border-color: var(--mx-border);
+  border-color: var(--mx-success-line);
   background: var(--mx-surface);
+  box-shadow:
+    inset 0 1px 0 var(--mx-bezel-top),
+    var(--mx-shadow-xs);
+}
+
+.card::before {
+  content: '';
+  position: absolute;
+  inset-block: 0.625rem;
+  left: 0;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--mx-success);
+  opacity: 0;
+  transform: scaleY(0.25);
+  transform-origin: center;
+  pointer-events: none;
+  transition:
+    opacity var(--mx-t-base) var(--mx-ease-apple),
+    transform 320ms var(--mx-spring-pop);
+}
+
+.card[data-status='confirmed']::before {
+  opacity: 1;
+  transform: scaleY(1);
 }
 
 .card[data-status='dismissed'],
@@ -66,7 +104,15 @@
   border-style: solid;
   border-color: var(--mx-hairline);
   background: var(--mx-canvas);
+  box-shadow: none;
   opacity: 0.76;
+}
+
+@keyframes draftCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
 }
 
 .head {
@@ -99,6 +145,12 @@
   font-size: var(--mx-type-meta);
   font-weight: 640;
   line-height: 1.35;
+  border-radius: var(--mx-r-xs);
+}
+
+.title:focus-visible {
+  outline: 2px solid var(--mx-focus-color);
+  outline-offset: 2px;
 }
 
 .sourceTag {
@@ -195,9 +247,15 @@
   padding: 0.35rem 0.5rem;
   border-radius: 7px;
   background: var(--mx-canvas);
+  box-shadow: inset 0 0 0 0.5px var(--mx-hairline);
   color: var(--mx-text);
   font-size: var(--mx-type-meta);
   line-height: 1.45;
+  transition: background-color var(--mx-t-fast) var(--mx-ease-tactile);
+}
+
+.itemRow:hover {
+  background: var(--mx-sunken);
 }
 
 .itemTitle {
@@ -302,6 +360,26 @@
 }
 
 /* ---------------- Actions & status ---------------- */
+.actionsCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  overflow-anchor: none;
+  transition:
+    grid-template-rows 240ms var(--mx-ease-apple),
+    opacity 180ms var(--mx-ease-apple);
+}
+
+.actionsCollapse[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.actionsInner {
+  overflow: hidden;
+  min-height: 0;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -327,6 +405,23 @@
 
 .statusStamp[data-tone='confirmed'] {
   color: var(--mx-success);
+  transform-origin: center;
+  animation: draftStampPop 320ms var(--mx-spring-pop) both;
+}
+
+@keyframes draftStampPop {
+  0% {
+    opacity: 0;
+    transform: scale(1.32) rotate(-6deg);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(0.96) rotate(0.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
 }
 
 .statusStamp svg {
@@ -384,4 +479,18 @@
   margin: 0;
   color: var(--mx-text-3);
   font-size: var(--mx-type-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .batchBar,
+  .card,
+  .card::before,
+  .actionsCollapse,
+  .statusStamp[data-tone='confirmed'] {
+    animation: none !important;
+    transition: none !important;
+  }
+  .itemRow {
+    transition: none;
+  }
 }

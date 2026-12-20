@@ -761,6 +761,7 @@ CORE_HOT_TOOLS: tuple[str, ...] = (
 
 DEFAULT_DYNAMIC_HOT_TOOLS: tuple[str, ...] = (
     "web_search",
+    "fetch_url",
     "present_mindmap",
     "present_question_set",
     "create_note",
@@ -780,9 +781,9 @@ LOADABLE_SKILL_SUMMARIES: dict[str, str] = {
 _CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"路线|学习路径|阶段|roadmap", re.I), ("get_learning_roadmap", "prepare_roadmap_changes")),
     (re.compile(r"原图|配图|插图|截图|图中|看图|图片"), ("list_material_images", "inspect_material_image")),
-    (re.compile(r"错题|出题|测验|题卡|自测|考考我|练习题|quiz", re.I), ("present_question_set", "search_wrong_questions")),
+    (re.compile(r"错的?[^，。？?]{0,8}题|错题|出题|测验|题卡|自测|考考我|练习题|quiz", re.I), ("present_question_set", "search_wrong_questions")),
     (re.compile(r"思维导图|脑图|导图|mindmap", re.I), ("present_mindmap",)),
-    (re.compile(r"记笔记|写进笔记|整理成笔记|存到笔记"), ("create_note",)),
+    (re.compile(r"记.{0,6}笔记|写.{0,6}笔记|整理成笔记|存到笔记"), ("create_note",)),
     (re.compile(r"复习|排期|遗忘|闪卡|记忆卡|anki|fsrs", re.I), ("get_review_queue", "create_review_cards")),
     (re.compile(r"今日任务|今天任务|学习计划|待办|安排.*计划|目标进度"), ("get_today_tasks", "get_goals_and_plans")),
     (re.compile(r"记住|记忆|忘掉|别忘了|长期偏好"), ("search_memories", "remember")),

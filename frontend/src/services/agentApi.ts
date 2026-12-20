@@ -27,6 +27,7 @@ export interface AgentProfileControlLog {
 
 export interface AgentAction {
   id: string
+  preview_id?: string | null
   title: string
   reason: string
   action_type: string
@@ -72,9 +73,12 @@ export interface AgentActionDraft {
 }
 
 export interface AgentActionDraftResponse {
+  preview_id?: string
   action: AgentAction
   draft: AgentActionDraft
   requires_confirmation: boolean
+  auto_apply_recommended?: boolean
+  already_applied?: boolean
 }
 
 export interface AgentGoalContextItem {
@@ -134,6 +138,8 @@ export interface AgentGoalContext {
 }
 
 export interface AgentActionExecuteResponse {
+  preview_id?: string
+  idempotent?: boolean
   status: string
   action: AgentAction
   draft: AgentActionDraft
@@ -570,9 +576,12 @@ export async function executeAgentWrite(intent: AgentWriteIntent, draft: Record<
   })
 }
 
-export async function getAgentActionDraft(actionId: string, useLlm = false): Promise<AgentActionDraftResponse | null> {
+export async function getAgentActionDraft(actionId: string, useLlm = false, previewId?: string | null): Promise<AgentActionDraftResponse | null> {
   try {
-    const suffix = useLlm ? '?use_llm=true' : ''
+    const params = new URLSearchParams()
+    if (useLlm) params.set('use_llm', 'true')
+    if (previewId) params.set('preview_id', previewId)
+    const suffix = params.size ? `?${params}` : ''
     return await apiFetch<AgentActionDraftResponse>(`/api/agent/actions/${encodeURIComponent(actionId)}/draft${suffix}`)
   } catch {
     return null
@@ -590,11 +599,12 @@ export async function getAgentGoalContextActionDraft(actionId: string): Promise<
   }
 }
 
-export async function executeAgentAction(actionId: string, useLlm = false): Promise<AgentActionExecuteResponse | null> {
+export async function executeAgentAction(actionId: string, useLlm = false, previewId?: string): Promise<AgentActionExecuteResponse | null> {
   try {
     const suffix = useLlm ? '?use_llm=true' : ''
     return await apiFetch<AgentActionExecuteResponse>(`/api/agent/actions/${encodeURIComponent(actionId)}/execute${suffix}`, {
       method: 'POST',
+      ...(previewId ? { body: JSON.stringify({ preview_id: previewId }) } : {}),
     })
   } catch {
     return null

@@ -1,6 +1,6 @@
 # 文档导航
 
-> 更新日期：2026-11-17
+> 更新日期：2026-12-17
 
 > 2026-10-11 起项目更名为**启问 Maieutor**；此前历史文档中的 Mnemox 指同一项目。
 
@@ -10,6 +10,8 @@
 
 | 文档 | 用途 |
 | --- | --- |
+| [第二轮推广前复核与修复方案](evaluation/2026-12-17-second-promotion-audit.md) | 12 月 17 日官网与工作区对照、数据丢失复现、注册和模型重试、安装渠道、推广前验收 |
+| [启问的核心竞争力与设计理由](product-advantages.md) | 从自学者的四个角色理解产品优势、学习方法和用户痛点；含后台备课、诊断式出题、能力边界与验证案例，供产品、宣传与 AI 阅读 |
 | [需求基线](requirements.md) | 产品定位、北极星指标、范围、非目标和验收边界 |
 | [路线图](roadmap.md) | 阶段顺序、完成标准、当前检查点和冻结清单的唯一权威来源 |
 | [技术基线](technical.md) | 当前代码实现、数据边界、运行约定和技术债 |
@@ -21,15 +23,46 @@
 
 根目录的 [README](../README.md) 是项目总览，[PRODUCT.md](../PRODUCT.md) 是产品说明；Windows 本地启动请看 [启动指南](../启动指南.md)。
 
+## 2026-12-14 教练备课与理解判断
+
+- **[本次网页端更新与体验方法](updates/2026/2026-12-14-coach-lessons-release.md)** · [真实模型与浏览器验收](evaluation/2026-12-14-lesson-live-acceptance.md)。
+- [静默备课首版范围、实施顺序与验收](superpowers/specs/2026-12-14-lesson-prep-v1.md)：第七轮收口方案，含空闲生成额度与纠正后立即续学的两组实测及回归记录。
+- [资料路线与静默备课](superpowers/specs/2026-12-14-material-teaching-mainline.md) · [上下文与差异传递实验](evaluation/2026-12-14-lesson-prep-context.md)：首版行为、选材与上下文限制。
+- 设计研讨：[诊断式备问](superpowers/specs/2026-12-14-diagnostic-question-design.md) · [从独立表现倒推备课](superpowers/specs/2026-12-14-lesson-prep-quality.md) · [这次答对，究竟证明了什么？](superpowers/specs/2026-12-14-lesson-prep-evidence.md)。
+- [如何发现误解，又能及时放下误判](superpowers/specs/2026-12-14-lesson-prep-misconceptions.md)：第四轮整体设计方向已采纳，含引语、算错、同章不同命题与撤回后再备课的隔离对照。
+- [此刻怎么教，哪一步留给学生？](superpowers/specs/2026-12-14-teaching-method-selection.md)：第五轮整体设计方向已获认可，含教法选择、四组离线对照与后测依据。
+- [一门课怎样连起来，又允许学生随时改道？](superpowers/specs/2026-12-14-course-pacing.md)：第六轮整体设计方向已获认可，含跨章教学节奏、路线与练习衔接实测、静默实现和减负边界。
+
+## 2026-12-13 跨模型功能一致性检查
+
+- [换模型后，学习功能能否照常使用？](evaluation/2026-12-13-cross-model-functionality.md)：基线反例、五阶段设计、[本地实现与验收](evaluation/2026-12-13-cross-model-functionality.md#本地实现与验收)及真模型对照入口。
+
+## 2026-12-13 学习反馈与举一反三
+
+- [网页端更新说明与体验路径](updates/2026/2026-12-13-learning-feedback-release.md)：从教材原题、随堂讲评和「今天」接续体验本轮改动，附提交范围与发布核对项。
+- [让一次作答改变后面的教学](superpowers/specs/2026-12-13-learning-by-recall.md)：以真实尝试、反馈、迁移和延迟回忆验收，时间只作体验参照。
+- [优化前的入口实测](updates/2026/2026-12-13-five-minute-learning-audit.md)：新用户答题、反馈、关页续学的浏览器基线和原始反例。
+
+## 2026-12-12 学习成长闭环 1.2（G1–G7，当前实施定稿）
+
+- [从接着学到独立解决问题](superpowers/specs/2026-12-12-learning-growth-design.md)：七条原则、四个内部里程碑、发布边界、L1.5 深度理解、复习与教学修复分流、双轨计时及开放探索。
+- [实施与验收手册](superpowers/plans/2026-12-12-learning-growth-runbook.md)：五段式架构、F1–F9 复现样本、C01–C35、D01–D21、X01–X06 三层验收、冷启动与长期指标。按[路线图](roadmap.md)从 G1/C01 开始。
+
+## 2026-12-12 无感学习与自主教学（M01–M09，本地实现，未发布）
+
+- [产品设计](superpowers/specs/2026-12-12-coach-led-learning-design.md)：从一条跨日学习体验说明教练如何使用证据、哪些操作静默执行、哪些选择留给用户。
+- [实施与验收手册](superpowers/plans/2026-12-12-coach-led-learning-runbook.md)：基线反例、工作包 M01–M09、验收 A01–A17。阶段状态以[路线图](roadmap.md)为准。
+
 ## 2026-11-17 已确认方向专题（V2.1 设计候选，未实现）
 
-- [启问长期学习中间层 PRD V2.1](superpowers/specs/2026-11-17-learning-middle-layer-product-prd.md)：基于首次评审完善真实学习证据、外部授权、连接器、教学策略、教练及前端需求；不是上线证明。
-- [启问长期学习中间层技术设计 V2.1](superpowers/specs/2026-11-17-learning-middle-layer-technical-design.md)：5 个 B0 的具体数据/权限/回退/同步协议、迁移/验收方案与首张可派工任务卡；仍需接口和安全评审。
-- [V2 首次独立技术评审（2026-11-17）](updates/2026/2026-11-17_learning-middle-layer-v2-independent-technical-review.md)：历史评审结论，含 5 个阻塞项、8 个改进项和 16 条验收用例；后续 V2.1 已据此修订，不能把历史 NO-GO 当作 V2.1 的自动新评审结论。
-- [V2.1 修订与静态检查记录（2026-11-17）](updates/2026/2026-11-17_learning-middle-layer-v21-design-reconciliation.md)：5 项 B0 的设计关闭映射、18 个需求追踪、16 条验收用例与实际检查结果；仍待数据库/安全接口评审与代码验收。
-- [TASK-01 接口与迁移专项评审（2026-11-17）](updates/2026/2026-11-17_task01-interface-migration-review.md)：核对 OAuthGrant/SyncReceipt 可复用边界、迁移头 v74、两表最小化与复合用户归属 FK，给出具体 API/DDL/事务/验收草案；允许隔离迁移草案，不允许直接生产切流。
-- [V2.1 分模块实施总手册（M01～M08）](superpowers/plans/2026-11-17-learning-middle-layer-v21-implementation-runbook.md)：按外部事件、学习证据、教学上下文/决策、Obsidian、Coach、前端、Skills、质量拆成详细技术工作包；含源码入口、方法、流程、任务顺序与验收。
-- [交给编码助手的分阶段提示词](superpowers/plans/2026-11-17-learning-middle-layer-v21-coding-assistant-prompts.md)：含可直接复制的 TASK-01A 完整提示词、后续各模块工作提示词；本轮仅为技术设计，不代表已修改业务代码。
+以下为历史归档索引，原稿不随公开仓库分发。当前实现以[路线图](roadmap.md)和[验收记录](updates/2026/2026-12-12-growth-12-live-model.md)为准。
+
+- 启问长期学习中间层 PRD V2.1：真实学习证据、外部授权、连接器、教学策略、教练及前端需求。
+- 启问长期学习中间层技术设计 V2.1：数据、权限、回退、同步协议及迁移验收。
+- V2 首次独立技术评审：5 个阻塞项、8 个改进项和 16 条验收用例，后续 V2.1 据此修订。
+- V2.1 修订与静态检查记录：5 项 B0 的设计关闭映射、18 个需求追踪和 16 条验收用例。
+- TASK-01 接口与迁移专项评审：OAuthGrant/SyncReceipt 复用边界、迁移头 v74、两表最小化与复合用户归属 FK。
+- V2.1 分模块实施总手册（M01～M08）及编码助手分阶段提示词：工作包、任务顺序与 TASK-01A 提示词。
 
 ## 当前计划与对标基线
 
@@ -44,6 +77,7 @@
 
 | 日期 | 文档 | 状态 |
 | --- | --- | --- |
+| 2026-12-14 | [Gemini 网页伴学：教练规则、项目资料与随堂反馈](superpowers/specs/2026-12-10-web-companion-plugin-and-mcp-architecture.md) | **设计提案，未排期**：EXE + 插件免公网、免 MCP；含项目检索、逐题反馈与跨日续学的设计、后端隔离验证和普通网页对照。附[苏格拉底追问与费曼伴学技能试用稿](../integrations/gemini/maieutor-coach/SKILL.md) |
 | 2026-09-29 | [ChatGPT MCP 学习桥接：需求与技术方案](superpowers/specs/2026-09-29-chatgpt-mcp-learning-bridge.md) | **服务端已实现，待真机验证**：以 ChatGPT 普通聊天作为可选学习入口，复用 Mnemox Context / Memory / Learner State；外部聊天原生落到 ChatConversation / ChatMessage，采用“接触时补齐”（ChatGPT 只在 @Mnemox 的消息里调用，无法逐轮自动同步；每次 @ 时补齐之前的聊天）、宽容对齐与幂等去重；记忆来源二选一：默认由 Mnemox 内部配置的 AI 提炼（`internal`，有界、不设每日上限），可选由 ChatGPT 附带结构化 checkpoint（`mcp`，Mnemox 侧不调用模型）；M1 后端与自动化测试已完成，真实 ChatGPT 是否遵从 checkpoint 待验证；M2 OAuth 与用户隔离已完成（含确认页与“已连接应用”页面，2026-10-06 本地提交、未推送），临时 PoC 的 Web 入口已开启 OAuth，待真机连接测试 |
 | 2026-09-28 | [动态用户理解与连续辅导](superpowers/specs/2026-09-28-dynamic-user-understanding.md) | **已确认的后续产品方向，待实现**：AI 开放提出候选规律，依据独立证据、情境、反例和时间变化评估；Graphiti 承担连续记忆，Neo4j 支持补弱路径，SQL 保持规范来源；优先轻量统计，不预先堆叠模型 |
 | 2026-09-04 | [Mnemox V2 图架构演进、技术选型与作品集目标决策](superpowers/specs/2026-09-04-mnemox-v2-graph-evolution-and-portfolio-architecture.md) | 当前工程基础：保留 Stage 6 默认 Runtime 双 NO-GO，建设 Optional Neo4j 与 Graphiti Temporal/Episodic Slice；后续产品目标由 2026-09-28 决策扩展 |
@@ -70,7 +104,7 @@
 
 - [启动指南](../启动指南.md)：Windows 一键启动、手动启动、依赖准备和数据库迁移。
 - [后端 README](../backend/README.md)：FastAPI、环境变量、迁移入口和后端测试。
-- [前端 README](../frontend/README.md)：React/Vite、页面、同步和前端测试。
+- [前端开发与测试](../README.md#场景三本地二次开发调试sqlite-免-docker)：React/Vite、页面、同步和前端测试。
 - [功能更新维护说明](updates/README.md)：周期记录的格式、目录规则和验证要求。
 
 ## 持续记录

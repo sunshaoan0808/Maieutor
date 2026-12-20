@@ -1,40 +1,48 @@
 """Anki 风格记忆卡路由"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-import json
-import re
 import csv
 import io
-from typing import Optional
-
+import json
+from datetime import datetime, timedelta
+from typing import Annotated, Optional
 from uuid import UUID
-from app.services.review_attempts import reserve_review_attempt, finish_review_attempt, replay_review_attempt
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.base import close_provider_safely
+from app.ai.factory import AIProviderFactory
+from app.ai.structured import ensure_complete_response, parse_structured_json
 from app.auth import get_current_user
 from app.config import settings
 from app.database import get_db
 from app.i18n import language_instruction, user_locale
 from app.models.anki import AnkiCard
 from app.models.highlight import MaterialHighlight
+from app.models.sync import SyncReceipt
 from app.models.user import User
-from app.ai.factory import AIProviderFactory
 from app.services.learning_event_service import (
     record_review_completed_event,
     record_review_scheduled_event,
 )
 from app.services.projection_outbox_service import process_event_projection
+from app.services.review_attempts import (
+    claim_page_review, complete_page_claim, reserve_review_attempt, finish_review_attempt,
+)
 from app.services.review_scheduler import apply_review
 from app.services.review_auto_tag_service import (
     backfill_unclassified_anki_cards,
     classify_anki_card,
+    join_tags,
     normalize_category,
+    normalize_tag_list,
+    sanitize_anki_tags_for_display,
     schedule_anki_auto_tag,
 )
+from app.utils.mutation_lock import lock_user_mutation
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.sync import begin_idempotent_operation, complete_idempotent_operation, flush_sync_mutation, require_matching_version
 from app.utils.utc import to_db_utc, to_utc_iso, utc_now_db
@@ -50,12 +58,14 @@ class AnkiCardCreate(BaseModel):
     tags: Optional[str] = None
     note: Optional[str] = None
     highlight_id: Optional[int] = None
+    wrong_question_id: int | None = Field(None, ge=1, le=2147483647)
 
 
 class AnkiCardReview(BaseModel):
     attempt_id: UUID
     quality: int = Field(..., ge=0, le=5)
     expected_version: Optional[int] = Field(None, ge=1)
+    expected_due_at: datetime | None = None
     reviewed_at: Optional[datetime] = None
 
 
@@ -68,27 +78,40 @@ class AnkiCardUpdate(BaseModel):
 
 
 class AnkiAIGenerateRequest(BaseModel):
-    topic: str = Field(..., min_length=1)
+    topic: str = Field(..., pattern=r"\S")
     source_text: Optional[str] = None
-    count: int = Field(5, ge=1, le=20)
+    count: int = Field(5, strict=True, ge=1, le=20)
     tags: Optional[str] = None
+    avoid_fronts: list[Annotated[str, Field(max_length=1500)]] = Field(default_factory=list, max_length=20)
 
 
 class AnkiCSVImportRequest(BaseModel):
     csv_text: str = Field(..., min_length=1)
 
 
+class AnkiCardRetractRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=240)
+
+
 def _to_item(card: AnkiCard) -> dict:
+    clean_category = normalize_category(card.category)
+    clean_tags = sanitize_anki_tags_for_display(card.tags, clean_category)
     return {
         "id": card.id,
         "front": card.front,
         "back": card.back,
         "source": card.source,
-        "category": card.category,
-        "tags": card.tags,
+        "category": clean_category,
+        "tags": clean_tags,
         "tags_source": card.tags_source or "auto",
         "ai_classified_at": to_utc_iso(card.ai_classified_at) if card.ai_classified_at else None,
         "note": card.note,
+        "chapter_id": card.chapter_id,
+        "concept_id": card.concept_id,
+        "source_conversation_id": card.source_conversation_id,
+        "evidence_message_ids": list(card.evidence_message_ids or []),
+        "distill_tier": card.distill_tier,
+        "retracted_at": to_utc_iso(card.retracted_at) if card.retracted_at else None,
         "due_at": to_utc_iso(card.due_at) if card.due_at else None,
         "interval_days": card.interval_days,
         "ease_factor": card.ease_factor,
@@ -104,14 +127,6 @@ def _to_item(card: AnkiCard) -> dict:
     }
 
 
-def _extract_json(text: str) -> str:
-    raw = (text or "").strip()
-    if raw.startswith("```"):
-        raw = re.sub(r"^```(?:json)?\s*", "", raw)
-        raw = re.sub(r"\s*```$", "", raw)
-    return raw.strip()
-
-
 @router.get("/cards")
 async def list_cards(
     scope: str = Query("due", pattern="^(due|all)$"),
@@ -120,7 +135,10 @@ async def list_cards(
     current_user: User = Depends(get_current_user),
     after_id: Optional[int] = Query(None, ge=0),
 ):
-    query = select(AnkiCard).where(AnkiCard.user_id == current_user.id)
+    query = select(AnkiCard).where(
+        AnkiCard.user_id == current_user.id,
+        AnkiCard.retracted_at.is_(None),
+    )
     if scope == "due":
         query = query.where(AnkiCard.due_at <= utc_now_db())
 
@@ -143,7 +161,8 @@ async def create_card(
 ):
     operation = await begin_idempotent_operation(
         db, user_id=int(current_user.id), idempotency_key=idempotency_key,
-        method="POST", path="/api/anki/cards", body=body.dict(),
+        method="POST", path="/api/anki/cards", body=body.model_dump(
+            exclude={"wrong_question_id"} if body.wrong_question_id is None else set()),
     )
     if operation.replay is not None:
         return operation.replay
@@ -184,8 +203,12 @@ async def create_card(
         }
         chapter_id = highlight.chapter_id
 
-    manual_tags = (body.tags or "").strip() or None
     manual_category = normalize_category(body.category)
+    manual_tags = join_tags(
+        normalize_tag_list(body.tags, max_tags=5, exclude_category=manual_category, drop_noise=False),
+        exclude_category=manual_category,
+        drop_noise=False,
+    )
     has_manual_classification = bool(manual_tags or manual_category)
     card = AnkiCard(
         user_id=current_user.id,
@@ -203,9 +226,16 @@ async def create_card(
         chapter_id=chapter_id,
         source_ref=source_ref,
     )
+    binding = None
+    if body.wrong_question_id:
+        from app.services.card_origin import resolve_bank_card
+        binding = await resolve_bank_card(db, int(current_user.id), body.wrong_question_id, card)
     db.add(card)
     await db.flush()
     await db.refresh(card)
+    if binding:
+        from app.services.review_equivalence import pin_question_card
+        await pin_question_card(db, int(current_user.id), card_id=card.id, **binding)
     await record_review_scheduled_event(
         db,
         int(current_user.id),
@@ -255,7 +285,13 @@ async def update_card(
             if value != card.category:
                 classification_changed = True
         elif field == "tags":
-            value = (value or "").strip() or None
+            effective_cat = updates.get("category") if "category" in updates else card.category
+            norm_cat = normalize_category(effective_cat)
+            value = join_tags(
+                normalize_tag_list(value, max_tags=5, exclude_category=norm_cat, drop_noise=False),
+                exclude_category=norm_cat,
+                drop_noise=False,
+            )
             if value != card.tags:
                 classification_changed = True
         setattr(card, field, value)
@@ -325,6 +361,29 @@ async def delete_card(
     return item
 
 
+@router.post("/cards/{card_id}/retract")
+async def retract_card(
+    card_id: int,
+    body: Optional[AnkiCardRetractRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """将误判卡片移出复习队列，并保留撤回记录防止后续重复沉淀。"""
+    card = await db.scalar(
+        select(AnkiCard).where(AnkiCard.id == card_id, AnkiCard.user_id == current_user.id)
+    )
+    if card is None:
+        raise HTTPException(status_code=404, detail="卡片不存在")
+    if card.retracted_at is None:
+        card.retracted_at = utc_now_db()
+        reason = (body.reason.strip() if body and body.reason else "")
+        suffix = f"[用户标记误判并移出: {reason}]" if reason else "[用户标记误判并移出]"
+        card.note = f"{card.note}\n{suffix}".strip() if card.note else suffix
+        await flush_sync_mutation(db)
+        await db.refresh(card)
+    return {"ok": True, "card": _to_item(card)}
+
+
 @router.post("/cards/{card_id}/review")
 async def review_card(
     card_id: int,
@@ -337,7 +396,7 @@ async def review_card(
         return operation.replay
     result = await db.execute(select(AnkiCard).execution_options(populate_existing=True).where(AnkiCard.id == card_id, AnkiCard.user_id == current_user.id))
     card = result.scalar_one_or_none()
-    if not card:
+    if not card or card.retracted_at is not None:
         raise HTTPException(status_code=404, detail="卡片不存在")
 
     if body.expected_version is not None:
@@ -348,6 +407,12 @@ async def review_card(
     if card.last_review_at and now < to_db_utc(card.last_review_at):
         raise HTTPException(status_code=409, detail={"code": "SYNC_CONFLICT", "message": "其他设备已提交较新的复习，请核对后处理"})
     scheduled_for = card.due_at or now
+    claim = await claim_page_review(db, int(current_user.id), "anki_card", card.id, scheduled_for, body, now)
+    if claim and not claim["claimed"]:
+        return await finish_review_attempt(db, operation, {
+            **_to_item(card), "already_scheduled": True, "schedule_updated": False,
+            "review_event_id": claim["receipt"].get("review_event_id"),
+        })
     schedule = apply_review(card, body.quality, now, due_attr="due_at")
 
     await flush_sync_mutation(db)
@@ -360,12 +425,14 @@ async def review_card(
         scheduled_for=scheduled_for,
         source="anki_router",
         quality=body.quality,
+        verification="self_rated",
         item_type="anki_card",
         item_id=int(card.id),
         next_due_at=schedule.due_at,
         scheduler=schedule.algorithm,
         occurred_at=now,
     )
+    await complete_page_claim(db, int(current_user.id), claim, completed_event, schedule)
     await process_event_projection(
         db,
         user_id=int(current_user.id),
@@ -388,56 +455,117 @@ async def review_card(
     return await finish_review_attempt(db, operation, _to_item(card))
 
 
+def _card_key(text: str) -> str:
+    return " ".join(text.replace("\u200b", "").replace("\ufeff", "").casefold().split())
+
+
+def _generated_candidates(raw: str, avoid_fronts: list[str]) -> dict[str, tuple[str, str]]:
+    try:
+        parsed = parse_structured_json(raw)
+        if not isinstance(parsed, list):
+            raise ValueError("Expected a card array")
+    except ValueError:
+        raise HTTPException(status_code=502, detail="AI 返回的卡片格式有误，请重试。") from None
+
+    excluded = {_card_key(front) for front in avoid_fronts}
+    candidates = {}
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        front, back = item.get("front"), item.get("back")
+        if not isinstance(front, str) or not isinstance(back, str):
+            continue
+        front, back = front.strip(), back.strip()
+        if len(front) > 1500 or len(back) > 6000 or "\x00" in front or "\x00" in back:
+            continue
+        key, answer = _card_key(front), _card_key(back)
+        if not key or not answer or key == answer or key in excluded or (key, answer) == ("问题", "答案"):
+            continue
+        candidates.setdefault(key, (front, back))
+    return candidates
+
+
 @router.post("/cards/ai-generate")
 async def ai_generate_cards(
     body: AnkiAIGenerateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
 ):
+    user_id = int(current_user.id)
+    receipt_args = dict(
+        user_id=user_id, idempotency_key=str(idempotency_key) if idempotency_key else None,
+        method="POST", path="/api/anki/cards/ai-generate", body=body.model_dump(),
+    )
+    # Recover a lost response before asking the model again. Reserve new keys only
+    # in the write transaction below, where concurrent responses also converge.
+    if idempotency_key and await db.scalar(select(SyncReceipt.id).where(
+        SyncReceipt.user_id == user_id, SyncReceipt.idempotency_key == str(idempotency_key),
+    )):
+        operation = await begin_idempotent_operation(db, **receipt_args)
+        if operation.replay is not None:
+            return operation.replay
+
     source_text = (body.source_text or "").strip()
     prompt = (
         "你是一名学习卡片助手。请根据主题和素材，生成适合记忆复习的问答卡片。\n"
+        "每张卡只考一件事，有素材时以素材为准。只生成有可靠答案的新问题，避免重复已有问题。"
+        "不足时可以少给，无法确定答案时返回空数组。\n"
         + wrap_untrusted_context(
             "卡片素材",
             (
                 f"主题: {body.topic.strip()}\n"
-                f"素材:\n{source_text if source_text else '（无素材，基于主题生成）'}"
+                f"素材:\n{source_text if source_text else '（无素材，基于主题生成）'}\n"
+                f"已有问题: {json.dumps(body.avoid_fronts, ensure_ascii=False)}"
             ),
-            source=f"anki_generate:{current_user.id}",
+            source=f"anki_generate:{user_id}",
         )
         + f"\n数量: {body.count}"
-        "\n输出要求：只输出 JSON 数组，不要额外解释。"
-        "\n格式：[{'front':'问题','back':'答案'}]"
+        "\n输出要求：只输出 JSON 数组，正反面均为非空字符串，不要额外解释。"
+        '\n格式：[{"front":"问题","back":"答案"}]'
     )
-
-    provider = await AIProviderFactory.create_provider(db=db, user_id=current_user.id)
-    ai_text = await provider.chat(messages=[{"role": "user", "content": prompt}], system_prompt=language_instruction(await user_locale(db,int(current_user.id))), temperature=0.6)
-
-    raw = _extract_json(ai_text)
+    language = language_instruction(await user_locale(db, user_id))
     try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=500, detail=f"AI 输出解析失败: {exc}") from exc
+        provider = await AIProviderFactory.create_provider(db=db, user_id=user_id)
+    except ValueError:
+        raise HTTPException(status_code=503, detail="AI 服务暂时不可用，请检查模型配置后重试") from None
+    try:
+        await db.rollback()  # Release the read transaction before the model call.
+        raw = await provider.chat(
+            messages=[{"role": "user", "content": prompt}], system_prompt=language, temperature=0.6,
+        )
+        ensure_complete_response(provider)
+    except Exception:
+        raise HTTPException(status_code=503, detail="请稍后重试。若问题持续，请在 AI 设置中测试连接。") from None
+    finally:
+        await close_provider_safely(provider)
 
-    if not isinstance(parsed, list):
-        raise HTTPException(status_code=500, detail="AI 输出格式错误：应为数组")
+    candidates = _generated_candidates(raw, body.avoid_fronts)
+    operation = await begin_idempotent_operation(db, **receipt_args)
+    if operation.replay is not None:
+        return operation.replay
+    if candidates:
+        # Include manually edited and retracted cards. Never send the deck to AI.
+        await lock_user_mutation(db, user_id)
+        for existing in await db.scalars(select(AnkiCard.front).where(AnkiCard.user_id == user_id)):
+            candidates.pop(_card_key(existing), None)
 
+    gen_category = normalize_category(body.topic)
+    manual_gen_tags = join_tags(
+        normalize_tag_list(body.tags, max_tags=5, exclude_category=gen_category, drop_noise=False),
+        exclude_category=gen_category,
+        drop_noise=False,
+    )
     created = []
-    for item in parsed[: body.count]:
-        if not isinstance(item, dict):
-            continue
-        front = str(item.get("front", "")).strip()
-        back = str(item.get("back", "")).strip()
-        if not front or not back:
-            continue
-
-        manual_gen_tags = (body.tags or "").strip() or None
+    for front, back in candidates.values():
+        if len(created) == body.count:
+            break
         card = AnkiCard(
-            user_id=current_user.id,
+            user_id=user_id,
             front=front,
             back=back,
             source="ai",
-            category=normalize_category(body.topic),
+            category=gen_category,
             tags=manual_gen_tags,
             tags_source="manual" if manual_gen_tags else "auto",
             due_at=utc_now_db(),
@@ -453,7 +581,7 @@ async def ai_generate_cards(
         await db.refresh(card)
         await record_review_scheduled_event(
             db,
-            int(current_user.id),
+            user_id,
             entity_type="anki_card",
             entity_id=int(card.id),
             due_at=card.due_at or utc_now_db(),
@@ -462,13 +590,20 @@ async def ai_generate_cards(
             item_id=int(card.id),
             reason="ai_card_created",
         )
-        if card.tags_source != "manual":
-            schedule_anki_auto_tag(int(card.id), int(current_user.id))
 
-    return {
+    result = {
+        "status": "complete" if len(created) == body.count else "partial" if created else "empty",
+        "requested": body.count,
         "created": len(created),
+        "remaining": body.count - len(created),
         "cards": [_to_item(card) for card in created],
     }
+    await complete_idempotent_operation(db, operation, result)
+    await db.commit()
+    for item in result["cards"]:
+        if item["tags_source"] != "manual":
+            schedule_anki_auto_tag(item["id"], user_id)
+    return result
 
 
 @router.get("/queue")
@@ -484,6 +619,7 @@ async def get_anki_queue(
         select(AnkiCard)
         .where(
             AnkiCard.user_id == current_user.id,
+            AnkiCard.retracted_at.is_(None),
             AnkiCard.due_at <= now,
             AnkiCard.last_quality.is_not(None),
         )
@@ -496,6 +632,7 @@ async def get_anki_queue(
         select(AnkiCard)
         .where(
             AnkiCard.user_id == current_user.id,
+            AnkiCard.retracted_at.is_(None),
             AnkiCard.last_quality.is_(None),
         )
         .order_by(AnkiCard.created_at.asc(), AnkiCard.id.asc())
@@ -516,7 +653,7 @@ async def export_cards_csv(
 ):
     result = await db.execute(
         select(AnkiCard)
-        .where(AnkiCard.user_id == current_user.id)
+        .where(AnkiCard.user_id == current_user.id, AnkiCard.retracted_at.is_(None))
         .order_by(AnkiCard.created_at.asc(), AnkiCard.id.asc())
         .limit(5000)
     )
@@ -615,15 +752,20 @@ async def import_cards_csv(
             except ValueError:
                 last_quality = None
 
-        imported_tags = str(row.get("tags", "") or "").strip() or None
+        imported_category = normalize_category(row.get("category"))
+        imported_tags = join_tags(
+            normalize_tag_list(row.get("tags"), max_tags=5, exclude_category=imported_category, drop_noise=False),
+            exclude_category=imported_category,
+            drop_noise=False,
+        )
         card = AnkiCard(
             user_id=current_user.id,
             front=front,
             back=back,
             source=str(row.get("source", "manual") or "manual")[:20],
-            category=normalize_category(row.get("category")),
+            category=imported_category,
             tags=imported_tags,
-            tags_source="manual" if imported_tags else "auto",
+            tags_source="manual" if (imported_tags or imported_category) else "auto",
             note=str(row.get("note", "") or "").strip() or None,
             due_at=due_at or utc_now_db(),
             interval_days=interval_days,

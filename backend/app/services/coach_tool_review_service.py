@@ -55,6 +55,7 @@ CORE_TOOL_NAMES = frozenset({
 
 DEFAULT_DYNAMIC_HOT_TOOLS: tuple[str, ...] = (
     "web_search",
+    "fetch_url",
     "present_mindmap",
     "present_question_set",
     "create_note",

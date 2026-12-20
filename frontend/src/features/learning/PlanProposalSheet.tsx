@@ -25,6 +25,7 @@ interface Props {
   onConfirmed?: (result: StudyPlanResult) => void
   onStartLesson?: (route: string) => void
   onDiscuss?: () => void
+  routeSchedule?: boolean
 }
 type PreviewState = { signature: string; data: StudyPlanPreviewResponse }
 
@@ -223,6 +224,7 @@ export function PlanProposalSheet(props: Props) {
         ? (reschedule ? t('任务重排已确认', 'Rescheduling confirmed')
             : t('学习方案已建立', 'Study plan created'))
         : (reschedule ? t('确认任务日期调整', 'Review task date changes')
+            : props.routeSchedule ? t('按路线排期', 'Schedule this route')
             : t('选一个学习方案', 'Choose a study plan'))}
       description={reschedule
         ? t('逐条检查旧日期和新日期，确认后才会更改任务。',

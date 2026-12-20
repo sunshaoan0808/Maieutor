@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.database import Base
 from app.models.chat import ChatConversation, ChatMessage, ChatTurn
+from app.models.learning_event import LearningEvent
 from app.models.user import User
 from app.routers.chat import ChatRequest, _persist_streamed_chat_turn
 from app.routers.chat import chat_send
@@ -65,6 +66,7 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
             history=[],
         )
 
+        await save_chat_progress(body=body, user_id=user_id, sessionmaker=self.sessionmaker)
         with patch(
             "app.routers.chat.enrich_streamed_chat_turn",
             side_effect=RuntimeError("summary service unavailable"),
@@ -105,16 +107,23 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
             history=[],
         )
 
+        await save_chat_progress(body=body, user_id=user_id, sessionmaker=self.sessionmaker)
         enrichment = await _persist_streamed_chat_turn(
             body=body,
             full_reply="好的，我们继续。",
             user_id=user_id,
             sessionmaker=self.sessionmaker,
+            teaching_move={"move": "fade_support", "concept_id": 9, "basis_event_id": 102,
+                           "private_question": "never copy this"},
         )
         await enrichment
 
         async with self.sessionmaker() as session:
             conversation = await session.get(ChatConversation, conversation_id)
+            turn = await session.scalar(select(LearningEvent).where(LearningEvent.event_type == "ai.question.asked"))
+            self.assertEqual(turn.event_data["teaching_move"], {
+                "move": "fade_support", "concept_id": 9, "basis_event_id": 102,
+            })
             result = await session.execute(
                 select(ChatMessage).where(ChatMessage.conversation_id == conversation_id).order_by(ChatMessage.id)
             )
@@ -251,6 +260,40 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
         ):
             stack.enter_context(patch(name, replacement))
 
+    async def test_last_reply_retry_excludes_original_pair_and_only_publishes_on_success(self):
+        uid, cid = await self._create_conversation()
+        async with self.sessionmaker.begin() as db:
+            old = [ChatMessage(conversation_id=cid, role=role, content=content)
+                   for role, content in [('user', 'Earlier'), ('assistant', 'Context'),
+                                         ('user', 'Original prompt'), ('assistant', 'Original answer')]]
+            db.add_all(old)
+        seen = []
+        class Provider:
+            max_context_tokens = None
+            async def chat_stream(self, **kwargs):
+                seen.append(str(kwargs['messages']))
+                yield 'New answer'
+
+        for fail in [True, False]:
+            with ExitStack() as stack:
+                self._patch_stream_dependencies(stack, Provider())
+                stack.enter_context(patch('app.routers.chat.enrich_streamed_chat_turn', AsyncMock()))
+                if fail:
+                    stack.enter_context(patch('app.routers.chat._persist_streamed_chat_turn',
+                                              AsyncMock(side_effect=RuntimeError('disk full'))))
+                body = ChatRequest(message='Edited prompt', conversation_id=cid, replace_reply_id=old[-1].id)
+                async with self.sessionmaker() as db:
+                    response = await chat_send(body, db, SimpleNamespace(id=uid))
+                    frames = [frame async for frame in response.body_iterator]
+                self.assertEqual(any('[DONE]' in frame for frame in frames), not fail, frames)
+                self.assertIn('Context', seen[-1])
+                self.assertNotIn('Original', seen[-1])
+                self.assertEqual(seen[-1].count('Edited prompt'), 1)
+                async with self.sessionmaker() as db:
+                    rows = (await db.scalars(select(ChatMessage.content).order_by(ChatMessage.id))).all()
+                    self.assertEqual(rows, [m.content for m in old] if fail else
+                                     ['Earlier', 'Context', 'Edited prompt', 'New answer'])
+
     async def test_done_does_not_wait_for_enrichment_and_disconnect_cannot_cancel_it(self):
         user_id, conversation_id = await self._create_conversation()
         body = ChatRequest(message="什么是正则化", conversation_id=conversation_id)
@@ -338,7 +381,8 @@ class ChatStreamPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_held_text_is_released_when_the_provider_pauses(self):
         user_id, conversation_id = await self._create_conversation()
-        body = ChatRequest(message="pause", conversation_id=conversation_id)
+        # The provider pauses mid-stream; the learner is not asking to end the lesson.
+        body = ChatRequest(message="Explain how rain forms", conversation_id=conversation_id)
         resume = asyncio.Event()
 
         class Provider:

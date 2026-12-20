@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   listGoals: vi.fn(),
   updateGoalTask: vi.fn(),
   latestHandoff: vi.fn(),
+  getAutoDailyHandoff: vi.fn(),
+  updateHandoffNextStep: vi.fn(),
   getHandoffDraft: vi.fn(),
   getPlan: vi.fn(),
   savePlan: vi.fn(),
@@ -49,7 +51,8 @@ vi.mock('../../services/goalApi', () => ({
 }))
 
 vi.mock('../../services/learningHandoffApi', () => ({
-  latestHandoff: mocks.latestHandoff,
+  getAutoDailyHandoff: mocks.getAutoDailyHandoff,
+  updateHandoffNextStep: mocks.updateHandoffNextStep,
   getHandoffDraft: mocks.getHandoffDraft,
   saveHandoff: vi.fn(),
 }))
@@ -190,6 +193,13 @@ beforeEach(() => {
   mocks.listGoals.mockResolvedValue([{ id: 1, title: '数据库内核', status: 'active' }])
   mocks.updateGoalTask.mockResolvedValue({ id: 1, status: 'completed' })
   mocks.latestHandoff.mockResolvedValue({ handoff: null })
+  mocks.updateHandoffNextStep.mockResolvedValue({})
+  mocks.getAutoDailyHandoff.mockResolvedValue({
+    status: 'ready', is_today: true, generated_by: 'heuristic', study_date: '2026-11-29',
+    scope_key: 'goal:1', version: 1, next_step_overridden: false, goal_id: 1,
+    goal_title: '数据库内核', continue_route: '/coach',
+    handoff: { stage: '索引练习', teaching_round: null, next_lesson: 'B+ 树页分裂', completed: ['复习了索引基础', '画了 B+ 树结构', '整理页分裂条件'], pending_verification: ['写一次范围扫描'], next_step: '继续学索引', evidence_refs: [] },
+  })
   mocks.getHandoffDraft.mockResolvedValue(null)
   mocks.getPlan.mockResolvedValue({ date: '2026-11-29', content: '', version: 0 })
   mocks.savePlan.mockImplementation(async (date: string, content: string, version?: number) => ({
@@ -242,11 +252,11 @@ describe('TodayPage redesigned cockpit', () => {
     })
     await settle()
 
-    expect(host.textContent).toContain('查看上次交接')
-    expect(host.textContent).toContain('结束今日学习')
+    expect(host.textContent).toContain('查看详情')
+    expect(host.textContent).not.toContain('结束今日学习')
     expect(document.querySelector('[role="dialog"]')).toBeNull()
 
-    const readBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('查看上次交接'))!
+    const readBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('查看详情'))!
     await act(async () => { readBtn.click() })
     await settle()
 

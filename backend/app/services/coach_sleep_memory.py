@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.structured import parse_structured_json
 from app.models.memory import UserMemory
 from app.services.coach_redline_service import guard_generated_copy
 from app.services.memory_declaration_service import record_automatic_memory_declaration
@@ -28,6 +29,25 @@ SENSITIVE_PATTERN = re.compile(
 )
 NUMERIC_PATTERN = re.compile(r"(?:\d{1,4}(?:[./:-]\d{1,4})*|[一二三四五六七八九十百千]+(?:次|分|题|天|月|年))")
 MAX_CANDIDATES = 8
+ACTIVITY_SOURCES = frozenset({"review", "chapter_quiz", "assessment_activity"})
+
+
+def _activity_inference(category: str, value: str, refs: list[dict]) -> bool:
+    """Completion can corroborate an activity, never a claim about ability."""
+    if category not in {"progress", "weakness"}:
+        return False
+    activity = [ref for ref in refs if ref["source"].split(":", 1)[0] in ACTIVITY_SOURCES]
+    if not activity:
+        return False
+    if category == "progress" and any(
+        value == ref["quote"] and value.startswith(("已完成复习计划", "已完成章节小测", "已提交学习评估"))
+        for ref in activity
+    ):
+        return False
+    assessments = [ref for ref in refs if ref["source"].startswith("assessment:") and value in ref["quote"]]
+    if category == "progress":
+        return not assessments
+    return len({ref["source"] for ref in assessments}) < 2
 
 
 def fingerprint(key: str, value: str) -> str:
@@ -50,7 +70,7 @@ def _value_supported(value: str, refs: list[dict], evidence_by_key: dict) -> boo
 
 def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
     """Reject invalid shape; drop unsupported/sensitive candidates, never guess references."""
-    parsed = json.loads(raw) if isinstance(raw, str) else raw
+    parsed = parse_structured_json(raw) if isinstance(raw, str) else raw
     if not isinstance(parsed, dict) or set(parsed) != {"candidates", "journal"}:
         raise ValueError("invalid_sleep_json")
     candidates = parsed["candidates"]
@@ -59,6 +79,7 @@ def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
         raise ValueError("invalid_sleep_limits")
     by_ref = {(e["source"], e["version"]): e for e in evidence}
     approved: list[dict] = []
+    rejected_inference = False
     dropped_sensitive = 0
     for c in candidates:
         if not isinstance(c, dict) or set(c) != {"key", "value", "category", "evidence_refs", "reason"}:
@@ -84,6 +105,9 @@ def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
                 break
             valid_refs.append(ref)
         else:
+            if _activity_inference(category.lower(), value, valid_refs):
+                rejected_inference = True
+                continue
             if not _value_supported(value, valid_refs, by_ref):
                 continue
             _, blocked = guard_generated_copy(value, "")
@@ -94,7 +118,7 @@ def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
                              "fingerprint": fingerprint(key, value)})
     # If every proposed memory was rejected, the model's accompanying journal
     # is not trusted either. Template fallback is deliberately conservative.
-    if candidates and not approved:
+    if rejected_inference or (candidates and not approved):
         journal = ""
     # A model cannot introduce new factual dates/figures into a journal.
     cited_text = " ".join(e["quote"] for e in evidence)
@@ -109,11 +133,11 @@ def validate_sleep_result(raw: str | dict, evidence: list[dict]) -> dict:
 
 def candidate_grade(candidate: dict, evidence: list[dict]) -> str:
     category = candidate["category"]
-    if category not in A_CATEGORIES:
+    if category not in A_CATEGORIES or _activity_inference(category, candidate["value"], candidate["evidence_refs"]):
         return "B"
     by_ref = {(e["source"], e["version"]): e for e in evidence}
     sources = [ref["source"].split(":", 1)[0] for ref in candidate["evidence_refs"]]
-    trusted = {"assessment", "chapter_quiz", "review"}
+    trusted = {"assessment", *ACTIVITY_SOURCES}
     # Autoconfirmation requires a precise recorded learning fact, not merely
     # plausible paraphrasing or repeated chat self-reports. Ambiguous claims
     # remain staged so the learner can correct them before they take effect.
@@ -123,9 +147,10 @@ def candidate_grade(candidate: dict, evidence: list[dict]) -> str:
                for ref in candidate["evidence_refs"]):
         return "B"
     if category == "weakness":
-        if len(set((r["source"], r["version"]) for r in candidate["evidence_refs"])) >= 2:
+        if len({r["source"] for r in candidate["evidence_refs"] if r["source"].startswith("assessment:")
+                and candidate["value"] in r["quote"]}) >= 2:
             return "A"
-        if any(source in {"assessment", "chapter_quiz"} and
+        if any(source == "assessment" and candidate["value"] in r["quote"] and
                ("未通过" in by_ref[(r["source"], r["version"])]["quote"] or
                 "false" in by_ref[(r["source"], r["version"])]["quote"].lower())
                for source, r in zip(sources, candidate["evidence_refs"])):
@@ -137,17 +162,28 @@ def candidate_grade(candidate: dict, evidence: list[dict]) -> str:
 async def apply_sleep_candidates(db: AsyncSession, *, user_id: int, local_date: date,
                                  verified: dict, evidence: list[dict], now: datetime | None = None) -> dict:
     """Transactional A/B writes. Caller acquires the existing user mutation lock."""
+    from app.services.memory_decision_policy import get_daily_decision_budget, is_trivial_wording_diff
+
     now = now or utc_now_db()
     existing = (await db.scalars(select(UserMemory).where(UserMemory.user_id == user_id)
                 .order_by(UserMemory.id.desc()))).all()
     created, staged, suppressed = [], [], []
-    limits = {"A": 4, "B": 2}
+    _, _, remaining_decisions = await get_daily_decision_budget(db, user_id, now=now)
+    limits = {"A": 4, "B": min(2, remaining_decisions)}
     for item in sorted(verified["candidates"], key=lambda c: (-len(c["evidence_refs"]), -len(c["reason"]))):
         fp = item["fingerprint"]
         if any(mem.source_type == "sleep_consolidation" and mem.source_id and
                mem.source_id.endswith(fp[:20]) and mem.review_status == "ignored" and
                mem.last_seen_at and mem.last_seen_at >= now - timedelta(days=30) for mem in existing):
             suppressed.append(fp)
+            continue
+        # Trivial punctuation/particle-only wording differences refresh the
+        # existing fact instead of triggering a Grade B conflict card.
+        trivial = next((mem for mem in existing if mem.memory_key == item["key"] and
+                        mem.review_status == "confirmed" and is_trivial_wording_diff(mem.memory_value, item["value"])), None)
+        if trivial is not None:
+            if not trivial.is_locked:
+                trivial.last_seen_at = now
             continue
         # Known confirmed facts with the same key but different value cannot
         # be automatically replaced, including by apparently similar wording.

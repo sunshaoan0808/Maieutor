@@ -34,18 +34,37 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_wrong_questions_retracted_at", table_name="wrong_questions")
-    op.drop_index("ix_wrong_questions_source_conversation_id", table_name="wrong_questions")
-    op.drop_column("wrong_questions", "retracted_at")
-    op.drop_column("wrong_questions", "evidence_message_ids")
-    op.drop_column("wrong_questions", "source_conversation_id")
+    def existing(table: str) -> tuple[set[str], set[str]]:
+        insp = sa.inspect(op.get_bind())
+        return ({c["name"] for c in insp.get_columns(table)},
+                {i["name"] for i in insp.get_indexes(table)})
 
-    op.drop_index("ix_anki_cards_retracted_at", table_name="anki_cards")
-    op.drop_index("ix_anki_cards_source_conversation_id", table_name="anki_cards")
-    op.drop_index("ix_anki_cards_chapter_id", table_name="anki_cards")
-    op.drop_index("ix_anki_cards_concept_id", table_name="anki_cards")
-    op.drop_column("anki_cards", "retracted_at")
-    op.drop_column("anki_cards", "evidence_message_ids")
-    op.drop_column("anki_cards", "source_conversation_id")
-    op.drop_column("anki_cards", "concept_id")
-    op.drop_column("anki_cards", "chapter_id")
+    cols, idx = existing("wrong_questions")
+    with op.batch_alter_table("wrong_questions") as batch:
+        for index in ("ix_wrong_questions_retracted_at",
+                      "ix_wrong_questions_source_conversation_id"):
+            if index in idx:
+                batch.drop_index(index)
+        for col in ("retracted_at", "evidence_message_ids", "source_conversation_id"):
+            if col in cols:
+                batch.drop_column(col)
+
+    cols, idx = existing("anki_cards")
+    with op.batch_alter_table("anki_cards") as batch:
+        for index in (
+            "ix_anki_cards_retracted_at",
+            "ix_anki_cards_source_conversation_id",
+            "ix_anki_cards_chapter_id",
+            "ix_anki_cards_concept_id",
+        ):
+            if index in idx:
+                batch.drop_index(index)
+        for col in (
+            "retracted_at",
+            "evidence_message_ids",
+            "source_conversation_id",
+            "concept_id",
+            "chapter_id",
+        ):
+            if col in cols:
+                batch.drop_column(col)

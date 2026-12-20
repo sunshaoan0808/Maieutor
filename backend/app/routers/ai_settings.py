@@ -41,6 +41,9 @@ from app.services.search_settings_service import (
 )
 from app.services.web_search import SearchProviderSettings, search_web
 from app.ai.recommended_models import recommended_in_catalog
+from app.ai.capability_errors import rejected_capability
+from app.ai.model_capability_store import REJECTION_FIELDS, clear_rejections
+from app.ai.tool_compat import CapabilityScope
 from app.ai.protocols import (
     CHAT_COMPLETIONS,
     RESPONSES,
@@ -95,6 +98,7 @@ class ProviderOut(BaseModel):
 
 class ProviderUpdate(BaseModel):
     make_active: bool = False
+    display_name: Optional[str] = Field(default=None, max_length=100)
     api_protocol: Optional[str] = None
     api_key: Optional[str] = None
     base_url: Optional[str] = None
@@ -1107,11 +1111,27 @@ async def probe_provider_connection(
         )
 
 
+import time as _time_mod
+
+_QUICK_CONNECT_SESSIONS: dict[tuple[int, str], tuple[int, str, float]] = {}
+_QUICK_CONNECT_SESSION_TTL = 3600.0
+
+
+def _prune_quick_connect_sessions(now: float) -> None:
+    if len(_QUICK_CONNECT_SESSIONS) <= 64:
+        return
+    expired = [k for k, (_, _, ts) in _QUICK_CONNECT_SESSIONS.items() if now - ts > _QUICK_CONNECT_SESSION_TTL]
+    for k in expired:
+        _QUICK_CONNECT_SESSIONS.pop(k, None)
+
+
 class QuickConnectRequest(BaseModel):
     api_key: str
     base_url: Optional[str] = None
     provider_hint: Optional[str] = None
     model: Optional[str] = None
+    client_session_id: Optional[str] = Field(default=None, max_length=64)
+    attempt: Optional[int] = Field(default=None, ge=1)
 
 
 class QuickConnectResult(BaseModel):
@@ -1131,6 +1151,7 @@ async def quick_connect_provider(
     body: QuickConnectRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """Identify, verify, and atomically activate a user-owned AI provider."""
     ensure_not_locked_demo_account(current_user, "修改 AI 模型配置")
@@ -1155,20 +1176,47 @@ async def quick_connect_provider(
     models: List[str] = []
     selected_model = ''
     metadata: dict[str, dict[str, int]] = {}
+    manual_model = (body.model or '').strip()
+    last_code = 'connection_failed'
     last_reason = '连接失败，请检查 Key 和 Base URL'
+
+    def _is_auth_error(exc: Exception, text: str) -> bool:
+        status = getattr(exc, 'status_code', None)
+        if status in (401, 403):
+            return True
+        low = text.lower()
+        return any(k in low for k in ('401', '403', 'unauthorized', 'invalid_api_key', 'invalid api key', 'authentication', '鉴权', '凭据', 'apikey', 'api key 无效', '无效的 api'))
+
     for protocol in protocols:
         metadata = {}
         try:
             models = await _fetch_model_catalog(protocol, api_key, base_url,
-                                                (body.model or '').strip(), metadata_out=metadata)
+                                                manual_model, metadata_out=metadata)
         except Exception as exc:
-            last_reason = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
-            continue
+            err_text = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
+            if _is_auth_error(exc, err_text):
+                last_code = 'connection_failed'
+                last_reason = err_text
+                break
+            if manual_model:
+                # Custom gateways may return 404 on /models while still serving chat for an explicit model ID.
+                models = [manual_model]
+            else:
+                status = getattr(exc, 'status_code', None)
+                if status == 404 or '404' in err_text or 'not found' in err_text.lower():
+                    last_code = 'model_required'
+                    last_reason = '该服务未开放模型列表接口，请在高级选项中填写模型 ID 后重试'
+                else:
+                    last_reason = err_text
+                continue
         cleaned = list(dict.fromkeys(item.strip() for item in models
                        if isinstance(item, str) and item.strip() and api_key not in item))
-        selected_model = choose_chat_model(cleaned, body.model or '')
+        if manual_model and manual_model not in cleaned:
+            cleaned = [manual_model, *cleaned]
+        selected_model = choose_chat_model(cleaned, manual_model)
         if not selected_model:
-            last_reason = '无法取得可用聊天模型，请在高级选项中填写模型名称后重试'
+            last_code = 'model_required'
+            last_reason = '无法取得可用聊天模型，请在高级选项中填写模型 ID 后重试'
             continue
         try:
             provider = AIProviderFactory.create_provider_from_settings(
@@ -1181,7 +1229,11 @@ async def quick_connect_provider(
                 last_reason = '模型没有返回内容，请换个模型重试'
                 continue
         except Exception as exc:
-            last_reason = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
+            err_text = format_ai_provider_error(exc).replace(api_key, '[REDACTED]')
+            last_code = 'connection_failed'
+            last_reason = err_text
+            if _is_auth_error(exc, err_text):
+                break
             continue
         selected_protocol = protocol
         models = cleaned
@@ -1189,27 +1241,71 @@ async def quick_connect_provider(
 
     if selected_protocol is None:
         raise HTTPException(status_code=400, detail={
-            'code': 'connection_failed', 'message': last_reason})
+            'code': last_code, 'message': last_reason})
 
-    name = await _unique_provider_name(db, current_user.id, candidate.name)
-    row = AIProviderSetting(
-        user_id=current_user.id,
-        provider_name=name,
-        display_name=candidate.display_name,
-        api_protocol=selected_protocol,
-        api_key=encrypt_secret(api_key),
-        credential_source='user',
-        base_url=base_url,
-        model=selected_model,
-        available_models=_dump_available_models(models, selected_model),
-        is_active=True,
-        enabled=True,
-    )
-    db.add(row)
+    from app.utils.mutation_lock import lock_user_mutation
+
+    if request is not None and await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={
+            'code': 'cancelled', 'message': '连接请求已取消'})
+
+    await lock_user_mutation(db, current_user.id)
+    if request is not None and await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={
+            'code': 'cancelled', 'message': '连接请求已取消'})
+
+    session_id = (body.client_session_id or '').strip()
+    attempt_num = body.attempt
+    session_key = (int(current_user.id), session_id) if (session_id and attempt_num is not None) else None
+    existing_row: AIProviderSetting | None = None
+    now_mono = _time_mod.monotonic()
+    _prune_quick_connect_sessions(now_mono)
+    if session_key is not None:
+        prev = _QUICK_CONNECT_SESSIONS.get(session_key)
+        if prev is not None and (now_mono - prev[2]) <= _QUICK_CONNECT_SESSION_TTL:
+            prev_attempt, prev_name, _ = prev
+            if prev_attempt > attempt_num:
+                raise HTTPException(status_code=409, detail={
+                    'code': 'stale_attempt', 'message': '已有更新的连接尝试，已忽略旧请求'})
+            existing_row = await db.scalar(select(AIProviderSetting).where(
+                AIProviderSetting.user_id == current_user.id,
+                AIProviderSetting.provider_name == prev_name,
+            ))
+
+    if existing_row is not None:
+        name = existing_row.provider_name
+        existing_row.display_name = candidate.display_name
+        existing_row.api_protocol = selected_protocol
+        existing_row.api_key = encrypt_secret(api_key)
+        existing_row.credential_source = 'user'
+        existing_row.base_url = base_url
+        existing_row.model = selected_model
+        existing_row.available_models = _dump_available_models(models, selected_model)
+        existing_row.is_active = True
+        existing_row.enabled = True
+        row = existing_row
+    else:
+        name = await _unique_provider_name(db, current_user.id, candidate.name)
+        row = AIProviderSetting(
+            user_id=current_user.id,
+            provider_name=name,
+            display_name=candidate.display_name,
+            api_protocol=selected_protocol,
+            api_key=encrypt_secret(api_key),
+            credential_source='user',
+            base_url=base_url,
+            model=selected_model,
+            available_models=_dump_available_models(models, selected_model),
+            is_active=True,
+            enabled=True,
+        )
+        db.add(row)
     await _make_active(db, row)
     for model_name, observed in metadata.items():
         await persist_observations(db, base_url, model_name, observed, source='vendor')
     await db.commit()
+    if session_key is not None and attempt_num is not None:
+        _QUICK_CONNECT_SESSIONS[session_key] = (attempt_num, name, now_mono)
     return QuickConnectResult(
         provider_name=name, display_name=candidate.display_name,
         api_protocol=selected_protocol, model=selected_model, models=models,
@@ -1287,6 +1383,7 @@ async def update_provider(
     if not row:
         raise HTTPException(status_code=404, detail="提供商不存在")
 
+    original_scope = CapabilityScope.saved(current_user.id, row.id, row.base_url)
     saved_key, saved_base_url, _ = _get_effective_values(row)
     saved_protocol = normalize_api_protocol(
         getattr(row, "api_protocol", None),
@@ -1314,6 +1411,11 @@ async def update_provider(
         row.credential_source = "user"
         connection_changed = True
 
+    if body.display_name is not None:
+        cleaned_display_name = body.display_name.strip()
+        if not cleaned_display_name:
+            raise HTTPException(status_code=400, detail="display_name 不能为空")
+        row.display_name = cleaned_display_name
     if body.api_protocol is not None:
         next_protocol = _request_api_protocol(
             body.api_protocol,
@@ -1360,6 +1462,7 @@ async def update_provider(
 
     if connection_changed:
         await clear_provider_availability(db, current_user.id, row.provider_name)
+        await clear_rejections(db, original_scope)
 
     if row.enabled and user_provider_key(row) and (row.model or "").strip():
         from app.services.ai_issue_service import recover_user_issues
@@ -1456,7 +1559,7 @@ async def search_provider_models(
 
     models = list(dict.fromkeys(str(item).strip() for item in discovered if str(item).strip()))
     dirty_db = False
-    if metadata:
+    if metadata and searching_saved_config:
         from app.ai.model_capability_store import persist_observations
         for model_id, observations in metadata.items():
             await persist_observations(db, base_url, model_id, observations, source='vendor')
@@ -1520,6 +1623,7 @@ async def delete_provider(
     try:
         # Persist route cleanup before deleting the referenced provider row. This
         # avoids FK failures on databases that enforce referential integrity.
+        await clear_rejections(db, CapabilityScope.saved(current_user.id, row.id, row.base_url))
         await db.execute(delete(AIModelPreference).where(
             AIModelPreference.user_id == current_user.id,
             AIModelPreference.provider_name == provider_name,
@@ -1691,7 +1795,9 @@ async def test_provider(
         )
     except Exception as e:
         failure = classify_ai_failure(e)
-        if testing_saved_config and should_mark_model_unavailable(failure.code, explicit_test=True):
+        if (testing_saved_config and (failure.upstream_status or 0) < 500
+                and should_mark_model_unavailable(failure.code, explicit_test=True)
+                and rejected_capability(e) is None):
             await record_model_availability(
                 db, current_user.id, row.provider_name, model, available=False, reason=failure.code,
             )
@@ -1754,6 +1860,27 @@ async def _owned_model_settings(db, user_id: int, provider_name: str, model: str
         AIModelPreference.model == model,
     ))
     return provider, preference, model
+
+
+@router.delete('/{provider_name}/capability-cache')
+async def clear_model_capability_cache(
+    provider_name: str,
+    model: str = Query(min_length=1, max_length=255),
+    capability: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Allow the next actual request to retest one feature, or the entire model."""
+    ensure_not_locked_demo_account(current_user, '重新检测模型能力')
+    provider, _, model = await _owned_model_settings(db, current_user.id, provider_name, model)
+    if capability is not None and capability not in REJECTION_FIELDS:
+        raise HTTPException(status_code=422, detail='未知的模型能力')
+    protocol = normalize_api_protocol(provider.api_protocol, provider_name=provider.provider_name,
+                                      base_url=provider.base_url or '', model=model)
+    scope = CapabilityScope.saved(current_user.id, provider.id, provider.base_url)
+    await clear_rejections(db, scope, protocol=protocol, model=model, capability=capability)
+    await db.commit()
+    return {'ok': True, 'retest': 'next_request'}
 
 
 async def _model_limit_output(db, provider, preference, model: str) -> ModelLimitOut:

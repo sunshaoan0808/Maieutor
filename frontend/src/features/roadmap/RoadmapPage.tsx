@@ -1,21 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import {
-  ArrowRight, BookOpenCheck, CheckCircle2,
-  CircleHelp, ClipboardCheck, Compass, Grid3x3, LockKeyhole,
-  Network, RefreshCcw, Route as RouteIcon, ChevronDown, Settings2, Timer,
+import { ArrowRight, BookOpenCheck, CheckCircle2,
+  CircleHelp, ClipboardCheck, Compass, LockKeyhole,
+  Network, RefreshCcw, ChevronDown, Settings2, Timer,
 } from 'lucide-react'
-import { Button, Dialog, Empty, Notice, Page, Segmented, Tabs } from '../../ui'
+import { Button, Dialog, Empty, Notice, Page, Select, Tabs } from '../../ui'
+import { prefersReducedMotion } from '../../ui/motion'
 import { usePageChrome } from '../../app/shell/shellStore'
 import { getApiErrorMessage } from '../../services/apiClient'
 import {
   getLearningRoadmap, type LearningRoadmap, type RoadmapChoice,
   type RoadmapNode, type RoadmapStatus,
 } from '../../services/learningRoadmapApi'
-import { tr } from '../../i18n'
+import { getLocale, tr, trf } from '../../i18n'
 import s from './roadmap.module.css'
 import { RoadmapSetupPanel } from './RoadmapSetupPanel'
 import { RoadmapCanvas } from './RoadmapCanvas'
@@ -23,14 +23,8 @@ import { RoadmapMap } from './RoadmapMap'
 import { AdaptivePlanPanel } from './AdaptivePlanPanel'
 import { InterviewPracticePanel } from './InterviewPracticePanel'
 import { confirmedAiCourseV2 } from './courseLabel'
-import { GoalOutcomePanel } from './GoalOutcomePanel'
+import { DirectRetest, GoalOutcomePanel } from './GoalOutcomePanel'
 import { MaterialMasteryPanel } from './MaterialMasteryPanel'
-
-interface RoadmapPageProps {
-  /** Embedded in CourseDetailPage: no page chrome, local route/materials tab state, goalId from prop. */
-  embedded?: boolean
-  goalId?: number
-}
 
 const STATE_ICON: Record<RoadmapStatus, typeof CircleHelp> = {
   needs_diagnosis: CircleHelp,
@@ -47,11 +41,10 @@ function isChoice(value: string | null): value is RoadmapChoice {
   return value === 'auto' || /^goal:[1-9]\d*$/.test(value ?? '')
 }
 
-export function findRoadmapNode(data: LearningRoadmap | undefined, key: string | null): RoadmapNode | undefined {
-  const nodes = data?.stages.flatMap(stage => stage.nodes) ?? []
-  return nodes.find(node => node.key === key) ??
-    nodes.find(node => node.key === data?.summary.next_node_key) ??
-    nodes[0]
+interface RoadmapPageProps {
+  /** Embedded in CourseDetailPage: skip page chrome, keep route state local to the embedded pane. */
+  embedded?: boolean
+  goalId?: number
 }
 
 function PilotEntry({ data, onNavigate }: {
@@ -83,6 +76,13 @@ function PilotEntry({ data, onNavigate }: {
   )
 }
 
+export function findRoadmapNode(data: LearningRoadmap | undefined, key: string | null): RoadmapNode | undefined {
+  const nodes = data?.stages.flatMap(stage => stage.nodes) ?? []
+  return nodes.find(node => node.key === key) ??
+    nodes.find(node => node.key === data?.summary.next_node_key) ??
+    nodes[0]
+}
+
 function StateTag({ node }: { node: RoadmapNode }) {
   const Icon = STATE_ICON[node.status]
   return (
@@ -94,145 +94,219 @@ function StateTag({ node }: { node: RoadmapNode }) {
   )
 }
 
-function NodeDetails({ node, goalId, onNavigate }: {
+const LEGACY_NODE_STUDY_DRAFT_PREFIXES = ['请带我学习「', 'Help me study “']
+
+function isDefaultCoachNodePath(raw: string): boolean {
+  if (!raw || raw === '/' || raw === '/coach') return true
+  if (/^\/(?:coach)?\?draft=/.test(raw)) {
+    try {
+      const url = new URL(raw, 'http://local.invalid')
+      const draft = url.searchParams.get('draft') ?? ''
+      return LEGACY_NODE_STUDY_DRAFT_PREFIXES.some(prefix => draft.startsWith(prefix))
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export function resolveRoadmapNodeActionPath(node: RoadmapNode): string {
+  if (node.review_due) return '/review'
+  const raw = (node.action?.path || '/').trim()
+  if (isDefaultCoachNodePath(raw)) {
+    const en = getLocale() === 'en-US'
+    if (node.status === 'needs_diagnosis' || node.action?.label === '去做诊断') {
+      const criteria = node.assessment_criteria?.trim()
+      const prompt = en
+        ? `Run a quick diagnostic check on “${node.title}”${criteria ? ` (criteria: ${criteria})` : ''}: ask 2–3 progressive questions to locate my exact gaps without giving the answers first.`
+        : `请针对「${node.title}」做一次快速摸底诊断${criteria ? `（检验标准：${criteria}）` : ''}：先出 2–3 道由浅入深的小问题摸清我的掌握边界，先不要直接给答案。`
+      return `/?draft=${encodeURIComponent(prompt)}`
+    }
+    return `/?draft=${encodeURIComponent(trf('请带我学习「{0}」', [node.title]))}`
+  }
+  if (raw.startsWith('/coach?')) {
+    return `/?${raw.slice('/coach?'.length)}`
+  }
+  return raw
+}
+
+function NodeDetails({
+  node,
+  roadmap,
+  goalId,
+  isCurrentFocus,
+  onNavigate,
+}: {
   node: RoadmapNode
-  goalId: number
+  roadmap: LearningRoadmap
+  goalId?: number
+  isCurrentFocus: boolean
   onNavigate: (path: string) => void
 }) {
   const dimEntries = Object.entries(node.dimensions ?? {})
   const provenDims = dimEntries.filter(([, d]) => d.direct_count > 0).length
   const primaryLabel = node.review_due ? tr('去复习') : tr(node.action.label)
-  const primaryPath = node.review_due ? '/review' : node.action.path
+  const primaryPath = resolveRoadmapNodeActionPath(node)
+  const prerequisiteTitles = node.suggested_prerequisites.map(key => (
+    roadmap.stages.flatMap(stage => stage.nodes).find(n => n.key === key)?.title
+  )).filter(Boolean)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const prevKeyRef = useRef(node.key)
+
+  useLayoutEffect(() => {
+    if (prevKeyRef.current === node.key) return
+    prevKeyRef.current = node.key
+    const el = bodyRef.current
+    if (!el || prefersReducedMotion() || typeof el.animate !== 'function') return
+    el.animate(
+      [
+        { opacity: 0.35, transform: 'translateY(3px)' },
+        { opacity: 1, transform: 'translateY(0)' },
+      ],
+      { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    )
+  }, [node.key])
 
   return (
-    <section className={s.details} aria-label={tr('节点详情')} key={node.key}>
-      <div className={s.detailsTitle}>
-        <div className={s.detailsEyebrowRow}>
-          <span className={s.eyebrow}>{tr('当前节点')}</span>
-          <StateTag node={node} />
+    <section className={s.details} aria-label={tr('节点详情')}>
+      <div ref={bodyRef} className={s.detailsBody}>
+        <div className={s.detailsTitle}>
+          <div className={s.detailsEyebrowRow}>
+            <span className={s.eyebrow}>{isCurrentFocus ? tr('当前重点') : tr('正在查看')}</span>
+            <StateTag node={node} />
+          </div>
+          <h2>{node.title}</h2>
         </div>
-        <h2>{node.title}</h2>
-      </div>
 
-      {/* Compact learner-facing signal: progress & prerequisite hint only (AI reasoning stays with the coach) */}
-      <div className={s.nodeQuickMeta}>
-        <span>{tr('能力实测')} <b>{provenDims}/{dimEntries.length || 5}</b></span>
-        {node.suggested_prerequisites.length > 0 && (
-          <span>{tr('先修')}：{node.suggested_prerequisites.slice(0, 2).join(' · ')}</span>
-        )}
-      </div>
+        {/* Compact learner-facing signal: progress & prerequisite hint only (AI reasoning stays with the coach) */}
+        <div className={s.nodeQuickMeta}>
+          <span>{tr('能力实测')} <b>{provenDims}/{dimEntries.length || 5}</b></span>
+          {prerequisiteTitles.length > 0 && (
+            <span>{tr('先修')}：{prerequisiteTitles.slice(0, 2).join(' · ')}</span>
+          )}
+        </div>
 
-      {/* Focused 1 primary + 1 secondary action */}
-      <div className={s.nodePrimaryAction}>
-        <Button variant="primary" size="sm" onClick={() => onNavigate(primaryPath)}>
-          {primaryLabel} <ArrowRight size={15} aria-hidden="true" />
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => onNavigate(`/pomodoro?focus_title=${encodeURIComponent(node.title)}&quick=25`)}
-        >
-          <Timer size={14} aria-hidden="true" /> {tr('带此节点去专注')}
-        </Button>
-        {node.material_chapter && goalId > 0 && (
+        {node.source_current === false && <Notice tone="warning">{tr('章节已变化，保留原版进度，请核对新版资料。')}</Notice>}
+
+        {/* Focused 1 primary + 1 secondary action */}
+        <div className={s.nodePrimaryAction}>
+          <Button variant="primary" size="sm" onClick={() => onNavigate(primaryPath)}>
+            {primaryLabel} <ArrowRight size={15} aria-hidden="true" />
+          </Button>
           <Button
             variant="secondary"
             size="sm"
-            title={node.material_chapter.chapter_title}
-            onClick={() => onNavigate(`/lesson/${goalId}/${node.material_chapter!.chapter_id}`)}
+            onClick={() => onNavigate(`/pomodoro?focus_title=${encodeURIComponent(node.title)}&quick=25`)}
           >
-            <BookOpenCheck size={14} aria-hidden="true" /> {tr('去学这一讲')}
+            <Timer size={14} aria-hidden="true" /> {tr('带此节点去专注')}
           </Button>
-        )}
-      </div>
-
-      <details className={s.nodeDisclosure}>
-        <summary><span>{tr('完成条件')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
-        <div className={s.markdownBody}><ReactMarkdown remarkPlugins={[remarkGfm]}>{node.assessment_criteria}</ReactMarkdown></div>
-        <div className={s.detailsSection}>
-          <h3>{tr('自测与验收')}</h3>
-          <InterviewPracticePanel nodeKey={node.key} nodeTitle={node.title} />
-        </div>
-      </details>
-
-      <details className={s.nodeDisclosure}>
-        <summary><span>{tr('五维证据与知识星图')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
-        <div className={s.detailsSection}>
-          <h3>{tr('五维能力证据')}</h3>
-          <div className={s.dimensions}>
-            {dimEntries.map(([key, dimension]) => (
-              <div className={s.dimension} key={key}>
-                <span>{dimension.label}</span>
-                <strong>{dimension.direct_count > 0
-                  ? tr('有直接证据') + ` · ${dimension.direct_count}`
-                  : tr('待实测')}</strong>
-              </div>
-            ))}
-          </div>
-          <p className={s.smallPrint}>{tr('AI Coding 生成项目不算独立实现；证据不足时不推定掌握度。')}</p>
-        </div>
-
-        <div className={s.detailsSection}>
-          <h3>{tr('可追溯学习证据')}</h3>
-          {node.diagnostic_evidence && (
-            <div className={s.diagnosticEvidence}>
-              <strong>{tr('摸底回答')}</strong>
-              <span>{node.diagnostic_evidence.feedback || tr('已记录摸底回答')}</span>
-              <small>{tr('摸底不会单次认证“已掌握”')} · {node.diagnostic_evidence.hint_used ? tr('使用过提示') : tr('未记录提示')}</small>
-            </div>
-          )}
-          {node.evidence.length === 0 ? (
-            <div className={s.emptyEvidence}>
-              <LockKeyhole size={16} aria-hidden="true" />
-              <span>{tr('尚无与该节点准确匹配的个人概念练习证据。')}</span>
-            </div>
-          ) : (
-            <ul className={s.evidenceList}>
-              {node.evidence.map(item => (
-                <li key={item.id}>
-                  <strong>{tr(SOURCE_CATEGORY[item.category] || '其他来源')}</strong>
-                  <span>{item.kind} · {item.source_type}
-                    {item.source_id ? ` #${item.source_id}` : ''}
-                  </span>
-                  <small>{item.observed_at ? item.observed_at.slice(0, 10) : tr('时间未知')}
-                    {' · '}{item.independent && item.hint_free
-                      ? tr('记录为独立无提示') : tr('未证明独立无提示')}
-                  </small>
-                </li>
-              ))}
-            </ul>
-          )}
-          {node.confirmed_prerequisites.length > 0 && (
-            <p className={s.muted}>
-              <Network size={14} aria-hidden="true" /> {tr('已确认先修')}：{node.confirmed_prerequisites.join(' · ')}
-            </p>
-          )}
-          <div className={s.actions}>
+          {node.material_chapter && (goalId ?? 0) > 0 && (
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => onNavigate(node.concept_ids[0] ? `/graph?concept=${node.concept_ids[0]}` : '/graph')}
+              title={node.material_chapter.chapter_title}
+              onClick={() => onNavigate(`/lesson/${goalId}/${node.material_chapter!.chapter_id}`)}
             >
-              {tr('在知识星图查看证据')}
+              <BookOpenCheck size={14} aria-hidden="true" /> {tr('去学这一讲')}
             </Button>
-          </div>
+          )}
         </div>
-      </details>
+
+        <details key={`${node.key}:criteria`} className={s.nodeDisclosure}>
+          <summary><span>{tr('完成条件')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
+          <div className={s.markdownBody}><ReactMarkdown remarkPlugins={[remarkGfm]}>{node.assessment_criteria}</ReactMarkdown></div>
+          {node.why && <p>{node.why}</p>}
+          {roadmap.direction.key === 'ai_application' && /^v2_[ARGDEI]\d{2}$/.test(node.key) && <div className={s.detailsSection}>
+            <h3>{tr('自测与验收')}</h3>
+            <InterviewPracticePanel nodeKey={node.key} nodeTitle={node.title} />
+          </div>}
+        </details>
+
+        <details key={`${node.key}:evidence`} className={s.nodeDisclosure}>
+          <summary><span>{tr(roadmap.direction.key === 'ai_application' ? '五维证据与知识星图' : '学习证据与知识星图')}</span><ChevronDown size={15} aria-hidden="true" /></summary>
+          <div className={s.detailsSection}>
+            <h3>{tr(roadmap.direction.key === 'ai_application' ? '五维能力证据' : '能力证据')}</h3>
+            {node.evidence_title && node.evidence_title !== node.title && (
+              <p>{tr('证据对应的原节点')}：{node.evidence_title}</p>
+            )}
+            <div className={s.dimensions}>
+              {dimEntries.map(([key, dimension]) => (
+                <div className={s.dimension} key={key}>
+                  <span>{dimension.label}</span>
+                  <strong>{dimension.direct_count > 0
+                    ? tr('有直接证据') + ` · ${dimension.direct_count}`
+                    : tr('待实测')}</strong>
+                </div>
+              ))}
+            </div>
+            <p className={s.smallPrint}>{tr(roadmap.direction.key === 'ai_application'
+              ? 'AI Coding 生成项目不算独立实现；证据不足时不推定掌握度。' : '证据不足时不推定掌握度。')}</p>
+          </div>
+
+          <div className={s.detailsSection}>
+            <h3>{tr('可追溯学习证据')}</h3>
+            {node.diagnostic_evidence && (
+              <div className={s.diagnosticEvidence}>
+                <strong>{tr('摸底回答')}</strong>
+                <span>{node.diagnostic_evidence.feedback || tr('已记录摸底回答')}</span>
+                <small>{tr('摸底不会单次认证“已掌握”')} · {node.diagnostic_evidence.hint_used ? tr('使用过提示') : tr('未记录提示')}</small>
+              </div>
+            )}
+            {node.evidence.length === 0 ? (
+              <div className={s.emptyEvidence}>
+                <LockKeyhole size={16} aria-hidden="true" />
+                <span>{tr('尚无与该节点准确匹配的个人概念练习证据。')}</span>
+              </div>
+            ) : (
+              <ul className={s.evidenceList}>
+                {node.evidence.map(item => (
+                  <li key={item.id}>
+                    <strong>{tr(SOURCE_CATEGORY[item.category] || '其他来源')}</strong>
+                    <span>{item.kind} · {item.source_type}
+                      {item.source_id ? ` #${item.source_id}` : ''}
+                    </span>
+                    <small>{item.observed_at ? item.observed_at.slice(0, 10) : tr('时间未知')}
+                      {' · '}{item.independent && item.hint_free
+                        ? tr('记录为独立无提示') : tr('未证明独立无提示')}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {node.confirmed_prerequisites.length > 0 && (
+              <p className={s.muted}>
+                <Network size={14} aria-hidden="true" /> {tr('已确认先修')}：{node.confirmed_prerequisites.join(' · ')}
+              </p>
+            )}
+            <div className={s.actions}>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onNavigate(node.concept_ids[0] ? `/graph?concept=${node.concept_ids[0]}` : '/graph')}
+              >
+                {tr('在知识星图查看证据')}
+              </Button>
+            </div>
+          </div>
+        </details>
+      </div>
     </section>
   )
 }
 
 export function RoadmapPage(props: RoadmapPageProps = {}) {
-  if (props.embedded) return <RoadmapPageBody {...props} />
-  return <RoadmapPageWithChrome {...props} />
+  if (props.embedded) return <RoadmapContent embedded goalId={props.goalId} />
+  return <RoadmapPageWithChrome />
 }
 
-function RoadmapPageWithChrome(props: RoadmapPageProps) {
+function RoadmapPageWithChrome() {
   usePageChrome({ title: '学习路线' })
-  return <RoadmapPageBody {...props} />
+  const [params] = useSearchParams()
+  if (params.has('retest_id')) return <DirectRetest key={params.toString()} params={params} />
+  return <RoadmapContent />
 }
 
-function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPageProps) {
+function RoadmapContent({ embedded = false, goalId: propGoalId }: RoadmapPageProps = {}) {
   const navigate = useNavigate()
   const location = useLocation()
   const [params, setParams] = useSearchParams()
@@ -255,24 +329,13 @@ function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPagePr
     setParams(next, { replace: true })
     navigate({ pathname: location.pathname, search: next.toString() ? '?' + next.toString() : '' }, { replace: true, state: null })
   }
-  // embedded 模式用内部 state 管 route/materials，避免和外层课程详情的 ?tab= 冲突；
-  // 旧深链 /roadmap?tab=materials 会带上 rm=materials，用于初始化这个 state。
-  const [embeddedTab, setEmbeddedTab] = useState<'route' | 'materials'>(() => (
-    params.get('rm') === 'materials' ? 'materials' : 'route'
-  ))
-  const activeTab: 'route' | 'materials' = embedded
-    ? embeddedTab
-    : (params.get('tab') === 'materials' ? 'materials' : 'route')
-  const switchTab = (nextTab: 'route' | 'materials') => {
-    if (embedded) {
-      setEmbeddedTab(nextTab)
-      return
+  const legacyMaterialsJump = params.get('tab') === 'materials'
+  const masteryRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (legacyMaterialsJump) {
+      masteryRef.current?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' })
     }
-    const next = new URLSearchParams(params)
-    if (nextTab === 'materials') next.set('tab', 'materials')
-    else next.delete('tab')
-    setParams(next, { replace: true })
-  }
+  }, [legacyMaterialsJump])
   const choice = isChoice(params.get('view')) ? params.get('view') as RoadmapChoice : 'auto'
   const [selected, setSelected] = useState<string | null>(null)
   const linkGoalId = embedded ? propGoalId : (Number(params.get('goal_id')) || undefined)
@@ -283,6 +346,21 @@ function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPagePr
   })
   const data = query.data
   const activeNode = useMemo(() => findRoadmapNode(data, selected), [data, selected])
+  const routeOptions = useMemo(() => {
+    if (!data) return []
+    return [
+      {
+        value: 'auto',
+        label: data.direction.title,
+        hint: tr('当前方向'),
+      },
+      ...data.goal_options.map(goal => ({
+        value: `goal:${goal.id}`,
+        label: goal.title,
+        hint: goal.id === data.goal?.id && confirmedAiCourseV2(data) ? tr('标准课程') : undefined,
+      })),
+    ]
+  }, [data])
 
   const pickChoice = (value: RoadmapChoice) => {
     if (embedded) {
@@ -299,25 +377,22 @@ function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPagePr
   }
 
   const content = (
+    <>
       <div className={s.page}>
-        {/* Single clean top bar: route switcher + view toggle + single manage button */}
+        {/* Single clean top bar: route switcher + single manage button */}
         <header className={s.compactBar}>
           <div className={s.compactLeft}>
-            {data && activeTab === 'route' ? (
+            {data ? (
               <div className={s.routePickerWrap}>
-                <select
+                <Select
+                  ariaLabel={tr('切换目标或方向')}
                   className={s.routeTitleSelect}
-                  aria-label={tr('切换目标或方向')}
+                  contentClassName={s.routeSelectContent}
+                  align="start"
                   value={choice}
-                  onChange={event => pickChoice(event.target.value as RoadmapChoice)}
-                >
-                  <option value="auto">{data.direction.title}</option>
-                  {data.goal_options.map(goal => (
-                    <option key={goal.id} value={`goal:${goal.id}`}>
-                      {goal.title}{goal.id === data.goal?.id && confirmedAiCourseV2(data) ? ' · ' + tr('课程 V2') : ''}
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={v => pickChoice(v as RoadmapChoice)}
+                  options={routeOptions}
+                />
                 <span className={s.routeVersionTag}>
                   {data.confirmed && data.active_version
                     ? `${tr('已确认')} v${data.active_version.version}`
@@ -330,17 +405,7 @@ function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPagePr
           </div>
 
           <div className={s.compactRight}>
-            <Segmented
-              size="sm"
-              ariaLabel={tr('学习地图视图')}
-              value={activeTab}
-              onChange={switchTab}
-              options={[
-                { value: 'route', label: tr('路线版图'), icon: <RouteIcon size={14} /> },
-                { value: 'materials', label: tr('资料掌握谱'), icon: <Grid3x3 size={14} /> },
-              ]}
-            />
-            {data && activeTab === 'route' && !canvasOpen && (
+            {data && !canvasOpen && (
               <Button size="sm" variant="secondary" onClick={() => setManageOpen(true)}>
                 <Settings2 size={14} aria-hidden="true" /> {tr('管理')}
               </Button>
@@ -348,9 +413,7 @@ function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPagePr
           </div>
         </header>
 
-        {activeTab === 'materials' ? (
-          <MaterialMasteryPanel />
-        ) : query.isLoading ? (
+        {query.isLoading ? (
           <div className={s.loading} role="status">{tr('正在读取目标与学习证据…')}</div>
         ) : query.isError ? (
           <Notice tone="danger" title={tr('学习路线暂时不可用')}>
@@ -361,7 +424,10 @@ function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPagePr
           </Notice>
         ) : data && !data.goal && !data.goal_options.length && !data.confirmed ? (
           <Notice title={tr('还没有学习路线')}>
-            <p>{tr('创建学习目标后，可以使用教练 /roadmap 规划并确认自己的学习路线。')}</p>
+            <p>{tr('可以直接提问或从资料开始学习，需要保存长期路线时再创建目标。')}</p>
+            <Button size="sm" variant="primary" onClick={() => navigate('/')}>
+              {tr('直接提问')}
+            </Button>
             <Button size="sm" variant="secondary" onClick={() => navigate('/goals')}>
               {tr('创建学习目标')}
             </Button>
@@ -379,11 +445,18 @@ function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPagePr
                 stages={data.stages}
                 selectedKey={activeNode?.key ?? null}
                 currentKey={data.summary.next_node_key}
+                scopeKey={`${choice}:${data.goal?.id ?? 'dir'}`}
                 onSelect={key => setSelected(key)}
               />
               <div className={s.detailColumn}>
                 {activeNode && (
-                  <NodeDetails node={activeNode} goalId={data.goal?.id ?? 0} onNavigate={navigate} />
+                  <NodeDetails
+                    node={activeNode}
+                    roadmap={data}
+                    goalId={data.goal?.id ?? 0}
+                    isCurrentFocus={activeNode.key === (data.summary.next_node_key ?? data.stages[0]?.nodes[0]?.key)}
+                    onNavigate={navigate}
+                  />
                 )}
               </div>
             </div>
@@ -464,6 +537,12 @@ function RoadmapPageBody({ embedded = false, goalId: propGoalId }: RoadmapPagePr
           </>
         ) : null}
       </div>
+      {!canvasOpen && (
+        <section ref={masteryRef} id="roadmap-material-mastery" aria-label={tr('章节与资料掌握')}>
+          <MaterialMasteryPanel embedded />
+        </section>
+      )}
+    </>
   )
   if (embedded) return content
   return <Page width="wide">{content}</Page>

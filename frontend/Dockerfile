@@ -12,6 +12,7 @@ ARG MNEMOX_REVISION=unknown
 LABEL org.opencontainers.image.revision=$MNEMOX_REVISION
 RUN rm -rf /usr/share/nginx/html && mkdir -p /usr/share/nginx/html
 COPY --from=build /app/dist /usr/share/nginx/html
+RUN chmod -R a+rX /usr/share/nginx/html
 COPY --from=build /app/mnemox-build-manifest.json /etc/mnemox-build-manifest.json
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY security-headers.inc /etc/nginx/security-headers.inc

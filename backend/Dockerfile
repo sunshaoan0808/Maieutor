@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir jieba==0.42.1 fonttools==4.69.1 pypdfium2==5.15.2
 # is a Compose-managed volume and is made writable by backend-volume-init.
 RUN groupadd --gid 10001 app \
     && useradd --create-home --uid 10001 --gid 10001 --shell /usr/sbin/nologin app \
-    && mkdir -p /app/data/uploads /app/data/chromadb \
+    && mkdir -p /app/data/uploads \
     && chown -R 10001:10001 /app/data
 COPY --chown=10001:10001 . .
 

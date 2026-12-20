@@ -75,6 +75,103 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
         self.temp.cleanup()
 
+    async def test_side_questions_are_answered_until_the_learner_explicitly_defers(self):
+        base = '/api/side-threads'
+        checkpoint = '将两个多项式的公共因式约去，先保留定义域'
+        for question in ['为什么这里能约分？', '顺便问一下，为什么这里能约分？',
+                         '别暂存，为什么这里能约分？', '顺便聊聊，为什么这两种写法的取值范围不一样？',
+                         '以后再看，算了，现在就讲为什么这里能约分',
+                         '“以后再看”用英语怎么说？']:
+            thread = (await self.client.post(base, json={'term': '约分', 'conversation_id': self.c1_id,
+                                                        'return_checkpoint': checkpoint})).json()
+            provider = FakeProvider(['因为公共因式在原式定义域内非零。'])
+            url = f"{base}/{thread['id']}"
+            with patch('app.services.side_thread_service.AIProviderFactory.create_provider', AsyncMock(return_value=provider)):
+                reply = (await self.client.post(url + '/messages', json={'question': question})).json()
+            self.assertEqual(reply['status'], 'open', question)
+            self.assertIn('非零', reply['messages'][-1]['content'])
+            self.assertEqual(provider.calls[0]['messages'][-1]['content'], question)
+            self.assertIn(checkpoint, provider.calls[0]['system_prompt'])
+            returned = (await self.client.post(url + '/return', json={})).json()
+            self.assertEqual(returned['return_to_main']['return_checkpoint'], checkpoint)
+        thread = (await self.client.post(base, json={'term': '约分', 'conversation_id': self.c1_id})).json()
+        with patch('app.services.side_thread_service.AIProviderFactory.create_provider') as create:
+            result = await self.client.post(f"{base}/{thread['id']}/messages", json={'question': '这个证明以后再看'})
+            self.assertEqual(result.json()['status'], 'parked')
+            self.assertEqual(result.json()['parked_question'], '约分')
+            result = await self.client.post(url + '/messages', json={'question': '以后再看吧'})
+            self.assertEqual(result.json()['parked_question'], question)
+            create.assert_not_called()
+
+    async def test_main_coach_can_answer_a_detour_and_drawer_can_still_park_it(self):
+        from uuid import uuid4
+        from app.models.material import Chapter, Material
+        from app.models.side_thread import ChatSideThread
+        from app.routers.chat import router as chat_router
+        from app.services.chapter_mainline import chapter_detour
+        from app.services.chapter_focus_service import build_chapter_focus_context
+
+        self.app.include_router(chat_router, prefix='/api/chat')
+        async with self.factory.begin() as db:
+            book = Material(user_id=self.uid, title='深入理解 Agent', file_type='md')
+            db.add(book)
+            await db.flush()
+            a = Chapter(material_id=book.id, title='第一章 消息角色', content='用户和工具发送不同消息。', order_index=1)
+            b = Chapter(material_id=book.id, title='第二章 KV Cache', content='缓存可复用的键和值。', order_index=2)
+            db.add_all([a, b])
+            await db.flush()
+            for conv_id, chapter in [(self.c1_id, a), (self.c2_id, b)]:
+                conv = await db.get(ChatConversation, conv_id)
+                conv.chapter_id, conv.material_id = chapter.id, book.id
+            db.add(ChatMessage(conversation_id=self.c1_id, role='assistant', content='工具结果是哪条消息？'))
+            for text in ['顺便问下 KV Cache 是什么？', '这一步卡住了，详细讲讲 KV Cache',
+                         '我现在就要详细讲 KV Cache', '顺便把消息角色讲透', '应该是 tool。']:
+                assert await chapter_detour(db, self.uid, book.id, a.id, text) is None
+        question = '顺便展开讲讲 KV Cache 的全部优化吧'
+        message = dict(conversation_id=self.c1_id, message=question, turn_id=str(uuid4()))
+        provider = FakeProvider([])
+        prompts = []
+
+        async def respond(**kwargs):
+            prompts.append(kwargs['system_prompt'])
+            yield '先把 KV Cache 和工具消息联系起来。'
+
+        provider.chat_stream = respond
+        with (patch('app.database.async_session_maker', self.factory),
+              patch('app.routers.chat._enrich_streamed_chat_turn', AsyncMock()),
+              patch('app.ai.factory.AIProviderFactory.create_provider', AsyncMock(return_value=provider)) as create):
+            for _ in range(2):
+                response = await self.client.post('/api/chat/send', json=message)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn('先把 KV Cache 和工具消息联系起来。', response.text)
+                self.assertIn('[DONE]', response.text)
+            self.assertEqual(len(prompts), 1)
+            self.assertIn('第一章 消息角色', prompts[0])
+            async with self.factory() as db:
+                self.assertEqual(await db.scalar(select(func.count(ChatSideThread.id))), 0)
+                self.assertEqual(await db.scalar(select(func.count(ChatMessage.id))), 3)
+                from app.services.session_settlement_service import _load_unsettled_raw_messages
+                _, _, evidence = await _load_unsettled_raw_messages(db, self.uid, self.c1_id)
+                self.assertIn(question, [r.content for r in evidence])
+            create.reset_mock()
+            base = '/api/side-threads'
+            thread = (await self.client.post(base, json={'term': 'tool', 'conversation_id': self.c1_id})).json()
+            # A different chapter can locate a deferred branch, but it does not
+            # decide when to defer. Keep the cross-chapter marker check.
+            question = '先记下，KV Cache 的全部优化以后再讲'
+            reply = await self.client.post(f"{base}/{thread['id']}/messages", json={'question': question})
+            self.assertEqual(reply.json()['status'], 'parked')
+            self.assertIn('第二章 KV Cache', reply.json()['parking_note'])
+            create.assert_not_called()
+        for conv_id, count in [(self.c1_id, 0), (self.c2_id, 1)]:
+            items = (await self.client.get(f'{base}/relevant?conversation_id={conv_id}')).json()['items']
+            self.assertEqual(len(items), count)
+        async with self.factory() as db:
+            ctx = await build_chapter_focus_context(db, user_id=self.uid, chapter_id=b.id, is_opening_turn=True)
+            self.assertIn(question, ctx['prompt_block'])
+            ctx = await build_chapter_focus_context(db, user_id=self.uid, chapter_id=a.id, is_opening_turn=True)
+            self.assertNotIn(question, ctx['prompt_block'])
+
     async def test_full_side_thread_lifecycle_context_toggle_and_idempotent_anki(self):
         self.uid = self.u1_id
         # 1. Create side thread anchored to conversation c1
@@ -182,6 +279,49 @@ class SideThreadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settled.status_code, 200)
         self.assertEqual(settled.json()["distill_model"], "rules_fallback")
         self.assertIn("FlashAttention", settled.json()["review_prompt"])
+
+    async def test_real_side_stream_parks_returns_and_resumes_only_when_relevant(self):
+        from app.models.goal import Task
+        async with self.factory.begin() as db:
+            main = ChatMessage(conversation_id=self.c1_id, role="user", content="注意力梯度怎么计算？")
+            db.add(main)
+        base = "/api/side-threads"
+        invalid = await self.client.post(base, json={"term": "符号", "conversation_id": self.c2_id,
+                                                     "main_question_id": main.id})
+        self.assertEqual(invalid.status_code, 404)
+        created = (await self.client.post(base, json={"term": "softmax", "conversation_id": self.c1_id,
+                                                     "return_checkpoint": "方差展开第二步"})).json()
+        self.assertEqual(created["main_question_id"], str(main.id))
+        tid = created["id"]
+        tangent = "顺便先记一下：" + "设备" * 120 + " FlashAttention SRAM"
+        with patch("app.services.side_thread_service.AIProviderFactory.create_provider") as factory:
+            resp = await self.client.post(f"{base}/{tid}/messages/stream", json={"question": tangent})
+            factory.assert_not_called()
+        self.assertIn("data: [DONE]", resp.text)
+        returned = (await self.client.post(f"{base}/{tid}/return", json={})).json()
+        self.assertEqual(returned["thread"]["status"], "parked")
+        self.assertEqual(returned["thread"]["parked_question"], tangent)
+        self.assertEqual(returned["thread"]["messages"], [])
+        self.assertEqual(returned["return_to_main"]["return_checkpoint"], "方差展开第二步")
+        self.assertEqual(returned["return_to_main"]["return_route"], f"/conversations/{self.c1_id}?highlight_msg={main.id}")
+        relevant = f"{base}/relevant?conversation_id={self.c1_id}"
+        self.assertEqual((await self.client.get(relevant)).json()["items"], [])
+        async with self.factory.begin() as db:
+            self.assertEqual(await db.scalar(select(func.count(Task.id))), 0)
+            self.assertEqual(await db.scalar(select(func.count(ChatMessage.id))), 1)
+            db.add(ChatMessage(conversation_id=self.c1_id, role="user", content="FlashAttention 怎么分块？"))
+        self.assertEqual((await self.client.get(relevant)).json()["items"][0]["id"], tid)
+        self.uid = self.u2_id
+        self.assertEqual((await self.client.get(relevant)).status_code, 404)
+        self.assertEqual((await self.client.post(f"{base}/{tid}/return", json={})).status_code, 404)
+        self.uid = self.u1_id
+        provider = FakeProvider(["分块计算。"])
+        with patch("app.services.side_thread_service.AIProviderFactory.create_provider", new=AsyncMock(return_value=provider)):
+            answer = await self.client.post(f"{base}/{tid}/messages", json={"question": tangent, "deepen": True})
+        self.assertEqual(answer.json()["status"], "open")
+        self.assertEqual(answer.json()["messages"][0]["content"], tangent)
+        self.assertIn("主动接上", provider.calls[0]["system_prompt"])
+        self.assertEqual((await self.client.get(relevant)).json()["items"], [])
 
     async def test_followup_question_reopens_settled_side_thread(self):
         self.uid = self.u1_id

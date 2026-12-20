@@ -4,6 +4,7 @@ from contextlib import aclosing
 from app.ai.protocols import RESPONSES
 from app.ai.model_profile import ModelProfile, compute_budget
 from app.ai.request_params import request_parameters, _learn_and_adjust, _unsupported_parameter
+from app.ai.tool_compat import Endpoint
 from app.utils.ai_errors import AIProviderResponseError
 from .base import AssistantTurn, NormalizedEvent, ToolCallAssembler, same_wire, tool_choice_value
 from .messages import multimodal_messages
@@ -15,9 +16,10 @@ class ResponsesCodec:
     def build_request(self, *, model: str, messages: list[dict], tools: list[dict],
                       profile: ModelProfile, tool_choice: str = 'auto', input_tokens: int = 0,
                       tool_tokens: int = 0, temperature: float | None = 0.7,
-                      supported_optional: set[str] | None = None, base_url: str = '',
+                      supported_optional: set[str] | None = None, base_url: Endpoint = '',
                       reasoning_effort: str | None = None) -> dict:
         choice = tool_choice_value(tool_choice)
+        base_url = getattr(self, 'capability_scope', None) or base_url
         budget = compute_budget(profile, input_tokens=input_tokens, tool_tokens=tool_tokens)
         if budget.output_limit <= 0:
             raise ValueError('No output tokens fit in the model context')
@@ -77,7 +79,7 @@ class ResponsesCodec:
         if kind in ('response.completed', 'response.incomplete'):
             response = event.get('response') or {}
             usage = response.get('usage') or {}
-            reason = ((response.get('incomplete_details') or {}).get('reason') or 'end') if kind == 'response.incomplete' else 'end'
+            reason = ((response.get('incomplete_details') or {}).get('reason') or 'max_output_tokens') if kind == 'response.incomplete' else 'end'
             return [NormalizedEvent('Usage', {'input_tokens': usage.get('input_tokens', 0), 'output_tokens': usage.get('output_tokens', 0), 'cached_input_tokens': (usage.get('input_tokens_details') or {}).get('cached_tokens', 0)}), NormalizedEvent('Stop', {'reason': reason})]
         return []
 
@@ -109,7 +111,8 @@ class ResponsesCodec:
                             yield normalized
                 return
             except Exception as exc:
-                if emitted:
+                from app.ai.structured import structured_call_active
+                if emitted or structured_call_active.get():
                     raise
                 field = _unsupported_parameter(exc, options)
                 if field not in ('include', 'store', 'reasoning') or field in removed:
@@ -118,8 +121,8 @@ class ResponsesCodec:
                 failure = classify_ai_failure(exc)
                 if failure.configuration or failure.retryable:
                     raise
-                corrected = _learn_and_adjust(exc, self.protocol, options['model'],
-                                              str(getattr(client, 'base_url', '') or ''), options)
+                scope = getattr(self, 'capability_scope', None) or str(getattr(client, 'base_url', '') or '')
+                corrected = _learn_and_adjust(exc, self.protocol, options['model'], scope, options)
                 if corrected is None:
                     raise
                 observer = getattr(self, 'on_error', None)

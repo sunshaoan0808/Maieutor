@@ -30,39 +30,6 @@
   border-radius: var(--mx-r-card);
   background: var(--mx-surface);
 }
-.selfHostPromo {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: .45rem .75rem;
-  margin-bottom: .65rem;
-  padding: .55rem .85rem;
-  border: 1px solid var(--mx-border);
-  border-radius: var(--mx-r-control);
-  background: var(--mx-sunken);
-  font-size: var(--mx-type-caption);
-  line-height: 1.5;
-}
-.selfHostText {
-  color: var(--mx-text-2);
-}
-.selfHostLink {
-  display: inline-flex;
-  align-items: center;
-  gap: .28rem;
-  color: var(--mx-ink-text);
-  font-family: var(--mx-font-mono);
-  font-weight: 560;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  text-decoration-color: var(--mx-ink-line);
-  transition: color var(--mx-t-fast) ease, text-decoration-color var(--mx-t-fast) ease;
-}
-.selfHostLink:hover {
-  color: var(--mx-live);
-  text-decoration-color: var(--mx-live);
-}
 .searchKeyBar {
   display: flex;
   align-items: center;

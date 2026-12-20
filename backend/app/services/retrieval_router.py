@@ -12,22 +12,26 @@ import json
 import logging
 import re
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import or_, select
+from fastapi import HTTPException
+from sqlalchemy import or_, select, Select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.concept import Concept, ConceptAlias, ConceptEdge
 from app.models.learner_model import UserConceptState
-from app.models.material import Material
+from app.models.material import Chapter, Material
+from app.models.note import Note, NoteLink
 from app.models.memory import UserMemory
-from app.services.context_store import L0, L1, L2, ContextItem, ContextStore, get_context_store
+from app.services.context_store import L0, L1, L2, ContextItem, ContextStore, KeywordContextStore, SourceIds, get_context_store
 from app.services.material_retrieval_backend import (
     MaterialRetrievalBackend,
     MaterialSearchScope,
     create_material_retrieval_backend,
+    resolve_material_ids,
 )
 from app.services.memory_declaration_service import expire_memory_facts
 from app.utils.error_safety import safe_exception_summary
@@ -121,7 +125,7 @@ class RetrievalHit:
 
     @property
     def key(self) -> str:
-        if self.source_type == "material":
+        if self.source_type == "material" and self.metadata.get("backend") != "context_store":
             material_id = self.metadata.get("material_id", self.source_id)
             chunk_index = self.metadata.get("chunk_index", 0)
             return f"material:{material_id}:chunk:{chunk_index}"
@@ -143,7 +147,7 @@ class RetrievalHit:
     def to_material_chunk(self) -> dict[str, Any]:
         if self.source_type != "material":
             raise ValueError("Only material hits can be converted to material chunks")
-        return {
+        chunk = {
             "text": self.excerpt,
             "score": float(self.score),
             "material_id": int(self.metadata.get("material_id", self.source_id)),
@@ -156,6 +160,10 @@ class RetrievalHit:
             "page_from": self.metadata.get("page_from"),
             "page_to": self.metadata.get("page_to"),
         }
+        if self.metadata.get("degraded"):
+            # The keyword fallback is a document preview, not an indexed chunk.
+            chunk.update(degraded=True, retrieval_mode=self.metadata.get("retrieval_mode"), chunk_id=chunk["source"])
+        return chunk
 
 
 @dataclass(frozen=True)
@@ -165,6 +173,7 @@ class RetrievalDiagnostics:
     degraded_sources: dict[str, str]
     candidate_counts: dict[str, int]
     fusion: str
+    fallback_sources: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -366,6 +375,14 @@ class RetrievalRouter:
             project_id=project_id,
             load_level=load_level,
         )
+        # List-only callers cannot inspect diagnostics. For an explicit material
+        # search, reserve [] for a genuine miss; optional mixed sources stay local.
+        if (not response.hits and response.diagnostics.requested_sources == ("material",)
+                and "material" in response.diagnostics.degraded_sources):
+            raise HTTPException(503, detail={
+                "code": "MATERIAL_RETRIEVAL_UNAVAILABLE", "source": "material", "degraded": True,
+                "message": "资料检索暂不可用，请稍后重试。",
+            })
         return response.hits
 
     async def search_with_diagnostics(
@@ -399,47 +416,40 @@ class RetrievalRouter:
 
         results: dict[str, list[RetrievalHit]] = {}
         degraded: dict[str, str] = {}
+        fallbacks: dict[str, str] = {}
+        scope = MaterialSearchScope(
+            user_id=user_id, material_ids=material_ids, material_id_min=material_id_min,
+            material_id_max=material_id_max, project_id=project_id,
+        )
+        savepoint = getattr(self.db, "begin_nested", None) or nullcontext
         for source in requested:
             try:
                 # Optional retrieval must never poison the request transaction.
                 # PostgreSQL marks the whole transaction failed after a SQL error;
                 # isolate each source behind a SAVEPOINT so a degraded source can
                 # truly degrade while later reads/writes remain usable.
-                begin_nested = getattr(self.db, "begin_nested", None)
-                if callable(begin_nested):
-                    async with begin_nested():
-                        hits = await self._search_source(
-                            source,
-                            query,
-                            user_id=user_id,
-                            source_limit=source_limit,
-                            material_ids=material_ids,
-                            material_id_min=material_id_min,
-                            material_id_max=material_id_max,
-                            project_id=project_id,
-                        )
-                else:
-                    # Lightweight fake DBs used by unit tests do not expose
-                    # transaction APIs; preserve their existing contract.
+                async with savepoint():
                     hits = await self._search_source(
-                        source,
-                        query,
-                        user_id=user_id,
-                        source_limit=source_limit,
-                        material_ids=material_ids,
-                        material_id_min=material_id_min,
-                        material_id_max=material_id_max,
-                        project_id=project_id,
+                        source, query, user_id=user_id, source_limit=source_limit, material_scope=scope,
                     )
                 results[source] = hits
             except Exception as exc:
                 degraded[source] = type(exc).__name__
                 results[source] = []
                 logger.warning(
-                    "retrieval source degraded source=%s error=%s",
-                    source,
-                    safe_exception_summary(exc),
+                    "retrieval source degraded source=%s error=%s", source,
+                    degraded[source] if source == "material" else safe_exception_summary(exc),
                 )
+                if source == "material" and str(query or "").strip():
+                    # The default chunk backend already uses BM25. Use the independent
+                    # canonical keyword store only after the failed savepoint rolls back.
+                    try:
+                        async with savepoint():
+                            hits = await self._material_previews(query, scope, source_limit)
+                        results[source] = hits
+                        fallbacks[source] = "keyword_sql"
+                    except Exception as fallback_error:
+                        logger.warning("retrieval fallback failed source=material error=%s", type(fallback_error).__name__)
 
         # Rerank only AFTER user-scoped SQL/Chroma reads have verified owner
         # access. When disabled, preserve all existing retrieval semantics.
@@ -474,6 +484,7 @@ class RetrievalRouter:
             degraded_sources=degraded,
             candidate_counts={source: len(hits) for source, hits in results.items()},
             fusion=fusion,
+            fallback_sources=fallbacks,
         )
         return RetrievalResponse(fused, diagnostics)
 
@@ -484,74 +495,72 @@ class RetrievalRouter:
         *,
         user_id: int,
         source_limit: int,
-        material_ids: Optional[Sequence[int]],
-        material_id_min: int | None,
-        material_id_max: int | None,
-        project_id: int | None,
+        material_scope: MaterialSearchScope,
     ) -> list[RetrievalHit]:
         if source == "material":
-            return await self._search_materials(
-                query,
-                user_id=user_id,
-                limit=source_limit,
-                material_ids=material_ids,
-                material_id_min=material_id_min,
-                material_id_max=material_id_max,
-                project_id=project_id,
-            )
+            return await self._search_materials(query, scope=material_scope, limit=source_limit)
         if source == "note":
-            return await self._search_context_store(query, user_id, source, source_limit)
+            note_ids = None
+            if any(value is not None for value in (material_scope.material_ids, material_scope.project_id,
+                    material_scope.material_id_min, material_scope.material_id_max)):
+                allowed = await resolve_material_ids(self.db, material_scope)
+                if not allowed:
+                    return []
+                chapters = select(Chapter.id).where(Chapter.material_id.in_(allowed))
+                links = select(NoteLink.note_id).where(or_(
+                    (NoteLink.link_type == 'material') & NoteLink.link_id.in_(allowed),
+                    (NoteLink.link_type == 'chapter') & NoteLink.link_id.in_(chapters),
+                ))
+                note_ids = select(Note.id).where(Note.user_id == user_id, or_(
+                    Note.material_id.in_(allowed), Note.chapter_id.in_(chapters), Note.id.in_(links),
+                ))
+            return await self._search_context_store(query, user_id, source, source_limit, allowed_ids=note_ids)
         if source == "memory":
             return await self._search_memories(query, user_id, source_limit)
         if source == "concept":
             return await self._search_concepts(query, user_id, source_limit)
         return await self._search_learner_state(query, user_id, source_limit)
 
+    async def _material_previews(
+        self, query: str, scope: MaterialSearchScope, limit: int,
+    ) -> list[RetrievalHit]:
+        # ContextStore scopes to the owner, but knows nothing of selections or projects.
+        allowed = None
+        if any(value is not None for value in (
+            scope.material_ids, scope.material_id_min, scope.material_id_max, scope.project_id,
+        )):
+            allowed = set(await resolve_material_ids(self.db, scope))
+            if not allowed:
+                return []
+        previews = await self.context_store.retrieve(
+            self.db, scope.user_id, query, top_k=limit, source_types=("material",),
+            **({'source_ids': tuple(allowed)} if allowed is not None and isinstance(self.context_store, KeywordContextStore) else {}),
+        )
+        hits = []
+        for item in previews:
+            if item.source_type != "material" or (allowed is not None and item.source_id not in allowed):
+                continue
+            hit = _context_item_to_hit(item)
+            if query and hit.score <= 0:  # SQL wildcard alone is not a keyword match.
+                continue
+            metadata = {
+                **hit.metadata, "material_id": hit.source_id, "chunk_index": 0,
+                "source": f"material:{hit.source_id}", "backend": "context_store",
+                "score_normalization": "context_store",
+            }
+            if query:
+                metadata.update(degraded=True, retrieval_mode="keyword_sql", project_id=scope.project_id)
+            hits.append(replace(hit, metadata=metadata))
+        return hits[:limit]
+
     async def _search_materials(
-        self,
-        query: str,
-        *,
-        user_id: int,
-        limit: int,
-        material_ids: Optional[Sequence[int]],
-        material_id_min: int | None,
-        material_id_max: int | None,
-        project_id: int | None,
+        self, query: str, *, scope: MaterialSearchScope, limit: int,
     ) -> list[RetrievalHit]:
         if not str(query or "").strip():
-            items = await self.context_store.retrieve(
-                self.db,
-                user_id,
-                "",
-                top_k=limit,
-                source_types=("material",),
-            )
-            hits: list[RetrievalHit] = []
-            for item in items:
-                if item.source_type != "material":
-                    continue
-                hit = _context_item_to_hit(item)
-                metadata = dict(hit.metadata)
-                metadata.update(
-                    {
-                        "material_id": int(hit.source_id),
-                        "chunk_index": 0,
-                        "source": f"material:{hit.source_id}",
-                        "backend": "context_store",
-                        "score_normalization": "context_store",
-                    }
-                )
-                hits.append(replace(hit, metadata=metadata))
-            return hits[:limit]
-
-        scope = MaterialSearchScope(
-            user_id=user_id,
-            material_ids=material_ids,
-            material_id_min=material_id_min,
-            material_id_max=material_id_max,
-            project_id=project_id,
-        )
+            return await self._material_previews("", scope, limit)
         chunks = await self.material_backend.search(query, scope=scope, top_k=limit)
+        if not isinstance(chunks, list):
+            raise TypeError("Expected material chunk list")
         if not chunks:
             return []
 
@@ -590,16 +599,25 @@ class RetrievalRouter:
         return hits
 
     async def _search_context_store(
-        self, query: str, user_id: int, source_type: str, limit: int
+        self, query: str, user_id: int, source_type: str, limit: int, *, allowed_ids: SourceIds | None = None,
     ) -> list[RetrievalHit]:
-        items = await self.context_store.retrieve(
-            self.db,
-            user_id,
-            query,
-            top_k=limit,
-            source_types=(source_type,),
-        )
-        return [_context_item_to_hit(item) for item in items if item.source_type == source_type]
+        if isinstance(allowed_ids, (tuple, list, set)) and not allowed_ids:
+            return []
+        kwargs = dict(top_k=limit, source_types=(source_type,))
+        scoped_in_sql = (allowed_ids is not None and source_type == "note"
+                         and isinstance(self.context_store, KeywordContextStore))
+        if scoped_in_sql:
+            # Filter before ranking, not after taking a global top-k window.
+            kwargs["source_ids"] = allowed_ids
+        elif allowed_ids is not None:
+            if isinstance(allowed_ids, Select):
+                allowed_ids = list(await self.db.scalars(allowed_ids))
+            # Compatible custom context stores can be filtered after bounded retrieval.
+            kwargs["top_k"] = min(80, max(limit, limit * 8))
+        items = await self.context_store.retrieve(self.db, user_id, query, **kwargs)
+        allowed = set(allowed_ids) if allowed_ids is not None and not scoped_in_sql else None
+        return [_context_item_to_hit(item) for item in items if item.source_type == source_type
+                and (allowed is None or int(item.source_id) in allowed)][:limit]
 
     async def _search_memories(self, query: str, user_id: int, limit: int) -> list[RetrievalHit]:
         from app.services.context_policy import ContextRequest

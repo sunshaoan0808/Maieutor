@@ -21,6 +21,7 @@ export interface BackgroundTurnState {
   web: WebSearchResult[]
   materials: DetectedMaterial[]
   notice?: string
+  actionProgress?: string
   process: ToolProcessEntry[]
   timeline?: TurnTimelineItem[]
   execution?: ExecutionRunState
@@ -37,6 +38,7 @@ export interface BackgroundStreamEntry {
   controller: AbortController
   turnId?: string
   softSteerAbort: boolean
+  checkBlocksOnFinish?: boolean
   outgoing: ChatMessage[]
   acc: string
   streaming: string

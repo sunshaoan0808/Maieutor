@@ -12,7 +12,7 @@ from app.ai.protocols import CHAT_COMPLETIONS, MESSAGES, RESPONSES
 from app.ai.turn_runtime import (
     TOOL_VISION_MARKER, TOOL_VISION_RELEASED, compact_old_tool_results, run_turn,
 )
-from app.services.coach_chat_store import estimate_wire_messages
+from app.services.coach_chat_store import IMAGE_TOKEN_RESERVE, estimate_wire_messages
 from app.services.tool_registry import ToolArguments, ToolSpec
 
 
@@ -209,7 +209,7 @@ class MultimodalToolLoopTests(unittest.IsolatedAsyncioTestCase):
             messages = [{'role': 'user', 'content': [block]}]
             original = copy.deepcopy(messages)
             with patch('app.services.coach_chat_store.estimate_tokens', return_value=7) as estimator:
-                self.assertEqual(estimate_wire_messages(messages), 7)
+                self.assertEqual(estimate_wire_messages(messages), 7 + IMAGE_TOKEN_RESERVE)
                 text = estimator.call_args.args[0]
                 self.assertIn('[image]', text)
                 self.assertLess(len(text), 100)

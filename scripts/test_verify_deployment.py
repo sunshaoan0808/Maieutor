@@ -58,6 +58,7 @@ class DeploymentTests(unittest.TestCase):
         self.manifest = {'schema_version': 1, 'revision': SHA, 'sources': dict(self.sources), 'assets': dict(self.assets)}
         self.nginx_hash = self.sources['nginx.conf']
         self.head = SHA
+        self.backend_revision = SHA
         self.dirty = ''
         self.docker_calls = []
 
@@ -74,7 +75,8 @@ class DeploymentTests(unittest.TestCase):
         if args[:2] == ['docker', 'inspect']:
             self.assertIn('--format', args)
             self.assertNotIn('.Config.Env', args[3])
-            return json.dumps({'revision': SHA, 'running': True, 'image_id': 'sha256:test'})
+            return json.dumps({'revision': self.backend_revision if args[-1] == 'backend' else SHA,
+                               'running': True, 'image_id': 'sha256:test'})
         if args[:4] == ['docker', 'exec', 'backend', 'python']:
             return json.dumps(self.backend)
         if args[:4] == ['docker', 'exec', 'frontend', 'head']:
@@ -85,12 +87,32 @@ class DeploymentTests(unittest.TestCase):
             return self.nginx_hash + '  /etc/nginx/conf.d/default.conf'
         raise AssertionError(args)
 
-    def verify(self, expected=SHA):
+    def verify(self, expected=SHA, *, backend_revision=None):
         with patch.object(verifier, 'command', side_effect=self.run_command):
-            return verifier.verify(self.root, expected, 'backend', 'frontend')
+            return verifier.verify(self.root, expected, 'backend', 'frontend',
+                                   expected_backend_revision=backend_revision)
 
     def test_clean_checkout_and_exact_container_artifacts_pass(self):
         self.assertTrue(self.verify()['ok'])
+
+    def test_frontend_only_release_requires_explicit_retained_backend_revision(self):
+        self.backend_revision = OTHER_SHA
+        self.assertFalse(self.verify()['ok'])
+        result = self.verify(backend_revision=OTHER_SHA)
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['expected_backend_revision'], OTHER_SHA)
+
+    def test_retained_backend_revision_does_not_bypass_source_hashes(self):
+        self.backend_revision = OTHER_SHA
+        (self.root / 'backend/app/main.py').write_text('unreleased backend source')
+        result = self.verify(backend_revision=OTHER_SHA)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['backend_sources']['mismatches'], ['app/main.py'])
+
+    def test_retained_backend_revision_must_be_a_full_sha(self):
+        with self.assertRaises(ValueError):
+            self.verify(backend_revision='unverified')
+        self.assertEqual(self.docker_calls, [])
 
     def test_explicit_expected_revision_must_match_head_before_docker(self):
         result = self.verify(OTHER_SHA)

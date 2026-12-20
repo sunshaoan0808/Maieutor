@@ -6,14 +6,14 @@ export interface MemoryItem {
   memory_value: string
   category: string
   confidence: number
-  status?: 'active' | 'staged' | 'ignored' | 'superseded' | 'expired' | string
+  status?: 'active' | 'staged' | 'ignored' | 'superseded' | 'expired' | 'merged' | string
   is_locked?: number
   source_conversation_id?: number | null
   source_type?: string | null
   source_id?: string | number | null
   evidence?: unknown
   expires_at?: string | null
-  review_status?: 'staged' | 'confirmed' | 'ignored' | 'inaccurate' | 'superseded' | 'expired' | string | null
+  review_status?: 'staged' | 'confirmed' | 'ignored' | 'inaccurate' | 'superseded' | 'expired' | 'merged' | string | null
   memory_type?: string | null
   material_id?: number | null
   last_seen_at?: string | null
@@ -177,5 +177,176 @@ export async function deleteMemory(id: number): Promise<boolean> {
     return true
   } catch {
     return false
+  }
+}
+
+export async function batchDeleteMemories(
+  ids: number[],
+): Promise<{ ok: boolean; deleted_ids: number[]; deleted_count: number } | null> {
+  if (ids.length === 0) return { ok: true, deleted_ids: [], deleted_count: 0 }
+  try {
+    return await apiFetch<{ ok: boolean; deleted_ids: number[]; deleted_count: number }>(
+      '/api/memory/memories/batch-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      },
+    )
+  } catch {
+    return null
+  }
+}
+
+export type MemoryCompactionType = 'dedupe' | 'enrich' | 'abstract' | 'evolve'
+
+export interface CompactionSourceMemory {
+  id: number
+  memory_key: string
+  memory_value: string
+  category: string
+  confidence?: number
+  is_locked?: number
+}
+
+export interface MemoryCompactionProposal {
+  id: string
+  compaction_type: MemoryCompactionType | string
+  status: 'pending' | 'applied' | 'dismissed' | 'reverted' | string
+  auto_applied?: boolean
+  title: string
+  reason: string
+  target_memory_id?: number | null
+  source_memory_ids: number[]
+  source_memories: CompactionSourceMemory[]
+  proposed_key: string
+  proposed_value: string
+  proposed_category: string
+  proposed_confidence?: number
+  merged_evidence_count?: number
+  generalized_scope?: 'global' | 'material' | 'chapter' | string | null
+  llm_confidence?: number | null
+  merge_group_id?: string | null
+  created_at?: string | null
+  applied_at?: string | null
+}
+
+export interface MemoryCompactionHistoryItem {
+  merge_group_id: string
+  compaction_type: MemoryCompactionType | string
+  auto_applied: boolean
+  title: string
+  reason: string
+  resulting_memory_id: number
+  resulting_value: string
+  merged_memories: CompactionSourceMemory[]
+  original_memories?: CompactionSourceMemory[]
+  generalized_scope?: 'global' | 'material' | 'chapter' | string | null
+  narrowed?: boolean
+  can_narrow?: boolean
+  applied_at: string
+  reverted: boolean
+}
+
+export interface MemoryCompactionOverview {
+  proposals: MemoryCompactionProposal[]
+  history: MemoryCompactionHistoryItem[]
+  last_scanned_at?: string | null
+}
+
+export interface MemoryCompactionScanResponse extends MemoryCompactionOverview {
+  scanned_memories: number
+  auto_merged_groups: number
+  auto_abstracted_groups?: number
+  pending_proposals: number
+  reduced_entries: number
+}
+
+export async function getMemoryCompactionOverview(): Promise<MemoryCompactionOverview | null> {
+  try {
+    return await apiFetch<MemoryCompactionOverview>('/api/memory/compaction/proposals')
+  } catch {
+    return null
+  }
+}
+
+export async function scanMemoryCompaction(applySafeAuto?: boolean): Promise<MemoryCompactionScanResponse | null> {
+  try {
+    return await apiFetch<MemoryCompactionScanResponse>('/api/memory/compaction/scan', {
+      method: 'POST',
+      body: JSON.stringify(applySafeAuto === undefined ? {} : { apply_safe_auto: applySafeAuto }),
+    })
+  } catch {
+    return null
+  }
+}
+
+export async function applyMemoryCompaction(
+  proposalIds: string[],
+): Promise<{ ok: boolean; applied_count: number; merge_group_ids: string[] } | null> {
+  try {
+    return await apiFetch<{ ok: boolean; applied_count: number; merge_group_ids: string[] }>(
+      '/api/memory/compaction/apply',
+      {
+        method: 'POST',
+        body: JSON.stringify({ proposal_ids: proposalIds }),
+      },
+    )
+  } catch {
+    return null
+  }
+}
+
+export async function dismissMemoryCompaction(proposalId: string): Promise<boolean> {
+  try {
+    await apiFetch(`/api/memory/compaction/${encodeURIComponent(proposalId)}/dismiss`, {
+      method: 'POST',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function undoMemoryCompaction(
+  mergeGroupId: string,
+): Promise<{ ok: boolean; merge_group_id: string; restored_ids: number[] } | null> {
+  try {
+    return await apiFetch<{ ok: boolean; merge_group_id: string; restored_ids: number[] }>(
+      `/api/memory/compaction/${encodeURIComponent(mergeGroupId)}/undo`,
+      {
+        method: 'POST',
+      },
+    )
+  } catch {
+    return null
+  }
+}
+
+export async function narrowMemoryCompaction(
+  mergeGroupId: string,
+): Promise<{
+  ok: boolean
+  merge_group_id: string
+  reverted: boolean
+  restored_ids: number[]
+  target_memory_id?: number | null
+  memory_value?: string
+} | null> {
+  try {
+    return await apiFetch<{
+      ok: boolean
+      merge_group_id: string
+      reverted: boolean
+      restored_ids: number[]
+      target_memory_id?: number | null
+      memory_value?: string
+    }>(
+      `/api/memory/compaction/${encodeURIComponent(mergeGroupId)}/narrow`,
+      {
+        method: 'POST',
+      },
+    )
+  } catch {
+    return null
   }
 }

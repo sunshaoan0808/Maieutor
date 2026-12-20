@@ -175,11 +175,11 @@ export function EvalDialog({
     try {
       const r = await submitEvaluationAttempt({
         task_id: task._serverId,
-        task_version: version.current ?? task._serverVersion,
+        task_version: version.current ?? task._serverVersion ?? 1,
         output_text: assessment?.output_text ?? output,
         rubric: assessment?.rubric ?? (rubric.trim() || DEFAULT_RUBRIC),
         mark_task_completed: !oral,
-        study_session_id: sessionId.current,
+        ...(sessionId.current != null ? { study_session_id: sessionId.current } : {}),
       })
       if (identity !== request.current) return
       sessionId.current = undefined
@@ -196,9 +196,9 @@ export function EvalDialog({
       }
       setResult(r)
       setHistory(r)
-      if (!oral && (r.passed ?? r.score >= PASS_SCORE)) notifyTaskCompleted()
+      if (!oral && (r.passed ?? (r.score !== null && r.score >= PASS_SCORE))) notifyTaskCompleted()
       // Oral assessment has its own persisted feedback but never finishes the engineering task.
-      await onEvaluated(r, !oral && (r.passed ?? r.score >= PASS_SCORE))
+      await onEvaluated(r, !oral && (r.passed ?? (r.score !== null && r.score >= PASS_SCORE)))
     } catch (error) {
       if (identity === request.current) toast.error(getApiErrorMessage(error, '评估失败，请稍后重试'))
     } finally {
@@ -217,7 +217,7 @@ export function EvalDialog({
     }
   }
 
-  const passed = result ? result.passed ?? result.score >= PASS_SCORE : false
+  const passed = result ? (result.passed ?? (result.score !== null && result.score >= PASS_SCORE)) : false
   const resultIsInterview = isInterviewResult(result?.rubric)
   const interviewUsedHints = resultIsInterview && !!result?.output_text?.includes('本人声明使用过提示')
   const oralActive = evaluationMode === 'interview' && !!interviewQuestion

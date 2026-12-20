@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 import unittest
 import uuid
@@ -17,7 +18,10 @@ from app.auth import create_access_token
 from app.database import Base, get_db
 from app.main import app
 from app.models.goal import Goal, Task
+from app.models.concept import Concept, ConceptSourceEvidence
 from app.models.material import Chapter, Material
+from app.models.progress import MaterialProfile
+from app.services.chapter_focus_service import build_chapter_focus_context
 from app.models.study_plan_proposal import StudyPlanProposal
 from app.models.user import User
 
@@ -119,7 +123,6 @@ class SourceAnalysisProposalTests(unittest.IsolatedAsyncioTestCase):
     async def test_valid_model_points_are_saved_without_creating_tasks(self):
         mid=await self.material('# First\nFirst details\n# Second\nSecond details\n# Third\nThird details')
         def reply(*args,**kwargs):
-            import json
             return json.dumps({'chapters':[
                 {'title':title,'key_points':['Key principle for '+title],
                  'question_types':['short_answer']} for title in ['First','Second','Third']
@@ -135,8 +138,95 @@ class SourceAnalysisProposalTests(unittest.IsolatedAsyncioTestCase):
         async with self.factory() as db:
             chapters=(await db.scalars(select(Chapter).where(Chapter.material_id==mid))).all()
             self.assertEqual(len(chapters),3)
-            self.assertTrue(all('Key principle' in ch.content for ch in chapters))
+            for ch in chapters:
+                self.assertEqual(ch.content, f'# {ch.title}\n{ch.title} details')
+            profile = await db.scalar(select(MaterialProfile).where(MaterialProfile.material_id == mid))
+            structure = json.loads(profile.structure_json)
+            self.assertEqual(response.json()['structure'], structure)
+            for item in structure['chapters']:
+                self.assertEqual(item['key_points'], ['Key principle for '+item['title']])
+                self.assertEqual(item['question_types'], ['short_answer'])
+                self.assertEqual(item['summary_source'], 'ai_unverified')
+            self.assertIsNone(await db.scalar(select(Concept)))
+            self.assertIsNone(await db.scalar(select(ConceptSourceEvidence)))
+        listed = await self.client.get(f'/api/materials/{mid}/chapters', headers=self.headers)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(listed.json()[0]['ai_summary'], {
+            'source': 'ai_unverified', 'key_points': ['Key principle for First'], 'question_types': ['short_answer'],
+        })
         self.assertEqual((await self.metrics())[:2],(0,0))
+
+    async def test_analysis_preserves_edits_and_keeps_only_same_revision_summaries(self):
+        text = '# One\nAlpha definition\n# Two\nBeta definition\n# Three\nGamma definition'
+        mid = await self.material(text)
+        async with self.factory.begin() as db:
+            db.add(Chapter(material_id=mid, title='One', content='Pinned original', order_index=0))
+        reply = json.dumps({'chapters': [
+            {'title': 'One', 'key_points': ['Not in this chapter']},
+            {'title': 'Two', 'key_points': ['Beta', None, {}, '  ']},
+            {'title': 'Three', 'key_points': [123, None], 'question_types': ['quiz']},
+        ]})
+        provider = SimpleNamespace(chat=AsyncMock(side_effect=[reply, '{}', '{}']))
+        with patch('app.services.material_learning_analysis.AIProviderFactory.create_provider',
+                   new=AsyncMock(return_value=provider)):
+            first = (await self.start(mid)).json()
+            self.assertEqual(first['coverage']['chapters_with_points'], 2)
+            self.assertEqual(first['status'], 'partial')
+            self.assertEqual(first['ingested_concepts'], 1)
+            second = (await self.start(mid)).json()
+            self.assertEqual(second['ai'], 'failed')
+            self.assertEqual(second['structure'], first['structure'])
+            async with self.factory.begin() as db:
+                material = await db.get(Material, mid)
+                material.content = text.replace('Beta definition', 'New version of second section')
+                ch = await db.scalar(select(Chapter).where(Chapter.title == 'Three'))
+                ch.content = 'User correction'
+            third = (await self.start(mid)).json()
+            self.assertEqual(third['coverage']['chapters_with_points'], 0)
+        async with self.factory() as db:
+            rows = dict((await db.execute(select(Chapter.title, Chapter.content))).all())
+            self.assertEqual(rows, {'One': 'Pinned original', 'Two': '# Two\nNew version of second section',
+                                    'Three': 'User correction'})
+            concept = (await db.scalars(select(Concept))).one()
+            self.assertEqual((concept.name, concept.review_status), ('Beta', 'pending'))
+            evidence = (await db.scalars(select(ConceptSourceEvidence))).one()
+            self.assertIn(evidence.excerpt, text)
+            self.assertEqual(evidence.review_status, 'pending')
+
+    async def test_legacy_summary_is_never_used_as_focus_even_if_lazy_extraction_fails(self):
+        text = '# Source\nActual science\n# Other\nOther content'
+        mid = await self.material(text)
+        async with self.factory.begin() as db:
+            chapters = [Chapter(material_id=mid, title=title, content='知识点:\n- Fabricated answer',
+                                source_start=0, source_end=end, order_index=i)
+                        for i, (title, end) in enumerate([('Source', text.index('# Other')), ('Missing', 999)])]
+            db.add_all(chapters)
+            db.add(MaterialProfile(material_id=mid, source='structure+ai', structure_json=json.dumps({
+                'chapters': [{'title': ch.title, 'key_points': ['Fabricated answer']} for ch in chapters],
+            })))
+            await db.flush()
+            first_id, second_id = (ch.id for ch in chapters)
+        async with self.factory() as db:
+            from app.services.chapter_prep_service import resolve_first_lesson_entry
+            from app.services.textbook_exercises import reading_source
+            entry = await resolve_first_lesson_entry(db, mid, user_id=self.uid, requested_chapter_id=first_id)
+            self.assertIn('Actual science', entry['excerpt'])
+            self.assertEqual(await reading_source(db, self.uid, mid, second_id), ((), ''))
+            with patch('app.services.chapter_focus_service.MaterialService.ensure_chapter_content',
+                       new=AsyncMock(side_effect=TimeoutError())):
+                first = await build_chapter_focus_context(db, user_id=self.uid, chapter_id=first_id)
+                second = await build_chapter_focus_context(db, user_id=self.uid, chapter_id=second_id,
+                                                           study_mode='diagnostic', is_opening_turn=True)
+            self.assertIn('Actual science', first['prompt_block'])
+            self.assertNotIn('Other content', first['prompt_block'])
+            self.assertNotIn('Fabricated answer', first['prompt_block'] + second['prompt_block'])
+            self.assertNotIn('[本章精读原文]', second['prompt_block'])
+            self.assertNotIn('present_question_set', second['prompt_block'])
+            self.assertIn('缺少可读章节原文', second['prompt_block'])
+            repaired = await build_chapter_focus_context(db, user_id=self.uid, chapter_id=first_id)
+            self.assertIn('Actual science', repaired['prompt_block'])
+            self.assertEqual((await db.get(Chapter, first_id)).content, '# Source\nActual science')
+            self.assertIn('Fabricated answer', await db.scalar(select(MaterialProfile.structure_json)))
 
     async def test_ai_discovered_titles_must_match_full_document_offsets(self):
         text=('Introduction with no numbered headings.\n'
@@ -169,6 +259,29 @@ class SourceAnalysisProposalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()['status'],'no_text')
         model_call.assert_not_awaited()
         self.assertEqual(await self.metrics(),(0,0,0,0))
+
+    async def test_non_chat_analysis_requires_readable_text_and_search_retains_citations(self):
+        mid = await self.material('', kind='pdf')
+        with patch('app.ai.factory.AIProviderFactory.create_provider', new=AsyncMock()) as create:
+            for action, data in [('analyze', {}), ('generate-outline', {}), ('ask', {'question': 'What?'})]:
+                result = await self.client.post(f'/api/materials/{mid}/{action}', json=data, headers=self.headers)
+                self.assertEqual(result.status_code, 400, result.text)
+                self.assertIn('没有可读文字', result.text)
+            create.assert_not_awaited()
+
+        from app.services.retrieval_router import RetrievalHit
+        other = await self.material('Other user', user_id=self.other)
+        results = [RetrievalHit('material', other, 'Private', 'Foreign', 1),
+                   RetrievalHit('material', mid, 'Original', 'Excerpt', 1,
+                                metadata={'source': f'material:{mid}', 'degraded': True,
+                                          'retrieval_mode': 'keyword_sql'})]
+        with patch('app.routers.materials.RetrievalRouter.search', new=AsyncMock(side_effect=[[], results])):
+            url = '/api/materials/search?query=Excerpt'
+            self.assertEqual((await self.client.get(url, headers=self.headers)).json(), [])
+            items = (await self.client.get(url, headers=self.headers)).json()
+            self.assertEqual(len(items), 1)
+            self.assertTrue(items[0]['degraded'])
+            self.assertEqual(items[0]['source'], f'material:{mid}')
 
     async def test_unstructured_text_with_invalid_model_json_never_creates_goal(self):
         mid=await self.material(('This paragraph discusses the topic and gives examples. '*200),kind='txt')

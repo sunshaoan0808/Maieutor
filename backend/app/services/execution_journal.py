@@ -18,11 +18,12 @@ from app.models.execution_journal import ChatExecutionEvent
 _ALLOWED_TYPES = frozenset({
     "run_started", "phase_started", "tool_call_started", "tool_call_finished",
     "tool_call_failed", "confirmation_required", "context_compacted",
-    "loop_stopped", "run_completed", "run_failed", "run_cancelled",
+    "loop_stopped", "run_completed", "run_failed", "run_cancelled", "action_result",
 })
 _ALLOWED_STATUS = frozenset({
     "running", "ok", "completed", "failed", "error", "interrupted",
     "pending", "cancelled", "started", "stopped",
+    "created", "needs_input", "disabled", "not_delivered", "saved", "unchanged", "found", "empty",
 })
 _ALLOWED_PHASES = frozenset({
     "tool_execution", "response", "preparing", "finalizing",

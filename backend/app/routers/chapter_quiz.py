@@ -144,7 +144,10 @@ async def start(chapter_id: int, body: QuizStart, db: AsyncSession = Depends(get
 
 @router.get("/attempts/{attempt_id}")
 async def get(attempt_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    return await service.serialize(db, int(user.id), await service.owned_attempt(db, int(user.id), attempt_id))
+    value = await service.serialize(db, int(user.id), await service.owned_attempt(db, int(user.id), attempt_id))
+    if value.get("error_code") == "generation_ambiguous":
+        return JSONResponse(status_code=503, content=value)
+    return value
 
 
 @router.put("/attempts/{attempt_id}/answers")

@@ -21,7 +21,13 @@ export interface DemoPrefillCredentials {
 }
 
 export async function getPublicSystemConfig(): Promise<PublicSystemConfig> {
-  return await apiFetch<PublicSystemConfig>('/api/system/public-config')
+  // Public site settings belong to the deployment, not a cookie generation.
+  // Restoring or expiring a session must not cancel a simultaneous signup probe.
+  const response = await fetch('/api/system/public-config', {
+    credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(12_000),
+  })
+  if (!response.ok) throw new Error(`Site settings unavailable (${response.status})`)
+  return response.json()
 }
 
 export async function fetchDemoPrefill(code: string): Promise<DemoPrefillCredentials> {

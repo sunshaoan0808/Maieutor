@@ -78,7 +78,7 @@ for (const file of files) {
       if (/^(?:antd|@ant-design\/)/.test(value)) fail(`${relative(file)} imports Ant`)
       // Template fragments are checked too: constructing an old classname
       // dynamically is not equivalent to "zero exact full-string references".
-      if (/(?:mnemox-|ant-|compact-calendar|panel-splitter|fade-in|scale-in|slide-in-right)/.test(value)) {
+      if (/(?:mnemox-|(?<![A-Za-z])ant-|compact-calendar|panel-splitter|fade-in|scale-in|slide-in-right)/.test(value)) {
         let attribute = node.parent
         while (attribute && !ts.isJsxAttribute(attribute) && !ts.isJsxElement(attribute) && !ts.isJsxSelfClosingElement(attribute)) attribute = attribute.parent
         const isComposerId = value === 'mnemox-chat-input' && relative(file) === 'src/features/coach/Composer.tsx' && attribute && ts.isJsxAttribute(attribute) && attribute.name.getText(ast) === 'id'

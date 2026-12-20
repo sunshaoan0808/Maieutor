@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import AsyncMock, patch
 from datetime import date
 from pathlib import Path
 
@@ -42,6 +43,9 @@ class AgentWriteFlowTests(unittest.IsolatedAsyncioTestCase):
             return user_id
 
     def test_heuristic_detects_note_and_split_tasks(self):
+        for text in ('记笔记：笔记需要定期更新', '可以帮我记笔记：笔记需要定期更新吗？'):
+            note = _heuristic_write_intent(text, date(2026, 5, 2))
+            self.assertEqual(note['draft']['content'], '笔记需要定期更新')
         note = _heuristic_write_intent("记一个灵感到笔记里：把这个想法记下来", date(2026, 5, 2))
         self.assertEqual(note["intent"], "create_note")
         self.assertIn("灵感", note["draft"]["tags"])
@@ -64,10 +68,43 @@ class AgentWriteFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan["draft"]["date"], "2026-05-02")
         self.assertEqual([item["title"] for item in plan["draft"]["items"]], ["背单词", "复习数学错题"])
 
-        note = _heuristic_write_intent("临时有个想法：用费曼法复盘错题", date(2026, 5, 2))
+        # An idea is not consent to record it. Keep the note classification
+        # check on an explicit request instead of treating a thought as one.
+        note = _heuristic_write_intent("记个灵感：用费曼法复盘错题", date(2026, 5, 2))
         self.assertEqual(note["intent"], "create_note")
         self.assertIn(note["draft"]["note_type"], {"idea", "method"})
         self.assertTrue({"灵感", "学习方法"}.intersection(set(note["draft"]["tags"])))
+
+    async def test_discussion_queries_and_vetoes_never_invoke_a_write_planner(self):
+        uid = await self._create_user()
+        async with self.sessionmaker() as db:
+            with patch('app.ai.factory.AIProviderFactory.create_provider', AsyncMock()) as model:
+                for text in ('我想到一个反例', '临时有个想法：用费曼法复盘错题', '今天的任务完成了吗',
+                             '今天的计划是什么', '请问如何新建目标', '不用记录，只解释', '不要帮我记个笔记',
+                             '记笔记是一种好习惯', '今天的任务：背单词完成了吗？', '创建任务失败了',
+                             '记一个笔记：关于导数，算了，不用保存', '翻译“记录一下：函数”', '我说的目标是什么？',
+                             'Today’s tasks are done', 'Make a note or just explain?', 'What is my plan for tomorrow?'):
+                    with self.subTest(text=text):
+                        result = await build_agent_write_draft(db, uid, text)
+                        self.assertEqual((result['intent'], result['requires_confirmation'], result['draft']),
+                                         ('none', False, {}))
+                model.assert_not_called()
+            for table in (Note, Goal, Task, DailyPlan):
+                self.assertIsNone(await db.scalar(select(table.id)))
+
+    async def test_explicit_note_keeps_negated_content_and_retry_is_idempotent(self):
+        uid = await self._create_user()
+        async with self.sessionmaker() as db:
+            with patch('app.ai.factory.AIProviderFactory.create_provider', AsyncMock(side_effect=ValueError('offline'))):
+                proposal = await build_agent_write_draft(db, uid, '记笔记：分母不能为零')
+            self.assertTrue(proposal['requires_confirmation'])
+            self.assertEqual(proposal['draft']['content'], '分母不能为零')
+            self.assertIsNone(await db.scalar(select(Note.id)))
+        for _ in range(2):
+            async with self.sessionmaker.begin() as db:
+                await execute_agent_write_draft(db, uid, proposal['intent'], proposal['draft'])
+        async with self.sessionmaker() as db:
+            self.assertEqual((await db.scalars(select(Note.content))).all(), ['分母不能为零'])
 
     def test_heuristic_handles_more_natural_daily_plan_phrases(self):
         plan = _heuristic_write_intent("帮我安排到今天：刷两套真题，然后总结错题", date(2026, 5, 2))

@@ -145,6 +145,24 @@ it('shows the unread count from the cheap count endpoint and loads the list only
   expect(row('Notification 3')).toBeDefined()
 })
 
+it('refreshes the open bell for a pending export and stops when its notification arrives', async () => {
+  rows = []
+  client.setQueryData(['account', 'exports', 101], [{ id: 28, status: 'pending' }])
+  await render()
+  vi.useFakeTimers()
+  try {
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click())
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    rows = [makeItem(2, { source_type: 'account_export', source_id: '28', action_label: '去下载' })]
+    await act(async () => { await vi.advanceTimersByTimeAsync(2600) })
+    expect(row('Notification 2')).toBeDefined()
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(api.listNotifications).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('never pops anything up, not even a high-priority entry', async () => {
   const info = vi.spyOn(toast, 'info')
   const warning = vi.spyOn(toast, 'warning')
@@ -351,4 +369,42 @@ it('shows active model alerts on the notification bell badge and opens AI issue 
   expect(useShell.getState().settingsOpen).toBe(true)
   expect(useShell.getState().settingsSection).toBe('ai')
   expect(useShell.getState().settingsArg).toBe('issues')
+})
+
+it('opens account settings modal for both ready and failed account export notifications without navigating to /settings', async () => {
+  auth.isAuthenticated = true
+  rows = [
+    {
+      ...makeItem(21),
+      kind: 'account',
+      title: '数据导出已完成',
+      body: '24 小时内可以在 设置 → 账号 里下载。',
+      route: '/settings?section=account',
+      action_label: '去下载',
+      source_type: 'account_export',
+      source_id: '21',
+    },
+    {
+      ...makeItem(22),
+      kind: 'account',
+      title: '数据导出失败，请稍后重试。',
+      body: '',
+      route: '/settings?section=account',
+      action_label: '',
+      source_type: 'account_export',
+      source_id: '22',
+    },
+  ]
+  await render()
+  await openBell()
+  await click('去下载')
+  expect(useShell.getState().settingsOpen).toBe(true)
+  expect(useShell.getState().settingsSection).toBe('account')
+  expect(host.querySelector('[data-testid="route"]')?.textContent ?? '/').not.toContain('/settings')
+
+  useShell.setState({ settingsOpen: false, settingsSection: 'ai', settingsArg: undefined })
+  await openBell()
+  await click('查看')
+  expect(useShell.getState().settingsOpen).toBe(true)
+  expect(useShell.getState().settingsSection).toBe('account')
 })

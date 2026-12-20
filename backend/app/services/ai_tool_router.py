@@ -15,6 +15,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -435,7 +436,7 @@ async def route_runtime_capabilities(
         effective_limit, effort = silent_output_budget(
             router, base_max_tokens=256, reasoning_max_tokens=1600,
         )
-        router.max_output_tokens = effective_limit
+        router.max_output_tokens = min(effective_limit, 256)
         prompt = (
             '你是学习系统的只读意图路由器，不得调用工具、读取数据库或执行任务。'
             '严格只输出 JSON 对象：'

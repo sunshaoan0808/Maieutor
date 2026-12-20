@@ -43,7 +43,6 @@ from app.services.coach_redline_service import guard_generated_copy
 from app.services.learning_friction_service import evaluate_commitment_friction, is_icebreaker_opted_out
 from app.services.coach_learning_service import build_proactive_calibration_report
 from app.services.behavior_evidence_service import resolve_analysis_time_zone
-from app.services.note_diagnosis_service import list_active_note_probes
 from app.utils.utc import to_db_utc, to_utc, to_utc_iso, utc_now_db
 
 P1_KINDS = {"review_failed_retest", "complete_remediation", "take_retest", "select_retest_question"}
@@ -123,29 +122,6 @@ async def _hooks(db, uid, moment, primary, retest, *, material_ids, prefer_check
     quizzes = list(await db.scalars(quizzes_query.order_by(ChapterQuizAttempt.submitted_at.desc())))
     check = selected.get("check")
     explore = selected.get("explore")
-    # Nightly personal-note Socratic misconception probes surface first as gentle counterexample check-ins
-    if not check:
-        note_probes = await list_active_note_probes(db, uid, limit=2)
-        for np in note_probes:
-            evidence_lbl = f"对比《{(np.material_title or '')[:18]}》" if np.material_title else "昨日笔记复盘"
-            hook = candidate_hook(
-                "check",
-                f"note_diag:{np.id}",
-                f"关于笔记《{(np.note_title or '近期笔记')[:22]}》的小思考",
-                np.socratic_probe or "",
-                evidence_lbl,
-            )
-            if hook:
-                hook["badge"] = "来自昨日笔记的思考"
-                hook["note_id"] = int(np.note_id)
-                hook["note_title"] = np.note_title
-                hook["note_excerpt"] = np.note_excerpt
-                hook["material_id"] = np.material_id
-                hook["material_title"] = np.material_title
-                hook["material_evidence"] = np.material_evidence
-                hook["diagnosis_probe_id"] = int(np.id)
-                check = hook
-                break
     # Nightly personal-note Socratic misconception probes surface first as gentle counterexample check-ins
     if not check:
         from app.services.note_diagnosis_service import list_active_note_probes

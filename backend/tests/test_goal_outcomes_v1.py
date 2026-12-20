@@ -2,13 +2,14 @@
 import json
 import tempfile
 import unittest
+from uuid import uuid4
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import null, select
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
 from app.auth import get_current_user
@@ -107,7 +108,7 @@ class GoalOutcomeAPITests(unittest.IsolatedAsyncioTestCase):
         default = await self.client.get(f"/api/learning/outcomes/goals/{self.goals[0]}/policy")
         self.assertEqual(default.status_code, 200)
         self.assertEqual(default.json()["mode"], "goal_based")
-        self.assertFalse(default.json()["auto_schedule"])
+        self.assertTrue(default.json()["auto_schedule"])
         self.assertFalse(default.json()["configured"])
         no_access = await self.client.get(f"/api/learning/outcomes/goals/{self.goals[1]}/policy")
         self.assertEqual(no_access.status_code, 404)
@@ -204,8 +205,17 @@ class GoalOutcomeAPITests(unittest.IsolatedAsyncioTestCase):
             for remedial in remedials:
                 remedial.status = "completed"
                 remedial.completed_at = datetime.utcnow() - timedelta(days=5)
+        ready = (await self.client.get(f'/api/learning/outcomes/retests?goal_id={self.goals[0]}&ready_only=true')).json()
+        [live] = ready['retests']
+        display_id = str(uuid4())
+        displayed = await self.client.post(f'/api/learning/outcomes/tasks/{self.tasks[0]}/exposures', json={
+            'display_id': display_id, 'retest_id': rid, 'question_ref': {
+                'question_id': self.bank_id, 'revision': live['source_ref']['revision'],
+            },
+        })
+        self.assertEqual(displayed.status_code, 200, displayed.text)
         earned = await self.client.post(f"/api/learning/outcomes/retests/{rid}/answer",
-                                        json={"answer_text": "B", "without_hints": True})
+                                        json={"answer_text": "B", "display_id": display_id})
         self.assertEqual(earned.status_code, 200, earned.text)
         self.assertEqual(earned.json()["status"], "passed")
         self.assertEqual(earned.json()["mastery_status"], "goal_assessment_verified")
@@ -351,12 +361,53 @@ class GoalOutcomeAPITests(unittest.IsolatedAsyncioTestCase):
             f"/api/learning/outcomes/retests/{rid}/review",
             json={"evaluation_id": fresh_id})
         self.assertEqual(reviewed.status_code, 200, reviewed.text)
-        self.assertEqual(reviewed.json()["status"], "passed")
+        self.assertEqual(reviewed.json()["status"], "awaiting_review")
         self.assertEqual(reviewed.json()["evidence_quality"], "ai_assessed")
         self.assertEqual(
             reviewed.json()["mastery_status"], "provisional_needs_independent_evidence",
             "A good AI score is not engineering proof",
         )
+
+    async def test_unscored_review_does_not_spend_the_slot_and_low_ai_scores_stay_pending(self):
+        self.uid = self.user_ids[1]
+        now = datetime.utcnow()
+        async with self.factory.begin() as db:
+            row = OutcomeRetest(user_id=self.uid, goal_id=self.goals[1], task_id=self.tasks[1],
+                evaluation_id=self.evaluations[1], status='awaiting_review', mode='practice',
+                due_date=now.date(), completed_at=now, response_text='我的复测回答', evidence_quality='unverified')
+            evaluation = OutputEvaluation(user_id=self.uid, task_id=self.tasks[1], output_text=row.response_text,
+                created_at=now + timedelta(seconds=2), score=null(), passed=None)
+            db.add_all([row, evaluation])
+            await db.flush()
+            rid, eid = row.id, evaluation.id
+        url = f'/api/learning/outcomes/retests/{rid}/review'
+        body = {'evaluation_id': eid}
+        rejected = await self.client.post(url, json=body)
+        self.assertEqual(rejected.status_code, 409)
+        self.assertIn('评分', rejected.json()['detail'])
+        async with self.factory.begin() as db:
+            row = await db.get(OutcomeRetest, rid)
+            self.assertEqual(row.status, 'awaiting_review')
+            self.assertIsNone(row.response_score)
+            self.assertIsNone(row.linked_evaluation_id)
+            failed = await db.get(OutputEvaluation, eid)
+            failed.score, failed.passed = 79, False
+            failed.assessment_meta = {'flow': 'task_output_v1'}
+        self.assertEqual((await self.client.post(url, json=body)).status_code, 409)
+        async with self.factory.begin() as db:
+            failed = await db.get(OutputEvaluation, eid)
+            failed.assessment_meta = {}
+        reviewed = await self.client.post(url, json=body)
+        self.assertEqual(reviewed.status_code, 200)
+        self.assertEqual(reviewed.json()['status'], 'awaiting_review')
+        self.assertEqual(reviewed.json()['mastery_status'], 'ai_below_threshold')
+        self.assertEqual((await self.client.post(url, json=body)).json(), reviewed.json())
+
+    def test_pending_ai_projection_uses_actual_score_not_truthiness(self):
+        for score, expected in [(None, 'retest_unscored'), (0, 'ai_below_threshold'), (79, 'ai_below_threshold'),
+                                (80, 'provisional_needs_independent_evidence'), (101, 'retest_unscored')]:
+            row = OutcomeRetest(status='awaiting_review', evidence_quality='ai_assessed', response_score=score)
+            self.assertEqual(mastery_projection(row), expected)
 
     async def test_ready_only_retests_not_truncated_by_100_old_passed_rows(self):
         self.uid = self.user_ids[1]
@@ -416,6 +467,10 @@ class GoalOutcomeAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp.status_code, 200, resp.text)
         ids = [r["id"] for r in resp.json()["retests"]]
         self.assertEqual(ids, [ready_id])
+        exact = await self.client.get(f"/api/learning/outcomes/retests?retest_id={ready_id}&limit=1")
+        self.assertEqual([item["id"] for item in exact.json()["retests"]], [ready_id])
+        missing = await self.client.get("/api/learning/outcomes/retests?retest_id=2147483647")
+        self.assertEqual(missing.json()["retests"], [])
 
 if __name__ == "__main__":
     unittest.main()

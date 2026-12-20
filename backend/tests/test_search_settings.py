@@ -12,12 +12,21 @@ from app.routers.ai_settings import (
     test_web_search_settings as run_search_settings_test,
 )
 from app.ai.factory import AIProviderFactory
-from app.services.search_settings_service import SEARCH_PROVIDERS, normalize_search_settings, search_settings_to_dict
+from app.services.search_settings_service import (
+    SEARCH_PROVIDERS, normalize_search_settings, search_settings_for_request, search_settings_to_dict,
+)
 from app.services.web_search import WebSearchResult
 from app.utils.secret_crypto import encrypt_secret
 
 
 class SearchSettingsTests(unittest.TestCase):
+    def test_request_search_choice_is_local_and_cannot_enable_global_search(self):
+        saved = normalize_search_settings({"provider": "exa", "coach_web_search_enabled": False})
+        selected = search_settings_for_request(saved, mode="app_search", provider_name="firecrawl")
+        self.assertEqual((selected["default_mode"], selected["provider"]), ("app_search", "firecrawl"))
+        self.assertFalse(selected["coach_web_search_enabled"])
+        self.assertEqual(saved["provider"], "exa")
+
     def test_normalize_search_settings_accepts_all_search_providers(self):
         providers = {"auto", "random", "exa", "firecrawl", "parallel", "tinyfish", "tavily", "ddgs", "local_fallback"}
         self.assertEqual(SEARCH_PROVIDERS, providers)

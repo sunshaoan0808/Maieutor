@@ -1,10 +1,14 @@
 import unittest
 from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.services.context_store import L0, L1, ContextItem
+from app.database import Base
+from app.models.chat import ChatProject, ChatProjectMaterial
+from app.models.material import Material
+from app.services.context_store import L0, L1, ContextItem, KeywordContextStore
 from app.services.material_retrieval_backend import MaterialChunkHit
 from app.services.retrieval_router import RetrievalHit, RetrievalRouter
 
@@ -41,6 +45,16 @@ class _FakeDb:
 
 
 class RetrievalRouterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_note_scope_filters_owner_hits_after_bounded_ranking(self):
+        store = _FakeContextStore([
+            ContextItem("note", 1, "out of scope", "private", 1.0),
+            ContextItem("note", 2, "in scope", "expected", 0.8),
+        ])
+        router = RetrievalRouter(_FakeDb(), context_store=store)
+        hits = await router._search_context_store("topic", 7, "note", 2, allowed_ids=[2])
+        self.assertEqual([hit.source_id for hit in hits], [2])
+        self.assertEqual(await router._search_context_store("topic", 7, "note", 2, allowed_ids=[]), [])
+
     async def test_material_scope_and_chunk_provenance_are_preserved(self):
         backend = _FakeMaterialBackend([
             MaterialChunkHit(
@@ -136,6 +150,69 @@ class RetrievalRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([hit.source_type for hit in response.hits], ["note"])
         self.assertEqual(response.diagnostics.degraded_sources, {"material": "RuntimeError"})
         self.assertEqual(response.diagnostics.fusion, "direct")
+
+    async def test_material_miss_is_success_and_does_not_retry_or_return_recent_items(self):
+        store = _FakeContextStore([ContextItem("material", 7, "Recent", "unrelated", 0.3)])
+        router = RetrievalRouter(_FakeDb(), material_backend=_FakeMaterialBackend(), context_store=store)
+        response = await router.search_with_diagnostics("missing", user_id=42, source_types=("material",))
+        self.assertEqual(response.hits, [])
+        self.assertEqual(response.diagnostics.successful_sources, ("material",))
+        self.assertEqual(response.diagnostics.degraded_sources, {})
+        self.assertEqual(response.diagnostics.fallback_sources, {})
+        self.assertEqual(await router.search("missing", user_id=42, source_types=("material",)), [])
+        self.assertEqual(store.calls, [])
+
+    async def test_material_failure_without_evidence_is_not_a_normal_miss(self):
+        backend = _FakeMaterialBackend(error=TimeoutError("private query text"))
+        store = _FakeContextStore()
+        router = RetrievalRouter(_FakeDb(), material_backend=backend, context_store=store)
+        with self.assertLogs("app.services.retrieval_router", level="WARNING") as log:
+            response = await router.search_with_diagnostics("query", user_id=42, source_types=("material",))
+            store.retrieve = AsyncMock(side_effect=RuntimeError("private fallback text"))
+            with self.assertRaises(HTTPException) as error:
+                await router.search("query", user_id=42, source_types=("material",))
+        self.assertEqual(response.hits, [])
+        self.assertEqual(response.diagnostics.successful_sources, ())
+        self.assertEqual(response.diagnostics.degraded_sources, {"material": "TimeoutError"})
+        self.assertEqual(response.diagnostics.fallback_sources, {"material": "keyword_sql"})
+        self.assertEqual(error.exception.status_code, 503)
+        self.assertEqual(error.exception.detail["source"], "material")
+        self.assertTrue(error.exception.detail["degraded"])
+        self.assertNotIn("private", str(log.output) + str(error.exception.detail))
+
+    async def test_failed_chunk_lookup_falls_back_to_scoped_keyword_previews_with_sources(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all, tables=[
+                Material.__table__, ChatProject.__table__, ChatProjectMaterial.__table__,
+            ])
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            db.add_all([
+                ChatProject(id=1, user_id=42, name="project"),
+                *[Material(id=i, user_id=99 if i == 5 else 42, title=str(i), content="RRF ranking")
+                  for i in range(1, 6)],
+                *[ChatProjectMaterial(project_id=1, material_id=i) for i in (1, 2, 3, 5)],
+            ])
+            await db.flush()
+            # No chunk manifest tables: exercise real SQL error recovery, then keyword SQL.
+            router = RetrievalRouter(db, context_store=KeywordContextStore())
+            response = await router.search_with_diagnostics(
+                "RRF", user_id=42, source_types=("material",), material_ids=[1, 2, 4, 5],
+                material_id_min=2, project_id=1,
+            )
+            self.assertEqual(response.diagnostics.degraded_sources, {"material": "OperationalError"})
+            self.assertEqual(response.diagnostics.fallback_sources, {"material": "keyword_sql"})
+            self.assertEqual([hit.source_id for hit in response.hits], [2])
+            hit = response.hits[0]
+            self.assertEqual(hit.to_dict()["source"], "material:2")
+            self.assertTrue(hit.metadata["degraded"])
+            chunk = hit.to_material_chunk()
+            self.assertTrue(chunk["degraded"])
+            self.assertEqual(chunk["retrieval_mode"], "keyword_sql")
+            self.assertEqual(chunk["chunk_id"], "material:2")
+            self.assertEqual(chunk["text"], "RRF ranking")
+            self.assertEqual(await db.scalar(text("select 1")), 1)
 
     async def test_empty_material_query_returns_recent_context_store_materials(self):
         store = _FakeContextStore(

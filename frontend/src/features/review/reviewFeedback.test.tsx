@@ -56,7 +56,7 @@ describe('F4 review feedback', () => {
     expect(host.textContent).toContain('这一轮做完了')
     expect(host.querySelector('[role="status"]')).toBe(status)
     expect(status?.textContent).toContain(`已保存 · Next question · 下次：${nextReviewLabel(due)}`)
-    expect(host.querySelector('[data-feedback="result"]')?.textContent).toContain('答对了 2')
+    expect(host.querySelector('[data-feedback="result"]')?.textContent).toContain('想起了 2')
     await act(async () => { key('3'); key('1') })
     expect(vi.mocked(reviewAnkiCard).mock.calls).toEqual([[1, 3], [2, 4]])
   })

@@ -28,8 +28,15 @@ function readLocale(): Locale {
   return 'zh-CN'
 }
 
+const DOC_TITLE_ZH = '启问 Maieutor · AI 学习教练'
+const DOC_TITLE_EN = 'Maieutor · AI Learning Coach'
+
 function applyLocale(locale: Locale) {
-  if (typeof document !== 'undefined') document.documentElement.lang = locale
+  if (typeof document === 'undefined') return
+  document.documentElement.lang = locale
+  if (!document.title || document.title === DOC_TITLE_ZH || document.title === DOC_TITLE_EN) {
+    document.title = locale === 'en-US' ? DOC_TITLE_EN : DOC_TITLE_ZH
+  }
 }
 
 let localeSync = Promise.resolve()

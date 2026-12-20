@@ -1,12 +1,14 @@
 """学习驾驶舱 / 掌握度地图 / 输出评估"""
 from datetime import datetime, date
 from typing import Optional, List, Dict, Any
+import asyncio
 import json
 import logging
 import re
-from uuid import UUID
+from time import time
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.orm import load_only
@@ -21,6 +23,8 @@ from app.models.pomodoro import Pomodoro
 from app.models.material import Chapter, Material
 from app.models.progress import MaterialProfile, OutputEvaluation
 from app.ai.factory import AIProviderFactory
+from app.ai.base import close_provider_safely
+from app.ai.structured import ensure_complete_response, parse_structured_json
 from app.auth import get_current_user
 from app.utils.prompt_safety import wrap_untrusted_context
 from app.utils.error_safety import redact_sensitive_text, safe_exception_summary
@@ -29,9 +33,17 @@ from app.services.behavior_evidence_service import get_behavior_evidence
 from app.services.coach_time_service import local_day_utc_bounds
 from app.services.user_today import user_today
 from app.services.task_completion import complete_task
+from app.services.output_submission import (
+    OUTPUT_FLOW, OutputSubmission, feedback_context, save_feedback, submission_item, submit_output,
+)
 from app.services.review_due_count import count_due_reviews, due_reviews_where
 from app.services.material_learning_analysis import analyze_material
 from app.services.chapter_mastery_service import get_chapter_masteries, CHAPTER_MASTERY_MODEL_VERSION
+from app.services.open_learning_evidence import compute_wrong_question_metrics
+from app.routers.wrong_questions import (
+    compute_user_wrong_question_metrics,
+    serialize_wrong_question_metrics,
+)
 from app.utils.sync import flush_sync_mutation
 from app.utils.utc import utc_now_db, to_db_utc
 
@@ -54,7 +66,7 @@ class OutputAssessment(BaseModel):
     strengths: list[str]
     gaps: list[str]
     next_actions: list[str]
-    verdict: str = Field(min_length=1)
+    verdict: str = Field(min_length=1, max_length=30, pattern=r"\S")
     concepts: list[Any] = Field(default_factory=list)
 
 
@@ -185,23 +197,6 @@ async def _sync_chapters_from_structure(material_id: int, chapters: List[dict], 
             created += 1
     await db.flush()
     return created
-
-
-def _safe_parse_json(raw: str) -> Optional[dict]:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?", "", text, flags=re.IGNORECASE).strip()
-        if text.endswith("```"):
-            text = text[:-3].strip()
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict):
-            return obj
-    except Exception:
-        return None
-    return None
 
 
 def _fallback_eval(output_text: str) -> dict:
@@ -338,6 +333,7 @@ async def get_learning_dashboard(
         today_minutes=today_minutes,
         completed_today_count=completed_today_count,
     )
+    wrong_metrics, _ = await compute_user_wrong_question_metrics(db, int(current_user.id))
 
     return {
         "today": str(today),
@@ -351,6 +347,7 @@ async def get_learning_dashboard(
         "today_actual_minutes": evidence.metrics["actual_minutes"],
         "today_duration_unknown_count": evidence.metrics["unknown_actual_duration_count"],
         "evidence_quality": evidence.quality_counts,
+        "wrong_question_metrics": serialize_wrong_question_metrics(wrong_metrics),
         "today_mission": today_mission,
         "recommended_actions": actions,
         "today_tasks": [
@@ -425,6 +422,24 @@ async def start_learning_pipeline(
 ):
     """Return selectable, user-confirmable study plan; never create tasks."""
     return await analyze_material(db, int(current_user.id), material_id)
+
+
+class RouteScheduleRequest(BaseModel):
+    chapter_ids: list[int] = Field(min_length=1)
+
+
+@router.post('/materials/{material_id}/route-schedule')
+async def schedule_material_route(
+    material_id: int, body: RouteScheduleRequest,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Preview the visible route without re-extracting chapters or invoking another model."""
+    from app.services.study_plan_proposals import create_material_proposal
+
+    status, proposal, _ = await create_material_proposal(
+        db, int(current_user.id), material_id, route_ids=body.chapter_ids,
+    )
+    return {'status': status, 'proposal_id': proposal.id if proposal else None}
 
 
 @router.put("/materials/{material_id}/classification")
@@ -553,6 +568,15 @@ async def get_mastery_map(
     }
 
 
+def _weighted_progress(metrics: list[tuple[float | None, float]]) -> float | None:
+    # Missing evidence must not silently turn another score into the entire result.
+    active = [(value, weight) for value, weight in metrics if weight > 0]
+    if not active or any(value is None for value, _ in active):
+        return None
+    total = sum(weight for _, weight in active)
+    return round(sum(value * (weight / total) for value, weight in active), 1)
+
+
 @router.get("/progress-engine")
 async def get_progress_engine(
     include_non_textbook: bool = Query(False),
@@ -637,6 +661,9 @@ async def get_progress_engine(
         .limit(5000)
     )
     wrongs = wrong_result.scalars().all()
+    account_wq_metrics, wq_progress_map = await compute_user_wrong_question_metrics(
+        db, int(current_user.id), wrongs
+    )
     # 只查询当前用户相关的输出评估（通过 task_id 关联）
     task_ids = {t.id for t in tasks}
     eval_result = await db.execute(
@@ -644,6 +671,8 @@ async def get_progress_engine(
             OutputEvaluation.user_id == current_user.id,
             OutputEvaluation.task_id.in_(task_ids),
             OutputEvaluation.score.is_not(None),
+            # Advisory coaching must not displace verified/legacy progress.
+            func.coalesce(OutputEvaluation.assessment_meta["flow"].as_string(), "") != OUTPUT_FLOW,
         ).options(load_only(OutputEvaluation.id, OutputEvaluation.task_id, OutputEvaluation.material_id,
                             OutputEvaluation.score, OutputEvaluation.created_at))
         .order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc())
@@ -673,6 +702,7 @@ async def get_progress_engine(
     questions_by_chapter = {}
     quiz_by_qid = {}
     wrongs_by_chapter = {}
+    all_wrongs_by_chapter = {}
     wrongs_by_chapter_type = {}
     evaluations_by_material = {}
     for question in questions:
@@ -682,9 +712,11 @@ async def get_progress_engine(
     for wrong in wrongs:
         question = q_map.get(wrong.question_id)
         if question is not None:
-            wrongs_by_chapter.setdefault(question.chapter_id, []).append(wrong)
-            key = (int(question.chapter_id), str(question.question_type or "unknown"))
-            wrongs_by_chapter_type.setdefault(key, []).append(wrong)
+            all_wrongs_by_chapter.setdefault(question.chapter_id, []).append(wrong)
+            if wrong.retracted_at is None:
+                wrongs_by_chapter.setdefault(question.chapter_id, []).append(wrong)
+                key = (int(question.chapter_id), str(question.question_type or "unknown"))
+                wrongs_by_chapter_type.setdefault(key, []).append(wrong)
     for evaluation in evaluations:
         evaluations_by_material.setdefault(int(evaluation.material_id or -1), []).append(evaluation)
 
@@ -720,16 +752,19 @@ async def get_progress_engine(
         if m_quiz:
             correct_rate = round(sum(1 for r in m_quiz if r.is_correct) / len(m_quiz) * 100, 1)
 
-        # 题型掌握覆盖：按章节题型计算掌握得分后取平均
+        # Compare against v1 on the same sample, but keep manual marks out of v2.
         question_type_coverage = 0.0
+        legacy_coverage = 0.0
         if m_questions:
             chapter_type_scores: List[float] = []
+            legacy_chapter_scores: List[float] = []
             for ch in m_chapters:
                 ch_questions = questions_by_chapter.get(ch.id, [])
                 if not ch_questions:
                     continue
                 types = sorted({str(q.question_type or "unknown") for q in ch_questions})
                 type_scores: List[float] = []
+                legacy_type_scores: List[float] = []
                 for qt in types:
                     q_ids = [int(q.id) for q in ch_questions if str(q.question_type or "unknown") == qt]
                     recs = [rec for qid in q_ids for rec in quiz_by_qid.get(qid, [])]
@@ -743,26 +778,36 @@ async def get_progress_engine(
                         mastered_ratio = 1.0
 
                     attempt_factor = min(1.0, attempts / 3.0)
-                    type_score = (
-                        accuracy * 100 * 0.6
-                        + attempt_factor * 100 * 0.2
-                        + mastered_ratio * 100 * 0.2
+                    quiz_score = accuracy * 100 * 0.6 + attempt_factor * 100 * 0.2
+                    legacy_type_scores.append(quiz_score + mastered_ratio * 100 * 0.2)
+                    verified_rate = compute_wrong_question_metrics(
+                        [wq_progress_map[w.id] for w in type_wrongs]
+                    ).latest_verified_pass_rate
+                    # An empty type earns no free points for having no wrong questions.
+                    type_scores.append(
+                        quiz_score / 0.8 if verified_rate is None else quiz_score + verified_rate * 0.2
                     )
-                    type_scores.append(type_score)
 
                 if type_scores:
                     chapter_type_scores.append(sum(type_scores) / len(type_scores))
+                    legacy_chapter_scores.append(sum(legacy_type_scores) / len(legacy_type_scores))
 
             if chapter_type_scores:
                 question_type_coverage = round(sum(chapter_type_scores) / len(chapter_type_scores), 1)
+                legacy_coverage = round(sum(legacy_chapter_scores) / len(legacy_chapter_scores), 1)
 
+        m_all_wrongs = [w for chapter_id in m_chapter_ids for w in all_wrongs_by_chapter.get(chapter_id, [])]
         m_wrongs = [w for chapter_id in m_chapter_ids for w in wrongs_by_chapter.get(chapter_id, [])]
+        # Legacy compatibility field ("标记比例"): kept for v1 callers; never conflate with L2 verification.
         wrong_fix_rate = 100.0
         if m_wrongs:
             wrong_fix_rate = round(sum(1 for w in m_wrongs if w.mastery_status == "mastered") / len(m_wrongs) * 100, 1)
+        m_wq_metrics = compute_wrong_question_metrics(
+            [wq_progress_map[int(w.id)] for w in m_all_wrongs]
+        )
 
         m_evals = evaluations_by_material.get(m.id, [])
-        output_score = round(sum(int(e.score or 0) for e in m_evals) / len(m_evals), 1) if m_evals else 0.0
+        output_score = round(sum(e.score for e in m_evals) / len(m_evals), 1) if m_evals else None
 
         m_tasks = tasks_by_material.get(m.id, [])
         task_completion_rate = 0.0
@@ -779,23 +824,21 @@ async def get_progress_engine(
 
             task_execution_quality = round(task_completion_rate * 0.7 + task_type_coverage * 0.3, 1)
 
-        # 综合评分：任务计划 + 题型掌握驱动（支持前端可配置权重）
+        # v2: only actual quiz attempts enter the quiz component. Task execution
+        # stays visible separately and cannot stand in for a verified correction.
         chapter_metric = round(chapter_progress * 0.7 + chapter_completion * 0.3, 1) if chapter_known else None
-        quiz_metric = round(correct_rate * 0.6 + question_type_coverage * 0.4, 1)
-        wrong_metric = round(wrong_fix_rate * 0.7 + task_execution_quality * 0.3, 1)
-        metrics = [
+        overall = _weighted_progress([
             (chapter_metric, w_chapter),
-            (quiz_metric, w_quiz if (m_quiz or m_questions) else 0.0),
-            (wrong_metric, w_wrong if (m_wrongs or m_tasks) else 0.0),
+            (round(correct_rate * 0.6 + question_type_coverage * 0.4, 1), w_quiz if m_quiz else 0.0),
+            (m_wq_metrics.latest_verified_pass_rate, w_wrong if m_wrongs else 0.0),
             (output_score, w_output if m_evals else 0.0),
-        ]
-        active_weight = sum(w for _, w in metrics if w > 0)
-        # Preserve the chosen weights: unknown evidence is neither zero nor a
-        # reason to silently reweight a lone AI score into overall progress.
-        if active_weight <= 0 or any(value is None and weight > 0 for value, weight in metrics):
-            overall = None
-        else:
-            overall = round(sum(v * (w / active_weight) for v, w in metrics if w > 0), 1)
+        ])
+        legacy_overall = _weighted_progress([
+            (chapter_metric, w_chapter),
+            (round(correct_rate * 0.6 + legacy_coverage * 0.4, 1), w_quiz if m_questions else 0.0),
+            (round(wrong_fix_rate * 0.7 + task_execution_quality * 0.3, 1), w_wrong if (m_wrongs or m_tasks) else 0.0),
+            (output_score, w_output if m_evals else 0.0),
+        ])
 
         structure = {}
         if profile and profile.structure_json:
@@ -834,11 +877,18 @@ async def get_progress_engine(
                 "practice_correct_rate": correct_rate,
                 "question_type_coverage": question_type_coverage,
                 "wrong_fix_rate": wrong_fix_rate,
+                "wrong_fix_rate_label": "标记比例",
+                "wrong_question_metrics": serialize_wrong_question_metrics(m_wq_metrics),
                 "task_completion_rate": task_completion_rate,
                 "task_type_coverage": task_type_coverage,
                 "task_execution_quality": task_execution_quality,
                 "output_quality": output_score,
                 "overall_progress": overall,
+                "legacy_progress": {
+                    "version": "progress-marked-v1",
+                    "overall_progress": legacy_overall,
+                    "question_type_coverage": legacy_coverage,
+                },
                 "chapter_items": chapter_items,
                 "structure": structure,
             }
@@ -850,6 +900,7 @@ async def get_progress_engine(
 
     return {
         "total_progress": total_progress,
+        "progress_version": "progress-verified-v2",
         "material_count": len(materials_out),
         "weights": {
             "chapter": w_chapter,
@@ -857,6 +908,7 @@ async def get_progress_engine(
             "wrong": w_wrong,
             "output": w_output,
         },
+        "wrong_question_metrics": serialize_wrong_question_metrics(account_wq_metrics),
         "materials": materials_out,
     }
 
@@ -886,15 +938,55 @@ async def get_material_learning_plan(
     chapters = chapter_result.scalars().all()
     chapter_id_set = {c.id for c in chapters}
 
-    question_result = await db.execute(
-        select(Question).where(Question.user_id == current_user.id)
-    )
-    questions = question_result.scalars().all()
-    wrong_result = await db.execute(
-        select(WrongQuestion).where(WrongQuestion.user_id == current_user.id)
-    )
-    wrongs = wrong_result.scalars().all()
+    if chapter_id_set:
+        question_result = await db.execute(
+            select(Question)
+            .where(
+                Question.user_id == current_user.id,
+                Question.chapter_id.in_(chapter_id_set),
+            )
+            .options(load_only(Question.id, Question.chapter_id, Question.question_type))
+            .limit(5000)
+        )
+        questions = question_result.scalars().all()
+    else:
+        questions = []
+
     q_map = {q.id: q for q in questions}
+    if q_map:
+        wrong_result = await db.execute(
+            select(WrongQuestion)
+            .where(
+                WrongQuestion.user_id == current_user.id,
+                WrongQuestion.question_id.in_(list(q_map.keys())),
+            )
+            .options(
+                load_only(
+                    WrongQuestion.id,
+                    WrongQuestion.question_id,
+                    WrongQuestion.mastery_status,
+                    WrongQuestion.review_count,
+                    WrongQuestion.concept_id,
+                    WrongQuestion.retracted_at,
+                )
+            )
+            .order_by(WrongQuestion.id.desc())
+            .limit(5000)
+        )
+        all_wrongs = wrong_result.scalars().all()
+    else:
+        all_wrongs = []
+    wrongs = [w for w in all_wrongs if w.retracted_at is None]
+    _, wq_progress_map = await compute_user_wrong_question_metrics(
+        db, int(current_user.id), all_wrongs
+    )
+    mat_all_wrongs = [
+        w for w in all_wrongs
+        if q_map.get(w.question_id) and q_map[w.question_id].chapter_id in chapter_id_set
+    ]
+    mat_wq_metrics = compute_wrong_question_metrics(
+        [wq_progress_map[int(w.id)] for w in mat_all_wrongs]
+    )
 
     # Unknown mastery is not a failing score. Use real wrong-question counts
     # and stable chapter order until a calibrated projection is available.
@@ -958,6 +1050,7 @@ async def get_material_learning_plan(
         "material_title": material.title,
         "chapter_path": chapter_path,
         "training_pack": training_pack,
+        "wrong_question_metrics": serialize_wrong_question_metrics(mat_wq_metrics),
     }
 
 
@@ -1048,6 +1141,116 @@ async def adaptive_replan(
                                     days, mode)
 
 
+@router.post("/output-submissions")
+async def submit_task_output(
+    body: OutputSubmission, response: Response,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "no-store"
+    result = await submit_output(db, int(current_user.id), body)
+    await db.commit()
+    return result
+
+
+@router.post("/output-submissions/{attempt_id}/feedback")
+async def review_task_output(
+    attempt_id: UUID, response: Response,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.utils.mutation_lock import lock_user_mutation
+
+    response.headers["Cache-Control"] = "no-store"
+    uid = int(current_user.id)
+    await lock_user_mutation(db, uid)
+    row, task, goal, snapshot = await feedback_context(db, uid, attempt_id)
+    if snapshot is None:
+        return await submission_item(db, row, task, goal)
+    # A browser may retry while the original model call is still in flight.
+    # A short lease also makes an interrupted worker recoverable after restart.
+    if row.assessment_meta.get("lease_until", 0) > time():
+        raise HTTPException(409, "本次讲评仍在进行，请稍后查看")
+    lease = str(uuid4())
+    row.assessment_meta = {**row.assessment_meta, "lease": lease, "lease_until": time() + 75}
+    await db.commit()
+    try:
+        assessment, evaluator = await asyncio.wait_for(_assess_output(db, uid, snapshot, advisory=True), timeout=60)
+    except (HTTPException, TimeoutError, ValueError) as exc:
+        await db.rollback()
+        await lock_user_mutation(db, uid)
+        row, _, _, _ = await feedback_context(db, uid, attempt_id)
+        if row.assessment_meta.get("lease") == lease:
+            row.assessment_meta = {**row.assessment_meta, "lease_until": 0, "feedback_status": "unavailable"}
+            await db.commit()
+        raise HTTPException(503, "原答已保存，讲评暂不可用，请稍后重试讲评") from exc
+    await lock_user_mutation(db, uid)
+    row, task, goal, fresh = await feedback_context(db, uid, attempt_id)
+    if fresh is not None:
+        if row.assessment_meta.get("lease") != lease:
+            raise HTTPException(409, "本次讲评已重新开始，请稍后查看")
+        await save_feedback(db, uid, row, fresh, assessment, evaluator)
+    result = await submission_item(db, row, task, goal)
+    await db.commit()
+    return result
+
+
+async def _assess_output(db, uid, snapshot, *, advisory=False):
+    locale = await user_locale(db, uid)
+    reference_instruction = {
+        "chapter_text": "对照资料原文判断准确性；资料里没有的内容不算错，也不算覆盖。",
+        "key_points": "对照章节要点判断准确性与覆盖程度。",
+        "task_only": "没有对照资料，只评估表达是否清楚、完整、有没有明显错误。",
+    }[snapshot["grounding"]]
+    prompt = (
+        "请作为学习教练评估用户产出。只返回 JSON："
+        '{"score":0-100,"strengths":[...],"gaps":[...],"next_actions":[...],'
+        '"verdict":"通过|接近通过|需改进","concepts":[{"name":"...","verdict":"covered|partial|missing|wrong"}]}\n'
+        "strengths/gaps/next_actions 各给2-4条，简短可执行。"
+        "concepts 只使用提供的概念名，分别判断；没有把握的概念可以不返回。\n"
+        + reference_instruction + "\n"
+        + ("这是练习讲评，分数只供参考。不要宣称任务通过、完成或已独立掌握，不承诺安排补学。\n" if advisory else "")
+        + wrap_untrusted_context(
+            "评估资料与用户产出",
+            f"任务标题：{snapshot['task_title']}\n任务类型：{snapshot['task_type']}\n"
+            f"章节：{snapshot['chapter_title'] or ''}\n评估标准：{snapshot['rubric']}\n"
+            f"资料：{snapshot['reference_text']}\n"
+            f"概念：{json.dumps(snapshot['concepts'], ensure_ascii=False)}\n"
+            f"用户产出：{snapshot['output_text']}",
+            source=f"task:{snapshot['task_id']}",
+        )
+    )
+    try:
+        provider = await AIProviderFactory.create_provider(
+            db=db, scenario="output_evaluate", user_id=uid,
+        )
+        evaluator = {"provider": str(getattr(provider, "provider_name", provider.__class__.__name__)),
+                     "model": str(getattr(provider, "model", "unknown")),
+                     "prompt_version": "task-feedback-v1" if advisory else "task-eval-v2"}
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(503, "AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
+    # All ORM values needed by the provider have been copied to plain snapshots.
+    # Never retain even a read transaction during external model I/O.
+    await db.rollback()
+    try:
+        raw = await provider.chat(
+            messages=[{"role": "user", "content": prompt}],
+            system_prompt="你是严格的学习评估器，只返回 JSON。\n" + language_instruction(locale),
+            temperature=0.2,
+        )
+        ensure_complete_response(provider)
+        parsed = parse_structured_json(raw)
+        if isinstance(parsed, dict) and not isinstance(parsed.get("concepts", []), list):
+            parsed["concepts"] = []
+        assessment = OutputAssessment.model_validate(parsed).model_dump()
+    except Exception as exc:
+        raise HTTPException(503, "AI 评估暂不可用，本次未评分或修改任务，请稍后重试") from exc
+    finally:
+        await close_provider_safely(provider)
+    return assessment, evaluator
+
+
 @router.post("/evaluate-output")
 async def evaluate_output(
     body: OutputEvaluateRequest,
@@ -1124,7 +1327,7 @@ async def evaluate_output(
             system_prompt="你是严格的学习评估器，只返回 JSON。\n" + language_instruction(locale),
             temperature=0.2,
         )
-        parsed = _safe_parse_json(raw)
+        parsed = parse_structured_json(raw)
         if isinstance(parsed, dict) and not isinstance(parsed.get("concepts", []), list):
             parsed["concepts"] = []
         assessment = OutputAssessment.model_validate(parsed).model_dump()
@@ -1197,11 +1400,11 @@ async def evaluate_output(
     await db.refresh(task)
     row.assessment_meta = {**row.assessment_meta, "next_step": await evaluation_next_step(db, uid, row)}
     if not row.passed:
-        # An opt-in goal policy may schedule <=2 tiny remediation tasks/day.
-        # Use a savepoint: scheduling failure must never lose the assessment.
+        # Phase 4 T4.1: auto-schedule <=2 light remediation tasks + 48h retest by default
+        # unless the goal explicitly opted out (auto_schedule=False).
         from app.services.outcome_service import policy_for, schedule_bounded_remediation
         outcome_policy = await policy_for(db, uid, task.goal_id)
-        if outcome_policy and outcome_policy.auto_schedule:
+        if outcome_policy is None or outcome_policy.auto_schedule:
             try:
                 async with db.begin_nested():
                     bounded_plan = await schedule_bounded_remediation(db, uid, row)
@@ -1230,13 +1433,19 @@ async def evaluation_history(
     task_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    output_only: bool = False,
 ):
     from app.services.evaluation_service import owned_task, evaluation_item
+    from app.services.outcome_question_service import FIRST_PARTY_OUTCOME
+    from app.services.output_submission import output_policy
     uid = int(current_user.id)
-    task, _goal = await owned_task(db, uid, task_id)
-    rows = (await db.scalars(select(OutputEvaluation).where(
+    task, goal = await owned_task(db, uid, task_id)
+    query = select(OutputEvaluation).where(
         OutputEvaluation.user_id == uid, OutputEvaluation.task_id == task_id,
-    ).order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc()).limit(20))).all()
+    )
+    if output_only:
+        query = query.where(func.coalesce(OutputEvaluation.assessment_meta["flow"].as_string(), "") != FIRST_PARTY_OUTCOME)
+    rows = (await db.scalars(query.order_by(OutputEvaluation.created_at.desc(), OutputEvaluation.id.desc()).limit(20))).all()
     items = [evaluation_item(row) for row in rows]
     if items:
         # Historical evidence stays immutable; navigation uses the current schedule.
@@ -1244,6 +1453,7 @@ async def evaluation_history(
         from app.routers.goals import _task_item
         items[0]["next_step"] = await evaluation_next_step(db, uid, rows[0])
         items[0]["task"] = _task_item(task)
+        items[0]["output_policy"] = await output_policy(db, task, goal)
     return {"evaluations": items}
 
 

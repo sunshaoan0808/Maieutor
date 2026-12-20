@@ -70,6 +70,7 @@ export interface ModelSearchResult {
 
 export interface ProviderUpdate {
   make_active?: boolean
+  display_name?: string
   api_protocol?: AIProtocol
   api_key?: string
   base_url?: string
@@ -532,8 +533,11 @@ export async function quickConnectAI(data: {
   base_url?: string
   provider_hint?: string
   model?: string
-}): Promise<QuickConnectResult> {
+  client_session_id?: string
+  attempt?: number
+}, signal?: AbortSignal): Promise<QuickConnectResult> {
   return await apiFetch<QuickConnectResult>(`${API_BASE}/quick-connect`, {
+    signal,
     quiet: true,
     providerErrors: true,
     method: 'POST',

@@ -53,6 +53,7 @@ import { usePageChrome } from '../../app/shell/shellStore'
 import { qk } from '../../app/queryClient'
 import { dueLabel } from '../../lib/dates'
 import { AnswerReveal, RecallGrades, gradeForKey, recallDifficulty, RECALL_GRADES } from '../review/Recall'
+import { honestMetaOf } from '../review/ConceptLineageBar'
 import {
   QUESTION_TYPES,
   SORTS,
@@ -581,7 +582,11 @@ function Practice({
     setSaving(true)
     let recorded = false
     try {
-      const next = await reviewWrongQuestion(item.id, quality, recallDifficulty(quality))
+      const next = await reviewWrongQuestion(item.id, quality, recallDifficulty(quality), {
+        user_answer: attempt,
+        used_hint: false,
+        answer_revealed_before_attempt: revealed && !attempt.trim(),
+      })
       if (!next) throw new Error('复习记录没有保存成功')
       if (!mounted.current) return
       recorded = true
@@ -671,7 +676,7 @@ function Practice({
                 {gradeInfo?.label ?? '已记录'}
               </span>
               <p className={s.gradedText}>
-                已记录。现在是<strong>{STATUS_META[statusOf(graded.next)].label}</strong>
+                <strong>{honestMetaOf(graded.next.honest_status).label}</strong>
                 {nextDue ? `，下次复习：${nextDue.text}` : ''}。
               </p>
               <span className={s.spacer} />

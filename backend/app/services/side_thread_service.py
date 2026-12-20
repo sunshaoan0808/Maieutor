@@ -160,6 +160,8 @@ def classify_side_question(question: str, *, main_context: str = "") -> str:
     if has_ctx_overlap and not explicit_off_topic:
         if any(w in lowered for w in ("为什么", "怎么", "如何", "why", "how", "derive", "prove")):
             return SIDE_KIND_BLOCKING_PREREQ
+        if any(marker in lowered for marker in ("顺便", "by the way", "btw", "延伸", "拓展")):
+            return SIDE_KIND_PARKED_TANGENT
         return SIDE_KIND_QUICK_LOOKUP
 
     if any(marker in lowered for marker in _PARKED_TANGENT_MARKERS):
