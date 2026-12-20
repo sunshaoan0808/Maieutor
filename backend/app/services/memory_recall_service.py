@@ -14,6 +14,51 @@ from app.utils.utc import to_db_utc
 
 CORRECTION = re.compile(r"不对|不是这样|记错|记反|记混|搞错|纠正|更正|我没说过|不是我说的|"
                         r"\b(?:wrong|incorrect|that's not right)\b", re.I)
+_CLAUSE_SPLIT = re.compile(r"[。！？；;\n]+")
+_DIRECTIVE_CATEGORIES = frozenset({"style", "habit"})
+_DIRECTIVE_KEY_PREFIXES = ("habit_", "style_", "coaching_", "explain_style", "learning_style", "teaching_style")
+_LITERAL_ID_ONLY = re.compile(r"^(?:请看|参见|参考|见)?\s*memory:\d+[。.!！\s]*$", re.I)
+_MIN_DIRECTIVE_REPLY_CHARS = 40
+
+
+def _reply_supports_memory_recall(doc, reply_text: str) -> bool:
+    """Decide whether a completed assistant reply justifies refreshing recall_count.
+
+    Topic/factual memories keep reply-grounded lexical overlap (including clause-level
+    overlap for merged multi-sentence memories). Coaching-style / habit directives shape
+    *how* the coach teaches without being quoted verbatim, so any substantive completed
+    reply (not later corrected by the learner) counts as a gentle recall refresh.
+    """
+    memory_value = str(doc.content.get("value") or "").strip()
+    cleaned_reply = (reply_text or "").strip()
+    if not cleaned_reply or len(query_terms(memory_value)) < 2:
+        return False
+    if relevance(memory_value, cleaned_reply) >= 0.5:
+        return True
+    clauses = [
+        clause.strip()
+        for clause in _CLAUSE_SPLIT.split(memory_value)
+        if len(query_terms(clause.strip())) >= 3
+    ]
+    if len(clauses) >= 2:
+        reply_lower = cleaned_reply.lower()
+        for clause in clauses:
+            clause_terms = query_terms(clause)
+            matched_count = sum(1 for term in clause_terms if term in reply_lower)
+            if relevance(clause, cleaned_reply) >= 0.25 and matched_count >= 4:
+                return True
+    category = str(doc.content.get("category") or "").strip().lower()
+    memory_key = str(doc.content.get("key") or "").strip().lower()
+    is_directive = category in _DIRECTIVE_CATEGORIES or (
+        category == "preference" and memory_key.startswith(_DIRECTIVE_KEY_PREFIXES)
+    )
+    if (
+        is_directive
+        and len(cleaned_reply) >= _MIN_DIRECTIVE_REPLY_CHARS
+        and not _LITERAL_ID_ONLY.fullmatch(cleaned_reply)
+    ):
+        return True
+    return False
 
 
 def half_life_days(row):
@@ -90,8 +135,7 @@ async def reinforce_previous_recall(db, user_id, conversation_id, next_turn_id, 
             for doc in docs:
                 if doc.kind != "memory" or doc.version != expected.get(doc.source):
                     continue
-                memory_value = doc.content.get("value") or ""
-                if len(query_terms(memory_value)) < 2 or relevance(memory_value, reply_text) < 0.5:
+                if not _reply_supports_memory_recall(doc, reply_text):
                     continue
                 memory_id = int(doc.source.split(":")[1])
                 await db.execute(update(UserMemory).where(

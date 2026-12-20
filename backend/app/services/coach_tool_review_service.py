@@ -33,6 +33,7 @@ SCHEDULER_POLL_SECONDS = 6 * 3600
 SCHEDULER_STARTUP_DELAY_SECONDS = 45
 DEMOTION_MIN_CALLS = 3
 DEMOTION_ERROR_RATE = 0.5
+RECOVERY_CONSECUTIVE_OKS = 2
 HOT_POOL_LIMIT = 8
 SKILL_RANK_LIMIT = 8
 
@@ -127,6 +128,14 @@ def _utc_day_str(now: datetime | None = None) -> str:
     return dt.strftime("%Y-%m-%d")
 
 
+def _to_naive_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
 def _age_days(created_at: datetime | None, now: datetime) -> float:
     if created_at is None:
         return 0.0
@@ -143,16 +152,25 @@ def compute_tool_review_from_rows(
     rows: Iterable[tuple[str, str, str | None, datetime | None]],
     *,
     now: datetime | None = None,
+    demotion_cutoff: datetime | None = None,
 ) -> CoachToolReviewSnapshot:
-    """Pure scoring function over ``(tool_name, status, args_json, created_at)`` rows."""
+    """Pure scoring function over ``(tool_name, status, args_json, created_at)`` rows.
+
+    - Positive usage habits keep the full 14-day decayed window even across model switches.
+    - Error demotion only evaluates calls on or after ``demotion_cutoff`` (e.g., latest
+      active coach AI provider/model switch) and lifts immediately once the most recent
+      ``RECOVERY_CONSECUTIVE_OKS`` calls succeed consecutively.
+    """
     current = now or utc_now_db()
+    cutoff_naive = _to_naive_utc(demotion_cutoff)
     tool_totals: dict[str, int] = defaultdict(int)
     tool_oks: dict[str, int] = defaultdict(int)
     tool_errors: dict[str, int] = defaultdict(int)
     tool_ok_weight: dict[str, float] = defaultdict(float)
+    demotion_events: dict[str, list[tuple[datetime, int, str]]] = defaultdict(list)
     skill_weights: dict[str, float] = defaultdict(float)
 
-    for raw_name, raw_status, raw_args, created_at in rows:
+    for seq, (raw_name, raw_status, raw_args, created_at) in enumerate(rows):
         name = str(raw_name or "").strip()
         if not name:
             continue
@@ -180,18 +198,34 @@ def compute_tool_review_from_rows(
         else:
             tool_errors[name] += 1
 
+        row_ts = _to_naive_utc(created_at)
+        if cutoff_naive is None or row_ts is None or row_ts >= cutoff_naive:
+            demotion_events[name].append((row_ts or _to_naive_utc(current) or datetime.min, -seq, status))
+
     stats: list[ToolUsageStat] = []
     demoted: set[str] = set()
     for tool_name, total in tool_totals.items():
         ok_count = tool_oks[tool_name]
         err_count = tool_errors[tool_name]
-        err_rate = err_count / total if total > 0 else 0.0
-        is_demoted = total >= DEMOTION_MIN_CALLS and err_rate >= DEMOTION_ERROR_RATE
+        events = sorted(demotion_events.get(tool_name, ()), reverse=True)
+        d_total = len(events)
+        d_errors = sum(1 for _, _, st in events if st != "ok")
+        d_err_rate = d_errors / d_total if d_total > 0 else 0.0
+        recent_recovered = (
+            d_total >= RECOVERY_CONSECUTIVE_OKS
+            and all(st == "ok" for _, _, st in events[:RECOVERY_CONSECUTIVE_OKS])
+        )
+        is_demoted = (
+            d_total >= DEMOTION_MIN_CALLS
+            and d_err_rate >= DEMOTION_ERROR_RATE
+            and not recent_recovered
+        )
         if is_demoted:
             demoted.add(tool_name)
             score = 0.0
         else:
-            score = tool_ok_weight[tool_name] * (1.0 - 0.5 * err_rate)
+            effective_err_rate = 0.0 if recent_recovered else d_err_rate
+            score = tool_ok_weight[tool_name] * (1.0 - 0.5 * effective_err_rate)
         stats.append(ToolUsageStat(
             tool_name=tool_name,
             total_calls=total,
@@ -248,6 +282,38 @@ def default_tool_review_snapshot(user_id: int = 0) -> CoachToolReviewSnapshot:
     )
 
 
+async def _latest_coach_ai_config_updated_at(
+    db: AsyncSession,
+    user_id: int,
+) -> datetime | None:
+    """Return the latest active coach AI provider/routing update time for demotion reset."""
+    try:
+        from app.models.ai_routing import AIRoutingSetting
+        from app.models.ai_settings import AIProviderSetting
+        provider_ts = await db.scalar(
+            select(AIProviderSetting.updated_at)
+            .where(
+                AIProviderSetting.user_id == user_id,
+                AIProviderSetting.is_active.is_(True),
+            )
+            .order_by(AIProviderSetting.updated_at.desc())
+            .limit(1)
+        )
+        routing_ts = await db.scalar(
+            select(AIRoutingSetting.updated_at)
+            .where(
+                AIRoutingSetting.user_id == user_id,
+                AIRoutingSetting.scenario == "coach",
+            )
+            .order_by(AIRoutingSetting.updated_at.desc())
+            .limit(1)
+        )
+    except Exception:
+        return None
+    candidates = [dt for dt in (_to_naive_utc(provider_ts), _to_naive_utc(routing_ts)) if dt is not None]
+    return max(candidates) if candidates else None
+
+
 async def refresh_user_tool_review(
     db: AsyncSession,
     user_id: int,
@@ -274,7 +340,13 @@ async def refresh_user_tool_review(
         .limit(800)
     )
     rows = result.all()
-    snapshot = compute_tool_review_from_rows(user_id, rows, now=current)
+    demotion_cutoff = await _latest_coach_ai_config_updated_at(db, user_id)
+    snapshot = compute_tool_review_from_rows(
+        user_id,
+        rows,
+        now=current,
+        demotion_cutoff=demotion_cutoff,
+    )
     _store_tool_review_cache(user_id, snapshot)
     return snapshot
 

@@ -3049,7 +3049,7 @@ async def chat_send(
             assembled_prompt_text, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts,
                 context_builder, independent=independent, declarations=declarations,
-                tool_names=tuple(authorized_tools) if use_tools_for_turn else (), compact_status=compaction_status,
+                tool_names=tuple(initial_tools) if use_tools_for_turn else (), compact_status=compaction_status,
             )
             assembly_diag = context_bundle.diagnostics['prompt_assembly']
             if assembly_diag['degraded_to_safe_fallback']:

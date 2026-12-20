@@ -109,13 +109,13 @@ def test_proactive_normalizer_recovers_mild_length_and_cross_candidate_ids_witho
             "zh-CN",
         )
 
-    # 3. decision="none" with null optional fields normalizes cleanly
+    # 3. decision="none" with null optional fields AND empty reason normalizes cleanly
     none_raw = {
         "decision": "none",
         "candidate_id": None,
         "message": None,
         "evidence_ids": None,
-        "reason": "今天无需打扰",
+        "reason": "",
         "title": None,
     }
     validated_none = validate_proactive_judgement(
@@ -124,6 +124,50 @@ def test_proactive_normalizer_recovers_mild_length_and_cross_candidate_ids_witho
         "zh-CN",
     )
     assert validated_none["decision"] == "none" and validated_none["message"] == ""
+    assert validated_none["reason"] == "no_action_needed"
+
+    # 4. Bare numeric suffix, source_items ref, empty evidence_ids, or null optional copy on valid candidate recover cleanly
+    c_rich = {
+        "candidate_id": "retest:77",
+        "evidence_ids": ["retest:77", "concept:12"],
+        "source_items": [{"type": "goal", "id": 5, "title": "Math"}],
+        "supports_plan": False,
+    }
+    for slip in (
+        {"evidence_ids": ["77"]},
+        {"evidence_ids": ["goal:5"]},
+        {"evidence_ids": []},
+        {"evidence_ids": ["retest:77"], "title": None, "action_label": "", "reason": ""},
+    ):
+        attempt = {
+            "decision": "prepare_silently",
+            "candidate_id": "retest:77",
+            "message": "昨天那道矩阵求逆题可以换个条件再练一次？",
+            "reason": "到期复测",
+            **slip,
+        }
+        v = validate_proactive_judgement(
+            _normalize_proactive_model_output(attempt, [c_rich], "zh-CN"),
+            [c_rich],
+            "zh-CN",
+        )
+        assert v["evidence_ids"] == ["retest:77"]
+        assert len(v["reason"]) >= 1
+
+    # 5. Unknown/fabricated ID mixed with valid source_items MUST STILL FAIL closed
+    bad_mix = {
+        "decision": "prepare_silently",
+        "candidate_id": "retest:77",
+        "message": "昨天那道矩阵求逆题可以换个条件再练一次？",
+        "evidence_ids": ["goal:5", "hallucinated:999"],
+        "reason": "到期复测",
+    }
+    with pytest.raises(ValueError, match="unverified_evidence"):
+        validate_proactive_judgement(
+            _normalize_proactive_model_output(bad_mix, [c_rich], "zh-CN"),
+            [c_rich],
+            "zh-CN",
+        )
 
 
 def test_persona_and_interactive_card_guidance_survive_tier2_pdf_trim_on_modern_budget():

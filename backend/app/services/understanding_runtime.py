@@ -25,6 +25,25 @@ SCENARIO = 'dynamic_understanding_v1'
 UNDERSTANDING_MAX_INPUT_TOKENS = 12000
 
 
+async def ensure_default_understanding_preferences(db, user_id: int) -> UnderstandingPreference:
+    """Ensure newly created accounts opt into SQL understanding & chat consumption by default.
+
+    Existing explicit user choices (including opt-out) are preserved untouched.
+    """
+    pref = await db.get(UnderstandingPreference, user_id)
+    if pref is None:
+        pref = UnderstandingPreference(
+            user_id=user_id,
+            analysis_enabled=True,
+            graph_enabled=False,
+            consume_enabled=True,
+            revision=1,
+        )
+        db.add(pref)
+        await db.flush()
+    return pref
+
+
 def _fit_understanding_discovery_payload(
     discovery,
     old_dtos: list[dict],
