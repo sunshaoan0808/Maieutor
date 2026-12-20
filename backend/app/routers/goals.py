@@ -254,10 +254,14 @@ async def create_goal(
 @router.get("/tasks/{task_id:int}")
 async def get_task(task_id: int, db: AsyncSession = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
-    from app.services.study_session_service import owned_task
-    task = await owned_task(db, int(current_user.id), task_id)
+    from app.services.evaluation_service import owned_task
+    from app.services.output_submission import output_policy
+    task, goal = await owned_task(db, int(current_user.id), task_id)
     pilot_ids = await pilot_goal_ids(db, int(current_user.id), [int(task.goal_id)])
-    return _task_item(task, pilot_gate=int(task.goal_id) in pilot_ids)
+    return {
+        **_task_item(task, pilot_gate=int(task.goal_id) in pilot_ids),
+        "output_policy": await output_policy(db, task, goal),
+    }
 
 
 @router.put("/tasks/{task_id}")
