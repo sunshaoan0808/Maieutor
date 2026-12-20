@@ -157,6 +157,8 @@ export interface OutputEvalResult {
   mastery_reason?: string
   mastery_model_version?: string | null
   mastery_projection?: { coverage: number; confidence: number; observed_concepts: number; total_concepts: number } | null
+  pilot_stage?: string | null
+  pilot_boundary?: PilotBoundaryRecord[] | null
   progress_before?: ChapterProgressSnapshot | null
   progress_after?: ChapterProgressSnapshot | null
   created_at?: string
@@ -276,6 +278,24 @@ export async function adaptiveReplan(materialId: number, params?: {
   })
 }
 
+export interface PilotBoundaryQuestion {
+  boundary_type: string
+  label: string
+  question: string
+  source_hint?: string | null
+}
+
+export interface PilotBoundaryAnswerInput {
+  boundary_type: string
+  question: string
+  answer: string
+  source_hint?: string | null
+}
+
+export interface PilotBoundaryRecord extends PilotBoundaryAnswerInput {
+  label?: string
+}
+
 export interface OutputEvaluateInput {
   task_id: number
   output_text: string
@@ -284,9 +304,27 @@ export interface OutputEvaluateInput {
   study_session_id?: number
   task_version?: number
   attempt_id?: string
+  boundary_answers?: PilotBoundaryAnswerInput[]
 }
 
-export interface OutputSubmissionInput extends Omit<OutputEvaluateInput, 'mark_task_completed' | 'attempt_id'> {
+export async function getPilotBoundaryQuestions(
+  taskId: number, outputText: string,
+): Promise<PilotBoundaryQuestion[]> {
+  const response = await apiFetch<{ questions?: PilotBoundaryQuestion[] }>('/api/learning/pilot-boundary-questions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ task_id: taskId, output_text: outputText }),
+    timeoutMs: 70_000, quiet: true,
+  })
+  const questions = response?.questions
+  if (!Array.isArray(questions) || questions.length !== 3
+    || questions.some(item => !item?.boundary_type || !item?.question)) {
+    throw new Error('Invalid boundary questions')
+  }
+  return questions
+}
+
+export interface OutputSubmissionInput extends Omit<OutputEvaluateInput, 'mark_task_completed' | 'attempt_id' | 'boundary_answers'> {
   task_version: number
   mark_task_completed?: boolean
   expected_policy?: import('./goalApi').OutputPolicy

@@ -7,7 +7,7 @@ import { clearEvaluationDraft, readEvaluationDraft, saveEvaluationDraft } from '
 import { CircleCheck, CircleDashed, ClipboardCheck, Lightbulb } from 'lucide-react'
 import { Button, Dialog, Field, Input, Notice, Textarea, toast } from '../../ui'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
-import { getTaskEvaluations, type OutputEvalResult } from '../../services/learningApi'
+import { getPilotBoundaryQuestions, getTaskEvaluations, type OutputEvalResult, type PilotBoundaryQuestion, type PilotBoundaryRecord } from '../../services/learningApi'
 import { getGoalTask } from '../../services/goalApi'
 import { getInterviewQuestionForNode, type InterviewQuestion } from '../roadmap/interviewQuestionBank'
 import { InterviewAssessmentFields } from './InterviewAssessmentFields'
@@ -18,7 +18,7 @@ import {
   isInterviewResult, readInterviewCheckDraft, saveInterviewCheckDraft,
   type InterviewCheckDraft,
 } from './interviewAssessmentDraft'
-import { submitEvaluationAttempt } from './evalAttempt'
+import { submitEvaluationAttempt, submitPilotEvaluationAttempt } from './evalAttempt'
 import { EvaluationHistory, EvaluationGrounding } from './EvaluationHistory'
 import { ChapterQuizDialog } from './ChapterQuizDialog'
 import { tr, trf } from '../../i18n'
@@ -63,6 +63,11 @@ export function EvalDialog({
   const [busy, setBusy] = useState(false)
   const [skipping, setSkipping] = useState(false)
   const [pilotGate, setPilotGate] = useState(false)
+  const [pilotStage, setPilotStage] = useState<string | null>(null)
+  const [boundaryQuestions, setBoundaryQuestions] = useState<PilotBoundaryQuestion[]>([])
+  const [boundaryAnswers, setBoundaryAnswers] = useState<Record<string, string>>({})
+  const [boundaryBusy, setBoundaryBusy] = useState(false)
+  const [boundaryError, setBoundaryError] = useState('')
   const [history, setHistory] = useState<OutputEvalResult | null>(null)
   const [historyFailed, setHistoryFailed] = useState(false)
   const [quizChapterId, setQuizChapterId] = useState<number | null>(null)
@@ -82,6 +87,11 @@ export function EvalDialog({
     setRubric(draft?.rubric ?? DEFAULT_RUBRIC)
     setDraftWarning(false)
     setPilotGate(false)
+    setPilotStage(null)
+    setBoundaryQuestions(draft?.pilot_boundary_questions ?? [])
+    setBoundaryAnswers(draft?.pilot_boundary_answers ?? {})
+    setBoundaryBusy(false)
+    setBoundaryError('')
     setBusy(false)
     setResult(null)
     setHistory(null)
@@ -101,6 +111,7 @@ export function EvalDialog({
         setInterviewQuestion(question)
         // Solder pilot tasks require passing the evaluation; skipping is disabled.
         // Backend marks whole pilot goals too (legacy tasks may lack node keys).
+        setPilotStage(item.roadmap_node_key ?? null)
         setPilotGate(!!item.pilot_gate || !!item.roadmap_node_key?.startsWith('solder-'))
         if (question && (oralDraft || !draft)) setEvaluationMode('interview')
       }).catch(() => { /* Network failure leaves the original evaluation available. */ })
@@ -140,11 +151,53 @@ export function EvalDialog({
     }
   }
 
+  const persistDraft = (
+    answer: string, criteria: string,
+    questions: PilotBoundaryQuestion[] = boundaryQuestions,
+    answers: Record<string, string> = boundaryAnswers,
+  ) => {
+    if (!task?._serverId) return
+    setDraftWarning(!saveEvaluationDraft(task._serverId, {
+      output_text: answer, rubric: criteria, study_session_id: sessionId.current,
+      ...(questions.length ? { pilot_boundary_questions: questions } : {}),
+      ...(Object.keys(answers).length ? { pilot_boundary_answers: answers } : {}),
+    }))
+  }
   const updateDraft = (answer: string, criteria: string) => {
     edited.current = true
     setOutput(answer); setRubric(criteria)
-    if (task?._serverId) setDraftWarning(!saveEvaluationDraft(task._serverId,
-      {output_text: answer, rubric: criteria, study_session_id: sessionId.current}))
+    persistDraft(answer, criteria)
+  }
+  const updateBoundaryAnswer = (boundaryType: string, answer: string) => {
+    edited.current = true
+    const next = { ...boundaryAnswers, [boundaryType]: answer }
+    setBoundaryAnswers(next)
+    if (boundaryError) setBoundaryError('')
+    persistDraft(output, rubric, boundaryQuestions, next)
+  }
+  const generateBoundaryQuestions = async () => {
+    if (!task?._serverId || boundaryBusy) return
+    if (!output.trim()) {
+      toast.warning('先写下费曼复述，再生成边界追问')
+      return
+    }
+    const identity = request.current
+    setBoundaryBusy(true); setBoundaryError('')
+    try {
+      const questions = await getPilotBoundaryQuestions(task._serverId, output)
+      if (identity !== request.current) return
+      edited.current = true
+      setBoundaryQuestions(questions)
+      setBoundaryAnswers({})
+      persistDraft(output, rubric, questions, {})
+    } catch (error) {
+      if (identity === request.current) setBoundaryError(getApiErrorMessage(error, '边界追问生成失败，请稍后重试'))
+    } finally {
+      if (identity === request.current) setBoundaryBusy(false)
+    }
+  }
+  const resetBoundary = () => {
+    setBoundaryQuestions([]); setBoundaryAnswers({}); setBoundaryError('')
   }
   const updateInterviewDraft = (next: InterviewCheckDraft) => {
     edited.current = true
@@ -155,10 +208,14 @@ export function EvalDialog({
     // A restored result may precede the currently active study session.
     if (result?.study_session_id === sessionId.current) sessionId.current = undefined
     setResult(null)
-    updateDraft(answer, rubric)
+    resetBoundary()
+    edited.current = true
+    setOutput(answer); setRubric(rubric)
+    persistDraft(answer, rubric, [], {})
   }
 
   const canEvaluate = task?._serverId != null
+  const pilotDefense = pilotStage === 'solder-defense'
   const submit = async () => {
     if (!task?._serverId) return
     const oral = evaluationMode === 'interview' && !!interviewQuestion
@@ -170,17 +227,45 @@ export function EvalDialog({
       toast.warning('先写下这次的学习产出')
       return
     }
+    let boundaryPayload: { boundary_type: string; question: string; answer: string; source_hint?: string | null }[] = []
+    if (!oral && pilotDefense) {
+      if (boundaryQuestions.length !== 3) {
+        const message = '请先点击“生成 3 个边界问题”并作答'
+        setBoundaryError(message)
+        toast.warning(message)
+        return
+      }
+      if (boundaryQuestions.some(item => !(boundaryAnswers[item.boundary_type] ?? '').trim())) {
+        const message = '请先回答全部三个边界问题'
+        setBoundaryError(message)
+        toast.warning(message)
+        return
+      }
+      setBoundaryError('')
+      boundaryPayload = boundaryQuestions.map(item => ({
+        boundary_type: item.boundary_type, question: item.question,
+        answer: (boundaryAnswers[item.boundary_type] ?? '').trim(),
+        source_hint: item.source_hint ?? null,
+      }))
+    }
     const identity = request.current
     setBusy(true)
     try {
-      const r = await submitEvaluationAttempt({
+      const payload = {
         task_id: task._serverId,
         task_version: version.current ?? task._serverVersion ?? 1,
         output_text: assessment?.output_text ?? output,
         rubric: assessment?.rubric ?? (rubric.trim() || DEFAULT_RUBRIC),
         mark_task_completed: !oral,
         ...(sessionId.current != null ? { study_session_id: sessionId.current } : {}),
-      })
+      }
+      // Pilot gates are authoritative: the evaluation itself completes the task
+      // when passed, and defense Q&As travel with the same evaluation receipt.
+      const r = !oral && pilotGate
+        ? await submitPilotEvaluationAttempt({
+          ...payload, ...(pilotDefense ? { boundary_answers: boundaryPayload } : {}),
+        })
+        : await submitEvaluationAttempt(payload)
       if (identity !== request.current) return
       sessionId.current = undefined
       version.current = r.task?.sync_version ?? version.current
@@ -232,9 +317,11 @@ export function EvalDialog({
       description={
         result ? undefined : oralActive
           ? '先独立回答知识题和变化场景追问，再查看错因反馈。口头达到 80 分也不自动完成工程验收。'
-          : pilotGate
-            ? '试点验收：用自己的话讲清楚，AI 按标准打分，80 分以上才记为完成（不可跳过）。'
-            : '用自己的话写下这次的产出：要点、推导、例子都可以。AI 会按标准打分，80 分以上记为完成。'
+          : pilotDefense
+            ? '试点验收：先写费曼复述，再回答三类边界追问；AI 综合评分，80 分以上才记为完成（不可跳过）。'
+            : pilotGate
+              ? '试点验收：用自己的话讲清楚，AI 按标准打分，80 分以上才记为完成（不可跳过）。'
+              : '用自己的话写下这次的产出：要点、推导、例子都可以。AI 会按标准打分，80 分以上记为完成。'
       }
       width={38}
       footerStart={
@@ -285,7 +372,10 @@ export function EvalDialog({
       )}
       {!result && history && <EvaluationHistory latest={history} onRevise={(answer, previousRubric) => {
         if (history?.study_session_id === sessionId.current) sessionId.current = undefined
-        updateDraft(answer, previousRubric ?? rubric)
+        resetBoundary()
+        edited.current = true
+        setOutput(answer); setRubric(previousRubric ?? rubric)
+        persistDraft(answer, previousRubric ?? rubric, [], {})
       }} />}
       {!result && historyFailed && <Notice tone="warning" title={tr('暂时无法读取上次评估，请稍后重试')}
         actions={<Button onClick={() => void retryHistory()}>{tr('重试')}</Button>} />}
@@ -317,6 +407,7 @@ export function EvalDialog({
             <FeedbackComparison value={result.comparison} />
             {result.next_step?.review_at && <p>{trf('下次复习：{0}', [shortDate(result.next_step.review_at)])}</p>}
             <EvaluationGrounding result={result} />
+            {result.pilot_boundary && <PilotBoundaryReview items={result.pilot_boundary} />}
             {result.day_progress && <p>{trf('今天已完成 {0}/{1} 项任务', [result.day_progress.done, result.day_progress.total])}</p>}
             {result.progress_after
               ? <ConceptProgress before={result.progress_before} after={result.progress_after}
@@ -372,6 +463,56 @@ export function EvalDialog({
           <Field label="评估标准" htmlFor="eval-rubric" hint="用逗号分隔几个维度">
             <Input id="eval-rubric" maxLength={1000} value={rubric} disabled={!canEvaluate} onChange={e => updateDraft(output, e.target.value)} />
           </Field>
+          {pilotDefense && (
+            <section className={s.boundarySection} aria-label="三边界追问">
+              <div className={s.boundaryHead}>
+                <div>
+                  <strong>三边界追问</strong>
+                  <p className={s.boundaryHint}>先写费曼复述，再回答三类边界；这些回答会和复述一起进入验收，80 分以上才记为完成。</p>
+                </div>
+                {boundaryQuestions.length === 0 ? (
+                  <Button type="button" variant="secondary" size="sm" loading={boundaryBusy}
+                    disabled={!canEvaluate || busy} onClick={() => void generateBoundaryQuestions()}>
+                    生成 3 个边界问题
+                  </Button>
+                ) : (
+                  <Button type="button" variant="ghost" size="sm" loading={boundaryBusy}
+                    disabled={busy} onClick={() => void generateBoundaryQuestions()}>
+                    换一组
+                  </Button>
+                )}
+              </div>
+              {boundaryError && <Notice tone="warning" title={boundaryError} />}
+              {boundaryQuestions.length > 0 ? (
+                <div className={s.boundaryGrid}>
+                  {boundaryQuestions.map((item, index) => (
+                    <div key={item.boundary_type} className={s.boundaryCard}>
+                      <div className={s.boundaryMeta}>
+                        <span className={s.boundaryIndex}>{index + 1}</span>
+                        <span>{item.label}</span>
+                      </div>
+                      <label className={s.boundaryQuestion} htmlFor={`eval-boundary-${item.boundary_type}`}>
+                        {item.question}
+                      </label>
+                      {item.source_hint && <p className={s.boundarySource}>原文依据：{item.source_hint}</p>}
+                      <Textarea
+                        id={`eval-boundary-${item.boundary_type}`}
+                        rows={3}
+                        maxHeight={180}
+                        maxLength={2000}
+                        value={boundaryAnswers[item.boundary_type] ?? ''}
+                        disabled={!canEvaluate || busy}
+                        placeholder="结合原文回答这个边界条件……"
+                        onChange={e => updateBoundaryAnswer(item.boundary_type, e.target.value)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                !boundaryBusy && <p className={s.boundaryHint}>需要先写下费曼复述，再生成基于本章教材原文的三个边界问题。</p>
+              )}
+            </section>
+          )}
           </>}
         </div>
       )}
@@ -382,6 +523,27 @@ export function EvalDialog({
       chapterId={quizChapterId}
     />}
     </>
+  )
+}
+
+function PilotBoundaryReview({ items }: { items: PilotBoundaryRecord[] }) {
+  if (!items.length) return null
+  return (
+    <section className={s.boundaryReview} aria-label="本次三边界追问记录">
+      <h3>本次三边界追问</h3>
+      <ol>
+        {items.map(item => (
+          <li key={item.boundary_type}>
+            <div className={s.boundaryMeta}>
+              <span>{item.label ?? item.boundary_type}</span>
+            </div>
+            <p className={s.boundaryQuestion}>{item.question}</p>
+            {item.source_hint && <p className={s.boundarySource}>原文依据：{item.source_hint}</p>}
+            <p className={s.boundaryAnswer}><strong>我的回答：</strong>{item.answer}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
   )
 }
 

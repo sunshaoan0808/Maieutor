@@ -51,6 +51,13 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+class PilotBoundaryAnswerInput(BaseModel):
+    boundary_type: str = Field(min_length=1, max_length=32)
+    question: str = Field(min_length=1, max_length=300)
+    answer: str = Field(min_length=1, max_length=2000)
+    source_hint: Optional[str] = Field(default=None, max_length=500)
+
+
 class OutputEvaluateRequest(BaseModel):
     task_id: int
     output_text: str
@@ -59,6 +66,12 @@ class OutputEvaluateRequest(BaseModel):
     task_version: Optional[int] = Field(default=None, ge=1)
     mark_task_completed: bool = False
     study_session_id: Optional[int] = None
+    boundary_answers: Optional[List[PilotBoundaryAnswerInput]] = Field(default=None, max_length=3)
+
+
+class PilotBoundaryRequest(BaseModel):
+    task_id: int
+    output_text: str = Field(default="", max_length=5000)
 
 
 class OutputAssessment(BaseModel):
@@ -1251,6 +1264,18 @@ async def _assess_output(db, uid, snapshot, *, advisory=False):
     return assessment, evaluator
 
 
+@router.post("/pilot-boundary-questions")
+async def pilot_boundary_questions(
+    body: PilotBoundaryRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.pilot_boundary_service import generate_pilot_boundary_questions
+    return await generate_pilot_boundary_questions(
+        db, int(current_user.id), body.task_id, body.output_text,
+    )
+
+
 @router.post("/evaluate-output")
 async def evaluate_output(
     body: OutputEvaluateRequest,
@@ -1262,6 +1287,9 @@ async def evaluate_output(
         owned_task, owned_live_session, record_evaluation_evidence, evaluation_item,
     )
     from app.services.pilot_stage_service import pilot_stage_for, pilot_stage_prompt
+    from app.services.pilot_boundary_service import (
+        normalize_pilot_boundary_answers, pilot_boundary_prompt_block,
+    )
     from app.services.review_attempts import (
         replay_review_attempt, reserve_review_attempt, finish_review_attempt,
     )
@@ -1279,6 +1307,18 @@ async def evaluate_output(
             return replay
     snapshot = await evaluation_snapshot(db, uid, body)
     locale = await user_locale(db, uid)
+    node_key = snapshot.get("roadmap_node_key")
+    pilot_stage = pilot_stage_for(node_key)
+    boundary_items = None
+    if pilot_stage == "solder-defense":
+        try:
+            boundary_items = normalize_pilot_boundary_answers(body.boundary_answers, locale)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if boundary_items is None:
+            raise HTTPException(422, "solder-defense 验收需先完成三边界追问并提交作答")
+    elif body.boundary_answers:
+        raise HTTPException(422, "只有 solder-defense 任务需要提交三边界追问")
     reference_instruction = {
         "chapter_text": "对照资料原文判断准确性；资料里没有的内容不算错，也不算覆盖。",
         "key_points": "对照章节要点判断准确性与覆盖程度。",
@@ -1302,10 +1342,11 @@ async def evaluate_output(
         )
     )
     # 试点阶段 4-5 验收口径追加
-    node_key = snapshot.get("roadmap_node_key")
     stage_prompt = pilot_stage_prompt(node_key, locale)
     if stage_prompt:
         prompt += "\n" + stage_prompt
+    if boundary_items:
+        prompt += "\n" + pilot_boundary_prompt_block(boundary_items, locale)
     try:
         provider = await AIProviderFactory.create_provider(
             db=db, scenario="output_evaluate", user_id=uid,
@@ -1379,7 +1420,8 @@ async def evaluate_output(
         "mastery_reason": (after["reason"] if after else "no_chapter"),
         "mastery_model_version": after["model_version"] if after else None,
         "projection": after, "projection_before": before, "evidence_count": evidence_count,
-        "pilot_stage": pilot_stage_for(node_key),
+        "pilot_stage": pilot_stage,
+        **({"pilot_boundary": boundary_items} if boundary_items else {}),
     }
     if evidence_count and before and after and (
             before["model_version"] == after["model_version"]

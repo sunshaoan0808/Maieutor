@@ -2,6 +2,27 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-20 试点阶段 5 只有静态口径，缺交互式三边界追问（已修，本地已验，未提交未部署）
+
+**现象**
+- 阶段 5（费曼复述与边界追问）只把「因果链 + 三边界」写进评估 prompt，学习者写一段复述就直接打分；没有「先复述、再答 3 个边界题、再综合评估」的交互。
+
+**病根**
+- 后端没有根据教材原文生成边界题的接口，`evaluate-output` 也不接收边界问答；前端 `EvalDialog` 只有单一输出框，缺少边界题生成、逐题作答与全答门禁。
+
+**修法**
+- 新增 `backend/app/services/pilot_boundary_service.py`，仅对 `solder-defense` 生效：从任务绑定章节原文生成“参数/工况适用边界、模型或结论失效边界、跨材料/跨工况迁移限制”各 1 题；`source_hint` 必须逐字出现在章节原文，不合格最多纠正重试 1 次，仍失败返回 503 且不写半条记录；新增 `POST /api/learning/pilot-boundary-questions`。
+- 扩展 `POST /api/learning/evaluate-output`：接收 3 题 + 3 答的 `boundary_answers`，评估要求「未答出边界不得 ≥80」，写入 `assessment_meta.pilot_boundary` 并随历史接口返回 `pilot_boundary`；非 `solder-defense` 维持原行为。
+- 前端 `EvalDialog` 仅对 `solder-defense` 展示「三边界追问」：先写费曼复述，再生成三道题，逐题作答；缺题或未答满时提交被拦截并提示，全答后才能评估；结果页与历史恢复展示本次三边界问答；草稿保存题目与答案。
+
+**验证证据**
+- 后端：`tests/test_pilot_boundary_service.py`、`tests/test_pilot_stage_eval.py` 共 `22 passed`（110.11s）。
+- 前端：`tsc --noEmit` EXIT=0；`EvalDialog.test.tsx` / `evalAttempt.test.ts` / `EvalDialogInterview.test.tsx` 共 `22 passed`；`npm run build` EXIT=0（仅既有 `::highlight` lightningcss 警告）。`npm run css:audit` 未报本次改动文件，但全量仍被 4 个既有未定义 token 阻塞（`coach.module.css`、`materials.module.css`、`pdfViewer.module.css`、`ReaderMarksPanel.module.css`，均为未改动文件）。
+- 隔离真实模型验证（克隆库 `maieutor_boundary_qa`、临时 backend `127.0.0.1:18092`、任务 25，`cpa-hkvps · deepseek/deepseek-v4.1-flash`）：弱复述 + 弱边界答 `28` 分（passed=false）；边界答好但复述不足 `68` 分（passed=false）；补充复述且三边界答好 `92` 分（passed=true，任务完成），证明门禁与评分路径都真实生效。
+- 真实浏览器（raw CDP，桌面 1280×900 / 移动 390×844，任务 30/31）：均真实点击展开今日任务、生成 3 道边界题、逐题作答并提交；桌面 `88` 分、移动 `89` 分，均 `passed=true` 且任务完成；移动端验证了「未生成题前提交」与「只答 2 题提交」两条拦截；两端无横向溢出、无 JS 错误；结果页三边界记录 3 条。证据：`/tmp/qa-ui-desktop.json`、`/tmp/qa-ui-mobile.json`、`/tmp/maieutor-desktop.png`、`/tmp/maieutor-mobile.png`。
+- 历史恢复：`GET /api/learning/evaluations?task_id=30|31&output_only=true` 均返回 3 条已作答 `pilot_boundary`；两侧 `source_hint` 逐一核对均逐字存在于章节 59 原文。
+- 生产隔离：全程使用临时克隆库与 18092/18093 端口，未改生产库、未变更生产服务；验证后已清理临时容器、库、Vite 与临时数据目录（截图与 JSON 证据保留）。
+
 ## 2026-12-20 晨间笔记诊断偶发模型变体被门禁降级为 no_issue（已修，已部署）
 
 **现象**

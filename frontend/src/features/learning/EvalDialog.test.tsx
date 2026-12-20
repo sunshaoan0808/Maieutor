@@ -8,12 +8,12 @@ import { EvalDialog } from './EvalDialog'
 import { useAuthStore } from '../../stores/authStore'
 import { setApiSessionUser } from '../../services/sessionScope'
 import type { OfflineGoalTaskItem } from '../../hooks/useOfflineGoalTasks'
-import { getTaskEvaluations, type OutputEvalResult } from '../../services/learningApi'
+import { getPilotBoundaryQuestions, getTaskEvaluations, type OutputEvalResult, type PilotBoundaryQuestion } from '../../services/learningApi'
 import { getGoalTask } from '../../services/goalApi'
-import { submitEvaluationAttempt } from './evalAttempt'
-vi.mock('../../services/learningApi', () => ({getTaskEvaluations:vi.fn()}))
+import { submitEvaluationAttempt, submitPilotEvaluationAttempt } from './evalAttempt'
+vi.mock('../../services/learningApi', () => ({getTaskEvaluations:vi.fn(), getPilotBoundaryQuestions:vi.fn()}))
 vi.mock('../../services/goalApi', () => ({getGoalTask:vi.fn()}))
-vi.mock('./evalAttempt', () => ({submitEvaluationAttempt:vi.fn()}))
+vi.mock('./evalAttempt', () => ({submitEvaluationAttempt:vi.fn(), submitPilotEvaluationAttempt:vi.fn()}))
 vi.mock('../../sync/adoptServerTask', () => ({adoptServerTask:vi.fn().mockResolvedValue(true)}))
 vi.mock('../../sync/SyncEngine', () => ({syncEngine:{syncAll:vi.fn()}}))
 vi.mock('../../services/dailyFeedbackApi', () => ({notifyTaskCompleted:vi.fn()}))
@@ -32,6 +32,8 @@ beforeEach(() => {
   vi.mocked(getTaskEvaluations).mockResolvedValue([])
   vi.mocked(getGoalTask).mockResolvedValue({ planner_origin: 'roadmap', roadmap_node_key: null } as never)
   vi.mocked(submitEvaluationAttempt).mockResolvedValue(result)
+  vi.mocked(submitPilotEvaluationAttempt).mockResolvedValue(result)
+  vi.mocked(getPilotBoundaryQuestions).mockResolvedValue([])
   host=document.createElement('div'); document.body.append(host); root=createRoot(host)
 })
 afterEach(() => {
@@ -131,4 +133,82 @@ it('a revised answer uses the returned task version and does not reuse the ended
   expect(second.task_version).toBe(2)
   expect(second.study_session_id).toBeUndefined()
   expect(onEvaluated).toHaveBeenLastCalledWith(result,false)
+})
+
+const boundaryQuestions: PilotBoundaryQuestion[] = [
+  { boundary_type: 'applicability', label: '参数/工况适用边界', question: '温度循环在什么范围可用？', source_hint: '主要适用于温度循环工况' },
+  { boundary_type: 'failure', label: '模型或结论失效边界', question: '什么情况下模型失效？', source_hint: '超过 125 摄氏度或出现脆性断裂时，模型失效' },
+  { boundary_type: 'transfer', label: '跨材料/跨工况迁移限制', question: '能否直接迁移到 SnPb 焊料？', source_hint: '不能直接迁移到 SnPb 焊料或高频振动工况' },
+]
+async function answerBoundary(index: number, value: string) {
+  const item = boundaryQuestions[index]
+  const input = document.querySelector<HTMLTextAreaElement>(`#eval-boundary-${item.boundary_type}`)!
+  await act(async () => { input.value = value; Simulate.change(input) })
+}
+it('solder-defense generates boundary questions, requires all answers, and submits them with the evaluation', async () => {
+  vi.mocked(getGoalTask).mockResolvedValue({ planner_origin: 'roadmap', roadmap_node_key: 'solder-defense' } as never)
+  vi.mocked(getPilotBoundaryQuestions).mockResolvedValue(boundaryQuestions)
+  const scored = {
+    ...result, score: 88, passed: true,
+    pilot_stage: 'solder-defense',
+    pilot_boundary: boundaryQuestions.map((item, i) => ({...item, answer: `我的边界回答 ${i}`})),
+  }
+  vi.mocked(submitPilotEvaluationAttempt).mockResolvedValue(scored)
+  await render()
+  await act(async () => { await Promise.resolve() })
+  await answer('模型只适用于温度循环工况。')
+  await click('生成 3 个边界问题')
+  expect(getPilotBoundaryQuestions).toHaveBeenCalledWith(3, '模型只适用于温度循环工况。')
+  expect(document.body.textContent).toContain(boundaryQuestions[0].question)
+  expect(document.body.textContent).toContain('原文依据：主要适用于温度循环工况')
+  await click('开始评估')
+  expect(submitPilotEvaluationAttempt).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('请先回答全部三个边界问题')
+  for (let i = 0; i < boundaryQuestions.length; i++) await answerBoundary(i, `我的边界回答 ${i}`)
+  await click('开始评估')
+  const sent = vi.mocked(submitPilotEvaluationAttempt).mock.calls.at(-1)![0]
+  expect(sent.task_id).toBe(3)
+  expect(sent.boundary_answers?.map(item => item.boundary_type)).toEqual(['applicability', 'failure', 'transfer'])
+  expect(sent.boundary_answers?.map(item => item.answer)).toEqual(['我的边界回答 0', '我的边界回答 1', '我的边界回答 2'])
+  expect(submitEvaluationAttempt).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('本次三边界追问')
+  expect(document.body.textContent).toContain('我的边界回答 1')
+})
+it('solder pilot tasks other than defense use authoritative evaluation without boundary questions', async () => {
+  vi.mocked(getGoalTask).mockResolvedValue({ planner_origin: 'roadmap', roadmap_node_key: 'solder-case' } as never)
+  await render()
+  await act(async () => { await Promise.resolve() })
+  expect(document.body.textContent).not.toContain('生成 3 个边界问题')
+  await answer('我分析了温度循环工况。')
+  await click('开始评估')
+  const sent = vi.mocked(submitPilotEvaluationAttempt).mock.calls.at(-1)![0]
+  expect(sent.task_id).toBe(3)
+  expect(sent.boundary_answers).toBeUndefined()
+  expect(submitEvaluationAttempt).not.toHaveBeenCalled()
+})
+it('restores saved boundary Q&A from evaluation history after refresh', async () => {
+  vi.mocked(getGoalTask).mockResolvedValue({ planner_origin: 'roadmap', roadmap_node_key: 'solder-defense' } as never)
+  vi.mocked(getTaskEvaluations).mockResolvedValue([{
+    ...result, score: 86, passed: true, pilot_stage: 'solder-defense',
+    pilot_boundary: boundaryQuestions.map((item, i) => ({...item, answer: `历史回答 ${i}`})),
+  }])
+  await render()
+  await act(async () => { await Promise.resolve() })
+  expect(document.body.textContent).toContain('本次三边界追问')
+  expect(document.body.textContent).toContain('历史回答 2')
+})
+it('preserves generated boundary questions and answers through close/reopen', async () => {
+  vi.mocked(getGoalTask).mockResolvedValue({ planner_origin: 'roadmap', roadmap_node_key: 'solder-defense' } as never)
+  vi.mocked(getPilotBoundaryQuestions).mockResolvedValue(boundaryQuestions)
+  await render()
+  await act(async () => { await Promise.resolve() })
+  await answer('模型只适用于温度循环工况。')
+  await click('生成 3 个边界问题')
+  await answerBoundary(0, '只能用于这个工况')
+  act(() => root.unmount()); root = createRoot(host)
+  vi.mocked(getTaskEvaluations).mockResolvedValue([])
+  await render()
+  await act(async () => { await Promise.resolve() })
+  expect(document.body.textContent).toContain(boundaryQuestions[1].question)
+  expect(document.querySelector<HTMLTextAreaElement>('#eval-boundary-applicability')?.value).toBe('只能用于这个工况')
 })

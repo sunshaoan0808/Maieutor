@@ -204,15 +204,32 @@ class PilotStageEvalTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(data["score"], 80)
 
     async def test_solder_defense_pilot_task(self):
-        """solder-defense 试点任务：prompt_version=v3, pilot_stage=solder-defense, prompt 含验收口径。"""
-        data = await self._assert_eval_response(
-            self.task_defense.id,
-            expected_prompt_version="task-eval-v3",
-            expected_pilot_stage="solder-defense",
-            should_contain_criteria=True,
-        )
+        """solder-defense 试点任务：必须提交三边界作答，prompt_version=v3。"""
+        boundary_answers = [
+            {"boundary_type": "applicability", "question": "工况适用边界是什么？",
+             "answer": "在给定温度循环、载荷和焊点几何条件下适用。",
+             "source_hint": "综合应用内容"},
+            {"boundary_type": "failure", "question": "模型何时失效？",
+             "answer": "超出标定工况或出现界面脆性断裂时失效。",
+             "source_hint": "综合应用内容"},
+            {"boundary_type": "transfer", "question": "跨材料迁移有什么限制？",
+             "answer": "不能直接迁移到其他焊料体系，需要重新标定。",
+             "source_hint": "综合应用内容"},
+        ]
+        resp = await self.post(self.body(self.task_defense.id, boundary_answers=boundary_answers))
+        self.assertEqual(resp.status_code, 200, resp.text)
+        data = resp.json()
+        self.assertEqual(data["evaluator"]["prompt_version"], "task-eval-v3")
         self.assertTrue(data["passed"])
         self.assertGreaterEqual(data["score"], 80)
+        self.assertEqual(data["pilot_stage"], "solder-defense")
+        self.assertEqual(len(data["pilot_boundary"]), 3)
+        async with self.factory() as db:
+            row = (await db.execute(select(OutputEvaluation).where(
+                OutputEvaluation.task_id == self.task_defense.id
+            ).order_by(OutputEvaluation.created_at.desc()).limit(1))).scalar_one()
+            self.assertEqual(row.assessment_meta.get("pilot_stage"), "solder-defense")
+            self.assertEqual(len(row.assessment_meta.get("pilot_boundary")), 3)
 
     async def test_solder_fem_non_pilot_task(self):
         """solder-fem 非试点任务：prompt_version=v2, pilot_stage=None, prompt 不含验收口径。"""

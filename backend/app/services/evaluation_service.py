@@ -196,6 +196,8 @@ def evaluation_item(row):
         "progress_before": meta.get("projection_before"),
         "progress_after": meta.get("projection"),
         "comparison": meta.get("comparison"), "next_step": meta.get("next_step"),
+        "pilot_stage": meta.get("pilot_stage"),
+        "pilot_boundary": meta.get("pilot_boundary"),
         "created_at": to_utc_iso(row.created_at),
     }
 
