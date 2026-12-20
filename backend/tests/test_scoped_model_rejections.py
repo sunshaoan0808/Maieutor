@@ -24,6 +24,7 @@ from app.ai.protocols import CHAT_COMPLETIONS, MESSAGES, RESPONSES
 from app.ai.request_params import (
     _learn_and_adjust, build_compatible_request, request_parameters, stream_with_parameter_retry,
 )
+from app.models.ai_budget import AIBudgetSetting, AIUsageMonthly
 from app.models.ai_model_capability import AIModelCapability, AIModelCapabilityRejection
 from app.models.ai_model_preference import AIModelPreference
 from app.models.ai_settings import AIProviderSetting
@@ -115,7 +116,7 @@ def test_tool_choice_retry_does_not_drop_declarations_or_lift_control(codec):
 async def sessions(tmp_path, monkeypatch):
     engine = create_async_engine(f'sqlite+aiosqlite:///{tmp_path}/observations.db')
     async with engine.begin() as connection:
-        for cls in (User, AIProviderSetting, AIModelPreference, AIModelCapability, AIModelCapabilityRejection):
+        for cls in (User, AIProviderSetting, AIBudgetSetting, AIUsageMonthly, AIModelPreference, AIModelCapability, AIModelCapabilityRejection):
             await connection.run_sync(cls.__table__.create)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr('app.database.async_session_maker', maker)
