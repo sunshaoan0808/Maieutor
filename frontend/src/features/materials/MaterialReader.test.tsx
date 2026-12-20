@@ -41,7 +41,9 @@ vi.mock('./useMaterials', () => ({
   }),
 }))
 vi.mock('@tanstack/react-query', async original => ({
-  ...(await original<object>()), useQuery: () => ({ data: null }),
+  ...(await original<object>()),
+  useQuery: () => ({ data: null }),
+  useQueryClient: () => ({ setQueryData: vi.fn(), invalidateQueries: vi.fn() }),
 }))
 vi.mock('./PdfCanvasViewer', () => ({
   PdfCanvasViewer: ({ materialId, embedded, targetPage }: { materialId: number; embedded?: boolean; targetPage?: number | null }) =>

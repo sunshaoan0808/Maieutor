@@ -1,4 +1,4 @@
-import { ApiRequestError, apiFetch } from './apiClient'
+import { ApiRequestError, apiDownloadTextFile, apiFetch } from './apiClient'
 import type { RetrievalProjectionStatus } from './aiSettingsApi'
 
 export interface KnowledgeExtractionStatus {
@@ -615,5 +615,148 @@ export async function exportFolderMindmapToNote(
         ...(title ? { title } : {}),
       }),
     },
+  )
+}
+
+export interface ChapterDistillationProgress {
+  chapter_id: number
+  title: string
+  parent_id: number | null
+  status: 'completed' | 'needs_review' | 'running' | 'queued_priority' | 'queued' | 'failed' | 'scanned' | 'idle'
+  percent: number
+  concepts_count: number
+  label: string
+  priority: number | null
+  updated_at: string | null
+  can_trigger: boolean
+}
+
+export interface BookDistillationProgress {
+  status: 'completed' | 'running' | 'queued' | 'partial' | 'failed' | 'scanned_only' | 'idle'
+  percent: number
+  distilled_chapters: number
+  total_chapters: number
+  scanned_chapters: number
+  running_chapters: number
+  queued_chapters: number
+  failed_chapters: number
+  needs_review_chapters: number
+  book_synthesis_status: 'ready' | 'running' | 'queued' | 'pending_chapters' | 'not_needed' | 'idle'
+  label: string
+  detail: string
+  can_trigger: boolean
+}
+
+export interface MaterialDistillationProgress {
+  doc_role: string
+  is_active: boolean
+  book: BookDistillationProgress
+  chapters: ChapterDistillationProgress[]
+  chapters_by_id: Record<string, ChapterDistillationProgress>
+}
+
+export interface MaterialDistillationOverview {
+  material_id: number
+  title: string
+  ready: boolean
+  book: Record<string, unknown> | null
+  document?: Record<string, unknown> | null
+  exam: Record<string, unknown> | null
+  chapters: Array<Record<string, unknown>>
+  progress?: MaterialDistillationProgress
+}
+
+export interface FolderDistillationMember {
+  material_id: number
+  title: string
+  status: 'completed' | 'running' | 'queued' | 'scanned' | 'idle' | string
+  summary_index: string
+  chapters_distilled: number
+  has_book_skeleton: boolean
+}
+
+export interface FolderDistillationOverview {
+  folder_path: string
+  ready: boolean
+  folder: {
+    id: number
+    folder_path: string
+    status: string
+    summary_index: string
+    payload: Record<string, unknown>
+    updated_at: string | null
+  } | null
+  progress: {
+    status: 'completed' | 'running' | 'queued' | 'partial' | 'idle' | string
+    percent: number
+    total_materials: number
+    distilled_materials: number
+    running_count: number
+    queued_count: number
+    folder_synthesis_status: string
+    label: string
+    detail: string
+    can_trigger: boolean
+    is_active: boolean
+  }
+  materials: FolderDistillationMember[]
+}
+
+export async function getMaterialDistillation(
+  materialId: number,
+): Promise<MaterialDistillationOverview> {
+  return apiFetch<MaterialDistillationOverview>(`/api/materials/${materialId}/distillation`)
+}
+
+export async function triggerMaterialDistillation(
+  materialId: number,
+  chapterId?: number,
+): Promise<MaterialDistillationOverview & { queued_count: number }> {
+  return apiFetch<MaterialDistillationOverview & { queued_count: number }>(
+    `/api/materials/${materialId}/distillation/trigger`,
+    {
+      method: 'POST',
+      body: JSON.stringify(chapterId != null ? { chapter_id: chapterId } : {}),
+    },
+  )
+}
+
+export async function exportMaterialDistillationSkill(
+  materialId: number,
+  fallbackFilename?: string,
+): Promise<string> {
+  return apiDownloadTextFile(
+    `/api/materials/${materialId}/distillation/export-skill`,
+    fallbackFilename || `material-${materialId}-SKILL.md`,
+  )
+}
+
+export async function getFolderDistillation(
+  folderPath: string,
+): Promise<FolderDistillationOverview> {
+  return apiFetch<FolderDistillationOverview>(
+    `/api/materials/folders/distillation?folder=${encodeURIComponent(folderPath)}`,
+  )
+}
+
+export async function triggerFolderDistillation(
+  folderPath: string,
+): Promise<FolderDistillationOverview & { queued_count: number }> {
+  return apiFetch<FolderDistillationOverview & { queued_count: number }>(
+    '/api/materials/folders/distillation/trigger',
+    {
+      method: 'POST',
+      body: JSON.stringify({ folder_path: folderPath }),
+    },
+  )
+}
+
+export async function exportFolderDistillationSkill(
+  folderPath: string,
+  fallbackFilename?: string,
+): Promise<string> {
+  return apiDownloadTextFile(
+    `/api/materials/folders/distillation/export-skill?folder=${encodeURIComponent(folderPath)}`,
+    fallbackFilename || 'folder-SKILL.md',
   )
 }

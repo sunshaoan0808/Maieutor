@@ -613,6 +613,22 @@ class CoachIdleDigestWorker:
             if not self._stopping.is_set():
                 from app.services.chapter_lesson import run_due_chapter_lessons
                 await run_due_chapter_lessons(self.session_factory, limit=min(2, self.batch_size))
+            if not self._stopping.is_set() and not self.retry_only:
+                for _distill_mod, _distill_fn, _distill_limit in (
+                    ("app.services.learner_dna_distillation_service", "run_due_learner_dna_distillations", 1),
+                    ("app.services.material_distillation_service", "run_due_chapter_distillations", 2),
+                    ("app.services.exam_distillation_service", "run_due_exam_distillations", 1),
+                ):
+                    if self._stopping.is_set():
+                        break
+                    try:
+                        import importlib
+                        mod = importlib.import_module(_distill_mod)
+                        await getattr(mod, _distill_fn)(self.session_factory, limit=_distill_limit)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as _dexc:
+                        logger.warning('Silent distillation runner %s skipped: %s', _distill_fn, type(_dexc).__name__)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

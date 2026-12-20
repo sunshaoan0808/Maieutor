@@ -448,6 +448,20 @@ class Lesson:
             flag_modified(conv, "updated_at")
         await db.flush()
         self.memory_done = True
+        try:
+            from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
+            queued_dna = await queue_learner_dna_distillation(db, self.uid, reason="post_lesson")
+            if queued_dna:
+                import asyncio
+                from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+                try:
+                    asyncio.get_running_loop().call_later(
+                        1.0, trigger_idle_digest_wakeup, "learner_dna_post_lesson",
+                    )
+                except RuntimeError:
+                    trigger_idle_digest_wakeup("learner_dna_post_lesson")
+        except Exception:
+            pass
 
     def finish(self, result):
         review_done = result["status"] == "settled"

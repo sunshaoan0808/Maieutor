@@ -51,8 +51,25 @@ def parse_json(text: str):
 
 
 async def generate_quiz(provider, source: dict, language: str) -> list[dict]:
-    chapter_source = {key: value for key, value in source.items() if key not in ("exam_reference", "anchor_case")}
+    chapter_source = {
+        key: value for key, value in source.items()
+        if key not in ("exam_reference", "anchor_case", "distilled_knowledge")
+    }
     block = wrap_untrusted_context("Chapter and linked concepts", json.dumps(chapter_source, ensure_ascii=False), source=f"chapter:{source['chapter_id']}")
+    distilled_text = str(source.get("distilled_knowledge") or "").strip()
+    distilled_section = ""
+    if distilled_text:
+        distilled_block = wrap_untrusted_context(
+            "Verified chapter knowledge boundaries and probes (shared with lesson prep)",
+            distilled_text,
+            source=f"chapter:{source['chapter_id']}:distill",
+            max_chars=2400,
+        )
+        distilled_section = (
+            "\nPrefer testing the verified prerequisite boundaries, common overreaches (不可推出), "
+            "and misconception traps below while keeping all facts grounded in the chapter source.\n"
+            f"{distilled_block}"
+        )
     exam_ref = source.get("exam_reference") or {}
     exam_excerpt = str(exam_ref.get("excerpt") or "").strip() if isinstance(exam_ref, dict) else ""
     exam_section = ""
@@ -95,7 +112,7 @@ Ask for the decisive reason or an observable outcome, not a giveaway or a restat
 Use a DIFFERENT angle or application; never repeat followup.avoid_questions.
 Previous feedback is only for choosing topics, never evidence of the current answer.
 Return JSON: {{"questions":[{{"index":0,"question":"...","reference_answer":"...","concept_id":null}}, ...]}}.
-{block}{anchor_section}{exam_section}"""
+{block}{distilled_section}{anchor_section}{exam_section}"""
     from app.services.silent_ai_policy import call_silent_chat
 
     raw = await call_silent_chat(

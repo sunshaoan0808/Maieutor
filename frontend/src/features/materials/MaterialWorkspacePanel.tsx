@@ -8,6 +8,7 @@ import {
   CalendarDays,
   CheckCircle2,
   Compass,
+  Download,
   FileWarning,
   GitBranch,
   Loader2,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import { tr, trf } from '../../i18n'
 import {
+  exportMaterialDistillationSkill,
   exportMaterialMindmapToNote,
   getMaterialWorkspace,
   prepareMaterialWorkspace,
@@ -33,6 +35,11 @@ import { adoptServerNote } from '../../sync/adoptServerNote'
 import { syncEngine } from '../../sync/SyncEngine'
 import { Button, Notice, Segmented, Skeleton, toast } from '../../ui'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
+import {
+  BookDistillationBar,
+  ChapterDistillationBar,
+  useMaterialDistillation,
+} from './DistillationProgressBar'
 import s from './materialWorkspace.module.css'
 
 function hasMapNodes(source: string) {
@@ -104,6 +111,7 @@ export function MaterialWorkspacePanel({
   const [userIntent, setUserIntent] = useState('')
   const [preparing, setPreparing] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [exportingSkill, setExportingSkill] = useState(false)
   const [scheduling, setScheduling] = useState(false)
   const [proposalId, setProposalId] = useState<number | null>(null)
   const [planned, setPlanned] = useState(false)
@@ -115,6 +123,7 @@ export function MaterialWorkspacePanel({
     queryFn: () => getMaterialWorkspace(materialId),
     staleTime: 20_000,
   })
+  const distillationQuery = useMaterialDistillation(materialId)
 
   const workspace = workspaceQuery.data
   const loaded = Boolean(workspace)
@@ -234,6 +243,20 @@ export function MaterialWorkspacePanel({
     }
   }
 
+  const handleExportSkill = async () => {
+    if (exportingSkill) return
+    setExportingSkill(true)
+    try {
+      const file = await exportMaterialDistillationSkill(materialId)
+      toast.success(tr('已导出知识 Skill (SKILL.md)'), { description: file })
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, tr('导出知识 Skill 失败，请稍后重试')))
+      void qc.invalidateQueries({ queryKey: ['material', 'distillation', materialId] })
+    } finally {
+      setExportingSkill(false)
+    }
+  }
+
   const openChapterCoach = (chapterId: number) => {
     navigate(`/?material_id=${materialId}&chapter_id=${chapterId}`)
   }
@@ -313,6 +336,11 @@ export function MaterialWorkspacePanel({
         {exporting ? <Loader2 size={14} className={s.spin} aria-hidden /> : <BookmarkPlus size={14} aria-hidden />}
         {tr('导出总导图到笔记')}
       </Button>
+      <Button size="sm" variant="secondary" disabled={exportingSkill}
+        onClick={() => void handleExportSkill()}>
+        {exportingSkill ? <Loader2 size={14} className={s.spin} aria-hidden /> : <Download size={14} aria-hidden />}
+        {tr('导出知识 Skill')}
+      </Button>
     </>
   )
 
@@ -332,6 +360,8 @@ export function MaterialWorkspacePanel({
           <p>{workspace.ground_truth_warning}</p>
         </Notice>
       )}
+
+      <BookDistillationBar materialId={materialId} data={distillationQuery.data} />
 
       <section className={s.section} aria-label={tr('全书知识导图')}>
         {showMap ? (
@@ -457,6 +487,12 @@ export function MaterialWorkspacePanel({
                         {ch && <span className={s.stepPages}>{chapterMetaText(ch)}</span>}
                       </div>
                       <p className={s.stepReason}>{step.skip_reason || step.reason}</p>
+                      <ChapterDistillationBar
+                        materialId={materialId}
+                        chapterId={step.chapter_id}
+                        variant="inline"
+                        data={distillationQuery.data}
+                      />
                       {prereqNames.length > 0 && (
                         <p className={s.stepPrereq}>
                           {tr('建议前置：')} {prereqNames.join(' · ')}

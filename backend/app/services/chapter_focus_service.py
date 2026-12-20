@@ -275,6 +275,72 @@ async def build_chapter_focus_context(
                 ])
             if parked:
                 notes.extend(['下面是以前暂缓的问题，讲到对应概念时用作例子，自然接回，不另加任务。', parked])
+            try:
+                from app.services.material_distillation_service import (
+                    content_hash as _focus_distill_hash,
+                    format_chapter_distillation_for_prompt,
+                    get_verified_book_distillation,
+                    get_verified_chapter_distillation,
+                    queue_book_background_chapters,
+                    queue_chapter_distillation,
+                )
+                async with db.begin_nested():
+                    is_indep_focus = teaching_move in ('independent_check', 'independent_evidence_check')
+                    ch_hash = _focus_distill_hash(chapter_text) if len(chapter_text) >= 40 else None
+                    book_distill = await get_verified_book_distillation(db, user_id, int(material.id))
+                    if book_distill and book_distill.get('summary_index'):
+                        book_lines = [
+                            "[全书认知骨架参考（望远镜视野，细则以本章原文为准）]",
+                            str(book_distill['summary_index'])[:450],
+                        ]
+                        bpayload = book_distill.get('payload') or {}
+                        mm_names = [
+                            f"{m.get('name', '')}（{m.get('when_to_use', '')[:48]}）"
+                            for m in (bpayload.get('mental_models') or [])[:6]
+                            if isinstance(m, dict) and m.get('name')
+                        ]
+                        if mm_names:
+                            book_lines.append("核心心智模型：" + "；".join(mm_names))
+                        chains = [str(x).strip() for x in (bpayload.get('concept_chain') or [])[:5] if str(x).strip()]
+                        if chains:
+                            book_lines.append("跨章因果主链：\n- " + "\n- ".join(chains))
+                        notes.append("\n".join(book_lines))
+                    ch_distill = await get_verified_chapter_distillation(
+                        db, user_id, int(chapter.id), expected_source_hash=ch_hash
+                    )
+                    if ch_distill:
+                        formatted_ch = format_chapter_distillation_for_prompt(
+                            ch_distill, independent=is_indep_focus,
+                        )
+                        if formatted_ch:
+                            notes.append(
+                                "[本章已核验知识边界卡片（显微镜视野，严守前提与不可推出边界）]\n"
+                                + formatted_ch
+                            )
+                    if not is_indep_focus:
+                        from app.services.exam_distillation_service import retrieve_relevant_exam_context
+                        exam_ctx = await retrieve_relevant_exam_context(
+                            db, user_id, int(material.id),
+                            query_text=f"{chapter.title} {chapter_text[:600]}",
+                            max_chars=750, max_files=2,
+                        )
+                        if exam_ctx and any(src.get("distilled") for src in (exam_ctx.get("sources") or [])):
+                            notes.append(
+                                "[同目录真题命题套路与陷阱参考（仅作讲授提醒，不代替正文）]\n"
+                                + str(exam_ctx.get("excerpt") or "")[:750]
+                            )
+                    if len(chapter_text) >= 40:
+                        await queue_chapter_distillation(
+                            db, user_id, int(material.id), int(chapter.id),
+                            source_hash_val=ch_hash or "",
+                            priority=0,
+                        )
+                        await queue_book_background_chapters(
+                            db, user_id, int(material.id),
+                            exclude_chapter_ids=(int(chapter.id),),
+                        )
+            except Exception:
+                pass
         except Exception as exc:
             logger.warning('Chapter teaching notes unavailable: %s', type(exc).__name__)
     if include_teaching and chapter.mindmap_source and chapter.mindmap_source.strip():

@@ -370,6 +370,14 @@ async def diagnose_note(
         evidence = await find_authoritative_material_evidence(reader, user_id, live)
         if evidence is None:
             return existing
+        distill_hints = ""
+        try:
+            from app.services.material_distillation_service import get_note_diagnosis_distillation_hints
+            distill_hints = await get_note_diagnosis_distillation_hints(
+                reader, user_id, int(evidence["material_id"]), f"{live.title or ''}\n{content[:1800]}",
+            )
+        except Exception:
+            distill_hints = ""
         config_fp, config_updated_at = await get_active_ai_config_state(reader, user_id)
         provider = await _create_diagnosis_provider(reader, user_id)
     if provider is None:
@@ -389,6 +397,14 @@ async def diagnose_note(
             f"资料：《{evidence['material_title']}》\n\n{evidence['excerpt']}",
             source=f"material:{evidence['material_id']}",
         )
+        distill_block = (
+            "\n\n" + wrap_untrusted_context(
+                "已核验知识边界辅助（用于精准发现漏前提与过度外推，最终仍以原文为准）",
+                distill_hints,
+                source=f"distillation:{evidence['material_id']}",
+            )
+            if distill_hints else ""
+        )
         system_prompt = (
             "你是温和严谨的苏格拉底式学习教练，正在夜间静默复盘学习者刚写的个人笔记。\n"
             "你的任务是：严格以【权威学习资料原文】为真值基准，对照【用户个人笔记】检查是否存在明确且有原文依据的：\n"
@@ -406,7 +422,7 @@ async def diagnose_note(
             '"socratic_probe": "反例/情景式引导提问", "internal_gap_summary": "一句话内部缺口说明"}'
         )
         from app.services.context_builder import estimate_tokens
-        estimate = estimate_tokens(system_prompt + note_block + material_block) + 900
+        estimate = estimate_tokens(system_prompt + note_block + material_block + distill_block) + 900
         async with sessions.begin() as claim:
             job_id = await _claim_diagnosis(
                 claim,
@@ -421,7 +437,7 @@ async def diagnose_note(
             return existing
         raw = await call_silent_structured_text(
             provider,
-            messages=[{"role": "user", "content": f"{note_block}\n\n{material_block}"}],
+            messages=[{"role": "user", "content": f"{note_block}\n\n{material_block}{distill_block}"}],
             system_prompt=system_prompt,
             temperature=0.15,
             base_max_tokens=1000,

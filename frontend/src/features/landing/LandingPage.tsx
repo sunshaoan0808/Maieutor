@@ -10,6 +10,7 @@ import { InteractiveShowcase, type ShowcaseActId } from './InteractiveShowcase'
 import { ProactiveCoachShowcase } from './ProactiveCoachShowcase'
 import { StrategyLab } from './StrategyLab'
 import { RagAndNebula } from './RagAndNebula'
+import { DistillationShowcase } from './DistillationShowcase'
 import { AmbientParticles } from './AmbientParticles'
 import { handleTiltLeave, handleTiltMove } from './useSpotlight'
 import s from './landing.module.css'
@@ -95,6 +96,7 @@ export function LandingPage() {
 
   const featurePills: Array<{ label: string; href: string }> = [
     { label: tr('主动学习教练 Agent'), href: '#coach-agent' },
+    { label: tr('全链路静默蒸馏'), href: '#distillation' },
     { label: tr('混合 RAG 知识库'), href: '#rag' },
     { label: tr('苏格拉底 / 费曼学习法'), href: '#strategies' },
     { label: tr('FSRS 间隔记忆卡'), href: '#strategies' },
@@ -315,6 +317,8 @@ export function LandingPage() {
             <StrategyLab />
           </div>
         </section>
+
+        <DistillationShowcase />
 
         {/* 3, 4, 5. RAG Knowledge Base, Complete Cockpit Bento & Comparison */}
         <RagAndNebula />

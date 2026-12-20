@@ -63,6 +63,8 @@ vi.mock('../../services/conversationApi', () => ({
 vi.mock('../../services/materialApi', () => ({
   listMaterials: vi.fn(async () => []),
   uploadMaterial: vi.fn(),
+  getMaterialDistillation: vi.fn(async () => null),
+  triggerMaterialDistillation: vi.fn(),
 }))
 vi.mock('../../services/coachApi', () => ({
   getLearningFocus: vi.fn(async () => ({ starter_hooks: [] })),

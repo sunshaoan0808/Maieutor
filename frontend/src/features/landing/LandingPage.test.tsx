@@ -131,6 +131,24 @@ describe('LandingPage', () => {
     expect(host.textContent).toContain('已排期：11 天后复测')
   })
 
+  it('switches distillation showcase tabs, previews SKILL.md export, and translates cleanly to English', async () => {
+    await renderLanding()
+    const section = host.querySelector('#distillation')!
+    expect(section.textContent).toContain('整书认知骨架')
+    await act(async () => findButton('预览 SKILL.md 导出').click())
+    expect(section.textContent).toContain('概念先修链')
+
+    await act(async () => findButton('我的学习 DNA').click())
+    expect(section.textContent).toContain('6.4')
+    expect(section.textContent).toContain('9.3')
+
+    await act(async () => findButton('中 / EN').click())
+    expect(section.textContent).toContain('Learner DNA')
+    expect(section.textContent).not.toMatch(/[\u3400-\u9fff]/)
+    await act(async () => findButton('Book & folder cognitive skeleton').click())
+    expect(section.textContent).not.toMatch(/[\u3400-\u9fff]/)
+  })
+
   it('switches deployment tabs and adapts CTA when authenticated', async () => {
     useAuthStore.setState({
       isAuthenticated: true,

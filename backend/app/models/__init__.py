@@ -4,6 +4,7 @@ from app.models.account import SystemSetting, InviteCode, AccountToken, AccountE
 from app.models.account_export import AccountExport  # noqa: F401
 from app.models.coach_session_state import CoachSessionBatch, CoachSessionState  # noqa: F401
 from app.models.anchor_case import AnchorCase, AnchorCaseRevision  # noqa: F401
+from app.models.material_distillation import MaterialDistillation  # noqa: F401
 from app.models.coach_settlement import CoachLessonWakeup, CoachSettlementProposal  # noqa: F401
 from app.models.auth_desktop_code import AuthDesktopCode  # noqa: F401
 from app.models.revoked_session_token import RevokedSessionToken  # noqa: F401
@@ -133,7 +134,7 @@ OWNER_REQUIRED_MODELS = (
     ConnectorConnection, ExternalEventInbox, ObsidianSyncSchedule, ChatUIBlock, ChatSideThread,
     AiPendingAction, AiActionLog, MaterialInsight, World, LearnerProfile,
     AIBudgetSetting, AIUsageMonthly,
-    AnchorCase, AnchorCaseRevision,
+    AnchorCase, AnchorCaseRevision, MaterialDistillation,
 )
 
 

@@ -9,6 +9,7 @@ import { createNote } from '../../services/noteApi'
 import { uploadImage } from '../../services/imageApi'
 import { stagePendingCoachImages } from '../../services/chatSession'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
+import { BookDistillationBar, ChapterDistillationBar } from './DistillationProgressBar'
 import { SelectionPopover, type SelectionPopoverAction, type SelectionTarget } from '../coach/SelectionPopover'
 import { reflowPdfText } from './pdfText'
 import { EpubReader } from './epub/EpubReader'
@@ -2089,6 +2090,12 @@ export const MaterialReader = memo(function MaterialReader({
                 </div>
               )}
 
+              {!editing && readingChapterId != null && (
+                <div style={{ marginBottom: 8 }}>
+                  <ChapterDistillationBar materialId={material.id} chapterId={readingChapterId} variant="pill" />
+                </div>
+              )}
+
               {!editing && (
                 <div className={s.actions}>
                   {kind === 'image' ? (
@@ -2153,6 +2160,10 @@ export const MaterialReader = memo(function MaterialReader({
                 </div>
               )}
             </header>
+
+            {!editing && kind !== 'image' && (chapters.data?.length ?? 0) === 0 && (
+              <BookDistillationBar materialId={material.id} />
+            )}
 
             {!editing && kind === 'pdf' && (
               <ScannedPdfOcrBar

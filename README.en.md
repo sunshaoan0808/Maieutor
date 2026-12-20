@@ -8,14 +8,14 @@
 
 **Don't let AI learn for you — learn how to learn.**
 
-**An open-source, self-hostable AI learning coach for real mastery: silent lesson preparation grounded in textbooks and learning evidence, feedback on your own recalled answers, textbook exercises, interactive teaching aids, and cross-day continuation with transfer checks.**
+**An open-source, self-hostable AI learning coach for real mastery: silent knowledge & Learner DNA distillation (with one-click `SKILL.md` export), on-demand Intelligent UI interactive cards for any subject, silent lesson prep, nightly note diagnosis, cross-day continuation, and 48h spoiler-free transfer checks.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2f6f4e.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ed.svg)](#deployment-copy-to-your-ai-agent)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy%202-009688.svg)](#tech-stack--repository-map)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-3178c6.svg)](#tech-stack--repository-map)
 
-[Live Demo](https://maieutor.com) · [Windows v2.4.0](https://github.com/wlohf/Maieutor/releases/tag/v2.4.0) · [Why Maieutor](#why-maieutor) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
+[Live Demo](https://maieutor.com) · [Windows v2.5.0](https://github.com/wlohf/Maieutor/releases/tag/v2.5.0) · [Why Maieutor](#why-maieutor) · [Core Capabilities](#core-capabilities--differentiators) · [Agent Deployment](#deployment-copy-to-your-ai-agent) · [Common Pitfalls](#common-pitfalls)
 
 Try a sample exercise after signup without a key. Chat requires your own model. Preparation and follow-up may use your model credits. The web app updates separately from Windows releases.
 
@@ -42,26 +42,46 @@ Real learning takes effort, yet most study apps and generic AI chats fail in fou
 
 ## Core Capabilities & Differentiators
 
-### v2.4.0 Teaching Highlights
+### Latest Highlights (Silent Distillation Engine & Intelligent UI)
 
-- **Silent lesson preparation & direct chapter access:** during idle time, prepare lessons from textbook passages, the last stopping point, and observed misconceptions; unify the chapter roadmap and revisit parked tangents in relevant lessons.
-- **Recall-based feedback on original answers:** generate feedback on the learner’s actual response in the background and carry it into subsequent practice and remediation; distinguish reading, understanding, and independent performance, with delayed variant retests.
-- **Textbook exercises:** surface identified end-of-chapter exercises in the reader and main coach; filter in-class questions by difficulty and remove weak, duplicate, or editorially incomplete items.
-- **Five interactive teaching aids (web coach):** cube-plane cross-sections, serial versus parallel workflow timing, secants approaching a tangent, Dijkstra shortest paths, and insertion versus bubble sort; reference a snapshot of current parameters in follow-up questions.
-- **Cross-model reliability:** strengthen structured-output and Gemini / OpenAI / Anthropic protocol validation, isolate model capability rejection records, and restore question cards, mindmaps, and action receipts through reconnect replay.
+- **Full-Loop Silent Knowledge & Learner DNA Distillation (`SKILL.md` Export):** Import a textbook, standalone doc, or entire folder to distill your current chapter first while the full book and cross-doc folder synthesize silently in the background (with dual book/chapter progress bars and an inline cognitive skeleton drawer). Simultaneously distills your conversations, mistakes, and bottlenecks into a transparent, editable, revertible **Learner DNA** profile — and exports any chapter, book, or folder skeleton as portable **`SKILL.md`** for Claude, ChatGPT, Cursor, or Obsidian. Dynamically wired into 7 core modules (verified blind live-model A/B score jumped from **6.4 → 9.3, +2.9**).
+- **Universal Interactive Learning Cards (Intelligent UI):** Moves far beyond fixed single-subject demos — from profit-margin simulators and calculus secants to algorithms, the coach generates interactive sandbox cards on demand with live sliders, real-time calculations, and charts, plus one-click **"Quote this step"** follow-ups carrying exact parameter snapshots.
+- **Unshackled NLU + Progressive Tool/Skill Disclosure & Daily Self-Review:** Removes brittle regex hard-blocks so natural interruptions, negations, topic changes, and terse expert answers work naturally. Tools and study skills load progressively (≤ 10 on turn 1, with on-demand `read_distilled_knowledge`), while the coach runs a zero-token daily self-review so your most useful capabilities surface first — paired with flexible chunked pacing instead of rigid length caps.
+- **Silent Lesson Prep, Nightly Note Diagnosis & Recall Feedback:** Prepares chapter briefs from distilled skeletons and prior stopping points; uses your main model overnight by default to surface one gentle next-day counterexample probe without editing your notes; pairs textbook exercise extraction with 48h spoiler-free independent transfer retests.
+- **4 Major AI Protocols & Production Concurrency Hardening:** Streamlined provider configuration across OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini (plus local Ollama / LM Studio), with zero-lock background model calls, unified backoff, and reconnect replay.
 
-[Full v2.4.0 release notes (Chinese)](release-notes-v2.4.0.md)
+[v2.5.0 Release Notes (Chinese)](release-notes-v2.5.0.md) · [2-Week Promotion & Upgrade Summary (Chinese)](docs/updates/2026/2026-12-20-promotion-14day-summary.md)
 
 
 | Dimension | Generic AI Chat / Note Apps | Maieutor |
 |---|---|---|
+| **Silent Distillation & Learner DNA** | Re-guesses who you are every chat; raw chunk dumps locked in-app | **Distills current chapter first + silent full-book/doc/folder cognitive skeletons** + **editable/revertible Learner DNA** + **one-click `SKILL.md` export** wired across 7 modules |
+| **Interactive Understanding** | Walls of text or a handful of hardcoded widgets | **Universal Intelligent UI Cards**: on-demand sandbox cards with live parameters & charts for any domain, plus parameter-quoted follow-up |
 | **Large & Scanned PDFs** | Whole-book prompts overflow context; scanned PDFs break | **P0/P1/P2 priority chapter queue + jump preemption + incremental chapter search**; built-in **scanned PDF lazy visual OCR, instant page capture & vision fallback chain** |
-| **Materials & Notes** | Reference sources mixed with personal notes; clunky toolbars | **Unified Materials & Notes file tree** (strict ground-truth vs learner-note isolation) + **Obsidian-style toolbar-free live Markdown editor** (live `- [ ] ` checkboxes, inline Mermaid/mindmaps, silent autosave) |
-| **Mindmaps & Roadmaps** | Static, uneditable outline dumps | **XMind-style canvas editor** (in-place add/edit/delete/undo, multiline nodes, coach `present_mindmap`), **folder-level mindmaps** and chapter-based book outlines |
-| **Study Plans & Habits** | Manual checklists disconnected from real pace | **3-tier Month/Week/Day plans + habit-aware AI hierarchical planner** synthesizing upstream plans, Pomodoro rhythm, completion rate & due reviews |
-| **Mistakes & Memory** | Misjudgments and manual tagging | **Transcript-based lesson review**, links back to original answers, corrections, automatic tagging and next-day follow-up questions |
-| **Long-Term Governance** | New chats lose context; bloated memory stores | **3-layer cross-window handoff** + **proactive metacognitive radar, reversible memory compaction, cross-domain transfer, daily decision limits & single-layer AI observer insights** |
-| **Verification & Ops** | Isolated verbatim flashcards; heavy multi-DB infra | **48h concept-lineage + variant retests**; **converged PostgreSQL / SQL single-database architecture** (zero external vector/graph DBs, dramatically lower RAM & simpler self-hosting) |
+| **Materials & Notes** | Reference sources mixed with personal notes; clunky toolbars | **Unified Materials & Notes file tree** (strict ground-truth vs learner-note isolation) + **Obsidian-style toolbar-free live Markdown editor** (live `- [ ] ` checkboxes, inline Mermaid/mindmaps, drag-and-drop charts into notes, silent autosave) |
+| **Mindmaps & Roadmaps** | Static, uneditable outline dumps | **XMind-style canvas editor** (in-place add/edit/delete/undo, multiline nodes, inline textbook images, coach `present_mindmap`), **folder-level mindmaps** and distillation-ordered AI roadmaps |
+| **Study Plans & Habits** | Manual checklists disconnected from real pace | **3-tier Month/Week/Day plans + habit-aware AI hierarchical planner** + **theme-matched Pomodoro donut analytics** with cross-midnight & weekday/weekend rhythm learning |
+| **Mistakes & Memory** | Misjudgments and manual tagging | **Transcript-based lesson review** (source-turn audit & undo) + **distillation-aware silent auto-tagging** + **default-on nightly note diagnosis with next-day Socratic probes** |
+| **Long-Term Governance** | New chats lose context; brittle rule blocks | **3-layer cross-window handoff** + **progressive tool/skill disclosure & zero-token daily self-review** + **proactive metacognitive radar & lock-free reversible compaction** |
+| **Verification & Ops** | Isolated verbatim flashcards; heavy multi-DB infra | **48h concept-lineage + spoiler-free variant retests**; **converged PostgreSQL / SQL single-database architecture (110 migrations)**, zero external vector/graph DBs, 4 major protocols + Ollama |
+
+---
+
+### 0. Full-Loop Silent Distillation Engine: Cognitive Skeletons & Learner DNA
+
+- **Distill-as-You-Read + Silent Full-Book Synthesis (Dual Progress Bars & Skeleton Drawer):** Open any chapter to distill its fine-grained mental models, misconception boundaries, and counterexamples first, while the background Map-Reduce queue merges remaining chapters into a book-wide prerequisite graph. Also supports **chapterless single documents**, **folder-wide cross-doc distillation**, and **exam playbook extraction**.
+- **Transparent, Editable Learner DNA:** Silently distills your entry-point preferences, flexible chunked pacing, recurring blind spots, and good/bad calibration shots from real study history — inspect, hand-edit, refresh, or revert to the AI version anytime on the Memory page.
+- **On-Demand Lookup + Portable `SKILL.md` Export:** The coach sees only a one-line progressive index hint and calls `read_distilled_knowledge` when needed — never bloating the system prompt. Export any chapter, book, or folder cognitive skeleton as standard **`SKILL.md`** for Claude, ChatGPT, Cursor, or Obsidian.
+
+<p align="center">
+  <img src="docs/assets/maieutor-materials.png" alt="Materials Workspace: 6/6 Chapter Distillation Complete & Expanded 7-Model Cognitive Skeleton Drawer" width="49%" />
+  <img src="docs/assets/maieutor-memory.png" alt="Memory & Insights: Transparent, Editable Learner DNA v1 Profile" width="49%" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/maieutor-distillation.png" alt="Full-Loop Silent Distillation Showcase: Cognitive Skeleton, Learner DNA & SKILL.md Export" width="49%" />
+  <img src="docs/assets/maieutor-intelligent-ui.png" alt="Universal Interactive Learning Cards (Intelligent UI): Live Business Profit Simulator Example" width="49%" />
+</p>
 
 ---
 
@@ -120,8 +140,8 @@ Real learning takes effort, yet most study apps and generic AI chats fail in fou
 - **Converged PostgreSQL / SQL Storage, Offline Sync & Open Ecosystem**: RAG (`pg_trgm` sparse matching + SQL retrieval projection + RRF + optional rerank), concept graph, and temporal memory all run natively on **PostgreSQL 16 / SQLite** — zero external vector or graph databases required. Includes Dexie IndexedDB offline sync, per-scenario BYOK routing (**OpenAI / Claude / Gemini / DeepSeek / SiliconFlow / Ollama / LM Studio**), **ChatGPT MCP / OAuth**, and **Obsidian** sync under the MIT license.
 
 <p align="center">
-  <img src="docs/assets/maieutor-today.png" alt="Today Primary-Action Cockpit, Synced Tasks & Monthly Heatmap" width="49%" />
-  <img src="docs/assets/maieutor-roadmap.png" alt="Adaptive Learning Roadmap & Mastery Progress" width="49%" />
+  <img src="docs/assets/maieutor-today.png" alt="Editorial Today Primary-Action Cockpit & Daily Handoff" width="49%" />
+  <img src="docs/assets/maieutor-focus.png" alt="Theme-Matched Pomodoro Donut Analytics & Focus History" width="49%" />
 </p>
 
 ---
@@ -211,60 +231,58 @@ Only the real gotchas that frequently trip people up:
 
 ```mermaid
 flowchart TB
-    subgraph Client["Client & External Entry Layer"]
-        Web["Web Workspace<br/>React 18 · TypeScript · Vite · 4-Core Sidebar · Persistent Utility Rail · IndexedDB Sync"]
-        Desktop["Windows Desktop App<br/>Electron · Splash · Auto-Update · Explorer File Actions · Managed Local Backend"]
-        Ext["External Ecosystem<br/>ChatGPT MCP / OAuth · Scheduled Obsidian Sync"]
+    subgraph Client["Client and External Entry"]
+        Web["Web Workspace<br/>React 18 · TypeScript · IndexedDB"]
+        Desktop["Windows Desktop<br/>Electron · Managed Local Backend"]
+        Ext["External Ecosystem<br/>ChatGPT MCP · Obsidian Sync"]
     end
 
-    subgraph Gateway["API & Protocol Gateway (FastAPI · Uvicorn · Pure ASGI Middleware)"]
-        REST["REST API & SSE Streaming Engine<br/>JWT Auth · Rate Limiting · Mid-Stream Steering · 3-Stage Digest Timeouts"]
-        MCP["Streamable HTTP MCP Server<br/>OAuth 2.0 / PAT · External Learning Memory Bridge"]
+    subgraph Gateway["API and Protocol Gateway · FastAPI"]
+        REST["REST and SSE Streaming<br/>JWT · Rate Limit · Mid-Stream Steer"]
+        MCP["Streamable HTTP MCP<br/>OAuth 2.0 · PAT"]
     end
 
-    subgraph Core["Core Intelligence & Teaching Engine (app/services & app/agents)"]
-        Coach["Proactive Study Coach Agent<br/>teaching-v2 Policy · Auto Prompt Activation · Form Quizzes · present_mindmap · Vision Fallback"]
-        Continuity["Lesson Review & Memory Governance<br/>Idle Review · Nightly Note Diagnosis · 3-Layer Handoff · Metacognitive Radar · Compaction"]
-        RAG["Priority Material Prep & Unified Retrieval<br/>P0/P1/P2 Chapter Queue · Scanned Lazy OCR · Unified Library Tree · pg_trgm + SQL Projection + RRF"]
-        Loop["Learning Loop & Hierarchical Planner<br/>3-Tier Habit-Aware AI Plans · Folder/Book Mindmaps · FSRS · 48h Lineage Retests · Today Cockpit"]
+    subgraph Core["Core Teaching and Silent Distillation Engine"]
+        Coach["Proactive Study Coach<br/>Progressive Tool Disclosure · Self-Review<br/>Intelligent UI · Form Cards"]
+        Distill["Silent Distillation and Memory<br/>Book and Folder Cognitive Skeletons<br/>Learner DNA · SKILL.md Export"]
+        RAG["Large Materials and Retrieval<br/>P0 Preemption · Scanned Lazy OCR<br/>pg_trgm + SQL Hybrid RAG"]
+        Loop["Learning Loop and Planner<br/>3-Tier AI Plans · XMind Canvas<br/>FSRS · 48h Spoiler-Free Retests"]
     end
 
-    subgraph AI["AI Model & Tool Routing (app/ai)"]
-        Router["Multi-Scenario Model Router & Probing<br/>Chat / Fast Digest / Vision OCR / Rerank · 30-Min Cached Preflight & Post-Failure Triage"]
-        Providers["Multi-Protocol Providers<br/>OpenAI · Claude · Gemini · DeepSeek · SiliconFlow · Ollama / LM Studio (Editable Display Names)"]
-        WebTools["Safe External Tools<br/>Multi-Source Web Search · Cache · SSRF-Safe Web Fetch"]
+    subgraph AI["AI Routing and Safe Tools"]
+        Router["Multi-Scenario Model Router<br/>Chat · Distillation · Vision OCR"]
+        Providers["4 Major Protocols + Local<br/>OpenAI · Anthropic · Gemini · Ollama"]
+        WebTools["Safe External Tools<br/>Multi-Source Search · SSRF Fetch"]
     end
 
-    subgraph Storage["Converged PostgreSQL / SQL Storage & Async Projection"]
-        SQL[("Canonical SQL Single Source of Truth<br/>SQLite (Local/Desktop) / PostgreSQL 16 + pg_trgm (Prod)<br/>102 Alembic Revisions · RAG Projections · Concept Graph · Temporal Memory")]
-        Files[("Local Upload & Media Volumes<br/>Source Docs · Extracted Page Figures · Note Images · OCR Cache")]
-        Outbox["Projection Outbox & Background Workers<br/>Priority Chapter Queue · Retrieval Projection · Nightly Diagnosis · Auto-Tagging · Memory Consolidation"]
+    subgraph Storage["Single PostgreSQL Storage and Workers"]
+        SQL[("Canonical SQL Truth Store<br/>PostgreSQL 16 or SQLite · 110 Migrations")]
+        Files[("Local Media Volume<br/>Source Docs · Figures · OCR Cache")]
+        Outbox["Async Background Workers<br/>Priority Prep · Distillation · Nightly Diagnosis"]
     end
 
-    Web -->|REST / SSE| REST
-    Desktop -->|Loopback| Web
-    Ext -->|MCP / OAuth| MCP
+    Web -->|"REST / SSE"| REST
+    Desktop -->|"Loopback"| Web
+    Ext -->|"MCP / OAuth"| MCP
 
     REST --> Coach
-    REST --> Continuity
+    REST --> Distill
     REST --> RAG
     REST --> Loop
     MCP --> Coach
-    MCP --> Loop
 
     Coach --> Router
-    Continuity --> Router
+    Distill --> Router
     RAG --> Router
     Loop --> Router
     Router --> Providers
     Coach --> WebTools
 
     Coach --> SQL
-    Continuity --> SQL
-    Loop --> SQL
+    Distill --> SQL
     RAG --> SQL
+    Loop --> SQL
     RAG --> Files
-    SQL --> Outbox
     Outbox --> SQL
     Outbox --> Files
 ```
@@ -273,17 +291,17 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    A["1. Ingest & Priority Prep<br/>Unified Materials/Notes Tree · P0 Chapter Preempt · Lazy Visual OCR"] --> B["2. Mindmaps, Roadmap & 3-Tier Plans<br/>XMind Canvas Maps · AI Roadmap · Habit-Aware Month/Week/Day Planner"]
-    B --> C["3. Guided Chapter Study<br/>Seamless Prompt Templates · Form Cards<br/>Toolbar-Free Live Notes + Side Threads"]
-    C --> D["4. Lesson Review & Diagnosis<br/>Original Answers · Silent Auto-Tagging<br/>Nightly Note Diagnosis · 3-Layer Handoff"]
-    D --> E["5. 48h Lineage + Variant Retest<br/>FSRS Scheduling · Concept Lineage<br/>Novel-Scenario Variants · Honest Mastery"]
-    E --> F["6. Today Single Primary Action<br/>Next-Day Counterexample Probe + #1 Highest-Leverage Step"]
-    F -.->|Closed Loop| C
+    A["1. Ingest and Silent Distill<br/>P0 Preempt · Scanned Lazy OCR<br/>Chapter and Full-Book Skeletons"] --> B["2. Mindmaps and 3-Tier Plans<br/>XMind Canvas · Distilled Roadmap<br/>Habit-Aware Month/Week/Day Plans"]
+    B --> C["3. Guided Chapter Study<br/>Progressive Tools · Intelligent UI<br/>Toolbar-Free Notes + Side Threads"]
+    C --> D["4. Review and Nightly Check<br/>Live Learner DNA · Source Audit<br/>Nightly Note Diagnosis · Auto-Tag"]
+    D --> E["5. 48h Spoiler-Free Retest<br/>FSRS Schedule · Concept Lineage<br/>Novel Variants · Honest Mastery"]
+    E --> F["6. Today Primary Action<br/>Next-Day Probe + Daily Handoff<br/>One-Click SKILL.md Export"]
+    F -.->|"Closed Loop"| C
 ```
 
 ### Tech Stack & Repository Map
 
-- **Backend**: Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic (102 revisions) · PostgreSQL 16 (`pg_trgm` + converged SQL retrieval, concept graph & temporal memory) / SQLite · `py-fsrs` · `pypdf`
+- **Backend**: Python 3.12 · FastAPI · SQLAlchemy 2 (Async) · Alembic (110 revisions) · PostgreSQL 16 (`pg_trgm` + converged SQL retrieval, distillation, concept graph & temporal memory) / SQLite · `py-fsrs` · `pypdf`
 - **Frontend**: React 18 · TypeScript · Vite · TanStack Query · Zustand · Dexie (IndexedDB sync) · CodeMirror Toolbar-Free Live Markdown Editor · KaTeX · Mermaid · Custom XMind-Style Mindmap Canvas
 - **Desktop & Ecosystem**: Electron (Windows) · Streamable HTTP MCP Server (OAuth 2.0 / PAT) · Obsidian Sync
 
@@ -296,7 +314,7 @@ Maieutor/
 │   ├── app/models/           # SQLAlchemy models (PeriodPlan, ChapterPrepJob, NoteDiagnosis, SQL concept graph & temporal memory)
 │   ├── app/routers/          # REST / SSE routers (chat, materials, plans, memory, review, today, anki, wrong_questions ...)
 │   ├── app/services/         # Lesson review, 3-layer handoff, lineage retests, priority PDF prep & lazy OCR, PostgreSQL RAG, nightly diagnosis
-│   └── alembic/versions/     # Unified SQLite / PostgreSQL migrations (102 revisions)
+│   └── alembic/versions/     # Unified SQLite / PostgreSQL migrations (110 revisions)
 ├── frontend/src/
 │   ├── app/                  # 4-core sidebar, AppShell, Right Utility Rail, command palette & offline Query client
 │   ├── features/             # today / coach / materials / notes / plans / memory / review / cards / wrong / roadmap / graph / focus / report / settings

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { JournalList } from './JournalList'
+import { LearnerDnaCard } from './LearnerDnaCard'
 import { tr, trf } from '../../i18n'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -12,6 +13,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   CircleDot,
+  Download,
   History,
   Layers,
   Lock,
@@ -29,6 +31,7 @@ import { Button, Checkbox, Confirm, Empty, IconButton, Menu, Notice, Skeleton, T
 import {
   batchDeleteMemories,
   deleteMemory,
+  exportLearnerDnaSkill,
   getMemoryCompactionOverview,
   listMemories,
   listMemoryConflicts,
@@ -89,6 +92,7 @@ export function MemoryPage() {
   const [editing, setEditing] = useState<MemoryItem | null>(null)
   const [removing, setRemoving] = useState<{ id: number; label?: string } | null>(null)
   const [learning, setLearning] = useState(false)
+  const [exportingSkill, setExportingSkill] = useState(false)
   const [scanningCompaction, setScanningCompaction] = useState(false)
   const [scanSummary, setScanSummary] = useState<MemoryCompactionScanResponse | null>(null)
   const [compactionExpanded, setCompactionExpanded] = useState<boolean | null>(null)
@@ -355,6 +359,26 @@ export function MemoryPage() {
           </p>
         </div>
         <div className={s.headActions}>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Download />}
+            loading={exportingSkill}
+            onClick={async () => {
+              if (exportingSkill) return
+              setExportingSkill(true)
+              try {
+                const file = await exportLearnerDnaSkill()
+                toast.success(tr('已导出个人学习 DNA (SKILL.md)'), { description: file })
+              } catch (err) {
+                toast.error(getApiErrorMessage(err, tr('导出学习 DNA 失败，请稍后重试')))
+              } finally {
+                setExportingSkill(false)
+              }
+            }}
+          >
+            {tr('导出学习 DNA')}
+          </Button>
           <Menu
             items={[
               {
@@ -380,6 +404,8 @@ export function MemoryPage() {
           />
         </div>
       </header>
+
+      <LearnerDnaCard />
 
       <Tabs
         className={s.tabs}

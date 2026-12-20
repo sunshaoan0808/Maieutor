@@ -307,10 +307,16 @@ async def test_trivial_wording_conflict_auto_updates_while_real_conflict_stages(
                 {"detail_level": "detailed", "digest_guidance": "保留代码与公式细节", "daily_decision_cap": 2, "reason": "test"},
             )
             await db.commit()
-        async with env.factory() as db:
-            out = await run_conversation_digest(db, env.owner, conv_id, force=True)
-            assert out["status"] == "digested"
-            await db.commit()
+        from app.config import settings as _app_settings
+        orig_post_lesson = _app_settings.COACH_POST_LESSON_ENABLED
+        _app_settings.COACH_POST_LESSON_ENABLED = False
+        try:
+            async with env.factory() as db:
+                out = await run_conversation_digest(db, env.owner, conv_id, force=True)
+                assert out["status"] == "digested"
+                await db.commit()
+        finally:
+            _app_settings.COACH_POST_LESSON_ENABLED = orig_post_lesson
     finally:
         AIProviderFactory.create_provider = orig_create
 

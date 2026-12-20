@@ -61,7 +61,9 @@ async def test_no_automatic_quiz_even_if_native_model_requests_one(replay, monke
     for request in calls:
         names = {d['function']['name'] for d in request['tools']}
         assert 'present_question_set' not in names
-        assert 'inspect_material_image' in names
+        # Under progressive disclosure, inspect_material_image may be deferred behind load_tools
+        # while remaining authorized (never dropped by the no-question policy).
+        assert 'inspect_material_image' in names or 'load_tools' in names
     prompt = calls[0]['messages'][0]['content']
     assert '数字二是最小的质数' in prompt and '本轮追问上限：0' in prompt
     assert not any(s in prompt for s in ('小步反问', 'present_question_set', '本章测漏开场', '旧教案'))

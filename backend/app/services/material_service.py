@@ -408,6 +408,34 @@ class MaterialService:
         await self.db.refresh(material)
         material_id = int(material.id)
         prepare_exercises(user_id, material_id, material.content, title=material.title)
+        if material.doc_role == "exam" and material.content and len(material.content.strip()) >= 40:
+            try:
+                from app.services.exam_distillation_service import queue_exam_distillation
+                from app.services.material_distillation_service import content_hash as _exam_hash
+                await queue_exam_distillation(
+                    self.db, int(user_id), material_id,
+                    source_hash_val=_exam_hash(material.content),
+                )
+                await self.db.commit()
+            except Exception:
+                await self.db.rollback()
+        elif str(material.content_status or "") != "scanned":
+            try:
+                from app.services.material_distillation_service import queue_book_background_chapters
+                queued_bg = await queue_book_background_chapters(
+                    self.db,
+                    int(user_id),
+                    material_id,
+                    initial_delay_seconds=30,
+                    stagger_seconds=15,
+                    max_chapters=6,
+                )
+                await self.db.commit()
+                if queued_bg > 0:
+                    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+                    trigger_idle_digest_wakeup("distill_upload_auto")
+            except Exception:
+                await self.db.rollback()
 
         if content_status == "pending":
             from app.services.parse_queue_service import get_parse_queue
@@ -1174,11 +1202,13 @@ class MaterialService:
                 if is_pdf and material.pdf_text_layer is None and extracted_now:
                     material.pdf_text_layer = True
                 top = [ch for ch in all_chapters if ch.parent_id is None]
+                became_full_extracted = False
                 if is_pdf and not mat_content.startswith("[P.") and material.content_status in ("pending", "partial") and top and all(
                     ch.content_status == "ready" and (ch.content or "").strip() for ch in top
                 ):
                     material.content = "\n\n".join(f"## {ch.title}\n\n{ch.content}" for ch in top)
                     material.content_status = "extracted"
+                    became_full_extracted = True
                     if material.doc_role_source != "manual":
                         material.doc_role = classify_doc_role(material.title, material.content)
                 await self.db.flush()
@@ -1194,6 +1224,41 @@ class MaterialService:
                 await checkpoint()
                 await self.db.commit()
                 prepare_exercises(user_id, material_id, next_content, cid=chapter_id, title=ch_title)
+                if became_full_extracted and settings.KNOWLEDGE_V2_ENABLED:
+                    try:
+                        from app.services.knowledge_source_service import register_material_source
+                        await register_material_source(self.db, user_id=user_id, material_id=material_id)
+                        await self.db.commit()
+                    except Exception:
+                        await self.db.rollback()
+                if next_content and len(next_content.strip()) >= 40:
+                    try:
+                        from app.services.material_distillation_service import (
+                            content_hash as _ch_distill_hash,
+                            queue_book_background_chapters,
+                            queue_chapter_distillation,
+                        )
+                        queued_p0 = await queue_chapter_distillation(
+                            self.db, user_id, material_id, chapter_id,
+                            source_hash_val=_ch_distill_hash(next_content),
+                            priority=0,
+                        )
+                        await queue_book_background_chapters(
+                            self.db, user_id, material_id,
+                            exclude_chapter_ids=(chapter_id,),
+                        )
+                        if became_full_extracted and material.doc_role == "exam" and material.content:
+                            from app.services.exam_distillation_service import queue_exam_distillation
+                            await queue_exam_distillation(
+                                self.db, user_id, material_id,
+                                source_hash_val=_ch_distill_hash(material.content),
+                            )
+                        await self.db.commit()
+                        if queued_p0:
+                            from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+                            trigger_idle_digest_wakeup("distill_chapter_open")
+                    except Exception:
+                        await self.db.rollback()
                 ch_title = str(chapter.title or "")
                 ch_page_start, ch_page_end = chapter.page_start, chapter.page_end
                 ch_status = str(chapter.content_status or "ready")
@@ -1224,6 +1289,28 @@ class MaterialService:
             ch_page_start, ch_page_end = chapter.page_start, chapter.page_end
             ch_status = str(chapter.content_status or next_status)
             ch_content = chapter.content or ""
+            if ch_content and len(ch_content.strip()) >= 40 and ch_status != "scanned":
+                try:
+                    from app.services.material_distillation_service import (
+                        content_hash as _ch_distill_hash,
+                        queue_book_background_chapters,
+                        queue_chapter_distillation,
+                    )
+                    queued_p0 = await queue_chapter_distillation(
+                        self.db, user_id, material_id, chapter_id,
+                        source_hash_val=_ch_distill_hash(ch_content),
+                        priority=0,
+                    )
+                    await queue_book_background_chapters(
+                        self.db, user_id, material_id,
+                        exclude_chapter_ids=(chapter_id,),
+                    )
+                    await self.db.commit()
+                    if queued_p0:
+                        from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+                        trigger_idle_digest_wakeup("distill_chapter_open")
+                except Exception:
+                    await self.db.rollback()
 
         return {
             "chapter_id": chapter_id, "material_id": material_id, "title": ch_title,

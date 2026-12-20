@@ -12,6 +12,9 @@ const apiMocks = vi.hoisted(() => ({
   reorganizeFolderMindmap: vi.fn(),
   exportFolderMindmapToNote: vi.fn(),
   updateMaterialDocRole: vi.fn(),
+  getFolderDistillation: vi.fn(),
+  triggerFolderDistillation: vi.fn(),
+  exportFolderDistillationSkill: vi.fn(),
 }))
 
 vi.mock('../../services/materialApi', async importOriginal => {
@@ -23,6 +26,9 @@ vi.mock('../../services/materialApi', async importOriginal => {
     reorganizeFolderMindmap: (...args: unknown[]) => apiMocks.reorganizeFolderMindmap(...args),
     exportFolderMindmapToNote: (...args: unknown[]) => apiMocks.exportFolderMindmapToNote(...args),
     updateMaterialDocRole: (...args: unknown[]) => apiMocks.updateMaterialDocRole(...args),
+    getFolderDistillation: (...args: unknown[]) => apiMocks.getFolderDistillation(...args),
+    triggerFolderDistillation: (...args: unknown[]) => apiMocks.triggerFolderDistillation(...args),
+    exportFolderDistillationSkill: (...args: unknown[]) => apiMocks.exportFolderDistillationSkill(...args),
   }
 })
 
@@ -123,6 +129,36 @@ beforeEach(() => {
       disconnect() {}
     },
   )
+  apiMocks.getFolderDistillation.mockResolvedValue({
+    folder_path: '高等数学',
+    ready: true,
+    folder: {
+      id: 77,
+      folder_path: '高等数学',
+      status: 'auto_verified',
+      summary_index: '贯通极限、连续性与零点存在的核心骨架。',
+      payload: {
+        mental_models: [{ name: '存在性 vs 唯一性', mechanism: '连续异号仅推存在性', when_to_use: '判零点', pitfalls: [] }],
+        concept_chain: ['极限 -> 连续 -> 零点存在'],
+        honest_limits: [],
+      },
+      updated_at: '2026-12-20T06:00:00Z',
+    },
+    progress: {
+      status: 'completed',
+      percent: 100,
+      total_materials: 2,
+      distilled_materials: 2,
+      running_count: 0,
+      queued_count: 0,
+      folder_synthesis_status: 'ready',
+      label: '文件夹跨篇蒸馏完成（2/2 份资料）',
+      detail: '跨篇合集骨架已合成（1 个全局心智模型）',
+      can_trigger: false,
+      is_active: false,
+    },
+    materials: [],
+  })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)

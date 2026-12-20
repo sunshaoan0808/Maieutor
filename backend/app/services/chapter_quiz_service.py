@@ -76,145 +76,22 @@ async def get_sibling_exam_reference(
     *,
     max_materials: int = 2,
     max_chars: int = 1200,
+    query_text: str = "",
 ) -> dict | None:
-    """Find up to ``max_materials`` sibling ``doc_role == 'exam'`` materials in the same folder.
+    """Find sibling exam materials and retrieve distilled playbooks + relevance-matched full items.
 
-    Returns a bounded excerpt (<= ``max_chars``) used as optional style & difficulty
-    calibration when generating chapter quizzes, or ``None`` if no sibling exams exist.
+    Replaces naive head-only truncation so questions at the end of a long exam paper
+    are still surfaced accurately when relevant to the current chapter.
     """
-    material = await db.scalar(
-        select(Material).where(Material.id == int(material_id), Material.user_id == int(uid))
+    from app.services.exam_distillation_service import retrieve_relevant_exam_context
+    return await retrieve_relevant_exam_context(
+        db,
+        int(uid),
+        int(material_id),
+        query_text=query_text,
+        max_chars=max_chars,
+        max_files=max_materials,
     )
-    if material is None:
-        return None
-    folder_path, _leaf, _display = parse_material_folder_parts(material.title)
-    if not folder_path:
-        return None
-
-    candidates = list(
-        (
-            await db.scalars(
-                select(Material).where(
-                    Material.user_id == int(uid),
-                    Material.id != int(material_id),
-                    Material.doc_role == "exam",
-                )
-            )
-        ).all()
-    )
-    if not candidates:
-        return None
-
-    prefix = folder_path + FOLDER_SEP
-    same_dir: list[tuple[str, Material]] = []
-    sub_dir: list[tuple[str, Material]] = []
-    for cand in candidates:
-        if not (cand.content or "").strip():
-            continue
-        cand_folder, _cleaf, cand_display = parse_material_folder_parts(cand.title)
-        if cand_folder == folder_path:
-            same_dir.append((cand_display, cand))
-        elif cand_folder.startswith(prefix):
-            sub_dir.append((cand_display, cand))
-
-    same_dir.sort(key=lambda item: (natural_sort_key(item[0]), int(item[1].id)))
-    sub_dir.sort(key=lambda item: (natural_sort_key(item[0]), int(item[1].id)))
-    selected = (same_dir + sub_dir)[:max_materials]
-    if not selected:
-        return None
-
-    sep = "\n\n"
-    per_doc_budget = max(120, (max_chars - len(sep) * (len(selected) - 1)) // len(selected))
-    chunks: list[str] = []
-    titles: list[str] = []
-    for display_name, cand in selected:
-        titles.append(display_name)
-        header = f"[{display_name}]\n"
-        body_budget = max(40, per_doc_budget - len(header))
-        snippet = (cand.content or "").strip()[:body_budget]
-        chunks.append(header + snippet)
-
-    excerpt = sep.join(chunks)[:max_chars]
-    return {
-        "folder_path": folder_path,
-        "titles": titles,
-        "excerpt": excerpt,
-    }
-
-
-async def get_sibling_exam_reference(
-    db,
-    uid: int,
-    material_id: int,
-    *,
-    max_materials: int = 2,
-    max_chars: int = 1200,
-) -> dict | None:
-    """Find up to ``max_materials`` sibling ``doc_role == 'exam'`` materials in the same folder.
-
-    Returns a bounded excerpt (<= ``max_chars``) used as optional style & difficulty
-    calibration when generating chapter quizzes, or ``None`` if no sibling exams exist.
-    """
-    material = await db.scalar(
-        select(Material).where(Material.id == int(material_id), Material.user_id == int(uid))
-    )
-    if material is None:
-        return None
-    folder_path, _leaf, _display = parse_material_folder_parts(material.title)
-    if not folder_path:
-        return None
-
-    candidates = list(
-        (
-            await db.scalars(
-                select(Material).where(
-                    Material.user_id == int(uid),
-                    Material.id != int(material_id),
-                    Material.doc_role == "exam",
-                )
-            )
-        ).all()
-    )
-    if not candidates:
-        return None
-
-    prefix = folder_path + FOLDER_SEP
-    same_dir: list[tuple[str, Material]] = []
-    sub_dir: list[tuple[str, Material]] = []
-    from app.services.doc_role_service import effective_role
-
-    for cand in candidates:
-        if not (cand.content or "").strip() or effective_role(cand) != "exam":
-            continue
-        cand_folder, _cleaf, cand_display = parse_material_folder_parts(cand.title)
-        if cand_folder == folder_path:
-            same_dir.append((cand_display, cand))
-        elif cand_folder.startswith(prefix):
-            sub_dir.append((cand_display, cand))
-
-    same_dir.sort(key=lambda item: (natural_sort_key(item[0]), int(item[1].id)))
-    sub_dir.sort(key=lambda item: (natural_sort_key(item[0]), int(item[1].id)))
-    selected = (same_dir + sub_dir)[:max_materials]
-    if not selected:
-        return None
-
-    sep = "\n\n"
-    per_doc_budget = max(120, (max_chars - len(sep) * (len(selected) - 1)) // len(selected))
-    chunks: list[str] = []
-    titles: list[str] = []
-    for display_name, cand in selected:
-        titles.append(display_name)
-        header = f"[{display_name}]\n"
-        body_budget = max(40, per_doc_budget - len(header))
-        snippet = (cand.content or "").strip()[:body_budget]
-        chunks.append(header + snippet)
-
-    excerpt = sep.join(chunks)[:max_chars]
-    return {
-        "folder_path": folder_path,
-        "titles": titles,
-        "excerpt": excerpt,
-    }
 
 
 async def owned_chapter(db, uid, chapter_id):
@@ -401,7 +278,15 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
         from app.services.feedback_continuity import quiz_followup
         linked = [{"id": c.id, "name": c.name} for c in concepts]
         followup = await quiz_followup(db, uid, chapter, linked)
-        exam_reference = await get_sibling_exam_reference(db, uid, chapter.material_id)
+        exam_reference = await get_sibling_exam_reference(
+            db, uid, chapter.material_id,
+            max_chars=2400,
+            query_text=f"{chapter.title}\n{body[:2000]}",
+        )
+        from app.services.anchor_case_service import build_anchor_case_quiz_snapshot
+        anchor_case_snapshot = await build_anchor_case_quiz_snapshot(
+            db, user_id=uid, chapter_id=chapter_id, allow_auto_create=True
+        )
         excerpt = body[:16000]
         source_payload = {
             "chapter_id": chapter_id, "chapter_title": chapter.title, "content": excerpt,
@@ -413,6 +298,19 @@ async def start_quiz(db, uid, chapter_id, attempt_id, session_id=None):
         }
         if exam_reference:
             source_payload["exam_reference"] = exam_reference
+        from app.services.material_distillation_service import (
+            content_hash as _distill_content_hash,
+            format_chapter_distillation_for_prompt,
+            get_verified_chapter_distillation,
+        )
+        distilled = await get_verified_chapter_distillation(
+            db, uid, chapter_id, expected_source_hash=_distill_content_hash(body),
+        )
+        if distilled:
+            source_payload["distillation_id"] = distilled["id"]
+            source_payload["distilled_knowledge"] = format_chapter_distillation_for_prompt(distilled)
+        if anchor_case_snapshot:
+            source_payload["anchor_case"] = anchor_case_snapshot
         row = ChapterQuizAttempt(user_id=uid, chapter_id=chapter_id, study_session_id=session_id,
             attempt_id=attempt_id, questions_json=[], answers_json={}, wrong_question_ids_json={},
             source_json=source_payload)

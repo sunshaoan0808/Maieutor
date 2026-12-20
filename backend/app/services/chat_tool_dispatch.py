@@ -29,13 +29,15 @@ def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
         return {}
     if policy.get('self_directed'):
         return {name: spec for name, spec in enabled.items() if name in (
-            'search_materials', 'read_material', 'list_material_images', 'inspect_material_image', 'read_conversation')}
+            'search_materials', 'read_material', 'read_distilled_knowledge',
+            'list_material_images', 'inspect_material_image', 'read_conversation')}
     if policy.get('explanation_only'):
         # No grades, plan drafts or preference writes for a one-off explanation.
         # Preserve primary sources and read-only presentation tools (e.g. mindmap)
         # so the model can still choose to visualize a knowledge structure when helpful.
         enabled = {name: spec for name, spec in enabled.items() if name in (
-            'search_materials', 'read_material', 'list_material_images', 'inspect_material_image',
+            'search_materials', 'read_material', 'read_distilled_knowledge',
+            'list_material_images', 'inspect_material_image',
             'search_notes', 'search_conversations', 'read_conversation', 'get_tool_result',
             'web_search', 'fetch_url', 'get_anchor_case', 'present_mindmap', *SESSION_STATE_TOOLS)}
         if policy.get('explanation_scope') in ('connect', 'repair', 'deep'):
@@ -242,6 +244,10 @@ def build_coach_tool_dispatcher(
             from app.services.distillation_policy_service import execute_distillation_policy_tool
 
             return await execute_distillation_policy_tool(user_id, name, args)
+        if name == "read_distilled_knowledge":
+            from app.services.material_distillation_service import execute_read_distilled_knowledge_tool
+
+            return await execute_read_distilled_knowledge_tool(user_id, args)
         if name in ("get_anchor_case", "update_anchor_case"):
             from app.services.anchor_case_service import execute_anchor_case_tool
 

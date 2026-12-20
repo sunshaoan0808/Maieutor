@@ -126,6 +126,77 @@ async def export_folder_mindmap_to_note_endpoint(
     )
 
 
+@router.get("/folders/distillation")
+async def get_folder_distillation_endpoint(
+    folder: str = Query(..., min_length=1, max_length=300),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return cross-document distillation progress and synthesized folder cognitive skeleton."""
+    from app.services.folder_distillation_service import get_folder_distillation_overview
+    return await get_folder_distillation_overview(db, int(current_user.id), folder)
+
+
+@router.post("/folders/distillation/trigger")
+async def trigger_folder_distillation_endpoint(
+    body: Optional[FolderMindmapActionBody] = Body(default=None),
+    folder: Optional[str] = Query(default=None, max_length=300),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Queue un-distilled member materials inside a folder and trigger cross-doc synthesis."""
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+    from app.services.folder_distillation_service import (
+        get_folder_distillation_overview,
+        queue_folder_distillation,
+    )
+    resolved_folder = _resolve_folder_arg(
+        body.folder_path if body else None,
+        body.folder if body else None,
+        folder,
+    )
+    queued = await queue_folder_distillation(db, int(current_user.id), resolved_folder, force_retry=True)
+    await db.commit()
+    if queued > 0:
+        trigger_idle_digest_wakeup("distill_folder_trigger")
+    overview = await get_folder_distillation_overview(db, int(current_user.id), resolved_folder)
+    return {**overview, "queued_count": queued}
+
+
+@router.get("/folders/distillation/export-skill")
+async def export_folder_distillation_skill_endpoint(
+    folder: str = Query(..., min_length=1, max_length=300),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Export folder-level cross-document cognitive skeleton as a portable SKILL.md."""
+    import re
+    from fastapi.responses import PlainTextResponse
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+    from app.services.folder_distillation_service import (
+        export_folder_distillation_skill_md,
+        get_folder_distillation_overview,
+        queue_folder_distillation,
+    )
+    overview = await get_folder_distillation_overview(db, int(current_user.id), folder)
+    if not overview["ready"]:
+        queued = await queue_folder_distillation(db, int(current_user.id), folder, force_retry=True)
+        await db.commit()
+        if queued > 0:
+            trigger_idle_digest_wakeup("distill_folder_export")
+        raise HTTPException(
+            status_code=404,
+            detail="已将该文件夹资料加入后台静默蒸馏队列，完成后即可导出合集 Skill，请稍后再试",
+        )
+    md = export_folder_distillation_skill_md(overview)
+    slug = re.sub(r"[^a-z0-9-]+", "-", overview["folder_path"].lower()).strip("-")[:32] or "folder"
+    return PlainTextResponse(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="folder-{slug}-SKILL.md"'},
+    )
+
+
 @router.patch("/{material_id}/doc-role")
 async def update_material_doc_role_endpoint(
     material_id: int,

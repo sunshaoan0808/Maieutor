@@ -31,6 +31,7 @@ import {
 import { Button, Menu, Notice, Popover, Skeleton, toast } from '../../ui'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
 import { FOLDER_SEP } from './folderDrop'
+import { FolderDistillationBar } from './DistillationProgressBar'
 import { DOC_ROLE_OPTIONS, docRoleLabel, normalizeDocRole } from './materialModel'
 import s from './materials.module.css'
 
@@ -440,6 +441,7 @@ export function FolderMindmapView({
             </Notice>
           ) : (
             <div className={s.folderMindmapBody}>
+              <FolderDistillationBar folderPath={folderPath} />
               {aiNotice && <Notice tone="ink">{aiNotice}</Notice>}
 
               {data.included_count === 0 && (
