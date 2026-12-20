@@ -2,6 +2,25 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-20 教练页重新打开为空，历史记录看似没有保存（已修，本地验证通过，待部署）
+
+**现象**
+- 手机/桌面上进入「教练对话」（`/coach`）时聊天区为空；但数据库里用户 2 的 `chat_conversations` 23/24 及对应 `chat_messages` 都在，直接打开 `/conversations/24` 能看到历史消息。用户重新打开教练页后被新建空会话替代，产生“记录没保存”的观感。
+
+**病根**
+- 聊天记录后端一直有落库；前端 `useChatController` 虽写入 `chat_activeConversationId`，但 `CoachPage` 从未读取它恢复上次会话，裸 `/coach` 永远展示空白新对话。移动端又没有桌面侧栏的历史列表作为兜底。
+- 显式「新对话」跳 `/coach?project_id=none` 后，清理 `project_id` 参数会变成裸 `/coach`；在重新挂载（如认证态刷新）时可能被自动恢复逻辑反抢回旧会话，需要保留新对话意图标记。
+
+**修法**
+- `CoachPage` 在无 `conversationId` 且无任何业务 query 的裸 `/coach` 上读取 `chat_activeConversationId`，经 `GET /api/conversations/:id` 校验属于当前用户且未归档后 `replace` 到 `/conversations/:id`；404 时清理失效 localStorage，网络失败不误清。
+- 「新对话」清理 `project_id=none` 时保留 `new=1` 标记，避免刷新/重挂载时自动恢复旧会话；其它带 `ask/draft/probe` 等参数的入口不触发恢复。
+- `CoachPage.test.tsx` 增加裸 `/coach` 自动恢复与显式新对话不恢复两个回归用例。
+
+**验证证据**
+- 生产库只读核对：用户 2 最近教练会话 id 23/24 均 `is_archived=f`，`chat_messages` 有实际问答；`GET /api/conversations/24` 返回完整消息。
+- 真实浏览器（桌面 1280×900、移动 390×844，临时 Vite `127.0.0.1:5174` 连生产只读 API）：打开 `/conversations/24` 有旧问答 → 去 `/today` → 回 `/coach`，两端均自动到 `/conversations/24` 并显示旧消息；桌面从会话页点击真实「新对话」按钮到 `/coach?new=1` 展示空白开题页、旧消息不出现，离开再回 `/coach` 仍恢复 24；移动直开 `/coach?project_id=none` 重载仍保持 `?new=1` 不恢复；无 JS 报错。
+- `npx vitest run src/features/coach/CoachPage.test.tsx`：8 passed；`npm run build` 成功（EXIT=0）。未改生产服务/数据库，待批准后提交推送并部署。
+
 ## 2026-12-20 试点阶段 5 只有静态口径，缺交互式三边界追问（已修，已提交并部署）
 
 **现象**

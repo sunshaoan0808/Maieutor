@@ -1,4 +1,4 @@
-import { apiFetch, getApiErrorMessage } from '../../services/apiClient'
+import { ApiRequestError, apiFetch, getApiErrorMessage } from '../../services/apiClient'
 import type { CoachPracticeFeedback } from './PracticeFeedback'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -8,7 +8,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BookOpen, Brain, Compass, Lightbulb, MessagesSquare, X } from 'lucide-react'
 import { BrandMark, Button, Dialog, Field, Input, Skeleton, Textarea, toast, useSoftReveal } from '../../ui'
 import { parseConversationRouteId, getConversationPath } from '../../services/conversationRoute'
-import { listProjects, type ChatProject } from '../../services/conversationApi'
+import { getConversation, listProjects, type ChatProject } from '../../services/conversationApi'
 import { getLearningFocus, type LearningFocusHook } from '../../services/coachApi'
 import { createNote, suggestNoteMetadata } from '../../services/noteApi'
 import { mergeQuoteMetadata, type QuoteDraft } from './quoteMetadata'
@@ -49,6 +49,17 @@ interface EphemeralOpeningProbe {
   nudgeId?: string | null
 }
 
+function readActiveConversationId(): number | null {
+  try {
+    const raw = localStorage.getItem('chat_activeConversationId')
+    if (!raw) return null
+    const id = Number(raw)
+    return Number.isSafeInteger(id) && id > 0 ? id : null
+  } catch {
+    return null
+  }
+}
+
 function selectBalancedHooks(hooks: LearningFocusHook[] | undefined): LearningFocusHook[] {
   if (!hooks || hooks.length === 0) return []
   const check = hooks.find(item => item.role === 'check')
@@ -62,6 +73,13 @@ export function CoachPage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const routeId = parseConversationRouteId(params.conversationId)
+  const resumeAttemptedRef = useRef(false)
+  const resumeSuppressedRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const practice = useQuery({
     queryKey: ['coach', 'practice-feedback', routeId],
     queryFn: () => apiFetch<CoachPracticeFeedback[]>(`/api/learner-model/practice-feedback?conversation_id=${routeId}`),
@@ -143,6 +161,45 @@ export function CoachPage() {
   useEffect(() => {
     if (params.conversationId !== undefined && routeId === null) navigate('/', { replace: true })
   }, [navigate, params.conversationId, routeId])
+
+  // Reopening the coach (or returning from another tab) resumes the last active
+  // conversation instead of showing an empty new chat. Explicit new-chat and
+  // context-seeded launches carry params and stay on a fresh conversation.
+  useEffect(() => {
+    if (routeId !== null) {
+      resumeAttemptedRef.current = false
+      resumeSuppressedRef.current = false
+      return
+    }
+    if (params.conversationId !== undefined) return
+    // Any launch query (new chat, project, seeded draft/ask/probe) defines a
+    // fresh context. Suppress resume for the whole entry, including after the
+    // query is consumed and stripped from the URL.
+    if (Array.from(searchParams.keys()).length > 0) {
+      resumeSuppressedRef.current = true
+      return
+    }
+    if (resumeSuppressedRef.current || resumeAttemptedRef.current) return
+    resumeAttemptedRef.current = true
+    const savedId = readActiveConversationId()
+    if (savedId === null) return
+    void getConversation(savedId)
+      .then(conv => {
+        if (!mountedRef.current || conv.is_archived) return
+        navigate(getConversationPath(conv.id), { replace: true })
+      })
+      .catch(error => {
+        if (error instanceof ApiRequestError && error.status === 404) {
+          try {
+            if (localStorage.getItem('chat_activeConversationId') === String(savedId)) {
+              localStorage.removeItem('chat_activeConversationId')
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+      })
+  }, [navigate, params.conversationId, routeId, searchParams])
 
   useEffect(() => {
     setReplyQuotes([])
@@ -260,7 +317,8 @@ export function CoachPage() {
 
   // A new chat launched from a sidebar project must use that project's ID.
   // Clear the navigation hint after applying it so future plain chats do not
-  // accidentally inherit a previously selected project.
+  // accidentally inherit a previously selected project. Keep a `new=1` marker
+  // for explicit new chats so a reload/remount never resumes the previous one.
   useEffect(() => {
     const value = searchParams.get('project_id')
     if (value === null || routeId !== null) return
@@ -269,6 +327,7 @@ export function CoachPage() {
     setSearchParams(prev => {
       const next = new URLSearchParams(prev)
       next.delete('project_id')
+      if (value === 'none') next.set('new', '1')
       return next
     }, { replace: true })
   }, [routeId, searchParams, setSearchParams])

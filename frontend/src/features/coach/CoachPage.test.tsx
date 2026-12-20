@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../ui'
 import { CoachPage } from './CoachPage'
@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   sendDraft: vi.fn(async () => true),
   enqueue: vi.fn(() => true),
   steer: vi.fn(async () => true),
+  getConversation: vi.fn(async (id: number) => ({ id, is_archived: false, messages: [] })),
   listProjects: vi.fn(async () => [
     {
       id: 7,
@@ -52,6 +53,7 @@ vi.mock('../../stores/authStore', () => ({
 }))
 vi.mock('../../services/conversationApi', () => ({
   listProjects: mocks.listProjects,
+  getConversation: mocks.getConversation,
   getProject: vi.fn(async () => null),
   listConversations: vi.fn(async () => []),
   addProjectMaterial: vi.fn(),
@@ -154,9 +156,15 @@ let host: HTMLDivElement
 let root: Root
 let client: QueryClient
 let navigateFn: ReturnType<typeof useNavigate>
+let locationNow: ReturnType<typeof useLocation>
 
 function NavCapture() {
   navigateFn = useNavigate()
+  return null
+}
+
+function LocationCapture() {
+  locationNow = useLocation()
   return null
 }
 
@@ -169,8 +177,10 @@ async function renderPage(url: string) {
         <MemoryRouter initialEntries={[url]}>
           <TooltipProvider>
             <NavCapture />
+            <LocationCapture />
             <Routes>
               <Route path="/" element={<CoachPage />} />
+              <Route path="/coach" element={<CoachPage />} />
               <Route path="/conversations/:conversationId" element={<CoachPage />} />
             </Routes>
           </TooltipProvider>
@@ -188,6 +198,7 @@ beforeEach(() => {
   mocks.sendDraft.mockClear()
   mocks.enqueue.mockClear()
   mocks.steer.mockClear()
+  mocks.getConversation.mockReset().mockImplementation(async (id: number) => ({ id, is_archived: false, messages: [] }))
   mocks.lastComposerProps = null
   mocks.lastChrome = null
   mocks.useRightRailObstruction.mockReset()
@@ -370,4 +381,36 @@ it('removes duplicate canvas readerEdgeTab, registers right-rail obstruction whe
   ]
   await renderPage('/conversations/12')
   expect(mocks.lastComposerProps?.showFooterHint).toBe(false)
+})
+
+it('resumes the last active conversation when reopening the coach', async () => {
+  localStorage.setItem('chat_activeConversationId', '24')
+  await renderPage('/coach')
+  await settle()
+
+  expect(mocks.getConversation).toHaveBeenCalledWith(24)
+  expect(locationNow.pathname).toBe('/conversations/24')
+})
+
+it('does not resume when opening an explicit new chat', async () => {
+  localStorage.setItem('chat_activeConversationId', '24')
+  await renderPage('/coach?project_id=none')
+  await settle()
+  await settle()
+
+  expect(mocks.getConversation).not.toHaveBeenCalled()
+  expect(locationNow.pathname).toBe('/coach')
+  expect(locationNow.search).toContain('new=1')
+})
+
+it('does not resume the last conversation when opening a project', async () => {
+  localStorage.setItem('chat_activeConversationId', '24')
+
+  await renderPage('/coach?project_id=7')
+  await settle()
+  await settle()
+
+  expect(mocks.getConversation).not.toHaveBeenCalled()
+  expect(locationNow.pathname).toBe('/coach')
+  expect(locationNow.search).toBe('')
 })
