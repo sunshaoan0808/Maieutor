@@ -393,7 +393,15 @@ def ground_extraction_result(
                 spans.add(span)
         grounded_tuple = tuple(grounded)
         statement = _clean_statement(candidate.statement)
-        if not grounded_tuple or _is_uninformative(statement, grounded_tuple, unit_text):
+        from app.services.material_distillation_service import has_conclusion_overreach
+        if (
+            not grounded_tuple
+            or _is_uninformative(statement, grounded_tuple, unit_text)
+            or any(
+                has_conclusion_overreach(str(unit_text)[ev.char_start:ev.char_end], statement)
+                for ev in grounded_tuple
+            )
+        ):
             rejected_claims += 1
             continue
         grounded_claims.append(

@@ -448,6 +448,11 @@ class Lesson:
             flag_modified(conv, "updated_at")
         await db.flush()
         self.memory_done = True
+        try:
+            from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
+            await queue_learner_dna_distillation(db, self.uid, reason="post_lesson")
+        except Exception:
+            pass
 
     def finish(self, result):
         review_done = result["status"] == "settled"

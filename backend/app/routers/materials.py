@@ -1929,3 +1929,85 @@ async def generate_outline(
         raise HTTPException(status_code=404, detail=redact_sensitive_text(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"生成大纲失败: {format_ai_provider_error(e)}")
+
+
+@router.get("/{material_id}/distillation")
+async def get_material_distillation_overview(
+    material_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return silently distilled book, chapter, and exam playbooks for an owned material."""
+    from sqlalchemy import select as sa_select
+    from app.models.material_distillation import MaterialDistillation
+    from app.utils.utc import to_utc_iso
+
+    material = await get_owned_row(db, Material, material_id, int(current_user.id), not_found_detail="资料不存在")
+    rows = list((await db.scalars(
+        sa_select(MaterialDistillation)
+        .where(
+            MaterialDistillation.user_id == int(current_user.id),
+            MaterialDistillation.material_id == int(material.id),
+            MaterialDistillation.status != "reverted",
+        )
+        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+    )).all())
+    book = None
+    exam = None
+    chapters = []
+    seen_ch: set[int] = set()
+    for r in rows:
+        item = {
+            "id": int(r.id),
+            "scope": r.scope,
+            "chapter_id": r.chapter_id,
+            "status": r.status,
+            "summary_index": r.summary_index,
+            "payload": r.payload_json or {},
+            "updated_at": to_utc_iso(r.updated_at),
+        }
+        if r.scope == "book" and book is None:
+            book = item
+        elif r.scope == "exam" and exam is None:
+            exam = item
+        elif r.scope == "chapter" and r.chapter_id is not None and int(r.chapter_id) not in seen_ch:
+            seen_ch.add(int(r.chapter_id))
+            chapters.append(item)
+    return {
+        "material_id": int(material.id),
+        "title": material.title,
+        "ready": bool(book or exam or chapters),
+        "book": book,
+        "exam": exam,
+        "chapters": chapters,
+    }
+
+
+@router.get("/{material_id}/distillation/export-skill")
+async def export_material_distillation_skill(
+    material_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Export the material's silently distilled knowledge/playbook as a portable Agent Skills SKILL.md."""
+    from fastapi.responses import PlainTextResponse
+    from app.services.material_distillation_service import export_material_distillation_skill_md
+
+    overview = await get_material_distillation_overview(material_id, db=db, current_user=current_user)
+    if not overview["ready"]:
+        raise HTTPException(status_code=404, detail="该资料尚未生成静默蒸馏内容，阅读章节或稍后将自动完成")
+    chapter_items = [
+        {"chapter_id": c["chapter_id"], "status": c["status"], "concepts": (c.get("payload") or {}).get("concepts") or []}
+        for c in overview["chapters"]
+    ]
+    md = export_material_distillation_skill_md(
+        overview["title"],
+        book_distill=overview["book"],
+        chapter_distills=chapter_items,
+        exam_distill=overview["exam"],
+    )
+    return PlainTextResponse(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="material-{material_id}-SKILL.md"'},
+    )

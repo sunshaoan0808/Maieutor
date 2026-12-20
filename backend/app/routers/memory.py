@@ -627,3 +627,78 @@ async def restore_sleep_memory(memory_id: int, db: AsyncSession = Depends(get_db
         review_status='confirmed', resolution_reason='user_restore_sleep_memory')
     await db.commit()
     return {'id': memory_id, 'status': 'active'}
+
+
+class LearnerDnaUpdateRequest(BaseModel):
+    absorption_style: str | None = Field(default=None, max_length=320)
+    voice_and_boundaries: dict | None = None
+    recurring_blind_spots: list[dict] | None = None
+    study_rhythm: str | None = Field(default=None, max_length=200)
+    calibration_shots: list[dict] | None = None
+    honest_limits: list[str] | None = None
+
+
+@router.get("/learner-dna")
+async def get_my_learner_dna(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the learner's silently distilled cognitive & communication DNA (if ready)."""
+    from app.services.learner_dna_distillation_service import get_learner_dna
+    item = await get_learner_dna(db, int(current_user.id))
+    return {"ready": item is not None, "item": item}
+
+
+@router.put("/learner-dna")
+async def put_my_learner_dna(
+    body: LearnerDnaUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Allow the learner to edit their distilled DNA with lossless snapshot preservation."""
+    from app.utils.demo_guard import ensure_not_locked_demo_account
+    ensure_not_locked_demo_account(current_user, "修改学习 DNA")
+    from app.services.learner_dna_distillation_service import update_learner_dna
+    patch = {k: v for k, v in body.model_dump(exclude_none=True).items()}
+    item = await update_learner_dna(db, int(current_user.id), patch)
+    await db.commit()
+    return {"ready": True, "item": item}
+
+
+@router.post("/learner-dna/revert")
+async def revert_my_learner_dna(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Restore previous Learner DNA snapshot."""
+    from app.utils.demo_guard import ensure_not_locked_demo_account
+    ensure_not_locked_demo_account(current_user, "回滚学习 DNA")
+    from app.services.learner_dna_distillation_service import revert_learner_dna
+    item = await revert_learner_dna(db, int(current_user.id))
+    if item is None:
+        raise HTTPException(status_code=404, detail="没有可回滚的历史版本")
+    await db.commit()
+    return {"ready": True, "item": item}
+
+
+@router.get("/learner-dna/export-skill")
+async def export_my_learner_dna_skill(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Export the learner's distilled DNA as a portable Agent Skills SKILL.md document."""
+    from fastapi.responses import PlainTextResponse
+    from app.services.learner_dna_distillation_service import (
+        export_learner_dna_skill_md,
+        get_learner_dna,
+    )
+    item = await get_learner_dna(db, int(current_user.id))
+    if item is None:
+        raise HTTPException(status_code=404, detail="尚未生成学习 DNA，完成更多学习对话后将自动静默生成")
+    md = export_learner_dna_skill_md(item["dna"], label=f"{current_user.username}-learning-dna")
+    return PlainTextResponse(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="learning-dna-SKILL.md"'},
+    )
+

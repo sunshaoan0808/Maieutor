@@ -92,6 +92,7 @@ from app.models.obsidian_sync_schedule import ObsidianSyncSchedule  # noqa: F401
 from app.models.chat_ui_block import ChatUIBlock  # noqa: F401
 from app.models.side_thread import ChatSideThread  # noqa: F401
 from app.models.anchor_case import AnchorCase, AnchorCaseRevision  # noqa: F401
+from app.models.material_distillation import MaterialDistillation  # noqa: F401
 
 from sqlalchemy import event as _event
 from sqlalchemy.orm import Session as _Session
@@ -106,7 +107,7 @@ OWNER_REQUIRED_MODELS = (
     OutputEvaluation, ChapterQuizAttempt, DayCompletionAck, DiagnosticRun, LearningRoadmapVersion,
     LearningAvailability, LearningDayOverride, ManualStudyTimeEntry, ChatSkillDefinition,
     ConnectorConnection, ExternalEventInbox, ObsidianSyncSchedule, ChatUIBlock, ChatSideThread,
-    AnchorCase, AnchorCaseRevision,
+    AnchorCase, AnchorCaseRevision, MaterialDistillation,
 )
 
 

@@ -324,6 +324,17 @@ class MaterialService:
         await self.db.refresh(material)
         material_id = int(material.id)
         prepare_exercises(user_id, material_id, material.content, title=material.title)
+        if material.doc_role == "exam" and material.content and len(material.content.strip()) >= 40:
+            try:
+                from app.services.exam_distillation_service import queue_exam_distillation
+                from app.services.material_distillation_service import content_hash as _exam_hash
+                await queue_exam_distillation(
+                    self.db, int(user_id), material_id,
+                    source_hash_val=_exam_hash(material.content),
+                )
+                await self.db.commit()
+            except Exception:
+                await self.db.rollback()
 
         try:
             projection = await self._ingest_new_material(
@@ -1024,11 +1035,13 @@ class MaterialService:
                 if is_pdf and material.pdf_text_layer is None and extracted_now:
                     material.pdf_text_layer = True
                 top = [ch for ch in all_chapters if ch.parent_id is None]
+                became_full_extracted = False
                 if is_pdf and not mat_content.startswith("[P.") and material.content_status in ("pending", "partial") and top and all(
                     ch.content_status == "ready" and (ch.content or "").strip() for ch in top
                 ):
                     material.content = "\n\n".join(f"## {ch.title}\n\n{ch.content}" for ch in top)
                     material.content_status = "extracted"
+                    became_full_extracted = True
                     if material.doc_role_source != "manual":
                         material.doc_role = classify_doc_role(material.title, material.content)
                 await self.db.flush()
@@ -1044,6 +1057,32 @@ class MaterialService:
                 await checkpoint()
                 await self.db.commit()
                 prepare_exercises(user_id, material_id, next_content, cid=chapter_id, title=ch_title)
+                if became_full_extracted and settings.KNOWLEDGE_V2_ENABLED:
+                    try:
+                        from app.services.knowledge_source_service import register_material_source
+                        await register_material_source(self.db, user_id=user_id, material_id=material_id)
+                        await self.db.commit()
+                    except Exception:
+                        await self.db.rollback()
+                if next_content and len(next_content.strip()) >= 40:
+                    try:
+                        from app.services.material_distillation_service import (
+                            content_hash as _ch_distill_hash,
+                            queue_chapter_distillation,
+                        )
+                        await queue_chapter_distillation(
+                            self.db, user_id, material_id, chapter_id,
+                            source_hash_val=_ch_distill_hash(next_content),
+                        )
+                        if became_full_extracted and material.doc_role == "exam" and material.content:
+                            from app.services.exam_distillation_service import queue_exam_distillation
+                            await queue_exam_distillation(
+                                self.db, user_id, material_id,
+                                source_hash_val=_ch_distill_hash(material.content),
+                            )
+                        await self.db.commit()
+                    except Exception:
+                        await self.db.rollback()
                 ch_title = str(chapter.title or "")
                 ch_page_start, ch_page_end = chapter.page_start, chapter.page_end
                 ch_status = str(chapter.content_status or "ready")

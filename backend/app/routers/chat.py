@@ -1179,6 +1179,7 @@ class _ChatPromptParts:
     language_line: str = ""
     skill_appendix: str = ""
     persona_prompt: str = ""
+    learner_dna_block: str = ""
     conversation_digest: str = ""
     constraints: TurnIntent | None = None
     session_state_revision: int | None = None
@@ -2107,6 +2108,19 @@ def assemble_chat_prompt_with_budget(
                 source="persona:voice",
                 content=parts.persona_prompt.strip(),
                 truncatable=(protected_ux_tier == 1),
+                required=False,
+                min_tokens=20,
+            )
+        )
+
+    if parts.learner_dna_block and parts.learner_dna_block.strip() and effective_move != "pause":
+        fragments.append(
+            PromptFragment(
+                name="learner_dna",
+                tier=protected_ux_tier,
+                source="memory:learner_dna",
+                content=parts.learner_dna_block.strip(),
+                truncatable=True,
                 required=False,
                 min_tokens=20,
             )
@@ -3042,6 +3056,10 @@ async def chat_send(
             prompt_parts.language_line = language_line
             prompt_parts.persona_prompt = persona_prompt
             prompt_parts.skill_appendix = skill_appendix
+            from app.services.learner_dna_distillation_service import build_learner_dna_prompt_block
+            prompt_parts.learner_dna_block = await build_learner_dna_prompt_block(
+                db, user_id, independent=(independent or move['teaching_move'] == 'independent_check'),
+            )
             assembled_prompt_text, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts,
                 context_builder, independent=independent, declarations=declarations,
@@ -3765,6 +3783,10 @@ async def chat_send_sync(
             prompt_parts_sync.language_line = language_line_sync
             prompt_parts_sync.persona_prompt = persona_prompt
             prompt_parts_sync.skill_appendix = skill_appendix_sync
+            from app.services.learner_dna_distillation_service import build_learner_dna_prompt_block
+            prompt_parts_sync.learner_dna_block = await build_learner_dna_prompt_block(
+                db, user_id, independent=bool(question),
+            )
             assembled_sync_prompt, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts_sync,
                 context_builder, independent=independent,

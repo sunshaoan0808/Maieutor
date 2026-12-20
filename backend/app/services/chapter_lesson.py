@@ -361,7 +361,19 @@ async def _inputs(db, uid, payload, now):
         fallback = (evidence['stop'], *reversed(recent[:-1]), *gaps, *pending, *points) if target == cid else ()
         sample = await chapter_passage(db, uid, target, text, latest if target == cid else '',
                                        fallback_queries=fallback)
-        sources.append(dict(chapter_id=target, title=ch.title, excerpt=sample, digest=_hash(text)))
+        from app.services.material_distillation_service import (
+            content_hash as _distill_hash,
+            format_chapter_distillation_for_prompt,
+            get_verified_chapter_distillation,
+        )
+        distill = await get_verified_chapter_distillation(
+            db, uid, target, expected_source_hash=_distill_hash(text),
+        )
+        ch_entry = dict(chapter_id=target, title=ch.title, excerpt=sample, digest=_hash(text))
+        if distill:
+            ch_entry['distillation_id'] = distill['id']
+            ch_entry['distilled_knowledge'] = format_chapter_distillation_for_prompt(distill)
+        sources.append(ch_entry)
         if target == cid:
             # A legacy job's unverified labels can limit scope but never supply a diagnosis.
             scope_gaps = gaps if 'basis' in payload else payload.get('gaps', gaps)
@@ -433,7 +445,8 @@ def _grounded_goal(goal, excerpt, context):
 def _fingerprint(data, after_turn):
     # Match actual learning needs, not signal IDs, lesson capacity, or dates.
     keys = ('current', 'need_hash', 'intent', 'route_hash', 'content_hash', 'topics', 'gaps', 'blocker', 'pending', 'locale')
-    return _hash(['source-bound-v3', {k: data[k] for k in keys}, data['chapters'][0]['digest'],
+    return _hash(['source-bound-v4', {k: data[k] for k in keys}, data['chapters'][0]['digest'],
+                  data['chapters'][0].get('distillation_id'),
                   data['chapters'][0]['excerpt'],
                   None if after_turn else _substance(data['checkpoint'])])
 
@@ -493,6 +506,10 @@ async def _prepare(sessions, uid, job_id):
                 continue
             if not _grounded_goal(lesson.goal, excerpt, context):
                 rejected[str(lesson.chapter_id)] = 'unsupported_topic'
+                continue
+            from app.services.material_distillation_service import has_conclusion_overreach
+            if has_conclusion_overreach(lesson.quote, lesson.goal):
+                rejected[str(lesson.chapter_id)] = 'conclusion_overreach'
                 continue
             note = notes[str(lesson.chapter_id)]
             note.update(lesson.model_dump(exclude={'links', 'chapter_id'}, exclude_none=True),
