@@ -1290,3 +1290,11 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 ---
 
 下一阶段候选：H5P 可选第二层（分支剧情/互动视频/复杂课件，不替代主链路）、WebP/AVIF 图片变体（生产 uploads 实测 2,177 张图片共 196.1 MB、0 张 WebP，需先做页面级字节测量再决定是否值得改造）、P3 多 worker（须先迁移 MCP 进程内滑窗限流）。
+
+### 2026-12-20 上游全量合并部署（合并后首次上线）
+
+- **范围**：`merge/upstream-a7f345c` 合并 `origin/main`，合并提交 `c120829`（无冲突）；定向回归 `128 passed`。
+- **问题 1**：`docker compose config` 报 `MCP_PUBLIC_URL` 重复键；病根为合并后 compose 残留重复 env 映射；修法为删除重复行。
+- **问题 2**：compose 校验报 `chromadb`/`neo4j_shadow_data` 未定义卷；病根为合并后卷声明缺失；修法为补齐既有卷声明，保留现有数据卷。
+- **问题 3**：生产 backend 迁移 `20261219_118` 报 PostgreSQL `column "silent_reflection_enabled" is of type boolean but default expression is of type integer`；病根为布尔列使用 `server_default='1'`/`sa.text('1')`，SQLite 通过但 PostgreSQL 拒绝；修法统一改 `sa.true()/sa.false()`，事务回滚后迁移从 `20261218_109` 正常升至 `20261220_121`。
+- **验证**：备份 `/root/backups/maieutor_pre_upstream_merge_20261220_022330.sql.gz`（3.5M）；重建 backend/frontend；`docker compose ps` 三服务 healthy，前端 `ROOT=200`，DB `alembic_version=20261220_121`，布尔列默认值均为 `true/false`；修复提交已 push fork。
