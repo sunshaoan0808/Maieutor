@@ -1,9 +1,9 @@
 {
-  "latest_version": "2.4.0",
-  "release_notes": "启问 Maieutor v2.4.0：课后静默备课与单一路线章节教学、基于回忆与错因的随堂练习反馈及学习成长闭环 1.2、教材课后习题提取与直达、5 类可引用步骤的交互式教学教具、跨模型四协议可靠性加固与用户级能力拒绝隔离（迁移 103）、分屏笔记拖拽与表格/图表高亮、桌面端锁屏/休眠自动唤醒续接，以及全新双语真实界面宣传页。",
-  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.4.0",
-  "published_at": "2026-12-15T11:05:00Z",
+  "latest_version": "2.5.0",
+  "release_notes": "启问 Maieutor v2.5.0：全链路静默知识与学习 DNA 蒸馏引擎（随学随蒸当前章 + 后台蒸全书/单篇/文件夹骨架 + 透明可编辑可撤回「我的学习 DNA」+ 一键导出标准 SKILL.md，盲测教学分 6.4→9.3）、通用交互式学习卡片（Intelligent UI，安全沙盒按需生成任意学科参数交互卡片）、自然语言全面松绑与工具/Skill 渐进式披露及每日零成本自复盘、弹性分段教学节奏、夜间笔记诊断默认开启主模型、AI 模型配置精简为四大主流协议、社论风 Today 驾驶舱与主题融合番茄钟统计环图，以及数据库并发锁、预算退避与热索引生产级加固（迁移 110）。",
+  "release_page": "https://github.com/wlohf/Maieutor/releases/tag/v2.5.0",
+  "published_at": "2026-12-20T12:00:00Z",
   "downloads": {
-    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.4.0/Maieutor-Setup-2.4.0.exe"
+    "windows": "https://github.com/wlohf/Maieutor/releases/download/v2.5.0/Maieutor-Setup-2.5.0.exe"
   }
 }
