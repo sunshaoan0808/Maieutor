@@ -15,6 +15,7 @@ export interface ChallengeQuestionPayload {
   hint?: string
   explanation?: string
   source_quote?: string
+  source_quote_type?: 'verbatim' | 'paraphrase'
 }
 
 export interface ChallengeQuestion {
@@ -37,6 +38,7 @@ export interface ChallengeResult {
   reference_answer: string | null
   explanation: string | null
   source_quote: string | null
+  source_quote_type?: 'verbatim' | 'paraphrase'
   concept_id: number | null
   wrong_question_id: number | null
   self_reported_unknown?: boolean

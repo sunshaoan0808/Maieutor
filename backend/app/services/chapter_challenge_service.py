@@ -149,6 +149,7 @@ def _prepare_question(question: dict, attempt_id: str) -> dict:
         "hint": question["hint"],
         "explanation": question["explanation"],
         "source_quote": question["source_quote"],
+        "source_quote_type": question.get("source_quote_type", "verbatim"),
         "concept_id": question.get("concept_id"),
     }
     rng = random.Random(f"{attempt_id}:{index}")
@@ -248,6 +249,7 @@ def _result_from_record(index: int, record: dict, question: dict) -> dict:
         "reference_answer": question.get("reference_answer"),
         "explanation": question.get("explanation"),
         "source_quote": question.get("source_quote"),
+        "source_quote_type": question.get("source_quote_type", "verbatim"),
         "concept_id": question.get("concept_id"),
         "wrong_question_id": record.get("wrong_question_id"),
         "self_reported_unknown": bool(record.get("self_reported_unknown")),

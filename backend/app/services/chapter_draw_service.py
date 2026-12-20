@@ -83,6 +83,7 @@ def _prepare_card(card: dict) -> dict:
         "hint": card["hint"],
         "explanation": card["explanation"],
         "source_quote": card["source_quote"],
+        "source_quote_type": card.get("source_quote_type", "verbatim"),
         "concept_id": card.get("concept_id"),
         "reference_answer": answer,
         "payload": {
@@ -90,6 +91,7 @@ def _prepare_card(card: dict) -> dict:
             "hint": card["hint"],
             "explanation": card["explanation"],
             "source_quote": card["source_quote"],
+            "source_quote_type": card.get("source_quote_type", "verbatim"),
         },
     }
 

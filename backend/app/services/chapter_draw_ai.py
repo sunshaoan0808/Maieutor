@@ -14,6 +14,7 @@ from app.services.chapter_challenge_ai import (
     _normalized_quote,
     _prompt_key,
     _quote_is_grounded,
+    _resolve_quote_type,
     parse_json,
 )
 from app.utils.prompt_safety import wrap_untrusted_context
@@ -36,6 +37,7 @@ class DrawCard(BaseModel):
     hint: str = Field(min_length=1, max_length=1000)
     explanation: str = Field(min_length=1, max_length=3000)
     source_quote: str = Field(min_length=1, max_length=4000)
+    source_quote_type: Literal["verbatim", "paraphrase"] | None = None
     concept_id: int | None = None
 
 
@@ -65,7 +67,8 @@ def validate_generated_cards(
     allowed_concepts = {int(concept["id"]) for concept in source.get("concepts", [])}
     rows = []
     for card in ordered:
-        if not _quote_is_grounded(card.source_quote, content):
+        quote_type = _resolve_quote_type(card.source_quote_type, card.source_quote, content)
+        if quote_type is None:
             raise ValueError(f"Card {card.index} source_quote is not grounded in the chapter")
         if card.concept_id is not None and card.concept_id not in allowed_concepts:
             raise ValueError(f"Card {card.index} concept is outside the chapter")
@@ -92,6 +95,7 @@ def validate_generated_cards(
                 "hint": card.hint.strip(),
                 "explanation": card.explanation.strip(),
                 "source_quote": card.source_quote.strip(),
+                "source_quote_type": quote_type,
                 "concept_id": card.concept_id,
             }
         )
@@ -140,13 +144,13 @@ def _build_cards_prompt(source: dict, count: int = 5) -> str:
     return f"""Create exactly {count_word} two-sided knowledge card(s) for quick fragmented-time review of this chapter.
 A learner reads the front, tries to recall the answer, flips the card, then rates whether they remembered it.
 Return JSON only, with no markdown fences and no extra text.
-Output shape: {{"cards":[{{"index":0,"type":"card","prompt":"...","answer":"...","hint":"...","explanation":"...","source_quote":"...","concept_id":null}}]}}
+Output shape: {{"cards":[{{"index":0,"type":"card","prompt":"...","answer":"...","hint":"...","explanation":"...","source_quote":"...","source_quote_type":"verbatim","concept_id":null}}]}}
 Indexes are {index_text} and every card type is "card". Return exactly {count} card(s), no more and no fewer.
 prompt is the front: one self-contained active-recall question or cue that asks for a core point (definition, principle, mechanism, parameter/threshold, process step, causal relationship, quality criterion, or key distinction).
 answer is the back: the concise must-memorize answer, usually one to three sentences; it must directly answer the front.
 hint gives one short retrieval cue without revealing the full answer.
 explanation states why this key point matters and how it connects to the chapter, not just a copy of the answer.
-Every source_quote must be copied verbatim from substantive chapter prose; it must be an exact substring after whitespace normalization. Never quote table-of-contents lines, section lists, page headers/footers, copyright pages, or a bare 知识点/题型 list.
+source_quote is the evidence for the card. It MAY be either (a) a verbatim quote copied exactly from substantive chapter prose after whitespace normalization, with source_quote_type="verbatim", or (b) a faithful plain-language paraphrase of a substantive passage, with source_quote_type="paraphrase". For a paraphrase, preserve every number, unit, technical term and causal/ordering relationship from the source; never invent facts. A mix of both types across the cards is allowed and encouraged when natural. Never quote table-of-contents lines, section lists, page headers/footers, copyright pages, or a bare 知识点/题型 list.
 CORE KNOWLEDGE RULE (核心知识门槛): Each card must test one must-memorize core knowledge point and key takeaway from the chapter that a learner must retain and be able to apply. Cards in one response should cover distinct core points when the chapter allows, not variations of the same trivial fact. Prioritize what the chapter itself emphasizes as key content.
 Apply this test to every card: after removing the table of contents, page numbers and section titles, would this card still ask something a competent learner must remember and understand for real work or exams? If not, rewrite it around a core point. Do not fill the quota with trivia, author/book metadata, figure/table numbering, disclaimers, layout details, or bare word lookups.
 Forbidden low-value cards: asking what the table of contents/section list says; asking for a section number, section title, or page number; asking "which process is section 3.6?"; asking page counts, publisher, author, edition/ISBN, figure/table labels, or cover/copyright wording; matching or ordering bare section titles. Example of a forbidden card: "根据第3章目录，3.6节讲的是哪项工艺？".

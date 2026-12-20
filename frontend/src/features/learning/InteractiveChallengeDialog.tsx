@@ -268,7 +268,7 @@ function buildQuestionDiscussion(
     if (answer) lines.push(en ? `My answer: ${answer}` : `我的作答：${answer}`)
     if (result.reference_answer) lines.push(en ? `Reference answer: ${result.reference_answer}` : `参考答案：${result.reference_answer}`)
     if (result.explanation) lines.push(en ? `Explanation: ${result.explanation}` : `解析：${result.explanation}`)
-    if (result.source_quote) lines.push(en ? `Source: ${result.source_quote}` : `原文：${result.source_quote}`)
+    if (result.source_quote) lines.push(en ? `Evidence: ${result.source_quote}` : `依据：${result.source_quote}`)
     const starter = result.correct === true
       ? (en
         ? 'Please use questions to help me think deeper about why this is the key idea and how to recognize it next time. Do not give me the full answer immediately.'
@@ -758,7 +758,7 @@ export function InteractiveChallengeDialog({
       const lines = [question.type === 'card' ? `卡片：${question.prompt}` : `题目：${question.prompt}`]
       if (feedback.reference_answer) lines.push(`答案：${feedback.reference_answer}`)
       if (feedback.explanation) lines.push(`解析：${feedback.explanation}`)
-      if (feedback.source_quote) lines.push(`原文：${feedback.source_quote}`)
+      if (feedback.source_quote) lines.push(`依据：${feedback.source_quote}`)
       const saved = await createMemory({
         memory_key: `${question.type === 'card' ? '抽卡核心知识' : '挑战核心知识'}｜${chapter}｜${question.prompt}`.slice(0, 100),
         memory_value: lines.join('\n').slice(0, 2000),
