@@ -2,7 +2,25 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
-## 2026-12-20 晨间笔记诊断有偏差却静默判 no_issue（修复中）
+## 2026-12-20 对话反复报「未能生成正文 · gpt-5.6-luna」（已修，已部署）
+
+**现象**
+- 用户 2（生产账号）聊天每条新消息都失败：「当前模型不可用。在模型设置中选择供应商支持的模型并测试连接。 · gpt-5.6-luna」；日志对 `http://192.168.128.1:18323/v1/chat/completions`（cpa-hkvps）返回 400 `unknown provider for model gpt-5.6-luna`，`model_not_found`，conversation 20/21/22 连续失败。
+
+**病根**
+- `ai_routing_settings` 的 `chat_main` 场景行（id=11, user_id=2）在 12-18 03:34 被单独钉到 `cpa-hkvps · gpt-5.6-luna`；主用连接模型后来改成 `deepseek/deepseek-v4.1-flash`（12-20 05:27），但场景路由覆盖不会被全局主用模型变更清除，且该模型不在 provider 的 `available_models` 目录中。
+- 运行中的 backend 之前不会校验/清理目录外的旧场景路由模型；流式失败也没有切到热备。
+
+**修法**
+- 将 `ai_routing_settings` id=11 的 `provider_name/model` 清为 NULL，让主对话跟随全局主用模型（`cpa-hkvps · deepseek/deepseek-v4.1-flash`）；原值备份到 `ai_routing_settings_bak_20261220`。
+- 代码加固：`backend/app/ai/factory.py` 遇到不在 provider 显式 `available_models` 目录内的场景路由模型时忽略覆盖并回退到连接默认模型；`backend/app/routers/ai_settings.py` 保存供应商模型时自动清理失效的场景路由模型覆盖。补回归单测。
+
+**验证**
+- 库内 id=11 已为场景跟随主用；backend 容器 `AIProviderFactory.create_provider(user_id=2, scenario='chat_main')` 解析为 `cpa-hkvps deepseek/deepseek-v4.1-flash`。
+- 5:33 真实模型调用返回 `OK`；5:34 重新构建并部署 backend，健康检查 `healthy`，部署后再次解析为 `deepseek/deepseek-v4.1-flash`。
+- 定向回归 23 passed（新增 stale-route 回退、供应商切换清理路由、保留有效场景覆盖）。
+
+## 2026-12-20 晨间笔记诊断有偏差却静默判 no_issue（已修，已部署）
 
 **现象**
 - QA 账号 6 建临时笔记（material 20，内容故意写错“再流焊峰值 300℃、两种焊料施加方式相同”），调 `POST /api/notes/diagnose-recent` 返回 `scanned=1, probes_created=0`，`note_diagnosis_records.id=1` 落 `status=no_issue/issue_type=none/socratic_probe=NULL`，但 `internal_gap_summary` 明明写着“高估约65℃，把焊料施加方式与适用器件范围混同”。
@@ -15,7 +33,11 @@
 **修法**
 - 增加 `_material_evidence_grounded()`：先整串归一化匹配，失败时按句切分逐句（去空白/标点，至少 6 字）核对是否都出自 excerpt，允许跨页多句引用但拒绝编造句；`_apply_diagnosis` 用该函数替换精确子串检查。补回归单测；部署后用同一临时笔记复验 probe_ready。
 
-## 2026-12-20 合并后今日页 `/api/review/summary` 500（修复中）
+**验证**
+- 2026-12-20 08:10 UTC 生产复验（QA 6；素材 20 临时 `manual`，验后已还原 `auto`；快照并还原 `note_diagnosis_records.id=1`，清理临时 `agent_jobs`）：`POST /api/notes/diagnose-recent?lookback_hours=48&limit=5` 返回 200、`scanned=1, probes_created=1`，新记录 `status=probe_ready / issue_type=deviation`，probe 与跨页 evidence 均落库。
+- 同路径服务层用真实模型连续 3 次均 `probe_ready`（3/3）。备注：首次 HTTP 复跑仍有 1 次因当次模型输出变体未过 grounding/probe 安全门禁降级为 `no_issue`（未生成错误探针）；原“跨页多句 evidence 被整串精确匹配拒绝”的病根已修，偶发模型变体建议下一步加一次带纠偏重试，避免漏报。
+
+## 2026-12-20 合并后今日页 `/api/review/summary` 500（已修，已部署）
 
 **现象**
 - QA 账号登录桌面 Today 页，今日主行动下方显示「批量子请求异常 (500)」，`/api/_batch` 返回的 `/api/review/summary` 子请求状态 500；直接请求 `GET /api/review/summary` 也是 500 Internal Server Error。
@@ -24,9 +46,13 @@
 - 合并后的 `backend/app/routers/review.py` 的 `get_review_summary()` 使用 `func.count(...)` 与 `AnkiCard`，但文件顶部只导入 `select`、未导入 `func` 和 `AnkiCard`，运行时抛 `NameError: name 'func' is not defined`（`review.py:660`）。上游分支同文件同样缺失，已有路由测试尚未覆盖该接口。
 
 **修法**
-- `review.py` 补 `from sqlalchemy import func, select` 与 `from app.models.anki import AnkiCard`。待隔离验证/部署后更新状态与证据。
+- `review.py` 补 `from sqlalchemy import func, select` 与 `from app.models.anki import AnkiCard`。已完成隔离验证，04:01 部署新镜像。
 
-## 2026-12-20 合并前生产快照含孤儿 `account_events`，原样恢复会触发外键失败（待确认）
+**验证**
+- 直接请求 `GET /api/review/summary` 返回 200 `{"cards_due":0,"wrong_due":0,"tasks_due":0,"items":[]}`；生产日志 05:13–05:23 批量内部 `GET http://batch.local/api/review/summary` 连续 200。
+- 桌面 1440 宽真实登录 `/today` 复核：页面正常渲染「今日主行动 / 今日其他」，无「批量子请求异常」，所有 `/api/*` 响应均 200。仍显示旧错误的标签页需刷新一次。
+
+## 2026-12-20 合并前生产快照含孤儿 `account_events`，原样恢复会触发外键失败（已归档清理，恢复演练通过）
 
 **现象**
 - 用 `maieutor_pre_upstream_merge_20261220_022330.sql.gz` 恢复到临时 PostgreSQL 库时，`psql ON_ERROR_STOP=1` 在添加 `account_events_target_user_id_fkey` 时失败退出；生产库当前也能查到 `account_events.id=6` 的 `target_user_id=5` 没有对应 `users` 行，而该 FK 的 `convalidated=t`。
@@ -35,9 +61,13 @@
 - 生产库在某个时点写入了/遗留了无对应用户的 `account_events` 行（疑似禁用触发器期间删除用户或历史绕过约束写入），导致 `pg_dump` 备份虽能导出但无法按标准约束顺序完整恢复。合并迁移本身不受影响：忽略此约束错误恢复后的 109 快照可正常升级到 `20261220_121`。
 
 **修法**
-- 待确认业务含义后备份并清理孤儿 `account_events` 行（或归档），再做一次标准恢复演练；本次不动生产数据。
+- 2026-12-20 08:21 UTC 确认 `id=6` 是 `2026-12-12 17:16 UTC` 的 `user_registered` 事件（`target_user_id=5`，用户已不存在）；将整行 JSON 归档到 `/root/backups/maieutor_account_events_orphan_id6_20261220.json` 后从生产 `account_events` 删除。
 
-## 2026-12-20 课时页「本课自测」点击后卡在空白，没有轮询生成结果（修复中）
+**验证**
+- 清理后生产 `account_events` 余 6 行，孤儿事件查询为 0；重建备份 `/root/backups/maieutor_post_orphan_cleanup_20261220_0822.sql.gz`（3.6M，权限 600）。
+- 全新 `postgres:16-alpine` 临时库（`--network none`）用 `psql ON_ERROR_STOP=1` 标准恢复该备份：`RESTORE_RC=0`、无 ERROR/FATAL；恢复后 `alembic_version=20261220_121`，users=4 / materials=13 / chapters=74 / notes=6 / account_events=6，孤儿事件=0，未验证 FK=0（306 个 FK 全部 validated）。演练容器已停止并移除。
+
+## 2026-12-20 课时页「本课自测」点击后卡在空白，没有轮询生成结果（已修，已部署）
 
 **现象**
 - QA 账号在 `/lesson/3/72` 展开「练一练」点「开始自测」，按钮变成 waiting 但 180 秒内页面没有题目/错误/重试，只显示「本课自测」标题；同时 DB `chapter_quiz_attempts.id=25` 7 秒后就已是 `status=ready`。刷新后页面只显示「开始自测」，不恢复已生成好的 attempt 25。
@@ -47,7 +77,11 @@
 - 保留的 `LessonPage.tsx` 内联 `SelfTest` 合并后仍只覆盖 `ready/completed/failed`：`start()` 把 `generating` 状态直接塞进 `quiz` 后没有任何轮询/提示；`latest` query 只用 `completed` 取上次分数，不用它恢复 `ready/generating` 的最新 attempt。上游较新的 `ChapterQuizDialog` 已有 2 秒轮询与本地草稿恢复，但内联 SelfTest 未同步。
 
 **修法**
-- 给内联 `SelfTest` 补 `latest` 恢复与 `generating/grading` 轮询；`generating` 时显示加载态，完成后自动进入题目，失败时显示重试。待验证后更新状态。
+- 给内联 `SelfTest` 补 `latest` 恢复与 `generating/grading` 轮询；`generating` 时显示加载态，完成后自动进入题目，失败时显示重试。已按真实路径验证。
+
+**验证**
+- 提交 `b3535c2` 随当前镜像上线。生产 QA 账号 6（`/lesson/3/72`）：临时将已完成 attempt 26 移出（备份表），复刻“attempt 25 为最新 ready”的故障现场；桌面 1280×900 与移动 390×844 真实点击展开“练一练”后，均自动恢复“本课自测 1 / 3”并显示题目，无需再点“开始自测”，期间未创建新 attempt（仍为 23–25）。
+- 验收后从备份表还原 attempt 26（`completed/80`），4 条 attempt 23–26 齐全；证据 `/root/qa_selftest_verify_20261220.json`。
 
 ## 2026-12-19 学习流程收口：课程详情四 tab + 试点阶段 4–5 验收口径（已修，已部署）
 
