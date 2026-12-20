@@ -1345,3 +1345,17 @@ EPUB 三件套与 PDF 画布标记接进 `MaterialReader` 后，真机 CDP 验�
 - **问题 2**：compose 校验报 `chromadb`/`neo4j_shadow_data` 未定义卷；病根为合并后卷声明缺失；修法为补齐既有卷声明，保留现有数据卷。
 - **问题 3**：生产 backend 迁移 `20261219_118` 报 PostgreSQL `column "silent_reflection_enabled" is of type boolean but default expression is of type integer`；病根为布尔列使用 `server_default='1'`/`sa.text('1')`，SQLite 通过但 PostgreSQL 拒绝；修法统一改 `sa.true()/sa.false()`，事务回滚后迁移从 `20261218_109` 正常升至 `20261220_121`。
 - **验证**：备份 `/root/backups/maieutor_pre_upstream_merge_20261220_022330.sql.gz`（3.5M）；重建 backend/frontend；`docker compose ps` 三服务 healthy，前端 `ROOT=200`，DB `alembic_version=20261220_121`，布尔列默认值均为 `true/false`；修复提交已 push fork。
+
+### 2026-12-20 合并后浅色按钮字色/底色丢失（设计 Token 回归）
+
+- **现象**：合并后安卓 412px 浅色主题下，多个主按钮出现白字无底或对比度不足，无法辨认。
+- **病根**：合并解决冲突时 `frontend/src/design/tokens.css` 丢失了合并前的一批设计 token（`--mx-btn-ink-base`、`--mx-btn-paper-base`、`--mx-bar-glass`、兼容别名等），浅色主题下按钮/玻璃层/兼容别名变量未定义，回退到未适配的颜色。
+- **修法**：从合并前基线恢复缺失的 110 行 token（light + dark 两套），保留合并后的结构和其他改动。
+- **验证**：`npx vitest run src/ui/controls.styles.test.ts` → **15 passed**；重建 frontend 镜像并 `docker compose up -d frontend`；412px Android UA 下 `/today`、`/lesson`、`/material?id=20` 三页截图（`/root/srlab/mobile_light_today.png`、`mobile_light_lesson.png`）经 zen 池视觉复核：浅色主题按钮全部清晰可读、无横向溢出。改动仅 `tokens.css`，未连同其他未提交变更。
+
+### 2026-12-20 QA 识图兜底 429 不可用（视觉路由配置）
+
+- **现象**：QA 测试账号在聊天中上传图片后，看图工具连续返回 429「识图兜底模型仍被限流」，助手只能诚实回复看不到图片；QA 对话 19 已累计 3 轮失败。
+- **病根**：`ai_routing_settings` 的 `vision_fallback`（id=64）指向 zen-free 网关的 `nemotron-3.5-super-vl-free`，该免费模型被上游永久限额（429 `Free usage limit reached`）；`nvidia/nemotron-3.5-super-vl-120b-a12b` 走网关时 190s 超时/422，`nemotron-3-nano-omni` 同样超时；`mimo-v2.6-flash-free` 实测可用（8–15s 正确读出测试图，偶发 `free_tier_dip` 429 可重试）。
+- **修法**：将 `ai_routing_settings.id=64` 的 model 改为 `mimo-v2.6-flash-free`（provider 仍为 `zen-free`/id=37）；并把 `mimo-v2.6-flash-free` 加入 provider 37 的 `available_models` 供设置页选择。仅影响 QA 测试账号（user6），未改生产用户配置。
+- **验证**：真实 CDP UI 验收（`/root/srlab/qa_vision_ui.py`，先 `/today` 登录、SPA 切到对话 19 防 auth 重定向竞态，再发消息轮询 DB）→ 24.4s 拿到新回复（消息 id=63/64）：明确回答数字 **7402**、蓝色实心圆、黄色实心矩形、绿色实心三角形，`HAS_7402=True SHAPES=4 COLORS=3`；页面滚到底截图 `/root/srlab/qa_vision_ui.png` 经视觉复核内容与排版正常。脚本防旧消息误判、SPA 路由稳定。遗留：免费模型偶发 429 需重试。
