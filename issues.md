@@ -2,7 +2,7 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
-## 2026-12-20 试点阶段 5 只有静态口径，缺交互式三边界追问（已修，本地已验，未提交未部署）
+## 2026-12-20 试点阶段 5 只有静态口径，缺交互式三边界追问（已修，已提交并部署）
 
 **现象**
 - 阶段 5（费曼复述与边界追问）只把「因果链 + 三边界」写进评估 prompt，学习者写一段复述就直接打分；没有「先复述、再答 3 个边界题、再综合评估」的交互。
@@ -19,9 +19,10 @@
 - 后端：`tests/test_pilot_boundary_service.py`、`tests/test_pilot_stage_eval.py` 共 `22 passed`（110.11s）。
 - 前端：`tsc --noEmit` EXIT=0；`EvalDialog.test.tsx` / `evalAttempt.test.ts` / `EvalDialogInterview.test.tsx` 共 `22 passed`；`npm run build` EXIT=0（仅既有 `::highlight` lightningcss 警告）。`npm run css:audit` 未报本次改动文件，但全量仍被 4 个既有未定义 token 阻塞（`coach.module.css`、`materials.module.css`、`pdfViewer.module.css`、`ReaderMarksPanel.module.css`，均为未改动文件）。
 - 隔离真实模型验证（克隆库 `maieutor_boundary_qa`、临时 backend `127.0.0.1:18092`、任务 25，`cpa-hkvps · deepseek/deepseek-v4.1-flash`）：弱复述 + 弱边界答 `28` 分（passed=false）；边界答好但复述不足 `68` 分（passed=false）；补充复述且三边界答好 `92` 分（passed=true，任务完成），证明门禁与评分路径都真实生效。
-- 真实浏览器（raw CDP，桌面 1280×900 / 移动 390×844，任务 30/31）：均真实点击展开今日任务、生成 3 道边界题、逐题作答并提交；桌面 `88` 分、移动 `89` 分，均 `passed=true` 且任务完成；移动端验证了「未生成题前提交」与「只答 2 题提交」两条拦截；两端无横向溢出、无 JS 错误；结果页三边界记录 3 条。证据：`/tmp/qa-ui-desktop.json`、`/tmp/qa-ui-mobile.json`、`/tmp/maieutor-desktop.png`、`/tmp/maieutor-mobile.png`。
+- 真实浏览器（raw CDP，桌面 1280×900 / 移动 390×844，任务 30/31）：均真实点击展开今日任务、生成 3 道边界题、逐题作答并提交；桌面 `88` 分、移动 `89` 分，均 `passed=true` 且任务完成；移动端验证了「未生成题前提交」与「只答 2 题提交」两条拦截；两端无横向溢出、无 JS 错误；结果页三边界记录 3 条。证据：`/root/qa_boundary_interactive_20261220/qa-ui-desktop.json`、`qa-ui-mobile.json`、`maieutor-desktop.png`、`maieutor-mobile.png`。
 - 历史恢复：`GET /api/learning/evaluations?task_id=30|31&output_only=true` 均返回 3 条已作答 `pilot_boundary`；两侧 `source_hint` 逐一核对均逐字存在于章节 59 原文。
 - 生产隔离：全程使用临时克隆库与 18092/18093 端口，未改生产库、未变更生产服务；验证后已清理临时容器、库、Vite 与临时数据目录（截图与 JSON 证据保留）。
+- 提交与部署（2026-12-20 13:07–13:14 UTC）：提交 `11f6d4786364d3e62780cdbaae480ddf98d97ea0` 已推送到 `fork/merge/upstream-a7f345c`；发布前 PostgreSQL 备份 `/srv/backups/mnemox/mnemox-postgres-20261220T130710Z.dump` 通过 SHA-256 与独立库恢复校验（165 张公共表）；按该提交重建 backend/frontend，前端镜像保留旧版 73 个带哈希资源（共 517 个静态资源）；`docker compose up -d --no-deps --no-build backend frontend` 切换，数据库容器未重建、无迁移；`verify_deployment.py --expected-revision 11f6d47...` 返回 `ok=true`（后端 744 文件、前端 951 源文件、517 静态资源、标签与 Nginx 配置全部匹配）；公网 `https://maieutor.310808.xyz/` 与 `/health` 200、`/api/auth/me` 401、未登录 `POST /api/learning/pilot-boundary-questions` 401（路由已生效）、新旧前端资源均 200。旧镜像保留为 `maieutor-backend:rollback-20261220-before-11f6d47` 和 `maieutor-frontend:rollback-20261220-before-11f6d47`。既有 `ai_routing_settings_bak_20261220` 手工备份表使 `alembic check` 仍报告额外表（非本次变更，未动该表）。
 
 ## 2026-12-20 晨间笔记诊断偶发模型变体被门禁降级为 no_issue（已修，已部署）
 
