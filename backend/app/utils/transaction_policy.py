@@ -542,4 +542,76 @@ TRANSACTION_OWNERS: dict[str, TransactionOwner] = {
         TransactionOwnerKind.DURABLE_WORKFLOW,
         "Deactivates the user's other profiles and activates the selected owned profile in one locked transaction so exactly one profile stays active.",
     ),
+    "app.services.anchor_case_service.execute_anchor_case_tool": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns an isolated Coach tool session to commit auto-created, initialized, reconfigured, or evolved anchor-case revisions before returning the tool receipt.",
+    ),
+    "app.services.chapter_challenge_service._run_challenge_generation": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns challenge persistence in an isolated background session: stores generated questions and clears the lease only when the reservation token still matches.",
+    ),
+    "app.services.chapter_quiz_service._run_quiz_generation": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns quiz persistence in an isolated background session: stores generated questions and clears the lease only when the reservation token still matches.",
+    ),
+    "app.services.chat_mindmaps.create_coach_mindmap": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns an isolated Coach tool session to persist the interactive mindmap ChatUIBlock, harvested graph edges, and conversation timestamp before returning its receipt.",
+    ),
+    "app.services.chat_question_sets.create_coach_question_set": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns an isolated Coach tool session to persist the generated in-chat practice question set ChatUIBlock and conversation update before returning its receipt.",
+    ),
+    "app.services.chat_question_sets.record_question_display": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Persists the execution and exposure receipt together before acknowledging display so subsequent attempts see prior exposure.",
+    ),
+    "app.services.chat_question_sets.submit_question_set_answers": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits accepted answers and idempotent receipts before model I/O; separately caches feedback without risking loss of submitted answers.",
+    ),
+    "app.services.chat_titles.generate_and_persist_conversation_title": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Owns the independent post-turn title session and rechecks ownership and the provisional title after model I/O before committing.",
+    ),
+    "app.services.chat_turn_persistence._checkpoint_turn": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits the daily handoff and the learner's explicit next-step edit together so the client can read the checkpoint when streaming ends.",
+    ),
+    "app.services.chat_turn_persistence._finish_lesson": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Publishes the explicitly closed lesson on its background session after rechecking the final turn and card version.",
+    ),
+    "app.services.coach_idle_digest_worker.run_idle_settlement_iteration": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Periodic background worker opens an isolated session per idle conversation and commits lossless session settlement checkpoints independently.",
+    ),
+    "app.services.handoff_refinement.refine_handoff": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns the dedicated handoff lease and budget transaction and a version-checked publication transaction; no model I/O in a domain transaction.",
+    ),
+    "app.services.handoff_refinement.run_due_handoffs": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Owns cancellation of expired or no-longer-owned handoff jobs in its isolated worker session.",
+    ),
+    "app.services.material_workspace_service.auto_prepare_material_workspace": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Commits deterministic chapters, book mindmap, and active material goal before external AI roadmap synthesis, then commits the finalized dynamic roadmap checkpoint.",
+    ),
+    "app.services.metacognitive_synthesis_service._run_silent_reflection_for_user": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Commits memory compaction and observer insight refresh in separate short worker transactions so LLM synthesis never holds open DB locks.",
+    ),
+    "app.services.note_diagnosis_service.run_nightly_note_diagnosis_cycle": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Scheduled nightly worker opens a dedicated session per recently active user in their local sleep window and commits newly created note diagnosis probes.",
+    ),
+    "app.services.practice_coaching.enqueue_coaching.run": TransactionOwner(
+        TransactionOwnerKind.INDEPENDENT_WORKER,
+        "Saves the review in an isolated session only for the original, still pending learner response.",
+    ),
+    "app.services.practice_coaching.review_answer": TransactionOwner(
+        TransactionOwnerKind.DURABLE_WORKFLOW,
+        "Ends the provider-settings transaction after the answer checkpoint and before making the external feedback request.",
+    ),
 }
