@@ -204,8 +204,20 @@ def render_learner_dna_prompt(payload: dict[str, Any], *, independent: bool = Fa
 
     if len(lines) <= 1:
         return ""
+    if independent:
+        lines.append(
+            "- 独立复测边界：仅呈现场景、输入条件与可观测现象，不提前泄露核心术语、结论标签或暗示性比喻；"
+            "待学习者独立作答后再做拆解。"
+        )
+    else:
+        lines.append(
+            "- 篇幅与节奏运用（弹性原则，不做死字数限制）：以上呈现偏好是按需工具箱，不必在同一轮里一股脑全堆出来，"
+            "也避免连续多轮机械套用固定小标题和同类比喻。能循序渐进的知识点尽量拆成一段一段来学，"
+            "本轮挑最有效的 1～2 种形式讲透核心一小步、降低阅读门槛，其余留到下一轮展开；"
+            "若是本身不适合割裂、需要一次讲完整才能看懂的知识点（或用户明确要求展开），则自然用稍充实的篇幅讲透。"
+        )
     lines.append("- 边界：若学习者本轮提出不同要求或纠正，立刻以本轮原话为准。")
-    return "\n".join(lines)[:1400]
+    return "\n".join(lines)[:1700]
 
 
 def export_learner_dna_skill_md(payload: dict[str, Any], *, label: str = "my-learning-dna") -> str:

@@ -154,8 +154,11 @@ async def test_stage1_learner_dna_threshold_distill_antispoyer_revert_and_export
             independent_prompt = await build_learner_dna_prompt_block(db, 1, independent=True)
             assert "碰到函数先给一个小示意图" in normal_prompt
             assert "用现金流方向举例" in normal_prompt
+            assert "不做死字数限制" in normal_prompt
+            assert "拆成一段一段来学" in normal_prompt
             assert "碰到函数先给一个小示意图" not in independent_prompt
             assert "用现金流方向举例" not in independent_prompt
+            assert "不提前泄露核心术语" in independent_prompt
             assert "精炼直接" in independent_prompt  # Non-spoiler tone preserved
 
             # Export portable SKILL.md
