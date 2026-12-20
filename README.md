@@ -244,60 +244,58 @@
 
 ```mermaid
 flowchart TB
-    subgraph Client["客户端与外部入口层"]
-        Web["Web 工作台<br/>React 18 · TypeScript · Vite · 4 入口极简导航 · 常驻右侧工具栏 · IndexedDB 离线同步"]
-        Desktop["Windows 桌面端<br/>Electron · 启动画面 · 自动更新 · 资源管理器直开 · 本地后端托管"]
-        Ext["外部协同生态<br/>ChatGPT MCP / OAuth · Obsidian 定时同步"]
+    subgraph Client["客户端与外部入口"]
+        Web["Web 工作台<br/>React 18 · TypeScript · IndexedDB"]
+        Desktop["Windows 桌面端<br/>Electron · 本地后端托管"]
+        Ext["外部生态<br/>ChatGPT MCP · Obsidian"]
     end
 
-    subgraph Gateway["API 与协议网关层 (FastAPI · Uvicorn · 纯 ASGI 中间件)"]
-        REST["REST API & SSE 流式引擎<br/>JWT 认证 · 速率限制 · 流式中途转向 · 三段流式摘要超时"]
-        MCP["Streamable HTTP MCP Server<br/>OAuth 2.0 / PAT · 外部学习记忆桥接"]
+    subgraph Gateway["API 与协议网关 · FastAPI"]
+        REST["REST 与 SSE 流式引擎<br/>JWT · 限流 · 中途转向"]
+        MCP["Streamable HTTP MCP<br/>OAuth 2.0 · PAT"]
     end
 
-    subgraph Core["核心智能与教学引擎 (app/services & app/agents)"]
-        Coach["主动学习教练 Agent<br/>渐进式工具/Skill 披露 · 每日零成本自复盘 · Intelligent UI 卡片 · 表单题卡 · present_mindmap"]
-        Continuity["静默蒸馏与记忆治理引擎<br/>教材/文件夹认知骨架 · 我的学习 DNA · SKILL.md 导出 · 夜间笔记诊断 · 三层章节续接 · 无锁可逆压缩"]
-        RAG["大资料队列与统一检索引擎<br/>P0/P1/P2 章节预处理 · 扫描版懒视觉 OCR · 统一资料/笔记树 · pg_trgm + SQL 投影 + RRF"]
-        Loop["学习闭环与分层规划引擎<br/>月/周/日习惯感知 AI 规划器 · 文件夹/全书导图 · FSRS · 48h 防泄题变式复测 · 今日主行动"]
+    subgraph Core["核心教学与静默蒸馏引擎"]
+        Coach["主动学习教练 Agent<br/>渐进式工具披露 · 每日自复盘<br/>Intelligent UI · 交互题卡"]
+        Distill["全链路静默蒸馏与记忆<br/>教材与文件夹认知骨架<br/>学习 DNA · SKILL.md 导出"]
+        RAG["大资料与统一检索<br/>P0 跳章抢占 · 扫描懒 OCR<br/>pg_trgm + SQL 混合检索"]
+        Loop["学习闭环与分层规划<br/>月周日 AI 规划 · XMind 导图<br/>FSRS · 48h 防泄题复测"]
     end
 
-    subgraph AI["AI 模型与工具路由层 (app/ai)"]
-        Router["多场景模型路由与探测<br/>主对话 / 摘要结算 / 视觉 OCR / 重排 · 30 分钟缓存前测 + 失败反测分诊"]
-        Providers["四大主流协议适配<br/>OpenAI Chat Completions · OpenAI Responses · Anthropic Messages · Gemini · Ollama / LM Studio"]
-        WebTools["安全外部工具<br/>多源联网搜索 · 缓存 · SSRF 安全网页剪藏"]
+    subgraph AI["AI 模型路由与外部工具"]
+        Router["多场景路由与探测<br/>主对话 · 蒸馏 · 视觉 OCR"]
+        Providers["四大主流协议与本地模型<br/>OpenAI · Anthropic · Gemini · Ollama"]
+        WebTools["安全外部工具<br/>多源搜索 · SSRF 安全剪藏"]
     end
 
-    subgraph Storage["PostgreSQL / SQL 单一规范存储与异步投影层"]
-        SQL[("Canonical SQL 单一真相库<br/>SQLite (本地/桌面) / PostgreSQL 16 + pg_trgm (生产)<br/>110 版 Alembic 迁移 · 承载 RAG 投影 / 蒸馏骨架 / 概念图谱 / 时态记忆")]
-        Files[("本地上传与媒体存储卷<br/>原文档 · 按页插图 · 笔记截图 · OCR 缓存")]
-        Outbox["Projection Outbox & 后台 Worker<br/>章节优先队列 · 静默蒸馏 · 夜间笔记诊断 · 会话结算 · 自动分类打标 · 记忆巩固"]
+    subgraph Storage["单 PostgreSQL 存储与后台任务"]
+        SQL[("Canonical SQL 真相库<br/>PostgreSQL 16 或 SQLite · 110 版迁移")]
+        Files[("本地媒体卷<br/>原文档 · 教材插图 · OCR 缓存")]
+        Outbox["异步后台 Worker<br/>优先预处理 · 静默蒸馏 · 夜间诊断"]
     end
 
-    Web -->|REST / SSE| REST
-    Desktop -->|本地回环| Web
-    Ext -->|MCP / OAuth| MCP
+    Web -->|"REST / SSE"| REST
+    Desktop -->|"本地回环"| Web
+    Ext -->|"MCP / OAuth"| MCP
 
     REST --> Coach
-    REST --> Continuity
+    REST --> Distill
     REST --> RAG
     REST --> Loop
     MCP --> Coach
-    MCP --> Loop
 
     Coach --> Router
-    Continuity --> Router
+    Distill --> Router
     RAG --> Router
     Loop --> Router
     Router --> Providers
     Coach --> WebTools
 
     Coach --> SQL
-    Continuity --> SQL
-    Loop --> SQL
+    Distill --> SQL
     RAG --> SQL
+    Loop --> SQL
     RAG --> Files
-    SQL --> Outbox
     Outbox --> SQL
     Outbox --> Files
 ```
@@ -306,12 +304,12 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    A["1. 资料输入与优先预处理<br/>统一资料/笔记树 · P0 跳章抢占 · 扫描版懒 OCR"] --> B["2. 导图、路线与三层计划<br/>XMind 画布导图 · AI 动态路线 · 月/周/日习惯感知规划"]
-    B --> C["3. 章节沉浸共学<br/>无感激活教学模板 · 交互表单题卡<br/>无工具栏实时笔记 + 划词小窗"]
-    C --> D["4. 课后整理与夜间诊断<br/>原话溯源 · 自动分类打标<br/>夜间笔记诊断 · 三层跨窗续接"]
-    D --> E["5. 48h 脉络+变式复测<br/>FSRS 调度 · 知识脉络回溯<br/>全新场景变式题 · 诚实掌握态"]
-    E --> F["6. 今日单一主行动<br/>次日反例追问 + 唯一最重要一步<br/>驱动持续掌握闭环"]
-    F -.->|持续迭代| C
+    A["1. 资料输入与静默蒸馏<br/>P0 跳章抢占 · 扫描懒 OCR<br/>随学随蒸当前章与全书骨架"] --> B["2. 导图、路线与三层计划<br/>XMind 画布导图 · 蒸馏先修路线<br/>月周日习惯感知规划"]
+    B --> C["3. 章节沉浸共学<br/>渐进式工具披露 · Intelligent UI 卡片<br/>无工具栏实时笔记 + 划词小窗"]
+    C --> D["4. 课后整理与夜间诊断<br/>学习 DNA 动态提纯 · 原话溯源<br/>夜间读笔记 · 自动打标"]
+    D --> E["5. 48h 脉络变式复测<br/>FSRS 调度 · 防泄题护栏<br/>全新场景变式题 · 诚实掌握态"]
+    E --> F["6. 今日单一主行动<br/>次日反例追问 + 交接续学<br/>一键导出 SKILL.md"]
+    F -.->|"持续迭代"| C
 ```
 
 ### 技术栈与目录速览

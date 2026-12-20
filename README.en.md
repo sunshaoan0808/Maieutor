@@ -231,60 +231,58 @@ Only the real gotchas that frequently trip people up:
 
 ```mermaid
 flowchart TB
-    subgraph Client["Client & External Entry Layer"]
-        Web["Web Workspace<br/>React 18 · TypeScript · Vite · 4-Core Sidebar · Persistent Utility Rail · IndexedDB Sync"]
-        Desktop["Windows Desktop App<br/>Electron · Splash · Auto-Update · Explorer File Actions · Managed Local Backend"]
-        Ext["External Ecosystem<br/>ChatGPT MCP / OAuth · Scheduled Obsidian Sync"]
+    subgraph Client["Client and External Entry"]
+        Web["Web Workspace<br/>React 18 · TypeScript · IndexedDB"]
+        Desktop["Windows Desktop<br/>Electron · Managed Local Backend"]
+        Ext["External Ecosystem<br/>ChatGPT MCP · Obsidian Sync"]
     end
 
-    subgraph Gateway["API & Protocol Gateway (FastAPI · Uvicorn · Pure ASGI Middleware)"]
-        REST["REST API & SSE Streaming Engine<br/>JWT Auth · Rate Limiting · Mid-Stream Steering · 3-Stage Digest Timeouts"]
-        MCP["Streamable HTTP MCP Server<br/>OAuth 2.0 / PAT · External Learning Memory Bridge"]
+    subgraph Gateway["API and Protocol Gateway · FastAPI"]
+        REST["REST and SSE Streaming<br/>JWT · Rate Limit · Mid-Stream Steer"]
+        MCP["Streamable HTTP MCP<br/>OAuth 2.0 · PAT"]
     end
 
-    subgraph Core["Core Intelligence & Teaching Engine (app/services & app/agents)"]
-        Coach["Proactive Study Coach Agent<br/>Progressive Tool/Skill Disclosure · Zero-Token Self-Review · Intelligent UI Cards · Form Quizzes · present_mindmap"]
-        Continuity["Silent Distillation & Memory Engine<br/>Book/Folder Skeletons · Learner DNA · SKILL.md Export · Nightly Note Diagnosis · 3-Layer Handoff · Lock-Free Compaction"]
-        RAG["Priority Material Prep & Unified Retrieval<br/>P0/P1/P2 Chapter Queue · Scanned Lazy OCR · Unified Library Tree · pg_trgm + SQL Projection + RRF"]
-        Loop["Learning Loop & Hierarchical Planner<br/>3-Tier Habit-Aware AI Plans · Folder/Book Mindmaps · FSRS · 48h Spoiler-Free Retests · Today Cockpit"]
+    subgraph Core["Core Teaching and Silent Distillation Engine"]
+        Coach["Proactive Study Coach<br/>Progressive Tool Disclosure · Self-Review<br/>Intelligent UI · Form Cards"]
+        Distill["Silent Distillation and Memory<br/>Book and Folder Cognitive Skeletons<br/>Learner DNA · SKILL.md Export"]
+        RAG["Large Materials and Retrieval<br/>P0 Preemption · Scanned Lazy OCR<br/>pg_trgm + SQL Hybrid RAG"]
+        Loop["Learning Loop and Planner<br/>3-Tier AI Plans · XMind Canvas<br/>FSRS · 48h Spoiler-Free Retests"]
     end
 
-    subgraph AI["AI Model & Tool Routing (app/ai)"]
-        Router["Multi-Scenario Model Router & Probing<br/>Chat / Fast Digest / Vision OCR / Rerank · 30-Min Cached Preflight & Post-Failure Triage"]
-        Providers["4 Major Protocols + Local Models<br/>OpenAI Chat Completions · OpenAI Responses · Anthropic Messages · Gemini · Ollama / LM Studio"]
-        WebTools["Safe External Tools<br/>Multi-Source Web Search · Cache · SSRF-Safe Web Fetch"]
+    subgraph AI["AI Routing and Safe Tools"]
+        Router["Multi-Scenario Model Router<br/>Chat · Distillation · Vision OCR"]
+        Providers["4 Major Protocols + Local<br/>OpenAI · Anthropic · Gemini · Ollama"]
+        WebTools["Safe External Tools<br/>Multi-Source Search · SSRF Fetch"]
     end
 
-    subgraph Storage["Converged PostgreSQL / SQL Storage & Async Projection"]
-        SQL[("Canonical SQL Single Source of Truth<br/>SQLite (Local/Desktop) / PostgreSQL 16 + pg_trgm (Prod)<br/>110 Alembic Revisions · RAG Projections · Distillations · Concept Graph · Temporal Memory")]
-        Files[("Local Upload & Media Volumes<br/>Source Docs · Extracted Page Figures · Note Images · OCR Cache")]
-        Outbox["Projection Outbox & Background Workers<br/>Priority Chapter Queue · Silent Distillation · Nightly Diagnosis · Auto-Tagging · Memory Consolidation"]
+    subgraph Storage["Single PostgreSQL Storage and Workers"]
+        SQL[("Canonical SQL Truth Store<br/>PostgreSQL 16 or SQLite · 110 Migrations")]
+        Files[("Local Media Volume<br/>Source Docs · Figures · OCR Cache")]
+        Outbox["Async Background Workers<br/>Priority Prep · Distillation · Nightly Diagnosis"]
     end
 
-    Web -->|REST / SSE| REST
-    Desktop -->|Loopback| Web
-    Ext -->|MCP / OAuth| MCP
+    Web -->|"REST / SSE"| REST
+    Desktop -->|"Loopback"| Web
+    Ext -->|"MCP / OAuth"| MCP
 
     REST --> Coach
-    REST --> Continuity
+    REST --> Distill
     REST --> RAG
     REST --> Loop
     MCP --> Coach
-    MCP --> Loop
 
     Coach --> Router
-    Continuity --> Router
+    Distill --> Router
     RAG --> Router
     Loop --> Router
     Router --> Providers
     Coach --> WebTools
 
     Coach --> SQL
-    Continuity --> SQL
-    Loop --> SQL
+    Distill --> SQL
     RAG --> SQL
+    Loop --> SQL
     RAG --> Files
-    SQL --> Outbox
     Outbox --> SQL
     Outbox --> Files
 ```
@@ -293,12 +291,12 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    A["1. Ingest & Priority Prep<br/>Unified Materials/Notes Tree · P0 Chapter Preempt · Lazy Visual OCR"] --> B["2. Mindmaps, Roadmap & 3-Tier Plans<br/>XMind Canvas Maps · AI Roadmap · Habit-Aware Month/Week/Day Planner"]
-    B --> C["3. Guided Chapter Study<br/>Seamless Prompt Templates · Form Cards<br/>Toolbar-Free Live Notes + Side Threads"]
-    C --> D["4. Lesson Review & Diagnosis<br/>Original Answers · Silent Auto-Tagging<br/>Nightly Note Diagnosis · 3-Layer Handoff"]
-    D --> E["5. 48h Lineage + Variant Retest<br/>FSRS Scheduling · Concept Lineage<br/>Novel-Scenario Variants · Honest Mastery"]
-    E --> F["6. Today Single Primary Action<br/>Next-Day Counterexample Probe + #1 Highest-Leverage Step"]
-    F -.->|Closed Loop| C
+    A["1. Ingest and Silent Distill<br/>P0 Preempt · Scanned Lazy OCR<br/>Chapter and Full-Book Skeletons"] --> B["2. Mindmaps and 3-Tier Plans<br/>XMind Canvas · Distilled Roadmap<br/>Habit-Aware Month/Week/Day Plans"]
+    B --> C["3. Guided Chapter Study<br/>Progressive Tools · Intelligent UI<br/>Toolbar-Free Notes + Side Threads"]
+    C --> D["4. Review and Nightly Check<br/>Live Learner DNA · Source Audit<br/>Nightly Note Diagnosis · Auto-Tag"]
+    D --> E["5. 48h Spoiler-Free Retest<br/>FSRS Schedule · Concept Lineage<br/>Novel Variants · Honest Mastery"]
+    E --> F["6. Today Primary Action<br/>Next-Day Probe + Daily Handoff<br/>One-Click SKILL.md Export"]
+    F -.->|"Closed Loop"| C
 ```
 
 ### Tech Stack & Repository Map
