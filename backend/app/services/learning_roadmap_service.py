@@ -274,7 +274,10 @@ def build_roadmap(
                 "status_label": STATUS_LABELS[status], "required": n["required"],
                 "why": why, "status_reason": reason,
                 "assessment_criteria": n["assessment_criteria"],
-                "action": ACTION_ROUTES[n["default_action"]],
+                "action": n.get("action") or ACTION_ROUTES[n["default_action"]],
+                "evidence_title": n.get("evidence_title", n["title"]),
+                **( {"source_ref": n["source_ref"], "source_current": n.get("source_current", True)}
+                   if n.get("source_ref") else {} ),
                 "material_chapter": _resolve_material_chapter(n, template, materials),
                 "suggested_prerequisites": list(suggested),
                 "confirmed_prerequisites": confirmed_prereqs,
@@ -507,4 +510,5 @@ async def current_roadmap(
         direction_key=direction, goal=selected_goal, goals=list(goals),
         concepts=concepts, aliases=aliases, evidence=evidence, states=states,
         confirmed_edges=edges, tasks=tasks, materials=materials, truncated=truncated,
+        curriculum=curriculum,
     )

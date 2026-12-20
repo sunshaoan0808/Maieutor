@@ -305,9 +305,9 @@ def direction_for_goal(title: str) -> str:
     title = (title or "").lower()
     if mentions(title, ("英语", "english", "ielts", "雅思", "托福", "toefl")):
         return "english"
-    if any(k in title for k in ("焊点", "焊料", "solder", "电子封装可靠性")):
+    if mentions(title, ("焊点", "焊料", "solder", "电子封装可靠性")):
         return "solder_reliability"
-    if any(k in title for k in ("ai", "agent", "rag", "llm", "智能体", "大模型", "人工智能", "投标", "标书")):
+    if mentions(title, ("ai", "agent", "agents", "rag", "llm", "智能体", "大模型", "人工智能")):
         return "ai_application"
     return "general"
 
