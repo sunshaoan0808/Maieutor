@@ -201,6 +201,73 @@
   --mx-z-intro: 95;
 
   color-scheme: light;
+
+  /* Restored pre-merge design tokens dropped in merge resolution */
+  --mx-bar-glass: rgba(244, 241, 234, 0.78);
+  --mx-code-bar-bg: rgba(251, 250, 246, 0.68);
+  --mx-table-head: rgba(238, 234, 226, 0.72);
+  --mx-table-stripe: rgba(23, 22, 20, 0.022);
+  --mx-diagram-dot: rgba(23, 22, 20, 0.075);
+  --mx-info: #2E5B88;
+  --mx-info-soft: rgba(46, 91, 136, 0.07);
+  --mx-info-line: rgba(46, 91, 136, 0.22);
+  --mx-accent-plum: #664686;
+  --mx-accent-plum-soft: rgba(102, 70, 134, 0.07);
+  --mx-accent-plum-line: rgba(102, 70, 134, 0.22);
+  --mx-success-line: rgba(61, 122, 74, 0.24);
+  --mx-warning-line: rgba(152, 97, 15, 0.24);
+  --mx-danger-line: rgba(174, 46, 59, 0.24);
+  --mx-glass-thin: rgba(250, 248, 243, 0.8);
+  --mx-glass-thick: rgba(251, 250, 246, 0.9);
+  --mx-glass-crisp: rgba(253, 252, 249, 0.95);
+  --mx-blur-thin: blur(20px) saturate(1.45);
+  --mx-blur-thick: blur(28px) saturate(1.6);
+  --mx-blur-crisp: blur(14px) saturate(1.35);
+  --mx-btn-ink-base: #1C1A17;
+  --mx-btn-ink-base-hover: #0E0D0B;
+  --mx-btn-ink-base-active: #2B2925;
+  --mx-btn-ink-sheen-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0) 100%);
+  --mx-btn-ink-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 2px rgba(23, 22, 20, 0.26), 0 7px 16px -6px rgba(23, 22, 20, 0.34);
+  --mx-btn-ink-shadow-active: inset 0 1.5px 3px rgba(0, 0, 0, 0.38), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 1px 1px rgba(23, 22, 20, 0.14);
+  --mx-btn-paper-base: #F9F6EF;
+  --mx-btn-paper-base-hover: #FDFCF9;
+  --mx-btn-paper-base-active: #EEEAE2;
+  --mx-btn-paper-sheen-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 100%);
+  --mx-btn-paper-shadow-active: inset 0 1.5px 2.5px rgba(23, 22, 20, 0.1), inset 0 0 0 0.5px var(--mx-border-strong);
+  --mx-sheen-on-ink: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.22) 50%, transparent 75%);
+  --mx-confirm-on-ink: #8CD09B;
+  --mx-switch-thumb-top: rgba(255, 255, 255, 0.22);
+  --mx-switch-thumb-checked-top: rgba(255, 255, 255, 0.82);
+  --mx-shadow-drag: 0 0 0 0.5px rgba(23, 22, 20, 0.1), 0 8px 20px -4px rgba(23, 22, 20, 0.16), 0 28px 64px -16px rgba(23, 22, 20, 0.34);
+  --mx-shadow-card-hover: inset 0 1px 0 var(--mx-bezel-top), 0 0 0 0.5px var(--mx-border-strong), 0 8px 22px -8px rgba(23, 22, 20, 0.15);
+  --mx-progress-sheen: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.36) 50%, transparent 100%);
+  --mx-drop-glow: 0 0 0 3px var(--mx-evidence-soft), 0 12px 28px -10px rgba(158, 94, 18, 0.24);
+  --mx-press-scale: 0.982;
+  --mx-press-scale-ink: 0.982;
+  --mx-press-scale-paper: 0.988;
+  --mx-press-scale-sm: 0.94;
+  --mx-press-scale-glyph: 0.92;
+  --mx-icon-hover-scale: 1.04;
+  --mx-ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --mx-t-press: 75ms;
+  --mx-t-exit-fast: 110ms;
+  --mx-t-exit-base: 140ms;
+  --mx-t-enter-fast: 180ms;
+  --mx-t-enter-base: 220ms;
+  --mx-spring-detent: cubic-bezier(0.22, 1.12, 0.36, 1);
+  --mx-spring-modal: cubic-bezier(0.22, 1, 0.36, 1);
+  --mx-t-spring-detent: 261ms;
+  --mx-t-spring-modal: 228ms;
+  --mx-z-local-float: 24;
+  --mx-z-companion: 35;
+  --mx-z-drawer-scrim: 39;
+  --mx-z-lightbox: 68;
+
+  /* Compatibility aliases used by older component CSS */
+  --mx-text-1: var(--mx-text);
+  --mx-fg-muted: var(--mx-text-3);
+  --mx-surface-raised: var(--mx-raised);
+  --mx-text-muted: var(--mx-text-3);
 }
 
 :root[data-mx-theme='dark'] {
@@ -293,4 +360,47 @@
   --mx-sheen-sweep: linear-gradient(110deg, transparent 25%, rgba(23, 22, 20, 0.12) 50%, transparent 75%);
 
   color-scheme: dark;
+
+  /* Restored pre-merge design tokens dropped in merge resolution */
+  --mx-bar-glass: rgba(19, 18, 16, 0.78);
+  --mx-code-bar-bg: rgba(36, 33, 29, 0.74);
+  --mx-table-head: rgba(37, 35, 31, 0.8);
+  --mx-table-stripe: rgba(238, 234, 226, 0.026);
+  --mx-diagram-dot: rgba(238, 234, 226, 0.07);
+  --mx-info: #85B5E6;
+  --mx-info-soft: rgba(133, 181, 230, 0.1);
+  --mx-info-line: rgba(133, 181, 230, 0.26);
+  --mx-accent-plum: #C0A3DE;
+  --mx-accent-plum-soft: rgba(192, 163, 222, 0.1);
+  --mx-accent-plum-line: rgba(192, 163, 222, 0.26);
+  --mx-success-line: rgba(121, 184, 135, 0.26);
+  --mx-warning-line: rgba(217, 166, 80, 0.26);
+  --mx-danger-line: rgba(229, 112, 122, 0.26);
+  --mx-glass-thin: rgba(34, 31, 27, 0.78);
+  --mx-glass-thick: rgba(30, 28, 25, 0.88);
+  --mx-glass-crisp: rgba(38, 35, 31, 0.94);
+  --mx-btn-ink-base: #EAE5DC;
+  --mx-btn-ink-base-hover: #F7F4EE;
+  --mx-btn-ink-base-active: #D5CFC4;
+  --mx-btn-ink-sheen-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.35) 0%, rgba(255, 255, 255, 0) 100%);
+  --mx-btn-ink-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.58), 0 1px 3px rgba(0, 0, 0, 0.48), 0 9px 20px -6px rgba(0, 0, 0, 0.6);
+  --mx-btn-ink-shadow-active: inset 0 1.5px 3px rgba(23, 22, 20, 0.24), 0 1px 1px rgba(0, 0, 0, 0.32);
+  --mx-btn-paper-base: #24211D;
+  --mx-btn-paper-base-hover: #2C2924;
+  --mx-btn-paper-base-active: #1A1815;
+  --mx-btn-paper-sheen-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 100%);
+  --mx-btn-paper-shadow-active: inset 0 1.5px 3px rgba(0, 0, 0, 0.45), inset 0 0 0 0.5px var(--mx-border-strong);
+  --mx-sheen-on-ink: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.38) 50%, transparent 75%);
+  --mx-confirm-on-ink: #2C6B3B;
+  --mx-switch-thumb-top: rgba(255, 255, 255, 0.16);
+  --mx-switch-thumb-checked-top: rgba(255, 255, 255, 0.18);
+  --mx-shadow-drag: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 10px 24px -4px rgba(0, 0, 0, 0.48), 0 34px 76px -18px rgba(0, 0, 0, 0.72);
+  --mx-shadow-card-hover: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 0 0 0.5px var(--mx-border-strong), 0 10px 26px -8px rgba(0, 0, 0, 0.52);
+  --mx-progress-sheen: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.26) 50%, transparent 100%);
+  --mx-drop-glow: 0 0 0 3px var(--mx-evidence-soft), 0 12px 32px -10px rgba(226, 172, 85, 0.24);
+  --mx-press-scale: 0.982;
+  --mx-press-scale-ink: 0.982;
+  --mx-press-scale-paper: 0.988;
+  --mx-press-scale-sm: 0.94;
+  --mx-press-scale-glyph: 0.92;
 }
