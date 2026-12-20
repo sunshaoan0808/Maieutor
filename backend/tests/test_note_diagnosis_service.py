@@ -19,6 +19,7 @@ from app.auth import get_current_user
 from app.database import Base, _alembic_config, get_db
 from app.main import app
 from app.models.coach import CoachPreference
+from app.models.agent import AgentJob
 from app.models.material import Material
 from app.models.note import Note
 from app.models.note_diagnosis import NoteDiagnosisRecord
@@ -36,14 +37,23 @@ from app.services.note_diagnosis_service import (
 
 
 class _StubDiagnosisProvider:
-    def __init__(self, payload: dict):
-        self.payload = payload
+    def __init__(self, payload, usages=None):
+        self.payloads = payload if isinstance(payload, list) else [payload]
+        self.usages = usages or [None]
         self.calls = 0
         self.closed = False
+        self.requests = []
 
     async def chat(self, messages, system_prompt=None, temperature=0.15):
         self.calls += 1
-        return json.dumps(self.payload, ensure_ascii=False)
+        self.requests.append([dict(m) for m in messages])
+        return json.dumps(
+            self.payloads[min(self.calls - 1, len(self.payloads) - 1)],
+            ensure_ascii=False,
+        )
+
+    def get_last_usage(self):
+        return self.usages[min(self.calls - 1, len(self.usages) - 1)]
 
     async def aclose(self):
         self.closed = True
@@ -251,6 +261,86 @@ class NoteDiagnosisServiceTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
             active_after_edit = await list_active_note_probes(db, 1)
             self.assertEqual(active_after_edit, [])
+
+    async def test_grounding_retry_recovers_once_and_counts_both_model_calls(self):
+        grounded = {
+            "has_issue": True,
+            "issue_type": "missing_boundary",
+            "note_excerpt": "只记住持久追加总是更省。",
+            "material_evidence": "只有当 αSN/2 < (1-α)R 时持久追加才比就地替换更省；否则替换更省。",
+            "socratic_probe": "假设长对话的轮数 N 很大、单次状态 S 也不小，而需要重算的后缀 R 很短，你觉得「持久追加一定更省」还会成立吗？",
+            "internal_gap_summary": "遗漏了持久追加与就地替换的代价临界条件",
+        }
+        hallucinated = {
+            **grounded,
+            "material_evidence": "持久追加永远比就地替换更省，只要开前缀缓存就够了。",
+        }
+        stub = _StubDiagnosisProvider(
+            [hallucinated, grounded],
+            usages=[
+                {"total_tokens": 100, "configured_cost_usd": 0.01},
+                {"total_tokens": 150, "configured_cost_usd": 0.015},
+            ],
+        )
+        async with self.sessions() as db:
+            note = Note(
+                user_id=1,
+                title="KV Cache 边界复测",
+                material_id=10,
+                content=(
+                    "学完第二章 KV Cache 友好设计后的核心结论：只要做上下文工程，"
+                    "永远选择持久追加状态就一定比就地替换更省成本。"
+                ),
+                note_type="summary",
+            )
+            db.add(note)
+            await db.commit()
+            with patch(
+                "app.services.note_diagnosis_service._create_diagnosis_provider",
+                new=AsyncMock(return_value=stub),
+            ):
+                record = await diagnose_note(db, 1, note, allow_llm=True)
+            self.assertEqual(record.status, "probe_ready")
+            self.assertEqual(stub.calls, 2)
+            retry_messages = stub.requests[1]
+            self.assertEqual(len(retry_messages), 3)
+            self.assertEqual(retry_messages[1]["role"], "assistant")
+            self.assertIn("未通过系统校验", retry_messages[2]["content"])
+            self.assertIn("逐字复制原文", retry_messages[2]["content"])
+            job = await db.scalar(select(AgentJob).order_by(AgentJob.id.desc()))
+            usage = job.result["usage"]
+            self.assertEqual(usage["run_model_calls"], 2)
+            self.assertEqual(usage["run_actual_usage_calls"], 2)
+            self.assertEqual(usage["run_actual_total_tokens"], 250)
+            self.assertAlmostEqual(usage["run_configured_cost_usd"], 0.025)
+
+    async def test_grounding_retry_stops_after_one_additional_call(self):
+        hallucinated = {
+            "has_issue": True,
+            "issue_type": "missing_boundary",
+            "note_excerpt": "只记住持久追加总是更省。",
+            "material_evidence": "持久追加永远比就地替换更省，只要开前缀缓存就够了。",
+            "socratic_probe": "假设长对话的轮数 N 很大、单次状态 S 也不小，而需要重算的后缀 R 很短，你觉得「持久追加一定更省」还会成立吗？",
+            "internal_gap_summary": "缺少临界条件讨论",
+        }
+        stub = _StubDiagnosisProvider([hallucinated, hallucinated])
+        async with self.sessions() as db:
+            note = Note(
+                user_id=1,
+                title="KV Cache 重试上限复测",
+                material_id=10,
+                content="KV Cache 只要追加就一定省钱，因为前面全都能命中前缀缓存，不需要考虑后缀长度与轮数。",
+                note_type="general",
+            )
+            db.add(note)
+            await db.commit()
+            with patch(
+                "app.services.note_diagnosis_service._create_diagnosis_provider",
+                new=AsyncMock(return_value=stub),
+            ):
+                record = await diagnose_note(db, 1, note, allow_llm=True)
+            self.assertEqual(record.status, "no_issue")
+            self.assertEqual(stub.calls, 2)
 
     async def test_nightly_window_and_http_endpoints(self):
         stub = _StubDiagnosisProvider(

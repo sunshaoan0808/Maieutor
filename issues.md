@@ -2,6 +2,23 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-20 晨间笔记诊断偶发模型变体被门禁降级为 no_issue（已修，待部署）
+
+**现象**
+- 生产复验晨间笔记诊断时，首次 HTTP 调用出现模型输出变体未通过 grounding/probe 安全门禁，被静默降级为 `no_issue`（未生成错误探针，但也漏掉了本可生成的探针）；随后三次同路径调用均 `probe_ready`。
+
+**病根**
+- `note_diagnosis_service.diagnose_note` 只调用模型一次；当模型返回 `has_issue=true` 但 `material_evidence` 非逐字原文或 `socratic_probe` 不合格时，安全门禁直接落 `no_issue`，没有纠偏机会。
+- 另外原实现只按最后一次调用记 usage，若增加重试会低估预算和成本。
+
+**修法**
+- 仅当模型声称有偏差/遗漏（有效 `issue_type`）但 `material_evidence` 未通过逐字原文校验或 `socratic_probe` 不合格时，追加一次纠偏重试：带回原输出与纠偏要求（只能逐字复制原文 1~3 句、40~110 字非指责式 probe），最多一次；重试解析/调用失败保持安全降级为 `no_issue`。
+- 准确累计两次调用的 `run_model_calls` / `run_actual_usage_calls` / tokens / configured cost；`no_issue`、无问题或未触发门禁时仍只调用一次。
+
+**验证**
+- 新增 2 个回归用例：①首次 `material_evidence` 编造、第二次逐字引用后恢复 `probe_ready`，校验重试提示与两次 usage 累加（`run_model_calls=2`、tokens=250、cost=0.025）；②两次均编造时最多调用两次并安全落 `no_issue`。
+- `tests/test_note_diagnosis_service.py` 8 passed；相关 `tests/test_m07_interventions.py tests/test_personalized_materials_and_routes.py` 35 passed / 8 skipped。尚未部署到生产（生产仍为修复前版本，需重新构建 backend 镜像后生效）。
+
 ## 2026-12-20 对话反复报「未能生成正文 · gpt-5.6-luna」（已修，已部署）
 
 **现象**

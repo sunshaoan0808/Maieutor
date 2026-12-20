@@ -377,7 +377,7 @@ async def diagnose_note(
         return existing
 
     job_id = error = failure_code = None
-    actual_tokens, cost = 0, 0.0
+    actual_tokens, cost, actual_usage_calls, model_calls = 0, 0.0, 0, 0
     try:
         note_block = wrap_untrusted_context(
             "用户个人笔记（学习者输出）",
@@ -428,23 +428,64 @@ async def diagnose_note(
             reasoning_max_tokens=2400,
             timeout=DIAGNOSIS_TIMEOUT_SECONDS,
         )
+        model_calls = 1
+        tok, usd, used = _read_provider_usage(provider)
+        actual_tokens += tok
+        cost += usd
+        actual_usage_calls += int(used)
         parsed = parse_structured_json(raw)
         if not isinstance(parsed, dict) or not isinstance(parsed.get("has_issue"), bool):
             raise ValueError("invalid_diagnosis")
+        if _diagnosis_retry_needed(parsed, evidence):
+            retry_instruction = (
+                "上次输出的 material_evidence / socratic_probe 未通过系统校验。"
+                "请仍在【权威学习资料原文】真值基准下复核："
+                "material_evidence 只能逐字复制原文中的 1~3 个完整原句（可跨页），"
+                "不得改写、补词或概括；socratic_probe 必须是 40~110 字的非指责式反例或边界情景问题。"
+                "若确有原文依据的偏差或遗漏，请重新输出完整 JSON；否则输出 has_issue=false。"
+            )
+            retry_messages = [
+                {"role": "user", "content": f"{note_block}\n\n{material_block}"},
+                {"role": "assistant", "content": str(raw)[:2000]},
+                {"role": "user", "content": retry_instruction},
+            ]
+            model_calls = 2
+            try:
+                retry_raw = await call_silent_structured_text(
+                    provider,
+                    messages=retry_messages,
+                    system_prompt=system_prompt,
+                    temperature=0.1,
+                    base_max_tokens=1000,
+                    reasoning_max_tokens=2400,
+                    timeout=DIAGNOSIS_TIMEOUT_SECONDS,
+                )
+                tok, usd, used = _read_provider_usage(provider)
+                actual_tokens += tok
+                cost += usd
+                actual_usage_calls += int(used)
+                retry_parsed = parse_structured_json(retry_raw)
+                if isinstance(retry_parsed, dict) and isinstance(retry_parsed.get("has_issue"), bool):
+                    parsed = retry_parsed
+                else:
+                    logger.warning("Note diagnosis retry returned invalid JSON note=%s", note.id)
+            except Exception as exc:
+                logger.warning(
+                    "Note diagnosis retry failed note=%s reason=%s",
+                    note.id,
+                    classify_silent_ai_failure(exc)[1],
+                )
     except Exception as exc:
         error, failure_code = classify_silent_ai_failure(exc)
         logger.warning("Note diagnosis failed note=%s reason=%s", note.id, failure_code)
         if not job_id:
             return existing
     finally:
-        if job_id:
-            try:
-                usage = provider.get_last_usage()
-                if isinstance(usage, dict):
-                    actual_tokens = max(0, int(usage.get("total_tokens") or 0))
-                    cost = max(0.0, float(usage.get("configured_cost_usd") or 0))
-            except Exception:
-                pass
+        if job_id and model_calls == 0:
+            tok, usd, used = _read_provider_usage(provider)
+            actual_tokens += tok
+            cost += usd
+            actual_usage_calls += int(used)
         await close_provider_safely(provider)
 
     async with sessions.begin() as writer:
@@ -469,8 +510,9 @@ async def diagnose_note(
                 or await find_authoritative_material_evidence(writer, user_id, latest) != evidence):
             error = "source_changed"
         job.status = "failed" if error else "completed"
-        job.result = {"usage": {"run_model_calls": 1, "run_estimated_total_tokens": max(estimate, actual_tokens),
-            "run_actual_usage_calls": int(actual_tokens > 0), "run_actual_total_tokens": actual_tokens,
+        job.result = {"usage": {"run_model_calls": max(1, model_calls),
+            "run_estimated_total_tokens": max(estimate, actual_tokens),
+            "run_actual_usage_calls": actual_usage_calls, "run_actual_total_tokens": actual_tokens,
             "run_configured_cost_usd": cost}, "error": error, "failure_code": failure_code or error,
             "provider_fingerprint": config_fp}
         if error:
@@ -487,6 +529,18 @@ async def diagnose_note(
 
 
 _EVIDENCE_NOISE_RE = re.compile(r"[\s，。！？；、,.!?;:：\"'“”‘’()（）\[\]【】\-—…]+")
+
+
+def _read_provider_usage(provider) -> tuple[int, float, bool]:
+    try:
+        usage = provider.get_last_usage()
+    except Exception:
+        return 0, 0.0, False
+    if not isinstance(usage, dict):
+        return 0, 0.0, False
+    tokens = max(0, int(usage.get("total_tokens") or 0))
+    cost = max(0.0, float(usage.get("configured_cost_usd") or 0.0))
+    return tokens, cost, tokens > 0
 
 
 def _material_evidence_grounded(material_evidence: str, excerpt: str) -> bool:
@@ -507,6 +561,20 @@ def _material_evidence_grounded(material_evidence: str, excerpt: str) -> bool:
     ]
     pieces = [piece for piece in pieces if len(piece) >= 6]
     return bool(pieces) and all(piece in source_key for piece in pieces)
+
+
+def _diagnosis_retry_needed(parsed: dict, evidence: dict) -> bool:
+    if parsed.get("has_issue") is not True:
+        return False
+    issue_type = str(parsed.get("issue_type") or "none").strip().lower()
+    if issue_type == "none" or issue_type not in VALID_ISSUE_TYPES:
+        return False
+    probe = sanitize_socratic_probe(str(parsed.get("socratic_probe") or ""))
+    mat_evidence = str(parsed.get("material_evidence") or "").strip()[:360] or None
+    if mat_evidence and mat_evidence not in evidence["excerpt"]:
+        mat_evidence = mat_evidence.rstrip("。.!！")
+    return not (probe and mat_evidence
+                and _material_evidence_grounded(mat_evidence, evidence["excerpt"]))
 
 
 def _apply_diagnosis(record, note, evidence, parsed):
