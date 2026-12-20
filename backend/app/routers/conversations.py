@@ -177,6 +177,7 @@ class ConversationCreate(BaseModel):
     project_id: Optional[int] = None
     material_id: Optional[int] = None
     chapter_id: Optional[int] = None
+    study_mode: Optional[StudyModeLiteral] = None
 
 
 class ConversationUpdate(BaseModel):
@@ -184,6 +185,7 @@ class ConversationUpdate(BaseModel):
     project_id: Optional[int] = None
     material_id: Optional[int] = None
     chapter_id: Optional[int] = None
+    study_mode: Optional[StudyModeLiteral] = None
     is_pinned: Optional[bool] = None
     is_archived: Optional[bool] = None
 
@@ -355,6 +357,7 @@ async def create_conversation(
         project_id=body.project_id,
         material_id=resolved_material_id,
         chapter_id=resolved_chapter_id,
+        study_mode=body.study_mode,
     )
     db.add(conv)
     await db.commit()
@@ -365,6 +368,7 @@ async def create_conversation(
         "project_id": conv.project_id,
         "material_id": conv.material_id,
         "chapter_id": conv.chapter_id,
+        "study_mode": conv.study_mode,
         "is_pinned": conv.is_pinned,
         "is_archived": conv.is_archived,
         "created_at": to_utc_iso(conv.created_at) if conv.created_at else "",
@@ -587,6 +591,7 @@ async def get_conversation(
         "project_id": conv.project_id,
         "material_id": conv.material_id,
         "chapter_id": conv.chapter_id,
+        "study_mode": conv.study_mode,
         "is_pinned": conv.is_pinned,
         "is_archived": conv.is_archived,
         "summary": conv.summary,
@@ -736,6 +741,8 @@ async def update_conversation(
         )
         conv.material_id = resolved_material
         conv.chapter_id = resolved_chapter
+    if "study_mode" in fields_set:
+        conv.study_mode = body.study_mode
     if body.is_pinned is not None:
         conv.is_pinned = body.is_pinned
     if body.is_archived is not None:
@@ -751,6 +758,7 @@ async def update_conversation(
         "project_id": conv.project_id,
         "material_id": conv.material_id,
         "chapter_id": conv.chapter_id,
+        "study_mode": conv.study_mode,
         "is_pinned": conv.is_pinned,
         "is_archived": conv.is_archived,
         "created_at": to_utc_iso(conv.created_at) if conv.created_at else "",

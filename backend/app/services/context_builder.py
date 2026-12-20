@@ -104,7 +104,8 @@ class ContextItem:
             "kind": self.kind, "content": learner_context_view(self.content)}, ensure_ascii=False, default=str)
         # Atomic serialization: never cut a JSON hypothesis before its counterevidence.
         labels = {"raw": "历史对话原文（区分用户自述与助手输出）", "note": "用户相关笔记摘录（学习者输出·非权威教材）", "memory": "用户长期记忆", "hypothesis": "阶段性行为假设",
-            "correction": "用户纠正", "experience": "连续学习经历", "state": "当前学习状态", "material": "权威学习资料证据（真值基准）", "history": "会话摘要"}
+            "correction": "用户纠正", "experience": "连续学习经历", "state": "当前学习状态", "material": "权威学习资料证据（真值基准）", "history": "会话摘要",
+            "lesson_memory": "本书已学章节记忆"}
         return wrap_untrusted_context(labels.get(self.kind, self.kind), data, source=self.source, max_chars=len(data))
 
 
@@ -122,7 +123,8 @@ class ContextBuilder:
         self.token_budget = max(0, int(token_budget))
         self.kind_budgets = kind_budgets or {"memory": 2400, "hypothesis": 4200,
             "correction": 1600, "experience": 2400, "state": 3000,
-            "history": 1800, "raw": 1800, "material": 6500, "note": 2200, "continuation": 1200}
+            "history": 1800, "raw": 1800, "material": 6500, "note": 2200, "continuation": 1200,
+            "lesson_memory": 1600}
         self.items: list[ContextItem] = []
         self.source_diagnostics: dict[str, Any] = {}
 

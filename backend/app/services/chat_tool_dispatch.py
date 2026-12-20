@@ -40,8 +40,6 @@ def lesson_tools(tools: dict[str, Any], policy: dict | None) -> dict[str, Any]:
             'web_search', 'fetch_url', 'get_anchor_case', 'present_mindmap', *SESSION_STATE_TOOLS)}
         if policy.get('explanation_scope') in ('connect', 'repair', 'deep'):
             enabled.update({name: tools[name] for name in ('trace_concept_graph', 'concept_neighborhood') if name in tools})
-        if policy.get('explanation_scope') in ('brief', 'repair', 'connect', 'deep'):
-            enabled.pop('present_mindmap', None)
     if not policy['allow_questions'] or policy.get('block_questions'):
         enabled.pop('present_question_set', None)
     if move == 'answer_directly' or policy.get('review_reserved'):

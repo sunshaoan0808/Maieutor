@@ -308,7 +308,7 @@ async def test_trivial_wording_conflict_auto_updates_while_real_conflict_stages(
             )
             await db.commit()
         async with env.factory() as db:
-            out = await run_conversation_digest(db, env.owner, conv_id)
+            out = await run_conversation_digest(db, env.owner, conv_id, force=True)
             assert out["status"] == "digested"
             await db.commit()
     finally:
