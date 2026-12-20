@@ -464,10 +464,22 @@ async def ai_generate_cards(
             return operation.replay
 
     source_text = (body.source_text or "").strip()
+    distilled_hint = ""
+    try:
+        from app.services.material_distillation_service import get_distilled_boundaries_for_topic
+        distilled_hint = await get_distilled_boundaries_for_topic(
+            db, user_id, f"{body.topic.strip()}\n{source_text[:1500]}", limit=4,
+        )
+    except Exception:
+        distilled_hint = ""
+    distilled_block = (
+        "\n" + wrap_untrusted_context("已蒸馏高区分度边界与反例参考", distilled_hint, source=f"anki_distill:{user_id}")
+        if distilled_hint else ""
+    )
     prompt = (
         "你是一名学习卡片助手。请根据主题和素材，生成适合记忆复习的问答卡片。\n"
-        "每张卡只考一件事，有素材时以素材为准。只生成有可靠答案的新问题，避免重复已有问题。"
-        "不足时可以少给，无法确定答案时返回空数组。\n"
+        "每张卡只考一件事，有素材时以素材为准；若提供了已蒸馏的前提边界、常见误推或反例，优先围绕这些高区分度陷阱出卡（避免空洞名词解释）。"
+        "只生成有可靠答案的新问题，避免重复已有问题。不足时可以少给，无法确定答案时返回空数组。\n"
         + wrap_untrusted_context(
             "卡片素材",
             (
@@ -477,6 +489,7 @@ async def ai_generate_cards(
             ),
             source=f"anki_generate:{user_id}",
         )
+        + distilled_block
         + f"\n数量: {body.count}"
         "\n输出要求：只输出 JSON 数组，正反面均为非空字符串，不要额外解释。"
         '\n格式：[{"front":"问题","back":"答案"}]'

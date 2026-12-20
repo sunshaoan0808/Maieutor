@@ -1953,6 +1953,7 @@ async def get_material_distillation_overview(
         .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
     )).all())
     book = None
+    document = None
     exam = None
     chapters = []
     seen_ch: set[int] = set()
@@ -1968,6 +1969,8 @@ async def get_material_distillation_overview(
         }
         if r.scope == "book" and book is None:
             book = item
+        elif r.scope == "document" and document is None:
+            document = item
         elif r.scope == "exam" and exam is None:
             exam = item
         elif r.scope == "chapter" and r.chapter_id is not None and int(r.chapter_id) not in seen_ch:
@@ -1984,8 +1987,9 @@ async def get_material_distillation_overview(
     return {
         "material_id": int(material.id),
         "title": material.title,
-        "ready": bool(book or exam or chapters),
+        "ready": bool(book or document or exam or chapters),
         "book": book,
+        "document": document,
         "exam": exam,
         "chapters": chapters,
         "progress": progress,
@@ -2132,6 +2136,7 @@ async def export_material_distillation_skill(
     md = export_material_distillation_skill_md(
         overview["title"],
         book_distill=overview["book"],
+        document_distill=overview.get("document"),
         chapter_distills=chapter_items,
         exam_distill=overview["exam"],
     )

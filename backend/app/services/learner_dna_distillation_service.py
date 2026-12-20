@@ -463,6 +463,7 @@ async def queue_learner_dna_distillation(
     user_id: int,
     *,
     reason: str = "post_lesson",
+    force: bool = False,
     now: datetime | None = None,
 ) -> bool:
     """Idempotently enqueue a silent Learner DNA refresh if not already pending."""
@@ -476,6 +477,22 @@ async def queue_learner_dna_distillation(
     )
     if existing is not None:
         return False
+    run_key = f"dna:{user_id}:{current.strftime('%Y%m%d%H')}"
+    same_key = await db.scalar(
+        select(AgentJob).where(AgentJob.user_id == user_id, AgentJob.run_key == run_key).limit(1)
+    )
+    if same_key is not None:
+        if not force and same_key.status == "completed":
+            return False
+        same_key.status = "pending"
+        same_key.scheduled_for = current
+        same_key.started_at = None
+        same_key.finished_at = None
+        same_key.result = None
+        same_key.attempt_count = int(same_key.attempt_count or 0) + 1
+        same_key.payload = {"reason": reason, "force": bool(force)}
+        await db.flush()
+        return True
     db.add(AgentJob(
         id=uuid4().hex,
         user_id=user_id,
@@ -483,8 +500,8 @@ async def queue_learner_dna_distillation(
         task="distill",
         scenario=LEARNER_DNA_SCENARIO,
         status="pending",
-        run_key=f"dna:{user_id}:{current.strftime('%Y%m%d%H')}",
-        payload={"reason": reason},
+        run_key=run_key,
+        payload={"reason": reason, "force": bool(force)},
         scheduled_for=current,
         created_at=current,
     ))
@@ -814,7 +831,8 @@ async def run_due_learner_dna_distillations(sessions, *, limit: int = 2) -> int:
                 continue
             locked.status = "running"
             locked.started_at = utc_now_db()
-        outcome = await run_learner_dna_distillation(sessions, uid, now=now)
+        force_flag = bool((job.payload or {}).get("force"))
+        outcome = await run_learner_dna_distillation(sessions, uid, now=now, force=force_flag)
         async with sessions.begin() as db:
             locked = await db.get(AgentJob, job.id, with_for_update=True)
             if locked is not None:

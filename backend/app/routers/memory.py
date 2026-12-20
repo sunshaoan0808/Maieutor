@@ -408,6 +408,7 @@ async def create_memory(
     await db.flush()
     await record_manual_memory_declaration(db, memory=row, user_id=current_user.id, observed_at=now)
     await expire_memory_facts(db, user_id=current_user.id, observed_at=now)
+    await _maybe_queue_dna_refresh(db, int(current_user.id), row.category, reason="memory_created")
     await db.refresh(row)
     return _memory_response(row)
 
@@ -529,6 +530,7 @@ async def update_memory(
         await mark_study_brief_dirty(db, current_user.id, reason="memory_revoked",
                                     invalidated_memory_ids={memory_id})
     await expire_memory_facts(db, user_id=current_user.id, observed_at=now)
+    await _maybe_queue_dna_refresh(db, int(current_user.id), row.category, reason="memory_updated")
     await db.refresh(row)
     return _memory_response(row)
 
@@ -599,8 +601,10 @@ async def delete_memory(
     row = result.scalar_one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="记忆不存在")
+    deleted_category = row.category
     await delete_memory_declarations(db, user_id=current_user.id, memory_id=memory_id)
     await db.delete(row)
+    await _maybe_queue_dna_refresh(db, int(current_user.id), deleted_category, reason="memory_deleted")
     return {"ok": True}
 
 
@@ -638,15 +642,81 @@ class LearnerDnaUpdateRequest(BaseModel):
     honest_limits: list[str] | None = None
 
 
+async def _maybe_queue_dna_refresh(
+    db: AsyncSession,
+    user_id: int,
+    category: str | None,
+    *,
+    reason: str,
+) -> None:
+    if str(category or "").lower() not in ("style", "preference", "habit", "weakness", "pattern"):
+        return
+    try:
+        import asyncio
+        from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
+        from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+
+        if await queue_learner_dna_distillation(db, int(user_id), reason=reason):
+            try:
+                asyncio.get_running_loop().call_later(1.0, trigger_idle_digest_wakeup, f"learner_dna_{reason}")
+            except RuntimeError:
+                trigger_idle_digest_wakeup(f"learner_dna_{reason}")
+    except Exception:
+        pass
+
+
 @router.get("/learner-dna")
 async def get_my_learner_dna(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Return the learner's silently distilled cognitive & communication DNA (if ready)."""
-    from app.services.learner_dna_distillation_service import get_learner_dna
-    item = await get_learner_dna(db, int(current_user.id))
-    return {"ready": item is not None, "item": item}
+    """Return the learner's silently distilled cognitive & communication DNA (if ready) plus live job status."""
+    from app.models.agent import AgentJob
+    from app.services.learner_dna_distillation_service import LEARNER_DNA_AGENT, get_learner_dna
+
+    uid = int(current_user.id)
+    item = await get_learner_dna(db, uid)
+    active_job = await db.scalar(
+        select(AgentJob)
+        .where(
+            AgentJob.user_id == uid,
+            AgentJob.agent == LEARNER_DNA_AGENT,
+            AgentJob.task == "distill",
+            AgentJob.status.in_(("pending", "running")),
+        )
+        .order_by(AgentJob.created_at.desc())
+        .limit(1)
+    )
+    job_status = str(active_job.status) if active_job is not None else ("ready" if item is not None else "idle")
+    return {"ready": item is not None, "job_status": job_status, "item": item}
+
+
+@router.post("/learner-dna/refresh")
+async def refresh_my_learner_dna(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Trigger an immediate background Learner DNA distillation / refresh."""
+    from app.utils.demo_guard import ensure_not_locked_demo_account
+    ensure_not_locked_demo_account(current_user, "刷新学习 DNA")
+    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+    from app.services.learner_dna_distillation_service import (
+        get_learner_dna,
+        queue_learner_dna_distillation,
+    )
+
+    uid = int(current_user.id)
+    queued = await queue_learner_dna_distillation(db, uid, reason="manual_refresh", force=True)
+    await db.commit()
+    if queued:
+        trigger_idle_digest_wakeup("learner_dna_manual_refresh")
+    item = await get_learner_dna(db, uid)
+    return {
+        "ready": item is not None,
+        "queued": bool(queued),
+        "job_status": "pending" if queued else ("ready" if item is not None else "pending"),
+        "item": item,
+    }
 
 
 @router.put("/learner-dna")

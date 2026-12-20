@@ -620,9 +620,46 @@ export interface MaterialDistillationOverview {
   title: string
   ready: boolean
   book: Record<string, unknown> | null
+  document?: Record<string, unknown> | null
   exam: Record<string, unknown> | null
   chapters: Array<Record<string, unknown>>
   progress?: MaterialDistillationProgress
+}
+
+export interface FolderDistillationMember {
+  material_id: number
+  title: string
+  status: 'completed' | 'running' | 'queued' | 'scanned' | 'idle' | string
+  summary_index: string
+  chapters_distilled: number
+  has_book_skeleton: boolean
+}
+
+export interface FolderDistillationOverview {
+  folder_path: string
+  ready: boolean
+  folder: {
+    id: number
+    folder_path: string
+    status: string
+    summary_index: string
+    payload: Record<string, unknown>
+    updated_at: string | null
+  } | null
+  progress: {
+    status: 'completed' | 'running' | 'queued' | 'partial' | 'idle' | string
+    percent: number
+    total_materials: number
+    distilled_materials: number
+    running_count: number
+    queued_count: number
+    folder_synthesis_status: string
+    label: string
+    detail: string
+    can_trigger: boolean
+    is_active: boolean
+  }
+  materials: FolderDistillationMember[]
 }
 
 export async function getMaterialDistillation(
@@ -651,5 +688,35 @@ export async function exportMaterialDistillationSkill(
   return apiDownloadTextFile(
     `/api/materials/${materialId}/distillation/export-skill`,
     fallbackFilename || `material-${materialId}-SKILL.md`,
+  )
+}
+
+export async function getFolderDistillation(
+  folderPath: string,
+): Promise<FolderDistillationOverview> {
+  return apiFetch<FolderDistillationOverview>(
+    `/api/materials/folders/distillation?folder=${encodeURIComponent(folderPath)}`,
+  )
+}
+
+export async function triggerFolderDistillation(
+  folderPath: string,
+): Promise<FolderDistillationOverview & { queued_count: number }> {
+  return apiFetch<FolderDistillationOverview & { queued_count: number }>(
+    '/api/materials/folders/distillation/trigger',
+    {
+      method: 'POST',
+      body: JSON.stringify({ folder_path: folderPath }),
+    },
+  )
+}
+
+export async function exportFolderDistillationSkill(
+  folderPath: string,
+  fallbackFilename?: string,
+): Promise<string> {
+  return apiDownloadTextFile(
+    `/api/materials/folders/distillation/export-skill?folder=${encodeURIComponent(folderPath)}`,
+    fallbackFilename || 'folder-SKILL.md',
   )
 }

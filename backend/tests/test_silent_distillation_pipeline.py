@@ -796,3 +796,139 @@ async def test_system_wide_dynamic_wiring_tool_index_independent_and_note_hints(
     finally:
         await engine.dispose()
 
+
+@pytest.mark.asyncio
+async def test_p0_single_document_and_p2_folder_cross_doc_distillation(tmp_path, monkeypatch):
+    """Verify zero-chapter single-document distillation, Anki topic boundaries, and folder cross-doc Reduce."""
+    import app.database as dbmod
+    from app.services.folder_distillation_service import (
+        export_folder_distillation_skill_md,
+        get_folder_distillation_overview,
+        queue_folder_distillation,
+        run_folder_distillation,
+    )
+    from app.services.material_distillation_service import (
+        build_distilled_knowledge_index_hint,
+        execute_read_distilled_knowledge_tool,
+        get_distilled_boundaries_for_topic,
+        get_material_distillation_progress,
+        run_document_distillation,
+    )
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'doc_and_folder.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(dbmod, "async_session_maker", sessions)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="u1", email="u1@test.invalid", hashed_password="x"))
+            await db.flush()
+            # Two zero-chapter single Markdown files inside the same folder: 深入理解agent
+            db.add(Material(
+                id=21, user_id=1, title="深入理解agent / 01-AI-Agent入门.md", file_type="md",
+                content=(
+                    "Agent 的核心循环由模型决策、Harness 校验调度和外部工具执行三方分离构成。"
+                    "大模型只输出 tool_calls 与 JSON 参数，并不直接执行外部动作。"
+                ) * 3,
+                content_status="ready",
+            ))
+            db.add(Material(
+                id=22, user_id=1, title="深入理解agent / 02-上下文工程.md", file_type="md",
+                content=(
+                    "在因果注意力下，任何前部修改都会导致修改点之后的 KV Cache 失效重算。"
+                    "因此必须保持稳定前部、动态后置，不能以为语义相同就必然命中前缀缓存。"
+                ) * 3,
+                content_status="ready",
+            ))
+            await db.flush()
+
+            # 1) Zero-chapter document is recognized as distillable and queues via queue_book_background_chapters!
+            prog0 = await get_material_distillation_progress(db, 1, 21)
+            assert prog0["book"]["total_chapters"] == 0
+            assert prog0["book"]["can_trigger"] is True
+            assert await queue_book_background_chapters(db, 1, 21, initial_delay_seconds=0, now=NOW) == 1
+            prog_q = await get_material_distillation_progress(db, 1, 21)
+            assert prog_q["is_active"] is True
+            assert prog_q["book"]["status"] == "queued"
+
+        fake_doc1 = {
+            "summary_index": "Agent 循环严格分离模型决策、Harness 调度与工具执行。",
+            "concepts": [{
+                "title": "模型决策与Harness职责分离",
+                "quote": "大模型只输出 tool_calls 与 JSON 参数，并不直接执行外部动作。",
+                "requires": ["具备独立执行层 Harness"],
+                "supports": "模型只生成调用请求与参数，校验放行与执行由 Harness 完成",
+                "does_not_establish": ["不能推出输出 tool_calls 即表示外部操作已完成"],
+                "counterexample": {"text": "参数 schema 校验失败时 Harness 拦截不执行", "origin": "model_derived"},
+                "probe": "输出 tool_calls 后外部工具一定被调用了吗？",
+                "rubric": "能说明 Harness 负责校验和调度",
+            }],
+        }
+        fake_doc2 = {
+            "summary_index": "因果注意力决定前缀修改会破坏后续 KV Cache 复用。",
+            "concepts": [{
+                "title": "因果注意力前缀依赖",
+                "quote": "在因果注意力下，任何前部修改都会导致修改点之后的 KV Cache 失效重算。",
+                "requires": ["因果注意力模型", "跨请求 Prompt Cache"],
+                "supports": "前部内容稳定且顺序一致才能复用前缀缓存",
+                "does_not_establish": ["不能推出语义相同但工具排序改变时仍必然命中缓存"],
+                "counterexample": {"text": "首行拼时间戳导致后面 8000 token 全部重算", "origin": "model_derived"},
+                "probe": "重排工具列表顺序会影响缓存命中吗？",
+                "rubric": "能指出缓存匹配的是序列化后的精确 token 前缀",
+            }],
+        }
+        r1 = await run_document_distillation(sessions, 1, 21, now=NOW, provider_override=_StubChatProvider(fake_doc1), force=True)
+        r2 = await run_document_distillation(sessions, 1, 22, now=NOW, provider_override=_StubChatProvider(fake_doc2), force=True)
+        assert r1["status"] == "completed" and r2["status"] == "completed"
+
+        # 2) Single-doc progress is now 100%, and Anki/Wrong topic boundary lookup finds its trap!
+        async with sessions() as db:
+            prog_done = await get_material_distillation_progress(db, 1, 21)
+            assert prog_done["book"]["status"] == "completed"
+            assert prog_done["book"]["percent"] == 100
+
+            anki_hint = await get_distilled_boundaries_for_topic(db, 1, "KV Cache 前缀缓存与工具排序")
+            assert "因果注意力前缀依赖" in anki_hint
+            assert "易误推" in anki_hint
+
+            # Queue & check folder overview before synthesis
+            f_queued = await queue_folder_distillation(db, 1, "深入理解agent", now=NOW)
+            assert f_queued >= 1
+
+        # 3) Run P2 folder cross-document Reduce synthesis
+        fake_folder = {
+            "summary_index": "本文件夹贯通 Agent 执行循环职责分离与因果注意力前缀缓存两大工程支柱。",
+            "mental_models": [{
+                "name": "无状态循环 + 稳定前缀协同",
+                "mechanism": "Harness 显式维护消息列表并锁死前部静态规则，动态状态追加在后部",
+                "when_to_use": "设计多轮工具调用 Agent 时",
+                "pitfalls": ["把动态时间戳塞进 system prompt 首行"],
+            }],
+            "concept_chain": ["三方职责分离 -> 无状态消息显式组装 -> 因果注意力倒逼稳定前部与动态后置"],
+            "honest_limits": ["仅覆盖本文件夹已蒸馏两篇文档"],
+        }
+        f_res = await run_folder_distillation(
+            sessions, 1, "深入理解agent", now=NOW, provider_override=_StubChatProvider(fake_folder), force=True
+        )
+        assert f_res["status"] == "completed"
+
+        async with sessions() as db:
+            f_ov = await get_folder_distillation_overview(db, 1, "深入理解agent")
+            assert f_ov["ready"] is True
+            assert f_ov["progress"]["percent"] == 100
+            assert f_ov["progress"]["status"] == "completed"
+            md = export_folder_distillation_skill_md(f_ov)
+            assert "无状态循环 + 稳定前缀协同" in md
+            hint = await build_distilled_knowledge_index_hint(db, 1)
+            assert "深入理解agent" in hint
+
+        # 4) Coach read_distilled_knowledge tool serves scope="folder" cleanly!
+        tool_f = await execute_read_distilled_knowledge_tool(1, {"scope": "folder", "query": "深入理解agent"})
+        assert tool_f["status"] == "ok"
+        assert len(tool_f["mental_models"]) == 1
+        assert len(tool_f["source_materials"]) == 2
+    finally:
+        await engine.dispose()
+

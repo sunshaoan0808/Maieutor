@@ -36,6 +36,7 @@ import { Button, Confirm, IconButton, Menu, Notice, Popover, Skeleton, toast } f
 import { parseMermaidMindmap } from '../../ui/MindmapCanvas'
 import { RichVisualBlock } from '../../ui/RichVisualBlock'
 import { FOLDER_SEP } from './folderDrop'
+import { FolderDistillationBar } from './DistillationProgressBar'
 import { DOC_ROLE_OPTIONS, docRoleLabel, normalizeDocRole } from './materialModel'
 import s from './materials.module.css'
 
@@ -555,6 +556,7 @@ export function FolderMindmapView({
             </Notice>
           ) : (
             <div className={s.folderMindmapBody}>
+              <FolderDistillationBar folderPath={folderPath} />
               {query.isError && (
                 <Notice tone="warning" actions={<Button size="sm" onClick={() => void query.refetch()}>{tr('重试')}</Button>}>
                   {tr('刷新失败，仍显示上次加载的导图。')}

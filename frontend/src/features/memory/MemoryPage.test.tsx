@@ -12,6 +12,10 @@ const memoryApi = vi.hoisted(() => ({
   listMemories: vi.fn(),
   listMemoryConflicts: vi.fn(),
   getMemoryCompactionOverview: vi.fn(),
+  getLearnerDna: vi.fn(),
+  updateLearnerDna: vi.fn(),
+  revertLearnerDna: vi.fn(),
+  refreshLearnerDna: vi.fn(),
   deleteMemory: vi.fn(),
   batchDeleteMemories: vi.fn(),
   reviewMemoryCandidate: vi.fn(),
@@ -72,6 +76,32 @@ beforeEach(() => {
   root = createRoot(host)
 
   memoryApi.getMemoryCompactionOverview.mockResolvedValue({ proposals: [], history: [], last_scanned_at: null })
+  memoryApi.getLearnerDna.mockResolvedValue({
+    ready: true,
+    job_status: 'ready',
+    item: {
+      memory_id: 999,
+      version: 2,
+      can_revert: true,
+      updated_at: '2026-12-20T06:00:00Z',
+      rendered_prompt: 'dna',
+      dna: {
+        version: 2,
+        absorption_style: '先事故反例与直观类比，再进机制与代码。',
+        voice_and_boundaries: {
+          preferred_tone: '直接利落',
+          avoid: ['空洞夸奖'],
+          visual_preference: '横向对比表',
+        },
+        recurring_blind_spots: [{ pattern: '混淆窗口扩大与缓存命中', evidence_count: 3, scope: '上下文工程' }],
+        study_rhythm: '晚间 21:00–23:00',
+        honest_limits: ['仅反映近期记录'],
+      },
+    },
+  })
+  memoryApi.updateLearnerDna.mockResolvedValue({ ready: true, job_status: 'ready', item: null })
+  memoryApi.revertLearnerDna.mockResolvedValue({ ready: true, job_status: 'ready', item: null })
+  memoryApi.refreshLearnerDna.mockResolvedValue({ ready: true, queued: true, job_status: 'pending', item: null })
   coachApi.listCoachInsights.mockResolvedValue({ items: [], last_awakened_at: null, silent_reflection_enabled: true })
   journalApi.listCoachJournals.mockResolvedValue({ items: [], total: 0 })
 })

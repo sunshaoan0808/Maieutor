@@ -428,11 +428,21 @@ async def build_distilled_knowledge_index_hint(db: AsyncSession, user_id: int) -
     if not rows:
         return ""
     by_mat: dict[int, dict[str, Any]] = {}
+    folder_entries: list[str] = []
+    seen_folders: set[str] = set()
     for r in rows:
+        if r.scope == "folder":
+            fp = str((r.payload_json or {}).get("folder_path") or "").strip()
+            if fp and fp not in seen_folders:
+                seen_folders.add(fp)
+                folder_entries.append(f"文件夹「{fp[:24]}」合集骨架")
+            continue
         mid = int(r.material_id)
-        slot = by_mat.setdefault(mid, {"book": False, "exam": False, "chapters": set()})
+        slot = by_mat.setdefault(mid, {"book": False, "document": False, "exam": False, "chapters": set()})
         if r.scope == "book":
             slot["book"] = True
+        elif r.scope == "document":
+            slot["document"] = True
         elif r.scope == "exam":
             slot["exam"] = True
         elif r.scope == "chapter" and r.chapter_id is not None:
@@ -440,9 +450,9 @@ async def build_distilled_knowledge_index_hint(db: AsyncSession, user_id: int) -
     mat_ids = list(by_mat.keys())[:6]
     mats = list((await db.scalars(
         select(Material).where(Material.user_id == int(user_id), Material.id.in_(mat_ids))
-    )).all())
+    )).all()) if mat_ids else []
     title_map = {int(m.id): str(m.title or f"资料#{m.id}") for m in mats}
-    entries: list[str] = []
+    entries: list[str] = list(folder_entries[:2])
     for mid in mat_ids:
         if mid not in title_map:
             continue
@@ -450,6 +460,8 @@ async def build_distilled_knowledge_index_hint(db: AsyncSession, user_id: int) -
         tags: list[str] = []
         if info["book"]:
             tags.append("全书骨架")
+        if info["document"]:
+            tags.append("整篇知识卡")
         if info["chapters"]:
             tags.append(f"{len(info['chapters'])}章边界卡")
         if info["exam"]:
@@ -461,8 +473,75 @@ async def build_distilled_knowledge_index_hint(db: AsyncSession, user_id: int) -
     return (
         "[已静默蒸馏知识索引（渐进式按需读取）] "
         + "、".join(entries[:5])
-        + "。需要跨章心智模型、概念前提与不可推出边界、真题命题陷阱或核对学习 DNA 时，可主动调用 read_distilled_knowledge 按需读取。"
-    )[:360]
+        + "。需要跨章/文件夹心智模型、概念前提与不可推出边界、真题命题陷阱或核对学习 DNA 时，可主动调用 read_distilled_knowledge 按需读取。"
+    )[:400]
+
+
+async def get_distilled_boundaries_for_topic(
+    db: AsyncSession,
+    user_id: int,
+    topic_text: str,
+    *,
+    limit: int = 4,
+) -> str:
+    """Return high-discrimination prerequisites, overreach limits & counterexamples overlapping a topic (for Anki / Wrong review)."""
+    query_lower = str(topic_text or "").lower()
+    tokens = set(re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{3,}", query_lower))
+    if not tokens:
+        return ""
+    rows = list((await db.scalars(
+        select(MaterialDistillation)
+        .where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.scope.in_(("chapter", "document", "exam")),
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+        )
+        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .limit(60)
+    )).all())
+    if not rows:
+        return ""
+    scored: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for r in rows:
+        payload = r.payload_json if isinstance(r.payload_json, dict) else {}
+        if r.scope in ("chapter", "document"):
+            for c in payload.get("concepts") or []:
+                if not isinstance(c, dict):
+                    continue
+                title = str(c.get("title") or "").strip()
+                if not title or title in seen:
+                    continue
+                blob = f"{title} {c.get('supports', '')} {' '.join(c.get('requires') or [])} {' '.join(c.get('does_not_establish') or [])}".lower()
+                c_tokens = set(re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{3,}", blob))
+                ov = len(tokens & c_tokens) + (4 if title.lower() in query_lower else 0)
+                if ov <= 0:
+                    continue
+                seen.add(title)
+                req = "、".join(c.get("requires") or [])
+                not_est = "；".join(c.get("does_not_establish") or [])
+                ce = (c.get("counterexample") or {}).get("text", "") if isinstance(c.get("counterexample"), dict) else ""
+                line = f"- {title}｜前提[{req or '见原文'}] -> 支持[{str(c.get('supports') or '')[:120]}]"
+                if not_est:
+                    line += f"｜易误推[{not_est[:120]}]"
+                if ce:
+                    line += f"｜反例[{ce[:110]}]"
+                scored.append((ov, line))
+        elif r.scope == "exam":
+            for trap in payload.get("examiner_traps") or []:
+                ts = str(trap).strip()
+                if not ts or ts in seen:
+                    continue
+                t_tokens = set(re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{3,}", ts.lower()))
+                ov = len(tokens & t_tokens)
+                if ov > 0:
+                    seen.add(ts)
+                    scored.append((ov, f"- 试卷高频陷阱：{ts[:140]}"))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    chosen = [line for _, line in scored[: max(1, int(limit))]]
+    if not chosen:
+        return ""
+    return "【已蒸馏高区分度边界与反例参考（优先围绕前提边界、常见误推与反例出卡/讲评）】\n" + "\n".join(chosen)
 
 
 async def get_note_diagnosis_distillation_hints(
@@ -495,7 +574,7 @@ async def get_note_diagnosis_distillation_hints(
         payload = r.payload_json if isinstance(r.payload_json, dict) else {}
         if r.scope == "book" and not book_limits:
             book_limits = [str(x).strip() for x in (payload.get("honest_limits") or []) if str(x).strip()][:3]
-        elif r.scope == "chapter":
+        elif r.scope in ("chapter", "document"):
             for c in payload.get("concepts") or []:
                 if not isinstance(c, dict):
                     continue
@@ -611,7 +690,19 @@ async def execute_read_distilled_knowledge_tool(
 
         if scope == "index":
             items_by_mat: dict[int, dict[str, Any]] = {}
+            folders_list: list[dict[str, Any]] = []
+            seen_folders: set[str] = set()
             for r in all_rows:
+                if r.scope == "folder":
+                    fp = str((r.payload_json or {}).get("folder_path") or "").strip()
+                    if fp and fp not in seen_folders:
+                        seen_folders.add(fp)
+                        folders_list.append({
+                            "folder_path": fp,
+                            "summary_index": str(r.summary_index or "")[:200],
+                            "source_count": len((r.payload_json or {}).get("source_material_ids") or []),
+                        })
+                    continue
                 mid = int(r.material_id)
                 if mid not in mat_map:
                     continue
@@ -620,6 +711,7 @@ async def execute_read_distilled_knowledge_tool(
                     "title": mat_map[mid].title,
                     "doc_role": mat_map[mid].doc_role or "textbook",
                     "has_book_skeleton": False,
+                    "has_document_distillation": False,
                     "has_exam_playbook": False,
                     "distilled_chapters": [],
                     "summary_index": "",
@@ -627,6 +719,10 @@ async def execute_read_distilled_knowledge_tool(
                 if r.scope == "book" and not entry["has_book_skeleton"]:
                     entry["has_book_skeleton"] = True
                     entry["summary_index"] = str(r.summary_index or "")[:220]
+                elif r.scope == "document" and not entry["has_document_distillation"]:
+                    entry["has_document_distillation"] = True
+                    if not entry["summary_index"]:
+                        entry["summary_index"] = str(r.summary_index or "")[:220]
                 elif r.scope == "exam" and not entry["has_exam_playbook"]:
                     entry["has_exam_playbook"] = True
                     if not entry["summary_index"]:
@@ -643,7 +739,33 @@ async def execute_read_distilled_knowledge_tool(
                 "status": "ok",
                 "scope": "index",
                 "has_learner_dna": bool(dna_info),
+                "folders": folders_list[:10],
                 "materials": list(items_by_mat.values())[:15],
+            }
+
+        if scope == "folder":
+            folder_rows = [r for r in all_rows if r.scope == "folder"]
+            chosen_f = None
+            if query:
+                for r in folder_rows:
+                    fp = str((r.payload_json or {}).get("folder_path") or "").lower()
+                    if query in fp:
+                        chosen_f = r
+                        break
+            if chosen_f is None and len(folder_rows) == 1:
+                chosen_f = folder_rows[0]
+            if chosen_f is None:
+                return {"status": "not_found", "scope": "folder", "message": "未找到匹配的文件夹跨篇蒸馏骨架，请先调用 scope='index' 查看可用文件夹。"}
+            fp_payload = chosen_f.payload_json or {}
+            return {
+                "status": "ok",
+                "scope": "folder",
+                "folder_path": fp_payload.get("folder_path") or "",
+                "summary_index": chosen_f.summary_index or "",
+                "mental_models": fp_payload.get("mental_models") or [],
+                "concept_chain": fp_payload.get("concept_chain") or [],
+                "honest_limits": fp_payload.get("honest_limits") or [],
+                "source_materials": fp_payload.get("source_material_titles") or [],
             }
 
         if scope == "book":
@@ -651,6 +773,7 @@ async def execute_read_distilled_knowledge_tool(
             if mid is None:
                 return {"status": "not_found", "scope": "book", "message": "未找到匹配的已蒸馏资料，请先调用 scope='index' 查看可用资料 ID。"}
             book_row = next((r for r in all_rows if int(r.material_id) == mid and r.scope == "book"), None)
+            doc_row = next((r for r in all_rows if int(r.material_id) == mid and r.scope == "document"), None)
             ch_rows = [r for r in all_rows if int(r.material_id) == mid and r.scope == "chapter"]
             seen_c: set[int] = set()
             ch_list = []
@@ -664,18 +787,20 @@ async def execute_read_distilled_knowledge_tool(
                     "title": ch_map[cid].title if cid in ch_map else f"章节#{cid}",
                     "summary_index": str(r.summary_index or "")[:180],
                 })
-            if book_row is None and not ch_list:
+            if book_row is None and doc_row is None and not ch_list:
                 return {"status": "not_found", "scope": "book", "material_id": mid, "message": "该资料尚未生成全书骨架或章节蒸馏。"}
             payload = (book_row.payload_json or {}) if book_row is not None else {}
+            doc_payload = (doc_row.payload_json or {}) if doc_row is not None else {}
             return {
                 "status": "ok",
                 "scope": "book",
                 "material_id": mid,
                 "title": mat_map[mid].title,
-                "summary_index": (book_row.summary_index if book_row else "") or "",
+                "summary_index": (book_row.summary_index if book_row else (doc_row.summary_index if doc_row else "")) or "",
                 "mental_models": payload.get("mental_models") or [],
                 "concept_chain": payload.get("concept_chain") or [],
                 "honest_limits": payload.get("honest_limits") or [],
+                "document_concepts": (doc_payload.get("concepts") or [])[:6] if doc_row is not None else [],
                 "distilled_chapters": ch_list[:20],
             }
 
@@ -774,10 +899,11 @@ def export_material_distillation_skill_md(
     material_title: str,
     *,
     book_distill: dict[str, Any] | None = None,
+    document_distill: dict[str, Any] | None = None,
     chapter_distills: list[dict[str, Any]] = (),
     exam_distill: dict[str, Any] | None = None,
 ) -> str:
-    """Export distilled book/chapter/exam knowledge into portable Agent Skills SKILL.md."""
+    """Export distilled book/document/chapter/exam knowledge into portable Agent Skills SKILL.md."""
     slug = re.sub(r"[^a-z0-9\u4e00-\u9fff-]+", "-", material_title.lower()).strip("-")[:48] or "material-skill"
     lines = [
         "---",
@@ -800,6 +926,28 @@ def export_material_distillation_skill_md(
                 lines.append(f"  - 适用场景：{mm['when_to_use']}")
             if mm.get("pitfalls"):
                 lines.append(f"  - 常见误区：{'；'.join(mm['pitfalls'])}")
+        lines.append("")
+
+    if document_distill:
+        dpayload = document_distill.get("payload") or {}
+        lines.append("## 核心知识骨架与边界卡片（整篇提炼）")
+        if document_distill.get("summary_index"):
+            lines.append(document_distill["summary_index"])
+            lines.append("")
+        for c in dpayload.get("concepts") or []:
+            lines.append(f"- **{c.get('title', '')}**")
+            if c.get("quote"):
+                lines.append(f"  - 原文依据：{c['quote']}")
+            if c.get("requires"):
+                lines.append(f"  - 必需前提：{'；'.join(c['requires'])}")
+            lines.append(f"  - 严格支持：{c.get('supports', '')}")
+            if c.get("does_not_establish"):
+                lines.append(f"  - 不可过度推断：{'；'.join(c['does_not_establish'])}")
+            ce = c.get("counterexample")
+            if isinstance(ce, dict) and ce.get("text"):
+                lines.append(f"  - 反例（{ce.get('origin', 'model_derived')}）：{ce['text']}")
+            if c.get("probe"):
+                lines.append(f"  - 辨析题：{c['probe']}")
         lines.append("")
 
     if chapter_distills:
@@ -972,6 +1120,102 @@ async def queue_chapter_distillation(
     return True
 
 
+async def queue_document_distillation(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+    *,
+    source_hash_val: str = "",
+    priority: int = 1,
+    delay_seconds: int = 30,
+    force_retry: bool = False,
+    now: datetime | None = None,
+) -> bool:
+    """Idempotently enqueue whole-document distillation for single-file / zero-chapter materials."""
+    current = now or utc_now_db()
+    if source_hash_val:
+        existing_distill = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope == "document",
+                MaterialDistillation.source_hash == source_hash_val,
+                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+            )
+        )
+        if existing_distill is not None:
+            return False
+    else:
+        existing_any = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope == "document",
+                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+            )
+        )
+        if existing_any is not None:
+            return False
+
+    run_key = (
+        f"docdistill:{user_id}:{material_id}:{source_hash_val[:16]}:{EXTRACTOR_VERSION}"
+        if source_hash_val else
+        f"docdistill:{user_id}:{material_id}:bg:{EXTRACTOR_VERSION}"
+    )
+    existing_job = await db.scalar(
+        select(AgentJob).where(
+            AgentJob.user_id == int(user_id),
+            AgentJob.agent == CHAPTER_DISTILL_AGENT,
+            AgentJob.task == "distill_document",
+            AgentJob.status.in_(("pending", "running")),
+        ).where(AgentJob.run_key.like(f"docdistill:{user_id}:{material_id}:%"))
+        .limit(1)
+    )
+    if existing_job is not None:
+        if priority == 0 and existing_job.status == "pending":
+            existing_job.scheduled_for = current
+            existing_job.payload = {**(existing_job.payload or {}), "priority": 0}
+            await db.flush()
+            return True
+        return False
+
+    scheduled_at = current + timedelta(seconds=max(0, int(delay_seconds))) if priority > 0 else current
+    same_key_job = await db.scalar(
+        select(AgentJob).where(AgentJob.user_id == int(user_id), AgentJob.run_key == run_key).limit(1)
+    )
+    if same_key_job is not None:
+        if same_key_job.status == "completed" and not force_retry:
+            return False
+        if same_key_job.status != "failed" and not force_retry:
+            return False
+        same_key_job.status = "pending"
+        same_key_job.scheduled_for = scheduled_at
+        same_key_job.started_at = None
+        same_key_job.finished_at = None
+        same_key_job.result = None
+        same_key_job.attempt_count = int(same_key_job.attempt_count or 0) + 1
+        same_key_job.payload = {"material_id": int(material_id), "source_hash": source_hash_val, "priority": int(priority)}
+        await db.flush()
+        return True
+
+    db.add(AgentJob(
+        id=uuid4().hex,
+        user_id=int(user_id),
+        agent=CHAPTER_DISTILL_AGENT,
+        task="distill_document",
+        scenario=CHAPTER_DISTILL_SCENARIO,
+        status="pending",
+        run_key=run_key,
+        payload={"material_id": int(material_id), "source_hash": source_hash_val, "priority": int(priority)},
+        scheduled_for=scheduled_at,
+        created_at=current,
+    ))
+    await db.flush()
+    return True
+
+
 async def queue_book_background_chapters(
     db: AsyncSession,
     user_id: int,
@@ -986,8 +1230,7 @@ async def queue_book_background_chapters(
 ) -> int:
     """Queue remaining top-level book chapters at low background priority (priority=1).
 
-    Active chapters opened by the learner run first (priority=0); once they complete,
-    the idle worker steadily distills the remaining chapters and updates the full-book skeleton.
+    Falls back to whole-document distillation for zero-chapter materials with >= 120 chars of text.
     """
     current = now or utc_now_db()
     excluded = {int(cid) for cid in exclude_chapter_ids}
@@ -1007,6 +1250,25 @@ async def queue_book_background_chapters(
             .order_by(Chapter.order_index.asc(), Chapter.id.asc())
             .limit(max(1, int(max_chapters)))
         )).all())
+    if not chapters:
+        mat = await db.scalar(
+            select(Material).where(Material.id == int(material_id), Material.user_id == int(user_id))
+        )
+        if mat is not None and str(mat.content_status or "") != "scanned":
+            doc_text = str(mat.content or "").strip()
+            if len(doc_text) >= 120:
+                added = await queue_document_distillation(
+                    db,
+                    int(user_id),
+                    int(material_id),
+                    source_hash_val=content_hash(doc_text),
+                    priority=0 if initial_delay_seconds == 0 else 1,
+                    delay_seconds=max(0, int(initial_delay_seconds)),
+                    force_retry=force_retry,
+                    now=current,
+                )
+                return 1 if added else 0
+        return 0
     queued = 0
     for idx, ch in enumerate(chapters):
         cid = int(ch.id)
@@ -1069,11 +1331,14 @@ async def get_material_distillation_progress(
     )).all())
 
     book_row: MaterialDistillation | None = None
+    doc_row: MaterialDistillation | None = None
     exam_row: MaterialDistillation | None = None
     chapter_distill_map: dict[int, MaterialDistillation] = {}
     for row in distill_rows:
         if row.scope == "book" and book_row is None:
             book_row = row
+        elif row.scope == "document" and doc_row is None:
+            doc_row = row
         elif row.scope == "exam" and exam_row is None:
             exam_row = row
         elif row.scope == "chapter" and row.chapter_id is not None:
@@ -1093,6 +1358,7 @@ async def get_material_distillation_progress(
 
     chapter_job_map: dict[int, AgentJob] = {}
     book_job: AgentJob | None = None
+    doc_job: AgentJob | None = None
     exam_job: AgentJob | None = None
     for job in jobs:
         payload = job.payload or {}
@@ -1106,6 +1372,8 @@ async def get_material_distillation_progress(
             exam_job = job
         elif job.task == "distill_book" and book_job is None:
             book_job = job
+        elif job.task == "distill_document" and doc_job is None:
+            doc_job = job
         elif job.task == "distill_chapter":
             try:
                 job_cid = int(payload.get("chapter_id") or 0)
@@ -1250,24 +1518,58 @@ async def get_material_distillation_progress(
         is_active = book_status in ("running", "queued")
     else:
         if distillable_total == 0:
-            if scanned_count > 0:
+            doc_text_len = len(str((mat.content if mat is not None else "") or "").strip())
+            mat_scanned = bool(mat is not None and str(mat.content_status or "") == "scanned" and doc_text_len < 120)
+            if scanned_count > 0 or mat_scanned:
                 book_status = "scanned_only"
                 book_pct = 0
                 book_label = "纯扫描版 PDF（等待按章 OCR）"
-                book_detail = f"共 {scanned_count} 章无可选文字层；对章节执行 OCR 后将自动蒸馏"
+                book_detail = f"共 {max(scanned_count, 1)} 处无可选文字层；执行 OCR 后将自动蒸馏"
                 can_trigger_book = False
+            elif doc_row is not None and doc_row.status in ("auto_verified", "human_confirmed"):
+                doc_concepts = len(((doc_row.payload_json or {}).get("concepts") or []))
+                book_status = "completed"
+                book_pct = 100
+                book_label = f"整篇知识蒸馏完成（{doc_concepts} 个核心知识卡）" if doc_concepts else "整篇知识蒸馏完成"
+                book_detail = "已提炼核心概念前提、适用边界与反例辨析，教练对话与导出已就绪"
+                can_trigger_book = False
+            elif doc_job is not None and doc_job.status == "running":
+                book_status = "running"
+                book_pct = 55
+                book_label = "正在蒸馏整篇核心知识…"
+                book_detail = "正在提取概念边界、反例与辨析题"
+                can_trigger_book = False
+            elif doc_job is not None and doc_job.status == "pending":
+                book_status = "queued"
+                book_pct = 20
+                book_label = "已加入后台蒸馏队列…"
+                book_detail = "后台即将开始整篇知识提炼"
+                can_trigger_book = False
+            elif doc_job is not None and doc_job.status == "failed" and doc_text_len >= 120:
+                book_status = "failed"
+                book_pct = 0
+                book_label = "整篇蒸馏暂未成功"
+                book_detail = "可点击重新开始后台蒸馏"
+                can_trigger_book = True
             elif book_row is not None:
                 book_status = "completed"
                 book_pct = 100
                 book_label = "全书知识蒸馏已完成"
                 book_detail = "已提炼核心认知骨架"
                 can_trigger_book = False
+            elif doc_text_len >= 120:
+                book_status = "idle"
+                book_pct = 0
+                book_label = "尚未开始整篇知识蒸馏"
+                book_detail = "点击即可在后台提炼核心概念边界、反例与可导出 Skill"
+                can_trigger_book = True
             else:
                 book_status = "idle"
                 book_pct = 0
-                book_label = "暂无可蒸馏章节"
-                book_detail = "当前资料尚未拆出带页码或正文的章节"
+                book_label = "正文过短，暂不蒸馏"
+                book_detail = "当前资料正文不足 120 字"
                 can_trigger_book = False
+            is_active = book_status in ("running", "queued")
         else:
             if distillable_total >= BOOK_MIN_CHAPTERS:
                 ch_pct_part = round(min(1.0, distilled_count / distillable_total) * 90)
@@ -1325,7 +1627,7 @@ async def get_material_distillation_progress(
             unqueued_remaining = distillable_total - distilled_count - running_count - queued_count
             can_trigger_book = unqueued_remaining > 0
 
-        is_active = bool(running_count > 0 or queued_count > 0 or book_synth in ("running", "queued"))
+        is_active = bool(book_status in ("running", "queued") or running_count > 0 or queued_count > 0 or book_synth in ("running", "queued"))
 
     return {
         "doc_role": doc_role,
@@ -1706,15 +2008,154 @@ async def run_book_distillation(
         return {"status": "completed", "distillation_id": int(row.id)}
 
 
+async def run_document_distillation(
+    sessions,
+    user_id: int,
+    material_id: int,
+    *,
+    now: datetime | None = None,
+    provider_override=None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Zero-lock silent distillation for single-file / zero-chapter materials."""
+    current = now or utc_now_db()
+    provider = provider_override
+    owns_provider = False
+
+    async with sessions() as db:
+        cfg_fp, cfg_updated = await get_active_ai_config_state(db, user_id)
+        if not force and await is_silent_agent_in_backoff(
+            db, user_id, agent=CHAPTER_DISTILL_AGENT, now=current,
+            config_fingerprint=cfg_fp, config_updated_at=cfg_updated,
+        ):
+            return {"status": "skipped", "reason": "backoff"}
+        budget = await get_agent_kernel_daily_budget(
+            db, user_id, now=current,
+            model_call_limit=settings.AGENT_KERNEL_DAILY_MODEL_CALLS_PER_USER,
+            estimated_token_limit=settings.AGENT_KERNEL_DAILY_ESTIMATED_TOKENS_PER_USER,
+        )
+        if not force and not budget.get("allowed", True):
+            return {"status": "skipped", "reason": "budget_exhausted"}
+
+        mat = await db.scalar(
+            select(Material).where(Material.id == int(material_id), Material.user_id == int(user_id))
+        )
+        if mat is None:
+            return {"status": "skipped", "reason": "not_found"}
+        text = str(mat.content or "").strip()
+        if len(text) < 120 or (str(mat.content_status or "") == "scanned" and len(text) < 120):
+            return {"status": "skipped", "reason": "insufficient_text"}
+        s_hash = content_hash(text)
+        existing = await db.scalar(
+            select(MaterialDistillation.id).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope == "document",
+                MaterialDistillation.source_hash == s_hash,
+                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+            )
+        )
+        if existing is not None and not force:
+            return {"status": "skipped", "reason": "already_distilled"}
+        mat_title = str(mat.title or "")
+        if provider is None:
+            try:
+                from app.ai.factory import AIProviderFactory
+                provider = await AIProviderFactory.create_provider(db=db, user_id=user_id, scenario="coach")
+                owns_provider = True
+            except Exception:
+                return {"status": "skipped", "reason": "no_provider"}
+
+    # Sample evenly if a single file is very long (> MAX_CHAPTER_INPUT_CHARS)
+    if len(text) > MAX_CHAPTER_INPUT_CHARS:
+        head_n = int(MAX_CHAPTER_INPUT_CHARS * 0.65)
+        tail_n = MAX_CHAPTER_INPUT_CHARS - head_n
+        excerpt_for_llm = text[:head_n] + "\n\n[...中段略...]\n\n" + text[-tail_n:]
+    else:
+        excerpt_for_llm = text
+
+    prompt_body = f"资料：《{mat_title}》（单篇整文）\n\n原文：\n{excerpt_for_llm}"
+    model_name = str(getattr(provider, "model", type(provider).__name__))[:120]
+    try:
+        raw_reply = await call_silent_chat(
+            provider,
+            [{"role": "user", "content": prompt_body}],
+            system_prompt=CHAPTER_SYSTEM_PROMPT,
+            temperature=0.1,
+            base_max_tokens=1800,
+            reasoning_max_tokens=4800,
+            timeout=120.0,
+        )
+        parsed = parse_structured_json(raw_reply)
+        payload, verified_status = verify_chapter_distillation(
+            text, parsed, chapter_id=0, source_hash_val=s_hash, page_start=None,
+        )
+    except Exception as exc:
+        err_code, _ = classify_silent_ai_failure(exc)
+        return {"status": "failed", "error": err_code}
+    finally:
+        if owns_provider and provider is not None:
+            await close_provider_safely(provider)
+
+    async with sessions.begin() as db:
+        await lock_user_mutation(db, user_id)
+        live_mat = await db.scalar(
+            select(Material).where(Material.id == int(material_id), Material.user_id == int(user_id))
+        )
+        if live_mat is None or content_hash(live_mat.content or "") != s_hash:
+            return {"status": "skipped", "reason": "source_changed"}
+        existing_row = await db.scalar(
+            select(MaterialDistillation).where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.scope_key == "doc",
+                MaterialDistillation.source_hash == s_hash,
+                MaterialDistillation.extractor_version == EXTRACTOR_VERSION,
+            )
+        )
+        if existing_row is not None:
+            existing_row.status = verified_status
+            existing_row.summary_index = payload["summary_index"]
+            existing_row.payload_json = payload
+            existing_row.model_name = model_name
+            existing_row.updated_at = current
+            row = existing_row
+        else:
+            row = MaterialDistillation(
+                user_id=int(user_id),
+                material_id=int(material_id),
+                chapter_id=None,
+                scope="document",
+                scope_key="doc",
+                source_hash=s_hash,
+                extractor_version=EXTRACTOR_VERSION,
+                status=verified_status,
+                summary_index=payload["summary_index"],
+                payload_json=payload,
+                model_name=model_name,
+                created_at=current,
+                updated_at=current,
+            )
+            db.add(row)
+        await db.flush()
+        return {
+            "status": "completed",
+            "distillation_id": int(row.id),
+            "verified_status": verified_status,
+            "concepts": len(payload["concepts"]),
+        }
+
+
 async def run_due_chapter_distillations(sessions, *, limit: int = 2) -> int:
-    """Process due chapter & book distillation jobs in the idle background worker."""
+    """Process due chapter, document & book distillation jobs in the idle background worker."""
     now = utc_now_db()
     async with sessions() as db:
         due_jobs = list((await db.scalars(
             select(AgentJob)
             .where(
                 AgentJob.agent == CHAPTER_DISTILL_AGENT,
-                AgentJob.task.in_(("distill_chapter", "distill_book")),
+                AgentJob.task.in_(("distill_chapter", "distill_book", "distill_document", "distill_folder")),
                 AgentJob.status == "pending",
                 AgentJob.scheduled_for <= now,
             )
@@ -1733,6 +2174,11 @@ async def run_due_chapter_distillations(sessions, *, limit: int = 2) -> int:
             locked.started_at = utc_now_db()
         if job.task == "distill_book":
             outcome = await run_book_distillation(sessions, uid, int(payload["material_id"]), now=now)
+        elif job.task == "distill_document":
+            outcome = await run_document_distillation(sessions, uid, int(payload["material_id"]), now=now)
+        elif job.task == "distill_folder":
+            from app.services.folder_distillation_service import run_folder_distillation
+            outcome = await run_folder_distillation(sessions, uid, str(payload.get("folder_path") or ""), now=now)
         else:
             outcome = await run_chapter_distillation(
                 sessions, uid, int(payload["material_id"]), int(payload["chapter_id"]), now=now

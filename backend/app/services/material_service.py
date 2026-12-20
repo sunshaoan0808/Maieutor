@@ -335,6 +335,23 @@ class MaterialService:
                 await self.db.commit()
             except Exception:
                 await self.db.rollback()
+        elif str(material.content_status or "") != "scanned":
+            try:
+                from app.services.material_distillation_service import queue_book_background_chapters
+                queued_bg = await queue_book_background_chapters(
+                    self.db,
+                    int(user_id),
+                    material_id,
+                    initial_delay_seconds=30,
+                    stagger_seconds=15,
+                    max_chapters=6,
+                )
+                await self.db.commit()
+                if queued_bg > 0:
+                    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+                    trigger_idle_digest_wakeup("distill_upload_auto")
+            except Exception:
+                await self.db.rollback()
 
         try:
             projection = await self._ingest_new_material(

@@ -351,6 +351,82 @@ export async function narrowMemoryCompaction(
   }
 }
 
+export interface LearnerDnaBlindSpot {
+  pattern: string
+  evidence_count?: number
+  scope?: string
+}
+
+export interface LearnerDnaCalibrationShot {
+  good_example: string
+  bad_example?: string
+}
+
+export interface LearnerDnaPayload {
+  version?: number
+  absorption_style: string
+  voice_and_boundaries?: {
+    preferred_tone?: string
+    avoid?: string[]
+    visual_preference?: string
+  }
+  recurring_blind_spots?: LearnerDnaBlindSpot[]
+  study_rhythm?: string
+  calibration_shots?: LearnerDnaCalibrationShot[]
+  honest_limits?: string[]
+}
+
+export interface LearnerDnaItem {
+  memory_id: number
+  version: number
+  dna: LearnerDnaPayload
+  rendered_prompt: string
+  can_revert: boolean
+  updated_at: string | null
+  source_turn_count?: number
+  memory_count?: number
+}
+
+export interface LearnerDnaResponse {
+  ready: boolean
+  job_status?: 'ready' | 'pending' | 'running' | 'idle' | string
+  item: LearnerDnaItem | null
+}
+
+export async function getLearnerDna(): Promise<LearnerDnaResponse> {
+  return apiFetch<LearnerDnaResponse>('/api/memory/learner-dna')
+}
+
+export async function updateLearnerDna(
+  patch: Partial<{
+    absorption_style: string
+    voice_and_boundaries: {
+      preferred_tone?: string
+      avoid?: string[]
+      visual_preference?: string
+    }
+    study_rhythm: string
+    honest_limits: string[]
+  }>,
+): Promise<LearnerDnaResponse> {
+  return apiFetch<LearnerDnaResponse>('/api/memory/learner-dna', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  })
+}
+
+export async function revertLearnerDna(): Promise<LearnerDnaResponse> {
+  return apiFetch<LearnerDnaResponse>('/api/memory/learner-dna/revert', {
+    method: 'POST',
+  })
+}
+
+export async function refreshLearnerDna(): Promise<LearnerDnaResponse & { queued: boolean }> {
+  return apiFetch<LearnerDnaResponse & { queued: boolean }>('/api/memory/learner-dna/refresh', {
+    method: 'POST',
+  })
+}
+
 export async function exportLearnerDnaSkill(): Promise<string> {
   return apiDownloadTextFile('/api/memory/learner-dna/export-skill', 'learning-dna-SKILL.md')
 }

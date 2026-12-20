@@ -11,7 +11,7 @@ import { uploadImage } from '../../services/imageApi'
 import { stagePendingCoachImages } from '../../services/chatSession'
 import { ChapterQuizDialog } from '../learning/ChapterQuizDialog'
 import { MaterialWorkspacePanel } from './MaterialWorkspacePanel'
-import { ChapterDistillationBar } from './DistillationProgressBar'
+import { BookDistillationBar, ChapterDistillationBar } from './DistillationProgressBar'
 import { ScannedPdfOcrBar } from './ScannedPdfOcrBar'
 import { SelectionPopover, type SelectionTarget } from '../coach/SelectionPopover'
 import { useCompanion } from '../companion/companionStore'
@@ -1772,6 +1772,10 @@ export const MaterialReader = memo(function MaterialReader({
                 chapters={chapters.data ?? []}
                 currentPage={pdfViewMode === 'pdf' ? currentPdfPage : undefined}
               />
+            )}
+
+            {!editing && readerView === 'read' && kind !== 'image' && (chapters.data?.length ?? 0) === 0 && (
+              <BookDistillationBar materialId={material.id} />
             )}
 
             {!editing && readerView !== 'read' ? (

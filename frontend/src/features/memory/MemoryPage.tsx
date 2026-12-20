@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { JournalList } from './JournalList'
+import { LearnerDnaCard } from './LearnerDnaCard'
 import { tr, trf } from '../../i18n'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -403,6 +404,8 @@ export function MemoryPage() {
           />
         </div>
       </header>
+
+      <LearnerDnaCard />
 
       <Tabs
         className={s.tabs}

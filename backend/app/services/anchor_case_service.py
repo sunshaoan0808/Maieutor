@@ -1848,11 +1848,45 @@ async def build_anchor_case_hot_card(
     tensions = view.get("open_tensions") or []
     tension_text = "；".join(t[:90] for t in tensions[:3]) if tensions else "无"
 
+    mental_model_line = ""
+    try:
+        from app.models.material_distillation import MaterialDistillation
+        from app.services.learning_candidates import goal_material_ids
+
+        target_mids: list[int] = [int(material_id)] if material_id is not None else []
+        if not target_mids and view.get("owner_id"):
+            goal_row = await db.get(Goal, int(view["owner_id"]))
+            if goal_row is not None:
+                target_mids = [int(x) for x in await goal_material_ids(db, user_id, goal_row)][:4]
+        if target_mids:
+            d_row = await db.scalar(
+                select(MaterialDistillation)
+                .where(
+                    MaterialDistillation.user_id == int(user_id),
+                    MaterialDistillation.material_id.in_(target_mids),
+                    MaterialDistillation.scope.in_(("book", "folder")),
+                    MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+                )
+                .order_by(MaterialDistillation.updated_at.desc())
+                .limit(1)
+            )
+            if d_row is not None and isinstance(d_row.payload_json, dict):
+                mm_items = [
+                    str(m.get("name") or "").strip()
+                    for m in (d_row.payload_json.get("mental_models") or [])[:5]
+                    if isinstance(m, dict) and str(m.get("name") or "").strip()
+                ]
+                if mm_items:
+                    mental_model_line = f"关联教材核心心智模型：{'、'.join(mm_items)}（演进案例决策优先紧扣这些架构主线）"
+    except Exception:
+        mental_model_line = ""
+
     lines = [
         f"【主线演进案例热卡 · {view['title']} {view['version_label']}（case_id={view['id']}, goal_id={view['owner_id']}）】",
         f"来源与边界：{origin_banner}｜自动路由模式：{view['anchor_mode_label']}",
         "模块状态（案例状态与用户掌握严格分离）：",
         *mod_lines,
+        *([mental_model_line] if mental_model_line else []),
         f"当前暴露痛点/下步钩子：{tension_text}",
         "用法：只在能帮助当前问题时引用这个案例，服从学习者本轮要求；允许深化原理而保持版本不变（no_case_change）。",
     ]

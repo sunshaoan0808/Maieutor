@@ -286,6 +286,7 @@ async def _generate_ai_dynamic_roadmap(
     digest: str,
     *,
     user_intent: str | None = None,
+    distilled_context: str = "",
 ) -> dict[str, Any] | None:
     # rollback expires every ORM object, including IDs and titles. Keep only
     # scalar inputs across provider setup and the model wait.
@@ -303,6 +304,10 @@ async def _generate_ai_dynamic_roadmap(
         await db.rollback()
 
     intent_line = wrap_untrusted_context("学习者目标", user_intent, max_chars=300) if user_intent else ""
+    distill_line = (
+        "\n" + wrap_untrusted_context("已蒸馏跨章因果主链与前置前提（优先参考）", distilled_context, source=f"distill:{material_id}", max_chars=1800)
+        if distilled_context else ""
+    )
     safe_digest = wrap_untrusted_context("资料目录与抽样", digest, source=f"material:{material_id}", max_chars=5800)
     prompt = f"""请基于以下资料目录与抽样，为学习者规划一条「AI 动态学习路线」。
 核心原则：
@@ -310,7 +315,7 @@ async def _generate_ai_dynamic_roadmap(
 2. 每一步必须明确写出 `reason`（说明为什么排在这里、前置依赖是什么；如果和原目录顺序不同，直接点出原因）。
 3. 每个目录中的 `chapter_id` 必须且只能出现一次，先修章节只能引用排在之前的章节编号。
 4. priority 取 core、recommended 或 optional；可跳过时必须说明 skip_reason。
-{intent_line}
+{intent_line}{distill_line}
 
 {safe_digest}
 
@@ -604,12 +609,54 @@ async def auto_prepare_material_workspace(
     content_hash = material.content_hash
     titles = _chapter_titles(chapters)
     digest = _build_compact_book_digest(material, chapters)
+    distilled_context = ""
+    try:
+        from app.models.material_distillation import MaterialDistillation
+        from app.services.material_distillation_service import queue_book_background_chapters
+
+        d_rows = list((await db.scalars(
+            select(MaterialDistillation)
+            .where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.material_id == int(material_id),
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+            )
+            .order_by(MaterialDistillation.updated_at.desc())
+            .limit(30)
+        )).all())
+        d_lines: list[str] = []
+        for dr in d_rows:
+            dp = dr.payload_json if isinstance(dr.payload_json, dict) else {}
+            if dr.scope == "book":
+                chains = [str(x).strip() for x in (dp.get("concept_chain") or [])[:5] if str(x).strip()]
+                if chains:
+                    d_lines.append("跨章因果主链：" + "；".join(chains))
+            elif dr.scope == "chapter" and dr.chapter_id is not None:
+                reqs: list[str] = []
+                for c in (dp.get("concepts") or [])[:3]:
+                    if isinstance(c, dict):
+                        reqs.extend(str(r).strip() for r in (c.get("requires") or []) if str(r).strip())
+                if reqs or dr.summary_index:
+                    d_lines.append(
+                        f"chapter_id={dr.chapter_id}：{(dr.summary_index or '')[:80]}"
+                        + (f"（前置：{'、'.join(dict.fromkeys(reqs))[:80]}）" if reqs else "")
+                    )
+        distilled_context = "\n".join(d_lines)[:1800]
+        if str(material.content_status or "") != "scanned":
+            await queue_book_background_chapters(
+                db, int(user_id), int(material_id),
+                initial_delay_seconds=45, stagger_seconds=15, max_chapters=6,
+            )
+    except Exception:
+        distilled_context = ""
     await db.commit()
 
     status = "cached"
     if not previous or force_refresh or (user_intent or "").strip():
         ai_route = await _generate_ai_dynamic_roadmap(
-            db, user_id, material_id, titles, digest, user_intent=user_intent,
+            db, user_id, material_id, titles, digest,
+            user_intent=user_intent,
+            distilled_context=distilled_context,
         )
         await lock_user_mutation(db, user_id)
         material = await db.scalar(owned.with_for_update())

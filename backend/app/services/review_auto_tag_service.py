@@ -205,6 +205,7 @@ async def _load_user_taxonomy(
 
     chapter_title: Optional[str] = None
     material_title: Optional[str] = None
+    distilled_boundaries: list[str] = []
     if chapter_id is not None:
         ch_row = (
             await db.execute(
@@ -218,6 +219,18 @@ async def _load_user_taxonomy(
                 chapter_title = str(ch_row[0]).strip()
             if ch_row[1] and str(ch_row[1]).strip() not in _GENERIC_CHAPTER_NAMES:
                 material_title = str(ch_row[1]).strip()
+        try:
+            from app.services.material_distillation_service import get_verified_chapter_distillation
+            cd = await get_verified_chapter_distillation(db, user_id, int(chapter_id))
+            if cd:
+                for c in (cd.get("concepts") or [])[:4]:
+                    if isinstance(c, dict) and c.get("title"):
+                        ne = "；".join(c.get("does_not_establish") or [])
+                        distilled_boundaries.append(
+                            f"{c['title']}" + (f"（常见误推：{ne[:90]}）" if ne else "")
+                        )
+        except Exception:
+            pass
 
     category_rows = (
         await db.execute(
@@ -244,6 +257,7 @@ async def _load_user_taxonomy(
         "existing_categories": existing_categories,
         "chapter_title": chapter_title,
         "material_title": material_title,
+        "distilled_boundaries": distilled_boundaries,
     }
 
 
@@ -450,6 +464,7 @@ async def _run_llm_classify_wrong_question(
             "materials": taxonomy["materials"][:15],
             "chapter_title": taxonomy.get("chapter_title"),
             "material_title": taxonomy.get("material_title"),
+            **({"distilled_boundaries": taxonomy["distilled_boundaries"][:4]} if taxonomy.get("distilled_boundaries") else {}),
         }
         user_payload = wrap_untrusted_context(
             "wrong_question",
