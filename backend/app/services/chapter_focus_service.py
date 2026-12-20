@@ -278,18 +278,46 @@ async def build_chapter_focus_context(
             try:
                 from app.services.material_distillation_service import (
                     content_hash as _focus_distill_hash,
+                    format_chapter_distillation_for_prompt,
                     get_verified_book_distillation,
+                    get_verified_chapter_distillation,
                     queue_book_background_chapters,
                     queue_chapter_distillation,
                 )
                 async with db.begin_nested():
+                    ch_hash = _focus_distill_hash(chapter_text) if len(chapter_text) >= 40 else None
                     book_distill = await get_verified_book_distillation(db, user_id, int(material.id))
                     if book_distill and book_distill.get('summary_index'):
-                        notes.append(f"[全书认知骨架参考（望远镜视野，细则以本章原文为准）]\n{book_distill['summary_index']}")
+                        book_lines = [
+                            "[全书认知骨架参考（望远镜视野，细则以本章原文为准）]",
+                            str(book_distill['summary_index'])[:450],
+                        ]
+                        bpayload = book_distill.get('payload') or {}
+                        mm_names = [
+                            f"{m.get('name', '')}（{m.get('when_to_use', '')[:48]}）"
+                            for m in (bpayload.get('mental_models') or [])[:6]
+                            if isinstance(m, dict) and m.get('name')
+                        ]
+                        if mm_names:
+                            book_lines.append("核心心智模型：" + "；".join(mm_names))
+                        chains = [str(x).strip() for x in (bpayload.get('concept_chain') or [])[:5] if str(x).strip()]
+                        if chains:
+                            book_lines.append("跨章因果主链：\n- " + "\n- ".join(chains))
+                        notes.append("\n".join(book_lines))
+                    ch_distill = await get_verified_chapter_distillation(
+                        db, user_id, int(chapter.id), expected_source_hash=ch_hash
+                    )
+                    if ch_distill:
+                        formatted_ch = format_chapter_distillation_for_prompt(ch_distill)
+                        if formatted_ch:
+                            notes.append(
+                                "[本章已核验知识边界卡片（显微镜视野，严守前提与不可推出边界）]\n"
+                                + formatted_ch
+                            )
                     if len(chapter_text) >= 40:
                         await queue_chapter_distillation(
                             db, user_id, int(material.id), int(chapter.id),
-                            source_hash_val=_focus_distill_hash(chapter_text),
+                            source_hash_val=ch_hash or "",
                             priority=0,
                         )
                         await queue_book_background_chapters(

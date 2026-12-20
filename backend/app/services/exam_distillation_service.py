@@ -146,6 +146,47 @@ class ExamPlaybookOutput(BaseModel):
     item_analyses: list[ExamItemAnalysisSchema] = Field(default_factory=list, max_length=40)
 
 
+def _sanitize_exam_raw(raw: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    def _s(v: Any, n: int) -> str:
+        return str(v or "").strip()[:n]
+    def _sl(v: Any, k: int, n: int) -> list[str]:
+        if not isinstance(v, list):
+            return []
+        return [_s(x, n) for x in v if _s(x, n)][:k]
+    topics = []
+    for t in (raw.get("high_freq_topics") if isinstance(raw.get("high_freq_topics"), list) else [])[:12]:
+        if isinstance(t, dict) and _s(t.get("topic"), 100):
+            topics.append({"topic": _s(t.get("topic"), 100), "item_nos": _sl(t.get("item_nos"), 20, 16)})
+    heuristics = []
+    for h in (raw.get("if_then_heuristics") if isinstance(raw.get("if_then_heuristics"), list) else [])[:10]:
+        if isinstance(h, dict) and len(_s(h.get("trigger"), 200)) >= 2 and len(_s(h.get("strategy"), 240)) >= 2:
+            heuristics.append({
+                "trigger": _s(h.get("trigger"), 200),
+                "strategy": _s(h.get("strategy"), 240),
+                "boundary": _s(h.get("boundary"), 200),
+            })
+    analyses = []
+    for a in (raw.get("item_analyses") if isinstance(raw.get("item_analyses"), list) else [])[:40]:
+        if isinstance(a, dict) and _s(a.get("item_no"), 16):
+            analyses.append({
+                "item_no": _s(a.get("item_no"), 16),
+                "target_concept": _s(a.get("target_concept"), 120),
+                "given": _sl(a.get("given"), 6, 160),
+                "missing": _sl(a.get("missing"), 6, 160),
+                "trap": _s(a.get("trap"), 200),
+            })
+    return {
+        "summary_index": _s(raw.get("summary_index"), 400),
+        "high_freq_topics": topics,
+        "if_then_heuristics": heuristics,
+        "examiner_traps": _sl(raw.get("examiner_traps"), 10, 220),
+        "counterfactual_variants": _sl(raw.get("counterfactual_variants"), 8, 220),
+        "item_analyses": analyses,
+    }
+
+
 def split_exam_items(text: str, *, title: str = "") -> list[ExamSplitItem]:
     """Deterministically split an exam paper into complete numbered items without requiring '习题' headings."""
     del title
@@ -572,10 +613,10 @@ async def run_exam_distillation(
             system_prompt=EXAM_SYSTEM_PROMPT,
             temperature=0.15,
             base_max_tokens=2000,
-            reasoning_max_tokens=4200,
-            timeout=55.0,
+            reasoning_max_tokens=4800,
+            timeout=120.0,
         )
-        parsed = ExamPlaybookOutput.model_validate(parse_structured_json(raw_reply))
+        parsed = ExamPlaybookOutput.model_validate(_sanitize_exam_raw(parse_structured_json(raw_reply)))
         playbook = parsed.model_dump()
     except Exception as exc:
         err_code, err_detail = classify_silent_ai_failure(exc)

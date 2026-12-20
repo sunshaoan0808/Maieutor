@@ -86,38 +86,123 @@ BOOK_SYSTEM_PROMPT = (
 
 
 class CounterexampleSchema(BaseModel):
-    text: str = Field(default="", max_length=320)
+    text: str = Field(default="", max_length=500)
     origin: str = Field(default="model_derived", max_length=32)
 
 
 class DistilledConceptSchema(BaseModel):
-    title: str = Field(min_length=1, max_length=120)
-    quote: str = Field(min_length=6, max_length=240)
-    requires: list[str] = Field(default_factory=list, max_length=6)
-    supports: str = Field(min_length=2, max_length=300)
-    does_not_establish: list[str] = Field(default_factory=list, max_length=6)
+    title: str = Field(min_length=1, max_length=200)
+    quote: str = Field(min_length=6, max_length=400)
+    requires: list[str] = Field(default_factory=list, max_length=8)
+    supports: str = Field(min_length=2, max_length=500)
+    does_not_establish: list[str] = Field(default_factory=list, max_length=8)
     counterexample: CounterexampleSchema | None = None
-    probe: str = Field(default="", max_length=300)
-    rubric: str = Field(default="", max_length=320)
+    probe: str = Field(default="", max_length=450)
+    rubric: str = Field(default="", max_length=500)
 
 
 class ChapterDistillationOutput(BaseModel):
-    summary_index: str = Field(default="", max_length=400)
-    concepts: list[DistilledConceptSchema] = Field(default_factory=list, max_length=6)
+    summary_index: str = Field(default="", max_length=600)
+    concepts: list[DistilledConceptSchema] = Field(default_factory=list, max_length=8)
 
 
 class BookMentalModelSchema(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
-    mechanism: str = Field(min_length=2, max_length=260)
-    when_to_use: str = Field(default="", max_length=180)
-    pitfalls: list[str] = Field(default_factory=list, max_length=4)
+    name: str = Field(min_length=1, max_length=160)
+    mechanism: str = Field(min_length=2, max_length=450)
+    when_to_use: str = Field(default="", max_length=320)
+    pitfalls: list[str] = Field(default_factory=list, max_length=6)
 
 
 class BookDistillationOutput(BaseModel):
-    summary_index: str = Field(default="", max_length=450)
-    mental_models: list[BookMentalModelSchema] = Field(default_factory=list, max_length=8)
-    concept_chain: list[str] = Field(default_factory=list, max_length=10)
-    honest_limits: list[str] = Field(default_factory=list, max_length=4)
+    summary_index: str = Field(default="", max_length=600)
+    mental_models: list[BookMentalModelSchema] = Field(default_factory=list, max_length=10)
+    concept_chain: list[str] = Field(default_factory=list, max_length=12)
+    honest_limits: list[str] = Field(default_factory=list, max_length=6)
+
+
+def _clip_str(val: Any, max_len: int) -> str:
+    if isinstance(val, dict):
+        parts = [str(v).strip() for v in val.values() if str(v or "").strip()]
+        text = "：".join(parts)
+    elif isinstance(val, list):
+        text = "；".join(str(x).strip() for x in val if str(x or "").strip())
+    else:
+        text = str(val or "").strip()
+    return text[:max_len].strip()
+
+
+def _clip_str_list(val: Any, *, max_items: int, item_max_len: int) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    out: list[str] = []
+    for x in val:
+        s = _clip_str(x, item_max_len)
+        if s:
+            out.append(s)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def _sanitize_chapter_raw(raw: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {"summary_index": "", "concepts": []}
+    concepts_out: list[dict[str, Any]] = []
+    for item in (raw.get("concepts") if isinstance(raw.get("concepts"), list) else [])[:6]:
+        if not isinstance(item, dict):
+            continue
+        title = _clip_str(item.get("title"), 120)
+        quote = _clip_str(item.get("quote"), 320)
+        supports = _clip_str(item.get("supports"), 360)
+        if not title or len(quote) < 6 or len(supports) < 2:
+            continue
+        ce_raw = item.get("counterexample")
+        ce_clean = None
+        if isinstance(ce_raw, dict):
+            ce_text = _clip_str(ce_raw.get("text"), 360)
+            if ce_text:
+                ce_clean = {"text": ce_text, "origin": _clip_str(ce_raw.get("origin") or "model_derived", 32)}
+        elif isinstance(ce_raw, str) and ce_raw.strip():
+            ce_clean = {"text": _clip_str(ce_raw, 360), "origin": "model_derived"}
+        concepts_out.append({
+            "title": title,
+            "quote": quote,
+            "requires": _clip_str_list(item.get("requires"), max_items=6, item_max_len=180),
+            "supports": supports,
+            "does_not_establish": _clip_str_list(item.get("does_not_establish"), max_items=6, item_max_len=200),
+            "counterexample": ce_clean,
+            "probe": _clip_str(item.get("probe"), 320),
+            "rubric": _clip_str(item.get("rubric"), 360),
+        })
+    return {
+        "summary_index": _clip_str(raw.get("summary_index"), 420),
+        "concepts": concepts_out,
+    }
+
+
+def _sanitize_book_raw(raw: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {"summary_index": "", "mental_models": [], "concept_chain": [], "honest_limits": []}
+    models_out: list[dict[str, Any]] = []
+    for mm in (raw.get("mental_models") if isinstance(raw.get("mental_models"), list) else [])[:8]:
+        if not isinstance(mm, dict):
+            continue
+        name = _clip_str(mm.get("name"), 120)
+        mech = _clip_str(mm.get("mechanism"), 360)
+        if not name or len(mech) < 2:
+            continue
+        models_out.append({
+            "name": name,
+            "mechanism": mech,
+            "when_to_use": _clip_str(mm.get("when_to_use"), 240),
+            "pitfalls": _clip_str_list(mm.get("pitfalls"), max_items=5, item_max_len=180),
+        })
+    return {
+        "summary_index": _clip_str(raw.get("summary_index"), 450),
+        "mental_models": models_out,
+        "concept_chain": _clip_str_list(raw.get("concept_chain"), max_items=10, item_max_len=240),
+        "honest_limits": _clip_str_list(raw.get("honest_limits"), max_items=5, item_max_len=220),
+    }
 
 
 def _normalize_ws(text: str) -> str:
@@ -172,7 +257,7 @@ def verify_chapter_distillation(
     page_start: int | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Validate and ground extracted chapter concepts; return (payload, status)."""
-    parsed = ChapterDistillationOutput.model_validate(raw_output)
+    parsed = ChapterDistillationOutput.model_validate(_sanitize_chapter_raw(raw_output))
     accepted: list[dict[str, Any]] = []
     rejected_count = 0
 
@@ -988,8 +1073,8 @@ async def run_chapter_distillation(
             system_prompt=CHAPTER_SYSTEM_PROMPT,
             temperature=0.1,
             base_max_tokens=1800,
-            reasoning_max_tokens=4000,
-            timeout=50.0,
+            reasoning_max_tokens=4800,
+            timeout=120.0,
         )
         parsed = parse_structured_json(raw_reply)
         payload, verified_status = verify_chapter_distillation(
@@ -1214,10 +1299,10 @@ async def run_book_distillation(
             system_prompt=BOOK_SYSTEM_PROMPT,
             temperature=0.2,
             base_max_tokens=1600,
-            reasoning_max_tokens=3600,
-            timeout=50.0,
+            reasoning_max_tokens=4200,
+            timeout=120.0,
         )
-        parsed = BookDistillationOutput.model_validate(parse_structured_json(raw_reply))
+        parsed = BookDistillationOutput.model_validate(_sanitize_book_raw(parse_structured_json(raw_reply)))
         payload = parsed.model_dump()
     except Exception as exc:
         err_code, _ = classify_silent_ai_failure(exc)

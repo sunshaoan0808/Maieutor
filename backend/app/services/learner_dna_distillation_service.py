@@ -681,8 +681,8 @@ async def run_learner_dna_distillation(
             system_prompt=SYSTEM_PROMPT,
             temperature=0.2,
             base_max_tokens=1600,
-            reasoning_max_tokens=3600,
-            timeout=45.0,
+            reasoning_max_tokens=4200,
+            timeout=100.0,
         )
         parsed = parse_structured_json(raw_reply)
         next_version = int(snapshot["existing_version"]) + 1
