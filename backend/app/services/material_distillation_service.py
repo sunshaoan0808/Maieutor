@@ -375,13 +375,26 @@ async def get_verified_book_distillation(
     }
 
 
-def format_chapter_distillation_for_prompt(distillation: dict[str, Any]) -> str:
-    """Compact text view for chapter_lesson / chapter_quiz / chat prompt context."""
+def format_chapter_distillation_for_prompt(
+    distillation: dict[str, Any],
+    *,
+    independent: bool = False,
+) -> str:
+    """Compact text view for chapter_lesson / chapter_quiz / chat prompt context.
+
+    When ``independent=True`` (independent retest), strips ready-made counterexample hints
+    and probe spoilers, preserving only factual boundaries and grading rubrics.
+    """
     concepts = distillation.get("concepts") or []
     if not concepts:
         return ""
-    lines = ["【本章共享知识提炼（已核验原文出处，以原文为准）】"]
-    if distillation.get("summary_index"):
+    header = (
+        "【本章已核验知识边界（独立复测参考，仅作评分与出题边界，严禁提前泄题）】"
+        if independent else
+        "【本章共享知识提炼（已核验原文出处，以原文为准）】"
+    )
+    lines = [header]
+    if distillation.get("summary_index") and not independent:
         lines.append(f"骨架：{distillation['summary_index']}")
     for idx, c in enumerate(concepts[:5], 1):
         req = "、".join(c.get("requires") or [])
@@ -389,12 +402,372 @@ def format_chapter_distillation_for_prompt(distillation: dict[str, Any]) -> str:
         line = f"{idx}. {c.get('title', '')}：前提[{req or '见原文'}] -> 支持[{c.get('supports', '')}]"
         if not_est:
             line += f" | 不可推出[{not_est}]"
-        if isinstance(c.get("counterexample"), dict) and c["counterexample"].get("text"):
-            line += f" | 反例({c['counterexample'].get('origin', 'model_derived')}): {c['counterexample']['text'][:120]}"
-        if c.get("probe"):
-            line += f" | 辨析追问: {c['probe'][:120]}"
+        if independent:
+            if c.get("rubric"):
+                line += f" | 掌握判定要点: {c['rubric'][:140]}"
+        else:
+            if isinstance(c.get("counterexample"), dict) and c["counterexample"].get("text"):
+                line += f" | 反例({c['counterexample'].get('origin', 'model_derived')}): {c['counterexample']['text'][:120]}"
+            if c.get("probe"):
+                line += f" | 辨析追问: {c['probe'][:120]}"
         lines.append(line)
     return "\n".join(lines)[:2400]
+
+
+async def build_distilled_knowledge_index_hint(db: AsyncSession, user_id: int) -> str:
+    """Tiny 1-line progressive-disclosure catalog hint for free chat so Coach knows what can be loaded on demand."""
+    rows = list((await db.scalars(
+        select(MaterialDistillation)
+        .where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+        )
+        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .limit(80)
+    )).all())
+    if not rows:
+        return ""
+    by_mat: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        mid = int(r.material_id)
+        slot = by_mat.setdefault(mid, {"book": False, "exam": False, "chapters": set()})
+        if r.scope == "book":
+            slot["book"] = True
+        elif r.scope == "exam":
+            slot["exam"] = True
+        elif r.scope == "chapter" and r.chapter_id is not None:
+            slot["chapters"].add(int(r.chapter_id))
+    mat_ids = list(by_mat.keys())[:6]
+    mats = list((await db.scalars(
+        select(Material).where(Material.user_id == int(user_id), Material.id.in_(mat_ids))
+    )).all())
+    title_map = {int(m.id): str(m.title or f"资料#{m.id}") for m in mats}
+    entries: list[str] = []
+    for mid in mat_ids:
+        if mid not in title_map:
+            continue
+        info = by_mat[mid]
+        tags: list[str] = []
+        if info["book"]:
+            tags.append("全书骨架")
+        if info["chapters"]:
+            tags.append(f"{len(info['chapters'])}章边界卡")
+        if info["exam"]:
+            tags.append("试卷命题套路")
+        if tags:
+            entries.append(f"《{title_map[mid][:28]}》(id={mid}: {'+'.join(tags)})")
+    if not entries:
+        return ""
+    return (
+        "[已静默蒸馏知识索引（渐进式按需读取）] "
+        + "、".join(entries[:5])
+        + "。需要跨章心智模型、概念前提与不可推出边界、真题命题陷阱或核对学习 DNA 时，可主动调用 read_distilled_knowledge 按需读取。"
+    )[:360]
+
+
+async def get_note_diagnosis_distillation_hints(
+    db: AsyncSession,
+    user_id: int,
+    material_id: int,
+    note_text: str,
+) -> str:
+    """Return verified chapter boundary rules + book honest limits relevant to a note for nightly diagnosis."""
+    rows = list((await db.scalars(
+        select(MaterialDistillation)
+        .where(
+            MaterialDistillation.user_id == int(user_id),
+            MaterialDistillation.material_id == int(material_id),
+            MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+        )
+        .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+        .limit(40)
+    )).all())
+    if not rows:
+        return ""
+
+    note_lower = str(note_text or "").lower()
+    note_tokens = set(re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{3,}", note_lower))
+    scored_concepts: list[tuple[int, dict[str, Any]]] = []
+    book_limits: list[str] = []
+    seen_titles: set[str] = set()
+
+    for r in rows:
+        payload = r.payload_json if isinstance(r.payload_json, dict) else {}
+        if r.scope == "book" and not book_limits:
+            book_limits = [str(x).strip() for x in (payload.get("honest_limits") or []) if str(x).strip()][:3]
+        elif r.scope == "chapter":
+            for c in payload.get("concepts") or []:
+                if not isinstance(c, dict):
+                    continue
+                title = str(c.get("title") or "").strip()
+                if not title or title in seen_titles:
+                    continue
+                seen_titles.add(title)
+                blob = " ".join([
+                    title,
+                    str(c.get("supports") or ""),
+                    " ".join(c.get("requires") or []),
+                    " ".join(c.get("does_not_establish") or []),
+                ]).lower()
+                c_tokens = set(re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{3,}", blob))
+                overlap = len(note_tokens & c_tokens)
+                if title.lower() in note_lower:
+                    overlap += 4
+                scored_concepts.append((overlap, c))
+
+    scored_concepts.sort(key=lambda pair: pair[0], reverse=True)
+    selected = [c for score, c in scored_concepts[:3] if score > 0] or [c for _, c in scored_concepts[:2]]
+    if not selected and not book_limits:
+        return ""
+
+    lines = ["【教材已核验知识前提与不可推出边界（仅作逻辑核查辅助，仍以原文为准）】"]
+    for idx, c in enumerate(selected, 1):
+        req = "、".join(c.get("requires") or [])
+        not_est = "；".join(c.get("does_not_establish") or [])
+        line = f"{idx}. {c.get('title', '')}：前提[{req or '见原文'}] -> 支持[{c.get('supports', '')}]"
+        if not_est:
+            line += f" | 不可过度推断[{not_est}]"
+        lines.append(line)
+    if book_limits:
+        lines.append("常见易混边界：" + "；".join(book_limits[:2]))
+    return "\n".join(lines)[:1200]
+
+
+async def execute_read_distilled_knowledge_tool(
+    user_id: int,
+    args: dict[str, Any],
+    *,
+    independent: bool = False,
+) -> dict[str, Any]:
+    """Read-only Coach tool to dynamically query distilled books, chapters, exams, or Learner DNA."""
+    from app.database import async_session_maker
+    from app.services.learner_dna_distillation_service import get_learner_dna
+
+    scope = str(args.get("scope") or "index").strip().lower()
+    material_id = args.get("material_id")
+    chapter_id = args.get("chapter_id")
+    query = str(args.get("query") or "").strip().lower()
+
+    async with async_session_maker() as db:
+        if scope == "learner_dna":
+            dna_info = await get_learner_dna(db, int(user_id))
+            if not dna_info:
+                return {"status": "empty", "scope": "learner_dna", "message": "当前尚未生成个人学习 DNA（累计足够真实学习互动后自动提纯）。"}
+            dna = dict(dna_info.get("dna") or {})
+            if independent:
+                dna.pop("calibration_shots", None)
+                if isinstance(dna.get("voice_and_boundaries"), dict):
+                    vb = dict(dna["voice_and_boundaries"])
+                    vb.pop("visual_preference", None)
+                    dna["voice_and_boundaries"] = vb
+            return {
+                "status": "ok",
+                "scope": "learner_dna",
+                "version": dna_info.get("version"),
+                "updated_at": dna_info.get("updated_at"),
+                "dna": dna,
+            }
+
+        all_rows = list((await db.scalars(
+            select(MaterialDistillation)
+            .where(
+                MaterialDistillation.user_id == int(user_id),
+                MaterialDistillation.status.in_(("auto_verified", "human_confirmed")),
+            )
+            .order_by(MaterialDistillation.updated_at.desc(), MaterialDistillation.id.desc())
+            .limit(200)
+        )).all())
+
+        mat_ids = sorted({int(r.material_id) for r in all_rows})
+        mats = list((await db.scalars(
+            select(Material).where(Material.user_id == int(user_id), Material.id.in_(mat_ids))
+        )).all()) if mat_ids else []
+        mat_map = {int(m.id): m for m in mats}
+
+        ch_ids = sorted({int(r.chapter_id) for r in all_rows if r.chapter_id is not None})
+        chs = list((await db.scalars(
+            select(Chapter).where(Chapter.id.in_(ch_ids))
+        )).all()) if ch_ids else []
+        ch_map = {int(c.id): c for c in chs}
+
+        def _match_mat_id() -> int | None:
+            if material_id is not None:
+                mid = int(material_id)
+                return mid if mid in mat_map else None
+            if query:
+                for mid, m in mat_map.items():
+                    if query in str(m.title or "").lower():
+                        return mid
+                q_tokens = set(re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{2,}", query))
+                best_mid, best_score = None, 0
+                for mid, m in mat_map.items():
+                    t_low = str(m.title or "").lower()
+                    score = sum(1 for tok in q_tokens if tok in t_low)
+                    if score > best_score:
+                        best_mid, best_score = mid, score
+                if best_mid is not None:
+                    return best_mid
+            return mat_ids[0] if len(mat_ids) == 1 else None
+
+        if scope == "index":
+            items_by_mat: dict[int, dict[str, Any]] = {}
+            for r in all_rows:
+                mid = int(r.material_id)
+                if mid not in mat_map:
+                    continue
+                entry = items_by_mat.setdefault(mid, {
+                    "material_id": mid,
+                    "title": mat_map[mid].title,
+                    "doc_role": mat_map[mid].doc_role or "textbook",
+                    "has_book_skeleton": False,
+                    "has_exam_playbook": False,
+                    "distilled_chapters": [],
+                    "summary_index": "",
+                })
+                if r.scope == "book" and not entry["has_book_skeleton"]:
+                    entry["has_book_skeleton"] = True
+                    entry["summary_index"] = str(r.summary_index or "")[:220]
+                elif r.scope == "exam" and not entry["has_exam_playbook"]:
+                    entry["has_exam_playbook"] = True
+                    if not entry["summary_index"]:
+                        entry["summary_index"] = str(r.summary_index or "")[:220]
+                elif r.scope == "chapter" and r.chapter_id is not None:
+                    cid = int(r.chapter_id)
+                    if not any(x["chapter_id"] == cid for x in entry["distilled_chapters"]):
+                        entry["distilled_chapters"].append({
+                            "chapter_id": cid,
+                            "title": ch_map[cid].title if cid in ch_map else f"章节#{cid}",
+                        })
+            dna_info = await get_learner_dna(db, int(user_id))
+            return {
+                "status": "ok",
+                "scope": "index",
+                "has_learner_dna": bool(dna_info),
+                "materials": list(items_by_mat.values())[:15],
+            }
+
+        if scope == "book":
+            mid = _match_mat_id()
+            if mid is None:
+                return {"status": "not_found", "scope": "book", "message": "未找到匹配的已蒸馏资料，请先调用 scope='index' 查看可用资料 ID。"}
+            book_row = next((r for r in all_rows if int(r.material_id) == mid and r.scope == "book"), None)
+            ch_rows = [r for r in all_rows if int(r.material_id) == mid and r.scope == "chapter"]
+            seen_c: set[int] = set()
+            ch_list = []
+            for r in ch_rows:
+                if r.chapter_id is None or int(r.chapter_id) in seen_c:
+                    continue
+                seen_c.add(int(r.chapter_id))
+                cid = int(r.chapter_id)
+                ch_list.append({
+                    "chapter_id": cid,
+                    "title": ch_map[cid].title if cid in ch_map else f"章节#{cid}",
+                    "summary_index": str(r.summary_index or "")[:180],
+                })
+            if book_row is None and not ch_list:
+                return {"status": "not_found", "scope": "book", "material_id": mid, "message": "该资料尚未生成全书骨架或章节蒸馏。"}
+            payload = (book_row.payload_json or {}) if book_row is not None else {}
+            return {
+                "status": "ok",
+                "scope": "book",
+                "material_id": mid,
+                "title": mat_map[mid].title,
+                "summary_index": (book_row.summary_index if book_row else "") or "",
+                "mental_models": payload.get("mental_models") or [],
+                "concept_chain": payload.get("concept_chain") or [],
+                "honest_limits": payload.get("honest_limits") or [],
+                "distilled_chapters": ch_list[:20],
+            }
+
+        if scope == "exam":
+            mid = _match_mat_id()
+            exam_row = None
+            if mid is not None:
+                exam_row = next((r for r in all_rows if int(r.material_id) == mid and r.scope == "exam"), None)
+            if exam_row is None:
+                exam_rows = [r for r in all_rows if r.scope == "exam"]
+                if query:
+                    for r in exam_rows:
+                        m = mat_map.get(int(r.material_id))
+                        if m and query in str(m.title or "").lower():
+                            exam_row = r
+                            break
+                if exam_row is None and len(exam_rows) == 1:
+                    exam_row = exam_rows[0]
+            if exam_row is None:
+                return {"status": "not_found", "scope": "exam", "message": "未找到匹配的已蒸馏试卷命题套路包。"}
+            payload = exam_row.payload_json or {}
+            em = mat_map.get(int(exam_row.material_id))
+            return {
+                "status": "ok",
+                "scope": "exam",
+                "material_id": int(exam_row.material_id),
+                "title": em.title if em else f"试卷#{exam_row.material_id}",
+                "summary_index": exam_row.summary_index or "",
+                "high_freq_topics": payload.get("high_freq_topics") or [],
+                "if_then_heuristics": payload.get("if_then_heuristics") or [],
+                "examiner_traps": payload.get("examiner_traps") or [],
+                "counterfactual_variants": payload.get("counterfactual_variants") or [],
+            }
+
+        if scope == "chapter":
+            target_row = None
+            if chapter_id is not None:
+                target_row = next(
+                    (r for r in all_rows if r.scope == "chapter" and r.chapter_id == int(chapter_id)),
+                    None,
+                )
+            else:
+                candidates = [
+                    r for r in all_rows
+                    if r.scope == "chapter" and (material_id is None or int(r.material_id) == int(material_id))
+                ]
+                if query:
+                    q_tokens = set(re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9_]{2,}", query))
+                    best_r, best_sc = None, 0
+                    for r in candidates:
+                        cid = int(r.chapter_id or 0)
+                        ctitle = str(ch_map[cid].title if cid in ch_map else "").lower()
+                        blob = f"{ctitle} {str(r.summary_index or '').lower()} {json.dumps((r.payload_json or {}).get('concepts') or [], ensure_ascii=False).lower()}"
+                        sc = (5 if query in ctitle else 0) + sum(1 for tok in q_tokens if tok in blob)
+                        if sc > best_sc:
+                            best_r, best_sc = r, sc
+                    target_row = best_r
+                elif len(candidates) == 1:
+                    target_row = candidates[0]
+            if target_row is None:
+                return {"status": "not_found", "scope": "chapter", "message": "未找到匹配的已蒸馏章节，请传入 chapter_id 或更具体的关键词，或先用 scope='index' 查看目录。"}
+            cid = int(target_row.chapter_id or 0)
+            payload = target_row.payload_json or {}
+            concepts = []
+            for c in (payload.get("concepts") or [])[:6]:
+                if not isinstance(c, dict):
+                    continue
+                item = {
+                    "title": c.get("title"),
+                    "quote": c.get("quote"),
+                    "requires": c.get("requires") or [],
+                    "supports": c.get("supports"),
+                    "does_not_establish": c.get("does_not_establish") or [],
+                    "rubric": c.get("rubric") or "",
+                }
+                if not independent:
+                    item["counterexample"] = c.get("counterexample")
+                    item["probe"] = c.get("probe") or ""
+                concepts.append(item)
+            m = mat_map.get(int(target_row.material_id))
+            return {
+                "status": "ok",
+                "scope": "chapter",
+                "material_id": int(target_row.material_id),
+                "material_title": m.title if m else "",
+                "chapter_id": cid,
+                "chapter_title": ch_map[cid].title if cid in ch_map else f"章节#{cid}",
+                "summary_index": target_row.summary_index or "",
+                "concepts": concepts,
+            }
+
+        return {"status": "error", "message": f"不支持的 scope: {scope}（可选 index / book / chapter / exam / learner_dna）"}
 
 
 def export_material_distillation_skill_md(

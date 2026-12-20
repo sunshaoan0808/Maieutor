@@ -266,7 +266,19 @@ async def process_sleep_day(factory, user_id: int, day: date, time_zone: str,
                 evidence_refs=[{k:e[k] for k in ("source", "version", "label")} for e in included[:12]]))
             await settle_understanding_call(db, job, reservation_index, usage, True)
             job.status, job.finished_at = "completed", utc_now_db()
+            queued_dna = False
+            try:
+                from app.services.learner_dna_distillation_service import queue_learner_dna_distillation
+                queued_dna = bool(await queue_learner_dna_distillation(db, user_id, reason="nightly_sleep"))
+            except Exception:
+                queued_dna = False
             await db.commit()
+            if queued_dna:
+                try:
+                    from app.services.coach_idle_digest_worker import trigger_idle_digest_wakeup
+                    trigger_idle_digest_wakeup("learner_dna_sleep")
+                except Exception:
+                    pass
         return "done"
     except Exception as exc:
         logger.warning("sleep memory commit failed for user %s (%s)", user_id, type(exc).__name__)

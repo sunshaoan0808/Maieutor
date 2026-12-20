@@ -684,3 +684,115 @@ async def test_stage2_progress_tracking_book_and_chapters_and_retry(tmp_path):
     finally:
         await engine.dispose()
 
+
+@pytest.mark.asyncio
+async def test_system_wide_dynamic_wiring_tool_index_independent_and_note_hints(tmp_path, monkeypatch):
+    """Verify read_distilled_knowledge tool, progressive index hint, independent anti-spoiler, and note diagnosis hints."""
+    import app.database as dbmod
+    from app.services.material_distillation_service import (
+        build_distilled_knowledge_index_hint,
+        execute_read_distilled_knowledge_tool,
+        format_chapter_distillation_for_prompt,
+        get_note_diagnosis_distillation_hints,
+        run_book_distillation,
+    )
+    from app.services.tool_registry import COACH_READ_TOOLS, build_progressive_tool_surface
+
+    # 1) Tool registration & contextual promotion
+    assert "read_distilled_knowledge" in COACH_READ_TOOLS
+    surface = build_progressive_tool_surface(
+        COACH_READ_TOOLS,
+        message="帮我串一下《深入理解agent》整本书的核心心智模型和命题套路",
+    )
+    assert "read_distilled_knowledge" in surface.initial_tools
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'wiring_test.db'}")
+    event.listen(engine.sync_engine, "connect", _configure_sqlite_connection)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(dbmod, "async_session_maker", sessions)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with sessions.begin() as db:
+            db.add(User(id=1, username="owner", email="owner@test.invalid", hashed_password="x"))
+            db.add(User(id=2, username="other", email="other@test.invalid", hashed_password="x"))
+            await db.flush()
+            db.add(Material(id=10, user_id=1, title="高等数学.pdf", file_type="pdf", content="zero theorem"))
+            db.add(Material(id=11, user_id=1, title="期中真题.md", file_type="md", doc_role="exam", content="1. 测试题"))
+            await db.flush()
+            for cid in (1, 2, 3):
+                db.add(Chapter(
+                    id=cid, material_id=10, title=f"第{cid}章 零点定理", order_index=cid,
+                    content="若函数在闭区间上连续，且两端函数值异号，则在开区间内至少有一个零点。仅凭此无法断言唯一。",
+                    content_status="ready",
+                ))
+            await db.flush()
+
+            # Empty index before distillation
+            assert await build_distilled_knowledge_index_hint(db, 1) == ""
+
+        fake_ch = {
+            "summary_index": "零点定理保证存在性，不能推出唯一性。",
+            "concepts": [{
+                "title": "零点存在定理",
+                "quote": "若函数在闭区间上连续，且两端函数值异号，则在开区间内至少有一个零点。",
+                "requires": ["闭区间上连续", "两端函数值异号"],
+                "supports": "开区间内至少有一个零点",
+                "does_not_establish": ["不能断言零点恰好只有一个"],
+                "counterexample": {"text": "f(x)=x^3-x 在 [-2,2] 有三个零点", "origin": "model_derived"},
+                "probe": "连续且异号能保证唯一零点吗？",
+                "rubric": "能明确区分存在与唯一",
+            }],
+        }
+        fake_book = {
+            "summary_index": "全书主线强调定理适用前提与反例辨析。",
+            "mental_models": [{"name": "存在性 vs 唯一性", "mechanism": "存在不蕴含唯一", "when_to_use": "判零点个数", "pitfalls": ["把至少当恰好"]}],
+            "concept_chain": ["连续 -> 零点存在 -> 单调性补充唯一性"],
+            "honest_limits": ["未覆盖多元函数情形"],
+        }
+        for cid in (1, 2, 3):
+            await run_chapter_distillation(sessions, 1, 10, cid, now=NOW, provider_override=_StubChatProvider(fake_ch), force=True)
+        await run_book_distillation(sessions, 1, 10, now=NOW, provider_override=_StubChatProvider(fake_book), force=True)
+
+        async with sessions() as db:
+            # 2) Progressive-disclosure index hint now surfaces the distilled book
+            hint = await build_distilled_knowledge_index_hint(db, 1)
+            assert "高等数学.pdf" in hint
+            assert "read_distilled_knowledge" in hint
+
+            # 3) Anti-spoiler formatting strips counterexample & probe in independent mode
+            ch_d = await get_verified_chapter_distillation(db, 1, 1)
+            normal_fmt = format_chapter_distillation_for_prompt(ch_d, independent=False)
+            indep_fmt = format_chapter_distillation_for_prompt(ch_d, independent=True)
+            assert "反例(" in normal_fmt and "辨析追问" in normal_fmt
+            assert "反例(" not in indep_fmt and "辨析追问" not in indep_fmt
+            assert "不可推出" in indep_fmt and "掌握判定要点" in indep_fmt
+
+            # 4) Note diagnosis hints surface prerequisites & non-overclaim boundaries
+            note_hints = await get_note_diagnosis_distillation_hints(
+                db, 1, 10, "我的笔记：函数闭区间连续且两端异号，所以区间内恰好有唯一一个零点。"
+            )
+            assert "不可过度推断" in note_hints and "零点存在定理" in note_hints
+
+        # 5) Coach dynamic read tool works across index / book / chapter and enforces strict owner isolation
+        idx_res = await execute_read_distilled_knowledge_tool(1, {"scope": "index"})
+        assert idx_res["status"] == "ok" and len(idx_res["materials"]) == 1
+        assert idx_res["materials"][0]["has_book_skeleton"] is True
+
+        book_res = await execute_read_distilled_knowledge_tool(1, {"scope": "book", "query": "高等数学"})
+        assert book_res["status"] == "ok"
+        assert len(book_res["mental_models"]) == 1
+        assert len(book_res["concept_chain"]) == 1
+
+        ch_res = await execute_read_distilled_knowledge_tool(1, {"scope": "chapter", "query": "零点定理"})
+        assert ch_res["status"] == "ok" and ch_res["concepts"][0]["counterexample"] is not None
+
+        ch_indep = await execute_read_distilled_knowledge_tool(1, {"scope": "chapter", "chapter_id": 1}, independent=True)
+        assert ch_indep["status"] == "ok" and "counterexample" not in ch_indep["concepts"][0]
+
+        # Cross-user isolation check
+        other_book = await execute_read_distilled_knowledge_tool(2, {"scope": "book", "material_id": 10})
+        assert other_book["status"] == "not_found"
+    finally:
+        await engine.dispose()
+

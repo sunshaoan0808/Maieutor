@@ -256,6 +256,22 @@ COACH_READ_TOOLS.update({
 })
 
 
+class ReadDistilledKnowledgeArguments(ToolArguments):
+    scope: Literal['index', 'book', 'chapter', 'exam', 'learner_dna'] = 'index'
+    material_id: int | None = Field(default=None, ge=1)
+    chapter_id: int | None = Field(default=None, ge=1)
+    query: str = Field(default='', max_length=160)
+
+
+COACH_READ_TOOLS['read_distilled_knowledge'] = ToolSpec(
+    'read_distilled_knowledge',
+    '按需读取已静默蒸馏的结构化知识包：scope=index 查可用目录，book 读全书心智模型与跨章因果链，chapter 读单章逐字依据/前提/不可推出边界与反例，exam 读试卷高频考点/题眼与陷阱，learner_dna 读个人学习 DNA。适合跨章串联、核查边界、复盘试卷套路或核对学习画像时主动调用。',
+    ReadDistilledKnowledgeArguments,
+    label='读蒸馏知识',
+    result_cap=12000,
+)
+
+
 class RememberArguments(ToolArguments):
     key: str = Field(min_length=1, max_length=100)
     value: str = Field(min_length=1, max_length=1000)
@@ -788,6 +804,7 @@ _CONTEXTUAL_TOOL_HINTS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (re.compile(r"历史对话|上次聊|之前说过|前面讲过"), ("search_conversations", "read_conversation")),
     (re.compile(r"https?://|网页|联网|最新|搜一下|查一下网上", re.I), ("web_search", "fetch_url")),
     (re.compile(r"图谱|前置知识|依赖关系|知识网络"), ("trace_concept_graph", "concept_neighborhood")),
+    (re.compile(r"蒸馏|心智模型|全书骨架|全书主线|跨章|知识边界|不可推出|命题套路|题眼|真题陷阱|学习\s*dna|学习画像", re.I), ("read_distilled_knowledge",)),
 )
 
 

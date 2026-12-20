@@ -1180,6 +1180,7 @@ class _ChatPromptParts:
     skill_appendix: str = ""
     persona_prompt: str = ""
     learner_dna_block: str = ""
+    distilled_index_hint: str = ""
     conversation_digest: str = ""
     constraints: TurnIntent | None = None
     session_state_revision: int | None = None
@@ -2126,6 +2127,19 @@ def assemble_chat_prompt_with_budget(
             )
         )
 
+    if parts.distilled_index_hint and parts.distilled_index_hint.strip() and effective_move not in ("pause", "independent_check", "independent_evidence_check"):
+        fragments.append(
+            PromptFragment(
+                name="distilled_knowledge_index",
+                tier=2,
+                source="distillation:index",
+                content=parts.distilled_index_hint.strip(),
+                truncatable=True,
+                required=False,
+                min_tokens=16,
+            )
+        )
+
     if (effective_move == 'exploratory_discussion' and not inferred['explanation_scope'] and parts.chat_mode in ('coach', 'normal')
             and parts.project_id is None and not parts.skill_appendix and not parts.is_custom_mode_prompt):
         fragments.append(PromptFragment(
@@ -3057,9 +3071,16 @@ async def chat_send(
             prompt_parts.persona_prompt = persona_prompt
             prompt_parts.skill_appendix = skill_appendix
             from app.services.learner_dna_distillation_service import build_learner_dna_prompt_block
+            from app.services.material_distillation_service import build_distilled_knowledge_index_hint
+            is_indep_turn = bool(independent or move['teaching_move'] == 'independent_check')
             prompt_parts.learner_dna_block = await build_learner_dna_prompt_block(
-                db, user_id, independent=(independent or move['teaching_move'] == 'independent_check'),
+                db, user_id, independent=is_indep_turn,
             )
+            if not is_indep_turn:
+                try:
+                    prompt_parts.distilled_index_hint = await build_distilled_knowledge_index_hint(db, user_id)
+                except Exception:
+                    prompt_parts.distilled_index_hint = ""
             assembled_prompt_text, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts,
                 context_builder, independent=independent, declarations=declarations,
@@ -3784,9 +3805,15 @@ async def chat_send_sync(
             prompt_parts_sync.persona_prompt = persona_prompt
             prompt_parts_sync.skill_appendix = skill_appendix_sync
             from app.services.learner_dna_distillation_service import build_learner_dna_prompt_block
+            from app.services.material_distillation_service import build_distilled_knowledge_index_hint
             prompt_parts_sync.learner_dna_block = await build_learner_dna_prompt_block(
                 db, user_id, independent=bool(question),
             )
+            if not question:
+                try:
+                    prompt_parts_sync.distilled_index_hint = await build_distilled_knowledge_index_hint(db, user_id)
+                except Exception:
+                    prompt_parts_sync.distilled_index_hint = ""
             assembled_sync_prompt, messages, context_bundle, budget_plan, compacted_messages = await _assemble_coach_window(
                 db, user_id, body.conversation_id, history_rows, messages[-1], provider, prompt_parts_sync,
                 context_builder, independent=independent,
