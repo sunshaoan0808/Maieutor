@@ -2,7 +2,7 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
-## 2026-12-20 晨间笔记诊断偶发模型变体被门禁降级为 no_issue（已修，待部署）
+## 2026-12-20 晨间笔记诊断偶发模型变体被门禁降级为 no_issue（已修，已部署）
 
 **现象**
 - 生产复验晨间笔记诊断时，首次 HTTP 调用出现模型输出变体未通过 grounding/probe 安全门禁，被静默降级为 `no_issue`（未生成错误探针，但也漏掉了本可生成的探针）；随后三次同路径调用均 `probe_ready`。
@@ -17,7 +17,8 @@
 
 **验证**
 - 新增 2 个回归用例：①首次 `material_evidence` 编造、第二次逐字引用后恢复 `probe_ready`，校验重试提示与两次 usage 累加（`run_model_calls=2`、tokens=250、cost=0.025）；②两次均编造时最多调用两次并安全落 `no_issue`。
-- `tests/test_note_diagnosis_service.py` 8 passed；相关 `tests/test_m07_interventions.py tests/test_personalized_materials_and_routes.py` 35 passed / 8 skipped。尚未部署到生产（生产仍为修复前版本，需重新构建 backend 镜像后生效）。
+- `tests/test_note_diagnosis_service.py` 8 passed；相关 `tests/test_m07_interventions.py tests/test_personalized_materials_and_routes.py` 35 passed / 8 skipped。
+- 2026-12-20 10:48–10:49 UTC 重建并部署 backend（`docker compose build backend` BUILD_EXIT=0，`docker compose up -d --no-deps backend` UP_EXIT=0，未改 frontend/DB）；容器 healthy、公网 `GET /health/live` 200。容器内 `note_diagnosis_service.py` 含 `_diagnosis_retry_needed`，实测编造 evidence → retry=True、逐字 evidence → retry=False。
 
 ## 2026-12-20 对话反复报「未能生成正文 · gpt-5.6-luna」（已修，已部署）
 
