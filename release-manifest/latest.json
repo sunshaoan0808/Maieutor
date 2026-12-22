@@ -1,10 +1,9 @@
 {
-  "latest_version": "2.17.0",
-  "release_notes": "## 新增\n- 笔记/任务/课时小结统一 `source_ref` 溯源，笔记页提供「回到原文」跳转；新增溯源聚合接口。\n- PDF 插图改为段级原位插入：优先锚定最近段落，页尾回退兜底。\n- 焊点试点阶段 4–5：真实工况五要素案例批改、逐题剖析、三边界追问闭环。\n- 合入上游 v2.5.0（静默蒸馏、Learner DNA、微信交流群入口）。\n\n## 修复\n- 恢复 coach 重开时上次活跃会话；修复批注/评分草稿的边界问题；补齐聊天/侧栏/间距设计令牌。\n- 多轮复习、计划、评估、思维导图与移动端适配修复，统一 267 个提交的质量门禁与测试。",
-  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.17.0",
-  "published_at": "2026-12-22T17:40:50+08:00",
+  "latest_version": "2.17.1",
+  "release_notes": "- 今日页与学习目标页的章节任务新增「回到原文 ↗」入口，直接跳到教材对应章节。\n- 为已有章节任务回填 source_ref 快照，任务与原文的溯源链路完整打通。",
+  "release_page": "https://github.com/sunshaoan0808/Maieutor/releases/tag/v2.17.1",
+  "published_at": "2026-12-22T18:27:58+08:00",
   "downloads": {
-    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.0/Maieutor-Setup-2.17.0.exe",
-    "android": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.0/Maieutor-Thin-2.17.0.apk"
+    "windows": "https://github.com/sunshaoan0808/Maieutor/releases/download/v2.17.1/Maieutor-Setup-2.17.1.exe"
   }
 }
