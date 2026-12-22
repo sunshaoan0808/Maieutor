@@ -96,9 +96,9 @@
   margin-bottom: 0.375rem;
   padding: 0.125rem 0.5rem;
   border-radius: var(--mx-r-full);
-  background: color-mix(in srgb, var(--mx-accent, #3b82f6) 12%, transparent);
-  color: var(--mx-accent, #3b82f6);
-  border: 1px solid color-mix(in srgb, var(--mx-accent, #3b82f6) 30%, transparent);
+  background: color-mix(in srgb, var(--mx-accent-plum) 12%, transparent);
+  color: var(--mx-accent-plum);
+  border: 1px solid color-mix(in srgb, var(--mx-accent-plum) 30%, transparent);
   font-size: var(--mx-type-meta);
   font-weight: 560;
 }

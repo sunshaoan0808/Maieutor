@@ -2676,7 +2676,7 @@ button.pdfPageMark:focus-visible {
 }
 
 .epubSelectionAction {
-  background: var(--mx-accent, #f59e0b);
+  background: #f59e0b;
   color: #1f2937;
   font-weight: 600;
 }

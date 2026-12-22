@@ -2,6 +2,22 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-22 `npm run css:audit` 因 4 个未定义 token 阻塞门禁（已修，已提交）
+
+**现象**
+- `npm run css:audit` 报 `--mx-chat-width`（coach）、`--mx-chat-composer-width`（coach）、`--mx-accent`（lesson/materials/pdfViewer）、`--mx-ease-out`（ReaderMarksPanel）未定义，全量门禁失败。
+
+**病根**
+- 设计 token 表只定义了 `--mx-ease` / 聊天宽度旧变量名，上述 4 个名字是组件侧先在 `var(--mx-x, fallback)` 里用上的，tokens.css 从未补齐。
+
+**修法**
+- `design/tokens.css` 补 `--mx-chat-width: 48rem`、`--mx-chat-composer-width: 46rem`、`--mx-ease-out: cubic-bezier(0, 0, 0.2, 1)`。
+- `LessonTutorCard.module.css` 改 `--mx-accent-plum`；`pdfViewer.module.css` 改 `--mx-focus-color`；`materials.module.css` 的高亮动作按钮保留原色值 `#f59e0b`（该色无对应主题 token，避免改变双主题视觉）。
+
+**验证证据**
+- `npm run css:audit` 通过、`npx tsc --noEmit` / `npm run lint` / `npm run build` 全部 EXIT=0（`/tmp/m16_item3.log`）。
+- `backend/tests/test_material_upload_progress.py::...embedding_batch_reports_incremental_progress` 复验 passed（此前 12-10 记录的已知失败已不复现）。
+
 ## 2026-12-20 教练页重新打开为空，历史记录看似没有保存（已修，已提交并部署）
 
 **现象**

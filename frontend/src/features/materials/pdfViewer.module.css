@@ -95,7 +95,7 @@
 }
 
 .searchInput:focus-visible {
-  outline: 2px solid var(--mx-accent, #4a7bd0);
+  outline: 2px solid var(--mx-focus-color);
   outline-offset: 1px;
 }
 

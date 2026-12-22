@@ -158,9 +158,12 @@
   --mx-r-composer: 22px;
   --mx-r-dialog: 24px;
   --mx-r-full: 999px;
+  --mx-chat-width: 48rem;
+  --mx-chat-composer-width: 46rem;
 
   /* ---------- Motion (physics springs upgraded at boot by design/springs.ts) ---------- */
   --mx-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --mx-ease-out: cubic-bezier(0, 0, 0.2, 1);
   --mx-ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --mx-ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
   --mx-ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
