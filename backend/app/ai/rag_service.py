@@ -606,37 +606,18 @@ class RAGService:
         if cfg["embedding_enabled"]:
             cfg["base_url"] = await validate_ai_provider_url(cfg["base_url"])
         emrank_cfg = self.get_emrank_backup_config(user_id=uid)
-        # Keep the configured user provider as primary. EMRank owns a separate
-        # versioned collection and is selected only after a primary request error.
+        # ChromaDB was removed from the SQL-native backend. Stored legacy
+        # embedding settings stay readable on disk/reporting, but runtime
+        # must not import ChromaDB or instantiate vector collections.
         cname = self._user_collection_name(uid)
-        embedding_dimension = None
         backup_collection = None
-        # SQL-native mode never imports ChromaDB.  Creating a collection here
-        # used to make /api/rag/health fail whenever a per-user settings file
-        # existed, even though keyword retrieval stayed available.
-        if cfg["embedding_enabled"] and emrank_cfg is not None:
-            backup_collection = await asyncio.to_thread(
-                self._ensure_chroma_collection,
-                emrank_cfg["collection_name"],
-                emrank_cfg["collection_metadata"],
-            )
 
         def _build():
-            col = self._ensure_chroma_collection(cname) if cfg["embedding_enabled"] else None
-            embed = (
-                create_embedding_model(
-                    api_key=cfg["api_key"],
-                    base_url=cfg["base_url"],
-                    model=cfg["model"],
-                )
-                if cfg["embedding_enabled"]
-                else None
-            )
             splitter = TextChunkSplitter(
                 chunk_size=cfg["chunk_size"],
                 chunk_overlap=cfg["chunk_overlap"],
             )
-            return col, embed, splitter
+            return None, None, splitter
 
         col, embed, splitter = await asyncio.to_thread(_build)
         rt = {
@@ -644,13 +625,7 @@ class RAGService:
             "collection_name": cname,
             "embed_model": embed,
             "primary_embed_model": embed,
-            "backup_embed_model": (
-                create_embedding_model(
-                    api_key=emrank_cfg["api_key"],
-                    base_url=emrank_cfg["base_url"],
-                    model=emrank_cfg["model"],
-                ) if cfg["embedding_enabled"] and emrank_cfg else None
-            ),
+            "backup_embed_model": None,
             "backup_collection": backup_collection,
             "backup_collection_name": emrank_cfg["collection_name"] if emrank_cfg else None,
             "backup_collection_metadata": emrank_cfg["collection_metadata"] if emrank_cfg else None,
@@ -666,7 +641,7 @@ class RAGService:
             "top_k": cfg["top_k"],
             "similarity_threshold": cfg["similarity_threshold"],
             "embedding_enabled": cfg["embedding_enabled"],
-            "embedding_dimension": embedding_dimension,
+            "embedding_dimension": None,
             "vector_incompatible": False,
             "last_error": "",
             "initialized": False,

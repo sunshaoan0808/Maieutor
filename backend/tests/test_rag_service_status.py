@@ -13,7 +13,7 @@ class RAGServiceStatusTests(unittest.IsolatedAsyncioTestCase):
     async def test_sql_native_user_runtime_never_touches_chroma_collection(self):
         rag = RAGService()
         cfg = {
-            "embedding_enabled": False, "api_key": "", "base_url": "",
+            "embedding_enabled": True, "api_key": "enc:v1:test", "base_url": "https://example.com/v1",
             "model": "bge-m3", "chunk_size": 512, "chunk_overlap": 64,
             "auto_vectorize": False, "top_k": 8, "similarity_threshold": 0.3,
         }

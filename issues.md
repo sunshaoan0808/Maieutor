@@ -18,9 +18,9 @@
 
 **3. `/api/rag/health` 生产 500（已修，待部署）**
 - 现象：带 user 2 token 请求 `GET /api/rag/health` 返回 `Internal Server Error`。
-- 病根：`_ensure_user_runtime()` 在用户有 `rag_settings.json` 时无条件创建 Chroma collection，即使 `embedding_enabled=false`；SQL-native 镜像没有 chromadb，导致健康检查崩溃。
-- 修法：embedding 关闭时跳过 Chroma collection/EMRank backup 创建；用户运行时状态返回 `backend: postgresql_sql`、`initialized=true` 与统一提示“已收敛为 PostgreSQL 原生全文/关键词检索（免外部向量库）”；路由补 `backend` 字段；`remove_material` 对 `collection=None` 安全返回。
-- 验证：`tests/test_rag_service_status.py` + `tests/test_source_ref_backfill_script.py` 15 passed；新增回归用例确保 SQL-native 用户运行时绝不调用 `_ensure_chroma_collection`。部署后再用生产 token 复验 `/api/rag/health`=200。
+- 病根（部署后复验修正）：user 2 的 `rag_settings.json` 开启了 embedding（并有 NVIDIA api_key），`_ensure_user_runtime()` 在 SQL-native 镜像里仍无条件创建 Chroma collection；镜像已按上游方案移除 chromadb，导致健康检查 `ModuleNotFoundError`。只按 `embedding_enabled=false` 跳过不够，因为生产该配置为 true。
+- 修法：SQL-native 运行时不再实例化任何 Chroma collection 或 embedding 模型（旧 settings 文件只保留不删，避免覆盖用户配置）；用户运行时状态固定返回 `backend: postgresql_sql`、`initialized=true` 与统一提示“已收敛为 PostgreSQL 原生全文/关键词检索（免外部向量库）”；路由补 `backend` 字段；`remove_material` 对 `collection=None` 安全返回。
+- 验证：`tests/test_rag_service_status.py` + `tests/test_source_ref_backfill_script.py` 15 passed；新增回归用例使用 `embedding_enabled=True + api_key` 并抛错桩，确保 SQL-native 用户运行时绝不调用 `_ensure_chroma_collection`。第一次部署后生产仍 500，日志显示生产配置 embedding 为 true；已改为完全跳过 Chroma 并重新部署复验。
 
 **4. 晨间笔记诊断纠偏重试**
 - 复核：`78f1b16` 已实现 `_diagnosis_retry_needed` 及其调用，已包含在 v2.17.0/v2.17.1，生产容器代码中确认存在（2 处引用），无需重复改。
