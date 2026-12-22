@@ -2,6 +2,15 @@
 
 修 bug 流程：先写现象/病根/修法，修完贴验证证据再标已修。
 
+## 2026-12-22 课时页插图：空白裁片 404 与 WebP 协商（已修+已测，待部署）
+
+- **现象（页面级实测）**：全库 74 章、28 章挂图（均为资料 9），共 1944 条 figure 记录；按 Accept 逐条 GET 结果 95 条 404（去重 27 个标签，集中 `1-35/1-48/1-56…` 等），即约 4.9% 插图显示破图；单章插图字节中位 2.69 MB、均值 4.1 MB、最大 35.6 MB（附录B 章 608 条、608 图）。
+- **病根 1**：`chapter_figures()` 只按 `index.json` + 正文图注列标签，不检查该标签是否裁得出图；`ensure_figure_file()` 判空白（ink<0.012）时返回 None 但把空白 jpg 留在盘上，下一次仍被列出 → 持续 404。
+- **病根 2**：`get_lesson_figure` 无条件回 `image/jpeg`，而资料配图路由早已有 `_materials_webp_variant` 协商（Accept 含 image/webp 时回缓存 webp）。课时页插图（114.7 MB/次全量）完全没吃上；实测 632 张样图 WebP q80 省 50.4%（38.5→19.1 MB），q75 省 58.2%，图片中位宽 1136px（无需缩小）。
+- **修法**：`pdf_figures.py` 增 `blank_labels()`/`mark_blank_label()`（按 pdf_mtime+pdf_size 失效），空白判定的分支删掉空白 jpg 并记标；`chapter_figures()` 过滤已记标；`materials.py::get_lesson_figure` 加 `request` 参数，Accept 含 image/webp 时复用 `_materials_webp_variant` 回缓存 webp（`Vary: Accept`，Cache-Control 保持 `private, max-age=86400`）。
+- **验证**：新增 `backend/tests/test_lesson_figure_webp_and_blanks.py` 5 用例全过（webp 协商/缓存、404 保持、空白记忆+隐藏+删文件、非空白保留、PDF 变更后失效）；回归 `test_p1_security_assets_auth.py + test_chat_image_media_type.py`（23 passed）与 `test_chapter_lesson.py + test_lessons_api.py`（11 passed）。
+- **状态**：已实现并通过后端测试，**尚未部署**（等批准）。部署后存量 27 个空白标签在首次访问时会自动删文件+记标，后续章节页不再列出；若要立即清干净可跑一次性回填脚本。
+
 ## 2026-12-22 v2.17.2 发版（已部署 + 已推 fork + 已建 Release）
 
 - **内容**：解析质检详情入口（`20ffa56`/合并 `9083e64`）、多资料 SQL 检索候选分配修正（`8393855`）、今日页单一主 CTA（`710b05e`）、后台静默 LLM 超时放宽至 45/30/60s 并仅超时重试一次（`c51043c`）。

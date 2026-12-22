@@ -256,6 +256,49 @@ def figure_cache_name(label: str) -> str:
     return f"fig{label.replace('-', '_')}_{digest}.jpg"
 
 
+def _blank_file(assets_dir: Path) -> Path:
+    return assets_dir / "lesson_figures" / "blank.json"
+
+
+def blank_labels(assets_dir: Path, pdf_path: Path) -> set[str]:
+    """已被判定为空白页的图注标签（仅对当前 PDF 快照有效）。"""
+    path = _blank_file(assets_dir)
+    if not path.is_file():
+        return set()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if abs(float(raw.get("pdf_mtime")) - pdf_path.stat().st_mtime) > 1:
+            return set()
+        if int(raw.get("pdf_size", -1)) != pdf_path.stat().st_size:
+            return set()
+        labels = raw.get("labels")
+    except Exception:
+        return set()
+    return set(labels) if isinstance(labels, list) else set()
+
+
+def mark_blank_label(assets_dir: Path, pdf_path: Path, label: str) -> None:
+    """记住空白裁图标签，避免课时页继续挂出 404 的插图。"""
+    with _LOCK:
+        labels = sorted(blank_labels(assets_dir, pdf_path) | {label})
+        try:
+            path = _blank_file(assets_dir)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(
+                    {
+                        "pdf_mtime": pdf_path.stat().st_mtime,
+                        "pdf_size": pdf_path.stat().st_size,
+                        "labels": labels,
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+
 def chapter_figures(
     material_id: int,
     pdf_path: Path | None,
@@ -271,8 +314,11 @@ def chapter_figures(
         index = figure_index(pdf_path, cache_file)
     except Exception:
         return []
+    hidden = blank_labels(assets_dir, pdf_path)
     out: list[dict[str, Any]] = []
     for label in labels:
+        if label in hidden:
+            continue
         figure = index.get(label)
         if not figure:
             continue
@@ -299,6 +345,8 @@ def ensure_figure_file(
     figure = index.get(label)
     if not figure:
         return None
+    if label in blank_labels(assets_dir, pdf_path):
+        return None
     out_path = assets_dir / "lesson_figures" / figure_cache_name(label)
     try:
         render_figure_png(pdf_path, figure, out_path)
@@ -317,5 +365,10 @@ def ensure_figure_file(
     except Exception:
         return out_path
     if ink < 0.012:
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
+        mark_blank_label(assets_dir, pdf_path, label)
         return None
     return out_path

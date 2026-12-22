@@ -1793,6 +1793,7 @@ async def get_lesson_figure(
     label: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """按图注标签（如 1-1）返回课时页用的插图裁片，首次访问时生成并缓存。"""
     import re as _re
@@ -1816,15 +1817,18 @@ async def get_lesson_figure(
     target = ensure_figure_file(material_id, pdf_path, label, assets_dir)
     if target is None or not target.is_file():
         raise HTTPException(status_code=404, detail="插图不存在")
-    return FileResponse(
-        path=target,
-        media_type="image/jpeg",
-        headers={
-            "Content-Disposition": "inline",
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, max-age=86400",
-        },
-    )
+    headers = {
+        "Content-Disposition": "inline",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=86400",
+    }
+    accept = (request.headers.get("accept", "") if request is not None else "").lower()
+    if "image/webp" in accept:
+        webp_path = await asyncio.to_thread(_materials_webp_variant, material_id, target)
+        if webp_path is not None:
+            headers["Vary"] = "Accept"
+            return FileResponse(path=webp_path, media_type="image/webp", headers=headers)
+    return FileResponse(path=target, media_type="image/jpeg", headers=headers)
 
 
 @router.get("/{material_id}/images")
