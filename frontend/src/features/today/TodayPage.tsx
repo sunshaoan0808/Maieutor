@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { taskSourceRef, taskSourceText } from '../goals/taskSourceLink'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -666,6 +667,7 @@ function TodayTasksCard({
           <ul className={s.taskList}>
             {goalTasks.map(task => {
               const done = task.status === 'completed'
+              const source = taskSourceRef(task)
               return (
                 <li key={`goal-${task.id}`} className={`${s.taskRow} ${s.taskRowInteractive}`} data-done={done || undefined}>
                   <button
@@ -691,6 +693,16 @@ function TodayTasksCard({
                     </span>
                     <ArrowRight size={14} className={s.taskRowArrow} aria-hidden />
                   </button>
+                  {source && (
+                    <Link
+                      className={s.taskSourceLink}
+                      to={source.to}
+                      title={taskSourceText(task)}
+                      aria-label={`${taskSourceText(task)}：${task.title}`}
+                    >
+                      原文{source.page ? ` P${source.page}` : ''} ↗
+                    </Link>
+                  )}
                 </li>
               )
             })}

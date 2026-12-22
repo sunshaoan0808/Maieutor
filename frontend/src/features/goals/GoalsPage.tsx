@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { taskSourceRef, taskSourceText } from './taskSourceLink'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookOpen,
@@ -953,6 +954,15 @@ function TaskItem({ node, sessionByTask, busyTask, ...h }: RowProps & { node: Ta
             {due && <span data-tone={due.tone}>{due.text}</span>}
             {t.status === 'in_progress' && !session && <span data-tone="today">进行中</span>}
             {t.chapter_title && <span className={s.chapter}>{t.chapter_title}</span>}
+            {(() => {
+              const source = taskSourceRef(t)
+              if (!source) return null
+              return (
+                <Link className={s.taskSourceLink} to={source.to} title={taskSourceText(t)}>
+                  {taskSourceText(t)} ↗
+                </Link>
+              )
+            })()}
             {t._syncStatus !== 'synced' && (
               <span className={s.unsynced}>
                 <CloudOff aria-hidden />

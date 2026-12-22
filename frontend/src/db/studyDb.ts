@@ -51,6 +51,7 @@ export interface LocalGoalTask extends SyncMeta {
   parent_task_id: number | null
   chapter_id: number | null
   chapter_title: string | null
+  source_ref?: string | null   // JSON-encoded object
   title: string
   description: string | null
   task_type: string | null

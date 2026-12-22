@@ -28,6 +28,7 @@ export interface GoalTaskItem {
   chapter_id?: number | null
   chapter_title?: string | null
   material_id?: number | null
+  source_ref?: Record<string, unknown> | null
   title: string
   description?: string | null
   task_type?: string | null

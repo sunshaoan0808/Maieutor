@@ -21,6 +21,7 @@ export interface OfflineGoalTaskItem {
   parent_task_id: number | null
   chapter_id: number | null
   chapter_title: string | null
+  source_ref?: Record<string, unknown> | null
   title: string
   description: string | null
   task_type: string | null
@@ -29,6 +30,16 @@ export interface OfflineGoalTaskItem {
   completed_at: string | null
   created_at: string | null
   updated_at: string
+}
+
+function parseSourceRef(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null
+  } catch {
+    return null
+  }
 }
 
 function toOfflineItem(local: LocalGoalTask): OfflineGoalTaskItem {
@@ -42,6 +53,7 @@ function toOfflineItem(local: LocalGoalTask): OfflineGoalTaskItem {
     parent_task_id: local.parent_task_id ?? null,
     chapter_id: local.chapter_id,
     chapter_title: local.chapter_title,
+    source_ref: parseSourceRef(local.source_ref),
     title: local.title,
     description: local.description,
     task_type: local.task_type,

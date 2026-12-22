@@ -819,6 +819,16 @@
   font-size: var(--mx-type-caption);
   white-space: nowrap;
 }
+.taskMeta a.taskSourceLink {
+  color: var(--mx-evidence);
+  font-weight: 560;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.taskMeta a.taskSourceLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .taskMeta > span {
   display: inline-flex;
   align-items: center;
