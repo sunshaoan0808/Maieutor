@@ -26,6 +26,10 @@ from app.utils.file_extract import (
     extract_text_isolated,
     split_long_chapter_sections,
 )
+from app.services.pdf_figure_placement import (
+    place_figure_refs,
+    collect_document_anchors,
+)
 from app.services.chapter_mindmap_service import build_book_outline_mindmap
 from app.services.chapter_source import chapter_source_text
 from app.services.doc_role_service import classify_doc_role, normalize_doc_role
@@ -1347,6 +1351,10 @@ async def attach_pdf_figures(
     Returns the number of figure references the document now carries. The old
     implementation asked for every figure in one call with a hard cap of 40,
     which silently dropped everything after roughly page 38 of a 460-page book.
+
+    Now uses conservative in-place placement: each figure is anchored to the
+    nearest text paragraph above it (via `collect_page_anchors` + `place_figure_refs`);
+    any uncertainty falls back to appending at page end (original behavior).
     """
     from pypdf import PdfReader
 
@@ -1386,22 +1394,59 @@ async def attach_pdf_figures(
             material.content_hash = hashlib.sha256(content.strip().encode("utf-8")).hexdigest()
         return 0
 
-    by_page: dict[int, list[str]] = {}
-    for image in images:
-        by_page.setdefault(int(image["page"]), []).append(
-            f'![{image["alt"]}]({image["rel_path"]})'
+    # Group extracted images by page for anchor collection
+    by_page_imgs: dict[int, list[dict]] = {}
+    for img in images:
+        by_page_imgs.setdefault(int(img["page"]), []).append(img)
+
+    # Collect anchors for all pages in one PDF open (blocking work off the event loop)
+    try:
+        page_anchors = await asyncio.to_thread(
+            collect_document_anchors, str(source), by_page_imgs
         )
+    except Exception:
+        page_anchors = {
+            pg: {img.get("rel_path"): None for img in pg_imgs}
+            for pg, pg_imgs in by_page_imgs.items()
+        }
+
+    # Build per-page placement lists with anchor_text and order
+    by_page_placements: dict[int, list[dict]] = {}
+    for img in images:
+        pg = int(img["page"])
+        rel_path = img.get("rel_path")
+        anchor_text = page_anchors.get(pg, {}).get(rel_path)
+        ref = f'![{img["alt"]}]({rel_path})'
+        # order is the index within the page (preserve extraction order)
+        order = len(by_page_placements.get(pg, []))
+        by_page_placements.setdefault(pg, []).append({
+            "ref": ref,
+            "anchor_text": anchor_text,
+            "order": order,
+        })
+
+    # Split content by page markers and process each page block
     blocks = re.split(r"(\[第\s*\d+\s*页\])", content)
+    in_place_count = 0
+    fallback_total = 0
     for i in range(1, len(blocks), 2):
         page_no = int(re.search(r"\d+", blocks[i]).group())
-        refs = by_page.pop(page_no, [])
-        if refs:
-            blocks[i + 1] = blocks[i + 1] + "\n\n" + "\n\n".join(refs) + "\n\n"
+        placements = by_page_placements.pop(page_no, [])
+        if placements:
+            new_block, placed = place_figure_refs(blocks[i + 1], placements)
+            blocks[i + 1] = new_block
+            in_place_count += placed
+            fallback_total += len(placements) - placed
+
     rebuilt = "".join(blocks)
-    leftovers = [ref for refs in by_page.values() for ref in refs]
-    if leftovers:
-        rebuilt += "\n\n" + "\n\n".join(leftovers)
+    # Any remaining pages without markers (leftovers) -> append at end
+    for pg, placements in by_page_placements.items():
+        for p in placements:
+            rebuilt += "\n\n" + p["ref"]
+        fallback_total += len(placements)
+
     material.content = rebuilt
     material.content_hash = hashlib.sha256(rebuilt.strip().encode("utf-8")).hexdigest()
+    logger.info("PDF 图片放置: 原位 %d / 页末 %d (总计 %d)", in_place_count, fallback_total, len(images))
     return len(images)
 
